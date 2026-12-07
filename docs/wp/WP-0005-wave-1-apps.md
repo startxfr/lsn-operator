@@ -3,6 +3,7 @@
 - Status: draft
 - Owner: –
 - Created: 2026-12-07 · Updated: 2026-12-07
+- Target: `v0.7` (2027-01-29): Docs, Drive, Messages, `Suite` composition; `v0.8` (2027-02-12): FileScanner, Messages inbound, NetworkPolicies (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
 - Related: [ADR-0004](../adr/ADR-0004-api-platform-suite-and-app-resources.md),
   [ADR-0008](../adr/ADR-0008-platforms-and-exposure.md),
   lsn-startx-context [ADR-0014](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0014-deployment-waves-and-mvp.md),
@@ -29,11 +30,11 @@ level I.
 
 ## Tasks
 
-- [ ] Map `Suite.spec.apps.*` and connection Secrets to each chart's values (Docs, Drive, Messages, file-scanner).
+- [ ] `v0.7`: map `Suite.spec.apps.*` and connection Secrets to each chart's values (Docs, Drive, Messages, file-scanner).
 - [ ] Cross-app wiring: `DRIVE_BASE_URL` for Messages, file-scanner endpoint and JWT keys for Docs and Drive.
 - [ ] Exposure: Routes on OpenShift (verify `spec.tls.externalCertificate` on 4.22), Ingress on kind.
-- [ ] Messages: LoadBalancer Service from the platform settings, `externalTrafficPolicy: Local`, relay Secret.
-- [ ] Decide and implement NetworkPolicies for `Suite` namespaces (ADR if needed).
+- [ ] `v0.8`: Messages: LoadBalancer Service from the platform settings, `externalTrafficPolicy: Local`, relay Secret.
+- [ ] `v0.8`: decide and implement NetworkPolicies for `Suite` namespaces (ADR if needed).
 - [ ] Run the lsn-startx-context WP-0008 scenario (single login, Drive attachment in
       Messages, EICAR rejected) on SNO and on a compact cluster.
 - [ ] Run two `Suite`s (dev and prod) on tainted node pools of one cluster.

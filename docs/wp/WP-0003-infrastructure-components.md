@@ -3,6 +3,7 @@
 - Status: draft
 - Owner: –
 - Created: 2026-12-07 · Updated: 2026-12-07
+- Target: `v0.4` (2026-12-30): CNPG, Valkey, S3; `v0.6` (2027-01-15): shared OpenSearch, prerequisite checks, WP done (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
 - Related: [ADR-0005](../adr/ADR-0005-infrastructure-components.md),
   [ADR-0010](../adr/ADR-0010-environments-and-workload-placement.md),
   lsn-startx-context [ADR-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0010-infrastructure-providers.md)
@@ -39,6 +40,9 @@ external, as connection Secrets. Missing providers are reported in the status.
 - [ ] OpenSearch: platform cluster; per-`Suite` `OpensearchUser`, `OpensearchRole`,
       `OpensearchUserRoleBinding` limited to the prefix; `dedicated: true` fallback.
 - [ ] Apply the inherited placement to every component.
+- [ ] `v0.6`: platform prerequisite checks as `SuitePlatform` conditions: a LoadBalancer
+      implementation is available, and cert-manager or the router certificate provides TLS.
+      The operator does not install MetalLB or monitoring (cluster prerequisites).
 - [ ] Deletion policy: remove owner references on `Retain`; delete on `Delete`.
 - [ ] e2e on kind (CNPG, Valkey, external S3, OpenSearch operator); manual run on the SNO lab.
 

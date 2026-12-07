@@ -3,6 +3,7 @@
 - Status: draft
 - Owner: –
 - Created: 2026-12-07 · Updated: 2026-12-07
+- Target: `v0.3` (2026-12-23): engine and Docs on kind; `v0.8` (2027-02-12): upgrade gate and pre-upgrade backup (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
 - Related: [ADR-0006](../adr/ADR-0006-charts-suite-releases-render-and-apply.md),
   [ADR-0010](../adr/ADR-0010-environments-and-workload-placement.md),
   lsn-startx-context [ADR-0012](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0012-openshift-support-in-upstream-charts.md)
@@ -41,14 +42,18 @@ the `lsn-docs` fork deploys on kind this way.
 - [ ] Recreate a Job when its render changes; do not rerun a finished Job whose render is
       unchanged.
 - [ ] Golden test that fails when a chart Job is neither listed in the release nor annotated.
-- [ ] Upgrade gate: `upgradeFrom`, minimum operator version, downgrade refusal.
+- [ ] `v0.8`: upgrade gate: `upgradeFrom`, minimum operator version, downgrade refusal.
+- [ ] `v0.8`: on-demand CNPG `Backup` before an upgrade, then apps upgraded one at a time
+      in dependency order (ADR-0006).
 - [ ] Golden tests: the same release and spec always render the same objects.
 - [ ] e2e: Docs on kind with hand-written connection Secrets.
 
 ## Done criteria
 
-- A `Docs` resource with hand-written Secrets deploys Docs on kind, survives a manual
-  edit of a Deployment (drift reverted), and upgrades between two releases.
+- `v0.3`: a `Docs` resource with hand-written Secrets deploys Docs on kind from a local
+  OCI registry, and survives a manual edit of a Deployment (drift reverted).
+- `v0.8`: a `Suite` upgrades between two suite releases, after a CNPG backup, and a
+  downgrade is refused.
 
 ## Upstream contribution
 
@@ -56,7 +61,7 @@ None.
 
 ## Notes
 
-- Fork charts are published as OCI artifacts on `oci://quay.io/startx-lsn/charts/<name>`
+- Fork charts are published as OCI artifacts on `oci://quay.io/startx_lsn/charts/<name>`
   and referenced by digest in the suite releases (lsn-startx-context ADR-0012 and
   [ADR-0015](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0015-startx-artifact-registry.md)).
 - Placement value paths for each chart: docs and drive expose `nodeSelector`,

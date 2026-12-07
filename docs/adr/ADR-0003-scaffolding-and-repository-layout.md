@@ -26,8 +26,8 @@ the community catalogs require, on the same layout as Kubebuilder.
   [ADR-0004](ADR-0004-api-platform-suite-and-app-resources.md).
 - **One binary**, one manager, one controller per kind, leader election on.
 - **Validation in the CRD schema** (OpenAPI and CEL `x-kubernetes-validations`).
-  No admission webhook in `v1alpha1`. A conversion webhook comes with the next API
-  version.
+  No admission webhook in `v1alpha1`. The move to `v1beta1` needs no conversion webhook
+  ([ADR-0011](ADR-0011-api-versioning-and-conversion.md)).
 - **Layout:**
 
   ```text
@@ -47,14 +47,15 @@ the community catalogs require, on the same layout as Kubebuilder.
 
 - **Go**: latest stable release at scaffold time, pinned in `go.mod` and CI.
   controller-runtime matches the Kubernetes version of OCP 4.22.
-- **Images** on `quay.io/startx-lsn`, the STARTX artifact organisation (lsn-startx-context [ADR-0015](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0015-startx-artifact-registry.md)):
+- **Images** on `quay.io/startx_lsn`, the STARTX artifact organisation (lsn-startx-context [ADR-0015](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0015-startx-artifact-registry.md)):
   `lsn-operator`, `lsn-operator-bundle`, `lsn-operator-catalog`. The base image is
   UBI 9 micro, which keeps a later Red Hat certification of the operator image open.
   Built for `amd64` and `arm64`.
 - **Tests**: unit tests, envtest for controllers, e2e on kind in CI. OpenShift e2e
   runs on the SNO lab of lsn-startx-context WP-0003.
 - **CI**: GitHub Actions. Lint (golangci-lint), test, build, `bundle validate` with
-  the operatorframework suite, and scorecard.
+  the operatorframework suite, scorecard, and a gitleaks secret scan (lsn-startx-context
+  [ADR-0018](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0018-secret-scanning-pre-commit-hook.md)).
 - **Commits**: Conventional Commits, signed (`-S`), on `<type>/<slug>` branches.
 
 ## Consequences
@@ -62,6 +63,6 @@ the community catalogs require, on the same layout as Kubebuilder.
 - Good: standard layout that contributors and the community catalog reviewers know.
 - Good: no webhook means no certificate management and fewer OLM v1 constraints.
 - Bad: cross-field rules that CEL cannot express wait for a webhook in a later version.
-- Every repository description on `quay.io/startx-lsn` states that it is a STARTX
+- Every repository description on `quay.io/startx_lsn` states that it is a STARTX
   project built on La Suite numérique, not an official DINUM or ANCT one.
 - Follow-up: scaffold in [WP-0001](../wp/WP-0001-bootstrap-operator-project.md).
