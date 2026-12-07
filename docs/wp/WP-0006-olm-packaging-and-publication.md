@@ -29,6 +29,7 @@ published on OperatorHub.io and in `community-operators-prod` at capability leve
 - [ ] `v0.2`: bundle generated from `config/`, file-based catalog in `catalog/` (channel
       `alpha`); release workflow on tag: operator, bundle and catalog images to
       `quay.io/${QUAY_NAMESPACE}` (logged in with `QUAY_USERNAME` and `QUAY_PASSWORD`, WP-0001), changelog.
+      The workflow first runs gitleaks on the tagged tree and stops on a finding.
 - [ ] `v0.4`: install test from the STARTX catalog on the SNO lab, and upgrade from the
       previous minor; run at every minor from then on.
 - [ ] CSV: description stating this is a STARTX project built on La Suite numérique, icon, `minKubeVersion`,

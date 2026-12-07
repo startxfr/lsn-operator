@@ -54,7 +54,8 @@ the community catalogs require, on the same layout as Kubebuilder.
 - **Tests**: unit tests, envtest for controllers, e2e on kind in CI. OpenShift e2e
   runs on the SNO lab of lsn-startx-context WP-0003.
 - **CI**: GitHub Actions. Lint (golangci-lint), test, build, `bundle validate` with
-  the operatorframework suite, and scorecard.
+  the operatorframework suite, scorecard, and a gitleaks secret scan (lsn-startx-context
+  [ADR-0018](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0018-secret-scanning-pre-commit-hook.md)).
 - **Commits**: Conventional Commits, signed (`-S`), on `<type>/<slug>` branches.
 
 ## Consequences

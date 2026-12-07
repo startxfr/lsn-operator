@@ -47,6 +47,8 @@ conditions on kind, in CI.
 - [ ] `v0.2`: controllers: finalizer, `observedGeneration`, `Available`/`Progressing`/`Degraded`;
       platform detection (`internal/platform`).
 - [ ] `v0.1`: Makefile targets `lint test build e2e`; GitHub Actions for lint, unit and envtest tests.
+- [ ] `v0.1`: gitleaks job on every push and pull request, with the workspace rules
+      (lsn-startx-context ADR-0018 `.gitleaks.toml`, copied to the repository root).
 - [ ] `v0.1`: e2e on kind: install the CRDs, apply valid and invalid `SuitePlatform` and `Suite`
       objects, and check the CEL rules.
 - [ ] `v0.2`: multi-arch UBI 9 micro image, pushed by the release workflow (WP-0006).
