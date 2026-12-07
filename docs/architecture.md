@@ -75,7 +75,7 @@ spec:
     tolerations:
       - {key: lasuite, operator: Equal, value: prod, effect: NoSchedule}
   releases:
-    repository: oci://quay.io/lasuite/releases/suite
+    repository: oci://quay.io/startx-lsn/releases/suite
   identity:
     keycloak:
       managed: true                   # false + external.url/adminSecretRef
@@ -147,7 +147,7 @@ Every resource reports `observedGeneration` and the standard conditions
 
 | ADR | Decision |
 |---|---|
-| [ADR-0003](adr/ADR-0003-scaffolding-and-repository-layout.md) | Operator SDK, group `lasuite.startx.fr`, repository layout, images on `quay.io/lasuite` |
+| [ADR-0003](adr/ADR-0003-scaffolding-and-repository-layout.md) | Operator SDK, group `lasuite.startx.fr`, repository layout, images on `quay.io/startx-lsn` |
 | [ADR-0004](adr/ADR-0004-api-platform-suite-and-app-resources.md) | `SuitePlatform` + `Suite` + one resource per app; conditions; deletion policy |
 | [ADR-0005](adr/ADR-0005-infrastructure-components.md) | Managed or external components; data services per tenant; provider detection |
 | [ADR-0006](adr/ADR-0006-charts-suite-releases-render-and-apply.md) | Suite releases pulled from OCI; charts rendered in-process and server-side applied; upgrades |

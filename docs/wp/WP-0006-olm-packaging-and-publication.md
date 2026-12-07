@@ -25,11 +25,11 @@ published on OperatorHub.io and in `community-operators-prod` at capability leve
 
 ## Tasks
 
-- [ ] CSV: description stating this is a STARTX project, icon, `minKubeVersion`,
+- [ ] CSV: description stating this is a STARTX project built on La Suite numérique, icon, `minKubeVersion`,
       capability level, `relatedImages`, `features.operators.openshift.io/*` annotations.
 - [ ] Bundle `operator-sdk bundle validate --select-optional suite=operatorframework` and scorecard in CI.
 - [ ] Catalog in `catalog/` (FBC); release workflow on tag: operator, bundle and catalog
-      images to `quay.io/lasuite`.
+      images to `quay.io/startx-lsn`.
 - [ ] Install tests: OLM Classic `Subscription` and OLM v1 `ClusterExtension` on the SNO lab; upgrade between two bundles.
 - [ ] Disconnected install: `oc-mirror` image set from a suite release.
 - [ ] Open the pull requests to `k8s-operatorhub/community-operators` and

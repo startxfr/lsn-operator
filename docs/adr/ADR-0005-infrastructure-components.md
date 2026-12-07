@@ -38,7 +38,7 @@ Chosen option 1.
 |---|---|---|---|
 | `postgresql` | CloudNativePG `Cluster` + `Database` per app | **one cluster per `Suite`** | Databases: docs, yhub, drive, messages. 1 instance on SNO, configurable. Optional `ScheduledBackup` to S3 |
 | `valkey` | built-in StatefulSet, no chart | **per `Suite`, two instances** | One durable (AOF, `noeviction`) for the Docs yhub, one cache for everything else |
-| `opensearch` | opensearch-k8s-operator `OpenSearchCluster` | **per `SuitePlatform`**, created when a first `Suite` enables Messages | Each `Suite` gets an index prefix (`<namespace>-<name>`) and its own OpenSearch user and role, limited to `<prefix>*` (`OpensearchUser`, `OpensearchRole`, `OpensearchUserRoleBinding`). This needs an index prefix setting in Messages, which today hard-codes the index name `messages`: a patch in the `lsn-messages` fork. Until it is there, or on request (`dedicated: true`), the `Suite` gets its own cluster. `setVMMaxMapCount: false`; the sysctl is the platform's job |
+| `opensearch` | opensearch-k8s-operator `OpenSearchCluster` | **per `SuitePlatform`**, created when a first `Suite` enables Messages | Each `Suite` gets an index prefix (`<namespace>-<name>`) and its own OpenSearch user and role, limited to `<prefix>*` (`OpensearchUser`, `OpensearchRole`, `OpensearchUserRoleBinding`). This needs an index prefix setting in Messages, which today hard-codes the index name `messages`: a patch in the `lsn-messages` fork, tracked by lsn-startx-context [WP-0009](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0009-messages-configurable-search-index.md). Until it is there, or on request (`dedicated: true`), the `Suite` gets its own cluster. `setVMMaxMapCount: false`; the sysctl is the platform's job |
 | `objectStorage` | ODF / Rook `ObjectBucketClaim` | one bucket per app and `Suite` | When the OBC API is missing, external S3 is required, and that is the SNO case. MinIO is not supported |
 | Keycloak | RHBK or community operator | **platform** | See [ADR-0007](ADR-0007-identity-keycloak-admin-api.md). Its own CNPG cluster lives in the platform namespace |
 
@@ -59,6 +59,6 @@ Chosen option 1.
 - Bad: the footprint grows with each tenant: one PostgreSQL and two Valkey each. Sizing
   must say so.
 - Bad: shared OpenSearch depends on a Messages change (index prefix) that has to be made
-  in the fork and proposed upstream. That change needs a WP in lsn-startx-context.
+  in the fork and proposed upstream (lsn-startx-context [WP-0009](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0009-messages-configurable-search-index.md)).
 - Bad: STARTX supports the built-in Valkey (there is no Red Hat Redis operator).
 - Follow-up: [WP-0003](../wp/WP-0003-infrastructure-components.md).
