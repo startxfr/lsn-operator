@@ -35,7 +35,12 @@ the `lsn-docs` fork deploys on kind this way.
       ADR-0006 order; detect conflicts and report `Supported=False`.
 - [ ] Inject `placement` into the component paths that the release declares.
 - [ ] Server-side apply with field manager `lsn-operator`; status inventory; prune.
-- [ ] Sequence hooks and sync waves; wait for Jobs; report failures in conditions.
+- [ ] Apply in pre, main and post phases (ADR-0006): Helm hooks, Argo CD hooks and sync
+      waves when present, plus the Jobs and phases that the release declares. Wait for
+      Jobs and report failures in conditions.
+- [ ] Recreate a Job when its render changes; do not rerun a finished Job whose render is
+      unchanged.
+- [ ] Golden test that fails when a chart Job is neither listed in the release nor annotated.
 - [ ] Upgrade gate: `upgradeFrom`, minimum operator version, downgrade refusal.
 - [ ] Golden tests: the same release and spec always render the same objects.
 - [ ] e2e: Docs on kind with hand-written connection Secrets.
@@ -56,3 +61,7 @@ None.
   [ADR-0015](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0015-startx-artifact-registry.md)).
 - Placement value paths for each chart: docs and drive expose `nodeSelector`,
   `tolerations` and `affinity` per component (checked on 2026-12-07).
+- Jobs to declare in the first release (checked on 2026-12-07):
+  - Docs: `pre` migrate and yhub init-db; jwt-keys is already in sync-wave -2;
+    `post` createsuperuser.
+  - Drive: `pre` migrate; `post` createsuperuser; configure-wopi is already `PostSync`.
