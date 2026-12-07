@@ -26,8 +26,8 @@ the community catalogs require, on the same layout as Kubebuilder.
   [ADR-0004](ADR-0004-api-platform-suite-and-app-resources.md).
 - **One binary**, one manager, one controller per kind, leader election on.
 - **Validation in the CRD schema** (OpenAPI and CEL `x-kubernetes-validations`).
-  No admission webhook in `v1alpha1`. A conversion webhook comes with the next API
-  version.
+  No admission webhook in `v1alpha1`. The move to `v1beta1` needs no conversion webhook
+  ([ADR-0011](ADR-0011-api-versioning-and-conversion.md)).
 - **Layout:**
 
   ```text
