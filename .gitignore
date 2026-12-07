@@ -1,0 +1,11 @@
+# Go
+/bin/
+/dist/
+*.test
+*.out
+cover.out
+vendor/
+# Editors and local tools
+.idea/
+.vscode/
+.claude/settings.local.json
