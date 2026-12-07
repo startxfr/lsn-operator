@@ -1,0 +1,9 @@
+# expect: proconnect is required in public-sector mode
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: Suite
+metadata: {name: invalid-proconnect}
+spec:
+  platformRef: {name: prod}
+  version: "2027.1.0"
+  domain: acme.example.com
+  identity: {mode: public-sector}

@@ -1,0 +1,31 @@
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: SuitePlatform
+metadata:
+  labels:
+    app.kubernetes.io/name: lsn-operator
+    app.kubernetes.io/managed-by: kustomize
+  name: prod
+spec:
+  namespace: lasuite-prod
+  platform: auto
+  placement:
+    nodeSelector:
+      node-role.kubernetes.io/lasuite-prod: ""
+    tolerations:
+      - {key: lasuite, operator: Equal, value: prod, effect: NoSchedule}
+  releases:
+    repository: oci://quay.io/startx_lsn/releases/suite
+  identity:
+    keycloak:
+      managed: true
+      hostname: auth.apps.example.com
+      instances: 1
+  components:
+    - {kind: postgresql, managed: true, provider: cnpg}
+    - {kind: valkey, managed: true, provider: builtin}
+    - {kind: opensearch, managed: true, provider: opensearch-operator}
+    - {kind: objectStorage, managed: true, provider: auto}
+  network:
+    loadBalancer:
+      annotations:
+        metallb.io/address-pool: public

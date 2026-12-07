@@ -1,0 +1,14 @@
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: Drive
+metadata:
+  labels:
+    app.kubernetes.io/name: lsn-operator
+    app.kubernetes.io/managed-by: kustomize
+  name: drive
+spec:
+  version: "2027.1.0"
+  openshift: false
+  connections:
+    database: {name: drive-database}
+    oidc: {name: drive-oidc}
+    objectStorage: {name: drive-object-storage}

@@ -1,0 +1,8 @@
+# expect: external is required when managed is false
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: SuitePlatform
+metadata: {name: invalid-keycloak}
+spec:
+  namespace: lasuite-invalid
+  identity:
+    keycloak: {managed: false}

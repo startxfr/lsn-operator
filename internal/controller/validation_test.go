@@ -1,0 +1,157 @@
+/*
+Copyright 2026 STARTX.
+
+SPDX-License-Identifier: MIT
+*/
+
+package controller
+
+import (
+	"context"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+)
+
+// These tests run the CRD schemas and CEL rules of api/v1alpha1 in a real API server
+// (envtest), so they check what users get, not only the Go types.
+var _ = Describe("v1alpha1 validation", func() {
+	ctx := context.Background()
+
+	expectInvalid := func(err error, substr string) {
+		GinkgoHelper()
+		Expect(err).To(HaveOccurred())
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "expected Invalid, got %v", err)
+		Expect(err.Error()).To(ContainSubstring(substr))
+	}
+
+	cleanup := func(obj client.Object) {
+		DeferCleanup(func() {
+			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, obj))).To(Succeed())
+		})
+	}
+
+	Context("SuitePlatform", func() {
+		It("accepts the documented example and applies defaults", func() {
+			p := newSuitePlatform("val-ok")
+			Expect(k8sClient.Create(ctx, p)).To(Succeed())
+			cleanup(p)
+			Expect(p.Spec.Platform).To(Equal(lasuitev1alpha1.PlatformAuto))
+			Expect(p.Spec.Releases.Repository).To(Equal("oci://quay.io/startx_lsn/releases/suite"))
+		})
+
+		It("refuses a change of namespace", func() {
+			p := newSuitePlatform("val-ns")
+			Expect(k8sClient.Create(ctx, p)).To(Succeed())
+			cleanup(p)
+			p.Spec.Namespace = "elsewhere"
+			expectInvalid(k8sClient.Update(ctx, p), "namespace is immutable")
+		})
+
+		It("requires external settings for an unmanaged Keycloak", func() {
+			p := newSuitePlatform("val-kc")
+			p.Spec.Identity.Keycloak = lasuitev1alpha1.KeycloakSpec{Managed: false}
+			expectInvalid(k8sClient.Create(ctx, p), "external is required when managed is false")
+		})
+
+		It("refuses a component listed twice", func() {
+			p := newSuitePlatform("val-dup")
+			p.Spec.Components = append(p.Spec.Components, p.Spec.Components[0])
+			expectInvalid(k8sClient.Create(ctx, p), "Duplicate value")
+		})
+
+		It("refuses an unknown platform", func() {
+			p := newSuitePlatform("val-pf")
+			p.Spec.Platform = "nomad"
+			expectInvalid(k8sClient.Create(ctx, p), "Unsupported value")
+		})
+	})
+
+	Context("Suite", func() {
+		It("accepts the documented example and defaults deletionPolicy to Retain", func() {
+			s := newSuite("val-ok")
+			s.Spec.DeletionPolicy = ""
+			Expect(k8sClient.Create(ctx, s)).To(Succeed())
+			cleanup(s)
+			Expect(s.Spec.DeletionPolicy).To(Equal(lasuitev1alpha1.DeletionPolicyRetain))
+		})
+
+		It("refuses a change of platformRef", func() {
+			s := newSuite("val-pref")
+			Expect(k8sClient.Create(ctx, s)).To(Succeed())
+			cleanup(s)
+			s.Spec.PlatformRef.Name = "dev"
+			expectInvalid(k8sClient.Update(ctx, s), "platformRef is immutable")
+		})
+
+		It("refuses a change of realm once set, but allows setting it", func() {
+			s := newSuite("val-realm")
+			Expect(k8sClient.Create(ctx, s)).To(Succeed())
+			cleanup(s)
+			s.Spec.Identity.Realm = "default-val-realm"
+			Expect(k8sClient.Update(ctx, s)).To(Succeed())
+			s.Spec.Identity.Realm = "other"
+			expectInvalid(k8sClient.Update(ctx, s), "realm is immutable once set")
+		})
+
+		It("requires ProConnect in public-sector mode", func() {
+			s := newSuite("val-pc")
+			s.Spec.Identity.ProConnect = nil
+			expectInvalid(k8sClient.Create(ctx, s), "proconnect is required in public-sector mode")
+		})
+
+		It("requires external settings for an unmanaged component", func() {
+			s := newSuite("val-ext")
+			s.Spec.Components[0].External = nil
+			expectInvalid(k8sClient.Create(ctx, s), "external is required when managed is false")
+		})
+
+		It("refuses external settings on a managed component", func() {
+			s := newSuite("val-mext")
+			s.Spec.Components[0].Managed = true
+			expectInvalid(k8sClient.Create(ctx, s), "external is only allowed when managed is false")
+		})
+
+		It("refuses a version that is not a calendar version", func() {
+			s := newSuite("val-ver")
+			s.Spec.Version = "v1.2.3"
+			expectInvalid(k8sClient.Create(ctx, s), "spec.version")
+		})
+	})
+
+	Context("app resources", func() {
+		It("accept a Docs resource with hand-written connection Secrets", func() {
+			d := &lasuitev1alpha1.Docs{
+				ObjectMeta: metav1.ObjectMeta{Name: "docs", Namespace: "default"},
+				Spec: lasuitev1alpha1.DocsSpec{AppSpec: lasuitev1alpha1.AppSpec{
+					Version: "2027.1.0",
+					Connections: lasuitev1alpha1.AppConnections{
+						Database: &corev1.LocalObjectReference{Name: "docs-db"},
+						OIDC:     &corev1.LocalObjectReference{Name: "docs-oidc"},
+					},
+				}},
+			}
+			Expect(k8sClient.Create(ctx, d)).To(Succeed())
+			cleanup(d)
+		})
+
+		It("refuse a chart override that is not an OCI or HTTP repository", func() {
+			m := &lasuitev1alpha1.Messages{
+				ObjectMeta: metav1.ObjectMeta{Name: "messages", Namespace: "default"},
+				Spec: lasuitev1alpha1.MessagesSpec{AppSpec: lasuitev1alpha1.AppSpec{
+					Version: "2027.1.0",
+					AppSettings: lasuitev1alpha1.AppSettings{
+						Chart: &lasuitev1alpha1.ChartSource{Repository: "file:///tmp/chart", Version: "1.0.0"},
+					},
+				}},
+			}
+			expectInvalid(k8sClient.Create(ctx, m), "spec.chart.repository")
+		})
+	})
+})

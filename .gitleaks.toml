@@ -1,0 +1,21 @@
+# Copy of lsn-startx-context/.gitleaks.toml (ADR-0018); change it there first, through lsn-main.
+# gitleaks configuration shared by every repository of the workspace (ADR-0018).
+# Used by scripts/hooks/pre-commit-secrets.sh. It keeps all the default gitleaks
+# rules and adds the secrets specific to STARTX work on La Suite numérique.
+title = "lsn-startx-context secret scanning"
+
+[extend]
+useDefault = true
+
+# Quay.io robot account token (e.g. startx_lsn+github): 64 upper-case letters and digits.
+[[rules]]
+id = "quay-robot-token"
+description = "Quay.io robot account token"
+regex = '''(?:^|[^A-Za-z0-9])([A-Z0-9]{64})(?:[^A-Za-z0-9]|$)'''
+secretGroup = 1
+entropy = 3.5
+
+  # An upper-case hex string of that length is a digest, not a token.
+  [[rules.allowlists]]
+  regexTarget = "secret"
+  regexes = ['''^[A-F0-9]{64}$''']

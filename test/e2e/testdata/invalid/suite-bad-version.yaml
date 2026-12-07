@@ -1,0 +1,8 @@
+# expect: spec.version
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: Suite
+metadata: {name: invalid-version}
+spec:
+  platformRef: {name: prod}
+  version: v1.0.0
+  domain: acme.example.com
