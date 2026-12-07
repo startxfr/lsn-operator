@@ -1,7 +1,7 @@
 # WP-0001: Bootstrap the operator project
 
 - Status: in progress
-- Owner: –
+- Owner: Christophe Larue
 - Created: 2026-12-07 · Updated: 2026-12-07
 - Target: `v0.1` (2026-12-11): scaffold and API types; `v0.2` (2026-12-18): controllers, release pipeline, WP done (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
 - Related: [ADR-0002](../adr/ADR-0002-kubernetes-operator-in-go.md) to

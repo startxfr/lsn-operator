@@ -1,7 +1,7 @@
 # WP-0002: Chart engine and suite releases
 
 - Status: draft
-- Owner: –
+- Owner: Christophe Larue
 - Created: 2026-12-07 · Updated: 2026-12-07
 - Target: `v0.3` (2026-12-23): engine and Docs on kind; `v0.8` (2027-02-12): upgrade gate and pre-upgrade backup (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
 - Related: [ADR-0006](../adr/ADR-0006-charts-suite-releases-render-and-apply.md),

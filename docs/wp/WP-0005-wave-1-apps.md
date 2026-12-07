@@ -1,7 +1,7 @@
 # WP-0005: Wave 1 apps: Docs, Drive, Messages, FileScanner
 
 - Status: draft
-- Owner: –
+- Owner: Christophe Larue
 - Created: 2026-12-07 · Updated: 2026-12-07
 - Target: `v0.7` (2027-01-29): Docs, Drive, Messages, `Suite` composition; `v0.8` (2027-02-12): FileScanner, Messages inbound, NetworkPolicies (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
 - Related: [ADR-0004](../adr/ADR-0004-api-platform-suite-and-app-resources.md),
