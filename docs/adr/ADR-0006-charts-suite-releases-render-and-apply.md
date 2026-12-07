@@ -16,7 +16,19 @@ values contract (lsn-startx-context ADR-0012). We must decide:
 - how they are turned into cluster objects;
 - how upgrades happen.
 
-The upstream charts use plain Jobs annotated for Argo CD, not Helm hooks.
+The upstream charts run their one-off tasks as plain Jobs. Few of them declare an order
+(checked on 2026-12-07 on the Docs and Drive charts, same on upstream `main` and our `devel`):
+
+- The migrate, createsuperuser and yhub init-db Jobs only carry
+  `argocd.argoproj.io/sync-options: Replace=true,Force=true`. Nothing runs migrations before
+  the Deployments change.
+- Docs: the jwt-keys Job and its RBAC carry `argocd.argoproj.io/sync-wave: "-2"`.
+- Drive: the configure-wopi Job carries `argocd.argoproj.io/hook: PostSync`, a default in
+  values. The same default applies to the optional generic `backend.job` of both charts.
+- Both charts put a real Helm hook (`pre-install,pre-upgrade`, weight -5) on the image pull
+  Secret.
+
+A Job's pod template is immutable, so server-side apply cannot update a Job in place.
 
 ## Considered options
 
@@ -45,7 +57,8 @@ Chart source option 2 and consumption option 1.
   - images (for mirroring);
   - default values;
   - the value paths of the chart's components, used to apply placement
-    ([ADR-0010](ADR-0010-environments-and-workload-placement.md)).
+    ([ADR-0010](ADR-0010-environments-and-workload-placement.md));
+  - its Jobs and the phase of each one (`pre` or `post`), used to order the apply.
 - It also states the minimum operator version and the releases it upgrades from.
 - `Suite.spec.version` names a release. The customer decides when to upgrade.
 - An app's `spec.chart.version` can override the release. The app then reports
@@ -75,9 +88,25 @@ Chart source option 2 and consumption option 1.
 - The app status keeps an inventory of applied objects. Objects that a new render drops
   are pruned.
 - Owned kinds are watched, and drift is corrected.
-- Ordering follows the Argo CD annotations the charts already carry: hooks (`PreSync`,
-  `Sync`, `PostSync`) and `sync-wave`. A pre-sync Job (migrations) must succeed before
-  the Deployments change.
+- The suite release declares the order; the charts are not changed for it. Each render
+  is applied in three phases:
+  1. **pre**: objects with a Helm `pre-install`/`pre-upgrade` hook or an Argo CD `PreSync`
+     hook, objects in a negative `sync-wave`, then the Jobs that the release marks `pre`
+     (Docs: migrate, yhub init-db; Drive: migrate). Each pre Job must succeed.
+  2. **main**: every other object. The phase ends when the Deployments and StatefulSets
+     are available.
+  3. **post**: objects with a Helm `post-install`/`post-upgrade` hook or an Argo CD
+     `PostSync` hook, and the Jobs that the release marks `post` (createsuperuser,
+     Drive configure-wopi).
+
+  Within a phase, Helm hook weights and `sync-wave` values order the objects. A Job that
+  the release does not list and that has no annotation goes to **main**, and the app
+  reports it as a warning event.
+- Jobs are named after the render. When the rendered Job differs from the one in the
+  cluster, the operator deletes and recreates it, as the charts' `Replace=true,Force=true`
+  asks Argo CD to do. A finished Job whose render has not changed is not run again.
+- Helm hook delete policies and Argo CD hook deletion are not honoured. The inventory and
+  prune handle cleanup.
 
 **Upgrade.**
 
@@ -95,6 +124,11 @@ Chart source option 2 and consumption option 1.
   The test matrix stays bounded by the published releases.
 - Bad: we re-implement the parts of Helm and Argo CD we use (ordering, pruning). The
   e2e tests must cover them.
+- Good: ordering lives in the suite release, so the fork charts carry no ordering patch
+  and nothing has to be proposed upstream for it.
+- Bad: each release must list the Jobs of every chart. A chart that adds a Job needs
+  a release update, otherwise the Job runs in the main phase. Golden render tests flag
+  unlisted Jobs.
 - Bad: run-time OCI pulls need registry access or a mirror, and a release pipeline that
   publishes and signs the manifests.
 - Follow-up: [WP-0002](../wp/WP-0002-chart-engine-and-suite-releases.md). Chart
