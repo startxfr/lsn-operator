@@ -47,7 +47,7 @@ the community catalogs require, on the same layout as Kubebuilder.
 
 - **Go**: latest stable release at scaffold time, pinned in `go.mod` and CI.
   controller-runtime matches the Kubernetes version of OCP 4.22.
-- **Images** on `quay.io/startx-lsn`, the STARTX artifact organisation (lsn-startx-context [ADR-0015](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0015-startx-artifact-registry.md)):
+- **Images** on `quay.io/startx_lsn`, the STARTX artifact organisation (lsn-startx-context [ADR-0015](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0015-startx-artifact-registry.md)):
   `lsn-operator`, `lsn-operator-bundle`, `lsn-operator-catalog`. The base image is
   UBI 9 micro, which keeps a later Red Hat certification of the operator image open.
   Built for `amd64` and `arm64`.
@@ -62,6 +62,6 @@ the community catalogs require, on the same layout as Kubebuilder.
 - Good: standard layout that contributors and the community catalog reviewers know.
 - Good: no webhook means no certificate management and fewer OLM v1 constraints.
 - Bad: cross-field rules that CEL cannot express wait for a webhook in a later version.
-- Every repository description on `quay.io/startx-lsn` states that it is a STARTX
+- Every repository description on `quay.io/startx_lsn` states that it is a STARTX
   project built on La Suite numérique, not an official DINUM or ANCT one.
 - Follow-up: scaffold in [WP-0001](../wp/WP-0001-bootstrap-operator-project.md).

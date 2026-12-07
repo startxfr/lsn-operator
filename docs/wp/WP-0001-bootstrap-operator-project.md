@@ -22,7 +22,7 @@ conditions on kind, in CI.
   - API types for every wave 1 kind, with CEL validation and the `placement` type;
   - no-op controllers with conditions and finalizers;
   - Makefile, lint, unit and envtest tests, e2e on kind;
-  - CI and image build to `quay.io/startx-lsn`.
+  - CI and image build to `quay.io/startx_lsn`.
 - Out: real reconciliation (WP-0002 to WP-0005), bundle publication (WP-0006).
 
 ## Tasks
@@ -35,9 +35,12 @@ conditions on kind, in CI.
 - [x] ADR: platforms and exposure ([ADR-0008](../adr/ADR-0008-platforms-and-exposure.md)).
 - [x] ADR: distribution and capability roadmap ([ADR-0009](../adr/ADR-0009-olm-distribution-and-capability-roadmap.md)).
 - [x] ADR: environments and placement ([ADR-0010](../adr/ADR-0010-environments-and-workload-placement.md)).
-- [ ] By 2026-12-16, before `v0.2`: get a robot account on the `quay.io/startx-lsn` organisation for CI
-      (lsn-startx-context [ADR-0015](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0015-startx-artifact-registry.md)). Repository descriptions state that this is a STARTX
-      project built on La Suite numérique.
+- [ ] By 2026-12-16, before `v0.2` (user): robot account `startx_lsn+github` on the
+      `quay.io/startx_lsn` organisation (lsn-startx-context [ADR-0015](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0015-startx-artifact-registry.md)),
+      stored on `startxfr/lsn-operator` as variables `QUAY_USERNAME` and `QUAY_NAMESPACE`
+      (`startx_lsn`) and secret `QUAY_PASSWORD`. `startxfr` is a user account, so there are
+      no organisation secrets. Repository descriptions state that this is a STARTX project
+      built on La Suite numérique.
 - [ ] `v0.1`: `operator-sdk init --domain startx.fr --plugins go/v4`; create the APIs
       `lasuite/v1alpha1` `SuitePlatform` (cluster), `Suite`, `Docs`, `Drive`, `Messages`, `FileScanner`.
 - [ ] `v0.1`: types: shared `placement`, `components`, `chart` and `connections` structs; CEL immutability rules.

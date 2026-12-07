@@ -31,7 +31,7 @@ in `lsn-startx-context`.
   [startxfr/lsn-startx-context](https://github.com/startxfr/lsn-startx-context)
   ([ADR-0007](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0007-lsn-operator.md))
 
-Images, bundle, catalog and suite releases are published on `quay.io/startx-lsn`.
+Images, bundle, catalog and suite releases are published on `quay.io/startx_lsn`.
 This is a STARTX project built on La Suite numérique, not an official DINUM or ANCT one.
 
 ## License

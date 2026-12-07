@@ -50,7 +50,7 @@ Chart source option 2 and consumption option 1.
 **Suite releases.**
 
 - A suite release is a small manifest published as an OCI artifact
-  (default `oci://quay.io/startx-lsn/releases/suite:<version>`, calendar versioning such
+  (default `oci://quay.io/startx_lsn/releases/suite:<version>`, calendar versioning such
   as `2027.1.0`).
 - It lists, for each app:
   - chart repository (OCI or HTTP), version and digest;

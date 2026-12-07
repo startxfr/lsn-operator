@@ -33,7 +33,7 @@ Chosen option 1.
     `v1alpha1`;
   - the CSV lists the operator image in `relatedImages`. Operand images come from the
     suite releases, which provide an `oc-mirror` image set for disconnected installs.
-- **Catalog**: a file-based catalog in `catalog/`, image `quay.io/startx-lsn/lsn-operator-catalog`
+- **Catalog**: a file-based catalog in `catalog/`, image `quay.io/startx_lsn/lsn-operator-catalog`
   (lsn-startx-context [ADR-0015](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0015-startx-artifact-registry.md)).
   Channels: `alpha` for `0.x`, then `stable`. The operator uses semantic versioning,
   independent of the suite release versions.

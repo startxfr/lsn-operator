@@ -61,7 +61,7 @@ None.
 
 ## Notes
 
-- Fork charts are published as OCI artifacts on `oci://quay.io/startx-lsn/charts/<name>`
+- Fork charts are published as OCI artifacts on `oci://quay.io/startx_lsn/charts/<name>`
   and referenced by digest in the suite releases (lsn-startx-context ADR-0012 and
   [ADR-0015](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0015-startx-artifact-registry.md)).
 - Placement value paths for each chart: docs and drive expose `nodeSelector`,
