@@ -15,18 +15,28 @@ jobs:
       - name: Clone the code
         uses: actions/checkout@v4
 
+      # The kind versions (kind, node image) come from lsn-startx-context environments/kind.
+      - name: Clone lsn-startx-context
+        uses: actions/checkout@v4
+        with:
+          repository: startxfr/lsn-startx-context
+          ref: devel
+          path: lsn-startx-context
+
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
 
-      # Same kind and node image as lsn-startx-context environments/kind.
       - name: Install kind
         run: |
-          curl -sSfLo ./kind https://kind.sigs.k8s.io/dl/v0.29.0/kind-linux-amd64
+          version="$(yq -r .kind.version lsn-startx-context/environments/kind/versions.yaml)"
+          curl -sSfLo ./kind "https://kind.sigs.k8s.io/dl/${version}/kind-linux-amd64"
           chmod +x ./kind
           sudo mv ./kind /usr/local/bin/kind
           kind version
 
       - name: Run the e2e tests
-        run: make test-e2e KIND_CLUSTER=lsn-operator-e2e
+        run: >-
+          make test-e2e KIND_CLUSTER=lsn-operator-e2e
+          KIND_VERSIONS_FILE=lsn-startx-context/environments/kind/versions.yaml

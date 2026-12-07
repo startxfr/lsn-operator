@@ -116,14 +116,20 @@ test: manifests generate fmt vet setup-envtest ## Run tests.
 
 # e2e tests run on a kind cluster: KIND_CLUSTER (default "lsn", the shared cluster of
 # lsn-startx-context environments/kind), created with KIND_NODE_IMAGE if it does not exist.
-# They use a kubeconfig of their own (bin/e2e.kubeconfig), never the current kubectl
-# context. The cluster is kept; "make cleanup-test-e2e" removes it.
+# The node image is read from the versions file of that environment, so both use the same
+# pinned image. The tests use a kubeconfig of their own (bin/e2e.kubeconfig), never the
+# current kubectl context. The cluster is kept; "make cleanup-test-e2e" removes it.
 KIND_CLUSTER ?= lsn
-KIND_NODE_IMAGE ?= kindest/node:v1.33.1
+KIND_VERSIONS_FILE ?= ../lsn-startx-context/environments/kind/versions.yaml
+KIND_NODE_IMAGE ?= $(shell yq -r .cluster.nodeImage $(KIND_VERSIONS_FILE) 2>/dev/null)
 E2E_KUBECONFIG ?= $(LOCALBIN)/e2e.kubeconfig
 
 .PHONY: setup-test-e2e
 setup-test-e2e: $(LOCALBIN) ## Set up a Kind cluster for e2e tests if it does not exist
+	@test -n "$(KIND_NODE_IMAGE)" || { \
+		echo "KIND_NODE_IMAGE is empty: set it, or KIND_VERSIONS_FILE (needs yq)."; \
+		exit 1; \
+	}
 	@command -v $(KIND) >/dev/null 2>&1 || { \
 		echo "Kind is not installed. Please install Kind manually."; \
 		exit 1; \
