@@ -68,8 +68,10 @@ platform's placement.
 - Good: dev and prod are isolated in scheduling, identity, search and network exposure,
   with one operator.
 - Good: one placement setting at the platform level covers the usual case.
-- Bad: every placement field must be threaded through each component and each chart. The
-  Messages chart (lsn-startx-context WP-0006) must expose the same per-component fields.
+- Bad: every placement field must be threaded through each component and each chart.
+  Placement per component is part of the common chart values contract
+  (lsn-startx-context [ADR-0012](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0012-openshift-support-in-upstream-charts.md)),
+  so the Messages chart (lsn-startx-context WP-0006) exposes it too.
 - Bad: the shared operator is a single point of change for both environments.
 - Follow-up: the `placement` type and its inheritance in
   [WP-0001](../wp/WP-0001-bootstrap-operator-project.md); applying it to components in

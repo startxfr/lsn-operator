@@ -50,5 +50,5 @@ external, as connection Secrets. Missing providers are reported in the status.
 ## Upstream contribution
 
 Shared OpenSearch needs Messages to read its index name from a setting (today it is
-hard-coded to `messages` in `core/services/search/mapping.py`). That change belongs to a
-WP in lsn-startx-context (fork `lsn-messages`), before any upstream PR.
+hard-coded to `messages` in `core/services/search/mapping.py`). That change is tracked by
+lsn-startx-context [WP-0009](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0009-messages-configurable-search-index.md) (fork `lsn-messages`), before any upstream PR.
