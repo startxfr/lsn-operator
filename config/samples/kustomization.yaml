@@ -1,0 +1,9 @@
+## Append samples of your project ##
+resources:
+- lasuite_v1alpha1_suiteplatform.yaml
+- lasuite_v1alpha1_suite.yaml
+- lasuite_v1alpha1_docs.yaml
+- lasuite_v1alpha1_drive.yaml
+- lasuite_v1alpha1_messages.yaml
+- lasuite_v1alpha1_filescanner.yaml
+# +kubebuilder:scaffold:manifestskustomizesamples

@@ -1,0 +1,31 @@
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: Suite
+metadata:
+  labels:
+    app.kubernetes.io/name: lsn-operator
+    app.kubernetes.io/managed-by: kustomize
+  name: acme
+spec:
+  platformRef: {name: prod}
+  version: "2027.1.0"
+  domain: acme.example.com
+  identity:
+    mode: public-sector
+    proconnect:
+      environment: integration
+      clientSecretRef: {name: proconnect-client}
+  components:
+    - kind: objectStorage
+      managed: false
+      external:
+        endpoint: https://s3.example.com
+        credentialsSecretRef: {name: acme-s3}
+  apps:
+    docs: {enabled: true}
+    drive: {enabled: true}
+    messages:
+      enabled: true
+      mailDomains: [acme.fr]
+      relay: {host: smtp-relay.example.com, port: 587, secretRef: {name: relay}}
+    fileScanner: {enabled: true}
+  deletionPolicy: Retain

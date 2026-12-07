@@ -4,9 +4,9 @@ A Kubernetes operator, written in Go, that deploys
 [La Suite numérique](https://lasuite.numerique.gouv.fr) (Docs, Drive, Meet,
 People, Conversations, Messages…) and the services they share.
 
-Status: **design done, no code yet**. Read the
-[architecture overview](docs/architecture.md) first; the scaffold is
-[WP-0001](docs/wp/WP-0001-bootstrap-operator-project.md).
+Status: **v0.1, API only**. The `v1alpha1` types and their validation exist; the
+controllers do nothing yet. Read the [architecture overview](docs/architecture.md)
+first; the current work is [WP-0001](docs/wp/WP-0001-bootstrap-operator-project.md).
 
 In short: a cluster-scoped `SuitePlatform` (shared Keycloak and OpenSearch, provider
 defaults, placement) and one namespaced `Suite` per tenant, which creates one resource
@@ -21,6 +21,35 @@ suite: about ten charts must be installed by hand, in order, and wired to a
 shared OIDC provider, PostgreSQL, Redis and S3. See the
 [repository map](https://github.com/startxfr/lsn-startx-context/blob/main/docs/analysis/la-suite-numerique-map.md)
 in `lsn-startx-context`.
+
+## API
+
+Group `lasuite.startx.fr`, version `v1alpha1` (breaking changes are still allowed, see
+[ADR-0011](docs/adr/ADR-0011-api-versioning-and-conversion.md)):
+
+| Kind | Scope | Short name | Purpose |
+|---|---|---|---|
+| `SuitePlatform` | cluster | `lsp` | One environment: shared Keycloak and OpenSearch, component defaults, network, placement |
+| `Suite` | namespace | `ls` | One tenant: suite release, domain, identity, components, apps |
+| `Docs`, `Drive`, `Messages`, `FileScanner` | namespace | | One app, created by a `Suite` or on its own |
+
+Examples: [config/samples/](config/samples/).
+
+## Development
+
+Requirements: Go (version in `go.mod`), `kubectl`, and `kind` for the e2e tests.
+
+```sh
+make build          # generate code and CRDs, then build bin/manager
+make test           # unit tests and API validation tests (envtest)
+make lint           # golangci-lint
+make test-e2e       # install the CRDs on the kind cluster KIND_CLUSTER (default lsn)
+make install        # install the CRDs in the current kubectl context
+```
+
+The e2e tests use the shared kind cluster of
+[lsn-startx-context](https://github.com/startxfr/lsn-startx-context) (`environments/kind`)
+when it exists, or create one. They use their own kubeconfig, `bin/e2e.kubeconfig`.
 
 ## Decisions and work
 

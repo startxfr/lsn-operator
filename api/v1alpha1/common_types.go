@@ -1,0 +1,205 @@
+/*
+Copyright 2026 STARTX.
+
+SPDX-License-Identifier: MIT
+*/
+
+package v1alpha1
+
+import (
+	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// Condition types shared by every kind of the group (ADR-0004).
+const (
+	ConditionAvailable         = "Available"
+	ConditionProgressing       = "Progressing"
+	ConditionDegraded          = "Degraded"
+	ConditionProviderAvailable = "ProviderAvailable"
+	ConditionReleaseResolved   = "ReleaseResolved"
+	ConditionIdentityReady     = "IdentityReady"
+	ConditionSupported         = "Supported"
+)
+
+// Finalizer set on SuitePlatform and Suite objects.
+const Finalizer = "lasuite.startx.fr/finalizer"
+
+// Placement says where pods run (ADR-0010). It is inherited from the SuitePlatform, then
+// the Suite, then the app, then the app component. Each field a level sets replaces the
+// same field from the levels above it.
+type Placement struct {
+	// +optional
+	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
+	// +optional
+	// +listType=atomic
+	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
+	// +optional
+	Affinity *corev1.Affinity `json:"affinity,omitempty"`
+	// +optional
+	// +listType=atomic
+	TopologySpreadConstraints []corev1.TopologySpreadConstraint `json:"topologySpreadConstraints,omitempty"`
+	// +optional
+	PriorityClassName string `json:"priorityClassName,omitempty"`
+}
+
+// ComponentKind names an infrastructure component (ADR-0005).
+// +kubebuilder:validation:Enum=postgresql;valkey;opensearch;objectStorage
+type ComponentKind string
+
+const (
+	ComponentPostgreSQL    ComponentKind = "postgresql"
+	ComponentValkey        ComponentKind = "valkey"
+	ComponentOpenSearch    ComponentKind = "opensearch"
+	ComponentObjectStorage ComponentKind = "objectStorage"
+)
+
+// Component selects how an infrastructure component is provided. A SuitePlatform sets the
+// defaults, and a Suite overrides them per kind.
+// +kubebuilder:validation:XValidation:rule="self.managed || has(self.external)",message="external is required when managed is false"
+// +kubebuilder:validation:XValidation:rule="!self.managed || !has(self.external)",message="external is only allowed when managed is false"
+type Component struct {
+	Kind ComponentKind `json:"kind"`
+
+	// Managed components are created by the operator through their provider. Otherwise
+	// the customer provides the service and its connection settings in external.
+	// +kubebuilder:default=true
+	// +optional
+	Managed bool `json:"managed"`
+
+	// Provider of a managed component: cnpg (postgresql), builtin (valkey),
+	// opensearch-operator (opensearch), obc or auto (objectStorage).
+	// The operator checks that the provider's CRDs exist and reports ProviderAvailable.
+	// +optional
+	// +kubebuilder:validation:Enum=auto;cnpg;builtin;opensearch-operator;obc
+	Provider string `json:"provider,omitempty"`
+
+	// Dedicated asks for a component of its own instead of the shared one. Only
+	// meaningful for opensearch, which is shared per SuitePlatform by default.
+	// +optional
+	Dedicated bool `json:"dedicated,omitempty"`
+
+	// +optional
+	External *ExternalComponent `json:"external,omitempty"`
+}
+
+// ExternalComponent holds the non-secret settings of a component provided by the customer.
+type ExternalComponent struct {
+	// Endpoint, as a URL or host:port.
+	// +kubebuilder:validation:MinLength=1
+	Endpoint string `json:"endpoint"`
+
+	// Settings that are not secret, such as region, TLS mode or bucket names.
+	// +optional
+	Settings map[string]string `json:"settings,omitempty"`
+
+	// Secret in the same namespace as the object that refers to it, holding the credentials.
+	CredentialsSecretRef corev1.LocalObjectReference `json:"credentialsSecretRef"`
+}
+
+// ChartSource overrides the chart of an app. An app with an override reports
+// Supported=False, reason ChartOverride (ADR-0006).
+type ChartSource struct {
+	// Repository, oci:// or https://.
+	// +kubebuilder:validation:Pattern=`^(oci|https?)://.+`
+	Repository string `json:"repository"`
+	// +optional
+	Name string `json:"name,omitempty"`
+	// +kubebuilder:validation:MinLength=1
+	Version string `json:"version"`
+	// PlainHTTP allows an OCI registry without TLS, such as the kind local registry.
+	// +optional
+	PlainHTTP bool `json:"plainHTTP,omitempty"`
+}
+
+// AppComponent tunes one component of an app chart, such as backend or frontend.
+type AppComponent struct {
+	// +optional
+	Placement *Placement `json:"placement,omitempty"`
+}
+
+// AppConnections refers to the connection Secrets of an app (ADR-0004, ADR-0005). The Suite
+// writes them; an app resource used on its own refers to Secrets written by hand.
+type AppConnections struct {
+	// +optional
+	Database *corev1.LocalObjectReference `json:"database,omitempty"`
+	// +optional
+	Cache *corev1.LocalObjectReference `json:"cache,omitempty"`
+	// Durable Valkey, used by the Docs collaboration server (yhub).
+	// +optional
+	DurableCache *corev1.LocalObjectReference `json:"durableCache,omitempty"`
+	// +optional
+	ObjectStorage *corev1.LocalObjectReference `json:"objectStorage,omitempty"`
+	// +optional
+	Search *corev1.LocalObjectReference `json:"search,omitempty"`
+	// +optional
+	OIDC *corev1.LocalObjectReference `json:"oidc,omitempty"`
+	// URLs and keys of the other apps (Drive for Messages, FileScanner for Docs and Drive).
+	// +optional
+	Apps *corev1.LocalObjectReference `json:"apps,omitempty"`
+}
+
+// AppSettings are the fields shared by every app, in an app resource and in
+// Suite.spec.apps.<app>.
+type AppSettings struct {
+	// Hostname of the app. Defaults to <app>.<Suite.spec.domain>.
+	// +optional
+	Hostname string `json:"hostname,omitempty"`
+
+	// +optional
+	Chart *ChartSource `json:"chart,omitempty"`
+
+	// Values merged over the chart and release defaults. Keys owned by the operator win
+	// and the app reports Supported=False, reason ValuesConflict.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Values *apiextensionsv1.JSON `json:"values,omitempty"`
+
+	// +optional
+	Placement *Placement `json:"placement,omitempty"`
+
+	// Per chart component settings, keyed by the component name of the suite release.
+	// +optional
+	Components map[string]AppComponent `json:"components,omitempty"`
+}
+
+// AppSpec is the common spec of the app resources (Docs, Drive, Messages, FileScanner).
+type AppSpec struct {
+	AppSettings `json:",inline"`
+
+	// Suite release whose chart, images and defaults the app uses.
+	// +kubebuilder:validation:Pattern=`^[0-9]{4}\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`
+	Version string `json:"version"`
+
+	// +optional
+	Connections AppConnections `json:"connections,omitempty"`
+
+	// Render for OpenShift (Routes) or Kubernetes (Ingresses). Set by the Suite from the
+	// platform detection; always explicit (ADR-0008).
+	// +optional
+	OpenShift *bool `json:"openshift,omitempty"`
+}
+
+// AppStatus is the common status of the app resources.
+type AppStatus struct {
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+	// +optional
+	// +listType=map
+	// +listMapKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+	// +optional
+	URL string `json:"url,omitempty"`
+	// +optional
+	ChartVersion string `json:"chartVersion,omitempty"`
+}
+
+// DeletionPolicy says what happens to data when a Suite is deleted (ADR-0004).
+// +kubebuilder:validation:Enum=Retain;Delete
+type DeletionPolicy string
+
+const (
+	DeletionPolicyRetain DeletionPolicy = "Retain"
+	DeletionPolicyDelete DeletionPolicy = "Delete"
+)

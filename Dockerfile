@@ -1,0 +1,35 @@
+# Build the manager binary
+FROM docker.io/library/golang:1.24 AS builder
+ARG TARGETOS
+ARG TARGETARCH
+
+WORKDIR /workspace
+# Copy the Go Modules manifests and cache the dependencies before the sources
+COPY go.mod go.mod
+COPY go.sum go.sum
+RUN go mod download
+
+# Copy the go source
+COPY cmd/main.go cmd/main.go
+COPY api/ api/
+COPY internal/ internal/
+
+# GOARCH has no default, so the binary matches the platform of the build (buildx sets it).
+RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o manager cmd/main.go
+
+# UBI 9 micro keeps a later Red Hat certification of the operator image open (ADR-0003).
+FROM registry.access.redhat.com/ubi9/ubi-micro:9.6
+
+LABEL name="lsn-operator" \
+      vendor="STARTX" \
+      summary="Kubernetes operator for La Suite numérique" \
+      description="STARTX project built on La Suite numérique. Not an official DINUM or ANCT project." \
+      license="MIT" \
+      org.opencontainers.image.source="https://github.com/startxfr/lsn-operator"
+
+WORKDIR /
+COPY --from=builder /workspace/manager .
+COPY LICENSE /licenses/LICENSE
+USER 65532:65532
+
+ENTRYPOINT ["/manager"]

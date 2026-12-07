@@ -1,0 +1,15 @@
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: Docs
+metadata:
+  labels:
+    app.kubernetes.io/name: lsn-operator
+    app.kubernetes.io/managed-by: kustomize
+  name: docs
+spec:
+  version: "2027.1.0"
+  openshift: false
+  connections:
+    database: {name: docs-database}
+    oidc: {name: docs-oidc}
+    durableCache: {name: docs-durable-cache}
+    objectStorage: {name: docs-object-storage}

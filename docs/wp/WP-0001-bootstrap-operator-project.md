@@ -35,22 +35,24 @@ conditions on kind, in CI.
 - [x] ADR: platforms and exposure ([ADR-0008](../adr/ADR-0008-platforms-and-exposure.md)).
 - [x] ADR: distribution and capability roadmap ([ADR-0009](../adr/ADR-0009-olm-distribution-and-capability-roadmap.md)).
 - [x] ADR: environments and placement ([ADR-0010](../adr/ADR-0010-environments-and-workload-placement.md)).
-- [ ] By 2026-12-16, before `v0.2` (user): robot account `startx_lsn+github` on the
+- [x] By 2026-12-16, before `v0.2` (user): robot account `startx_lsn+github` on the
       `quay.io/startx_lsn` organisation (lsn-startx-context [ADR-0015](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0015-startx-artifact-registry.md)),
       stored on `startxfr/lsn-operator` as variables `QUAY_USERNAME` and `QUAY_NAMESPACE`
       (`startx_lsn`) and secret `QUAY_PASSWORD`. `startxfr` is a user account, so there are
       no organisation secrets. Repository descriptions state that this is a STARTX project
       built on La Suite numérique.
-- [ ] `v0.1`: `operator-sdk init --domain startx.fr --plugins go/v4`; create the APIs
+- [x] `v0.1`: `operator-sdk init --domain startx.fr --plugins go/v4`; create the APIs
       `lasuite/v1alpha1` `SuitePlatform` (cluster), `Suite`, `Docs`, `Drive`, `Messages`, `FileScanner`.
-- [ ] `v0.1`: types: shared `placement`, `components`, `chart` and `connections` structs; CEL immutability rules.
+- [x] `v0.1`: types: shared `placement`, `components`, `chart` and `connections` structs; CEL immutability rules.
 - [ ] `v0.2`: controllers: finalizer, `observedGeneration`, `Available`/`Progressing`/`Degraded`;
       platform detection (`internal/platform`).
-- [ ] `v0.1`: Makefile targets `lint test build e2e`; GitHub Actions for lint, unit and envtest tests.
-- [ ] `v0.1`: gitleaks job on every push and pull request, with the workspace rules
+- [x] `v0.1`: Makefile targets `lint test build e2e`; GitHub Actions for lint, unit and envtest tests.
+- [x] `v0.1`: gitleaks job on every push and pull request, with the workspace rules
       (lsn-startx-context ADR-0018 `.gitleaks.toml`, copied to the repository root).
 - [ ] `v0.1`: e2e on kind: install the CRDs, apply valid and invalid `SuitePlatform` and `Suite`
       objects, and check the CEL rules.
+      Written (`test/e2e/`); the same samples and invalid cases pass in envtest
+      (`internal/controller/samples_test.go`). The first kind run is the GitHub Actions job.
 - [ ] `v0.2`: multi-arch UBI 9 micro image, pushed by the release workflow (WP-0006).
 - [ ] `v0.2`: e2e on kind: install CRDs and manager, apply a `SuitePlatform` and a `Suite`, expect `Available`.
 
