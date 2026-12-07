@@ -1,7 +1,7 @@
 # WP-0006: OLM packaging and community publication
 
 - Status: draft
-- Owner: –
+- Owner: Christophe Larue
 - Created: 2026-12-07 · Updated: 2026-12-07
 - Target: `v0.2` (2026-12-18): bundle and catalog in every release; `v1.0.0-rc.1` (2027-02-26): `v1beta1`, `stable`; `v1.0.0` (2027-03-05) (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
 - Related: [ADR-0009](../adr/ADR-0009-olm-distribution-and-capability-roadmap.md),
