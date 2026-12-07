@@ -11,3 +11,11 @@ format. Copy [template.md](template.md), use the next free number, file name
 |---|---|---|---|
 | [ADR-0001](ADR-0001-record-architecture-decisions.md) | Record architecture decisions | accepted | 2026-12-07 |
 | [ADR-0002](ADR-0002-kubernetes-operator-in-go.md) | A Kubernetes operator written in Go | accepted | 2026-12-07 |
+| [ADR-0003](ADR-0003-scaffolding-and-repository-layout.md) | Scaffolding, API group and repository layout | accepted | 2026-12-07 |
+| [ADR-0004](ADR-0004-api-platform-suite-and-app-resources.md) | API: SuitePlatform, Suite and one resource per app | accepted | 2026-12-07 |
+| [ADR-0005](ADR-0005-infrastructure-components.md) | Infrastructure components: managed or external, per tenant | accepted | 2026-12-07 |
+| [ADR-0006](ADR-0006-charts-suite-releases-render-and-apply.md) | Charts: suite releases from OCI, rendered and server-side applied | accepted | 2026-12-07 |
+| [ADR-0007](ADR-0007-identity-keycloak-admin-api.md) | Identity: platform Keycloak, realms and clients through the Admin API | accepted | 2026-12-07 |
+| [ADR-0008](ADR-0008-platforms-and-exposure.md) | Supported platforms and exposure | accepted | 2026-12-07 |
+| [ADR-0009](ADR-0009-olm-distribution-and-capability-roadmap.md) | OLM distribution and capability roadmap | accepted | 2026-12-07 |
+| [ADR-0010](ADR-0010-environments-and-workload-placement.md) | Several environments on one cluster and workload placement | accepted | 2026-12-07 |

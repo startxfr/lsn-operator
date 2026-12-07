@@ -46,3 +46,7 @@ and recorded in following ADRs:
   upstream chart and configuration change.
 - Follow-up: the local kind environment of `lsn-startx-context`
   (WP-0001 there) is the first test target.
+- Resolved on 2026-12-07: the open points above are decided in
+  [ADR-0003](ADR-0003-scaffolding-and-repository-layout.md) to
+  [ADR-0010](ADR-0010-environments-and-workload-placement.md); overview in
+  [architecture](../architecture.md).

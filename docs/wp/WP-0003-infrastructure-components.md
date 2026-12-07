@@ -1,0 +1,54 @@
+# WP-0003: Infrastructure components
+
+- Status: draft
+- Owner: –
+- Created: 2026-12-07 · Updated: 2026-12-07
+- Related: [ADR-0005](../adr/ADR-0005-infrastructure-components.md),
+  [ADR-0010](../adr/ADR-0010-environments-and-workload-placement.md),
+  lsn-startx-context [ADR-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0010-infrastructure-providers.md)
+  and [WP-0003](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0003-openshift-platform-baseline.md)
+
+## Objective
+
+A `Suite` gets its PostgreSQL, Valkey, buckets and OpenSearch access, managed or
+external, as connection Secrets. Missing providers are reported in the status.
+
+## Scope
+
+- In:
+  - provider CRD detection and the `ProviderAvailable` condition;
+  - CNPG `Cluster` and `Database` per tenant, with optional `ScheduledBackup`;
+  - built-in Valkey (durable and cache);
+  - OBC buckets and the S3 Route/Ingress;
+  - bucket CORS;
+  - external S3;
+  - shared OpenSearch per platform with per-`Suite` prefix, user and role, and a
+    dedicated fallback;
+  - connection Secret layout;
+  - placement;
+  - `Retain`/`Delete` handling.
+- Out: Keycloak (WP-0004), apps (WP-0005).
+
+## Tasks
+
+- [ ] Define the connection Secret key layout for each component.
+- [ ] `internal/platform`: provider CRD discovery, cached, refreshed on CRD events.
+- [ ] PostgreSQL: CNPG cluster per `Suite`, one `Database` and role per app, external mode.
+- [ ] Valkey: StatefulSet, Service, password Secret, AOF and `noeviction` for the durable one.
+- [ ] S3: OBC per app; S3 exposure for browsers; CORS for the app origins; external mode.
+- [ ] OpenSearch: platform cluster; per-`Suite` `OpensearchUser`, `OpensearchRole`,
+      `OpensearchUserRoleBinding` limited to the prefix; `dedicated: true` fallback.
+- [ ] Apply the inherited placement to every component.
+- [ ] Deletion policy: remove owner references on `Retain`; delete on `Delete`.
+- [ ] e2e on kind (CNPG, Valkey, external S3, OpenSearch operator); manual run on the SNO lab.
+
+## Done criteria
+
+- On kind and on the SNO lab, a `Suite` reaches `InfrastructureReady` with managed
+  components. Removing the CNPG operator sets `ProviderAvailable=False`.
+
+## Upstream contribution
+
+Shared OpenSearch needs Messages to read its index name from a setting (today it is
+hard-coded to `messages` in `core/services/search/mapping.py`). That change belongs to a
+WP in lsn-startx-context (fork `lsn-messages`), before any upstream PR.

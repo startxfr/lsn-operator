@@ -1,0 +1,157 @@
+# Architecture overview
+
+How `lsn-operator` is structured. This page ties the decisions together; each
+choice and its alternatives are in the ADRs it links to.
+
+- Date: 2026-12-07. Status: design, no code yet.
+- Inputs: the OpenShift readiness analysis and ADR-0009 to ADR-0014 of
+  [lsn-startx-context](https://github.com/startxfr/lsn-startx-context/tree/main/docs).
+
+## In one paragraph
+
+A cluster-scoped **`SuitePlatform`** holds what its tenants share: the Keycloak
+instance, the OpenSearch cluster, the provider defaults, the network settings and the
+default node placement. A cluster can hold several platforms, for example `dev` and
+`prod` on different nodes. Each tenant is one namespaced **`Suite`**. A `Suite` gets
+its own PostgreSQL cluster, Valkey instances, buckets, OpenSearch index prefix and
+Keycloak realm. It then creates one
+child resource per enabled app (`Docs`, `Drive`, `Messages`, `FileScanner`…).
+Each app controller pulls the app's upstream chart (from the `lsn-*` forks) at the
+version set by the **suite release** named in `Suite.spec.version`. It renders the
+chart in-process and applies the result with server-side apply.
+
+```mermaid
+flowchart TB
+  subgraph cluster["Cluster scope"]
+    SP["SuitePlatform 'prod'<br/>Keycloak, OpenSearch, provider defaults,<br/>network, placement, release repository"]
+  end
+  subgraph pns["Namespace lasuite-prod"]
+    KC["Keycloak CR + its CNPG Cluster"]
+    OS["OpenSearchCluster<br/>one index prefix + user per Suite"]
+  end
+  subgraph tns["Namespace tenant-acme"]
+    S["Suite 'acme'<br/>version 2027.1.0"]
+    INFRA["CNPG Cluster · Valkey ×2 · buckets"]
+    SEC["Connection Secrets<br/>db, redis, s3, oidc"]
+    D["Docs"] & DR["Drive"] & M["Messages"] & F["FileScanner"]
+    OBJ["Rendered chart objects<br/>Deployments, Jobs, Routes…"]
+  end
+  SP --> KC & OS
+  S -- platformRef --> SP
+  S --> INFRA & SEC
+  S -- realm + clients via Admin API --> KC
+  S -- index prefix + user --> OS
+  S --> D & DR & M & F
+  D & DR & M & F -- render + SSA --> OBJ
+  D & DR & M & F -. read .-> SEC
+```
+
+## Responsibilities
+
+| Controller | Owns | Decided in |
+|---|---|---|
+| `SuitePlatform` | platform namespace, `Keycloak` CR and its database, the operator's Keycloak admin client, the shared OpenSearch, platform detection | [ADR-0004](adr/ADR-0004-api-platform-suite-and-app-resources.md), [ADR-0007](adr/ADR-0007-identity-keycloak-admin-api.md) |
+| `Suite` | suite release resolution, infrastructure components, connection Secrets, realm and clients, app child resources, upgrade ordering, deletion policy | [ADR-0004](adr/ADR-0004-api-platform-suite-and-app-resources.md), [ADR-0005](adr/ADR-0005-infrastructure-components.md), [ADR-0006](adr/ADR-0006-charts-suite-releases-render-and-apply.md) |
+| `Docs`, `Drive`, `Messages`, `FileScanner`, later others | the objects rendered from one chart, drift correction, pruning, app status | [ADR-0006](adr/ADR-0006-charts-suite-releases-render-and-apply.md), [ADR-0008](adr/ADR-0008-platforms-and-exposure.md) |
+
+The `Suite` controller turns everything an app needs into **connection Secrets**
+(database, Redis, S3, OIDC, cross-app URLs). App controllers only read those
+Secrets and render their chart. So an app resource can also be created on its own,
+pointing at Secrets written by hand: that is the "external" path for everything.
+
+## Example (target shape for v1alpha1)
+
+```yaml
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: SuitePlatform
+metadata:
+  name: prod
+spec:
+  namespace: lasuite-prod
+  platform: auto                      # auto | openshift | kubernetes
+  placement:                          # default for everything of this platform
+    nodeSelector:
+      node-role.kubernetes.io/lasuite-prod: ""
+    tolerations:
+      - {key: lasuite, operator: Equal, value: prod, effect: NoSchedule}
+  releases:
+    repository: oci://quay.io/lasuite/releases/suite
+  identity:
+    keycloak:
+      managed: true                   # false + external.url/adminSecretRef
+      hostname: auth.apps.example.com
+      instances: 1
+  components:                         # defaults for every Suite
+    - kind: postgresql
+      managed: true
+      provider: cnpg
+    - kind: valkey
+      managed: true
+    - kind: opensearch
+      managed: true
+      provider: opensearch-operator
+    - kind: objectStorage
+      managed: true
+      provider: auto                  # obc when the API exists, else must be external
+  network:
+    tls: {}                           # router default certificate, or a cert-manager issuer
+    loadBalancer:
+      annotations:
+        metallb.io/address-pool: public
+---
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: Suite
+metadata:
+  name: acme
+  namespace: tenant-acme
+spec:
+  platformRef: {name: prod}           # inherits the prod placement
+  version: "2027.1.0"                 # a suite release
+  domain: acme.example.com            # docs.acme.example.com, drive.…, mail.…
+  identity:
+    mode: public-sector               # or private
+    proconnect:
+      environment: integration        # integration | internet | rie
+      clientSecretRef: {name: proconnect-client}
+  components:
+    - kind: objectStorage
+      managed: false
+      external:
+        endpoint: https://s3.example.com
+        credentialsSecretRef: {name: acme-s3}
+  apps:
+    docs: {enabled: true}
+    drive: {enabled: true}
+    messages:
+      enabled: true
+      mailDomains: [acme.fr]
+      relay: {host: smtp-relay.example.com, port: 587, secretRef: {name: relay}}
+    fileScanner: {enabled: true}
+  deletionPolicy: Retain              # Retain | Delete
+```
+
+## Status model
+
+Every resource reports `observedGeneration` and the standard conditions
+`Available`, `Progressing` and `Degraded`, plus specific ones:
+
+- `ProviderAvailable=False` with reason `ProviderMissing`, naming the missing CRD
+  (for example `clusters.postgresql.cnpg.io`). Nothing is installed through OLM.
+- `ReleaseResolved` (the suite release exists and supports this operator version).
+- `IdentityReady` (realm and clients are reconciled).
+- `Supported=False` when a chart version override or a values conflict is in place.
+
+`Suite.status` also lists each app with its URL, chart version and readiness.
+
+## Decisions
+
+| ADR | Decision |
+|---|---|
+| [ADR-0003](adr/ADR-0003-scaffolding-and-repository-layout.md) | Operator SDK, group `lasuite.startx.fr`, repository layout, images on `quay.io/lasuite` |
+| [ADR-0004](adr/ADR-0004-api-platform-suite-and-app-resources.md) | `SuitePlatform` + `Suite` + one resource per app; conditions; deletion policy |
+| [ADR-0005](adr/ADR-0005-infrastructure-components.md) | Managed or external components; data services per tenant; provider detection |
+| [ADR-0006](adr/ADR-0006-charts-suite-releases-render-and-apply.md) | Suite releases pulled from OCI; charts rendered in-process and server-side applied; upgrades |
+| [ADR-0007](adr/ADR-0007-identity-keycloak-admin-api.md) | Platform Keycloak; one realm per Suite; clients and IdP through the Admin API |
+| [ADR-0008](adr/ADR-0008-platforms-and-exposure.md) | OpenShift and Kubernetes; Routes, Ingress, LoadBalancers, S3 exposure |
+| [ADR-0009](adr/ADR-0009-olm-distribution-and-capability-roadmap.md) | registry+v1 bundle without OLM dependencies; catalog; capability levels per wave |
+| [ADR-0010](adr/ADR-0010-environments-and-workload-placement.md) | Several environments on one cluster; node placement inherited platform → Suite → app → component |
