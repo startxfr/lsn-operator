@@ -60,9 +60,12 @@ of it is reconciled continuously through the Admin API.
 - [ ] Database, `cnpgClusterRef` mode: password Secret in the cluster namespace; role by
       JSON Patch (`test` on `resourceVersion`, append, index-checked removal) with
       `roleManagement: Operator`, or the role to declare in the status with `Customer`;
-      CNPG `Database`; credentials copied to the platform namespace; `deletionPolicy`
-      (`databaseReclaimPolicy`, role `ensure: absent`); `DatabaseRoleConflict` detection;
-      `DatabaseUnavailable`. RBAC and CSV text as in ADR-0014.
+      CNPG `Database`; credentials copied to the platform namespace; the role password
+      Secret labelled `cnpg.io/reload: "true"` and rotated with its copy from one value;
+      `deletionPolicy` (`databaseReclaimPolicy`; `ensure: absent` only once the `Database`
+      is gone, then an annotation on the cluster if the role stays pending);
+      `DatabaseRoleConflict` detected from the cluster spec, as `Degraded` with
+      `IdentityReady` still true; `DatabaseUnavailable`. RBAC and CSV text as in ADR-0014.
 - [ ] Database, external mode: JDBC URL with `sslMode` and the CA.
 - [ ] External Keycloak `realmManagement: None`: no Admin API call; realm and client
       Secrets from the Suite; `IdentityReady=True`, reason `ConnectionOnly`; refuse
@@ -74,7 +77,9 @@ of it is reconciled continuously through the Admin API.
       `Degraded`, reason `ProviderMissing`, naming the missing Subscription. The operator
       never installs RHBK, and never changes the OperatorGroup or the Subscription that
       the baseline put in an adopted namespace.
-- [ ] Bootstrap the `lsn-operator` client from the initial admin Secret; rotate its secret.
+- [ ] Bootstrap the `lsn-operator` client from the initial admin Secret through the Admin
+      API (RHBK writes `keycloak-initial-admin` itself; a `KeycloakRealmImport` cannot
+      import into `master`, checked on the SNO on 2026-12-08); rotate its secret.
 - [ ] Realm reconciler: managed settings, first-broker-login flow with "detect existing user".
 - [ ] Clients per enabled app; write the OIDC connection Secret in the tenant namespace.
 - [ ] `serviceaccount-messages` with realm-management roles and `kc-admin-api`.

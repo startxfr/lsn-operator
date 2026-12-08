@@ -37,7 +37,7 @@ kubectl get suite <name> -n <namespace> -o jsonpath='{range .status.conditions[?
 | SuitePlatform | `IdentityReady=True`, `Reconciled` | Keycloak and its database are ready. |
 | SuitePlatform | `IdentityReady=False`, `DatabaseUnavailable` | The Keycloak database, or the CNPG cluster it lives in, is missing or not ready. |
 | SuitePlatform | `IdentityReady=False`, `DatabaseRoleMissing` | Case 2 with `roleManagement: Customer`: declare the role given in the message. |
-| SuitePlatform | `IdentityReady=False`, `DatabaseRoleConflict` | Case 2: another tool keeps removing the Keycloak role from the CNPG cluster. |
+| SuitePlatform | `Degraded=True`, `DatabaseRoleConflict` | Case 2: another tool keeps removing the Keycloak role from the CNPG cluster spec. Keycloak keeps working, but its password rotation and deletion are no longer managed. |
 | Suite | `IdentityReady=True`, `Reconciled` | The operator manages the realm and its clients. |
 | Suite | `IdentityReady=True`, `ConnectionOnly` | Sign-in works; the operator does not manage the realm. The message lists what is unavailable. |
 | Suite | `IdentityReady=False`, `ClientsRequired` | Case 5: the Suite must list one client Secret per app. |
@@ -189,8 +189,9 @@ spec:
   or drops them with `Delete`.
 
 **Unavailable**: nothing. With `roleManagement: Operator`, a GitOps tool that applies its
-own `roles` list removes the Keycloak role on every sync: declare the role in that
-manifest, or switch to `Customer` (`DatabaseRoleConflict` tells you).
+own `roles` list removes the Keycloak role from the cluster spec on every sync. Keycloak
+keeps working, but CNPG stops managing its password and its deletion: declare the role in
+that manifest, or switch to `Customer` (`DatabaseRoleConflict` tells you).
 
 **Rights**: the operator may patch CNPG clusters and manage CNPG `Database` objects in
 every namespace. It only touches its own role entry and its own `Database`.

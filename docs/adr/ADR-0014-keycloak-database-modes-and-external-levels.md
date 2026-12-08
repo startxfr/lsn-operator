@@ -61,7 +61,9 @@ CEL enforces that exactly one mode applies.
    roleManagement}`. The cluster may be in any namespace, and `namespace` defaults to the
    platform namespace. The operator:
    - generates the role password Secret in the cluster namespace (CNPG reads
-     `passwordSecret` from there);
+     `passwordSecret` from there), with the label `cnpg.io/reload: "true"`: without it
+     CNPG does not pick up a changed password. A rotation writes one value to that
+     Secret and to the copy in the platform namespace;
    - declares the role in `spec.managed.roles`, as below;
    - creates a CNPG `Database` owned by that role, in the cluster namespace;
    - copies the credentials that Keycloak needs into the platform namespace;
@@ -78,16 +80,22 @@ CEL enforces that exactly one mode applies.
      manifest (reason `DatabaseRoleMissing` until it appears). This suits clusters owned
      by a GitOps tool.
 
-   With `Operator`, a tool that applies its own `roles` list removes the operator's role
-   on every sync. The operator puts it back. When the role disappears several times
-   within a short interval, it stops and reports `IdentityReady=False`, reason
-   `DatabaseRoleConflict`, which tells the customer to declare the role or switch to
-   `Customer`.
+   With `Operator`, a tool that applies its own `roles` list removes the operator's entry
+   on every sync. CNPG then keeps the role in PostgreSQL but stops managing it: Keycloak
+   keeps working, and only password changes and deletion stop. The operator detects it
+   from the cluster spec (its entry is missing), not from a failure. It puts the entry
+   back; when the entry disappears again within a short interval, it stops and reports
+   `Degraded=True`, reason `DatabaseRoleConflict`, while `IdentityReady` stays true. The
+   message says that password rotation and deletion are no longer managed, and asks the
+   customer to declare the role or switch to `Customer`.
 
    **Deletion** follows the platform `deletionPolicy`:
    - `Retain`: the `Database` keeps `databaseReclaimPolicy: retain` and the role stays.
-   - `Delete`: `databaseReclaimPolicy: delete`, then the role entry gets
-     `ensure: absent` before the operator removes it.
+   - `Delete`: `databaseReclaimPolicy: delete`, then the operator waits until the
+     `Database` object is gone before it sets `ensure: absent` on the role entry: CNPG
+     does not retry a failed `ensure: absent`, and the role of a database owner cannot be
+     dropped. If the role is still pending afterwards, the operator touches the cluster
+     (an annotation) to make CNPG reconcile again, then removes the entry.
 
    A missing or not ready cluster gives `IdentityReady=False`, reason
    `DatabaseUnavailable`.
@@ -159,9 +167,15 @@ CEL cannot see the platform, so the controller checks the rest:
 - Bad: three database modes and two external levels to test in `v0.5`.
 - Bad: cluster-wide `patch` on CNPG clusters. The JSON Patch only touches the operator's
   role entry, but OperatorHub reviewers will see the rule.
-- Bad: with the `Operator` mode, a GitOps-owned cluster fights the operator until the
-  customer declares the role. Detection turns the fight into a clear condition.
+- Bad: with the `Operator` mode, a GitOps-owned cluster removes the operator's entry until
+  the customer declares the role. Keycloak keeps working; detection turns the loss of
+  password rotation and deletion into a clear condition.
 - Breaking, allowed in `v1alpha1` (ADR-0011): `Suite.identity.external.clientSecretRefs`
   moves to `Suite.identity.clients`, and `external.adminSecretRef` becomes optional.
+- Checked by hand on the SNO lab on 2026-12-08 (CNPG 1.30.2, RHBK 26.6.9, lsn-startx-context
+  WP-0007): the atomic `roles` list, the guarded JSON Patch (a stale `resourceVersion`
+  is refused with 422), a role-owned `Database` without superuser, the deletion order,
+  the `cnpg.io/reload` label and the behaviour of a rewritten `roles` list. Not yet: the
+  external PostgreSQL mode, a real GitOps re-apply and the Barman backups.
 - Follow-up: the API, samples and user guide in `v0.3`; the controller in `v0.5`
   ([WP-0004](../wp/WP-0004-identity.md)).

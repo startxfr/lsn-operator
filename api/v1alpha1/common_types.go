@@ -46,7 +46,9 @@ const (
 	// ReasonDatabaseUnavailable: the Keycloak database is missing or not ready.
 	ReasonDatabaseUnavailable = "DatabaseUnavailable"
 	// ReasonDatabaseRoleConflict: another manager of the CNPG cluster keeps removing the
-	// Keycloak role; declare it in that manifest, or use roleManagement Customer.
+	// Keycloak role from the cluster spec. Keycloak keeps working, but CNPG no longer
+	// manages its password or its deletion; declare the role in that manifest, or use
+	// roleManagement Customer.
 	ReasonDatabaseRoleConflict = "DatabaseRoleConflict"
 	// ReasonDatabaseRoleMissing: with roleManagement Customer, the Keycloak role is not
 	// declared in the CNPG cluster yet. The message gives the role to declare.
