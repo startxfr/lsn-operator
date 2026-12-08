@@ -1,11 +1,12 @@
 # WP-0002: Chart engine and suite releases
 
-- Status: draft
+- Status: in progress
 - Owner: Christophe Larue
-- Created: 2026-12-07 · Updated: 2026-12-07
+- Created: 2026-12-07 · Updated: 2026-12-08
 - Target: `v0.3` (2026-12-23): engine and Docs on kind; `v0.8` (2027-02-12): upgrade gate and pre-upgrade backup (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
 - Related: [ADR-0006](../adr/ADR-0006-charts-suite-releases-render-and-apply.md),
   [ADR-0010](../adr/ADR-0010-environments-and-workload-placement.md),
+  [ADR-0013](../adr/ADR-0013-chart-engine-implementation.md),
   lsn-startx-context [ADR-0012](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0012-openshift-support-in-upstream-charts.md)
 
 ## Objective
@@ -27,6 +28,39 @@ the `lsn-docs` fork deploys on kind this way.
 - Out: infrastructure (WP-0003), identity (WP-0004), the other apps (WP-0005).
 
 ## Tasks
+
+`v0.3` plan (decided 2026-12-08, [ADR-0013](../adr/ADR-0013-chart-engine-implementation.md)):
+
+- [ ] `v0.3`, step 1: record the decisions (this WP, ADR-0013).
+- [ ] `v0.3`, step 2: update the base: Go 1.26, `k8s.io/*` 0.37, controller-runtime 0.25,
+      controller-gen, envtest and golangci-lint to match. CI green before any engine code.
+- [ ] `v0.3`, step 3: optional `release: {repository, plainHTTP}` on the app spec, and
+      `status.inventory`. Release manifest schema and `releases/2027.1.0-alpha.1.yaml`
+      (Docs only), published by a workflow to
+      `oci://quay.io/startx_lsn/releases/suite`. oras-go fetch with digest check; Helm 4
+      SDK chart pull from OCI, cached by digest.
+- [ ] `v0.3`, step 4: render with `.Capabilities` from discovery; values merged in the
+      ADR-0006 order with `ValuesConflict`; placement injection; `UnsupportedKind`; golden
+      tests.
+- [ ] `v0.3`, step 5: Docs controller: pre, main and post phases, Job waits and
+      recreation, server-side apply with field manager `lsn-operator`, the
+      `lasuite.startx.fr/app` label, inventory, prune, watches on the owned kinds for drift,
+      conditions `ReleaseResolved`, `Supported`, `Available`, `Progressing`, `Degraded`.
+      RBAC: the allowlisted kinds, Role and RoleBinding included, plus the rules those
+      Roles grant; the CSV documents them.
+- [ ] `v0.3`, step 6: kind e2e: PostgreSQL, Redis and MinIO from test manifests, connection
+      Secrets written by hand, Docs from the Quay chart and release; the `pre` migrate Job
+      succeeds, Deployments become `Available`, and a manual Deployment edit is reverted.
+- [ ] `v0.3`, step 7: `v0.3.0-rc.1`, then `v0.3.0`; OLM upgrade `v0.2.0` → `v0.3.0` on the
+      SNO lab (Docs is not deployed there).
+- [ ] By about 2026-12-16 (outside this repository): the Docs chart from `lsn-docs`
+      `devel` published as `oci://quay.io/startx_lsn/charts/docs` (lsn-startx-context
+      ADR-0015, asked to lsn-main on 2026-12-08); a public Quay repository for the suite
+      releases with Write for `startx_lsn+github` (user). Check first that Quay accepts the
+      nested names `releases/suite` and `charts/docs`; otherwise agree on flat names with
+      lsn-main.
+
+Tasks from the initial plan:
 
 - [ ] Write the suite release manifest schema (versioned) and an example `2027.1.0-alpha.1`.
 - [ ] Publish and fetch releases as OCI artifacts (oras-go); verify digests. Signing

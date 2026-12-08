@@ -157,3 +157,4 @@ Every resource reports `observedGeneration` and the standard conditions
 | [ADR-0010](adr/ADR-0010-environments-and-workload-placement.md) | Several environments on one cluster; node placement inherited platform → Suite → app → component |
 | [ADR-0011](adr/ADR-0011-api-versioning-and-conversion.md) | `v1alpha1` to `v1beta1` with the same schema, storage migration at start-up, no conversion webhook |
 | [ADR-0012](adr/ADR-0012-lighter-placement-below-suite.md) | Full placement on `SuitePlatform` and `Suite`; `nodeSelector`, `tolerations` and `priorityClassName` only on apps and components, to keep the CRDs small |
+| [ADR-0013](adr/ADR-0013-chart-engine-implementation.md) | Chart engine for v0.3: Go 1.26, k8s 0.37, Helm 4 SDK; optional `spec.release` on apps; chart and test release from Quay; Role and RoleBinding applied; `status.inventory`; rc first |
