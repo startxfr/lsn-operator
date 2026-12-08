@@ -1,0 +1,11 @@
+# expect: database is only allowed when managed is true
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: SuitePlatform
+metadata: {name: invalid-ext-kc-db}
+spec:
+  namespace: lasuite-invalid-ext-kc-db
+  identity:
+    keycloak:
+      managed: false
+      external: {url: https://sso.example.com, adminSecretRef: {name: keycloak-admin}}
+      database: {managed: true}

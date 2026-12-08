@@ -1,0 +1,15 @@
+# expect: caSecretRef is required with sslMode verify-ca or verify-full
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: SuitePlatform
+metadata: {name: invalid-db-verify}
+spec:
+  namespace: lasuite-invalid-db-verify
+  identity:
+    keycloak:
+      hostname: auth.apps.example.com
+      database:
+        managed: false
+        external:
+          host: db.example.com
+          database: keycloak
+          credentialsSecretRef: {name: keycloak-db}

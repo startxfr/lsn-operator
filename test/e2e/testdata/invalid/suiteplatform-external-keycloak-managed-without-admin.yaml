@@ -1,0 +1,10 @@
+# expect: adminSecretRef is required when realmManagement is Managed
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: SuitePlatform
+metadata: {name: invalid-ext-kc-no-admin}
+spec:
+  namespace: lasuite-invalid-ext-kc-no-admin
+  identity:
+    keycloak:
+      managed: false
+      external: {url: https://sso.example.com}

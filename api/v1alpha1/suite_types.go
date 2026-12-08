@@ -62,15 +62,23 @@ const (
 	IdentityPrivate      IdentityMode = "private"
 )
 
-// SuiteIdentity configures the realm of a Suite.
-// +kubebuilder:validation:XValidation:rule="self.mode != 'public-sector' || has(self.proconnect)",message="proconnect is required in public-sector mode"
+// SuiteIdentity configures the realm of a Suite. With the platform Keycloak managed by
+// the operator, the operator creates the realm, one client per app and their Secrets.
+// When the Suite supplies clients, it connects to a realm or an OIDC provider that the
+// customer manages: the platform Keycloak with realmManagement None, or the provider in
+// external.
+// +kubebuilder:validation:XValidation:rule="self.mode != 'public-sector' || has(self.proconnect) || has(self.clients)",message="public-sector mode needs proconnect, or clients when the customer configures ProConnect in its own realm or provider"
+// +kubebuilder:validation:XValidation:rule="!has(self.proconnect) || !has(self.clients)",message="proconnect and clients are exclusive: with clients supplied, configure ProConnect in your own realm or provider"
+// +kubebuilder:validation:XValidation:rule="!has(self.external) || has(self.clients)",message="clients is required with an external OIDC provider"
+// +kubebuilder:validation:XValidation:rule="!has(self.clients) || has(self.external) || has(self.realm)",message="realm is required when clients are supplied for the platform Keycloak"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.realm) || (has(self.realm) && self.realm == oldSelf.realm)",message="realm is immutable once set"
 type SuiteIdentity struct {
 	// +kubebuilder:default=private
 	// +optional
 	Mode IdentityMode `json:"mode,omitempty"`
 
-	// Realm name. Defaults to <namespace>-<name>. Immutable once set.
+	// Realm name. Defaults to <namespace>-<name>. Immutable once set. Required when the
+	// Suite supplies clients for the platform Keycloak: it names an existing realm.
 	// +optional
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	Realm string `json:"realm,omitempty"`
@@ -78,10 +86,27 @@ type SuiteIdentity struct {
 	// +optional
 	ProConnect *ProConnectSpec `json:"proconnect,omitempty"`
 
-	// An OIDC provider other than the platform Keycloak. The Suite then supplies one
-	// client Secret per app, and the realm features are unavailable.
+	// Client Secrets of the apps, created by the customer in the Suite namespace. Required
+	// with an external OIDC provider, and with a platform Keycloak whose realmManagement
+	// is None; refused otherwise, since the operator then creates the clients.
+	// +optional
+	Clients *SuiteClients `json:"clients,omitempty"`
+
+	// An OIDC provider other than Keycloak. The Suite supplies its clients, and the realm
+	// features are unavailable.
 	// +optional
 	External *ExternalOIDC `json:"external,omitempty"`
+}
+
+// SuiteClients names one Secret per app, with the keys clientId and clientSecret. Each
+// enabled app that signs users in needs its Secret.
+type SuiteClients struct {
+	// +optional
+	Docs *corev1.LocalObjectReference `json:"docs,omitempty"`
+	// +optional
+	Drive *corev1.LocalObjectReference `json:"drive,omitempty"`
+	// +optional
+	Messages *corev1.LocalObjectReference `json:"messages,omitempty"`
 }
 
 // ProConnectEnvironment selects the ProConnect endpoints.
@@ -99,12 +124,10 @@ type ProConnectSpec struct {
 	ClientSecretRef corev1.LocalObjectReference `json:"clientSecretRef"`
 }
 
-// ExternalOIDC is an OIDC provider run by the customer.
+// ExternalOIDC is an OIDC provider other than Keycloak, run by the customer.
 type ExternalOIDC struct {
 	// +kubebuilder:validation:Pattern=`^https://.+`
 	IssuerURL string `json:"issuerURL"`
-	// One Secret per app with clientId and clientSecret, keyed by app name.
-	ClientSecretRefs map[string]corev1.LocalObjectReference `json:"clientSecretRefs"`
 }
 
 // SuiteApps lists the apps of a Suite. Wave 1: Docs, Drive, Messages, FileScanner.

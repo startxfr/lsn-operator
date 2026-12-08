@@ -813,38 +813,77 @@ spec:
                 pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?\.)+[a-z]{2,}$
                 type: string
               identity:
-                description: SuiteIdentity configures the realm of a Suite.
+                description: |-
+                  SuiteIdentity configures the realm of a Suite. With the platform Keycloak managed by
+                  the operator, the operator creates the realm, one client per app and their Secrets.
+                  When the Suite supplies clients, it connects to a realm or an OIDC provider that the
+                  customer manages: the platform Keycloak with realmManagement None, or the provider in
+                  external.
                 properties:
+                  clients:
+                    description: |-
+                      Client Secrets of the apps, created by the customer in the Suite namespace. Required
+                      with an external OIDC provider, and with a platform Keycloak whose realmManagement
+                      is None; refused otherwise, since the operator then creates the clients.
+                    properties:
+                      docs:
+                        description: |-
+                          LocalObjectReference contains enough information to let you locate the
+                          referenced object inside the same namespace.
+                        properties:
+                          name:
+                            default: ""
+                            description: |-
+                              Name of the referent.
+                              This field is effectively required, but due to backwards compatibility is
+                              allowed to be empty. Instances of this type with an empty value here are
+                              almost certainly wrong.
+                              More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                            type: string
+                        type: object
+                        x-kubernetes-map-type: atomic
+                      drive:
+                        description: |-
+                          LocalObjectReference contains enough information to let you locate the
+                          referenced object inside the same namespace.
+                        properties:
+                          name:
+                            default: ""
+                            description: |-
+                              Name of the referent.
+                              This field is effectively required, but due to backwards compatibility is
+                              allowed to be empty. Instances of this type with an empty value here are
+                              almost certainly wrong.
+                              More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                            type: string
+                        type: object
+                        x-kubernetes-map-type: atomic
+                      messages:
+                        description: |-
+                          LocalObjectReference contains enough information to let you locate the
+                          referenced object inside the same namespace.
+                        properties:
+                          name:
+                            default: ""
+                            description: |-
+                              Name of the referent.
+                              This field is effectively required, but due to backwards compatibility is
+                              allowed to be empty. Instances of this type with an empty value here are
+                              almost certainly wrong.
+                              More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                            type: string
+                        type: object
+                        x-kubernetes-map-type: atomic
+                    type: object
                   external:
                     description: |-
-                      An OIDC provider other than the platform Keycloak. The Suite then supplies one
-                      client Secret per app, and the realm features are unavailable.
+                      An OIDC provider other than Keycloak. The Suite supplies its clients, and the realm
+                      features are unavailable.
                     properties:
-                      clientSecretRefs:
-                        additionalProperties:
-                          description: |-
-                            LocalObjectReference contains enough information to let you locate the
-                            referenced object inside the same namespace.
-                          properties:
-                            name:
-                              default: ""
-                              description: |-
-                                Name of the referent.
-                                This field is effectively required, but due to backwards compatibility is
-                                allowed to be empty. Instances of this type with an empty value here are
-                                almost certainly wrong.
-                                More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
-                              type: string
-                          type: object
-                          x-kubernetes-map-type: atomic
-                        description: One Secret per app with clientId and clientSecret,
-                          keyed by app name.
-                        type: object
                       issuerURL:
                         pattern: ^https://.+
                         type: string
                     required:
-                    - clientSecretRefs
                     - issuerURL
                     type: object
                   mode:
@@ -887,14 +926,24 @@ spec:
                     - clientSecretRef
                     type: object
                   realm:
-                    description: Realm name. Defaults to <namespace>-<name>. Immutable
-                      once set.
+                    description: |-
+                      Realm name. Defaults to <namespace>-<name>. Immutable once set. Required when the
+                      Suite supplies clients for the platform Keycloak: it names an existing realm.
                     pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                     type: string
                 type: object
                 x-kubernetes-validations:
-                - message: proconnect is required in public-sector mode
-                  rule: self.mode != 'public-sector' || has(self.proconnect)
+                - message: public-sector mode needs proconnect, or clients when the
+                    customer configures ProConnect in its own realm or provider
+                  rule: self.mode != 'public-sector' || has(self.proconnect) || has(self.clients)
+                - message: 'proconnect and clients are exclusive: with clients supplied,
+                    configure ProConnect in your own realm or provider'
+                  rule: '!has(self.proconnect) || !has(self.clients)'
+                - message: clients is required with an external OIDC provider
+                  rule: '!has(self.external) || has(self.clients)'
+                - message: realm is required when clients are supplied for the platform
+                    Keycloak
+                  rule: '!has(self.clients) || has(self.external) || has(self.realm)'
                 - message: realm is immutable once set
                   rule: '!has(oldSelf.realm) || (has(self.realm) && self.realm ==
                     oldSelf.realm)'

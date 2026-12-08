@@ -1,4 +1,4 @@
-# expect: proconnect is required in public-sector mode
+# expect: public-sector mode needs proconnect
 apiVersion: lasuite.startx.fr/v1alpha1
 kind: Suite
 metadata: {name: invalid-proconnect}

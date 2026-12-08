@@ -1,0 +1,10 @@
+# expect: clients is required with an external OIDC provider
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: Suite
+metadata: {name: invalid-oidc-no-clients}
+spec:
+  platformRef: {name: prod}
+  version: "2027.1.0"
+  domain: acme.example.com
+  identity:
+    external: {issuerURL: https://login.example.com}

@@ -146,6 +146,185 @@ spec:
                   keycloak:
                     description: KeycloakSpec is a managed or an external Keycloak.
                     properties:
+                      database:
+                        description: |-
+                          Database of the managed Keycloak. Defaults to a CNPG cluster that the operator
+                          creates in the platform namespace.
+                        properties:
+                          backup:
+                            description: Backups of a managed database to S3-compatible
+                              object storage.
+                            properties:
+                              credentialsSecretRef:
+                                description: |-
+                                  Secret in the platform namespace with the keys AWS_ACCESS_KEY_ID and
+                                  AWS_SECRET_ACCESS_KEY.
+                                properties:
+                                  name:
+                                    default: ""
+                                    description: |-
+                                      Name of the referent.
+                                      This field is effectively required, but due to backwards compatibility is
+                                      allowed to be empty. Instances of this type with an empty value here are
+                                      almost certainly wrong.
+                                      More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                                    type: string
+                                type: object
+                                x-kubernetes-map-type: atomic
+                              destinationPath:
+                                description: Destination, such as s3://bucket/path.
+                                pattern: ^s3://.+
+                                type: string
+                              endpointURL:
+                                description: Endpoint of an S3-compatible service
+                                  other than AWS.
+                                pattern: ^https?://.+
+                                type: string
+                              retentionPolicy:
+                                description: How long backups are kept, such as 30d.
+                                  Defaults to 30d.
+                                pattern: ^[1-9][0-9]*[dwm]$
+                                type: string
+                            required:
+                            - credentialsSecretRef
+                            - destinationPath
+                            type: object
+                          cnpgClusterRef:
+                            description: |-
+                              Existing CNPG cluster, in any namespace, that receives a role and a database for
+                              Keycloak. No superuser is used.
+                            properties:
+                              name:
+                                minLength: 1
+                                type: string
+                              namespace:
+                                description: Namespace of the cluster. Defaults to
+                                  the platform namespace.
+                                type: string
+                              roleManagement:
+                                default: Operator
+                                description: |-
+                                  Who declares the Keycloak role in the cluster spec.managed.roles. With Operator, the
+                                  operator adds only its own role and removes only that role. With Customer, the
+                                  SuitePlatform status gives the role to declare, and the operator waits for it.
+                                enum:
+                                - Operator
+                                - Customer
+                                type: string
+                            required:
+                            - name
+                            type: object
+                          external:
+                            description: Any PostgreSQL server, with a database and
+                              credentials created by the customer.
+                            properties:
+                              caSecretRef:
+                                description: |-
+                                  Secret in the platform namespace with the key ca.crt: the CA that signed the server
+                                  certificate.
+                                properties:
+                                  name:
+                                    default: ""
+                                    description: |-
+                                      Name of the referent.
+                                      This field is effectively required, but due to backwards compatibility is
+                                      allowed to be empty. Instances of this type with an empty value here are
+                                      almost certainly wrong.
+                                      More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                                    type: string
+                                type: object
+                                x-kubernetes-map-type: atomic
+                              credentialsSecretRef:
+                                description: Secret in the platform namespace with
+                                  the keys username and password.
+                                properties:
+                                  name:
+                                    default: ""
+                                    description: |-
+                                      Name of the referent.
+                                      This field is effectively required, but due to backwards compatibility is
+                                      allowed to be empty. Instances of this type with an empty value here are
+                                      almost certainly wrong.
+                                      More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                                    type: string
+                                type: object
+                                x-kubernetes-map-type: atomic
+                              database:
+                                minLength: 1
+                                type: string
+                              host:
+                                minLength: 1
+                                type: string
+                              port:
+                                default: 5432
+                                format: int32
+                                maximum: 65535
+                                minimum: 1
+                                type: integer
+                              sslMode:
+                                default: verify-full
+                                description: PostgreSQLSSLMode is the libpq sslmode
+                                  of a connection.
+                                enum:
+                                - disable
+                                - require
+                                - verify-ca
+                                - verify-full
+                                type: string
+                            required:
+                            - credentialsSecretRef
+                            - database
+                            - host
+                            type: object
+                            x-kubernetes-validations:
+                            - message: caSecretRef is required with sslMode verify-ca
+                                or verify-full
+                              rule: '!(self.sslMode in [''verify-ca'', ''verify-full''])
+                                || has(self.caSecretRef)'
+                          instances:
+                            description: PostgreSQL instances of a managed database.
+                              Defaults to 1.
+                            format: int32
+                            minimum: 1
+                            type: integer
+                          managed:
+                            default: true
+                            description: |-
+                              Managed databases are CNPG clusters that the operator creates in the platform
+                              namespace and deletes with the SuitePlatform.
+                            type: boolean
+                          provider:
+                            description: Provider of a managed database. Defaults
+                              to cnpg, the only provider.
+                            enum:
+                            - cnpg
+                            type: string
+                          storage:
+                            description: Storage of each instance of a managed database.
+                            properties:
+                              size:
+                                anyOf:
+                                - type: integer
+                                - type: string
+                                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                x-kubernetes-int-or-string: true
+                              storageClassName:
+                                description: Storage class. Empty means the cluster
+                                  default.
+                                type: string
+                            type: object
+                        type: object
+                        x-kubernetes-validations:
+                        - message: cnpgClusterRef and external are only allowed when
+                            managed is false
+                          rule: '!self.managed || (!has(self.cnpgClusterRef) && !has(self.external))'
+                        - message: exactly one of cnpgClusterRef or external is required
+                            when managed is false
+                          rule: self.managed || (has(self.cnpgClusterRef) != has(self.external))
+                        - message: provider, instances, storage and backup only apply
+                            when managed is true
+                          rule: self.managed || (!has(self.provider) && !has(self.instances)
+                            && !has(self.storage) && !has(self.backup))
                       external:
                         description: ExternalKeycloak is a Keycloak that the customer
                           runs.
@@ -153,7 +332,7 @@ spec:
                           adminSecretRef:
                             description: |-
                               Secret in the platform namespace with the admin credentials used to bootstrap the
-                              lsn-operator client.
+                              lsn-operator client. Required with realmManagement Managed.
                             properties:
                               name:
                                 default: ""
@@ -166,13 +345,46 @@ spec:
                                 type: string
                             type: object
                             x-kubernetes-map-type: atomic
+                          caSecretRef:
+                            description: |-
+                              Secret in the platform namespace with the key ca.crt, for a Keycloak whose
+                              certificate is signed by a private CA.
+                            properties:
+                              name:
+                                default: ""
+                                description: |-
+                                  Name of the referent.
+                                  This field is effectively required, but due to backwards compatibility is
+                                  allowed to be empty. Instances of this type with an empty value here are
+                                  almost certainly wrong.
+                                  More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                                type: string
+                            type: object
+                            x-kubernetes-map-type: atomic
+                          realmManagement:
+                            default: Managed
+                            description: |-
+                              With Managed, the operator manages the realms of the Suites through the Admin API.
+                              With None, it only connects the apps: each Suite supplies its realm and client
+                              Secrets, and ProConnect brokering, the Messages identity sync and the repair of
+                              deleted clients are unavailable.
+                            enum:
+                            - Managed
+                            - None
+                            type: string
                           url:
                             pattern: ^https?://.+
                             type: string
                         required:
-                        - adminSecretRef
                         - url
                         type: object
+                        x-kubernetes-validations:
+                        - message: adminSecretRef is required when realmManagement
+                            is Managed
+                          rule: self.realmManagement == 'None' || has(self.adminSecretRef)
+                        - message: adminSecretRef is not allowed when realmManagement
+                            is None
+                          rule: self.realmManagement != 'None' || !has(self.adminSecretRef)
                       hostname:
                         type: string
                       instances:
@@ -187,8 +399,12 @@ spec:
                     x-kubernetes-validations:
                     - message: external is required when managed is false
                       rule: self.managed || has(self.external)
+                    - message: external is only allowed when managed is false
+                      rule: '!self.managed || !has(self.external)'
                     - message: hostname is required when managed is true
                       rule: '!self.managed || has(self.hostname)'
+                    - message: database is only allowed when managed is true
+                      rule: self.managed || !has(self.database)
                 type: object
               namespace:
                 description: Namespace of the shared services (Keycloak, shared OpenSearch).

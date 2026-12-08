@@ -1,0 +1,14 @@
+# expect: proconnect and clients are exclusive
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: Suite
+metadata: {name: invalid-proconnect-clients}
+spec:
+  platformRef: {name: prod}
+  version: "2027.1.0"
+  domain: acme.example.com
+  identity:
+    mode: public-sector
+    realm: acme
+    proconnect: {clientSecretRef: {name: proconnect-client}}
+    clients:
+      docs: {name: acme-docs-oidc}

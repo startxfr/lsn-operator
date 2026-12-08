@@ -1,0 +1,13 @@
+# expect: provider, instances, storage and backup only apply when managed is true
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: SuitePlatform
+metadata: {name: invalid-db-storage}
+spec:
+  namespace: lasuite-invalid-db-storage
+  identity:
+    keycloak:
+      hostname: auth.apps.example.com
+      database:
+        managed: false
+        cnpgClusterRef: {name: shared-pg}
+        storage: {size: 10Gi}

@@ -43,6 +43,23 @@ const (
 	ReasonPlatformNotFound = "PlatformNotFound"
 	// ReasonPlatformNotReady: the SuitePlatform exists but is not Available.
 	ReasonPlatformNotReady = "PlatformNotReady"
+	// ReasonDatabaseUnavailable: the Keycloak database is missing or not ready.
+	ReasonDatabaseUnavailable = "DatabaseUnavailable"
+	// ReasonDatabaseRoleConflict: another manager of the CNPG cluster keeps removing the
+	// Keycloak role; declare it in that manifest, or use roleManagement Customer.
+	ReasonDatabaseRoleConflict = "DatabaseRoleConflict"
+	// ReasonDatabaseRoleMissing: with roleManagement Customer, the Keycloak role is not
+	// declared in the CNPG cluster yet. The message gives the role to declare.
+	ReasonDatabaseRoleMissing = "DatabaseRoleMissing"
+	// ReasonConnectionOnly: identity works, but the operator does not manage the realm
+	// (external Keycloak with realmManagement None, or an OIDC provider other than
+	// Keycloak). The message lists the unavailable features.
+	ReasonConnectionOnly = "ConnectionOnly"
+	// ReasonClientsRequired: the Suite must supply clients for this platform.
+	ReasonClientsRequired = "ClientsRequired"
+	// ReasonClientsNotAllowed: the operator manages the realm, so it creates the clients;
+	// remove clients from the Suite.
+	ReasonClientsNotAllowed = "ClientsNotAllowed"
 )
 
 // Labels set by the operator.

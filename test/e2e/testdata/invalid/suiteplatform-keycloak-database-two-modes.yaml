@@ -1,0 +1,17 @@
+# expect: exactly one of cnpgClusterRef or external is required when managed is false
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: SuitePlatform
+metadata: {name: invalid-db-two-modes}
+spec:
+  namespace: lasuite-invalid-db-two-modes
+  identity:
+    keycloak:
+      hostname: auth.apps.example.com
+      database:
+        managed: false
+        cnpgClusterRef: {name: shared-pg}
+        external:
+          host: db.example.com
+          database: keycloak
+          credentialsSecretRef: {name: keycloak-db}
+          sslMode: require

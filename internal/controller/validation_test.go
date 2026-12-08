@@ -105,7 +105,7 @@ var _ = Describe("v1alpha1 validation", func() {
 		It("requires ProConnect in public-sector mode", func() {
 			s := newSuite("val-pc")
 			s.Spec.Identity.ProConnect = nil
-			expectInvalid(k8sClient.Create(ctx, s), "proconnect is required in public-sector mode")
+			expectInvalid(k8sClient.Create(ctx, s), "public-sector mode needs proconnect")
 		})
 
 		It("requires external settings for an unmanaged component", func() {

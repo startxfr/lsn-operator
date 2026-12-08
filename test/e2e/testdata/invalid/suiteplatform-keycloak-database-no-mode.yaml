@@ -1,0 +1,10 @@
+# expect: exactly one of cnpgClusterRef or external is required when managed is false
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: SuitePlatform
+metadata: {name: invalid-db-no-mode}
+spec:
+  namespace: lasuite-invalid-db-no-mode
+  identity:
+    keycloak:
+      hostname: auth.apps.example.com
+      database: {managed: false}

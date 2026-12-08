@@ -8,6 +8,7 @@ package v1alpha1
 
 import (
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -74,7 +75,9 @@ type PlatformIdentity struct {
 
 // KeycloakSpec is a managed or an external Keycloak.
 // +kubebuilder:validation:XValidation:rule="self.managed || has(self.external)",message="external is required when managed is false"
+// +kubebuilder:validation:XValidation:rule="!self.managed || !has(self.external)",message="external is only allowed when managed is false"
 // +kubebuilder:validation:XValidation:rule="!self.managed || has(self.hostname)",message="hostname is required when managed is true"
+// +kubebuilder:validation:XValidation:rule="self.managed || !has(self.database)",message="database is only allowed when managed is true"
 type KeycloakSpec struct {
 	// +kubebuilder:default=true
 	// +optional
@@ -85,17 +88,170 @@ type KeycloakSpec struct {
 	// +kubebuilder:validation:Minimum=1
 	// +optional
 	Instances int32 `json:"instances,omitempty"`
+	// Database of the managed Keycloak. Defaults to a CNPG cluster that the operator
+	// creates in the platform namespace.
+	// +optional
+	Database *KeycloakDatabase `json:"database,omitempty"`
 	// +optional
 	External *ExternalKeycloak `json:"external,omitempty"`
 }
 
+// KeycloakDatabase is the PostgreSQL database of the managed Keycloak, in one of three
+// modes: a CNPG cluster created by the operator (managed), a database and role in an
+// existing CNPG cluster (cnpgClusterRef), or any PostgreSQL server (external).
+// +kubebuilder:validation:XValidation:rule="!self.managed || (!has(self.cnpgClusterRef) && !has(self.external))",message="cnpgClusterRef and external are only allowed when managed is false"
+// +kubebuilder:validation:XValidation:rule="self.managed || (has(self.cnpgClusterRef) != has(self.external))",message="exactly one of cnpgClusterRef or external is required when managed is false"
+// +kubebuilder:validation:XValidation:rule="self.managed || (!has(self.provider) && !has(self.instances) && !has(self.storage) && !has(self.backup))",message="provider, instances, storage and backup only apply when managed is true"
+type KeycloakDatabase struct {
+	// Managed databases are CNPG clusters that the operator creates in the platform
+	// namespace and deletes with the SuitePlatform.
+	// +kubebuilder:default=true
+	// +optional
+	Managed bool `json:"managed"`
+
+	// Provider of a managed database. Defaults to cnpg, the only provider.
+	// +kubebuilder:validation:Enum=cnpg
+	// +optional
+	Provider string `json:"provider,omitempty"`
+
+	// PostgreSQL instances of a managed database. Defaults to 1.
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	Instances *int32 `json:"instances,omitempty"`
+
+	// Storage of each instance of a managed database.
+	// +optional
+	Storage *DatabaseStorage `json:"storage,omitempty"`
+
+	// Backups of a managed database to S3-compatible object storage.
+	// +optional
+	Backup *DatabaseBackup `json:"backup,omitempty"`
+
+	// Existing CNPG cluster, in any namespace, that receives a role and a database for
+	// Keycloak. No superuser is used.
+	// +optional
+	CNPGClusterRef *CNPGClusterReference `json:"cnpgClusterRef,omitempty"`
+
+	// Any PostgreSQL server, with a database and credentials created by the customer.
+	// +optional
+	External *ExternalPostgreSQL `json:"external,omitempty"`
+}
+
+// DatabaseStorage sizes the volume of each PostgreSQL instance.
+type DatabaseStorage struct {
+	// +optional
+	Size *resource.Quantity `json:"size,omitempty"`
+	// Storage class. Empty means the cluster default.
+	// +optional
+	StorageClassName string `json:"storageClassName,omitempty"`
+}
+
+// DatabaseBackup sends base backups and WAL archives to S3-compatible object storage.
+type DatabaseBackup struct {
+	// Destination, such as s3://bucket/path.
+	// +kubebuilder:validation:Pattern=`^s3://.+`
+	DestinationPath string `json:"destinationPath"`
+	// Endpoint of an S3-compatible service other than AWS.
+	// +kubebuilder:validation:Pattern=`^https?://.+`
+	// +optional
+	EndpointURL string `json:"endpointURL,omitempty"`
+	// Secret in the platform namespace with the keys AWS_ACCESS_KEY_ID and
+	// AWS_SECRET_ACCESS_KEY.
+	CredentialsSecretRef corev1.LocalObjectReference `json:"credentialsSecretRef"`
+	// How long backups are kept, such as 30d. Defaults to 30d.
+	// +kubebuilder:validation:Pattern=`^[1-9][0-9]*[dwm]$`
+	// +optional
+	RetentionPolicy string `json:"retentionPolicy,omitempty"`
+}
+
+// RoleManagement says who declares the Keycloak role in an existing CNPG cluster.
+// +kubebuilder:validation:Enum=Operator;Customer
+type RoleManagement string
+
+const (
+	// RoleManagementOperator: the operator adds its role to the cluster, and removes it.
+	RoleManagementOperator RoleManagement = "Operator"
+	// RoleManagementCustomer: the customer declares the role in the cluster, for example
+	// when a GitOps tool owns the cluster manifest. The operator never changes the cluster.
+	RoleManagementCustomer RoleManagement = "Customer"
+)
+
+// CNPGClusterReference names an existing CNPG cluster.
+type CNPGClusterReference struct {
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+	// Namespace of the cluster. Defaults to the platform namespace.
+	// +optional
+	Namespace string `json:"namespace,omitempty"`
+	// Who declares the Keycloak role in the cluster spec.managed.roles. With Operator, the
+	// operator adds only its own role and removes only that role. With Customer, the
+	// SuitePlatform status gives the role to declare, and the operator waits for it.
+	// +kubebuilder:default=Operator
+	// +optional
+	RoleManagement RoleManagement `json:"roleManagement,omitempty"`
+}
+
+// PostgreSQLSSLMode is the libpq sslmode of a connection.
+// +kubebuilder:validation:Enum=disable;require;verify-ca;verify-full
+type PostgreSQLSSLMode string
+
+// ExternalPostgreSQL is a PostgreSQL server run by the customer.
+// +kubebuilder:validation:XValidation:rule="!(self.sslMode in ['verify-ca', 'verify-full']) || has(self.caSecretRef)",message="caSecretRef is required with sslMode verify-ca or verify-full"
+type ExternalPostgreSQL struct {
+	// +kubebuilder:validation:MinLength=1
+	Host string `json:"host"`
+	// +kubebuilder:default=5432
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
+	// +optional
+	Port int32 `json:"port,omitempty"`
+	// +kubebuilder:validation:MinLength=1
+	Database string `json:"database"`
+	// Secret in the platform namespace with the keys username and password.
+	CredentialsSecretRef corev1.LocalObjectReference `json:"credentialsSecretRef"`
+	// +kubebuilder:default=verify-full
+	// +optional
+	SSLMode PostgreSQLSSLMode `json:"sslMode,omitempty"`
+	// Secret in the platform namespace with the key ca.crt: the CA that signed the server
+	// certificate.
+	// +optional
+	CASecretRef *corev1.LocalObjectReference `json:"caSecretRef,omitempty"`
+}
+
+// RealmManagement says what the operator may do in an external Keycloak.
+// +kubebuilder:validation:Enum=Managed;None
+type RealmManagement string
+
+const (
+	// RealmManagementManaged: the operator manages realms, clients, mappers and ProConnect
+	// through the Keycloak Admin API.
+	RealmManagementManaged RealmManagement = "Managed"
+	// RealmManagementNone: connection only. The operator never calls the Admin API; each
+	// Suite supplies its realm and one client Secret per app.
+	RealmManagementNone RealmManagement = "None"
+)
+
 // ExternalKeycloak is a Keycloak that the customer runs.
+// +kubebuilder:validation:XValidation:rule="self.realmManagement == 'None' || has(self.adminSecretRef)",message="adminSecretRef is required when realmManagement is Managed"
+// +kubebuilder:validation:XValidation:rule="self.realmManagement != 'None' || !has(self.adminSecretRef)",message="adminSecretRef is not allowed when realmManagement is None"
 type ExternalKeycloak struct {
 	// +kubebuilder:validation:Pattern=`^https?://.+`
 	URL string `json:"url"`
+	// With Managed, the operator manages the realms of the Suites through the Admin API.
+	// With None, it only connects the apps: each Suite supplies its realm and client
+	// Secrets, and ProConnect brokering, the Messages identity sync and the repair of
+	// deleted clients are unavailable.
+	// +kubebuilder:default=Managed
+	// +optional
+	RealmManagement RealmManagement `json:"realmManagement,omitempty"`
 	// Secret in the platform namespace with the admin credentials used to bootstrap the
-	// lsn-operator client.
-	AdminSecretRef corev1.LocalObjectReference `json:"adminSecretRef"`
+	// lsn-operator client. Required with realmManagement Managed.
+	// +optional
+	AdminSecretRef *corev1.LocalObjectReference `json:"adminSecretRef,omitempty"`
+	// Secret in the platform namespace with the key ca.crt, for a Keycloak whose
+	// certificate is signed by a private CA.
+	// +optional
+	CASecretRef *corev1.LocalObjectReference `json:"caSecretRef,omitempty"`
 }
 
 // PlatformNetwork holds exposure settings.

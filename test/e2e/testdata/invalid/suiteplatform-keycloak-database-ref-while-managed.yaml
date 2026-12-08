@@ -1,0 +1,11 @@
+# expect: cnpgClusterRef and external are only allowed when managed is false
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: SuitePlatform
+metadata: {name: invalid-db-ref-managed}
+spec:
+  namespace: lasuite-invalid-db-ref-managed
+  identity:
+    keycloak:
+      hostname: auth.apps.example.com
+      database:
+        cnpgClusterRef: {name: shared-pg}
