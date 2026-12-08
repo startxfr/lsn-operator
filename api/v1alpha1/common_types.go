@@ -23,6 +23,38 @@ const (
 	ConditionSupported         = "Supported"
 )
 
+// Condition reasons. They are part of the API: users and tools match on them.
+const (
+	// ReasonReconciled: the object is in its desired state.
+	ReasonReconciled = "Reconciled"
+	// ReasonReconciling: the operator is working towards the desired state.
+	ReasonReconciling = "Reconciling"
+	// ReasonDeleting: the object is being deleted.
+	ReasonDeleting = "Deleting"
+	// ReasonInUse: a SuitePlatform cannot be deleted while Suites reference it.
+	ReasonInUse = "InUse"
+	// ReasonNamespaceConflict: the platform namespace belongs to another SuitePlatform.
+	ReasonNamespaceConflict = "NamespaceConflict"
+	// ReasonNamespaceTerminating: the platform namespace is being deleted.
+	ReasonNamespaceTerminating = "NamespaceTerminating"
+	// ReasonDetectionFailed: the platform could not be detected.
+	ReasonDetectionFailed = "DetectionFailed"
+	// ReasonPlatformNotFound: the SuitePlatform named by platformRef does not exist.
+	ReasonPlatformNotFound = "PlatformNotFound"
+	// ReasonPlatformNotReady: the SuitePlatform exists but is not Available.
+	ReasonPlatformNotReady = "PlatformNotReady"
+)
+
+// Labels set by the operator.
+const (
+	// LabelPlatform marks the namespace of a SuitePlatform with the platform name.
+	LabelPlatform = "lasuite.startx.fr/platform"
+	// LabelManagedBy is the standard label, set to ManagedByValue.
+	LabelManagedBy = "app.kubernetes.io/managed-by"
+	// ManagedByValue is the value of LabelManagedBy on objects the operator manages.
+	ManagedByValue = "lsn-operator"
+)
+
 // Finalizer set on SuitePlatform and Suite objects.
 const Finalizer = "lasuite.startx.fr/finalizer"
 

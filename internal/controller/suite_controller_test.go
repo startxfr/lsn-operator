@@ -11,53 +11,113 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	"k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/types"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/platform"
 )
 
-var _ = Describe("Suite Controller", func() {
-	Context("When reconciling a resource", func() {
-		const resourceName = "test-resource"
+var _ = Describe("Suite controller", func() {
+	ctx := context.Background()
 
-		ctx := context.Background()
+	reconcileSuite := func(name string) *lasuitev1alpha1.Suite {
+		GinkgoHelper()
+		key := client.ObjectKey{Namespace: "default", Name: name}
+		_, err := (&SuiteReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}).
+			Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		s := &lasuitev1alpha1.Suite{}
+		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+		return s
+	}
 
-		typeNamespacedName := types.NamespacedName{
-			Name:      resourceName,
-			Namespace: "default",
-		}
-		suite := &lasuitev1alpha1.Suite{}
+	reconcilePlatform := func(name string) {
+		GinkgoHelper()
+		_, err := (&SuitePlatformReconciler{
+			Client: k8sClient, Scheme: k8sClient.Scheme(),
+			Detector: platform.Static(lasuitev1alpha1.PlatformKubernetes),
+		}).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: name}})
+		Expect(err).NotTo(HaveOccurred())
+	}
 
-		BeforeEach(func() {
-			By("creating the custom resource for the Kind Suite")
-			err := k8sClient.Get(ctx, typeNamespacedName, suite)
-			if err != nil && errors.IsNotFound(err) {
-				resource := newSuite(resourceName)
-				Expect(k8sClient.Create(ctx, resource)).To(Succeed())
+	// createPlatform creates a SuitePlatform; on cleanup it drops the finalizer and deletes it.
+	createPlatform := func(name string) {
+		GinkgoHelper()
+		Expect(k8sClient.Create(ctx, newSuitePlatform(name))).To(Succeed())
+		DeferCleanup(func() {
+			sp := &lasuitev1alpha1.SuitePlatform{}
+			if err := k8sClient.Get(ctx, client.ObjectKey{Name: name}, sp); err != nil {
+				return
 			}
-		})
-
-		AfterEach(func() {
-			resource := &lasuitev1alpha1.Suite{}
-			err := k8sClient.Get(ctx, typeNamespacedName, resource)
-			Expect(err).NotTo(HaveOccurred())
-
-			By("Cleanup the specific resource instance Suite")
-			Expect(k8sClient.Delete(ctx, resource)).To(Succeed())
-		})
-		It("should successfully reconcile the resource", func() {
-			By("Reconciling the created resource")
-			controllerReconciler := &SuiteReconciler{
-				Client: k8sClient,
-				Scheme: k8sClient.Scheme(),
+			if controllerutil.RemoveFinalizer(sp, lasuitev1alpha1.Finalizer) {
+				Expect(k8sClient.Update(ctx, sp)).To(Succeed())
 			}
+			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, sp))).To(Succeed())
+		})
+	}
 
-			_, err := controllerReconciler.Reconcile(ctx, reconcile.Request{
-				NamespacedName: typeNamespacedName,
-			})
+	// createSuite creates a Suite on a platform; on cleanup it deletes it through the reconciler.
+	createSuite := func(name, platformName string) {
+		GinkgoHelper()
+		s := newSuite(name)
+		s.Spec.PlatformRef.Name = platformName
+		Expect(k8sClient.Create(ctx, s)).To(Succeed())
+		DeferCleanup(func() {
+			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, s))).To(Succeed())
+			_, err := (&SuiteReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}).
+				Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(s)})
 			Expect(err).NotTo(HaveOccurred())
 		})
+	}
+
+	It("is Degraded while its SuitePlatform does not exist", func() {
+		createSuite("ctl-orphan", "ctl-missing")
+		s := reconcileSuite("ctl-orphan")
+		Expect(controllerutil.ContainsFinalizer(s, lasuitev1alpha1.Finalizer)).To(BeTrue())
+		Expect(s.Status.ObservedGeneration).To(Equal(s.Generation))
+		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionDegraded, metav1.ConditionTrue, lasuitev1alpha1.ReasonPlatformNotFound)
+		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionAvailable, metav1.ConditionFalse, lasuitev1alpha1.ReasonPlatformNotFound)
+	})
+
+	It("is Progressing until its SuitePlatform is Available, then Available", func() {
+		createPlatform("ctl-later")
+		createSuite("ctl-wait", "ctl-later")
+		s := reconcileSuite("ctl-wait")
+		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionProgressing, metav1.ConditionTrue, lasuitev1alpha1.ReasonPlatformNotReady)
+		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionAvailable, metav1.ConditionFalse, lasuitev1alpha1.ReasonPlatformNotReady)
+
+		reconcilePlatform("ctl-later")
+		s = reconcileSuite("ctl-wait")
+		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionAvailable, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled)
+		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionProgressing, metav1.ConditionFalse, lasuitev1alpha1.ReasonReconciled)
+		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionDegraded, metav1.ConditionFalse, lasuitev1alpha1.ReasonReconciled)
+	})
+
+	It("is Degraded when its SuitePlatform is Degraded", func() {
+		createPlatform("ctl-bad")
+		sp := &lasuitev1alpha1.SuitePlatform{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "ctl-bad"}, sp)).To(Succeed())
+		setState(&sp.Status.Conditions, sp.Generation, stateDegraded, lasuitev1alpha1.ReasonNamespaceConflict, "taken")
+		Expect(k8sClient.Status().Update(ctx, sp)).To(Succeed())
+
+		createSuite("ctl-follow", "ctl-bad")
+		s := reconcileSuite("ctl-follow")
+		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionDegraded, metav1.ConditionTrue, lasuitev1alpha1.ReasonPlatformNotReady)
+	})
+
+	It("removes its finalizer on deletion", func() {
+		s := newSuite("ctl-gone")
+		s.Spec.PlatformRef.Name = "ctl-missing"
+		Expect(k8sClient.Create(ctx, s)).To(Succeed())
+		reconcileSuite("ctl-gone")
+		Expect(k8sClient.Delete(ctx, s)).To(Succeed())
+		_, err := (&SuiteReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}).
+			Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(s)})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(s), s))).To(BeTrue())
 	})
 })

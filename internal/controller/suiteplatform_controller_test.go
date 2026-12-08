@@ -11,52 +11,154 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	"k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/types"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/platform"
 )
 
-var _ = Describe("SuitePlatform Controller", func() {
-	Context("When reconciling a resource", func() {
-		const resourceName = "test-resource"
+// expectCondition checks one condition of a status.
+func expectCondition(conditions []metav1.Condition, condType string, status metav1.ConditionStatus, reason string) {
+	GinkgoHelper()
+	c := meta.FindStatusCondition(conditions, condType)
+	Expect(c).NotTo(BeNil(), "condition %s is missing", condType)
+	Expect(c.Status).To(Equal(status), "condition %s: %s", condType, c.Message)
+	Expect(c.Reason).To(Equal(reason), "condition %s: %s", condType, c.Message)
+}
 
-		ctx := context.Background()
+var _ = Describe("SuitePlatform controller", func() {
+	ctx := context.Background()
 
-		typeNamespacedName := types.NamespacedName{
-			Name: resourceName,
+	reconciler := func() *SuitePlatformReconciler {
+		return &SuitePlatformReconciler{
+			Client:   k8sClient,
+			Scheme:   k8sClient.Scheme(),
+			Detector: platform.Static(lasuitev1alpha1.PlatformKubernetes),
 		}
-		suiteplatform := &lasuitev1alpha1.SuitePlatform{}
+	}
 
-		BeforeEach(func() {
-			By("creating the custom resource for the Kind SuitePlatform")
-			err := k8sClient.Get(ctx, typeNamespacedName, suiteplatform)
-			if err != nil && errors.IsNotFound(err) {
-				resource := newSuitePlatform(resourceName)
-				Expect(k8sClient.Create(ctx, resource)).To(Succeed())
-			}
-		})
+	reconcileAndGet := func(name string) *lasuitev1alpha1.SuitePlatform {
+		GinkgoHelper()
+		_, err := reconciler().Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: name}})
+		Expect(err).NotTo(HaveOccurred())
+		sp := &lasuitev1alpha1.SuitePlatform{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: name}, sp)).To(Succeed())
+		return sp
+	}
 
-		AfterEach(func() {
-			resource := &lasuitev1alpha1.SuitePlatform{}
-			err := k8sClient.Get(ctx, typeNamespacedName, resource)
-			Expect(err).NotTo(HaveOccurred())
+	// deletePlatform deletes a SuitePlatform and reconciles it until it is gone.
+	deletePlatform := func(name string) {
+		GinkgoHelper()
+		sp := &lasuitev1alpha1.SuitePlatform{}
+		if err := k8sClient.Get(ctx, client.ObjectKey{Name: name}, sp); apierrors.IsNotFound(err) {
+			return
+		}
+		Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, sp))).To(Succeed())
+		_, err := reconciler().Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: name}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKey{Name: name}, sp))).To(BeTrue(),
+			"SuitePlatform %s still exists", name)
+	}
 
-			By("Cleanup the specific resource instance SuitePlatform")
-			Expect(k8sClient.Delete(ctx, resource)).To(Succeed())
-		})
-		It("should successfully reconcile the resource", func() {
-			By("Reconciling the created resource")
-			controllerReconciler := &SuitePlatformReconciler{
-				Client: k8sClient,
-				Scheme: k8sClient.Scheme(),
-			}
+	create := func(sp *lasuitev1alpha1.SuitePlatform) {
+		GinkgoHelper()
+		Expect(k8sClient.Create(ctx, sp)).To(Succeed())
+		DeferCleanup(deletePlatform, sp.Name)
+	}
 
-			_, err := controllerReconciler.Reconcile(ctx, reconcile.Request{
-				NamespacedName: typeNamespacedName,
-			})
-			Expect(err).NotTo(HaveOccurred())
-		})
+	It("creates the namespace, detects the platform and becomes Available", func() {
+		create(newSuitePlatform("ctl-new"))
+		sp := reconcileAndGet("ctl-new")
+
+		Expect(controllerutil.ContainsFinalizer(sp, lasuitev1alpha1.Finalizer)).To(BeTrue())
+		Expect(sp.Status.DetectedPlatform).To(Equal(lasuitev1alpha1.PlatformKubernetes))
+		Expect(sp.Status.ObservedGeneration).To(Equal(sp.Generation))
+		expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionAvailable, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled)
+		expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionProgressing, metav1.ConditionFalse, lasuitev1alpha1.ReasonReconciled)
+		expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionDegraded, metav1.ConditionFalse, lasuitev1alpha1.ReasonReconciled)
+
+		ns := &corev1.Namespace{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "lasuite-ctl-new"}, ns)).To(Succeed())
+		Expect(ns.Labels).To(HaveKeyWithValue(lasuitev1alpha1.LabelPlatform, "ctl-new"))
+		Expect(ns.Labels).To(HaveKeyWithValue(lasuitev1alpha1.LabelManagedBy, lasuitev1alpha1.ManagedByValue))
+		Expect(ns.OwnerReferences).To(BeEmpty())
+	})
+
+	It("uses spec.platform when it is not auto", func() {
+		sp := newSuitePlatform("ctl-ocp")
+		sp.Spec.Platform = lasuitev1alpha1.PlatformOpenShift
+		create(sp)
+		Expect(reconcileAndGet("ctl-ocp").Status.DetectedPlatform).To(Equal(lasuitev1alpha1.PlatformOpenShift))
+	})
+
+	It("adopts an existing namespace, leaves its objects alone and keeps it after deletion", func() {
+		By("creating the namespace and an OperatorGroup, as the OpenShift baseline does")
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+			Name:   "lasuite-ctl-adopt",
+			Labels: map[string]string{lasuitev1alpha1.LabelManagedBy: "lsn-baseline"},
+		}}
+		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
+		og := &unstructured.Unstructured{}
+		og.SetGroupVersionKind(schema.GroupVersionKind{Group: "operators.coreos.com", Version: "v1", Kind: "OperatorGroup"})
+		og.SetNamespace(ns.Name)
+		og.SetName("rhbk")
+		Expect(unstructured.SetNestedStringSlice(og.Object, []string{ns.Name}, "spec", "targetNamespaces")).To(Succeed())
+		Expect(k8sClient.Create(ctx, og)).To(Succeed())
+
+		create(newSuitePlatform("ctl-adopt"))
+		sp := reconcileAndGet("ctl-adopt")
+		expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionAvailable, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled)
+
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ns), ns)).To(Succeed())
+		Expect(ns.Labels).To(HaveKeyWithValue(lasuitev1alpha1.LabelPlatform, "ctl-adopt"))
+		Expect(ns.Labels).To(HaveKeyWithValue(lasuitev1alpha1.LabelManagedBy, "lsn-baseline"), "managed-by is not ours to change")
+		Expect(ns.OwnerReferences).To(BeEmpty())
+
+		By("deleting the SuitePlatform")
+		deletePlatform("ctl-adopt")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ns), ns)).To(Succeed())
+		Expect(ns.DeletionTimestamp.IsZero()).To(BeTrue(), "the namespace must not be deleted")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(og), og)).To(Succeed())
+		Expect(og.GetDeletionTimestamp()).To(BeNil(), "the OperatorGroup must not be deleted")
+	})
+
+	It("refuses a namespace that belongs to another SuitePlatform", func() {
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+			Name:   "lasuite-ctl-taken",
+			Labels: map[string]string{lasuitev1alpha1.LabelPlatform: "someone-else"},
+		}})).To(Succeed())
+		create(newSuitePlatform("ctl-taken"))
+		sp := reconcileAndGet("ctl-taken")
+		expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionDegraded, metav1.ConditionTrue, lasuitev1alpha1.ReasonNamespaceConflict)
+		expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionAvailable, metav1.ConditionFalse, lasuitev1alpha1.ReasonNamespaceConflict)
+	})
+
+	It("keeps a SuitePlatform while a Suite references it", func() {
+		create(newSuitePlatform("ctl-inuse"))
+		reconcileAndGet("ctl-inuse")
+		s := newSuite("ctl-inuse")
+		s.Spec.PlatformRef.Name = "ctl-inuse"
+		Expect(k8sClient.Create(ctx, s)).To(Succeed())
+
+		sp := &lasuitev1alpha1.SuitePlatform{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "ctl-inuse"}, sp)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, sp)).To(Succeed())
+		sp = reconcileAndGet("ctl-inuse")
+		Expect(sp.DeletionTimestamp.IsZero()).To(BeFalse())
+		expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionDegraded, metav1.ConditionTrue, lasuitev1alpha1.ReasonInUse)
+		Expect(meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionDegraded).Message).
+			To(ContainSubstring("default/ctl-inuse"))
+
+		By("deleting the Suite, which releases the platform")
+		Expect(k8sClient.Delete(ctx, s)).To(Succeed())
+		deletePlatform("ctl-inuse")
 	})
 })

@@ -53,9 +53,11 @@ conditions on kind, in CI.
     than `auto` wins;
   - `spec.namespace`: created when absent. When it already exists (for example created by
     the OpenShift baseline with an OperatorGroup and the RHBK Subscription,
-    lsn-startx-context WP-0003), it is adopted. The controller only adds the labels
-    `lasuite.startx.fr/platform` and `app.kubernetes.io/managed-by=lsn-operator`, with no
-    ownerReference. The namespace is never deleted, even with the `SuitePlatform`.
+    lsn-startx-context WP-0003), it is adopted. The controller only adds the label
+    `lasuite.startx.fr/platform`; `app.kubernetes.io/managed-by=lsn-operator` is set only on
+    a namespace it creates. There is no ownerReference, and the namespace is never deleted,
+    even with the `SuitePlatform`. A namespace labelled for another platform gives
+    `Degraded=True`, reason `NamespaceConflict`.
   - The controller never reads, changes or deletes OLM objects (`OperatorGroup`,
     `Subscription`).
   - A finalizer blocks the deletion while a `Suite` references the platform, with
@@ -66,7 +68,10 @@ conditions on kind, in CI.
 - [ ] `v0.2`: `Suite` controller: a finalizer, which has nothing to delete in `v0.2`.
   - It watches its `SuitePlatform`. `Available=True` when the platform exists and is
     `Available`.
-  - Otherwise `Degraded=True`, with reason `PlatformNotFound` or `PlatformNotReady`.
+  - `Progressing=True`, reason `PlatformNotReady`, while the platform is not yet
+    `Available`.
+  - `Degraded=True` when the platform is missing (reason `PlatformNotFound`), degraded or
+    being deleted (reason `PlatformNotReady`).
   - `observedGeneration`.
   - No controller for `Docs`, `Drive`, `Messages` or `FileScanner` before `v0.3`.
 - [x] `v0.1`: Makefile targets `lint test build e2e`; GitHub Actions for lint, unit and envtest tests.

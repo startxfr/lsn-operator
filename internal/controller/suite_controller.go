@@ -8,16 +8,23 @@ package controller
 
 import (
 	"context"
+	"fmt"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 )
 
-// SuiteReconciler reconciles a Suite object
+// SuiteReconciler reconciles a Suite object.
 type SuiteReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
@@ -26,20 +33,92 @@ type SuiteReconciler struct {
 // +kubebuilder:rbac:groups=lasuite.startx.fr,resources=suites,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=lasuite.startx.fr,resources=suites/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=lasuite.startx.fr,resources=suites/finalizers,verbs=update
+// +kubebuilder:rbac:groups=lasuite.startx.fr,resources=suiteplatforms,verbs=get;list;watch
 
-// Reconcile is empty in v0.1: the API types exist, reconciliation does not. v0.2 adds the
-// finalizer, observedGeneration and the Available, Progressing and Degraded conditions
-// (docs/wp/WP-0001-bootstrap-operator-project.md).
+// Reconcile follows the SuitePlatform of a Suite (WP-0001, v0.2). The Suite is Available
+// when its platform is. Apps are reconciled from v0.3, and the deletion policy is honoured
+// once the Suite creates objects; in v0.2 the finalizer has nothing to clean up.
 func (r *SuiteReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	_ = logf.FromContext(ctx)
+	s := &lasuitev1alpha1.Suite{}
+	if err := r.Get(ctx, req.NamespacedName, s); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
 
-	return ctrl.Result{}, nil
+	if !s.DeletionTimestamp.IsZero() {
+		if controllerutil.RemoveFinalizer(s, lasuitev1alpha1.Finalizer) {
+			logf.FromContext(ctx).Info("nothing to clean up in v0.2", "deletionPolicy", s.Spec.DeletionPolicy)
+			return ctrl.Result{}, r.Update(ctx, s)
+		}
+		return ctrl.Result{}, nil
+	}
+
+	if controllerutil.AddFinalizer(s, lasuitev1alpha1.Finalizer) {
+		if err := r.Update(ctx, s); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+
+	if err := r.followPlatform(ctx, s); err != nil {
+		return ctrl.Result{}, err
+	}
+	s.Status.ObservedGeneration = s.Generation
+	return ctrl.Result{}, r.Status().Update(ctx, s)
 }
 
-// SetupWithManager sets up the controller with the Manager.
+// followPlatform sets the conditions of the Suite from its SuitePlatform.
+func (r *SuiteReconciler) followPlatform(ctx context.Context, s *lasuitev1alpha1.Suite) error {
+	name := s.Spec.PlatformRef.Name
+	sp := &lasuitev1alpha1.SuitePlatform{}
+	err := r.Get(ctx, client.ObjectKey{Name: name}, sp)
+	switch {
+	case apierrors.IsNotFound(err):
+		setState(&s.Status.Conditions, s.Generation, stateDegraded, lasuitev1alpha1.ReasonPlatformNotFound,
+			fmt.Sprintf("SuitePlatform %s does not exist", name))
+		return nil
+	case err != nil:
+		return err
+	case !sp.DeletionTimestamp.IsZero():
+		setState(&s.Status.Conditions, s.Generation, stateDegraded, lasuitev1alpha1.ReasonPlatformNotReady,
+			fmt.Sprintf("SuitePlatform %s is being deleted", name))
+		return nil
+	}
+
+	if c := meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionDegraded); c != nil &&
+		c.Status == metav1.ConditionTrue {
+		setState(&s.Status.Conditions, s.Generation, stateDegraded, lasuitev1alpha1.ReasonPlatformNotReady,
+			fmt.Sprintf("SuitePlatform %s is degraded: %s", name, c.Message))
+		return nil
+	}
+	if !meta.IsStatusConditionTrue(sp.Status.Conditions, lasuitev1alpha1.ConditionAvailable) {
+		setState(&s.Status.Conditions, s.Generation, stateProgressing, lasuitev1alpha1.ReasonPlatformNotReady,
+			fmt.Sprintf("waiting for SuitePlatform %s to be available", name))
+		return nil
+	}
+	setState(&s.Status.Conditions, s.Generation, stateAvailable, lasuitev1alpha1.ReasonReconciled,
+		fmt.Sprintf("SuitePlatform %s is available; apps are reconciled from v0.3", name))
+	return nil
+}
+
+// SetupWithManager sets up the controller with the Manager. A change of a SuitePlatform
+// reconciles the Suites that reference it.
 func (r *SuiteReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&lasuitev1alpha1.Suite{}).
+		Watches(&lasuitev1alpha1.SuitePlatform{}, handler.EnqueueRequestsFromMapFunc(
+			func(ctx context.Context, obj client.Object) []reconcile.Request {
+				list := &lasuitev1alpha1.SuiteList{}
+				if err := r.List(ctx, list); err != nil {
+					logf.FromContext(ctx).Error(err, "cannot list the Suites of a SuitePlatform", "platform", obj.GetName())
+					return nil
+				}
+				var requests []reconcile.Request
+				for _, s := range list.Items {
+					if s.Spec.PlatformRef.Name == obj.GetName() {
+						requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&s)})
+					}
+				}
+				return requests
+			})).
 		Named("suite").
 		Complete(r)
 }

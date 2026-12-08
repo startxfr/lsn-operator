@@ -8,38 +8,197 @@ package controller
 
 import (
 	"context"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/platform"
 )
 
-// SuitePlatformReconciler reconciles a SuitePlatform object
+// namespaceRetryDelay is how long to wait before checking a terminating namespace again.
+const namespaceRetryDelay = 10 * time.Second
+
+// SuitePlatformReconciler reconciles a SuitePlatform object.
 type SuitePlatformReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
+	// Detector tells OpenShift from Kubernetes when spec.platform is auto.
+	Detector platform.Detector
 }
 
 // +kubebuilder:rbac:groups=lasuite.startx.fr,resources=suiteplatforms,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=lasuite.startx.fr,resources=suiteplatforms/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=lasuite.startx.fr,resources=suiteplatforms/finalizers,verbs=update
+// +kubebuilder:rbac:groups=lasuite.startx.fr,resources=suites,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch;create;patch
 
-// Reconcile is empty in v0.1: the API types exist, reconciliation does not. v0.2 adds the
-// finalizer, observedGeneration and the Available, Progressing and Degraded conditions
-// (docs/wp/WP-0001-bootstrap-operator-project.md).
+// Reconcile detects the platform and ensures the platform namespace (WP-0001, v0.2).
+//
+// The namespace is created when absent. A namespace that already exists, for example one
+// created by the OpenShift baseline with an OperatorGroup in it, is adopted: only the
+// lasuite.startx.fr/platform label is added. The operator never sets an ownerReference on
+// it, never deletes it and never touches the objects in it. A finalizer keeps the
+// SuitePlatform while Suites reference it.
 func (r *SuitePlatformReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	_ = logf.FromContext(ctx)
+	sp := &lasuitev1alpha1.SuitePlatform{}
+	if err := r.Get(ctx, req.NamespacedName, sp); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
 
+	if !sp.DeletionTimestamp.IsZero() {
+		return r.reconcileDelete(ctx, sp)
+	}
+
+	if controllerutil.AddFinalizer(sp, lasuitev1alpha1.Finalizer) {
+		if err := r.Update(ctx, sp); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+
+	detected, err := platform.Resolve(ctx, r.Detector, sp.Spec.Platform)
+	if err != nil {
+		setState(&sp.Status.Conditions, sp.Generation, stateDegraded,
+			lasuitev1alpha1.ReasonDetectionFailed, err.Error())
+		return ctrl.Result{}, r.updateStatus(ctx, sp, err)
+	}
+	sp.Status.DetectedPlatform = detected
+
+	result, err := r.ensureNamespace(ctx, sp)
+	return result, r.updateStatus(ctx, sp, err)
+}
+
+// ensureNamespace creates or adopts the platform namespace and sets the conditions.
+func (r *SuitePlatformReconciler) ensureNamespace(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) (ctrl.Result, error) {
+	log := logf.FromContext(ctx)
+	name := sp.Spec.Namespace
+
+	ns := &corev1.Namespace{}
+	err := r.Get(ctx, client.ObjectKey{Name: name}, ns)
+	switch {
+	case apierrors.IsNotFound(err):
+		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+			Name: name,
+			Labels: map[string]string{
+				lasuitev1alpha1.LabelPlatform:  sp.Name,
+				lasuitev1alpha1.LabelManagedBy: lasuitev1alpha1.ManagedByValue,
+			},
+		}}
+		if err := r.Create(ctx, ns); err != nil {
+			return ctrl.Result{}, err
+		}
+		log.Info("created the platform namespace", "namespace", name)
+	case err != nil:
+		return ctrl.Result{}, err
+	case !ns.DeletionTimestamp.IsZero():
+		setState(&sp.Status.Conditions, sp.Generation, stateDegraded, lasuitev1alpha1.ReasonNamespaceTerminating,
+			fmt.Sprintf("namespace %s is being deleted; it is created again once it is gone", name))
+		return ctrl.Result{RequeueAfter: namespaceRetryDelay}, nil
+	default:
+		owner, labelled := ns.Labels[lasuitev1alpha1.LabelPlatform]
+		if labelled && owner != sp.Name {
+			setState(&sp.Status.Conditions, sp.Generation, stateDegraded, lasuitev1alpha1.ReasonNamespaceConflict,
+				fmt.Sprintf("namespace %s belongs to SuitePlatform %s", name, owner))
+			return ctrl.Result{}, nil
+		}
+		if !labelled {
+			patch := client.MergeFrom(ns.DeepCopy())
+			if ns.Labels == nil {
+				ns.Labels = map[string]string{}
+			}
+			ns.Labels[lasuitev1alpha1.LabelPlatform] = sp.Name
+			if err := r.Patch(ctx, ns, patch); err != nil {
+				return ctrl.Result{}, err
+			}
+			log.Info("adopted the existing platform namespace", "namespace", name)
+		}
+	}
+
+	setState(&sp.Status.Conditions, sp.Generation, stateAvailable, lasuitev1alpha1.ReasonReconciled,
+		fmt.Sprintf("platform %s, namespace %s", sp.Status.DetectedPlatform, name))
 	return ctrl.Result{}, nil
 }
 
-// SetupWithManager sets up the controller with the Manager.
+// reconcileDelete removes the finalizer once no Suite references the platform. The
+// platform namespace is kept.
+func (r *SuitePlatformReconciler) reconcileDelete(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) (ctrl.Result, error) {
+	if !controllerutil.ContainsFinalizer(sp, lasuitev1alpha1.Finalizer) {
+		return ctrl.Result{}, nil
+	}
+	suites, err := suitesOf(ctx, r.Client, sp.Name)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if len(suites) > 0 {
+		setState(&sp.Status.Conditions, sp.Generation, stateDegraded, lasuitev1alpha1.ReasonInUse,
+			"deletion waits for the Suites that reference this platform: "+strings.Join(suites, ", "))
+		return ctrl.Result{}, r.updateStatus(ctx, sp, nil)
+	}
+	controllerutil.RemoveFinalizer(sp, lasuitev1alpha1.Finalizer)
+	return ctrl.Result{}, r.Update(ctx, sp)
+}
+
+// updateStatus writes the status and returns reconcileErr, or the update error.
+func (r *SuitePlatformReconciler) updateStatus(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform, reconcileErr error) error {
+	sp.Status.ObservedGeneration = sp.Generation
+	if err := r.Status().Update(ctx, sp); err != nil {
+		return err
+	}
+	return reconcileErr
+}
+
+// suitesOf returns the Suites that reference a platform, as sorted namespace/name strings.
+func suitesOf(ctx context.Context, c client.Client, platformName string) ([]string, error) {
+	list := &lasuitev1alpha1.SuiteList{}
+	if err := c.List(ctx, list); err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, s := range list.Items {
+		if s.Spec.PlatformRef.Name == platformName {
+			names = append(names, s.Namespace+"/"+s.Name)
+		}
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
+// SetupWithManager sets up the controller with the Manager. It also watches the Suites, for
+// the deletion guard, and the labelled platform namespaces, to create them again.
 func (r *SuitePlatformReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&lasuitev1alpha1.SuitePlatform{}).
+		Watches(&lasuitev1alpha1.Suite{}, handler.EnqueueRequestsFromMapFunc(
+			func(_ context.Context, obj client.Object) []reconcile.Request {
+				s, ok := obj.(*lasuitev1alpha1.Suite)
+				if !ok {
+					return nil
+				}
+				return []reconcile.Request{{NamespacedName: client.ObjectKey{Name: s.Spec.PlatformRef.Name}}}
+			})).
+		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(
+			func(_ context.Context, obj client.Object) []reconcile.Request {
+				return []reconcile.Request{{NamespacedName: client.ObjectKey{
+					Name: obj.GetLabels()[lasuitev1alpha1.LabelPlatform],
+				}}}
+			}),
+			builder.WithPredicates(predicate.NewPredicateFuncs(func(obj client.Object) bool {
+				return obj.GetLabels()[lasuitev1alpha1.LabelPlatform] != ""
+			}))).
 		Named("suiteplatform").
 		Complete(r)
 }
