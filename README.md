@@ -4,7 +4,7 @@ A Kubernetes operator, written in Go, that deploys
 [La Suite numérique](https://lasuite.numerique.gouv.fr) (Docs, Drive, Meet,
 People, Conversations, Messages…) and the services they share.
 
-Status: **v0.3 release candidate**. The `SuitePlatform` controller detects the platform
+Status: **v0.3**. The `SuitePlatform` controller detects the platform
 and creates or adopts its namespace, and the `Suite` controller follows its platform. A
 `Docs` resource deploys Docs from the chart of its suite release, with connection Secrets
 written by hand; the `Suite` writes them from `v0.4`. Read the

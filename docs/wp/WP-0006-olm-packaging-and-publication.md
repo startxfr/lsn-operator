@@ -76,7 +76,11 @@ published on OperatorHub.io and in `community-operators-prod` at capability leve
       RHBK OperatorGroup, Subscription and CSV keep their resourceVersion. A `Suite`
       becomes `Available`; the deletion guard (`InUse`) holds and then releases; no error in
       the operator log. The operator and `SuitePlatform` `prod` stay installed (user
-      decision) for the upgrade test to `v0.3`.
+      decision) for the upgrade test to `v0.3`. Upgrade gate passed on 2026-12-08: the
+      CatalogSource moved to the `v0.3.0-rc.1` catalog, OLM upgraded the CSV from `v0.2.0`
+      (InstallPlan `install-xpsxc`, automatic approval kept by the user), with
+      `SuitePlatform` `prod` `Available` throughout; `v0.3.0` follows the same steps. The
+      catalog keeps every bundle a cluster may run, so that each one has an upgrade path.
 - [x] `v0.2`: CSV: description stating this is a STARTX project built on La Suite
       numérique, not affiliated with DINUM, with its cluster-wide permissions; maintainer
       `dev@startx.fr`; La Suite numérique logo as icon (user decision 2026-12-08);

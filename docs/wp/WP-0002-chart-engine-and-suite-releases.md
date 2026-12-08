@@ -65,7 +65,7 @@ the `lsn-docs` fork deploys on kind this way.
       unknown key, collaboration WebSocket 101 through the in-cluster door. Checked by
       hand on a throwaway `lsn-operator-e2e` cluster with the operator run outside it;
       Docs is `Available` about 7 minutes after the first image pulls.
-- [ ] `v0.3`, step 7: `v0.3.0-rc.1`, then `v0.3.0`; OLM upgrade `v0.2.0` → `v0.3.0` on the
+- [x] `v0.3`, step 7: `v0.3.0-rc.1`, then `v0.3.0`; OLM upgrade `v0.2.0` → `v0.3.0` on the
       SNO lab (Docs is not deployed there).
 - [ ] By about 2026-12-16 (outside this repository):
   - [x] the Docs chart from `lsn-docs` `devel` published as
