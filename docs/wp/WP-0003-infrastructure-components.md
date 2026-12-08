@@ -63,10 +63,13 @@ external, as connection Secrets. Missing providers are reported in the status.
     `podSecurityContext` runAsUser, runAsGroup and fsGroup to 1000. This operator never
     creates the SCC: when it is missing, the `SuitePlatform` reports it (`ProviderMissing`,
     naming `lsn-opensearch`).
-  - Open: who creates that Role and RoleBinding for a cluster created by this operator.
-    If the operator does, its ClusterRole needs `use` on `lsn-opensearch` (RBAC only lets
-    it grant what it holds), which the CSV must then declare. Asked to lsn-main on
-    2026-12-08.
+  - ADR-0020 amended (2026-12-08), as for RHBK per namespace: in each platform namespace
+    the baseline pre-creates the ServiceAccount `opensearch`, a Role with `use` on
+    `securitycontextconstraints/lsn-opensearch`, and a RoleBinding of that Role to that
+    ServiceAccount only. The `OpenSearchCluster` created by this operator sets
+    `general.serviceAccount: opensearch`. The operator creates no SCC, Role or RoleBinding
+    for it, and its CSV declares no `use` on SCCs. A missing SCC or ServiceAccount binding
+    gives `ProviderMissing`.
 - [ ] Apply the inherited placement to every component.
 - [ ] `v0.6`: platform prerequisite checks as `SuitePlatform` conditions: a LoadBalancer
       implementation is available, and cert-manager or the router certificate provides TLS.
