@@ -2,7 +2,7 @@
 
 - Status: draft
 - Owner: Christophe Larue
-- Created: 2026-12-07 · Updated: 2026-12-07
+- Created: 2026-12-07 · Updated: 2026-12-08
 - Target: `v0.2` (2026-12-18): bundle and catalog in every release; `v1.0.0-rc.1` (2027-02-26): `v1beta1`, `stable`; `v1.0.0` (2027-03-05) (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
 - Related: [ADR-0009](../adr/ADR-0009-olm-distribution-and-capability-roadmap.md),
   [ADR-0003](../adr/ADR-0003-scaffolding-and-repository-layout.md)
@@ -30,6 +30,17 @@ published on OperatorHub.io and in `community-operators-prod` at capability leve
       `alpha`); release workflow on tag: operator, bundle and catalog images to
       `quay.io/${QUAY_NAMESPACE}` (logged in with `QUAY_USERNAME` and `QUAY_PASSWORD`, WP-0001), changelog.
       The workflow first runs gitleaks on the tagged tree and stops on a finding.
+- [ ] `v0.2`, before the first bundle: reduce the CRD sizes. In `v0.1` the `Suite` CRD is
+      885 KB of YAML (406 KB stored as JSON), and each app CRD about 187 KB. About 80 % of
+      it is descriptions of the embedded core types (`Affinity`, `Tolerations`,
+      `TopologySpreadConstraints`), repeated for each app and each component placement.
+      Limits at stake: OLM unpacks the bundle into a ConfigMap (1 MiB), etcd objects
+      (1.5 MiB), and client-side `kubectl apply` (256 KiB annotation, already avoided with
+      server-side apply in the Makefile). Options: drop the descriptions of the embedded
+      core types only, keeping ours for `kubectl explain`; or keep the full schema of
+      `Placement` at the platform and suite levels and reference it in apps and components
+      with a lighter type. Pick one in an ADR if the API changes, and add a CI check that
+      fails above a size budget (target: each CRD under 256 KiB of YAML).
 - [ ] `v0.4`: install test from the STARTX catalog on the SNO lab, and upgrade from the
       previous minor; run at every minor from then on.
 - [ ] CSV: description stating this is a STARTX project built on La Suite numérique, icon, `minKubeVersion`,
