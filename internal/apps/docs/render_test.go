@@ -61,6 +61,29 @@ func TestValuesNeedConnections(t *testing.T) {
 	}
 }
 
+// TestValuesLeaveTheDoorToTheChart checks that the operator never sets
+// COLLABORATION_BACKEND_BASE_URL: the chart points yhub and y-provider at the in-cluster
+// door of the media proxy, and an explicit value would override it.
+func TestValuesLeaveTheDoorToTheChart(t *testing.T) {
+	for _, openshift := range []bool{false, true} {
+		v, err := Values(testParams(openshift))
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := yaml.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), "COLLABORATION_BACKEND_BASE_URL") {
+			t.Errorf("openshift=%t: the operator values set COLLABORATION_BACKEND_BASE_URL", openshift)
+		}
+		door := v["mediaProxy"].(map[string]any)["internal"].(map[string]any)
+		if door[enabled] != true {
+			t.Errorf("openshift=%t: the in-cluster door of the media proxy is not on", openshift)
+		}
+	}
+}
+
 func TestValuesCollaborationDatabase(t *testing.T) {
 	env := func(p Params) map[string]any {
 		v, err := Values(p)
