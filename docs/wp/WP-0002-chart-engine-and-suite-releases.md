@@ -41,9 +41,12 @@ the `lsn-docs` fork deploys on kind this way.
       SDK chart pull from OCI, cached by digest. Done on 2026-12-08, except the wiring
       into the controllers (step 5) and the first publication, which waits for the Quay
       repository `releases/suite`.
-- [ ] `v0.3`, step 4: render with `.Capabilities` from discovery; values merged in the
+- [x] `v0.3`, step 4: render with `.Capabilities` from discovery; values merged in the
       ADR-0006 order with `ValuesConflict`; placement injection; `UnsupportedKind`; golden
-      tests.
+      tests. Done on 2026-12-08 in `internal/render`: Helm engine without cluster access,
+      `*List` objects expanded, placement paths owned as a whole, Jobs placed by the
+      release then by the Helm and Argo CD annotations, objects outside the allowlist or
+      the app namespace refused, golden render of the Docs chart of the test release.
 - [ ] `v0.3`, step 5: Docs controller: pre, main and post phases, Job waits and
       recreation, server-side apply with field manager `lsn-operator`, the
       `lasuite.startx.fr/app` label, inventory, prune, watches on the owned kinds for drift,
@@ -108,8 +111,23 @@ None.
   charts by `repository@digest` only, then checks the chart name and version.
 - The Docs release enables `jwtKeys`: yhub, enabled by default, needs the keys. It brings
   the chart's Role and RoleBinding (ADR-0013) and the two images of the jwt-keys Job.
-- The Docs chart renders its CronJobs inside a `CronJobList`: the render (step 4) must
-  expand `*List` objects.
+- The Docs chart renders its CronJobs inside a `CronJobList`: the render expands `*List`
+  objects.
+- Operator-owned values (step 5): never point a server-to-server URL at the public
+  hostname. On the SNO, yhub called the backend through its route and failed on the
+  router certificate. The `lsn-docs` chart (commit f1f6696a, in a chart after
+  `6.1.1-startx.3`) adds an in-cluster door on the media-proxy nginx:
+  - `mediaProxy.internal.enabled`: null (default) follows `openshift`, true or false
+    forces it; `mediaProxy.internal.port`: 8081 (Service port `internal`);
+  - `mediaProxy.internal.host` defaults to `ingress.host`, and the render fails without
+    it: the operator always sets `ingress.host`, and `openshift` explicitly;
+  - yhub, its worker and y-provider then get `COLLABORATION_BACKEND_BASE_URL=
+    http://<fullname>-media-proxy:8081`: the operator never sets that variable, and
+    `COLLABORATION_SERVER_ORIGIN` stays the public URL;
+  - `v0.8` NetworkPolicies: allow port 8081 of `<fullname>-media-proxy` only from the
+    yhub and y-provider pods.
+- Helm hooks other than pre/post install and upgrade (test, delete, rollback) and Argo CD
+  hooks other than PreSync, Sync and PostSync are not applied.
 - Placement value paths for each chart: docs and drive expose `nodeSelector`,
   `tolerations` and `affinity` per component (checked on 2026-12-07).
 - Jobs to declare in the first release (checked on 2026-12-07):
