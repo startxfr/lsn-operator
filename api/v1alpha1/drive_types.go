@@ -23,7 +23,7 @@ type DriveSpec struct {
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
 // Drive deploys Drive, the file sharing app. A Suite creates it; it can also be created on its own with
-// hand-written connection Secrets (ADR-0004).
+// hand-written connection Secrets.
 type Drive struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

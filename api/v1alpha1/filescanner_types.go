@@ -23,7 +23,7 @@ type FileScannerSpec struct {
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
 // FileScanner deploys the file scanner used by Docs and Drive. A Suite creates it; it can also be created on its own with
-// hand-written connection Secrets (ADR-0004).
+// hand-written connection Secrets.
 type FileScanner struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

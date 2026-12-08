@@ -54,8 +54,7 @@ spec:
           metadata:
             type: object
           spec:
-            description: SuitePlatformSpec is the shared layer of one environment
-              (ADR-0004, ADR-0010).
+            description: SuitePlatformSpec is the shared layer of one environment.
             properties:
               components:
                 description: Default component providers for every Suite of this platform.
@@ -103,8 +102,7 @@ spec:
                       - endpoint
                       type: object
                     kind:
-                      description: ComponentKind names an infrastructure component
-                        (ADR-0005).
+                      description: ComponentKind names an infrastructure component.
                       enum:
                       - postgresql
                       - valkey
@@ -143,7 +141,7 @@ spec:
                 x-kubernetes-list-type: map
               identity:
                 description: PlatformIdentity provides the Keycloak shared by the
-                  Suites of the platform (ADR-0007).
+                  Suites of the platform.
                 properties:
                   keycloak:
                     description: KeycloakSpec is a managed or an external Keycloak.
@@ -203,7 +201,7 @@ spec:
                 - message: namespace is immutable
                   rule: self == oldSelf
               network:
-                description: PlatformNetwork holds exposure settings (ADR-0008).
+                description: PlatformNetwork holds exposure settings.
                 properties:
                   loadBalancer:
                     description: LoadBalancerSettings apply to the LoadBalancer Services,
@@ -1382,7 +1380,7 @@ spec:
                 type: object
               platform:
                 default: auto
-                description: PlatformType selects how the suite is exposed (ADR-0008).
+                description: PlatformType selects how the suite is exposed.
                 enum:
                 - auto
                 - openshift
@@ -1390,8 +1388,8 @@ spec:
                 type: string
               releases:
                 description: |-
-                  ReleaseSource is where suite releases are pulled from (ADR-0006), for a SuitePlatform
-                  and for an app resource (ADR-0013).
+                  ReleaseSource is where suite releases are pulled from, for a SuitePlatform
+                  and for an app resource.
                 properties:
                   plainHTTP:
                     description: PlainHTTP allows an OCI registry without TLS, such

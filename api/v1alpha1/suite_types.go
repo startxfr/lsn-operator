@@ -11,13 +11,13 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// SuiteSpec is one tenant of La Suite numérique (ADR-0004).
+// SuiteSpec is one tenant of La Suite numérique.
 type SuiteSpec struct {
 	// SuitePlatform this Suite belongs to. Immutable.
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="platformRef is immutable"
 	PlatformRef PlatformReference `json:"platformRef"`
 
-	// Suite release to deploy, in calendar versioning (ADR-0006).
+	// Suite release to deploy, in calendar versioning.
 	// +kubebuilder:validation:Pattern=`^[0-9]{4}\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`
 	Version string `json:"version"`
 
@@ -53,7 +53,7 @@ type PlatformReference struct {
 	Name string `json:"name"`
 }
 
-// IdentityMode selects the identity setup of a Suite (lsn-startx-context ADR-0011).
+// IdentityMode selects the identity setup of a Suite.
 // +kubebuilder:validation:Enum=public-sector;private
 type IdentityMode string
 
@@ -62,7 +62,7 @@ const (
 	IdentityPrivate      IdentityMode = "private"
 )
 
-// SuiteIdentity configures the realm of a Suite (ADR-0007).
+// SuiteIdentity configures the realm of a Suite.
 // +kubebuilder:validation:XValidation:rule="self.mode != 'public-sector' || has(self.proconnect)",message="proconnect is required in public-sector mode"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.realm) || (has(self.realm) && self.realm == oldSelf.realm)",message="realm is immutable once set"
 type SuiteIdentity struct {

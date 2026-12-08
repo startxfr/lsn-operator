@@ -65,10 +65,9 @@ const DefaultReleaseRepository = "oci://quay.io/startx_lsn/releases/suite"
 // Finalizer set on SuitePlatform and Suite objects.
 const Finalizer = "lasuite.startx.fr/finalizer"
 
-// Placement says where pods run (ADR-0010). It is inherited from the SuitePlatform, then
+// Placement says where pods run. It is inherited from the SuitePlatform, then
 // the Suite, then the app, then the app component. Each field a level sets replaces the
-// same field from the levels above it. Apps and app components use AppPlacement
-// (ADR-0012).
+// same field from the levels above it. Apps and app components use AppPlacement.
 type Placement struct {
 	// +optional
 	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
@@ -84,7 +83,7 @@ type Placement struct {
 	PriorityClassName string `json:"priorityClassName,omitempty"`
 }
 
-// AppPlacement is the placement of an app or an app component (ADR-0012). It has no
+// AppPlacement is the placement of an app or an app component. It has no
 // affinity or topology spread constraints: those come from the Suite or the SuitePlatform,
 // which keeps the CRDs small.
 type AppPlacement struct {
@@ -97,7 +96,7 @@ type AppPlacement struct {
 	PriorityClassName string `json:"priorityClassName,omitempty"`
 }
 
-// ComponentKind names an infrastructure component (ADR-0005).
+// ComponentKind names an infrastructure component.
 // +kubebuilder:validation:Enum=postgresql;valkey;opensearch;objectStorage
 type ComponentKind string
 
@@ -152,7 +151,7 @@ type ExternalComponent struct {
 }
 
 // ChartSource overrides the chart of an app. An app with an override reports
-// Supported=False, reason ChartOverride (ADR-0006).
+// Supported=False, reason ChartOverride.
 type ChartSource struct {
 	// Repository, oci:// or https://.
 	// +kubebuilder:validation:Pattern=`^(oci|https?)://.+`
@@ -166,7 +165,7 @@ type ChartSource struct {
 	PlainHTTP bool `json:"plainHTTP,omitempty"`
 }
 
-// InventoryEntry is an object applied for an app (ADR-0013).
+// InventoryEntry is an object applied for an app.
 type InventoryEntry struct {
 	// +optional
 	Group string `json:"group,omitempty"`
@@ -182,7 +181,7 @@ type AppComponent struct {
 	Placement *AppPlacement `json:"placement,omitempty"`
 }
 
-// AppConnections refers to the connection Secrets of an app (ADR-0004, ADR-0005). The Suite
+// AppConnections refers to the connection Secrets of an app. The Suite
 // writes them; an app resource used on its own refers to Secrets written by hand.
 type AppConnections struct {
 	// +optional
@@ -236,7 +235,7 @@ type AppSpec struct {
 	Version string `json:"version"`
 
 	// Where the suite release is found. Defaults to DefaultReleaseRepository. From v0.7
-	// the Suite fills it from SuitePlatform.spec.releases (ADR-0013).
+	// the Suite fills it from SuitePlatform.spec.releases.
 	// +optional
 	Release *ReleaseSource `json:"release,omitempty"`
 
@@ -244,7 +243,7 @@ type AppSpec struct {
 	Connections AppConnections `json:"connections,omitempty"`
 
 	// Render for OpenShift (Routes) or Kubernetes (Ingresses). Set by the Suite from the
-	// platform detection; always explicit (ADR-0008).
+	// platform detection; always explicit.
 	// +optional
 	OpenShift *bool `json:"openshift,omitempty"`
 }
@@ -262,13 +261,13 @@ type AppStatus struct {
 	// +optional
 	ChartVersion string `json:"chartVersion,omitempty"`
 	// Objects applied by the last successful render. Prune compares the next render with
-	// it (ADR-0013).
+	// it.
 	// +optional
 	// +listType=atomic
 	Inventory []InventoryEntry `json:"inventory,omitempty"`
 }
 
-// DeletionPolicy says what happens to data when a Suite is deleted (ADR-0004).
+// DeletionPolicy says what happens to data when a Suite is deleted.
 // +kubebuilder:validation:Enum=Retain;Delete
 type DeletionPolicy string
 

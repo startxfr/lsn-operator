@@ -11,7 +11,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// PlatformType selects how the suite is exposed (ADR-0008).
+// PlatformType selects how the suite is exposed.
 // +kubebuilder:validation:Enum=auto;openshift;kubernetes
 type PlatformType string
 
@@ -21,7 +21,7 @@ const (
 	PlatformKubernetes PlatformType = "kubernetes"
 )
 
-// SuitePlatformSpec is the shared layer of one environment (ADR-0004, ADR-0010).
+// SuitePlatformSpec is the shared layer of one environment.
 type SuitePlatformSpec struct {
 	// Namespace of the shared services (Keycloak, shared OpenSearch). Immutable.
 	// +kubebuilder:validation:MinLength=1
@@ -54,8 +54,8 @@ type SuitePlatformSpec struct {
 	Network PlatformNetwork `json:"network,omitempty"`
 }
 
-// ReleaseSource is where suite releases are pulled from (ADR-0006), for a SuitePlatform
-// and for an app resource (ADR-0013).
+// ReleaseSource is where suite releases are pulled from, for a SuitePlatform
+// and for an app resource.
 type ReleaseSource struct {
 	// +kubebuilder:default="oci://quay.io/startx_lsn/releases/suite"
 	// +kubebuilder:validation:Pattern=`^oci://.+`
@@ -66,7 +66,7 @@ type ReleaseSource struct {
 	PlainHTTP bool `json:"plainHTTP,omitempty"`
 }
 
-// PlatformIdentity provides the Keycloak shared by the Suites of the platform (ADR-0007).
+// PlatformIdentity provides the Keycloak shared by the Suites of the platform.
 type PlatformIdentity struct {
 	// +optional
 	Keycloak KeycloakSpec `json:"keycloak,omitempty"`
@@ -98,7 +98,7 @@ type ExternalKeycloak struct {
 	AdminSecretRef corev1.LocalObjectReference `json:"adminSecretRef"`
 }
 
-// PlatformNetwork holds exposure settings (ADR-0008).
+// PlatformNetwork holds exposure settings.
 type PlatformNetwork struct {
 	// +optional
 	TLS PlatformTLS `json:"tls,omitempty"`

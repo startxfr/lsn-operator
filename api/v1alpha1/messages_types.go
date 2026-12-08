@@ -23,7 +23,7 @@ type MessagesSettings struct {
 	// +optional
 	Relay *SMTPRelay `json:"relay,omitempty"`
 
-	// Inbound SMTP Service, of type LoadBalancer with externalTrafficPolicy Local (ADR-0008).
+	// Inbound SMTP Service, of type LoadBalancer with externalTrafficPolicy Local.
 	// +optional
 	Inbound *SMTPInbound `json:"inbound,omitempty"`
 }
@@ -64,7 +64,7 @@ type MessagesSpec struct {
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
 // Messages deploys Messages, the mail app. A Suite creates it; it can also be created on its own with
-// hand-written connection Secrets (ADR-0004).
+// hand-written connection Secrets.
 type Messages struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

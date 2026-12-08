@@ -29,28 +29,28 @@ spec:
     owned:
     - description: |-
         Docs deploys Docs, the collaborative editor. A Suite creates it; it can also be created on its own with
-        hand-written connection Secrets (ADR-0004).
+        hand-written connection Secrets.
       displayName: Docs
       kind: Docs
       name: docs.lasuite.startx.fr
       version: v1alpha1
     - description: |-
         Drive deploys Drive, the file sharing app. A Suite creates it; it can also be created on its own with
-        hand-written connection Secrets (ADR-0004).
+        hand-written connection Secrets.
       displayName: Drive
       kind: Drive
       name: drives.lasuite.startx.fr
       version: v1alpha1
     - description: |-
         FileScanner deploys the file scanner used by Docs and Drive. A Suite creates it; it can also be created on its own with
-        hand-written connection Secrets (ADR-0004).
+        hand-written connection Secrets.
       displayName: File Scanner
       kind: FileScanner
       name: filescanners.lasuite.startx.fr
       version: v1alpha1
     - description: |-
         Messages deploys Messages, the mail app. A Suite creates it; it can also be created on its own with
-        hand-written connection Secrets (ADR-0004).
+        hand-written connection Secrets.
       displayName: Messages
       kind: Messages
       name: messages.lasuite.startx.fr

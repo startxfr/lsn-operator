@@ -57,7 +57,7 @@ spec:
           metadata:
             type: object
           spec:
-            description: SuiteSpec is one tenant of La Suite numérique (ADR-0004).
+            description: SuiteSpec is one tenant of La Suite numérique.
             properties:
               apps:
                 description: 'SuiteApps lists the apps of a Suite. Wave 1: Docs, Drive,
@@ -69,7 +69,7 @@ spec:
                       chart:
                         description: |-
                           ChartSource overrides the chart of an app. An app with an override reports
-                          Supported=False, reason ChartOverride (ADR-0006).
+                          Supported=False, reason ChartOverride.
                         properties:
                           name:
                             type: string
@@ -95,7 +95,7 @@ spec:
                           properties:
                             placement:
                               description: |-
-                                AppPlacement is the placement of an app or an app component (ADR-0012). It has no
+                                AppPlacement is the placement of an app or an app component. It has no
                                 affinity or topology spread constraints: those come from the Suite or the SuitePlatform,
                                 which keeps the CRDs small.
                               properties:
@@ -158,7 +158,7 @@ spec:
                         type: string
                       placement:
                         description: |-
-                          AppPlacement is the placement of an app or an app component (ADR-0012). It has no
+                          AppPlacement is the placement of an app or an app component. It has no
                           affinity or topology spread constraints: those come from the Suite or the SuitePlatform,
                           which keeps the CRDs small.
                         properties:
@@ -221,7 +221,7 @@ spec:
                       chart:
                         description: |-
                           ChartSource overrides the chart of an app. An app with an override reports
-                          Supported=False, reason ChartOverride (ADR-0006).
+                          Supported=False, reason ChartOverride.
                         properties:
                           name:
                             type: string
@@ -247,7 +247,7 @@ spec:
                           properties:
                             placement:
                               description: |-
-                                AppPlacement is the placement of an app or an app component (ADR-0012). It has no
+                                AppPlacement is the placement of an app or an app component. It has no
                                 affinity or topology spread constraints: those come from the Suite or the SuitePlatform,
                                 which keeps the CRDs small.
                               properties:
@@ -310,7 +310,7 @@ spec:
                         type: string
                       placement:
                         description: |-
-                          AppPlacement is the placement of an app or an app component (ADR-0012). It has no
+                          AppPlacement is the placement of an app or an app component. It has no
                           affinity or topology spread constraints: those come from the Suite or the SuitePlatform,
                           which keeps the CRDs small.
                         properties:
@@ -373,7 +373,7 @@ spec:
                       chart:
                         description: |-
                           ChartSource overrides the chart of an app. An app with an override reports
-                          Supported=False, reason ChartOverride (ADR-0006).
+                          Supported=False, reason ChartOverride.
                         properties:
                           name:
                             type: string
@@ -399,7 +399,7 @@ spec:
                           properties:
                             placement:
                               description: |-
-                                AppPlacement is the placement of an app or an app component (ADR-0012). It has no
+                                AppPlacement is the placement of an app or an app component. It has no
                                 affinity or topology spread constraints: those come from the Suite or the SuitePlatform,
                                 which keeps the CRDs small.
                               properties:
@@ -462,7 +462,7 @@ spec:
                         type: string
                       placement:
                         description: |-
-                          AppPlacement is the placement of an app or an app component (ADR-0012). It has no
+                          AppPlacement is the placement of an app or an app component. It has no
                           affinity or topology spread constraints: those come from the Suite or the SuitePlatform,
                           which keeps the CRDs small.
                         properties:
@@ -525,7 +525,7 @@ spec:
                       chart:
                         description: |-
                           ChartSource overrides the chart of an app. An app with an override reports
-                          Supported=False, reason ChartOverride (ADR-0006).
+                          Supported=False, reason ChartOverride.
                         properties:
                           name:
                             type: string
@@ -551,7 +551,7 @@ spec:
                           properties:
                             placement:
                               description: |-
-                                AppPlacement is the placement of an app or an app component (ADR-0012). It has no
+                                AppPlacement is the placement of an app or an app component. It has no
                                 affinity or topology spread constraints: those come from the Suite or the SuitePlatform,
                                 which keeps the CRDs small.
                               properties:
@@ -614,7 +614,7 @@ spec:
                         type: string
                       inbound:
                         description: Inbound SMTP Service, of type LoadBalancer with
-                          externalTrafficPolicy Local (ADR-0008).
+                          externalTrafficPolicy Local.
                         properties:
                           loadBalancerIP:
                             description: Fixed IP requested from the LoadBalancer
@@ -629,7 +629,7 @@ spec:
                         x-kubernetes-list-type: set
                       placement:
                         description: |-
-                          AppPlacement is the placement of an app or an app component (ADR-0012). It has no
+                          AppPlacement is the placement of an app or an app component. It has no
                           affinity or topology spread constraints: those come from the Suite or the SuitePlatform,
                           which keeps the CRDs small.
                         properties:
@@ -762,8 +762,7 @@ spec:
                       - endpoint
                       type: object
                     kind:
-                      description: ComponentKind names an infrastructure component
-                        (ADR-0005).
+                      description: ComponentKind names an infrastructure component.
                       enum:
                       - postgresql
                       - valkey
@@ -803,7 +802,7 @@ spec:
               deletionPolicy:
                 default: Retain
                 description: DeletionPolicy says what happens to data when a Suite
-                  is deleted (ADR-0004).
+                  is deleted.
                 enum:
                 - Retain
                 - Delete
@@ -814,7 +813,7 @@ spec:
                 pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?\.)+[a-z]{2,}$
                 type: string
               identity:
-                description: SuiteIdentity configures the realm of a Suite (ADR-0007).
+                description: SuiteIdentity configures the realm of a Suite.
                 properties:
                   external:
                     description: |-
@@ -850,8 +849,7 @@ spec:
                     type: object
                   mode:
                     default: private
-                    description: IdentityMode selects the identity setup of a Suite
-                      (lsn-startx-context ADR-0011).
+                    description: IdentityMode selects the identity setup of a Suite.
                     enum:
                     - public-sector
                     - private
@@ -2056,7 +2054,7 @@ spec:
                 - message: platformRef is immutable
                   rule: self == oldSelf
               version:
-                description: Suite release to deploy, in calendar versioning (ADR-0006).
+                description: Suite release to deploy, in calendar versioning.
                 pattern: ^[0-9]{4}\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$
                 type: string
             required:
