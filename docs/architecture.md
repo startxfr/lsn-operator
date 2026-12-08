@@ -155,3 +155,5 @@ Every resource reports `observedGeneration` and the standard conditions
 | [ADR-0008](adr/ADR-0008-platforms-and-exposure.md) | OpenShift and Kubernetes; Routes, Ingress, LoadBalancers, S3 exposure |
 | [ADR-0009](adr/ADR-0009-olm-distribution-and-capability-roadmap.md) | registry+v1 bundle without OLM dependencies; catalog; capability levels per wave |
 | [ADR-0010](adr/ADR-0010-environments-and-workload-placement.md) | Several environments on one cluster; node placement inherited platform → Suite → app → component |
+| [ADR-0011](adr/ADR-0011-api-versioning-and-conversion.md) | `v1alpha1` to `v1beta1` with the same schema, storage migration at start-up, no conversion webhook |
+| [ADR-0012](adr/ADR-0012-lighter-placement-below-suite.md) | Full placement on `SuitePlatform` and `Suite`; `nodeSelector`, `tolerations` and `priorityClassName` only on apps and components, to keep the CRDs small |

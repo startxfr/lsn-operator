@@ -20,3 +20,4 @@ format. Copy [template.md](template.md), use the next free number, file name
 | [ADR-0009](ADR-0009-olm-distribution-and-capability-roadmap.md) | OLM distribution and capability roadmap | accepted | 2026-12-07 |
 | [ADR-0010](ADR-0010-environments-and-workload-placement.md) | Several environments on one cluster and workload placement | accepted | 2026-12-07 |
 | [ADR-0011](ADR-0011-api-versioning-and-conversion.md) | API versioning: v1alpha1 to v1beta1 without a conversion webhook | accepted | 2026-12-07 |
+| [ADR-0012](ADR-0012-lighter-placement-below-suite.md) | Lighter placement below the Suite level to keep the CRDs small | accepted | 2026-12-08 |

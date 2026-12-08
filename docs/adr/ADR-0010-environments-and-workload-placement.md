@@ -29,7 +29,10 @@ platform's placement.
   namespace, Keycloak, OpenSearch, LoadBalancer pool and placement. Each `Suite` points to
   its environment through `platformRef`. Dev and prod do not share identity or search.
 - **`placement`** type: `nodeSelector`, `tolerations`, `affinity`,
-  `topologySpreadConstraints`, `priorityClassName`.
+  `topologySpreadConstraints`, `priorityClassName`. Since
+  [ADR-0012](ADR-0012-lighter-placement-below-suite.md), levels 3 and 4 below use a
+  lighter type (`nodeSelector`, `tolerations`, `priorityClassName`), so that the CRDs stay
+  small.
 - **Inheritance**, from general to specific:
   1. `SuitePlatform.spec.placement`
   2. `Suite.spec.placement`
