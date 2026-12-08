@@ -83,7 +83,7 @@ conditions on kind, in CI.
       (`internal/controller/samples_test.go`).
 - [ ] `v0.2`: UBI 9 micro image, `linux/amd64` only (decided 2026-12-08; other
       architectures on demand), pushed by the release workflow (WP-0006).
-- [ ] `v0.2`: e2e on kind: build the image, load it into kind, `make deploy`, apply a
+- [x] `v0.2`: e2e on kind: build the image, load it into kind, `make deploy`, apply a
       `SuitePlatform` and a `Suite`, expect `Available`. The OLM installs start on the SNO
       lab in `v0.4` (WP-0006). Written in `test/e2e/reconcile_test.go`: detection,
       namespace created and created again after a deletion, `Suite` `Available`, deletion
@@ -91,7 +91,7 @@ conditions on kind, in CI.
       `lsn-operator-e2e`, because `make undeploy` removes the CRDs. With rootless podman,
       `kind load` fails (`fuse-overlayfs` snapshotter: no unpack platform), so they run in
       CI with docker; the same steps passed locally on 2026-12-08 with the manager run
-      outside the cluster.
+      outside the cluster. First green in CI on 2026-12-08 at `337889a` (12 of 12 specs).
 
 ## Done criteria
 
