@@ -1,7 +1,7 @@
 # Suite release 2027.1.0-alpha.2: test release of v0.3, Docs only (ADR-0013, WP-0002).
 # Over alpha.1: chart 6.1.1-startx.5 (OpenShift Routes, the in-cluster door of the media
 # proxy for yhub and y-provider, Job pods off the Service selectors), the media proxy
-# image, and Production defaults for the backend.
+# image, Production defaults for the backend, and no createsuperuser Job.
 # Published to oci://quay.io/startx_lsn/releases/suite:2027.1.0-alpha.2 by the
 # suite-releases workflow. A published release is never changed: fix it in a new version.
 apiVersion: release.lasuite.startx.fr/v1alpha1
@@ -33,6 +33,10 @@ apps:
         repository: lasuite/impress-backend
         tag: v6.1.1
       backend:
+        # Users sign in through OIDC; a Django superuser needs credentials that the
+        # operator does not hold, and the chart renders its Job only on Kubernetes.
+        createsuperuser:
+          enabled: false
         envVars:
           DJANGO_CONFIGURATION: Production
           DJANGO_SETTINGS_MODULE: impress.settings

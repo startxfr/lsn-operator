@@ -1,0 +1,219 @@
+/*
+Copyright 2026 STARTX.
+
+SPDX-License-Identifier: MIT
+*/
+
+package docs
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"helm.sh/helm/v4/pkg/chart/common"
+	"helm.sh/helm/v4/pkg/chart/v2/loader"
+	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/yaml"
+
+	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/release"
+	"github.com/startxfr/lsn-operator/internal/render"
+)
+
+var update = flag.Bool("update", false, "rewrite the golden files")
+
+const testRelease = "2027.1.0-alpha.2"
+
+func testParams(openshift bool) Params {
+	ref := func(n string) *corev1.LocalObjectReference { return &corev1.LocalObjectReference{Name: n} }
+	return Params{
+		Name:      "docs",
+		Hostname:  "docs.acme.example.com",
+		OpenShift: openshift,
+		Connections: lasuitev1alpha1.AppConnections{
+			Database:      ref("docs-db"),
+			Cache:         ref("docs-cache"),
+			DurableCache:  ref("docs-yhub-cache"),
+			ObjectStorage: ref("docs-s3"),
+			OIDC:          ref("docs-oidc"),
+		},
+		ObjectStorage: ObjectStorage{Endpoint: "https://s3.eu-west-3.amazonaws.com", Bucket: "acme-docs"},
+		OIDC:          OIDC{Issuer: "https://sso.example.com/realms/acme"},
+	}
+}
+
+func TestValuesNeedConnections(t *testing.T) {
+	p := testParams(false)
+	p.Connections.Cache, p.Connections.OIDC = nil, nil
+	if _, err := Values(p); err == nil || !strings.Contains(err.Error(), "missing connections: cache, oidc") {
+		t.Errorf("Values() error = %v", err)
+	}
+	p = testParams(false)
+	p.ObjectStorage.Endpoint = "s3.example.com"
+	if _, err := Values(p); err == nil || !strings.Contains(err.Error(), "not an http or https URL") {
+		t.Errorf("Values() error = %v", err)
+	}
+}
+
+func TestValuesCollaborationDatabase(t *testing.T) {
+	env := func(p Params) map[string]any {
+		v, err := Values(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v["yhub"].(map[string]any)["envVars"].(map[string]any)
+	}
+	p := testParams(false)
+	got := env(p)
+	if got["POSTGRES"] != "postgres://$(DB_USER):$(DB_PASSWORD)@$(DB_HOST):$(DB_PORT)/$(DB_NAME)_yhub" ||
+		!reflect.DeepEqual(got["DB_HOST"], secretRef("docs-db", KeyHost)) {
+		t.Errorf("default yhub database: %v %v", got["POSTGRES"], got["DB_HOST"])
+	}
+	p.Connections.CollaborationDatabase = &corev1.LocalObjectReference{Name: "docs-yhub-db"}
+	got = env(p)
+	if !strings.HasSuffix(got["POSTGRES"].(string), "/$(DB_NAME)") ||
+		!reflect.DeepEqual(got["DB_PASSWORD"], secretRef("docs-yhub-db", KeyPassword)) {
+		t.Errorf("dedicated yhub database: %v %v", got["POSTGRES"], got["DB_PASSWORD"])
+	}
+}
+
+// TestGoldenDocs renders the Docs chart of the test release, as published on Quay, with
+// the values the operator builds, and compares it with testdata/golden-<platform>.yaml.
+// Run with -update to rewrite them, then review the diff. It also fails when a chart Job
+// is placed in no phase, when an object would be refused, or when a server-to-server URL
+// uses the public hostname.
+func TestGoldenDocs(t *testing.T) {
+	for _, platform := range []string{"kubernetes", "openshift"} {
+		t.Run(platform, func(t *testing.T) {
+			res := renderDocs(t, platform == "openshift")
+			if len(res.UnlistedJobs) > 0 {
+				t.Errorf("Jobs neither listed in the release nor annotated: %v", res.UnlistedJobs)
+			}
+			if len(res.Refused) > 0 {
+				t.Errorf("refused objects: %v", res.Refused)
+			}
+			if !reflect.DeepEqual(res.Conflicts, []string{"ingress.host"}) {
+				t.Errorf("Conflicts = %v", res.Conflicts)
+			}
+			got := golden(t, res)
+			for _, line := range strings.Split(got, "\n") {
+				if strings.Contains(line, "COLLABORATION_BACKEND_BASE_URL") ||
+					strings.Contains(line, "_API_BASE_URL") {
+					t.Logf("%s", line)
+				}
+			}
+			if strings.Contains(got, "value: https://docs.acme.example.com/api") {
+				t.Error("a server-to-server URL uses the public hostname")
+			}
+
+			path := filepath.Join("testdata", "golden-"+platform+".yaml")
+			if *update {
+				if err := os.WriteFile(path, []byte(got), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("%v (run go test ./internal/apps/docs -run TestGoldenDocs -update)", err)
+			}
+			if got != string(want) {
+				t.Errorf("render differs from %s; run with -update and review the diff", path)
+			}
+		})
+	}
+}
+
+func TestRenderIsRepeatable(t *testing.T) {
+	if a, b := golden(t, renderDocs(t, false)), golden(t, renderDocs(t, false)); a != b {
+		t.Error("two renders of the same input differ")
+	}
+}
+
+func renderDocs(t *testing.T, openshift bool) *render.Result {
+	t.Helper()
+	c, err := loader.Load(filepath.Join("testdata", "docs-6.1.1-startx.5.tgz"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "releases", testRelease+".yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel, err := release.Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := rel.Apps[release.AppDocs]
+	if c.Metadata.Version != app.Chart.Version {
+		t.Fatalf("testdata chart %s does not match the release chart %s", c.Metadata.Version, app.Chart.Version)
+	}
+	operator, err := Values(testParams(openshift))
+	if err != nil {
+		t.Fatal(err)
+	}
+	userData, err := os.ReadFile(filepath.Join("testdata", "user-values.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var user map[string]any
+	if err := yaml.Unmarshal(userData, &user); err != nil {
+		t.Fatal(err)
+	}
+	kv, err := common.ParseKubeVersion("v1.33.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	versions := common.DefaultVersionSet
+	if openshift {
+		versions = append(append(common.VersionSet{}, versions...), "route.openshift.io/v1", "route.openshift.io/v1/Route")
+	}
+	res, err := render.Render(context.Background(), render.Input{
+		Chart:          c,
+		App:            app,
+		Name:           "docs",
+		Namespace:      "acme",
+		AppLabel:       "Docs.acme.docs",
+		UserValues:     user,
+		OperatorValues: operator,
+		Placements: map[string]lasuitev1alpha1.Placement{
+			"backend": {
+				NodeSelector: map[string]string{"node-role.kubernetes.io/lasuite-prod": ""},
+				Tolerations: []corev1.Toleration{{Key: "lasuite", Operator: corev1.TolerationOpEqual,
+					Value: "prod", Effect: corev1.TaintEffectNoSchedule}},
+			},
+		},
+		Capabilities: &common.Capabilities{
+			KubeVersion: *kv,
+			APIVersions: versions,
+			HelmVersion: common.DefaultCapabilities.HelmVersion,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+// golden prints a render: a header with what the render reports, then each object in
+// apply order, preceded by its phase, weight and template.
+func golden(t *testing.T, res *render.Result) string {
+	t.Helper()
+	var b strings.Builder
+	fmt.Fprintf(&b, "# Golden render of the Docs chart of suite release %s.\n", testRelease)
+	b.WriteString("# Generated by go test ./internal/apps/docs -run TestGoldenDocs -update.\n")
+	fmt.Fprintf(&b, "# conflicts: %v\n# skipped: %v\n", res.Conflicts, res.Skipped)
+	for _, o := range res.Objects {
+		data, err := yaml.Marshal(o.Object)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(&b, "---\n# phase: %s, weight: %d, template: %s\n%s", o.Phase, o.Weight, o.Template, data)
+	}
+	return b.String()
+}
