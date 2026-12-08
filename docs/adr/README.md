@@ -22,3 +22,4 @@ format. Copy [template.md](template.md), use the next free number, file name
 | [ADR-0011](ADR-0011-api-versioning-and-conversion.md) | API versioning: v1alpha1 to v1beta1 without a conversion webhook | accepted | 2026-12-07 |
 | [ADR-0012](ADR-0012-lighter-placement-below-suite.md) | Lighter placement below the Suite level to keep the CRDs small | accepted | 2026-12-08 |
 | [ADR-0013](ADR-0013-chart-engine-implementation.md) | Chart engine implementation for v0.3 | accepted | 2026-12-08 |
+| [ADR-0014](ADR-0014-keycloak-database-modes-and-external-levels.md) | Keycloak database modes and external Keycloak levels | accepted | 2026-12-08 |

@@ -27,6 +27,11 @@ Chosen option 1.
 
 **Keycloak instance** (`SuitePlatform.spec.identity`):
 
+> Amended by [ADR-0014](ADR-0014-keycloak-database-modes-and-external-levels.md): the
+> managed Keycloak database has three modes (managed CNPG, existing CNPG cluster, external
+> PostgreSQL), and an external Keycloak is either managed through the Admin API or used
+> for connection only. The `Suite` supplies per-app client Secrets in `identity.clients`.
+
 - **Managed**: the operator creates a `k8s.keycloak.org` `Keycloak` resource in the
   platform namespace. Both the RHBK and the community operator serve that API, and the
   installed operator picks the image, so it is always the standard one. Its database is a
