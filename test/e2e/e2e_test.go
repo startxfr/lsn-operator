@@ -47,8 +47,16 @@ var _ = Describe("v1alpha1 API on kind", Ordered, func() {
 		Expect(err).NotTo(HaveOccurred())
 	})
 
+	// A namespace of its own: the samples reuse Suite names, such as acme, that the
+	// samples above created in testNamespace with another platform.
 	It("accepts the identity cases of the user guide", func() {
-		_, err := utils.Run(exec.Command("kubectl", "apply", "--dry-run=server", "-n", testNamespace,
+		const ns = "lsn-e2e-identity"
+		_, err := utils.Run(exec.Command("kubectl", "create", "namespace", ns))
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() {
+			_, _ = utils.Run(exec.Command("kubectl", "delete", "namespace", ns, "--ignore-not-found"))
+		})
+		_, err = utils.Run(exec.Command("kubectl", "apply", "--dry-run=server", "-n", ns,
 			"-f", "config/samples/identity"))
 		Expect(err).NotTo(HaveOccurred())
 	})
