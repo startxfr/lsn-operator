@@ -296,6 +296,26 @@ func mustApply(t *testing.T, a *Applier, own client.Object, res *render.Result,
 	return out
 }
 
+func TestApplyWaitsForEachWeight(t *testing.T) {
+	ctx := context.Background()
+	a := &Applier{Client: k8sClient}
+	own := owner(t, "app-weights")
+	keys := object(t, render.PhasePre, job("keys", "keys"))
+	keys.Weight = -2
+	res := &render.Result{Objects: []render.Object{keys, object(t, render.PhasePre, job("schema", "schema"))}}
+
+	if out := mustApply(t, a, own, res, nil); out.Waiting != "Job keys" {
+		t.Fatalf("first apply: %+v", out)
+	}
+	if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "schema"}, &batchv1.Job{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("the Job of weight 0 started before the one of weight -2 succeeded: %v", err)
+	}
+	setJobCondition(t, "keys", batchv1.JobComplete, "")
+	if out := mustApply(t, a, own, res, nil); out.Waiting != "Job schema" {
+		t.Fatalf("second apply: %+v", out)
+	}
+}
+
 func slicesWithout(objs []render.Object, name string) []render.Object {
 	var out []render.Object
 	for _, o := range objs {

@@ -66,19 +66,19 @@ type Outcome struct {
 	Pruned []lasuitev1alpha1.InventoryEntry
 }
 
-// Apply applies the objects of res in their phases, owned by owner. It stops at the first
-// phase that is not complete, and prunes the previous inventory once every phase is done.
+// Apply applies the objects of res in their phases, owned by owner. Within a phase, the
+// objects of a lower weight are applied and waited for first. It stops at the first group
+// that is not complete, and prunes the previous inventory once every phase is done.
 func (a *Applier) Apply(ctx context.Context, owner client.Object, appLabel string, res *render.Result,
 	previous []lasuitev1alpha1.InventoryEntry) (Outcome, error) {
 	out := Outcome{}
 	applied := map[lasuitev1alpha1.InventoryEntry]bool{}
-	for _, phase := range []render.Phase{render.PhasePre, render.PhaseMain, render.PhasePost} {
-		out.Phase = phase
+	// The objects come sorted by phase then weight. Each group of one phase and one weight
+	// is applied, then waited for, before the next one starts.
+	for _, group := range groups(res.Objects) {
+		out.Phase = group[0].Phase
 		var waiting []string
-		for _, o := range res.Objects {
-			if o.Phase != phase {
-				continue
-			}
+		for _, o := range group {
 			wait, failed, err := a.applyObject(ctx, owner, o.Unstructured)
 			if err != nil {
 				return out, err
@@ -99,6 +99,7 @@ func (a *Applier) Apply(ctx context.Context, owner client.Object, appLabel strin
 			return out, nil
 		}
 	}
+	out.Phase = render.PhasePost
 
 	pruned, err := a.prune(ctx, appLabel, previous, applied)
 	if err != nil {
@@ -238,6 +239,18 @@ func (a *Applier) prune(ctx context.Context, appLabel string, previous []lasuite
 		pruned = append(pruned, e)
 	}
 	return pruned, nil
+}
+
+// groups splits objects sorted by phase and weight into runs of one phase and one weight.
+func groups(objs []render.Object) [][]render.Object {
+	var out [][]render.Object
+	for i, o := range objs {
+		if i == 0 || o.Phase != objs[i-1].Phase || o.Weight != objs[i-1].Weight {
+			out = append(out, nil)
+		}
+		out[len(out)-1] = append(out[len(out)-1], o)
+	}
+	return out
 }
 
 func entry(u *unstructured.Unstructured) lasuitev1alpha1.InventoryEntry {
