@@ -291,3 +291,17 @@ func statefulSetAvailable(s *appsv1.StatefulSet) bool {
 	return s.Status.ObservedGeneration >= s.Generation &&
 		s.Status.UpdatedReplicas >= want && s.Status.AvailableReplicas >= want
 }
+
+// maxLabelValue is the longest label value Kubernetes accepts.
+const maxLabelValue = 63
+
+// AppLabelValue is the value of the lasuite.startx.fr/app label of the objects of one app:
+// <kind>.<namespace>.<name>, shortened with a hash when longer than a label value may be.
+func AppLabelValue(kind, namespace, name string) string {
+	v := kind + "." + namespace + "." + name
+	if len(v) <= maxLabelValue {
+		return v
+	}
+	sum := sha256.Sum256([]byte(v))
+	return v[:maxLabelValue-11] + "-" + hex.EncodeToString(sum[:])[:10]
+}

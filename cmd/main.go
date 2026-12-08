@@ -11,6 +11,7 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"time"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
@@ -19,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/discovery/cached/memory"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/certwatcher"
@@ -29,8 +31,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/chart"
 	"github.com/startxfr/lsn-operator/internal/controller"
 	"github.com/startxfr/lsn-operator/internal/platform"
+	"github.com/startxfr/lsn-operator/internal/release"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -76,6 +80,9 @@ func main() {
 	opts := zap.Options{
 		Development: true,
 	}
+	var cacheDir string
+	flag.StringVar(&cacheDir, "cache-dir", filepath.Join(os.TempDir(), "lsn-operator"),
+		"Directory that caches the charts pulled from the suite releases, by digest.")
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
 
@@ -205,6 +212,25 @@ func main() {
 		Detector: platform.DiscoveryDetector{Discovery: discoveryClient},
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "SuitePlatform")
+		os.Exit(1)
+	}
+	// Capabilities of the renders: the served API versions, cached and refreshed hourly.
+	cachedDiscovery := memory.NewMemCacheClient(discoveryClient)
+	go func() {
+		for range time.Tick(time.Hour) {
+			cachedDiscovery.Invalidate()
+		}
+	}()
+	if err := (&controller.DocsReconciler{
+		Client:    mgr.GetClient(),
+		Scheme:    mgr.GetScheme(),
+		Discovery: cachedDiscovery,
+		Detector:  platform.DiscoveryDetector{Discovery: discoveryClient},
+		Fetch:     release.Fetch,
+		Charts:    &chart.Puller{CacheDir: cacheDir},
+		Recorder:  mgr.GetEventRecorder("lsn-operator"),
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "Docs")
 		os.Exit(1)
 	}
 	if err := (&controller.SuiteReconciler{

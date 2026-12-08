@@ -6,10 +6,13 @@ metadata:
     app.kubernetes.io/managed-by: kustomize
   name: docs
 spec:
-  version: "2027.1.0"
+  version: "2027.1.0-alpha.2"
+  hostname: docs.example.com
   openshift: false
+  # Connection Secrets written by hand: docs/user-guide/connections.md.
   connections:
     database: {name: docs-database}
-    oidc: {name: docs-oidc}
+    cache: {name: docs-cache}
     durableCache: {name: docs-durable-cache}
     objectStorage: {name: docs-object-storage}
+    oidc: {name: docs-oidc}

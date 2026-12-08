@@ -15,13 +15,19 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
-	"testing"
 
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"oras.land/oras-go/v2"
 	"oras.land/oras-go/v2/content/memory"
 )
+
+// T is the part of testing.T the registry uses, so that Ginkgo tests can pass GinkgoT().
+type T interface {
+	Helper()
+	Fatalf(format string, args ...any)
+	Cleanup(func())
+}
 
 // Registry is an in-memory registry. Every repository name serves the same store.
 type Registry struct {
@@ -32,7 +38,7 @@ type Registry struct {
 }
 
 // NewRegistry starts a registry that stops at the end of the test.
-func NewRegistry(t *testing.T) *Registry {
+func NewRegistry(t T) *Registry {
 	t.Helper()
 	r := &Registry{Store: memory.New(), descs: map[string]ocispec.Descriptor{}}
 	r.server = httptest.NewServer(http.HandlerFunc(r.serve))
@@ -48,7 +54,7 @@ func (r *Registry) Host() string {
 // Push stores one layer of mediaType under an image manifest with artifactType and
 // configMediaType, tags it, and returns the manifest descriptor. An empty
 // configMediaType gives an OCI 1.1 artifact with the empty config.
-func (r *Registry) Push(t *testing.T, tag, artifactType, configMediaType string, config []byte,
+func (r *Registry) Push(t T, tag, artifactType, configMediaType string, config []byte,
 	mediaType string, layer []byte) ocispec.Descriptor {
 	t.Helper()
 	ctx := context.Background()
@@ -70,7 +76,7 @@ func (r *Registry) Push(t *testing.T, tag, artifactType, configMediaType string,
 	return desc
 }
 
-func (r *Registry) pushBlob(t *testing.T, mediaType string, data []byte) ocispec.Descriptor {
+func (r *Registry) pushBlob(t T, mediaType string, data []byte) ocispec.Descriptor {
 	t.Helper()
 	desc := ocispec.Descriptor{MediaType: mediaType, Digest: digest.FromBytes(data), Size: int64(len(data))}
 	exists, err := r.Store.Exists(context.Background(), desc)

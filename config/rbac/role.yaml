@@ -7,6 +7,21 @@ rules:
 - apiGroups:
   - ""
   resources:
+  - configmaps
+  - secrets
+  - serviceaccounts
+  - services
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - ""
+  resources:
   - namespaces
   verbs:
   - create
@@ -14,6 +29,67 @@ rules:
   - list
   - patch
   - watch
+- apiGroups:
+  - apps
+  resources:
+  - deployments
+  - statefulsets
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - batch
+  resources:
+  - cronjobs
+  - jobs
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - events.k8s.io
+  resources:
+  - events
+  verbs:
+  - create
+  - patch
+- apiGroups:
+  - lasuite.startx.fr
+  resources:
+  - docs
+  verbs:
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - lasuite.startx.fr
+  resources:
+  - docs/finalizers
+  - suiteplatforms/finalizers
+  - suites/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - lasuite.startx.fr
+  resources:
+  - docs/status
+  - suiteplatforms/status
+  - suites/status
+  verbs:
+  - get
+  - patch
+  - update
 - apiGroups:
   - lasuite.startx.fr
   resources:
@@ -28,18 +104,72 @@ rules:
   - update
   - watch
 - apiGroups:
-  - lasuite.startx.fr
+  - monitoring.coreos.com
   resources:
-  - suiteplatforms/finalizers
-  - suites/finalizers
+  - podmonitors
+  - servicemonitors
   verbs:
-  - update
-- apiGroups:
-  - lasuite.startx.fr
-  resources:
-  - suiteplatforms/status
-  - suites/status
-  verbs:
+  - create
+  - delete
   - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - networking.k8s.io
+  resources:
+  - ingresses
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - policy
+  resources:
+  - poddisruptionbudgets
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resources:
+  - rolebindings
+  - roles
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - route.openshift.io
+  resources:
+  - routes
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - route.openshift.io
+  resources:
+  - routes/custom-host
+  verbs:
+  - create
   - patch
   - update

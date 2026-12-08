@@ -60,6 +60,28 @@ const (
 	// ReasonClientsNotAllowed: the operator manages the realm, so it creates the clients;
 	// remove clients from the Suite.
 	ReasonClientsNotAllowed = "ClientsNotAllowed"
+	// ReasonResolved: the suite release and the chart of the app were fetched and checked.
+	ReasonResolved = "Resolved"
+	// ReasonReleaseUnavailable: the suite release, or the chart it pins, cannot be fetched
+	// or does not list the app.
+	ReasonReleaseUnavailable = "ReleaseUnavailable"
+	// ReasonSupported: the app runs a combination the operator supports.
+	ReasonSupported = "Supported"
+	// ReasonChartOverride: spec.chart replaces the chart of the release.
+	ReasonChartOverride = "ChartOverride"
+	// ReasonValuesConflict: spec.values sets keys that the operator owns; they are ignored.
+	ReasonValuesConflict = "ValuesConflict"
+	// ReasonUnsupportedKind: the chart renders objects the operator does not apply.
+	ReasonUnsupportedKind = "UnsupportedKind"
+	// ReasonInvalidSpec: the spec cannot be applied, such as a missing hostname or a
+	// component the release does not declare.
+	ReasonInvalidSpec = "InvalidSpec"
+	// ReasonConnectionMissing: a connection Secret, or a key it needs, is missing.
+	ReasonConnectionMissing = "ConnectionMissing"
+	// ReasonJobFailed: a Job of the apply failed; the apply stops at its phase.
+	ReasonJobFailed = "JobFailed"
+	// ReasonApplyFailed: the API server refused an object of the render.
+	ReasonApplyFailed = "ApplyFailed"
 )
 
 // Labels set by the operator.

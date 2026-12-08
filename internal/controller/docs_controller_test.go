@@ -1,0 +1,230 @@
+/*
+Copyright 2026 STARTX.
+
+SPDX-License-Identifier: MIT
+*/
+
+package controller
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	"helm.sh/helm/v4/pkg/registry"
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/discovery"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/apply"
+	"github.com/startxfr/lsn-operator/internal/apps/docs"
+	"github.com/startxfr/lsn-operator/internal/chart"
+	"github.com/startxfr/lsn-operator/internal/ocitest"
+	"github.com/startxfr/lsn-operator/internal/platform"
+	"github.com/startxfr/lsn-operator/internal/release"
+)
+
+const (
+	docsTestRelease = "2027.1.0-alpha.2"
+	docsTestChart   = "6.1.1-startx.5"
+)
+
+// The Docs controller pulls the test release and the Docs chart from a registry served by
+// the test, renders them and applies them. envtest runs no workload controller, so the
+// test marks Jobs complete and Deployments available itself.
+var _ = Describe("Docs controller", func() {
+	ctx := context.Background()
+	var (
+		reconciler *DocsReconciler
+		repo       string
+	)
+
+	BeforeEach(func() {
+		reg := ocitest.NewRegistry(GinkgoT())
+		archive, err := os.ReadFile(filepath.Join("..", "apps", "docs", "testdata", "docs-"+docsTestChart+".tgz"))
+		Expect(err).NotTo(HaveOccurred())
+		chartDesc := reg.Push(GinkgoT(), docsTestChart, "", registry.ConfigMediaType,
+			[]byte(`{"apiVersion":"v2","name":"docs","version":"`+docsTestChart+`"}`),
+			registry.ChartLayerMediaType, archive)
+
+		// The test release, pointed at the chart of this registry.
+		data, err := os.ReadFile(filepath.Join("..", "..", "releases", docsTestRelease+".yaml"))
+		Expect(err).NotTo(HaveOccurred())
+		rel, err := release.Parse(data)
+		Expect(err).NotTo(HaveOccurred())
+		manifest := strings.Replace(string(data), rel.Apps[release.AppDocs].Chart.Repository,
+			"oci://"+reg.Host()+"/charts/docs", 1)
+		manifest = strings.Replace(manifest, rel.Apps[release.AppDocs].Chart.Digest, chartDesc.Digest.String(), 1)
+		reg.Push(GinkgoT(), docsTestRelease, release.ArtifactType, "", nil, release.LayerMediaType, []byte(manifest))
+		repo = "oci://" + reg.Host() + "/releases/suite"
+
+		dc, err := discovery.NewDiscoveryClientForConfig(cfg)
+		Expect(err).NotTo(HaveOccurred())
+		reconciler = &DocsReconciler{
+			Client: k8sClient, Scheme: k8sClient.Scheme(), Discovery: dc,
+			Detector: platform.Static(lasuitev1alpha1.PlatformKubernetes),
+			Fetch:    release.Fetch, Charts: &chart.Puller{CacheDir: GinkgoT().TempDir()},
+		}
+	})
+
+	secret := func(name string, data map[string]string) {
+		GinkgoHelper()
+		s := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace}, StringData: data}
+		Expect(k8sClient.Create(ctx, s)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, s))).To(Succeed()) })
+	}
+
+	newDocs := func(name string) *lasuitev1alpha1.Docs {
+		ref := func(n string) *corev1.LocalObjectReference { return &corev1.LocalObjectReference{Name: n} }
+		d := &lasuitev1alpha1.Docs{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace},
+			Spec: lasuitev1alpha1.DocsSpec{AppSpec: lasuitev1alpha1.AppSpec{
+				AppSettings: lasuitev1alpha1.AppSettings{
+					Hostname: name + ".example.com",
+					Values:   &apiextensionsv1.JSON{Raw: []byte(`{"ingress":{"host":"wrong.example.com"},"backend":{"replicas":1}}`)},
+				},
+				Version: docsTestRelease,
+				Release: &lasuitev1alpha1.ReleaseSource{Repository: repo, PlainHTTP: true},
+				Connections: lasuitev1alpha1.AppConnections{
+					Database: ref(name + "-db"), Cache: ref(name + "-cache"),
+					ObjectStorage: ref(name + "-s3"), OIDC: ref(name + "-oidc"),
+				},
+			}},
+		}
+		return d
+	}
+
+	reconcileDocs := func(d *lasuitev1alpha1.Docs) *lasuitev1alpha1.Docs {
+		GinkgoHelper()
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(d)})
+		Expect(err).NotTo(HaveOccurred())
+		got := &lasuitev1alpha1.Docs{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(d), got)).To(Succeed())
+		return got
+	}
+
+	appObjects := func(list client.ObjectList, d *lasuitev1alpha1.Docs) {
+		GinkgoHelper()
+		Expect(k8sClient.List(ctx, list, client.InNamespace(testNamespace), client.MatchingLabels{
+			lasuitev1alpha1.LabelApp: apply.AppLabelValue(docsKind, d.Namespace, d.Name)})).To(Succeed())
+	}
+
+	It("applies the chart of the suite release in its phases", func() {
+		d := newDocs("ctl-docs")
+		secret("ctl-docs-db", map[string]string{"host": "pg", "port": "5432", "dbname": "docs", "username": "docs", "password": "x"})
+		secret("ctl-docs-cache", map[string]string{"url": "redis://valkey:6379/0"})
+		secret("ctl-docs-s3", map[string]string{"endpoint": "http://minio.minio.svc.cluster.local:9000", "bucket": "docs"})
+		secret("ctl-docs-oidc", map[string]string{"issuer": "https://sso.example.com/realms/acme", "clientId": "docs", "clientSecret": "x"})
+		Expect(k8sClient.Create(ctx, d)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, d))).To(Succeed()) })
+
+		By("starting with the pre phase")
+		got := reconcileDocs(d)
+		Expect(meta.IsStatusConditionTrue(got.Status.Conditions, lasuitev1alpha1.ConditionReleaseResolved)).To(BeTrue())
+		supported := meta.FindStatusCondition(got.Status.Conditions, lasuitev1alpha1.ConditionSupported)
+		Expect(supported).NotTo(BeNil())
+		Expect(supported.Reason).To(Equal(lasuitev1alpha1.ReasonValuesConflict))
+		Expect(supported.Message).To(ContainSubstring("ingress.host"))
+		progressing := meta.FindStatusCondition(got.Status.Conditions, lasuitev1alpha1.ConditionProgressing)
+		Expect(progressing.Status).To(Equal(metav1.ConditionTrue))
+		Expect(progressing.Message).To(ContainSubstring("pre phase: waiting for Job ctl-docs-jwt-keys"))
+		Expect(got.Status.URL).To(Equal("https://ctl-docs.example.com"))
+		Expect(got.Status.ChartVersion).To(Equal(docsTestChart))
+
+		generated := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: docs.GeneratedSecretName("ctl-docs")}, generated)).To(Succeed())
+		Expect(generated.Data).To(HaveKey(docs.KeyDjangoSecretKey))
+		Expect(generated.OwnerReferences).To(HaveLen(1))
+		roles := &rbacv1.RoleList{}
+		appObjects(roles, d)
+		Expect(roles.Items).To(HaveLen(1))
+		Expect(roles.Items[0].OwnerReferences[0].UID).To(Equal(got.UID))
+
+		By("waiting for the pre Jobs, then for the Deployments")
+		for range 3 {
+			jobs := &batchv1.JobList{}
+			appObjects(jobs, d)
+			for i := range jobs.Items {
+				completeJob(ctx, &jobs.Items[i])
+			}
+			got = reconcileDocs(d)
+		}
+		progressing = meta.FindStatusCondition(got.Status.Conditions, lasuitev1alpha1.ConditionProgressing)
+		Expect(progressing.Message).To(HavePrefix("main phase: waiting for Deployment"))
+
+		deployments := &appsv1.DeploymentList{}
+		appObjects(deployments, d)
+		Expect(deployments.Items).To(HaveLen(6))
+		for i := range deployments.Items {
+			makeAvailable(ctx, &deployments.Items[i])
+		}
+
+		By("becoming Available with an inventory")
+		got = reconcileDocs(d)
+		Expect(meta.IsStatusConditionTrue(got.Status.Conditions, lasuitev1alpha1.ConditionAvailable)).To(BeTrue(),
+			"%v", got.Status.Conditions)
+		Expect(got.Status.Inventory).To(ContainElement(lasuitev1alpha1.InventoryEntry{
+			Group: "apps", Kind: "Deployment", Namespace: testNamespace, Name: "ctl-docs-backend"}))
+	})
+
+	It("is Degraded while a connection Secret is missing", func() {
+		d := newDocs("ctl-docs-nodb")
+		Expect(k8sClient.Create(ctx, d)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, d))).To(Succeed()) })
+		got := reconcileDocs(d)
+		degraded := meta.FindStatusCondition(got.Status.Conditions, lasuitev1alpha1.ConditionDegraded)
+		Expect(degraded.Status).To(Equal(metav1.ConditionTrue))
+		Expect(degraded.Reason).To(Equal(lasuitev1alpha1.ReasonConnectionMissing))
+		Expect(degraded.Message).To(ContainSubstring("Secret ctl-docs-nodb-s3"))
+	})
+
+	It("is Degraded while its suite release cannot be fetched", func() {
+		d := newDocs("ctl-docs-norelease")
+		d.Spec.Version = "2027.9.0"
+		Expect(k8sClient.Create(ctx, d)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, d))).To(Succeed()) })
+		got := reconcileDocs(d)
+		resolved := meta.FindStatusCondition(got.Status.Conditions, lasuitev1alpha1.ConditionReleaseResolved)
+		Expect(resolved.Status).To(Equal(metav1.ConditionFalse))
+		Expect(resolved.Reason).To(Equal(lasuitev1alpha1.ReasonReleaseUnavailable))
+	})
+})
+
+// completeJob marks a Job complete, as the Job controller would.
+func completeJob(ctx context.Context, j *batchv1.Job) {
+	GinkgoHelper()
+	for _, c := range j.Status.Conditions {
+		if c.Type == batchv1.JobComplete {
+			return
+		}
+	}
+	now := metav1.Now()
+	j.Status.StartTime, j.Status.CompletionTime, j.Status.Succeeded = &now, &now, 1
+	j.Status.Conditions = append(j.Status.Conditions,
+		batchv1.JobCondition{Type: batchv1.JobSuccessCriteriaMet, Status: corev1.ConditionTrue, LastTransitionTime: now},
+		batchv1.JobCondition{Type: batchv1.JobComplete, Status: corev1.ConditionTrue, LastTransitionTime: now})
+	Expect(k8sClient.Status().Update(ctx, j)).To(Succeed())
+}
+
+// makeAvailable marks a Deployment available, as the Deployment controller would.
+func makeAvailable(ctx context.Context, d *appsv1.Deployment) {
+	GinkgoHelper()
+	d.Status = appsv1.DeploymentStatus{ObservedGeneration: d.Generation, Replicas: 1, UpdatedReplicas: 1,
+		ReadyReplicas: 1, AvailableReplicas: 1}
+	if d.Spec.Replicas != nil {
+		n := *d.Spec.Replicas
+		d.Status.Replicas, d.Status.UpdatedReplicas, d.Status.ReadyReplicas, d.Status.AvailableReplicas = n, n, n, n
+	}
+	Expect(k8sClient.Status().Update(ctx, d)).To(Succeed())
+}

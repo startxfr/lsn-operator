@@ -93,10 +93,20 @@ spec:
     ## Permissions
 
     The operator is installed in AllNamespaces mode only, so its permissions are
-    cluster-wide. In this version it reads and writes its own resources, and reads,
-    creates and labels namespaces; it never deletes a namespace. From `v0.3` it also
-    manages the app workloads, their Services, Routes or Ingresses, and their Secrets in
-    the platform and Suite namespaces.
+    cluster-wide. It reads and writes its own resources, and reads, creates and labels
+    namespaces; it never deletes a namespace.
+
+    It deploys each app from the chart of its suite release, in the app namespace, so it
+    creates, updates and deletes the kinds those charts render: Deployments,
+    StatefulSets, Jobs, CronJobs, Services, ConfigMaps, Secrets, ServiceAccounts,
+    Ingresses, Routes (with a custom host), PodDisruptionBudgets, ServiceMonitors and
+    PodMonitors.
+
+    The charts also render Roles and RoleBindings, such as the one that lets the Docs
+    key generation Job create its Secret. The operator applies them, so it can create
+    Roles and RoleBindings in any namespace, and Kubernetes only lets it grant rights
+    that it holds itself: today, creating and reading Secrets. It deletes only the
+    objects it applied for an app, marked with the label `lasuite.startx.fr/app`.
 
     Source, documentation and roadmap: https://github.com/startxfr/lsn-operator
   displayName: La Suite numérique Operator
