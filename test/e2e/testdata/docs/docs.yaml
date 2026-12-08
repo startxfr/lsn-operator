@@ -1,0 +1,21 @@
+# The Docs resource of the e2e test: the published suite release, the hand-written
+# connection Secrets of the test, and one replica of each component for kind.
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: Docs
+metadata:
+  name: docs
+spec:
+  version: "2027.1.0-alpha.2"
+  hostname: docs.e2e.test
+  openshift: false
+  connections:
+    database: {name: docs-database}
+    cache: {name: docs-cache}
+    durableCache: {name: docs-durable-cache}
+    objectStorage: {name: docs-object-storage}
+    oidc: {name: docs-oidc}
+  values:
+    backend: {replicas: 1}
+    frontend: {replicas: 1}
+    yProvider: {replicas: 1}
+    yhub: {replicas: 1}

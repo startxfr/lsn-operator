@@ -1,0 +1,20 @@
+# Runs checks.sh in the cluster (ConfigMap docs-checks, created by the test).
+apiVersion: batch/v1
+kind: Job
+metadata: {name: docs-checks}
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: checks
+          image: docker.io/curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
+          command: [sh, /checks/checks.sh]
+          env:
+            - {name: DOCS_NAME, value: docs}
+            - {name: DOCS_HOST, value: docs.e2e.test}
+            - {name: KC_USER, value: e2e}
+            - {name: KC_PASSWORD, value: e2e-password}
+          volumeMounts: [{name: checks, mountPath: /checks}]
+      volumes: [{name: checks, configMap: {name: docs-checks}}]
