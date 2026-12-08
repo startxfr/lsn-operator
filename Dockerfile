@@ -29,6 +29,8 @@ LABEL name="lsn-operator" \
 
 WORKDIR /
 COPY --from=builder /workspace/manager .
+# ubi-micro has no CA bundle, and the operator pulls suite releases and charts over HTTPS.
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY LICENSE /licenses/LICENSE
 USER 65532:65532
 
