@@ -32,7 +32,9 @@ external, as connection Secrets. Missing providers are reported in the status.
 
 ## Tasks
 
-- [ ] Define the connection Secret key layout for each component.
+- [x] Define the connection Secret key layout for each component: generic keys, the CNPG
+      application Secret and OBC layouts (user decision of 2026-12-08,
+      [connections](../user-guide/connections.md)).
 - [ ] `internal/platform`: provider CRD discovery, cached, refreshed on CRD events.
 - [ ] PostgreSQL: CNPG cluster per `Suite`, one `Database` and role per app, external mode.
 - [ ] Valkey: StatefulSet, Service, password Secret, AOF and `noeviction` for the durable one.

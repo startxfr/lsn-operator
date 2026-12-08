@@ -45,6 +45,11 @@ func (in *AppConnections) DeepCopyInto(out *AppConnections) {
 		*out = new(v1.LocalObjectReference)
 		**out = **in
 	}
+	if in.CollaborationDatabase != nil {
+		in, out := &in.CollaborationDatabase, &out.CollaborationDatabase
+		*out = new(v1.LocalObjectReference)
+		**out = **in
+	}
 	if in.Cache != nil {
 		in, out := &in.Cache, &out.Cache
 		*out = new(v1.LocalObjectReference)

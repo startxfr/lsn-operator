@@ -140,8 +140,14 @@ spec:
                 type: object
               connections:
                 description: |-
-                  AppConnections refers to the connection Secrets of an app. The Suite
-                  writes them; an app resource used on its own refers to Secrets written by hand.
+                  AppConnections refers to the connection Secrets of an app, in the app namespace. The
+                  Suite writes them; an app resource used on its own refers to Secrets written by hand.
+                  Their keys do not depend on the app:
+                    - database: host, port, dbname, username, password;
+                    - cache and durableCache: url;
+                    - objectStorage: endpoint, region, bucket, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY,
+                      and optionally addressingStyle and signatureVersion;
+                    - oidc: issuer, clientId, clientSecret, and optionally internalIssuer.
                 properties:
                   apps:
                     description: URLs and keys of the other apps (Drive for Messages,
@@ -162,6 +168,23 @@ spec:
                     description: |-
                       LocalObjectReference contains enough information to let you locate the
                       referenced object inside the same namespace.
+                    properties:
+                      name:
+                        default: ""
+                        description: |-
+                          Name of the referent.
+                          This field is effectively required, but due to backwards compatibility is
+                          allowed to be empty. Instances of this type with an empty value here are
+                          almost certainly wrong.
+                          More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                        type: string
+                    type: object
+                    x-kubernetes-map-type: atomic
+                  collaborationDatabase:
+                    description: |-
+                      Database of the Docs collaboration server (yhub), same keys as database. Defaults to
+                      the database <dbname>_yhub on the database server, with the database credentials,
+                      which then need the CREATEDB privilege.
                     properties:
                       name:
                         default: ""

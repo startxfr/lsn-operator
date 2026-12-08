@@ -198,11 +198,22 @@ type AppComponent struct {
 	Placement *AppPlacement `json:"placement,omitempty"`
 }
 
-// AppConnections refers to the connection Secrets of an app. The Suite
-// writes them; an app resource used on its own refers to Secrets written by hand.
+// AppConnections refers to the connection Secrets of an app, in the app namespace. The
+// Suite writes them; an app resource used on its own refers to Secrets written by hand.
+// Their keys do not depend on the app:
+//   - database: host, port, dbname, username, password;
+//   - cache and durableCache: url;
+//   - objectStorage: endpoint, region, bucket, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY,
+//     and optionally addressingStyle and signatureVersion;
+//   - oidc: issuer, clientId, clientSecret, and optionally internalIssuer.
 type AppConnections struct {
 	// +optional
 	Database *corev1.LocalObjectReference `json:"database,omitempty"`
+	// Database of the Docs collaboration server (yhub), same keys as database. Defaults to
+	// the database <dbname>_yhub on the database server, with the database credentials,
+	// which then need the CREATEDB privilege.
+	// +optional
+	CollaborationDatabase *corev1.LocalObjectReference `json:"collaborationDatabase,omitempty"`
 	// +optional
 	Cache *corev1.LocalObjectReference `json:"cache,omitempty"`
 	// Durable Valkey, used by the Docs collaboration server (yhub).

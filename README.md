@@ -48,7 +48,8 @@ Each `v*` tag publishes, on `quay.io/startx_lsn` (`linux/amd64`):
   ([catalog/README.md](catalog/README.md)).
 
 User guide: [identity](docs/user-guide/identity.md) (Keycloak, its database, external
-providers).
+providers), [connection Secrets](docs/user-guide/connections.md) (database, caches, object
+storage, OIDC).
 
 Tested versions of Kubernetes, OpenShift, suite releases and charts:
 [docs/compatibility.md](docs/compatibility.md).
