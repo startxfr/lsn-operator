@@ -46,9 +46,10 @@ published on OperatorHub.io and in `community-operators-prod` at capability leve
 - [ ] `v0.2`: on every push, CI builds the images without pushing them, and runs
       `operator-sdk bundle validate` and `opm validate`. A dry run with tag
       `v0.2.0-rc.1` on 2026-12-15 is followed by `v0.2.0` on 2026-12-17.
-- [ ] By 2026-12-14 (user): create the public Quay repositories `lsn-operator`,
+- [x] By 2026-12-14 (user): create the public Quay repositories `lsn-operator`,
       `lsn-operator-bundle` and `lsn-operator-catalog` in `startx_lsn`, with Write for the
-      robot `startx_lsn+github`. The CSV icon was provided on 2026-12-08: the La Suite
+      robot `startx_lsn+github`. Created on 2026-12-08 (public, checked through the Quay
+      API; the robot's Write access is proven by the first release push). The CSV icon was provided on 2026-12-08: the La Suite
       numérique logo, at 128 px in `docs/images/csv-icon.png`.
 - [x] `v0.2`, before the first bundle: CRD sizes reduced with the `AppPlacement` type
       ([ADR-0012](../adr/ADR-0012-lighter-placement-below-suite.md)). In `v0.1` the
