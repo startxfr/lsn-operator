@@ -5,7 +5,7 @@
 - Created: 2026-12-07 · Updated: 2026-12-08
 - Target: `v0.1` (2026-12-11): scaffold and API types; `v0.2` (2026-12-18): controllers, release pipeline, WP done (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
 - Related: [ADR-0002](../adr/ADR-0002-kubernetes-operator-in-go.md) to
-  [ADR-0010](../adr/ADR-0010-environments-and-workload-placement.md), [architecture](../architecture.md),
+  [ADR-0012](../adr/ADR-0012-lighter-placement-below-suite.md), [architecture](../architecture.md),
   [lsn-startx-context WP-0002](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0002-lsn-operator-bootstrap.md)
 
 ## Objective
@@ -44,8 +44,31 @@ conditions on kind, in CI.
 - [x] `v0.1`: `operator-sdk init --domain startx.fr --plugins go/v4`; create the APIs
       `lasuite/v1alpha1` `SuitePlatform` (cluster), `Suite`, `Docs`, `Drive`, `Messages`, `FileScanner`.
 - [x] `v0.1`: types: shared `placement`, `components`, `chart` and `connections` structs; CEL immutability rules.
-- [ ] `v0.2`: controllers: finalizer, `observedGeneration`, `Available`/`Progressing`/`Degraded`;
-      platform detection (`internal/platform`).
+- [ ] `v0.2`: `AppPlacement` type for apps and app components
+      ([ADR-0012](../adr/ADR-0012-lighter-placement-below-suite.md)), samples updated, and a
+      CI check that fails when a CRD exceeds 256 KiB of YAML.
+- [ ] `v0.2`: `SuitePlatform` controller (decided 2026-12-08):
+  - platform detection (`internal/platform`): `route.openshift.io/v1` served means
+    `openshift`; the result goes to `status.detectedPlatform`, and `spec.platform` other
+    than `auto` wins;
+  - `spec.namespace`: created when absent. When it already exists (for example created by
+    the OpenShift baseline with an OperatorGroup and the RHBK Subscription,
+    lsn-startx-context WP-0003), it is adopted. The controller only adds the labels
+    `lasuite.startx.fr/platform` and `app.kubernetes.io/managed-by=lsn-operator`, with no
+    ownerReference. The namespace is never deleted, even with the `SuitePlatform`.
+  - The controller never reads, changes or deletes OLM objects (`OperatorGroup`,
+    `Subscription`).
+  - A finalizer blocks the deletion while a `Suite` references the platform, with
+    `Degraded=True`, reason `InUse`, naming the Suites.
+  - Conditions `Available`, `Progressing` and `Degraded`, and `observedGeneration`.
+  - envtest cases: new namespace; pre-existing namespace with an OperatorGroup, both left
+    in place after the deletion; deletion blocked, then allowed.
+- [ ] `v0.2`: `Suite` controller: a finalizer, which has nothing to delete in `v0.2`.
+  - It watches its `SuitePlatform`. `Available=True` when the platform exists and is
+    `Available`.
+  - Otherwise `Degraded=True`, with reason `PlatformNotFound` or `PlatformNotReady`.
+  - `observedGeneration`.
+  - No controller for `Docs`, `Drive`, `Messages` or `FileScanner` before `v0.3`.
 - [x] `v0.1`: Makefile targets `lint test build e2e`; GitHub Actions for lint, unit and envtest tests.
 - [x] `v0.1`: gitleaks job on every push and pull request, with the workspace rules
       (lsn-startx-context ADR-0018 `.gitleaks.toml`, copied to the repository root).
@@ -53,8 +76,11 @@ conditions on kind, in CI.
       objects, and check the CEL rules. `test/e2e/` runs in GitHub Actions (8 of 8 specs,
       first green on 2026-12-08 at `0bb16c4`); the same cases also run in envtest
       (`internal/controller/samples_test.go`).
-- [ ] `v0.2`: multi-arch UBI 9 micro image, pushed by the release workflow (WP-0006).
-- [ ] `v0.2`: e2e on kind: install CRDs and manager, apply a `SuitePlatform` and a `Suite`, expect `Available`.
+- [ ] `v0.2`: UBI 9 micro image, `linux/amd64` only (decided 2026-12-08; other
+      architectures on demand), pushed by the release workflow (WP-0006).
+- [ ] `v0.2`: e2e on kind: build the image, load it into kind, `make deploy`, apply a
+      `SuitePlatform` and a `Suite`, expect `Available`. The OLM installs start on the SNO
+      lab in `v0.4` (WP-0006).
 
 ## Done criteria
 

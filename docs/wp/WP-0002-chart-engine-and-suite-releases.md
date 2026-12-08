@@ -35,7 +35,10 @@ the `lsn-docs` fork deploys on kind this way.
 - [ ] Render with the Helm engine and discovery `.Capabilities`; merge values in the
       ADR-0006 order; detect conflicts and report `Supported=False`.
 - [ ] Inject `placement` into the component paths that the release declares.
-- [ ] Server-side apply with field manager `lsn-operator`; status inventory; prune.
+- [ ] Server-side apply with field manager `lsn-operator`; status inventory; prune. Prune
+      only removes objects listed in the operator's own inventory for that render, matched
+      by its labels. It never removes a namespace, an OLM object (`OperatorGroup`,
+      `Subscription`), or anything it did not create.
 - [ ] Apply in pre, main and post phases (ADR-0006): Helm hooks, Argo CD hooks and sync
       waves when present, plus the Jobs and phases that the release declares. Wait for
       Jobs and report failures in conditions.

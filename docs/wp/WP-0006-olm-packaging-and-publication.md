@@ -5,6 +5,7 @@
 - Created: 2026-12-07 · Updated: 2026-12-08
 - Target: `v0.2` (2026-12-18): bundle and catalog in every release; `v1.0.0-rc.1` (2027-02-26): `v1beta1`, `stable`; `v1.0.0` (2027-03-05) (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
 - Related: [ADR-0009](../adr/ADR-0009-olm-distribution-and-capability-roadmap.md),
+  [ADR-0012](../adr/ADR-0012-lighter-placement-below-suite.md),
   [ADR-0003](../adr/ADR-0003-scaffolding-and-repository-layout.md)
 
 ## Objective
@@ -26,24 +27,38 @@ published on OperatorHub.io and in `community-operators-prod` at capability leve
 
 ## Tasks
 
-- [ ] `v0.2`: bundle generated from `config/`, file-based catalog in `catalog/` (channel
-      `alpha`); release workflow on tag: operator, bundle and catalog images to
-      `quay.io/${QUAY_NAMESPACE}` (logged in with `QUAY_USERNAME` and `QUAY_PASSWORD`, WP-0001), changelog.
-      The workflow first runs gitleaks on the tagged tree and stops on a finding.
-- [ ] `v0.2`, before the first bundle: reduce the CRD sizes. In `v0.1` the `Suite` CRD is
-      885 KB of YAML (406 KB stored as JSON), and each app CRD about 187 KB. About 80 % of
-      it is descriptions of the embedded core types (`Affinity`, `Tolerations`,
-      `TopologySpreadConstraints`), repeated for each app and each component placement.
-      Limits at stake: OLM unpacks the bundle into a ConfigMap (1 MiB), etcd objects
-      (1.5 MiB), and client-side `kubectl apply` (256 KiB annotation, already avoided with
-      server-side apply in the Makefile). Options: drop the descriptions of the embedded
-      core types only, keeping ours for `kubectl explain`; or keep the full schema of
-      `Placement` at the platform and suite levels and reference it in apps and components
-      with a lighter type. Pick one in an ADR if the API changes, and add a CI check that
-      fails above a size budget (target: each CRD under 256 KiB of YAML).
+- [ ] `v0.2` (decided 2026-12-08): bundle generated from `config/` (AllNamespaces);
+      file-based catalog from an `opm` semver template in `catalog/`, channel `alpha`.
+      The release-prep commit on `devel` adds the new bundle to the template, and the
+      workflow renders the catalog and builds its image. It replaces the scaffold's
+      `catalog-build` target, which uses the deprecated `opm index`.
+- [ ] `v0.2`: release workflow on a `v*` tag. It first runs gitleaks on the tagged tree
+      and stops on a finding. It then builds and pushes the operator image
+      (`linux/amd64`), the bundle and the catalog to `quay.io/${QUAY_NAMESPACE}`
+      (`lsn-operator`, `lsn-operator-bundle`, `lsn-operator-catalog`, logged in with
+      `QUAY_USERNAME` and `QUAY_PASSWORD`, WP-0001). It signs the three images with cosign
+      keyless (GitHub OIDC) and attaches an SPDX SBOM (syft). Finally it creates the GitHub
+      Release on `startxfr/lsn-operator`.
+- [ ] `v0.2`: changelog with git-cliff from the Conventional Commits. `CHANGELOG.md` is
+      updated in the release-prep commit, reviewed before the tag, and the same section is
+      the GitHub Release body.
+- [ ] `v0.2`: on every push, CI builds the images without pushing them, and runs
+      `operator-sdk bundle validate` and `opm validate`. A dry run with tag
+      `v0.2.0-rc.1` on 2026-12-15 is followed by `v0.2.0` on 2026-12-17.
+- [ ] By 2026-12-14 (user): create the public Quay repositories `lsn-operator`,
+      `lsn-operator-bundle` and `lsn-operator-catalog` in `startx_lsn`, with Write for the
+      robot `startx_lsn+github`; provide the STARTX logo for the CSV icon.
+- [ ] `v0.2`, before the first bundle: CRD sizes reduced with the `AppPlacement` type
+      ([ADR-0012](../adr/ADR-0012-lighter-placement-below-suite.md)). In `v0.1` the
+      `Suite` CRD was about 1 MiB of YAML and each app CRD about 210 KiB, mostly the
+      repeated schemas of `Affinity` and `TopologySpreadConstraint`. Expected after the
+      change: `Suite` about 151 KiB, apps about 21 KiB. A CI check fails above 256 KiB per
+      CRD. Limits at stake: OLM bundle ConfigMap (1 MiB), etcd objects (1.5 MiB),
+      client-side apply annotation (256 KiB; `make install` and `make deploy` already use
+      server-side apply).
 - [ ] `v0.4`: install test from the STARTX catalog on the SNO lab, and upgrade from the
       previous minor; run at every minor from then on.
-- [ ] CSV: description stating this is a STARTX project built on La Suite numérique, icon, `minKubeVersion`,
+- [ ] `v0.2`: CSV: description stating this is a STARTX project built on La Suite numérique, maintainer `dev@startx.fr`, STARTX logo as icon, `minKubeVersion: 1.33.0`,
       capability level, `relatedImages`, `features.operators.openshift.io/*` annotations.
 - [ ] `v1.0.0-rc.1`: bundle `operator-sdk bundle validate --select-optional suite=operatorframework` and scorecard in CI.
 - [ ] `v1.0.0-rc.1`: serve `v1alpha1` and `v1beta1` with the same schema, `v1beta1` stored,
