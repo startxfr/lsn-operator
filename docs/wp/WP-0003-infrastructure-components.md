@@ -2,7 +2,7 @@
 
 - Status: draft
 - Owner: Christophe Larue
-- Created: 2026-12-07 · Updated: 2026-12-07
+- Created: 2026-12-07 · Updated: 2026-12-08
 - Target: `v0.4` (2026-12-30): CNPG, Valkey, S3; `v0.6` (2027-01-15): shared OpenSearch, prerequisite checks, WP done (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
 - Related: [ADR-0005](../adr/ADR-0005-infrastructure-components.md),
   [ADR-0010](../adr/ADR-0010-environments-and-workload-placement.md),
@@ -37,6 +37,18 @@ external, as connection Secrets. Missing providers are reported in the status.
 - [ ] PostgreSQL: CNPG cluster per `Suite`, one `Database` and role per app, external mode.
 - [ ] Valkey: StatefulSet, Service, password Secret, AOF and `noeviction` for the durable one.
 - [ ] S3: OBC per app; S3 exposure for browsers; CORS for the app origins; external mode.
+  - External credentials Secret (decided 2026-12-08, asked by lsn-assist for the SNO
+    baseline): it holds only `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, the keys of
+    an ObjectBucketClaim Secret, so that managed and external S3 share one layout. It is
+    named by `external.credentialsSecretRef`, in the platform namespace for a
+    `SuitePlatform` default and in the `Suite` namespace for a `Suite` override.
+  - `external.endpoint` is the S3 URL. `external.settings` holds `region`, `bucket.docs`,
+    `bucket.drive`, `bucket.messages`, and optionally `addressingStyle` (`virtual` or
+    `path`, default `virtual`) and `signatureVersion` (default `s3v4`).
+  - One bucket per app, as in ADR-0005, possibly under a single IAM user and a single
+    credentials Secret. On the SNO: three AWS buckets in `eu-north-1`.
+  - The operator writes the per-app connection Secrets with the app setting names; the
+    credentials Secret is never mounted in an app.
 - [ ] OpenSearch: platform cluster; per-`Suite` `OpensearchUser`, `OpensearchRole`,
       `OpensearchUserRoleBinding` limited to the prefix; `dedicated: true` fallback.
 - [ ] Apply the inherited placement to every component.

@@ -32,6 +32,10 @@ level I.
 
 - [ ] `v0.7`: map `Suite.spec.apps.*` and connection Secrets to each chart's values (Docs, Drive, Messages, file-scanner).
 - [ ] Cross-app wiring: `DRIVE_BASE_URL` for Messages, file-scanner endpoint and JWT keys for Docs and Drive.
+- [ ] Drive upload ACL: with ACLs disabled on the bucket (the AWS default), Drive needs
+      `AWS_S3_UPLOAD_ACL=default`; its default `private` adds an `x-amz-acl` header to the
+      presigned PUTs. An app setting, not an S3 component setting. Reported by lsn-assist on
+      2026-12-08, to confirm at the first Drive upload test on the SNO.
 - [ ] Exposure: Routes on OpenShift (verify `spec.tls.externalCertificate` on 4.22), Ingress on kind.
 - [ ] `v0.8`: Messages: LoadBalancer Service from the platform settings, `externalTrafficPolicy: Local`, relay Secret.
 - [ ] `v0.8`: decide and implement NetworkPolicies for `Suite` namespaces (ADR if needed).
