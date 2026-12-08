@@ -33,3 +33,6 @@ jobs:
 
       - name: Check that generated files are committed
         run: git diff --exit-code
+
+      - name: Check the CRD size budget (ADR-0012)
+        run: make check-crd-size

@@ -28,7 +28,8 @@ const Finalizer = "lasuite.startx.fr/finalizer"
 
 // Placement says where pods run (ADR-0010). It is inherited from the SuitePlatform, then
 // the Suite, then the app, then the app component. Each field a level sets replaces the
-// same field from the levels above it.
+// same field from the levels above it. Apps and app components use AppPlacement
+// (ADR-0012).
 type Placement struct {
 	// +optional
 	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
@@ -40,6 +41,19 @@ type Placement struct {
 	// +optional
 	// +listType=atomic
 	TopologySpreadConstraints []corev1.TopologySpreadConstraint `json:"topologySpreadConstraints,omitempty"`
+	// +optional
+	PriorityClassName string `json:"priorityClassName,omitempty"`
+}
+
+// AppPlacement is the placement of an app or an app component (ADR-0012). It has no
+// affinity or topology spread constraints: those come from the Suite or the SuitePlatform,
+// which keeps the CRDs small.
+type AppPlacement struct {
+	// +optional
+	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
+	// +optional
+	// +listType=atomic
+	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
 	// +optional
 	PriorityClassName string `json:"priorityClassName,omitempty"`
 }
@@ -116,7 +130,7 @@ type ChartSource struct {
 // AppComponent tunes one component of an app chart, such as backend or frontend.
 type AppComponent struct {
 	// +optional
-	Placement *Placement `json:"placement,omitempty"`
+	Placement *AppPlacement `json:"placement,omitempty"`
 }
 
 // AppConnections refers to the connection Secrets of an app (ADR-0004, ADR-0005). The Suite
@@ -157,7 +171,7 @@ type AppSettings struct {
 	Values *apiextensionsv1.JSON `json:"values,omitempty"`
 
 	// +optional
-	Placement *Placement `json:"placement,omitempty"`
+	Placement *AppPlacement `json:"placement,omitempty"`
 
 	// Per chart component settings, keyed by the component name of the suite release.
 	// +optional

@@ -152,6 +152,21 @@ test-e2e: setup-test-e2e manifests generate fmt vet ## Run the e2e tests on Kind
 cleanup-test-e2e: ## Tear down the Kind cluster used for e2e tests
 	@$(KIND) delete cluster --name $(KIND_CLUSTER)
 
+# Size budget of each generated CRD, in bytes of YAML (ADR-0012): it keeps client-side
+# apply, the OLM bundle ConfigMap and etcd well within their limits.
+CRD_SIZE_BUDGET ?= 262144
+
+.PHONY: check-crd-size
+check-crd-size: manifests ## Fail when a generated CRD exceeds CRD_SIZE_BUDGET bytes.
+	@status=0; for f in config/crd/bases/*.yaml; do \
+		size=$$(wc -c < "$$f"); \
+		if [ "$$size" -gt $(CRD_SIZE_BUDGET) ]; then \
+			echo "FAIL $$f: $$size bytes > $(CRD_SIZE_BUDGET)"; status=1; \
+		else \
+			echo "ok   $$f: $$size bytes"; \
+		fi; \
+	done; exit $$status
+
 .PHONY: lint
 lint: golangci-lint ## Run golangci-lint linter
 	$(GOLANGCI_LINT) run

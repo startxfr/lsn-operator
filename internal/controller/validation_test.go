@@ -14,6 +14,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
@@ -122,6 +124,41 @@ var _ = Describe("v1alpha1 validation", func() {
 			s := newSuite("val-ver")
 			s.Spec.Version = "v1.2.3"
 			expectInvalid(k8sClient.Create(ctx, s), "spec.version")
+		})
+
+		// ADR-0012: full placement on the Suite, AppPlacement below it.
+		It("keeps affinity on the Suite and has no affinity field for an app", func() {
+			affinity := map[string]any{"nodeAffinity": map[string]any{
+				"requiredDuringSchedulingIgnoredDuringExecution": map[string]any{
+					"nodeSelectorTerms": []any{map[string]any{"matchExpressions": []any{
+						map[string]any{"key": "zone", "operator": "In", "values": []any{"a"}},
+					}}},
+				},
+			}}
+			toUnstructured := func(s *lasuitev1alpha1.Suite) *unstructured.Unstructured {
+				GinkgoHelper()
+				m, err := runtime.DefaultUnstructuredConverter.ToUnstructured(s)
+				Expect(err).NotTo(HaveOccurred())
+				u := &unstructured.Unstructured{Object: m}
+				u.SetGroupVersionKind(lasuitev1alpha1.GroupVersion.WithKind("Suite"))
+				return u
+			}
+			strict := client.FieldValidation(metav1.FieldValidationStrict)
+
+			bad := toUnstructured(newSuite("val-appaff"))
+			Expect(unstructured.SetNestedMap(bad.Object, affinity,
+				"spec", "apps", "docs", "placement", "affinity")).To(Succeed())
+			err := k8sClient.Create(ctx, bad, strict)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring(`unknown field "spec.apps.docs.placement.affinity"`))
+
+			good := toUnstructured(newSuite("val-suiteaff"))
+			Expect(unstructured.SetNestedMap(good.Object, affinity, "spec", "placement", "affinity")).To(Succeed())
+			Expect(k8sClient.Create(ctx, good, strict)).To(Succeed())
+			cleanup(good)
+			_, found, err := unstructured.NestedMap(good.Object, "spec", "placement", "affinity", "nodeAffinity")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(found).To(BeTrue())
 		})
 	})
 
