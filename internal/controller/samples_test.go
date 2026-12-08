@@ -33,7 +33,7 @@ var _ = Describe("Samples and e2e test data", func() {
 		obj := &unstructured.Unstructured{}
 		Expect(yaml.Unmarshal(data, &obj.Object)).To(Succeed())
 		if obj.GetKind() != "SuitePlatform" {
-			obj.SetNamespace("default")
+			obj.SetNamespace(testNamespace)
 		}
 		obj.SetName("samples-" + obj.GetName())
 		return obj

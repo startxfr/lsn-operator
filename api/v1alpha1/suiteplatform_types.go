@@ -170,5 +170,5 @@ type SuitePlatformList struct {
 }
 
 func init() {
-	SchemeBuilder.Register(&SuitePlatform{}, &SuitePlatformList{})
+	register(&SuitePlatform{}, &SuitePlatformList{})
 }

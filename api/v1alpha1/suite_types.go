@@ -195,5 +195,5 @@ type SuiteList struct {
 }
 
 func init() {
-	SchemeBuilder.Register(&Suite{}, &SuiteList{})
+	register(&Suite{}, &SuiteList{})
 }

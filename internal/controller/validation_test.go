@@ -165,9 +165,9 @@ var _ = Describe("v1alpha1 validation", func() {
 	Context("app resources", func() {
 		It("accept a Docs resource with hand-written connection Secrets", func() {
 			d := &lasuitev1alpha1.Docs{
-				ObjectMeta: metav1.ObjectMeta{Name: "docs", Namespace: "default"},
+				ObjectMeta: metav1.ObjectMeta{Name: "docs", Namespace: testNamespace},
 				Spec: lasuitev1alpha1.DocsSpec{AppSpec: lasuitev1alpha1.AppSpec{
-					Version: "2027.1.0",
+					Version: testVersion,
 					Connections: lasuitev1alpha1.AppConnections{
 						Database: &corev1.LocalObjectReference{Name: "docs-db"},
 						OIDC:     &corev1.LocalObjectReference{Name: "docs-oidc"},
@@ -180,9 +180,9 @@ var _ = Describe("v1alpha1 validation", func() {
 
 		It("refuse a chart override that is not an OCI or HTTP repository", func() {
 			m := &lasuitev1alpha1.Messages{
-				ObjectMeta: metav1.ObjectMeta{Name: "messages", Namespace: "default"},
+				ObjectMeta: metav1.ObjectMeta{Name: "messages", Namespace: testNamespace},
 				Spec: lasuitev1alpha1.MessagesSpec{AppSpec: lasuitev1alpha1.AppSpec{
-					Version: "2027.1.0",
+					Version: testVersion,
 					AppSettings: lasuitev1alpha1.AppSettings{
 						Chart: &lasuitev1alpha1.ChartSource{Repository: "file:///tmp/chart", Version: "1.0.0"},
 					},

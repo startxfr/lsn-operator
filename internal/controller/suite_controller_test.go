@@ -26,7 +26,7 @@ var _ = Describe("Suite controller", func() {
 
 	reconcileSuite := func(name string) *lasuitev1alpha1.Suite {
 		GinkgoHelper()
-		key := client.ObjectKey{Namespace: "default", Name: name}
+		key := client.ObjectKey{Namespace: testNamespace, Name: name}
 		_, err := (&SuiteReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}).
 			Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())

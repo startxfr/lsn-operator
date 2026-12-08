@@ -42,5 +42,5 @@ type DocsList struct {
 }
 
 func init() {
-	SchemeBuilder.Register(&Docs{}, &DocsList{})
+	register(&Docs{}, &DocsList{})
 }

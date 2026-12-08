@@ -21,6 +21,10 @@ import (
 // never pushed: the tag only exists on this machine and in the kind node.
 const managerImage = "localhost/lsn-operator:e2e"
 
+// lasuiteResources are the plural names of the six kinds. Suites come before suiteplatforms,
+// the order in which AfterSuite deletes them (a SuitePlatform waits for its Suites).
+var lasuiteResources = []string{"suites", "suiteplatforms", "docs", "drives", "messages", "filescanners"}
+
 // TestE2E runs the end-to-end tests on a kind cluster (KIND_CLUSTER, default "lsn-operator-e2e"):
 // the operator image is built, loaded into kind and deployed with "make deploy", then the
 // tests check the API on real objects and the reconciliation (WP-0001, v0.2).
@@ -43,8 +47,9 @@ var _ = BeforeSuite(func() {
 	Expect(err).NotTo(HaveOccurred(), "failed to deploy the operator")
 
 	By("waiting for the CRDs to be established")
-	args := []string{"wait", "--for=condition=Established", "--timeout=2m"}
-	for _, r := range []string{"suiteplatforms", "suites", "docs", "drives", "messages", "filescanners"} {
+	args := make([]string, 0, 3+len(lasuiteResources))
+	args = append(args, "wait", "--for=condition=Established", "--timeout=2m")
+	for _, r := range lasuiteResources {
 		args = append(args, "crd/"+r+".lasuite.startx.fr")
 	}
 	_, err = utils.Run(exec.Command("kubectl", args...))
@@ -58,7 +63,7 @@ var _ = BeforeSuite(func() {
 
 var _ = AfterSuite(func() {
 	By("deleting the lasuite objects while the operator still runs, for their finalizers")
-	for _, kind := range []string{"suites", "suiteplatforms"} {
+	for _, kind := range lasuiteResources[:2] {
 		_, _ = utils.Run(exec.Command("kubectl", "delete", kind, "--all", "--all-namespaces",
 			"--ignore-not-found", "--timeout=2m"))
 	}

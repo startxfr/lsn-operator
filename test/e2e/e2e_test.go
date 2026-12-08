@@ -37,7 +37,7 @@ var _ = Describe("v1alpha1 API on kind", Ordered, func() {
 		out, err := utils.Run(exec.Command("kubectl", "api-resources", "--api-group=lasuite.startx.fr",
 			"-o", "name"))
 		Expect(err).NotTo(HaveOccurred())
-		for _, r := range []string{"suiteplatforms", "suites", "docs", "drives", "messages", "filescanners"} {
+		for _, r := range lasuiteResources {
 			Expect(out).To(ContainSubstring(r + ".lasuite.startx.fr"))
 		}
 	})

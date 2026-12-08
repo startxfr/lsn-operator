@@ -42,5 +42,5 @@ type FileScannerList struct {
 }
 
 func init() {
-	SchemeBuilder.Register(&FileScanner{}, &FileScannerList{})
+	register(&FileScanner{}, &FileScannerList{})
 }

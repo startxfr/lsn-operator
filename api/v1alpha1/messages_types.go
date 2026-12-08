@@ -83,5 +83,5 @@ type MessagesList struct {
 }
 
 func init() {
-	SchemeBuilder.Register(&Messages{}, &MessagesList{})
+	register(&Messages{}, &MessagesList{})
 }

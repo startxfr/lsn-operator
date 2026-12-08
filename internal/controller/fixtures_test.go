@@ -37,13 +37,19 @@ func newSuitePlatform(name string) *lasuitev1alpha1.SuitePlatform {
 	}
 }
 
+// testNamespace and testVersion are the namespace and suite release of the test objects.
+const (
+	testNamespace = "default"
+	testVersion   = "2027.1.0"
+)
+
 // newSuite returns a valid Suite in the default namespace on platform prod, the "acme" example of docs/architecture.md.
 func newSuite(name string) *lasuitev1alpha1.Suite {
 	return &lasuitev1alpha1.Suite{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace},
 		Spec: lasuitev1alpha1.SuiteSpec{
 			PlatformRef: lasuitev1alpha1.PlatformReference{Name: "prod"},
-			Version:     "2027.1.0",
+			Version:     testVersion,
 			Domain:      "acme.example.com",
 			Identity: lasuitev1alpha1.SuiteIdentity{
 				Mode: lasuitev1alpha1.IdentityPublicSector,

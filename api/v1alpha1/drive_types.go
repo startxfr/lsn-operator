@@ -42,5 +42,5 @@ type DriveList struct {
 }
 
 func init() {
-	SchemeBuilder.Register(&Drive{}, &DriveList{})
+	register(&Drive{}, &DriveList{})
 }
