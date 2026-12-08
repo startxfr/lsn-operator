@@ -345,6 +345,18 @@ bundle: manifests kustomize operator-sdk ## Generate bundle manifests and metada
 	$(YQ) -i '.spec.relatedImages = [{"name": "manager", "image": "$(IMG)"}]' \
 		bundle/manifests/lsn-operator.clusterserviceversion.yaml
 	$(OPERATOR_SDK) bundle validate ./bundle
+	$(MAKE) check-api-text
+
+# User-facing API text (CRD descriptions, validation messages, print columns, the CSV)
+# explains the behaviour itself and never cites a decision record (user rule, 2026-12-08).
+# ADR references stay in docs/ and in Go comments that do not become descriptions.
+API_TEXT_PATHS ?= config/crd/bases config/manifests/bases $(wildcard bundle/manifests)
+
+.PHONY: check-api-text
+check-api-text: ## Fail when a CRD or the CSV cites an ADR.
+	@if grep -rnE 'ADR-[0-9]' $(API_TEXT_PATHS); then \
+		echo "API text must not cite ADRs: explain the behaviour in the Go doc comment instead"; exit 1; \
+	fi
 
 .PHONY: bundle-build
 bundle-build: ## Build the bundle image.

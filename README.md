@@ -77,6 +77,12 @@ make test-e2e       # build, load and deploy the operator on kind, then test it
 make install        # install the CRDs in the current kubectl context
 ```
 
+The Go doc comments of the API types become the CRD descriptions that users read with
+`kubectl explain`. Write them so they explain the behaviour on their own, without citing
+an ADR; `make check-api-text` (run by `make bundle` and the Tests workflow) enforces it on
+the CRDs and the CSV. ADR references belong in `docs/` and in comments that do not become
+descriptions.
+
 The e2e tests run on a kind cluster of their own, `KIND_CLUSTER` (default
 `lsn-operator-e2e`), created with the node image pinned by
 [lsn-startx-context](https://github.com/startxfr/lsn-startx-context) (`environments/kind`).
