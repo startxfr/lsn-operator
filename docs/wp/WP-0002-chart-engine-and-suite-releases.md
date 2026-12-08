@@ -93,6 +93,10 @@ Tasks from the initial plan:
 - [ ] Recreate a Job when its render changes; do not rerun a finished Job whose render is
       unchanged.
 - [ ] Golden test that fails when a chart Job is neither listed in the release nor annotated.
+- [ ] Registries behind a private CA or a proxy: on OpenShift, mount the cluster trusted CA
+      bundle (a ConfigMap labelled `config.openshift.io/inject-trusted-cabundle`) in the
+      manager, and pass the proxy settings OLM gives it. The image only carries a public
+      CA bundle since `v0.3.0-rc.1`.
 - [ ] `v0.8`: upgrade gate: `upgradeFrom`, minimum operator version, downgrade refusal.
 - [ ] `v0.8`: on-demand CNPG `Backup` before an upgrade, then apps upgraded one at a time
       in dependency order (ADR-0006).
