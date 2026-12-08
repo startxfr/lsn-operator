@@ -332,6 +332,10 @@ You run Keycloak and keep its administration. The operator only connects the app
 - In the Suite namespace, one Secret per app with `clientId` and `clientSecret`.
 - In public-sector mode, ProConnect configured by you as an identity provider of the realm.
 
+The step-by-step checklist, with the clients, redirect URIs, roles and checks to run
+before you give the Secrets to the operator, is the
+[Keycloak connection-only checklist](https://github.com/startxfr/lsn-startx-context/blob/main/docs/analysis/openshift-readiness/keycloak-connection-only-checklist.md).
+
 Sample: [`5-external-keycloak-connection-only.yaml`](../../config/samples/identity/5-external-keycloak-connection-only.yaml).
 
 ```yaml

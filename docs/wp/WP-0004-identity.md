@@ -92,7 +92,14 @@ of it is reconciled continuously through the Admin API.
       OIDC connection Secret in the tenant namespace.
 - [ ] `serviceaccount-messages` with exactly `query-users`, `manage-users`, `view-users`
       and `view-realm`, and `kc-admin-api` as a default client scope.
-- [ ] ProConnect IdP: environments `integration`, `internet`, `rie`; mappers; immutable client ID.
+- [ ] ProConnect IdP, from lsn-startx-context
+      `environments/openshift/identity-test/proconnect/70-idp-job.yaml`: endpoints and JWKS
+      from the discovery document of `integration`, `internet` or `rie`; RS256;
+      `forwardParameters: claims`; first-login mappers (`usual_name`, `siret`); immutable
+      client ID; the redirect and post-logout URIs to register given in the status.
+- [ ] ProConnect nonce: test the 22-character Keycloak nonce on the ProConnect
+      integration platform (minimum 32 documented); fall back to `disableNonce: true` only
+      if ProConnect accepts it.
 - [ ] Reconcile only objects tagged `lasuite.startx.fr/managed`; tests prove admin objects are untouched.
 - [ ] e2e: community Keycloak operator on kind; RHBK on the SNO lab.
 

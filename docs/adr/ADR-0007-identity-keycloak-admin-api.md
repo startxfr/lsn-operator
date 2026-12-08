@@ -67,9 +67,22 @@ Chosen option 1.
   `proconnect:roles` for People. A client scope the operator creates is added to the
   realm default scopes explicitly: a custom scope in a realm import replaces them.
 - **Public-sector mode**: a ProConnect identity provider (Keycloak's generic OIDC
-  provider), with endpoints chosen from `integration`, `internet` or `rie`. The client
-  credentials come from a Secret, and first-login mappers handle `usual_name`, `siret` and
-  roles.
+  provider), with endpoints and JWKS read from the discovery document of the chosen
+  platform (`integration`, `internet` or `rie`), never hard-coded. The client credentials
+  come from a Secret, and first-login mappers handle `usual_name` (last name), `siret` and
+  roles. ID token and userinfo are signed RS256.
+  - `forwardParameters: claims`, so that the `claims` parameter of the app reaches
+    ProConnect: Keycloak does not send the `claims` setting of the provider. Keycloak does
+    not forward `acr_values`, which ProConnect refuses (`Y000400`), so a level above
+    `eidas1` is asked by the app (`OIDC_AUTH_REQUEST_EXTRA_PARAMS` of django-lasuite), not
+    by the provider.
+  - The ProConnect registration of each realm lists the redirect URI
+    `<keycloak>/realms/<realm>/broker/proconnect/endpoint` and the post-logout URI
+    `<keycloak>/realms/<realm>/broker/proconnect/endpoint/logout_response`, which
+    Keycloak sends at logout with `id_token_hint` and `state`.
+  - Open: Keycloak sends a 22-character nonce and ProConnect documents a minimum of 32.
+    To be tested on the ProConnect integration platform before choosing; the fallback is
+    `disableNonce: true` if ProConnect accepts it.
   - The ProConnect client ID is immutable once set.
   - Changing it needs the annotation `lasuite.startx.fr/allow-proconnect-client-change`
     and the re-link procedure.
@@ -93,6 +106,9 @@ Chosen option 1.
   step 4): the `kc-admin-api` default scope, the 403 on realms the client did not create,
   the default scopes replaced by a custom scope, and the import refused into `master`.
   The realm content to encode is lsn-startx-context
-  `environments/openshift/identity-test/realm/realm-template.yaml.tpl`.
+  `environments/openshift/identity-test/realm/realm-template.yaml.tpl`. The ProConnect
+  provider was tested against a fake ProConnect (signed userinfo, first-login mappers,
+  detect existing user, the `claims` and `acr_values` forwarding, logout); its reference
+  is `environments/openshift/identity-test/proconnect/70-idp-job.yaml`.
 - Follow-up: [WP-0004](../wp/WP-0004-identity.md). The realm content is validated by
   lsn-startx-context WP-0007.
