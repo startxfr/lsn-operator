@@ -75,11 +75,15 @@ Options 1b, 2b, 3b, 4b, 5a, 6a and 7b (user decisions of 2026-12-08).
   inventory and labelled for this app. It never deletes a namespace, an OLM object, or
   anything else.
 - **e2e**: the kind e2e deploys plain PostgreSQL, Redis and MinIO, which are test data,
-  never shipped. It writes connection Secrets by hand, with dummy OIDC values, then
-  checks:
+  never shipped. It writes connection Secrets by hand, then checks:
   - the `pre` Job (migrate);
   - Deployments `Available`;
   - a manual Deployment edit reverted.
+
+  Amended on 2026-12-08 (user decision): the e2e also runs a test Keycloak with a `docs`
+  realm instead of dummy OIDC values, so that it proves the authenticated paths as the
+  reference install does: sign-in, media through the proxy with and without a session,
+  and the collaboration WebSocket through the in-cluster door.
 - **Release**: `v0.3.0-rc.1`, then `v0.3.0`. The gate includes the OLM upgrade from
   `v0.2.0` to `v0.3.0` on the SNO lab, where the operator stays installed. Docs itself is
   not deployed on the SNO: its chart is not ready for OpenShift yet (lsn-startx-context

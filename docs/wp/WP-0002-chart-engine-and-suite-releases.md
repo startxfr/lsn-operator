@@ -57,9 +57,14 @@ the `lsn-docs` fork deploys on kind this way.
       of Docs, the apply engine (phases, Jobs, inventory, prune) and the Docs
       controller, checked with envtest. Not yet: `spec.chart` overrides (reported as
       `ChartOverride`), watches on Routes and monitors (a 10-minute resync corrects them).
-- [ ] `v0.3`, step 6: kind e2e: PostgreSQL, Redis and MinIO from test manifests, connection
+- [x] `v0.3`, step 6: kind e2e: PostgreSQL, Redis and MinIO from test manifests, connection
       Secrets written by hand, Docs from the Quay chart and release; the `pre` migrate Job
       succeeds, Deployments become `Available`, and a manual Deployment edit is reverted.
+      Done on 2026-12-08 (`test/e2e/docs_test.go`), with a test Keycloak (user decision):
+      sign-in through Keycloak, media proxy 200 with a session and 403 without or for an
+      unknown key, collaboration WebSocket 101 through the in-cluster door. Checked by
+      hand on a throwaway `lsn-operator-e2e` cluster with the operator run outside it;
+      Docs is `Available` about 7 minutes after the first image pulls.
 - [ ] `v0.3`, step 7: `v0.3.0-rc.1`, then `v0.3.0`; OLM upgrade `v0.2.0` → `v0.3.0` on the
       SNO lab (Docs is not deployed there).
 - [ ] By about 2026-12-16 (outside this repository):
