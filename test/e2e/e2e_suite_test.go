@@ -30,6 +30,14 @@ var _ = BeforeSuite(func() {
 	By("installing the CRDs")
 	_, err := utils.Run(exec.Command("make", "install"))
 	Expect(err).NotTo(HaveOccurred(), "failed to install the CRDs")
+
+	By("waiting for the CRDs to be established")
+	args := []string{"wait", "--for=condition=Established", "--timeout=2m"}
+	for _, r := range []string{"suiteplatforms", "suites", "docs", "drives", "messages", "filescanners"} {
+		args = append(args, "crd/"+r+".lasuite.startx.fr")
+	}
+	_, err = utils.Run(exec.Command("kubectl", args...))
+	Expect(err).NotTo(HaveOccurred(), "the CRDs are not established")
 })
 
 var _ = AfterSuite(func() {
