@@ -54,6 +54,9 @@ endif
 OPERATOR_SDK_VERSION ?= v1.41.1
 # Image URL to use all building/pushing image targets
 IMG ?= $(IMAGE_TAG_BASE):v$(VERSION)
+# The manifests name the operator image controller:latest (config/manager, the base CSV).
+# SET_IMG replaces it with IMG in a rendered stream, so that no tracked file is edited.
+SET_IMG = sed 's|controller:latest|$(IMG)|g'
 
 # Get the currently used golang install path (in GOPATH/bin, unless GOBIN is set)
 ifeq (,$(shell go env GOBIN))
@@ -115,12 +118,14 @@ vet: ## Run go vet against code.
 test: manifests generate fmt vet setup-envtest ## Run tests.
 	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test $$(go list ./... | grep -v /e2e) -coverprofile cover.out
 
-# e2e tests run on a kind cluster: KIND_CLUSTER (default "lsn", the shared cluster of
-# lsn-startx-context environments/kind), created with KIND_NODE_IMAGE if it does not exist.
-# The node image is read from the versions file of that environment, so both use the same
-# pinned image. The tests use a kubeconfig of their own (bin/e2e.kubeconfig), never the
-# current kubectl context. The cluster is kept; "make cleanup-test-e2e" removes it.
-KIND_CLUSTER ?= lsn
+# e2e tests run on a kind cluster of their own: KIND_CLUSTER (default "lsn-operator-e2e",
+# as in CI), created with KIND_NODE_IMAGE if it does not exist. They deploy the operator and
+# end with "make undeploy", which removes the CRDs and every lasuite object: never point
+# them at the shared "lsn" cluster of lsn-startx-context environments/kind. The node image
+# is read from the versions file of that environment, so both use the same pinned image.
+# The tests use a kubeconfig of their own (bin/e2e.kubeconfig), never the current kubectl
+# context. The cluster is kept; "make cleanup-test-e2e" removes it.
+KIND_CLUSTER ?= lsn-operator-e2e
 KIND_VERSIONS_FILE ?= ../lsn-startx-context/environments/kind/versions.yaml
 KIND_NODE_IMAGE ?= $(shell yq -r .cluster.nodeImage $(KIND_VERSIONS_FILE) 2>/dev/null)
 E2E_KUBECONFIG ?= $(LOCALBIN)/e2e.kubeconfig
@@ -146,7 +151,7 @@ setup-test-e2e: ## Set up a Kind cluster for e2e tests if it does not exist
 	$(KIND) get kubeconfig --name $(KIND_CLUSTER) > $(E2E_KUBECONFIG)
 
 .PHONY: test-e2e
-test-e2e: setup-test-e2e manifests generate fmt vet ## Run the e2e tests on Kind (v0.1: CRDs and API validation).
+test-e2e: setup-test-e2e manifests generate fmt vet ## Run the e2e tests on Kind: build and deploy the operator, then test the API and the reconciliation.
 	KUBECONFIG=$(E2E_KUBECONFIG) KIND_CLUSTER=$(KIND_CLUSTER) go test ./test/e2e/ -v -ginkgo.v
 
 .PHONY: cleanup-test-e2e
@@ -222,8 +227,7 @@ docker-buildx: ## Build and push docker image for the manager for cross-platform
 .PHONY: build-installer
 build-installer: manifests generate kustomize ## Generate a consolidated YAML with CRDs and deployment.
 	mkdir -p dist
-	cd config/manager && $(KUSTOMIZE) edit set image controller=${IMG}
-	$(KUSTOMIZE) build config/default > dist/install.yaml
+	$(KUSTOMIZE) build config/default | $(SET_IMG) > dist/install.yaml
 
 ##@ Deployment
 
@@ -241,8 +245,7 @@ uninstall: manifests kustomize ## Uninstall CRDs from the K8s cluster specified 
 
 .PHONY: deploy
 deploy: manifests kustomize ## Deploy controller to the K8s cluster specified in ~/.kube/config.
-	cd config/manager && $(KUSTOMIZE) edit set image controller=${IMG}
-	$(KUSTOMIZE) build config/default | $(KUBECTL) apply --server-side -f -
+	$(KUSTOMIZE) build config/default | $(SET_IMG) | $(KUBECTL) apply --server-side -f -
 
 .PHONY: undeploy
 undeploy: kustomize ## Undeploy controller from the K8s cluster specified in ~/.kube/config. Call with ignore-not-found=true to ignore resource not found errors during deletion.
@@ -337,10 +340,9 @@ endif
 .PHONY: bundle
 bundle: manifests kustomize operator-sdk ## Generate bundle manifests and metadata, then validate generated files.
 	$(OPERATOR_SDK) generate kustomize manifests -q
-	cd config/manager && $(KUSTOMIZE) edit set image controller=$(IMG)
-	$(KUSTOMIZE) build config/manifests | $(OPERATOR_SDK) generate bundle $(BUNDLE_GEN_FLAGS)
-	@# generate bundle keeps relatedImages only with image digests: set it, and containerImage, here.
-	$(YQ) -i '.metadata.annotations.containerImage = "$(IMG)" | .spec.relatedImages = [{"name": "manager", "image": "$(IMG)"}]' \
+	$(KUSTOMIZE) build config/manifests | $(SET_IMG) | $(OPERATOR_SDK) generate bundle $(BUNDLE_GEN_FLAGS)
+	@# generate bundle keeps relatedImages only with image digests: set it here.
+	$(YQ) -i '.spec.relatedImages = [{"name": "manager", "image": "$(IMG)"}]' \
 		bundle/manifests/lsn-operator.clusterserviceversion.yaml
 	$(OPERATOR_SDK) bundle validate ./bundle
 

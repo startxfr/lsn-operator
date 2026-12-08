@@ -1,0 +1,15 @@
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: Suite
+metadata:
+  name: e2e
+spec:
+  platformRef: {name: e2e}
+  version: "2027.1.0"
+  domain: e2e.example.com
+  identity:
+    mode: public-sector
+    proconnect:
+      environment: integration
+      clientSecretRef: {name: proconnect-client}
+  apps:
+    docs: {enabled: true}

@@ -1,0 +1,12 @@
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: SuitePlatform
+metadata:
+  name: e2e
+spec:
+  namespace: lasuite-e2e
+  platform: auto
+  identity:
+    keycloak: {managed: true, hostname: auth.apps.example.com, instances: 1}
+  components:
+    - {kind: postgresql, managed: true, provider: cnpg}
+    - {kind: valkey, managed: true, provider: builtin}

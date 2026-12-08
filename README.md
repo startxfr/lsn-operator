@@ -46,13 +46,16 @@ Requirements: Go (version in `go.mod`), `kubectl`, and `kind` for the e2e tests.
 make build          # generate code and CRDs, then build bin/manager
 make test           # unit tests and API validation tests (envtest)
 make lint           # golangci-lint
-make test-e2e       # install the CRDs on the kind cluster KIND_CLUSTER (default lsn)
+make test-e2e       # build, load and deploy the operator on kind, then test it
 make install        # install the CRDs in the current kubectl context
 ```
 
-The e2e tests use the shared kind cluster of
-[lsn-startx-context](https://github.com/startxfr/lsn-startx-context) (`environments/kind`)
-when it exists, or create one. They use their own kubeconfig, `bin/e2e.kubeconfig`.
+The e2e tests run on a kind cluster of their own, `KIND_CLUSTER` (default
+`lsn-operator-e2e`), created with the node image pinned by
+[lsn-startx-context](https://github.com/startxfr/lsn-startx-context) (`environments/kind`).
+They end with `make undeploy`, which removes the CRDs and every lasuite object, so never
+point them at the shared `lsn` cluster. They use their own kubeconfig,
+`bin/e2e.kubeconfig`; `make cleanup-test-e2e` deletes the cluster.
 
 ## Decisions and work
 

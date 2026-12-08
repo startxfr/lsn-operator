@@ -55,6 +55,10 @@ type SuitePlatformReconciler struct {
 // it, never deletes it and never touches the objects in it. A finalizer keeps the
 // SuitePlatform while Suites reference it.
 func (r *SuitePlatformReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	return retryOnConflict(r.reconcile(ctx, req))
+}
+
+func (r *SuitePlatformReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	sp := &lasuitev1alpha1.SuitePlatform{}
 	if err := r.Get(ctx, req.NamespacedName, sp); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)

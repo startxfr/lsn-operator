@@ -39,30 +39,34 @@ type SuiteReconciler struct {
 // when its platform is. Apps are reconciled from v0.3, and the deletion policy is honoured
 // once the Suite creates objects; in v0.2 the finalizer has nothing to clean up.
 func (r *SuiteReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	return retryOnConflict(ctrl.Result{}, r.reconcile(ctx, req))
+}
+
+func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) error {
 	s := &lasuitev1alpha1.Suite{}
 	if err := r.Get(ctx, req.NamespacedName, s); err != nil {
-		return ctrl.Result{}, client.IgnoreNotFound(err)
+		return client.IgnoreNotFound(err)
 	}
 
 	if !s.DeletionTimestamp.IsZero() {
 		if controllerutil.RemoveFinalizer(s, lasuitev1alpha1.Finalizer) {
 			logf.FromContext(ctx).Info("nothing to clean up in v0.2", "deletionPolicy", s.Spec.DeletionPolicy)
-			return ctrl.Result{}, r.Update(ctx, s)
+			return r.Update(ctx, s)
 		}
-		return ctrl.Result{}, nil
+		return nil
 	}
 
 	if controllerutil.AddFinalizer(s, lasuitev1alpha1.Finalizer) {
 		if err := r.Update(ctx, s); err != nil {
-			return ctrl.Result{}, err
+			return err
 		}
 	}
 
 	if err := r.followPlatform(ctx, s); err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 	s.Status.ObservedGeneration = s.Generation
-	return ctrl.Result{}, r.Status().Update(ctx, s)
+	return r.Status().Update(ctx, s)
 }
 
 // followPlatform sets the conditions of the Suite from its SuitePlatform.

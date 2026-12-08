@@ -17,9 +17,13 @@ import (
 	"github.com/startxfr/lsn-operator/test/utils"
 )
 
-// TestE2E runs the end-to-end tests on a kind cluster (KIND_CLUSTER, default "lsn").
-// v0.1 installs the CRDs and checks the API on real objects. The manager image, its
-// deployment and the reconciliation tests arrive with v0.2 (WP-0001).
+// managerImage is the operator image built and loaded into kind for the tests. It is
+// never pushed: the tag only exists on this machine and in the kind node.
+const managerImage = "localhost/lsn-operator:e2e"
+
+// TestE2E runs the end-to-end tests on a kind cluster (KIND_CLUSTER, default "lsn-operator-e2e"):
+// the operator image is built, loaded into kind and deployed with "make deploy", then the
+// tests check the API on real objects and the reconciliation (WP-0001, v0.2).
 func TestE2E(t *testing.T) {
 	RegisterFailHandler(Fail)
 	_, _ = fmt.Fprintf(GinkgoWriter, "Starting lsn-operator e2e suite\n")
@@ -27,9 +31,16 @@ func TestE2E(t *testing.T) {
 }
 
 var _ = BeforeSuite(func() {
-	By("installing the CRDs")
-	_, err := utils.Run(exec.Command("make", "install"))
-	Expect(err).NotTo(HaveOccurred(), "failed to install the CRDs")
+	By("building the operator image")
+	_, err := utils.Run(exec.Command("make", "docker-build", "IMG="+managerImage))
+	Expect(err).NotTo(HaveOccurred(), "failed to build the operator image")
+
+	By("loading the operator image into kind")
+	Expect(utils.LoadImageToKindClusterWithName(managerImage)).To(Succeed(), "failed to load the image into kind")
+
+	By("deploying the operator and its CRDs")
+	_, err = utils.Run(exec.Command("make", "deploy", "IMG="+managerImage))
+	Expect(err).NotTo(HaveOccurred(), "failed to deploy the operator")
 
 	By("waiting for the CRDs to be established")
 	args := []string{"wait", "--for=condition=Established", "--timeout=2m"}
@@ -38,9 +49,19 @@ var _ = BeforeSuite(func() {
 	}
 	_, err = utils.Run(exec.Command("kubectl", args...))
 	Expect(err).NotTo(HaveOccurred(), "the CRDs are not established")
+
+	By("waiting for the operator to be ready")
+	_, err = utils.Run(exec.Command("kubectl", "-n", operatorNamespace, "rollout", "status",
+		"deployment/lsn-operator-controller-manager", "--timeout=3m"))
+	Expect(err).NotTo(HaveOccurred(), "the operator is not ready")
 })
 
 var _ = AfterSuite(func() {
-	By("removing the CRDs")
-	_, _ = utils.Run(exec.Command("make", "uninstall", "ignore-not-found=true"))
+	By("deleting the lasuite objects while the operator still runs, for their finalizers")
+	for _, kind := range []string{"suites", "suiteplatforms"} {
+		_, _ = utils.Run(exec.Command("kubectl", "delete", kind, "--all", "--all-namespaces",
+			"--ignore-not-found", "--timeout=2m"))
+	}
+	By("removing the operator and its CRDs")
+	_, _ = utils.Run(exec.Command("make", "undeploy", "ignore-not-found=true"))
 })

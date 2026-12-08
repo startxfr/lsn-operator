@@ -85,7 +85,13 @@ conditions on kind, in CI.
       architectures on demand), pushed by the release workflow (WP-0006).
 - [ ] `v0.2`: e2e on kind: build the image, load it into kind, `make deploy`, apply a
       `SuitePlatform` and a `Suite`, expect `Available`. The OLM installs start on the SNO
-      lab in `v0.4` (WP-0006).
+      lab in `v0.4` (WP-0006). Written in `test/e2e/reconcile_test.go`: detection,
+      namespace created and created again after a deletion, `Suite` `Available`, deletion
+      guard `InUse`, namespace kept. The tests run on their own cluster
+      `lsn-operator-e2e`, because `make undeploy` removes the CRDs. With rootless podman,
+      `kind load` fails (`fuse-overlayfs` snapshotter: no unpack platform), so they run in
+      CI with docker; the same steps passed locally on 2026-12-08 with the manager run
+      outside the cluster.
 
 ## Done criteria
 
