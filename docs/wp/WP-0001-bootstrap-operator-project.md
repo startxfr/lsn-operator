@@ -2,7 +2,7 @@
 
 - Status: in progress
 - Owner: Christophe Larue
-- Created: 2026-12-07 · Updated: 2026-12-07
+- Created: 2026-12-07 · Updated: 2026-12-08
 - Target: `v0.1` (2026-12-11): scaffold and API types; `v0.2` (2026-12-18): controllers, release pipeline, WP done (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
 - Related: [ADR-0002](../adr/ADR-0002-kubernetes-operator-in-go.md) to
   [ADR-0010](../adr/ADR-0010-environments-and-workload-placement.md), [architecture](../architecture.md),
@@ -49,10 +49,10 @@ conditions on kind, in CI.
 - [x] `v0.1`: Makefile targets `lint test build e2e`; GitHub Actions for lint, unit and envtest tests.
 - [x] `v0.1`: gitleaks job on every push and pull request, with the workspace rules
       (lsn-startx-context ADR-0018 `.gitleaks.toml`, copied to the repository root).
-- [ ] `v0.1`: e2e on kind: install the CRDs, apply valid and invalid `SuitePlatform` and `Suite`
-      objects, and check the CEL rules.
-      Written (`test/e2e/`); the same samples and invalid cases pass in envtest
-      (`internal/controller/samples_test.go`). The first kind run is the GitHub Actions job.
+- [x] `v0.1`: e2e on kind: install the CRDs, apply valid and invalid `SuitePlatform` and `Suite`
+      objects, and check the CEL rules. `test/e2e/` runs in GitHub Actions (8 of 8 specs,
+      first green on 2026-12-08 at `0bb16c4`); the same cases also run in envtest
+      (`internal/controller/samples_test.go`).
 - [ ] `v0.2`: multi-arch UBI 9 micro image, pushed by the release workflow (WP-0006).
 - [ ] `v0.2`: e2e on kind: install CRDs and manager, apply a `SuitePlatform` and a `Suite`, expect `Available`.
 
