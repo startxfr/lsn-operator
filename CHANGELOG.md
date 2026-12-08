@@ -13,12 +13,17 @@ All notable changes to lsn-operator. The format follows
 - **controller**: Reconcile SuitePlatform and Suite (v0.2)
 - **release**: OLM bundle, catalog and release workflow (v0.2)
 
+### Bug fixes
+
+- **ci**: Pin sigstore/cosign-installer to v4.1.4
+
 ### Documentation
 
 - **adr**: Lighter placement below the Suite level (ADR-0012)
 - **wp**: Record the v0.2 decisions
 - **wp**: Tick the v0.2 kind e2e task of WP-0001
 - **wp**: Record the Quay repositories of WP-0006
+- **wp**: Record the RHBK install mode and ProviderMissing in WP-0004
 
 ### Tests
 
