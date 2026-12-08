@@ -1,0 +1,16 @@
+# Operator-owned values for the golden render. The Docs controller (v0.3 step 5) builds
+# them from the connection Secrets, the hostname and the platform; these are fixed
+# examples of their shape.
+ingress:
+  enabled: true
+  host: docs.acme.example.com
+  className: nginx
+ingressCollaborationWS:
+  enabled: true
+  host: docs.acme.example.com
+ingressCollaborationApi:
+  enabled: true
+  host: docs.acme.example.com
+ingressMedia:
+  enabled: true
+  host: docs.acme.example.com

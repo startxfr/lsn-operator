@@ -1,0 +1,354 @@
+/*
+Copyright 2026 STARTX.
+
+SPDX-License-Identifier: MIT
+*/
+
+// Package render turns a chart of a suite release into the objects of one app (ADR-0006,
+// ADR-0013): values merged in order, placement injected, the Helm engine run in-process
+// without cluster access, then each object checked, labelled and given its apply phase.
+package render
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strconv"
+	"strings"
+
+	"helm.sh/helm/v4/pkg/chart/common"
+	"helm.sh/helm/v4/pkg/chart/common/util"
+	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
+	"helm.sh/helm/v4/pkg/engine"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
+
+	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/release"
+)
+
+// Phase of an object in the apply (ADR-0006).
+type Phase string
+
+const (
+	PhasePre  Phase = "pre"
+	PhaseMain Phase = "main"
+	PhasePost Phase = "post"
+)
+
+var phaseOrder = map[Phase]int{PhasePre: 0, PhaseMain: 1, PhasePost: 2}
+
+var jobKind = schema.GroupKind{Group: batchGroup, Kind: "Job"}
+
+const batchGroup = "batch"
+
+// Annotations that place objects in phases.
+const (
+	helmHook       = "helm.sh/hook"
+	helmHookWeight = "helm.sh/hook-weight"
+	argoHook       = "argocd.argoproj.io/hook"
+	argoSyncWave   = "argocd.argoproj.io/sync-wave"
+)
+
+// Supported kinds, the ones the operator's ClusterRole lets it apply (ADR-0013).
+var supported = map[schema.GroupKind]bool{
+	{Group: "apps", Kind: "Deployment"}:           true,
+	{Group: "apps", Kind: "StatefulSet"}:          true,
+	{Group: "", Kind: "Service"}:                  true,
+	{Group: "networking.k8s.io", Kind: "Ingress"}: true,
+	{Group: "route.openshift.io", Kind: "Route"}:  true,
+	jobKind:                                                   true,
+	{Group: batchGroup, Kind: "CronJob"}:                      true,
+	{Group: "", Kind: "ConfigMap"}:                            true,
+	{Group: "", Kind: "Secret"}:                               true,
+	{Group: "", Kind: "ServiceAccount"}:                       true,
+	{Group: "policy", Kind: "PodDisruptionBudget"}:            true,
+	{Group: "rbac.authorization.k8s.io", Kind: "Role"}:        true,
+	{Group: "rbac.authorization.k8s.io", Kind: "RoleBinding"}: true,
+	{Group: "monitoring.coreos.com", Kind: "ServiceMonitor"}:  true,
+	{Group: "monitoring.coreos.com", Kind: "PodMonitor"}:      true,
+}
+
+// kindOrder applies, within a phase and a weight, the objects that others depend on first.
+var kindOrder = []string{
+	"ServiceAccount", "Secret", "ConfigMap", "Role", "RoleBinding", "Service",
+	"Deployment", "StatefulSet", jobKind.Kind, "CronJob", "PodDisruptionBudget",
+	"Ingress", "Route", "ServiceMonitor", "PodMonitor",
+}
+
+// Input is what one render needs.
+type Input struct {
+	Chart *chartv2.Chart
+	// App is the entry of the app in the suite release.
+	App release.App
+	// Name is the release name given to the chart: the app resource name.
+	Name string
+	// Namespace receives every object.
+	Namespace string
+	// AppLabel is the value of the lasuite.startx.fr/app label: <kind>.<namespace>.<name>.
+	AppLabel string
+	// UserValues are spec.values of the app.
+	UserValues map[string]any
+	// OperatorValues are the values the operator owns: connections, hostnames, platform.
+	OperatorValues map[string]any
+	// Placements are the effective placements of the components, already inherited from
+	// the SuitePlatform, the Suite and the app (ADR-0010).
+	Placements map[string]lasuitev1alpha1.Placement
+	// Capabilities of the cluster. Nil means the Helm defaults, for tests.
+	Capabilities *common.Capabilities
+}
+
+// Object is a rendered object with its place in the apply.
+type Object struct {
+	*unstructured.Unstructured
+	// Template is the chart path that rendered it, such as templates/backend_job_migrate.yaml.
+	Template string
+	Phase    Phase
+	// Weight orders the objects within a phase: the Helm hook weight or the Argo CD
+	// sync wave.
+	Weight int
+}
+
+// Refusal is a rendered object that the operator will not apply.
+type Refusal struct {
+	Template string
+	Kind     schema.GroupVersionKind
+	Name     string
+	Reason   string
+}
+
+func (r Refusal) String() string {
+	return fmt.Sprintf("%s %s from %s: %s", r.Kind.GroupKind(), r.Name, r.Template, r.Reason)
+}
+
+// Result of a render. Objects are sorted in apply order.
+type Result struct {
+	Objects []Object
+	// Conflicts are the user value paths dropped because the operator owns them.
+	Conflicts []string
+	// Refused objects make the app report Supported=False, reason UnsupportedKind.
+	Refused []Refusal
+	// UnlistedJobs are Jobs that neither the release nor an annotation places in a phase;
+	// they go to the main phase and the app reports a warning event.
+	UnlistedJobs []string
+	// Skipped are hooks that the operator does not run, such as Helm test or delete hooks.
+	Skipped []string
+}
+
+// Render renders the chart of one app.
+func Render(ctx context.Context, in Input) (*Result, error) {
+	placement, atomic, err := PlacementValues(in.App.Components, in.Placements)
+	if err != nil {
+		return nil, err
+	}
+	operator := deepCopy(in.OperatorValues)
+	if operator == nil {
+		operator = map[string]any{}
+	}
+	mergeInto(operator, placement)
+	values, conflicts := MergeValues(in.App.Values, in.UserValues, operator, atomic...)
+
+	top, err := util.ToRenderValues(in.Chart, values, common.ReleaseOptions{
+		Name: in.Name, Namespace: in.Namespace, Revision: 1, IsInstall: true,
+	}, in.Capabilities)
+	if err != nil {
+		return nil, fmt.Errorf("values of chart %s: %w", in.Chart.Name(), err)
+	}
+	// No cluster access: lookup returns nothing, so a render depends only on its input.
+	files, err := engine.Engine{}.RenderWithContext(ctx, in.Chart, top)
+	if err != nil {
+		return nil, fmt.Errorf("render chart %s: %w", in.Chart.Name(), err)
+	}
+
+	res := &Result{Conflicts: conflicts}
+	for _, name := range slicesSortedKeys(files) {
+		template, ok := templatePath(name)
+		if !ok {
+			continue
+		}
+		objs, err := decode(files[name])
+		if err != nil {
+			return nil, fmt.Errorf("decode %s: %w", template, err)
+		}
+		for _, u := range objs {
+			res.add(in, template, u)
+		}
+	}
+	slices.SortStableFunc(res.Objects, compareObjects)
+	return res, nil
+}
+
+func (res *Result) add(in Input, template string, u *unstructured.Unstructured) {
+	gvk := u.GroupVersionKind()
+	refuse := func(reason string) {
+		res.Refused = append(res.Refused, Refusal{Template: template, Kind: gvk, Name: u.GetName(), Reason: reason})
+	}
+	if !supported[gvk.GroupKind()] {
+		refuse("kind not supported")
+		return
+	}
+	switch ns := u.GetNamespace(); ns {
+	case "", in.Namespace:
+		u.SetNamespace(in.Namespace)
+	default:
+		refuse("namespace " + ns + " is not the app namespace")
+		return
+	}
+
+	phase, weight, skip, err := placeInPhase(in.App, template, u)
+	if err != nil {
+		refuse(err.Error())
+		return
+	}
+	if skip != "" {
+		res.Skipped = append(res.Skipped, fmt.Sprintf("%s %s: %s", gvk.Kind, u.GetName(), skip))
+		return
+	}
+	if phase == "" {
+		phase = PhaseMain
+		if gvk.GroupKind() == jobKind {
+			res.UnlistedJobs = append(res.UnlistedJobs, template)
+		}
+	}
+
+	labels := u.GetLabels()
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	labels[lasuitev1alpha1.LabelApp] = in.AppLabel
+	labels[lasuitev1alpha1.LabelManagedBy] = lasuitev1alpha1.ManagedByValue
+	u.SetLabels(labels)
+
+	res.Objects = append(res.Objects, Object{Unstructured: u, Template: template, Phase: phase, Weight: weight})
+}
+
+// placeInPhase reads the release Job list, then the Helm and Argo CD annotations. An empty
+// phase means none was given. skip names a hook that is never applied.
+func placeInPhase(app release.App, template string, u *unstructured.Unstructured) (phase Phase, weight int, skip string, err error) {
+	a := u.GetAnnotations()
+	if v, ok := a[helmHookWeight]; ok {
+		if weight, err = strconv.Atoi(strings.TrimSpace(v)); err != nil {
+			return "", 0, "", fmt.Errorf("annotation %s: %w", helmHookWeight, err)
+		}
+	}
+	if v, ok := a[argoSyncWave]; ok {
+		if weight, err = strconv.Atoi(strings.TrimSpace(v)); err != nil {
+			return "", 0, "", fmt.Errorf("annotation %s: %w", argoSyncWave, err)
+		}
+		if weight < 0 {
+			phase = PhasePre
+		}
+	}
+	if u.GroupVersionKind().GroupKind() == jobKind {
+		if p, ok := app.JobPhase(template); ok {
+			return Phase(p), weight, "", nil
+		}
+	}
+	if v, ok := a[helmHook]; ok {
+		hooks := strings.Split(v, ",")
+		for i := range hooks {
+			hooks[i] = strings.TrimSpace(hooks[i])
+		}
+		switch {
+		case slices.Contains(hooks, "pre-install") || slices.Contains(hooks, "pre-upgrade"):
+			return PhasePre, weight, "", nil
+		case slices.Contains(hooks, "post-install") || slices.Contains(hooks, "post-upgrade"):
+			return PhasePost, weight, "", nil
+		default:
+			return "", 0, "Helm hook " + v, nil
+		}
+	}
+	switch a[argoHook] {
+	case "":
+	case "PreSync":
+		return PhasePre, weight, "", nil
+	case "Sync":
+		return PhaseMain, weight, "", nil
+	case "PostSync":
+		return PhasePost, weight, "", nil
+	default:
+		return "", 0, "Argo CD hook " + a[argoHook], nil
+	}
+	return phase, weight, "", nil
+}
+
+func compareObjects(a, b Object) int {
+	if d := phaseOrder[a.Phase] - phaseOrder[b.Phase]; d != 0 {
+		return d
+	}
+	if d := a.Weight - b.Weight; d != 0 {
+		return d
+	}
+	if d := kindRank(a.GetKind()) - kindRank(b.GetKind()); d != 0 {
+		return d
+	}
+	return strings.Compare(a.GetName(), b.GetName())
+}
+
+func kindRank(kind string) int {
+	if i := slices.Index(kindOrder, kind); i >= 0 {
+		return i
+	}
+	return len(kindOrder)
+}
+
+// templatePath turns an engine file name, <chart>/templates/x.yaml, into templates/x.yaml.
+// Partials, notes and empty names are not objects.
+func templatePath(name string) (string, bool) {
+	_, rest, ok := strings.Cut(name, "/")
+	if !ok || strings.HasSuffix(rest, "NOTES.txt") {
+		return "", false
+	}
+	base := rest[strings.LastIndex(rest, "/")+1:]
+	if strings.HasPrefix(base, "_") {
+		return "", false
+	}
+	return rest, true
+}
+
+// decode reads a YAML stream. Empty documents are skipped, and *List objects, such as the
+// CronJobList of the Docs chart, are expanded into their items.
+func decode(data string) ([]*unstructured.Unstructured, error) {
+	var out []*unstructured.Unstructured
+	dec := utilyaml.NewYAMLOrJSONDecoder(bytes.NewReader([]byte(data)), 4096)
+	for {
+		var obj map[string]any
+		if err := dec.Decode(&obj); err != nil {
+			if errors.Is(err, io.EOF) {
+				return out, nil
+			}
+			return nil, err
+		}
+		if len(obj) == 0 {
+			continue
+		}
+		u := &unstructured.Unstructured{Object: obj}
+		if u.GetKind() == "" || u.GetAPIVersion() == "" {
+			return nil, fmt.Errorf("object without apiVersion or kind")
+		}
+		if u.IsList() {
+			list, err := u.ToList()
+			if err != nil {
+				return nil, err
+			}
+			for i := range list.Items {
+				out = append(out, &list.Items[i])
+			}
+			continue
+		}
+		out = append(out, u)
+	}
+}
+
+func slicesSortedKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return keys
+}

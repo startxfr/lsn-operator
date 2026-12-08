@@ -1,0 +1,8 @@
+# spec.values of the golden Docs resource. ingress.host collides with an operator-owned
+# value and must be reported as a conflict.
+backend:
+  replicas: 2
+frontend:
+  replicas: 2
+ingress:
+  host: wrong.example.com
