@@ -31,14 +31,16 @@ the `lsn-docs` fork deploys on kind this way.
 
 `v0.3` plan (decided 2026-12-08, [ADR-0013](../adr/ADR-0013-chart-engine-implementation.md)):
 
-- [ ] `v0.3`, step 1: record the decisions (this WP, ADR-0013).
-- [ ] `v0.3`, step 2: update the base: Go 1.26, `k8s.io/*` 0.37, controller-runtime 0.25,
+- [x] `v0.3`, step 1: record the decisions (this WP, ADR-0013).
+- [x] `v0.3`, step 2: update the base: Go 1.26, `k8s.io/*` 0.37, controller-runtime 0.25,
       controller-gen, envtest and golangci-lint to match. CI green before any engine code.
-- [ ] `v0.3`, step 3: optional `release: {repository, plainHTTP}` on the app spec, and
+- [x] `v0.3`, step 3: optional `release: {repository, plainHTTP}` on the app spec, and
       `status.inventory`. Release manifest schema and `releases/2027.1.0-alpha.1.yaml`
       (Docs only), published by a workflow to
       `oci://quay.io/startx_lsn/releases/suite`. oras-go fetch with digest check; Helm 4
-      SDK chart pull from OCI, cached by digest.
+      SDK chart pull from OCI, cached by digest. Done on 2026-12-08, except the wiring
+      into the controllers (step 5) and the first publication, which waits for the Quay
+      repository `releases/suite`.
 - [ ] `v0.3`, step 4: render with `.Capabilities` from discovery; values merged in the
       ADR-0006 order with `ValuesConflict`; placement injection; `UnsupportedKind`; golden
       tests.
@@ -53,12 +55,12 @@ the `lsn-docs` fork deploys on kind this way.
       succeeds, Deployments become `Available`, and a manual Deployment edit is reverted.
 - [ ] `v0.3`, step 7: `v0.3.0-rc.1`, then `v0.3.0`; OLM upgrade `v0.2.0` → `v0.3.0` on the
       SNO lab (Docs is not deployed there).
-- [ ] By about 2026-12-16 (outside this repository): the Docs chart from `lsn-docs`
-      `devel` published as `oci://quay.io/startx_lsn/charts/docs` (lsn-startx-context
-      ADR-0015, asked to lsn-main on 2026-12-08); a public Quay repository for the suite
-      releases with Write for `startx_lsn+github` (user). Check first that Quay accepts the
-      nested names `releases/suite` and `charts/docs`; otherwise agree on flat names with
-      lsn-main.
+- [ ] By about 2026-12-16 (outside this repository):
+  - [x] the Docs chart from `lsn-docs` `devel` published as
+        `oci://quay.io/startx_lsn/charts/docs` (lsn-startx-context ADR-0015): public
+        `6.1.1-startx.2` since 2026-12-08; Quay accepts nested names;
+  - [ ] a public Quay repository `releases/suite` with Write for `startx_lsn+github`
+        (user).
 
 Tasks from the initial plan:
 
@@ -101,6 +103,13 @@ None.
 - Fork charts are published as OCI artifacts on `oci://quay.io/startx_lsn/charts/<name>`
   and referenced by digest in the suite releases (lsn-startx-context ADR-0012 and
   [ADR-0015](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0015-startx-artifact-registry.md)).
+- Release format and publication: [releases/README.md](../../releases/README.md). The
+  Helm 4 registry client resolves the tag when given `tag@digest`, so the operator pulls
+  charts by `repository@digest` only, then checks the chart name and version.
+- The Docs release enables `jwtKeys`: yhub, enabled by default, needs the keys. It brings
+  the chart's Role and RoleBinding (ADR-0013) and the two images of the jwt-keys Job.
+- The Docs chart renders its CronJobs inside a `CronJobList`: the render (step 4) must
+  expand `*List` objects.
 - Placement value paths for each chart: docs and drive expose `nodeSelector`,
   `tolerations` and `affinity` per component (checked on 2026-12-07).
 - Jobs to declare in the first release (checked on 2026-12-07):
