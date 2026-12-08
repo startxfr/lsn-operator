@@ -56,10 +56,17 @@ external, as connection Secrets. Missing providers are reported in the status.
     `opensearchclusters.opensearch.org`, version `v1`; the legacy `opensearch.opster.io`
     API is disabled. On OpenShift the baseline runs the operator with
     `SKIP_INIT_CONTAINER=true`; the platform and this operator do not set it.
-  - Open (lsn-main deciding): the OpenSearch image does not run with an arbitrary UID, so
-    an `OpenSearchCluster` on OpenShift needs UID, GID and fsGroup 1000 and a
-    ServiceAccount allowed by an SCC that accepts it. Do not hard-code the OpenShift spec
-    until lsn-assist sends the final shape.
+  - Decided in lsn-startx-context ADR-0020 (2026-12-08): the OpenSearch image needs UID
+    1000, so on OpenShift OpenSearch runs with the dedicated SCC `lsn-opensearch`, pinned
+    to UID 1000, created by the baseline. The SCC is bound, through a Role and RoleBinding,
+    only to the ServiceAccount of each OpenSearch cluster, and the pods set
+    `podSecurityContext` runAsUser, runAsGroup and fsGroup to 1000. This operator never
+    creates the SCC: when it is missing, the `SuitePlatform` reports it (`ProviderMissing`,
+    naming `lsn-opensearch`).
+  - Open: who creates that Role and RoleBinding for a cluster created by this operator.
+    If the operator does, its ClusterRole needs `use` on `lsn-opensearch` (RBAC only lets
+    it grant what it holds), which the CSV must then declare. Asked to lsn-main on
+    2026-12-08.
 - [ ] Apply the inherited placement to every component.
 - [ ] `v0.6`: platform prerequisite checks as `SuitePlatform` conditions: a LoadBalancer
       implementation is available, and cert-manager or the router certificate provides TLS.
