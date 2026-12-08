@@ -47,6 +47,9 @@ Each `v*` tag publishes, on `quay.io/startx_lsn` (`linux/amd64`):
 - `lsn-operator-catalog`: the file-based catalog, channel `candidate-v0` for `0.x`
   ([catalog/README.md](catalog/README.md)).
 
+Tested versions of Kubernetes, OpenShift, suite releases and charts:
+[docs/compatibility.md](docs/compatibility.md).
+
 The GitHub Release carries the changelog section, the plain manifests (`install.yaml`,
 for clusters without OLM), the rendered catalog and the SPDX SBOMs. The three images are
 signed with cosign keyless and carry their SBOM as an attestation, both stored as OCI
