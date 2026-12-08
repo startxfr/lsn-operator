@@ -3,8 +3,10 @@
 - Status: draft
 - Owner: Christophe Larue
 - Created: 2026-12-07 · Updated: 2026-12-08
-- Target: `v0.5` (2027-01-08) (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
+- Target: `v0.3` (2026-12-23) for the API of ADR-0014; `v0.5` (2027-01-08) (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
 - Related: [ADR-0007](../adr/ADR-0007-identity-keycloak-admin-api.md),
+  [ADR-0014](../adr/ADR-0014-keycloak-database-modes-and-external-levels.md),
+  [user guide: identity](../user-guide/identity.md),
   lsn-startx-context [ADR-0011](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0011-identity-federation-keycloak-broker.md)
   and [WP-0007](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0007-identity-keycloak-realm.md)
 
@@ -17,8 +19,9 @@ of it is reconciled continuously through the Admin API.
 ## Scope
 
 - In:
-  - managed `Keycloak` resource and its CNPG cluster;
-  - external Keycloak;
+  - managed `Keycloak` resource and its database: managed CNPG cluster, existing CNPG
+    cluster or external PostgreSQL (ADR-0014);
+  - external Keycloak, through the Admin API or for connection only (ADR-0014);
   - the `lsn-operator` admin client bootstrap;
   - Admin API client;
   - realm, clients, `serviceaccount-messages`, mappers;
@@ -31,9 +34,40 @@ of it is reconciled continuously through the Admin API.
 
 ## Tasks
 
+`v0.3` (API only, ADR-0014, decided 2026-12-08):
+
+- [x] `SuitePlatform.spec.identity.keycloak.database`: `managed` with `provider`,
+      `instances`, `storage` and `backup`; `cnpgClusterRef` with `roleManagement`;
+      `external` PostgreSQL with `sslMode` and `caSecretRef`. CEL: exactly one mode.
+- [x] `external.realmManagement: Managed|None`, `adminSecretRef` required or refused,
+      `caSecretRef`.
+- [x] `Suite.identity.clients` replaces `external.clientSecretRefs`; CEL rules on
+      `proconnect`, `clients`, `external` and `realm`.
+- [x] Condition reasons: `DatabaseUnavailable`, `DatabaseRoleConflict`,
+      `DatabaseRoleMissing`, `ConnectionOnly`, `ClientsRequired`, `ClientsNotAllowed`.
+- [x] User guide with five cases, one sample per case in `config/samples/identity/`,
+      checked by envtest and by a server-side dry run in the kind e2e; invalid cases in
+      `test/e2e/testdata/invalid/`.
+
+`v0.5` (controller):
+
 - [ ] Choose the Admin API client (a small internal package, or a maintained library),
       pinned to the RHBK version tested.
-- [ ] Managed Keycloak: `Keycloak` resource, database, hostname, `instances`, placement.
+- [ ] Managed Keycloak: `Keycloak` resource, hostname, `instances`, placement, `caSecretRef`
+      trust for an external database.
+- [ ] Database, managed mode: CNPG `Cluster` in the platform namespace, `instances`,
+      `storage`, S3 `backup` (choose the Barman Cloud plugin or `barmanObjectStore`).
+- [ ] Database, `cnpgClusterRef` mode: password Secret in the cluster namespace; role by
+      JSON Patch (`test` on `resourceVersion`, append, index-checked removal) with
+      `roleManagement: Operator`, or the role to declare in the status with `Customer`;
+      CNPG `Database`; credentials copied to the platform namespace; `deletionPolicy`
+      (`databaseReclaimPolicy`, role `ensure: absent`); `DatabaseRoleConflict` detection;
+      `DatabaseUnavailable`. RBAC and CSV text as in ADR-0014.
+- [ ] Database, external mode: JDBC URL with `sslMode` and the CA.
+- [ ] External Keycloak `realmManagement: None`: no Admin API call; realm and client
+      Secrets from the Suite; `IdentityReady=True`, reason `ConnectionOnly`; refuse
+      `clients` when the realm is managed (`ClientsNotAllowed`) and require them with
+      `None` (`ClientsRequired`).
 - [ ] RHBK is installed per namespace (below): before it creates a `Keycloak` in a
       platform namespace, the controller checks that the Keycloak CRDs are served and that
       a Keycloak operator watches that namespace. Otherwise the `SuitePlatform` is
