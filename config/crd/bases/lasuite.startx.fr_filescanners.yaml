@@ -315,6 +315,20 @@ spec:
                     type: array
                     x-kubernetes-list-type: atomic
                 type: object
+              release:
+                description: |-
+                  Where the suite release is found. Defaults to DefaultReleaseRepository. From v0.7
+                  the Suite fills it from SuitePlatform.spec.releases (ADR-0013).
+                properties:
+                  plainHTTP:
+                    description: PlainHTTP allows an OCI registry without TLS, such
+                      as the kind local registry.
+                    type: boolean
+                  repository:
+                    default: oci://quay.io/startx_lsn/releases/suite
+                    pattern: ^oci://.+
+                    type: string
+                type: object
               values:
                 description: |-
                   Values merged over the chart and release defaults. Keys owned by the operator win
@@ -392,6 +406,27 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              inventory:
+                description: |-
+                  Objects applied by the last successful render. Prune compares the next render with
+                  it (ADR-0013).
+                items:
+                  description: InventoryEntry is an object applied for an app (ADR-0013).
+                  properties:
+                    group:
+                      type: string
+                    kind:
+                      type: string
+                    name:
+                      type: string
+                    namespace:
+                      type: string
+                  required:
+                  - kind
+                  - name
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
               observedGeneration:
                 format: int64
                 type: integer

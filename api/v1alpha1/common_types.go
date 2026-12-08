@@ -53,7 +53,14 @@ const (
 	LabelManagedBy = "app.kubernetes.io/managed-by"
 	// ManagedByValue is the value of LabelManagedBy on objects the operator manages.
 	ManagedByValue = "lsn-operator"
+	// LabelApp marks every object applied for an app with <kind>.<namespace>.<name> of the
+	// app resource (ADR-0013). Prune only deletes objects that carry it.
+	LabelApp = "lasuite.startx.fr/app"
 )
+
+// DefaultReleaseRepository holds the suite releases when an app sets no release
+// repository (ADR-0013).
+const DefaultReleaseRepository = "oci://quay.io/startx_lsn/releases/suite"
 
 // Finalizer set on SuitePlatform and Suite objects.
 const Finalizer = "lasuite.startx.fr/finalizer"
@@ -159,6 +166,16 @@ type ChartSource struct {
 	PlainHTTP bool `json:"plainHTTP,omitempty"`
 }
 
+// InventoryEntry is an object applied for an app (ADR-0013).
+type InventoryEntry struct {
+	// +optional
+	Group string `json:"group,omitempty"`
+	Kind  string `json:"kind"`
+	// +optional
+	Namespace string `json:"namespace,omitempty"`
+	Name      string `json:"name"`
+}
+
 // AppComponent tunes one component of an app chart, such as backend or frontend.
 type AppComponent struct {
 	// +optional
@@ -218,6 +235,11 @@ type AppSpec struct {
 	// +kubebuilder:validation:Pattern=`^[0-9]{4}\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`
 	Version string `json:"version"`
 
+	// Where the suite release is found. Defaults to DefaultReleaseRepository. From v0.7
+	// the Suite fills it from SuitePlatform.spec.releases (ADR-0013).
+	// +optional
+	Release *ReleaseSource `json:"release,omitempty"`
+
 	// +optional
 	Connections AppConnections `json:"connections,omitempty"`
 
@@ -239,6 +261,11 @@ type AppStatus struct {
 	URL string `json:"url,omitempty"`
 	// +optional
 	ChartVersion string `json:"chartVersion,omitempty"`
+	// Objects applied by the last successful render. Prune compares the next render with
+	// it (ADR-0013).
+	// +optional
+	// +listType=atomic
+	Inventory []InventoryEntry `json:"inventory,omitempty"`
 }
 
 // DeletionPolicy says what happens to data when a Suite is deleted (ADR-0004).

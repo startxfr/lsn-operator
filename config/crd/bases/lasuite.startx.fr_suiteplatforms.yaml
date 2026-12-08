@@ -1389,8 +1389,9 @@ spec:
                 - kubernetes
                 type: string
               releases:
-                description: ReleaseSource is where suite releases are pulled from
-                  (ADR-0006).
+                description: |-
+                  ReleaseSource is where suite releases are pulled from (ADR-0006), for a SuitePlatform
+                  and for an app resource (ADR-0013).
                 properties:
                   plainHTTP:
                     description: PlainHTTP allows an OCI registry without TLS, such

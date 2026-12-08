@@ -54,7 +54,8 @@ type SuitePlatformSpec struct {
 	Network PlatformNetwork `json:"network,omitempty"`
 }
 
-// ReleaseSource is where suite releases are pulled from (ADR-0006).
+// ReleaseSource is where suite releases are pulled from (ADR-0006), for a SuitePlatform
+// and for an app resource (ADR-0013).
 type ReleaseSource struct {
 	// +kubebuilder:default="oci://quay.io/startx_lsn/releases/suite"
 	// +kubebuilder:validation:Pattern=`^oci://.+`
