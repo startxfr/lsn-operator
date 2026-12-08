@@ -82,9 +82,14 @@ external, as connection Secrets. Missing providers are reported in the status.
     (a Secret with `username` and `password`). With the default ServiceAccount the pods
     are refused: `restricted-v2` cannot run the image (`/usr/share/opensearch` is
     `drwx------`, owned by 1000).
-  - Clients: the Secret `<cluster>-ca` holds `ca.key` next to `ca.crt`; a client such as
-    Messages (`OPENSEARCH_CA_CERTS`) mounts `ca.crt` only. Service `<name>.<ns>.svc:9200`,
-    HTTPS with basic auth.
+  - Clients: the Secret `<cluster>-ca` holds the CA private key `ca.key` next to `ca.crt`.
+    The cluster is in the platform namespace and Messages runs in the `Suite` namespace, so
+    the operator copies only `ca.crt` into a ConfigMap of the `Suite` namespace, mounted
+    for `OPENSEARCH_CA_CERTS`. It never mounts or copies the whole Secret into an app
+    namespace. Service `<name>.<ns>.svc:9200`, HTTPS with basic auth.
+  - On the SNO since 2026-12-08: `lasuite-prod` has the ServiceAccount `opensearch` with
+    `use` on `lsn-opensearch` (Role and RoleBinding `use-scc-lsn-opensearch`, from the
+    baseline); a smoke cluster ran under that SCC with TLS and authentication.
   - Operational notes: in lsn-assist's tests the OpenSearch operator did not update an
     existing StatefulSet after a spec change (a stuck first apply needed the CR deleted and
     created again), so a spec change must be checked, not assumed. A NetworkPolicy that
