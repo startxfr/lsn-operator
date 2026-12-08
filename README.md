@@ -38,6 +38,30 @@ Group `lasuite.startx.fr`, version `v1alpha1` (breaking changes are still allowe
 
 Examples: [config/samples/](config/samples/).
 
+## Releases
+
+Each `v*` tag publishes, on `quay.io/startx_lsn` (`linux/amd64`):
+
+- `lsn-operator`: the operator image;
+- `lsn-operator-bundle`: the OLM bundle;
+- `lsn-operator-catalog`: the file-based catalog, channel `candidate-v0` for `0.x`
+  ([catalog/README.md](catalog/README.md)).
+
+The GitHub Release carries the changelog section, the plain manifests (`install.yaml`,
+for clusters without OLM), the rendered catalog and the SPDX SBOMs. The three images are
+signed with cosign keyless and carry their SBOM as an attestation, both stored as OCI
+referrers in the Sigstore bundle format: verify them with cosign v3 or later.
+
+```sh
+tag=v0.2.0-rc.1
+identity="https://github.com/startxfr/lsn-operator/.github/workflows/release.yml@refs/tags/$tag"
+issuer=https://token.actions.githubusercontent.com
+cosign verify --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" \
+  "quay.io/startx_lsn/lsn-operator:$tag"
+cosign verify-attestation --type spdxjson --certificate-identity "$identity" \
+  --certificate-oidc-issuer "$issuer" "quay.io/startx_lsn/lsn-operator:$tag"
+```
+
 ## Development
 
 Requirements: Go (version in `go.mod`), `kubectl`, and `kind` for the e2e tests.

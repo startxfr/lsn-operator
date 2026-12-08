@@ -27,25 +27,31 @@ published on OperatorHub.io and in `community-operators-prod` at capability leve
 
 ## Tasks
 
-- [ ] `v0.2` (decided 2026-12-08): bundle generated from `config/` (AllNamespaces);
+- [x] `v0.2` (decided 2026-12-08): bundle generated from `config/` (AllNamespaces);
       file-based catalog from an `opm` semver template in `catalog/`, channel
       `candidate-v0` (the semver template has no `alpha` channel; ADR-0009 amended).
       The release-prep commit on `devel` adds the new bundle to the template, and the
       workflow renders the catalog and builds its image. It replaces the scaffold's
       `catalog-build` target, which uses the deprecated `opm index`.
-- [ ] `v0.2`: release workflow on a `v*` tag. It first runs gitleaks on the tagged tree
+- [x] `v0.2`: release workflow on a `v*` tag. It first runs gitleaks on the tagged tree
       and stops on a finding. It then builds and pushes the operator image
       (`linux/amd64`), the bundle and the catalog to `quay.io/${QUAY_NAMESPACE}`
       (`lsn-operator`, `lsn-operator-bundle`, `lsn-operator-catalog`, logged in with
       `QUAY_USERNAME` and `QUAY_PASSWORD`, WP-0001). It signs the three images with cosign
       keyless (GitHub OIDC) and attaches an SPDX SBOM (syft). Finally it creates the GitHub
-      Release on `startxfr/lsn-operator`.
-- [ ] `v0.2`: changelog with git-cliff from the Conventional Commits. `CHANGELOG.md` is
+      Release on `startxfr/lsn-operator`. First green run on 2026-12-08 for
+      `v0.2.0-rc.1`, after a failed set-up (cosign-installer has no floating `v4` tag; the
+      tag was moved, nothing had been published). cosign v3 stores the signatures and
+      attestations as OCI referrers (Sigstore bundle v0.3); Quay serves them. The workflow
+      now verifies them itself, and the README shows the user command (cosign v3 or later).
+- [x] `v0.2`: changelog with git-cliff from the Conventional Commits. `CHANGELOG.md` is
       updated in the release-prep commit, reviewed before the tag, and the same section is
       the GitHub Release body.
 - [ ] `v0.2`: on every push, CI builds the images without pushing them, and runs
       `operator-sdk bundle validate` and `opm validate`. A dry run with tag
-      `v0.2.0-rc.1` on 2026-12-15 is followed by `v0.2.0` on 2026-12-17.
+      `v0.2.0-rc.1` on 2026-12-15 is followed by `v0.2.0` on 2026-12-17. The CI part runs
+      in the OLM workflow since `2aee556`; the dry run was brought forward to 2026-12-08
+      (user decision) and passed; `v0.2.0` remains.
 - [x] By 2026-12-14 (user): create the public Quay repositories `lsn-operator`,
       `lsn-operator-bundle` and `lsn-operator-catalog` in `startx_lsn`, with Write for the
       robot `startx_lsn+github`. Created on 2026-12-08 (public, checked through the Quay
@@ -61,7 +67,7 @@ published on OperatorHub.io and in `community-operators-prod` at capability leve
       server-side apply).
 - [ ] `v0.4`: install test from the STARTX catalog on the SNO lab, and upgrade from the
       previous minor; run at every minor from then on.
-- [ ] `v0.2`: CSV: description stating this is a STARTX project built on La Suite
+- [x] `v0.2`: CSV: description stating this is a STARTX project built on La Suite
       numérique, not affiliated with DINUM, with its cluster-wide permissions; maintainer
       `dev@startx.fr`; La Suite numérique logo as icon (user decision 2026-12-08);
       `minKubeVersion: 1.33.0`; capability level; `relatedImages` and `containerImage`

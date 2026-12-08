@@ -95,6 +95,18 @@ jobs:
             echo "${ref}" >> dist/images.txt
           done
 
+      # Same check as a user would run (README): signer identity and SBOM attestation.
+      - name: Verify the signatures and attestations
+        run: |
+          identity="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@${GITHUB_REF}"
+          issuer="https://token.actions.githubusercontent.com"
+          while read -r ref; do
+            cosign verify --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$ref" > /dev/null
+            cosign verify-attestation --type spdxjson \
+              --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$ref" > /dev/null
+            echo "verified: ${ref}"
+          done < dist/images.txt
+
       - name: Write the plain manifests
         run: make build-installer
 

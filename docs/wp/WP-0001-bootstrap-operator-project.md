@@ -81,8 +81,9 @@ conditions on kind, in CI.
       objects, and check the CEL rules. `test/e2e/` runs in GitHub Actions (8 of 8 specs,
       first green on 2026-12-08 at `0bb16c4`); the same cases also run in envtest
       (`internal/controller/samples_test.go`).
-- [ ] `v0.2`: UBI 9 micro image, `linux/amd64` only (decided 2026-12-08; other
-      architectures on demand), pushed by the release workflow (WP-0006).
+- [x] `v0.2`: UBI 9 micro image, `linux/amd64` only (decided 2026-12-08; other
+      architectures on demand), pushed by the release workflow (WP-0006). First pushed as
+      `quay.io/startx_lsn/lsn-operator:v0.2.0-rc.1` on 2026-12-08.
 - [x] `v0.2`: e2e on kind: build the image, load it into kind, `make deploy`, apply a
       `SuitePlatform` and a `Suite`, expect `Available`. The OLM installs start on the SNO
       lab in `v0.4` (WP-0006). Written in `test/e2e/reconcile_test.go`: detection,
