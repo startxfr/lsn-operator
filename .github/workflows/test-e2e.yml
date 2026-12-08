@@ -15,12 +15,13 @@ jobs:
       - name: Clone the code
         uses: actions/checkout@v4
 
-      # The kind versions (kind, node image) come from lsn-startx-context environments/kind.
+      # The kind versions (kind, node image) come from lsn-startx-context environments/kind,
+      # read from main so that work in progress on its devel cannot break this job.
       - name: Clone lsn-startx-context
         uses: actions/checkout@v4
         with:
           repository: startxfr/lsn-startx-context
-          ref: devel
+          ref: main
           path: lsn-startx-context
 
       - name: Setup Go
