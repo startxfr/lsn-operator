@@ -47,12 +47,16 @@ the `lsn-docs` fork deploys on kind this way.
       `*List` objects expanded, placement paths owned as a whole, Jobs placed by the
       release then by the Helm and Argo CD annotations, objects outside the allowlist or
       the app namespace refused, golden render of the Docs chart of the test release.
-- [ ] `v0.3`, step 5: Docs controller: pre, main and post phases, Job waits and
+- [x] `v0.3`, step 5: Docs controller: pre, main and post phases, Job waits and
       recreation, server-side apply with field manager `lsn-operator`, the
       `lasuite.startx.fr/app` label, inventory, prune, watches on the owned kinds for drift,
       conditions `ReleaseResolved`, `Supported`, `Available`, `Progressing`, `Degraded`.
       RBAC: the allowlisted kinds, Role and RoleBinding included, plus the rules those
-      Roles grant; the CSV documents them.
+      Roles grant; the CSV documents them. Done on 2026-12-08: release `2027.1.0-alpha.2`
+      (chart `6.1.1-startx.5`), the key layout of the connections, the operator values
+      of Docs, the apply engine (phases, Jobs, inventory, prune) and the Docs
+      controller, checked with envtest. Not yet: `spec.chart` overrides (reported as
+      `ChartOverride`), watches on Routes and monitors (a 10-minute resync corrects them).
 - [ ] `v0.3`, step 6: kind e2e: PostgreSQL, Redis and MinIO from test manifests, connection
       Secrets written by hand, Docs from the Quay chart and release; the `pre` migrate Job
       succeeds, Deployments become `Available`, and a manual Deployment edit is reverted.
