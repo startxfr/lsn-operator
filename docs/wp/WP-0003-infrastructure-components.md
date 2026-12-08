@@ -69,7 +69,26 @@ external, as connection Secrets. Missing providers are reported in the status.
     ServiceAccount only. The `OpenSearchCluster` created by this operator sets
     `general.serviceAccount: opensearch`. The operator creates no SCC, Role or RoleBinding
     for it, and its CSV declares no `use` on SCCs. A missing SCC or ServiceAccount binding
-    gives `ProviderMissing`.
+    gives `ProviderMissing`, and the `OpenSearchCluster` is not created until they exist.
+  - Final shape tested by lsn-assist on the SNO (2026-12-08). SCC `lsn-opensearch`: UID and
+    fsGroup `MustRunAs` 1000, no privilege or host access, all capabilities dropped,
+    seccomp `RuntimeDefault`, volumes configMap, secret, emptyDir, projected,
+    persistentVolumeClaim, downwardAPI.
+  - The `OpenSearchCluster` spec sets `general.serviceAccount: opensearch`;
+    `general.podSecurityContext` runAsUser, runAsGroup and fsGroup 1000, `runAsNonRoot`,
+    seccomp `RuntimeDefault`; `general.setVMMaxMapCount: false` (the node gets the Tuned
+    profile through the baseline label `lsn.startx.fr/opensearch`); `security.tls`
+    transport and http with `generate: true`; `security.config.adminCredentialsSecret`
+    (a Secret with `username` and `password`). With the default ServiceAccount the pods
+    are refused: `restricted-v2` cannot run the image (`/usr/share/opensearch` is
+    `drwx------`, owned by 1000).
+  - Clients: the Secret `<cluster>-ca` holds `ca.key` next to `ca.crt`; a client such as
+    Messages (`OPENSEARCH_CA_CERTS`) mounts `ca.crt` only. Service `<name>.<ns>.svc:9200`,
+    HTTPS with basic auth.
+  - Operational notes: in lsn-assist's tests the OpenSearch operator did not update an
+    existing StatefulSet after a spec change (a stuck first apply needed the CR deleted and
+    created again), so a spec change must be checked, not assumed. A NetworkPolicy that
+    limits ingress to the cluster namespace and the operator namespace worked.
 - [ ] Apply the inherited placement to every component.
 - [ ] `v0.6`: platform prerequisite checks as `SuitePlatform` conditions: a LoadBalancer
       implementation is available, and cert-manager or the router certificate provides TLS.
