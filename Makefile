@@ -125,7 +125,7 @@ KIND_NODE_IMAGE ?= $(shell yq -r .cluster.nodeImage $(KIND_VERSIONS_FILE) 2>/dev
 E2E_KUBECONFIG ?= $(LOCALBIN)/e2e.kubeconfig
 
 .PHONY: setup-test-e2e
-setup-test-e2e: $(LOCALBIN) ## Set up a Kind cluster for e2e tests if it does not exist
+setup-test-e2e: ## Set up a Kind cluster for e2e tests if it does not exist
 	@test -n "$(KIND_NODE_IMAGE)" || { \
 		echo "KIND_NODE_IMAGE is empty: set it, or KIND_VERSIONS_FILE (needs yq)."; \
 		exit 1; \
@@ -141,6 +141,7 @@ setup-test-e2e: $(LOCALBIN) ## Set up a Kind cluster for e2e tests if it does no
 			echo "Creating Kind cluster '$(KIND_CLUSTER)'..."; \
 			$(KIND) create cluster --name $(KIND_CLUSTER) --image $(KIND_NODE_IMAGE) ;; \
 	esac
+	@mkdir -p "$(dir $(E2E_KUBECONFIG))"
 	$(KIND) get kubeconfig --name $(KIND_CLUSTER) > $(E2E_KUBECONFIG)
 
 .PHONY: test-e2e
