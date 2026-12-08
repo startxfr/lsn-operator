@@ -1,0 +1,49 @@
+# Catalog
+
+The file-based catalog of lsn-operator is rendered from
+[`semver-template.yaml`](semver-template.yaml), an `opm` semver template
+([ADR-0009](../docs/adr/ADR-0009-olm-distribution-and-capability-roadmap.md),
+[WP-0006](../docs/wp/WP-0006-olm-packaging-and-publication.md)). Only the template is
+committed; the rendered catalog goes to `dist/catalog` and into the image
+`quay.io/startx_lsn/lsn-operator-catalog`.
+
+## Channels
+
+`opm` names the channels from the maturity and the major version:
+
+| Versions | Channel | Template list |
+|---|---|---|
+| `0.x` | `candidate-v0` | `Candidate` |
+| from `1.0.0` | `stable-v1` | `Stable` |
+
+`opm` computes the upgrade edges (`replaces`, `skips`) from the versions; nothing is
+written by hand.
+
+## Release
+
+The release-prep commit on `devel`:
+
+1. sets `VERSION` in the `Makefile`;
+2. adds the bundle image of the new version to the right list, for example
+   `- Image: quay.io/startx_lsn/lsn-operator-bundle:v0.2.0`. A release candidate is
+   replaced by its final version in the release-prep commit of that version;
+3. runs `make changelog` and commits `CHANGELOG.md`.
+
+After the tag, the release workflow pushes the bundle image, runs `make catalog-render`
+(which pulls the bundle images and runs `opm validate`), then builds and pushes the
+catalog image.
+
+## Local check
+
+The bundle images must be pullable. `make catalog-validate` renders and validates a
+catalog with the single bundle `BUNDLE_IMG`; CI runs it on every push with a local
+registry. By hand:
+
+```sh
+make bundle VERSION=0.2.0
+podman run -d --rm --name lsn-registry -p 127.0.0.1:5000:5000 docker.io/library/registry:3
+podman build -f bundle.Dockerfile -t localhost:5000/lsn-operator-bundle:v0.2.0 .
+podman push --tls-verify=false localhost:5000/lsn-operator-bundle:v0.2.0
+make catalog-validate BUNDLE_IMG=localhost:5000/lsn-operator-bundle:v0.2.0 OPM_RENDER_FLAGS=--use-http
+podman stop lsn-registry
+```

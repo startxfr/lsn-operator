@@ -1,0 +1,49 @@
+name: OLM
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+# Builds the operator, bundle and catalog images without pushing them to Quay, and
+# validates the bundle and the catalog (WP-0006). The bundle goes to a registry that lives
+# only for this job, because opm renders catalogs from pullable images.
+jobs:
+  olm:
+    name: Bundle and catalog
+    runs-on: ubuntu-latest
+    services:
+      registry:
+        image: docker.io/library/registry:3
+        ports:
+          - 5000:5000
+    env:
+      DOCKER_DEFAULT_PLATFORM: linux/amd64
+      BUNDLE_IMG: localhost:5000/lsn-operator-bundle:ci
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build the operator image
+        run: make docker-build IMG=lsn-operator:ci
+
+      - name: Generate and validate the bundle
+        run: make bundle
+
+      - name: Build the bundle image
+        run: |
+          make bundle-build
+          docker push "$BUNDLE_IMG"
+
+      - name: Render and validate a catalog with this bundle
+        run: make catalog-validate OPM_RENDER_FLAGS=--use-http
+
+      - name: Build the catalog image
+        run: make catalog-build CATALOG_TEMPLATE=dist/semver-check.yaml OPM_RENDER_FLAGS=--use-http CATALOG_IMG=lsn-operator-catalog:ci

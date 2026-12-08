@@ -1,0 +1,12 @@
+# opm semver template of the lsn-operator file-based catalog (ADR-0009, WP-0006).
+# `make catalog-render` turns it into dist/catalog; read catalog/README.md first.
+# Major channels: candidate-v0 for 0.x, then stable-v1 from v1.0.0.
+Schema: olm.semver
+GenerateMajorChannels: true
+GenerateMinorChannels: false
+Candidate:
+  Bundles: []
+Fast:
+  Bundles: []
+Stable:
+  Bundles: []

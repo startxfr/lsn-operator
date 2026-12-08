@@ -18,7 +18,7 @@ published on OperatorHub.io and in `community-operators-prod` at capability leve
 - In:
   - `registry+v1` bundle (AllNamespaces, no OLM dependencies);
   - CSV metadata and RBAC documentation;
-  - file-based catalog, channels `alpha` and `stable`;
+  - file-based catalog, channels `candidate-v0`, then `stable-v1`;
   - release pipeline for the operator, bundle and catalog images;
   - `oc-mirror` image set per suite release;
   - level II features from WP-0002;
@@ -28,7 +28,8 @@ published on OperatorHub.io and in `community-operators-prod` at capability leve
 ## Tasks
 
 - [ ] `v0.2` (decided 2026-12-08): bundle generated from `config/` (AllNamespaces);
-      file-based catalog from an `opm` semver template in `catalog/`, channel `alpha`.
+      file-based catalog from an `opm` semver template in `catalog/`, channel
+      `candidate-v0` (the semver template has no `alpha` channel; ADR-0009 amended).
       The release-prep commit on `devel` adds the new bundle to the template, and the
       workflow renders the catalog and builds its image. It replaces the scaffold's
       `catalog-build` target, which uses the deprecated `opm index`.
@@ -47,8 +48,9 @@ published on OperatorHub.io and in `community-operators-prod` at capability leve
       `v0.2.0-rc.1` on 2026-12-15 is followed by `v0.2.0` on 2026-12-17.
 - [ ] By 2026-12-14 (user): create the public Quay repositories `lsn-operator`,
       `lsn-operator-bundle` and `lsn-operator-catalog` in `startx_lsn`, with Write for the
-      robot `startx_lsn+github`; provide the STARTX logo for the CSV icon.
-- [ ] `v0.2`, before the first bundle: CRD sizes reduced with the `AppPlacement` type
+      robot `startx_lsn+github`. The CSV icon was provided on 2026-12-08: the La Suite
+      numérique logo, at 128 px in `docs/images/csv-icon.png`.
+- [x] `v0.2`, before the first bundle: CRD sizes reduced with the `AppPlacement` type
       ([ADR-0012](../adr/ADR-0012-lighter-placement-below-suite.md)). In `v0.1` the
       `Suite` CRD was about 1 MiB of YAML and each app CRD about 210 KiB, mostly the
       repeated schemas of `Affinity` and `TopologySpreadConstraint`. Expected after the
@@ -58,8 +60,11 @@ published on OperatorHub.io and in `community-operators-prod` at capability leve
       server-side apply).
 - [ ] `v0.4`: install test from the STARTX catalog on the SNO lab, and upgrade from the
       previous minor; run at every minor from then on.
-- [ ] `v0.2`: CSV: description stating this is a STARTX project built on La Suite numérique, maintainer `dev@startx.fr`, STARTX logo as icon, `minKubeVersion: 1.33.0`,
-      capability level, `relatedImages`, `features.operators.openshift.io/*` annotations.
+- [ ] `v0.2`: CSV: description stating this is a STARTX project built on La Suite
+      numérique, not affiliated with DINUM, with its cluster-wide permissions; maintainer
+      `dev@startx.fr`; La Suite numérique logo as icon (user decision 2026-12-08);
+      `minKubeVersion: 1.33.0`; capability level; `relatedImages` and `containerImage`
+      (set by `make bundle`); `features.operators.openshift.io/*` annotations.
 - [ ] `v1.0.0-rc.1`: bundle `operator-sdk bundle validate --select-optional suite=operatorframework` and scorecard in CI.
 - [ ] `v1.0.0-rc.1`: serve `v1alpha1` and `v1beta1` with the same schema, `v1beta1` stored,
       storage migration at start-up, `v1alpha1` deprecated in `v1.0.0`

@@ -1,0 +1,121 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+# Release of a signed v* tag (WP-0006): gitleaks on the tagged tree, then the operator,
+# bundle and catalog images on quay.io/${QUAY_NAMESPACE} (linux/amd64), signed with cosign
+# keyless and attested with an SPDX SBOM, then the GitHub Release. A tag with a pre-release
+# part (v0.2.0-rc.1) gives a GitHub pre-release.
+jobs:
+  release:
+    name: Publish ${{ github.ref_name }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # GitHub Release
+      id-token: write # cosign keyless signing
+    env:
+      DOCKER_DEFAULT_PLATFORM: linux/amd64
+      QUAY_NAMESPACE: ${{ vars.QUAY_NAMESPACE }}
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@v4
+
+      # Same rules as the pre-commit hook of the workspace (lsn-startx-context ADR-0018).
+      - name: Scan the tagged tree for secrets
+        run: |
+          curl -sSfL https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz \
+            | tar -xz -C "$RUNNER_TEMP" gitleaks
+          mkdir "$RUNNER_TEMP/tree"
+          git archive HEAD | tar -x -C "$RUNNER_TEMP/tree"
+          "$RUNNER_TEMP/gitleaks" dir --config .gitleaks.toml --redact --verbose "$RUNNER_TEMP/tree"
+
+      - name: Check the release-prep commit
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          base="quay.io/${QUAY_NAMESPACE}/lsn-operator"
+          test -n "$QUAY_NAMESPACE" || { echo "::error::repository variable QUAY_NAMESPACE is not set"; exit 1; }
+          grep -qx "VERSION ?= ${version}" Makefile \
+            || { echo "::error::Makefile VERSION is not ${version}"; exit 1; }
+          grep -q "^## \[${version}\]" CHANGELOG.md \
+            || { echo "::error::CHANGELOG.md has no section ${version}"; exit 1; }
+          grep -q "Image: ${base}-bundle:v${version}\$" catalog/semver-template.yaml \
+            || { echo "::error::catalog/semver-template.yaml does not list ${base}-bundle:v${version}"; exit 1; }
+          {
+            echo "VERSION=${version}"
+            echo "IMAGE_TAG_BASE=${base}"
+          } >> "$GITHUB_ENV"
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v4
+
+      - name: Install syft
+        uses: anchore/sbom-action/download-syft@v0
+
+      - name: Log in to quay.io
+        uses: docker/login-action@v4
+        with:
+          registry: quay.io
+          username: ${{ vars.QUAY_USERNAME }}
+          password: ${{ secrets.QUAY_PASSWORD }}
+
+      - name: Build and push the operator image
+        run: make docker-build docker-push
+
+      - name: Build and push the bundle image
+        run: make bundle bundle-build bundle-push
+
+      - name: Build and push the catalog image
+        run: make catalog-build catalog-push
+
+      - name: Sign the images and attach their SBOMs
+        run: |
+          mkdir -p dist/sbom
+          for name in lsn-operator lsn-operator-bundle lsn-operator-catalog; do
+            image="quay.io/${QUAY_NAMESPACE}/${name}:v${VERSION}"
+            ref="$(docker inspect --format '{{index .RepoDigests 0}}' "$image")"
+            echo "${name}: ${ref}"
+            syft scan "registry:${ref}" -o "spdx-json=dist/sbom/${name}.spdx.json"
+            cosign sign --yes "$ref"
+            cosign attest --yes --type spdxjson --predicate "dist/sbom/${name}.spdx.json" "$ref"
+            echo "${ref}" >> dist/images.txt
+          done
+
+      - name: Write the plain manifests
+        run: make build-installer
+
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The release notes are the CHANGELOG.md section of this version.
+          awk -v v="$VERSION" '
+            index($0, "## [" v "]") == 1 { on = 1; next }
+            on && /^## \[/ { exit }
+            on { print }
+          ' CHANGELOG.md > dist/notes.md
+          {
+            echo
+            echo "### Images"
+            echo
+            sed 's/^/- `/; s/$/`/' dist/images.txt
+          } >> dist/notes.md
+          prerelease=""
+          case "$VERSION" in *-*) prerelease="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" --verify-tag $prerelease \
+            --title "$GITHUB_REF_NAME" --notes-file dist/notes.md \
+            dist/install.yaml dist/catalog/lsn-operator/catalog.yaml dist/sbom/*.spdx.json

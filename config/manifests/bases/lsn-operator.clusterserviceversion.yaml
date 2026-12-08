@@ -1,0 +1,140 @@
+apiVersion: operators.coreos.com/v1alpha1
+kind: ClusterServiceVersion
+metadata:
+  annotations:
+    alm-examples: '[]'
+    capabilities: Basic Install
+    categories: Application Runtime
+    containerImage: controller:latest
+    description: Deploys La Suite numérique (Docs, Drive, Messages) and the services
+      they share. A STARTX project, not affiliated with DINUM.
+    features.operators.openshift.io/cnf: "false"
+    features.operators.openshift.io/cni: "false"
+    features.operators.openshift.io/csi: "false"
+    features.operators.openshift.io/disconnected: "false"
+    features.operators.openshift.io/fips-compliant: "false"
+    features.operators.openshift.io/proxy-aware: "false"
+    features.operators.openshift.io/tls-profiles: "false"
+    features.operators.openshift.io/token-auth-aws: "false"
+    features.operators.openshift.io/token-auth-azure: "false"
+    features.operators.openshift.io/token-auth-gcp: "false"
+    operatorframework.io/suggested-namespace: lasuite-operator
+    repository: https://github.com/startxfr/lsn-operator
+    support: STARTX
+  name: lsn-operator.v0.0.0
+  namespace: placeholder
+spec:
+  apiservicedefinitions: {}
+  customresourcedefinitions:
+    owned:
+    - description: |-
+        Docs deploys Docs, the collaborative editor. A Suite creates it; it can also be created on its own with
+        hand-written connection Secrets (ADR-0004).
+      displayName: Docs
+      kind: Docs
+      name: docs.lasuite.startx.fr
+      version: v1alpha1
+    - description: |-
+        Drive deploys Drive, the file sharing app. A Suite creates it; it can also be created on its own with
+        hand-written connection Secrets (ADR-0004).
+      displayName: Drive
+      kind: Drive
+      name: drives.lasuite.startx.fr
+      version: v1alpha1
+    - description: |-
+        FileScanner deploys the file scanner used by Docs and Drive. A Suite creates it; it can also be created on its own with
+        hand-written connection Secrets (ADR-0004).
+      displayName: File Scanner
+      kind: FileScanner
+      name: filescanners.lasuite.startx.fr
+      version: v1alpha1
+    - description: |-
+        Messages deploys Messages, the mail app. A Suite creates it; it can also be created on its own with
+        hand-written connection Secrets (ADR-0004).
+      displayName: Messages
+      kind: Messages
+      name: messages.lasuite.startx.fr
+      version: v1alpha1
+    - description: |-
+        SuitePlatform is the shared layer of one environment of La Suite numérique: identity,
+        shared search, component defaults, network settings and default placement.
+      displayName: Suite Platform
+      kind: SuitePlatform
+      name: suiteplatforms.lasuite.startx.fr
+      version: v1alpha1
+    - description: |-
+        Suite is one tenant of La Suite numérique: its release, domain, identity, components and
+        apps, all in its namespace.
+      displayName: Suite
+      kind: Suite
+      name: suites.lasuite.startx.fr
+      version: v1alpha1
+  description: |
+    **lsn-operator** deploys [La Suite numérique](https://lasuite.numerique.gouv.fr)
+    and the services its apps share.
+
+    This is a STARTX project built on La Suite numérique. It is not an official
+    project of DINUM or ANCT, and it is not supported by them.
+
+    ## Resources
+
+    - `SuitePlatform` (cluster-scoped): one environment, with its namespace, identity,
+      shared components, defaults and placement.
+    - `Suite` (namespaced): one tenant, with its release, domain, identity and apps.
+    - `Docs`, `Drive`, `Messages`, `FileScanner`: one app each, created by a `Suite`
+      or on their own.
+
+    ## Status
+
+    Alpha (`v1alpha1`). The `SuitePlatform` controller detects OpenShift or Kubernetes
+    and creates or adopts the platform namespace; the `Suite` controller follows its
+    platform. The apps are deployed from `v0.3`.
+
+    ## Permissions
+
+    The operator is installed in AllNamespaces mode only, so its permissions are
+    cluster-wide. In this version it reads and writes its own resources, and reads,
+    creates and labels namespaces; it never deletes a namespace. From `v0.3` it also
+    manages the app workloads, their Services, Routes or Ingresses, and their Secrets in
+    the platform and Suite namespaces.
+
+    Source, documentation and roadmap: https://github.com/startxfr/lsn-operator
+  displayName: LSN Operator for La Suite numérique
+  icon:
+  - base64data: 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
+    mediatype: image/png
+  install:
+    spec:
+      deployments: null
+    strategy: ""
+  installModes:
+  - supported: false
+    type: OwnNamespace
+  - supported: false
+    type: SingleNamespace
+  - supported: false
+    type: MultiNamespace
+  - supported: true
+    type: AllNamespaces
+  keywords:
+  - lasuite
+  - la suite numerique
+  - docs
+  - drive
+  - messages
+  - collaboration
+  - startx
+  links:
+  - name: Source
+    url: https://github.com/startxfr/lsn-operator
+  - name: La Suite numérique
+    url: https://lasuite.numerique.gouv.fr
+  maintainers:
+  - email: dev@startx.fr
+    name: STARTX
+  maturity: alpha
+  minKubeVersion: 1.33.0
+  provider:
+    name: STARTX
+    url: https://www.startx.fr
+  version: 0.0.0

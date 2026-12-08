@@ -10,8 +10,9 @@ VERSION ?= 0.1.0
 # To re-generate a bundle for other specific channels without changing the standard setup, you can:
 # - use the CHANNELS as arg of the bundle target (e.g make bundle CHANNELS=candidate,fast,stable)
 # - use environment variables to overwrite this value (e.g export CHANNELS="candidate,fast,stable")
-# Channels are alpha for 0.x, then stable (ADR-0009).
-CHANNELS ?= alpha
+# The catalog is rendered from an opm semver template with major channels (ADR-0009):
+# candidate-v0 for 0.x, then stable-v1. The bundle annotation names the same channel.
+CHANNELS ?= candidate-v0
 ifneq ($(origin CHANNELS), undefined)
 BUNDLE_CHANNELS := --channels=$(CHANNELS)
 endif
@@ -206,7 +207,8 @@ docker-push: ## Push docker image with the manager.
 # - have enabled BuildKit. More info: https://docs.docker.com/develop/develop-images/build_enhancements/
 # - be able to push the image to your registry (i.e. if you do not set a valid value via IMG=<myregistry/image:<tag>> then the export will fail)
 # To adequately provide solutions that are compatible with multiple platforms, you should consider using this option.
-PLATFORMS ?= linux/arm64,linux/amd64
+# STARTX images are built for linux/amd64 only (WP-0006, v0.2).
+PLATFORMS ?= linux/amd64
 .PHONY: docker-buildx
 docker-buildx: ## Build and push docker image for the manager for cross-platform support
 	# copy existing Dockerfile and insert --platform=${BUILDPLATFORM} into Dockerfile.cross, and preserve the original Dockerfile
@@ -256,6 +258,7 @@ $(LOCALBIN):
 ## Tool Binaries
 KUBECTL ?= kubectl
 KIND ?= kind
+YQ ?= yq
 KUSTOMIZE ?= $(LOCALBIN)/kustomize
 CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen
 ENVTEST ?= $(LOCALBIN)/setup-envtest
@@ -336,6 +339,9 @@ bundle: manifests kustomize operator-sdk ## Generate bundle manifests and metada
 	$(OPERATOR_SDK) generate kustomize manifests -q
 	cd config/manager && $(KUSTOMIZE) edit set image controller=$(IMG)
 	$(KUSTOMIZE) build config/manifests | $(OPERATOR_SDK) generate bundle $(BUNDLE_GEN_FLAGS)
+	@# generate bundle keeps relatedImages only with image digests: set it, and containerImage, here.
+	$(YQ) -i '.metadata.annotations.containerImage = "$(IMG)" | .spec.relatedImages = [{"name": "manager", "image": "$(IMG)"}]' \
+		bundle/manifests/lsn-operator.clusterserviceversion.yaml
 	$(OPERATOR_SDK) bundle validate ./bundle
 
 .PHONY: bundle-build
@@ -347,6 +353,7 @@ bundle-push: ## Push the bundle image.
 	$(MAKE) docker-push IMG=$(BUNDLE_IMG)
 
 .PHONY: opm
+OPM_VERSION ?= v1.74.0
 OPM = $(LOCALBIN)/opm
 opm: ## Download opm locally if necessary.
 ifeq (,$(wildcard $(OPM)))
@@ -355,7 +362,7 @@ ifeq (,$(shell which opm 2>/dev/null))
 	set -e ;\
 	mkdir -p $(dir $(OPM)) ;\
 	OS=$(shell go env GOOS) && ARCH=$(shell go env GOARCH) && \
-	curl -sSLo $(OPM) https://github.com/operator-framework/operator-registry/releases/download/v1.55.0/$${OS}-$${ARCH}-opm ;\
+	curl -sSLo $(OPM) https://github.com/operator-framework/operator-registry/releases/download/$(OPM_VERSION)/$${OS}-$${ARCH}-opm ;\
 	chmod +x $(OPM) ;\
 	}
 else
@@ -363,26 +370,58 @@ OPM = $(shell which opm)
 endif
 endif
 
-# A comma-separated list of bundle images (e.g. make catalog-build BUNDLE_IMGS=example.com/operator-bundle:v0.1.0,example.com/operator-bundle:v0.2.0).
-# These images MUST exist in a registry and be pull-able.
-BUNDLE_IMGS ?= $(BUNDLE_IMG)
+# The file-based catalog is rendered from an opm semver template (ADR-0009, WP-0006) into
+# dist/catalog (ignored by git). The bundle images it lists must be pullable; set
+# OPM_RENDER_FLAGS=--use-http for a local plain-HTTP registry.
+CATALOG_TEMPLATE ?= catalog/semver-template.yaml
+OPM_RENDER_FLAGS ?=
+# The image that serves the catalog, on the same release as OPM_VERSION.
+OPM_BASE_IMG ?= quay.io/operator-framework/opm:$(OPM_VERSION)
 
 # The image tag given to the resulting catalog image (e.g. make catalog-build CATALOG_IMG=example.com/operator-catalog:v0.2.0).
 CATALOG_IMG ?= $(IMAGE_TAG_BASE)-catalog:v$(VERSION)
 
-# Set CATALOG_BASE_IMG to an existing catalog image tag to add $BUNDLE_IMGS to that image.
-ifneq ($(origin CATALOG_BASE_IMG), undefined)
-FROM_INDEX_OPT := --from-index $(CATALOG_BASE_IMG)
-endif
+.PHONY: catalog-render
+catalog-render: opm ## Render the file-based catalog from CATALOG_TEMPLATE into dist/catalog, then validate it.
+	mkdir -p dist/catalog/lsn-operator
+	$(OPM) alpha render-template semver $(OPM_RENDER_FLAGS) -o yaml $(CATALOG_TEMPLATE) > dist/catalog/lsn-operator/catalog.yaml
+	$(OPM) validate dist/catalog
+	chmod -R a+rX dist/catalog
 
-# Build a catalog image by adding bundle images to an empty catalog using the operator package manager tool, 'opm'.
-# This recipe invokes 'opm' in 'semver' bundle add mode. For more information on add modes, see:
-# https://github.com/operator-framework/community-operators/blob/7f1438c/docs/packaging-operator.md#updating-your-existing-operator
+.PHONY: catalog-validate
+catalog-validate: ## Render and validate a catalog with the single bundle BUNDLE_IMG (CI, local registry).
+	mkdir -p dist
+	printf 'Schema: olm.semver\nGenerateMajorChannels: true\nGenerateMinorChannels: false\nCandidate:\n  Bundles:\n  - Image: %s\n' '$(BUNDLE_IMG)' > dist/semver-check.yaml
+	$(MAKE) catalog-render CATALOG_TEMPLATE=dist/semver-check.yaml
+
 .PHONY: catalog-build
-catalog-build: opm ## Build a catalog image.
-	$(OPM) index add --container-tool $(CONTAINER_TOOL) --mode semver --tag $(CATALOG_IMG) --bundles $(BUNDLE_IMGS) $(FROM_INDEX_OPT)
+catalog-build: catalog-render ## Build the catalog image from the rendered catalog.
+	rm -f dist/catalog.Dockerfile
+	$(OPM) generate dockerfile dist/catalog -b $(OPM_BASE_IMG) -i $(OPM_BASE_IMG)
+	$(CONTAINER_TOOL) build -f dist/catalog.Dockerfile -t $(CATALOG_IMG) dist
 
 # Push the catalog image.
 .PHONY: catalog-push
 catalog-push: ## Push a catalog image.
 	$(MAKE) docker-push IMG=$(CATALOG_IMG)
+
+##@ Release
+
+# The changelog is generated by git-cliff from the Conventional Commits (cliff.toml, WP-0006).
+GIT_CLIFF_VERSION ?= 2.14.2
+GIT_CLIFF ?= $(LOCALBIN)/git-cliff
+GIT_CLIFF_ARCHIVE = git-cliff-$(GIT_CLIFF_VERSION)-x86_64-unknown-linux-gnu.tar.gz
+
+.PHONY: git-cliff
+git-cliff: $(GIT_CLIFF) ## Download git-cliff locally if necessary (linux x86_64), checking its SHA-512.
+$(GIT_CLIFF): | $(LOCALBIN)
+	cd $(LOCALBIN) && curl -sSfLO https://github.com/orhun/git-cliff/releases/download/v$(GIT_CLIFF_VERSION)/$(GIT_CLIFF_ARCHIVE)
+	cd $(LOCALBIN) && curl -sSfLO https://github.com/orhun/git-cliff/releases/download/v$(GIT_CLIFF_VERSION)/$(GIT_CLIFF_ARCHIVE).sha512
+	cd $(LOCALBIN) && sha512sum -c $(GIT_CLIFF_ARCHIVE).sha512
+	tar -xzOf $(LOCALBIN)/$(GIT_CLIFF_ARCHIVE) git-cliff-$(GIT_CLIFF_VERSION)/git-cliff > $(GIT_CLIFF)
+	chmod +x $(GIT_CLIFF)
+	rm -f $(LOCALBIN)/$(GIT_CLIFF_ARCHIVE) $(LOCALBIN)/$(GIT_CLIFF_ARCHIVE).sha512
+
+.PHONY: changelog
+changelog: git-cliff ## Write CHANGELOG.md for the release v$(VERSION) (release-prep commit).
+	$(GIT_CLIFF) --tag v$(VERSION) --output CHANGELOG.md

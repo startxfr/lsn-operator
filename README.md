@@ -4,9 +4,12 @@ A Kubernetes operator, written in Go, that deploys
 [La Suite numérique](https://lasuite.numerique.gouv.fr) (Docs, Drive, Meet,
 People, Conversations, Messages…) and the services they share.
 
-Status: **v0.1, API only**. The `v1alpha1` types and their validation exist; the
-controllers do nothing yet. Read the [architecture overview](docs/architecture.md)
-first; the current work is [WP-0001](docs/wp/WP-0001-bootstrap-operator-project.md).
+Status: **v0.2 in progress**. The `v1alpha1` types and their validation exist. The
+`SuitePlatform` controller detects the platform and creates or adopts its namespace, and
+the `Suite` controller follows its platform; the apps are deployed from `v0.3`. Read the
+[architecture overview](docs/architecture.md) first; the current work is
+[WP-0001](docs/wp/WP-0001-bootstrap-operator-project.md) and the release pipeline of
+[WP-0006](docs/wp/WP-0006-olm-packaging-and-publication.md) (OLM bundle, [catalog](catalog/README.md)).
 
 In short: a cluster-scoped `SuitePlatform` (shared Keycloak and OpenSearch, provider
 defaults, placement) and one namespaced `Suite` per tenant, which creates one resource

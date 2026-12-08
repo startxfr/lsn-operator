@@ -1,6 +1,6 @@
 # ADR-0009: OLM distribution and capability roadmap
 
-- Status: accepted
+- Status: accepted (amended 2026-12-08: channel names)
 - Date: 2026-12-07
 - Deciders: STARTX La Suite numérique team
 - Related: [ADR-0003](ADR-0003-scaffolding-and-repository-layout.md),
@@ -35,7 +35,9 @@ Chosen option 1.
     suite releases, which provide an `oc-mirror` image set for disconnected installs.
 - **Catalog**: a file-based catalog in `catalog/`, image `quay.io/startx_lsn/lsn-operator-catalog`
   (lsn-startx-context [ADR-0015](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0015-startx-artifact-registry.md)).
-  Channels: `alpha` for `0.x`, then `stable`. The operator uses semantic versioning,
+  It is rendered from an `opm` semver template with major channels: `candidate-v0` for
+  `0.x`, then `stable-v1` (amended 2026-12-08: the semver template has no `alpha`
+  channel). The operator uses semantic versioning,
   independent of the suite release versions.
 - **Publication**: OperatorHub.io (`k8s-operatorhub/community-operators`) and
   `redhat-openshift-ecosystem/community-operators-prod`, first at level II. Red Hat

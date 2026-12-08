@@ -44,10 +44,10 @@ conditions on kind, in CI.
 - [x] `v0.1`: `operator-sdk init --domain startx.fr --plugins go/v4`; create the APIs
       `lasuite/v1alpha1` `SuitePlatform` (cluster), `Suite`, `Docs`, `Drive`, `Messages`, `FileScanner`.
 - [x] `v0.1`: types: shared `placement`, `components`, `chart` and `connections` structs; CEL immutability rules.
-- [ ] `v0.2`: `AppPlacement` type for apps and app components
+- [x] `v0.2`: `AppPlacement` type for apps and app components
       ([ADR-0012](../adr/ADR-0012-lighter-placement-below-suite.md)), samples updated, and a
       CI check that fails when a CRD exceeds 256 KiB of YAML.
-- [ ] `v0.2`: `SuitePlatform` controller (decided 2026-12-08):
+- [x] `v0.2`: `SuitePlatform` controller (decided 2026-12-08):
   - platform detection (`internal/platform`): `route.openshift.io/v1` served means
     `openshift`; the result goes to `status.detectedPlatform`, and `spec.platform` other
     than `auto` wins;
@@ -65,7 +65,7 @@ conditions on kind, in CI.
   - Conditions `Available`, `Progressing` and `Degraded`, and `observedGeneration`.
   - envtest cases: new namespace; pre-existing namespace with an OperatorGroup, both left
     in place after the deletion; deletion blocked, then allowed.
-- [ ] `v0.2`: `Suite` controller: a finalizer, which has nothing to delete in `v0.2`.
+- [x] `v0.2`: `Suite` controller: a finalizer, which has nothing to delete in `v0.2`.
   - It watches its `SuitePlatform`. `Available=True` when the platform exists and is
     `Available`.
   - `Progressing=True`, reason `PlatformNotReady`, while the platform is not yet
