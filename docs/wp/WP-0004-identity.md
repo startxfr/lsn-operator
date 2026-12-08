@@ -2,7 +2,7 @@
 
 - Status: draft
 - Owner: Christophe Larue
-- Created: 2026-12-07 · Updated: 2026-12-07
+- Created: 2026-12-07 · Updated: 2026-12-08
 - Target: `v0.5` (2027-01-08) (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
 - Related: [ADR-0007](../adr/ADR-0007-identity-keycloak-admin-api.md),
   lsn-startx-context [ADR-0011](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0011-identity-federation-keycloak-broker.md)
@@ -34,6 +34,12 @@ of it is reconciled continuously through the Admin API.
 - [ ] Choose the Admin API client (a small internal package, or a maintained library),
       pinned to the RHBK version tested.
 - [ ] Managed Keycloak: `Keycloak` resource, database, hostname, `instances`, placement.
+- [ ] RHBK is installed per namespace (below): before it creates a `Keycloak` in a
+      platform namespace, the controller checks that the Keycloak CRDs are served and that
+      a Keycloak operator watches that namespace. Otherwise the `SuitePlatform` is
+      `Degraded`, reason `ProviderMissing`, naming the missing Subscription. The operator
+      never installs RHBK, and never changes the OperatorGroup or the Subscription that
+      the baseline put in an adopted namespace.
 - [ ] Bootstrap the `lsn-operator` client from the initial admin Secret; rotate its secret.
 - [ ] Realm reconciler: managed settings, first-broker-login flow with "detect existing user".
 - [ ] Clients per enabled app; write the OIDC connection Secret in the tenant namespace.
@@ -41,6 +47,21 @@ of it is reconciled continuously through the Admin API.
 - [ ] ProConnect IdP: environments `integration`, `internet`, `rie`; mappers; immutable client ID.
 - [ ] Reconcile only objects tagged `lasuite.startx.fr/managed`; tests prove admin objects are untouched.
 - [ ] e2e: community Keycloak operator on kind; RHBK on the SNO lab.
+
+## Lab facts
+
+Operators installed on the SNO lab (OpenShift 4.22.24, AWS), recorded in
+lsn-startx-context WP-0003 and relayed on 2026-12-08:
+
+| Operator | Version and channel | Install mode |
+|---|---|---|
+| RHBK | `rhbk-operator.v26.6.9-opr.2`, `stable-v26.6`, `redhat-operators` | OwnNamespace or SingleNamespace only: installed in `lasuite-prod` with an OwnNamespace OperatorGroup; each other platform namespace needs its own Subscription from the baseline |
+| CloudNativePG | `cloudnative-pg.v1.30.2`, `stable-v1`, `certified-operators` | AllNamespaces, in `openshift-operators` |
+| cert-manager | `cert-manager-operator.v1.21.0`, `stable-v1` | cluster-wide |
+
+The RHBK CRDs are `keycloaks.k8s.keycloak.org` and `keycloakrealmimports.k8s.keycloak.org`;
+no `Keycloak` exists yet. `lasuite-prod` was created by the baseline without lasuite labels;
+the `v0.2` `SuitePlatform` controller adopts it and never deletes or prunes it (WP-0001).
 
 ## Done criteria
 
