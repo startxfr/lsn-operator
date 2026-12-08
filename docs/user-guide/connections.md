@@ -20,12 +20,12 @@ ObjectBucketClaim for object storage.
 | `collaborationDatabase` (Docs) | same as `database` | Database of the Docs collaboration server. Optional: by default it is `<dbname>_yhub` on the `database` server, with the `database` credentials, which then need the `CREATEDB` privilege. |
 | `cache` | `url` | Redis or Valkey URL, such as `redis://:password@valkey:6379/0`. |
 | `durableCache` (Docs) | `url` | Valkey with persistence, for the live state of collaborative documents. |
-| `objectStorage` | `endpoint`, `region`, `bucket`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`; optional `addressingStyle` (`virtual` or `path`, default `virtual`), `signatureVersion` (default `s3v4`) | One bucket per app. `endpoint` is a URL, such as `https://s3.eu-west-3.amazonaws.com`. |
+| `objectStorage` | `endpoint`, `region`, `bucket`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`; optional `signatureVersion` (default `s3v4`) | One bucket per app. `endpoint` is a URL, such as `https://s3.eu-west-3.amazonaws.com`: the apps address their bucket path-style on that endpoint, so give the regional endpoint on AWS. |
 | `oidc` | `issuer`, `clientId`, `clientSecret`; optional `internalIssuer` | `issuer` is the realm URL as the browser reaches it, such as `https://sso.example.com/realms/acme`. `internalIssuer` is the same realm as the pods reach it, when they cannot use the public URL. |
 
 The operator passes passwords and keys to the app containers as references to these
 Secrets; it never copies them into other objects. It reads only the values that end up in
-the configuration of the app: `endpoint`, `region` and `bucket` of `objectStorage`, and
+the configuration of the app: `endpoint` and `bucket` of `objectStorage`, and
 `issuer` and `internalIssuer` of `oidc`. When one of these Secrets changes, the app is
 rendered again.
 

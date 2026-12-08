@@ -45,8 +45,10 @@ external, as connection Secrets. Missing providers are reported in the status.
     named by `external.credentialsSecretRef`, in the platform namespace for a
     `SuitePlatform` default and in the `Suite` namespace for a `Suite` override.
   - `external.endpoint` is the S3 URL. `external.settings` holds `region`, `bucket.docs`,
-    `bucket.drive`, `bucket.messages`, and optionally `addressingStyle` (`virtual` or
-    `path`, default `virtual`) and `signatureVersion` (default `s3v4`).
+    `bucket.drive`, `bucket.messages`, and optionally `signatureVersion` (default
+    `s3v4`). No addressing style: Docs and Drive address their bucket path-style on the
+    endpoint, the regional one on AWS (checked on the real bucket on 2026-12-09), and have
+    no setting for it.
   - One bucket per app, as in ADR-0005, possibly under a single IAM user and a single
     credentials Secret. On the SNO: three AWS buckets in `eu-north-1`.
   - The operator writes the per-app connection Secrets with the app setting names; the

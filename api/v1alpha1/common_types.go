@@ -228,7 +228,7 @@ type AppComponent struct {
 //   - database: host, port, dbname, username, password;
 //   - cache and durableCache: url;
 //   - objectStorage: endpoint, region, bucket, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY,
-//     and optionally addressingStyle and signatureVersion;
+//     and optionally signatureVersion;
 //   - oidc: issuer, clientId, clientSecret, and optionally internalIssuer.
 type AppConnections struct {
 	// +optional
