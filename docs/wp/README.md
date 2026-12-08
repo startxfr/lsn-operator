@@ -5,9 +5,9 @@ the next free number, file name `WP-NNNN-kebab-title.md`, and add a line below.
 
 | WP | Title | Status | Owner |
 |---|---|---|---|
-| [WP-0001](WP-0001-bootstrap-operator-project.md) | Bootstrap the operator project | in progress | Christophe Larue |
+| [WP-0001](WP-0001-bootstrap-operator-project.md) | Bootstrap the operator project | done | Christophe Larue |
 | [WP-0002](WP-0002-chart-engine-and-suite-releases.md) | Chart engine and suite releases | draft | Christophe Larue |
 | [WP-0003](WP-0003-infrastructure-components.md) | Infrastructure components | draft | Christophe Larue |
 | [WP-0004](WP-0004-identity.md) | Identity: Keycloak instance, realms and clients | draft | Christophe Larue |
 | [WP-0005](WP-0005-wave-1-apps.md) | Wave 1 apps: Docs, Drive, Messages, FileScanner | draft | Christophe Larue |
-| [WP-0006](WP-0006-olm-packaging-and-publication.md) | OLM packaging and community publication | draft | Christophe Larue |
+| [WP-0006](WP-0006-olm-packaging-and-publication.md) | OLM packaging and community publication | in progress | Christophe Larue |

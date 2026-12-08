@@ -1,6 +1,6 @@
 # WP-0006: OLM packaging and community publication
 
-- Status: draft
+- Status: in progress
 - Owner: Christophe Larue
 - Created: 2026-12-07 · Updated: 2026-12-08
 - Target: `v0.2` (2026-12-18): bundle and catalog in every release; `v1.0.0-rc.1` (2027-02-26): `v1beta1`, `stable`; `v1.0.0` (2027-03-05) (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
@@ -47,11 +47,12 @@ published on OperatorHub.io and in `community-operators-prod` at capability leve
 - [x] `v0.2`: changelog with git-cliff from the Conventional Commits. `CHANGELOG.md` is
       updated in the release-prep commit, reviewed before the tag, and the same section is
       the GitHub Release body.
-- [ ] `v0.2`: on every push, CI builds the images without pushing them, and runs
+- [x] `v0.2`: on every push, CI builds the images without pushing them, and runs
       `operator-sdk bundle validate` and `opm validate`. A dry run with tag
       `v0.2.0-rc.1` on 2026-12-15 is followed by `v0.2.0` on 2026-12-17. The CI part runs
       in the OLM workflow since `2aee556`; the dry run was brought forward to 2026-12-08
-      (user decision) and passed; `v0.2.0` remains.
+      (user decision) and passed; `v0.2.0` was released the same day (tag on `149ff73`,
+      run `48069225244`, signatures verified by the workflow).
 - [x] By 2026-12-14 (user): create the public Quay repositories `lsn-operator`,
       `lsn-operator-bundle` and `lsn-operator-catalog` in `startx_lsn`, with Write for the
       robot `startx_lsn+github`. Created on 2026-12-08 (public, checked through the Quay
@@ -66,7 +67,16 @@ published on OperatorHub.io and in `community-operators-prod` at capability leve
       client-side apply annotation (256 KiB; `make install` and `make deploy` already use
       server-side apply).
 - [ ] `v0.4`: install test from the STARTX catalog on the SNO lab, and upgrade from the
-      previous minor; run at every minor from then on.
+      previous minor; run at every minor from then on. First install done early, on
+      2026-12-08 with `v0.2.0` (user request), OLM Classic on OpenShift 4.22.24:
+      CatalogSource `lsn-operator` (`openshift-marketplace`), namespace `lasuite-operator`
+      with an AllNamespaces OperatorGroup, Subscription on `candidate-v0`; the CSV is
+      `Succeeded`. `SuitePlatform` `prod` detects `openshift` and adopts `lasuite-prod`,
+      which the baseline created with RHBK in it: only the platform label is added, and the
+      RHBK OperatorGroup, Subscription and CSV keep their resourceVersion. A `Suite`
+      becomes `Available`; the deletion guard (`InUse`) holds and then releases; no error in
+      the operator log. The operator and `SuitePlatform` `prod` stay installed (user
+      decision) for the upgrade test to `v0.3`.
 - [x] `v0.2`: CSV: description stating this is a STARTX project built on La Suite
       numérique, not affiliated with DINUM, with its cluster-wide permissions; maintainer
       `dev@startx.fr`; La Suite numérique logo as icon (user decision 2026-12-08);

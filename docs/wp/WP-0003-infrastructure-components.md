@@ -51,6 +51,15 @@ external, as connection Secrets. Missing providers are reported in the status.
     credentials Secret is never mounted in an app.
 - [ ] OpenSearch: platform cluster; per-`Suite` `OpensearchUser`, `OpensearchRole`,
       `OpensearchUserRoleBinding` limited to the prefix; `dedicated: true` fallback.
+  - SNO facts from lsn-assist (2026-12-08): opensearch-k8s-operator from its Helm chart
+    3.0.14 (app 3.0.0) in `opensearch-operator`, outside OLM. Detect the CRD
+    `opensearchclusters.opensearch.org`, version `v1`; the legacy `opensearch.opster.io`
+    API is disabled. On OpenShift the baseline runs the operator with
+    `SKIP_INIT_CONTAINER=true`; the platform and this operator do not set it.
+  - Open (lsn-main deciding): the OpenSearch image does not run with an arbitrary UID, so
+    an `OpenSearchCluster` on OpenShift needs UID, GID and fsGroup 1000 and a
+    ServiceAccount allowed by an SCC that accepts it. Do not hard-code the OpenShift spec
+    until lsn-assist sends the final shape.
 - [ ] Apply the inherited placement to every component.
 - [ ] `v0.6`: platform prerequisite checks as `SuitePlatform` conditions: a LoadBalancer
       implementation is available, and cert-manager or the router certificate provides TLS.

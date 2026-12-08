@@ -1,6 +1,6 @@
 # WP-0001: Bootstrap the operator project
 
-- Status: in progress
+- Status: done (2026-12-08, `v0.2.0`)
 - Owner: Christophe Larue
 - Created: 2026-12-07 · Updated: 2026-12-08
 - Target: `v0.1` (2026-12-11): scaffold and API types; `v0.2` (2026-12-18): controllers, release pipeline, WP done (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
@@ -103,6 +103,11 @@ conditions on kind, in CI.
   workflow pushes the image.
 - The operator runs on the kind cluster of lsn-startx-context and reconciles an empty
   `Suite`.
+
+Met on 2026-12-08: `v0.2.0` (tag on `149ff73`) is released, the kind e2e passes in CI
+(its own cluster with the pinned node image of lsn-startx-context), and on the SNO lab
+(OpenShift 4.22.24) `v0.2.0` installs from the STARTX catalog and reconciles a `Suite`
+(WP-0006).
 
 ## Upstream contribution
 
