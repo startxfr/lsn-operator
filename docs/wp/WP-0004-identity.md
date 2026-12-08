@@ -79,10 +79,19 @@ of it is reconciled continuously through the Admin API.
       the baseline put in an adopted namespace.
 - [ ] Bootstrap the `lsn-operator` client from the initial admin Secret through the Admin
       API (RHBK writes `keycloak-initial-admin` itself; a `KeycloakRealmImport` cannot
-      import into `master`, checked on the SNO on 2026-12-08); rotate its secret.
-- [ ] Realm reconciler: managed settings, first-broker-login flow with "detect existing user".
-- [ ] Clients per enabled app; write the OIDC connection Secret in the tenant namespace.
-- [ ] `serviceaccount-messages` with realm-management roles and `kc-admin-api`.
+      import into `master`, checked on the SNO on 2026-12-08): service account,
+      `create-realm`, and `kc-admin-api` as a default client scope, without which every
+      Admin call returns 401; rotate its secret.
+- [ ] Realm reconciler, from lsn-startx-context
+      `environments/openshift/identity-test/realm/realm-template.yaml.tpl`: realms created
+      only through the Admin API by `lsn-operator` (others answer 403; adoption not
+      supported); managed settings; user profile with `siret` and `proconnect_roles`; the
+      operator's own copy of first-broker-login with "detect existing user".
+- [ ] Clients per enabled app, redirect URIs `/api/v1.0/callback/` (and
+      `/api/v1.0/logout-callback/` for Messages), `siret` mapper on each client; write the
+      OIDC connection Secret in the tenant namespace.
+- [ ] `serviceaccount-messages` with exactly `query-users`, `manage-users`, `view-users`
+      and `view-realm`, and `kc-admin-api` as a default client scope.
 - [ ] ProConnect IdP: environments `integration`, `internet`, `rie`; mappers; immutable client ID.
 - [ ] Reconcile only objects tagged `lasuite.startx.fr/managed`; tests prove admin objects are untouched.
 - [ ] e2e: community Keycloak operator on kind; RHBK on the SNO lab.
