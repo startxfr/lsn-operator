@@ -1,0 +1,34 @@
+# Case 3: managed Keycloak with an external PostgreSQL server.
+# docs/user-guide/identity.md#case-3-managed-keycloak-with-an-external-postgresql
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: SuitePlatform
+metadata:
+  name: idp-external-pg
+spec:
+  namespace: lasuite-idp-external-pg
+  identity:
+    keycloak:
+      managed: true
+      hostname: auth.apps.example.com
+      database:
+        managed: false
+        external:
+          host: keycloak-db.abcdefgh.eu-west-3.rds.amazonaws.com
+          port: 5432
+          database: keycloak
+          credentialsSecretRef: {name: keycloak-db}
+          sslMode: verify-full
+          caSecretRef: {name: keycloak-db-ca}
+---
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: Suite
+metadata:
+  name: acme
+spec:
+  platformRef: {name: idp-external-pg}
+  version: "2027.1.0"
+  domain: acme.example.com
+  identity:
+    mode: private
+  apps:
+    docs: {enabled: true}

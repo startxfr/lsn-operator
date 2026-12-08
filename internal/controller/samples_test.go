@@ -10,6 +10,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,6 +48,49 @@ var _ = Describe("Samples and e2e test data", func() {
 			obj := load(f)
 			Expect(k8sClient.Create(ctx, obj)).To(Succeed(), f)
 			DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, obj))).To(Succeed()) })
+		}
+	})
+
+	It("accepts every identity case of the user guide", func() {
+		files, err := filepath.Glob(filepath.Join("..", "..", "config", "samples", "identity", "*.yaml"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(files).To(HaveLen(5))
+		for i, f := range files {
+			data, err := os.ReadFile(f)
+			Expect(err).NotTo(HaveOccurred())
+			prefix := fmt.Sprintf("identity%d-", i+1)
+			for _, doc := range strings.Split(string(data), "\n---\n") {
+				obj := &unstructured.Unstructured{}
+				Expect(yaml.Unmarshal([]byte(doc), &obj.Object)).To(Succeed(), f)
+				obj.SetName(prefix + obj.GetName())
+				if obj.GetKind() == "Suite" {
+					obj.SetNamespace(testNamespace)
+					platform, _, _ := unstructured.NestedString(obj.Object, "spec", "platformRef", "name")
+					Expect(unstructured.SetNestedField(obj.Object, prefix+platform, "spec", "platformRef", "name")).To(Succeed())
+				} else {
+					ns, _, _ := unstructured.NestedString(obj.Object, "spec", "namespace")
+					Expect(unstructured.SetNestedField(obj.Object, "samples-"+ns, "spec", "namespace")).To(Succeed())
+				}
+				Expect(k8sClient.Create(ctx, obj)).To(Succeed(), "%s: %s", f, obj.GetName())
+				DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, obj))).To(Succeed()) })
+			}
+		}
+	})
+
+	It("shows each identity case in the user guide as it is in the samples", func() {
+		guide, err := os.ReadFile(filepath.Join("..", "..", "docs", "user-guide", "identity.md"))
+		Expect(err).NotTo(HaveOccurred())
+		files, err := filepath.Glob(filepath.Join("..", "..", "config", "samples", "identity", "*.yaml"))
+		Expect(err).NotTo(HaveOccurred())
+		for _, f := range files {
+			data, err := os.ReadFile(f)
+			Expect(err).NotTo(HaveOccurred())
+			lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+			for len(lines) > 0 && strings.HasPrefix(lines[0], "#") {
+				lines = lines[1:]
+			}
+			Expect(string(guide)).To(ContainSubstring("```yaml\n"+strings.Join(lines, "\n")+"\n```"),
+				"docs/user-guide/identity.md no longer matches %s", f)
 		}
 	})
 

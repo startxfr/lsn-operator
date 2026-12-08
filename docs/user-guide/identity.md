@@ -1,0 +1,397 @@
+# Identity: Keycloak, its database, and external providers
+
+Every app of a Suite signs users in through OpenID Connect. This guide shows the five
+ways to provide identity, from the default to an OIDC provider that the operator does
+not manage. Pick the case that matches what you already run.
+
+| Case | Keycloak | Keycloak database | Realms and clients | ProConnect broker |
+|---|---|---|---|---|
+| [1](#case-1-managed-keycloak-with-a-managed-cnpg-database) | managed by the operator | CNPG cluster created by the operator | operator | operator |
+| [2](#case-2-managed-keycloak-with-an-existing-cnpg-cluster) | managed by the operator | your CNPG cluster | operator | operator |
+| [3](#case-3-managed-keycloak-with-an-external-postgresql) | managed by the operator | your PostgreSQL | operator | operator |
+| [4](#case-4-external-keycloak-through-the-admin-api) | yours, admin rights given | yours | operator | operator |
+| [5](#case-5-external-keycloak-in-connection-only-mode) | yours, no admin rights | yours | you | you |
+
+The `SuitePlatform` declares the Keycloak once, for every Suite of the platform. Each
+`Suite` declares its side in `spec.identity`: its realm, its mode (`private` or
+`public-sector`), and in case 5 its client Secrets.
+
+> Status: the API and the validation below are available from operator `v0.3`. The
+> operator configures Keycloak and its database from `v0.5`.
+
+## Common checks
+
+The API refuses an inconsistent spec when you apply it. For example, `cnpgClusterRef`
+and `external` together, an `adminSecretRef` with `realmManagement: None`, or both
+`proconnect` and `clients` in a Suite. The message names the rule.
+
+The rest depends on the platform and is reported in the conditions:
+
+```sh
+kubectl get suiteplatform <name> -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}'
+kubectl get suite <name> -n <namespace> -o jsonpath='{range .status.conditions[?(@.type=="IdentityReady")]}{.status} {.reason}: {.message}{"\n"}{end}'
+```
+
+| Object | Condition and reason | Meaning |
+|---|---|---|
+| SuitePlatform | `IdentityReady=True`, `Reconciled` | Keycloak and its database are ready. |
+| SuitePlatform | `IdentityReady=False`, `DatabaseUnavailable` | The Keycloak database, or the CNPG cluster it lives in, is missing or not ready. |
+| SuitePlatform | `IdentityReady=False`, `DatabaseRoleMissing` | Case 2 with `roleManagement: Customer`: declare the role given in the message. |
+| SuitePlatform | `IdentityReady=False`, `DatabaseRoleConflict` | Case 2: another tool keeps removing the Keycloak role from the CNPG cluster. |
+| Suite | `IdentityReady=True`, `Reconciled` | The operator manages the realm and its clients. |
+| Suite | `IdentityReady=True`, `ConnectionOnly` | Sign-in works; the operator does not manage the realm. The message lists what is unavailable. |
+| Suite | `IdentityReady=False`, `ClientsRequired` | Case 5: the Suite must list one client Secret per app. |
+| Suite | `IdentityReady=False`, `ClientsNotAllowed` | Cases 1 to 4: the operator creates the clients; remove `clients` from the Suite. |
+
+## Case 1: managed Keycloak with a managed CNPG database
+
+The default, and the setup of the STARTX single-node OpenShift lab.
+
+**Prerequisites**
+
+- A Keycloak operator that serves `keycloaks.k8s.keycloak.org` and watches the platform
+  namespace: Red Hat build of Keycloak (one Subscription per namespace on OpenShift), or
+  the community operator.
+- CloudNativePG, watching the platform namespace.
+- For backups: an S3 bucket and a Secret in the platform namespace with
+  `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`.
+- In public-sector mode: a ProConnect client, in a Secret with `clientId` and
+  `clientSecret`, in the Suite namespace.
+
+Sample: [`1-managed-keycloak-managed-cnpg.yaml`](../../config/samples/identity/1-managed-keycloak-managed-cnpg.yaml).
+
+```yaml
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: SuitePlatform
+metadata:
+  name: idp-managed-cnpg
+spec:
+  namespace: lasuite-idp-managed-cnpg
+  identity:
+    keycloak:
+      managed: true
+      hostname: auth.apps.example.com
+      instances: 1
+      database:
+        managed: true
+        provider: cnpg
+        instances: 1
+        storage:
+          size: 10Gi
+        backup:
+          destinationPath: s3://lasuite-backups/keycloak
+          credentialsSecretRef: {name: keycloak-backup-s3}
+          retentionPolicy: 30d
+---
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: Suite
+metadata:
+  name: acme
+spec:
+  platformRef: {name: idp-managed-cnpg}
+  version: "2027.1.0"
+  domain: acme.example.com
+  identity:
+    mode: public-sector
+    proconnect:
+      environment: integration
+      clientSecretRef: {name: proconnect-client}
+  apps:
+    docs: {enabled: true}
+```
+
+`database` can be left out: it defaults to a managed CNPG cluster with one instance.
+
+**What the operator does**
+
+- Creates a CNPG cluster for Keycloak in the platform namespace, with the instances,
+  storage and backups given, and deletes it with the `SuitePlatform`.
+- Creates the `Keycloak` resource and its route or ingress at `hostname`.
+- Bootstraps its `lsn-operator` admin client, then manages one realm per Suite (named
+  `<namespace>-<name>` unless `realm` is set), one client per enabled app, the mappers and,
+  in public-sector mode, the ProConnect identity provider.
+- Writes each app's OIDC connection Secret in the Suite namespace, and repairs a client
+  deleted by hand.
+
+**Unavailable**: nothing.
+
+**Verify**: SuitePlatform `IdentityReady=True`; Suite `IdentityReady=True`, reason
+`Reconciled`; `kubectl get clusters.postgresql.cnpg.io -n <platform namespace>` shows the
+Keycloak cluster in a healthy state.
+
+## Case 2: managed Keycloak with an existing CNPG cluster
+
+Keycloak gets a role and a database in a CNPG cluster that you already run, in any
+namespace. No superuser is used.
+
+**Prerequisites**
+
+- Case 1 prerequisites, except that the cluster already exists.
+- The cluster is ready. Its namespace defaults to the platform namespace.
+
+Sample: [`2-managed-keycloak-existing-cnpg.yaml`](../../config/samples/identity/2-managed-keycloak-existing-cnpg.yaml).
+
+```yaml
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: SuitePlatform
+metadata:
+  name: idp-existing-cnpg
+spec:
+  namespace: lasuite-idp-existing-cnpg
+  identity:
+    keycloak:
+      managed: true
+      hostname: auth.apps.example.com
+      database:
+        managed: false
+        cnpgClusterRef:
+          name: shared-pg
+          namespace: databases
+          roleManagement: Operator
+---
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: Suite
+metadata:
+  name: acme
+spec:
+  platformRef: {name: idp-existing-cnpg}
+  version: "2027.1.0"
+  domain: acme.example.com
+  identity:
+    mode: private
+  apps:
+    docs: {enabled: true}
+```
+
+**What the operator does**
+
+- Generates the password of the Keycloak role in a Secret in the cluster namespace.
+- With `roleManagement: Operator` (default), adds its own entry to the cluster
+  `spec.managed.roles` with a JSON Patch, and never changes the other roles or the rest of
+  the cluster spec.
+- With `roleManagement: Customer`, never changes the cluster. The SuitePlatform status
+  gives the role entry to add; until then it reports `DatabaseRoleMissing`. Use it when a
+  GitOps tool owns the cluster manifest. The entry looks like this (take the names from
+  the status message):
+
+  ```yaml
+  # Add to your Cluster manifest, spec.managed.roles:
+  - name: keycloak-idp-existing-cnpg
+    ensure: present
+    login: true
+    passwordSecret: {name: keycloak-idp-existing-cnpg-db}
+  ```
+
+- Creates a CNPG `Database` owned by that role, in the cluster namespace, and copies the
+  credentials that Keycloak needs into the platform namespace.
+- Then works as in case 1.
+- On deletion, keeps the database and the role with `deletionPolicy: Retain` (default),
+  or drops them with `Delete`.
+
+**Unavailable**: nothing. With `roleManagement: Operator`, a GitOps tool that applies its
+own `roles` list removes the Keycloak role on every sync: declare the role in that
+manifest, or switch to `Customer` (`DatabaseRoleConflict` tells you).
+
+**Rights**: the operator may patch CNPG clusters and manage CNPG `Database` objects in
+every namespace. It only touches its own role entry and its own `Database`.
+
+**Verify**: SuitePlatform and Suite `IdentityReady=True`; `kubectl get databases.postgresql.cnpg.io -n
+<cluster namespace>` shows the Keycloak database as applied.
+
+## Case 3: managed Keycloak with an external PostgreSQL
+
+Keycloak uses any PostgreSQL server, such as a cloud database service.
+
+**Prerequisites**
+
+- Case 1 prerequisites, without CloudNativePG.
+- A database and a user that owns it, created by you.
+- In the platform namespace: a Secret with `username` and `password`, and, for
+  `sslMode` `verify-ca` or `verify-full` (default), a Secret with the server CA in
+  `ca.crt`.
+
+Sample: [`3-managed-keycloak-external-postgresql.yaml`](../../config/samples/identity/3-managed-keycloak-external-postgresql.yaml).
+
+```yaml
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: SuitePlatform
+metadata:
+  name: idp-external-pg
+spec:
+  namespace: lasuite-idp-external-pg
+  identity:
+    keycloak:
+      managed: true
+      hostname: auth.apps.example.com
+      database:
+        managed: false
+        external:
+          host: keycloak-db.abcdefgh.eu-west-3.rds.amazonaws.com
+          port: 5432
+          database: keycloak
+          credentialsSecretRef: {name: keycloak-db}
+          sslMode: verify-full
+          caSecretRef: {name: keycloak-db-ca}
+---
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: Suite
+metadata:
+  name: acme
+spec:
+  platformRef: {name: idp-external-pg}
+  version: "2027.1.0"
+  domain: acme.example.com
+  identity:
+    mode: private
+  apps:
+    docs: {enabled: true}
+```
+
+**What the operator does**: configures Keycloak with that database and its TLS settings,
+then works as in case 1. It never creates or deletes the database.
+
+**Unavailable**: database backups by the operator; they are yours.
+
+**Verify**: Suite `IdentityReady=True`. A connection problem shows on the `Keycloak`
+resource and as SuitePlatform `IdentityReady=False`, reason `DatabaseUnavailable`.
+
+## Case 4: external Keycloak through the Admin API
+
+You run Keycloak and give the operator admin credentials to manage the realms of the
+Suites.
+
+**Prerequisites**
+
+- A Keycloak reachable from the cluster.
+- In the platform namespace: a Secret with the initial admin credentials, used once to
+  create the `lsn-operator` client; for a private CA, a Secret with `ca.crt`.
+- In public-sector mode: a ProConnect client Secret in the Suite namespace.
+
+Sample: [`4-external-keycloak-admin-api.yaml`](../../config/samples/identity/4-external-keycloak-admin-api.yaml).
+
+```yaml
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: SuitePlatform
+metadata:
+  name: idp-external-managed
+spec:
+  namespace: lasuite-idp-external-managed
+  identity:
+    keycloak:
+      managed: false
+      external:
+        url: https://sso.example.com
+        realmManagement: Managed
+        adminSecretRef: {name: keycloak-admin}
+        caSecretRef: {name: keycloak-ca}
+---
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: Suite
+metadata:
+  name: acme
+spec:
+  platformRef: {name: idp-external-managed}
+  version: "2027.1.0"
+  domain: acme.example.com
+  identity:
+    mode: public-sector
+    proconnect:
+      environment: internet
+      clientSecretRef: {name: proconnect-client}
+  apps:
+    docs: {enabled: true}
+    messages:
+      enabled: true
+      mailDomains: [acme.fr]
+```
+
+**What the operator does**: creates its confidential `lsn-operator` client in the
+`master` realm, then manages realms, clients, mappers and ProConnect as in case 1. It
+only changes objects that it created and tagged; it never touches users, groups or
+objects created by your administrators.
+
+**Unavailable**: nothing on the identity side. The Keycloak instance and its database are
+yours to run.
+
+**Verify**: Suite `IdentityReady=True`, reason `Reconciled`; the realm appears in your
+Keycloak with the attribute `lasuite.startx.fr/managed`.
+
+## Case 5: external Keycloak in connection-only mode
+
+You run Keycloak and keep its administration. The operator only connects the apps.
+
+**Prerequisites**
+
+- A realm per Suite, created by you.
+- One confidential client per enabled app that signs users in (Docs, Drive, Messages),
+  with the redirect URIs of the app hostnames.
+- In the Suite namespace, one Secret per app with `clientId` and `clientSecret`.
+- In public-sector mode, ProConnect configured by you as an identity provider of the realm.
+
+Sample: [`5-external-keycloak-connection-only.yaml`](../../config/samples/identity/5-external-keycloak-connection-only.yaml).
+
+```yaml
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: SuitePlatform
+metadata:
+  name: idp-external-connect
+spec:
+  namespace: lasuite-idp-external-connect
+  identity:
+    keycloak:
+      managed: false
+      external:
+        url: https://sso.example.com
+        realmManagement: None
+---
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: Suite
+metadata:
+  name: acme
+spec:
+  platformRef: {name: idp-external-connect}
+  version: "2027.1.0"
+  domain: acme.example.com
+  identity:
+    mode: public-sector
+    realm: acme
+    clients:
+      docs: {name: acme-docs-oidc}
+      drive: {name: acme-drive-oidc}
+  apps:
+    docs: {enabled: true}
+    drive: {enabled: true}
+---
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: Suite
+metadata:
+  name: globex
+spec:
+  platformRef: {name: idp-external-connect}
+  version: "2027.1.0"
+  domain: globex.example.com
+  identity:
+    mode: private
+    external:
+      issuerURL: https://login.globex.example.com/oauth2
+    clients:
+      docs: {name: globex-docs-oidc}
+  apps:
+    docs: {enabled: true}
+```
+
+The second Suite of this sample (`globex`) uses an OIDC provider other than Keycloak:
+`identity.external.issuerURL` names it, and `clients` lists the same Secrets. It works on
+any platform.
+
+**What the operator does**: passes the issuer and the client Secrets to the apps. It never
+calls the Keycloak Admin API.
+
+**Unavailable**:
+
+- ProConnect brokering by the operator: configure it in your realm.
+- The Messages `identity_sync` service account.
+- Repair of a client deleted by hand, and secret rotation.
+
+**Verify**: Suite `IdentityReady=True`, reason `ConnectionOnly`, with a message that lists
+the unavailable features.

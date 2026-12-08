@@ -47,6 +47,9 @@ Each `v*` tag publishes, on `quay.io/startx_lsn` (`linux/amd64`):
 - `lsn-operator-catalog`: the file-based catalog, channel `candidate-v0` for `0.x`
   ([catalog/README.md](catalog/README.md)).
 
+User guide: [identity](docs/user-guide/identity.md) (Keycloak, its database, external
+providers).
+
 Tested versions of Kubernetes, OpenShift, suite releases and charts:
 [docs/compatibility.md](docs/compatibility.md).
 

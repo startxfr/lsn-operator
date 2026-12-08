@@ -1,0 +1,50 @@
+# Case 5: external Keycloak in connection-only mode, and an OIDC provider other than
+# Keycloak (second Suite).
+# docs/user-guide/identity.md#case-5-external-keycloak-in-connection-only-mode
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: SuitePlatform
+metadata:
+  name: idp-external-connect
+spec:
+  namespace: lasuite-idp-external-connect
+  identity:
+    keycloak:
+      managed: false
+      external:
+        url: https://sso.example.com
+        realmManagement: None
+---
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: Suite
+metadata:
+  name: acme
+spec:
+  platformRef: {name: idp-external-connect}
+  version: "2027.1.0"
+  domain: acme.example.com
+  identity:
+    mode: public-sector
+    realm: acme
+    clients:
+      docs: {name: acme-docs-oidc}
+      drive: {name: acme-drive-oidc}
+  apps:
+    docs: {enabled: true}
+    drive: {enabled: true}
+---
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: Suite
+metadata:
+  name: globex
+spec:
+  platformRef: {name: idp-external-connect}
+  version: "2027.1.0"
+  domain: globex.example.com
+  identity:
+    mode: private
+    external:
+      issuerURL: https://login.globex.example.com/oauth2
+    clients:
+      docs: {name: globex-docs-oidc}
+  apps:
+    docs: {enabled: true}

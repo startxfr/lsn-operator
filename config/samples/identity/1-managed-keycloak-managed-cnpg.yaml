@@ -1,0 +1,39 @@
+# Case 1: managed Keycloak with a managed CNPG database (the default).
+# docs/user-guide/identity.md#case-1-managed-keycloak-with-a-managed-cnpg-database
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: SuitePlatform
+metadata:
+  name: idp-managed-cnpg
+spec:
+  namespace: lasuite-idp-managed-cnpg
+  identity:
+    keycloak:
+      managed: true
+      hostname: auth.apps.example.com
+      instances: 1
+      database:
+        managed: true
+        provider: cnpg
+        instances: 1
+        storage:
+          size: 10Gi
+        backup:
+          destinationPath: s3://lasuite-backups/keycloak
+          credentialsSecretRef: {name: keycloak-backup-s3}
+          retentionPolicy: 30d
+---
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: Suite
+metadata:
+  name: acme
+spec:
+  platformRef: {name: idp-managed-cnpg}
+  version: "2027.1.0"
+  domain: acme.example.com
+  identity:
+    mode: public-sector
+    proconnect:
+      environment: integration
+      clientSecretRef: {name: proconnect-client}
+  apps:
+    docs: {enabled: true}

@@ -47,6 +47,12 @@ var _ = Describe("v1alpha1 API on kind", Ordered, func() {
 		Expect(err).NotTo(HaveOccurred())
 	})
 
+	It("accepts the identity cases of the user guide", func() {
+		_, err := utils.Run(exec.Command("kubectl", "apply", "--dry-run=server", "-n", testNamespace,
+			"-f", "config/samples/identity"))
+		Expect(err).NotTo(HaveOccurred())
+	})
+
 	It("applies the defaults", func() {
 		out, err := utils.Run(exec.Command("kubectl", "get", "suiteplatform", "prod",
 			"-o", "jsonpath={.spec.releases.repository}"))
