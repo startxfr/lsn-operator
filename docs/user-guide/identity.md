@@ -206,9 +206,12 @@ Keycloak uses any PostgreSQL server, such as a cloud database service.
 
 - Case 1 prerequisites, without CloudNativePG.
 - A database and a user that owns it, created by you.
-- In the platform namespace: a Secret with `username` and `password`, and, for
-  `sslMode` `verify-ca` or `verify-full` (default), a Secret with the server CA in
-  `ca.crt`.
+- In the platform namespace: a Secret with `username` and `password`.
+- In the platform namespace, a Secret with the CA of the server in `ca.crt`, named by
+  `caSecretRef`. `sslMode` defaults to `verify-full`, which needs it, even when the server
+  certificate comes from a public CA: put the CA bundle of your provider in `ca.crt` (for
+  AWS RDS, the regional bundle of the RDS certificate authorities). Only `sslMode:
+  require` or `disable` works without it, and they do not check the server identity.
 
 Sample: [`3-managed-keycloak-external-postgresql.yaml`](../../config/samples/identity/3-managed-keycloak-external-postgresql.yaml).
 
