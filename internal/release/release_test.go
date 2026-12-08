@@ -1,0 +1,133 @@
+/*
+Copyright 2026 STARTX.
+
+SPDX-License-Identifier: MIT
+*/
+
+package release
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/startxfr/lsn-operator/internal/ocitest"
+)
+
+const testVersion = "2027.1.0-alpha.1"
+
+// TestPublishedReleases checks every manifest under releases/, as the publish workflow
+// does before pushing it.
+func TestPublishedReleases(t *testing.T) {
+	files, err := filepath.Glob("../../releases/*.yaml")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no release under releases/: %v", err)
+	}
+	for _, f := range files {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := Parse(data)
+		if err != nil {
+			t.Errorf("%s: %v", f, err)
+			continue
+		}
+		if want := strings.TrimSuffix(filepath.Base(f), ".yaml"); r.Version != want {
+			t.Errorf("%s: version %s does not match the file name", f, r.Version)
+		}
+	}
+}
+
+func readTestRelease(t *testing.T) []byte {
+	t.Helper()
+	data, err := os.ReadFile("../../releases/" + testVersion + ".yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func TestParseJobPhases(t *testing.T) {
+	r, err := Parse(readTestRelease(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	docs := r.Apps[AppDocs]
+	for template, want := range map[string]Phase{
+		"templates/backend_job_migrate.yaml":         PhasePre,
+		"templates/backend_job_createsuperuser.yaml": PhasePost,
+	} {
+		if got, ok := docs.JobPhase(template); !ok || got != want {
+			t.Errorf("JobPhase(%s) = %q, %v; want %q", template, got, ok, want)
+		}
+	}
+	if _, ok := docs.JobPhase("templates/backend_deployment.yaml"); ok {
+		t.Error("a template that is not listed has no phase")
+	}
+}
+
+func TestParseRefusesInvalidReleases(t *testing.T) {
+	valid := string(readTestRelease(t))
+	cases := map[string]struct{ from, to, want string }{
+		"unknown field": {"minOperatorVersion:", "minOperatorVersoin:", "unknown field"},
+		"wrong kind":    {"kind: SuiteRelease", "kind: Release", "apiVersion/kind"},
+		"version":       {"version: " + testVersion, "version: 1.0.0", "calendar version"},
+		"unknown app":   {"  docs:\n", "  wiki:\n", "unknown app"},
+		"tag only":      {"digest: sha256:49c3", "digest: latest49c3", "sha256 digest"},
+		"https chart":   {"repository: oci://quay.io/startx_lsn/charts/docs", "repository: https://charts.example.org", "oci://"},
+		"image by tag":  {"impress-backend:v6.1.1@sha256:", "impress-backend:v6.1.1#", "registry/repository"},
+		"phase":         {"phase: post", "phase: later", "pre or post"},
+		"template":      {"template: templates/yhub_job_init_db.yaml", "template: yhub_job_init_db.yaml", "templates/"},
+		"duplicate job": {"templates/yhub_job_init_db.yaml", "templates/backend_job_migrate.yaml", "listed twice"},
+		"values path":   {"path: jwtKeys.job", "path: jwtKeys..job", "dotted values path"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			if !strings.Contains(valid, c.from) {
+				t.Fatalf("test release no longer contains %q", c.from)
+			}
+			_, err := Parse([]byte(strings.Replace(valid, c.from, c.to, 1)))
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("Parse() error = %v, want it to contain %q", err, c.want)
+			}
+		})
+	}
+}
+
+func TestFetch(t *testing.T) {
+	reg := ocitest.NewRegistry(t)
+	data := readTestRelease(t)
+	pushed := reg.Push(t, testVersion, ArtifactType, "", nil, LayerMediaType, data)
+	reg.Push(t, "2027.1.0", ArtifactType, "", nil, LayerMediaType, data)
+	reg.Push(t, "2027.2.0", ArtifactType, "", nil, "application/vnd.cncf.helm.chart.content.v1.tar+gzip", data)
+
+	src := Source{Repository: "oci://" + reg.Host() + "/releases/suite", PlainHTTP: true}
+	ctx := context.Background()
+
+	got, err := Fetch(ctx, src, testVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Digest != pushed.Digest.String() || got.Release.Version != testVersion {
+		t.Errorf("Fetch() = %s %s, want %s %s", got.Digest, got.Release.Version, pushed.Digest, testVersion)
+	}
+
+	for version, want := range map[string]string{
+		"2027.1.0":    "declares version " + testVersion,
+		"2027.2.0":    "expected one layer of media type",
+		"2027.3.0":    "not found",
+		"latest":      "not a calendar version",
+		"../2027.1.0": "not a calendar version",
+	} {
+		if _, err := Fetch(ctx, src, version); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("Fetch(%s) error = %v, want it to contain %q", version, err, want)
+		}
+	}
+
+	if _, err := Fetch(ctx, Source{Repository: "https://" + reg.Host()}, testVersion); err == nil {
+		t.Error("Fetch() accepted a repository that is not oci://")
+	}
+}

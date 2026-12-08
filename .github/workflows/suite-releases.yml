@@ -1,0 +1,91 @@
+name: Suite releases
+
+on:
+  push:
+    branches:
+      - devel
+      - main
+    paths:
+      - "releases/**"
+      - ".github/workflows/suite-releases.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: suite-releases
+  cancel-in-progress: false
+
+# Publishes each manifest of releases/ to oci://quay.io/${QUAY_NAMESPACE}/releases/suite:<version>
+# (ADR-0006, ADR-0013), signed with cosign keyless. A published release is immutable: the
+# workflow skips a version already published with the same content and fails when the
+# content differs. Fix a release in a new version.
+jobs:
+  publish:
+    name: Publish suite releases
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # cosign keyless signing
+    env:
+      QUAY_NAMESPACE: ${{ vars.QUAY_NAMESPACE }}
+      ARTIFACT_TYPE: application/vnd.startx.lasuite.suiterelease.v1alpha1
+      LAYER_MEDIA_TYPE: application/vnd.startx.lasuite.suiterelease.v1alpha1+yaml
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      # Same checks as the operator applies when it reads a release.
+      - name: Validate the manifests
+        run: go test ./internal/release/ -run TestPublishedReleases
+
+      - name: Install oras
+        uses: oras-project/setup-oras@v2
+        with:
+          version: 1.4.0
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v4.1.4 # no floating major tag upstream
+
+      - name: Log in to quay.io
+        uses: docker/login-action@v4
+        with:
+          registry: quay.io
+          username: ${{ vars.QUAY_USERNAME }}
+          password: ${{ secrets.QUAY_PASSWORD }}
+
+      - name: Publish, sign and verify
+        working-directory: releases
+        run: |
+          test -n "$QUAY_NAMESPACE" || { echo "::error::repository variable QUAY_NAMESPACE is not set"; exit 1; }
+          repo="quay.io/${QUAY_NAMESPACE}/releases/suite"
+          identity="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/suite-releases.yml@${GITHUB_REF}"
+          issuer="https://token.actions.githubusercontent.com"
+          for file in *.yaml; do
+            version="${file%.yaml}"
+            want="sha256:$(sha256sum "$file" | cut -d' ' -f1)"
+            if manifest="$(oras manifest fetch "${repo}:${version}" 2>/dev/null)"; then
+              have="$(jq -r '.layers[0].digest' <<<"$manifest")"
+              if [ "$have" != "$want" ]; then
+                echo "::error file=releases/${file}::${version} is already published with other content; publish a new version instead"
+                exit 1
+              fi
+              echo "${version}: already published"
+              continue
+            fi
+            oras push "${repo}:${version}" --artifact-type "$ARTIFACT_TYPE" \
+              --annotation "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+              --annotation "org.opencontainers.image.revision=${GITHUB_SHA}" \
+              "${file}:${LAYER_MEDIA_TYPE}"
+            digest="$(oras manifest fetch --descriptor "${repo}:${version}" | jq -r .digest)"
+            cosign sign --yes "${repo}@${digest}"
+            cosign verify --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" \
+              "${repo}@${digest}" > /dev/null
+            echo "${version}: published ${repo}@${digest}"
+          done
