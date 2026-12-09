@@ -7,12 +7,8 @@ SPDX-License-Identifier: MIT
 package e2e
 
 import (
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -58,15 +54,7 @@ func keycloakOperatorManifest(namespace string) string {
 	for _, m := range keycloakOperatorManifests {
 		url := "https://raw.githubusercontent.com/keycloak/keycloak-k8s-resources/" + keycloakOperatorRelease +
 			"/kubernetes/" + m.name
-		resp, err := http.Get(url) //nolint:noctx // a test download
-		Expect(err).NotTo(HaveOccurred())
-		data, err := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		Expect(err).NotTo(HaveOccurred())
-		Expect(resp.StatusCode).To(Equal(http.StatusOK), url)
-		sum := sha256.Sum256(data)
-		Expect(hex.EncodeToString(sum[:])).To(Equal(m.sha256), "the manifest %s changed", m.name)
-		docs = append(docs, string(data))
+		docs = append(docs, string(download(url, m.sha256)))
 	}
 	all := strings.Join(docs, "\n---\n")
 	// The ClusterRoleBinding names the ServiceAccount in the namespace "keycloak".

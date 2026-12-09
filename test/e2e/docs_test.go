@@ -7,11 +7,7 @@ SPDX-License-Identifier: MIT
 package e2e
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,14 +33,7 @@ const (
 // by digest and returns the path of the result.
 func cnpgManifest() string {
 	GinkgoHelper()
-	resp, err := http.Get(cnpgManifestURL) //nolint:noctx // a test download
-	Expect(err).NotTo(HaveOccurred())
-	defer func() { _ = resp.Body.Close() }()
-	Expect(resp.StatusCode).To(Equal(http.StatusOK))
-	data, err := io.ReadAll(resp.Body)
-	Expect(err).NotTo(HaveOccurred())
-	sum := sha256.Sum256(data)
-	Expect(hex.EncodeToString(sum[:])).To(Equal(cnpgManifestSHA256), "the CloudNativePG manifest changed")
+	data := download(cnpgManifestURL, cnpgManifestSHA256)
 	pinned := strings.ReplaceAll(string(data), cnpgImage+"\n", cnpgImage+"@"+cnpgImageDigest+"\n")
 	Expect(strings.Count(pinned, cnpgImageDigest)).To(Equal(2), "the operator image and OPERATOR_IMAGE_NAME")
 	// Kept until AfterAll uninstalls CloudNativePG with it.
