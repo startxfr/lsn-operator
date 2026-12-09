@@ -49,7 +49,20 @@ func SiretMapper() keycloak.ProtocolMapper {
 		}}
 }
 
-// AppClient is the client of an app that signs users in, at host, tagged with its owner.
+// Attributes of the back-channel logout of a client (OIDC Back-Channel Logout): Keycloak
+// calls the URL with a logout token that holds the session, when a user signs out of any
+// client of the realm (ADR-0022).
+const (
+	BackchannelLogoutURL             = "backchannel.logout.url"
+	BackchannelLogoutSessionRequired = "backchannel.logout.session.required"
+)
+
+// BackchannelLogoutPath is the back-channel logout view of the apps (django-lasuite).
+const BackchannelLogoutPath = "/api/v1.0/backchannel-logout/"
+
+// AppClient is the client of an app that signs users in, at host, tagged with its owner:
+// Keycloak signs the user out of it through its back-channel logout URL, and its
+// front-channel logout is off.
 func AppClient(app, displayName, host, owner string) keycloak.OIDCClient {
 	base := "https://" + host
 	redirects := []string{base + "/api/v1.0/callback/"}
@@ -60,8 +73,10 @@ func AppClient(app, displayName, host, owner string) keycloak.OIDCClient {
 		ClientID: app, Name: displayName, Enabled: true, StandardFlowEnabled: true,
 		RootURL: base, BaseURL: base, RedirectURIs: redirects, WebOrigins: []string{base},
 		Attributes: map[string]string{
-			"post.logout.redirect.uris": base + "/*",
-			keycloak.ManagedAttribute:   owner,
+			"post.logout.redirect.uris":      base + "/*",
+			BackchannelLogoutURL:             base + BackchannelLogoutPath,
+			BackchannelLogoutSessionRequired: trueValue,
+			keycloak.ManagedAttribute:        owner,
 		},
 	}
 }
@@ -91,6 +106,7 @@ func ClientDrift(got, want keycloak.OIDCClient) []string {
 	check("standardFlowEnabled", got.StandardFlowEnabled != want.StandardFlowEnabled)
 	check("serviceAccountsEnabled", got.ServiceAccountsEnabled != want.ServiceAccountsEnabled)
 	check("directAccessGrantsEnabled", got.DirectAccessGrantsEnabled != want.DirectAccessGrantsEnabled)
+	check("frontchannelLogout", got.FrontchannelLogout != want.FrontchannelLogout)
 	check("rootUrl", got.RootURL != want.RootURL)
 	check("baseUrl", got.BaseURL != want.BaseURL)
 	check("redirectUris", !slices.Equal(sorted(got.RedirectURIs), sorted(want.RedirectURIs)))

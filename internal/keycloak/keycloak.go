@@ -59,11 +59,14 @@ type OIDCClient struct {
 	ServiceAccountsEnabled    bool
 	StandardFlowEnabled       bool
 	DirectAccessGrantsEnabled bool
-	Name                      string
-	RootURL                   string
-	BaseURL                   string
-	RedirectURIs              []string
-	WebOrigins                []string
+	// FrontchannelLogout is the front-channel logout of the client, which the operator
+	// turns off: its clients use the back-channel logout.
+	FrontchannelLogout bool
+	Name               string
+	RootURL            string
+	BaseURL            string
+	RedirectURIs       []string
+	WebOrigins         []string
 	// ProtocolMappers are read with the client; they are added with AddClientMapper.
 	ProtocolMappers []ProtocolMapper
 	// Secret is written on create and update when set; Keycloak never returns it in a
@@ -344,6 +347,7 @@ func toGocloak(c OIDCClient) gocloak.Client {
 		ServiceAccountsEnabled:    new(c.ServiceAccountsEnabled),
 		StandardFlowEnabled:       new(c.StandardFlowEnabled),
 		DirectAccessGrantsEnabled: new(c.DirectAccessGrantsEnabled),
+		FrontChannelLogout:        new(c.FrontchannelLogout),
 		RedirectURIs:              c.RedirectURIs,
 		WebOrigins:                c.WebOrigins,
 		Attributes:                c.Attributes,
@@ -385,6 +389,7 @@ func fromGocloak(g *gocloak.Client) *OIDCClient {
 		ServiceAccountsEnabled:    gocloak.PBool(g.ServiceAccountsEnabled),
 		StandardFlowEnabled:       gocloak.PBool(g.StandardFlowEnabled),
 		DirectAccessGrantsEnabled: gocloak.PBool(g.DirectAccessGrantsEnabled),
+		FrontchannelLogout:        gocloak.PBool(g.FrontChannelLogout),
 		RedirectURIs:              g.RedirectURIs,
 		Attributes:                g.Attributes,
 	}

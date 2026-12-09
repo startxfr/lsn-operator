@@ -192,6 +192,10 @@ var _ = Describe("Suite realm", func() {
 			Expect(c.StandardFlowEnabled).To(BeTrue())
 			Expect(c.RedirectURIs).To(ContainElement(HaveSuffix("/api/v1.0/callback/")))
 			Expect(c.ProtocolMappers).To(ContainElement(HaveField("Name", "siret")))
+			Expect(c.FrontchannelLogout).To(BeFalse())
+			Expect(c.Attributes).To(HaveKeyWithValue("backchannel.logout.url",
+				"https://"+app+".acme.example.com/api/v1.0/backchannel-logout/"))
+			Expect(c.Attributes).To(HaveKeyWithValue("backchannel.logout.session.required", "true"))
 			sec := oidc(app)
 			Expect(string(sec.Data["clientId"])).To(Equal(app))
 			Expect(string(sec.Data["clientSecret"])).To(Equal(c.Secret))
@@ -222,11 +226,25 @@ var _ = Describe("Suite realm", func() {
 		Expect(string(oidc("docs").Data["clientSecret"])).NotTo(Equal(old))
 		Expect(string(oidc("docs").Data["clientSecret"])).To(Equal(fake.ClientByClientID(realm, "docs").Secret))
 
+		By("setting the logout of a client back when the Suite changes")
+		changed := *fake.ClientByClientID(realm, "drive")
+		changed.FrontchannelLogout = true
+		changed.Attributes = map[string]string{keycloak.ManagedAttribute: "default/rlm-cli"}
+		Expect(fake.UpdateClient(ctx, realm, changed)).To(Succeed())
+		s, _ := reconcileSuite(r, key)
+		s.Spec.DeletionPolicy = lasuitev1alpha1.DeletionPolicyDelete
+		Expect(k8sClient.Update(ctx, s)).To(Succeed())
+		reconcileSuite(r, key)
+		fixed := fake.ClientByClientID(realm, "drive")
+		Expect(fixed.FrontchannelLogout).To(BeFalse())
+		Expect(fixed.Attributes).To(HaveKeyWithValue("backchannel.logout.url",
+			"https://drive.acme.example.com/api/v1.0/backchannel-logout/"))
+
 		By("never adopting a client that it did not create")
 		fake.RemoveClient(realm, "drive")
 		_, err := fake.CreateClient(ctx, realm, keycloak.OIDCClient{ClientID: "drive"})
 		Expect(err).NotTo(HaveOccurred())
-		s, _ := reconcileSuite(r, key)
+		s, _ = reconcileSuite(r, key)
 		c := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionFalse,
 			lasuitev1alpha1.ReasonRealmConflict)
 		Expect(c.Message).To(ContainSubstring("client drive"))

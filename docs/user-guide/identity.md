@@ -72,9 +72,15 @@ one per enabled app that signs users in (`docs`, `drive`, `messages`) and, with
 Messages, `serviceaccount-messages`. On every check a deleted client is created again,
 with a new secret in its connection Secret `<suite>-<app>-oidc` (or
 `<suite>-messages-identity-sync`); when the Suite changes, their enabled flag, name,
-flows, URLs, redirect URIs, web origins and `siret` mapper are set back, and the
-service account gets its four `realm-management` roles and the `kc-admin-api` scope
-again. A client of the same name without the attribute is never adopted.
+flows, URLs, redirect URIs, web origins, logout settings and `siret` mapper are set back,
+and the service account gets its four `realm-management` roles and the `kc-admin-api`
+scope again. A client of the same name without the attribute is never adopted.
+
+Since `v0.6` the client of each app has the back-channel logout of OpenID Connect:
+`backchannel.logout.url` is `https://<host>/api/v1.0/backchannel-logout/` and
+`backchannel.logout.session.required` is `true`, and its front-channel logout is off.
+When a user signs out of one app, Keycloak calls the others, which end their session too.
+The service account `serviceaccount-messages` signs nobody in and has none.
 
 Since `v0.6` the attribute names its owner, `<namespace>/<name>` of the Suite, so that two
 Suites never take a realm from each other. A realm or a client tagged by another Suite is

@@ -205,7 +205,7 @@ func TestBootstrapCalls(t *testing.T) {
 		t.Fatalf("CreateClient: %q, %v", id, err)
 	}
 	if k.lastBody["publicClient"] != false || k.lastBody["standardFlowEnabled"] != false ||
-		k.lastBody["directAccessGrantsEnabled"] != false {
+		k.lastBody["directAccessGrantsEnabled"] != false || k.lastBody["frontchannelLogout"] != false {
 		t.Errorf("a confidential service-account client must turn the other flows off: %v", k.lastBody)
 	}
 	if _, err := a.CreateClient(ctx, MasterRealm, want); !errors.Is(err, ErrConflict) {

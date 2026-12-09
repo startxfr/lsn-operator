@@ -262,7 +262,7 @@ func TestClientCalls(t *testing.T) {
 	ctx := context.Background()
 	rec, a := startRecorder(t)
 	rec.answers["GET /admin/realms/acme/clients"] = `[{"id":"u1","clientId":"docs","name":"Docs","rootUrl":"https://docs.example.com",` +
-		`"webOrigins":["https://docs.example.com"],"attributes":{"lasuite.startx.fr/managed":"true"},` +
+		`"webOrigins":["https://docs.example.com"],"frontchannelLogout":true,"attributes":{"lasuite.startx.fr/managed":"true"},` +
 		`"protocolMappers":[{"name":"siret","protocol":"openid-connect","protocolMapper":"oidc-usermodel-attribute-mapper","config":{"claim.name":"siret"}}]},` +
 		`{"id":"u2","clientId":"realm-management"}]`
 	list, err := a.ListClients(ctx, "acme")
@@ -284,7 +284,7 @@ func TestClientCalls(t *testing.T) {
 	if b := rec.bodies["POST /admin/realms/acme/users/user-1/role-mappings/clients/u2"]; !strings.Contains(b, `"name":"view-users"`) {
 		t.Errorf("role body %q; requests %v", b, rec.requests)
 	}
-	if list[0].Owner() != LegacyOwner || list[1].Owner() != "" || list[1].Managed() {
+	if list[0].Owner() != LegacyOwner || list[1].Owner() != "" || list[1].Managed() || !list[0].FrontchannelLogout {
 		t.Errorf("owners %q and %q", list[0].Owner(), list[1].Owner())
 	}
 	rec.answers["GET /admin/realms/master/users/sa-1/role-mappings"] = `{"realmMappings":[{"name":"create-realm"}],` +

@@ -412,10 +412,14 @@ OpenSearch and the prerequisite checks of WP-0003 with the Ingress TLS of T6, th
     The Admin API client gains `DeleteClient` and `RoleMappings`; envtest and unit tests.
     The move is proven on the SNO at the `v0.6` gate (the platform `dev` is on the `v0.5`
     client).
-- [ ] O2, back-channel logout on every managed client:
+- [x] O2, back-channel logout on every managed client:
   `backchannel.logout.url` = `https://<host>/api/v1.0/backchannel-logout/`,
   `backchannel.logout.session.required: true`, `frontchannelLogout: false`, compared for
   drift like the other fields and set on the `v0.5` clients at the first deep pass.
+  Done: on the clients of the apps; `frontchannelLogout` is sent on every client the
+  operator writes (off), and `serviceaccount-messages`, which signs nobody in, gets no
+  back-channel URL. The `v0.5` clients get them at the first pass, when O1 tags them with
+  their Suite.
 - [ ] O3, `spec.identity.extraClients`: confidential clients for apps the `Suite` does not
   deploy (`clientId`, `displayName`, `rootUrl`, `redirectUris`, optional
   `postLogoutRedirectUris` and `backchannelLogoutUrl`), with the owner tag, repaired like
