@@ -49,8 +49,8 @@ func SiretMapper() keycloak.ProtocolMapper {
 		}}
 }
 
-// AppClient is the client of an app that signs users in, at host.
-func AppClient(app, displayName, host string) keycloak.OIDCClient {
+// AppClient is the client of an app that signs users in, at host, tagged with its owner.
+func AppClient(app, displayName, host, owner string) keycloak.OIDCClient {
 	base := "https://" + host
 	redirects := []string{base + "/api/v1.0/callback/"}
 	if app == "messages" {
@@ -61,16 +61,17 @@ func AppClient(app, displayName, host string) keycloak.OIDCClient {
 		RootURL: base, BaseURL: base, RedirectURIs: redirects, WebOrigins: []string{base},
 		Attributes: map[string]string{
 			"post.logout.redirect.uris": base + "/*",
-			keycloak.ManagedAttribute:   trueValue,
+			keycloak.ManagedAttribute:   owner,
 		},
 	}
 }
 
-// IdentitySyncClient is the service account client of the Messages identity sync.
-func IdentitySyncClient() keycloak.OIDCClient {
+// IdentitySyncClient is the service account client of the Messages identity sync, tagged
+// with its owner.
+func IdentitySyncClient(owner string) keycloak.OIDCClient {
 	return keycloak.OIDCClient{
 		ClientID: IdentitySyncClientID, Name: "Messages identity sync", Enabled: true, ServiceAccountsEnabled: true,
-		Attributes: map[string]string{keycloak.ManagedAttribute: trueValue},
+		Attributes: map[string]string{keycloak.ManagedAttribute: owner},
 	}
 }
 

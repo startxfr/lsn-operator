@@ -17,16 +17,16 @@ import (
 
 func TestBootstrap(t *testing.T) {
 	ctx := context.Background()
-	own := keycloak.ClientCredentials{ClientID: "lsn-operator", Secret: "generated"}
+	own := keycloak.ClientCredentials{ClientID: "lsn-operator-dev", Secret: "generated"}
 
 	// A new Keycloak: the client is created with its roles and scope.
 	f := keycloak.NewFake()
-	if why := bootstrap(ctx, f, own); why != "" {
+	if why := bootstrap(ctx, f, own, "dev"); why != "" {
 		t.Fatal(why)
 	}
-	c := f.ClientByClientID(keycloak.MasterRealm, "lsn-operator")
+	c := f.ClientByClientID(keycloak.MasterRealm, "lsn-operator-dev")
 	if c == nil || !c.Managed() || !c.ServiceAccountsEnabled || c.Public || c.Secret != "generated" ||
-		c.StandardFlowEnabled || c.DirectAccessGrantsEnabled {
+		c.StandardFlowEnabled || c.DirectAccessGrantsEnabled || c.Owner() != "dev" {
 		t.Fatalf("client %+v", c)
 	}
 	user := "user-" + c.ID
@@ -36,31 +36,44 @@ func TestBootstrap(t *testing.T) {
 	}
 
 	// Again, with a rotated secret: the client is realigned, not created twice.
-	if why := bootstrap(ctx, f, keycloak.ClientCredentials{ClientID: "lsn-operator", Secret: "rotated"}); why != "" {
+	if why := bootstrap(ctx, f, keycloak.ClientCredentials{ClientID: "lsn-operator-dev", Secret: "rotated"}, "dev"); why != "" {
 		t.Fatal(why)
 	}
-	if c2 := f.ClientByClientID(keycloak.MasterRealm, "lsn-operator"); c2.ID != c.ID || c2.Secret != "rotated" {
+	if c2 := f.ClientByClientID(keycloak.MasterRealm, "lsn-operator-dev"); c2.ID != c.ID || c2.Secret != "rotated" {
 		t.Errorf("after rotation %+v", c2)
 	}
 
 	// A client of the same name that the operator did not create is left alone.
 	f = keycloak.NewFake()
-	if _, err := f.CreateClient(ctx, keycloak.MasterRealm, keycloak.OIDCClient{ClientID: "lsn-operator", Secret: "theirs"}); err != nil {
+	if _, err := f.CreateClient(ctx, keycloak.MasterRealm, keycloak.OIDCClient{ClientID: "lsn-operator-dev", Secret: "theirs"}); err != nil {
 		t.Fatal(err)
 	}
-	why := bootstrap(ctx, f, own)
+	why := bootstrap(ctx, f, own, "dev")
 	if !strings.Contains(why, "that the operator did not create") {
 		t.Errorf("foreign client: %q", why)
 	}
-	if f.ClientByClientID(keycloak.MasterRealm, "lsn-operator").Secret != "theirs" {
+	if f.ClientByClientID(keycloak.MasterRealm, "lsn-operator-dev").Secret != "theirs" {
 		t.Error("the foreign client was changed")
+	}
+
+	// A client of that name that another owner tagged is left alone.
+	f = keycloak.NewFake()
+	if _, err := f.CreateClient(ctx, keycloak.MasterRealm, keycloak.OIDCClient{ClientID: "lsn-operator-dev", Secret: "theirs",
+		Attributes: map[string]string{keycloak.ManagedAttribute: "other"}}); err != nil {
+		t.Fatal(err)
+	}
+	if why := bootstrap(ctx, f, own, "dev"); !strings.Contains(why, "belongs to other") {
+		t.Errorf("client of another owner: %q", why)
+	}
+	if f.ClientByClientID(keycloak.MasterRealm, "lsn-operator-dev").Secret != "theirs" {
+		t.Error("the client of another owner was changed")
 	}
 
 	// A Keycloak without the kc-admin-api scope (the community Keycloak 26.6) does not
 	// ask for it: the bootstrap goes on without it.
 	f = keycloak.NewFake()
 	f.AddRealm(keycloak.MasterRealm, []string{"create-realm"}, nil)
-	if why := bootstrap(ctx, f, own); why != "" {
+	if why := bootstrap(ctx, f, own, "dev"); why != "" {
 		t.Fatalf("without kc-admin-api: %q", why)
 	}
 	if why := adminAPIWorks(ctx, f); why != "" {
@@ -74,7 +87,7 @@ func TestBootstrap(t *testing.T) {
 	// The initial admin no longer works.
 	f = keycloak.NewFake()
 	f.Err = &keycloak.Error{Op: "log in to the master realm", Status: 401}
-	if why := bootstrap(ctx, f, own); !strings.Contains(why, "the initial admin of Keycloak cannot log in") {
+	if why := bootstrap(ctx, f, own, "dev"); !strings.Contains(why, "the initial admin of Keycloak cannot log in") {
 		t.Errorf("refused admin: %q", why)
 	}
 }

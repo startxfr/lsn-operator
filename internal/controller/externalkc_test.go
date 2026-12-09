@@ -113,7 +113,7 @@ var _ = Describe("External Keycloak", func() {
 		c = expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionTrue,
 			lasuitev1alpha1.ReasonReconciled)
 		Expect(c.Message).To(Equal("external Keycloak https://sso.example.com/: the lsn-operator client works"))
-		Expect(fake.ClientByClientID(keycloak.MasterRealm, "lsn-operator")).NotTo(BeNil())
+		Expect(fake.ClientByClientID(keycloak.MasterRealm, "lsn-operator-ext-kc")).NotTo(BeNil())
 		Expect(seen).NotTo(BeEmpty())
 		for _, cfg := range seen {
 			Expect(cfg).To(Equal(keycloak.Config{URL: "https://sso.example.com", CA: []byte("external CA")}))
@@ -131,6 +131,52 @@ var _ = Describe("External Keycloak", func() {
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "ext-kc-suite-docs-oidc"}, oidc)).To(Succeed())
 		Expect(string(oidc.Data["issuer"])).To(Equal("https://sso.example.com/realms/default-ext-kc-suite"))
 		Expect(oidc.Data).NotTo(HaveKey("internalIssuer"), "the pods reach an external Keycloak by its URL")
+	})
+
+	It("moves a platform from the client lsn-operator of v0.5 to its own, with its rights", func() {
+		r := platformWith("ext-move", lasuitev1alpha1.KeycloakSpec{Managed: false, External: &lasuitev1alpha1.ExternalKeycloak{
+			URL: "https://sso-move.example.com", RealmManagement: lasuitev1alpha1.RealmManagementManaged,
+			AdminSecretRef: &corev1.LocalObjectReference{Name: "kc-admin"}}})
+		fake := keycloak.NewFake()
+		r.NewKeycloakAdmin = func(keycloak.Config, keycloak.Credentials) (keycloak.Admin, error) { return fake, nil }
+		ns := "lasuite-ext-move"
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
+		creds := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "ext-move-keycloak-operator-client",
+			Annotations: map[string]string{"lasuite.startx.fr/bootstrapped-in": "url:https://sso-move.example.com"}},
+			Data: map[string][]byte{"clientId": []byte("lsn-operator"), "clientSecret": []byte("old")}}
+		Expect(k8sClient.Create(ctx, creds)).To(Succeed())
+		// The client of v0.5, which created the realm docs: Keycloak gave it the admin roles
+		// of that realm.
+		oldID, err := fake.CreateClient(ctx, keycloak.MasterRealm, keycloak.OIDCClient{ClientID: "lsn-operator",
+			ServiceAccountsEnabled: true, Secret: "old", Attributes: map[string]string{keycloak.ManagedAttribute: keycloak.LegacyOwner}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(fake.AddRealmRoles(ctx, keycloak.MasterRealm, "user-"+oldID, "create-realm")).To(Succeed())
+		Expect(fake.AddClientRoles(ctx, keycloak.MasterRealm, "user-"+oldID, "docs-realm", "manage-realm", "view-realm")).To(Succeed())
+
+		By("keeping the v0.5 client while no admin can create the new one")
+		sp := reconcilePlatform(r, "ext-move")
+		c := expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionTrue,
+			lasuitev1alpha1.ReasonReconciled)
+		Expect(c.Message).To(ContainSubstring("still on the client lsn-operator of the operator v0.5"))
+		Expect(fake.ClientByClientID(keycloak.MasterRealm, "lsn-operator-ext-move")).To(BeNil())
+
+		By("moving to its own client once the admin is there, then deleting the old one")
+		createSecret(ns, "kc-admin", map[string]string{"username": "admin", "password": "admin-password"})
+		sp = reconcilePlatform(r, "ext-move")
+		c = expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionTrue,
+			lasuitev1alpha1.ReasonReconciled)
+		Expect(c.Message).To(Equal("external Keycloak https://sso-move.example.com: the lsn-operator client works"))
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(creds), creds)).To(Succeed())
+		Expect(string(creds.Data["clientId"])).To(Equal("lsn-operator-ext-move"))
+		Expect(string(creds.Data["clientSecret"])).NotTo(Equal("old"))
+		own := fake.ClientByClientID(keycloak.MasterRealm, "lsn-operator-ext-move")
+		Expect(own).NotTo(BeNil())
+		Expect(own.Owner()).To(Equal("ext-move"))
+		Expect(own.Secret).To(Equal(string(creds.Data["clientSecret"])))
+		Expect(fake.RealmRoles(keycloak.MasterRealm, "user-"+own.ID)).To(ContainElement("create-realm"))
+		Expect(fake.ClientRoles(keycloak.MasterRealm, "user-"+own.ID)).To(ContainElements("docs-realm/manage-realm",
+			"docs-realm/view-realm"), "the admin roles of the realms that the old client created")
+		Expect(fake.ClientByClientID(keycloak.MasterRealm, "lsn-operator")).To(BeNil())
 	})
 
 	It("connects the Suites to a connection-only Keycloak with their own clients", func() {

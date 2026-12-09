@@ -195,6 +195,22 @@ func (f *Fake) UpdateClient(_ context.Context, realm string, c OIDCClient) error
 	return nil
 }
 
+func (f *Fake) DeleteClient(_ context.Context, realm, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	op := "delete client " + id + " in realm " + realm
+	r, err := f.realm(op, realm)
+	if err != nil {
+		return err
+	}
+	if _, ok := r.clients[id]; !ok {
+		return &Error{Op: op, Status: http.StatusNotFound, Message: clientNotFound}
+	}
+	delete(r.clients, id)
+	delete(r.users, id)
+	return nil
+}
+
 func (f *Fake) ClientSecret(_ context.Context, realm, id string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -318,6 +334,21 @@ func (f *Fake) AddClientRoles(_ context.Context, realm, userID, rolesClientID st
 		}
 	}
 	return nil
+}
+
+func (f *Fake) RoleMappings(_ context.Context, realm, userID string) ([]string, map[string][]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r, err := f.realm("read the role mappings of user "+userID+" in realm "+realm, realm)
+	if err != nil {
+		return nil, nil, err
+	}
+	clientRoles := map[string][]string{}
+	for _, x := range r.clientRoles[userID] {
+		c, role, _ := strings.Cut(x, "/")
+		clientRoles[c] = append(clientRoles[c], role)
+	}
+	return slices.Clone(r.userRoles[userID]), clientRoles, nil
 }
 
 // ClientRoles returns the client roles granted to a user, as "<clientId>/<role>".

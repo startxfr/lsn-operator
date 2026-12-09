@@ -119,7 +119,7 @@ var _ = Describe("Suite realm", func() {
 
 		realm, err := fake.GetRealm(ctx, "default-rlm-new")
 		Expect(err).NotTo(HaveOccurred())
-		Expect(identity.RealmDrift(*realm, identity.DesiredRealm("default-rlm-new"))).To(BeEmpty())
+		Expect(identity.RealmDrift(*realm, identity.DesiredRealm("default-rlm-new", "default/rlm-new"))).To(BeEmpty())
 		profile, _ := fake.UserProfile(ctx, "default-rlm-new")
 		Expect(jsonContains(profile, []byte(identity.UserProfile))).To(BeTrue())
 		steps, err := fake.Executions(ctx, "default-rlm-new", identity.FirstBrokerLogin)
@@ -242,6 +242,79 @@ var _ = Describe("Suite realm", func() {
 		Expect(meta.IsStatusConditionTrue(s.Status.Conditions, lasuitev1alpha1.ConditionAvailable)).To(BeFalse())
 		realm, _ := fake.GetRealm(ctx, "default-rlm-foreign")
 		Expect(realm.Managed()).To(BeFalse(), "left alone")
+	})
+
+	It("leaves the realm of another Suite alone, and only its owner deletes it", func() {
+		key, fake, r := setup("rlm-own", true)
+		named := func(key client.ObjectKey, realm string, policy lasuitev1alpha1.DeletionPolicy) {
+			GinkgoHelper()
+			s := &lasuitev1alpha1.Suite{}
+			Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+			s.Spec.Identity.Realm, s.Spec.DeletionPolicy = realm, policy
+			Expect(k8sClient.Update(ctx, s)).To(Succeed())
+		}
+		named(key, "shared", lasuitev1alpha1.DeletionPolicyRetain)
+		s, _ := reconcileSuite(r, key)
+		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled)
+		realm, err := fake.GetRealm(ctx, "shared")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(realm.Owner()).To(Equal("default/rlm-own"))
+		Expect(fake.ClientByClientID("shared", "docs").Owner()).To(Equal("default/rlm-own"))
+
+		second := newSuite("rlm-own-2")
+		second.Spec.PlatformRef.Name = "rlm-own"
+		Expect(k8sClient.Create(ctx, second)).To(Succeed())
+		key2 := client.ObjectKeyFromObject(second)
+		named(key2, "shared", lasuitev1alpha1.DeletionPolicyDelete)
+		s2, _ := reconcileSuite(r, key2)
+		c := expectCondition(s2.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionFalse,
+			lasuitev1alpha1.ReasonRealmConflict)
+		Expect(c.Message).To(ContainSubstring("realm shared belongs to the Suite default/rlm-own"))
+		after, _ := fake.GetRealm(ctx, "shared")
+		Expect(after.Owner()).To(Equal("default/rlm-own"), "left as it was")
+
+		By("deleting the second Suite, whose deletionPolicy Delete does not reach the realm of the first")
+		Expect(k8sClient.Delete(ctx, s2)).To(Succeed())
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key2})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key2, s2))).To(BeTrue(), "the finalizer is removed")
+		Expect(fake.HasRealm("shared")).To(BeTrue())
+	})
+
+	It("takes a realm of the operator v0.5 that no other Suite uses, with its clients", func() {
+		key, fake, r := setup("rlm-v05", true)
+		legacy := map[string]string{keycloak.ManagedAttribute: keycloak.LegacyOwner}
+		Expect(fake.CreateRealm(ctx, keycloak.Realm{Name: "default-rlm-v05", Enabled: true, Attributes: legacy})).To(Succeed())
+		_, err := fake.CreateClient(ctx, "default-rlm-v05", keycloak.OIDCClient{ClientID: "docs", Attributes: legacy})
+		Expect(err).NotTo(HaveOccurred())
+		s, _ := reconcileSuite(r, key)
+		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled)
+		realm, _ := fake.GetRealm(ctx, "default-rlm-v05")
+		Expect(realm.Owner()).To(Equal("default/rlm-v05"))
+		Expect(fake.ClientByClientID("default-rlm-v05", "docs").Owner()).To(Equal("default/rlm-v05"))
+	})
+
+	It("does not take a realm of the operator v0.5 that two Suites use", func() {
+		key, fake, r := setup("rlm-v05a", true)
+		legacy := map[string]string{keycloak.ManagedAttribute: keycloak.LegacyOwner}
+		Expect(fake.CreateRealm(ctx, keycloak.Realm{Name: "both", Enabled: true, Attributes: legacy})).To(Succeed())
+		other := newSuite("rlm-v05b")
+		other.Spec.PlatformRef.Name = "rlm-v05a"
+		other.Spec.Identity.Realm = "both"
+		Expect(k8sClient.Create(ctx, other)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, other) })
+		s := &lasuitev1alpha1.Suite{}
+		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+		s.Spec.Identity.Realm = "both"
+		Expect(k8sClient.Update(ctx, s)).To(Succeed())
+		for _, k := range []client.ObjectKey{key, client.ObjectKeyFromObject(other)} {
+			got, _ := reconcileSuite(r, k)
+			c := expectCondition(got.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionFalse,
+				lasuitev1alpha1.ReasonRealmConflict)
+			Expect(c.Message).To(ContainSubstring("none takes it"))
+		}
+		realm, _ := fake.GetRealm(ctx, "both")
+		Expect(realm.Owner()).To(Equal(keycloak.LegacyOwner))
 	})
 
 	It("keeps the realm with deletionPolicy Retain and deletes it with Delete", func() {

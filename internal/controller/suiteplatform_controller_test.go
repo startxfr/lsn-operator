@@ -225,7 +225,7 @@ var _ = Describe("SuitePlatform controller", func() {
 		own := &corev1.Secret{}
 		ownKey := client.ObjectKey{Namespace: ns, Name: "ctl-sp-kc-keycloak-operator-client"}
 		Expect(k8sClient.Get(ctx, ownKey, own)).To(Succeed())
-		Expect(string(own.Data["clientId"])).To(Equal("lsn-operator"))
+		Expect(string(own.Data["clientId"])).To(Equal("lsn-operator-ctl-sp-kc"))
 		Expect(own.Data["clientSecret"]).NotTo(BeEmpty())
 		Expect(own.OwnerReferences).To(HaveLen(1))
 
@@ -238,7 +238,7 @@ var _ = Describe("SuitePlatform controller", func() {
 			lasuitev1alpha1.ReasonReconciled)
 		Expect(c.Message).To(Equal("Keycloak ctl-sp-kc-keycloak is ready; the lsn-operator client works"))
 		Expect(logins).To(ContainElement(keycloak.AdminPassword{Username: "temp-admin", Password: "initial"}))
-		created := fake.ClientByClientID(keycloak.MasterRealm, "lsn-operator")
+		created := fake.ClientByClientID(keycloak.MasterRealm, "lsn-operator-ctl-sp-kc")
 		Expect(created).NotTo(BeNil())
 		Expect(created.Secret).To(Equal(string(own.Data["clientSecret"])))
 		Expect(k8sClient.Get(ctx, ownKey, own)).To(Succeed())
@@ -248,7 +248,7 @@ var _ = Describe("SuitePlatform controller", func() {
 		logins = nil
 		Expect(reconcileOnce()).To(Equal(keycloakRecheck))
 		Expect(logins).To(Equal([]keycloak.Credentials{keycloak.ClientCredentials{
-			ClientID: "lsn-operator", Secret: string(own.Data["clientSecret"])}}))
+			ClientID: "lsn-operator-ctl-sp-kc", Secret: string(own.Data["clientSecret"])}}))
 
 		// Without CloudNativePG the database cannot be managed.
 		r.Providers = platform.StaticProviders{}

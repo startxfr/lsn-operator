@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -282,5 +283,21 @@ func TestClientCalls(t *testing.T) {
 	}
 	if b := rec.bodies["POST /admin/realms/acme/users/user-1/role-mappings/clients/u2"]; !strings.Contains(b, `"name":"view-users"`) {
 		t.Errorf("role body %q; requests %v", b, rec.requests)
+	}
+	if list[0].Owner() != LegacyOwner || list[1].Owner() != "" || list[1].Managed() {
+		t.Errorf("owners %q and %q", list[0].Owner(), list[1].Owner())
+	}
+	rec.answers["GET /admin/realms/master/users/sa-1/role-mappings"] = `{"realmMappings":[{"name":"create-realm"}],` +
+		`"clientMappings":{"docs-realm":{"id":"c9","client":"docs-realm","mappings":[{"name":"manage-realm"},{"name":"view-realm"}]}}}`
+	realmRoles, clientRoles, err := a.RoleMappings(ctx, MasterRealm, "sa-1")
+	if err != nil || !slices.Equal(realmRoles, []string{"create-realm"}) ||
+		!slices.Equal(clientRoles["docs-realm"], []string{"manage-realm", "view-realm"}) {
+		t.Errorf("RoleMappings: %v, %v, %v", realmRoles, clientRoles, err)
+	}
+	if err := a.DeleteClient(ctx, "acme", "u1"); err != nil {
+		t.Fatal(err)
+	}
+	if !contains(rec.requests, "DELETE /admin/realms/acme/clients/u1") {
+		t.Errorf("requests %v", rec.requests)
 	}
 }

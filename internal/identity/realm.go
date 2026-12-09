@@ -60,13 +60,16 @@ func AdminEndpoint(sp *lasuitev1alpha1.SuitePlatform) string {
 	return AdminURL(sp)
 }
 
-// DesiredRealm is the realm settings that the operator owns.
-func DesiredRealm(name string) keycloak.Realm {
+// Owner is the value of the ownership attribute of the realm and the clients of a Suite.
+func Owner(s *lasuitev1alpha1.Suite) string { return s.Namespace + "/" + s.Name }
+
+// DesiredRealm is the realm settings that the operator owns, tagged with their owner.
+func DesiredRealm(name, owner string) keycloak.Realm {
 	return keycloak.Realm{
 		Name: name, DisplayName: name, Enabled: true, SSLRequired: "external",
 		LoginWithEmailAllowed: true, AccessTokenLifespan: 300,
 		SSOSessionIdleTimeout: 28800, SSOSessionMaxLifespan: 43200,
-		Attributes: map[string]string{keycloak.ManagedAttribute: trueValue},
+		Attributes: map[string]string{keycloak.ManagedAttribute: owner},
 	}
 }
 

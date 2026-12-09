@@ -76,6 +76,23 @@ flows, URLs, redirect URIs, web origins and `siret` mapper are set back, and the
 service account gets its four `realm-management` roles and the `kc-admin-api` scope
 again. A client of the same name without the attribute is never adopted.
 
+Since `v0.6` the attribute names its owner, `<namespace>/<name>` of the Suite, so that two
+Suites never take a realm from each other. A realm or a client tagged by another Suite is
+left alone: the Suite reports `IdentityReady=False`, reason `RealmConflict`, naming the
+owner, and its `deletionPolicy: Delete` never removes that realm. The realms and clients
+of operator `v0.5`, tagged `true`, are taken by the Suite whose realm name matches, unless
+several Suites on the same Keycloak use that name: then none takes it, and each reports
+`RealmConflict` until each has its own `spec.identity.realm`.
+
+Each `SuitePlatform` has its own admin client in the `master` realm,
+`lsn-operator-<platform>`, tagged with the platform name, so that two platforms can use
+one Keycloak. A platform of operator `v0.5` used the client `lsn-operator`: it moves to its
+own client with the admin of the master realm (the initial admin of a managed Keycloak, or
+`adminSecretRef`), gives it the roles of the old one, including the admin roles of the
+realms that the old client created, and then deletes the old client, unless another
+`SuitePlatform` uses the same Keycloak. Without a working admin it keeps the old client,
+and its `IdentityReady` message says so.
+
 Everything else stays as you set it: themes, other realm settings and attributes, users,
 groups, your own flows and clients. A realm deleted in the console is created again on
 the next check. When the Suite is deleted, `deletionPolicy: Delete` deletes its realm, and
@@ -162,7 +179,8 @@ spec:
   storage given, and deletes it with the `SuitePlatform`. The `backup` field is accepted
   but not acted on before `v0.8`.
 - Creates the `Keycloak` resource and its route or ingress at `hostname`.
-- Bootstraps its `lsn-operator` admin client, then manages one realm per Suite (named
+- Bootstraps its admin client `lsn-operator-<platform>` in the `master` realm, then
+  manages one realm per Suite (named
   `<namespace>-<name>` unless `realm` is set), one client per enabled app, the mappers and,
   in public-sector mode, the ProConnect identity provider.
 - Writes each app's OIDC connection Secret in the Suite namespace, and repairs a client
@@ -354,7 +372,7 @@ Suites.
 
 - A Keycloak reachable from the cluster.
 - In the platform namespace: a Secret with the initial admin credentials, used once to
-  create the `lsn-operator` client; for a private CA, a Secret with `ca.crt`.
+  create the `lsn-operator-<platform>` client; for a private CA, a Secret with `ca.crt`.
 - In public-sector mode: a ProConnect client Secret in the Suite namespace.
 
 Sample: [`4-external-keycloak-admin-api.yaml`](../../config/samples/identity/4-external-keycloak-admin-api.yaml).
@@ -397,9 +415,10 @@ spec:
 
 **What the operator does**: with the admin of `adminSecretRef`, and the CA of
 `caSecretRef` when your Keycloak has a private certificate, it creates its confidential
-`lsn-operator` client in the `master` realm, then uses only that client to manage realms,
-clients, mappers and ProConnect as in case 1. It only changes objects that it created and
-tagged; it never touches users, groups or objects created by your administrators. The
+`lsn-operator-<platform>` client in the `master` realm, then uses only that client to
+manage realms, clients, mappers and ProConnect as in case 1. It only changes objects that
+it created and tagged; it never touches users, groups or objects created by your
+administrators. The
 SuitePlatform reports `IdentityReady=True` once its client works; the client Secrets of
 the apps hold the issuer `<url>/realms/<realm>`, which the pods reach by your URL.
 

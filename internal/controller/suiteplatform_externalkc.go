@@ -46,7 +46,7 @@ func (r *SuitePlatformReconciler) reconcileExternalKeycloak(ctx context.Context,
 		}
 		return 0, err
 	}
-	why, err = r.bootstrapOperatorClient(ctx, sp, bootstrapTarget{config: cfg,
+	why, note, err := r.bootstrapOperatorClient(ctx, sp, bootstrapTarget{config: cfg,
 		adminSecret: e.AdminSecretRef.Name, adminName: "admin of the external Keycloak", marker: "url:" + cfg.URL})
 	switch {
 	case err != nil:
@@ -56,7 +56,7 @@ func (r *SuitePlatformReconciler) reconcileExternalKeycloak(ctx context.Context,
 		return keycloakPoll, nil
 	}
 	setIdentity(sp, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled,
-		fmt.Sprintf("external Keycloak %s: the lsn-operator client works", e.URL))
+		fmt.Sprintf("external Keycloak %s: the lsn-operator client works%s", e.URL, withNote(note)))
 	return 0, nil
 }
 

@@ -34,7 +34,11 @@ type Realm struct {
 }
 
 // Managed tells whether the operator owns the realm.
-func (r *Realm) Managed() bool { return r.Attributes[ManagedAttribute] == "true" }
+func (r *Realm) Managed() bool { return r.Owner() != "" }
+
+// Owner is the value of the ownership attribute of r: "" when the operator does not own
+// it, LegacyOwner when the operator v0.5 created it.
+func (r *Realm) Owner() string { return r.Attributes[ManagedAttribute] }
 
 // Flow is an authentication flow.
 type Flow struct {

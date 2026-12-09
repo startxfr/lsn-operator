@@ -101,7 +101,7 @@ func (r *SuiteReconciler) realmAdmin(ctx context.Context, sp *lasuitev1alpha1.Su
 // settings, user profile and first broker login flow, and checked on every pass. Owned
 // settings changed in the console are set back; the profile and the flows are checked
 // when the realm is created and when the Suite changes. A realm that exists without the
-// ownership tag is never adopted. It sets IdentityReady and returns when to look again.
+// ownership tag, or with the tag of another Suite, is never adopted (ADR-0022). It sets IdentityReady and returns when to look again.
 func (r *SuiteReconciler) reconcileIdentity(ctx context.Context, s *lasuitev1alpha1.Suite,
 	sp *lasuitev1alpha1.SuitePlatform) (time.Duration, error) {
 	id := s.Spec.Identity
@@ -133,7 +133,8 @@ func (r *SuiteReconciler) reconcileIdentity(ctx context.Context, s *lasuitev1alp
 	}
 
 	name := identity.RealmName(s)
-	want := identity.DesiredRealm(name)
+	owner := identity.Owner(s)
+	want := identity.DesiredRealm(name, owner)
 	prev := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady)
 	deep := prev == nil || prev.Status != metav1.ConditionTrue || prev.ObservedGeneration != s.Generation
 	got, err := admin.GetRealm(ctx, name)
@@ -151,6 +152,13 @@ func (r *SuiteReconciler) reconcileIdentity(ctx context.Context, s *lasuitev1alp
 	case err != nil:
 		return r.realmProblem(s, "cannot read realm "+name, err)
 	default:
+		if why, err := r.realmOwnedBy(ctx, s, sp, name, got.Owner()); err != nil || why != "" {
+			if why != "" {
+				setSuiteIdentity(s, metav1.ConditionFalse, lasuitev1alpha1.ReasonRealmConflict, why)
+				return identityRecheck, nil
+			}
+			return 0, err
+		}
 		if drift := identity.RealmDrift(*got, want); len(drift) > 0 {
 			logf.FromContext(ctx).Info("setting back realm settings changed outside the operator", "realm", name,
 				"settings", strings.Join(drift, ", "))
@@ -198,9 +206,11 @@ type desiredClient struct {
 func desiredClients(s *lasuitev1alpha1.Suite) []desiredClient {
 	siret := identity.SiretMapper()
 	var out []desiredClient
+	owner := identity.Owner(s)
 	add := func(app, name string, enabled bool) {
 		if enabled {
-			out = append(out, desiredClient{app: app, client: identity.AppClient(app, name, appHostname(s, app)), mapper: &siret})
+			out = append(out, desiredClient{app: app, client: identity.AppClient(app, name, appHostname(s, app), owner),
+				mapper: &siret})
 		}
 	}
 	apps := s.Spec.Apps
@@ -208,7 +218,7 @@ func desiredClients(s *lasuitev1alpha1.Suite) []desiredClient {
 	add(release.AppDrive, "Drive", apps.Drive != nil && apps.Drive.Enabled)
 	add(release.AppMessages, "Messages", apps.Messages != nil && apps.Messages.Enabled)
 	if apps.Messages != nil && apps.Messages.Enabled {
-		out = append(out, desiredClient{app: release.AppMessages, client: identity.IdentitySyncClient(), serviceAccount: true})
+		out = append(out, desiredClient{app: release.AppMessages, client: identity.IdentitySyncClient(owner), serviceAccount: true})
 	}
 	return out
 }
@@ -217,8 +227,9 @@ func desiredClients(s *lasuitev1alpha1.Suite) []desiredClient {
 // Every pass lists the clients once: a client deleted in the console is created again,
 // with a new secret written to its Secret. Owned fields are compared, and the Secrets
 // read back from Keycloak, when the Suite changes or a Secret is missing. A client that
-// exists without the ownership tag is never adopted. It returns a reason and a message
-// when the clients cannot be reconciled.
+// exists without the ownership tag, or with the tag of another Suite, is never adopted; a
+// client of the operator v0.5 in the Suite's realm is tagged with the Suite. It returns a
+// reason and a message when the clients cannot be reconciled.
 func (r *SuiteReconciler) syncClients(ctx context.Context, admin keycloak.Admin, s *lasuitev1alpha1.Suite,
 	sp *lasuitev1alpha1.SuitePlatform, realm string, deep bool) (string, string, error) {
 	list, err := admin.ListClients(ctx, realm)
@@ -244,7 +255,11 @@ func (r *SuiteReconciler) syncClients(ctx context.Context, admin keycloak.Admin,
 		case !got.Managed():
 			return lasuitev1alpha1.ReasonRealmConflict, fmt.Sprintf("client %s of realm %s was not created by the "+
 				"operator, which never adopts a client: remove it in the Keycloak console", want.ClientID, realm), nil
-		case deep && len(identity.ClientDrift(got, want)) > 0:
+		case got.Owner() != identity.Owner(s) && got.Owner() != keycloak.LegacyOwner:
+			return lasuitev1alpha1.ReasonRealmConflict, fmt.Sprintf("client %s of realm %s belongs to the Suite %s, "+
+				"which the operator leaves alone", want.ClientID, realm, got.Owner()), nil
+		case got.Owner() == keycloak.LegacyOwner, deep && len(identity.ClientDrift(got, want)) > 0:
+			// A client of the operator v0.5 is in a realm of this Suite: it becomes the Suite's.
 			want.ID = got.ID
 			if err := admin.UpdateClient(ctx, realm, want); err != nil {
 				return "", "", err
@@ -358,6 +373,63 @@ func mergedAttributes(got, want map[string]string) map[string]string {
 	}
 	maps.Copy(out, want)
 	return out
+}
+
+// realmOwnedBy tells why the realm of a Suite, tagged with owner, is not the Suite's.
+// A realm tagged by the operator v0.5, which did not name its Suite, is the Suite's when
+// no other Suite on the same Keycloak uses a realm of that name; the next update writes
+// the Suite as its owner. When several do, none takes it.
+func (r *SuiteReconciler) realmOwnedBy(ctx context.Context, s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform,
+	realm, owner string) (string, error) {
+	switch owner {
+	case identity.Owner(s):
+		return "", nil
+	case keycloak.LegacyOwner:
+		others, err := r.realmClaimants(ctx, s, sp, realm)
+		if err != nil || len(others) == 0 {
+			return "", err
+		}
+		return fmt.Sprintf("realm %s was created by the operator v0.5 without the name of its Suite, and the Suites %s "+
+			"use it too: none takes it; give each Suite its own spec.identity.realm",
+			realm, strings.Join(others, ", ")), nil
+	default:
+		return fmt.Sprintf("realm %s belongs to the Suite %s, which the operator leaves alone: set "+
+			"spec.identity.realm to another name", realm, owner), nil
+	}
+}
+
+// realmClaimants lists the other Suites, as namespace/name, that get a realm of this name
+// from the same Keycloak as s.
+func (r *SuiteReconciler) realmClaimants(ctx context.Context, s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform,
+	realm string) ([]string, error) {
+	suites := &lasuitev1alpha1.SuiteList{}
+	if err := r.List(ctx, suites); err != nil {
+		return nil, err
+	}
+	platforms := map[string]*lasuitev1alpha1.SuitePlatform{sp.Name: sp}
+	var out []string
+	for i := range suites.Items {
+		x := &suites.Items[i]
+		if x.UID == s.UID || !x.DeletionTimestamp.IsZero() || identity.RealmName(x) != realm {
+			continue
+		}
+		p, ok := platforms[x.Spec.PlatformRef.Name]
+		if !ok {
+			p = &lasuitev1alpha1.SuitePlatform{}
+			if err := r.Get(ctx, client.ObjectKey{Name: x.Spec.PlatformRef.Name}, p); err != nil {
+				if apierrors.IsNotFound(err) {
+					continue
+				}
+				return nil, err
+			}
+			platforms[p.Name] = p
+		}
+		if identity.UsesManagedIdentity(x, p) && identity.AdminEndpoint(p) == identity.AdminEndpoint(sp) {
+			out = append(out, identity.Owner(x))
+		}
+	}
+	slices.Sort(out)
+	return out, nil
 }
 
 // realmProblem reports a failed Admin API call in IdentityReady, to look at again later
@@ -528,8 +600,9 @@ func jsonSubset(got, want any) bool {
 	}
 }
 
-// deleteRealm deletes the realm of a Suite with deletionPolicy Delete, when it carries
-// the ownership tag. A missing platform, Keycloak or realm leaves nothing to delete.
+// deleteRealm deletes the realm of a Suite with deletionPolicy Delete, when the Suite owns
+// it: tagged with the Suite, or tagged by the operator v0.5 and used by no other Suite. A
+// missing platform, Keycloak or realm leaves nothing to delete.
 func (r *SuiteReconciler) deleteRealm(ctx context.Context, s *lasuitev1alpha1.Suite) error {
 	sp := &lasuitev1alpha1.SuitePlatform{}
 	if err := r.Get(ctx, client.ObjectKey{Name: s.Spec.PlatformRef.Name}, sp); err != nil {
@@ -549,7 +622,12 @@ func (r *SuiteReconciler) deleteRealm(ctx context.Context, s *lasuitev1alpha1.Su
 		return nil
 	case err != nil:
 		return err
-	case !got.Managed():
+	case got.Owner() == keycloak.LegacyOwner:
+		others, err := r.realmClaimants(ctx, s, sp, name)
+		if err != nil || len(others) > 0 {
+			return err
+		}
+	case got.Owner() != identity.Owner(s):
 		return nil
 	}
 	logf.FromContext(ctx).Info("deleting the realm of the Suite", "realm", name)

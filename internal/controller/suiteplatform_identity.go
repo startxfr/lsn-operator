@@ -208,7 +208,7 @@ func (r *SuitePlatformReconciler) reconcileKeycloak(ctx context.Context, sp *las
 		setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady, msg)
 		return keycloakPoll, nil
 	}
-	why, err := r.bootstrapOperatorClient(ctx, sp, managedTarget(sp, observed))
+	why, note, err := r.bootstrapOperatorClient(ctx, sp, managedTarget(sp, observed))
 	switch {
 	case err != nil:
 		return 0, err
@@ -217,7 +217,7 @@ func (r *SuitePlatformReconciler) reconcileKeycloak(ctx context.Context, sp *las
 		return keycloakPoll, nil
 	}
 	setIdentity(sp, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled,
-		msg+"; the lsn-operator client works")
+		msg+"; the lsn-operator client works"+withNote(note))
 	return keycloakRecheck, nil
 }
 

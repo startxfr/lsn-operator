@@ -28,9 +28,15 @@ import (
 // MasterRealm is the realm of the operator's own client.
 const MasterRealm = "master"
 
-// ManagedAttribute tags the objects that the operator owns: it reconciles only objects
-// that carry it with the value "true", and never touches the others.
+// ManagedAttribute tags the objects that the operator owns, with the name of their owner:
+// "<namespace>/<name>" of a Suite for a realm and its clients, the name of a SuitePlatform
+// for its client of the master realm. The operator reconciles only the objects of their
+// owner, and never touches an object without the attribute.
 const ManagedAttribute = "lasuite.startx.fr/managed"
+
+// LegacyOwner is the value of ManagedAttribute written by the operator v0.5: the operator
+// owns the object, but the value does not say for whom.
+const LegacyOwner = "true"
 
 // AdminScope is the client scope that a client of the master realm needs as a default
 // scope to call the Admin API: without it Keycloak 26 answers 401 to every call.
@@ -74,8 +80,12 @@ type ProtocolMapper struct {
 	Config   map[string]string
 }
 
-// Managed tells whether the operator owns c.
-func (c *OIDCClient) Managed() bool { return c.Attributes[ManagedAttribute] == "true" }
+// Managed tells whether the operator owns c, for any owner.
+func (c *OIDCClient) Managed() bool { return c.Owner() != "" }
+
+// Owner is the value of the ownership attribute of c: "" when the operator does not own
+// it, LegacyOwner when the operator v0.5 created it.
+func (c *OIDCClient) Owner() string { return c.Attributes[ManagedAttribute] }
 
 // Admin is what the reconcilers call. Every method returns an error that matches
 // ErrUnauthorized, ErrForbidden, ErrNotFound or ErrConflict with errors.Is when Keycloak
@@ -91,6 +101,8 @@ type Admin interface {
 	CreateClient(ctx context.Context, realm string, c OIDCClient) (string, error)
 	// UpdateClient replaces the client c.ID of realm with c.
 	UpdateClient(ctx context.Context, realm string, c OIDCClient) error
+	// DeleteClient deletes the client id of realm.
+	DeleteClient(ctx context.Context, realm, id string) error
 	// ClientSecret returns the secret of the confidential client id.
 	ClientSecret(ctx context.Context, realm, id string) (string, error)
 	// ServiceAccountUserID returns the user of the service account of the client id.
@@ -107,6 +119,9 @@ type Admin interface {
 	// AddClientRoles grants roles of the client rolesClientID (a clientId, such as
 	// realm-management) to a user; granting a role twice is not an error.
 	AddClientRoles(ctx context.Context, realm, userID, rolesClientID string, roles ...string) error
+	// RoleMappings returns the realm roles and the client roles, by clientId, granted to
+	// a user directly.
+	RoleMappings(ctx context.Context, realm, userID string) (realmRoles []string, clientRoles map[string][]string, err error)
 }
 
 // Credentials log in to the master realm.
@@ -258,6 +273,12 @@ func (c *client) UpdateClient(ctx context.Context, realm string, oc OIDCClient) 
 	})
 }
 
+func (c *client) DeleteClient(ctx context.Context, realm, id string) error {
+	return c.call(ctx, "delete client "+id+" in realm "+realm, func(token string) error {
+		return c.gc.DeleteClient(ctx, token, realm, id)
+	})
+}
+
 func (c *client) ClientSecret(ctx context.Context, realm, id string) (string, error) {
 	var secret string
 	err := c.call(ctx, "read the secret of client "+id+" in realm "+realm, func(token string) error {
@@ -392,6 +413,27 @@ func (c *client) AddClientMapper(ctx context.Context, realm, id string, m Protoc
 			Name: new(m.Name), Protocol: new(m.Protocol), ProtocolMapper: new(m.Mapper), Config: m.Config})
 		return err
 	})
+}
+
+func (c *client) RoleMappings(ctx context.Context, realm, userID string) ([]string, map[string][]string, error) {
+	var realmRoles []string
+	clientRoles := map[string][]string{}
+	err := c.call(ctx, "read the role mappings of user "+userID+" in realm "+realm, func(token string) error {
+		m, err := c.gc.GetRoleMappingByUserID(ctx, token, realm, userID)
+		if err != nil || m == nil {
+			return err
+		}
+		for _, r := range m.RealmMappings {
+			realmRoles = append(realmRoles, gocloak.PString(r.Name))
+		}
+		for _, cm := range m.ClientMappings {
+			for _, r := range cm.Mappings {
+				clientRoles[cm.Client] = append(clientRoles[cm.Client], gocloak.PString(r.Name))
+			}
+		}
+		return nil
+	})
+	return realmRoles, clientRoles, err
 }
 
 func (c *client) AddClientRoles(ctx context.Context, realm, userID, rolesClientID string, roles ...string) error {

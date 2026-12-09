@@ -51,8 +51,13 @@ func OperatorClientSecretName(platform string) string {
 	return KeycloakName(platform) + "-operator-client"
 }
 
-// OperatorClientID is the client of the operator in the master realm.
-const OperatorClientID = "lsn-operator"
+// OperatorClientID is the client of the operator in the master realm for a platform: one
+// per SuitePlatform, so that two platforms on one Keycloak never share it.
+func OperatorClientID(platform string) string { return LegacyOperatorClientID + "-" + platform }
+
+// LegacyOperatorClientID is the client of the operator in the master realm up to v0.5,
+// shared by every platform; a platform moves from it to its own OperatorClientID.
+const LegacyOperatorClientID = "lsn-operator"
 
 // AdminURL is the in-cluster URL of a managed Keycloak for the Admin API: its Service,
 // over HTTP inside the platform namespace's network.
