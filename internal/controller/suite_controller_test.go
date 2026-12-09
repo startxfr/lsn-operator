@@ -13,6 +13,7 @@ import (
 	. "github.com/onsi/gomega"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -146,6 +147,28 @@ var _ = Describe("Suite controller", func() {
 		// The Suite is Degraded as long as a provider of its infrastructure is missing.
 		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionDegraded, metav1.ConditionTrue, lasuitev1alpha1.ReasonProviderMissing)
 		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionAvailable, metav1.ConditionFalse, lasuitev1alpha1.ReasonProviderMissing)
+	})
+
+	It("adds its finalizer without changing the spec", func() {
+		// Created as a user would, without apps: a typed update would write apps: {} back.
+		u := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "lasuite.startx.fr/v1alpha1", "kind": "Suite",
+			"metadata": map[string]any{"name": "ctl-noapps", "namespace": testNamespace},
+			"spec": map[string]any{"platformRef": map[string]any{"name": "ctl-missing"},
+				"version": testVersion, "domain": "acme.example.com"},
+		}}
+		Expect(k8sClient.Create(ctx, u)).To(Succeed())
+		DeferCleanup(func() {
+			s := &lasuitev1alpha1.Suite{}
+			if k8sClient.Get(ctx, client.ObjectKeyFromObject(u), s) == nil {
+				Expect(k8sClient.Delete(ctx, s)).To(Succeed())
+				_, _ = suiteReconciler(allProviders).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(s)})
+			}
+		})
+		s := reconcileSuite("ctl-noapps")
+		Expect(controllerutil.ContainsFinalizer(s, lasuitev1alpha1.Finalizer)).To(BeTrue())
+		Expect(s.Generation).To(Equal(int64(1)))
+		Expect(s.Status.ObservedGeneration).To(Equal(int64(1)))
 	})
 
 	It("removes its finalizer on deletion", func() {

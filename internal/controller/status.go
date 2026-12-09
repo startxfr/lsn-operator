@@ -8,6 +8,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -19,6 +20,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -124,4 +126,21 @@ func watchProviders(b *builder.TypedBuilder[reconcile.Request], c client.Client,
 		builder.WithPredicates(predicate.NewPredicateFuncs(func(obj client.Object) bool {
 			return slices.Contains(names, obj.GetName())
 		})))
+}
+
+// patchFinalizer adds or removes the finalizer of the operator with a patch of the
+// metadata only. An update would send the whole object as the Go type writes it, and an
+// optional object field that the user left out, such as a Suite's apps, would come back
+// as {}: a spec change that bumps the generation.
+func patchFinalizer(ctx context.Context, c client.Client, obj client.Object, add bool) error {
+	orig, ok := obj.DeepCopyObject().(client.Object)
+	if !ok {
+		return fmt.Errorf("%T is not a client.Object", obj)
+	}
+	if add {
+		controllerutil.AddFinalizer(obj, lasuitev1alpha1.Finalizer)
+	} else {
+		controllerutil.RemoveFinalizer(obj, lasuitev1alpha1.Finalizer)
+	}
+	return c.Patch(ctx, obj, client.MergeFromWithOptions(orig, client.MergeFromWithOptimisticLock{}))
 }

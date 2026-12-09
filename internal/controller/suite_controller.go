@@ -78,12 +78,11 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 			}
 			logf.FromContext(ctx).Info("kept the infrastructure of the Suite", "deletionPolicy", s.Spec.DeletionPolicy)
 		}
-		controllerutil.RemoveFinalizer(s, lasuitev1alpha1.Finalizer)
-		return ctrl.Result{}, r.Update(ctx, s)
+		return ctrl.Result{}, patchFinalizer(ctx, r.Client, s, false)
 	}
 
-	if controllerutil.AddFinalizer(s, lasuitev1alpha1.Finalizer) {
-		if err := r.Update(ctx, s); err != nil {
+	if !controllerutil.ContainsFinalizer(s, lasuitev1alpha1.Finalizer) {
+		if err := patchFinalizer(ctx, r.Client, s, true); err != nil {
 			return ctrl.Result{}, err
 		}
 	}

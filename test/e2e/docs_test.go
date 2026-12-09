@@ -202,7 +202,8 @@ var _ = Describe("A Suite with Docs on kind", Ordered, func() {
 		query := "select count(*) filter (where not s.ssl), count(*) from pg_stat_ssl s " +
 			"join pg_stat_activity a using (pid) where a.usename = 'docs'"
 		Eventually(func() (string, error) {
-			out, err := kubectl(ns("exec", pod, "-c", "postgres", "--", "psql", "-tAc", query)...)
+			// -n before "--": what follows goes to psql.
+			out, err := kubectl("exec", "-n", docsNamespace, pod, "-c", "postgres", "--", "psql", "-tAc", query)
 			return strings.TrimSpace(out), err
 		}).WithTimeout(2*time.Minute).WithPolling(interval).Should(MatchRegexp(`^0\|[1-9][0-9]*$`),
 			"connections of docs without TLS | all connections of docs")

@@ -72,8 +72,8 @@ func (r *SuitePlatformReconciler) reconcile(ctx context.Context, req ctrl.Reques
 		return r.reconcileDelete(ctx, sp)
 	}
 
-	if controllerutil.AddFinalizer(sp, lasuitev1alpha1.Finalizer) {
-		if err := r.Update(ctx, sp); err != nil {
+	if !controllerutil.ContainsFinalizer(sp, lasuitev1alpha1.Finalizer) {
+		if err := patchFinalizer(ctx, r.Client, sp, true); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -160,8 +160,7 @@ func (r *SuitePlatformReconciler) reconcileDelete(ctx context.Context, sp *lasui
 			"deletion waits for the Suites that reference this platform: "+strings.Join(suites, ", "))
 		return ctrl.Result{}, r.updateStatus(ctx, sp, nil)
 	}
-	controllerutil.RemoveFinalizer(sp, lasuitev1alpha1.Finalizer)
-	return ctrl.Result{}, r.Update(ctx, sp)
+	return ctrl.Result{}, patchFinalizer(ctx, r.Client, sp, false)
 }
 
 // updateStatus writes the status and returns reconcileErr, or the update error.
