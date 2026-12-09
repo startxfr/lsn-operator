@@ -135,12 +135,22 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
     pod-template annotation through the resource's pod template, if the Keycloak
     resource supports it, or the deletion of its pod (review of df81157, lsn-main
     2026-12-09). WP-0003 has the same gap for the Docs `<docs>-database-ca` ConfigMap.
-- [ ] T8: Bootstrap the `lsn-operator` client from the initial admin Secret through the Admin
+- [x] T8: Bootstrap the `lsn-operator` client from the initial admin Secret through the Admin
       API (RHBK writes `keycloak-initial-admin` itself; a `KeycloakRealmImport` cannot
       import into `master`, checked on the SNO on 2026-12-08): service account,
       `create-realm`, and `kc-admin-api` as a default client scope, without which every
       Admin call returns 401; rotate its secret.
-      Needs T5 and T6.
+      Done once the `Keycloak` resource is ready, through its Service
+      (`http://<platform>-keycloak-service.<namespace>.svc:8080`): the operator generates
+      the client secret in its Secret `<platform>-keycloak-operator-client` (read without
+      cache; deleting it rotates the secret), logs in with `<platform>-keycloak-initial-admin`,
+      creates or realigns the confidential client `lsn-operator` tagged
+      `lasuite.startx.fr/managed`, grants `create-realm` to its service account, adds
+      `kc-admin-api` as a default scope, checks that the client logs in, and records the
+      UID of the `Keycloak` resource in the Secret. Later reconciles only log in with the
+      client; the initial admin is used again only when Keycloak refuses it, or for a new
+      `Keycloak`. A client `lsn-operator` that the operator did not create is left alone and
+      reported. `IdentityReady=True` once the client works.
 - [ ] T9: Realm reconciler, from lsn-startx-context
       `environments/openshift/identity-test/realm/realm-template.yaml.tpl`: realms created
       only through the Admin API by `lsn-operator` (others answer 403; adoption not

@@ -25,6 +25,7 @@ import (
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	"github.com/startxfr/lsn-operator/internal/infra"
+	"github.com/startxfr/lsn-operator/internal/keycloak"
 	"github.com/startxfr/lsn-operator/internal/platform"
 )
 
@@ -197,13 +198,49 @@ var _ = Describe("SuitePlatform controller", func() {
 		Expect(k8sClient.Get(ctx, kcKey, ing)).To(Succeed())
 		Expect(ing.Spec.Rules[0].Host).To(Equal("auth.apps.example.com"))
 
-		// The Keycloak operator reports it ready.
+		// The Keycloak operator reports it ready: the operator's client is bootstrapped with
+		// the initial admin, once the Keycloak operator has written it.
+		fake := keycloak.NewFake()
+		var logins []keycloak.Credentials
+		r.NewKeycloakAdmin = func(cfg keycloak.Config, creds keycloak.Credentials) (keycloak.Admin, error) {
+			Expect(cfg.URL).To(Equal("http://ctl-sp-kc-keycloak-service.lasuite-ctl-sp-kc.svc:8080"))
+			logins = append(logins, creds)
+			return fake, nil
+		}
 		Expect(unstructured.SetNestedSlice(kc.Object, []any{map[string]any{"type": "Ready", "status": "True"}},
 			"status", "conditions")).To(Succeed())
 		Expect(k8sClient.Status().Update(ctx, kc)).To(Succeed())
+		Expect(reconcileOnce()).To(BeNumerically(">", 0))
+		c = expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionFalse,
+			lasuitev1alpha1.ReasonComponentNotReady)
+		Expect(c.Message).To(HavePrefix("waiting for the initial admin of Keycloak (Secret ctl-sp-kc-keycloak-initial-admin)"))
+		own := &corev1.Secret{}
+		ownKey := client.ObjectKey{Namespace: ns, Name: "ctl-sp-kc-keycloak-operator-client"}
+		Expect(k8sClient.Get(ctx, ownKey, own)).To(Succeed())
+		Expect(string(own.Data["clientId"])).To(Equal("lsn-operator"))
+		Expect(own.Data["clientSecret"]).NotTo(BeEmpty())
+		Expect(own.OwnerReferences).To(HaveLen(1))
+
+		Expect(k8sClient.Create(ctx, &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "ctl-sp-kc-keycloak-initial-admin"},
+			Data:       map[string][]byte{"username": []byte("temp-admin"), "password": []byte("initial")},
+		})).To(Succeed())
 		Expect(reconcileOnce()).To(BeZero())
-		expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionTrue,
+		c = expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionTrue,
 			lasuitev1alpha1.ReasonReconciled)
+		Expect(c.Message).To(Equal("Keycloak ctl-sp-kc-keycloak is ready; the lsn-operator client works"))
+		Expect(logins).To(ContainElement(keycloak.AdminPassword{Username: "temp-admin", Password: "initial"}))
+		created := fake.ClientByClientID(keycloak.MasterRealm, "lsn-operator")
+		Expect(created).NotTo(BeNil())
+		Expect(created.Secret).To(Equal(string(own.Data["clientSecret"])))
+		Expect(k8sClient.Get(ctx, ownKey, own)).To(Succeed())
+		Expect(own.Annotations).To(HaveKeyWithValue("lasuite.startx.fr/bootstrapped-in", string(kc.GetUID())))
+
+		// Bootstrapped: later reconciles only log in with the operator's own client.
+		logins = nil
+		Expect(reconcileOnce()).To(BeZero())
+		Expect(logins).To(Equal([]keycloak.Credentials{keycloak.ClientCredentials{
+			ClientID: "lsn-operator", Secret: string(own.Data["clientSecret"])}}))
 
 		// Without CloudNativePG the database cannot be managed.
 		r.Providers = platform.StaticProviders{}

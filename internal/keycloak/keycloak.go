@@ -66,6 +66,9 @@ func (c *OIDCClient) Managed() bool { return c.Attributes[ManagedAttribute] == "
 // ErrUnauthorized, ErrForbidden, ErrNotFound or ErrConflict with errors.Is when Keycloak
 // answers 401, 403, 404 or 409.
 type Admin interface {
+	// Login obtains a token, which checks the credentials: ErrUnauthorized when Keycloak
+	// refuses them.
+	Login(ctx context.Context) error
 	// FindClient returns the client with clientID in realm, or ErrNotFound.
 	FindClient(ctx context.Context, realm, clientID string) (*OIDCClient, error)
 	// CreateClient creates c in realm and returns its id.
@@ -187,6 +190,11 @@ func (c *client) call(ctx context.Context, op string, f func(token string) error
 		}
 		return err
 	}
+}
+
+func (c *client) Login(ctx context.Context) error {
+	_, err := c.accessToken(ctx)
+	return err
 }
 
 func (c *client) FindClient(ctx context.Context, realm, clientID string) (*OIDCClient, error) {

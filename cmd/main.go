@@ -223,6 +223,7 @@ func main() {
 		Detector:  platform.DiscoveryDetector{Discovery: discoveryClient},
 		Providers: providers,
 		Identity:  providers,
+		APIReader: mgr.GetAPIReader(),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "SuitePlatform")
 		os.Exit(1)

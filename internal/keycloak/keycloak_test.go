@@ -241,6 +241,9 @@ func TestBootstrapCalls(t *testing.T) {
 	if !slices.Equal(k.grants, []string{"user-uuid-1:create-realm"}) || !slices.Equal(k.scopes, []string{"uuid-1:scope-2"}) {
 		t.Errorf("grants %v, default scopes %v", k.grants, k.scopes)
 	}
+	if err := a.Login(ctx); err != nil {
+		t.Fatal(err)
+	}
 	// One login for all the calls: the token is cached.
 	if k.logins != 1 {
 		t.Errorf("%d logins, want 1", k.logins)
@@ -369,6 +372,13 @@ func TestFake(t *testing.T) {
 	}
 	if got := f.DefaultScopes(MasterRealm, id); !slices.Equal(got, []string{AdminScope}) {
 		t.Errorf("scopes %v", got)
+	}
+	if err := f.Login(ctx); err != nil {
+		t.Fatal(err)
+	}
+	f.LoginErr = &Error{Op: "log in", Status: 401}
+	if err := f.Login(ctx); !errors.Is(err, ErrUnauthorized) {
+		t.Errorf("LoginErr: %v", err)
 	}
 	f.Err = ErrForbidden
 	if _, err := f.FindClient(ctx, MasterRealm, "lsn-operator"); !errors.Is(err, ErrForbidden) {

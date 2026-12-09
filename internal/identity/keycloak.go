@@ -41,6 +41,25 @@ const keycloakHTTPPort = 8080
 // Service <name>-service and the initial admin Secret <name>-initial-admin.
 func KeycloakName(platform string) string { return platform + "-keycloak" }
 
+// InitialAdminSecretName is the Secret where the Keycloak operator writes the initial
+// admin of the master realm, used only to bootstrap the operator's client.
+func InitialAdminSecretName(platform string) string { return KeycloakName(platform) + "-initial-admin" }
+
+// OperatorClientSecretName is the operator's Secret with the credentials of its own
+// client in the master realm.
+func OperatorClientSecretName(platform string) string {
+	return KeycloakName(platform) + "-operator-client"
+}
+
+// OperatorClientID is the client of the operator in the master realm.
+const OperatorClientID = "lsn-operator"
+
+// AdminURL is the in-cluster URL of a managed Keycloak for the Admin API: its Service,
+// over HTTP inside the platform namespace's network.
+func AdminURL(sp *lasuitev1alpha1.SuitePlatform) string {
+	return fmt.Sprintf("http://%s-service.%s.svc:%d", KeycloakName(sp.Name), sp.Spec.Namespace, keycloakHTTPPort)
+}
+
 // DatabaseClusterName is the CNPG cluster of the managed Keycloak database (WP-0004 T7).
 func DatabaseClusterName(platform string) string { return platform + "-keycloak-db" }
 

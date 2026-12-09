@@ -121,12 +121,21 @@ func (r *SuitePlatformReconciler) reconcileKeycloak(ctx context.Context, sp *las
 		return 0, err
 	}
 	ready, msg := identity.KeycloakReady(observed)
-	if ready {
-		setIdentity(sp, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled, msg)
-		return 0, nil
+	if !ready {
+		setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady, msg)
+		return keycloakPoll, nil
 	}
-	setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady, msg)
-	return keycloakPoll, nil
+	why, err := r.bootstrapOperatorClient(ctx, sp, observed)
+	switch {
+	case err != nil:
+		return 0, err
+	case why != "":
+		setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady, why)
+		return keycloakPoll, nil
+	}
+	setIdentity(sp, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled,
+		msg+"; the lsn-operator client works")
+	return 0, nil
 }
 
 // setIdentity sets the IdentityReady condition of a platform.

@@ -46,6 +46,11 @@ type SuitePlatformReconciler struct {
 	// Identity, when set, checks that a Keycloak operator can manage the Keycloak of a
 	// platform whose Keycloak is managed.
 	Identity platform.KeycloakChecker
+	// APIReader reads the Secrets that hold generated credentials without cache, so that
+	// they are never generated twice.
+	APIReader client.Reader
+	// NewKeycloakAdmin makes the Admin API clients; keycloak.New when nil.
+	NewKeycloakAdmin NewKeycloakAdmin
 }
 
 // +kubebuilder:rbac:groups=lasuite.startx.fr,resources=suiteplatforms,verbs=get;list;watch;create;update;patch;delete

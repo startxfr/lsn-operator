@@ -19,12 +19,15 @@ import (
 // usable: use NewFake. It knows the realms given to NewFake, with their realm roles and
 // client scopes; Err, when set, is returned by every call.
 type Fake struct {
-	mu      sync.Mutex
-	realms  map[string]*fakeRealm
-	nextID  int
-	Err     error
-	Calls   []string
-	secrets int
+	mu     sync.Mutex
+	realms map[string]*fakeRealm
+	nextID int
+	Err    error
+	Calls  []string
+	// LoginErr, when set, is returned by Login, such as ErrUnauthorized for refused
+	// credentials.
+	LoginErr error
+	secrets  int
 }
 
 type fakeRealm struct {
@@ -84,6 +87,30 @@ func (f *Fake) realm(op, name string) (*fakeRealm, error) {
 		return nil, &Error{Op: op, Status: http.StatusNotFound, Message: "Realm not found."}
 	}
 	return r, nil
+}
+
+func (f *Fake) Login(context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.Calls = append(f.Calls, "login")
+	if f.Err != nil {
+		return f.Err
+	}
+	return f.LoginErr
+}
+
+// ClientByClientID returns a copy of the client with clientID in realm, secret included,
+// for the tests.
+func (f *Fake) ClientByClientID(realm, clientID string) *OIDCClient {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, c := range f.realms[realm].clients {
+		if c.ClientID == clientID {
+			out := *c
+			return &out
+		}
+	}
+	return nil
 }
 
 func (f *Fake) FindClient(_ context.Context, realm, clientID string) (*OIDCClient, error) {
