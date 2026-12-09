@@ -48,9 +48,10 @@ var _ = Describe("v1alpha1 API on kind", Ordered, func() {
 	})
 
 	// A namespace of its own: the samples reuse Suite names, such as acme, that the
-	// samples above created in testNamespace with another platform.
+	// samples above created in testNamespace with another platform. Not lsn-e2e-identity:
+	// the managed Keycloak spec deletes that one, and the specs run in random order.
 	It("accepts the identity cases of the user guide", func() {
-		const ns = "lsn-e2e-identity"
+		const ns = "lsn-e2e-identity-samples"
 		_, err := utils.Run(exec.Command("kubectl", "create", "namespace", ns))
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(func() {
