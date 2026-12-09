@@ -1,0 +1,22 @@
+# The Suite of the managed identity e2e test: its realm and the client of Docs come from
+# the platform's Keycloak; the external test S3 as object storage.
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: Suite
+metadata:
+  name: idp
+spec:
+  platformRef: {name: e2e-identity}
+  version: "2027.1.0-alpha.2"
+  domain: e2e.test
+  components:
+    - kind: objectStorage
+      managed: false
+      external:
+        endpoint: http://s3.lsn-e2e-identity.svc.cluster.local:9000
+        settings:
+          region: us-east-1
+          bucket.docs: docs-media
+        credentialsSecretRef: {name: e2e-s3}
+  apps:
+    docs: {enabled: true}
+  deletionPolicy: Delete

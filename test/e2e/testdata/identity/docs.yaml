@@ -1,0 +1,22 @@
+# The Docs resource of the managed identity e2e test, on the connection Secrets that the
+# Suite "idp" writes, the OIDC one included.
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: Docs
+metadata:
+  name: docs
+spec:
+  version: "2027.1.0-alpha.2"
+  hostname: docs.e2e.test
+  openshift: false
+  connections:
+    database: {name: idp-docs-database}
+    collaborationDatabase: {name: idp-docs-collaboration-database}
+    cache: {name: idp-docs-cache}
+    durableCache: {name: idp-docs-durable-cache}
+    objectStorage: {name: idp-docs-object-storage}
+    oidc: {name: idp-docs-oidc}
+  values:
+    backend: {replicas: 1}
+    frontend: {replicas: 1}
+    yProvider: {replicas: 1}
+    yhub: {replicas: 1}

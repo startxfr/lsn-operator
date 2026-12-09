@@ -52,7 +52,7 @@ var _ = Describe("Samples and e2e test data", func() {
 	})
 
 	It("accepts the platforms and Suites of the e2e tests", func() {
-		for _, dir := range []string{"docs", "providers"} {
+		for _, dir := range []string{"docs", "providers", "identity"} {
 			for _, f := range []string{"platform.yaml", "suite.yaml"} {
 				path := filepath.Join("..", "..", "test", "e2e", "testdata", dir, f)
 				obj := load(path)

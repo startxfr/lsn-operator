@@ -29,4 +29,9 @@ listed here; each suite release pins the charts of its apps by digest
   (reachable vulnerabilities fixed), and a `Suite` reports a provider removed or still
   being installed at once.
 
+- Managed Keycloak (from `v0.5`): tested with the community Keycloak operator and image
+  `26.6.4` on kind (CI e2e, manifests checked by SHA-256, images pinned by digest), the
+  Keycloak minor of the Red Hat build of Keycloak `26.6.9` (`rhbk-operator.v26.6.9-opr.2`,
+  channel `stable-v26.6`) of the lab.
+
 Update this file in the release-prep commit of each release.
