@@ -1,0 +1,173 @@
+# Troubleshooting
+
+When something does not come up, the operator says why in the **conditions** of the
+resource. Read them first, then follow the reason in the tables below.
+
+## First, read the conditions
+
+```sh
+# One line per condition: type, status, reason and message.
+kubectl get suiteplatform <name> -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}'
+kubectl -n <namespace> get suite <name> -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}'
+kubectl -n <namespace> get docs <name> -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}'
+```
+
+The three resources depend on each other, so read them in that order: an app resource
+needs its Secrets from the `Suite`, which needs its `SuitePlatform`. Every resource
+reports three standard conditions, `Available`, `Progressing` and `Degraded`, and its own:
+
+| Condition | On | Meaning |
+|---|---|---|
+| `Available` | all | The resource does what it should. |
+| `Progressing` | all | The operator is working towards it. The message says on what. |
+| `Degraded` | all | Something blocks it. The reason says what. |
+| `ProviderAvailable` | `SuitePlatform`, `Suite` | The providers of the managed components are served (CloudNativePG). |
+| `InfrastructureReady` | `Suite` | Every component is ready and the connection Secrets are written. |
+| `IdentityReady` | `SuitePlatform`, `Suite` | The identity setup is consistent. See the [identity guide](identity.md#common-checks). |
+| `ReleaseResolved` | app | The suite release and its chart were fetched and checked. |
+| `Supported` | app | `False` when you use something that the operator cannot vouch for. |
+
+The reasons are part of the API: you can match on them in scripts and alerts. The message
+of a failed check of an external component never contains a credential.
+
+When the conditions do not explain it, look at the events and the operator log:
+
+```sh
+kubectl -n <namespace> get events --sort-by=.lastTimestamp | tail -20
+kubectl -n lasuite-operator logs deploy/lsn-operator-controller-manager   # lsn-operator-system without OLM
+```
+
+## Reasons
+
+### SuitePlatform
+
+| Reason | What it means | What to do |
+|---|---|---|
+| `NamespaceConflict` | The namespace of `spec.namespace` belongs to another `SuitePlatform`. | Choose another namespace, or delete the other platform. |
+| `NamespaceTerminating` | That namespace is being deleted. | Wait for the deletion to end: the operator creates it again once it is gone. |
+| `DetectionFailed` | The operator tells OpenShift from Kubernetes by asking the API server whether it serves `route.openshift.io/v1`, and that call failed (the API is unreachable or restarting). | It tries again. To skip the detection, set `spec.platform` to `openshift` or `kubernetes`. |
+| `InUse` | You deleted the platform, and Suites still refer to it. | Delete or move the `Suite`s first (`kubectl get suite -A`). The deletion goes on by itself afterwards. |
+
+### Suite
+
+| Reason | What it means | What to do |
+|---|---|---|
+| `PlatformNotFound` | `platformRef` names a `SuitePlatform` that does not exist. | Create it, or fix the name. `platformRef` cannot be changed afterwards: recreate the `Suite`. |
+| `PlatformNotReady` | The platform exists but is not `Available`. | Read its conditions first. |
+| `ProviderMissing` | A managed component needs a provider that the cluster does not serve, or that the operator does not implement yet. The message names it. | Install CloudNativePG, or make the component external. Managed object storage is not available yet: use [an external S3](infrastructure.md#external-s3). |
+| `ComponentNotReady` | A managed component is being created. | Normal for the first minutes. If it lasts, look at the component, see [Infrastructure is not ready](#infrastructure-is-not-ready). |
+| `ComponentCheckFailed` | An external component failed its check: connection, login, missing bucket or missing CORS rule. The message names the component and the check. | See [External S3](#external-s3-check-failed) and [External PostgreSQL or Valkey](#external-postgresql-or-valkey-check-failed). |
+| `ClientsRequired`, `ClientsNotAllowed`, `ConnectionOnly`, `DatabaseUnavailable`, `DatabaseRoleMissing`, `DatabaseRoleConflict` | Identity. | The table of the [identity guide](identity.md#common-checks). |
+
+A `Suite` is `Available` only when its platform is and its infrastructure is ready. While a
+component is being created it is `Progressing`; with a missing provider or a failed check
+it is `Degraded`, with the reason of `InfrastructureReady`.
+
+### App (`Docs`)
+
+| Reason | What it means | What to do |
+|---|---|---|
+| `InvalidSpec` | The spec cannot be applied: a missing `hostname`, a value the chart refuses, a component the release does not declare. | Read the message; it names the field. |
+| `ConnectionMissing` | A Secret named in `spec.connections`, or a key in it, is missing. | `kubectl -n <namespace> get secret <name>`. The keys are in [connection Secrets](connections.md#keys). The Secrets of a `Suite` exist once `InfrastructureReady` is `True`. |
+| `ReleaseUnavailable` | The suite release, or the chart it pins, cannot be fetched, or does not list the app. | Check `spec.version` against [compatibility](../compatibility.md), and that the operator reaches `quay.io` (or your `spec.release.repository`). A proxy or a private CA in between can block it. |
+| `JobFailed` | A Job of the release failed, such as the database migration. The apply stops at its phase. | `kubectl -n <namespace> get jobs`, then `kubectl -n <namespace> logs job/<name>`. A wrong database host or password is the usual cause. |
+| `ApplyFailed` | The API server refused an object of the render. | The message says which, for example an admission policy of the cluster that refuses it. |
+| `UnsupportedKind` | The chart renders objects that the operator does not apply (`Supported=False`). | Use the chart of a tested suite release. |
+| `ValuesConflict` | Your `spec.values` set keys that the operator owns. They are ignored (`Supported=False`). | Remove those keys from `spec.values`; the message lists them. |
+| `ChartOverride` | `spec.chart` is set. It is not applied yet; the chart of the release runs. | Remove it. |
+| `DetectionFailed` | Same as for the platform, when `spec.openshift` is not set. | Wait for the API server, or set `spec.openshift`. |
+
+## Symptoms
+
+### Infrastructure is not ready
+
+`InfrastructureReady=False`, reason `ComponentNotReady`, for more than a few minutes.
+
+```sh
+kubectl -n <namespace> get cluster.postgresql.cnpg.io        # the managed PostgreSQL
+kubectl -n <namespace> get statefulset,pod                  # Valkey: <suite>-valkey-durable and -cache
+kubectl -n <namespace> get pvc
+```
+
+- The CloudNativePG cluster `<suite>-postgresql` is created by the operator and run by
+  CloudNativePG: `kubectl -n <namespace> describe cluster.postgresql.cnpg.io <suite>-postgresql`
+  shows its own events. A `Pending` pod with an unbound claim means no storage class
+  serves the request: set `storage.storageClassName`, see
+  [sizes](infrastructure.md#sizes).
+- On a single-node cluster, every revision of the `kube-apiserver` makes the API
+  unreachable for up to a few minutes, and the controllers restart. It is expected; they
+  recover by themselves.
+- Placement: a `Pending` pod with the event `didn't match Pod's node affinity/selector`
+  means the `nodeSelector` or the tolerations of the platform fit no node.
+
+### External S3 check failed
+
+`ComponentCheckFailed`, with a message that names the bucket.
+
+| Message says | Cause | Fix |
+|---|---|---|
+| the bucket is missing, or `HeadBucket` fails | The bucket does not exist, or the endpoint, region or credentials are wrong. The apps address the bucket **path-style** on `endpoint`. | Create the bucket. On AWS give the **regional** endpoint, such as `https://s3.eu-west-3.amazonaws.com`. |
+| a CORS rule is missing; the message gives the expected rule | Drive and Messages upload from the browser. | Add the rule of [External S3](infrastructure.md#external-s3). Docs needs none. |
+| the credentials cannot read the CORS rules | The IAM user lacks `s3:GetBucketCORS`. | Add the right. The operator does not skip the check. |
+
+The app still gets its Secret while its CORS rule is missing or unreadable, and the
+uploads from the browser fail until the rule is there. The operator checks the external
+components again every ten minutes.
+
+### External PostgreSQL or Valkey check failed
+
+`ComponentCheckFailed` naming the database or the server.
+
+- PostgreSQL: the operator logs in to each database with the same TLS as the apps. Check
+  that the database of each app exists (`database.docs`, and `docs_yhub` for Docs), that the
+  Secret has `username` and `password`, and that the server certificate is signed by
+  `caSecretRef` and names the host: the default `sslMode` is `verify-full`.
+  See [PostgreSQL](infrastructure.md#postgresql).
+- Valkey: the operator authenticates and sends `PING`. TLS to an external Valkey is not
+  supported yet.
+
+### Docs is `Progressing` for a long time
+
+The message names the phase and what it waits for, in the form `pre phase: waiting for
+<what>`.
+
+```sh
+kubectl -n <namespace> get jobs
+kubectl -n <namespace> logs job/<job>
+```
+
+The first start runs the database migration and the setup of the collaboration database,
+which takes a little time. A Job that keeps failing gives `Degraded`, reason `JobFailed`.
+
+### Docs is `Available` but sign-in fails
+
+The operator checks that the app is applied, not that your identity provider agrees.
+
+- The client of Docs in your realm must accept the redirect URI
+  `https://<hostname>/api/v1.0/callback/` and the post-logout URI `https://<hostname>/*`.
+- `issuer` in the `oidc` Secret is the realm URL **as the browser sees it**. If the pods
+  reach Keycloak by another URL (an in-cluster Service), add `internalIssuer`.
+- `kubectl -n <namespace> logs deploy/<docs>-backend` shows the error that Django raised
+  when it called the provider.
+
+### The `Suite` or the platform cannot be deleted
+
+- A `SuitePlatform` stays while a `Suite` refers to it: reason `InUse`. Delete the
+  `Suite`s first.
+- A `Suite` with `deletionPolicy: Retain` (the default) leaves its CloudNativePG cluster,
+  volumes and password Secrets behind. Delete them by hand, or set `deletionPolicy: Delete`
+  before deleting the `Suite`. See [deletion](infrastructure.md#deletion).
+- Delete the app resources before the `Suite` that provides their Secrets.
+
+### The apply is refused at creation
+
+The API server refuses the object with a message from the validation rules, for example
+`external is required when managed is false`, or `the Suite name must be at most 63
+characters`. The message names the rule; fix the manifest. The rules are part of the CRD:
+`kubectl explain suite.spec.components`.
+
+## Still stuck
+
+Collect the conditions of the three resources, the events of the namespace and the
+operator log, remove any secret from them, and open an issue on
+[startxfr/lsn-operator](https://github.com/startxfr/lsn-operator/issues).
