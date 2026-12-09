@@ -125,7 +125,7 @@ func (r *SuitePlatformReconciler) checkIdentity(ctx context.Context, sp *lasuite
 			Status: metav1.ConditionFalse, ObservedGeneration: sp.Generation,
 			Reason: lasuitev1alpha1.ReasonProviderMissing, Message: missing})
 	default:
-		retry, err = r.reconcileKeycloak(ctx, sp)
+		missing, retry, err = r.reconcileIdentity(ctx, sp)
 	}
 	return missing, retry, err
 }

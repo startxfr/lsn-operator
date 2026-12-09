@@ -169,7 +169,7 @@ func PostgreSQLCluster(namespace, suite, image string, c lasuitev1alpha1.Compone
 		}
 		spec["resources"] = res
 	}
-	clusterPlacement(spec, placement)
+	ClusterPlacement(spec, placement)
 	u := &unstructured.Unstructured{Object: map[string]any{"spec": spec}}
 	u.SetGroupVersionKind(CNPGCluster)
 	u.SetNamespace(namespace)
@@ -178,10 +178,10 @@ func PostgreSQLCluster(namespace, suite, image string, c lasuitev1alpha1.Compone
 	return u, nil
 }
 
-// clusterPlacement writes a placement in the terms of a CloudNativePG Cluster: its
+// ClusterPlacement writes a placement in the terms of a CloudNativePG Cluster: its
 // affinity section holds the node selector, the tolerations, the node affinity and the
 // pod (anti-)affinity terms, which CloudNativePG adds to its own.
-func clusterPlacement(spec map[string]any, p *lasuitev1alpha1.Placement) {
+func ClusterPlacement(spec map[string]any, p *lasuitev1alpha1.Placement) {
 	if p == nil {
 		return
 	}

@@ -102,9 +102,32 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
   - [ ] Delete the `Keycloak` resource and its Route or Ingress when the platform moves to
     an external Keycloak (today they stay until the `SuitePlatform` is deleted).
   - [ ] `caSecretRef` trust for an external database: with T11.
+  - [ ] TLS of the Kubernetes Ingress: the `Keycloak` resource announces
+    `https://<hostname>` but the Ingress has no TLS block, so on plain Kubernetes
+    something else must terminate TLS (noted in the identity guide). Fix it with
+    `network.tls.issuerRef`: a cert-manager certificate for the host and the Ingress TLS
+    block (review of e7569f9, lsn-main 2026-12-09).
+  - [ ] Before `v1.0`: a `resources` field on the managed Keycloak, as the components
+    have, instead of the lab values (300m and 768Mi requested, 1536Mi limit) written in
+    the `Keycloak` resource.
 - [ ] T7: Database, managed mode: CNPG `Cluster` in the platform namespace, `instances`,
       `storage`, S3 `backup` (choose the Barman Cloud plugin or `barmanObjectStore`).
-      Needs T4 (lsn-assist): the backup bucket and its credentials on the SNO.
+  - [x] Without the backup: the CloudNativePG cluster `<platform>-keycloak-db` in the
+    platform namespace, owned by the `SuitePlatform` (`initdb` of the database `keycloak`
+    owned by the role `keycloak`, whose password CloudNativePG writes in
+    `<platform>-keycloak-db-app`), with the PostgreSQL image of the Suite clusters,
+    `instances`, `storage` (10Gi by default) and the platform placement. CloudNativePG
+    must be installed (`IdentityReady=False`, `ProviderMissing`, otherwise). Keycloak is
+    only created once the cluster is ready and its CA is there (`DatabaseUnavailable`
+    until then): starting it before its database leaves its pod crash-looping (T3). It
+    connects with `verify-full` through `spec.truststores`, with the JDBC URL
+    `jdbc:postgresql://<platform>-keycloak-db-rw:5432/keycloak?sslmode=verify-full&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory`
+    (T3b): the truststore is the operator's Secret `<platform>-keycloak-db-trust` with
+    only the `ca.crt` of the cluster CA Secret, never its `ca.key`, since the Keycloak
+    operator mounts the whole Secret. The other database modes answer
+    `DatabaseUnavailable` until T11.
+  - [ ] The S3 backup. Needs T4 (lsn-assist): the backup bucket and its credentials on the
+    SNO.
 - [ ] T8: Bootstrap the `lsn-operator` client from the initial admin Secret through the Admin
       API (RHBK writes `keycloak-initial-admin` itself; a `KeycloakRealmImport` cannot
       import into `master`, checked on the SNO on 2026-12-08): service account,

@@ -100,8 +100,10 @@ spec:
     reads, without changing them, the ClusterServiceVersions, Subscriptions,
     OperatorGroups and the OLMConfig of OLM, to check that a Keycloak operator (Red Hat
     build of Keycloak or the community operator) watches the platform namespace. It then
-    creates, in the platform namespace, a `Keycloak` resource that this operator runs,
-    and its Route (OpenShift) or Ingress, owned by the `SuitePlatform`.
+    creates, in the platform namespace and owned by the `SuitePlatform`, the
+    CloudNativePG cluster of the Keycloak database, a Secret with only the certificate of
+    its CA, a `Keycloak` resource that this operator runs, and its Route (OpenShift) or
+    Ingress.
 
     For each `Suite`, it creates the infrastructure that the enabled apps need, in the
     `Suite` namespace: a CloudNativePG cluster with one role and database per app, two

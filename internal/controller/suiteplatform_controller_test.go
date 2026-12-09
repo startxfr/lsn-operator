@@ -24,6 +24,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/infra"
 	"github.com/startxfr/lsn-operator/internal/platform"
 )
 
@@ -132,42 +133,85 @@ var _ = Describe("SuitePlatform controller", func() {
 		// The Suites do not use identity yet (WP-0004): the platform stays Available.
 		expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionAvailable, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled)
 
-		// Installed: the Keycloak resource and its Ingress are applied, owned by the
-		// platform, and IdentityReady follows the resource.
+		// Installed: the database cluster comes first, owned by the platform; Keycloak
+		// waits for it.
 		r.Identity = keycloakChecker{}
-		result, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: "ctl-sp-kc"}})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(result.RequeueAfter).To(BeNumerically(">", 0), "a Keycloak that is not ready is looked at again")
-		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "ctl-sp-kc"}, sp)).To(Succeed())
+		key := client.ObjectKey{Name: "ctl-sp-kc"}
+		reconcileOnce := func() time.Duration {
+			GinkgoHelper()
+			result, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Get(ctx, key, sp)).To(Succeed())
+			return result.RequeueAfter
+		}
+		Expect(reconcileOnce()).To(BeNumerically(">", 0), "a database that is not ready is looked at again")
 		c = expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionFalse,
-			lasuitev1alpha1.ReasonComponentNotReady)
-		Expect(c.Message).To(Equal("Keycloak ctl-sp-kc-keycloak is starting"))
+			lasuitev1alpha1.ReasonDatabaseUnavailable)
+		Expect(c.Message).To(Equal("the Keycloak database is not ready: PostgreSQL cluster ctl-sp-kc-keycloak-db: starting"))
 		Expect(meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionProviderAvailable).Message).
 			NotTo(ContainSubstring("identity"))
 		expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionAvailable, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled)
 
+		ns := "lasuite-ctl-sp-kc"
+		db := &unstructured.Unstructured{}
+		db.SetGroupVersionKind(infra.CNPGCluster)
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: "ctl-sp-kc-keycloak-db"}, db)).To(Succeed())
+		Expect(db.GetOwnerReferences()).To(HaveLen(1))
+		owner, _, _ := unstructured.NestedString(db.Object, "spec", "bootstrap", "initdb", "owner")
+		Expect(owner).To(Equal("keycloak"))
 		kc := &unstructured.Unstructured{}
 		kc.SetAPIVersion("k8s.keycloak.org/v2alpha1")
 		kc.SetKind("Keycloak")
-		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: "lasuite-ctl-sp-kc", Name: "ctl-sp-kc-keycloak"}, kc)).To(Succeed())
+		kcKey := client.ObjectKey{Namespace: ns, Name: "ctl-sp-kc-keycloak"}
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, kcKey, kc))).To(BeTrue(), "no Keycloak before its database")
+
+		// CloudNativePG reports the cluster ready, then writes its CA with its key.
+		Expect(unstructured.SetNestedSlice(db.Object, []any{map[string]any{"type": "Ready", "status": "True"}},
+			"status", "conditions")).To(Succeed())
+		Expect(k8sClient.Status().Update(ctx, db)).To(Succeed())
+		Expect(reconcileOnce()).To(BeNumerically(">", 0))
+		c = expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionFalse,
+			lasuitev1alpha1.ReasonDatabaseUnavailable)
+		Expect(c.Message).To(Equal("waiting for the CA of the Keycloak database (Secret ctl-sp-kc-keycloak-db-ca)"))
+		Expect(k8sClient.Create(ctx, &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "ctl-sp-kc-keycloak-db-ca"},
+			Data:       map[string][]byte{"ca.crt": []byte("cert"), "ca.key": []byte("private key")},
+		})).To(Succeed())
+
+		// The database is ready: the CA without its key, then Keycloak and its Ingress.
+		Expect(reconcileOnce()).To(BeNumerically(">", 0), "a Keycloak that is not ready is looked at again")
+		c = expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionFalse,
+			lasuitev1alpha1.ReasonComponentNotReady)
+		Expect(c.Message).To(Equal("Keycloak ctl-sp-kc-keycloak is starting"))
+		trust := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: "ctl-sp-kc-keycloak-db-trust"}, trust)).To(Succeed())
+		Expect(trust.Data).To(Equal(map[string][]byte{"ca.crt": []byte("cert")}), "never the CA key")
+		Expect(k8sClient.Get(ctx, kcKey, kc)).To(Succeed())
 		Expect(kc.GetOwnerReferences()).To(HaveLen(1))
 		Expect(kc.GetOwnerReferences()[0].Name).To(Equal("ctl-sp-kc"))
 		host, _, _ := unstructured.NestedString(kc.Object, "spec", "hostname", "hostname")
 		Expect(host).To(Equal("https://auth.apps.example.com"))
+		store, _, _ := unstructured.NestedString(kc.Object, "spec", "truststores", "database", "secret", "name")
+		Expect(store).To(Equal("ctl-sp-kc-keycloak-db-trust"))
 		ing := &networkingv1.Ingress{}
-		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: "lasuite-ctl-sp-kc", Name: "ctl-sp-kc-keycloak"}, ing)).To(Succeed())
+		Expect(k8sClient.Get(ctx, kcKey, ing)).To(Succeed())
 		Expect(ing.Spec.Rules[0].Host).To(Equal("auth.apps.example.com"))
 
 		// The Keycloak operator reports it ready.
 		Expect(unstructured.SetNestedSlice(kc.Object, []any{map[string]any{"type": "Ready", "status": "True"}},
 			"status", "conditions")).To(Succeed())
 		Expect(k8sClient.Status().Update(ctx, kc)).To(Succeed())
-		result, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: "ctl-sp-kc"}})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(result.RequeueAfter).To(BeZero())
-		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "ctl-sp-kc"}, sp)).To(Succeed())
+		Expect(reconcileOnce()).To(BeZero())
 		expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionTrue,
 			lasuitev1alpha1.ReasonReconciled)
+
+		// Without CloudNativePG the database cannot be managed.
+		r.Providers = platform.StaticProviders{}
+		reconcileOnce()
+		c = expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionFalse,
+			lasuitev1alpha1.ReasonProviderMissing)
+		Expect(c.Message).To(Equal("identity: Keycloak database: CloudNativePG is not installed"))
+		r.Providers = allProviders
 
 		// An external Keycloak needs no Keycloak operator.
 		sp.Spec.Identity.Keycloak = lasuitev1alpha1.KeycloakSpec{Managed: false,

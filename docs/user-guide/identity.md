@@ -37,7 +37,7 @@ kubectl get suite <name> -n <namespace> -o jsonpath='{range .status.conditions[?
 | SuitePlatform | `IdentityReady=True`, `Reconciled` | Keycloak and its database are ready. |
 | SuitePlatform | `IdentityReady=False`, `ProviderMissing` | Managed Keycloak: no Keycloak operator serves `keycloaks.k8s.keycloak.org`, or, on OLM, none watches the platform namespace (its ClusterServiceVersion is not there, or not `Succeeded`). The message names what is missing; `ProviderAvailable` repeats it. |
 | SuitePlatform | `IdentityReady=False`, `ComponentNotReady` | Managed Keycloak: the `Keycloak` resource `<platform>-keycloak` in the platform namespace is starting or has errors; the message repeats what its operator reports. |
-| SuitePlatform | `IdentityReady=False`, `DatabaseUnavailable` | The Keycloak database, or the CNPG cluster it lives in, is missing or not ready. |
+| SuitePlatform | `IdentityReady=False`, `DatabaseUnavailable` | The Keycloak database, or the CNPG cluster it lives in, is missing or not ready. In case 1, the cluster `<platform>-keycloak-db` is starting or its CA is not written yet: Keycloak is created once it is ready. |
 | SuitePlatform | `IdentityReady=False`, `DatabaseRoleMissing` | Case 2 with `roleManagement: Customer`: declare the role given in the message. |
 | SuitePlatform | `Degraded=True`, `DatabaseRoleConflict` | Case 2: another tool keeps removing the Keycloak role from the CNPG cluster spec. Keycloak keeps working, but its password rotation and deletion are no longer managed. |
 | Suite | `IdentityReady=True`, `Reconciled` | The operator manages the realm and its clients. |
@@ -59,6 +59,12 @@ The default, and the setup of the STARTX single-node OpenShift lab.
   `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`.
 - In public-sector mode: a ProConnect client, in a Secret with `clientId` and
   `clientSecret`, in the Suite namespace.
+
+> On Kubernetes, the operator exposes Keycloak through an Ingress without TLS, while
+> Keycloak announces `https://<hostname>`: put a load balancer or an ingress controller
+> that terminates TLS for that host in front of it. The operator will request the
+> certificate from the cert-manager issuer of `network.tls.issuerRef`. On OpenShift the
+> Route uses the router certificate.
 
 Sample: [`1-managed-keycloak-managed-cnpg.yaml`](../../config/samples/identity/1-managed-keycloak-managed-cnpg.yaml).
 

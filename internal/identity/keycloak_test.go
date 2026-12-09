@@ -53,12 +53,13 @@ func TestKeycloak(t *testing.T) {
 		"http.httpEnabled":            true,
 		"proxy.headers":               "xforwarded",
 		"ingress.enabled":             false,
-		"db.host":                     "dev-keycloak-db-rw",
-		"db.database":                 "keycloak",
-		"db.usernameSecret.name":      "dev-keycloak-db-app",
-		"db.passwordSecret.key":       "password",
-		"resources.limits.memory":     "1536Mi",
-		"resources.requests.memory":   "768Mi",
+		"db.url": "jdbc:postgresql://dev-keycloak-db-rw:5432/keycloak?sslmode=verify-full" +
+			"&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory",
+		"db.usernameSecret.name":           "dev-keycloak-db-app",
+		"db.passwordSecret.key":            "password",
+		"truststores.database.secret.name": "dev-keycloak-db-trust",
+		"resources.limits.memory":          "1536Mi",
+		"resources.requests.memory":        "768Mi",
 	} {
 		got := field(t, u, append([]string{"spec"}, strings.Split(path, ".")...)...)
 		if !reflect.DeepEqual(got, want) {
