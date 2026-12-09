@@ -100,8 +100,8 @@ func (d DiscoveryProviders) KeycloakMissing(ctx context.Context, namespace strin
 			return "", 0, err
 		}
 	}
-	return fmt.Sprintf("identity: no Keycloak operator watches namespace %s: subscribe to %s with an "+
-		"OperatorGroup that targets %s, or all namespaces", namespace, strings.Join(KeycloakPackages, " or "),
+	return fmt.Sprintf("identity: no Keycloak operator watches namespace %s: create an OLM Subscription to %s, "+
+		"with an OperatorGroup that targets %s, or all namespaces", namespace, strings.Join(KeycloakPackages, " or "),
 		namespace), keycloakRetry, nil
 }
 

@@ -184,7 +184,7 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
     Keycloak adds are never drift), a realm deleted in the console is created again on
     the next pass (its clients come back with new secrets in T10); the profile and the
     flows are checked again when the realm is created or the Suite changes; the Suite
-    looks again every 10 minutes;
+    looks again every 10 minutes (3 minutes since the gate, below);
   - a realm without the ownership tag, or answering 403, is never adopted
     (`RealmConflict`); a flow whose steps differ is reported (`RealmDrift`): delete it in
     the console and the operator creates it again;
@@ -272,6 +272,12 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
       the `Suite`s `docs`, `drive` and `messages` `IdentityReady=True`, `ConnectionOnly`, and
       `Available`; Docs `Available` after its one-time restart (keyed hash); `docs-dev`
       answers 200. The next steps of the gate are the user's and lsn-assist's.
+- [x] Gate observations (lsn-assist's run on the SNO, lsn-startx-context 72e155d; lsn-main
+      2026-12-09): a client deleted in the console came back only at the 10-minute recheck;
+      the Suites that use the managed identity now look again every 3 minutes (a pass
+      without change reads the realm and lists its clients, two Admin API calls). The
+      `ProviderMissing` message of the Keycloak operator now names the OLM Subscription to
+      create.
 - [ ] T12: e2e: community Keycloak operator on kind; RHBK on the SNO lab.
       Kind part done (0818fc5): the community Keycloak operator 26.6.4, a managed Keycloak
       on its managed database, a Suite whose realm and Docs client are created, Docs on

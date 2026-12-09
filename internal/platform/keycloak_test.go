@@ -74,8 +74,8 @@ func TestKeycloakMissing(t *testing.T) {
 		APIResources: []metav1.APIResource{{Name: "keycloaks"}, {Name: "keycloakrealmimports"}}}
 	olmAPI := &metav1.APIResourceList{GroupVersion: "operators.coreos.com/v1alpha1",
 		APIResources: []metav1.APIResource{{Name: "clusterserviceversions"}, {Name: "subscriptions"}}}
-	noWatch := "identity: no Keycloak operator watches namespace lasuite-dev: subscribe to rhbk-operator or " +
-		"keycloak-operator with an OperatorGroup that targets lasuite-dev, or all namespaces"
+	noWatch := "identity: no Keycloak operator watches namespace lasuite-dev: create an OLM Subscription to " +
+		"rhbk-operator or keycloak-operator, with an OperatorGroup that targets lasuite-dev, or all namespaces"
 	cases := []struct {
 		name      string
 		apis      []*metav1.APIResourceList

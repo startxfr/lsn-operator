@@ -54,7 +54,7 @@ kubectl get suite <name> -n <namespace> -o jsonpath='{range .status.conditions[?
 With a managed Keycloak, the operator creates the realm of each Suite and owns part of
 it. Change these in the Keycloak console and the operator sets them back:
 
-- on every check of the Suite, at least every 10 minutes: the realm settings `enabled`,
+- on every check of the Suite, at least every 3 minutes: the realm settings `enabled`,
   `displayName`, `sslRequired` (`external`), `registrationAllowed`,
   `resetPasswordAllowed`, `rememberMe` and `duplicateEmailsAllowed` (all false),
   `loginWithEmailAllowed` (true), the access token lifespan (300 s), the SSO session idle

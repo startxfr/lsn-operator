@@ -32,9 +32,11 @@ import (
 )
 
 // identityRecheck is when a Suite that uses the managed Keycloak looks at its realm again,
-// so that a realm deleted or changed in the console is repaired: one read of the realm
-// per Suite and pass.
-const identityRecheck = 10 * time.Minute
+// so that a realm or a client deleted or changed in the console is repaired within a few
+// minutes: a pass without change reads the realm and lists its clients, two Admin API
+// calls per Suite (the profile, the flows and the client secrets only when the realm or
+// the Suite changes).
+const identityRecheck = 3 * time.Minute
 
 // adminCache keeps one Admin API client per Keycloak, so that its token is reused across
 // reconciles; a client for other credentials or another CA replaces it.
