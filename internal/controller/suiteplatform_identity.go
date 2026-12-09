@@ -43,29 +43,16 @@ const keycloakPoll = 30 * time.Second
 // problem, for ProviderAvailable, and when to look again.
 func (r *SuitePlatformReconciler) reconcileIdentity(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) (string, time.Duration, error) {
 	kc := sp.Spec.Identity.Keycloak
-	if !identity.ManagedDatabase(kc) {
-		mode := "cnpgClusterRef"
-		if kc.Database.External != nil {
-			mode = "external"
-		}
+	if !identity.ManagedDatabase(kc) && kc.Database.External != nil {
 		setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonDatabaseUnavailable,
-			fmt.Sprintf("the %s mode of the Keycloak database is not available in this version", mode))
+			"the external mode of the Keycloak database is not available in this version")
 		return "", 0, nil
 	}
-
-	msg, err := r.Providers.Missing(ctx, lasuitev1alpha1.ComponentPostgreSQL, infra.ProviderCNPG)
-	var retry time.Duration
-	var pe *platform.PendingError
-	switch {
-	case errors.As(err, &pe):
-		msg, retry = pe.Message, pe.RetryAfter
-	case err != nil:
-		return "", 0, err
+	if msg, retry, err := r.cnpgMissing(ctx, sp); msg != "" || err != nil {
+		return msg, retry, err
 	}
-	if msg != "" {
-		msg = "identity: Keycloak database: " + strings.TrimPrefix(msg, "postgresql: ")
-		setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonProviderMissing, msg)
-		return msg, retry, nil
+	if !identity.ManagedDatabase(kc) {
+		return r.reconcileRefDatabase(ctx, sp)
 	}
 
 	cluster := identity.DatabaseCluster(sp, infra.Image(infra.EnvPostgreSQLImage, infra.PostgreSQLImage))
@@ -82,28 +69,60 @@ func (r *SuitePlatformReconciler) reconcileIdentity(ctx context.Context, sp *las
 			"the Keycloak database is not ready: "+why)
 		return "", keycloakPoll, nil
 	}
-	ca := &corev1.Secret{}
-	err = r.Get(ctx, client.ObjectKey{Namespace: sp.Spec.Namespace, Name: identity.DatabaseCASecretName(sp.Name)}, ca)
-	if client.IgnoreNotFound(err) != nil {
+	if why, err := r.copyCA(ctx, sp, sp.Spec.Namespace, identity.DatabaseCASecretName(sp.Name)); err != nil || why != "" {
+		if why != "" {
+			setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonDatabaseUnavailable, why)
+			return "", keycloakPoll, nil
+		}
 		return "", 0, err
 	}
+	poll, err := r.reconcileKeycloak(ctx, sp, identity.ManagedConnection(sp))
+	return "", poll, err
+}
+
+// copyCA copies only the ca.crt of a CloudNativePG CA Secret into the operator's trust
+// Secret of the platform namespace, and tells what it waits for if it is not there.
+func (r *SuitePlatformReconciler) copyCA(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform,
+	namespace, name string) (string, error) {
+	ca := &corev1.Secret{}
+	err := r.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, ca)
+	if client.IgnoreNotFound(err) != nil {
+		return "", err
+	}
 	if len(ca.Data[infra.KeyCACert]) == 0 {
-		setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonDatabaseUnavailable, fmt.Sprintf(
-			"waiting for the CA of the Keycloak database (Secret %s)", identity.DatabaseCASecretName(sp.Name)))
-		return "", keycloakPoll, nil
+		return fmt.Sprintf("waiting for the CA of the Keycloak database (Secret %s/%s)", namespace, name), nil
 	}
 	if err := r.applyOwned(ctx, sp, identity.DatabaseTrustSecret(sp, ca.Data[infra.KeyCACert])); err != nil {
-		return "", 0, fmt.Errorf("apply the CA Secret of the Keycloak database: %w", err)
+		return "", fmt.Errorf("apply the CA Secret of the Keycloak database: %w", err)
 	}
-	poll, err := r.reconcileKeycloak(ctx, sp)
-	return "", poll, err
+	return "", nil
+}
+
+// cnpgMissing checks CloudNativePG for the Keycloak database and sets IdentityReady to
+// ProviderMissing while it is missing.
+func (r *SuitePlatformReconciler) cnpgMissing(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) (string, time.Duration, error) {
+	msg, err := r.Providers.Missing(ctx, lasuitev1alpha1.ComponentPostgreSQL, infra.ProviderCNPG)
+	var retry time.Duration
+	var pe *platform.PendingError
+	switch {
+	case errors.As(err, &pe):
+		msg, retry = pe.Message, pe.RetryAfter
+	case err != nil:
+		return "", 0, err
+	}
+	if msg != "" {
+		msg = "identity: Keycloak database: " + strings.TrimPrefix(msg, "postgresql: ")
+		setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonProviderMissing, msg)
+	}
+	return msg, retry, nil
 }
 
 // reconcileKeycloak applies the Keycloak resource of a managed Keycloak and its Route or
 // Ingress in the platform namespace, owned by the SuitePlatform, and sets IdentityReady
 // from the readiness of the resource. It returns when to look again.
-func (r *SuitePlatformReconciler) reconcileKeycloak(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) (time.Duration, error) {
-	kc := identity.Keycloak(sp)
+func (r *SuitePlatformReconciler) reconcileKeycloak(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform,
+	db identity.DBConnection) (time.Duration, error) {
+	kc := identity.Keycloak(sp, db)
 	if err := r.applyOwned(ctx, sp, kc); err != nil {
 		return 0, fmt.Errorf("apply the Keycloak resource: %w", err)
 	}

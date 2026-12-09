@@ -113,7 +113,7 @@ func InternalIssuer(sp *lasuitev1alpha1.SuitePlatform, realm string) string {
 // OIDCSecret is the oidc connection Secret of an app, in the Suite namespace.
 func OIDCSecret(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform, app, realm, clientID, secret string) *corev1.Secret {
 	return &corev1.Secret{
-		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
+		TypeMeta:   secretType,
 		ObjectMeta: metav1.ObjectMeta{Namespace: s.Namespace, Name: infra.SecretName(s.Name, app, ConnectionOIDC), Labels: infra.Labels(s.Name)},
 		Type:       corev1.SecretTypeOpaque,
 		Data: map[string][]byte{
@@ -129,7 +129,7 @@ func OIDCSecret(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform, app
 // namespace: the Keycloak URL as the pods reach it, the realm and the service account.
 func IdentitySyncSecret(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform, realm, secret string) *corev1.Secret {
 	return &corev1.Secret{
-		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
+		TypeMeta: secretType,
 		ObjectMeta: metav1.ObjectMeta{Namespace: s.Namespace, Name: infra.SecretName(s.Name, "messages", ConnectionIdentitySync),
 			Labels: infra.Labels(s.Name)},
 		Type: corev1.SecretTypeOpaque,

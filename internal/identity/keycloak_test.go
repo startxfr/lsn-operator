@@ -41,7 +41,7 @@ func field(t *testing.T, u *unstructured.Unstructured, path ...string) any {
 }
 
 func TestKeycloak(t *testing.T) {
-	u := Keycloak(platform())
+	u := Keycloak(platform(), ManagedConnection(platform()))
 	if u.GetName() != "dev-keycloak" || u.GetNamespace() != "lasuite-dev" || u.GetKind() != "Keycloak" ||
 		u.GetAPIVersion() != "k8s.keycloak.org/v2alpha1" {
 		t.Fatalf("object %s %s/%s", u.GetAPIVersion(), u.GetNamespace(), u.GetName())
@@ -91,7 +91,7 @@ func TestScheduling(t *testing.T) {
 		}},
 		PriorityClassName: "lasuite",
 	}
-	u := Keycloak(sp)
+	u := Keycloak(sp, ManagedConnection(sp))
 	terms := field(t, u, "spec", "scheduling", "affinity", "nodeAffinity",
 		"requiredDuringSchedulingIgnoredDuringExecution", "nodeSelectorTerms").([]any)
 	if len(terms) != 2 {
@@ -122,7 +122,7 @@ func TestScheduling(t *testing.T) {
 
 	// A node selector alone makes one term.
 	sp.Spec.Placement = &lasuitev1alpha1.Placement{NodeSelector: map[string]string{"zone": "a"}}
-	terms = field(t, Keycloak(sp), "spec", "scheduling", "affinity", "nodeAffinity",
+	terms = field(t, Keycloak(sp, ManagedConnection(sp)), "spec", "scheduling", "affinity", "nodeAffinity",
 		"requiredDuringSchedulingIgnoredDuringExecution", "nodeSelectorTerms").([]any)
 	if len(terms) != 1 {
 		t.Errorf("%d terms, want 1", len(terms))
@@ -149,7 +149,7 @@ func TestExposure(t *testing.T) {
 
 func TestKeycloakReady(t *testing.T) {
 	kc := func(conds ...map[string]any) *unstructured.Unstructured {
-		u := Keycloak(platform())
+		u := Keycloak(platform(), ManagedConnection(platform()))
 		list := make([]any, 0, len(conds))
 		for _, c := range conds {
 			list = append(list, c)

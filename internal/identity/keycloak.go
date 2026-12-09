@@ -78,23 +78,19 @@ func Labels(platform string) map[string]string {
 // Keycloak is the Keycloak resource of a managed Keycloak: its instances and hostname,
 // HTTP behind the router or ingress that terminates TLS, the database of the managed mode
 // over verify-full with the CA of DatabaseTrustSecretName, and the platform placement.
-func Keycloak(sp *lasuitev1alpha1.SuitePlatform) *unstructured.Unstructured {
+func Keycloak(sp *lasuitev1alpha1.SuitePlatform, db DBConnection) *unstructured.Unstructured {
 	kc := sp.Spec.Identity.Keycloak
 	instances := kc.Instances
 	if instances < 1 {
 		instances = 1
 	}
-	app := DatabaseAppSecretName(sp.Name)
 	spec := map[string]any{
 		"instances": int64(instances),
 		"db": map[string]any{
 			"vendor":         "postgres",
-			"url":            databaseURL(sp),
-			"usernameSecret": map[string]any{keyName: app, "key": "username"},
-			"passwordSecret": map[string]any{keyName: app, "key": "password"},
-		},
-		"truststores": map[string]any{
-			truststoreName: map[string]any{"secret": map[string]any{keyName: DatabaseTrustSecretName(sp.Name)}},
+			"url":            db.URL,
+			"usernameSecret": map[string]any{keyName: db.CredentialsSecret, "key": "username"},
+			"passwordSecret": map[string]any{keyName: db.CredentialsSecret, "key": "password"},
 		},
 		// TLS ends at the Route or the Ingress; Keycloak trusts its X-Forwarded headers.
 		keyHTTP:    map[string]any{"httpEnabled": true},
@@ -105,6 +101,11 @@ func Keycloak(sp *lasuitev1alpha1.SuitePlatform) *unstructured.Unstructured {
 			"requests": map[string]any{"cpu": "300m", "memory": "768Mi"},
 			"limits":   map[string]any{"memory": "1536Mi"},
 		},
+	}
+	if db.TrustSecret != "" {
+		spec["truststores"] = map[string]any{
+			truststoreName: map[string]any{"secret": map[string]any{keyName: db.TrustSecret}},
+		}
 	}
 	if s := scheduling(sp.Spec.Placement); len(s) > 0 {
 		spec["scheduling"] = s

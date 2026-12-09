@@ -90,10 +90,33 @@ func DatabaseTrustSecret(sp *lasuitev1alpha1.SuitePlatform, caCert []byte) *unst
 	return u
 }
 
-// databaseURL is the JDBC URL of the managed database: verify-full, with the CA of the
-// truststores. pgjdbc does not use the JVM truststore by default, hence the SSL factory;
-// the host is the read-write Service, a name of the server certificate.
-func databaseURL(sp *lasuitev1alpha1.SuitePlatform) string {
-	return fmt.Sprintf("jdbc:postgresql://%s-rw:5432/%s?sslmode=%s&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory",
-		DatabaseClusterName(sp.Name), DatabaseName, infra.SSLModeVerifyFull)
+// DBConnection is how Keycloak reaches its database, in any of its modes (ADR-0014).
+type DBConnection struct {
+	URL string
+	// CredentialsSecret is a Secret of the platform namespace with username and password.
+	CredentialsSecret string
+	// TrustSecret is the operator's Secret with only the ca.crt of the server, empty when
+	// the connection does not verify the server.
+	TrustSecret string
+}
+
+// JDBCURL is a JDBC URL for PostgreSQL. With a CA, the SSL factory makes pgjdbc use the
+// JVM trust store that the Keycloak operator builds from the truststores; pgjdbc does not
+// by default (ADR-0014 amendment). The host must be a name of the server certificate.
+func JDBCURL(host string, port int32, database, sslMode string, withCA bool) string {
+	u := fmt.Sprintf("jdbc:postgresql://%s:%d/%s?sslmode=%s", host, port, database, sslMode)
+	if withCA {
+		u += "&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory"
+	}
+	return u
+}
+
+// ManagedConnection is the connection to the managed database: verify-full through the
+// read-write Service, with the CA of the cluster.
+func ManagedConnection(sp *lasuitev1alpha1.SuitePlatform) DBConnection {
+	return DBConnection{
+		URL:               JDBCURL(DatabaseClusterName(sp.Name)+"-rw", 5432, DatabaseName, infra.SSLModeVerifyFull, true),
+		CredentialsSecret: DatabaseAppSecretName(sp.Name),
+		TrustSecret:       DatabaseTrustSecretName(sp.Name),
+	}
 }

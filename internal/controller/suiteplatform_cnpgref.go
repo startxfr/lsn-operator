@@ -1,0 +1,195 @@
+/*
+Copyright 2026 STARTX.
+
+SPDX-License-Identifier: MIT
+*/
+
+package controller
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+
+	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/apply"
+	"github.com/startxfr/lsn-operator/internal/identity"
+	"github.com/startxfr/lsn-operator/internal/infra"
+)
+
+// roleConflictWindow: a role entry that disappears again within this time after the
+// operator put it back is removed by another tool, such as a GitOps sync of the cluster
+// manifest; the operator stops putting it back (ADR-0014).
+const roleConflictWindow = 10 * time.Minute
+
+// reconcileRefDatabase reconciles the Keycloak database in an existing CloudNativePG
+// cluster (ADR-0014 mode 2): the role password Secret in the cluster namespace and its
+// copy in the platform namespace, the role in spec.managed.roles (by a guarded JSON
+// Patch with roleManagement Operator, by the customer with Customer), the Database, and
+// the CA of the cluster; then Keycloak, once the database is ready. The role and the
+// database are never deleted: they live in the customer's cluster.
+func (r *SuitePlatformReconciler) reconcileRefDatabase(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) (string, time.Duration, error) {
+	ns, name := identity.RefCluster(sp)
+	unavailable := func(msg string) (string, time.Duration, error) {
+		setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonDatabaseUnavailable, msg)
+		return "", keycloakPoll, nil
+	}
+	cluster := &unstructured.Unstructured{}
+	cluster.SetGroupVersionKind(infra.CNPGCluster)
+	switch err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, cluster); {
+	case apierrors.IsNotFound(err):
+		return unavailable(fmt.Sprintf("the CloudNativePG cluster %s/%s does not exist", ns, name))
+	case err != nil:
+		return "", 0, err
+	}
+
+	password, err := r.rolePassword(ctx, sp)
+	if err != nil {
+		return "", 0, err
+	}
+	if err := r.applyOwned(ctx, sp, toUnstructured(identity.RefCredentialsSecret(sp, password))); err != nil {
+		return "", 0, fmt.Errorf("apply the Keycloak database credentials: %w", err)
+	}
+
+	role := identity.RefRoleName(sp)
+	conflict := false
+	if roleIndex(cluster, role) < 0 {
+		if sp.Spec.Identity.Keycloak.Database.CNPGClusterRef.RoleManagement == lasuitev1alpha1.RoleManagementCustomer {
+			entry, _ := json.Marshal(identity.RoleEntry(sp))
+			setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonDatabaseRoleMissing, fmt.Sprintf(
+				"declare the Keycloak role in spec.managed.roles of the CloudNativePG cluster %s/%s: %s", ns, name, entry))
+			return "", keycloakPoll, nil
+		}
+		last, readded := r.roleReadds.Load(sp.UID)
+		if readded && time.Since(last.(time.Time)) < roleConflictWindow {
+			conflict = true
+		} else {
+			if err := r.addRole(ctx, cluster, identity.RoleEntry(sp)); err != nil {
+				if apierrors.IsInvalid(err) || apierrors.IsConflict(err) {
+					return "", time.Second, nil // the cluster changed meanwhile: read it again
+				}
+				return "", 0, fmt.Errorf("add the Keycloak role to the CloudNativePG cluster %s/%s: %w", ns, name, err)
+			}
+			r.roleReadds.Store(sp.UID, time.Now())
+			logf.FromContext(ctx).Info("added the Keycloak role to the CloudNativePG cluster", "cluster", ns+"/"+name, "role", role)
+			return unavailable(fmt.Sprintf("the role %s is being added to the CloudNativePG cluster %s/%s", role, ns, name))
+		}
+	}
+
+	db := identity.RefDatabase(sp)
+	if err := r.Apply(ctx, client.ApplyConfigurationFromUnstructured(db), client.FieldOwner(apply.FieldOwner),
+		client.ForceOwnership); err != nil {
+		return "", 0, fmt.Errorf("apply the Keycloak Database: %w", err)
+	}
+	if err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, cluster); err != nil {
+		return "", 0, err
+	}
+	roles := []string{role}
+	if conflict {
+		roles = nil // CloudNativePG keeps the role in PostgreSQL, unmanaged
+	}
+	if ok, why := infra.ClusterReady(cluster, roles); !ok {
+		return unavailable("the Keycloak database is not ready: " + why)
+	}
+	observed := &unstructured.Unstructured{}
+	observed.SetGroupVersionKind(infra.CNPGDatabase)
+	if err := r.Get(ctx, client.ObjectKeyFromObject(db), observed); err != nil {
+		return "", 0, err
+	}
+	if ok, why := infra.DatabaseReady(observed); !ok {
+		return unavailable("the Keycloak database is not ready: " + why)
+	}
+	if why, err := r.copyCA(ctx, sp, ns, name+"-ca"); err != nil || why != "" {
+		if why != "" {
+			return unavailable(why)
+		}
+		return "", 0, err
+	}
+	poll, err := r.reconcileKeycloak(ctx, sp, identity.RefConnection(sp))
+	if err == nil && conflict && meta.IsStatusConditionTrue(sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady) {
+		setIdentity(sp, metav1.ConditionTrue, lasuitev1alpha1.ReasonDatabaseRoleConflict, fmt.Sprintf(
+			"Keycloak works, but another tool keeps removing the role %s from spec.managed.roles of the CloudNativePG "+
+				"cluster %s/%s: its password rotation and deletion are no longer managed. Declare the role in the "+
+				"cluster manifest, or set roleManagement: Customer", role, ns, name))
+	}
+	return "", poll, err
+}
+
+// rolePassword returns the role password, generated once in the password Secret of the
+// cluster namespace, read without cache so that it is never generated twice.
+func (r *SuitePlatformReconciler) rolePassword(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) (string, error) {
+	want := identity.RefPasswordSecret(sp, "")
+	s := &corev1.Secret{}
+	switch err := r.reader().Get(ctx, client.ObjectKeyFromObject(want), s); {
+	case err == nil && len(s.Data["password"]) > 0:
+		return string(s.Data["password"]), nil
+	case err != nil && !apierrors.IsNotFound(err):
+		return "", err
+	}
+	password := infra.Password()
+	want = identity.RefPasswordSecret(sp, password)
+	if err := r.Apply(ctx, client.ApplyConfigurationFromUnstructured(toUnstructured(want)),
+		client.FieldOwner(apply.FieldOwner), client.ForceOwnership); err != nil {
+		return "", fmt.Errorf("apply the Keycloak role password: %w", err)
+	}
+	return password, nil
+}
+
+// roleIndex returns the index of role in spec.managed.roles of a cluster, or -1.
+func roleIndex(cluster *unstructured.Unstructured, role string) int {
+	roles, _, _ := unstructured.NestedSlice(cluster.Object, "spec", "managed", "roles")
+	return slices.IndexFunc(roles, func(r any) bool {
+		m, _ := r.(map[string]any)
+		return m["name"] == role
+	})
+}
+
+// addRole adds a role entry to spec.managed.roles with a JSON Patch that tests the
+// resourceVersion first: it fails on any concurrent change, and never rewrites the other
+// roles, since the list is atomic for server-side apply.
+func (r *SuitePlatformReconciler) addRole(ctx context.Context, cluster *unstructured.Unstructured, entry map[string]any) error {
+	op := func(kind, path string, value any) map[string]any {
+		return map[string]any{"op": kind, "path": path, "value": value}
+	}
+	ops := []map[string]any{op("test", "/metadata/resourceVersion", cluster.GetResourceVersion())}
+	_, hasManaged, _ := unstructured.NestedMap(cluster.Object, "spec", "managed")
+	_, hasRoles, _ := unstructured.NestedSlice(cluster.Object, "spec", "managed", "roles")
+	switch {
+	case !hasManaged:
+		ops = append(ops, op("add", "/spec/managed", map[string]any{"roles": []any{entry}}))
+	case !hasRoles:
+		ops = append(ops, op("add", "/spec/managed/roles", []any{entry}))
+	default:
+		ops = append(ops, op("add", "/spec/managed/roles/-", entry))
+	}
+	body, err := json.Marshal(ops)
+	if err != nil {
+		return err
+	}
+	return r.Patch(ctx, cluster, client.RawPatch(types.JSONPatchType, body))
+}
+
+// toUnstructured converts a typed object for server-side apply, without the null
+// creation timestamp and the status that the conversion writes.
+func toUnstructured(obj client.Object) *unstructured.Unstructured {
+	m, err := runtime.DefaultUnstructuredConverter.ToUnstructured(obj)
+	if err != nil {
+		panic(err) // the typed objects of the operator always convert
+	}
+	u := &unstructured.Unstructured{Object: m}
+	dropEmpty(u.Object)
+	delete(u.Object, "status")
+	return u
+}

@@ -173,7 +173,7 @@ var _ = Describe("SuitePlatform controller", func() {
 		Expect(reconcileOnce()).To(BeNumerically(">", 0))
 		c = expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionFalse,
 			lasuitev1alpha1.ReasonDatabaseUnavailable)
-		Expect(c.Message).To(Equal("waiting for the CA of the Keycloak database (Secret ctl-sp-kc-keycloak-db-ca)"))
+		Expect(c.Message).To(Equal("waiting for the CA of the Keycloak database (Secret lasuite-ctl-sp-kc/ctl-sp-kc-keycloak-db-ca)"))
 		Expect(k8sClient.Create(ctx, &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "ctl-sp-kc-keycloak-db-ca"},
 			Data:       map[string][]byte{"ca.crt": []byte("cert"), "ca.key": []byte("private key")},

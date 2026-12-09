@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -51,6 +52,10 @@ type SuitePlatformReconciler struct {
 	APIReader client.Reader
 	// NewKeycloakAdmin makes the Admin API clients; keycloak.New when nil.
 	NewKeycloakAdmin NewKeycloakAdmin
+
+	// roleReadds records when the Keycloak role was last put back in an existing
+	// CloudNativePG cluster, by platform UID.
+	roleReadds sync.Map
 }
 
 // +kubebuilder:rbac:groups=lasuite.startx.fr,resources=suiteplatforms,verbs=get;list;watch;create;update;patch;delete
