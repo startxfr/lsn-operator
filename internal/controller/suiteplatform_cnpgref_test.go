@@ -142,7 +142,7 @@ var _ = Describe("Keycloak database in an existing CloudNativePG cluster", func(
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: "lasuite-ref-op", Name: "ref-op-keycloak-db-trust"}, trust)).To(Succeed())
 		Expect(trust.Data).To(Equal(map[string][]byte{"ca.crt": []byte("cert")}))
 
-		By("reporting another tool that keeps removing the role, without fighting it")
+		By("running Keycloak, with the operator's client")
 		fake := keycloak.NewFake()
 		r.NewKeycloakAdmin = func(keycloak.Config, keycloak.Credentials) (keycloak.Admin, error) { return fake, nil }
 		Expect(k8sClient.Create(ctx, &corev1.Secret{
@@ -152,11 +152,28 @@ var _ = Describe("Keycloak database in an existing CloudNativePG cluster", func(
 		Expect(unstructured.SetNestedSlice(kc.Object, []any{map[string]any{"type": "Ready", "status": "True"}},
 			"status", "conditions")).To(Succeed())
 		Expect(k8sClient.Status().Update(ctx, kc)).To(Succeed())
-		cluster = getCluster(ns)
-		Expect(unstructured.SetNestedSlice(cluster.Object, []any{map[string]any{"name": "app", "ensure": "present"}},
-			"spec", "managed", "roles")).To(Succeed())
-		Expect(k8sClient.Update(ctx, cluster)).To(Succeed())
-		sp, _ = reconcileOnce(r, key)
+		removeRole := func() {
+			GinkgoHelper()
+			cluster := getCluster(ns)
+			Expect(unstructured.SetNestedSlice(cluster.Object, []any{map[string]any{"name": "app", "ensure": "present"}},
+				"spec", "managed", "roles")).To(Succeed())
+			Expect(k8sClient.Update(ctx, cluster)).To(Succeed())
+		}
+
+		By("looking again every few minutes once Keycloak works, since nothing watches the cluster")
+		sp, requeue = reconcileOnce(r, key)
+		expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionTrue,
+			lasuitev1alpha1.ReasonReconciled)
+		Expect(requeue).To(Equal(keycloakRecheck))
+		r.roleReadds.Store(sp.UID, time.Now().Add(-roleConflictWindow)) // the role was added long ago
+		removeRole()
+		reconcileOnce(r, key) // the recheck, without any event
+		Expect(roleNames(getCluster(ns))).To(Equal([]string{"app", "ref_op_keycloak"}), "put back at the recheck")
+
+		By("reporting another tool that keeps removing the role, without fighting it")
+		removeRole()
+		sp, requeue = reconcileOnce(r, key)
+		Expect(requeue).To(Equal(keycloakRecheck))
 		c = expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionTrue,
 			lasuitev1alpha1.ReasonDatabaseRoleConflict)
 		Expect(c.Message).To(ContainSubstring("another tool keeps removing the role ref_op_keycloak"))

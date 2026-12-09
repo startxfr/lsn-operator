@@ -32,6 +32,12 @@ import (
 // operator does not watch it, since its API may not be served when the operator starts.
 const keycloakPoll = 30 * time.Second
 
+// keycloakRecheck is when a platform whose managed Keycloak works looks at it again.
+// Nothing watches the Keycloak resource, its database, or the customer's CloudNativePG
+// cluster that holds the Keycloak role, so a role removed by another tool, or a changed
+// external database, is only seen at this recheck.
+const keycloakRecheck = 3 * time.Minute
+
 // +kubebuilder:rbac:groups=k8s.keycloak.org,resources=keycloaks,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=postgresql.cnpg.io,resources=clusters,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update;patch
@@ -212,7 +218,7 @@ func (r *SuitePlatformReconciler) reconcileKeycloak(ctx context.Context, sp *las
 	}
 	setIdentity(sp, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled,
 		msg+"; the lsn-operator client works")
-	return 0, nil
+	return keycloakRecheck, nil
 }
 
 // setIdentity sets the IdentityReady condition of a platform.

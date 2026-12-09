@@ -233,7 +233,7 @@ var _ = Describe("SuitePlatform controller", func() {
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "ctl-sp-kc-keycloak-initial-admin"},
 			Data:       map[string][]byte{"username": []byte("temp-admin"), "password": []byte("initial")},
 		})).To(Succeed())
-		Expect(reconcileOnce()).To(BeZero())
+		Expect(reconcileOnce()).To(Equal(keycloakRecheck), "nothing watches Keycloak: looked at again")
 		c = expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionTrue,
 			lasuitev1alpha1.ReasonReconciled)
 		Expect(c.Message).To(Equal("Keycloak ctl-sp-kc-keycloak is ready; the lsn-operator client works"))
@@ -246,7 +246,7 @@ var _ = Describe("SuitePlatform controller", func() {
 
 		// Bootstrapped: later reconciles only log in with the operator's own client.
 		logins = nil
-		Expect(reconcileOnce()).To(BeZero())
+		Expect(reconcileOnce()).To(Equal(keycloakRecheck))
 		Expect(logins).To(Equal([]keycloak.Credentials{keycloak.ClientCredentials{
 			ClientID: "lsn-operator", Secret: string(own.Data["clientSecret"])}}))
 
