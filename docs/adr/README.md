@@ -24,3 +24,4 @@ format. Copy [template.md](template.md), use the next free number, file name
 | [ADR-0013](ADR-0013-chart-engine-implementation.md) | Chart engine implementation for v0.3 | accepted | 2026-12-08 |
 | [ADR-0014](ADR-0014-keycloak-database-modes-and-external-levels.md) | Keycloak database modes and external Keycloak levels | accepted | 2026-12-08 |
 | [ADR-0015](ADR-0015-infrastructure-implementation-v0-4.md) | Infrastructure components implementation for v0.4 | accepted, implemented in v0.4.0 | 2026-12-09 |
+| [ADR-0016](ADR-0016-keycloak-admin-api-client.md) | Keycloak Admin API client | proposed | 2026-12-09 |
