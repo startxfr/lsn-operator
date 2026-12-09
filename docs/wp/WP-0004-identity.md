@@ -151,6 +151,21 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
       client; the initial admin is used again only when Keycloak refuses it, or for a new
       `Keycloak`. A client `lsn-operator` that the operator did not create is left alone and
       reported. `IdentityReady=True` once the client works.
+  - [ ] Before `v1.0`: TLS between the operator and Keycloak. The bootstrap sends the
+    initial admin password, and later the client secret, over HTTP to the Keycloak
+    Service on port 8080. Plan a certificate on the Service (the OpenShift
+    service-serving certificate, with the service CA as the operator's trust; a
+    certificate from the platform issuer on Kubernetes). Until then the NetworkPolicies of
+    `v0.8` must restrict who reaches port 8080 (review of 940ebf8, lsn-main 2026-12-09).
+  - [ ] Before `v1.0`: restrict the admin console. The Route or Ingress exposes `/admin`
+    and the master realm publicly: a separate admin hostname (the Keycloak
+    `hostname-admin` option), or path rules. Known limitation in the identity guide.
+  - [ ] Before `v1.0`, with an ADR: the lifecycle of the temporary initial admin that the
+    Keycloak operator writes (Keycloak 26 shows it as temporary in the console). It is kept,
+    since a new bootstrap and the rotation of the client secret need it; the options are
+    to replace it with a permanent break-glass admin kept in a Secret, or to keep it as
+    it is. The client secret is rotated by deleting its Secret; no periodic rotation in
+    `v0.5`.
 - [ ] T9: Realm reconciler, from lsn-startx-context
       `environments/openshift/identity-test/realm/realm-template.yaml.tpl`: realms created
       only through the Admin API by `lsn-operator` (others answer 403; adoption not

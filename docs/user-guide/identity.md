@@ -45,6 +45,15 @@ kubectl get suite <name> -n <namespace> -o jsonpath='{range .status.conditions[?
 | Suite | `IdentityReady=False`, `ClientsRequired` | Case 5: the Suite must list one client Secret per app. |
 | Suite | `IdentityReady=False`, `ClientsNotAllowed` | Cases 1 to 4: the operator creates the clients; remove `clients` from the Suite. |
 
+## Known limitations
+
+- The Keycloak of a managed platform exposes its admin console (`/admin`) and the master
+  realm on its public hostname. Restrict them at your router or ingress until the operator
+  separates the admin hostname.
+- The operator calls the Admin API of a managed Keycloak over HTTP, inside the cluster,
+  on the port 8080 of the Keycloak Service. Limit who can reach that port with a
+  NetworkPolicy until the operator uses TLS for it.
+
 ## Case 1: managed Keycloak with a managed CNPG database
 
 The default, and the setup of the STARTX single-node OpenShift lab.
