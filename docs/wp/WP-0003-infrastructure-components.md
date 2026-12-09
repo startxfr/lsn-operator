@@ -247,6 +247,12 @@ Tasks of the WP:
     limits ingress to the cluster namespace and the operator namespace worked.
 - [x] Apply the inherited placement to PostgreSQL and Valkey (`v0.4`, step 7).
 - [ ] Apply the inherited placement to OpenSearch (`v0.6`).
+- [ ] Report a removed provider at once: after the CloudNativePG CRDs were deleted, the
+      `Suite` kept `True` conditions for about 60 s while its reconciles failed (Done
+      criteria below). Likely cause: the CRD watch invalidates the discovery cache while
+      the CRD is terminating and still listed, and no later event invalidates it again.
+      To investigate (a CRD with a `deletionTimestamp` counted as missing, or a cache
+      refresh on a `NotFound` apply); not fixed in `v0.4`.
 - [ ] `v0.6`: platform prerequisite checks as `SuitePlatform` conditions: a LoadBalancer
       implementation is available, and cert-manager or the router certificate provides TLS.
       The operator does not install MetalLB or monitoring (cluster prerequisites).
@@ -260,6 +266,24 @@ Tasks of the WP:
 
 - On kind and on the SNO lab, a `Suite` reaches `InfrastructureReady` with managed
   components. Removing the CNPG operator sets `ProviderAvailable=False`.
+
+Met for `v0.4`. The first criterion by steps 8 and 9. The second on 2026-12-09, on a kind
+cluster of its own (Kubernetes 1.33, operator `v0.4.0`, CloudNativePG 1.30.2): a `Suite`
+with a managed PostgreSQL and the test S3 was ready in 1 min 51 s; CloudNativePG was then
+uninstalled with its CRDs (`kubectl delete -f` of its manifest, 10:53:37 UTC).
+- The CRD deletion removed the `Cluster`, its pod, its volume claim and its volume
+  (reclaim policy `Delete`) by 10:53:46: a row written before was lost. Warning added to
+  the [infrastructure guide](../user-guide/infrastructure.md#deletion).
+- The `Suite` went `ProviderAvailable=False`, `InfrastructureReady=False`,
+  `Available=False` and `Degraded=True`, reason `ProviderMissing` ("CloudNativePG is not
+  installed"), at 10:54:39, about 60 s after the API stopped being served. In between,
+  its conditions stayed `True` and 14 reconciles failed on the `Cluster` apply (the cached
+  discovery still listed the API); no operator restart. The `SuitePlatform`, already
+  `ProviderAvailable=False` for its OBC and OpenSearch defaults, added PostgreSQL to the
+  message and stayed `Available`.
+- CloudNativePG installed again at 10:55:28: `ProviderAvailable=True` at once, a new empty
+  `Cluster` created once the CloudNativePG webhook answered, the app role logging in with
+  its kept password, `InfrastructureReady=True` and `Available` at 10:56:37.
 
 ## Upstream contribution
 

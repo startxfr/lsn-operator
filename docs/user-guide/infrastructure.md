@@ -230,3 +230,12 @@ spec:
 `Suite.spec.deletionPolicy` decides what happens to the data when the `Suite` is deleted:
 `Retain` (default) keeps the CloudNativePG cluster, the volumes and the password Secrets;
 `Delete` removes them with the `Suite`.
+
+> Warning: do not uninstall CloudNativePG with its CRDs while a `Suite` has a managed
+> PostgreSQL. Deleting the `clusters.postgresql.cnpg.io` CRD deletes every CloudNativePG
+> `Cluster` in the cluster, then their pods and volume claims, which the `Cluster` owns,
+> whatever the `deletionPolicy`; with a storage class whose reclaim policy is `Delete`, the
+> default of most classes, the data is lost. The `Suite` reports `ProviderMissing`. When
+> CloudNativePG is installed again, the `Suite` creates an empty cluster with the same
+> passwords, from its connection Secrets. Upgrade CloudNativePG in place, never by an
+> uninstall, and back up the databases first.
