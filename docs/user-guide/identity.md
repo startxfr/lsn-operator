@@ -104,6 +104,39 @@ groups, your own flows and clients. A realm deleted in the console is created ag
 the next check. When the Suite is deleted, `deletionPolicy: Delete` deletes its realm, and
 `Retain`, the default, keeps it.
 
+## Clients for other apps
+
+An app that the Suite does not deploy, such as Drive or Messages installed by hand until
+`v0.7`, or another OpenID Connect app of yours, can join the realm of the Suite, with the
+same single sign-on and global logout as the apps of the Suite. Declare it in
+`spec.identity.extraClients`, when the operator manages the realms (cases 1 to 4):
+
+```yaml
+spec:
+  identity:
+    extraClients:
+      - clientId: wiki
+        displayName: Wiki
+        rootUrl: https://wiki.example.com
+        redirectUris: ["https://wiki.example.com/oidc/callback"]
+        postLogoutRedirectUris: ["https://wiki.example.com/*"]   # the default: <rootUrl>/*
+        backchannelLogoutUrl: https://wiki.example.com/oidc/backchannel-logout
+```
+
+The operator creates a confidential client with the standard flow, tagged with the Suite,
+and writes its `oidc` connection Secret `<suite>-<clientId>-oidc`
+([keys](connections.md#keys)). It sets the client back like the clients of the apps, and
+creates it again with a new secret when it is deleted in Keycloak. Removing an entry
+deletes the client and its Secret; so does disabling an app of the Suite, for the client
+of that app. The client IDs `docs`, `drive`, `messages`, `filescanner` and
+`serviceaccount-*` are kept for the apps of the Suite.
+
+You can also create a client by hand in the realm, in the Keycloak console. The operator
+never touches a client without its ownership attribute. For the global logout, set its
+**Backchannel logout URL** to the logout URL of the app (for the apps of La Suite
+numérique, `https://<host>/api/v1.0/backchannel-logout/`), turn **Backchannel logout
+session required** on and **Front channel logout** off.
+
 ## Known limitations
 
 - The Keycloak of a managed platform exposes its admin console (`/admin`) and the master

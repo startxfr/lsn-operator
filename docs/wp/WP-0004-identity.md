@@ -223,9 +223,9 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
       connection Secrets is a pod annotation, so a new secret rolls the backend and yhub
       (review of 99dd7a5); Drive and Messages, installed by hand until `v0.7`, are rolled
       by hand at the gate.
-  - [ ] Delete the client and its Secret when an app is disabled; today they stay until
+  - [x] Delete the client and its Secret when an app is disabled; today they stay until
     the realm goes. Target `v0.6`, under O3 below, which makes it the rule for a removed
-    `extraClients` entry too.
+    `extraClients` entry too. Done with O3.
 - [x] T11: the other database and Keycloak modes, as three pull requests to `devel`; they may
       come in a `v0.5.0-rc.2`:
   - [x] Database, `cnpgClusterRef` mode: password Secret in the cluster namespace; role by
@@ -420,12 +420,18 @@ OpenSearch and the prerequisite checks of WP-0003 with the Ingress TLS of T6, th
   operator writes (off), and `serviceaccount-messages`, which signs nobody in, gets no
   back-channel URL. The `v0.5` clients get them at the first pass, when O1 tags them with
   their Suite.
-- [ ] O3, `spec.identity.extraClients`: confidential clients for apps the `Suite` does not
+- [x] O3, `spec.identity.extraClients`: confidential clients for apps the `Suite` does not
   deploy (`clientId`, `displayName`, `rootUrl`, `redirectUris`, optional
   `postLogoutRedirectUris` and `backchannelLogoutUrl`), with the owner tag, repaired like
   the app clients, each with a Secret `<suite>-<clientId>-oidc`. Removing an entry, or
   disabling an app, deletes its client and Secret (the T10 line above). CEL and envtest
   tests; a section of the identity guide.
+  Done: the API (`clientId` a DNS label, unique by `listMapKey`, not `docs`, `drive`,
+  `messages`, `filescanner` or `serviceaccount-*`; `rootUrl` and the URIs in `https`; only
+  without `clients` and `external`). The client takes its root URL as base URL and the
+  origin of the root URL as web origin; a removed `backchannelLogoutUrl` is cleared. Every
+  pass deletes the clients that the Suite owns and no longer wants, with their Secret,
+  and never touches the others. A Suite with only extra clients gets a realm too.
 - [ ] O4, Docs values rendered by the operator: `FRONTEND_SILENT_LOGIN_ENABLED=True` and
   `SESSION_ENGINE=django.contrib.sessions.backends.cached_db`, through the Docs chart
   values (lsn-assist's C1), which the user may override; check that the chart has the

@@ -1016,6 +1016,82 @@ spec:
                     required:
                     - issuerURL
                     type: object
+                  extraClients:
+                    description: |-
+                      Clients of the Suite realm for apps that the Suite does not deploy, such as an app
+                      installed by hand or another OIDC app of the customer. The operator creates each one
+                      as a confidential client, sets it back like the clients of the Suite apps, creates
+                      it again with a new secret when it is deleted in Keycloak, and writes its connection
+                      Secret <suite>-<clientId>-oidc. Removing an entry deletes the client and its Secret.
+                      A client created by hand in the realm is never touched.
+                    items:
+                      description: |-
+                        ExtraClient is a confidential OpenID Connect client of the Suite realm, for an app that
+                        the Suite does not deploy.
+                      properties:
+                        backchannelLogoutUrl:
+                          description: |-
+                            URL that Keycloak calls with a logout token when a user signs out of any app of the
+                            realm, so that the app ends its own session too (OpenID Connect back-channel
+                            logout). None by default.
+                          maxLength: 2048
+                          pattern: ^https://.+
+                          type: string
+                        clientId:
+                          description: Client ID in the realm, unique in the Suite.
+                          maxLength: 63
+                          minLength: 1
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                          type: string
+                        displayName:
+                          description: Name shown on the Keycloak pages. Defaults
+                            to the client ID.
+                          maxLength: 255
+                          type: string
+                        postLogoutRedirectUris:
+                          description: Redirect URIs that Keycloak accepts after a
+                            sign-out. Defaults to <rootUrl>/*.
+                          items:
+                            maxLength: 2048
+                            pattern: ^https://.+
+                            type: string
+                          maxItems: 16
+                          type: array
+                          x-kubernetes-list-type: set
+                        redirectUris:
+                          description: |-
+                            Redirect URIs that Keycloak accepts after a sign-in, such as
+                            https://app.example.com/oidc/callback; a final * matches any suffix.
+                          items:
+                            maxLength: 2048
+                            pattern: ^https://.+
+                            type: string
+                          maxItems: 16
+                          minItems: 1
+                          type: array
+                          x-kubernetes-list-type: set
+                        rootUrl:
+                          description: |-
+                            Root URL of the app, such as https://app.example.com. Its origin is the allowed web
+                            origin of the client.
+                          maxLength: 2048
+                          pattern: ^https://[^/?#]+(/[^?#]*)?$
+                          type: string
+                      required:
+                      - clientId
+                      - redirectUris
+                      - rootUrl
+                      type: object
+                      x-kubernetes-validations:
+                      - message: clientId docs, drive, messages, filescanner and serviceaccount-*
+                          are kept for the apps of the Suite
+                        rule: '!(self.clientId in [''docs'', ''drive'', ''messages'',
+                          ''filescanner'']) && !self.clientId.startsWith(''serviceaccount-'')'
+                    maxItems: 32
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - clientId
+                    x-kubernetes-list-type: map
                   mode:
                     default: private
                     description: IdentityMode selects the identity setup of a Suite.
@@ -1077,6 +1153,9 @@ spec:
                 - message: realm is immutable once set
                   rule: '!has(oldSelf.realm) || (has(self.realm) && self.realm ==
                     oldSelf.realm)'
+                - message: 'extraClients needs a platform Keycloak whose realms the
+                    operator manages: remove clients and external, or extraClients'
+                  rule: '!has(self.extraClients) || (!has(self.clients) && !has(self.external))'
               placement:
                 description: Placement for this Suite, over the platform placement.
                 properties:

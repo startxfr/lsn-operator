@@ -72,6 +72,7 @@ const (
 // +kubebuilder:validation:XValidation:rule="!has(self.external) || has(self.clients)",message="clients is required with an external OIDC provider"
 // +kubebuilder:validation:XValidation:rule="!has(self.clients) || has(self.external) || has(self.realm)",message="realm is required when clients are supplied for the platform Keycloak"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.realm) || (has(self.realm) && self.realm == oldSelf.realm)",message="realm is immutable once set"
+// +kubebuilder:validation:XValidation:rule="!has(self.extraClients) || (!has(self.clients) && !has(self.external))",message="extraClients needs a platform Keycloak whose realms the operator manages: remove clients and external, or extraClients"
 type SuiteIdentity struct {
 	// +kubebuilder:default=private
 	// +optional
@@ -96,6 +97,65 @@ type SuiteIdentity struct {
 	// features are unavailable.
 	// +optional
 	External *ExternalOIDC `json:"external,omitempty"`
+
+	// Clients of the Suite realm for apps that the Suite does not deploy, such as an app
+	// installed by hand or another OIDC app of the customer. The operator creates each one
+	// as a confidential client, sets it back like the clients of the Suite apps, creates
+	// it again with a new secret when it is deleted in Keycloak, and writes its connection
+	// Secret <suite>-<clientId>-oidc. Removing an entry deletes the client and its Secret.
+	// A client created by hand in the realm is never touched.
+	// +optional
+	// +listType=map
+	// +listMapKey=clientId
+	// +kubebuilder:validation:MaxItems=32
+	ExtraClients []ExtraClient `json:"extraClients,omitempty"`
+}
+
+// ExtraClient is a confidential OpenID Connect client of the Suite realm, for an app that
+// the Suite does not deploy.
+// +kubebuilder:validation:XValidation:rule="!(self.clientId in ['docs', 'drive', 'messages', 'filescanner']) && !self.clientId.startsWith('serviceaccount-')",message="clientId docs, drive, messages, filescanner and serviceaccount-* are kept for the apps of the Suite"
+type ExtraClient struct {
+	// Client ID in the realm, unique in the Suite.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	ClientID string `json:"clientId"`
+
+	// Name shown on the Keycloak pages. Defaults to the client ID.
+	// +optional
+	// +kubebuilder:validation:MaxLength=255
+	DisplayName string `json:"displayName,omitempty"`
+
+	// Root URL of the app, such as https://app.example.com. Its origin is the allowed web
+	// origin of the client.
+	// +kubebuilder:validation:MaxLength=2048
+	// +kubebuilder:validation:Pattern=`^https://[^/?#]+(/[^?#]*)?$`
+	RootURL string `json:"rootUrl"`
+
+	// Redirect URIs that Keycloak accepts after a sign-in, such as
+	// https://app.example.com/oidc/callback; a final * matches any suffix.
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:items:MaxLength=2048
+	// +kubebuilder:validation:items:Pattern=`^https://.+`
+	// +listType=set
+	RedirectURIs []string `json:"redirectUris"`
+
+	// Redirect URIs that Keycloak accepts after a sign-out. Defaults to <rootUrl>/*.
+	// +optional
+	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:items:MaxLength=2048
+	// +kubebuilder:validation:items:Pattern=`^https://.+`
+	// +listType=set
+	PostLogoutRedirectURIs []string `json:"postLogoutRedirectUris,omitempty"`
+
+	// URL that Keycloak calls with a logout token when a user signs out of any app of the
+	// realm, so that the app ends its own session too (OpenID Connect back-channel
+	// logout). None by default.
+	// +optional
+	// +kubebuilder:validation:MaxLength=2048
+	// +kubebuilder:validation:Pattern=`^https://.+`
+	BackchannelLogoutURL string `json:"backchannelLogoutUrl,omitempty"`
 }
 
 // SuiteClients names one Secret per app, with the keys clientId and clientSecret. Each

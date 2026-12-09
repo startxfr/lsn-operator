@@ -27,6 +27,7 @@ import (
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	"github.com/startxfr/lsn-operator/internal/identity"
+	"github.com/startxfr/lsn-operator/internal/infra"
 	"github.com/startxfr/lsn-operator/internal/keycloak"
 	"github.com/startxfr/lsn-operator/internal/release"
 )
@@ -220,7 +221,50 @@ func desiredClients(s *lasuitev1alpha1.Suite) []desiredClient {
 	if apps.Messages != nil && apps.Messages.Enabled {
 		out = append(out, desiredClient{app: release.AppMessages, client: identity.IdentitySyncClient(owner), serviceAccount: true})
 	}
+	for _, e := range s.Spec.Identity.ExtraClients {
+		out = append(out, desiredClient{app: e.ClientID, client: identity.ExtraClient(e, owner)})
+	}
 	return out
+}
+
+// clientSecretName is the connection Secret of a client of the realm of a Suite.
+func clientSecretName(s *lasuitev1alpha1.Suite, clientID string) string {
+	if clientID == identity.IdentitySyncClientID {
+		return infra.SecretName(s.Name, release.AppMessages, identity.ConnectionIdentitySync)
+	}
+	return infra.SecretName(s.Name, clientID, identity.ConnectionOIDC)
+}
+
+// deleteUnwantedClients deletes the clients of the realm that the Suite owns and no longer
+// wants, such as the client of a disabled app or of a removed extraClients entry, with
+// their connection Secrets. Clients of other owners, and the ones without the ownership
+// tag, are never touched.
+func (r *SuiteReconciler) deleteUnwantedClients(ctx context.Context, admin keycloak.Admin, s *lasuitev1alpha1.Suite,
+	realm string, existing []keycloak.OIDCClient, wanted map[string]bool) error {
+	owner := identity.Owner(s)
+	for _, c := range existing {
+		if wanted[c.ClientID] || (c.Owner() != owner && c.Owner() != keycloak.LegacyOwner) {
+			continue
+		}
+		if err := admin.DeleteClient(ctx, realm, c.ID); err != nil && !errors.Is(err, keycloak.ErrNotFound) {
+			return err
+		}
+		logf.FromContext(ctx).Info("deleted a client that the Suite no longer has", "realm", realm, "client", c.ClientID)
+		sec := &corev1.Secret{}
+		err := r.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: clientSecretName(s, c.ClientID)}, sec)
+		switch {
+		case apierrors.IsNotFound(err):
+			continue
+		case err != nil:
+			return err
+		}
+		if metav1.IsControlledBy(sec, s) {
+			if err := r.Delete(ctx, sec); client.IgnoreNotFound(err) != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // syncClients reconciles the clients of the realm of a Suite and their connection Secrets.
@@ -240,7 +284,15 @@ func (r *SuiteReconciler) syncClients(ctx context.Context, admin keycloak.Admin,
 	for _, c := range list {
 		existing[c.ClientID] = c
 	}
-	for _, d := range desiredClients(s) {
+	desired := desiredClients(s)
+	wanted := map[string]bool{}
+	for _, d := range desired {
+		wanted[d.client.ClientID] = true
+	}
+	if err := r.deleteUnwantedClients(ctx, admin, s, realm, list, wanted); err != nil {
+		return "", "", err
+	}
+	for _, d := range desired {
 		want := d.client
 		got, found := existing[want.ClientID]
 		created := false

@@ -108,6 +108,37 @@ var _ = Describe("v1alpha1 validation", func() {
 			expectInvalid(k8sClient.Create(ctx, s), "public-sector mode needs proconnect")
 		})
 
+		It("keeps the client IDs of the apps, and needs a realm managed by the operator for extraClients", func() {
+			extra := func(id string) lasuitev1alpha1.ExtraClient {
+				return lasuitev1alpha1.ExtraClient{ClientID: id, RootURL: "https://app.example.com",
+					RedirectURIs: []string{"https://app.example.com/callback"}}
+			}
+			s := newSuite("val-xc")
+			s.Spec.Identity.ExtraClients = []lasuitev1alpha1.ExtraClient{extra("docs")}
+			expectInvalid(k8sClient.Create(ctx, s), "kept for the apps of the Suite")
+			s = newSuite("val-xc")
+			s.Spec.Identity.ExtraClients = []lasuitev1alpha1.ExtraClient{extra("serviceaccount-app")}
+			expectInvalid(k8sClient.Create(ctx, s), "kept for the apps of the Suite")
+			s = newSuite("val-xc")
+			s.Spec.Identity.ExtraClients = []lasuitev1alpha1.ExtraClient{extra("app")}
+			s.Spec.Identity.ProConnect = nil
+			s.Spec.Identity.Realm = "acme"
+			s.Spec.Identity.Clients = &lasuitev1alpha1.SuiteClients{Docs: &corev1.LocalObjectReference{Name: "docs"}}
+			expectInvalid(k8sClient.Create(ctx, s), "extraClients needs a platform Keycloak whose realms the operator manages")
+			s = newSuite("val-xc")
+			bad := extra("app")
+			bad.RootURL = "http://app.example.com"
+			s.Spec.Identity.ExtraClients = []lasuitev1alpha1.ExtraClient{bad}
+			expectInvalid(k8sClient.Create(ctx, s), "rootUrl")
+			s = newSuite("val-xc")
+			s.Spec.Identity.ExtraClients = []lasuitev1alpha1.ExtraClient{extra("app"), extra("app")}
+			expectInvalid(k8sClient.Create(ctx, s), "Duplicate value")
+			s = newSuite("val-xc")
+			s.Spec.Identity.ExtraClients = []lasuitev1alpha1.ExtraClient{extra("app")}
+			Expect(k8sClient.Create(ctx, s)).To(Succeed())
+			cleanup(s)
+		})
+
 		It("requires external settings for an unmanaged component", func() {
 			s := newSuite("val-ext")
 			s.Spec.Components[0].External = nil

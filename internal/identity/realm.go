@@ -29,11 +29,12 @@ func RealmName(s *lasuitev1alpha1.Suite) string {
 	return s.Namespace + "-" + s.Name
 }
 
-// SignsIn tells whether a Suite has an enabled app that signs users in.
+// SignsIn tells whether a Suite has an enabled app that signs users in, or an extra
+// client of its realm.
 func SignsIn(s *lasuitev1alpha1.Suite) bool {
 	apps := s.Spec.Apps
 	return (apps.Docs != nil && apps.Docs.Enabled) || (apps.Drive != nil && apps.Drive.Enabled) ||
-		(apps.Messages != nil && apps.Messages.Enabled)
+		(apps.Messages != nil && apps.Messages.Enabled) || len(s.Spec.Identity.ExtraClients) > 0
 }
 
 // RealmsManaged tells whether the operator manages the realms of the platform Keycloak:

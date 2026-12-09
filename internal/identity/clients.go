@@ -7,7 +7,9 @@ SPDX-License-Identifier: MIT
 package identity
 
 import (
+	"net/url"
 	"slices"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -76,6 +78,41 @@ func AppClient(app, displayName, host, owner string) keycloak.OIDCClient {
 			"post.logout.redirect.uris":      base + "/*",
 			BackchannelLogoutURL:             base + BackchannelLogoutPath,
 			BackchannelLogoutSessionRequired: trueValue,
+			keycloak.ManagedAttribute:        owner,
+		},
+	}
+}
+
+// ExtraClient is the client of an entry of spec.identity.extraClients, tagged with its
+// owner: a confidential client with the standard flow, its root URL as base URL, the
+// origin of the root URL as web origin, the post-logout redirect URIs (by default
+// <rootUrl>/*) and, when given, the back-channel logout URL.
+func ExtraClient(e lasuitev1alpha1.ExtraClient, owner string) keycloak.OIDCClient {
+	root := strings.TrimRight(e.RootURL, "/")
+	name := e.DisplayName
+	if name == "" {
+		name = e.ClientID
+	}
+	post := e.PostLogoutRedirectURIs
+	if len(post) == 0 {
+		post = []string{root + "/*"}
+	}
+	origin := root
+	if u, err := url.Parse(root); err == nil && u.Host != "" {
+		origin = u.Scheme + "://" + u.Host
+	}
+	// An empty back-channel URL clears the one that a removed backchannelLogoutUrl left.
+	session := ""
+	if e.BackchannelLogoutURL != "" {
+		session = trueValue
+	}
+	return keycloak.OIDCClient{
+		ClientID: e.ClientID, Name: name, Enabled: true, StandardFlowEnabled: true,
+		RootURL: root, BaseURL: root, RedirectURIs: slices.Clone(e.RedirectURIs), WebOrigins: []string{origin},
+		Attributes: map[string]string{
+			"post.logout.redirect.uris":      strings.Join(post, "##"),
+			BackchannelLogoutURL:             e.BackchannelLogoutURL,
+			BackchannelLogoutSessionRequired: session,
 			keycloak.ManagedAttribute:        owner,
 		},
 	}

@@ -250,6 +250,58 @@ var _ = Describe("Suite realm", func() {
 		Expect(c.Message).To(ContainSubstring("client drive"))
 	})
 
+	It("manages the extra clients, and deletes the clients that the Suite no longer has", func() {
+		key, fake, r := setup("rlm-xc", true)
+		realm := "default-rlm-xc"
+		s, _ := reconcileSuite(r, key)
+		_, err := fake.CreateClient(ctx, realm, keycloak.OIDCClient{ClientID: "by-hand"})
+		Expect(err).NotTo(HaveOccurred())
+		s.Spec.Identity.ExtraClients = []lasuitev1alpha1.ExtraClient{{ClientID: "wiki", DisplayName: "Wiki",
+			RootURL: "https://wiki.example.com/app/", RedirectURIs: []string{"https://wiki.example.com/app/oidc/*"},
+			BackchannelLogoutURL: "https://wiki.example.com/app/oidc/logout"}}
+		Expect(k8sClient.Update(ctx, s)).To(Succeed())
+		s, _ = reconcileSuite(r, key)
+		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled)
+		wiki := fake.ClientByClientID(realm, "wiki")
+		Expect(wiki).NotTo(BeNil())
+		Expect(wiki.Owner()).To(Equal("default/rlm-xc"))
+		Expect(wiki.Name).To(Equal("Wiki"))
+		Expect(wiki.RootURL).To(Equal("https://wiki.example.com/app"))
+		Expect(wiki.WebOrigins).To(Equal([]string{"https://wiki.example.com"}))
+		Expect(wiki.Attributes).To(HaveKeyWithValue("post.logout.redirect.uris", "https://wiki.example.com/app/*"))
+		Expect(wiki.Attributes).To(HaveKeyWithValue("backchannel.logout.url", "https://wiki.example.com/app/oidc/logout"))
+		secret := func(name string) *corev1.Secret {
+			sec := &corev1.Secret{}
+			if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: name}, sec); err != nil {
+				Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
+				return nil
+			}
+			return sec
+		}
+		Expect(string(secret("rlm-xc-wiki-oidc").Data["clientSecret"])).To(Equal(wiki.Secret))
+		Expect(string(secret("rlm-xc-wiki-oidc").Data["clientId"])).To(Equal("wiki"))
+
+		By("creating it again with a new secret when it is deleted in Keycloak")
+		old := wiki.Secret
+		fake.RemoveClient(realm, "wiki")
+		reconcileSuite(r, key)
+		Expect(fake.ClientByClientID(realm, "wiki").Secret).NotTo(Equal(old))
+		Expect(string(secret("rlm-xc-wiki-oidc").Data["clientSecret"])).To(Equal(fake.ClientByClientID(realm, "wiki").Secret))
+
+		By("deleting the client and the Secret of a removed entry and of a disabled app, never a client made by hand")
+		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+		s.Spec.Identity.ExtraClients = nil
+		s.Spec.Apps.Drive.Enabled = false
+		Expect(k8sClient.Update(ctx, s)).To(Succeed())
+		reconcileSuite(r, key)
+		Expect(fake.ClientByClientID(realm, "wiki")).To(BeNil())
+		Expect(secret("rlm-xc-wiki-oidc")).To(BeNil())
+		Expect(fake.ClientByClientID(realm, "drive")).To(BeNil())
+		Expect(secret("rlm-xc-drive-oidc")).To(BeNil())
+		Expect(fake.ClientByClientID(realm, "docs")).NotTo(BeNil())
+		Expect(fake.ClientByClientID(realm, "by-hand")).NotTo(BeNil())
+	})
+
 	It("never adopts a realm that it did not create", func() {
 		key, fake, r := setup("rlm-foreign", true)
 		fake.AddRealm("default-rlm-foreign", nil, nil)

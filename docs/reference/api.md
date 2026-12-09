@@ -497,6 +497,28 @@ _Appears in:_
 | `caSecretRef` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#localobjectreference-v1-core)_ | Secret in the platform namespace with the key ca.crt: the CA that signed the server<br />certificate. |  | Optional: \{\} <br /> |
 
 
+#### ExtraClient
+
+
+
+ExtraClient is a confidential OpenID Connect client of the Suite realm, for an app that
+the Suite does not deploy.
+
+
+
+_Appears in:_
+- [SuiteIdentity](#suiteidentity)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `clientId` _string_ | Client ID in the realm, unique in the Suite. |  | MaxLength: 63 <br />MinLength: 1 <br />Pattern: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` <br /> |
+| `displayName` _string_ | Name shown on the Keycloak pages. Defaults to the client ID. |  | MaxLength: 255 <br />Optional: \{\} <br /> |
+| `rootUrl` _string_ | Root URL of the app, such as https://app.example.com. Its origin is the allowed web<br />origin of the client. |  | MaxLength: 2048 <br />Pattern: `^https://[^/?#]+(/[^?#]*)?$` <br /> |
+| `redirectUris` _string array_ | Redirect URIs that Keycloak accepts after a sign-in, such as<br />https://app.example.com/oidc/callback; a final * matches any suffix. |  | MaxItems: 16 <br />MinItems: 1 <br />items:MaxLength: 2048 <br />items:Pattern: `^https://.+` <br /> |
+| `postLogoutRedirectUris` _string array_ | Redirect URIs that Keycloak accepts after a sign-out. Defaults to \<rootUrl>/*. |  | MaxItems: 16 <br />items:MaxLength: 2048 <br />items:Pattern: `^https://.+` <br />Optional: \{\} <br /> |
+| `backchannelLogoutUrl` _string_ | URL that Keycloak calls with a logout token when a user signs out of any app of the<br />realm, so that the app ends its own session too (OpenID Connect back-channel<br />logout). None by default. |  | MaxLength: 2048 <br />Pattern: `^https://.+` <br />Optional: \{\} <br /> |
+
+
 #### FileScanner
 
 
@@ -1101,6 +1123,7 @@ _Appears in:_
 | `proconnect` _[ProConnectSpec](#proconnectspec)_ |  |  | Optional: \{\} <br /> |
 | `clients` _[SuiteClients](#suiteclients)_ | Client Secrets of the apps, created by the customer in the Suite namespace. Required<br />with an external OIDC provider, and with a platform Keycloak whose realmManagement<br />is None; refused otherwise, since the operator then creates the clients. |  | Optional: \{\} <br /> |
 | `external` _[ExternalOIDC](#externaloidc)_ | An OIDC provider other than Keycloak. The Suite supplies its clients, and the realm<br />features are unavailable. |  | Optional: \{\} <br /> |
+| `extraClients` _[ExtraClient](#extraclient) array_ | Clients of the Suite realm for apps that the Suite does not deploy, such as an app<br />installed by hand or another OIDC app of the customer. The operator creates each one<br />as a confidential client, sets it back like the clients of the Suite apps, creates<br />it again with a new secret when it is deleted in Keycloak, and writes its connection<br />Secret \<suite>-\<clientId>-oidc. Removing an entry deletes the client and its Secret.<br />A client created by hand in the realm is never touched. |  | MaxItems: 32 <br />Optional: \{\} <br /> |
 
 
 #### SuiteMessagesApp
