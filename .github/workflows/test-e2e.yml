@@ -37,6 +37,10 @@ jobs:
           sudo mv ./kind /usr/local/bin/kind
           kind version
 
+      # OpenSearch checks vm.max_map_count at start; the kind node shares the host kernel.
+      - name: Allow OpenSearch on the kind node
+        run: sudo sysctl -w vm.max_map_count=262144
+
       - name: Run the e2e tests
         run: >-
           make test-e2e KIND_CLUSTER=lsn-operator-e2e

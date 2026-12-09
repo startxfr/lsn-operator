@@ -314,6 +314,13 @@ Tasks of the WP:
 - [x] e2e on kind with CNPG, Valkey and external S3, and the run on the SNO lab (`v0.4`,
       steps 8 and 9).
 - [ ] e2e on kind with the OpenSearch operator, and on the SNO lab (`v0.6`).
+  - The kind e2e "OpenSearch shared by two Suites on kind": opensearch-k8s-operator chart
+    3.0.14 (checked by digest, operator image by digest, webhook off); a suite release with
+    the capability served by a registry in the cluster; two Suites with Messages on one
+    platform; `SearchReady` on both; then, as each Suite's user, its index created with a
+    join field, bulk index and delete through `/_bulk`, a search, and 403 on the index of
+    the other Suite and on `_cat/indices`; the user deleted with its Suite. It logs the JVM
+    options and the resources of the OpenSearch pods, for the sizing of the SNO.
 
 ## Done criteria
 

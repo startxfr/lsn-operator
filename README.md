@@ -82,7 +82,9 @@ cosign verify-attestation --type spdxjson --certificate-identity "$identity" \
 
 ## Development
 
-Requirements: Go (version in `go.mod`), `kubectl`, and `kind` for the e2e tests.
+Requirements: Go (version in `go.mod`), `kubectl`, and for the e2e tests `kind` and
+`helm`, with `vm.max_map_count` at 262144 at least on the host, for OpenSearch
+(`sudo sysctl -w vm.max_map_count=262144`).
 
 ```sh
 make build          # generate code and CRDs, then build bin/manager
