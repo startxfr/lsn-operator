@@ -230,6 +230,14 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
         `clients` when the realm is managed (`ClientsNotAllowed`) and require them with
         `None` (`ClientsRequired`).
 - [ ] T12: e2e: community Keycloak operator on kind; RHBK on the SNO lab.
+      Kind part done (0818fc5): the community Keycloak operator 26.6.4, a managed Keycloak
+      on its managed database, a Suite whose realm and Docs client are created, Docs on
+      the Secrets of the Suite, a test user signed in by password grant on a test client,
+      the Docs client authenticated with its Secret, and the done criterion (a deleted
+      client comes back with a new secret, which rolls the Docs backend). It found that the
+      community Keycloak has no `kc-admin-api` scope in master, which the bootstrap now
+      skips where it is absent (2161dfc). Left: the SNO part, at the `v0.5` gate (RHBK,
+      the realms compared with T2, the browser sign-in by the user).
       Needs T6 to T10; the `v0.5` gate on the SNO compares the realms with T2.
       Since 5dfb71c the kind e2e platforms use a connection-only external Keycloak, so the
       CI does not go through the managed path: T12 must bring it back on kind, with the
