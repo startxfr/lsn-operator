@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -83,8 +84,10 @@ func (r *SuiteReconciler) reconcileInfra(ctx context.Context, s *lasuitev1alpha1
 		switch kind {
 		case lasuitev1alpha1.ComponentPostgreSQL:
 			err = r.reconcilePostgreSQL(ctx, s, sp, comps[kind], st)
+		case lasuitev1alpha1.ComponentValkey:
+			err = r.reconcileValkey(ctx, s, sp, comps[kind], st)
 		default:
-			// Valkey and object storage follow in this release; OpenSearch in v0.6.
+			// Object storage follows in this release; OpenSearch in v0.6.
 		}
 		if err != nil {
 			return 0, err
@@ -240,6 +243,168 @@ func (r *SuiteReconciler) externalPostgreSQL(ctx context.Context, s *lasuitev1al
 	return nil
 }
 
+// reconcileValkey provides the caches of the enabled apps: the Valkey cache, and the
+// durable Valkey when Docs is enabled, built in or external.
+func (r *SuiteReconciler) reconcileValkey(ctx context.Context, s *lasuitev1alpha1.Suite,
+	sp *lasuitev1alpha1.SuitePlatform, c lasuitev1alpha1.Component, st *infraStatus) error {
+	apps := infra.CacheApps(s.Spec.Apps)
+	if len(apps) == 0 {
+		return nil
+	}
+	instances := []string{infra.ValkeyCache}
+	if enabled(s.Spec.Apps.Docs) {
+		instances = append(instances, infra.ValkeyDurable)
+	}
+
+	// urls returns the URL of the database db of an instance.
+	var urls func(instance string, db int) string
+	if c.Managed {
+		passwords := map[string]string{}
+		for _, instance := range instances {
+			pw, err := r.managedValkey(ctx, s, sp, c, instance, st)
+			if err != nil {
+				return err
+			}
+			passwords[instance] = pw
+		}
+		urls = func(instance string, db int) string {
+			return infra.ValkeyURL(infra.ValkeyHost(s.Namespace, s.Name, instance), infra.ValkeyPort, "",
+				passwords[instance], db)
+		}
+	} else {
+		var ok bool
+		var err error
+		urls, ok, err = r.externalValkey(ctx, s, sp, c, instances, st)
+		if err != nil || !ok {
+			return err
+		}
+	}
+
+	for _, app := range apps {
+		name := infra.SecretName(s.Name, app, infra.ConnectionCache)
+		secret := infra.CacheSecret(s.Namespace, name, s.Name, urls(infra.ValkeyCache, infra.CacheDatabase(app)))
+		if err := r.applyOwned(ctx, s, secret); err != nil {
+			return fmt.Errorf("apply Secret %s: %w", name, err)
+		}
+	}
+	if enabled(s.Spec.Apps.Docs) {
+		name := infra.SecretName(s.Name, "docs", infra.ConnectionDurableCache)
+		secret := infra.CacheSecret(s.Namespace, name, s.Name, urls(infra.ValkeyDurable, 0))
+		if err := r.applyOwned(ctx, s, secret); err != nil {
+			return fmt.Errorf("apply Secret %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// managedValkey applies one built-in Valkey instance and returns its password, generated
+// once.
+func (r *SuiteReconciler) managedValkey(ctx context.Context, s *lasuitev1alpha1.Suite,
+	sp *lasuitev1alpha1.SuitePlatform, c lasuitev1alpha1.Component, instance string, st *infraStatus) (string, error) {
+	name := infra.ValkeyName(s.Name, instance)
+	pw, err := r.secretKey(ctx, s.Namespace, name, "password")
+	if err != nil {
+		return "", err
+	}
+	password := string(pw)
+	if password == "" {
+		password = infra.Password()
+	}
+	maxMemory := infra.ValkeyMaxMemory(c)
+	if err := r.applyOwned(ctx, s, infra.ValkeySecret(s.Namespace, s.Name, instance, password, maxMemory)); err != nil {
+		return "", fmt.Errorf("apply Secret %s: %w", name, err)
+	}
+	if err := r.applyOwned(ctx, s, infra.ValkeyService(s.Namespace, s.Name, instance)); err != nil {
+		return "", fmt.Errorf("apply Service %s: %w", name, err)
+	}
+	sts, err := infra.ValkeyStatefulSet(infra.ValkeyParams{
+		Namespace: s.Namespace, Suite: s.Name, Instance: instance,
+		Image:     infra.Image(infra.EnvValkeyImage, infra.ValkeyImage),
+		Component: c, Config: infra.ValkeyConfig(instance, password, maxMemory),
+		OpenShift: sp.Status.DetectedPlatform == lasuitev1alpha1.PlatformOpenShift,
+		DeletePVC: s.Spec.DeletionPolicy == lasuitev1alpha1.DeletionPolicyDelete,
+	})
+	if err != nil {
+		return "", err
+	}
+	observed := &appsv1.StatefulSet{}
+	err = r.Get(ctx, client.ObjectKeyFromObject(sts), observed)
+	switch {
+	case apierrors.IsNotFound(err):
+	case err != nil:
+		return "", err
+	default:
+		// The volume claim templates of a StatefulSet cannot change: a new size applies to
+		// a new Suite only.
+		sts.Spec.VolumeClaimTemplates = observed.Spec.VolumeClaimTemplates
+	}
+	if err := r.applyOwned(ctx, s, sts); err != nil {
+		return "", fmt.Errorf("apply StatefulSet %s: %w", name, err)
+	}
+	if err := r.Get(ctx, client.ObjectKeyFromObject(sts), observed); err != nil {
+		return "", err
+	}
+	if ok, msg := infra.StatefulSetReady(observed); !ok {
+		st.notReady = append(st.notReady, "valkey: "+msg)
+	}
+	return password, nil
+}
+
+// externalValkey checks an external server, or two when settings.durableEndpoint is set,
+// and returns the URLs of their databases.
+func (r *SuiteReconciler) externalValkey(ctx context.Context, s *lasuitev1alpha1.Suite,
+	sp *lasuitev1alpha1.SuitePlatform, c lasuitev1alpha1.Component, instances []string,
+	st *infraStatus) (func(string, int) string, bool, error) {
+	fail := func(format string, args ...any) (func(string, int) string, bool, error) {
+		st.checkFailed = append(st.checkFailed, "valkey: "+fmt.Sprintf(format, args...))
+		return nil, false, nil
+	}
+	endpoints := map[string]infra.External{}
+	for _, instance := range instances {
+		raw := c.External.Endpoint
+		if d := c.External.Settings["durableEndpoint"]; instance == infra.ValkeyDurable && d != "" {
+			raw = d
+		}
+		e, err := infra.ParseEndpoint(raw, infra.ValkeyPort)
+		if err != nil {
+			return fail("%v", err)
+		}
+		endpoints[instance] = e
+	}
+	ns := infra.ExternalNamespace(s.Spec.Components, lasuitev1alpha1.ComponentValkey, s.Namespace, sp.Spec.Namespace)
+	creds := &corev1.Secret{}
+	key := client.ObjectKey{Namespace: ns, Name: c.External.CredentialsSecretRef.Name}
+	if err := r.Get(ctx, key, creds); err != nil {
+		if apierrors.IsNotFound(err) {
+			return fail("credentials Secret %s not found", key)
+		}
+		return nil, false, err
+	}
+	user, password := string(creds.Data["username"]), string(creds.Data["password"])
+	ping := r.ValkeyPing
+	if ping == nil {
+		ping = infra.ValkeyPing
+	}
+	checked := map[infra.External]bool{}
+	for _, instance := range instances {
+		e := endpoints[instance]
+		if checked[e] {
+			continue
+		}
+		checked[e] = true
+		if err := ping(ctx, infra.ValkeyTarget{Host: e.Host, Port: e.Port, Username: user, Password: password}); err != nil {
+			return fail("cannot reach %s:%d: %v", e.Host, e.Port, err)
+		}
+	}
+	return func(instance string, db int) string {
+		e := endpoints[instance]
+		return infra.ValkeyURL(e.Host, e.Port, user, password, db)
+	}, true, nil
+}
+
+// enabled tells whether an optional app is enabled.
+func enabled(a *lasuitev1alpha1.SuiteApp) bool { return a != nil && a.Enabled }
+
 // secretKey returns a key of a Secret, or nothing when the Secret or the key does not exist.
 func (r *SuiteReconciler) secretKey(ctx context.Context, namespace, name, key string) ([]byte, error) {
 	secret := &corev1.Secret{}
@@ -265,10 +430,31 @@ func (r *SuiteReconciler) applyOwned(ctx context.Context, s *lasuitev1alpha1.Sui
 			return err
 		}
 		u = &unstructured.Unstructured{Object: m}
-		unstructured.RemoveNestedField(u.Object, "metadata", "creationTimestamp")
+		dropEmpty(u.Object)
+		delete(u.Object, "status")
 	}
 	return r.Apply(ctx, client.ApplyConfigurationFromUnstructured(u),
 		client.FieldOwner(apply.FieldOwner), client.ForceOwnership)
+}
+
+// dropEmpty removes the null creation timestamps that the conversion of a typed object
+// writes, also in the templates it contains, so that they are not applied.
+func dropEmpty(m map[string]any) {
+	for k, v := range m {
+		switch x := v.(type) {
+		case map[string]any:
+			if k == "metadata" && x["creationTimestamp"] == nil {
+				delete(x, "creationTimestamp")
+			}
+			dropEmpty(x)
+		case []any:
+			for _, item := range x {
+				if im, ok := item.(map[string]any); ok {
+					dropEmpty(im)
+				}
+			}
+		}
+	}
 }
 
 // infraKinds are the kinds of the infrastructure objects of a Suite.

@@ -54,8 +54,11 @@ Options 1a, 2a, 3a, 4a, 5a, 6a, 7b, 8a, 9a and 10a (user decisions of 2026-12-09
   each.
   - `<suite>-valkey-durable`: AOF, `maxmemory-policy noeviction`, a PVC; used by the Docs
     collaboration server (`durableCache`).
-  - `<suite>-valkey-cache`: no persistence (`emptyDir`), `allkeys-lru`; each app gets its
-    own database number in its `cache` URL.
+  - `<suite>-valkey-cache`: no persistence (`emptyDir`), `volatile-lru` (changed from
+    `allkeys-lru` at implementation, 2026-12-09: the Celery queues of the apps live in
+    the cache and have no time to live, so only expiring keys may be evicted); each app
+    gets its own database number in its `cache` URL. `maxmemory` is four fifths of the
+    memory limit, when one is set.
   - Image `docker.io/valkey/valkey` 8.1, pinned by digest in the operator and listed in
     the CSV `relatedImages`, so that `oc-mirror` finds it. It runs with any UID, so
     `restricted-v2` admits it on OpenShift.

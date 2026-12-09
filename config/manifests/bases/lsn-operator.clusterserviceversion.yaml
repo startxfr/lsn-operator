@@ -99,8 +99,8 @@ spec:
     it never changes them and never installs an operator.
 
     For each `Suite`, it creates the infrastructure that the enabled apps need, in the
-    `Suite` namespace: a CloudNativePG cluster with one role and database per app, and
-    the connection Secrets of the apps. With `deletionPolicy: Retain`, these objects and
+    `Suite` namespace: a CloudNativePG cluster with one role and database per app, two
+    Valkey StatefulSets, and the connection Secrets of the apps. With `deletionPolicy: Retain`, these objects and
     their data stay when the `Suite` is deleted.
 
     It deploys each app from the chart of its suite release, in the app namespace, so it

@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -35,6 +36,8 @@ type SuiteReconciler struct {
 	Providers platform.ProviderChecker
 	// PostgreSQLLogin checks an external database; infra.PostgreSQLLogin when nil.
 	PostgreSQLLogin infra.PostgreSQLLoginFunc
+	// ValkeyPing checks an external Valkey; infra.ValkeyPing when nil.
+	ValkeyPing infra.ValkeyPingFunc
 }
 
 // +kubebuilder:rbac:groups=lasuite.startx.fr,resources=suites,verbs=get;list;watch;create;update;patch;delete
@@ -43,7 +46,8 @@ type SuiteReconciler struct {
 // +kubebuilder:rbac:groups=lasuite.startx.fr,resources=suiteplatforms,verbs=get;list;watch
 // +kubebuilder:rbac:groups=apiextensions.k8s.io,resources=customresourcedefinitions,verbs=get;list;watch
 // +kubebuilder:rbac:groups=postgresql.cnpg.io,resources=clusters;databases,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=secrets;services,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch;create;update;patch;delete
 
 // Reconcile follows the SuitePlatform of a Suite, checks the providers of its components
 // and provides the components that its enabled apps need, with their connection Secrets
@@ -152,6 +156,8 @@ func (r *SuiteReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return b.
 		For(&lasuitev1alpha1.Suite{}).
 		Owns(&corev1.Secret{}).
+		Owns(&corev1.Service{}).
+		Owns(&appsv1.StatefulSet{}).
 		Watches(&lasuitev1alpha1.SuitePlatform{}, handler.EnqueueRequestsFromMapFunc(
 			func(ctx context.Context, obj client.Object) []reconcile.Request {
 				list := &lasuitev1alpha1.SuiteList{}

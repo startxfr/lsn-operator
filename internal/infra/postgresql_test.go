@@ -100,7 +100,9 @@ func TestManagerImages(t *testing.T) {
 			}
 		}
 	}
-	if env[EnvPostgreSQLImage] != PostgreSQLImage {
-		t.Errorf("manager.yaml %s = %q, want %q", EnvPostgreSQLImage, env[EnvPostgreSQLImage], PostgreSQLImage)
+	for name, want := range map[string]string{EnvPostgreSQLImage: PostgreSQLImage, EnvValkeyImage: ValkeyImage} {
+		if env[name] != want {
+			t.Errorf("manager.yaml %s = %q, want %q", name, env[name], want)
+		}
 	}
 }

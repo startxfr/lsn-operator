@@ -80,8 +80,22 @@ external, as connection Secrets. Missing providers are reported in the status.
       ConfigMap `<docs>-database-ca`, because the Jobs of the Docs chart turn a `secret`
       extra volume into an `emptyDir` (found by a render test of every database
       container, reported to lsn-main); TLS modes checked by a real TLS handshake test.
-- [ ] `v0.4`, step 5: Valkey: durable and cache StatefulSets (`valkey/valkey` 8.1
-      pinned), generated passwords; external mode with a `PING` check.
+- [x] `v0.4`, step 5: Valkey: durable and cache StatefulSets (`valkey/valkey` 8.1
+      pinned), generated passwords; external mode with a `PING` check. Done on
+      2026-12-09:
+  - `valkey/valkey:8.1.12-alpine` pinned by index digest (`RELATED_IMAGE_VALKEY`), run
+    as `valkey-server /etc/valkey/valkey.conf` with a read-only root file system; the
+    configuration and the password are in the Secret `<suite>-valkey-<instance>`, and a
+    hash of the configuration restarts the pod when it changes; user 999 on Kubernetes,
+    the SCC's on OpenShift;
+  - the cache uses `volatile-lru` instead of `allkeys-lru` (ADR-0015 note): the Celery
+    queues are in it;
+  - the durable volume claim template is kept once created (a StatefulSet cannot change
+    it); its claim is deleted with the StatefulSet only with `deletionPolicy: Delete`;
+  - external: one endpoint, or `settings.durableEndpoint` for a second server; AUTH and
+    PING in the Redis protocol, without a client library; no TLS yet;
+  - connection Secrets `<suite>-<app>-cache` (database 1, 2, 3) and
+    `<suite>-docs-durable-cache` (database 0).
 - [ ] `v0.4`, step 6: external S3: `HeadBucket` on each enabled app's bucket;
       `GetBucketCors` on the Drive and Messages buckets, requiring the app origin and
       `PUT` only (no app sends a cross-origin `GET`; `ExposeHeaders: ETag` recommended for

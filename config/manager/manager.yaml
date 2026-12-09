@@ -71,6 +71,8 @@ spec:
         env:
           - name: RELATED_IMAGE_POSTGRESQL
             value: ghcr.io/cloudnative-pg/postgresql:16.16-standard-trixie@sha256:2826260e4d4183ea9040b75a81d8771fe0609c4d24011a3c2702c9727aa50446
+          - name: RELATED_IMAGE_VALKEY
+            value: docker.io/valkey/valkey:8.1.12-alpine@sha256:c3b7a10e8080c9de0c61791a78c791b293fa440e791d7b67bcd2be968f3446a7
         ports: []
         securityContext:
           allowPrivilegeEscalation: false

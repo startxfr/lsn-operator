@@ -93,6 +93,40 @@ gives `InfrastructureReady=False`, reason `ComponentCheckFailed`, naming the dat
 > Limit: the Docs collaboration server has no `verify-ca` mode; with `verify-ca` it also
 > checks the host name, like `verify-full`. Prefer `verify-full`.
 
+## Valkey
+
+A built-in Valkey is two StatefulSets in the `Suite` namespace, each with one pod and its
+own generated password, running `valkey/valkey` 8.1:
+
+- `<suite>-valkey-durable`, for the Docs collaboration server: append-only file on a
+  volume (`storage`, default 1Gi), no eviction. It exists only when Docs is enabled.
+- `<suite>-valkey-cache`, for the caches and task queues of the apps, each in a database
+  of its own (Docs 1, Drive 2, Messages 3). It keeps no data. With a memory limit in
+  `resources`, Valkey uses four fifths of it and evicts only keys that expire, so the
+  task queues are never evicted.
+
+The size of the volume is set when the `Suite` creates it; a later change of `storage`
+does not resize it. With `deletionPolicy: Delete` the volume goes with the `Suite`.
+
+An external Valkey or Redis serves both uses, or two servers do:
+
+```yaml
+spec:
+  components:
+    - kind: valkey
+      managed: false
+      external:
+        endpoint: valkey.example.com:6379          # the port defaults to 6379
+        settings:
+          durableEndpoint: valkey-durable.example.com:6379   # optional
+        credentialsSecretRef: {name: acme-valkey}  # keys password, optional username
+```
+
+The durable server must not evict keys (`noeviction`, or a `volatile-*` policy when it
+also holds the caches). The operator authenticates and sends `PING` to each server; a
+failure gives `InfrastructureReady=False`, reason `ComponentCheckFailed`. TLS to an
+external Valkey is not supported yet.
+
 ## External S3
 
 You create one bucket per enabled app, and the CORS rules of the buckets that browsers

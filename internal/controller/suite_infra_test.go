@@ -13,7 +13,10 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -96,13 +99,26 @@ var _ = Describe("Suite infrastructure", func() {
 		Expect(k8sClient.Status().Update(ctx, u)).To(Succeed())
 	}
 
+	// valkeyReady writes the status of a ready StatefulSet on the Valkey instances of a Suite.
+	valkeyReady := func(suite string) {
+		GinkgoHelper()
+		for _, instance := range []string{infra.ValkeyCache, infra.ValkeyDurable} {
+			sts := &appsv1.StatefulSet{}
+			key := client.ObjectKey{Namespace: testNamespace, Name: infra.ValkeyName(suite, instance)}
+			Expect(k8sClient.Get(ctx, key, sts)).To(Succeed())
+			sts.Status = appsv1.StatefulSetStatus{ObservedGeneration: sts.Generation, Replicas: 1, ReadyReplicas: 1,
+				UpdatedReplicas: 1, CurrentRevision: "r1", UpdateRevision: "r1"}
+			Expect(k8sClient.Status().Update(ctx, sts)).To(Succeed())
+		}
+	}
+
 	It("creates a CloudNativePG cluster, a role and a database per app, and their Secrets", func() {
 		key := setup("inf-pg", nil)
 		r := suiteReconciler(allProviders)
 		s := run(r, key)
 		c := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady,
 			metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady)
-		Expect(c.Message).To(Equal("postgresql: PostgreSQL cluster inf-pg-postgresql: starting"))
+		Expect(c.Message).To(ContainSubstring("postgresql: PostgreSQL cluster inf-pg-postgresql: starting"))
 
 		docs := secret("inf-pg-docs-database")
 		Expect(docs.Type).To(Equal(corev1.SecretTypeBasicAuth))
@@ -160,7 +176,7 @@ var _ = Describe("Suite infrastructure", func() {
 		s = run(r, key)
 		c = expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady,
 			metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady)
-		Expect(c.Message).To(Equal("postgresql: waiting for the CA of the cluster (Secret inf-pg-postgresql-ca)"))
+		Expect(c.Message).To(ContainSubstring("postgresql: waiting for the CA of the cluster (Secret inf-pg-postgresql-ca)"))
 		Expect(docs.Data).NotTo(HaveKey(infra.KeySSLMode))
 
 		By("verifying the server against the CA of the cluster, without its key")
@@ -168,6 +184,7 @@ var _ = Describe("Suite infrastructure", func() {
 			Data: map[string][]byte{"ca.crt": []byte("CA CERTIFICATE"), "ca.key": []byte("CA KEY")}}
 		Expect(k8sClient.Create(ctx, ca)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ca) })
+		valkeyReady("inf-pg")
 		s = run(r, key)
 		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady,
 			metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled)
@@ -211,6 +228,9 @@ var _ = Describe("Suite infrastructure", func() {
 				t.Host, t.Port, t.Database, t.User, t.Password, t.TLS.Mode, t.TLS.CA))
 			return loginErr
 		}
+		run(r, key)
+		valkeyReady("inf-ext")
+		logins = nil
 		s := run(r, key)
 		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady,
 			metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled)
@@ -252,11 +272,97 @@ var _ = Describe("Suite infrastructure", func() {
 		s := run(suiteReconciler(platform.StaticProviders{"opensearch-operator": true}), key)
 		c := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady,
 			metav1.ConditionFalse, lasuitev1alpha1.ReasonProviderMissing)
-		Expect(c.Message).To(Equal("postgresql: CloudNativePG is not installed"))
+		Expect(c.Message).To(HavePrefix("postgresql: CloudNativePG is not installed; valkey: "))
 		u := &unstructured.Unstructured{}
 		u.SetGroupVersionKind(infra.CNPGCluster)
 		err := k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "inf-nocnpg-postgresql"}, u)
 		Expect(err).To(HaveOccurred())
+	})
+
+	It("runs a durable Valkey and a Valkey cache, and writes the cache Secrets", func() {
+		key := setup("inf-vk", nil)
+		s := run(suiteReconciler(allProviders), key)
+		c := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady,
+			metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady)
+		Expect(c.Message).To(ContainSubstring("valkey: inf-vk-valkey-cache: 0 of 1 ready"))
+		Expect(c.Message).To(ContainSubstring("valkey: inf-vk-valkey-durable: 0 of 1 ready"))
+
+		durable := &appsv1.StatefulSet{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "inf-vk-valkey-durable"}, durable)).To(Succeed())
+		Expect(durable.OwnerReferences).To(HaveLen(1))
+		Expect(durable.Spec.VolumeClaimTemplates).To(HaveLen(1))
+		Expect(durable.Spec.VolumeClaimTemplates[0].Spec.Resources.Requests.Storage().String()).To(Equal("1Gi"))
+		Expect(durable.Spec.PersistentVolumeClaimRetentionPolicy.WhenDeleted).To(Equal(appsv1.RetainPersistentVolumeClaimRetentionPolicyType))
+		Expect(durable.Spec.Template.Spec.Containers[0].Image).To(Equal(infra.ValkeyImage))
+		Expect(*durable.Spec.Template.Spec.SecurityContext.RunAsUser).To(Equal(int64(999)))
+		svc := &corev1.Service{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "inf-vk-valkey-cache"}, svc)).To(Succeed())
+
+		conf := secret("inf-vk-valkey-durable")
+		password := string(conf.Data["password"])
+		Expect(password).To(HaveLen(26))
+		Expect(string(conf.Data["valkey.conf"])).To(ContainSubstring("requirepass " + password + "\n"))
+		cachePW := string(secret("inf-vk-valkey-cache").Data["password"])
+		Expect(cachePW).NotTo(Equal(password))
+
+		Expect(string(secret("inf-vk-docs-durable-cache").Data["url"])).To(Equal(
+			"redis://:" + password + "@inf-vk-valkey-durable.default.svc:6379/0"))
+		for app, db := range map[string]string{"docs": "1", "drive": "2", "messages": "3"} {
+			Expect(string(secret("inf-vk-" + app + "-cache").Data["url"])).To(Equal(
+				"redis://:"+cachePW+"@inf-vk-valkey-cache.default.svc:6379/"+db), app)
+		}
+
+		By("keeping the volume of an existing durable Valkey when its size changes")
+		s = &lasuitev1alpha1.Suite{}
+		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+		big := resource.MustParse("9Gi")
+		s.Spec.Components = append(s.Spec.Components, lasuitev1alpha1.Component{Kind: lasuitev1alpha1.ComponentValkey,
+			Managed: true, Storage: &lasuitev1alpha1.DatabaseStorage{Size: &big}})
+		Expect(k8sClient.Update(ctx, s)).To(Succeed())
+		run(suiteReconciler(allProviders), key)
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(durable), durable)).To(Succeed())
+		Expect(durable.Spec.VolumeClaimTemplates[0].Spec.Resources.Requests.Storage().String()).To(Equal("1Gi"))
+		Expect(string(secret("inf-vk-valkey-durable").Data["password"])).To(Equal(password), "the password is generated once")
+	})
+
+	It("checks an external Valkey, with a durable endpoint of its own", func() {
+		creds := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "inf-xvk-valkey"},
+			StringData: map[string]string{"username": "app", "password": "vk-secret"}}
+		Expect(k8sClient.Create(ctx, creds)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, creds) })
+		key := setup("inf-xvk", func(s *lasuitev1alpha1.Suite) {
+			s.Spec.Components = append(s.Spec.Components, lasuitev1alpha1.Component{
+				Kind: lasuitev1alpha1.ComponentValkey,
+				External: &lasuitev1alpha1.ExternalComponent{
+					Endpoint:             "cache.example.com",
+					Settings:             map[string]string{"durableEndpoint": "durable.example.com:6380"},
+					CredentialsSecretRef: corev1.LocalObjectReference{Name: "inf-xvk-valkey"},
+				},
+			})
+		})
+		var pings []string
+		var pingErr error
+		r := suiteReconciler(allProviders)
+		r.ValkeyPing = func(_ context.Context, t infra.ValkeyTarget) error {
+			pings = append(pings, fmt.Sprintf("%s:%d as %s/%s", t.Host, t.Port, t.Username, t.Password))
+			return pingErr
+		}
+		s := run(r, key)
+		c := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady)
+		Expect(c.Message).NotTo(ContainSubstring("valkey"))
+		Expect(pings).To(Equal([]string{"cache.example.com:6379 as app/vk-secret", "durable.example.com:6380 as app/vk-secret"}))
+		Expect(string(secret("inf-xvk-drive-cache").Data["url"])).To(Equal("redis://app:vk-secret@cache.example.com:6379/2"))
+		Expect(string(secret("inf-xvk-docs-durable-cache").Data["url"])).To(Equal("redis://app:vk-secret@durable.example.com:6380/0"))
+		sts := &appsv1.StatefulSet{}
+		err := k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "inf-xvk-valkey-cache"}, sts)
+		Expect(err).To(HaveOccurred(), "no built-in Valkey for an external one")
+
+		pingErr = errors.New("WRONGPASS invalid username-password pair")
+		s = run(r, key)
+		c = expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady,
+			metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentCheckFailed)
+		Expect(c.Message).To(ContainSubstring("valkey: cannot reach cache.example.com:6379: WRONGPASS invalid username-password pair"))
+		Expect(c.Message).NotTo(ContainSubstring("vk-secret"))
 	})
 
 	DescribeTable("keeps or leaves the infrastructure on deletion",
