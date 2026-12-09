@@ -246,7 +246,8 @@ spec:
 		_, err = kubectl(ns("delete", "suite", "b", "--timeout=3m")...)
 		Expect(err).NotTo(HaveOccurred())
 		Eventually(func() (string, error) {
-			return kubectl("-n", searchPlatformNamespace, "get", "opensearchuser", "-o", "name")
+			out, err := kubectl("-n", searchPlatformNamespace, "get", "opensearchuser", "-o", "name")
+			return strings.TrimSpace(out), err
 		}).WithTimeout(time.Minute).WithPolling(interval).Should(Equal("opensearchuser.opensearch.org/lsn-e2e-search.a"))
 		_, err = kubectl("-n", searchPlatformNamespace, "get", "opensearchcluster", "e2e-search-opensearch")
 		Expect(err).NotTo(HaveOccurred())
