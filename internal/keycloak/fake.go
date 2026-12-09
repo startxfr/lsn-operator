@@ -1,0 +1,230 @@
+/*
+Copyright 2026 STARTX.
+
+SPDX-License-Identifier: MIT
+*/
+
+package keycloak
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"net/http"
+	"slices"
+	"sync"
+)
+
+// Fake is an in-memory Admin for the unit tests of the reconcilers. Its zero value is not
+// usable: use NewFake. It knows the realms given to NewFake, with their realm roles and
+// client scopes; Err, when set, is returned by every call.
+type Fake struct {
+	mu      sync.Mutex
+	realms  map[string]*fakeRealm
+	nextID  int
+	Err     error
+	Calls   []string
+	secrets int
+}
+
+type fakeRealm struct {
+	clients map[string]*OIDCClient // by id
+	roles   map[string]bool
+	scopes  map[string]bool
+	// userRoles and defaultScopes record the grants, by user and by client id.
+	userRoles     map[string][]string
+	defaultScopes map[string][]string
+	users         map[string]string // service account user by client id
+}
+
+// NewFake returns a Fake with the master realm, its create-realm role and its
+// kc-admin-api client scope, as a new Keycloak 26 has them.
+func NewFake() *Fake {
+	f := &Fake{realms: map[string]*fakeRealm{}}
+	f.AddRealm(MasterRealm, []string{"create-realm"}, []string{AdminScope})
+	return f
+}
+
+// AddRealm adds a realm with its realm roles and client scopes.
+func (f *Fake) AddRealm(name string, roles, scopes []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r := &fakeRealm{clients: map[string]*OIDCClient{}, roles: map[string]bool{}, scopes: map[string]bool{},
+		userRoles: map[string][]string{}, defaultScopes: map[string][]string{}, users: map[string]string{}}
+	for _, x := range roles {
+		r.roles[x] = true
+	}
+	for _, x := range scopes {
+		r.scopes[x] = true
+	}
+	f.realms[name] = r
+}
+
+// RealmRoles returns the realm roles granted to a user.
+func (f *Fake) RealmRoles(realm, userID string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.realms[realm].userRoles[userID])
+}
+
+// DefaultScopes returns the default client scopes added to the client id.
+func (f *Fake) DefaultScopes(realm, id string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.realms[realm].defaultScopes[id])
+}
+
+func (f *Fake) realm(op, name string) (*fakeRealm, error) {
+	f.Calls = append(f.Calls, op)
+	if f.Err != nil {
+		return nil, f.Err
+	}
+	r, ok := f.realms[name]
+	if !ok {
+		return nil, &Error{Op: op, Status: http.StatusNotFound, Message: "Realm not found."}
+	}
+	return r, nil
+}
+
+func (f *Fake) FindClient(_ context.Context, realm, clientID string) (*OIDCClient, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	op := "find client " + clientID + " in realm " + realm
+	r, err := f.realm(op, realm)
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range r.clients {
+		if c.ClientID == clientID {
+			out := *c
+			out.Secret = ""
+			out.Attributes = maps.Clone(c.Attributes)
+			return &out, nil
+		}
+	}
+	return nil, &Error{Op: op, Status: http.StatusNotFound, Message: "no such client"}
+}
+
+func (f *Fake) CreateClient(_ context.Context, realm string, c OIDCClient) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	op := "create client " + c.ClientID + " in realm " + realm
+	r, err := f.realm(op, realm)
+	if err != nil {
+		return "", err
+	}
+	for _, x := range r.clients {
+		if x.ClientID == c.ClientID {
+			return "", &Error{Op: op, Status: http.StatusConflict, Message: "Client " + c.ClientID + " already exists"}
+		}
+	}
+	f.nextID++
+	c.ID = fmt.Sprintf("id-%d", f.nextID)
+	if !c.Public && c.Secret == "" {
+		f.secrets++
+		c.Secret = fmt.Sprintf("generated-%d", f.secrets)
+	}
+	c.Attributes = maps.Clone(c.Attributes)
+	r.clients[c.ID] = &c
+	if c.ServiceAccountsEnabled {
+		r.users[c.ID] = "user-" + c.ID
+	}
+	return c.ID, nil
+}
+
+func (f *Fake) UpdateClient(_ context.Context, realm string, c OIDCClient) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	op := "update client " + c.ClientID + " in realm " + realm
+	r, err := f.realm(op, realm)
+	if err != nil {
+		return err
+	}
+	old, ok := r.clients[c.ID]
+	if !ok {
+		return &Error{Op: op, Status: http.StatusNotFound, Message: clientNotFound}
+	}
+	if c.Secret == "" {
+		c.Secret = old.Secret
+	}
+	c.Attributes = maps.Clone(c.Attributes)
+	r.clients[c.ID] = &c
+	if c.ServiceAccountsEnabled && r.users[c.ID] == "" {
+		r.users[c.ID] = "user-" + c.ID
+	}
+	return nil
+}
+
+func (f *Fake) ClientSecret(_ context.Context, realm, id string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	op := "read the secret of client " + id + " in realm " + realm
+	r, err := f.realm(op, realm)
+	if err != nil {
+		return "", err
+	}
+	c, ok := r.clients[id]
+	if !ok {
+		return "", &Error{Op: op, Status: http.StatusNotFound, Message: clientNotFound}
+	}
+	return c.Secret, nil
+}
+
+func (f *Fake) ServiceAccountUserID(_ context.Context, realm, id string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	op := "read the service account of client " + id + " in realm " + realm
+	r, err := f.realm(op, realm)
+	if err != nil {
+		return "", err
+	}
+	u, ok := r.users[id]
+	if !ok {
+		return "", &Error{Op: op, Status: http.StatusBadRequest, Message: "Service account not enabled for the client"}
+	}
+	return u, nil
+}
+
+func (f *Fake) AddRealmRoles(_ context.Context, realm, userID string, roles ...string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	op := "grant realm roles to user " + userID + " in realm " + realm
+	r, err := f.realm(op, realm)
+	if err != nil {
+		return err
+	}
+	for _, role := range roles {
+		if !r.roles[role] {
+			return &Error{Op: op, Status: http.StatusNotFound, Message: "Could not find role"}
+		}
+		if !slices.Contains(r.userRoles[userID], role) {
+			r.userRoles[userID] = append(r.userRoles[userID], role)
+		}
+	}
+	return nil
+}
+
+func (f *Fake) AddDefaultClientScope(_ context.Context, realm, id, scope string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	op := "add the default client scope " + scope + " to client " + id + " in realm " + realm
+	r, err := f.realm(op, realm)
+	if err != nil {
+		return err
+	}
+	if _, ok := r.clients[id]; !ok {
+		return &Error{Op: op, Status: http.StatusNotFound, Message: clientNotFound}
+	}
+	if !r.scopes[scope] {
+		return &Error{Op: op, Status: http.StatusNotFound, Message: "no client scope " + scope}
+	}
+	if !slices.Contains(r.defaultScopes[id], scope) {
+		r.defaultScopes[id] = append(r.defaultScopes[id], scope)
+	}
+	return nil
+}
+
+// clientNotFound is what Keycloak answers for a client id it does not know.
+const clientNotFound = "Could not find client"
+
+var _ Admin = (*Fake)(nil)

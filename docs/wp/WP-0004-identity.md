@@ -60,8 +60,12 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
       with Go 1.26), behind an internal interface in `internal/keycloak`
       ([ADR-0016](../adr/ADR-0016-keycloak-admin-api-client.md), user decision of
       2026-12-09).
-- [ ] T5, code: the dependency, and `internal/keycloak` with the token source, the
-      `caSecretRef` trust, the typed errors and the calls of T8 first.
+- [x] T5, code: gocloak `v15.0.0`, and `internal/keycloak`: the `Admin` interface with the
+      operator's own types, its gocloak implementation (token source with the password
+      grant for the bootstrap and client credentials afterwards, cached and renewed, one
+      retry on 401; the `caSecretRef` CA; errors matching `ErrUnauthorized`,
+      `ErrForbidden`, `ErrNotFound` and `ErrConflict`), the calls of T8, and an in-memory
+      `Fake` for the reconcilers' tests. T9 and T10 add their calls.
 - [ ] T6: Managed Keycloak: `Keycloak` resource, hostname, `instances`, placement, `caSecretRef`
       trust for an external database.
   - RHBK is installed per namespace (below): before it creates a `Keycloak` in a

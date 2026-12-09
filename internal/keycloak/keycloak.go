@@ -1,0 +1,318 @@
+/*
+Copyright 2026 STARTX.
+
+SPDX-License-Identifier: MIT
+*/
+
+// Package keycloak is the operator's client of the Keycloak Admin API (ADR-0007,
+// ADR-0016). The reconcilers depend on the Admin interface and the types of this package
+// only; the implementation uses gocloak. This package is the single place for the token
+// source, the trust of a custom CA, the timeouts and the mapping of HTTP errors.
+package keycloak
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Nerzal/gocloak/v15"
+)
+
+// MasterRealm is the realm of the operator's own client.
+const MasterRealm = "master"
+
+// ManagedAttribute tags the objects that the operator owns: it reconciles only objects
+// that carry it with the value "true", and never touches the others.
+const ManagedAttribute = "lasuite.startx.fr/managed"
+
+// AdminScope is the client scope that a client of the master realm needs as a default
+// scope to call the Admin API: without it Keycloak 26 answers 401 to every call.
+const AdminScope = "kc-admin-api"
+
+// defaultTimeout bounds each Admin API call.
+const defaultTimeout = 30 * time.Second
+
+// tokenMargin renews a token this long before it expires.
+const tokenMargin = 30 * time.Second
+
+// OIDCClient is a Keycloak client, with the fields that the operator manages.
+type OIDCClient struct {
+	// ID is the internal id that Keycloak gives the client; empty to create one.
+	ID       string
+	ClientID string
+	Enabled  bool
+	// Public is false for a confidential client, which has a secret.
+	Public                    bool
+	ServiceAccountsEnabled    bool
+	StandardFlowEnabled       bool
+	DirectAccessGrantsEnabled bool
+	RedirectURIs              []string
+	// Secret is written on create and update when set; Keycloak never returns it in a
+	// client representation (see Admin.ClientSecret).
+	Secret     string
+	Attributes map[string]string
+}
+
+// Managed tells whether the operator owns c.
+func (c *OIDCClient) Managed() bool { return c.Attributes[ManagedAttribute] == "true" }
+
+// Admin is what the reconcilers call. Every method returns an error that matches
+// ErrUnauthorized, ErrForbidden, ErrNotFound or ErrConflict with errors.Is when Keycloak
+// answers 401, 403, 404 or 409.
+type Admin interface {
+	// FindClient returns the client with clientID in realm, or ErrNotFound.
+	FindClient(ctx context.Context, realm, clientID string) (*OIDCClient, error)
+	// CreateClient creates c in realm and returns its id.
+	CreateClient(ctx context.Context, realm string, c OIDCClient) (string, error)
+	// UpdateClient replaces the client c.ID of realm with c.
+	UpdateClient(ctx context.Context, realm string, c OIDCClient) error
+	// ClientSecret returns the secret of the confidential client id.
+	ClientSecret(ctx context.Context, realm, id string) (string, error)
+	// ServiceAccountUserID returns the user of the service account of the client id.
+	ServiceAccountUserID(ctx context.Context, realm, id string) (string, error)
+	// AddRealmRoles grants realm roles to a user; granting a role twice is not an error.
+	AddRealmRoles(ctx context.Context, realm, userID string, roles ...string) error
+	// AddDefaultClientScope makes the client scope named scope a default scope of the
+	// client id; adding it twice is not an error.
+	AddDefaultClientScope(ctx context.Context, realm, id, scope string) error
+}
+
+// Credentials log in to the master realm.
+type Credentials interface {
+	login(ctx context.Context, gc *gocloak.GoCloak) (*gocloak.JWT, error)
+}
+
+// AdminPassword logs in as a user of the master realm through the admin-cli client (the
+// password grant), as the initial admin that RHBK writes in keycloak-initial-admin. It
+// is used only to bootstrap the operator's client.
+type AdminPassword struct {
+	Username, Password string
+}
+
+func (a AdminPassword) login(ctx context.Context, gc *gocloak.GoCloak) (*gocloak.JWT, error) {
+	return gc.LoginAdmin(ctx, a.Username, a.Password, MasterRealm)
+}
+
+// ClientCredentials logs in as a confidential client of the master realm (the client
+// credentials grant): the operator's own client once bootstrapped.
+type ClientCredentials struct {
+	ClientID, Secret string
+}
+
+func (c ClientCredentials) login(ctx context.Context, gc *gocloak.GoCloak) (*gocloak.JWT, error) {
+	return gc.LoginClient(ctx, c.ClientID, c.Secret, MasterRealm)
+}
+
+// Config is how to reach a Keycloak.
+type Config struct {
+	// URL is the base URL of Keycloak, such as https://auth.example.com.
+	URL string
+	// CA is a PEM bundle trusted in addition to the system roots, from caSecretRef.
+	CA []byte
+	// Timeout bounds each call; 30 s when zero.
+	Timeout time.Duration
+}
+
+// client implements Admin with gocloak.
+type client struct {
+	gc    *gocloak.GoCloak
+	creds Credentials
+
+	mu      sync.Mutex
+	token   string
+	expires time.Time
+	now     func() time.Time
+}
+
+// New returns an Admin client for cfg that logs in with creds. It does not call Keycloak.
+func New(cfg Config, creds Credentials) (Admin, error) {
+	u, err := url.Parse(cfg.URL)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return nil, fmt.Errorf("keycloak URL %q is not an http or https URL", cfg.URL)
+	}
+	gc := gocloak.NewClient(strings.TrimRight(cfg.URL, "/"))
+	timeout := cfg.Timeout
+	if timeout == 0 {
+		timeout = defaultTimeout
+	}
+	rc := gc.RestyClient().SetTimeout(timeout)
+	if len(cfg.CA) > 0 {
+		pool, err := x509.SystemCertPool()
+		if err != nil {
+			pool = x509.NewCertPool()
+		}
+		if !pool.AppendCertsFromPEM(cfg.CA) {
+			return nil, errors.New("the Keycloak CA holds no PEM certificate")
+		}
+		rc.SetTLSClientConfig(&tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12})
+	}
+	return &client{gc: gc, creds: creds, now: time.Now}, nil
+}
+
+// accessToken returns a valid token, logging in again when the cached one expires.
+func (c *client) accessToken(ctx context.Context) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.token != "" && c.now().Before(c.expires) {
+		return c.token, nil
+	}
+	jwt, err := c.creds.login(ctx, c.gc)
+	if err != nil {
+		return "", wrap("log in to the master realm", err)
+	}
+	c.token = jwt.AccessToken
+	c.expires = c.now().Add(time.Duration(jwt.ExpiresIn)*time.Second - tokenMargin)
+	return c.token, nil
+}
+
+// call runs f with a token. On 401 it logs in again once: the token may have been revoked.
+func (c *client) call(ctx context.Context, op string, f func(token string) error) error {
+	for attempt := 0; ; attempt++ {
+		token, err := c.accessToken(ctx)
+		if err != nil {
+			return err
+		}
+		err = wrap(op, f(token))
+		if attempt == 0 && errors.Is(err, ErrUnauthorized) {
+			c.mu.Lock()
+			c.token = ""
+			c.mu.Unlock()
+			continue
+		}
+		return err
+	}
+}
+
+func (c *client) FindClient(ctx context.Context, realm, clientID string) (*OIDCClient, error) {
+	var found *OIDCClient
+	err := c.call(ctx, "find client "+clientID+" in realm "+realm, func(token string) error {
+		list, err := c.gc.GetClients(ctx, token, realm, gocloak.GetClientsParams{ClientID: &clientID})
+		if err != nil {
+			return err
+		}
+		for _, gcl := range list {
+			if gcl != nil && gocloak.PString(gcl.ClientID) == clientID {
+				found = fromGocloak(gcl)
+				return nil
+			}
+		}
+		return &Error{Op: "find client " + clientID + " in realm " + realm, Status: 404, Message: "no such client"}
+	})
+	return found, err
+}
+
+func (c *client) CreateClient(ctx context.Context, realm string, oc OIDCClient) (string, error) {
+	var id string
+	err := c.call(ctx, "create client "+oc.ClientID+" in realm "+realm, func(token string) error {
+		var err error
+		id, err = c.gc.CreateClient(ctx, token, realm, toGocloak(oc))
+		return err
+	})
+	return id, err
+}
+
+func (c *client) UpdateClient(ctx context.Context, realm string, oc OIDCClient) error {
+	if oc.ID == "" {
+		return fmt.Errorf("update client %s in realm %s: no id", oc.ClientID, realm)
+	}
+	return c.call(ctx, "update client "+oc.ClientID+" in realm "+realm, func(token string) error {
+		return c.gc.UpdateClient(ctx, token, realm, toGocloak(oc))
+	})
+}
+
+func (c *client) ClientSecret(ctx context.Context, realm, id string) (string, error) {
+	var secret string
+	err := c.call(ctx, "read the secret of client "+id+" in realm "+realm, func(token string) error {
+		cred, err := c.gc.GetClientSecret(ctx, token, realm, id)
+		if err != nil {
+			return err
+		}
+		secret = gocloak.PString(cred.Value)
+		return nil
+	})
+	return secret, err
+}
+
+func (c *client) ServiceAccountUserID(ctx context.Context, realm, id string) (string, error) {
+	var userID string
+	err := c.call(ctx, "read the service account of client "+id+" in realm "+realm, func(token string) error {
+		u, err := c.gc.GetClientServiceAccount(ctx, token, realm, id)
+		if err != nil {
+			return err
+		}
+		userID = gocloak.PString(u.ID)
+		return nil
+	})
+	return userID, err
+}
+
+func (c *client) AddRealmRoles(ctx context.Context, realm, userID string, roles ...string) error {
+	op := fmt.Sprintf("grant realm roles %s to user %s in realm %s", strings.Join(roles, ", "), userID, realm)
+	return c.call(ctx, op, func(token string) error {
+		reps := make([]gocloak.Role, 0, len(roles))
+		for _, name := range roles {
+			r, err := c.gc.GetRealmRole(ctx, token, realm, name)
+			if err != nil {
+				return err
+			}
+			reps = append(reps, *r)
+		}
+		return c.gc.AddRealmRoleToUser(ctx, token, realm, userID, reps)
+	})
+}
+
+func (c *client) AddDefaultClientScope(ctx context.Context, realm, id, scope string) error {
+	op := fmt.Sprintf("add the default client scope %s to client %s in realm %s", scope, id, realm)
+	return c.call(ctx, op, func(token string) error {
+		scopes, err := c.gc.GetClientScopes(ctx, token, realm)
+		if err != nil {
+			return err
+		}
+		for _, s := range scopes {
+			if s != nil && gocloak.PString(s.Name) == scope {
+				return c.gc.AddDefaultScopeToClient(ctx, token, realm, id, gocloak.PString(s.ID))
+			}
+		}
+		return &Error{Op: op, Status: 404, Message: "no client scope " + scope}
+	})
+}
+
+func toGocloak(c OIDCClient) gocloak.Client {
+	g := gocloak.Client{
+		ClientID:                  new(c.ClientID),
+		Enabled:                   new(c.Enabled),
+		PublicClient:              new(c.Public),
+		ServiceAccountsEnabled:    new(c.ServiceAccountsEnabled),
+		StandardFlowEnabled:       new(c.StandardFlowEnabled),
+		DirectAccessGrantsEnabled: new(c.DirectAccessGrantsEnabled),
+		RedirectURIs:              c.RedirectURIs,
+		Attributes:                c.Attributes,
+	}
+	if c.ID != "" {
+		g.ID = new(c.ID)
+	}
+	if c.Secret != "" {
+		g.Secret = new(c.Secret)
+	}
+	return g
+}
+
+func fromGocloak(g *gocloak.Client) *OIDCClient {
+	return &OIDCClient{
+		ID:                        gocloak.PString(g.ID),
+		ClientID:                  gocloak.PString(g.ClientID),
+		Enabled:                   gocloak.PBool(g.Enabled),
+		Public:                    gocloak.PBool(g.PublicClient),
+		ServiceAccountsEnabled:    gocloak.PBool(g.ServiceAccountsEnabled),
+		StandardFlowEnabled:       gocloak.PBool(g.StandardFlowEnabled),
+		DirectAccessGrantsEnabled: gocloak.PBool(g.DirectAccessGrantsEnabled),
+		RedirectURIs:              g.RedirectURIs,
+		Attributes:                g.Attributes,
+	}
+}
