@@ -69,6 +69,23 @@ func TestParseJobPhases(t *testing.T) {
 	}
 }
 
+func TestCapabilities(t *testing.T) {
+	valid := string(readTestRelease(t))
+	with := strings.Replace(valid, "  docs:\n", "  docs:\n    capabilities: [opensearch-index-prefix, from-a-later-operator]\n", 1)
+	r, err := Parse([]byte(with))
+	if err != nil {
+		t.Fatal(err)
+	}
+	docs := r.Apps[AppDocs]
+	if !docs.Has(CapabilityOpenSearchIndexPrefix) || docs.Has("other") {
+		t.Errorf("capabilities %v", docs.Capabilities)
+	}
+	bad := strings.Replace(valid, "  docs:\n", "  docs:\n    capabilities: [Index_Prefix]\n", 1)
+	if _, err := Parse([]byte(bad)); err == nil || !strings.Contains(err.Error(), "lowercase name") {
+		t.Errorf("Parse() error = %v", err)
+	}
+}
+
 func TestParseRefusesInvalidReleases(t *testing.T) {
 	valid := string(readTestRelease(t))
 	cases := map[string]struct{ from, to, want string }{

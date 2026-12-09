@@ -175,7 +175,7 @@ const (
 // +kubebuilder:validation:XValidation:rule="self.managed || has(self.external)",message="external is required when managed is false"
 // +kubebuilder:validation:XValidation:rule="!self.managed || !has(self.external)",message="external is only allowed when managed is false"
 // +kubebuilder:validation:XValidation:rule="self.managed || (!has(self.instances) && !has(self.storage) && !has(self.resources))",message="instances, storage and resources are only allowed when managed is true"
-// +kubebuilder:validation:XValidation:rule="!has(self.instances) || self.kind == 'postgresql'",message="instances is only allowed for postgresql"
+// +kubebuilder:validation:XValidation:rule="!has(self.instances) || self.kind in ['postgresql', 'opensearch']",message="instances is only allowed for postgresql and opensearch"
 // +kubebuilder:validation:XValidation:rule="self.kind != 'objectStorage' || (!has(self.storage) && !has(self.resources))",message="storage and resources are not allowed for objectStorage"
 // +kubebuilder:validation:XValidation:rule="!has(self.external) || !has(self.external.sslMode) || self.kind == 'postgresql'",message="external.sslMode is only allowed for postgresql"
 // +kubebuilder:validation:XValidation:rule="self.kind != 'postgresql' || !has(self.external) || has(self.external.caSecretRef) || (has(self.external.sslMode) && self.external.sslMode in ['require', 'disable'])",message="an external postgresql needs external.caSecretRef, unless external.sslMode is require or disable"
@@ -201,14 +201,16 @@ type Component struct {
 	// +optional
 	Dedicated bool `json:"dedicated,omitempty"`
 
-	// Instances of a managed PostgreSQL cluster. Default 1.
+	// Instances of a managed PostgreSQL cluster, or nodes of a managed OpenSearch cluster.
+	// Default 1. OpenSearch needs 3 nodes at least to stay available when one fails (a
+	// quorum of its cluster managers).
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=9
 	// +optional
 	Instances *int32 `json:"instances,omitempty"`
 
-	// Volume of each instance of a managed component: PostgreSQL (default 10Gi) or the
-	// durable Valkey (default 1Gi). The Valkey cache keeps no data.
+	// Volume of each instance of a managed component: PostgreSQL (default 10Gi), OpenSearch
+	// (default 20Gi) or the durable Valkey (default 1Gi). The Valkey cache keeps no data.
 	// +optional
 	Storage *DatabaseStorage `json:"storage,omitempty"`
 

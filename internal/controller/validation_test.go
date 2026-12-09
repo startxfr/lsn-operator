@@ -139,6 +139,19 @@ var _ = Describe("v1alpha1 validation", func() {
 			cleanup(s)
 		})
 
+		It("allows instances for opensearch, not for valkey", func() {
+			three := int32(3)
+			s := newSuite("val-os")
+			s.Spec.Components = append(s.Spec.Components, lasuitev1alpha1.Component{Kind: lasuitev1alpha1.ComponentOpenSearch,
+				Managed: true, Instances: &three})
+			Expect(k8sClient.Create(ctx, s)).To(Succeed())
+			cleanup(s)
+			s = newSuite("val-os-vk")
+			s.Spec.Components = append(s.Spec.Components, lasuitev1alpha1.Component{Kind: lasuitev1alpha1.ComponentValkey,
+				Managed: true, Instances: &three})
+			expectInvalid(k8sClient.Create(ctx, s), "instances is only allowed for postgresql and opensearch")
+		})
+
 		It("requires external settings for an unmanaged component", func() {
 			s := newSuite("val-ext")
 			s.Spec.Components[0].External = nil

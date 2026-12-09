@@ -78,7 +78,18 @@ type App struct {
 	Components map[string]Component `json:"components,omitempty"`
 	// Jobs that run before (pre) or after (post) the other objects.
 	Jobs []Job `json:"jobs,omitempty"`
+	// Capabilities of the app at this version that the operator relies on, such as
+	// CapabilityOpenSearchIndexPrefix. A capability that the operator does not know is
+	// accepted and ignored, so that a release can serve older operators.
+	Capabilities []string `json:"capabilities,omitempty"`
 }
+
+// CapabilityOpenSearchIndexPrefix: Messages reads OPENSEARCH_INDEX_PREFIX and puts it
+// before the name of each of its indices, so that several Suites share one OpenSearch.
+const CapabilityOpenSearchIndexPrefix = "opensearch-index-prefix"
+
+// Has tells whether the app declares a capability.
+func (a *App) Has(capability string) bool { return slices.Contains(a.Capabilities, capability) }
 
 // Chart is an OCI chart pinned by the digest of its manifest.
 type Chart struct {
@@ -108,6 +119,7 @@ var (
 	digest    = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 	image     = regexp.MustCompile(`^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}$`)
 	valuePath = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$`)
+	label     = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 )
 
 // Parse reads and validates a manifest. Unknown fields are refused, so a typo cannot
@@ -175,6 +187,12 @@ func (a *App) validate(at string) []error {
 	for name, c := range a.Components {
 		if !valuePath.MatchString(c.Path) {
 			errs = append(errs, fmt.Errorf("%s.components.%s.path %q is not a dotted values path", at, name, c.Path))
+		}
+	}
+	for i, c := range a.Capabilities {
+		if !label.MatchString(c) {
+			errs = append(errs, fmt.Errorf("%s.capabilities[%d] %q is not a lowercase name such as %s", at, i, c,
+				CapabilityOpenSearchIndexPrefix))
 		}
 	}
 	seen := map[string]bool{}

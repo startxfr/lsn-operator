@@ -131,8 +131,10 @@ spec:
                       - endpoint
                       type: object
                     instances:
-                      description: Instances of a managed PostgreSQL cluster. Default
-                        1.
+                      description: |-
+                        Instances of a managed PostgreSQL cluster, or nodes of a managed OpenSearch cluster.
+                        Default 1. OpenSearch needs 3 nodes at least to stay available when one fails (a
+                        quorum of its cluster managers).
                       format: int32
                       maximum: 9
                       minimum: 1
@@ -225,8 +227,8 @@ spec:
                       type: object
                     storage:
                       description: |-
-                        Volume of each instance of a managed component: PostgreSQL (default 10Gi) or the
-                        durable Valkey (default 1Gi). The Valkey cache keeps no data.
+                        Volume of each instance of a managed component: PostgreSQL (default 10Gi), OpenSearch
+                        (default 20Gi) or the durable Valkey (default 1Gi). The Valkey cache keeps no data.
                       properties:
                         size:
                           anyOf:
@@ -250,8 +252,8 @@ spec:
                       managed is true
                     rule: self.managed || (!has(self.instances) && !has(self.storage)
                       && !has(self.resources))
-                  - message: instances is only allowed for postgresql
-                    rule: '!has(self.instances) || self.kind == ''postgresql'''
+                  - message: instances is only allowed for postgresql and opensearch
+                    rule: '!has(self.instances) || self.kind in [''postgresql'', ''opensearch'']'
                   - message: storage and resources are not allowed for objectStorage
                     rule: self.kind != 'objectStorage' || (!has(self.storage) && !has(self.resources))
                   - message: external.sslMode is only allowed for postgresql

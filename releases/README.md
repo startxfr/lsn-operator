@@ -23,6 +23,13 @@ The Go types and checks are in [internal/release](../internal/release/release.go
   - `components.<name>.path`: values path that receives the placement of the component.
   - `jobs`: `template` (path in the chart, such as `templates/backend_job_migrate.yaml`)
     and `phase` (`pre` or `post`).
+  - `capabilities`: what the app of this release can do that the operator relies on.
+    `opensearch-index-prefix` (Messages): it reads `OPENSEARCH_INDEX_PREFIX` and puts it
+    before the name of its indices, so that the `Suite`s of a platform share one
+    OpenSearch. Without it, a `Suite` with Messages needs a dedicated OpenSearch
+    (`dedicated: true` on its `opensearch` component). The operator ignores a capability
+    that it does not know. From operator `v0.6`; an older operator refuses a release
+    with this field, so such a release sets `minOperatorVersion` to `0.6.0` at least.
 
 Unknown fields are refused.
 

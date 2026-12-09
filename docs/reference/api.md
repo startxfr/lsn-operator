@@ -248,8 +248,8 @@ _Appears in:_
 | `managed` _boolean_ | Managed components are created by the operator through their provider. Otherwise<br />the customer provides the service and its connection settings in external. | true | Optional: \{\} <br /> |
 | `provider` _string_ | Provider of a managed component: cnpg (postgresql), builtin (valkey),<br />opensearch-operator (opensearch), obc or auto (objectStorage).<br />The operator checks that the provider's CRDs exist and reports ProviderAvailable. |  | Enum: [auto cnpg builtin opensearch-operator obc] <br />Optional: \{\} <br /> |
 | `dedicated` _boolean_ | Dedicated asks for a component of its own instead of the shared one. Only<br />meaningful for opensearch, which is shared per SuitePlatform by default. |  | Optional: \{\} <br /> |
-| `instances` _integer_ | Instances of a managed PostgreSQL cluster. Default 1. |  | Maximum: 9 <br />Minimum: 1 <br />Optional: \{\} <br /> |
-| `storage` _[DatabaseStorage](#databasestorage)_ | Volume of each instance of a managed component: PostgreSQL (default 10Gi) or the<br />durable Valkey (default 1Gi). The Valkey cache keeps no data. |  | Optional: \{\} <br /> |
+| `instances` _integer_ | Instances of a managed PostgreSQL cluster, or nodes of a managed OpenSearch cluster.<br />Default 1. OpenSearch needs 3 nodes at least to stay available when one fails (a<br />quorum of its cluster managers). |  | Maximum: 9 <br />Minimum: 1 <br />Optional: \{\} <br /> |
+| `storage` _[DatabaseStorage](#databasestorage)_ | Volume of each instance of a managed component: PostgreSQL (default 10Gi), OpenSearch<br />(default 20Gi) or the durable Valkey (default 1Gi). The Valkey cache keeps no data. |  | Optional: \{\} <br /> |
 | `resources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#resourcerequirements-v1-core)_ | Compute resources of each instance of a managed component. |  | Optional: \{\} <br /> |
 | `external` _[ExternalComponent](#externalcomponent)_ |  |  | Optional: \{\} <br /> |
 
