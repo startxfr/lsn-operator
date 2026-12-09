@@ -39,7 +39,7 @@ kubectl get suite <name> -n <namespace> -o jsonpath='{range .status.conditions[?
 | SuitePlatform | `IdentityReady=False`, `ComponentNotReady` | Managed Keycloak: the `Keycloak` resource `<platform>-keycloak` in the platform namespace is starting or has errors; the message repeats what its operator reports. |
 | SuitePlatform | `IdentityReady=False`, `DatabaseUnavailable` | The Keycloak database, or the CNPG cluster it lives in, is missing or not ready. In case 1, the cluster `<platform>-keycloak-db` is starting or its CA is not written yet: Keycloak is created once it is ready. |
 | SuitePlatform | `IdentityReady=False`, `DatabaseRoleMissing` | Case 2 with `roleManagement: Customer`: declare the role given in the message. |
-| SuitePlatform | `Degraded=True`, `DatabaseRoleConflict` | Case 2: another tool keeps removing the Keycloak role from the CNPG cluster spec. Keycloak keeps working, but its password rotation and deletion are no longer managed. |
+| SuitePlatform | `IdentityReady=True`, `DatabaseRoleConflict` | Case 2: another tool keeps removing the Keycloak role from the CNPG cluster spec. Keycloak keeps working, but its password rotation and deletion are no longer managed. |
 | Suite | `IdentityReady=True`, `Reconciled` | The operator manages the realm and its clients. |
 | Suite | `IdentityReady=False`, `PlatformIdentityNotReady` | The Suite uses the managed Keycloak of its SuitePlatform, which is not ready yet (the message repeats why). The Suite is not `Available` meanwhile; Suites with another identity are not affected. |
 | Suite | `IdentityReady=False`, `RealmConflict` | A realm of that name exists in Keycloak but was not created by the operator, which never adopts a realm: remove it, or set `spec.identity.realm` to another name. |
@@ -225,22 +225,28 @@ spec:
 
   ```yaml
   # Add to your Cluster manifest, spec.managed.roles:
-  - name: keycloak-idp-existing-cnpg
+  - name: idp_existing_cnpg_keycloak
     ensure: present
     login: true
-    passwordSecret: {name: keycloak-idp-existing-cnpg-db}
+    passwordSecret: {name: idp-existing-cnpg-keycloak-db-role}
   ```
 
 - Creates a CNPG `Database` owned by that role, in the cluster namespace, and copies the
-  credentials that Keycloak needs into the platform namespace.
-- Then works as in case 1.
-- On deletion, keeps the database and the role with `deletionPolicy: Retain` (default),
-  or drops them with `Delete`.
+  credentials that Keycloak needs into the platform namespace
+  (`<platform>-keycloak-db-credentials`). The role and the database are named
+  `<platform>_keycloak`, with `-` turned into `_`.
+- Copies only the `ca.crt` of the cluster CA (`<cluster>-ca`) for Keycloak, which
+  connects with `verify-full` to `<cluster>-rw.<namespace>.svc`.
+- Then works as in case 1, once the role is applied and the database is ready.
+- Keeps the role and the database when the SuitePlatform is deleted: they live in your
+  cluster. Remove the entry and the `Database` yourself if you no longer need them.
 
 **Unavailable**: nothing. With `roleManagement: Operator`, a GitOps tool that applies its
 own `roles` list removes the Keycloak role from the cluster spec on every sync. Keycloak
 keeps working, but CNPG stops managing its password and its deletion: declare the role in
-that manifest, or switch to `Customer` (`DatabaseRoleConflict` tells you).
+that manifest, or switch to `Customer`. The operator puts the entry back once; if it is
+removed again within 10 minutes it stops and reports `IdentityReady=True` with the reason
+`DatabaseRoleConflict`.
 
 **Rights**: the operator may patch CNPG clusters and manage CNPG `Database` objects in
 every namespace. It only touches its own role entry and its own `Database`.

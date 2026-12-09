@@ -100,6 +100,13 @@ CEL enforces that exactly one mode applies.
    A missing or not ready cluster gives `IdentityReady=False`, reason
    `DatabaseUnavailable`.
 
+   > Amended on 2026-12-09 at implementation (WP-0004 T11): the conflict is reported as
+   > `IdentityReady=True`, reason `DatabaseRoleConflict`, not as `Degraded`, since the
+   > identity of a platform never turns its `Available` false (lsn-main, 2026-12-09). The
+   > `SuitePlatform` has no `deletionPolicy`: the role and the database in the customer's
+   > cluster are always kept, with `databaseReclaimPolicy: retain`. The role is named
+   > `<platform>_keycloak`.
+
    **RBAC** (cluster-wide, because the cluster may be in any namespace):
    - `patch` on `clusters.postgresql.cnpg.io`, plus `get`, `list` and `watch`. With
      `roleManagement: Customer` the operator never patches the cluster. RBAC cannot

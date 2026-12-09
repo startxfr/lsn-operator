@@ -215,7 +215,7 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
     the realm goes.
 - [ ] T11: the other database and Keycloak modes, as three pull requests to `devel`; they may
       come in a `v0.5.0-rc.2`:
-  - [ ] Database, `cnpgClusterRef` mode: password Secret in the cluster namespace; role by
+  - [x] Database, `cnpgClusterRef` mode: password Secret in the cluster namespace; role by
         JSON Patch (`test` on `resourceVersion`, append, index-checked removal) with
         `roleManagement: Operator`, or the role to declare in the status with `Customer`;
         CNPG `Database`; credentials copied to the platform namespace; the role password
@@ -224,6 +224,17 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
         is gone, then an annotation on the cluster if the role stays pending);
         `DatabaseRoleConflict` detected from the cluster spec, as `Degraded` with
         `IdentityReady` still true; `DatabaseUnavailable`. RBAC and CSV text as in ADR-0014.
+        Done: the role `<platform>_keycloak`, its password Secret `<platform>-keycloak-db-role`
+        in the cluster namespace (`cnpg.io/reload`), the copy
+        `<platform>-keycloak-db-credentials` in the platform namespace, the entry added by a
+        JSON Patch tested on the `resourceVersion` (the other roles kept, `spec.managed` or
+        its `roles` created when absent), `DatabaseRoleMissing` with the entry to declare
+        for `Customer`, the `Database` (retain), the CA copied without its key, Keycloak
+        on `<cluster>-rw.<namespace>.svc` with `verify-full`; a role removed again within
+        10 minutes is left out and reported (`IdentityReady=True`, `DatabaseRoleConflict`,
+        ADR-0014 amendment). Left: the role and database are never removed (no
+        `deletionPolicy` on the `SuitePlatform`: to decide), the password rotation, and
+        the restart of Keycloak on new credentials.
   - [ ] Database, external mode: JDBC URL with `sslMode` and the CA.
   - [ ] External Keycloak `realmManagement: None`: no Admin API call; realm and client
         Secrets from the Suite; `IdentityReady=True`, reason `ConnectionOnly`; refuse
