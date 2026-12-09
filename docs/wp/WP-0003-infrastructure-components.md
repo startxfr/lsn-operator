@@ -1,8 +1,8 @@
 # WP-0003: Infrastructure components
 
-- Status: draft
+- Status: in progress
 - Owner: Christophe Larue
-- Created: 2026-12-07 · Updated: 2026-12-08
+- Created: 2026-12-07 · Updated: 2026-12-09
 - Target: `v0.4` (2026-12-30): CNPG, Valkey, S3; `v0.6` (2027-01-15): shared OpenSearch, prerequisite checks, WP done (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
 - Related: [ADR-0005](../adr/ADR-0005-infrastructure-components.md),
   [ADR-0010](../adr/ADR-0010-environments-and-workload-placement.md),

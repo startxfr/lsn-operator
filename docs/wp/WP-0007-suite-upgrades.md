@@ -1,0 +1,51 @@
+# WP-0007: Suite upgrades
+
+- Status: draft
+- Owner: Christophe Larue
+- Created: 2026-12-09 · Updated: 2026-12-09
+- Target: `v0.8` (2027-02-12): upgrade gate, pre-upgrade backup, ordered upgrade (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
+- Related: [ADR-0006](../adr/ADR-0006-charts-suite-releases-render-and-apply.md) (Upgrade),
+  [WP-0002](WP-0002-chart-engine-and-suite-releases.md) (chart engine, done in `v0.3.0`;
+  these tasks come from it), [WP-0003](WP-0003-infrastructure-components.md) (CNPG),
+  [WP-0005](WP-0005-wave-1-apps.md) (`Suite` composition)
+
+## Objective
+
+A `Suite` moves from one suite release to another only along a declared path, after a
+backup of its databases, one app at a time; a downgrade is refused.
+
+## Scope
+
+- In:
+  - the upgrade gate on `Suite.spec.version` (and on an app's `spec.version`);
+  - the on-demand CNPG `Backup` before an upgrade;
+  - the order of the app upgrades and the status that reports it.
+- Out: the chart engine (WP-0002), the CNPG clusters themselves (WP-0003), restore
+  (capability level III).
+
+## Tasks
+
+- [ ] Upgrade gate: check a new version against the release's `upgradeFrom` list and
+      `minOperatorVersion`; refuse a downgrade. Report the refusal in the conditions and
+      keep the running version (fields already in the release schema since `v0.3`,
+      validated but not enforced).
+- [ ] On-demand CNPG `Backup` of the `Suite` databases before an upgrade; wait for it,
+      and stop the upgrade when it fails.
+- [ ] Upgrade the apps one at a time in dependency order (ADR-0006): FileScanner, Drive,
+      Docs, Messages; each one `Available` before the next.
+- [ ] e2e: upgrade a `Suite` between two test releases on kind, and refuse a downgrade.
+
+## Done criteria
+
+- `v0.8`: a `Suite` upgrades between two suite releases, after a CNPG backup, and a
+  downgrade is refused.
+
+## Upstream contribution
+
+None.
+
+## Notes
+
+- Moved from WP-0002 on 2026-12-09, when WP-0002 closed with `v0.3.0`.
+- `2027.1.0-alpha.2` already declares `upgradeFrom: [2027.1.0-alpha.1]` and
+  `minOperatorVersion: 0.3.0`: it can serve as the second test release.

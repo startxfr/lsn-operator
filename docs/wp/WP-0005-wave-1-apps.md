@@ -2,7 +2,7 @@
 
 - Status: draft
 - Owner: Christophe Larue
-- Created: 2026-12-07 · Updated: 2026-12-07
+- Created: 2026-12-07 · Updated: 2026-12-09
 - Target: `v0.7` (2027-01-29): Docs, Drive, Messages, `Suite` composition; `v0.8` (2027-02-12): FileScanner, Messages inbound, NetworkPolicies (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
 - Related: [ADR-0004](../adr/ADR-0004-api-platform-suite-and-app-resources.md),
   [ADR-0008](../adr/ADR-0008-platforms-and-exposure.md),
@@ -37,6 +37,14 @@ level I.
       presigned PUTs. An app setting, not an S3 component setting. Reported by lsn-assist on
       2026-12-08, to confirm at the first Drive upload test on the SNO.
 - [ ] Exposure: Routes on OpenShift (verify `spec.tls.externalCertificate` on 4.22), Ingress on kind.
+- [ ] Chart engine follow-ups, moved from [WP-0002](WP-0002-chart-engine-and-suite-releases.md)
+      on 2026-12-09:
+  - [ ] apply `spec.chart` overrides (today reported as `Supported=False`, reason
+        `ChartOverride`, and the release chart is used);
+  - [ ] HTTP chart repositories, for a `spec.chart` override (the release schema accepts
+        `oci://` only);
+  - [ ] watches on Routes and Prometheus monitors, so that their drift is corrected at
+        once (today the 10-minute resync corrects it).
 - [ ] `v0.8`: Messages: LoadBalancer Service from the platform settings, `externalTrafficPolicy: Local`, relay Secret.
 - [ ] `v0.8`: decide and implement NetworkPolicies for `Suite` namespaces (ADR if needed).
 - [ ] Run the lsn-startx-context WP-0008 scenario (single login, Drive attachment in

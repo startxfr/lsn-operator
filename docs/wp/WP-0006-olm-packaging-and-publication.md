@@ -2,7 +2,7 @@
 
 - Status: in progress
 - Owner: Christophe Larue
-- Created: 2026-12-07 · Updated: 2026-12-08
+- Created: 2026-12-07 · Updated: 2026-12-09
 - Target: `v0.2` (2026-12-18): bundle and catalog in every release; `v1.0.0-rc.1` (2027-02-26): `v1beta1`, `stable`; `v1.0.0` (2027-03-05) (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
 - Related: [ADR-0009](../adr/ADR-0009-olm-distribution-and-capability-roadmap.md),
   [ADR-0012](../adr/ADR-0012-lighter-placement-below-suite.md),
@@ -66,21 +66,22 @@ published on OperatorHub.io and in `community-operators-prod` at capability leve
       CRD. Limits at stake: OLM bundle ConfigMap (1 MiB), etcd objects (1.5 MiB),
       client-side apply annotation (256 KiB; `make install` and `make deploy` already use
       server-side apply).
-- [ ] `v0.4`: install test from the STARTX catalog on the SNO lab, and upgrade from the
-      previous minor; run at every minor from then on. First install done early, on
-      2026-12-08 with `v0.2.0` (user request), OLM Classic on OpenShift 4.22.24:
-      CatalogSource `lsn-operator` (`openshift-marketplace`), namespace `lasuite-operator`
-      with an AllNamespaces OperatorGroup, Subscription on `candidate-v0`; the CSV is
-      `Succeeded`. `SuitePlatform` `prod` detects `openshift` and adopts `lasuite-prod`,
-      which the baseline created with RHBK in it: only the platform label is added, and the
-      RHBK OperatorGroup, Subscription and CSV keep their resourceVersion. A `Suite`
-      becomes `Available`; the deletion guard (`InUse`) holds and then releases; no error in
-      the operator log. The operator and `SuitePlatform` `prod` stay installed (user
-      decision) for the upgrade test to `v0.3`. Upgrade gate passed on 2026-12-08: the
-      CatalogSource moved to the `v0.3.0-rc.1` catalog, OLM upgraded the CSV from `v0.2.0`
-      (InstallPlan `install-xpsxc`, automatic approval kept by the user), with
-      `SuitePlatform` `prod` `Available` throughout; `v0.3.0` follows the same steps. The
-      catalog keeps every bundle a cluster may run, so that each one has an upgrade path.
+- [x] First install and upgrade tests from the STARTX catalog on the SNO lab (OLM Classic,
+      OpenShift 4.22.24). Install of `v0.2.0` on 2026-12-08 (user request): CatalogSource
+      `lsn-operator` (`openshift-marketplace`), namespace `lasuite-operator` with an
+      AllNamespaces OperatorGroup, Subscription on `candidate-v0`; the CSV is `Succeeded`.
+      `SuitePlatform` `prod` detects `openshift` and adopts `lasuite-prod`, which the
+      baseline created with RHBK in it: only the platform label is added, and the RHBK
+      OperatorGroup, Subscription and CSV keep their resourceVersion. A `Suite` becomes
+      `Available`; the deletion guard (`InUse`) holds and then releases; no error in the
+      operator log. The operator and `SuitePlatform` `prod` stay installed (user decision)
+      for the upgrade tests. Upgrades on 2026-12-08, each by moving the CatalogSource to
+      the new catalog (automatic approval kept by the user), with `SuitePlatform` `prod`
+      `Available` throughout: `v0.2.0` → `v0.3.0-rc.1` (InstallPlan `install-xpsxc`), then
+      → `v0.3.0` (`install-jgk9k`, CSV `Succeeded` in about one minute). The catalog keeps
+      every bundle a cluster may run, so that each one has an upgrade path.
+- [ ] From `v0.4`, at every minor: install test from the STARTX catalog on the SNO lab and
+      upgrade from the previous minor, the same way.
 - [x] `v0.2`: CSV: description stating this is a STARTX project built on La Suite
       numérique, not affiliated with DINUM, with its cluster-wide permissions; maintainer
       `dev@startx.fr`; La Suite numérique logo as icon (user decision 2026-12-08);
@@ -91,8 +92,15 @@ published on OperatorHub.io and in `community-operators-prod` at capability leve
       storage migration at start-up, `v1alpha1` deprecated in `v1.0.0`
       ([ADR-0011](../adr/ADR-0011-api-versioning-and-conversion.md)).
 - [ ] `v1.0.0-rc.1`: channel `stable` in the catalog.
-- [ ] Install tests: OLM Classic `Subscription` and OLM v1 `ClusterExtension` on the SNO lab; upgrade between two bundles.
+- [ ] Install test with OLM v1 `ClusterExtension` on the SNO lab, and an upgrade between
+      two bundles with it (OLM Classic `Subscription` and its upgrades: done, above).
 - [ ] Disconnected install: `oc-mirror` image set from a suite release.
+- [ ] Registries behind a private CA or a proxy (moved from
+      [WP-0002](WP-0002-chart-engine-and-suite-releases.md) on 2026-12-09): on OpenShift,
+      mount the cluster trusted CA bundle (a ConfigMap labelled
+      `config.openshift.io/inject-trusted-cabundle`) in the manager, and pass the proxy
+      settings OLM gives it. The image only carries a public CA bundle since
+      `v0.3.0-rc.1`. Needed with the disconnected install at the latest.
 - [ ] `v1.0.0-rc.1`: prepare the community pull request content.
 - [ ] After `v1.0.0`: the user opens the pull requests to `k8s-operatorhub/community-operators`
       and `redhat-openshift-ecosystem/community-operators-prod` by hand (rule R5 spirit: humans open PRs).

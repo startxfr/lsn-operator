@@ -1,8 +1,8 @@
 # WP-0004: Identity: Keycloak instance, realms and clients
 
-- Status: draft
+- Status: in progress
 - Owner: Christophe Larue
-- Created: 2026-12-07 · Updated: 2026-12-08
+- Created: 2026-12-07 · Updated: 2026-12-09
 - Target: `v0.3` (2026-12-23) for the API of ADR-0014; `v0.5` (2027-01-08) (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
 - Related: [ADR-0007](../adr/ADR-0007-identity-keycloak-admin-api.md),
   [ADR-0014](../adr/ADR-0014-keycloak-database-modes-and-external-levels.md),

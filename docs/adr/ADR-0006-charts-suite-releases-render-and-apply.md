@@ -131,5 +131,6 @@ Chart source option 2 and consumption option 1.
   unlisted Jobs.
 - Bad: run-time OCI pulls need registry access or a mirror, and a release pipeline that
   publishes and signs the manifests.
-- Follow-up: [WP-0002](../wp/WP-0002-chart-engine-and-suite-releases.md). Chart
+- Follow-up: [WP-0002](../wp/WP-0002-chart-engine-and-suite-releases.md) (done in `v0.3.0`)
+  and [WP-0007](../wp/WP-0007-suite-upgrades.md) for the upgrade rules. Chart
   publication from the forks is tracked in lsn-startx-context (ADR-0012).

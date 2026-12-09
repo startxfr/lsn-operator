@@ -1,9 +1,9 @@
 # WP-0002: Chart engine and suite releases
 
-- Status: in progress
+- Status: done (2026-12-08, `v0.3.0`)
 - Owner: Christophe Larue
-- Created: 2026-12-07 · Updated: 2026-12-08
-- Target: `v0.3` (2026-12-23): engine and Docs on kind; `v0.8` (2027-02-12): upgrade gate and pre-upgrade backup (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
+- Created: 2026-12-07 · Updated: 2026-12-09
+- Target: `v0.3` (2026-12-23): engine and Docs on kind, delivered in `v0.3.0` on 2026-12-08; the `v0.8` upgrade gate and pre-upgrade backup moved to [WP-0007](WP-0007-suite-upgrades.md) (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
 - Related: [ADR-0006](../adr/ADR-0006-charts-suite-releases-render-and-apply.md),
   [ADR-0010](../adr/ADR-0010-environments-and-workload-placement.md),
   [ADR-0013](../adr/ADR-0013-chart-engine-implementation.md),
@@ -23,9 +23,9 @@ the `lsn-docs` fork deploys on kind this way.
   - values merge, render, apply, inventory and prune;
   - ordering on Argo CD hook and sync-wave annotations;
   - placement injection;
-  - upgrade and downgrade rules;
   - golden render tests.
-- Out: infrastructure (WP-0003), identity (WP-0004), the other apps (WP-0005).
+- Out: infrastructure (WP-0003), identity (WP-0004), the other apps (WP-0005), upgrade
+  and downgrade rules (WP-0007).
 
 ## Tasks
 
@@ -66,49 +66,80 @@ the `lsn-docs` fork deploys on kind this way.
       hand on a throwaway `lsn-operator-e2e` cluster with the operator run outside it;
       Docs is `Available` about 7 minutes after the first image pulls.
 - [x] `v0.3`, step 7: `v0.3.0-rc.1`, then `v0.3.0`; OLM upgrade `v0.2.0` → `v0.3.0` on the
-      SNO lab (Docs is not deployed there).
-- [ ] By about 2026-12-16 (outside this repository):
+      SNO lab (Docs is not deployed there). Done on 2026-12-08: `v0.3.0-rc.1` (Release run
+      48182718945, InstallPlan `install-xpsxc`), then `v0.3.0` (tag on `8a3fd4c`, Release
+      run 48187389280, InstallPlan `install-jgk9k`); `SuitePlatform` `prod` stayed
+      `Available` through both upgrades.
+- [x] By about 2026-12-16 (outside this repository):
   - [x] the Docs chart from `lsn-docs` `devel` published as
         `oci://quay.io/startx_lsn/charts/docs` (lsn-startx-context ADR-0015): public
         `6.1.1-startx.2` since 2026-12-08; Quay accepts nested names;
-  - [ ] a public Quay repository `releases/suite` with Write for `startx_lsn+github`
-        (user).
+  - [x] a public Quay repository `releases/suite` with Write for `startx_lsn+github`
+        (user): created on 2026-12-08; first publication by the Suite releases workflow
+        (run 48122267370, `2027.1.0-alpha.1`).
 
-Tasks from the initial plan:
+Tasks from the initial plan, checked on 2026-12-09 against `v0.3.0`:
 
-- [ ] Write the suite release manifest schema (versioned) and an example `2027.1.0-alpha.1`.
-- [ ] Publish and fetch releases as OCI artifacts (oras-go); verify digests. Signing
-      (cosign) is optional at first.
-- [ ] Pull charts from OCI and HTTP repositories with the Helm SDK, cache them by digest.
-- [ ] Render with the Helm engine and discovery `.Capabilities`; merge values in the
-      ADR-0006 order; detect conflicts and report `Supported=False`.
-- [ ] Inject `placement` into the component paths that the release declares.
-- [ ] Server-side apply with field manager `lsn-operator`; status inventory; prune. Prune
+- [x] Write the suite release manifest schema (versioned) and an example `2027.1.0-alpha.1`.
+      `release.lasuite.startx.fr/v1alpha1` in `internal/release` and
+      [releases/README.md](../../releases/README.md) (`3ecf436`); `TestPublishedReleases`
+      checks every file under `releases/`.
+- [x] Publish and fetch releases as OCI artifacts (oras-go); verify digests. Signing
+      (cosign) is optional at first. Suite releases workflow and `release.Fetch`
+      (`3ecf436`, `TestFetch`); `2027.1.0-alpha.1` and `2027.1.0-alpha.2` published, signed
+      with cosign and verified by the workflow (runs 48122267370 and 48161712565). The
+      operator does not verify the signature when it reads a release (see Notes).
+- [x] Pull charts from OCI repositories with the Helm SDK, cache them by digest
+      (`3ecf436`, `TestPull`, `TestPullRefusesWrongCharts`). HTTP chart repositories are
+      not supported: the release schema accepts `oci://` only. Moved to
+      [WP-0005](WP-0005-wave-1-apps.md) with `spec.chart`.
+- [x] Render with the Helm engine and discovery `.Capabilities`; merge values in the
+      ADR-0006 order; detect conflicts and report `Supported=False` (`b118c7d`,
+      `91e6f8f`; `TestCapabilities`, `TestMergeValues`, envtest specs of the Docs
+      controller).
+- [x] Inject `placement` into the component paths that the release declares (`b118c7d`,
+      `TestPlacementValues`, `TestMergeValuesAtomicPaths`). Checked in render tests only:
+      the kind e2e sets no placement.
+- [x] Server-side apply with field manager `lsn-operator`; status inventory; prune. Prune
       only removes objects listed in the operator's own inventory for that render, matched
       by its labels. It never removes a namespace, an OLM object (`OperatorGroup`,
-      `Subscription`), or anything it did not create.
-- [ ] Apply in pre, main and post phases (ADR-0006): Helm hooks, Argo CD hooks and sync
+      `Subscription`), or anything it did not create. `70fa15e`,
+      `TestApplyPhasesDriftAndPrune`; OLM kinds are outside the render allowlist, so they
+      never enter the inventory.
+- [x] Apply in pre, main and post phases (ADR-0006): Helm hooks, Argo CD hooks and sync
       waves when present, plus the Jobs and phases that the release declares. Wait for
-      Jobs and report failures in conditions.
-- [ ] Recreate a Job when its render changes; do not rerun a finished Job whose render is
-      unchanged.
-- [ ] Golden test that fails when a chart Job is neither listed in the release nor annotated.
-- [ ] Registries behind a private CA or a proxy: on OpenShift, mount the cluster trusted CA
-      bundle (a ConfigMap labelled `config.openshift.io/inject-trusted-cabundle`) in the
-      manager, and pass the proxy settings OLM gives it. The image only carries a public
-      CA bundle since `v0.3.0-rc.1`.
-- [ ] `v0.8`: upgrade gate: `upgradeFrom`, minimum operator version, downgrade refusal.
-- [ ] `v0.8`: on-demand CNPG `Backup` before an upgrade, then apps upgraded one at a time
-      in dependency order (ADR-0006).
-- [ ] Golden tests: the same release and spec always render the same objects.
-- [ ] e2e: Docs on kind with hand-written connection Secrets.
+      Jobs and report failures in conditions. `70fa15e`, then `e9facac` (wait for each
+      weight within a phase, `TestApplyWaitsForEachWeight`); a failed Job gives
+      `Degraded`, reason `JobFailed`.
+- [x] Recreate a Job when its render changes; do not rerun a finished Job whose render is
+      unchanged (`70fa15e`, `TestApplyRecreatesAChangedJob`; annotation
+      `lasuite.startx.fr/render-hash`).
+- [x] Golden test that fails when a chart Job is neither listed in the release nor
+      annotated (`TestGoldenDocs`, `internal/apps/docs/render_test.go`).
+- [x] Golden tests: the same release and spec always render the same objects
+      (`TestGoldenDocs` for Kubernetes and OpenShift, `TestRenderIsRepeatable`).
+- [x] e2e: Docs on kind with hand-written connection Secrets (`74bae02`; E2E run
+      48187389244 on `8a3fd4c`, the `v0.3.0` commit).
+
+Moved to other WPs on 2026-12-09 (pointers kept here):
+
+- Registries behind a private CA or a proxy (OpenShift trusted CA bundle, OLM proxy
+  settings): [WP-0006](WP-0006-olm-packaging-and-publication.md).
+- `spec.chart` overrides, HTTP chart repositories, watches on Routes and monitors:
+  [WP-0005](WP-0005-wave-1-apps.md).
+- `v0.8` upgrade gate (`upgradeFrom`, minimum operator version, downgrade refusal) and
+  the on-demand CNPG `Backup` before an upgrade, with apps upgraded one at a time:
+  [WP-0007](WP-0007-suite-upgrades.md).
 
 ## Done criteria
 
 - `v0.3`: a `Docs` resource with hand-written Secrets deploys Docs on kind from a local
-  OCI registry, and survives a manual edit of a Deployment (drift reverted).
-- `v0.8`: a `Suite` upgrades between two suite releases, after a CNPG backup, and a
-  downgrade is refused.
+  OCI registry, and survives a manual edit of a Deployment (drift reverted). Met on
+  2026-12-08, with one difference: the kind e2e pulls the chart and the release from
+  Quay, where they are published; the envtest specs of the Docs controller use a local
+  in-memory OCI registry (`internal/ocitest`, `plainHTTP`).
+- The `v0.8` criterion (upgrade between two suite releases after a CNPG backup, downgrade
+  refused) moved to [WP-0007](WP-0007-suite-upgrades.md).
 
 ## Upstream contribution
 
@@ -116,6 +147,10 @@ None.
 
 ## Notes
 
+- The operator reads a release by its tag, anonymously, and records its digest in the
+  `ReleaseResolved` condition; it does not check the cosign signature at run time. The
+  chart is checked by digest on every pull. Signature checks at run time are not planned;
+  decide them with the disconnected install (WP-0006) if a customer needs them.
 - Fork charts are published as OCI artifacts on `oci://quay.io/startx_lsn/charts/<name>`
   and referenced by digest in the suite releases (lsn-startx-context ADR-0012 and
   [ADR-0015](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0015-startx-artifact-registry.md)).
