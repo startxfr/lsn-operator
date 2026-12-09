@@ -31,6 +31,11 @@ jobs:
       - name: Check that the CRDs cite no ADR
         run: make check-api-text
 
+      - name: Check that the API reference is up to date
+        run: |
+          make crd-docs
+          git diff --exit-code docs/reference/api.md
+
       - name: Unit and envtest tests
         run: make test
 
@@ -39,8 +44,3 @@ jobs:
 
       - name: Check the CRD size budget (ADR-0012)
         run: make check-crd-size
-
-      - name: Check that the API reference is up to date
-        run: |
-          make crd-docs
-          git diff --exit-code docs/reference/api.md
