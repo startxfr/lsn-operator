@@ -3,7 +3,8 @@
 How `lsn-operator` is structured. This page ties the decisions together; each
 choice and its alternatives are in the ADRs it links to.
 
-- Date: 2026-12-07. Status: design, no code yet.
+- Written 2026-12-07, updated 2026-12-09 for `v0.4.0`. The design below is the target;
+  [what exists today](#what-exists-today) says which part is built.
 - Inputs: the OpenShift readiness analysis and ADR-0009 to ADR-0014 of
   [lsn-startx-context](https://github.com/startxfr/lsn-startx-context/tree/main/docs).
 
@@ -46,6 +47,23 @@ flowchart TB
   D & DR & M & F -. read .-> SEC
 ```
 
+## What exists today
+
+The page describes the whole design. Each release builds a part of it
+([roadmap](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md),
+dates and gates):
+
+| Release | What the operator does |
+|---|---|
+| `v0.1` | The six `v1alpha1` kinds (`SuitePlatform`, `Suite`, `Docs`, `Drive`, `Messages`, `FileScanner`) with their validation. No reconciliation. |
+| `v0.2` | `SuitePlatform` detects OpenShift or Kubernetes and creates or adopts its namespace; `Suite` follows its platform; deletion guard; the OLM bundle and the catalog. |
+| `v0.3` | Chart engine: a suite release is pulled from OCI, the chart rendered and server-side applied. **`Docs` is deployed from hand-written connection Secrets.** Identity API (the controller comes in `v0.5`). |
+| `v0.4` | A `Suite` provides PostgreSQL (CloudNativePG, `verify-full`), Valkey and checks the external S3, and **writes the connection Secrets**. `InfrastructureReady` gates `Available`. You still create the `Docs` resource and the OIDC Secret. |
+| `v0.5` to `v0.8` (planned) | `v0.5` identity (Keycloak, realms, clients); `v0.6` shared OpenSearch and prerequisite checks; `v0.7` the `Suite` creates the app resources (Docs, Drive, Messages) and wires them; `v0.8` FileScanner, NetworkPolicies, the upgrade gate. |
+
+So today a `Suite` stops at the connection Secrets, and each app resource is created by
+you. [Getting started](user-guide/getting-started.md) shows the path that works in `v0.4`.
+
 ## Responsibilities
 
 | Controller | Owns | Decided in |
@@ -60,6 +78,13 @@ Secrets and render their chart. So an app resource can also be created on its ow
 pointing at Secrets written by hand: that is the "external" path for everything.
 
 ## Example (target shape for v1alpha1)
+
+The names follow the rule of lsn-startx-context
+[ADR-0021](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0021-dev-environment-naming.md):
+an environment `<env>` is a `SuitePlatform` in the namespace `lasuite-<env>`. This one is a
+`prod`; the STARTX lab runs `dev`. The fields that no controller reads yet are the ones of
+the releases listed above: Keycloak (`v0.5`), OpenSearch (`v0.6`), `identity` of the
+`Suite` and its `apps` (`v0.7`).
 
 ```yaml
 apiVersion: lasuite.startx.fr/v1alpha1
@@ -143,8 +168,13 @@ Every resource reports `observedGeneration` and the standard conditions
 - `ProviderAvailable=False` with reason `ProviderMissing`, naming the missing CRD
   (for example `clusters.postgresql.cnpg.io`). Nothing is installed through OLM.
 - `ReleaseResolved` (the suite release exists and supports this operator version).
+- `InfrastructureReady` on a `Suite` (every component is ready and the connection
+  Secrets are written; `v0.4`).
 - `IdentityReady` (realm and clients are reconciled).
 - `Supported=False` when a chart version override or a values conflict is in place.
+
+The reasons are part of the API. The [troubleshooting guide](user-guide/troubleshooting.md)
+lists them with what to do.
 
 `Suite.status` also lists each app with its URL, chart version and readiness.
 
@@ -164,3 +194,4 @@ Every resource reports `observedGeneration` and the standard conditions
 | [ADR-0012](adr/ADR-0012-lighter-placement-below-suite.md) | Full placement on `SuitePlatform` and `Suite`; `nodeSelector`, `tolerations` and `priorityClassName` only on apps and components, to keep the CRDs small |
 | [ADR-0013](adr/ADR-0013-chart-engine-implementation.md) | Chart engine for v0.3: Go 1.26, k8s 0.37, Helm 4 SDK; optional `spec.release` on apps; chart and test release from Quay; Role and RoleBinding applied; `status.inventory`; rc first |
 | [ADR-0014](adr/ADR-0014-keycloak-database-modes-and-external-levels.md) | Keycloak database: managed CNPG, existing CNPG cluster (JSON Patch of its own role, or declared by the customer) or external PostgreSQL; external Keycloak through the Admin API or connection only; per-app client Secrets in `Suite.identity.clients` |
+| [ADR-0015](adr/ADR-0015-infrastructure-implementation-v0-4.md) | Infrastructure for v0.4: CloudNativePG per `Suite` with `verify-full`, two built-in Valkey StatefulSets, external S3 checked not created, connection Secrets `<suite>-<app>-<connection>` |
