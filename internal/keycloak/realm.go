@@ -273,7 +273,13 @@ func (c *client) Executions(ctx context.Context, realm, flow string) ([]Executio
 }
 
 func (c *client) SetPriority(ctx context.Context, realm, flow string, e Execution) error {
-	op := "set the priority of a step of flow " + flow + " in realm " + realm
+	return c.updateExecution(ctx, "set the priority of a step of flow "+flow+" in realm "+realm, realm, flow, e)
+}
+
+// updateExecution writes the requirement and the priority of a step. Keycloak takes both
+// from every update: a body without a priority would reset it to 0, and the order of the
+// steps with it.
+func (c *client) updateExecution(ctx context.Context, op, realm, flow string, e Execution) error {
 	return c.call(ctx, op, func(token string) error {
 		resp, err := c.gc.RestyClient().R().SetContext(ctx).SetAuthToken(token).
 			SetHeader("Content-Type", "application/json").
@@ -305,10 +311,7 @@ func (c *client) AddSubFlow(ctx context.Context, realm, flow, alias, description
 }
 
 func (c *client) SetRequirement(ctx context.Context, realm, flow string, e Execution) error {
-	return c.call(ctx, "set the requirement of a step of flow "+flow+" in realm "+realm, func(token string) error {
-		return c.gc.UpdateAuthenticationExecution(ctx, token, realm, flow,
-			gocloak.ModifyAuthenticationExecutionRepresentation{ID: new(e.ID), Requirement: new(e.Requirement)})
-	})
+	return c.updateExecution(ctx, "set the requirement of a step of flow "+flow+" in realm "+realm, realm, flow, e)
 }
 
 func (c *client) AuthenticatorConfig(ctx context.Context, realm, id string) (*AuthenticatorConfig, error) {

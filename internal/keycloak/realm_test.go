@@ -176,8 +176,8 @@ func TestFlowCalls(t *testing.T) {
 	if err := a.SetRequirement(ctx, "acme", "lsn first broker login", Execution{ID: "e3", Requirement: "ALTERNATIVE"}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(rec.bodies["PUT "+exec], `"requirement":"ALTERNATIVE"`) {
-		t.Errorf("requirement body %q", rec.bodies["PUT "+exec])
+	if b := rec.bodies["PUT "+exec]; !strings.Contains(b, `"requirement":"ALTERNATIVE"`) || !strings.Contains(b, `"priority":`) {
+		t.Errorf("requirement body %q: Keycloak resets a missing priority", b)
 	}
 
 	rec.answers["GET /admin/realms/acme/authentication/config/c1"] = `{"id":"c1","alias":"lsn review profile","config":{}}`

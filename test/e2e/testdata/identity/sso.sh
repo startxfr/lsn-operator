@@ -63,11 +63,13 @@ kc "$action" -o /dev/null --data-urlencode "username=${KC_USER}" --data-urlencod
 callback="$(location "$work/fetch$n")"
 case "$callback" in "https://${DOCS_HOST}/api/v1.0/callback/"*) ;; *) fail "login: no callback ($(status "$work/fetch$n"))" ;; esac
 app -o /dev/null "${backend}${callback#https://${DOCS_HOST}}"
-grep -q '^sessionid=' "$jar" || fail "callback: no Docs session"
+# The session cookie of Docs ends with sessionid (its name may carry a prefix).
+grep -q '^[^=]*sessionid=' "$jar" ||
+  fail "callback: no Docs session ($(status "$work/fetch$n") $(location "$work/fetch$n"); cookies: $(sed 's/=.*//' "$jar" | tr '\n' ' '))"
 code="$(app -o /dev/null -w '%{http_code}' "${backend}/api/v1.0/users/me/")"
 [ "$code" = 200 ] || fail "users/me: ${code}"
 ok "sign-in to Docs (users/me 200)"
-echo "SESSION $(sed -n 's/^sessionid=//p' "$jar" | tr -d '\n' | sha256sum | cut -d' ' -f1)"
+echo "SESSION $(sed -n 's/^[^=]*sessionid=//p' "$jar" | head -1 | tr -d '\n' | sha256sum | cut -d' ' -f1)"
 # The test reads the session in the database here (WP-0013 C5: does it hold oidc_sid?),
 # then lets the script go on.
 echo "SIGNED-IN"

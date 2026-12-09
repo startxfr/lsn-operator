@@ -263,6 +263,8 @@ func (f *Fake) SetRequirement(_ context.Context, realm, flow string, e Execution
 		return &Error{Op: op, Status: http.StatusNotFound, Message: illegalExecution}
 	}
 	s.requirement = e.Requirement
+	// As Keycloak: an update takes the priority of the body too.
+	s.priority = e.Priority
 	return nil
 }
 

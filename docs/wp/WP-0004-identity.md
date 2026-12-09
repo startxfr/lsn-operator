@@ -461,7 +461,9 @@ OpenSearch and the prerequisite checks of WP-0003 with the Ingress TLS of T6, th
   first broker login flow were created without priorities, so Keycloak listed siblings
   in no stable order after a restart, and the next deep pass of a Suite reported
   `RealmDrift`, made it Degraded and stopped its clients. Now each step gets its own
-  priority in the declared order (read and written through the executions API), a swap is
+  priority in the declared order (read and written through the executions API; every
+  update of a step sends its priority, since Keycloak resets a missing one to 0, as the e2e
+  dump of the steps after a restart showed), a swap is
   repaired silently with a log line, `RealmDrift` is kept for a step missing, added or
   different, and it is reported as `IdentityReady=True` while the clients stay in sync,
   since that flow only serves identity brokering and no realm content is needed to sign
