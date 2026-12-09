@@ -9,13 +9,25 @@
 # X-Forwarded-Proto headers stand for the ingress. The cookies are kept by hand from the
 # Set-Cookie headers: curl does not keep a Secure cookie received over plain HTTP. Each
 # check prints "OK <name>" or exits with "FAIL <name>".
+#
+# Optional, all off by default (the kind e2e uses none):
+#   DOCS_NAMESPACE   reach the Services by their full names, from another namespace;
+#   KC_INSECURE=1    accept an untrusted certificate on the Keycloak pages only, as a
+#                    browser user would on a lab whose router certificate is its own;
+#   DOCS_PUBLIC=1    also check the public URL (https://DOCS_HOST) through the router:
+#                    / answers 200 and the media follow the same 200/403 rule; the
+#                    router certificate is accepted as with KC_INSECURE.
+# The password comes from KC_PASSWORD and is never printed.
 set -eu
 
 host="${DOCS_HOST:?}"
 name="${DOCS_NAME:?}"
-backend="http://${name}-backend"
-media="http://${name}-media-proxy:8080"
-yhub="http://${name}-yhub:443"
+svc="${DOCS_NAMESPACE:+.${DOCS_NAMESPACE}.svc}"
+backend="http://${name}-backend${svc}"
+media="http://${name}-media-proxy${svc}:8080"
+yhub="http://${name}-yhub${svc}:443"
+kc_opt=""
+[ "${KC_INSECURE:-}" = 1 ] && kc_opt="-k"
 user="${KC_USER:?}"
 password="${KC_PASSWORD:?}"
 jar=/tmp/cookies
@@ -55,10 +67,10 @@ app -o /dev/null "${backend}/api/v1.0/authenticate/"
 auth="$(location "$work/fetch$n")"
 case "$auth" in http*/protocol/openid-connect/auth*) ;; *) fail "authenticate: no redirect to Keycloak ($(status "$work/fetch$n") ${auth})" ;; esac
 
-fetch -o "$work/login.html" "$auth"
+fetch $kc_opt -o "$work/login.html" "$auth"
 action="$(sed -n 's/.*action="\([^"]*\)".*/\1/p' "$work/login.html" | head -1 | sed 's/&amp;/\&/g')"
 [ -n "$action" ] || fail "login: no form in the Keycloak page"
-fetch -o /dev/null --data-urlencode "username=${user}" --data-urlencode "password=${password}" "$action"
+fetch $kc_opt -o /dev/null --data-urlencode "username=${user}" --data-urlencode "password=${password}" "$action"
 callback="$(location "$work/fetch$n")"
 case "$callback" in "https://${host}/api/v1.0/callback/"*) ;; *) fail "login: no callback ($(status "$work/fetch$n") ${callback})" ;; esac
 
@@ -104,6 +116,19 @@ ok "media without a session (403)"
 code="$(app -o /dev/null -w '%{http_code}' "${media}/media/${doc}/attachments/00000000-0000-0000-0000-000000000000.png")"
 [ "$code" = 403 ] || fail "media with an unknown key: ${code}"
 ok "media with an unknown key (403)"
+
+if [ "${DOCS_PUBLIC:-}" = 1 ]; then
+  echo "== public URL through the router"
+  code="$(curl -sS -k -o /dev/null -w '%{http_code}' "https://${host}/")"
+  [ "$code" = 200 ] || fail "public /: ${code}"
+  ok "public / (200)"
+  code="$(curl -sS -k -o "$work/pixel.public" -w '%{http_code}' -H "Cookie: $(cookies)" "https://${host}/media/${key}")"
+  [ "$code" = 200 ] && cmp -s "$work/pixel.png" "$work/pixel.public" || fail "public media with a session: ${code}"
+  ok "public media with a session (200, same content)"
+  code="$(curl -sS -k -o /dev/null -w '%{http_code}' "https://${host}/media/${key}")"
+  [ "$code" = 403 ] || fail "public media without a session: ${code}"
+  ok "public media without a session (403)"
+fi
 
 echo "== collaboration WebSocket"
 # yhub accepts the upgrade only after the backend, called through the in-cluster door,
