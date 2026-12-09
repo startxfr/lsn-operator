@@ -6,6 +6,7 @@ listed here; each suite release pins the charts of its apps by digest
 
 | Operator | Suite release | Charts | Kubernetes tested | OpenShift tested |
 |---|---|---|---|---|
+| `v0.4.0` | `2027.1.0-alpha.2` | `charts/docs` `6.1.1-startx.5` | 1.33 (kind, CI e2e: a `Suite` provides PostgreSQL from CloudNativePG 1.30.2, Valkey 8.1 and the test S3; Docs deployed on its Secrets and checked) | 4.22 (4.22.24, single-node lab, OLM upgrade from `v0.3.0` through `v0.4.0-rc.1`; `lasuite-dev`: CloudNativePG 1.30.2 with `verify-full`, Valkey on `restricted-v2`, external S3; Docs deployed) |
 | `v0.3.0` | `2027.1.0-alpha.2` | `charts/docs` `6.1.1-startx.5` | 1.33 (kind, CI e2e: Docs deployed and checked) | 4.22 (4.22.24, single-node lab, OLM upgrade from `v0.2.0` through `v0.3.0-rc.1`; Docs not deployed) |
 | `v0.2.0` | none yet | none yet | 1.33 (kind, CI e2e) | 4.22 (4.22.24, single-node lab, OLM channel `candidate-v0`) |
 | `v0.1.0` | none yet | none yet | 1.33 (kind, CI e2e) | not tested |
@@ -17,5 +18,10 @@ listed here; each suite release pins the charts of its apps by digest
 - `v0.3.0`: Docs is tested on kind only, through the operator: sign-in, media through the
   proxy, collaboration WebSocket. Its chart runs on OpenShift since `6.1.1-startx.4`
   (lsn-startx-context WP-0004), but the operator does not deploy it on the lab yet.
+
+- `v0.4.0`: the infrastructure of a `Suite` (PostgreSQL, Valkey, external S3) is tested on
+  kind and on the lab. On the lab, Docs runs on the `Suite` of `lasuite-dev-docs` with the
+  lab Keycloak as an external provider; Drive and Messages are installed by hand on the
+  Secrets of their `Suite`s, the operator deploys them from `v0.7`.
 
 Update this file in the release-prep commit of each release.
