@@ -6,6 +6,7 @@ listed here; each suite release pins the charts of its apps by digest
 
 | Operator | Suite release | Charts | Kubernetes tested | OpenShift tested |
 |---|---|---|---|---|
+| `v0.5.1` | `2027.1.0-alpha.2` | `charts/docs` `6.1.1-startx.5` | 1.33 (kind, CI e2e as `v0.5.0`, the `Keycloak` resource as `v2beta1` with the community Keycloak operator `26.6.4`) | 4.22 (4.22.24, single-node lab, OLM upgrade from `v0.5.0` without restart; `lasuite-dev` on the managed Red Hat build of Keycloak `26.6.9`, its `Keycloak` resource as `v2beta1`; the database modes and the external Keycloak with managed realms proven with `v0.5.0` by a lab run) |
 | `v0.5.0` | `2027.1.0-alpha.2` | `charts/docs` `6.1.1-startx.5` | 1.33 (kind, CI e2e as `v0.5.0-rc.1`: a managed Keycloak with the community Keycloak operator `26.6.4` on a managed CloudNativePG database, realm, clients, sign-in by password grant, a deleted client created again that rolls Docs) | 4.22 (4.22.24, single-node lab, OLM upgrade from `v0.5.0-rc.1`; the `v0.5` gate of 2026-12-09 on `lasuite-dev`: a managed Red Hat build of Keycloak `26.6.9` on a managed CloudNativePG database with `verify-full`, the realms and clients of the three Suites, Docs rolled on a new client secret, browser sign-ins) |
 | `v0.5.0-rc.1` | `2027.1.0-alpha.2` | `charts/docs` `6.1.1-startx.5` | 1.33 (kind, CI e2e as `v0.4.1`, plus a managed Keycloak with the community Keycloak operator `26.6.4` on a managed CloudNativePG database: realm, clients, sign-in by password grant, a deleted client created again with a new secret that rolls Docs) | 4.22 (4.22.24, single-node lab, OLM upgrade from `v0.4.1`; `lasuite-dev` on an external connection-only Keycloak, the Red Hat build of Keycloak `26.6.9`) |
 | `v0.4.1` | `2027.1.0-alpha.2` | `charts/docs` `6.1.1-startx.5` | 1.33 (kind, CI e2e as `v0.4.0`, plus CloudNativePG uninstalled and reinstalled under a `Suite`) | 4.22 (4.22.24, single-node lab, OLM upgrade from `v0.4.0`; `lasuite-dev` as `v0.4.0`) |
@@ -31,6 +32,8 @@ listed here; each suite release pins the charts of its apps by digest
   (reachable vulnerabilities fixed), and a `Suite` reports a provider removed or still
   being installed at once.
 
+- `v0.5.1`: a patch of `v0.5.0`: a working managed Keycloak looked at again every 3
+  minutes, and the `Keycloak` resource written as `v2beta1`.
 - `v0.5.0`: identity, without the S3 backup of the managed Keycloak database. It comes in
   `v0.8` with the other CloudNativePG backups (user decision, 2026-12-09), and needs the
   CloudNativePG Barman Cloud plugin as a cluster prerequisite. The managed Keycloak on
