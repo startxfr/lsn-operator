@@ -1,0 +1,300 @@
+/*
+Copyright 2026 STARTX.
+
+SPDX-License-Identifier: MIT
+*/
+
+package infra
+
+import (
+	"fmt"
+	"net"
+	"strconv"
+	"strings"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
+	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/release"
+)
+
+// CloudNativePG kinds, used as unstructured objects: the operator does not depend on the
+// CloudNativePG Go module, and the API may be absent.
+var (
+	CNPGCluster  = schema.GroupVersionKind{Group: "postgresql.cnpg.io", Version: "v1", Kind: "Cluster"}
+	CNPGDatabase = schema.GroupVersionKind{Group: "postgresql.cnpg.io", Version: "v1", Kind: "Database"}
+)
+
+// Defaults of a managed PostgreSQL (ADR-0015).
+const (
+	DefaultPostgreSQLStorage = "10Gi"
+	PostgreSQLPort           = 5432
+	// LabelSuite marks the infrastructure objects of a Suite with its name.
+	LabelSuite = "lasuite.startx.fr/suite"
+	// LabelCNPGReload makes CloudNativePG reload a role password when its Secret changes.
+	LabelCNPGReload = "cnpg.io/reload"
+)
+
+// Connection names of the databases (connection Secret layout).
+const (
+	ConnectionDatabase              = "database"
+	ConnectionCollaborationDatabase = "collaborationDatabase"
+)
+
+// keyName is the name field of the objects of other operators.
+const keyName = "name"
+
+// AppDatabase is a database that an app uses, and the connection that names it.
+type AppDatabase struct {
+	App string
+	// Connection is the connection name: database or collaborationDatabase.
+	Connection string
+	// Role is the PostgreSQL role, the app name for a managed cluster.
+	Role string
+	// Database is the database name.
+	Database string
+}
+
+// Databases lists the databases of the enabled apps: one per app, and the collaboration
+// database of Docs, owned by the docs role. names overrides a database name per key
+// ("docs", "drive", "messages", "docs-collaboration"), for external PostgreSQL.
+func Databases(apps lasuitev1alpha1.SuiteApps, names map[string]string) []AppDatabase {
+	name := func(key, def string) string {
+		if n := names["database."+key]; n != "" {
+			return n
+		}
+		return def
+	}
+	var out []AppDatabase
+	if enabled(apps.Docs) {
+		docs := name(release.AppDocs, release.AppDocs)
+		out = append(out,
+			AppDatabase{App: release.AppDocs, Connection: ConnectionDatabase, Role: release.AppDocs, Database: docs},
+			AppDatabase{App: release.AppDocs, Connection: ConnectionCollaborationDatabase, Role: release.AppDocs,
+				Database: name("docs-collaboration", docs+"_yhub")})
+	}
+	if enabled(apps.Drive) {
+		out = append(out, AppDatabase{App: release.AppDrive, Connection: ConnectionDatabase, Role: release.AppDrive,
+			Database: name(release.AppDrive, release.AppDrive)})
+	}
+	if apps.Messages != nil && apps.Messages.Enabled {
+		out = append(out, AppDatabase{App: release.AppMessages, Connection: ConnectionDatabase,
+			Role: release.AppMessages, Database: name(release.AppMessages, release.AppMessages)})
+	}
+	return out
+}
+
+// Roles returns the distinct roles of dbs, in order.
+func Roles(dbs []AppDatabase) []string {
+	var roles []string
+	for _, db := range dbs {
+		if len(roles) == 0 || roles[len(roles)-1] != db.Role {
+			roles = append(roles, db.Role)
+		}
+	}
+	return roles
+}
+
+// ClusterName is the CloudNativePG cluster of a Suite. CloudNativePG derives Services and
+// pods from it, so it stays short enough for a DNS label with their suffixes.
+func ClusterName(suite string) string {
+	return ShortName(suite, "postgresql", 50)
+}
+
+// SecretName is the connection Secret of an app: <suite>-<app>-<connection>, with the
+// connection in kebab case, such as acme-docs-collaboration-database.
+func SecretName(suite, app, connection string) string {
+	var b strings.Builder
+	for _, r := range connection {
+		if r >= 'A' && r <= 'Z' {
+			b.WriteByte('-')
+			r += 'a' - 'A'
+		}
+		b.WriteRune(r)
+	}
+	return suite + "-" + app + "-" + b.String()
+}
+
+// DatabaseObjectName is the CloudNativePG Database object of a database.
+func DatabaseObjectName(suite, database string) string {
+	return suite + "-" + strings.ReplaceAll(database, "_", "-")
+}
+
+// Labels are the labels of the infrastructure objects of a Suite.
+func Labels(suite string) map[string]string {
+	return map[string]string{
+		LabelSuite:                     suite,
+		lasuitev1alpha1.LabelManagedBy: lasuitev1alpha1.ManagedByValue,
+	}
+}
+
+// PostgreSQLCluster is the CloudNativePG Cluster of a Suite, with one login role per
+// app whose password is in the app's database connection Secret.
+func PostgreSQLCluster(namespace, suite, image string, c lasuitev1alpha1.Component, dbs []AppDatabase) (*unstructured.Unstructured, error) {
+	instances := int64(1)
+	if c.Instances != nil {
+		instances = int64(*c.Instances)
+	}
+	storage := map[string]any{"size": DefaultPostgreSQLStorage}
+	if c.Storage != nil {
+		if c.Storage.Size != nil {
+			storage["size"] = c.Storage.Size.String()
+		}
+		if c.Storage.StorageClassName != "" {
+			storage["storageClass"] = c.Storage.StorageClassName
+		}
+	}
+	roles := make([]any, 0, len(dbs))
+	for _, role := range Roles(dbs) {
+		roles = append(roles, map[string]any{
+			keyName: role, "ensure": "present", "login": true,
+			"passwordSecret": map[string]any{keyName: SecretName(suite, role, ConnectionDatabase)},
+		})
+	}
+	spec := map[string]any{
+		"instances": instances,
+		"imageName": image,
+		"storage":   storage,
+		"managed":   map[string]any{"roles": roles},
+	}
+	if c.Resources != nil {
+		res, err := runtime.DefaultUnstructuredConverter.ToUnstructured(c.Resources)
+		if err != nil {
+			return nil, err
+		}
+		spec["resources"] = res
+	}
+	u := &unstructured.Unstructured{Object: map[string]any{"spec": spec}}
+	u.SetGroupVersionKind(CNPGCluster)
+	u.SetNamespace(namespace)
+	u.SetName(ClusterName(suite))
+	u.SetLabels(Labels(suite))
+	return u, nil
+}
+
+// PostgreSQLDatabase is the CloudNativePG Database of one app database. The database is
+// kept when the object is deleted.
+func PostgreSQLDatabase(namespace, suite string, db AppDatabase) *unstructured.Unstructured {
+	u := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{
+		"cluster":               map[string]any{keyName: ClusterName(suite)},
+		keyName:                 db.Database,
+		"owner":                 db.Role,
+		"ensure":                "present",
+		"databaseReclaimPolicy": "retain",
+	}}}
+	u.SetGroupVersionKind(CNPGDatabase)
+	u.SetNamespace(namespace)
+	u.SetName(DatabaseObjectName(suite, db.Database))
+	u.SetLabels(Labels(suite))
+	return u
+}
+
+// ClusterReady tells whether a CloudNativePG Cluster is ready with every role applied,
+// and otherwise why not.
+func ClusterReady(u *unstructured.Unstructured, roles []string) (bool, string) {
+	conds, _, _ := unstructured.NestedSlice(u.Object, "status", "conditions")
+	ready := false
+	for _, c := range conds {
+		m, _ := c.(map[string]any)
+		if m["type"] == "Ready" && m["status"] == "True" {
+			ready = true
+		}
+	}
+	if !ready {
+		phase, _, _ := unstructured.NestedString(u.Object, "status", "phase")
+		if phase == "" {
+			phase = "starting"
+		}
+		return false, fmt.Sprintf("PostgreSQL cluster %s: %s", u.GetName(), phase)
+	}
+	if cannot, _, _ := unstructured.NestedMap(u.Object, "status", "managedRolesStatus", "cannotReconcile"); len(cannot) > 0 {
+		var parts []string
+		for role, msgs := range cannot {
+			parts = append(parts, fmt.Sprintf("%s: %v", role, msgs))
+		}
+		return false, fmt.Sprintf("PostgreSQL cluster %s cannot apply roles: %s", u.GetName(), strings.Join(parts, "; "))
+	}
+	done, _, _ := unstructured.NestedStringSlice(u.Object, "status", "managedRolesStatus", "byStatus", "reconciled")
+	for _, r := range roles {
+		if !contains(done, r) {
+			return false, fmt.Sprintf("PostgreSQL cluster %s: role %s not applied yet", u.GetName(), r)
+		}
+	}
+	return true, ""
+}
+
+// DatabaseReady tells whether a CloudNativePG Database is applied, and otherwise why not.
+func DatabaseReady(u *unstructured.Unstructured) (bool, string) {
+	applied, _, _ := unstructured.NestedBool(u.Object, "status", "applied")
+	if applied {
+		return true, ""
+	}
+	msg, _, _ := unstructured.NestedString(u.Object, "status", "message")
+	name, _, _ := unstructured.NestedString(u.Object, "spec", keyName)
+	if msg == "" {
+		msg = "not applied yet"
+	}
+	return false, fmt.Sprintf("database %s: %s", name, msg)
+}
+
+// ConnectionSecret is a database connection Secret (connection Secret layout). It has
+// the kubernetes.io/basic-auth type, so that CloudNativePG can read the role password
+// from it; reload makes CloudNativePG apply a new password.
+func ConnectionSecret(namespace, name, suite, host string, port int, db AppDatabase, username, password string,
+	reload bool) *corev1.Secret {
+	labels := Labels(suite)
+	if reload {
+		labels[LabelCNPGReload] = "true"
+	}
+	return &corev1.Secret{
+		TypeMeta:   metaType("v1", "Secret"),
+		ObjectMeta: objectMeta(namespace, name, labels),
+		Type:       corev1.SecretTypeBasicAuth,
+		Data: map[string][]byte{
+			"host":     []byte(host),
+			"port":     []byte(strconv.Itoa(port)),
+			"dbname":   []byte(db.Database),
+			"username": []byte(username),
+			"password": []byte(password),
+		},
+	}
+}
+
+// ClusterHost is the read-write Service of a CloudNativePG cluster.
+func ClusterHost(namespace, suite string) string {
+	return ClusterName(suite) + "-rw." + namespace + ".svc"
+}
+
+// External is an external component as the operator uses it.
+type External struct {
+	Host string
+	Port int
+}
+
+// ParseEndpoint splits a host:port endpoint, with a default port.
+func ParseEndpoint(endpoint string, defaultPort int) (External, error) {
+	host, port, err := net.SplitHostPort(endpoint)
+	if err != nil {
+		if strings.Contains(err.Error(), "missing port") {
+			return External{Host: endpoint, Port: defaultPort}, nil
+		}
+		return External{}, fmt.Errorf("endpoint %q: %w", endpoint, err)
+	}
+	p, err := strconv.Atoi(port)
+	if err != nil || p <= 0 || p > 65535 {
+		return External{}, fmt.Errorf("endpoint %q: invalid port", endpoint)
+	}
+	return External{Host: host, Port: p}, nil
+}
+
+func contains(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}

@@ -122,3 +122,16 @@ func Needed(apps lasuitev1alpha1.SuiteApps) []lasuitev1alpha1.ComponentKind {
 }
 
 func enabled(a *lasuitev1alpha1.SuiteApp) bool { return a != nil && a.Enabled }
+
+// ExternalNamespace is where the credentials Secret of an external component is: the
+// Suite namespace when the Suite sets the component as external, otherwise the platform
+// namespace, for a platform default.
+func ExternalNamespace(suite []lasuitev1alpha1.Component, kind lasuitev1alpha1.ComponentKind,
+	suiteNamespace, platformNamespace string) string {
+	for _, c := range suite {
+		if c.Kind == kind && !c.Managed {
+			return suiteNamespace
+		}
+	}
+	return platformNamespace
+}

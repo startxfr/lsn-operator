@@ -75,25 +75,32 @@ func setState(conditions *[]metav1.Condition, generation int64, s state, reason,
 	}
 }
 
-// setProviders writes ProviderAvailable for the managed components among kinds, and
-// returns the discovery error, if any, after setting the condition to Unknown.
+// setProviders writes ProviderAvailable for the managed components among kinds and
+// returns the problem of each component. On a discovery error it sets the condition to
+// Unknown and returns the error.
 func setProviders(ctx context.Context, checker platform.ProviderChecker, conditions *[]metav1.Condition,
 	generation int64, components map[lasuitev1alpha1.ComponentKind]lasuitev1alpha1.Component,
-	kinds []lasuitev1alpha1.ComponentKind) error {
+	kinds []lasuitev1alpha1.ComponentKind) (map[lasuitev1alpha1.ComponentKind]string, error) {
 	cond := metav1.Condition{Type: lasuitev1alpha1.ConditionProviderAvailable, ObservedGeneration: generation}
 	missing, err := platform.CheckProviders(ctx, checker, components, kinds)
+	var msgs []string
+	for _, k := range kinds {
+		if m := missing[k]; m != "" {
+			msgs = append(msgs, m)
+		}
+	}
 	switch {
 	case err != nil:
 		cond.Status, cond.Reason, cond.Message = metav1.ConditionUnknown, lasuitev1alpha1.ReasonDetectionFailed, err.Error()
-	case len(missing) > 0:
+	case len(msgs) > 0:
 		cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, lasuitev1alpha1.ReasonProviderMissing,
-			strings.Join(missing, "; ")
+			strings.Join(msgs, "; ")
 	default:
 		cond.Status, cond.Reason, cond.Message = metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled,
 			"the providers of the managed components are installed"
 	}
 	meta.SetStatusCondition(conditions, cond)
-	return err
+	return missing, err
 }
 
 // crdGVK is the kind of the provider CustomResourceDefinitions, watched as metadata.

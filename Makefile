@@ -341,8 +341,9 @@ endif
 bundle: manifests kustomize operator-sdk ## Generate bundle manifests and metadata, then validate generated files.
 	$(OPERATOR_SDK) generate kustomize manifests -q
 	$(KUSTOMIZE) build config/manifests | $(SET_IMG) | $(OPERATOR_SDK) generate bundle $(BUNDLE_GEN_FLAGS)
-	@# generate bundle keeps relatedImages only with image digests: set it here.
-	$(YQ) -i '.spec.relatedImages = [{"name": "manager", "image": "$(IMG)"}]' \
+	@# generate bundle lists the RELATED_IMAGE_* images of the manager, pinned by digest, but
+	@# not the manager image, which is a tag: add it first.
+	$(YQ) -i '.spec.relatedImages = [{"name": "manager", "image": "$(IMG)"}] + ((.spec.relatedImages // []) | map(select(.name != "manager")))' \
 		bundle/manifests/lsn-operator.clusterserviceversion.yaml
 	$(OPERATOR_SDK) bundle validate ./bundle
 	$(MAKE) check-api-text

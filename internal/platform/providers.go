@@ -146,12 +146,12 @@ func (s StaticProviders) Missing(_ context.Context, kind lasuitev1alpha1.Compone
 // Invalidate implements ProviderChecker.
 func (StaticProviders) Invalidate() {}
 
-// CheckProviders checks the managed components among kinds and returns the problems found,
-// one per component, in the order of kinds.
+// CheckProviders checks the managed components among kinds and returns the problem of
+// each component whose provider is not usable.
 func CheckProviders(ctx context.Context, c ProviderChecker,
 	components map[lasuitev1alpha1.ComponentKind]lasuitev1alpha1.Component,
-	kinds []lasuitev1alpha1.ComponentKind) ([]string, error) {
-	var missing []string
+	kinds []lasuitev1alpha1.ComponentKind) (map[lasuitev1alpha1.ComponentKind]string, error) {
+	missing := map[lasuitev1alpha1.ComponentKind]string{}
 	for _, k := range kinds {
 		comp, ok := components[k]
 		if !ok || !comp.Managed {
@@ -162,7 +162,7 @@ func CheckProviders(ctx context.Context, c ProviderChecker,
 			return nil, err
 		}
 		if msg != "" {
-			missing = append(missing, msg)
+			missing[k] = msg
 		}
 	}
 	return missing, nil

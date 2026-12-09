@@ -66,6 +66,11 @@ spec:
           - --cache-dir=/var/cache/lsn-operator
         image: controller:latest
         name: manager
+        # Images the operator runs itself, pinned by digest; OLM lists RELATED_IMAGE_*
+        # in the CSV relatedImages, for mirroring. Keep equal to internal/infra/objects.go.
+        env:
+          - name: RELATED_IMAGE_POSTGRESQL
+            value: ghcr.io/cloudnative-pg/postgresql:16.16-standard-trixie@sha256:2826260e4d4183ea9040b75a81d8771fe0609c4d24011a3c2702c9727aa50446
         ports: []
         securityContext:
           allowPrivilegeEscalation: false

@@ -53,9 +53,24 @@ external, as connection Secrets. Missing providers are reported in the status.
       after the fact; it found that the memory-cached discovery answers its own
       `ErrCacheNotFound` for an absent API, which the unit tests with the fake client
       could not show.
-- [ ] `v0.4`, step 4: PostgreSQL: CNPG `Cluster` per `Suite` (PostgreSQL 16 pinned), a
+- [x] `v0.4`, step 4: PostgreSQL: CNPG `Cluster` per `Suite` (PostgreSQL 16 pinned), a
       role and a `Database` per enabled app, the Docs collaboration database; external
-      mode with a login check.
+      mode with a login check. Done on 2026-12-09:
+  - image `ghcr.io/cloudnative-pg/postgresql:16.16-standard-trixie`, pinned by index
+    digest, set as `RELATED_IMAGE_POSTGRESQL` on the manager; `make bundle` now keeps the
+    `RELATED_IMAGE_*` images in `relatedImages` (it used to overwrite them);
+  - the database connection Secret of an app (`kubernetes.io/basic-auth`, label
+    `cnpg.io/reload`) is also the `passwordSecret` of its role, so the password has one
+    copy; the collaboration Secret repeats it;
+  - CNPG objects are unstructured (no CNPG Go module) and polled every 15 s until ready,
+    since watching them would fail where CNPG is absent;
+  - external mode: `database.<app>` settings, a login per database with pgx
+    (`sslmode=prefer`, 5 s), credentials copied into the connection Secrets;
+  - `InfrastructureReady` already reflects PostgreSQL; the connection Secrets of the
+    databases are written here rather than in step 7;
+  - `deletionPolicy: Retain` removes the Suite's owner references from its Secrets and
+    CNPG objects before the finalizer goes.
+  - Not yet: placement on the cluster (step 7); a real external login in the e2e (step 8).
 - [ ] `v0.4`, step 5: Valkey: durable and cache StatefulSets (`valkey/valkey` 8.1
       pinned), generated passwords; external mode with a `PING` check.
 - [ ] `v0.4`, step 6: external S3: `HeadBucket` on each enabled app's bucket;

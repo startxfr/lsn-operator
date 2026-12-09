@@ -50,6 +50,38 @@ spec:
 The Valkey cache keeps no data, and runs one replica, as does the durable Valkey. PostgreSQL
 backups come with `v0.8`.
 
+## PostgreSQL
+
+A managed PostgreSQL is one CloudNativePG cluster per `Suite`, named `<suite>-postgresql`,
+running PostgreSQL 16. Each enabled app gets a login role named after it (`docs`,
+`drive`, `messages`) and its database; Docs also gets `docs_yhub`, the database of its
+collaboration server, owned by the `docs` role. The password of a role is generated once
+and kept in the app's database connection Secret, which CloudNativePG reads: change it
+there and CloudNativePG applies it. A database is kept when its `Database` object is
+deleted.
+
+An external PostgreSQL holds one database per app, created by you:
+
+```yaml
+spec:
+  components:
+    - kind: postgresql
+      managed: false
+      external:
+        endpoint: postgres.example.com:5432   # the port defaults to 5432
+        settings:
+          database.docs: docs                  # defaults: the app name
+          database.docs-collaboration: docs_yhub   # default: <docs database>_yhub
+          database.drive: drive
+          database.messages: messages
+        credentialsSecretRef: {name: acme-postgresql}
+```
+
+The Secret holds `username` and `password`; the apps use these credentials. The operator
+logs in to each database as the apps would (TLS when the server offers it) and copies
+the credentials into the connection Secrets. A failed login gives
+`InfrastructureReady=False`, reason `ComponentCheckFailed`, naming the database.
+
 ## External S3
 
 You create one bucket per enabled app, and the CORS rules of the buckets that browsers
@@ -110,7 +142,8 @@ failed its check; the message never contains credentials).
 
 The `Suite` writes one Secret per enabled app and connection, in its namespace, named
 `<suite>-<app>-<connection>`, such as `acme-docs-database` or `acme-docs-durable-cache`,
-with the keys of [connection Secrets](connections.md). An app resource names them:
+with the keys of [connection Secrets](connections.md). The database Secrets have the
+`kubernetes.io/basic-auth` type. An app resource names them:
 
 ```yaml
 spec:

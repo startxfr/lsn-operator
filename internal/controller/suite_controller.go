@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -32,6 +33,8 @@ type SuiteReconciler struct {
 	Scheme *runtime.Scheme
 	// Providers checks the providers of the managed components of the Suite.
 	Providers platform.ProviderChecker
+	// PostgreSQLLogin checks an external database; infra.PostgreSQLLogin when nil.
+	PostgreSQLLogin infra.PostgreSQLLoginFunc
 }
 
 // +kubebuilder:rbac:groups=lasuite.startx.fr,resources=suites,verbs=get;list;watch;create;update;patch;delete
@@ -39,48 +42,64 @@ type SuiteReconciler struct {
 // +kubebuilder:rbac:groups=lasuite.startx.fr,resources=suites/finalizers,verbs=update
 // +kubebuilder:rbac:groups=lasuite.startx.fr,resources=suiteplatforms,verbs=get;list;watch
 // +kubebuilder:rbac:groups=apiextensions.k8s.io,resources=customresourcedefinitions,verbs=get;list;watch
+// +kubebuilder:rbac:groups=postgresql.cnpg.io,resources=clusters;databases,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update;patch;delete
 
-// Reconcile follows the SuitePlatform of a Suite (WP-0001, v0.2). The Suite is Available
-// when its platform is. Apps are reconciled from v0.3, and the deletion policy is honoured
-// once the Suite creates objects; in v0.2 the finalizer has nothing to clean up.
+// Reconcile follows the SuitePlatform of a Suite, checks the providers of its components
+// and provides the components that its enabled apps need, with their connection Secrets
+// (ADR-0005, ADR-0015). On deletion, deletionPolicy Retain keeps the infrastructure
+// objects by removing the Suite's owner references; Delete leaves them to the garbage
+// collector.
 func (r *SuiteReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	return retryOnConflict(ctrl.Result{}, r.reconcile(ctx, req))
+	return retryOnConflict(r.reconcile(ctx, req))
 }
 
-func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) error {
+func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	s := &lasuitev1alpha1.Suite{}
 	if err := r.Get(ctx, req.NamespacedName, s); err != nil {
-		return client.IgnoreNotFound(err)
+		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
 	if !s.DeletionTimestamp.IsZero() {
-		if controllerutil.RemoveFinalizer(s, lasuitev1alpha1.Finalizer) {
-			logf.FromContext(ctx).Info("nothing to clean up in v0.2", "deletionPolicy", s.Spec.DeletionPolicy)
-			return r.Update(ctx, s)
+		if !controllerutil.ContainsFinalizer(s, lasuitev1alpha1.Finalizer) {
+			return ctrl.Result{}, nil
 		}
-		return nil
+		if s.Spec.DeletionPolicy != lasuitev1alpha1.DeletionPolicyDelete {
+			if err := r.releaseInfra(ctx, s); err != nil {
+				return ctrl.Result{}, err
+			}
+			logf.FromContext(ctx).Info("kept the infrastructure of the Suite", "deletionPolicy", s.Spec.DeletionPolicy)
+		}
+		controllerutil.RemoveFinalizer(s, lasuitev1alpha1.Finalizer)
+		return ctrl.Result{}, r.Update(ctx, s)
 	}
 
 	if controllerutil.AddFinalizer(s, lasuitev1alpha1.Finalizer) {
 		if err := r.Update(ctx, s); err != nil {
-			return err
+			return ctrl.Result{}, err
 		}
 	}
 
 	sp, err := r.followPlatform(ctx, s)
 	if err != nil {
-		return err
+		return ctrl.Result{}, err
 	}
-	var checkErr error
-	if sp != nil {
-		checkErr = setProviders(ctx, r.Providers, &s.Status.Conditions, s.Generation,
-			infra.Effective(sp.Spec.Components, s.Spec.Components), infra.Needed(s.Spec.Apps))
+	var result ctrl.Result
+	var stepErr error
+	if sp != nil && sp.DeletionTimestamp.IsZero() {
+		comps := infra.Effective(sp.Spec.Components, s.Spec.Components)
+		var missing map[lasuitev1alpha1.ComponentKind]string
+		missing, stepErr = setProviders(ctx, r.Providers, &s.Status.Conditions, s.Generation, comps,
+			infra.Needed(s.Spec.Apps))
+		if stepErr == nil {
+			result.RequeueAfter, stepErr = r.reconcileInfra(ctx, s, sp, missing)
+		}
 	}
 	s.Status.ObservedGeneration = s.Generation
 	if err := r.Status().Update(ctx, s); err != nil {
-		return err
+		return ctrl.Result{}, err
 	}
-	return checkErr
+	return result, stepErr
 }
 
 // followPlatform sets the conditions of the Suite from its SuitePlatform, and returns the
@@ -132,6 +151,7 @@ func (r *SuiteReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		})
 	return b.
 		For(&lasuitev1alpha1.Suite{}).
+		Owns(&corev1.Secret{}).
 		Watches(&lasuitev1alpha1.SuitePlatform{}, handler.EnqueueRequestsFromMapFunc(
 			func(ctx context.Context, obj client.Object) []reconcile.Request {
 				list := &lasuitev1alpha1.SuiteList{}
