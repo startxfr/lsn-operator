@@ -1,0 +1,272 @@
+# Getting started
+
+This guide takes you from an empty cluster to a running Docs, with the operator
+providing PostgreSQL and Valkey. It follows what works in operator `v0.4`.
+
+> Status, `v0.4`: a `Suite` provides PostgreSQL and Valkey, checks your S3 buckets and
+> writes the [connection Secrets](connections.md). You bring the OIDC provider and its
+> client Secret, and you create the `Docs` resource yourself. From `v0.5` the operator also
+> manages Keycloak and the clients, and from `v0.7` the `Suite` creates the app resources.
+> [What exists today](../architecture.md#what-exists-today) lists the releases.
+
+The steps:
+
+1. [Check the prerequisites](#prerequisites)
+2. [Install the operator](#1-install-the-operator)
+3. [Install CloudNativePG](#2-install-cloudnativepg)
+4. [Declare the platform](#3-declare-the-platform)
+5. [Write the Secrets you bring](#4-write-the-secrets-you-bring)
+6. [Create the Suite](#5-create-the-suite)
+7. [Create Docs](#6-create-docs)
+8. [Check and clean up](#7-check-it-and-clean-up)
+
+## Prerequisites
+
+| You need | Why |
+|---|---|
+| Kubernetes 1.33 or later, or OpenShift 4.22 | Tested versions: [compatibility](../compatibility.md). |
+| `kubectl` (or `oc`) with cluster-admin rights | The operator installs CRDs and a cluster role. |
+| An ingress controller (Kubernetes only) | The operator renders `Ingress` objects on Kubernetes and `Route` objects on OpenShift. |
+| One S3 bucket for Docs, and an access key for it | The operator checks the bucket; it does not create it. [External S3](infrastructure.md#external-s3). |
+| An OIDC provider with a client for Docs | Keycloak, or another provider. Until `v0.5` the operator does not create the client. |
+| DNS and a certificate for the Docs host name | For example `docs.example.com`. |
+
+The examples use the namespace `acme`, the domain `example.com` and the platform `dev`.
+Replace them with yours.
+
+## 1. Install the operator
+
+The operator is installed once per cluster, in `AllNamespaces` mode only.
+
+**With OLM (OpenShift, or Kubernetes with OLM).** The STARTX catalog carries the channel
+`candidate-v0`:
+
+```yaml
+apiVersion: v1
+kind: Namespace
+metadata: {name: lasuite-operator}
+---
+apiVersion: operators.coreos.com/v1alpha1
+kind: CatalogSource
+metadata:
+  name: lsn-operator
+  namespace: openshift-marketplace   # olm on Kubernetes
+spec:
+  sourceType: grpc
+  image: quay.io/startx_lsn/lsn-operator-catalog:v0.4.0
+  displayName: La Suite numérique (STARTX)
+---
+apiVersion: operators.coreos.com/v1
+kind: OperatorGroup
+metadata:
+  name: lasuite-operator
+  namespace: lasuite-operator
+spec: {}                             # no targetNamespaces: AllNamespaces
+---
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata:
+  name: lsn-operator
+  namespace: lasuite-operator
+spec:
+  name: lsn-operator
+  channel: candidate-v0
+  source: lsn-operator
+  sourceNamespace: openshift-marketplace
+  installPlanApproval: Manual        # you approve each upgrade
+```
+
+The image tag follows the release. To pin the catalog by digest, take it from the
+[GitHub release](https://github.com/startxfr/lsn-operator/releases). The images are signed
+with cosign: see [Releases](../../README.md#releases) in the README.
+
+**Without OLM.** Apply the manifests of the release, which create the namespace
+`lsn-operator-system`:
+
+```sh
+kubectl apply --server-side -f \
+  https://github.com/startxfr/lsn-operator/releases/download/v0.4.0/install.yaml
+```
+
+Check that the CRDs and the operator are there:
+
+```sh
+kubectl get crd | grep lasuite.startx.fr
+kubectl get deployment -A | grep lsn-operator
+```
+
+## 2. Install CloudNativePG
+
+A managed PostgreSQL is a CloudNativePG cluster. The operator never installs a provider:
+install CloudNativePG first, from OperatorHub or from its own manifests (`v0.4` is tested
+with 1.30.2). Without it, the `Suite` reports `ProviderAvailable=False`, reason
+`ProviderMissing`, naming `clusters.postgresql.cnpg.io`. Valkey is built in, and needs no
+provider.
+
+## 3. Declare the platform
+
+A `SuitePlatform` is one environment. It owns a namespace and what its `Suite`s share. In
+`v0.4` the Keycloak is yours, so declare it as external, connection only:
+
+```yaml
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: SuitePlatform
+metadata:
+  name: dev
+spec:
+  namespace: lasuite-dev
+  identity:
+    keycloak:
+      managed: false
+      external:
+        url: https://auth.example.com
+        realmManagement: None
+```
+
+```sh
+kubectl get suiteplatform dev
+kubectl get suiteplatform dev -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}{"\n"}{end}'
+```
+
+`Available=True` means the platform is detected (OpenShift or Kubernetes) and its
+namespace exists. The other Keycloak setups are in the [identity guide](identity.md).
+
+## 4. Write the Secrets you bring
+
+The `Suite` namespace holds two Secrets that you write. Create the namespace first:
+
+```sh
+kubectl create namespace acme
+```
+
+The S3 credentials, for the bucket you created:
+
+```sh
+kubectl -n acme create secret generic acme-s3 \
+  --from-literal=AWS_ACCESS_KEY_ID=... \
+  --from-literal=AWS_SECRET_ACCESS_KEY=...
+```
+
+The OIDC client of Docs. Create a confidential client `docs` in your realm first, with the
+redirect URI `https://docs.example.com/api/v1.0/callback/` and the post-logout URI
+`https://docs.example.com/*`. Then:
+
+```sh
+kubectl -n acme create secret generic docs-oidc \
+  --from-literal=clientId=docs \
+  --from-literal=clientSecret=... \
+  --from-literal=issuer=https://auth.example.com/realms/acme
+```
+
+Add `internalIssuer` when the pods reach Keycloak by another URL than the browser does.
+The keys are listed in [connection Secrets](connections.md#keys).
+
+## 5. Create the Suite
+
+A `Suite` is one tenant: a suite release, a domain, and the apps it serves. It provides
+PostgreSQL and Valkey, and checks the S3 bucket:
+
+```yaml
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: Suite
+metadata:
+  name: acme
+  namespace: acme
+spec:
+  platformRef: {name: dev}
+  version: "2027.1.0-alpha.2"
+  domain: example.com
+  identity:
+    mode: private
+    realm: acme
+    clients:
+      docs: {name: docs-oidc}
+  components:
+    - kind: objectStorage
+      managed: false
+      external:
+        endpoint: https://s3.eu-west-3.amazonaws.com
+        settings:
+          region: eu-west-3
+          bucket.docs: acme-docs
+        credentialsSecretRef: {name: acme-s3}
+  apps:
+    docs: {enabled: true}
+```
+
+`version` is a [suite release](../../releases/README.md): it pins the chart and the images
+of every app. The latest published releases are listed in [compatibility](../compatibility.md).
+
+The Suite takes a few minutes to become `Available`: CloudNativePG creates the cluster,
+then Valkey starts. Follow it with:
+
+```sh
+kubectl -n acme get suite acme -w
+kubectl -n acme get suite acme -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}'
+```
+
+When `InfrastructureReady` is `True`, the connection Secrets exist:
+
+```sh
+kubectl -n acme get secret -l app.kubernetes.io/managed-by=lsn-operator
+```
+
+You should see `acme-docs-database`, `acme-docs-collaboration-database`,
+`acme-docs-cache`, `acme-docs-durable-cache` and `acme-docs-object-storage`. If a
+condition stays `False`, the [troubleshooting guide](troubleshooting.md) says what to do.
+
+## 6. Create Docs
+
+Until `v0.7` you create the app resource. It names the Secrets that the `Suite` wrote,
+and your OIDC Secret:
+
+```yaml
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: Docs
+metadata:
+  name: docs
+  namespace: acme
+spec:
+  version: "2027.1.0-alpha.2"
+  hostname: docs.example.com
+  connections:
+    database: {name: acme-docs-database}
+    collaborationDatabase: {name: acme-docs-collaboration-database}
+    cache: {name: acme-docs-cache}
+    durableCache: {name: acme-docs-durable-cache}
+    objectStorage: {name: acme-docs-object-storage}
+    oidc: {name: docs-oidc}
+```
+
+The operator fetches the suite release, renders the chart and applies it. `openshift` is
+detected from the platform. More about this resource, its fields and its upgrades:
+[Deploying an app](deploying-apps.md).
+
+## 7. Check it and clean up
+
+```sh
+kubectl -n acme get docs docs
+kubectl -n acme get pods
+```
+
+`Available` is `True` when every object of the release is applied and its Jobs, such as
+the database migration, have completed. While they run, the resource is `Progressing`. Open `https://docs.example.com`, sign in through your realm, create a document, and
+attach an image: it is served through the media proxy of Docs.
+
+To remove everything, delete the app first, then the `Suite`:
+
+```sh
+kubectl -n acme delete docs docs
+kubectl -n acme delete suite acme
+```
+
+With the default `deletionPolicy: Retain` the PostgreSQL cluster, the volumes and the
+password Secrets stay. Set `deletionPolicy: Delete` on the `Suite` before deleting it to
+remove them too ([deletion](infrastructure.md#deletion)). The S3 bucket is never touched.
+
+## Where to go next
+
+- [Deploying an app](deploying-apps.md): fields of an app resource, upgrades, values.
+- [Infrastructure components](infrastructure.md): sizes, external PostgreSQL or Valkey, S3 checks.
+- [Identity](identity.md): the five ways to provide Keycloak, in the order the operator will manage it.
+- [Troubleshooting](troubleshooting.md): conditions and reasons, with the command to run.
