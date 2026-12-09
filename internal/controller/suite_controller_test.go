@@ -33,7 +33,8 @@ func s3Allowing(_ context.Context, _ infra.S3Target, _ string, _ bool) (infra.S3
 }
 
 func suiteReconciler(providers platform.ProviderChecker) *SuiteReconciler {
-	return &SuiteReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Providers: providers, S3Inspect: s3Allowing}
+	return &SuiteReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Providers: providers, S3Inspect: s3Allowing,
+		OpenSearchPing: func(context.Context, string, string, string) error { return nil }}
 }
 
 var _ = Describe("Suite controller", func() {

@@ -90,8 +90,8 @@ func (r *SuiteReconciler) reconcileInfra(ctx context.Context, s *lasuitev1alpha1
 			err = r.reconcileValkey(ctx, s, sp, comps[kind], st)
 		case lasuitev1alpha1.ComponentObjectStorage:
 			err = r.reconcileObjectStorage(ctx, s, sp, comps[kind], st)
-		default:
-			// OpenSearch comes in v0.6.
+		case lasuitev1alpha1.ComponentOpenSearch:
+			err = r.reconcileOpenSearch(ctx, s, sp, comps[kind], st)
 		}
 		if err != nil {
 			return 0, err
@@ -566,6 +566,7 @@ var infraKinds = []schema.GroupVersionKind{
 	corev1.SchemeGroupVersion.WithKind("Secret"),
 	infra.CNPGCluster,
 	infra.CNPGDatabase,
+	infra.OpenSearchCluster,
 }
 
 // releaseInfra keeps the data of a Suite with deletionPolicy Retain: it removes the

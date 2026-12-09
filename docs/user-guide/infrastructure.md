@@ -6,8 +6,8 @@ provider, or **external**, given by you. The operator then writes the
 [connection Secrets](connections.md) of the apps.
 
 > Status: from operator `v0.4`, the `Suite` provides PostgreSQL (CloudNativePG), Valkey
-> (built in) and external S3. OpenSearch comes in `v0.6`; managed object storage through
-> ObjectBucketClaim comes later. Until `v0.7` you still create the app resources, such as
+> (built in) and external S3; from `v0.6`, OpenSearch for Messages. Managed object storage
+> through ObjectBucketClaim comes later. Until `v0.7` you still create the app resources, such as
 > `Docs`, yourself, naming the Secrets that the `Suite` writes.
 
 ## Where components are set
@@ -21,7 +21,7 @@ provider, or **external**, given by you. The operator then writes the
 | `postgresql` | `cnpg` | One CloudNativePG `Cluster` per `Suite`, PostgreSQL 16, one role and one database per enabled app | Your server, one database per app |
 | `valkey` | `builtin` | Two StatefulSets per `Suite`: a durable one (append-only file, no eviction) for the Docs collaboration server, and a cache | Your Valkey or Redis |
 | `objectStorage` | `obc`, or `auto` | Not yet: reported as `ProviderMissing` (planned after `v0.4`) | Your S3 service, one bucket per app |
-| `opensearch` | `opensearch-operator` | From `v0.6`; in `v0.4` a `Suite` with Messages only checks that the provider is installed | From `v0.6` |
+| `opensearch` | `opensearch-operator` | One `OpenSearchCluster` per `SuitePlatform`, shared by its `Suite`s with Messages, each with its own user and index prefix; or one per `Suite` with `dedicated: true` | Your OpenSearch, with a user for the `Suite` |
 
 The operator never installs a provider. When a managed component needs a provider whose
 API the cluster does not serve, the `Suite` reports `ProviderAvailable=False`, reason
@@ -33,9 +33,9 @@ Managed components take three optional fields. CEL refuses them on an external c
 
 | Field | Applies to | Default |
 |---|---|---|
-| `instances` | `postgresql` only | 1 |
-| `storage: {size, storageClassName}` | `postgresql`, durable `valkey` | 10Gi for PostgreSQL, 1Gi for Valkey; the cluster default storage class |
-| `resources` | `postgresql`, `valkey` | none |
+| `instances` | `postgresql`, `opensearch` (nodes) | 1 |
+| `storage: {size, storageClassName}` | `postgresql`, `opensearch`, durable `valkey` | 10Gi for PostgreSQL, 20Gi per OpenSearch node, 1Gi for Valkey; the cluster default storage class |
+| `resources` | `postgresql`, `opensearch`, `valkey` | none |
 
 ```yaml
 spec:
@@ -48,7 +48,83 @@ spec:
 ```
 
 The Valkey cache keeps no data, and runs one replica, as does the durable Valkey. PostgreSQL
-backups come with `v0.8`.
+backups come with `v0.8`. OpenSearch needs 3 nodes at least to stay available when one
+fails: its cluster managers need a quorum.
+
+## OpenSearch
+
+Messages searches its mails in OpenSearch, run by the
+[OpenSearch operator](https://github.com/opensearch-project/opensearch-k8s-operator)
+(`opensearch.org/v1`, tested with its chart `3.0.14` and OpenSearch `2.19.2`), which you
+install. By default the `Suite`s of a platform share one cluster, `<platform>-opensearch`
+in the platform namespace, created by the `SuitePlatform` when its first `Suite` enables
+Messages, and deleted only with the platform. The settings of the `opensearch` component
+of the `SuitePlatform` size it, and it takes the placement of the platform.
+
+Each `Suite` gets, next to the cluster, an OpenSearch user `<namespace>.<name>` and a role
+that allows only the indices `<namespace>_<name>_*`, its index prefix: Messages puts the
+prefix before the name of its index. A `Suite` cannot read or write the indices of
+another. The role holds what Messages needs: `crud`, `create_index`, `indices:admin/get`
+and `indices:admin/delete` on its indices, and nothing at the cluster level.
+
+Sharing needs a Messages that reads the prefix, which its suite release declares with the
+capability `opensearch-index-prefix`. Without it, the `Suite` reports
+`ComponentCheckFailed` and asks for a dedicated cluster; the operator never falls back to
+one by itself. A dedicated cluster, `<suite>-opensearch` in the `Suite` namespace, with the
+placement of the `Suite`:
+
+```yaml
+spec:
+  components:
+    - kind: opensearch
+      managed: true
+      dedicated: true
+      instances: 3
+      storage: {size: 50Gi}
+```
+
+An external OpenSearch takes an `https://` endpoint and a credentials Secret with
+`username` and `password`; give that user the same rights on the indices
+`<namespace>_<name>_*`.
+
+**On OpenShift**, the OpenSearch image runs as the user 1000, which only the SCC
+`lsn-opensearch` of the cluster baseline allows (lsn-startx-context
+[ADR-0020](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0020-opensearch-dedicated-scc.md)).
+In each namespace that runs a cluster, the platform namespace and, for a dedicated
+cluster, the `Suite` namespace, create the ServiceAccount `opensearch` and grant it that
+SCC:
+
+```yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: opensearch, namespace: <namespace>}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: use-scc-lsn-opensearch, namespace: <namespace>}
+rules:
+  - apiGroups: [security.openshift.io]
+    resources: [securitycontextconstraints]
+    resourceNames: [lsn-opensearch]
+    verbs: [use]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: use-scc-lsn-opensearch, namespace: <namespace>}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: use-scc-lsn-opensearch}
+subjects:
+  - {kind: ServiceAccount, name: opensearch, namespace: <namespace>}
+```
+
+The operator creates none of them. It checks the ServiceAccount, and asks the API server
+whether it may use the SCC; until then it creates no cluster, and reports
+`ProviderAvailable=False`, reason `ProviderMissing`, naming what is missing. The sysctl
+`vm.max_map_count` of the nodes is the platform's job too.
+
+When a `Suite` is deleted, its OpenSearch user, role and binding go, whatever its
+`deletionPolicy`, but its indices stay in the shared cluster: delete them with the admin of
+the cluster (Secret `<cluster>-admin`) if you do not keep them. A dedicated cluster
+follows the `deletionPolicy` like the other components.
 
 ## PostgreSQL
 
@@ -185,12 +261,14 @@ An S3 service behind a private CA is not supported yet.
 
 ## Placement
 
-The pods of a managed PostgreSQL and of a built-in Valkey follow the placement of the
-`SuitePlatform`, where each field that `Suite.spec.placement` sets replaces the same field
+The pods of a managed PostgreSQL, of a built-in Valkey and of a dedicated OpenSearch
+follow the placement of the `SuitePlatform`, where each field that `Suite.spec.placement`
+sets replaces the same field
 (`nodeSelector`, `tolerations`, `affinity`, `topologySpreadConstraints`,
 `priorityClassName`). On a CloudNativePG cluster, the node selector, the tolerations, the
 node affinity and the pod affinity terms go to its `affinity` section; CloudNativePG keeps
-its own anti-affinity between instances.
+its own anti-affinity between instances. The shared OpenSearch takes the placement of the
+`SuitePlatform` only.
 
 ## Status
 

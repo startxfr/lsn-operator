@@ -160,7 +160,7 @@ func PostgreSQLCluster(namespace, suite, image string, c lasuitev1alpha1.Compone
 		"instances": instances,
 		"imageName": image,
 		"storage":   storage,
-		"managed":   map[string]any{"roles": roles},
+		"managed":   map[string]any{keyRoles: roles},
 	}
 	if c.Resources != nil {
 		res, err := runtime.DefaultUnstructuredConverter.ToUnstructured(c.Resources)
@@ -170,7 +170,7 @@ func PostgreSQLCluster(namespace, suite, image string, c lasuitev1alpha1.Compone
 		spec["resources"] = res
 	}
 	ClusterPlacement(spec, placement)
-	u := &unstructured.Unstructured{Object: map[string]any{"spec": spec}}
+	u := &unstructured.Unstructured{Object: map[string]any{keySpec: spec}}
 	u.SetGroupVersionKind(CNPGCluster)
 	u.SetNamespace(namespace)
 	u.SetName(ClusterName(suite))

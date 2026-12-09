@@ -217,11 +217,11 @@ func ValkeyStatefulSet(p ValkeyParams) (*appsv1.StatefulSet, error) {
 			},
 			VolumeMounts: []corev1.VolumeMount{
 				{Name: dataVolume, MountPath: "/data"},
-				{Name: "config", MountPath: "/etc/valkey", ReadOnly: true},
+				{Name: keyConfig, MountPath: "/etc/valkey", ReadOnly: true},
 			},
 		}},
 		Volumes: []corev1.Volume{{
-			Name: "config",
+			Name: keyConfig,
 			VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
 				SecretName: name, Items: []corev1.KeyToPath{{Key: keyValkeyConf, Path: keyValkeyConf}},
 			}},

@@ -9,6 +9,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -43,10 +44,16 @@ type SuiteReconciler struct {
 	ValkeyPing infra.ValkeyPingFunc
 	// S3Inspect reads an external bucket; infra.S3Inspect when nil.
 	S3Inspect infra.S3InspectFunc
+	// OpenSearchPing checks an external OpenSearch; infra.OpenSearchPing when nil.
+	OpenSearchPing infra.OpenSearchPingFunc
 	// NewKeycloakAdmin makes the Admin API clients of the realms; keycloak.New when nil.
 	NewKeycloakAdmin NewKeycloakAdmin
+	// Fetch reads the suite release of a Suite, for the capabilities of its apps. Without
+	// it, the capabilities are not checked.
+	Fetch ReleaseFetcher
 
-	admins adminCache
+	admins   adminCache
+	releases sync.Map
 }
 
 // +kubebuilder:rbac:groups=lasuite.startx.fr,resources=suites,verbs=get;list;watch;create;update;patch;delete
@@ -81,6 +88,9 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 			if err := r.deleteRealm(ctx, s); err != nil {
 				return ctrl.Result{}, fmt.Errorf("delete the realm of the Suite: %w", err)
 			}
+		}
+		if err := r.deleteOpenSearchAccess(ctx, s); err != nil {
+			return ctrl.Result{}, fmt.Errorf("delete the OpenSearch user of the Suite: %w", err)
 		}
 		if s.Spec.DeletionPolicy != lasuitev1alpha1.DeletionPolicyDelete {
 			if err := r.releaseInfra(ctx, s); err != nil {

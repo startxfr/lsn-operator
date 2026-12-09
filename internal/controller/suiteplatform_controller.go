@@ -110,11 +110,16 @@ func (r *SuitePlatformReconciler) reconcile(ctx context.Context, req ctrl.Reques
 		var identity string
 		var retry, identityRetry time.Duration
 		identity, identityRetry, err = r.checkIdentity(ctx, sp)
+		var search string
+		var searchRetry time.Duration
+		if err == nil {
+			search, searchRetry, err = r.reconcileSharedOpenSearch(ctx, sp)
+		}
 		if err == nil {
 			_, retry, err = setProviders(ctx, r.Providers, &sp.Status.Conditions, sp.Generation,
-				infra.Effective(sp.Spec.Components, nil), infra.Kinds, identity)
+				infra.Effective(sp.Spec.Components, nil), infra.Kinds, identity, search)
 		}
-		result.RequeueAfter = sooner(sooner(result.RequeueAfter, retry), identityRetry)
+		result.RequeueAfter = sooner(sooner(sooner(result.RequeueAfter, retry), identityRetry), searchRetry)
 	}
 	return result, r.updateStatus(ctx, sp, err)
 }

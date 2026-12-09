@@ -246,6 +246,7 @@ func main() {
 		APIReader: mgr.GetAPIReader(),
 		Scheme:    mgr.GetScheme(),
 		Providers: providers,
+		Fetch:     release.Fetch,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Suite")
 		os.Exit(1)

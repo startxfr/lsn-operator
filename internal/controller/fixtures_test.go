@@ -7,10 +7,21 @@ SPDX-License-Identifier: MIT
 package controller
 
 import (
+	"context"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/infra"
+	"github.com/startxfr/lsn-operator/internal/platform"
 )
 
 // newSuitePlatform returns a valid SuitePlatform, the "prod" example of docs/architecture.md.
@@ -82,5 +93,38 @@ func newSuite(name string) *lasuitev1alpha1.Suite {
 			},
 			DeletionPolicy: lasuitev1alpha1.DeletionPolicyRetain,
 		},
+	}
+}
+
+// sharedOpenSearchReady plays the OpenSearch operator for the shared cluster of a platform
+// and the access of a Suite in it: the platform reconcile creates the cluster, which is
+// then reported running; the Suite reconciles create its user, role and binding, which
+// are reported created; and the CA Secret of the cluster is written.
+func sharedOpenSearchReady(ctx context.Context, platformName string, r *SuiteReconciler, key client.ObjectKey) {
+	GinkgoHelper()
+	_, err := (&SuitePlatformReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(),
+		Detector: platform.Static(lasuitev1alpha1.PlatformKubernetes), Providers: allProviders}).
+		Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: platformName}})
+	Expect(err).NotTo(HaveOccurred())
+	ns, name := "lasuite-"+platformName, infra.OpenSearchClusterName(platformName)
+	status := func(gvk schema.GroupVersionKind, objName string, value map[string]any) {
+		GinkgoHelper()
+		u := &unstructured.Unstructured{}
+		u.SetGroupVersionKind(gvk)
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: objName}, u)).To(Succeed())
+		u.Object["status"] = value
+		Expect(k8sClient.Status().Update(ctx, u)).To(Succeed())
+	}
+	status(infra.OpenSearchCluster, name, map[string]any{"phase": "RUNNING", "health": "green"})
+	user := infra.OpenSearchUserName(key.Namespace, key.Name)
+	for _, gvk := range []schema.GroupVersionKind{infra.OpenSearchUser, infra.OpenSearchRole, infra.OpenSearchUserRoleBinding} {
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		status(gvk, user, map[string]any{"state": "CREATED"})
+	}
+	ca := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: infra.OpenSearchCASecretName(name)},
+		Data: map[string][]byte{"ca.crt": []byte("OPENSEARCH CA"), "ca.key": []byte("OPENSEARCH CA KEY")}}
+	if err := k8sClient.Create(ctx, ca); err != nil {
+		Expect(apierrors.IsAlreadyExists(err)).To(BeTrue(), "%v", err)
 	}
 }

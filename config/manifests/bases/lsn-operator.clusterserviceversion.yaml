@@ -107,13 +107,23 @@ spec:
     CloudNativePG cluster of the Keycloak database, a Secret with only the certificate of
     its CA, a `Keycloak` resource that this operator runs, and its Route (OpenShift) or
     Ingress. With the initial admin that the Keycloak operator writes, it creates its own
-    client `lsn-operator` in the master realm, with the `create-realm` role, and uses
-    only that client afterwards; its secret stays in a Secret of the platform namespace.
+    client `lsn-operator-<platform>` in the master realm, with the `create-realm` role,
+    and uses only that client afterwards; its secret stays in a Secret of the platform
+    namespace.
 
     For each `Suite`, it creates the infrastructure that the enabled apps need, in the
     `Suite` namespace: a CloudNativePG cluster with one role and database per app, two
-    Valkey StatefulSets, and the connection Secrets of the apps. With `deletionPolicy: Retain`, these objects and
-    their data stay when the `Suite` is deleted.
+    Valkey StatefulSets, and the connection Secrets of the apps. With
+    `deletionPolicy: Retain`, these objects and their data stay when the `Suite` is
+    deleted. For Messages, it creates the OpenSearch cluster shared by the `Suite`s of a
+    platform (an `OpenSearchCluster` of the OpenSearch operator) in the platform namespace,
+    or a dedicated one in the `Suite` namespace, and for each `Suite` an OpenSearch user,
+    a role limited to the indices of the `Suite` and their binding, next to the cluster,
+    with a ConfigMap that holds only the CA certificate of the cluster in the `Suite`
+    namespace. On OpenShift, OpenSearch runs with the ServiceAccount `opensearch` and the
+    SCC `lsn-opensearch` that the cluster baseline provides: the operator checks, with a
+    SubjectAccessReview, that this ServiceAccount may use that SCC, and never creates an
+    SCC, a Role or a binding for it.
 
     It deploys each app from the chart of its suite release, in the app namespace, so it
     creates, updates and deletes the kinds those charts render: Deployments,

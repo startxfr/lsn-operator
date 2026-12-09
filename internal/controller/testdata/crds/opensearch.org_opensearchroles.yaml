@@ -1,0 +1,24 @@
+# Minimal OpensearchRole CRD for envtest: the operator applies these objects, and the tests set
+# their status as the OpenSearch operator would.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: opensearchroles.opensearch.org
+spec:
+  group: opensearch.org
+  names:
+    kind: OpensearchRole
+    listKind: OpensearchRoleList
+    plural: opensearchroles
+    singular: opensearchrole
+  scope: Namespaced
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      schema:
+        openAPIV3Schema:
+          type: object
+          x-kubernetes-preserve-unknown-fields: true
