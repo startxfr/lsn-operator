@@ -580,6 +580,26 @@ spec:
                         required:
                         - name
                         type: object
+                      trustedCASecretRef:
+                        description: |-
+                          Secret in the platform namespace with the key ca.crt: the CA of the certificates of
+                          the apps, when it is private, such as a private cert-manager issuer or a custom
+                          router certificate. A managed Keycloak trusts it for the back-channel logout calls
+                          that it makes to the apps. On OpenShift the CA of the default router certificate is
+                          trusted without it, and a public CA needs nothing. Only certificates are accepted,
+                          and only ca.crt is read.
+                        properties:
+                          name:
+                            default: ""
+                            description: |-
+                              Name of the referent.
+                              This field is effectively required, but due to backwards compatibility is
+                              allowed to be empty. Instances of this type with an empty value here are
+                              almost certainly wrong.
+                              More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                            type: string
+                        type: object
+                        x-kubernetes-map-type: atomic
                     type: object
                 type: object
               placement:

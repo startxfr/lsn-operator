@@ -8,6 +8,8 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -186,7 +188,15 @@ func (r *SuitePlatformReconciler) reconcileKeycloak(ctx context.Context, sp *las
 			return 0, err
 		}
 	}
-	kc := identity.Keycloak(sp, db)
+	trust, why, err := r.ingressTrust(ctx, sp)
+	if err != nil || why != "" {
+		if why != "" {
+			setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady, why)
+			return keycloakPoll, nil
+		}
+		return 0, err
+	}
+	kc := identity.Keycloak(sp, db, trust)
 	if err := r.applyOwned(ctx, sp, kc); err != nil {
 		return 0, fmt.Errorf("apply the Keycloak resource: %w", err)
 	}
@@ -236,4 +246,69 @@ func (r *SuitePlatformReconciler) applyOwned(ctx context.Context, sp *lasuitev1a
 	}
 	return r.Apply(ctx, client.ApplyConfigurationFromUnstructured(obj),
 		client.FieldOwner(apply.FieldOwner), client.ForceOwnership)
+}
+
+// The ConfigMap where OpenShift publishes the CA of the default router certificate, for
+// the clients in the cluster.
+const (
+	routerCANamespace = "openshift-config-managed"
+	routerCAConfigMap = "default-ingress-cert"
+	routerCAKey       = "ca-bundle.crt"
+)
+
+// ingressTrust writes the CA bundle that a managed Keycloak trusts for its back-channel
+// logout calls to the apps (ADR-0022): on OpenShift the CA of the default router
+// certificate, and the ca.crt of network.tls.trustedCASecretRef. Only certificates are
+// copied; a bundle with anything else is refused. It returns the truststore, or why it
+// cannot be written yet.
+func (r *SuitePlatformReconciler) ingressTrust(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) (identity.IngressTrust, string, error) {
+	var bundle []byte
+	if sp.Status.DetectedPlatform == lasuitev1alpha1.PlatformOpenShift {
+		cm := &corev1.ConfigMap{}
+		err := r.reader().Get(ctx, client.ObjectKey{Namespace: routerCANamespace, Name: routerCAConfigMap}, cm)
+		switch {
+		case apierrors.IsNotFound(err):
+		case err != nil:
+			return identity.IngressTrust{}, "", err
+		case cm.Data[routerCAKey] != "":
+			certs, err := infra.CertificatesOnly([]byte(cm.Data[routerCAKey]))
+			if err != nil {
+				return identity.IngressTrust{}, fmt.Sprintf("the router CA of ConfigMap %s/%s is refused: %v",
+					routerCANamespace, routerCAConfigMap, err), nil
+			}
+			bundle = append(bundle, certs...)
+		}
+	}
+	if ref := sp.Spec.Network.TLS.TrustedCASecretRef; ref != nil {
+		s := &corev1.Secret{}
+		err := r.Get(ctx, client.ObjectKey{Namespace: sp.Spec.Namespace, Name: ref.Name}, s)
+		switch {
+		case apierrors.IsNotFound(err):
+			return identity.IngressTrust{}, fmt.Sprintf("waiting for the Secret %s/%s of network.tls.trustedCASecretRef, "+
+				"with ca.crt", sp.Spec.Namespace, ref.Name), nil
+		case err != nil:
+			return identity.IngressTrust{}, "", err
+		}
+		certs, err := infra.CertificatesOnly(s.Data[infra.KeyCACert])
+		if err != nil {
+			return identity.IngressTrust{}, fmt.Sprintf("the ca.crt of Secret %s/%s (network.tls.trustedCASecretRef) "+
+				"is refused: %v", sp.Spec.Namespace, ref.Name, err), nil
+		}
+		bundle = append(bundle, certs...)
+	}
+	if len(bundle) == 0 {
+		return identity.IngressTrust{}, "", nil
+	}
+	secret := &corev1.Secret{
+		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: sp.Spec.Namespace, Name: identity.IngressTrustSecretName(sp.Name),
+			Labels: identity.Labels(sp.Name)},
+		Type: corev1.SecretTypeOpaque,
+		Data: map[string][]byte{infra.KeyCACert: bundle},
+	}
+	if err := r.applyOwned(ctx, sp, toUnstructured(secret)); err != nil {
+		return identity.IngressTrust{}, "", fmt.Errorf("apply the CA Secret of the apps: %w", err)
+	}
+	sum := sha256.Sum256(bundle)
+	return identity.IngressTrust{Secret: secret.Name, Hash: hex.EncodeToString(sum[:16])}, "", nil
 }

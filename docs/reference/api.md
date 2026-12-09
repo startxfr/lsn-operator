@@ -835,6 +835,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `issuerRef` _[IssuerReference](#issuerreference)_ | cert-manager issuer for custom domains. |  | Optional: \{\} <br /> |
+| `trustedCASecretRef` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#localobjectreference-v1-core)_ | Secret in the platform namespace with the key ca.crt: the CA of the certificates of<br />the apps, when it is private, such as a private cert-manager issuer or a custom<br />router certificate. A managed Keycloak trusts it for the back-channel logout calls<br />that it makes to the apps. On OpenShift the CA of the default router certificate is<br />trusted without it, and a public CA needs nothing. Only certificates are accepted,<br />and only ca.crt is read. |  | Optional: \{\} <br /> |
 
 
 #### PlatformType

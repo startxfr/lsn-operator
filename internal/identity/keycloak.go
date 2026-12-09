@@ -83,7 +83,21 @@ func Labels(platform string) map[string]string {
 // Keycloak is the Keycloak resource of a managed Keycloak: its instances and hostname,
 // HTTP behind the router or ingress that terminates TLS, the database of the managed mode
 // over verify-full with the CA of DatabaseTrustSecretName, and the platform placement.
-func Keycloak(sp *lasuitev1alpha1.SuitePlatform, db DBConnection) *unstructured.Unstructured {
+// IngressTrust is the truststore of the certificates of the apps, for the back-channel
+// logout calls of Keycloak: the Secret of their CA bundle, and a hash of it that restarts
+// Keycloak when the bundle changes, since Keycloak reads its truststores at start.
+type IngressTrust struct {
+	Secret, Hash string
+}
+
+// ingressTruststore names the CA of the apps in the truststores of the Keycloak resource.
+const ingressTruststore = "ingress"
+
+// IngressTrustSecretName holds the CA bundle that Keycloak trusts for the apps: the
+// OpenShift router CA and the CA of network.tls.trustedCASecretRef.
+func IngressTrustSecretName(platform string) string { return KeycloakName(platform) + "-ingress-trust" }
+
+func Keycloak(sp *lasuitev1alpha1.SuitePlatform, db DBConnection, trust IngressTrust) *unstructured.Unstructured {
 	kc := sp.Spec.Identity.Keycloak
 	instances := kc.Instances
 	if instances < 1 {
@@ -107,15 +121,27 @@ func Keycloak(sp *lasuitev1alpha1.SuitePlatform, db DBConnection) *unstructured.
 			"limits":   map[string]any{"memory": "1536Mi"},
 		},
 	}
+	var env []any
 	if db.Hash != "" {
 		// Keycloak reads its database credentials at start: a changed connection must
 		// restart it, which a change of its environment does, through its operator.
-		spec["env"] = []any{map[string]any{keyName: "LSN_DATABASE_HASH", "value": db.Hash}}
+		env = append(env, map[string]any{keyName: "LSN_DATABASE_HASH", "value": db.Hash})
 	}
+	if trust.Hash != "" {
+		env = append(env, map[string]any{keyName: "LSN_INGRESS_TRUST_HASH", "value": trust.Hash})
+	}
+	if len(env) > 0 {
+		spec["env"] = env
+	}
+	stores := map[string]any{}
 	if db.TrustSecret != "" {
-		spec["truststores"] = map[string]any{
-			truststoreName: map[string]any{"secret": map[string]any{keyName: db.TrustSecret}},
-		}
+		stores[truststoreName] = map[string]any{"secret": map[string]any{keyName: db.TrustSecret}}
+	}
+	if trust.Secret != "" {
+		stores[ingressTruststore] = map[string]any{"secret": map[string]any{keyName: trust.Secret}}
+	}
+	if len(stores) > 0 {
+		spec["truststores"] = stores
 	}
 	if s := scheduling(sp.Spec.Placement); len(s) > 0 {
 		spec["scheduling"] = s

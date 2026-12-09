@@ -82,6 +82,20 @@ Since `v0.6` the client of each app has the back-channel logout of OpenID Connec
 When a user signs out of one app, Keycloak calls the others, which end their session too.
 The service account `serviceaccount-messages` signs nobody in and has none.
 
+Keycloak makes these calls from its pod, to the public host of each app: it must trust
+the certificate of the apps. A managed Keycloak trusts:
+
+- on OpenShift, the CA of the default router certificate, which the operator copies from
+  the ConfigMap `openshift-config-managed/default-ingress-cert`;
+- the CA of `network.tls.trustedCASecretRef`: a Secret of the platform namespace with
+  `ca.crt`, for a private CA, such as a private cert-manager issuer or a custom router
+  certificate signed by your own CA.
+
+A certificate from a public CA needs nothing. The operator copies only certificates, into
+the Secret `<platform>-keycloak-ingress-trust`, and refuses a bundle that holds anything
+else, such as a key; Keycloak restarts when that bundle changes, since it reads its
+truststores at start. An external Keycloak is yours: give it the CA of the apps yourself.
+
 Since `v0.6` the attribute names its owner, `<namespace>/<name>` of the Suite, so that two
 Suites never take a realm from each other. A realm or a client tagged by another Suite is
 left alone: the Suite reports `IdentityReady=False`, reason `RealmConflict`, naming the

@@ -423,6 +423,16 @@ OpenSearch and the prerequisite checks of WP-0003 with the Ingress TLS of T6, th
   operator writes (off), and `serviceaccount-messages`, which signs nobody in, gets no
   back-channel URL. The `v0.5` clients get them at the first pass, when O1 tags them with
   their Suite.
+  - Keycloak must trust the certificates of the apps for its back-channel calls (found
+    while preparing O5; on the SNO the router certificate is signed by the cluster's own
+    CA). Done: the managed Keycloak gets a second truststore, `ingress`, from the Secret
+    `<platform>-keycloak-ingress-trust`: the CA of the OpenShift router
+    (`openshift-config-managed/default-ingress-cert`) and the `ca.crt` of the new field
+    `network.tls.trustedCASecretRef`, certificates only (a key or anything else is
+    refused), with a hash in the Keycloak environment that restarts it when the bundle
+    changes. Keycloak restarts once at the upgrade to `v0.6`. The global logout across
+    the apps of the all-in-one Suite on the SNO, through the router CA, is a gate check
+    (L4).
 - [x] O3, `spec.identity.extraClients`: confidential clients for apps the `Suite` does not
   deploy (`clientId`, `displayName`, `rootUrl`, `redirectUris`, optional
   `postLogoutRedirectUris` and `backchannelLogoutUrl`), with the owner tag, repaired like

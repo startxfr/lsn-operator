@@ -9,6 +9,7 @@ package identity
 import (
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -40,8 +41,23 @@ func field(t *testing.T, u *unstructured.Unstructured, path ...string) any {
 	return v
 }
 
+func TestKeycloakIngressTrust(t *testing.T) {
+	u := Keycloak(platform(), ManagedConnection(platform()), IngressTrust{Secret: "dev-keycloak-ingress-trust", Hash: "abc"})
+	if field(t, u, "spec", "truststores", "ingress", "secret", "name") != "dev-keycloak-ingress-trust" ||
+		field(t, u, "spec", "truststores", "database", "secret", "name") != "dev-keycloak-db-trust" {
+		t.Errorf("truststores %v", field(t, u, "spec", "truststores"))
+	}
+	env := field(t, u, "spec", "env").([]any)
+	if !slices.ContainsFunc(env, func(e any) bool {
+		m := e.(map[string]any)
+		return m["name"] == "LSN_INGRESS_TRUST_HASH" && m["value"] == "abc"
+	}) {
+		t.Errorf("env %v", env)
+	}
+}
+
 func TestKeycloak(t *testing.T) {
-	u := Keycloak(platform(), ManagedConnection(platform()))
+	u := Keycloak(platform(), ManagedConnection(platform()), IngressTrust{})
 	if u.GetName() != "dev-keycloak" || u.GetNamespace() != "lasuite-dev" || u.GetKind() != "Keycloak" ||
 		u.GetAPIVersion() != "k8s.keycloak.org/v2beta1" {
 		t.Fatalf("object %s %s/%s", u.GetAPIVersion(), u.GetNamespace(), u.GetName())
@@ -91,7 +107,7 @@ func TestScheduling(t *testing.T) {
 		}},
 		PriorityClassName: "lasuite",
 	}
-	u := Keycloak(sp, ManagedConnection(sp))
+	u := Keycloak(sp, ManagedConnection(sp), IngressTrust{})
 	terms := field(t, u, "spec", "scheduling", "affinity", "nodeAffinity",
 		"requiredDuringSchedulingIgnoredDuringExecution", "nodeSelectorTerms").([]any)
 	if len(terms) != 2 {
@@ -122,7 +138,7 @@ func TestScheduling(t *testing.T) {
 
 	// A node selector alone makes one term.
 	sp.Spec.Placement = &lasuitev1alpha1.Placement{NodeSelector: map[string]string{"zone": "a"}}
-	terms = field(t, Keycloak(sp, ManagedConnection(sp)), "spec", "scheduling", "affinity", "nodeAffinity",
+	terms = field(t, Keycloak(sp, ManagedConnection(sp), IngressTrust{}), "spec", "scheduling", "affinity", "nodeAffinity",
 		"requiredDuringSchedulingIgnoredDuringExecution", "nodeSelectorTerms").([]any)
 	if len(terms) != 1 {
 		t.Errorf("%d terms, want 1", len(terms))
@@ -163,7 +179,7 @@ func TestExposure(t *testing.T) {
 
 func TestKeycloakReady(t *testing.T) {
 	kc := func(conds ...map[string]any) *unstructured.Unstructured {
-		u := Keycloak(platform(), ManagedConnection(platform()))
+		u := Keycloak(platform(), ManagedConnection(platform()), IngressTrust{})
 		list := make([]any, 0, len(conds))
 		for _, c := range conds {
 			list = append(list, c)

@@ -267,6 +267,14 @@ type PlatformTLS struct {
 	// cert-manager issuer for custom domains.
 	// +optional
 	IssuerRef *IssuerReference `json:"issuerRef,omitempty"`
+	// Secret in the platform namespace with the key ca.crt: the CA of the certificates of
+	// the apps, when it is private, such as a private cert-manager issuer or a custom
+	// router certificate. A managed Keycloak trusts it for the back-channel logout calls
+	// that it makes to the apps. On OpenShift the CA of the default router certificate is
+	// trusted without it, and a public CA needs nothing. Only certificates are accepted,
+	// and only ca.crt is read.
+	// +optional
+	TrustedCASecretRef *corev1.LocalObjectReference `json:"trustedCASecretRef,omitempty"`
 }
 
 // IssuerReference names a cert-manager Issuer or ClusterIssuer.
