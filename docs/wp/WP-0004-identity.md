@@ -340,6 +340,23 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
       rc section into its final described in the Makefile. The `v0.5.1` notes also correct the
       `v0.5.0` section, which says that the backup comes in `v0.5.1`: it comes in `v0.8`
       (the released section stays as published).
+- [x] `v0.5.1` (2026-12-09, lsn-main's OK): tag on `a3d3d7b`, Release run 48387719831,
+      the fixes of the T11 lab proofs (a working managed Keycloak looked at again every 3
+      minutes; the `Keycloak` resource written as `v2beta1`), the conflict wording and the
+      prepending `make changelog`. Images, signed with cosign keyless (identity
+      `release.yml` at `refs/tags/v0.5.1`), verified with cosign v3:
+      `lsn-operator@sha256:042e75720f311a8c04c3693500ff089296cf94f67d38ff7186e67d5cf711a42b`,
+      `lsn-operator-bundle@sha256:6d06523f58cf6c49ddcb4693cd30b7393fa6ad877e24fd97717b64bc807ed8c2`,
+      `lsn-operator-catalog@sha256:095622b0e71bedc3af5b36f0728d234e4418a04247e429c8eb8a3858a8f1ccf9`.
+      The SNO CatalogSource pinned to that catalog; OLM upgraded `v0.5.0` to `v0.5.1`
+      (InstallPlan `install-8qntn`) in about 1.5 min. Keycloak did not restart (the pod
+      `dev-keycloak-0` kept its UID and its start of 16:50 UTC, the resource its generation
+      1); the operator's field manager on `dev-keycloak` is now `v2beta1`, and the
+      deprecation warning "Please migrate to v2beta1", which the API server returned to
+      this operator (not a log of RHBK), is gone from its log. `SuitePlatform` `dev`
+      `Available`, `IdentityReady=True/Reconciled`; the `Suite`s `docs`, `drive` and
+      `messages` `Available`, `InfrastructureReady`, `IdentityReady=True/Reconciled`; Docs
+      `Available`, its pods not restarted; `docs-dev` answers 200.
 - [x] T12: e2e: community Keycloak operator on kind; RHBK on the SNO lab.
       SNO part done at the `v0.5` gate (2026-12-09): RHBK 26.6.9, the realms checked
       against T2 and the done criterion by lsn-assist (steps 3 to 8), and the browser
