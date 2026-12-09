@@ -113,7 +113,7 @@ var _ = Describe("Suite realm", func() {
 		s, requeue := reconcileSuite(r, key)
 		c := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionTrue,
 			lasuitev1alpha1.ReasonReconciled)
-		Expect(c.Message).To(Equal("realm default-rlm-new is reconciled"))
+		Expect(c.Message).To(Equal("realm default-rlm-new and its clients are reconciled"))
 		Expect(requeue).To(BeNumerically(">", 0))
 		Expect(requeue).To(BeNumerically("<=", identityRecheck))
 
@@ -143,8 +143,9 @@ var _ = Describe("Suite realm", func() {
 		})
 		fake.Calls = nil
 		s, _ = reconcileSuite(r, key)
-		Expect(fake.Calls).To(Equal([]string{"read realm default-rlm-new", "update realm default-rlm-new"}),
-			"the profile and the flows are not read again while the Suite is unchanged")
+		Expect(fake.Calls).To(Equal([]string{"read realm default-rlm-new", "update realm default-rlm-new",
+			"list the clients of realm default-rlm-new"}),
+			"the profile, the flows and the client secrets are not read again while the Suite is unchanged")
 		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled)
 		realm, _ = fake.GetRealm(ctx, "default-rlm-new")
 		Expect(realm.RegistrationAllowed).To(BeFalse())
@@ -172,6 +173,63 @@ var _ = Describe("Suite realm", func() {
 				Expect(cfg.Config).NotTo(BeEmpty(), "configuration %s read back", cfg.Alias)
 			}
 		}
+	})
+
+	It("creates the clients of the apps and their Secrets, and creates a deleted client again", func() {
+		key, fake, r := setup("rlm-cli", true)
+		reconcileSuite(r, key)
+		realm := "default-rlm-cli"
+		oidc := func(app string) *corev1.Secret {
+			GinkgoHelper()
+			sec := &corev1.Secret{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "rlm-cli-" + app + "-oidc"}, sec)).To(Succeed())
+			return sec
+		}
+		for _, app := range []string{"docs", "drive", "messages"} {
+			c := fake.ClientByClientID(realm, app)
+			Expect(c).NotTo(BeNil(), app)
+			Expect(c.Managed()).To(BeTrue())
+			Expect(c.StandardFlowEnabled).To(BeTrue())
+			Expect(c.RedirectURIs).To(ContainElement(HaveSuffix("/api/v1.0/callback/")))
+			Expect(c.ProtocolMappers).To(ContainElement(HaveField("Name", "siret")))
+			sec := oidc(app)
+			Expect(string(sec.Data["clientId"])).To(Equal(app))
+			Expect(string(sec.Data["clientSecret"])).To(Equal(c.Secret))
+			Expect(string(sec.Data["issuer"])).To(Equal("https://auth.apps.example.com/realms/" + realm))
+			Expect(string(sec.Data["internalIssuer"])).To(Equal(
+				"http://rlm-cli-keycloak-service.lasuite-rlm-cli.svc:8080/realms/" + realm))
+			Expect(sec.OwnerReferences).To(HaveLen(1))
+		}
+		Expect(fake.ClientByClientID(realm, "messages").RedirectURIs).To(ContainElement(HaveSuffix("/api/v1.0/logout-callback/")))
+		Expect(fake.ClientByClientID(realm, "filescanner")).To(BeNil(), "only the apps that sign users in")
+
+		sa := fake.ClientByClientID(realm, "serviceaccount-messages")
+		Expect(sa).NotTo(BeNil())
+		Expect(sa.ServiceAccountsEnabled).To(BeTrue())
+		Expect(fake.ClientRoles(realm, "user-"+sa.ID)).To(ConsistOf("realm-management/query-users",
+			"realm-management/manage-users", "realm-management/view-users", "realm-management/view-realm"))
+		Expect(fake.DefaultScopes(realm, sa.ID)).To(ConsistOf("kc-admin-api"))
+		sync := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "rlm-cli-messages-identity-sync"}, sync)).To(Succeed())
+		Expect(string(sync.Data["clientSecret"])).To(Equal(sa.Secret))
+		Expect(string(sync.Data["realm"])).To(Equal(realm))
+
+		By("creating a client deleted in the console again, with a new secret in its Secret")
+		old := string(oidc("docs").Data["clientSecret"])
+		fake.RemoveClient(realm, "docs")
+		reconcileSuite(r, key)
+		Expect(fake.ClientByClientID(realm, "docs")).NotTo(BeNil())
+		Expect(string(oidc("docs").Data["clientSecret"])).NotTo(Equal(old))
+		Expect(string(oidc("docs").Data["clientSecret"])).To(Equal(fake.ClientByClientID(realm, "docs").Secret))
+
+		By("never adopting a client that it did not create")
+		fake.RemoveClient(realm, "drive")
+		_, err := fake.CreateClient(ctx, realm, keycloak.OIDCClient{ClientID: "drive"})
+		Expect(err).NotTo(HaveOccurred())
+		s, _ := reconcileSuite(r, key)
+		c := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionFalse,
+			lasuitev1alpha1.ReasonRealmConflict)
+		Expect(c.Message).To(ContainSubstring("client drive"))
 	})
 
 	It("never adopts a realm that it did not create", func() {

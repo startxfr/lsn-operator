@@ -16,6 +16,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
@@ -52,11 +53,25 @@ type OIDCClient struct {
 	ServiceAccountsEnabled    bool
 	StandardFlowEnabled       bool
 	DirectAccessGrantsEnabled bool
+	Name                      string
+	RootURL                   string
+	BaseURL                   string
 	RedirectURIs              []string
+	WebOrigins                []string
+	// ProtocolMappers are read with the client; they are added with AddClientMapper.
+	ProtocolMappers []ProtocolMapper
 	// Secret is written on create and update when set; Keycloak never returns it in a
 	// client representation (see Admin.ClientSecret).
 	Secret     string
 	Attributes map[string]string
+}
+
+// ProtocolMapper is a protocol mapper of a client.
+type ProtocolMapper struct {
+	Name     string
+	Protocol string
+	Mapper   string
+	Config   map[string]string
 }
 
 // Managed tells whether the operator owns c.
@@ -85,6 +100,13 @@ type Admin interface {
 	// AddDefaultClientScope makes the client scope named scope a default scope of the
 	// client id; adding it twice is not an error.
 	AddDefaultClientScope(ctx context.Context, realm, id, scope string) error
+	// ListClients lists the clients of a realm, in one call.
+	ListClients(ctx context.Context, realm string) ([]OIDCClient, error)
+	// AddClientMapper adds a protocol mapper to the client id.
+	AddClientMapper(ctx context.Context, realm, id string, m ProtocolMapper) error
+	// AddClientRoles grants roles of the client rolesClientID (a clientId, such as
+	// realm-management) to a user; granting a role twice is not an error.
+	AddClientRoles(ctx context.Context, realm, userID, rolesClientID string, roles ...string) error
 }
 
 // Credentials log in to the master realm.
@@ -302,7 +324,17 @@ func toGocloak(c OIDCClient) gocloak.Client {
 		StandardFlowEnabled:       new(c.StandardFlowEnabled),
 		DirectAccessGrantsEnabled: new(c.DirectAccessGrantsEnabled),
 		RedirectURIs:              c.RedirectURIs,
+		WebOrigins:                c.WebOrigins,
 		Attributes:                c.Attributes,
+	}
+	if c.Name != "" {
+		g.Name = new(c.Name)
+	}
+	if c.RootURL != "" {
+		g.RootURL = new(c.RootURL)
+	}
+	if c.BaseURL != "" {
+		g.BaseURL = new(c.BaseURL)
 	}
 	if c.ID != "" {
 		g.ID = new(c.ID)
@@ -314,7 +346,17 @@ func toGocloak(c OIDCClient) gocloak.Client {
 }
 
 func fromGocloak(g *gocloak.Client) *OIDCClient {
+	mappers := make([]ProtocolMapper, 0, len(g.ProtocolMappers))
+	for _, m := range g.ProtocolMappers {
+		mappers = append(mappers, ProtocolMapper{Name: gocloak.PString(m.Name), Protocol: gocloak.PString(m.Protocol),
+			Mapper: gocloak.PString(m.ProtocolMapper), Config: m.Config})
+	}
 	return &OIDCClient{
+		Name:                      gocloak.PString(g.Name),
+		RootURL:                   gocloak.PString(g.RootURL),
+		BaseURL:                   gocloak.PString(g.BaseURL),
+		WebOrigins:                g.WebOrigins,
+		ProtocolMappers:           mappers,
 		ID:                        gocloak.PString(g.ID),
 		ClientID:                  gocloak.PString(g.ClientID),
 		Enabled:                   gocloak.PBool(g.Enabled),
@@ -325,4 +367,57 @@ func fromGocloak(g *gocloak.Client) *OIDCClient {
 		RedirectURIs:              g.RedirectURIs,
 		Attributes:                g.Attributes,
 	}
+}
+
+func (c *client) ListClients(ctx context.Context, realm string) ([]OIDCClient, error) {
+	var out []OIDCClient
+	err := c.call(ctx, "list the clients of realm "+realm, func(token string) error {
+		list, err := c.gc.GetClients(ctx, token, realm, gocloak.GetClientsParams{})
+		if err != nil {
+			return err
+		}
+		for _, g := range list {
+			if g != nil {
+				out = append(out, *fromGocloak(g))
+			}
+		}
+		return nil
+	})
+	return out, err
+}
+
+func (c *client) AddClientMapper(ctx context.Context, realm, id string, m ProtocolMapper) error {
+	return c.call(ctx, "add mapper "+m.Name+" to client "+id+" in realm "+realm, func(token string) error {
+		_, err := c.gc.CreateClientProtocolMapper(ctx, token, realm, id, gocloak.ProtocolMapperRepresentation{
+			Name: new(m.Name), Protocol: new(m.Protocol), ProtocolMapper: new(m.Mapper), Config: m.Config})
+		return err
+	})
+}
+
+func (c *client) AddClientRoles(ctx context.Context, realm, userID, rolesClientID string, roles ...string) error {
+	op := fmt.Sprintf("grant %s roles %s to user %s in realm %s", rolesClientID, strings.Join(roles, ", "), userID, realm)
+	return c.call(ctx, op, func(token string) error {
+		list, err := c.gc.GetClients(ctx, token, realm, gocloak.GetClientsParams{ClientID: &rolesClientID})
+		if err != nil {
+			return err
+		}
+		var id string
+		for _, x := range list {
+			if x != nil && gocloak.PString(x.ClientID) == rolesClientID {
+				id = gocloak.PString(x.ID)
+			}
+		}
+		if id == "" {
+			return &Error{Op: op, Status: http.StatusNotFound, Message: "no client " + rolesClientID}
+		}
+		reps := make([]gocloak.Role, 0, len(roles))
+		for _, name := range roles {
+			r, err := c.gc.GetClientRole(ctx, token, realm, id, name)
+			if err != nil {
+				return err
+			}
+			reps = append(reps, *r)
+		}
+		return c.gc.AddClientRolesToUser(ctx, token, realm, id, userID, reps)
+	})
 }

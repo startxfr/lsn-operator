@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -34,27 +35,33 @@ import (
 // per Suite and pass.
 const identityRecheck = 10 * time.Minute
 
-// adminCache keeps one Admin API client per Keycloak and credentials, so that its token
-// is reused across reconciles.
+// adminCache keeps one Admin API client per Keycloak, so that its token is reused across
+// reconciles; a client for other credentials, after a rotation, replaces it.
 type adminCache struct {
 	mu sync.Mutex
-	m  map[string]keycloak.Admin
+	m  map[string]cachedAdmin
 }
 
-func (c *adminCache) get(key string, make func() (keycloak.Admin, error)) (keycloak.Admin, error) {
+type cachedAdmin struct {
+	creds keycloak.ClientCredentials
+	admin keycloak.Admin
+}
+
+func (c *adminCache) get(url string, creds keycloak.ClientCredentials,
+	make func() (keycloak.Admin, error)) (keycloak.Admin, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if a, ok := c.m[key]; ok {
-		return a, nil
+	if e, ok := c.m[url]; ok && e.creds == creds {
+		return e.admin, nil
 	}
 	a, err := make()
 	if err != nil {
 		return nil, err
 	}
 	if c.m == nil {
-		c.m = map[string]keycloak.Admin{}
+		c.m = map[string]cachedAdmin{}
 	}
-	c.m[key] = a
+	c.m[url] = cachedAdmin{creds: creds, admin: a}
 	return a, nil
 }
 
@@ -75,7 +82,7 @@ func (r *SuiteReconciler) realmAdmin(ctx context.Context, sp *lasuitev1alpha1.Su
 	if newAdmin == nil {
 		newAdmin = keycloak.New
 	}
-	a, err := r.admins.get(cfg.URL+"\x00"+creds.ClientID+"\x00"+creds.Secret, func() (keycloak.Admin, error) {
+	a, err := r.admins.get(cfg.URL, creds, func() (keycloak.Admin, error) {
 		return newAdmin(cfg, creds)
 	})
 	return a, "", err
@@ -146,9 +153,136 @@ func (r *SuiteReconciler) reconcileIdentity(ctx context.Context, s *lasuitev1alp
 			return identityRecheck, nil
 		}
 	}
+	reason, why, err := r.syncClients(ctx, admin, s, sp, name, deep)
+	switch {
+	case err != nil:
+		return r.realmProblem(s, "cannot reconcile the clients of realm "+name, err)
+	case why != "":
+		setSuiteIdentity(s, metav1.ConditionFalse, reason, why)
+		return identityRecheck, nil
+	}
 	setSuiteIdentity(s, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled,
-		fmt.Sprintf("realm %s is reconciled", name))
+		fmt.Sprintf("realm %s and its clients are reconciled", name))
 	return identityRecheck, nil
+}
+
+// desiredClient is a client of the realm of a Suite, with the Secret it feeds.
+type desiredClient struct {
+	app    string
+	client keycloak.OIDCClient
+	// mapper is added to the client when it has none of that name.
+	mapper *keycloak.ProtocolMapper
+	// serviceAccount is the identity sync client: realm-management roles and the
+	// kc-admin-api scope.
+	serviceAccount bool
+}
+
+// desiredClients are the clients of the enabled apps of a Suite (WP-0004 T10): one per app
+// that signs users in, and the Messages identity sync.
+func desiredClients(s *lasuitev1alpha1.Suite) []desiredClient {
+	siret := identity.SiretMapper()
+	var out []desiredClient
+	add := func(app, name string, enabled bool) {
+		if enabled {
+			out = append(out, desiredClient{app: app, client: identity.AppClient(app, name, appHostname(s, app)), mapper: &siret})
+		}
+	}
+	apps := s.Spec.Apps
+	add("docs", "Docs", apps.Docs != nil && apps.Docs.Enabled)
+	add("drive", "Drive", apps.Drive != nil && apps.Drive.Enabled)
+	add("messages", "Messages", apps.Messages != nil && apps.Messages.Enabled)
+	if apps.Messages != nil && apps.Messages.Enabled {
+		out = append(out, desiredClient{app: "messages", client: identity.IdentitySyncClient(), serviceAccount: true})
+	}
+	return out
+}
+
+// syncClients reconciles the clients of the realm of a Suite and their connection Secrets.
+// Every pass lists the clients once: a client deleted in the console is created again,
+// with a new secret written to its Secret. Owned fields are compared, and the Secrets
+// read back from Keycloak, when the Suite changes or a Secret is missing. A client that
+// exists without the ownership tag is never adopted. It returns a reason and a message
+// when the clients cannot be reconciled.
+func (r *SuiteReconciler) syncClients(ctx context.Context, admin keycloak.Admin, s *lasuitev1alpha1.Suite,
+	sp *lasuitev1alpha1.SuitePlatform, realm string, deep bool) (string, string, error) {
+	list, err := admin.ListClients(ctx, realm)
+	if err != nil {
+		return "", "", err
+	}
+	existing := map[string]keycloak.OIDCClient{}
+	for _, c := range list {
+		existing[c.ClientID] = c
+	}
+	for _, d := range desiredClients(s) {
+		want := d.client
+		got, found := existing[want.ClientID]
+		created := false
+		switch {
+		case !found:
+			id, err := admin.CreateClient(ctx, realm, want)
+			if err != nil {
+				return "", "", err
+			}
+			got, created = want, true
+			got.ID, got.ProtocolMappers = id, nil
+		case !got.Managed():
+			return lasuitev1alpha1.ReasonRealmConflict, fmt.Sprintf("client %s of realm %s was not created by the "+
+				"operator, which never adopts a client: remove it in the Keycloak console", want.ClientID, realm), nil
+		case deep && len(identity.ClientDrift(got, want)) > 0:
+			want.ID = got.ID
+			if err := admin.UpdateClient(ctx, realm, want); err != nil {
+				return "", "", err
+			}
+		}
+		if d.mapper != nil && !slices.ContainsFunc(got.ProtocolMappers, func(m keycloak.ProtocolMapper) bool {
+			return m.Name == d.mapper.Name
+		}) {
+			if err := admin.AddClientMapper(ctx, realm, got.ID, *d.mapper); err != nil {
+				return "", "", err
+			}
+		}
+		if d.serviceAccount && (created || deep) {
+			user, err := admin.ServiceAccountUserID(ctx, realm, got.ID)
+			if err != nil {
+				return "", "", err
+			}
+			if err := admin.AddClientRoles(ctx, realm, user, identity.RealmManagementClient, identity.IdentitySyncRoles...); err != nil {
+				return "", "", err
+			}
+			if err := admin.AddDefaultClientScope(ctx, realm, got.ID, keycloak.AdminScope); err != nil {
+				return "", "", err
+			}
+		}
+		if err := r.writeClientSecret(ctx, admin, s, sp, realm, d, got.ID, created || deep); err != nil {
+			return "", "", err
+		}
+	}
+	return "", "", nil
+}
+
+// writeClientSecret writes the connection Secret of a client, with its secret read from
+// Keycloak, when refresh is set or the Secret is missing.
+func (r *SuiteReconciler) writeClientSecret(ctx context.Context, admin keycloak.Admin, s *lasuitev1alpha1.Suite,
+	sp *lasuitev1alpha1.SuitePlatform, realm string, d desiredClient, id string, refresh bool) error {
+	name := identity.OIDCSecret(s, sp, d.app, realm, "", "").Name
+	if d.serviceAccount {
+		name = identity.IdentitySyncSecret(s, sp, realm, "").Name
+	}
+	if !refresh {
+		err := r.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: name}, &corev1.Secret{})
+		if !apierrors.IsNotFound(err) {
+			return err
+		}
+	}
+	secret, err := admin.ClientSecret(ctx, realm, id)
+	if err != nil {
+		return err
+	}
+	obj := identity.OIDCSecret(s, sp, d.app, realm, d.client.ClientID, secret)
+	if d.serviceAccount {
+		obj = identity.IdentitySyncSecret(s, sp, realm, secret)
+	}
+	return r.applyOwned(ctx, s, obj)
 }
 
 // mergedAttributes keeps the attributes that Keycloak and others set on a realm, with the

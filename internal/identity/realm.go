@@ -16,6 +16,9 @@ import (
 // realm-template.yaml.tpl) and the reference read back from the lab realms
 // (docs/analysis/openshift-readiness/keycloak-realm-reference.md).
 
+// trueValue is "true" in the string maps of Keycloak.
+const trueValue = "true"
+
 // RealmName is the realm of a Suite: spec.identity.realm, or <namespace>-<name>.
 func RealmName(s *lasuitev1alpha1.Suite) string {
 	if s.Spec.Identity.Realm != "" {
@@ -41,7 +44,7 @@ func DesiredRealm(name string) keycloak.Realm {
 		Name: name, DisplayName: name, Enabled: true, SSLRequired: "external",
 		LoginWithEmailAllowed: true, AccessTokenLifespan: 300,
 		SSOSessionIdleTimeout: 28800, SSOSessionMaxLifespan: 43200,
-		Attributes: map[string]string{keycloak.ManagedAttribute: "true"},
+		Attributes: map[string]string{keycloak.ManagedAttribute: trueValue},
 	}
 }
 

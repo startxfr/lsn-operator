@@ -82,6 +82,9 @@ func (f *Fake) CreateRealm(_ context.Context, r Realm) error {
 		return &Error{Op: op, Status: http.StatusConflict, Message: "Conflict detected. See logs for details"}
 	}
 	nr := newFakeRealm()
+	for _, scope := range []string{"acr", "basic", "email", "profile", "roles", "web-origins", AdminScope} {
+		nr.scopes[scope] = true
+	}
 	r.Attributes = maps.Clone(r.Attributes)
 	nr.settings = r
 	nr.profile = []byte(`{"attributes":[{"name":"username"},{"name":"email"},{"name":"firstName"},{"name":"lastName"}]}`)

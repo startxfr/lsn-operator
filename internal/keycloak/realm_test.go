@@ -256,3 +256,31 @@ func TestFakeRealm(t *testing.T) {
 		t.Error("RemoveRealm")
 	}
 }
+
+func TestClientCalls(t *testing.T) {
+	ctx := context.Background()
+	rec, a := startRecorder(t)
+	rec.answers["GET /admin/realms/acme/clients"] = `[{"id":"u1","clientId":"docs","name":"Docs","rootUrl":"https://docs.example.com",` +
+		`"webOrigins":["https://docs.example.com"],"attributes":{"lasuite.startx.fr/managed":"true"},` +
+		`"protocolMappers":[{"name":"siret","protocol":"openid-connect","protocolMapper":"oidc-usermodel-attribute-mapper","config":{"claim.name":"siret"}}]},` +
+		`{"id":"u2","clientId":"realm-management"}]`
+	list, err := a.ListClients(ctx, "acme")
+	if err != nil || len(list) != 2 || !list[0].Managed() || list[0].RootURL != "https://docs.example.com" ||
+		len(list[0].ProtocolMappers) != 1 || list[0].ProtocolMappers[0].Config["claim.name"] != "siret" {
+		t.Fatalf("ListClients: %+v, %v", list, err)
+	}
+	if err := a.AddClientMapper(ctx, "acme", "u1", ProtocolMapper{Name: "siret", Protocol: "openid-connect",
+		Mapper: "oidc-usermodel-attribute-mapper", Config: map[string]string{"user.attribute": "siret"}}); err != nil {
+		t.Fatal(err)
+	}
+	if b := rec.bodies["POST /admin/realms/acme/clients/u1/protocol-mappers/models"]; !strings.Contains(b, `"protocolMapper":"oidc-usermodel-attribute-mapper"`) {
+		t.Errorf("mapper body %q", b)
+	}
+	rec.answers["GET /admin/realms/acme/clients/u2/roles/view-users"] = `{"id":"r1","name":"view-users"}`
+	if err := a.AddClientRoles(ctx, "acme", "user-1", "realm-management", "view-users"); err != nil {
+		t.Fatal(err)
+	}
+	if b := rec.bodies["POST /admin/realms/acme/users/user-1/role-mappings/clients/u2"]; !strings.Contains(b, `"name":"view-users"`) {
+		t.Errorf("role body %q; requests %v", b, rec.requests)
+	}
+}

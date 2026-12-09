@@ -12,6 +12,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 )
 
@@ -41,11 +42,14 @@ type fakeRealm struct {
 	settings      Realm
 	profile       []byte
 	flows         *fakeFlows
+	// clientRoles records the client roles granted, by user, as "<clientId>/<role>".
+	clientRoles map[string][]string
 }
 
 func newFakeRealm() *fakeRealm {
 	return &fakeRealm{clients: map[string]*OIDCClient{}, roles: map[string]bool{}, scopes: map[string]bool{},
-		userRoles: map[string][]string{}, defaultScopes: map[string][]string{}, users: map[string]string{}}
+		userRoles: map[string][]string{}, defaultScopes: map[string][]string{}, users: map[string]string{},
+		clientRoles: map[string][]string{}}
 }
 
 // NewFake returns a Fake with the master realm, its create-realm role and its
@@ -258,6 +262,80 @@ func (f *Fake) AddDefaultClientScope(_ context.Context, realm, id, scope string)
 		r.defaultScopes[id] = append(r.defaultScopes[id], scope)
 	}
 	return nil
+}
+
+func (f *Fake) ListClients(_ context.Context, realm string) ([]OIDCClient, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r, err := f.realm("list the clients of realm "+realm, realm)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]OIDCClient, 0, len(r.clients))
+	for _, c := range r.clients {
+		x := *c
+		x.Secret = ""
+		x.Attributes = maps.Clone(c.Attributes)
+		x.ProtocolMappers = slices.Clone(c.ProtocolMappers)
+		out = append(out, x)
+	}
+	slices.SortFunc(out, func(a, b OIDCClient) int { return strings.Compare(a.ClientID, b.ClientID) })
+	return out, nil
+}
+
+func (f *Fake) AddClientMapper(_ context.Context, realm, id string, m ProtocolMapper) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	op := "add mapper " + m.Name + " to client " + id + " in realm " + realm
+	r, err := f.realm(op, realm)
+	if err != nil {
+		return err
+	}
+	c, ok := r.clients[id]
+	if !ok {
+		return &Error{Op: op, Status: http.StatusNotFound, Message: clientNotFound}
+	}
+	for _, x := range c.ProtocolMappers {
+		if x.Name == m.Name {
+			return &Error{Op: op, Status: http.StatusConflict, Message: "Protocol mapper exists with same name"}
+		}
+	}
+	m.Config = maps.Clone(m.Config)
+	c.ProtocolMappers = append(c.ProtocolMappers, m)
+	return nil
+}
+
+func (f *Fake) AddClientRoles(_ context.Context, realm, userID, rolesClientID string, roles ...string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r, err := f.realm("grant "+rolesClientID+" roles to user "+userID+" in realm "+realm, realm)
+	if err != nil {
+		return err
+	}
+	for _, role := range roles {
+		if x := rolesClientID + "/" + role; !slices.Contains(r.clientRoles[userID], x) {
+			r.clientRoles[userID] = append(r.clientRoles[userID], x)
+		}
+	}
+	return nil
+}
+
+// ClientRoles returns the client roles granted to a user, as "<clientId>/<role>".
+func (f *Fake) ClientRoles(realm, userID string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.realms[realm].clientRoles[userID])
+}
+
+// RemoveClient deletes a client, as an admin in the console would.
+func (f *Fake) RemoveClient(realm, clientID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for id, c := range f.realms[realm].clients {
+		if c.ClientID == clientID {
+			delete(f.realms[realm].clients, id)
+		}
+	}
 }
 
 // clientNotFound is what Keycloak answers for a client id it does not know.
