@@ -161,7 +161,7 @@ var _ = Describe("SuitePlatform controller", func() {
 		owner, _, _ := unstructured.NestedString(db.Object, "spec", "bootstrap", "initdb", "owner")
 		Expect(owner).To(Equal("keycloak"))
 		kc := &unstructured.Unstructured{}
-		kc.SetAPIVersion("k8s.keycloak.org/v2alpha1")
+		kc.SetAPIVersion("k8s.keycloak.org/v2beta1")
 		kc.SetKind("Keycloak")
 		kcKey := client.ObjectKey{Namespace: ns, Name: "ctl-sp-kc-keycloak"}
 		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, kcKey, kc))).To(BeTrue(), "no Keycloak before its database")

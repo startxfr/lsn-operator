@@ -23,7 +23,7 @@ import (
 
 // KeycloakAPIVersion is the API of the Keycloak resource, served by the Red Hat build of
 // Keycloak operator and by the community operator.
-const KeycloakAPIVersion = "k8s.keycloak.org/v2alpha1"
+const KeycloakAPIVersion = "k8s.keycloak.org/v2beta1"
 
 // Keys of the unstructured objects that recur.
 const (

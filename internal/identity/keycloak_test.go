@@ -43,7 +43,7 @@ func field(t *testing.T, u *unstructured.Unstructured, path ...string) any {
 func TestKeycloak(t *testing.T) {
 	u := Keycloak(platform(), ManagedConnection(platform()))
 	if u.GetName() != "dev-keycloak" || u.GetNamespace() != "lasuite-dev" || u.GetKind() != "Keycloak" ||
-		u.GetAPIVersion() != "k8s.keycloak.org/v2alpha1" {
+		u.GetAPIVersion() != "k8s.keycloak.org/v2beta1" {
 		t.Fatalf("object %s %s/%s", u.GetAPIVersion(), u.GetNamespace(), u.GetName())
 	}
 	for path, want := range map[string]any{

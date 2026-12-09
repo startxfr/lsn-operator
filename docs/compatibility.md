@@ -42,5 +42,9 @@ listed here; each suite release pins the charts of its apps by digest
   `26.6.4` on kind (CI e2e, manifests checked by SHA-256, images pinned by digest), the
   Keycloak minor of the Red Hat build of Keycloak `26.6.9` (`rhbk-operator.v26.6.9-opr.2`,
   channel `stable-v26.6`) of the lab.
+  From `v0.5.1` the operator writes the `Keycloak` resource as `k8s.keycloak.org/v2beta1`,
+  the storage version of both operators `26.6`, which still serve the deprecated
+  `v2alpha1` with the same schema; an operator that does not serve `v2beta1` is reported
+  as missing.
 
 Update this file in the release-prep commit of each release.

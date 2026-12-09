@@ -27,7 +27,7 @@ import (
 // and the community Keycloak operator serve the same API.
 var keycloakAPI = providerAPI{
 	name:         "a Keycloak operator (Red Hat build of Keycloak or the community operator)",
-	groupVersion: "k8s.keycloak.org/v2alpha1", resources: []string{"keycloaks"},
+	groupVersion: "k8s.keycloak.org/v2beta1", resources: []string{"keycloaks"},
 }
 
 // keycloakCRD is the CustomResourceDefinition that a Keycloak operator owns.

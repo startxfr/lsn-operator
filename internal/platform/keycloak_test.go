@@ -70,7 +70,7 @@ func noCopiedCSVs() client.Object {
 
 func TestKeycloakMissing(t *testing.T) {
 	const ns = "lasuite-dev"
-	keycloak := &metav1.APIResourceList{GroupVersion: "k8s.keycloak.org/v2alpha1",
+	keycloak := &metav1.APIResourceList{GroupVersion: "k8s.keycloak.org/v2beta1",
 		APIResources: []metav1.APIResource{{Name: "keycloaks"}, {Name: "keycloakrealmimports"}}}
 	olmAPI := &metav1.APIResourceList{GroupVersion: "operators.coreos.com/v1alpha1",
 		APIResources: []metav1.APIResource{{Name: "clusterserviceversions"}, {Name: "subscriptions"}}}
@@ -85,7 +85,7 @@ func TestKeycloakMissing(t *testing.T) {
 		wantRetry time.Duration
 	}{
 		{name: "no Keycloak API", want: "identity: a Keycloak operator (Red Hat build of Keycloak or the community " +
-			"operator) is not installed (API k8s.keycloak.org/v2alpha1 is not served)"},
+			"operator) is not installed (API k8s.keycloak.org/v2beta1 is not served)"},
 		{name: "Kubernetes: the API is enough", apis: []*metav1.APIResourceList{keycloak}, olm: true},
 		{name: "CSV succeeded in the namespace", apis: []*metav1.APIResourceList{keycloak, olmAPI}, olm: true,
 			objects: []client.Object{keycloakCSV(ns, "Succeeded")}},

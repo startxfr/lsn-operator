@@ -12,10 +12,21 @@ spec:
     plural: keycloaks
     singular: keycloak
   scope: Namespaced
+  # As the Keycloak operators 26.6: v2beta1 stored, v2alpha1 still served, deprecated.
   versions:
-    - name: v2alpha1
+    - name: v2beta1
       served: true
       storage: true
+      subresources:
+        status: {}
+      schema:
+        openAPIV3Schema:
+          type: object
+          x-kubernetes-preserve-unknown-fields: true
+    - name: v2alpha1
+      served: true
+      storage: false
+      deprecated: true
       subresources:
         status: {}
       schema:

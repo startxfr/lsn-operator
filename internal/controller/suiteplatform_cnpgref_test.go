@@ -130,7 +130,7 @@ var _ = Describe("Keycloak database in an existing CloudNativePG cluster", func(
 		expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionFalse,
 			lasuitev1alpha1.ReasonComponentNotReady)
 		kc := &unstructured.Unstructured{}
-		kc.SetAPIVersion("k8s.keycloak.org/v2alpha1")
+		kc.SetAPIVersion("k8s.keycloak.org/v2beta1")
 		kc.SetKind("Keycloak")
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: "lasuite-ref-op", Name: "ref-op-keycloak"}, kc)).To(Succeed())
 		url, _, _ := unstructured.NestedString(kc.Object, "spec", "db", "url")

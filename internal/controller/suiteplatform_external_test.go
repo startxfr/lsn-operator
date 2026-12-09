@@ -21,6 +21,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/apply"
+	"github.com/startxfr/lsn-operator/internal/identity"
 	"github.com/startxfr/lsn-operator/internal/infra"
 	"github.com/startxfr/lsn-operator/internal/platform"
 )
@@ -61,7 +63,7 @@ var _ = Describe("Keycloak database on an external PostgreSQL", func() {
 		}
 		keycloak := func() *unstructured.Unstructured {
 			kc := &unstructured.Unstructured{}
-			kc.SetAPIVersion("k8s.keycloak.org/v2alpha1")
+			kc.SetAPIVersion("k8s.keycloak.org/v2beta1")
 			kc.SetKind("Keycloak")
 			if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: "ext-pg-keycloak"}, kc); err != nil {
 				Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
@@ -140,5 +142,25 @@ var _ = Describe("Keycloak database on an external PostgreSQL", func() {
 		_, found, _ := unstructured.NestedFieldNoCopy(kc.Object, "spec", "truststores")
 		Expect(found).To(BeFalse())
 		Expect(targets[len(targets)-1].TLS).To(Equal(infra.DatabaseTLS{Mode: "require"}))
+
+		By("taking over a Keycloak resource that v0.5.0 applied as v2alpha1")
+		spec, _, _ := unstructured.NestedMap(keycloak().Object, "spec")
+		old := &unstructured.Unstructured{Object: map[string]any{"spec": spec}}
+		old.SetAPIVersion("k8s.keycloak.org/v2alpha1")
+		old.SetKind("Keycloak")
+		old.SetNamespace(ns)
+		old.SetName("ext-pg-keycloak")
+		Expect(unstructured.SetNestedStringSlice(old.Object, []string{"preview"}, "spec", "features", "enabled")).To(Succeed())
+		Expect(k8sClient.Apply(ctx, client.ApplyConfigurationFromUnstructured(old), client.FieldOwner(apply.FieldOwner),
+			client.ForceOwnership)).To(Succeed())
+		_, found, _ = unstructured.NestedFieldNoCopy(keycloak().Object, "spec", "features")
+		Expect(found).To(BeTrue())
+		identityReady(lasuitev1alpha1.ReasonComponentNotReady)
+		kc = keycloak()
+		Expect(kc.GetAPIVersion()).To(Equal(identity.KeycloakAPIVersion))
+		_, found, _ = unstructured.NestedFieldNoCopy(kc.Object, "spec", "features")
+		Expect(found).To(BeFalse(), "a field that the operator no longer applies is removed, across the versions")
+		url, _, _ = unstructured.NestedString(kc.Object, "spec", "db", "url")
+		Expect(url).To(Equal("jdbc:postgresql://pg.example.com:5432/keycloak?sslmode=require"))
 	})
 })
