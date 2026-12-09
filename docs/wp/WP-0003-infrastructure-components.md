@@ -168,6 +168,15 @@ external, as connection Secrets. Missing providers are reported in the status.
     `v0.4.0` (InstallPlan `install-fhvr2`) in about 3 min, the rc.1 CSV removed, the new
     operator without restart or error. `SuitePlatform` `dev`, the `Suite`s `docs`,
     `drive` and `messages` and Docs stayed `Available`; `docs-dev` answers 200.
+  - `v0.4.1`, a patch (2026-12-09): the provider detection fix, Go 1.26.12 and
+    OpenTelemetry v1.47.0 for the reachable vulnerabilities, and the govulncheck CI check
+    (tag on `78cdafc`, Release run 48303422584). Images, signed as `v0.4.0`:
+    `lsn-operator@sha256:fb8348057982a8d305996c3ee8760c35011cd81e2e007713cc5270176b2b66a2`,
+    `lsn-operator-bundle@sha256:3caf0cb0c29caf8975b5104b59d5099e7de297d43c8deca4b3e4e1ca48c7851e`,
+    `lsn-operator-catalog@sha256:e98d3d4399f2ffbaca02200a5d57aa962013f1c0c0c7dd0e7c3d6e8a40190159`.
+    OLM upgraded `v0.4.0` to `v0.4.1` on the SNO (InstallPlan `install-gbkjd`) in about
+    80 s, the operator without restart or error; `SuitePlatform` `dev`, the three `Suite`s
+    and Docs stayed `Available`; `docs-dev` answers 200.
 
 Tasks of the WP:
 
