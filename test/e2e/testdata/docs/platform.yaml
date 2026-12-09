@@ -1,0 +1,23 @@
+# The SuitePlatform of the Docs e2e test: CloudNativePG and the built-in Valkey, small
+# for kind. Object storage is the external test S3, set on the Suite.
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: SuitePlatform
+metadata:
+  name: e2e-docs
+spec:
+  namespace: lsn-e2e-docs-platform
+  identity:
+    keycloak:
+      managed: true
+      hostname: auth.e2e.test
+      instances: 1
+  components:
+    - kind: postgresql
+      managed: true
+      provider: cnpg
+      instances: 1
+      storage: {size: 1Gi}
+    - kind: valkey
+      managed: true
+      provider: builtin
+      storage: {size: 256Mi}

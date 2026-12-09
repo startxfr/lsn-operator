@@ -1,5 +1,6 @@
-# The Docs resource of the e2e test: the published suite release, the hand-written
-# connection Secrets of the test, and one replica of each component for kind.
+# The Docs resource of the e2e test: the published suite release, the connection Secrets
+# that the Suite "e2e" writes (the OIDC one by hand), and one replica of each component
+# for kind. From v0.7 the Suite creates this resource itself.
 apiVersion: lasuite.startx.fr/v1alpha1
 kind: Docs
 metadata:
@@ -9,10 +10,11 @@ spec:
   hostname: docs.e2e.test
   openshift: false
   connections:
-    database: {name: docs-database}
-    cache: {name: docs-cache}
-    durableCache: {name: docs-durable-cache}
-    objectStorage: {name: docs-object-storage}
+    database: {name: e2e-docs-database}
+    collaborationDatabase: {name: e2e-docs-collaboration-database}
+    cache: {name: e2e-docs-cache}
+    durableCache: {name: e2e-docs-durable-cache}
+    objectStorage: {name: e2e-docs-object-storage}
     oidc: {name: docs-oidc}
   values:
     backend: {replicas: 1}

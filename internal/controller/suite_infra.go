@@ -269,8 +269,10 @@ func (r *SuiteReconciler) reconcileValkey(ctx context.Context, s *lasuitev1alpha
 			}
 			passwords[instance] = pw
 		}
+		// The default user is named: some clients, such as valkey-cli, read an empty user
+		// name in redis://:password@ as a user called "".
 		urls = func(instance string, db int) string {
-			return infra.ValkeyURL(infra.ValkeyHost(s.Namespace, s.Name, instance), infra.ValkeyPort, "",
+			return infra.ValkeyURL(infra.ValkeyHost(s.Namespace, s.Name, instance), infra.ValkeyPort, "default",
 				passwords[instance], db)
 		}
 	} else {
@@ -492,9 +494,15 @@ func appHostname(s *lasuitev1alpha1.Suite, app string) string {
 }
 
 // secretKey returns a key of a Secret, or nothing when the Secret or the key does not exist.
+// It reads the API server, not the cache: a generated password must never be generated
+// again because the cache has not seen its Secret yet.
 func (r *SuiteReconciler) secretKey(ctx context.Context, namespace, name, key string) ([]byte, error) {
+	var reader client.Reader = r.Client
+	if r.APIReader != nil {
+		reader = r.APIReader
+	}
 	secret := &corev1.Secret{}
-	err := r.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, secret)
+	err := reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, secret)
 	switch {
 	case apierrors.IsNotFound(err):
 		return nil, nil

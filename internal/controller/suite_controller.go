@@ -31,7 +31,9 @@ import (
 // SuiteReconciler reconciles a Suite object.
 type SuiteReconciler struct {
 	client.Client
-	Scheme *runtime.Scheme
+	// APIReader reads the generated passwords without the cache; the client when nil.
+	APIReader client.Reader
+	Scheme    *runtime.Scheme
 	// Providers checks the providers of the managed components of the Suite.
 	Providers platform.ProviderChecker
 	// PostgreSQLLogin checks an external database; infra.PostgreSQLLogin when nil.

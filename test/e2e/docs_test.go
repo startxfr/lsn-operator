@@ -7,7 +7,12 @@ SPDX-License-Identifier: MIT
 package e2e
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"io"
+	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -16,18 +21,53 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-// docsNamespace holds the Docs resource of the e2e test and its test backends.
+// docsNamespace holds the Suite, the Docs resource and the test backends of the e2e test.
 const docsNamespace = "lsn-e2e-docs"
 
-// Docs deployed by the operator from the published suite release, with hand-written
-// connection Secrets to test backends (ADR-0013, WP-0002 step 6), then checked as the
-// reference install is (lsn-startx-context WP-0004): sign-in through Keycloak, media proxy
-// with and without a session, collaboration WebSocket through the in-cluster door.
-var _ = Describe("Docs on kind", Ordered, func() {
+// CloudNativePG of the e2e test: the release the SNO lab runs, its manifest checked by
+// digest, and the operator image pinned by digest in it.
+const (
+	cnpgManifestURL    = "https://github.com/cloudnative-pg/cloudnative-pg/releases/download/v1.30.2/cnpg-1.30.2.yaml"
+	cnpgManifestSHA256 = "ea4cc355b394e10661d30c6b409cefb19029dd973bccb76b1ed8c789985bc68c"
+	cnpgImage          = "ghcr.io/cloudnative-pg/cloudnative-pg:1.30.2"
+	cnpgImageDigest    = "sha256:f96f6be3d81ec93819b443c665c575c609342fca840df90d4d87dae314a5b913"
+)
+
+// cnpgManifest downloads the CloudNativePG manifest, checks it, pins the operator image
+// by digest and returns the path of the result.
+func cnpgManifest() string {
+	GinkgoHelper()
+	resp, err := http.Get(cnpgManifestURL) //nolint:noctx // a test download
+	Expect(err).NotTo(HaveOccurred())
+	defer func() { _ = resp.Body.Close() }()
+	Expect(resp.StatusCode).To(Equal(http.StatusOK))
+	data, err := io.ReadAll(resp.Body)
+	Expect(err).NotTo(HaveOccurred())
+	sum := sha256.Sum256(data)
+	Expect(hex.EncodeToString(sum[:])).To(Equal(cnpgManifestSHA256), "the CloudNativePG manifest changed")
+	pinned := strings.ReplaceAll(string(data), cnpgImage+"\n", cnpgImage+"@"+cnpgImageDigest+"\n")
+	Expect(strings.Count(pinned, cnpgImageDigest)).To(Equal(2), "the operator image and OPERATOR_IMAGE_NAME")
+	// Kept until AfterAll uninstalls CloudNativePG with it.
+	dir, err := os.MkdirTemp("", "lsn-e2e-cnpg-")
+	Expect(err).NotTo(HaveOccurred())
+	path := filepath.Join(dir, "cnpg.yaml")
+	Expect(os.WriteFile(path, []byte(pinned), 0o600)).To(Succeed())
+	return path
+}
+
+// A Suite on kind provides Docs with its infrastructure (ADR-0015, WP-0003 step 8):
+// PostgreSQL from CloudNativePG, verified with verify-full, the built-in Valkey and the
+// external test S3. Docs is then deployed from the suite release on the connection
+// Secrets that the Suite writes, and checked as the reference install is
+// (lsn-startx-context WP-0004): sign-in through Keycloak, media proxy with and without a
+// session, collaboration WebSocket through the in-cluster door.
+var _ = Describe("A Suite with Docs on kind", Ordered, func() {
 	const interval = 5 * time.Second
 	testdata, _ := filepath.Abs(filepath.Join("testdata", "docs"))
-	docs := []string{"docs", "docs", "-n", docsNamespace}
 	ns := func(args ...string) []string { return append(args, "-n", docsNamespace) }
+	suite := ns("suite", "e2e")
+	docs := ns("docs", "docs")
+	var cnpg string
 
 	BeforeAll(func() {
 		_, err := kubectl("create", "namespace", docsNamespace)
@@ -37,8 +77,10 @@ var _ = Describe("Docs on kind", Ordered, func() {
 	AfterEach(func() {
 		if CurrentSpecReport().Failed() {
 			dumpOperatorLogs()
-			out, _ := kubectl(ns("get", "docs,pods,jobs", "-o", "wide")...)
+			out, _ := kubectl(ns("get", "suite,docs,clusters.postgresql.cnpg.io,statefulsets,pods,jobs", "-o", "wide")...)
 			_, _ = fmt.Fprintf(GinkgoWriter, "docs namespace:\n%s\n", out)
+			out, _ = kubectl(ns("get", "suite", "e2e", "-o", "yaml")...)
+			_, _ = fmt.Fprintf(GinkgoWriter, "Suite:\n%s\n", out)
 			out, _ = kubectl(ns("get", "docs", "docs", "-o", "yaml")...)
 			_, _ = fmt.Fprintf(GinkgoWriter, "Docs:\n%s\n", out)
 		}
@@ -46,13 +88,29 @@ var _ = Describe("Docs on kind", Ordered, func() {
 
 	AfterAll(func() {
 		_, _ = kubectl(ns("delete", "docs", "docs", "--ignore-not-found", "--timeout=2m")...)
-		_, _ = kubectl("delete", "namespace", docsNamespace, "--ignore-not-found", "--timeout=5m")
+		_, _ = kubectl(ns("delete", "suite", "e2e", "--ignore-not-found", "--timeout=3m")...)
+		_, _ = kubectl("delete", "suiteplatform", "e2e-docs", "--ignore-not-found", "--timeout=2m")
+		_, _ = kubectl("delete", "namespace", docsNamespace, "lsn-e2e-docs-platform", "--ignore-not-found", "--timeout=5m")
+		// The other e2e tests apply samples with a managed PostgreSQL: without CloudNativePG
+		// they only report it missing.
+		if cnpg != "" {
+			_, _ = kubectl("delete", "-f", cnpg, "--ignore-not-found", "--timeout=5m")
+			_ = os.RemoveAll(filepath.Dir(cnpg))
+		}
 	})
 
-	It("starts the test backends", func() {
+	It("installs CloudNativePG", func() {
+		cnpg = cnpgManifest()
+		_, err := kubectl("apply", "--server-side", "-f", cnpg)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = kubectl("rollout", "status", "deployment/cnpg-controller-manager", "-n", "cnpg-system", "--timeout=5m")
+		Expect(err).NotTo(HaveOccurred())
+	})
+
+	It("starts the test S3 and Keycloak", func() {
 		_, err := kubectl(ns("apply", "-f", filepath.Join(testdata, "backends.yaml"))...)
 		Expect(err).NotTo(HaveOccurred())
-		for _, d := range []string{"postgres", "valkey", "s3", "keycloak"} {
+		for _, d := range []string{"s3", "keycloak"} {
 			_, err = kubectl(ns("rollout", "status", "deployment/"+d, "--timeout=10m")...)
 			Expect(err).NotTo(HaveOccurred(), d)
 		}
@@ -60,17 +118,12 @@ var _ = Describe("Docs on kind", Ordered, func() {
 		Expect(err).NotTo(HaveOccurred())
 	})
 
-	It("writes the connection Secrets by hand", func() {
-		secrets := map[string][]string{
-			"docs-database":      {"host=postgres", "port=5432", "dbname=docs", "username=docs", "password=docs-e2e"},
-			"docs-cache":         {"url=redis://valkey:6379/1"},
-			"docs-durable-cache": {"url=redis://valkey:6379/2"},
-			"docs-object-storage": {"endpoint=http://s3." + docsNamespace + ".svc.cluster.local:9000",
-				"bucket=docs-media", "AWS_ACCESS_KEY_ID=docs", "AWS_SECRET_ACCESS_KEY=docs-e2e-password"},
+	It("provides PostgreSQL, Valkey and the S3 connection from the Suite", func() {
+		for name, data := range map[string][]string{
+			"e2e-s3": {"AWS_ACCESS_KEY_ID=docs", "AWS_SECRET_ACCESS_KEY=docs-e2e-password"},
 			"docs-oidc": {"issuer=http://keycloak." + docsNamespace + ".svc.cluster.local:8080/realms/docs",
 				"clientId=docs", "clientSecret=docs-e2e-client-secret"},
-		}
-		for name, data := range secrets {
+		} {
 			args := ns("create", "secret", "generic", name)
 			for _, kv := range data {
 				args = append(args, "--from-literal="+kv)
@@ -78,9 +131,30 @@ var _ = Describe("Docs on kind", Ordered, func() {
 			_, err := kubectl(args...)
 			Expect(err).NotTo(HaveOccurred(), name)
 		}
+		_, err := kubectl("apply", "-f", filepath.Join(testdata, "platform.yaml"))
+		Expect(err).NotTo(HaveOccurred())
+		_, err = kubectl(ns("apply", "-f", filepath.Join(testdata, "suite.yaml"))...)
+		Expect(err).NotTo(HaveOccurred())
+
+		Eventually(condition("ProviderAvailable", suite...)).WithTimeout(2 * time.Minute).WithPolling(interval).
+			Should(Equal("True/Reconciled"))
+		Eventually(condition("InfrastructureReady", suite...)).WithTimeout(15 * time.Minute).WithPolling(10 * time.Second).
+			Should(Equal("True/Reconciled"))
+		Eventually(condition("Available", suite...)).WithTimeout(time.Minute).WithPolling(interval).
+			Should(Equal("True/Reconciled"))
+
+		By("verifying the server against the CA of the cluster")
+		// base64 of verify-full
+		Expect(jsonpath("{.data.sslmode}", ns("secret", "e2e-docs-database")...)()).To(Equal("dmVyaWZ5LWZ1bGw="),
+			"the database Secret asks for verify-full")
+		for _, name := range []string{"e2e-docs-cache", "e2e-docs-durable-cache", "e2e-docs-object-storage",
+			"e2e-docs-collaboration-database"} {
+			_, err := kubectl(ns("get", "secret", name)...)
+			Expect(err).NotTo(HaveOccurred(), name)
+		}
 	})
 
-	It("deploys Docs from the suite release until it is Available", func() {
+	It("deploys Docs from the suite release on the Secrets of the Suite until it is Available", func() {
 		_, err := kubectl(ns("apply", "-f", filepath.Join(testdata, "docs.yaml"))...)
 		Expect(err).NotTo(HaveOccurred())
 		Eventually(condition("ReleaseResolved", docs...)).WithTimeout(5 * time.Minute).WithPolling(interval).
@@ -93,6 +167,8 @@ var _ = Describe("Docs on kind", Ordered, func() {
 		inventory, err := jsonpath("{.status.inventory[*].name}", docs...)()
 		Expect(err).NotTo(HaveOccurred())
 		Expect(strings.Fields(inventory)).To(ContainElements("docs-backend", "docs-yhub", "docs-media-proxy"))
+		Expect(jsonpath(`{.spec.template.spec.containers[0].env[?(@.name=="PGSSLMODE")].value}`,
+			ns("deployment", "docs-backend")...)()).To(Equal("verify-full"))
 	})
 
 	It("reverts a manual edit of a Deployment", func() {
@@ -116,5 +192,19 @@ var _ = Describe("Docs on kind", Ordered, func() {
 		Expect(logs).To(ContainSubstring("OK media without a session (403)"))
 		Expect(logs).To(ContainSubstring("OK WebSocket (101)"))
 		Expect(logs).To(ContainSubstring("ALL CHECKS PASSED"))
+	})
+
+	It("connects Docs to PostgreSQL over TLS only", func() {
+		pod, err := kubectl(ns("get", "pod", "-l", "cnpg.io/cluster=e2e-postgresql,cnpg.io/instanceRole=primary",
+			"-o", "jsonpath={.items[0].metadata.name}")...)
+		Expect(err).NotTo(HaveOccurred())
+		// yhub keeps its connections open; the backend opens them per request.
+		query := "select count(*) filter (where not s.ssl), count(*) from pg_stat_ssl s " +
+			"join pg_stat_activity a using (pid) where a.usename = 'docs'"
+		Eventually(func() (string, error) {
+			out, err := kubectl(ns("exec", pod, "-c", "postgres", "--", "psql", "-tAc", query)...)
+			return strings.TrimSpace(out), err
+		}).WithTimeout(2*time.Minute).WithPolling(interval).Should(MatchRegexp(`^0\|[1-9][0-9]*$`),
+			"connections of docs without TLS | all connections of docs")
 	})
 })

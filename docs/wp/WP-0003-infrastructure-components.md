@@ -118,7 +118,24 @@ external, as connection Secrets. Missing providers are reported in the status.
       missing provider or a failed check). The e2e `Suite` of the reconcile tests has no
       app any more; the infrastructure is tested end to end in step 8.
 - [ ] `v0.4`, step 8: kind e2e: CNPG operator, a `Suite` with managed PostgreSQL and
-      Valkey and the test S3, a `Docs` on the written Secrets, the `v0.3` checks.
+      Valkey and the test S3, a `Docs` on the written Secrets, the `v0.3` checks. Written
+      on 2026-12-09 (`test/e2e/docs_test.go`): CloudNativePG 1.30.2 (the SNO version, its
+      manifest checked by SHA-256 and its image pinned by digest, uninstalled at the end
+      so that the sample Suites of the other e2e tests create no cluster), a
+      `SuitePlatform` and a `Suite` with `deletionPolicy: Delete`, Docs on the Secrets of
+      the Suite (OIDC by hand until `v0.5`), the `v0.3` checks, `PGSSLMODE=verify-full` on
+      the backend and no connection of the `docs` role without TLS in `pg_stat_ssl`.
+      Checked by hand the same day on a throwaway `lsn-operator-e2e` cluster with the
+      operator outside it (the S3 check needs cluster DNS, so S3 and Docs wait for the
+      CI run): cluster healthy and `docs` role and both databases applied in about 1.5
+      minutes; from a pod, `verify-full` login over TLS 1.3 to `docs` and `docs_yhub`, and
+      refused with a host name the certificate does not name; Valkey `PONG` with the URLs
+      of the Secrets, `noeviction` and append-only on the durable instance, `allkeys-lru`
+      on the cache, a wrong password refused; deleting the `Suite` removed the cluster, the
+      StatefulSets, the Secrets and both volumes. Two fixes came out of it: the URLs of the
+      built-in Valkey name the `default` user (`valkey-cli` reads `redis://:pw@` as a user
+      called ""), and generated passwords are read through the API reader, never the
+      cache. To tick once the E2E workflow is green.
 - [ ] `v0.4`, step 9: `v0.4.0-rc.1`; SNO gate in a namespace of its own with AWS buckets
       and an IAM user of their own (through lsn-main), OLM upgrade from `v0.3.0`; then
       `v0.4.0`.

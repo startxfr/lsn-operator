@@ -1,0 +1,23 @@
+# The Suite of the Docs e2e test: it provides PostgreSQL (CloudNativePG, verify-full) and
+# Valkey, checks the external test S3, and writes the connection Secrets of Docs. The OIDC
+# Secret is still written by hand until identity (v0.5).
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: Suite
+metadata:
+  name: e2e
+spec:
+  platformRef: {name: e2e-docs}
+  version: "2027.1.0-alpha.2"
+  domain: e2e.test
+  components:
+    - kind: objectStorage
+      managed: false
+      external:
+        endpoint: http://s3.lsn-e2e-docs.svc.cluster.local:9000
+        settings:
+          region: us-east-1
+          bucket.docs: docs-media
+        credentialsSecretRef: {name: e2e-s3}
+  apps:
+    docs: {enabled: true}
+  deletionPolicy: Delete

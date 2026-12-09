@@ -337,10 +337,10 @@ var _ = Describe("Suite infrastructure", func() {
 
 		for app, db := range map[string][2]string{"docs": {"1", "0"}, "drive": {"2", "2"}, "messages": {"3", "3"}} {
 			Expect(string(secret("inf-vk-" + app + "-cache").Data["url"])).To(Equal(
-				"redis://:"+cachePW+"@inf-vk-valkey-cache.default.svc:6379/"+db[0]), app)
+				"redis://default:"+cachePW+"@inf-vk-valkey-cache.default.svc:6379/"+db[0]), app)
 			// The Celery queues of every app are in the durable instance.
 			Expect(string(secret("inf-vk-" + app + "-durable-cache").Data["url"])).To(Equal(
-				"redis://:"+password+"@inf-vk-valkey-durable.default.svc:6379/"+db[1]), app)
+				"redis://default:"+password+"@inf-vk-valkey-durable.default.svc:6379/"+db[1]), app)
 		}
 
 		By("keeping the volume of an existing durable Valkey when its size changes")
