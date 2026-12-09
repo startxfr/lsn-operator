@@ -43,7 +43,8 @@ skip_tags = ""
 ignore_tags = "v[0-9]+\\.[0-9]+\\.[0-9]+-rc\\.[0-9]+"
 topo_order = false
 sort_commits = "oldest"
-# Merge commits and any other unconventional message are left out.
+# Merge commits, the tracking of the work packages (docs(wp)) and any other
+# unconventional message are left out.
 commit_parsers = [
   { message = "^Merge ", skip = true },
   { message = "^chore\\(release\\)", skip = true },
@@ -51,6 +52,7 @@ commit_parsers = [
   { message = "^fix", group = "<!-- 1 -->Bug fixes" },
   { message = "^perf", group = "<!-- 2 -->Performance" },
   { message = "^refactor", group = "<!-- 3 -->Refactoring" },
+  { message = "^docs\\(wp\\)", skip = true },
   { message = "^docs", group = "<!-- 4 -->Documentation" },
   { message = "^test", group = "<!-- 5 -->Tests" },
   { message = "^(build|ci)", group = "<!-- 6 -->Build and CI" },
