@@ -32,9 +32,11 @@ level I.
 
 - [ ] `v0.7`: map `Suite.spec.apps.*` and connection Secrets to each chart's values (Docs, Drive, Messages, file-scanner).
 - [ ] `v0.7`: Celery broker on the durable Valkey (ADR-0015 amendment): Drive's
-      `DJANGO_CELERY_BROKER_URL` from `durableCache`; for Messages, a chart option in the
-      `lsn-messages` fork to set `CELERY_BROKER_URL` apart from `redis.url` (today both
-      come from it), through lsn-main.
+      `DJANGO_CELERY_BROKER_URL` from `durableCache`; for Messages,
+      `celery.broker.existingSecret: <suite>-messages-durable-cache` (`urlKey` `url`), the
+      option added in the `lsn-messages` fork (95aa3a55, chart `0.1.0-startx.3`, relayed by
+      lsn-main on 2026-12-09). `redis.existingSecret` stays the cache and sessions; unset,
+      the broker falls back to the redis URL.
 - [ ] Cross-app wiring: `DRIVE_BASE_URL` for Messages, file-scanner endpoint and JWT keys for Docs and Drive.
 - [ ] Drive upload ACL: with ACLs disabled on the bucket (the AWS default), Drive needs
       `AWS_S3_UPLOAD_ACL=default`; its default `private` adds an `x-amz-acl` header to the
