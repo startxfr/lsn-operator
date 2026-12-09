@@ -73,6 +73,23 @@ spec:
                       description: ExternalComponent holds the non-secret settings
                         of a component provided by the customer.
                       properties:
+                        caSecretRef:
+                          description: |-
+                            Secret with the key ca.crt: the CA that signed the server certificate, in the same
+                            namespace as credentialsSecretRef. Required for postgresql unless sslMode is require
+                            or disable.
+                          properties:
+                            name:
+                              default: ""
+                              description: |-
+                                Name of the referent.
+                                This field is effectively required, but due to backwards compatibility is
+                                allowed to be empty. Instances of this type with an empty value here are
+                                almost certainly wrong.
+                                More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                              type: string
+                          type: object
+                          x-kubernetes-map-type: atomic
                         credentialsSecretRef:
                           description: Secret in the same namespace as the object
                             that refers to it, holding the credentials.
@@ -98,6 +115,17 @@ spec:
                           description: Settings that are not secret, such as region,
                             TLS mode or bucket names.
                           type: object
+                        sslMode:
+                          description: |-
+                            TLS of the connections to an external PostgreSQL, as a libpq sslmode. Default
+                            verify-full: the server certificate must be signed by the CA of caSecretRef and name
+                            the endpoint host. Only for postgresql.
+                          enum:
+                          - disable
+                          - require
+                          - verify-ca
+                          - verify-full
+                          type: string
                       required:
                       - credentialsSecretRef
                       - endpoint
@@ -226,6 +254,14 @@ spec:
                     rule: '!has(self.instances) || self.kind == ''postgresql'''
                   - message: storage and resources are not allowed for objectStorage
                     rule: self.kind != 'objectStorage' || (!has(self.storage) && !has(self.resources))
+                  - message: external.sslMode is only allowed for postgresql
+                    rule: '!has(self.external) || !has(self.external.sslMode) || self.kind
+                      == ''postgresql'''
+                  - message: an external postgresql needs external.caSecretRef, unless
+                      external.sslMode is require or disable
+                    rule: self.kind != 'postgresql' || !has(self.external) || has(self.external.caSecretRef)
+                      || (has(self.external.sslMode) && self.external.sslMode in ['require',
+                      'disable'])
                 type: array
                 x-kubernetes-list-map-keys:
                 - kind

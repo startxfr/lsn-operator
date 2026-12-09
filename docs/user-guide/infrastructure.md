@@ -58,7 +58,8 @@ running PostgreSQL 16. Each enabled app gets a login role named after it (`docs`
 collaboration server, owned by the `docs` role. The password of a role is generated once
 and kept in the app's database connection Secret, which CloudNativePG reads: change it
 there and CloudNativePG applies it. A database is kept when its `Database` object is
-deleted.
+deleted. The apps verify the server certificate (`verify-full`) against the CA that
+CloudNativePG creates for the cluster; only its certificate is copied, never its key.
 
 An external PostgreSQL holds one database per app, created by you:
 
@@ -69,6 +70,8 @@ spec:
       managed: false
       external:
         endpoint: postgres.example.com:5432   # the port defaults to 5432
+        sslMode: verify-full                  # default; or verify-ca, require, disable
+        caSecretRef: {name: acme-postgresql-ca}   # key ca.crt
         settings:
           database.docs: docs                  # defaults: the app name
           database.docs-collaboration: docs_yhub   # default: <docs database>_yhub
@@ -77,10 +80,18 @@ spec:
         credentialsSecretRef: {name: acme-postgresql}
 ```
 
-The Secret holds `username` and `password`; the apps use these credentials. The operator
-logs in to each database as the apps would (TLS when the server offers it) and copies
-the credentials into the connection Secrets. A failed login gives
-`InfrastructureReady=False`, reason `ComponentCheckFailed`, naming the database.
+The Secret holds `username` and `password`; the apps use these credentials. By default
+the server certificate must be signed by the CA of `caSecretRef` and name the endpoint
+host (`verify-full`); `caSecretRef` is required unless `sslMode` is `require` (encrypted,
+not verified) or `disable`. Both Secrets are in the `Suite` namespace, or in the platform
+namespace for a platform default.
+
+The operator logs in to each database as the apps would, with the same TLS, and copies
+the credentials, the sslmode and the CA into the connection Secrets. A failed login
+gives `InfrastructureReady=False`, reason `ComponentCheckFailed`, naming the database.
+
+> Limit: the Docs collaboration server has no `verify-ca` mode; with `verify-ca` it also
+> checks the host name, like `verify-full`. Prefer `verify-full`.
 
 ## External S3
 

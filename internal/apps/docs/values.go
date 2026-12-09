@@ -14,6 +14,9 @@ import (
 	"net/url"
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 )
 
@@ -35,7 +38,27 @@ const (
 	KeyIntIssuer  = "internalIssuer"
 	KeyClientID   = "clientId"
 	KeyClientSecr = "clientSecret"
+	// KeySSLMode and KeyCACert are the optional TLS keys of a database Secret.
+	KeySSLMode = "sslmode"
+	KeyCACert  = "ca.crt"
 )
+
+// databaseCADir is where the CA of a database is mounted in the containers.
+const databaseCADir = "/etc/lasuite/postgresql"
+
+// Keys of the ConfigMap that holds the CAs of the databases. The CAs are copied from the
+// connection Secrets into a ConfigMap because some Jobs of the Docs chart mount only
+// ConfigMaps among their extra volumes; a CA certificate is public.
+const (
+	KeyDatabaseCA      = "database.crt"
+	KeyCollaborationCA = "collaboration.crt"
+	caConfigMapSuffix  = "-database-ca"
+)
+
+// CAConfigMapName is the ConfigMap of the database CAs of a Docs resource.
+func CAConfigMapName(docsName string) string {
+	return docsName + caConfigMapSuffix
+}
 
 // Keys of the Secret that the operator generates once for each Docs resource.
 const (
@@ -48,6 +71,8 @@ const (
 	enabled = "enabled"
 	// valueHost is the chart value key, not the database Secret key KeyHost.
 	valueHost = "host"
+	keyName   = "name"
+	keyKey    = "key"
 )
 
 // GeneratedSecretName is the Secret, in the Docs namespace, with the keys the operator
@@ -68,6 +93,13 @@ type OIDC struct {
 	InternalIssuer string
 }
 
+// DatabaseTLS holds the TLS keys read from a database connection Secret: its sslmode,
+// and its CA.
+type DatabaseTLS struct {
+	Mode string
+	CA   []byte
+}
+
 // Params is what the Docs values depend on.
 type Params struct {
 	// Name of the Docs resource, also the chart full name.
@@ -78,6 +110,10 @@ type Params struct {
 	Connections   lasuitev1alpha1.AppConnections
 	ObjectStorage ObjectStorage
 	OIDC          OIDC
+	// DatabaseTLS and CollaborationTLS come from the database Secret and from the Secret
+	// that yhub uses (collaborationDatabase, or database).
+	DatabaseTLS      DatabaseTLS
+	CollaborationTLS DatabaseTLS
 }
 
 // MissingConnections lists the connections that Docs needs and that the spec leaves out.
@@ -184,6 +220,26 @@ func Values(p Params) (map[string]any, error) {
 		"COLLABORATION_SERVER_ORIGIN": public,
 	}
 
+	// TLS to the database: libpq reads PGSSLMODE and PGSSLROOTCERT in the backend pods
+	// (backend, Celery workers and Jobs share these values), and yhub reads the sslmode
+	// in its URL and trusts NODE_EXTRA_CA_CERTS.
+	backend := map[string]any{envVars: backendEnv}
+	if m := p.DatabaseTLS.Mode; m != "" {
+		backendEnv["PGSSLMODE"] = m
+	}
+	if len(p.DatabaseTLS.CA) > 0 {
+		backendEnv["PGSSLROOTCERT"] = databaseCADir + "/" + KeyCACert
+		mountCA(backend, CAConfigMapName(p.Name), KeyDatabaseCA)
+	}
+	yhub := map[string]any{envVars: yhubEnv}
+	if m := p.CollaborationTLS.Mode; m != "" {
+		yhubEnv["POSTGRES"] = yhubEnv["POSTGRES"].(string) + "?sslmode=" + m
+	}
+	if len(p.CollaborationTLS.CA) > 0 {
+		yhubEnv["NODE_EXTRA_CA_CERTS"] = databaseCADir + "/" + KeyCACert
+		mountCA(yhub, CAConfigMapName(p.Name), KeyCollaborationCA)
+	}
+
 	route := func() map[string]any { return map[string]any{enabled: true, valueHost: p.Hostname} }
 	media := route()
 	// The media proxy of the chart authorizes and signs media requests itself: the
@@ -209,8 +265,8 @@ func Values(p Params) (map[string]any, error) {
 			"existingSecret": c.OIDC.Name,
 			"secretKeys":     map[string]any{"clientId": KeyClientID, "clientSecret": KeyClientSecr},
 		},
-		"backend":   map[string]any{envVars: backendEnv},
-		"yhub":      map[string]any{envVars: yhubEnv},
+		"backend":   backend,
+		"yhub":      yhub,
 		"yProvider": map[string]any{envVars: map[string]any{"COLLABORATION_SERVER_ORIGIN": public, "Y_PROVIDER_API_KEY": secretRef(gen, KeyYProviderAPIKey)}},
 		"serviceMedia": map[string]any{
 			valueHost: s3.Hostname(),
@@ -229,10 +285,42 @@ func Values(p Params) (map[string]any, error) {
 	}, nil
 }
 
+// mountCA mounts one CA of the ConfigMap as databaseCADir/ca.crt, with the extra volumes
+// of a chart component.
+func mountCA(component map[string]any, configMap, key string) {
+	component["extraVolumes"] = []any{map[string]any{
+		keyName: "database-ca",
+		"configMap": map[string]any{keyName: configMap,
+			"items": []any{map[string]any{keyKey: key, "path": KeyCACert}}},
+	}}
+	component["extraVolumeMounts"] = []any{map[string]any{
+		keyName: "database-ca", "mountPath": databaseCADir, "readOnly": true,
+	}}
+}
+
+// CAConfigMap holds the database CAs of p, or is nil when no database has one.
+func CAConfigMap(namespace string, p Params) *corev1.ConfigMap {
+	data := map[string]string{}
+	if len(p.DatabaseTLS.CA) > 0 {
+		data[KeyDatabaseCA] = string(p.DatabaseTLS.CA)
+	}
+	if len(p.CollaborationTLS.CA) > 0 {
+		data[KeyCollaborationCA] = string(p.CollaborationTLS.CA)
+	}
+	if len(data) == 0 {
+		return nil
+	}
+	return &corev1.ConfigMap{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: CAConfigMapName(p.Name)},
+		Data:       data,
+	}
+}
+
 func secretRef(name, key string) map[string]any {
-	return map[string]any{"secretKeyRef": map[string]any{"name": name, "key": key}}
+	return map[string]any{"secretKeyRef": map[string]any{keyName: name, keyKey: key}}
 }
 
 func optionalSecretRef(name, key string) map[string]any {
-	return map[string]any{"secretKeyRef": map[string]any{"name": name, "key": key, "optional": true}}
+	return map[string]any{"secretKeyRef": map[string]any{keyName: name, keyKey: key, "optional": true}}
 }

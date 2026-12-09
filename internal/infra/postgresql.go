@@ -240,27 +240,74 @@ func DatabaseReady(u *unstructured.Unstructured) (bool, string) {
 	return false, fmt.Sprintf("database %s: %s", name, msg)
 }
 
+// Optional keys of a database connection Secret: the TLS of the connection.
+const (
+	KeySSLMode = "sslmode"
+	KeyCACert  = "ca.crt"
+)
+
+// SSLModeVerifyFull checks the chain and the host name of the server certificate: the
+// default for managed and external PostgreSQL.
+const SSLModeVerifyFull = "verify-full"
+
+// DatabaseTLS is how an app connects to its database: a libpq sslmode, and the CA of the
+// server certificate for verify-ca and verify-full. An empty Mode writes neither key.
+type DatabaseTLS struct {
+	Mode string
+	CA   []byte
+}
+
+// DatabaseConnection is what a database connection Secret holds.
+type DatabaseConnection struct {
+	Host     string
+	Port     int
+	Database AppDatabase
+	Username string
+	Password string
+	TLS      DatabaseTLS
+}
+
 // ConnectionSecret is a database connection Secret (connection Secret layout). It has
 // the kubernetes.io/basic-auth type, so that CloudNativePG can read the role password
 // from it; reload makes CloudNativePG apply a new password.
-func ConnectionSecret(namespace, name, suite, host string, port int, db AppDatabase, username, password string,
-	reload bool) *corev1.Secret {
+func ConnectionSecret(namespace, name, suite string, c DatabaseConnection, reload bool) *corev1.Secret {
 	labels := Labels(suite)
 	if reload {
 		labels[LabelCNPGReload] = "true"
+	}
+	data := map[string][]byte{
+		"host":     []byte(c.Host),
+		"port":     []byte(strconv.Itoa(c.Port)),
+		"dbname":   []byte(c.Database.Database),
+		"username": []byte(c.Username),
+		"password": []byte(c.Password),
+	}
+	if c.TLS.Mode != "" {
+		data[KeySSLMode] = []byte(c.TLS.Mode)
+	}
+	if len(c.TLS.CA) > 0 {
+		data[KeyCACert] = c.TLS.CA
 	}
 	return &corev1.Secret{
 		TypeMeta:   metaType("v1", "Secret"),
 		ObjectMeta: objectMeta(namespace, name, labels),
 		Type:       corev1.SecretTypeBasicAuth,
-		Data: map[string][]byte{
-			"host":     []byte(host),
-			"port":     []byte(strconv.Itoa(port)),
-			"dbname":   []byte(db.Database),
-			"username": []byte(username),
-			"password": []byte(password),
-		},
+		Data:       data,
 	}
+}
+
+// ClusterCASecretName is the Secret where CloudNativePG keeps the CA of a cluster. Only
+// its ca.crt is copied; its ca.key never leaves it.
+func ClusterCASecretName(suite string) string {
+	return ClusterName(suite) + "-ca"
+}
+
+// SSLMode is the sslmode of an external PostgreSQL: verify-full unless set.
+func SSLMode(e *lasuitev1alpha1.ExternalComponent) string {
+	if e == nil || e.SSLMode == "" {
+		return SSLModeVerifyFull
+	}
+	return string(e.SSLMode)
 }
 
 // ClusterHost is the read-write Service of a CloudNativePG cluster.

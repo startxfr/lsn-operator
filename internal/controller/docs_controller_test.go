@@ -20,6 +20,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/discovery"
@@ -176,6 +177,64 @@ var _ = Describe("Docs controller", func() {
 			"%v", got.Status.Conditions)
 		Expect(got.Status.Inventory).To(ContainElement(lasuitev1alpha1.InventoryEntry{
 			Group: "apps", Kind: "Deployment", Namespace: testNamespace, Name: "ctl-docs-backend"}))
+	})
+
+	It("passes the TLS of the database to the pods, with its CA in a ConfigMap", func() {
+		d := newDocs("ctl-tls")
+		secret("ctl-tls-db", map[string]string{"host": "pg", "port": "5432", "dbname": "docs", "username": "docs",
+			"password": "x", "sslmode": "verify-full", "ca.crt": "DB CA"})
+		secret("ctl-tls-cache", map[string]string{"url": "redis://valkey:6379/0"})
+		secret("ctl-tls-s3", map[string]string{"endpoint": "http://minio.minio.svc.cluster.local:9000", "bucket": "docs"})
+		secret("ctl-tls-oidc", map[string]string{"issuer": "https://sso.example.com/realms/acme", "clientId": "docs", "clientSecret": "x"})
+		Expect(k8sClient.Create(ctx, d)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, d))).To(Succeed()) })
+		reconcileDocs(d)
+
+		cm := &corev1.ConfigMap{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "ctl-tls-database-ca"}, cm)).To(Succeed())
+		Expect(cm.Data).To(Equal(map[string]string{"database.crt": "DB CA", "collaboration.crt": "DB CA"}))
+		Expect(cm.OwnerReferences).To(HaveLen(1))
+
+		// The migrate Job comes after the jwt-keys Job of the pre phase.
+		migrate := &batchv1.Job{}
+		migrateKey := client.ObjectKey{Namespace: testNamespace, Name: "ctl-tls-backend-migrate"}
+		for range 3 {
+			if k8sClient.Get(ctx, migrateKey, migrate) == nil {
+				break
+			}
+			jobs := &batchv1.JobList{}
+			appObjects(jobs, d)
+			for i := range jobs.Items {
+				completeJob(ctx, &jobs.Items[i])
+			}
+			reconcileDocs(d)
+		}
+		Expect(k8sClient.Get(ctx, migrateKey, migrate)).To(Succeed())
+		env := map[string]string{}
+		for _, e := range migrate.Spec.Template.Spec.Containers[0].Env {
+			env[e.Name] = e.Value
+		}
+		Expect(env).To(HaveKeyWithValue("PGSSLMODE", "verify-full"))
+		Expect(env).To(HaveKeyWithValue("PGSSLROOTCERT", "/etc/lasuite/postgresql/ca.crt"))
+		var caVolume *corev1.Volume
+		for i, v := range migrate.Spec.Template.Spec.Volumes {
+			if v.Name == "database-ca" {
+				caVolume = &migrate.Spec.Template.Spec.Volumes[i]
+			}
+		}
+		Expect(caVolume).NotTo(BeNil())
+		Expect(caVolume.ConfigMap).NotTo(BeNil())
+		Expect(caVolume.ConfigMap.Name).To(Equal("ctl-tls-database-ca"))
+
+		By("removing the ConfigMap when the database has no CA any more")
+		db := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "ctl-tls-db"}, db)).To(Succeed())
+		delete(db.Data, "ca.crt")
+		db.Data["sslmode"] = []byte("require")
+		Expect(k8sClient.Update(ctx, db)).To(Succeed())
+		reconcileDocs(d)
+		err := k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "ctl-tls-database-ca"}, cm)
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
 	})
 
 	It("is Degraded while a connection Secret is missing", func() {

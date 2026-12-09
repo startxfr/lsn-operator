@@ -71,6 +71,15 @@ external, as connection Secrets. Missing providers are reported in the status.
   - `deletionPolicy: Retain` removes the Suite's owner references from its Secrets and
     CNPG objects before the finalizer goes.
   - Not yet: placement on the cluster (step 7); a real external login in the e2e (step 8).
+- [x] `v0.4`, step 4b (added 2026-12-09, ADR-0015 amendment): TLS to PostgreSQL:
+      `sslMode` (default `verify-full`) and `caSecretRef` on the external component, with
+      CEL; managed `verify-full` with the CloudNativePG CA; `sslmode` and `ca.crt` in the
+      database connection Secrets; the login check with the same TLS; Docs gets
+      `PGSSLMODE`, `PGSSLROOTCERT` and the CA mount on its backend pods, and the sslmode
+      and `NODE_EXTRA_CA_CERTS` on yhub. Done on 2026-12-09: the CA goes through the
+      ConfigMap `<docs>-database-ca`, because the Jobs of the Docs chart turn a `secret`
+      extra volume into an `emptyDir` (found by a render test of every database
+      container, reported to lsn-main); TLS modes checked by a real TLS handshake test.
 - [ ] `v0.4`, step 5: Valkey: durable and cache StatefulSets (`valkey/valkey` 8.1
       pinned), generated passwords; external mode with a `PING` check.
 - [ ] `v0.4`, step 6: external S3: `HeadBucket` on each enabled app's bucket;

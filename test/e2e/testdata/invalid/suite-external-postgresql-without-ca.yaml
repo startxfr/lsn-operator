@@ -1,0 +1,14 @@
+# expect: an external postgresql needs external.caSecretRef, unless external.sslMode is require or disable
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: Suite
+metadata: {name: invalid-postgresql-ca}
+spec:
+  platformRef: {name: prod}
+  version: "2027.1.0"
+  domain: acme.example.com
+  components:
+    - kind: postgresql
+      managed: false
+      external:
+        endpoint: postgres.example.com:5432
+        credentialsSecretRef: {name: acme-postgresql}

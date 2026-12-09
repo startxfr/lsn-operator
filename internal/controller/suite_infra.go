@@ -107,28 +107,41 @@ func (r *SuiteReconciler) reconcilePostgreSQL(ctx context.Context, s *lasuitev1a
 	dbs := infra.Databases(s.Spec.Apps, nil)
 	host := infra.ClusterHost(s.Namespace, s.Name)
 
+	// The apps verify the server against the CA of the cluster, once CloudNativePG made it.
+	tlsCfg := infra.DatabaseTLS{}
+	ca, err := r.secretKey(ctx, s.Namespace, infra.ClusterCASecretName(s.Name), infra.KeyCACert)
+	if err != nil {
+		return err
+	}
+	if len(ca) > 0 {
+		tlsCfg = infra.DatabaseTLS{Mode: infra.SSLModeVerifyFull, CA: ca}
+	}
+
 	// The database Secret of an app also holds its role password, which is generated once.
 	passwords := map[string]string{}
 	for _, role := range infra.Roles(dbs) {
-		pw, err := r.existingPassword(ctx, s.Namespace, infra.SecretName(s.Name, role, infra.ConnectionDatabase))
+		pw, err := r.secretKey(ctx, s.Namespace, infra.SecretName(s.Name, role, infra.ConnectionDatabase), "password")
 		if err != nil {
 			return err
 		}
-		if pw == "" {
-			pw = infra.Password()
+		if len(pw) == 0 {
+			pw = []byte(infra.Password())
 		}
-		passwords[role] = pw
+		passwords[role] = string(pw)
 	}
 	for _, db := range dbs {
 		name := infra.SecretName(s.Name, db.App, db.Connection)
-		secret := infra.ConnectionSecret(s.Namespace, name, s.Name, host, infra.PostgreSQLPort, db, db.Role,
-			passwords[db.Role], db.Connection == infra.ConnectionDatabase)
+		secret := infra.ConnectionSecret(s.Namespace, name, s.Name, infra.DatabaseConnection{
+			Host: host, Port: infra.PostgreSQLPort, Database: db, Username: db.Role,
+			Password: passwords[db.Role], TLS: tlsCfg,
+		}, db.Connection == infra.ConnectionDatabase)
 		if err := r.applyOwned(ctx, s, secret); err != nil {
 			return fmt.Errorf("apply Secret %s: %w", name, err)
 		}
 	}
 
-	cluster, err := infra.PostgreSQLCluster(s.Namespace, s.Name, infra.Image(infra.EnvPostgreSQLImage, infra.PostgreSQLImage), c, dbs)
+	cluster, err := infra.PostgreSQLCluster(s.Namespace, s.Name,
+		infra.Image(infra.EnvPostgreSQLImage, infra.PostgreSQLImage), c, dbs)
 	if err != nil {
 		return err
 	}
@@ -161,6 +174,10 @@ func (r *SuiteReconciler) reconcilePostgreSQL(ctx context.Context, s *lasuitev1a
 			st.notReady = append(st.notReady, "postgresql: "+msg)
 		}
 	}
+	if tlsCfg.Mode == "" {
+		st.notReady = append(st.notReady, fmt.Sprintf("postgresql: waiting for the CA of the cluster (Secret %s)",
+			infra.ClusterCASecretName(s.Name)))
+	}
 	return nil
 }
 
@@ -189,16 +206,33 @@ func (r *SuiteReconciler) externalPostgreSQL(ctx context.Context, s *lasuitev1al
 	if user == "" || password == "" {
 		return fail("credentials Secret %s needs the keys username and password", key)
 	}
+	tlsCfg := infra.DatabaseTLS{Mode: infra.SSLMode(c.External)}
+	if ref := c.External.CASecretRef; ref != nil {
+		caKey := client.ObjectKey{Namespace: ns, Name: ref.Name}
+		ca, err := r.secretKey(ctx, ns, ref.Name, infra.KeyCACert)
+		if err != nil {
+			return err
+		}
+		if len(ca) == 0 {
+			return fail("CA Secret %s not found or without the key %s", caKey, infra.KeyCACert)
+		}
+		tlsCfg.CA = ca
+	}
 	login := r.PostgreSQLLogin
 	if login == nil {
 		login = infra.PostgreSQLLogin
 	}
 	for _, db := range infra.Databases(s.Spec.Apps, c.External.Settings) {
-		if err := login(ctx, endpoint.Host, endpoint.Port, db.Database, user, password); err != nil {
-			return fail("cannot log in to database %s on %s:%d as %s: %v", db.Database, endpoint.Host, endpoint.Port, user, err)
+		err := login(ctx, infra.PostgreSQLTarget{Host: endpoint.Host, Port: endpoint.Port, Database: db.Database,
+			User: user, Password: password, TLS: tlsCfg})
+		if err != nil {
+			return fail("cannot log in to database %s on %s:%d as %s (sslmode %s): %v",
+				db.Database, endpoint.Host, endpoint.Port, user, tlsCfg.Mode, err)
 		}
 		name := infra.SecretName(s.Name, db.App, db.Connection)
-		secret := infra.ConnectionSecret(s.Namespace, name, s.Name, endpoint.Host, endpoint.Port, db, user, password, false)
+		secret := infra.ConnectionSecret(s.Namespace, name, s.Name, infra.DatabaseConnection{
+			Host: endpoint.Host, Port: endpoint.Port, Database: db, Username: user, Password: password, TLS: tlsCfg,
+		}, false)
 		if err := r.applyOwned(ctx, s, secret); err != nil {
 			return fmt.Errorf("apply Secret %s: %w", name, err)
 		}
@@ -206,17 +240,17 @@ func (r *SuiteReconciler) externalPostgreSQL(ctx context.Context, s *lasuitev1al
 	return nil
 }
 
-// existingPassword returns the password of a Secret, or "" when it does not exist yet.
-func (r *SuiteReconciler) existingPassword(ctx context.Context, namespace, name string) (string, error) {
+// secretKey returns a key of a Secret, or nothing when the Secret or the key does not exist.
+func (r *SuiteReconciler) secretKey(ctx context.Context, namespace, name, key string) ([]byte, error) {
 	secret := &corev1.Secret{}
 	err := r.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, secret)
 	switch {
 	case apierrors.IsNotFound(err):
-		return "", nil
+		return nil, nil
 	case err != nil:
-		return "", err
+		return nil, err
 	}
-	return string(secret.Data["password"]), nil
+	return secret.Data[key], nil
 }
 
 // applyOwned server-side applies an object of the Suite, controlled by the Suite.

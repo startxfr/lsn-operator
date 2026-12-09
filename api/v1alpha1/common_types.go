@@ -168,6 +168,8 @@ const (
 // +kubebuilder:validation:XValidation:rule="self.managed || (!has(self.instances) && !has(self.storage) && !has(self.resources))",message="instances, storage and resources are only allowed when managed is true"
 // +kubebuilder:validation:XValidation:rule="!has(self.instances) || self.kind == 'postgresql'",message="instances is only allowed for postgresql"
 // +kubebuilder:validation:XValidation:rule="self.kind != 'objectStorage' || (!has(self.storage) && !has(self.resources))",message="storage and resources are not allowed for objectStorage"
+// +kubebuilder:validation:XValidation:rule="!has(self.external) || !has(self.external.sslMode) || self.kind == 'postgresql'",message="external.sslMode is only allowed for postgresql"
+// +kubebuilder:validation:XValidation:rule="self.kind != 'postgresql' || !has(self.external) || has(self.external.caSecretRef) || (has(self.external.sslMode) && self.external.sslMode in ['require', 'disable'])",message="an external postgresql needs external.caSecretRef, unless external.sslMode is require or disable"
 type Component struct {
 	Kind ComponentKind `json:"kind"`
 
@@ -220,6 +222,18 @@ type ExternalComponent struct {
 
 	// Secret in the same namespace as the object that refers to it, holding the credentials.
 	CredentialsSecretRef corev1.LocalObjectReference `json:"credentialsSecretRef"`
+
+	// TLS of the connections to an external PostgreSQL, as a libpq sslmode. Default
+	// verify-full: the server certificate must be signed by the CA of caSecretRef and name
+	// the endpoint host. Only for postgresql.
+	// +optional
+	SSLMode PostgreSQLSSLMode `json:"sslMode,omitempty"`
+
+	// Secret with the key ca.crt: the CA that signed the server certificate, in the same
+	// namespace as credentialsSecretRef. Required for postgresql unless sslMode is require
+	// or disable.
+	// +optional
+	CASecretRef *corev1.LocalObjectReference `json:"caSecretRef,omitempty"`
 }
 
 // ChartSource overrides the chart of an app. An app with an override reports
@@ -256,7 +270,8 @@ type AppComponent struct {
 // AppConnections refers to the connection Secrets of an app, in the app namespace. The
 // Suite writes them; an app resource used on its own refers to Secrets written by hand.
 // Their keys do not depend on the app:
-//   - database: host, port, dbname, username, password;
+//   - database: host, port, dbname, username, password, and optionally sslmode (a libpq
+//     sslmode) and ca.crt (the CA of the server certificate);
 //   - cache and durableCache: url;
 //   - objectStorage: endpoint, region, bucket, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY,
 //     and optionally signatureVersion;

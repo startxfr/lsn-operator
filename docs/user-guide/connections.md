@@ -16,7 +16,7 @@ ObjectBucketClaim for object storage.
 
 | Connection | Keys | Notes |
 |---|---|---|
-| `database` | `host`, `port`, `dbname`, `username`, `password` | PostgreSQL. A CNPG `<cluster>-app` Secret has these keys. |
+| `database` | `host`, `port`, `dbname`, `username`, `password`; optional `sslmode`, `ca.crt` | PostgreSQL. A CNPG `<cluster>-app` Secret has these keys. `sslmode` is a libpq sslmode, such as `verify-full`; `ca.crt` is the CA of the server certificate. Without them the apps use the libpq default (`prefer`). |
 | `collaborationDatabase` (Docs) | same as `database` | Database of the Docs collaboration server. Optional: by default it is `<dbname>_yhub` on the `database` server, with the `database` credentials, which then need the `CREATEDB` privilege. |
 | `cache` | `url` | Redis or Valkey URL, such as `redis://:password@valkey:6379/0`. |
 | `durableCache` (Docs) | `url` | Valkey with persistence, for the live state of collaborative documents. |
@@ -25,9 +25,10 @@ ObjectBucketClaim for object storage.
 
 The operator passes passwords and keys to the app containers as references to these
 Secrets; it never copies them into other objects. It reads only the values that end up in
-the configuration of the app: `endpoint` and `bucket` of `objectStorage`, and
-`issuer` and `internalIssuer` of `oidc`. When one of these Secrets changes, the app is
-rendered again.
+the configuration of the app: `endpoint` and `bucket` of `objectStorage`, `issuer` and
+`internalIssuer` of `oidc`, and `sslmode` and `ca.crt` of the databases. A CA is a public
+certificate: the operator copies it into the ConfigMap `<app>-database-ca`, which the
+pods mount. When one of these Secrets changes, the app is rendered again.
 
 ## Example
 

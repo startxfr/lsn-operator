@@ -158,8 +158,27 @@ var _ = Describe("Suite infrastructure", func() {
 			setStatus(cnpg("Database", "inf-pg-"+db), map[string]any{"applied": true})
 		}
 		s = run(r, key)
+		c = expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady,
+			metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady)
+		Expect(c.Message).To(Equal("postgresql: waiting for the CA of the cluster (Secret inf-pg-postgresql-ca)"))
+		Expect(docs.Data).NotTo(HaveKey(infra.KeySSLMode))
+
+		By("verifying the server against the CA of the cluster, without its key")
+		ca := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "inf-pg-postgresql-ca"},
+			Data: map[string][]byte{"ca.crt": []byte("CA CERTIFICATE"), "ca.key": []byte("CA KEY")}}
+		Expect(k8sClient.Create(ctx, ca)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ca) })
+		s = run(r, key)
 		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady,
 			metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled)
+		for _, name := range []string{"inf-pg-docs-database", "inf-pg-docs-collaboration-database", "inf-pg-drive-database"} {
+			sec := secret(name)
+			Expect(string(sec.Data["sslmode"])).To(Equal("verify-full"), name)
+			Expect(string(sec.Data["ca.crt"])).To(Equal("CA CERTIFICATE"), name)
+			for _, v := range sec.Data {
+				Expect(string(v)).NotTo(Equal("CA KEY"), name)
+			}
+		}
 		Expect(string(secret("inf-pg-docs-database").Data["password"])).To(Equal(password), "the password is generated once")
 	})
 
@@ -168,6 +187,10 @@ var _ = Describe("Suite infrastructure", func() {
 			StringData: map[string]string{"username": "app", "password": "s3cret-value"}}
 		Expect(k8sClient.Create(ctx, creds)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, creds) })
+		caSecret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "inf-ext-pg-ca"},
+			StringData: map[string]string{"ca.crt": "EXTERNAL CA"}}
+		Expect(k8sClient.Create(ctx, caSecret)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, caSecret) })
 		key := setup("inf-ext", func(s *lasuitev1alpha1.Suite) {
 			s.Spec.Components = append(s.Spec.Components, lasuitev1alpha1.Component{
 				Kind: lasuitev1alpha1.ComponentPostgreSQL,
@@ -175,6 +198,7 @@ var _ = Describe("Suite infrastructure", func() {
 					Endpoint:             "pg.example.com:5433",
 					Settings:             map[string]string{"database.drive": "drive_prod"},
 					CredentialsSecretRef: corev1.LocalObjectReference{Name: "inf-ext-pg"},
+					CASecretRef:          &corev1.LocalObjectReference{Name: "inf-ext-pg-ca"},
 				},
 			})
 		})
@@ -182,18 +206,19 @@ var _ = Describe("Suite infrastructure", func() {
 		var logins []string
 		var loginErr error
 		r := suiteReconciler(allProviders)
-		r.PostgreSQLLogin = func(_ context.Context, host string, port int, db, user, password string) error {
-			logins = append(logins, fmt.Sprintf("%s:%d/%s as %s/%s", host, port, db, user, password))
+		r.PostgreSQLLogin = func(_ context.Context, t infra.PostgreSQLTarget) error {
+			logins = append(logins, fmt.Sprintf("%s:%d/%s as %s/%s, %s with %s",
+				t.Host, t.Port, t.Database, t.User, t.Password, t.TLS.Mode, t.TLS.CA))
 			return loginErr
 		}
 		s := run(r, key)
 		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady,
 			metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled)
 		Expect(logins).To(Equal([]string{
-			"pg.example.com:5433/docs as app/s3cret-value",
-			"pg.example.com:5433/docs_yhub as app/s3cret-value",
-			"pg.example.com:5433/drive_prod as app/s3cret-value",
-			"pg.example.com:5433/messages as app/s3cret-value",
+			"pg.example.com:5433/docs as app/s3cret-value, verify-full with EXTERNAL CA",
+			"pg.example.com:5433/docs_yhub as app/s3cret-value, verify-full with EXTERNAL CA",
+			"pg.example.com:5433/drive_prod as app/s3cret-value, verify-full with EXTERNAL CA",
+			"pg.example.com:5433/messages as app/s3cret-value, verify-full with EXTERNAL CA",
 		}))
 		drive := secret("inf-ext-drive-database")
 		Expect(string(drive.Data["host"])).To(Equal("pg.example.com"))
@@ -202,14 +227,16 @@ var _ = Describe("Suite infrastructure", func() {
 		Expect(string(drive.Data["username"])).To(Equal("app"))
 		Expect(string(drive.Data["password"])).To(Equal("s3cret-value"))
 		Expect(drive.Labels).NotTo(HaveKey(infra.LabelCNPGReload))
+		Expect(string(drive.Data["sslmode"])).To(Equal("verify-full"))
+		Expect(string(drive.Data["ca.crt"])).To(Equal("EXTERNAL CA"))
 
 		By("reporting a failed login without the password")
 		loginErr = errors.New("password authentication failed for user \"app\"")
 		s = run(r, key)
 		c := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady,
 			metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentCheckFailed)
-		Expect(c.Message).To(Equal(`postgresql: cannot log in to database docs on pg.example.com:5433 as app: ` +
-			`password authentication failed for user "app"`))
+		Expect(c.Message).To(Equal(`postgresql: cannot log in to database docs on pg.example.com:5433 as app ` +
+			`(sslmode verify-full): password authentication failed for user "app"`))
 		Expect(c.Message).NotTo(ContainSubstring("s3cret"))
 
 		By("reporting missing credentials")

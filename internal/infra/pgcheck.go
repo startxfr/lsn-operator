@@ -8,6 +8,10 @@ package infra
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
 	"net"
 	"net/url"
 	"strconv"
@@ -16,35 +20,99 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// PostgreSQLTarget is a database to log in to, as an app would.
+type PostgreSQLTarget struct {
+	Host     string
+	Port     int
+	Database string
+	User     string
+	Password string
+	TLS      DatabaseTLS
+}
+
 // PostgreSQLLoginFunc logs in to a database and returns why it failed. The error never
 // contains the password.
-type PostgreSQLLoginFunc func(ctx context.Context, host string, port int, database, user, password string) error
+type PostgreSQLLoginFunc func(ctx context.Context, t PostgreSQLTarget) error
 
 // checkTimeout bounds each connectivity check of an external component.
 const checkTimeout = 5 * time.Second
 
-// PostgreSQLLogin logs in to an external database as an app would: TLS when the server
-// offers it (sslmode prefer), then a ping.
-func PostgreSQLLogin(ctx context.Context, host string, port int, database, user, password string) error {
+// PostgreSQLLogin logs in with the TLS of the target, as libpq does for its sslmode,
+// then pings.
+func PostgreSQLLogin(ctx context.Context, t PostgreSQLTarget) error {
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
+	tlsConfig, err := PostgreSQLTLSConfig(t.Host, t.TLS)
+	if err != nil {
+		return err
+	}
 	// The password stays out of the connection string, so that no error can quote it.
+	// sslmode=disable only keeps pgx from setting TLS up itself: TLSConfig below does.
 	u := url.URL{
 		Scheme:   "postgres",
-		User:     url.User(user),
-		Host:     net.JoinHostPort(host, strconv.Itoa(port)),
-		Path:     "/" + database,
-		RawQuery: "sslmode=prefer&connect_timeout=5",
+		User:     url.User(t.User),
+		Host:     net.JoinHostPort(t.Host, strconv.Itoa(t.Port)),
+		Path:     "/" + t.Database,
+		RawQuery: "sslmode=disable&connect_timeout=5",
 	}
 	cfg, err := pgx.ParseConfig(u.String())
 	if err != nil {
 		return err
 	}
-	cfg.Password = password
+	cfg.Password = t.Password
+	cfg.TLSConfig = tlsConfig
+	cfg.Fallbacks = nil
 	conn, err := pgx.ConnectConfig(ctx, cfg)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = conn.Close(context.Background()) }()
 	return conn.Ping(ctx)
+}
+
+// PostgreSQLTLSConfig is the TLS of a libpq sslmode: none for disable, encryption without
+// checks for require, the chain for verify-ca, the chain and the host name for verify-full.
+func PostgreSQLTLSConfig(host string, t DatabaseTLS) (*tls.Config, error) {
+	switch t.Mode {
+	case "disable":
+		return nil, nil
+	case "require":
+		// require encrypts without checking the server, as libpq does.
+		return &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}, nil //nolint:gosec // sslmode require
+	case "verify-ca", SSLModeVerifyFull:
+	default:
+		return nil, fmt.Errorf("unknown sslmode %q", t.Mode)
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(t.CA) {
+		return nil, errors.New("ca.crt holds no PEM certificate")
+	}
+	if t.Mode == SSLModeVerifyFull {
+		return &tls.Config{RootCAs: roots, ServerName: host, MinVersion: tls.VersionTLS12}, nil
+	}
+	// verify-ca checks the chain but not the name: Go has no such mode, so the chain is
+	// verified by hand.
+	return &tls.Config{
+		InsecureSkipVerify: true, //nolint:gosec // the chain is verified below
+		MinVersion:         tls.VersionTLS12,
+		VerifyPeerCertificate: func(raw [][]byte, _ [][]*x509.Certificate) error {
+			if len(raw) == 0 {
+				return errors.New("the server sent no certificate")
+			}
+			certs := make([]*x509.Certificate, 0, len(raw))
+			for _, r := range raw {
+				c, err := x509.ParseCertificate(r)
+				if err != nil {
+					return err
+				}
+				certs = append(certs, c)
+			}
+			inter := x509.NewCertPool()
+			for _, c := range certs[1:] {
+				inter.AddCert(c)
+			}
+			_, err := certs[0].Verify(x509.VerifyOptions{Roots: roots, Intermediates: inter})
+			return err
+		},
+	}, nil
 }

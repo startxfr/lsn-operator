@@ -29,6 +29,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/tools/events"
@@ -233,6 +234,9 @@ func (r *DocsReconciler) run(ctx context.Context, d *lasuitev1alpha1.Docs) step 
 	if err := r.ensureGeneratedSecret(ctx, d); err != nil {
 		return step{stateDegraded, lasuitev1alpha1.ReasonApplyFailed, err.Error(), retryDelay}
 	}
+	if err := r.ensureCAConfigMap(ctx, d, params); err != nil {
+		return step{stateDegraded, lasuitev1alpha1.ReasonApplyFailed, err.Error(), retryDelay}
+	}
 	applier := &apply.Applier{Client: r.Client}
 	out, err := applier.Apply(ctx, d, appLabel, res, d.Status.Inventory)
 	d.Status.Inventory = out.Inventory
@@ -308,7 +312,43 @@ func (r *DocsReconciler) params(ctx context.Context, d *lasuitev1alpha1.Docs) (d
 		docs.KeyIssuer: &p.OIDC.Issuer, docs.KeyIntIssuer: &p.OIDC.InternalIssuer}, docs.KeyIntIssuer); s != nil {
 		return p, s
 	}
+	// The TLS keys of the databases are optional: without them, libpq defaults apply.
+	var dbCA, collabCA string
+	if s := read(d.Spec.Connections.Database, map[string]*string{
+		docs.KeySSLMode: &p.DatabaseTLS.Mode, docs.KeyCACert: &dbCA}, docs.KeySSLMode, docs.KeyCACert); s != nil {
+		return p, s
+	}
+	collab := d.Spec.Connections.Database
+	if d.Spec.Connections.CollaborationDatabase != nil {
+		collab = d.Spec.Connections.CollaborationDatabase
+	}
+	if s := read(collab, map[string]*string{
+		docs.KeySSLMode: &p.CollaborationTLS.Mode, docs.KeyCACert: &collabCA}, docs.KeySSLMode, docs.KeyCACert); s != nil {
+		return p, s
+	}
+	p.DatabaseTLS.CA, p.CollaborationTLS.CA = []byte(dbCA), []byte(collabCA)
 	return p, nil
+}
+
+// ensureCAConfigMap copies the CAs of the database Secrets into the ConfigMap that the
+// chart mounts, and deletes it when no database has a CA any more.
+func (r *DocsReconciler) ensureCAConfigMap(ctx context.Context, d *lasuitev1alpha1.Docs, p docs.Params) error {
+	cm := docs.CAConfigMap(d.Namespace, p)
+	if cm == nil {
+		old := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: d.Namespace, Name: docs.CAConfigMapName(d.Name)}}
+		return client.IgnoreNotFound(r.Delete(ctx, old))
+	}
+	if err := controllerutil.SetControllerReference(d, cm, r.Scheme); err != nil {
+		return err
+	}
+	m, err := runtime.DefaultUnstructuredConverter.ToUnstructured(cm)
+	if err != nil {
+		return err
+	}
+	u := &unstructured.Unstructured{Object: m}
+	unstructured.RemoveNestedField(u.Object, "metadata", "creationTimestamp")
+	return r.Apply(ctx, client.ApplyConfigurationFromUnstructured(u),
+		client.FieldOwner(apply.FieldOwner), client.ForceOwnership)
 }
 
 // ensureGeneratedSecret creates the Secret of generated keys once. It is never rotated.

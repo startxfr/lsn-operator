@@ -113,6 +113,42 @@ Options 1a, 2a, 3a, 4a, 5a, 6a, 7b, 8a, 9a and 10a (user decisions of 2026-12-09
 - **Release**: per-step local commits, pushed after review; `v0.4.0-rc.1` with the SNO
   gate (OLM upgrade from `v0.3.0` included), then `v0.4.0`.
 
+### Amendment of 2026-12-09: TLS to PostgreSQL
+
+Proposed by lsn-main for consistency with ADR-0014, where the external Keycloak database
+defaults to `verify-full`. Checked in the app forks on 2026-12-09.
+
+- **External PostgreSQL**: `external.sslMode` (`disable`, `require`, `verify-ca`,
+  `verify-full`; default `verify-full`) and `external.caSecretRef` (a Secret with the key
+  `ca.crt`, next to the credentials Secret). CEL requires `caSecretRef` unless `sslMode`
+  is `require` or `disable`, as in ADR-0014, and refuses `sslMode` on other kinds. The
+  login check uses the same mode and CA.
+- **Managed PostgreSQL**: `verify-full` too, with the CA that CloudNativePG creates for
+  the cluster (`ca.crt` of the Secret `<cluster>-ca`; the key `ca.key` is never copied).
+  The server certificate of CloudNativePG names the `-rw` Service.
+- **Connection Secrets**: the database connections get two optional keys, `sslmode` and
+  `ca.crt`. An app resource without them connects as before.
+- **Apps**: the Django backends use psycopg, that is libpq, which reads `PGSSLMODE` and
+  `PGSSLROOTCERT` from the environment; the operator sets them and mounts `ca.crt` with
+  the chart's `backend.extraVolumes`, which the Docs chart applies to the backend, the
+  Celery workers and the Jobs (Drive and Messages have the same values, used from
+  `v0.7`). The Docs collaboration server (yhub) uses the Node `postgres` library: the
+  operator appends `?sslmode=<mode>` to its URL and mounts the CA for
+  `NODE_EXTRA_CA_CERTS`, with `yhub.extraVolumes` (yhub, its worker and its init-db Job).
+- **CA mount**: the Docs chart (`6.1.1-startx.5`) accepts a `secret` extra volume in its
+  Deployments but not in its Jobs (migrate, createsuperuser, the generic Job and the
+  CronJobs), which silently turn it into an `emptyDir`. All of them accept a
+  `configMap`, so the Docs controller copies the CAs of the database Secrets into the
+  ConfigMap `<docs>-database-ca` (keys `database.crt` and `collaboration.crt`), owned by
+  the `Docs` resource, and mounts it. A CA certificate is public. The chart gap is
+  reported to lsn-main for the `lsn-docs` fork.
+- **Limit**: the Node `postgres` library has no `verify-ca`; with `verify-ca`, yhub also
+  checks the host name. Use `verify-full`, or a certificate that names the endpoint.
+- **Limit**: when a database has a CA, the operator owns `backend.extraVolumes` and
+  `yhub.extraVolumes` of the Docs chart; extra volumes set in `spec.values` are then
+  dropped and reported as `ValuesConflict`.
+- **Plan**: a new step 4b in WP-0003, before Valkey.
+
 ## Consequences
 
 - Good: no new cluster prerequisite for `v0.4` beyond CNPG; Valkey and S3 work on any

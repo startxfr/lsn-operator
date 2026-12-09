@@ -12,4 +12,5 @@ spec:
       instances: 2
       external:
         endpoint: postgres.example.com:5432
+        sslMode: require
         credentialsSecretRef: {name: acme-postgresql}

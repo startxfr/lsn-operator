@@ -19,6 +19,7 @@ import (
 	"helm.sh/helm/v4/pkg/chart/common"
 	"helm.sh/helm/v4/pkg/chart/v2/loader"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/yaml"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
@@ -160,6 +161,12 @@ func TestRenderIsRepeatable(t *testing.T) {
 
 func renderDocs(t *testing.T, openshift bool) *render.Result {
 	t.Helper()
+	return renderDocsWith(t, testParams(openshift))
+}
+
+func renderDocsWith(t *testing.T, params Params) *render.Result {
+	t.Helper()
+	openshift := params.OpenShift
 	c, err := loader.Load(filepath.Join("testdata", "docs-6.1.1-startx.5.tgz"))
 	if err != nil {
 		t.Fatal(err)
@@ -176,7 +183,7 @@ func renderDocs(t *testing.T, openshift bool) *render.Result {
 	if c.Metadata.Version != app.Chart.Version {
 		t.Fatalf("testdata chart %s does not match the release chart %s", c.Metadata.Version, app.Chart.Version)
 	}
-	operator, err := Values(testParams(openshift))
+	operator, err := Values(params)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,4 +246,99 @@ func golden(t *testing.T, res *render.Result) string {
 		fmt.Fprintf(&b, "---\n# phase: %s, weight: %d, template: %s\n%s", o.Phase, o.Weight, o.Template, data)
 	}
 	return b.String()
+}
+
+// TestDatabaseTLSReachesThePods renders the chart with TLS keys in the database Secrets
+// and checks every container that connects to a database: the libpq variables and the
+// CA in the backend pods (backend, workers, Jobs), the sslmode and the CA in yhub.
+func TestDatabaseTLSReachesThePods(t *testing.T) {
+	p := testParams(false)
+	p.Connections.CollaborationDatabase = &corev1.LocalObjectReference{Name: "docs-yhub-db"}
+	p.DatabaseTLS = DatabaseTLS{Mode: "verify-full", CA: []byte("DB CA")}
+	p.CollaborationTLS = DatabaseTLS{Mode: "verify-ca", CA: []byte("YHUB CA")}
+	res := renderDocsWith(t, p)
+
+	checked := map[string]bool{}
+	for _, o := range res.Objects {
+		podPath := []string{"spec", "template", "spec"}
+		if o.GetKind() == "CronJob" {
+			podPath = []string{"spec", "jobTemplate", "spec", "template", "spec"}
+		}
+		pod, found, _ := unstructured.NestedMap(o.Object, podPath...)
+		if !found {
+			continue
+		}
+		volumes := map[string]string{}
+		vols, _ := pod["volumes"].([]any)
+		for _, v := range vols {
+			m := v.(map[string]any)
+			if cm, ok := m["configMap"].(map[string]any); ok {
+				items, _ := cm["items"].([]any)
+				key := ""
+				if len(items) == 1 {
+					key = items[0].(map[string]any)["key"].(string)
+				}
+				volumes[m["name"].(string)] = cm["name"].(string) + "/" + key
+			}
+		}
+		containers, _ := pod["containers"].([]any)
+		for _, c := range containers {
+			ctr := c.(map[string]any)
+			env := map[string]any{}
+			envList, _ := ctr["env"].([]any)
+			for _, e := range envList {
+				m := e.(map[string]any)
+				env[m["name"].(string)] = m["value"]
+				if vf, ok := m["valueFrom"].(map[string]any); ok {
+					env[m["name"].(string)] = vf["secretKeyRef"].(map[string]any)["name"]
+				}
+			}
+			mounts := map[string]string{}
+			mountList, _ := ctr["volumeMounts"].([]any)
+			for _, mt := range mountList {
+				m := mt.(map[string]any)
+				mounts[m["mountPath"].(string)] = volumes[m["name"].(string)]
+			}
+			id := fmt.Sprintf("%s %s/%s", o.GetKind(), o.GetName(), ctr["name"])
+			switch {
+			case env["POSTGRES"] != nil:
+				checked[id] = true
+				if !strings.HasSuffix(env["POSTGRES"].(string), "?sslmode=verify-ca") ||
+					env["NODE_EXTRA_CA_CERTS"] != "/etc/lasuite/postgresql/ca.crt" ||
+					mounts["/etc/lasuite/postgresql"] != "docs-database-ca/collaboration.crt" {
+					t.Errorf("%s: POSTGRES %v, NODE_EXTRA_CA_CERTS %v, CA from %q", id,
+						env["POSTGRES"], env["NODE_EXTRA_CA_CERTS"], mounts["/etc/lasuite/postgresql"])
+				}
+			case env["DB_PASSWORD"] == "docs-db":
+				checked[id] = true
+				if env["PGSSLMODE"] != "verify-full" || env["PGSSLROOTCERT"] != "/etc/lasuite/postgresql/ca.crt" ||
+					mounts["/etc/lasuite/postgresql"] != "docs-database-ca/database.crt" {
+					t.Errorf("%s: PGSSLMODE %v, PGSSLROOTCERT %v, CA from %q", id,
+						env["PGSSLMODE"], env["PGSSLROOTCERT"], mounts["/etc/lasuite/postgresql"])
+				}
+			}
+		}
+	}
+	// The containers that connect to a database in the alpha.2 render (the yhub worker
+	// is off by default; it uses the same yhub values).
+	for _, want := range []string{
+		"Deployment docs-backend/docs", "Deployment docs-celery-worker/docs", "Job docs-backend-migrate/docs",
+		"Deployment docs-yhub/docs", "Job docs-yhub-init-db/docs",
+	} {
+		if !checked[want] {
+			t.Errorf("%s was not checked; checked: %v", want, checked)
+		}
+	}
+}
+
+func TestCAConfigMap(t *testing.T) {
+	p := testParams(false)
+	if CAConfigMap("acme", p) != nil {
+		t.Error("a ConfigMap without any CA")
+	}
+	p.CollaborationTLS.CA = []byte("YHUB CA")
+	cm := CAConfigMap("acme", p)
+	if cm == nil || cm.Name != "docs-database-ca" || !reflect.DeepEqual(cm.Data, map[string]string{"collaboration.crt": "YHUB CA"}) {
+		t.Errorf("got %+v", cm)
+	}
 }
