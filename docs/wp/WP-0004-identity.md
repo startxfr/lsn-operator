@@ -245,10 +245,20 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
         resource, so new credentials, a new CA or a new URL restart Keycloak through its
         operator (the rotation of the cnpgClusterRef line). A pod already stuck in
         `CrashLoopBackOff` is deleted by hand: no rights on pods (ADR-0014 amendment).
-  - [ ] External Keycloak `realmManagement: None`: no Admin API call; realm and client
+  - [x] External Keycloak `realmManagement: None`: no Admin API call; realm and client
         Secrets from the Suite; `IdentityReady=True`, reason `ConnectionOnly`; refuse
         `clients` when the realm is managed (`ClientsNotAllowed`) and require them with
         `None` (`ClientsRequired`).
+        Done, with case 4 (an external Keycloak with `realmManagement: Managed`): the
+        SuitePlatform bootstraps the `lsn-operator` client against the external URL with the
+        admin of `adminSecretRef`, trusting the `ca.crt` of `caSecretRef`, and the Suites get
+        their realm and clients there as with a managed Keycloak (the issuer is the external
+        URL, without `internalIssuer`). With `None`, the SuitePlatform reports
+        `IdentityReady=True`, reason `ConnectionOnly`, and each Suite too once it gives a
+        Secret with `clientId` and `clientSecret` per enabled app (`ClientsRequired`, looked
+        at again every 30 s, until then); a Suite that gives clients to a platform that
+        manages the realms gets `ClientsNotAllowed`. The kind e2e platforms are connection
+        only, so their Suites give their client.
 - [ ] T12: e2e: community Keycloak operator on kind; RHBK on the SNO lab.
       Kind part done (0818fc5): the community Keycloak operator 26.6.4, a managed Keycloak
       on its managed database, a Suite whose realm and Docs client are created, Docs on

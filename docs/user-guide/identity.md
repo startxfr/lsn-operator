@@ -34,7 +34,8 @@ kubectl get suite <name> -n <namespace> -o jsonpath='{range .status.conditions[?
 
 | Object | Condition and reason | Meaning |
 |---|---|---|
-| SuitePlatform | `IdentityReady=True`, `Reconciled` | Keycloak and its database are ready. |
+| SuitePlatform | `IdentityReady=True`, `Reconciled` | Keycloak and its database are ready, or the operator's client works in your external Keycloak. |
+| SuitePlatform | `IdentityReady=True`, `ConnectionOnly` | Case 5: the operator does not call your Keycloak; the Suites give their realm and clients. |
 | SuitePlatform | `IdentityReady=False`, `ProviderMissing` | Managed Keycloak: no Keycloak operator serves `keycloaks.k8s.keycloak.org`, or, on OLM, none watches the platform namespace (its ClusterServiceVersion is not there, or not `Succeeded`). The message names what is missing; `ProviderAvailable` repeats it. |
 | SuitePlatform | `IdentityReady=False`, `ComponentNotReady` | Managed Keycloak: the `Keycloak` resource `<platform>-keycloak` in the platform namespace is starting or has errors; the message repeats what its operator reports. |
 | SuitePlatform | `IdentityReady=False`, `DatabaseUnavailable` | The Keycloak database, or the CNPG cluster it lives in, is missing or not ready. In case 1, the cluster `<platform>-keycloak-db` is starting or its CA is not written yet: Keycloak is created once it is ready. |
@@ -388,10 +389,13 @@ spec:
       mailDomains: [acme.fr]
 ```
 
-**What the operator does**: creates its confidential `lsn-operator` client in the
-`master` realm, then manages realms, clients, mappers and ProConnect as in case 1. It
-only changes objects that it created and tagged; it never touches users, groups or
-objects created by your administrators.
+**What the operator does**: with the admin of `adminSecretRef`, and the CA of
+`caSecretRef` when your Keycloak has a private certificate, it creates its confidential
+`lsn-operator` client in the `master` realm, then uses only that client to manage realms,
+clients, mappers and ProConnect as in case 1. It only changes objects that it created and
+tagged; it never touches users, groups or objects created by your administrators. The
+SuitePlatform reports `IdentityReady=True` once its client works; the client Secrets of
+the apps hold the issuer `<url>/realms/<realm>`, which the pods reach by your URL.
 
 **Unavailable**: nothing on the identity side. The Keycloak instance and its database are
 yours to run.
@@ -472,7 +476,9 @@ The second Suite of this sample (`globex`) uses an OIDC provider other than Keyc
 any platform.
 
 **What the operator does**: passes the issuer and the client Secrets to the apps. It never
-calls the Keycloak Admin API.
+calls the Keycloak Admin API. The SuitePlatform reports `IdentityReady=True`, reason
+`ConnectionOnly`; each Suite too, once it gives a Secret with `clientId` and
+`clientSecret` for each enabled app that signs users in (`ClientsRequired` until then).
 
 **Unavailable**:
 
