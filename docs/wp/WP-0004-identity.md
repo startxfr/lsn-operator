@@ -3,7 +3,7 @@
 - Status: in progress
 - Owner: Christophe Larue
 - Created: 2026-12-07 · Updated: 2026-12-09
-- Target: `v0.3` (2026-12-23) for the API of ADR-0014; `v0.5` (2027-01-08 at the latest), private mode; `v0.6` for ProConnect (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
+- Target: `v0.3` (2026-12-23) for the API of ADR-0014; `v0.5` (2027-01-08 at the latest), private mode; `v0.8` for ProConnect, first planned for `v0.6` (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
 - Related: [ADR-0007](../adr/ADR-0007-identity-keycloak-admin-api.md),
   [ADR-0014](../adr/ADR-0014-keycloak-database-modes-and-external-levels.md),
   [user guide: identity](../user-guide/identity.md),
@@ -101,7 +101,7 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
     operator does not watch the resource, whose API may not be served when it starts.
   - [ ] Delete the `Keycloak` resource and its Route or Ingress when the platform moves to
     an external Keycloak (today they stay until the `SuitePlatform` is deleted).
-  - [ ] `caSecretRef` trust for an external database: with T11.
+  - [x] `caSecretRef` trust for an external database: done with T11 (the `ca.crt` of `caSecretRef` is copied without its key into the trust Secret; checked in the code and its tests, 2026-12-09).
   - [ ] TLS of the Kubernetes Ingress: the `Keycloak` resource announces
     `https://<hostname>` but the Ingress has no TLS block, so on plain Kubernetes
     something else must terminate TLS (noted in the identity guide). Fix it with
@@ -179,7 +179,7 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
   - the realm `spec.identity.realm`, or `<namespace>-<name>`, with the settings of the
     reference (§1) and the ownership tag, the user profile, and `lsn first broker login`
     with its sub-flows; its two authenticator configurations are set and read back
-    (reference §5.1); the flow stays unbound until the ProConnect provider (v0.6);
+    (reference §5.1); the flow stays unbound until the ProConnect provider (v0.8);
   - each pass reads the realm once: owned settings changed in the console are set back
     (only the declared fields are compared, so Keycloak defaults and the `+` that
     Keycloak adds are never drift), a realm deleted in the console is created again on
@@ -260,6 +260,14 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
         at again every 30 s, until then); a Suite that gives clients to a platform that
         manages the realms gets `ClientsNotAllowed`. The kind e2e platforms are connection
         only, so their Suites give their client.
+  - [ ] Proof on a real cluster (checked 2026-12-09 by lsn-assist against the code): the three
+        modes above and the external Keycloak with `realmManagement: Managed` are covered by
+        the controller tests with fake CloudNativePG objects and a fake Admin API, not by a
+        kind e2e or a lab run through the operator. The SNO gate proved the managed mode and
+        `ConnectionOnly`. The by-hand test of an external PostgreSQL (lsn-startx-context
+        `keycloak-v0.5-lab-findings.md`) tested Keycloak, not the operator. To do before
+        ticking T11: a lab run of each mode with a scratch `SuitePlatform` (lsn-assist), or a
+        kind e2e. The three modes are the `v0.5` done criterion "each has an e2e or a lab proof".
 - [x] `v0.5.0-rc.1` (2026-12-09): tag on `f266378`, Release run 48343109896 (a prerelease,
       without the S3 backup of T7). Images, signed with cosign keyless (identity
       `release.yml` at `refs/tags/v0.5.0-rc.1`):
@@ -312,15 +320,14 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
       the Docs client authenticated with its Secret, and the done criterion (a deleted
       client comes back with a new secret, which rolls the Docs backend). It found that the
       community Keycloak has no `kc-admin-api` scope in master, which the bootstrap now
-      skips where it is absent (2161dfc). Left: the SNO part, at the `v0.5` gate (RHBK,
-      the realms compared with T2, the browser sign-in by the user).
+      skips where it is absent (2161dfc).
       Needs T6 to T10; the `v0.5` gate on the SNO compares the realms with T2.
       Since 5dfb71c the kind e2e platforms use a connection-only external Keycloak, so the
       CI does not go through the managed path: T12 must bring it back on kind, with the
       community Keycloak operator, a managed `SuitePlatform` and a `Suite` whose realm,
       clients and sign-in are checked (review of 5dfb71c, lsn-main 2026-12-09).
 
-Moved to `v0.6` with ProConnect (user decision, 2026-12-09; `v0.5` ships in private mode):
+Moved to `v0.8` with ProConnect (user decisions, 2026-12-09, first to `v0.6` and then to `v0.8`; `v0.5` ships in private mode):
 
 - [ ] ProConnect IdP, from lsn-startx-context
       `environments/openshift/identity-test/proconnect/70-idp-job.yaml`: endpoints and JWKS
