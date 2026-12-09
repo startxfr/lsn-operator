@@ -117,7 +117,7 @@ external, as connection Secrets. Missing providers are reported in the status.
       `InfrastructureReady` (`Progressing` while a component is created, `Degraded` on a
       missing provider or a failed check). The e2e `Suite` of the reconcile tests has no
       app any more; the infrastructure is tested end to end in step 8.
-- [ ] `v0.4`, step 8: kind e2e: CNPG operator, a `Suite` with managed PostgreSQL and
+- [x] `v0.4`, step 8: kind e2e: CNPG operator, a `Suite` with managed PostgreSQL and
       Valkey and the test S3, a `Docs` on the written Secrets, the `v0.3` checks. Written
       on 2026-12-09 (`test/e2e/docs_test.go`): CloudNativePG 1.30.2 (the SNO version, its
       manifest checked by SHA-256 and its image pinned by digest, uninstalled at the end
@@ -135,7 +135,10 @@ external, as connection Secrets. Missing providers are reported in the status.
       StatefulSets, the Secrets and both volumes. Two fixes came out of it: the URLs of the
       built-in Valkey name the `default` user (`valkey-cli` reads `redis://:pw@` as a user
       called ""), and generated passwords are read through the API reader, never the
-      cache. To tick once the E2E workflow is green.
+      cache. Green in CI on `1d5916a` (E2E run 48214142361), after a first run on
+      `6faedef` (48211270794) that found a test bug (`-n` after `--`) and an operator bug:
+      adding the finalizer by a full update wrote `apps: {}` into a Suite without apps and
+      bumped its generation; finalizers now go through a metadata patch (`e595d47`).
 - [ ] `v0.4`, step 9: `v0.4.0-rc.1`; SNO gate in a namespace of its own with AWS buckets
       and an IAM user of their own (through lsn-main), OLM upgrade from `v0.3.0`; then
       `v0.4.0`.

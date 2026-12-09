@@ -21,7 +21,7 @@ provider, or **external**, given by you. The operator then writes the
 | `postgresql` | `cnpg` | One CloudNativePG `Cluster` per `Suite`, PostgreSQL 16, one role and one database per enabled app | Your server, one database per app |
 | `valkey` | `builtin` | Two StatefulSets per `Suite`: a durable one (append-only file, no eviction) for the Docs collaboration server, and a cache | Your Valkey or Redis |
 | `objectStorage` | `obc`, or `auto` | Not yet: reported as `ProviderMissing` (planned after `v0.4`) | Your S3 service, one bucket per app |
-| `opensearch` | `opensearch-operator` | From `v0.6` | From `v0.6` |
+| `opensearch` | `opensearch-operator` | From `v0.6`; in `v0.4` a `Suite` with Messages only checks that the provider is installed | From `v0.6` |
 
 The operator never installs a provider. When a managed component needs a provider whose
 API the cluster does not serve, the `Suite` reports `ProviderAvailable=False`, reason
