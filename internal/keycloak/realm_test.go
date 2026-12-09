@@ -1,0 +1,258 @@
+/*
+Copyright 2026 STARTX.
+
+SPDX-License-Identifier: MIT
+*/
+
+package keycloak
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// recorder answers the realm calls with canned bodies and records what it receives.
+type recorder struct {
+	mu       sync.Mutex
+	requests []string          // "METHOD path"
+	bodies   map[string]string // by "METHOD path"
+	answers  map[string]string // canned JSON by "METHOD path"
+	status   map[string]int
+}
+
+func (rec *recorder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if r.URL.Path == "/realms/master/protocol/openid-connect/token" {
+		writeJSON(w, map[string]any{"access_token": "token", "expires_in": 300})
+		return
+	}
+	key := r.Method + " " + r.URL.EscapedPath()
+	rec.requests = append(rec.requests, key)
+	b, _ := io.ReadAll(r.Body)
+	rec.bodies[key] = string(b)
+	if st, ok := rec.status[key]; ok {
+		w.WriteHeader(st)
+		return
+	}
+	if strings.HasSuffix(key, "/config") && r.Method == http.MethodPost {
+		w.Header().Set("Location", "http://"+r.Host+"/admin/realms/acme/authentication/config/cfg-1")
+		w.WriteHeader(http.StatusCreated)
+		return
+	}
+	if a, ok := rec.answers[key]; ok {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, a)
+		return
+	}
+	if r.Method == http.MethodPost {
+		w.WriteHeader(http.StatusCreated)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func startRecorder(t *testing.T) (*recorder, Admin) {
+	t.Helper()
+	rec := &recorder{bodies: map[string]string{}, answers: map[string]string{}, status: map[string]int{}}
+	srv := httptest.NewServer(rec)
+	t.Cleanup(srv.Close)
+	a, err := New(Config{URL: srv.URL}, ClientCredentials{ClientID: "lsn-operator", Secret: "s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rec, a
+}
+
+func TestRealmCalls(t *testing.T) {
+	ctx := context.Background()
+	rec, a := startRecorder(t)
+	rec.answers["GET /admin/realms/acme"] = `{"realm":"acme","enabled":true,"sslRequired":"external",` +
+		`"accessTokenLifespan":300,"ssoSessionIdleTimeout":28800,"ssoSessionMaxLifespan":43200,` +
+		`"loginWithEmailAllowed":true,"attributes":{"lasuite.startx.fr/managed":"true","cibaExpiresIn":"120"}}`
+	got, err := a.GetRealm(ctx, "acme")
+	if err != nil || !got.Managed() || got.SSLRequired != "external" || got.SSOSessionMaxLifespan != 43200 ||
+		!got.LoginWithEmailAllowed || got.RegistrationAllowed {
+		t.Fatalf("GetRealm: %+v, %v", got, err)
+	}
+	rec.status["GET /admin/realms/gone"] = http.StatusNotFound
+	if _, err := a.GetRealm(ctx, "gone"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("missing realm: %v", err)
+	}
+
+	want := Realm{Name: "acme", Enabled: true, SSLRequired: "external", LoginWithEmailAllowed: true,
+		AccessTokenLifespan: 300, SSOSessionIdleTimeout: 28800, SSOSessionMaxLifespan: 43200,
+		Attributes: map[string]string{ManagedAttribute: "true"}}
+	if err := a.CreateRealm(ctx, want); err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]any
+	if err := json.Unmarshal([]byte(rec.bodies["POST /admin/realms/"]), &body); err != nil {
+		t.Fatalf("%v; requests %v", err, rec.requests)
+	}
+	// The false flags are sent: a realm must not keep Keycloak's value when it differs.
+	for k, v := range map[string]any{"realm": "acme", "registrationAllowed": false, "rememberMe": false,
+		"accessTokenLifespan": float64(300), "sslRequired": "external"} {
+		if body[k] != v {
+			t.Errorf("create body %s = %v, want %v", k, body[k], v)
+		}
+	}
+	if err := a.UpdateRealm(ctx, want); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.DeleteRealm(ctx, "acme"); err != nil {
+		t.Fatal(err)
+	}
+
+	rec.answers["GET /admin/realms/acme/users/profile"] = `{"attributes":[{"name":"username","validations":{"length":{"min":3}}}],"unmanagedAttributePolicy":"ADMIN_EDIT"}`
+	profile, err := a.UserProfile(ctx, "acme")
+	if err != nil || !strings.Contains(string(profile), `"validations":{"length":{"min":3}}`) {
+		t.Fatalf("the user profile is read as is: %s, %v", profile, err)
+	}
+	if err := a.SetUserProfile(ctx, "acme", []byte(`{"attributes":[]}`)); err != nil {
+		t.Fatal(err)
+	}
+	if rec.bodies["PUT /admin/realms/acme/users/profile"] != `{"attributes":[]}` {
+		t.Errorf("profile body %q", rec.bodies["PUT /admin/realms/acme/users/profile"])
+	}
+	if err := a.SetUserProfile(ctx, "acme", []byte(`{`)); err == nil {
+		t.Error("a profile that is not JSON must be refused")
+	}
+	for _, want := range []string{"GET /admin/realms/acme", "POST /admin/realms/", "PUT /admin/realms/acme",
+		"DELETE /admin/realms/acme", "PUT /admin/realms/acme/users/profile"} {
+		if !contains(rec.requests, want) {
+			t.Errorf("no request %s in %v", want, rec.requests)
+		}
+	}
+}
+
+func TestFlowCalls(t *testing.T) {
+	ctx := context.Background()
+	rec, a := startRecorder(t)
+	rec.answers["GET /admin/realms/acme/authentication/flows"] = `[{"id":"f1","alias":"browser","topLevel":true,"builtIn":true},` +
+		`{"id":"f2","alias":"lsn first broker login","topLevel":true,"builtIn":false}]`
+	flows, err := a.Flows(ctx, "acme")
+	if err != nil || len(flows) != 2 || flows[1].Alias != "lsn first broker login" || !flows[0].BuiltIn {
+		t.Fatalf("Flows: %+v, %v", flows, err)
+	}
+	if err := a.CreateFlow(ctx, "acme", Flow{Alias: "lsn first broker login", Description: "d"}); err != nil {
+		t.Fatal(err)
+	}
+	var flow map[string]any
+	_ = json.Unmarshal([]byte(rec.bodies["POST /admin/realms/acme/authentication/flows"]), &flow)
+	if flow["alias"] != "lsn first broker login" || flow["providerId"] != "basic-flow" || flow["topLevel"] != true {
+		t.Errorf("flow body %v", flow)
+	}
+
+	exec := "/admin/realms/acme/authentication/flows/lsn%20first%20broker%20login/executions"
+	rec.answers["GET "+exec] = `[{"id":"e1","providerId":"idp-review-profile","requirement":"REQUIRED","level":0,"index":0,"authenticationConfig":"c1"},` +
+		`{"id":"e2","displayName":"lsn user creation or linking","authenticationFlow":true,"requirement":"REQUIRED","level":0,"index":1},` +
+		`{"id":"e3","providerId":"idp-create-user-if-unique","requirement":"ALTERNATIVE","level":1,"index":0}]`
+	steps, err := a.Executions(ctx, "acme", "lsn first broker login")
+	if err != nil || len(steps) != 3 || steps[0].ConfigID != "c1" || steps[1].SubFlow != "lsn user creation or linking" ||
+		steps[1].Provider != "" || steps[2].Level != 1 || steps[2].Provider != "idp-create-user-if-unique" {
+		t.Fatalf("Executions: %+v, %v", steps, err)
+	}
+	if err := a.AddExecution(ctx, "acme", "lsn first broker login", "idp-review-profile"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(rec.bodies["POST "+exec+"/execution"], `"provider":"idp-review-profile"`) {
+		t.Errorf("execution body %q", rec.bodies["POST "+exec+"/execution"])
+	}
+	if err := a.AddSubFlow(ctx, "acme", "lsn first broker login", "lsn user creation or linking", "d"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(rec.bodies["POST "+exec+"/flow"], `"alias":"lsn user creation or linking"`) {
+		t.Errorf("sub-flow body %q", rec.bodies["POST "+exec+"/flow"])
+	}
+	if err := a.SetRequirement(ctx, "acme", "lsn first broker login", Execution{ID: "e3", Requirement: "ALTERNATIVE"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(rec.bodies["PUT "+exec], `"requirement":"ALTERNATIVE"`) {
+		t.Errorf("requirement body %q", rec.bodies["PUT "+exec])
+	}
+
+	rec.answers["GET /admin/realms/acme/authentication/config/c1"] = `{"id":"c1","alias":"lsn review profile","config":{}}`
+	cfg, err := a.AuthenticatorConfig(ctx, "acme", "c1")
+	if err != nil || cfg.Alias != "lsn review profile" || len(cfg.Config) != 0 {
+		t.Fatalf("AuthenticatorConfig: %+v, %v", cfg, err)
+	}
+	cfg.Config = map[string]string{"update.profile.on.first.login": "missing"}
+	if err := a.UpdateAuthenticatorConfig(ctx, "acme", *cfg); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(rec.bodies["PUT /admin/realms/acme/authentication/config/c1"], `"update.profile.on.first.login":"missing"`) {
+		t.Errorf("config body %q", rec.bodies["PUT /admin/realms/acme/authentication/config/c1"])
+	}
+	id, err := a.CreateStepConfig(ctx, "acme", "e3", AuthenticatorConfig{Alias: "lsn create unique user",
+		Config: map[string]string{"require.password.update.after.registration": "false"}})
+	if err != nil || id != "cfg-1" {
+		t.Errorf("CreateStepConfig: %q, %v", id, err)
+	}
+}
+
+func contains(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+func TestFakeRealm(t *testing.T) {
+	ctx := context.Background()
+	f := NewFake()
+	if _, err := f.GetRealm(ctx, "acme"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("%v", err)
+	}
+	if err := f.CreateRealm(ctx, Realm{Name: "acme", Attributes: map[string]string{ManagedAttribute: "true"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.CreateRealm(ctx, Realm{Name: "acme"}); !errors.Is(err, ErrConflict) {
+		t.Errorf("%v", err)
+	}
+	if err := f.CreateFlow(ctx, "acme", Flow{Alias: "top"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []func() error{
+		func() error { return f.AddExecution(ctx, "acme", "top", "a") },
+		func() error { return f.AddSubFlow(ctx, "acme", "top", "sub", "") },
+		func() error { return f.AddExecution(ctx, "acme", "sub", "b") },
+		func() error { return f.AddExecution(ctx, "acme", "top", "c") },
+	} {
+		if err := step(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	steps, err := f.Executions(ctx, "acme", "top")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make([]string, 0, len(steps))
+	for _, s := range steps {
+		got = append(got, strings.Repeat(">", s.Level)+s.Provider+s.SubFlow)
+	}
+	if strings.Join(got, " ") != "a sub >b c" {
+		t.Errorf("steps %v: depth first, as Keycloak lists them", got)
+	}
+	id, err := f.CreateStepConfig(ctx, "acme", steps[0].ID, AuthenticatorConfig{Alias: "x", Config: map[string]string{"k": "v"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.EmptyConfigs("acme")
+	if c, _ := f.AuthenticatorConfig(ctx, "acme", id); len(c.Config) != 0 {
+		t.Errorf("EmptyConfigs: %v", c.Config)
+	}
+	f.RemoveRealm("acme")
+	if f.HasRealm("acme") {
+		t.Error("RemoveRealm")
+	}
+}

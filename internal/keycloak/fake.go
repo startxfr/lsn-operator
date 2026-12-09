@@ -38,10 +38,19 @@ type fakeRealm struct {
 	userRoles     map[string][]string
 	defaultScopes map[string][]string
 	users         map[string]string // service account user by client id
+	settings      Realm
+	profile       []byte
+	flows         *fakeFlows
+}
+
+func newFakeRealm() *fakeRealm {
+	return &fakeRealm{clients: map[string]*OIDCClient{}, roles: map[string]bool{}, scopes: map[string]bool{},
+		userRoles: map[string][]string{}, defaultScopes: map[string][]string{}, users: map[string]string{}}
 }
 
 // NewFake returns a Fake with the master realm, its create-realm role and its
-// kc-admin-api client scope, as a new Keycloak 26 has them.
+// kc-admin-api client scope, as a new Keycloak 26 has them. A realm added with AddRealm
+// has no ownership tag, as one that the operator did not create.
 func NewFake() *Fake {
 	f := &Fake{realms: map[string]*fakeRealm{}}
 	f.AddRealm(MasterRealm, []string{"create-realm"}, []string{AdminScope})
@@ -52,8 +61,8 @@ func NewFake() *Fake {
 func (f *Fake) AddRealm(name string, roles, scopes []string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	r := &fakeRealm{clients: map[string]*OIDCClient{}, roles: map[string]bool{}, scopes: map[string]bool{},
-		userRoles: map[string][]string{}, defaultScopes: map[string][]string{}, users: map[string]string{}}
+	r := newFakeRealm()
+	r.settings = Realm{Name: name, Enabled: true}
 	for _, x := range roles {
 		r.roles[x] = true
 	}

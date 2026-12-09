@@ -1,0 +1,291 @@
+/*
+Copyright 2026 STARTX.
+
+SPDX-License-Identifier: MIT
+*/
+
+package keycloak
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/url"
+
+	"github.com/Nerzal/gocloak/v15"
+)
+
+// Realm holds the realm settings that the operator manages (ADR-0007); Keycloak keeps
+// its defaults for the others.
+type Realm struct {
+	Name                   string
+	DisplayName            string
+	Enabled                bool
+	SSLRequired            string
+	RegistrationAllowed    bool
+	ResetPasswordAllowed   bool
+	RememberMe             bool
+	DuplicateEmailsAllowed bool
+	LoginWithEmailAllowed  bool
+	AccessTokenLifespan    int
+	SSOSessionIdleTimeout  int
+	SSOSessionMaxLifespan  int
+	Attributes             map[string]string
+}
+
+// Managed tells whether the operator owns the realm.
+func (r *Realm) Managed() bool { return r.Attributes[ManagedAttribute] == "true" }
+
+// Flow is an authentication flow.
+type Flow struct {
+	ID          string
+	Alias       string
+	Description string
+	TopLevel    bool
+	BuiltIn     bool
+}
+
+// Execution is one step of a flow, as Keycloak lists them: the steps of the flow and of
+// its sub-flows, in order, with their depth in Level.
+type Execution struct {
+	ID string
+	// Provider is the authenticator of a step; empty for a sub-flow.
+	Provider string
+	// SubFlow is the alias of the sub-flow that the step runs, if it is one.
+	SubFlow     string
+	Requirement string
+	Level       int
+	Index       int
+	// ConfigID is the authenticator configuration of the step, if any.
+	ConfigID string
+}
+
+// AuthenticatorConfig is the configuration of an authenticator step.
+type AuthenticatorConfig struct {
+	ID     string
+	Alias  string
+	Config map[string]string
+}
+
+// RealmAdmin is the part of the Admin API that manages a realm, its user profile and its
+// authentication flows. Errors match ErrNotFound, ErrForbidden and so on, as in Admin.
+type RealmAdmin interface {
+	GetRealm(ctx context.Context, name string) (*Realm, error)
+	CreateRealm(ctx context.Context, r Realm) error
+	// UpdateRealm sets the managed settings of a realm; Keycloak keeps the others.
+	UpdateRealm(ctx context.Context, r Realm) error
+	DeleteRealm(ctx context.Context, name string) error
+
+	// UserProfile returns the user profile configuration of a realm, as JSON.
+	UserProfile(ctx context.Context, realm string) ([]byte, error)
+	SetUserProfile(ctx context.Context, realm string, config []byte) error
+
+	Flows(ctx context.Context, realm string) ([]Flow, error)
+	// CreateFlow creates a top-level flow.
+	CreateFlow(ctx context.Context, realm string, f Flow) error
+	// Executions lists the steps of a top-level flow and of its sub-flows.
+	Executions(ctx context.Context, realm, flow string) ([]Execution, error)
+	// AddExecution adds an authenticator step at the end of flow, a top-level flow or a
+	// sub-flow.
+	AddExecution(ctx context.Context, realm, flow, provider string) error
+	// AddSubFlow adds a sub-flow at the end of flow.
+	AddSubFlow(ctx context.Context, realm, flow, alias, description string) error
+	// SetRequirement sets the requirement of a step of flow, the top-level flow.
+	SetRequirement(ctx context.Context, realm, flow string, e Execution) error
+
+	AuthenticatorConfig(ctx context.Context, realm, id string) (*AuthenticatorConfig, error)
+	// CreateStepConfig creates the configuration of the step executionID.
+	CreateStepConfig(ctx context.Context, realm, executionID string, c AuthenticatorConfig) (string, error)
+	UpdateAuthenticatorConfig(ctx context.Context, realm string, c AuthenticatorConfig) error
+}
+
+func (c *client) GetRealm(ctx context.Context, name string) (*Realm, error) {
+	var out *Realm
+	err := c.call(ctx, "read realm "+name, func(token string) error {
+		r, err := c.gc.GetRealm(ctx, token, name)
+		if err != nil {
+			return err
+		}
+		out = &Realm{
+			Name: gocloak.PString(r.Realm), DisplayName: gocloak.PString(r.DisplayName),
+			Enabled: gocloak.PBool(r.Enabled), SSLRequired: gocloak.PString(r.SSLRequired),
+			RegistrationAllowed: gocloak.PBool(r.RegistrationAllowed), ResetPasswordAllowed: gocloak.PBool(r.ResetPasswordAllowed),
+			RememberMe: gocloak.PBool(r.RememberMe), DuplicateEmailsAllowed: gocloak.PBool(r.DuplicateEmailsAllowed),
+			LoginWithEmailAllowed: gocloak.PBool(r.LoginWithEmailAllowed),
+			AccessTokenLifespan:   gocloak.PInt(r.AccessTokenLifespan), SSOSessionIdleTimeout: gocloak.PInt(r.SSOSessionIdleTimeout),
+			SSOSessionMaxLifespan: gocloak.PInt(r.SSOSessionMaxLifespan), Attributes: r.Attributes,
+		}
+		return nil
+	})
+	return out, err
+}
+
+func realmRep(r Realm) gocloak.RealmRepresentation {
+	return gocloak.RealmRepresentation{
+		Realm: new(r.Name), DisplayName: new(r.DisplayName), Enabled: new(r.Enabled), SSLRequired: new(r.SSLRequired),
+		RegistrationAllowed: new(r.RegistrationAllowed), ResetPasswordAllowed: new(r.ResetPasswordAllowed),
+		RememberMe: new(r.RememberMe), DuplicateEmailsAllowed: new(r.DuplicateEmailsAllowed),
+		LoginWithEmailAllowed: new(r.LoginWithEmailAllowed), AccessTokenLifespan: new(r.AccessTokenLifespan),
+		SSOSessionIdleTimeout: new(r.SSOSessionIdleTimeout), SSOSessionMaxLifespan: new(r.SSOSessionMaxLifespan),
+		Attributes: r.Attributes,
+	}
+}
+
+func (c *client) CreateRealm(ctx context.Context, r Realm) error {
+	return c.call(ctx, "create realm "+r.Name, func(token string) error {
+		_, err := c.gc.CreateRealm(ctx, token, realmRep(r))
+		return err
+	})
+}
+
+func (c *client) UpdateRealm(ctx context.Context, r Realm) error {
+	return c.call(ctx, "update realm "+r.Name, func(token string) error {
+		return c.gc.UpdateRealm(ctx, token, realmRep(r))
+	})
+}
+
+func (c *client) DeleteRealm(ctx context.Context, name string) error {
+	return c.call(ctx, "delete realm "+name, func(token string) error {
+		return c.gc.DeleteRealm(ctx, token, name)
+	})
+}
+
+// userProfileURL is the URL of the user profile of a realm. The profile is read and
+// written as raw JSON, so that no field is lost through a typed representation.
+func (c *client) userProfileURL(realm string) string {
+	return c.base + "/admin/realms/" + url.PathEscape(realm) + "/users/profile"
+}
+
+func (c *client) UserProfile(ctx context.Context, realm string) ([]byte, error) {
+	var out []byte
+	op := "read the user profile of realm " + realm
+	err := c.call(ctx, op, func(token string) error {
+		resp, err := c.gc.RestyClient().R().SetContext(ctx).SetAuthToken(token).Get(c.userProfileURL(realm))
+		if err != nil {
+			return err
+		}
+		if resp.IsError() {
+			return &Error{Op: op, Status: resp.StatusCode(), Message: resp.Status()}
+		}
+		out = resp.Body()
+		return nil
+	})
+	return out, err
+}
+
+func (c *client) SetUserProfile(ctx context.Context, realm string, config []byte) error {
+	if !json.Valid(config) {
+		return fmt.Errorf("the user profile of realm %s is not JSON", realm)
+	}
+	op := "update the user profile of realm " + realm
+	return c.call(ctx, op, func(token string) error {
+		resp, err := c.gc.RestyClient().R().SetContext(ctx).SetAuthToken(token).
+			SetHeader("Content-Type", "application/json").SetBody(config).Put(c.userProfileURL(realm))
+		if err != nil {
+			return err
+		}
+		if resp.IsError() {
+			return &Error{Op: op, Status: resp.StatusCode(), Message: resp.Status()}
+		}
+		return nil
+	})
+}
+
+func (c *client) Flows(ctx context.Context, realm string) ([]Flow, error) {
+	var out []Flow
+	err := c.call(ctx, "list the flows of realm "+realm, func(token string) error {
+		flows, err := c.gc.GetAuthenticationFlows(ctx, token, realm)
+		if err != nil {
+			return err
+		}
+		for _, f := range flows {
+			out = append(out, Flow{ID: gocloak.PString(f.ID), Alias: gocloak.PString(f.Alias),
+				Description: gocloak.PString(f.Description), TopLevel: gocloak.PBool(f.TopLevel), BuiltIn: gocloak.PBool(f.BuiltIn)})
+		}
+		return nil
+	})
+	return out, err
+}
+
+func (c *client) CreateFlow(ctx context.Context, realm string, f Flow) error {
+	return c.call(ctx, "create flow "+f.Alias+" in realm "+realm, func(token string) error {
+		return c.gc.CreateAuthenticationFlow(ctx, token, realm, gocloak.AuthenticationFlowRepresentation{
+			Alias: new(f.Alias), Description: new(f.Description), ProviderID: new("basic-flow"),
+			TopLevel: new(true), BuiltIn: new(false)})
+	})
+}
+
+func (c *client) Executions(ctx context.Context, realm, flow string) ([]Execution, error) {
+	var out []Execution
+	err := c.call(ctx, "list the steps of flow "+flow+" in realm "+realm, func(token string) error {
+		list, err := c.gc.GetAuthenticationExecutions(ctx, token, realm, flow)
+		if err != nil {
+			return err
+		}
+		for _, e := range list {
+			x := Execution{ID: gocloak.PString(e.ID), Requirement: gocloak.PString(e.Requirement),
+				Level: gocloak.PInt(e.Level), Index: gocloak.PInt(e.Index), ConfigID: gocloak.PString(e.AuthenticationConfig)}
+			if gocloak.PBool(e.AuthenticationFlow) {
+				x.SubFlow = gocloak.PString(e.DisplayName)
+			} else {
+				x.Provider = gocloak.PString(e.ProviderID)
+			}
+			out = append(out, x)
+		}
+		return nil
+	})
+	return out, err
+}
+
+func (c *client) AddExecution(ctx context.Context, realm, flow, provider string) error {
+	return c.call(ctx, "add step "+provider+" to flow "+flow+" in realm "+realm, func(token string) error {
+		return c.gc.CreateAuthenticationExecution(ctx, token, realm, flow,
+			gocloak.CreateAuthenticationExecutionRepresentation{Provider: provider})
+	})
+}
+
+func (c *client) AddSubFlow(ctx context.Context, realm, flow, alias, description string) error {
+	return c.call(ctx, "add sub-flow "+alias+" to flow "+flow+" in realm "+realm, func(token string) error {
+		return c.gc.CreateAuthenticationExecutionFlow(ctx, token, realm, flow,
+			gocloak.CreateAuthenticationExecutionFlowRepresentation{
+				Alias: alias, Description: description, Provider: "registration-page-form", Type: "basic-flow"})
+	})
+}
+
+func (c *client) SetRequirement(ctx context.Context, realm, flow string, e Execution) error {
+	return c.call(ctx, "set the requirement of a step of flow "+flow+" in realm "+realm, func(token string) error {
+		return c.gc.UpdateAuthenticationExecution(ctx, token, realm, flow,
+			gocloak.ModifyAuthenticationExecutionRepresentation{ID: new(e.ID), Requirement: new(e.Requirement)})
+	})
+}
+
+func (c *client) AuthenticatorConfig(ctx context.Context, realm, id string) (*AuthenticatorConfig, error) {
+	var out *AuthenticatorConfig
+	err := c.call(ctx, "read authenticator configuration "+id+" in realm "+realm, func(token string) error {
+		cfg, err := c.gc.GetAuthenticatorConfig(ctx, token, realm, id)
+		if err != nil {
+			return err
+		}
+		out = &AuthenticatorConfig{ID: gocloak.PString(cfg.ID), Alias: gocloak.PString(cfg.Alias), Config: cfg.Config}
+		return nil
+	})
+	return out, err
+}
+
+func (c *client) CreateStepConfig(ctx context.Context, realm, executionID string, a AuthenticatorConfig) (string, error) {
+	var id string
+	err := c.call(ctx, "configure step "+executionID+" in realm "+realm, func(token string) error {
+		var err error
+		id, err = c.gc.CreateAuthenticationExecutionConfig(ctx, token, realm, executionID,
+			gocloak.AuthenticatorConfigRepresentation{Alias: new(a.Alias), Config: a.Config})
+		return err
+	})
+	return id, err
+}
+
+func (c *client) UpdateAuthenticatorConfig(ctx context.Context, realm string, a AuthenticatorConfig) error {
+	return c.call(ctx, "update authenticator configuration "+a.Alias+" in realm "+realm, func(token string) error {
+		return c.gc.UpdateAuthenticatorConfig(ctx, token, realm,
+			gocloak.AuthenticatorConfigRepresentation{ID: new(a.ID), Alias: new(a.Alias), Config: a.Config}, a.ID)
+	})
+}

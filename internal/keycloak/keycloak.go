@@ -66,6 +66,7 @@ func (c *OIDCClient) Managed() bool { return c.Attributes[ManagedAttribute] == "
 // ErrUnauthorized, ErrForbidden, ErrNotFound or ErrConflict with errors.Is when Keycloak
 // answers 401, 403, 404 or 409.
 type Admin interface {
+	RealmAdmin
 	// Login obtains a token, which checks the credentials: ErrUnauthorized when Keycloak
 	// refuses them.
 	Login(ctx context.Context) error
@@ -125,6 +126,7 @@ type Config struct {
 // client implements Admin with gocloak.
 type client struct {
 	gc    *gocloak.GoCloak
+	base  string
 	creds Credentials
 
 	mu      sync.Mutex
@@ -155,7 +157,7 @@ func New(cfg Config, creds Credentials) (Admin, error) {
 		}
 		rc.SetTLSClientConfig(&tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12})
 	}
-	return &client{gc: gc, creds: creds, now: time.Now}, nil
+	return &client{gc: gc, base: strings.TrimRight(cfg.URL, "/"), creds: creds, now: time.Now}, nil
 }
 
 // accessToken returns a valid token, logging in again when the cached one expires.
