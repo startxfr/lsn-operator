@@ -7,6 +7,7 @@ SPDX-License-Identifier: MIT
 package infra
 
 import (
+	"encoding/json"
 	"fmt"
 	"net"
 	"strconv"
@@ -133,7 +134,8 @@ func Labels(suite string) map[string]string {
 
 // PostgreSQLCluster is the CloudNativePG Cluster of a Suite, with one login role per
 // app whose password is in the app's database connection Secret.
-func PostgreSQLCluster(namespace, suite, image string, c lasuitev1alpha1.Component, dbs []AppDatabase) (*unstructured.Unstructured, error) {
+func PostgreSQLCluster(namespace, suite, image string, c lasuitev1alpha1.Component, dbs []AppDatabase,
+	placement *lasuitev1alpha1.Placement) (*unstructured.Unstructured, error) {
 	instances := int64(1)
 	if c.Instances != nil {
 		instances = int64(*c.Instances)
@@ -167,12 +169,58 @@ func PostgreSQLCluster(namespace, suite, image string, c lasuitev1alpha1.Compone
 		}
 		spec["resources"] = res
 	}
+	clusterPlacement(spec, placement)
 	u := &unstructured.Unstructured{Object: map[string]any{"spec": spec}}
 	u.SetGroupVersionKind(CNPGCluster)
 	u.SetNamespace(namespace)
 	u.SetName(ClusterName(suite))
 	u.SetLabels(Labels(suite))
 	return u, nil
+}
+
+// clusterPlacement writes a placement in the terms of a CloudNativePG Cluster: its
+// affinity section holds the node selector, the tolerations, the node affinity and the
+// pod (anti-)affinity terms, which CloudNativePG adds to its own.
+func clusterPlacement(spec map[string]any, p *lasuitev1alpha1.Placement) {
+	if p == nil {
+		return
+	}
+	affinity := map[string]any{}
+	if len(p.NodeSelector) > 0 {
+		affinity["nodeSelector"] = plain(p.NodeSelector)
+	}
+	if len(p.Tolerations) > 0 {
+		affinity["tolerations"] = plain(p.Tolerations)
+	}
+	if a := p.Affinity; a != nil {
+		if a.NodeAffinity != nil {
+			affinity["nodeAffinity"] = plain(a.NodeAffinity)
+		}
+		if a.PodAffinity != nil {
+			affinity["additionalPodAffinity"] = plain(a.PodAffinity)
+		}
+		if a.PodAntiAffinity != nil {
+			affinity["additionalPodAntiAffinity"] = plain(a.PodAntiAffinity)
+		}
+	}
+	if len(affinity) > 0 {
+		spec["affinity"] = affinity
+	}
+	if len(p.TopologySpreadConstraints) > 0 {
+		spec["topologySpreadConstraints"] = plain(p.TopologySpreadConstraints)
+	}
+	if p.PriorityClassName != "" {
+		spec["priorityClassName"] = p.PriorityClassName
+	}
+}
+
+// plain turns a Kubernetes API value into the maps and slices of an unstructured object.
+// These types always marshal to JSON.
+func plain(v any) any {
+	b, _ := json.Marshal(v)
+	var out any
+	_ = json.Unmarshal(b, &out)
+	return out
 }
 
 // PostgreSQLDatabase is the CloudNativePG Database of one app database. The database is

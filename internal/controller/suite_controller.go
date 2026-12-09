@@ -100,6 +100,9 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		if stepErr == nil {
 			result.RequeueAfter, stepErr = r.reconcileInfra(ctx, s, sp, missing)
 		}
+		if stepErr == nil {
+			followInfrastructure(s)
+		}
 	}
 	s.Status.ObservedGeneration = s.Generation
 	if err := r.Status().Update(ctx, s); err != nil {
@@ -139,8 +142,26 @@ func (r *SuiteReconciler) followPlatform(ctx context.Context, s *lasuitev1alpha1
 		return sp, nil
 	}
 	setState(&s.Status.Conditions, s.Generation, stateAvailable, lasuitev1alpha1.ReasonReconciled,
-		fmt.Sprintf("SuitePlatform %s is available; apps are reconciled from v0.3", name))
+		fmt.Sprintf("SuitePlatform %s is available and the infrastructure is ready", name))
 	return sp, nil
+}
+
+// followInfrastructure makes a Suite that follows an Available platform wait for its
+// infrastructure: Progressing while a component is being created, Degraded when a
+// provider is missing or an external component fails its check.
+func followInfrastructure(s *lasuitev1alpha1.Suite) {
+	if !meta.IsStatusConditionTrue(s.Status.Conditions, lasuitev1alpha1.ConditionAvailable) {
+		return
+	}
+	c := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady)
+	if c == nil || c.Status == metav1.ConditionTrue {
+		return
+	}
+	state := stateDegraded
+	if c.Reason == lasuitev1alpha1.ReasonComponentNotReady {
+		state = stateProgressing
+	}
+	setState(&s.Status.Conditions, s.Generation, state, c.Reason, c.Message)
 }
 
 // SetupWithManager sets up the controller with the Manager. A change of a SuitePlatform

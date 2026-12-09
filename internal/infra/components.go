@@ -135,3 +135,35 @@ func ExternalNamespace(suite []lasuitev1alpha1.Component, kind lasuitev1alpha1.C
 	}
 	return platformNamespace
 }
+
+// MergePlacement is the placement of the infrastructure of a Suite: the platform
+// placement, where each field the Suite sets replaces the same field (ADR-0010). It is
+// nil when neither sets anything.
+func MergePlacement(platform, suite *lasuitev1alpha1.Placement) *lasuitev1alpha1.Placement {
+	var out lasuitev1alpha1.Placement
+	for _, level := range []*lasuitev1alpha1.Placement{platform, suite} {
+		if level == nil {
+			continue
+		}
+		if len(level.NodeSelector) > 0 {
+			out.NodeSelector = level.NodeSelector
+		}
+		if len(level.Tolerations) > 0 {
+			out.Tolerations = level.Tolerations
+		}
+		if level.Affinity != nil {
+			out.Affinity = level.Affinity
+		}
+		if len(level.TopologySpreadConstraints) > 0 {
+			out.TopologySpreadConstraints = level.TopologySpreadConstraints
+		}
+		if level.PriorityClassName != "" {
+			out.PriorityClassName = level.PriorityClassName
+		}
+	}
+	if out.NodeSelector == nil && out.Tolerations == nil && out.Affinity == nil &&
+		out.TopologySpreadConstraints == nil && out.PriorityClassName == "" {
+		return nil
+	}
+	return out.DeepCopy()
+}

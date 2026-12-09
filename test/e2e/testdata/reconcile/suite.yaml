@@ -11,5 +11,5 @@ spec:
     proconnect:
       environment: integration
       clientSecretRef: {name: proconnect-client}
-  apps:
-    docs: {enabled: true}
+  # No app: this Suite checks how it follows its platform. Its infrastructure is tested
+  # with Docs in the e2e of the infrastructure.

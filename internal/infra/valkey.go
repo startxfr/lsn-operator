@@ -172,6 +172,8 @@ type ValkeyParams struct {
 	OpenShift bool
 	// DeletePVC deletes the data volume with the StatefulSet (deletionPolicy Delete).
 	DeletePVC bool
+	// Placement of the pod, inherited from the platform and the Suite.
+	Placement *lasuitev1alpha1.Placement
 }
 
 // ValkeyStatefulSet runs one Valkey pod, with a data volume for the durable instance.
@@ -231,6 +233,13 @@ func ValkeyStatefulSet(p ValkeyParams) (*appsv1.StatefulSet, error) {
 	}
 	if p.Component.Resources != nil {
 		pod.Containers[0].Resources = *p.Component.Resources.DeepCopy()
+	}
+	if pl := p.Placement; pl != nil {
+		pod.NodeSelector = pl.NodeSelector
+		pod.Tolerations = pl.Tolerations
+		pod.Affinity = pl.Affinity
+		pod.TopologySpreadConstraints = pl.TopologySpreadConstraints
+		pod.PriorityClassName = pl.PriorityClassName
 	}
 
 	sts := &appsv1.StatefulSet{

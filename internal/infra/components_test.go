@@ -100,3 +100,38 @@ func TestNeeded(t *testing.T) {
 		}
 	}
 }
+
+func TestMergePlacement(t *testing.T) {
+	if MergePlacement(nil, &lasuitev1alpha1.Placement{}) != nil {
+		t.Error("an empty placement is not nil")
+	}
+	tol := []corev1.Toleration{{Key: "lasuite", Operator: corev1.TolerationOpExists}}
+	platform := &lasuitev1alpha1.Placement{NodeSelector: map[string]string{"a": "1"}, Tolerations: tol, PriorityClassName: "low"}
+	got := MergePlacement(platform, &lasuitev1alpha1.Placement{NodeSelector: map[string]string{"b": "2"}})
+	if !reflect.DeepEqual(got.NodeSelector, map[string]string{"b": "2"}) || len(got.Tolerations) != 1 || got.PriorityClassName != "low" {
+		t.Errorf("got %+v", got)
+	}
+}
+
+func TestClusterPlacement(t *testing.T) {
+	p := &lasuitev1alpha1.Placement{
+		Affinity: &corev1.Affinity{PodAntiAffinity: &corev1.PodAntiAffinity{
+			PreferredDuringSchedulingIgnoredDuringExecution: []corev1.WeightedPodAffinityTerm{{Weight: 50,
+				PodAffinityTerm: corev1.PodAffinityTerm{TopologyKey: "zone"}}}}},
+		TopologySpreadConstraints: []corev1.TopologySpreadConstraint{{MaxSkew: 1, TopologyKey: "zone",
+			WhenUnsatisfiable: corev1.ScheduleAnyway}},
+	}
+	u, err := PostgreSQLCluster("acme", "acme", "img", lasuitev1alpha1.Component{}, nil, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := u.Object["spec"].(map[string]any)
+	aff := spec["affinity"].(map[string]any)
+	anti := aff["additionalPodAntiAffinity"].(map[string]any)
+	if _, ok := anti["preferredDuringSchedulingIgnoredDuringExecution"]; !ok || aff["nodeAffinity"] != nil {
+		t.Errorf("affinity = %v", aff)
+	}
+	if tsc := spec["topologySpreadConstraints"].([]any); len(tsc) != 1 {
+		t.Errorf("topologySpreadConstraints = %v", tsc)
+	}
+}

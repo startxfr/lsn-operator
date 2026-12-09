@@ -120,12 +120,19 @@ var _ = Describe("Suite infrastructure", func() {
 	}
 
 	It("creates a CloudNativePG cluster, a role and a database per app, and their Secrets", func() {
-		key := setup("inf-pg", nil)
+		key := setup("inf-pg", func(s *lasuitev1alpha1.Suite) {
+			s.Spec.Placement = &lasuitev1alpha1.Placement{
+				NodeSelector:      map[string]string{"pool": "acme"},
+				PriorityClassName: "lasuite-high",
+			}
+		})
 		r := suiteReconciler(allProviders)
 		s := run(r, key)
 		c := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady,
 			metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady)
 		Expect(c.Message).To(ContainSubstring("postgresql: PostgreSQL cluster inf-pg-postgresql: starting"))
+		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionProgressing,
+			metav1.ConditionTrue, lasuitev1alpha1.ReasonComponentNotReady)
 
 		docs := secret("inf-pg-docs-database")
 		Expect(docs.Type).To(Equal(corev1.SecretTypeBasicAuth))
@@ -153,6 +160,20 @@ var _ = Describe("Suite infrastructure", func() {
 		Expect(image).To(Equal(infra.PostgreSQLImage))
 		size, _, _ := unstructured.NestedString(cluster.Object, "spec", "storage", "size")
 		Expect(size).To(Equal("10Gi"))
+		// Placement: the Suite node selector replaces the platform's, the platform
+		// tolerations stay, and the Suite adds its priority class.
+		sel, _, _ := unstructured.NestedStringMap(cluster.Object, "spec", "affinity", "nodeSelector")
+		Expect(sel).To(Equal(map[string]string{"pool": "acme"}))
+		tol, _, _ := unstructured.NestedSlice(cluster.Object, "spec", "affinity", "tolerations")
+		Expect(tol).To(HaveLen(1))
+		Expect(tol[0]).To(HaveKeyWithValue("value", "inf-pg"))
+		prio, _, _ := unstructured.NestedString(cluster.Object, "spec", "priorityClassName")
+		Expect(prio).To(Equal("lasuite-high"))
+		valkey := &appsv1.StatefulSet{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "inf-pg-valkey-durable"}, valkey)).To(Succeed())
+		Expect(valkey.Spec.Template.Spec.NodeSelector).To(Equal(map[string]string{"pool": "acme"}))
+		Expect(valkey.Spec.Template.Spec.Tolerations).To(HaveLen(1))
+		Expect(valkey.Spec.Template.Spec.PriorityClassName).To(Equal("lasuite-high"))
 		roles, _, _ := unstructured.NestedSlice(cluster.Object, "spec", "managed", "roles")
 		roleNames := make([]string, 0, len(roles))
 		for _, ro := range roles {
@@ -194,6 +215,8 @@ var _ = Describe("Suite infrastructure", func() {
 		valkeyReady("inf-pg")
 		s = run(r, key)
 		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady,
+			metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled)
+		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionAvailable,
 			metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled)
 		for _, name := range []string{"inf-pg-docs-database", "inf-pg-docs-collaboration-database", "inf-pg-drive-database"} {
 			sec := secret(name)

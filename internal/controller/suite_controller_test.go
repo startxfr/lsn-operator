@@ -101,6 +101,11 @@ var _ = Describe("Suite controller", func() {
 	It("is Progressing until its SuitePlatform is Available, then Available", func() {
 		createPlatform("ctl-later")
 		createSuite("ctl-wait", "ctl-later")
+		// No app, so no infrastructure to wait for: this spec follows the platform only.
+		noApps := &lasuitev1alpha1.Suite{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "ctl-wait"}, noApps)).To(Succeed())
+		noApps.Spec.Apps = lasuitev1alpha1.SuiteApps{}
+		Expect(k8sClient.Update(ctx, noApps)).To(Succeed())
 		s := reconcileSuite("ctl-wait")
 		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionProgressing, metav1.ConditionTrue, lasuitev1alpha1.ReasonPlatformNotReady)
 		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionAvailable, metav1.ConditionFalse, lasuitev1alpha1.ReasonPlatformNotReady)
@@ -138,8 +143,9 @@ var _ = Describe("Suite controller", func() {
 		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
 		c := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionProviderAvailable, metav1.ConditionFalse, lasuitev1alpha1.ReasonProviderMissing)
 		Expect(c.Message).To(Equal("postgresql: CloudNativePG is not installed"))
-		// The Suite stays Available: the components are reported by InfrastructureReady.
-		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionAvailable, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled)
+		// The Suite is Degraded as long as a provider of its infrastructure is missing.
+		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionDegraded, metav1.ConditionTrue, lasuitev1alpha1.ReasonProviderMissing)
+		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionAvailable, metav1.ConditionFalse, lasuitev1alpha1.ReasonProviderMissing)
 	})
 
 	It("removes its finalizer on deletion", func() {

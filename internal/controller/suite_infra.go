@@ -147,7 +147,8 @@ func (r *SuiteReconciler) reconcilePostgreSQL(ctx context.Context, s *lasuitev1a
 	}
 
 	cluster, err := infra.PostgreSQLCluster(s.Namespace, s.Name,
-		infra.Image(infra.EnvPostgreSQLImage, infra.PostgreSQLImage), c, dbs)
+		infra.Image(infra.EnvPostgreSQLImage, infra.PostgreSQLImage), c, dbs,
+		infra.MergePlacement(sp.Spec.Placement, s.Spec.Placement))
 	if err != nil {
 		return err
 	}
@@ -321,6 +322,7 @@ func (r *SuiteReconciler) managedValkey(ctx context.Context, s *lasuitev1alpha1.
 		Component: c, Config: infra.ValkeyConfig(instance, password, maxMemory),
 		OpenShift: sp.Status.DetectedPlatform == lasuitev1alpha1.PlatformOpenShift,
 		DeletePVC: s.Spec.DeletionPolicy == lasuitev1alpha1.DeletionPolicyDelete,
+		Placement: infra.MergePlacement(sp.Spec.Placement, s.Spec.Placement),
 	})
 	if err != nil {
 		return "", err

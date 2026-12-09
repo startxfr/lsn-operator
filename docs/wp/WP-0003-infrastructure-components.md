@@ -108,9 +108,15 @@ external, as connection Secrets. Missing providers are reported in the status.
       `signatureVersion`), the origin from the app hostname, connection Secrets
       `<suite>-<app>-object-storage` for the buckets that exist; `caSecretRef` refused by
       CEL for every kind but postgresql (no private CA for S3 yet).
-- [ ] `v0.4`, step 7: connection Secrets `<suite>-<app>-<connection>` for the enabled apps;
+- [x] `v0.4`, step 7: connection Secrets `<suite>-<app>-<connection>` for the enabled apps;
       placement on the CNPG `Cluster` and the Valkey pods; `deletionPolicy`;
-      `InfrastructureReady`; RBAC and CSV text; pinned images in `relatedImages`.
+      `InfrastructureReady`; RBAC and CSV text; pinned images in `relatedImages`. Done on
+      2026-12-09: the Secrets, `deletionPolicy`, `InfrastructureReady`, RBAC, CSV and
+      `relatedImages` came with steps 4 to 6; this step adds the placement (platform, then
+      `Suite`, field by field; the CNPG `affinity` section) and makes `Available` follow
+      `InfrastructureReady` (`Progressing` while a component is created, `Degraded` on a
+      missing provider or a failed check). The e2e `Suite` of the reconcile tests has no
+      app any more; the infrastructure is tested end to end in step 8.
 - [ ] `v0.4`, step 8: kind e2e: CNPG operator, a `Suite` with managed PostgreSQL and
       Valkey and the test S3, a `Docs` on the written Secrets, the `v0.3` checks.
 - [ ] `v0.4`, step 9: `v0.4.0-rc.1`; SNO gate in a namespace of its own with AWS buckets
@@ -189,11 +195,13 @@ Tasks of the WP:
     existing StatefulSet after a spec change (a stuck first apply needed the CR deleted and
     created again), so a spec change must be checked, not assumed. A NetworkPolicy that
     limits ingress to the cluster namespace and the operator namespace worked.
-- [ ] Apply the inherited placement to every component.
+- [ ] Apply the inherited placement to every component: PostgreSQL and Valkey done in
+      `v0.4` (step 7); OpenSearch with it in `v0.6`.
 - [ ] `v0.6`: platform prerequisite checks as `SuitePlatform` conditions: a LoadBalancer
       implementation is available, and cert-manager or the router certificate provides TLS.
       The operator does not install MetalLB or monitoring (cluster prerequisites).
-- [ ] Deletion policy: remove owner references on `Retain`; delete on `Delete`.
+- [x] Deletion policy: remove owner references on `Retain`; delete on `Delete` (`v0.4`,
+      step 4; the durable Valkey volume follows it in step 5).
 - [ ] e2e on kind (CNPG, Valkey, external S3, OpenSearch operator); manual run on the SNO lab.
 
 ## Done criteria

@@ -181,6 +181,15 @@ rule is missing; uploads from the browser fail until the rule is there.
 
 An S3 service behind a private CA is not supported yet.
 
+## Placement
+
+The pods of a managed PostgreSQL and of a built-in Valkey follow the placement of the
+`SuitePlatform`, where each field that `Suite.spec.placement` sets replaces the same field
+(`nodeSelector`, `tolerations`, `affinity`, `topologySpreadConstraints`,
+`priorityClassName`). On a CloudNativePG cluster, the node selector, the tolerations, the
+node affinity and the pod affinity terms go to its `affinity` section; CloudNativePG keeps
+its own anti-affinity between instances.
+
 ## Status
 
 | Condition | On | Meaning |
@@ -191,6 +200,11 @@ An S3 service behind a private CA is not supported yet.
 Reasons when `InfrastructureReady` is `False`: `ProviderMissing`, `ComponentNotReady`
 (a managed component is being created) and `ComponentCheckFailed` (an external component
 failed its check; the message never contains credentials).
+
+A `Suite` is `Available` when its `SuitePlatform` is and its infrastructure is ready. While
+a component is being created it is `Progressing`; with a missing provider or a failed
+check it is `Degraded`, with the same reason and message as `InfrastructureReady`. A
+`Suite` without apps needs no infrastructure.
 
 ## Connection Secrets
 
