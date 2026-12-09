@@ -31,6 +31,13 @@ backup of its databases, one app at a time; a downgrade is refused.
       validated but not enforced).
 - [ ] On-demand CNPG `Backup` of the `Suite` databases before an upgrade; wait for it,
       and stop the upgrade when it fails.
+- [ ] The CloudNativePG backups use the Barman Cloud plugin, never the in-tree
+      `barmanObjectStore` (deprecated, removed in CloudNativePG 1.32, and failing with the
+      standard PostgreSQL image, which has no barman tools). The plugin is a cluster
+      prerequisite: it is not in OLM, runs in the namespace of the CloudNativePG operator
+      and needs cert-manager, so the operator checks it (`ProviderMissing`) and never
+      installs it. The S3 backup of the managed Keycloak database
+      ([WP-0004](WP-0004-identity.md) T7) comes with it (user decision, 2026-12-09).
 - [ ] Upgrade the apps one at a time in dependency order (ADR-0006): FileScanner, Drive,
       Docs, Messages; each one `Available` before the next.
 - [ ] e2e: upgrade a `Suite` between two test releases on kind, and refuse a downgrade.

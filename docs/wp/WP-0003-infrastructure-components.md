@@ -223,7 +223,8 @@ Tasks of the WP:
     `podSecurityContext` runAsUser, runAsGroup and fsGroup to 1000. This operator never
     creates the SCC: when it is missing, the `SuitePlatform` reports it (`ProviderMissing`,
     naming `lsn-opensearch`).
-  - ADR-0020 amended (2026-12-08), as for RHBK per namespace: in each platform namespace
+  - lsn-startx-context [ADR-0020](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0020-opensearch-dedicated-scc.md) amended
+    (2026-12-08), as for RHBK per namespace: in each platform namespace
     the baseline pre-creates the ServiceAccount `opensearch`, a Role with `use` on
     `securitycontextconstraints/lsn-opensearch`, and a RoleBinding of that Role to that
     ServiceAccount only. The `OpenSearchCluster` created by this operator sets

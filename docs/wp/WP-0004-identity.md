@@ -51,7 +51,7 @@ of it is reconciled continuously through the Admin API.
 
 `v0.5` (controller; private mode, user decisions of 2026-12-09: release as early as
 possible, 2027-01-08 at the latest; the three database modes and the S3 backup of the
-Keycloak database are in; the hand-made realms of `lasuite-dev` are deleted and created
+Keycloak database are in, the backup moved to `v0.8` later that day; the hand-made realms of `lasuite-dev` are deleted and created
 again by the operator). The T numbers are those of the `v0.5` plan, shared with
 lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
 [WP-0007](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0007-identity-keycloak-realm.md)):
@@ -111,7 +111,7 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
     have, instead of the lab values (300m and 768Mi requested, 1536Mi limit) written in
     the `Keycloak` resource.
 - [ ] T7: Database, managed mode: CNPG `Cluster` in the platform namespace, `instances`,
-      `storage`, S3 `backup` (choose the Barman Cloud plugin or `barmanObjectStore`).
+      `storage`, S3 `backup` (with the CloudNativePG Barman Cloud plugin, in `v0.8`).
   - [x] Without the backup: the CloudNativePG cluster `<platform>-keycloak-db` in the
     platform namespace, owned by the `SuitePlatform` (`initdb` of the database `keycloak`
     owned by the role `keycloak`, whose password CloudNativePG writes in
@@ -126,9 +126,17 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
     only the `ca.crt` of the cluster CA Secret, never its `ca.key`, since the Keycloak
     operator mounts the whole Secret. The other database modes answer
     `DatabaseUnavailable` until T11.
-  - [ ] The S3 backup. Needs T4 (lsn-assist): the backup bucket and its credentials on the
-    SNO. Not in `v0.5.0` (user decision, 2026-12-09): it comes in `v0.5.1`, once the
-    bucket exists.
+  - [ ] The S3 backup, in `v0.8` with the other CloudNativePG backups of
+    [WP-0007](WP-0007-suite-upgrades.md) (user decision, 2026-12-09; first planned for
+    `v0.5.1`). lsn-assist found that the in-tree `barmanObjectStore` is deprecated (removed
+    in CloudNativePG 1.32) and fails with the standard PostgreSQL image, which has no
+    barman tools, and that the Barman Cloud plugin (`v0.16.0`) is not in OLM, must run in
+    the namespace of the CloudNativePG operator and needs cert-manager. So:
+    - the backup uses the plugin, never `barmanObjectStore`;
+    - the plugin is a cluster prerequisite that the operator checks (`ProviderMissing`)
+      and never installs;
+    - needs T4 (lsn-assist): the backup bucket and its credentials on the SNO.
+    Until then, the `backup` field is accepted and not acted on.
   - [ ] Before `v1.0`: follow a rotation of the database CA. CloudNativePG renews the CA of
     `<cluster>-ca`, but the trust Secret is only refreshed on a later reconcile and
     Keycloak reads its truststore at start only. Watch or re-read `<cluster>-ca`,
@@ -288,7 +296,7 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
       `ProviderMissing` message of the Keycloak operator now names the OLM Subscription to
       create.
 - [x] `v0.5.0` (2026-12-09, lsn-main's OK after step 9 of the gate): tag on `543a934`,
-      Release run 48372226688, without the S3 backup of T7 (in `v0.5.1`). The CI of the
+      Release run 48372226688, without the S3 backup of T7 (moved to `v0.8`). The CI of the
       prepare commit `514c7ad` had found two flaky tests, fixed before the tag rather than
       run again: a resourceVersion conflict in the provider integration test (`d8cf235`)
       and a namespace shared by two e2e specs in random order (`543a934`). Images, signed
@@ -308,7 +316,9 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
       preparation (lsn-main): `make changelog` rewrites the whole file and drops the
       hand-written note of a released section; it must only prepend the new section
       (`git cliff --unreleased --tag vX.Y.Z --prepend CHANGELOG.md`), with the folding of an
-      rc section into its final described in the Makefile.
+      rc section into its final described in the Makefile. The `v0.5.1` notes also correct the
+      `v0.5.0` section, which says that the backup comes in `v0.5.1`: it comes in `v0.8`
+      (the released section stays as published).
 - [x] T12: e2e: community Keycloak operator on kind; RHBK on the SNO lab.
       SNO part done at the `v0.5` gate (2026-12-09): RHBK 26.6.9, the realms checked
       against T2 and the done criterion by lsn-assist (steps 3 to 8), and the browser

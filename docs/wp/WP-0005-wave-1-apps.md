@@ -78,7 +78,8 @@ level I.
 
 ## Done criteria
 
-- The WP-0008 scenario passes when driven only by `SuitePlatform` and `Suite` resources.
+- The scenario of lsn-startx-context [WP-0008](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0008-mvp-integration-openshift.md)
+  passes when driven only by `SuitePlatform` and `Suite` resources.
 - The dev and prod `Suite`s run on their own nodes, each with its own Keycloak and
   OpenSearch.
 
