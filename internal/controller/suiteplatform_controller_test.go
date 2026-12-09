@@ -13,6 +13,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -131,14 +132,42 @@ var _ = Describe("SuitePlatform controller", func() {
 		// The Suites do not use identity yet (WP-0004): the platform stays Available.
 		expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionAvailable, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled)
 
-		// Installed: the condition goes until the Keycloak resource reports it (T6).
+		// Installed: the Keycloak resource and its Ingress are applied, owned by the
+		// platform, and IdentityReady follows the resource.
 		r.Identity = keycloakChecker{}
-		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: "ctl-sp-kc"}})
+		result, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: "ctl-sp-kc"}})
 		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(BeNumerically(">", 0), "a Keycloak that is not ready is looked at again")
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "ctl-sp-kc"}, sp)).To(Succeed())
-		Expect(meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady)).To(BeNil())
+		c = expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionFalse,
+			lasuitev1alpha1.ReasonComponentNotReady)
+		Expect(c.Message).To(Equal("Keycloak ctl-sp-kc-keycloak is starting"))
 		Expect(meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionProviderAvailable).Message).
 			NotTo(ContainSubstring("identity"))
+		expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionAvailable, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled)
+
+		kc := &unstructured.Unstructured{}
+		kc.SetAPIVersion("k8s.keycloak.org/v2alpha1")
+		kc.SetKind("Keycloak")
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: "lasuite-ctl-sp-kc", Name: "ctl-sp-kc-keycloak"}, kc)).To(Succeed())
+		Expect(kc.GetOwnerReferences()).To(HaveLen(1))
+		Expect(kc.GetOwnerReferences()[0].Name).To(Equal("ctl-sp-kc"))
+		host, _, _ := unstructured.NestedString(kc.Object, "spec", "hostname", "hostname")
+		Expect(host).To(Equal("https://auth.apps.example.com"))
+		ing := &networkingv1.Ingress{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: "lasuite-ctl-sp-kc", Name: "ctl-sp-kc-keycloak"}, ing)).To(Succeed())
+		Expect(ing.Spec.Rules[0].Host).To(Equal("auth.apps.example.com"))
+
+		// The Keycloak operator reports it ready.
+		Expect(unstructured.SetNestedSlice(kc.Object, []any{map[string]any{"type": "Ready", "status": "True"}},
+			"status", "conditions")).To(Succeed())
+		Expect(k8sClient.Status().Update(ctx, kc)).To(Succeed())
+		result, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: "ctl-sp-kc"}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(BeZero())
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "ctl-sp-kc"}, sp)).To(Succeed())
+		expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionTrue,
+			lasuitev1alpha1.ReasonReconciled)
 
 		// An external Keycloak needs no Keycloak operator.
 		sp.Spec.Identity.Keycloak = lasuitev1alpha1.KeycloakSpec{Managed: false,

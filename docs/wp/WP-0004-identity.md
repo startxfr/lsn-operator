@@ -77,11 +77,31 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
     OperatorGroup targets the namespace or all namespaces. Without OLM the API is enough.
     Otherwise `IdentityReady=False`, reason `ProviderMissing`, with a message that names
     what is missing, repeated in `ProviderAvailable`, and a new check every minute (no
-    watch on the OLM objects). The `SuitePlatform` stays `Available` until the Suites use
-    identity (lsn-main to decide when). Read-only RBAC on the OLM objects. The operator
+    watch on the OLM objects). The `SuitePlatform` stays `Available` (lsn-main,
+    2026-12-09): a missing or unready Keycloak operator, and later the `Keycloak`
+    resource, show in `IdentityReady` and `ProviderAvailable` only, never in the
+    platform's `Available`, so that Suites with an external Keycloak or no identity never
+    turn `PlatformNotReady`. From T10, a `Suite` that uses the platform's managed identity
+    (its realm and clients) reports it on itself, `IdentityReady=False` with the reason
+    `PlatformIdentityNotReady`, which gates its own `Available`; the identity guide's
+    condition table gets that row with T10. Read-only RBAC on the OLM objects. The operator
     never installs RHBK, and never changes the OperatorGroup or the Subscription that the
     baseline put in an adopted namespace.
-  - [ ] The `Keycloak` resource.
+  - [x] The `Keycloak` resource `<platform>-keycloak`, applied with server-side apply in
+    the platform namespace and owned by the `SuitePlatform`: `instances`, the hostname
+    as `https://<hostname>` with `backchannelDynamic`, HTTP behind the router or ingress
+    (`proxy.headers: xforwarded`, the CR's own ingress off), the resources of the lab
+    (300m and 768Mi requested, 1536Mi limit), the platform placement in
+    `spec.scheduling` (the node selector becomes a required node affinity, added to each
+    term of the placement's own), and the database of T7 (`<platform>-keycloak-db-rw`,
+    database `keycloak`, Secret `<platform>-keycloak-db-app`). A Route with edge TLS on
+    OpenShift, an Ingress on Kubernetes, to `<platform>-keycloak-service`.
+    `IdentityReady` follows the `Ready` condition of the resource (`ComponentNotReady`
+    with its message, or with `HasErrors`), polled every 30 s while it is not ready: the
+    operator does not watch the resource, whose API may not be served when it starts.
+  - [ ] Delete the `Keycloak` resource and its Route or Ingress when the platform moves to
+    an external Keycloak (today they stay until the `SuitePlatform` is deleted).
+  - [ ] `caSecretRef` trust for an external database: with T11.
 - [ ] T7: Database, managed mode: CNPG `Cluster` in the platform namespace, `instances`,
       `storage`, S3 `backup` (choose the Barman Cloud plugin or `barmanObjectStore`).
       Needs T4 (lsn-assist): the backup bucket and its credentials on the SNO.

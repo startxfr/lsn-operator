@@ -71,6 +71,18 @@ rules:
   - create
   - patch
 - apiGroups:
+  - k8s.keycloak.org
+  resources:
+  - keycloaks
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
   - lasuite.startx.fr
   resources:
   - docs

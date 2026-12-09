@@ -99,7 +99,9 @@ spec:
     it never changes them and never installs an operator. For a managed Keycloak, it
     reads, without changing them, the ClusterServiceVersions, Subscriptions,
     OperatorGroups and the OLMConfig of OLM, to check that a Keycloak operator (Red Hat
-    build of Keycloak or the community operator) watches the platform namespace.
+    build of Keycloak or the community operator) watches the platform namespace. It then
+    creates, in the platform namespace, a `Keycloak` resource that this operator runs,
+    and its Route (OpenShift) or Ingress, owned by the `SuitePlatform`.
 
     For each `Suite`, it creates the infrastructure that the enabled apps need, in the
     `Suite` namespace: a CloudNativePG cluster with one role and database per app, two

@@ -106,9 +106,9 @@ func (r *SuitePlatformReconciler) reconcile(ctx context.Context, req ctrl.Reques
 	return result, r.updateStatus(ctx, sp, err)
 }
 
-// checkIdentity checks the provider of a managed Keycloak and sets IdentityReady to
-// ProviderMissing while it is missing. It returns the problem, for ProviderAvailable, and
-// when to check again.
+// checkIdentity checks the provider of a managed Keycloak, and sets IdentityReady to
+// ProviderMissing while it is missing; once it is there, it reconciles the Keycloak
+// resource. It returns the problem, for ProviderAvailable, and when to check again.
 func (r *SuitePlatformReconciler) checkIdentity(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) (string, time.Duration, error) {
 	if r.Identity == nil || !sp.Spec.Identity.Keycloak.Managed {
 		meta.RemoveStatusCondition(&sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady)
@@ -125,8 +125,7 @@ func (r *SuitePlatformReconciler) checkIdentity(ctx context.Context, sp *lasuite
 			Status: metav1.ConditionFalse, ObservedGeneration: sp.Generation,
 			Reason: lasuitev1alpha1.ReasonProviderMissing, Message: missing})
 	default:
-		// The Keycloak resource and its readiness come with the managed Keycloak (WP-0004 T6).
-		meta.RemoveStatusCondition(&sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady)
+		retry, err = r.reconcileKeycloak(ctx, sp)
 	}
 	return missing, retry, err
 }
