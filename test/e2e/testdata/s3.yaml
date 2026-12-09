@@ -1,0 +1,47 @@
+# The external S3 of the e2e tests: a MinIO-compatible silo with the bucket "docs-media",
+# named by the Suites as their external object storage. TEST DATA ONLY: well-known
+# credentials, no persistence, never shipped. Applied in the namespace of the test.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: s3}
+spec:
+  selector: {matchLabels: {app: s3}}
+  template:
+    metadata: {labels: {app: s3}}
+    spec:
+      containers:
+        - name: s3
+          image: docker.io/pgsty/silo:latest@sha256:03a0c8c46c8d171499b7a7765aaea4e868b1efa6c2706b792f863ceffcf3a293
+          args: [server, /data]
+          env:
+            - {name: MINIO_ROOT_USER, value: docs}
+            - {name: MINIO_ROOT_PASSWORD, value: docs-e2e-password}
+          ports: [{containerPort: 9000}]
+          readinessProbe:
+            httpGet: {path: /minio/health/ready, port: 9000}
+            periodSeconds: 5
+          volumeMounts: [{name: data, mountPath: /data}]
+      volumes: [{name: data, emptyDir: {}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: s3}
+spec:
+  selector: {app: s3}
+  ports: [{port: 9000}]
+---
+apiVersion: batch/v1
+kind: Job
+metadata: {name: s3-bucket}
+spec:
+  backoffLimit: 20
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: mc
+          image: docker.io/pgsty/mc:latest@sha256:a06865b0188e26e91e710f38ade6025c71de209a90035607822f1518f949e6b9
+          command: [sh, -c]
+          args:
+            - mc alias set e2e http://s3:9000 docs docs-e2e-password && mc mb --ignore-existing e2e/docs-media
+          env: [{name: HOME, value: /tmp}]

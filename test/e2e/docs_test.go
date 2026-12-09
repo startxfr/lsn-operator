@@ -108,13 +108,15 @@ var _ = Describe("A Suite with Docs on kind", Ordered, func() {
 	})
 
 	It("starts the test S3 and Keycloak", func() {
-		_, err := kubectl(ns("apply", "-f", filepath.Join(testdata, "backends.yaml"))...)
-		Expect(err).NotTo(HaveOccurred())
+		for _, f := range []string{filepath.Join(testdata, "..", "s3.yaml"), filepath.Join(testdata, "backends.yaml")} {
+			_, err := kubectl(ns("apply", "-f", f)...)
+			Expect(err).NotTo(HaveOccurred(), f)
+		}
 		for _, d := range []string{"s3", "keycloak"} {
-			_, err = kubectl(ns("rollout", "status", "deployment/"+d, "--timeout=10m")...)
+			_, err := kubectl(ns("rollout", "status", "deployment/"+d, "--timeout=10m")...)
 			Expect(err).NotTo(HaveOccurred(), d)
 		}
-		_, err = kubectl(ns("wait", "--for=condition=complete", "job/s3-bucket", "--timeout=5m")...)
+		_, err := kubectl(ns("wait", "--for=condition=complete", "job/s3-bucket", "--timeout=5m")...)
 		Expect(err).NotTo(HaveOccurred())
 	})
 
