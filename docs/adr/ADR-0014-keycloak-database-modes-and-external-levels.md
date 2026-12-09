@@ -104,7 +104,9 @@ CEL enforces that exactly one mode applies.
    > `IdentityReady=True`, reason `DatabaseRoleConflict`, not as `Degraded`, since the
    > identity of a platform never turns its `Available` false (lsn-main, 2026-12-09). The
    > `SuitePlatform` has no `deletionPolicy`: the role and the database in the customer's
-   > cluster are always kept, with `databaseReclaimPolicy: retain`. The role is named
+   > cluster are always kept, with `databaseReclaimPolicy: retain`, and the identity guide
+   > tells how to remove them by hand (lsn-main, 2026-12-09). A platform `deletionPolicy`
+   > is deferred, possibly to `v0.8` with the backups before an upgrade. The role is named
    > `<platform>_keycloak`.
 
    **RBAC** (cluster-wide, because the cluster may be in any namespace):

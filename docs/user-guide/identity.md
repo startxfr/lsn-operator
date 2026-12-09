@@ -239,7 +239,20 @@ spec:
   connects with `verify-full` to `<cluster>-rw.<namespace>.svc`.
 - Then works as in case 1, once the role is applied and the database is ready.
 - Keeps the role and the database when the SuitePlatform is deleted: they live in your
-  cluster. Remove the entry and the `Database` yourself if you no longer need them.
+  cluster, and the operator never deletes data there. To remove them by hand once the
+  SuitePlatform is gone (replace the names; the role is `<platform>_keycloak`):
+
+  ```sh
+  # 1. Let CloudNativePG drop the database, then delete its Database object.
+  kubectl patch databases.postgresql.cnpg.io <platform>-keycloak -n <cluster namespace> \
+    --type merge -p '{"spec":{"databaseReclaimPolicy":"delete"}}'
+  kubectl delete databases.postgresql.cnpg.io <platform>-keycloak -n <cluster namespace>
+  # 2. Once the Database object is gone, set the role entry of spec.managed.roles to
+  #    ensure: absent, wait until CloudNativePG drops the role, then remove the entry
+  #    (with roleManagement: Customer, in your own manifest).
+  # 3. Delete the password Secret.
+  kubectl delete secret <platform>-keycloak-db-role -n <cluster namespace>
+  ```
 
 **Unavailable**: nothing. With `roleManagement: Operator`, a GitOps tool that applies its
 own `roles` list removes the Keycloak role from the cluster spec on every sync. Keycloak
