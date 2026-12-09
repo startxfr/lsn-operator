@@ -7,8 +7,12 @@ SPDX-License-Identifier: MIT
 package e2e
 
 import (
+	"bytes"
+	"compress/zlib"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -168,6 +172,13 @@ spec:
 			_, _ = fmt.Fprintf(GinkgoWriter, "platform namespace:\n%s\n", out)
 			out, _ = kubectl(pns("logs", "deployment/keycloak-operator", "--tail=50")...)
 			_, _ = fmt.Fprintf(GinkgoWriter, "Keycloak operator:\n%s\n", out)
+			// The back-channel logout: what Keycloak sent, and what Docs answered.
+			out, _ = kubectl(pns("logs", "statefulset/e2e-identity-keycloak", "--tail=80")...)
+			_, _ = fmt.Fprintf(GinkgoWriter, "Keycloak:\n%s\n", out)
+			out, _ = kubectl(ns("logs", "deployment/docs-backend", "--tail=80")...)
+			_, _ = fmt.Fprintf(GinkgoWriter, "Docs backend:\n%s\n", out)
+			out, _ = kubectl(ns("logs", "deployment/docs-tls", "--tail=40")...)
+			_, _ = fmt.Fprintf(GinkgoWriter, "Docs TLS proxy:\n%s\n", out)
 		}
 	})
 
@@ -326,29 +337,57 @@ spec:
 		Expect(os.WriteFile(path, []byte(job), 0o600)).To(Succeed())
 		_, err = kubectl(ns("apply", "-f", path)...)
 		Expect(err).NotTo(HaveOccurred())
+		primary, err := kubectl(ns("get", "pod", "-l", "cnpg.io/cluster=idp-postgresql,cnpg.io/instanceRole=primary",
+			"-o", "jsonpath={.items[0].metadata.name}")...)
+		Expect(err).NotTo(HaveOccurred())
+		sessionSQL := func(column, hash string) string {
+			GinkgoHelper()
+			out, err := kubectl(ns("exec", primary, "-c", "postgres", "--", "psql", "-d", "docs", "-tAc",
+				"select "+column+" from django_session where encode(sha256(convert_to(session_key, 'UTF8')), 'hex') = '"+
+					hash+"'")...)
+			Expect(err).NotTo(HaveOccurred())
+			return strings.TrimSpace(out)
+		}
+		sessionHash := func(logs string) string {
+			for _, line := range strings.Split(logs, "\n") {
+				if h, ok := strings.CutPrefix(line, "SESSION "); ok {
+					return strings.TrimSpace(h)
+				}
+			}
+			return ""
+		}
+
+		By("reading the Docs session while the user is signed in (WP-0013 C5)")
+		Eventually(func() (string, error) { return kubectl(ns("logs", "job/identity-sso")...) }).
+			WithTimeout(3 * time.Minute).WithPolling(interval).Should(ContainSubstring("SIGNED-IN"))
+		logs, _ := kubectl(ns("logs", "job/identity-sso")...)
+		hash := sessionHash(logs)
+		Expect(hash).To(HaveLen(64))
+		hasSid, err := sessionHasOIDCSid(sessionSQL("session_data", hash))
+		Expect(err).NotTo(HaveOccurred())
+		_, _ = fmt.Fprintf(GinkgoWriter, "C5: the Docs session holds oidc_sid: %t\n", hasSid)
+		pod, err := kubectl(ns("get", "pod", "-l", "job-name=identity-sso", "-o", "jsonpath={.items[0].metadata.name}")...)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = kubectl(ns("exec", pod, "--", "touch", "/tmp/continue")...)
+		Expect(err).NotTo(HaveOccurred())
+
 		Eventually(jsonpath("{.status.succeeded}{.status.failed}", ns("job", "identity-sso")...)).
 			WithTimeout(5 * time.Minute).WithPolling(interval).ShouldNot(BeEmpty())
-		logs, _ := kubectl(ns("logs", "job/identity-sso")...)
+		logs, _ = kubectl(ns("logs", "job/identity-sso")...)
 		_, _ = fmt.Fprintf(GinkgoWriter, "identity-sso:\n%s\n", logs)
 		Expect(logs).To(ContainSubstring("OK silent sign-in to second"))
 		Expect(logs).To(ContainSubstring("OK Docs signed out by the back-channel logout"))
 		Expect(logs).To(ContainSubstring("ALL CHECKS PASSED"))
 
 		By("finding no row of that session in the Docs database")
-		hash := ""
-		for _, line := range strings.Split(logs, "\n") {
-			if h, ok := strings.CutPrefix(line, "SESSION "); ok {
-				hash = strings.TrimSpace(h)
+		Expect(sessionSQL("count(*)", hash)).To(Equal("0"))
+		backend, _ := kubectl(ns("logs", "deployment/docs-backend", "--tail=500")...)
+		for _, line := range strings.Split(backend, "\n") {
+			if i := strings.Index(line, "Back-channel logout successful"); i >= 0 {
+				_, _ = fmt.Fprintf(GinkgoWriter, "C5: Docs logged out with a sid in the token: %t\n",
+					!strings.Contains(line[i:], "sid=None"))
 			}
 		}
-		Expect(hash).To(HaveLen(64))
-		primary, err := kubectl(ns("get", "pod", "-l", "cnpg.io/cluster=idp-postgresql,cnpg.io/instanceRole=primary",
-			"-o", "jsonpath={.items[0].metadata.name}")...)
-		Expect(err).NotTo(HaveOccurred())
-		rows, err := kubectl(ns("exec", primary, "-c", "postgres", "--", "psql", "-d", "docs", "-tAc",
-			"select count(*) from django_session where encode(sha256(convert_to(session_key, 'UTF8')), 'hex') = '"+hash+"'")...)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(strings.TrimSpace(rows)).To(Equal("0"))
 	})
 
 	It("creates an extra client again when it is deleted in Keycloak, and deletes it when it is removed", func() {
@@ -447,3 +486,31 @@ spec:
           volumeMounts: [{name: sso, mountPath: /sso}]
       volumes: [{name: sso, configMap: {name: identity-sso}}]
 `
+
+// sessionHasOIDCSid tells whether the data of a Django session, as stored in
+// django_session, holds the key oidc_sid. The data is signed, not encrypted: the payload
+// before the first colon is URL-safe base64, of zlib-compressed JSON when it starts with
+// a dot.
+func sessionHasOIDCSid(data string) (bool, error) {
+	payload, _, _ := strings.Cut(data, ":")
+	compressed := strings.HasPrefix(payload, ".")
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(payload, "."))
+	if err != nil {
+		return false, err
+	}
+	if compressed {
+		r, err := zlib.NewReader(bytes.NewReader(raw))
+		if err != nil {
+			return false, err
+		}
+		if raw, err = io.ReadAll(r); err != nil {
+			return false, err
+		}
+	}
+	var session map[string]any
+	if err := json.Unmarshal(raw, &session); err != nil {
+		return false, err
+	}
+	_, ok := session["oidc_sid"]
+	return ok, nil
+}
