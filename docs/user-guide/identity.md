@@ -162,11 +162,14 @@ The default, and the setup of the STARTX single-node OpenShift lab.
 - In public-sector mode: a ProConnect client, in a Secret with `clientId` and
   `clientSecret`, in the Suite namespace.
 
-> On Kubernetes, the operator exposes Keycloak through an Ingress without TLS, while
-> Keycloak announces `https://<hostname>`: put a load balancer or an ingress controller
-> that terminates TLS for that host in front of it. The operator will request the
-> certificate from the cert-manager issuer of `network.tls.issuerRef`. On OpenShift the
-> Route uses the router certificate.
+> On Kubernetes, the operator exposes Keycloak through an Ingress. With
+> `network.tls.issuerRef` on the `SuitePlatform` (from `v0.6`), the Ingress has a TLS block
+> for `hostname` and the annotation of that cert-manager `ClusterIssuer` or `Issuer`, so
+> cert-manager writes its certificate in the Secret `<platform>-keycloak-tls`; the platform
+> reports in `ProviderAvailable` when cert-manager is missing or the issuer is absent or
+> not ready. Without `issuerRef`, terminate TLS for that host in front of the ingress
+> controller, since Keycloak announces `https://<hostname>`. On OpenShift the Route uses
+> the router certificate.
 
 Sample: [`1-managed-keycloak-managed-cnpg.yaml`](../../config/samples/identity/1-managed-keycloak-managed-cnpg.yaml).
 

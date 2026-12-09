@@ -110,14 +110,20 @@ func (r *SuitePlatformReconciler) reconcile(ctx context.Context, req ctrl.Reques
 		var identity string
 		var retry, identityRetry time.Duration
 		identity, identityRetry, err = r.checkIdentity(ctx, sp)
-		var search string
+		var search, tls string
 		var searchRetry time.Duration
 		if err == nil {
 			search, searchRetry, err = r.reconcileSharedOpenSearch(ctx, sp)
 		}
 		if err == nil {
+			tls, err = r.tlsMissing(ctx, sp)
+			if tls != "" {
+				searchRetry = sooner(searchRetry, keycloakPoll)
+			}
+		}
+		if err == nil {
 			_, retry, err = setProviders(ctx, r.Providers, &sp.Status.Conditions, sp.Generation,
-				infra.Effective(sp.Spec.Components, nil), infra.Kinds, identity, search)
+				infra.Effective(sp.Spec.Components, nil), infra.Kinds, identity, search, tls)
 		}
 		result.RequeueAfter = sooner(sooner(sooner(result.RequeueAfter, retry), identityRetry), searchRetry)
 	}

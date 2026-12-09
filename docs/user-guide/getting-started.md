@@ -158,8 +158,9 @@ resource and its Route or Ingress, then its own admin client. `database` chooses
 mode: a database in your CloudNativePG cluster, or your PostgreSQL. This is case 1 of the
 [identity guide](identity.md#case-1-managed-keycloak-with-a-managed-cnpg-database), sample
 [`1-managed-keycloak-managed-cnpg.yaml`](../../config/samples/identity/1-managed-keycloak-managed-cnpg.yaml).
-On Kubernetes, the Ingress of Keycloak has no TLS yet: terminate TLS for its host in front
-of it.
+On Kubernetes, give the platform a cert-manager issuer, `network: {tls: {issuerRef:
+{name: <ClusterIssuer>}}}`, and the Ingress of Keycloak gets its certificate; without it,
+terminate TLS for its host in front of the ingress controller.
 
 `Available=True` means the platform is detected (OpenShift or Kubernetes) and its
 namespace exists; on path B, `IdentityReady=True` means Keycloak runs and the operator's

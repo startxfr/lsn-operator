@@ -196,7 +196,8 @@ func Route(sp *lasuitev1alpha1.SuitePlatform) *unstructured.Unstructured {
 }
 
 // Ingress exposes the Keycloak of a platform on Kubernetes, through the default ingress
-// class.
+// class, with TLS from the cert-manager issuer of network.tls.issuerRef when it is set;
+// without it, TLS is terminated in front of the ingress controller.
 func Ingress(sp *lasuitev1alpha1.SuitePlatform) *unstructured.Unstructured {
 	backend := map[string]any{"service": map[string]any{
 		keyName: KeycloakName(sp.Name) + "-service",
@@ -210,6 +211,19 @@ func Ingress(sp *lasuitev1alpha1.SuitePlatform) *unstructured.Unstructured {
 			}}},
 		}},
 	}}}
+	if ref := sp.Spec.Network.TLS.IssuerRef; ref != nil {
+		// cert-manager issues the certificate of the host from the annotation, into the
+		// Secret of the TLS block.
+		annotation := "cert-manager.io/cluster-issuer"
+		if ref.Kind == "Issuer" {
+			annotation = "cert-manager.io/issuer"
+		}
+		u.SetAnnotations(map[string]string{annotation: ref.Name})
+		u.Object[keySpec].(map[string]any)["tls"] = []any{map[string]any{
+			"hosts":      []any{sp.Spec.Identity.Keycloak.Hostname},
+			"secretName": IngressTLSSecretName(sp.Name),
+		}}
+	}
 	u.SetAPIVersion("networking.k8s.io/v1")
 	u.SetKind("Ingress")
 	u.SetNamespace(sp.Spec.Namespace)
@@ -217,6 +231,10 @@ func Ingress(sp *lasuitev1alpha1.SuitePlatform) *unstructured.Unstructured {
 	u.SetLabels(Labels(sp.Name))
 	return u
 }
+
+// IngressTLSSecretName holds the certificate of the Keycloak Ingress, issued by
+// cert-manager from network.tls.issuerRef.
+func IngressTLSSecretName(platform string) string { return KeycloakName(platform) + "-tls" }
 
 // KeycloakReady tells whether the Keycloak operator reports the resource ready, and
 // otherwise why not.

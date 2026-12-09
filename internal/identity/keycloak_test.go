@@ -145,6 +145,20 @@ func TestExposure(t *testing.T) {
 		svc["port"].(map[string]any)["number"] != int64(8080) {
 		t.Errorf("ingress %v", i.Object)
 	}
+	if _, found, _ := unstructured.NestedFieldNoCopy(i.Object, "spec", "tls"); found || len(i.GetAnnotations()) > 0 {
+		t.Errorf("TLS without issuerRef: %v", i.Object)
+	}
+
+	for kind, annotation := range map[string]string{"": "cert-manager.io/cluster-issuer", "Issuer": "cert-manager.io/issuer"} {
+		sp := platform()
+		sp.Spec.Network.TLS.IssuerRef = &lasuitev1alpha1.IssuerReference{Name: "acme", Kind: kind}
+		i = Ingress(sp)
+		tls := field(t, i, "spec", "tls").([]any)[0].(map[string]any)
+		if i.GetAnnotations()[annotation] != "acme" || tls["secretName"] != "dev-keycloak-tls" ||
+			tls["hosts"].([]any)[0] != "auth-dev.apps.example.com" {
+			t.Errorf("TLS with issuerRef of kind %q: %v", kind, i.Object)
+		}
+	}
 }
 
 func TestKeycloakReady(t *testing.T) {

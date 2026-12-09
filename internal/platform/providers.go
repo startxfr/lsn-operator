@@ -43,9 +43,21 @@ var providerAPIs = map[string]providerAPI{
 	},
 	infra.ProviderOpenSearchOperator: {
 		name: "the OpenSearch operator", groupVersion: "opensearch.org/v1",
-		resources: []string{"opensearchclusters"}, kind: lasuitev1alpha1.ComponentOpenSearch,
+		resources: []string{"opensearchclusters", "opensearchusers", "opensearchroles", "opensearchuserrolebindings"},
+		kind:      lasuitev1alpha1.ComponentOpenSearch,
+	},
+	ProviderCertManager: {
+		name: "cert-manager", groupVersion: "cert-manager.io/v1",
+		resources: []string{"certificates", "issuers", "clusterissuers"}, kind: KindTLS,
 	},
 }
+
+// KindTLS is the certificates of a platform, as a kind of provider check: cert-manager,
+// when network.tls.issuerRef names an issuer.
+const KindTLS lasuitev1alpha1.ComponentKind = "tls"
+
+// ProviderCertManager issues the certificates of network.tls.issuerRef.
+const ProviderCertManager = "cert-manager"
 
 // CRDNames returns the CustomResourceDefinitions of the checked providers: a change of one
 // of them means that a provider was installed or removed.

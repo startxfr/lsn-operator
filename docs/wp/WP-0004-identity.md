@@ -103,13 +103,16 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
     an external Keycloak (today they stay until the `SuitePlatform` is deleted). Target
     `v0.6`.
   - [x] `caSecretRef` trust for an external database: done with T11 (the `ca.crt` of `caSecretRef` is copied without its key into the trust Secret; checked in the code and its tests, 2026-12-09).
-  - [ ] TLS of the Kubernetes Ingress: the `Keycloak` resource announces
+  - [x] TLS of the Kubernetes Ingress: the `Keycloak` resource announces
     `https://<hostname>` but the Ingress has no TLS block, so on plain Kubernetes
     something else must terminate TLS (noted in the identity guide). Fix it with
     `network.tls.issuerRef`: a cert-manager certificate for the host and the Ingress TLS
     block (review of e7569f9, lsn-main 2026-12-09). Target `v0.6`, with the platform
     prerequisite checks of [WP-0003](WP-0003-infrastructure-components.md) (cert-manager
-    present when `issuerRef` is set).
+    present when `issuerRef` is set). Done: with `issuerRef`, the Ingress has a TLS block
+    for the host, with the Secret `<platform>-keycloak-tls`, and the annotation
+    `cert-manager.io/cluster-issuer` or `cert-manager.io/issuer`; the platform checks
+    cert-manager and the issuer (exists, `Ready`), in `ProviderAvailable`.
   - [ ] Before `v1.0`: a `resources` field on the managed Keycloak, as the components
     have, instead of the lab values (300m and 768Mi requested, 1536Mi limit) written in
     the `Keycloak` resource.

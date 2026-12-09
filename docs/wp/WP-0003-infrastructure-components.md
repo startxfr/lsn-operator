@@ -302,6 +302,15 @@ Tasks of the WP:
       The operator does not install MetalLB or monitoring (cluster prerequisites). With
       them, the TLS of the Kubernetes Ingress of a managed Keycloak from
       `network.tls.issuerRef` ([WP-0004](WP-0004-identity.md) T6).
+  - Done for TLS (`v0.6`): with `network.tls.issuerRef`, the platform checks that
+    cert-manager serves its API and that the issuer exists and is `Ready`, and reports it in
+    `ProviderAvailable` (`tls: …`), looked at again every 30 s while it is not; the
+    Keycloak Ingress gets its certificate from that issuer. Without `issuerRef`, the router
+    or the ingress controller provides TLS and there is nothing to check.
+  - Proposed for `v0.8` with the LoadBalancer Service of Messages (WP-0005), the only one
+    that needs it: the LoadBalancer check, by the address that the Service gets, which is
+    the only reliable signal (no API tells that a cluster has a LoadBalancer
+    implementation). To decide with lsn-main.
 - [ ] `v0.6`: suite release `2027.1.0-alpha.3`, pinning the latest Docs chart by digest
       (`startx.8`, the content of `startx.7`; `alpha.2` pins `6.1.1-startx.5`). It brings
       the media security headers sent once (4b25a8a2) and the secret extra volumes

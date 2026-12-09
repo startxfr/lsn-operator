@@ -106,7 +106,8 @@ spec:
     creates, in the platform namespace and owned by the `SuitePlatform`, the
     CloudNativePG cluster of the Keycloak database, a Secret with only the certificate of
     its CA, a `Keycloak` resource that this operator runs, and its Route (OpenShift) or
-    Ingress. With the initial admin that the Keycloak operator writes, it creates its own
+    Ingress; with a cert-manager issuer in `network.tls.issuerRef`, it reads that issuer
+    to check that it is ready, and the Ingress asks cert-manager for its certificate. With the initial admin that the Keycloak operator writes, it creates its own
     client `lsn-operator-<platform>` in the master realm, with the `create-realm` role,
     and uses only that client afterwards; its secret stays in a Secret of the platform
     namespace.

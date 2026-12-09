@@ -116,8 +116,10 @@ func TestDiscoveryProviders(t *testing.T) {
 }
 
 func TestCRDNames(t *testing.T) {
-	want := []string{"clusters.postgresql.cnpg.io", "databases.postgresql.cnpg.io", "keycloaks.k8s.keycloak.org",
-		"opensearchclusters.opensearch.org"}
+	want := []string{"certificates.cert-manager.io", "clusterissuers.cert-manager.io", "clusters.postgresql.cnpg.io",
+		"databases.postgresql.cnpg.io", "issuers.cert-manager.io", "keycloaks.k8s.keycloak.org",
+		"opensearchclusters.opensearch.org", "opensearchroles.opensearch.org",
+		"opensearchuserrolebindings.opensearch.org", "opensearchusers.opensearch.org"}
 	if got := CRDNames(); !slices.Equal(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
