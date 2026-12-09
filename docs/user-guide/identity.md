@@ -16,8 +16,11 @@ The `SuitePlatform` declares the Keycloak once, for every Suite of the platform.
 `Suite` declares its side in `spec.identity`: its realm, its mode (`private` or
 `public-sector`), and in case 5 its client Secrets.
 
-> Status: the API and the validation below are available from operator `v0.3`. The
-> operator configures Keycloak and its database from `v0.5`.
+> Status: the API and the validation below are available since operator `v0.3`. The
+> operator configures Keycloak, its database, the realms and the clients since `v0.5.0`.
+> Two parts come later, in `v0.8`: the S3 backup of a managed Keycloak database (with the
+> other CloudNativePG backups), and ProConnect, so a `public-sector` Suite runs as a
+> `private` one until then.
 
 ## Common checks
 
@@ -97,8 +100,9 @@ The default, and the setup of the STARTX single-node OpenShift lab.
   namespace: Red Hat build of Keycloak (one Subscription per namespace on OpenShift), or
   the community operator.
 - CloudNativePG, watching the platform namespace.
-- For backups: an S3 bucket and a Secret in the platform namespace with
-  `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`.
+- For backups, from `v0.8`: an S3 bucket and a Secret in the platform namespace with
+  `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, and the CloudNativePG Barman Cloud
+  plugin installed in the cluster (the operator checks it and never installs it).
 - In public-sector mode: a ProConnect client, in a Secret with `clientId` and
   `clientSecret`, in the Suite namespace.
 
@@ -154,8 +158,9 @@ spec:
 
 **What the operator does**
 
-- Creates a CNPG cluster for Keycloak in the platform namespace, with the instances,
-  storage and backups given, and deletes it with the `SuitePlatform`.
+- Creates a CNPG cluster for Keycloak in the platform namespace, with the instances and
+  storage given, and deletes it with the `SuitePlatform`. The `backup` field is accepted
+  but not acted on before `v0.8`.
 - Creates the `Keycloak` resource and its route or ingress at `hostname`.
 - Bootstraps its `lsn-operator` admin client, then manages one realm per Suite (named
   `<namespace>-<name>` unless `realm` is set), one client per enabled app, the mappers and,

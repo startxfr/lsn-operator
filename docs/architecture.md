@@ -3,7 +3,7 @@
 How `lsn-operator` is structured. This page ties the decisions together; each
 choice and its alternatives are in the ADRs it links to.
 
-- Written 2026-12-07, updated 2026-12-09 for `v0.4.0`. The design below is the target;
+- Written 2026-12-07, updated 2026-12-09 for `v0.5.0`. The design below is the target;
   [what exists today](#what-exists-today) says which part is built.
 - Inputs: the OpenShift readiness analysis and ADR-0009 to ADR-0014 of
   [lsn-startx-context](https://github.com/startxfr/lsn-startx-context/tree/main/docs).
@@ -59,10 +59,12 @@ dates and gates):
 | `v0.2` | `SuitePlatform` detects OpenShift or Kubernetes and creates or adopts its namespace; `Suite` follows its platform; deletion guard; the OLM bundle and the catalog. |
 | `v0.3` | Chart engine: a suite release is pulled from OCI, the chart rendered and server-side applied. **`Docs` is deployed from hand-written connection Secrets.** Identity API (the controller comes in `v0.5`). |
 | `v0.4` | A `Suite` provides PostgreSQL (CloudNativePG, `verify-full`), Valkey and checks the external S3, and **writes the connection Secrets**. `InfrastructureReady` gates `Available`. You still create the `Docs` resource and the OIDC Secret. |
-| `v0.5` to `v0.8` (planned) | `v0.5` identity (Keycloak, realms, clients); `v0.6` shared OpenSearch and prerequisite checks; `v0.7` the `Suite` creates the app resources (Docs, Drive, Messages) and wires them; `v0.8` FileScanner, NetworkPolicies, the upgrade gate. |
+| `v0.5` | Identity, in private mode. A `SuitePlatform` runs a **managed Keycloak** through a Keycloak operator (Red Hat build of Keycloak or the community one), on a managed CloudNativePG cluster, a database in an existing cluster (`cnpgClusterRef`) or an external PostgreSQL; or it uses an **external Keycloak**, whose realms it manages or only connects to. A `Suite` gets **its realm and one OIDC client per enabled app**, and the operator writes the `oidc` Secrets; `IdentityReady` gates `Available`. Docs rolls its pods when one of its Secrets changes. You still create the `Docs` resource. The S3 backup of the Keycloak database comes in `v0.8`. |
+| `v0.6` to `v0.8` (planned) | `v0.6` single sign-on and global logout, shared OpenSearch, prerequisite checks; `v0.7` the `Suite` creates the app resources (Docs, Drive, Messages) and wires them; `v0.8` ProConnect, FileScanner, NetworkPolicies, the upgrade gate, the CloudNativePG backups (the Keycloak database included). |
 
-So today a `Suite` stops at the connection Secrets, and each app resource is created by
-you. [Getting started](user-guide/getting-started.md) shows the path that works in `v0.4`.
+So today a `Suite` stops at the connection Secrets, the OIDC one included, and each app
+resource is created by you. [Getting started](user-guide/getting-started.md) shows the path
+that works in `v0.5`.
 
 ## Responsibilities
 
@@ -83,8 +85,10 @@ The names follow the rule of lsn-startx-context
 [ADR-0021](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0021-dev-environment-naming.md):
 an environment `<env>` is a `SuitePlatform` in the namespace `lasuite-<env>`. This one is a
 `prod`; the STARTX lab runs `dev`. The fields that no controller reads yet are the ones of
-the releases listed above: Keycloak (`v0.5`), OpenSearch (`v0.6`), `identity` of the
-`Suite` and its `apps` (`v0.7`).
+the releases listed above: OpenSearch (`v0.6`), the app settings of the `Suite`'s `apps`
+other than `enabled` and `hostname` (`v0.7`), the `mode` and `proconnect` of the `Suite`'s
+`identity` (every Suite runs in private mode until then) and the database `backup` of
+Keycloak (`v0.8`).
 
 ```yaml
 apiVersion: lasuite.startx.fr/v1alpha1

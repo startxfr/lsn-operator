@@ -4,11 +4,15 @@ A Kubernetes operator, written in Go, that deploys
 [La Suite numérique](https://lasuite.numerique.gouv.fr) (Docs, Drive, Meet,
 People, Conversations, Messages…) and the services they share.
 
-Status: **v0.4**. The `SuitePlatform` controller detects the platform
-and creates or adopts its namespace. A `Suite` provides the infrastructure of its apps,
-PostgreSQL (CloudNativePG, server certificate verified), Valkey and external S3, managed or
-external, and writes their connection Secrets. A `Docs` resource deploys Docs from the
-chart of its suite release on these Secrets; from `v0.7` the `Suite` creates it. Read the
+Status: **v0.5**. The `SuitePlatform` controller detects the platform, creates or adopts
+its namespace, and provides the identity: a managed Keycloak, run by a Keycloak operator
+on its own database (a managed CloudNativePG cluster, a database in an existing one, or an
+external PostgreSQL), or an external Keycloak. A `Suite` provides the infrastructure of its
+apps, PostgreSQL (CloudNativePG, server certificate verified), Valkey and external S3,
+managed or external, gets its realm and the OIDC clients of its apps, and writes their
+connection Secrets. A `Docs` resource deploys Docs from the chart of its suite release on
+these Secrets, and rolls its pods when one of them changes; from `v0.7` the `Suite`
+creates it. Read the
 [architecture overview](docs/architecture.md) first; the chart engine is
 [WP-0002](docs/wp/WP-0002-chart-engine-and-suite-releases.md), the release pipeline
 [WP-0006](docs/wp/WP-0006-olm-packaging-and-publication.md) (OLM bundle, [catalog](catalog/README.md)).
@@ -67,7 +71,7 @@ signed with cosign keyless and carry their SBOM as an attestation, both stored a
 referrers in the Sigstore bundle format: verify them with cosign v3 or later.
 
 ```sh
-tag=v0.4.0
+tag=v0.5.0
 identity="https://github.com/startxfr/lsn-operator/.github/workflows/release.yml@refs/tags/$tag"
 issuer=https://token.actions.githubusercontent.com
 cosign verify --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" \

@@ -143,6 +143,26 @@ which takes a little time. A Job that keeps failing gives `Degraded`, reason `Jo
 
 The operator checks that the app is applied, not that your identity provider agrees.
 
+When the operator manages the realms (a managed Keycloak, or an external one with
+`realmManagement: Managed`), read the `IdentityReady` condition of the `Suite` first:
+
+```sh
+kubectl -n <namespace> get suite <suite> -o jsonpath='{range .status.conditions[?(@.type=="IdentityReady")]}{.status} {.reason}: {.message}{"\n"}{end}'
+```
+
+- `False`: the realm or the client is not there yet; its reason is in the
+  [Reasons](#reasons) above, and the platform's `IdentityReady` comes first.
+- `True`: the operator wrote the Secret `<suite>-docs-oidc`. The `Docs` resource must name
+  it in `connections.oidc`, and its `hostname` must be the one of the `Suite`
+  (`spec.apps.docs.hostname`, by default `docs.<domain>`): the client accepts only the
+  redirect URIs of that host.
+- The operator creates no user: add your users to the realm, or broker another provider.
+- A client deleted in the console comes back within a few minutes with a new secret, and
+  the Docs pods roll on it; a sign-in during that time fails.
+
+When you bring the client (path A of [getting started](getting-started.md), case 5 of
+[identity](identity.md)):
+
 - The client of Docs in your realm must accept the redirect URI
   `https://<hostname>/api/v1.0/callback/` and the post-logout URI `https://<hostname>/*`.
 - `issuer` in the `oidc` Secret is the realm URL **as the browser sees it**. If the pods

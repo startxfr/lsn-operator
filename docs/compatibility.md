@@ -31,9 +31,10 @@ listed here; each suite release pins the charts of its apps by digest
   (reachable vulnerabilities fixed), and a `Suite` reports a provider removed or still
   being installed at once.
 
-- `v0.5.0`: identity, without the S3 backup of the managed Keycloak database, which comes
-  in `v0.5.1`. The managed Keycloak on OpenShift is the Red Hat build of Keycloak, proven at
-  the `v0.5` gate on the lab.
+- `v0.5.0`: identity, without the S3 backup of the managed Keycloak database. It comes in
+  `v0.8` with the other CloudNativePG backups (user decision, 2026-12-09), and needs the
+  CloudNativePG Barman Cloud plugin as a cluster prerequisite. The managed Keycloak on
+  OpenShift is the Red Hat build of Keycloak, proven at the `v0.5` gate on the lab.
 - `v0.5.0-rc.1`: identity. The S3 backup of the managed Keycloak database is not in it
   (WP-0004 T7). The managed Keycloak on OpenShift (RHBK) is proven at the `v0.5` gate.
 
