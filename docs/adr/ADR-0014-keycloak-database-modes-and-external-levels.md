@@ -147,10 +147,14 @@ CEL enforces that exactly one mode applies.
    >   before it creates or changes the `Keycloak` resource.
    > - A `Keycloak` resource patched from a failing URL to a working one keeps its pod in
    >   `CrashLoopBackOff` until the pod is deleted (the StatefulSet waits for it). The
-   >   operator refuses a database change that fails its connection test, and deletes the
-   >   stuck pod after a change that passes it.
+   >   operator refuses a database change that fails its connection test, so that it never
+   >   brings a broken connection to a running Keycloak.
    > - The credentials are read when the pod starts: a new password needs a restart of
-   >   Keycloak, which the operator triggers when the credentials Secret changes.
+   >   Keycloak. A hash of the connection (URL, credentials, CA) is an environment variable
+   >   of the `Keycloak` resource (`spec.env`, a supported field), so a change rolls its pods
+   >   through the Keycloak operator, in every mode, without rights on pods for the
+   >   operator. A pod already stuck in `CrashLoopBackOff`, such as after an outage of the
+   >   database during a rollout, is deleted by hand (implementation, WP-0004 T11).
 
 If a later CNPG release makes `managed.roles` a map-list keyed by `name`, the operator
 can switch to server-side apply. Nothing changes for users.

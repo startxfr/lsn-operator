@@ -235,7 +235,16 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
         ADR-0014 amendment). Left: the role and database are never removed (no
         `deletionPolicy` on the `SuitePlatform`: to decide), the password rotation, and
         the restart of Keycloak on new credentials.
-  - [ ] Database, external mode: JDBC URL with `sslMode` and the CA.
+  - [x] Database, external mode: JDBC URL with `sslMode` and the CA.
+        Done: the URL with `sslMode` (and the `DefaultJavaSSLFactory` with a CA), the
+        credentials Secret of the customer, the `ca.crt` of `caSecretRef` copied without its
+        key into the trust Secret, and the operator's own connection test (pgx, the same
+        host, credentials, sslmode and CA) before the `Keycloak` resource is created or
+        changed: a failing test leaves it as it is (`DatabaseUnavailable` with the error).
+        In every mode, a hash of the connection is in `spec.env` of the `Keycloak`
+        resource, so new credentials, a new CA or a new URL restart Keycloak through its
+        operator (the rotation of the cnpgClusterRef line). A pod already stuck in
+        `CrashLoopBackOff` is deleted by hand: no rights on pods (ADR-0014 amendment).
   - [ ] External Keycloak `realmManagement: None`: no Admin API call; realm and client
         Secrets from the Suite; `IdentityReady=True`, reason `ConnectionOnly`; refuse
         `clients` when the realm is managed (`ClientsNotAllowed`) and require them with

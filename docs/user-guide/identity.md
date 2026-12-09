@@ -319,8 +319,19 @@ spec:
     docs: {enabled: true}
 ```
 
-**What the operator does**: configures Keycloak with that database and its TLS settings,
-then works as in case 1. It never creates or deletes the database.
+**What the operator does**:
+
+- Tests the connection itself, with the host, the credentials, the `sslMode` and the CA
+  that Keycloak will use, before it creates the `Keycloak` resource and each time one of
+  them changes. Until the test passes, the SuitePlatform reports `IdentityReady=False`,
+  reason `DatabaseUnavailable`, with the error, and the `Keycloak` resource is left as it
+  is: a wrong setting never reaches a running Keycloak.
+- Copies only the `ca.crt` of `caSecretRef` into a Secret of its own for Keycloak, which
+  connects with `verify-ca` or `verify-full`. With `verify-full`, `host` must be a name of
+  the server certificate, not an IP address.
+- Restarts Keycloak when the credentials Secret, the CA or the connection change: Keycloak
+  reads them only at start.
+- Then works as in case 1. It never creates or deletes the database.
 
 **Unavailable**: database backups by the operator; they are yours.
 
