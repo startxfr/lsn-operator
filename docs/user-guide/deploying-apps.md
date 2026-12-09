@@ -1,0 +1,169 @@
+# Deploying an app
+
+An app resource (`Docs`, `Drive`, `Messages`, `FileScanner`) deploys one app from the
+chart of a suite release, on the [connection Secrets](connections.md) that it names.
+This guide describes the resource, what the operator does with it, and how to change it.
+[Getting started](getting-started.md) shows the first deployment.
+
+> Status, `v0.4`: only **`Docs`** is deployed by the operator (since `v0.3`). The
+> `Drive`, `Messages` and `FileScanner` kinds exist in the API, but no controller acts on
+> them yet: from `v0.7` the operator deploys Drive and Messages, from `v0.8`
+> FileScanner, and the `Suite` creates the app resources. See
+> [Drive and Messages until then](#drive-and-messages-until-v07).
+
+## What the operator does
+
+For a `Docs` resource, the operator:
+
+1. fetches the **suite release** named in `spec.version` from OCI, then the chart that the
+   release pins, by digest;
+2. renders the chart in the operator, with the values of the release, your `spec.values`,
+   and the values it owns (host name, connections, platform);
+3. applies the result with server-side apply, in the phases of the release: the
+   Jobs of the `pre` phase (such as a database migration) run to completion before the main
+   objects are applied, and the `post` Jobs after;
+4. keeps it that way: an object changed by hand is put back, and an object that the chart
+   no longer renders is deleted. It only deletes objects that carry its label
+   `lasuite.startx.fr/app`.
+
+It also creates two objects of its own: the Secret `<name>-generated`, with the Django
+secret key and the keys between the Docs components, written once and never rotated; and,
+when a connection Secret carries a CA, the ConfigMap `<name>-database-ca`. A change of a
+connection Secret renders the app again.
+
+## The resource
+
+```yaml
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: Docs
+metadata:
+  name: docs
+  namespace: acme
+spec:
+  version: "2027.1.0-alpha.2"
+  hostname: docs.example.com
+  connections:
+    database: {name: acme-docs-database}
+    collaborationDatabase: {name: acme-docs-collaboration-database}
+    cache: {name: acme-docs-cache}
+    durableCache: {name: acme-docs-durable-cache}
+    objectStorage: {name: acme-docs-object-storage}
+    oidc: {name: docs-oidc}
+```
+
+| Field | Meaning |
+|---|---|
+| `version` | The suite release, such as `2027.1.0-alpha.2`. Required. It pins the chart and the images. |
+| `hostname` | The public host name. Required on its own resource (a `Suite` will default it to `<app>.<domain>`). |
+| `connections` | The Secrets of the app. `database`, `cache`, `objectStorage` and `oidc` are needed for Docs; a missing one gives `ConnectionMissing`. `collaborationDatabase` and `durableCache` are optional, with the defaults of [connection Secrets](connections.md#keys). |
+| `openshift` | `true` renders Routes, `false` Ingresses. Left out, it follows the platform that the operator detects. |
+| `release` | Where suite releases come from, `repository` (default `oci://quay.io/startx_lsn/releases/suite`) and `plainHTTP` for a registry without TLS. For a mirror, or the kind registry. |
+| `values` | Helm values merged over the defaults of the release. See [Tuning](#tuning). |
+| `placement`, `components` | Where the pods run. See [Tuning](#tuning). |
+| `chart` | Replaces the chart of the release. Not applied yet: the resource reports `Supported=False`, reason `ChartOverride`, and uses the chart of the release. |
+
+The CRD descriptions say the same and more: `kubectl explain docs.spec`.
+
+### Exposure
+
+The operator creates the `Ingress` (Kubernetes) or the `Route` (OpenShift) of the app, for
+the app, its collaboration WebSocket and its media proxy, on `hostname`. It does not
+create the DNS record, and it does not provide a certificate: on OpenShift the router
+certificate or the one of your Route policy applies, on Kubernetes the one of your
+ingress controller or of cert-manager.
+
+## Choosing the suite release
+
+A suite release is a file in [releases/](../../releases/README.md), published as an OCI
+artifact. Each operator release lists the ones it was tested with in
+[compatibility](../compatibility.md). A published release never changes.
+
+To upgrade an app, change `spec.version` to a newer release:
+
+```sh
+kubectl -n acme patch docs docs --type merge -p '{"spec":{"version":"<newer release>"}}'
+```
+
+The operator pulls the new chart, renders it, and runs the `pre` Jobs of the release (the
+database migration and the collaboration database setup) before it applies the new
+Deployments. The condition `ReleaseResolved` tells which
+release and chart are in use. The `Progressing` state lasts until the Jobs end.
+
+> There is no upgrade gate yet. The check of `minOperatorVersion` and `upgradeFrom`, the
+> refusal of a downgrade and the backup before an upgrade come with `v0.8`
+> ([releases/README.md](../../releases/README.md)). Until then, upgrade one release at a
+> time, and take a PostgreSQL backup yourself first.
+
+## Tuning
+
+`spec.values` takes any value of the chart. The keys that the operator owns win over
+yours; the resource then reports `Supported=False`, reason `ValuesConflict`, and the
+message lists the keys it ignored. Typical use: replicas and resources.
+
+```yaml
+spec:
+  values:
+    backend: {replicas: 2}
+    frontend: {replicas: 2}
+    yProvider: {replicas: 1}
+    yhub: {replicas: 1}
+```
+
+`placement` applies to every pod of the app. `components` applies to one component of the
+chart, by the name that the suite release gives it (for Docs: `backend`, `frontend`,
+`yProvider`, `yhub`, `docSpec`, `mediaProxy`, `jwtKeys`). Both take `nodeSelector`,
+`tolerations` and `priorityClassName`; the other placement fields come from the `Suite` and
+the `SuitePlatform`.
+
+```yaml
+spec:
+  placement:
+    nodeSelector: {node-role.kubernetes.io/lasuite: ""}
+    tolerations:
+      - {key: lasuite, operator: Equal, value: "true", effect: NoSchedule}
+  components:
+    yhub:
+      placement:
+        priorityClassName: lasuite-collaboration
+```
+
+## Status
+
+```sh
+kubectl -n acme get docs
+```
+
+The columns are the version, the URL, `Available` and the age. The details are in
+`status`:
+
+| Field or condition | Meaning |
+|---|---|
+| `Available` | `True` when every object of the release is applied and its Jobs have completed. |
+| `Progressing` | The operator is working: fetching the release, waiting for a Job, applying a phase. The message names the phase and what it waits for. |
+| `Degraded` | Something blocks it. The reason says what, see [troubleshooting](troubleshooting.md). |
+| `ReleaseResolved` | The suite release and its chart were fetched and checked. The message gives the release digest and the chart version. |
+| `Supported` | `False` when you use a chart override, a conflicting value, or a chart that renders an object the operator does not apply. |
+| `status.url` | `https://<hostname>`. |
+| `status.chartVersion` | The chart version in use. |
+| `status.inventory` | The objects applied for the app. The operator prunes from this list. |
+
+## Deleting
+
+```sh
+kubectl -n acme delete docs docs
+```
+
+The objects of the app, its generated Secret and its CA ConfigMap are owned by the
+resource and go with it. The connection Secrets, the database and the bucket belong to the
+`Suite` or to you, and stay.
+
+## Drive and Messages until v0.7
+
+Until the operator deploys them, install the STARTX charts yourself, on the connection
+Secrets that the `Suite` writes (`<suite>-drive-database`, and so on). The charts are
+`oci://quay.io/startx_lsn/charts/drive` and `oci://quay.io/startx_lsn/charts/messages`.
+They follow one contract of values for OpenShift, the OIDC providers, `existingSecret` and
+placement, which is the same one the operator will use:
+
+- [Values contract of the STARTX charts](https://github.com/startxfr/lsn-startx-context/blob/main/docs/guides/startx-charts-values-contract.md);
+- [Installing Messages on OpenShift](https://github.com/startxfr/lsn-startx-context/blob/main/docs/guides/messages-on-openshift.md).
