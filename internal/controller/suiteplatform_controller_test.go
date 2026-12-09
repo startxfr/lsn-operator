@@ -8,6 +8,7 @@ package controller
 
 import (
 	"context"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -112,6 +113,45 @@ var _ = Describe("SuitePlatform controller", func() {
 		expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionProviderAvailable, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled)
 	})
 
+	It("reports a missing Keycloak operator in IdentityReady and ProviderAvailable, and stays Available", func() {
+		create(newSuitePlatform("ctl-sp-kc"))
+		r := reconciler()
+		missing := "identity: no Keycloak operator watches namespace lasuite-ctl-sp-kc"
+		r.Identity = keycloakChecker{msg: missing}
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: "ctl-sp-kc"}})
+		Expect(err).NotTo(HaveOccurred())
+		sp := &lasuitev1alpha1.SuitePlatform{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "ctl-sp-kc"}, sp)).To(Succeed())
+		c := expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionFalse,
+			lasuitev1alpha1.ReasonProviderMissing)
+		Expect(c.Message).To(Equal(missing))
+		c = expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionProviderAvailable, metav1.ConditionFalse,
+			lasuitev1alpha1.ReasonProviderMissing)
+		Expect(c.Message).To(HaveSuffix("; " + missing))
+		// The Suites do not use identity yet (WP-0004): the platform stays Available.
+		expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionAvailable, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled)
+
+		// Installed: the condition goes until the Keycloak resource reports it (T6).
+		r.Identity = keycloakChecker{}
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: "ctl-sp-kc"}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "ctl-sp-kc"}, sp)).To(Succeed())
+		Expect(meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady)).To(BeNil())
+		Expect(meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionProviderAvailable).Message).
+			NotTo(ContainSubstring("identity"))
+
+		// An external Keycloak needs no Keycloak operator.
+		sp.Spec.Identity.Keycloak = lasuitev1alpha1.KeycloakSpec{Managed: false,
+			External: &lasuitev1alpha1.ExternalKeycloak{URL: "https://auth.example.com",
+				RealmManagement: lasuitev1alpha1.RealmManagementNone}}
+		Expect(k8sClient.Update(ctx, sp)).To(Succeed())
+		r.Identity = keycloakChecker{msg: missing}
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: "ctl-sp-kc"}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "ctl-sp-kc"}, sp)).To(Succeed())
+		Expect(meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady)).To(BeNil())
+	})
+
 	It("uses spec.platform when it is not auto", func() {
 		sp := newSuitePlatform("ctl-ocp")
 		sp.Spec.Platform = lasuitev1alpha1.PlatformOpenShift
@@ -182,3 +222,10 @@ var _ = Describe("SuitePlatform controller", func() {
 		deletePlatform("ctl-inuse")
 	})
 })
+
+// keycloakChecker answers KeycloakMissing with msg, for the tests.
+type keycloakChecker struct{ msg string }
+
+func (k keycloakChecker) KeycloakMissing(context.Context, string) (string, time.Duration, error) {
+	return k.msg, 0, nil
+}

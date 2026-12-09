@@ -96,7 +96,10 @@ spec:
     cluster-wide. It reads and writes its own resources, and reads, creates and labels
     namespaces; it never deletes a namespace. It reads CustomResourceDefinitions, to find
     the operators that provide the components (CloudNativePG, the OpenSearch operator);
-    it never changes them and never installs an operator.
+    it never changes them and never installs an operator. For a managed Keycloak, it
+    reads, without changing them, the ClusterServiceVersions, Subscriptions,
+    OperatorGroups and the OLMConfig of OLM, to check that a Keycloak operator (Red Hat
+    build of Keycloak or the community operator) watches the platform namespace.
 
     For each `Suite`, it creates the infrastructure that the enabled apps need, in the
     `Suite` namespace: a CloudNativePG cluster with one role and database per app, two

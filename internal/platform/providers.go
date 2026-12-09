@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -50,7 +51,8 @@ var providerAPIs = map[string]providerAPI{
 // of them means that a provider was installed or removed.
 func CRDNames() []string {
 	var names []string
-	for _, p := range providerAPIs {
+	apis := slices.Collect(maps.Values(providerAPIs))
+	for _, p := range append(apis, keycloakAPI) {
 		gv, err := schema.ParseGroupVersion(p.groupVersion)
 		if err != nil {
 			panic(err) // the table above is constant
@@ -83,6 +85,10 @@ type DiscoveryProviders struct {
 	// provider missing at once, while discovery may still list its API: the API server
 	// serves a terminating CRD until its objects are deleted.
 	CRDs client.Reader
+	// OLM, when set, reads the OLM objects (ClusterServiceVersions, Subscriptions,
+	// OperatorGroups, the OLMConfig) to check that a Keycloak operator watches a platform
+	// namespace. Use a reader without cache: the operator does not watch them.
+	OLM client.Reader
 }
 
 // Missing implements ProviderChecker.
@@ -90,10 +96,15 @@ func (d DiscoveryProviders) Missing(ctx context.Context, kind lasuitev1alpha1.Co
 	if msg, done := staticMissing(kind, provider); done {
 		return msg, nil
 	}
-	p := providerAPIs[provider]
+	return d.apiMissing(ctx, string(kind), providerAPIs[provider])
+}
+
+// apiMissing tells why the API of p is not usable, or "": its CRDs first, when CRDs is
+// set, then discovery. subject starts the messages, such as "postgresql".
+func (d DiscoveryProviders) apiMissing(ctx context.Context, subject string, p providerAPI) (string, error) {
 	var created time.Time
 	if d.CRDs != nil {
-		msg, newest, err := d.crdMissing(ctx, kind, p)
+		msg, newest, err := d.crdMissing(ctx, subject, p)
 		if msg != "" || err != nil {
 			return msg, err
 		}
@@ -130,14 +141,14 @@ func (d DiscoveryProviders) Missing(ctx context.Context, kind lasuitev1alpha1.Co
 		if age := time.Since(created); age > PendingLimit {
 			return "", &PendingError{RetryAfter: time.Minute, Message: fmt.Sprintf(
 				"%s: %s is installed, but the API server has not served %s in the %d minutes since its CRDs "+
-					"were created; check that they are established", kind, p.name, p.groupVersion, int(age.Minutes()))}
+					"were created; check that they are established", subject, p.name, p.groupVersion, int(age.Minutes()))}
 		}
 		return "", &PendingError{RetryAfter: 5 * time.Second, Message: fmt.Sprintf(
-			"%s: %s is being installed (API %s is not served yet)", kind, p.name, p.groupVersion)}
+			"%s: %s is being installed (API %s is not served yet)", subject, p.name, p.groupVersion)}
 	case len(absent) == len(p.resources):
-		return notInstalled(kind, p), nil
+		return notInstalled(subject, p), nil
 	default:
-		return newerVersion(kind, p, absent), nil
+		return newerVersion(subject, p, absent), nil
 	}
 }
 
@@ -155,14 +166,14 @@ type PendingError struct {
 
 func (e *PendingError) Error() string { return e.Message }
 
-func newerVersion(kind lasuitev1alpha1.ComponentKind, p providerAPI, absent []string) string {
+func newerVersion(subject string, p providerAPI, absent []string) string {
 	return fmt.Sprintf("%s: %s does not serve %s in %s; a newer version is needed",
-		kind, p.name, strings.Join(absent, ", "), p.groupVersion)
+		subject, p.name, strings.Join(absent, ", "), p.groupVersion)
 }
 
 // crdMissing tells why the CustomResourceDefinitions of p make it unusable, or "" with the
 // creation time of the newest one.
-func (d DiscoveryProviders) crdMissing(ctx context.Context, kind lasuitev1alpha1.ComponentKind,
+func (d DiscoveryProviders) crdMissing(ctx context.Context, subject string,
 	p providerAPI) (string, time.Time, error) {
 	var newest time.Time
 	gv, err := schema.ParseGroupVersion(p.groupVersion)
@@ -181,7 +192,7 @@ func (d DiscoveryProviders) crdMissing(ctx context.Context, kind lasuitev1alpha1
 			return "", newest, fmt.Errorf("read CustomResourceDefinition %s: %w", name, err)
 		case crd.DeletionTimestamp != nil:
 			return fmt.Sprintf("%s: %s is being removed (CustomResourceDefinition %s is being deleted)",
-				kind, p.name, name), newest, nil
+				subject, p.name, name), newest, nil
 		case crd.CreationTimestamp.After(newest):
 			newest = crd.CreationTimestamp.Time
 		}
@@ -190,14 +201,14 @@ func (d DiscoveryProviders) crdMissing(ctx context.Context, kind lasuitev1alpha1
 	case len(absent) == 0:
 		return "", newest, nil
 	case len(absent) == len(p.resources):
-		return notInstalled(kind, p), newest, nil
+		return notInstalled(subject, p), newest, nil
 	default:
-		return newerVersion(kind, p, absent), newest, nil
+		return newerVersion(subject, p, absent), newest, nil
 	}
 }
 
-func notInstalled(kind lasuitev1alpha1.ComponentKind, p providerAPI) string {
-	return fmt.Sprintf("%s: %s is not installed (API %s is not served)", kind, p.name, p.groupVersion)
+func notInstalled(subject string, p providerAPI) string {
+	return fmt.Sprintf("%s: %s is not installed (API %s is not served)", subject, p.name, p.groupVersion)
 }
 
 // Invalidate implements ProviderChecker.

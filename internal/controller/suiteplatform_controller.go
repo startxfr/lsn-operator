@@ -15,6 +15,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -42,6 +43,9 @@ type SuitePlatformReconciler struct {
 	Detector platform.Detector
 	// Providers checks the providers of the default components.
 	Providers platform.ProviderChecker
+	// Identity, when set, checks that a Keycloak operator can manage the Keycloak of a
+	// platform whose Keycloak is managed.
+	Identity platform.KeycloakChecker
 }
 
 // +kubebuilder:rbac:groups=lasuite.startx.fr,resources=suiteplatforms,verbs=get;list;watch;create;update;patch;delete
@@ -50,6 +54,8 @@ type SuitePlatformReconciler struct {
 // +kubebuilder:rbac:groups=lasuite.startx.fr,resources=suites,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch;create;patch
 // +kubebuilder:rbac:groups=apiextensions.k8s.io,resources=customresourcedefinitions,verbs=get;list;watch
+// +kubebuilder:rbac:groups=operators.coreos.com,resources=clusterserviceversions;subscriptions;operatorgroups,verbs=get;list
+// +kubebuilder:rbac:groups=operators.coreos.com,resources=olmconfigs,verbs=get
 
 // Reconcile detects the platform and ensures the platform namespace (WP-0001, v0.2).
 //
@@ -88,12 +94,41 @@ func (r *SuitePlatformReconciler) reconcile(ctx context.Context, req ctrl.Reques
 
 	result, err := r.ensureNamespace(ctx, sp)
 	if err == nil {
-		var retry time.Duration
-		_, retry, err = setProviders(ctx, r.Providers, &sp.Status.Conditions, sp.Generation,
-			infra.Effective(sp.Spec.Components, nil), infra.Kinds)
-		result.RequeueAfter = sooner(result.RequeueAfter, retry)
+		var identity string
+		var retry, identityRetry time.Duration
+		identity, identityRetry, err = r.checkIdentity(ctx, sp)
+		if err == nil {
+			_, retry, err = setProviders(ctx, r.Providers, &sp.Status.Conditions, sp.Generation,
+				infra.Effective(sp.Spec.Components, nil), infra.Kinds, identity)
+		}
+		result.RequeueAfter = sooner(sooner(result.RequeueAfter, retry), identityRetry)
 	}
 	return result, r.updateStatus(ctx, sp, err)
+}
+
+// checkIdentity checks the provider of a managed Keycloak and sets IdentityReady to
+// ProviderMissing while it is missing. It returns the problem, for ProviderAvailable, and
+// when to check again.
+func (r *SuitePlatformReconciler) checkIdentity(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) (string, time.Duration, error) {
+	if r.Identity == nil || !sp.Spec.Identity.Keycloak.Managed {
+		meta.RemoveStatusCondition(&sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady)
+		return "", 0, nil
+	}
+	missing, retry, err := r.Identity.KeycloakMissing(ctx, sp.Spec.Namespace)
+	switch {
+	case err != nil:
+		meta.SetStatusCondition(&sp.Status.Conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionIdentityReady,
+			Status: metav1.ConditionUnknown, ObservedGeneration: sp.Generation,
+			Reason: lasuitev1alpha1.ReasonDetectionFailed, Message: err.Error()})
+	case missing != "":
+		meta.SetStatusCondition(&sp.Status.Conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionIdentityReady,
+			Status: metav1.ConditionFalse, ObservedGeneration: sp.Generation,
+			Reason: lasuitev1alpha1.ReasonProviderMissing, Message: missing})
+	default:
+		// The Keycloak resource and its readiness come with the managed Keycloak (WP-0004 T6).
+		meta.RemoveStatusCondition(&sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady)
+	}
+	return missing, retry, err
 }
 
 // ensureNamespace creates or adopts the platform namespace and sets the conditions.

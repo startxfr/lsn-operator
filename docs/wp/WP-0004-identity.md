@@ -68,12 +68,20 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
       `Fake` for the reconcilers' tests. T9 and T10 add their calls.
 - [ ] T6: Managed Keycloak: `Keycloak` resource, hostname, `instances`, placement, `caSecretRef`
       trust for an external database.
-  - RHBK is installed per namespace (below): before it creates a `Keycloak` in a
-    platform namespace, the controller checks that the Keycloak CRDs are served and that
-    a Keycloak operator watches that namespace. Otherwise the `SuitePlatform` is
-    `Degraded`, reason `ProviderMissing`, naming the missing Subscription. The operator
-    never installs RHBK, and never changes the OperatorGroup or the Subscription that
-    the baseline put in an adopted namespace.
+  - [x] The provider check: RHBK is installed per namespace (below), so before it
+    creates a `Keycloak` in a platform namespace, the controller checks that the Keycloak
+    API is served and, on OLM, that a Keycloak operator watches that namespace: a
+    ClusterServiceVersion that owns `keycloaks.k8s.keycloak.org` in phase `Succeeded` in
+    the namespace (OLM copies it into every watched namespace), or, with copied CSVs
+    disabled, a Subscription to `rhbk-operator` or `keycloak-operator` whose
+    OperatorGroup targets the namespace or all namespaces. Without OLM the API is enough.
+    Otherwise `IdentityReady=False`, reason `ProviderMissing`, with a message that names
+    what is missing, repeated in `ProviderAvailable`, and a new check every minute (no
+    watch on the OLM objects). The `SuitePlatform` stays `Available` until the Suites use
+    identity (lsn-main to decide when). Read-only RBAC on the OLM objects. The operator
+    never installs RHBK, and never changes the OperatorGroup or the Subscription that the
+    baseline put in an adopted namespace.
+  - [ ] The `Keycloak` resource.
 - [ ] T7: Database, managed mode: CNPG `Cluster` in the platform namespace, `instances`,
       `storage`, S3 `backup` (choose the Barman Cloud plugin or `barmanObjectStore`).
       Needs T4 (lsn-assist): the backup bucket and its credentials on the SNO.

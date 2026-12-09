@@ -215,12 +215,14 @@ func main() {
 		}
 	}()
 	// The provider CRDs are read from the cache of the controllers' CRD watch.
-	providers := platform.DiscoveryProviders{Discovery: cachedDiscovery, CRDs: mgr.GetClient()}
+	// The OLM objects are read without cache: the operator does not watch them.
+	providers := platform.DiscoveryProviders{Discovery: cachedDiscovery, CRDs: mgr.GetClient(), OLM: mgr.GetAPIReader()}
 	if err := (&controller.SuitePlatformReconciler{
 		Client:    mgr.GetClient(),
 		Scheme:    mgr.GetScheme(),
 		Detector:  platform.DiscoveryDetector{Discovery: discoveryClient},
 		Providers: providers,
+		Identity:  providers,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "SuitePlatform")
 		os.Exit(1)

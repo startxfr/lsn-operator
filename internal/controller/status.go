@@ -78,16 +78,22 @@ func setState(conditions *[]metav1.Condition, generation int64, s state, reason,
 
 // setProviders writes ProviderAvailable for the managed components among kinds and
 // returns the problem of each component, and when to check again a provider that is being
-// installed (0 when none is). On a discovery error it sets the condition to Unknown and
-// returns the error.
+// installed (0 when none is). extra adds the problems of other providers, such as the
+// Keycloak operator. On a discovery error it sets the condition to Unknown and returns the
+// error.
 func setProviders(ctx context.Context, checker platform.ProviderChecker, conditions *[]metav1.Condition,
 	generation int64, components map[lasuitev1alpha1.ComponentKind]lasuitev1alpha1.Component,
-	kinds []lasuitev1alpha1.ComponentKind) (map[lasuitev1alpha1.ComponentKind]string, time.Duration, error) {
+	kinds []lasuitev1alpha1.ComponentKind, extra ...string) (map[lasuitev1alpha1.ComponentKind]string, time.Duration, error) {
 	cond := metav1.Condition{Type: lasuitev1alpha1.ConditionProviderAvailable, ObservedGeneration: generation}
 	missing, retry, err := platform.CheckProviders(ctx, checker, components, kinds)
 	var msgs []string
 	for _, k := range kinds {
 		if m := missing[k]; m != "" {
+			msgs = append(msgs, m)
+		}
+	}
+	for _, m := range extra {
+		if m != "" {
 			msgs = append(msgs, m)
 		}
 	}

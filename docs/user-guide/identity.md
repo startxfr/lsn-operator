@@ -35,6 +35,7 @@ kubectl get suite <name> -n <namespace> -o jsonpath='{range .status.conditions[?
 | Object | Condition and reason | Meaning |
 |---|---|---|
 | SuitePlatform | `IdentityReady=True`, `Reconciled` | Keycloak and its database are ready. |
+| SuitePlatform | `IdentityReady=False`, `ProviderMissing` | Managed Keycloak: no Keycloak operator serves `keycloaks.k8s.keycloak.org`, or, on OLM, none watches the platform namespace (its ClusterServiceVersion is not there, or not `Succeeded`). The message names what is missing; `ProviderAvailable` repeats it. |
 | SuitePlatform | `IdentityReady=False`, `DatabaseUnavailable` | The Keycloak database, or the CNPG cluster it lives in, is missing or not ready. |
 | SuitePlatform | `IdentityReady=False`, `DatabaseRoleMissing` | Case 2 with `roleManagement: Customer`: declare the role given in the message. |
 | SuitePlatform | `Degraded=True`, `DatabaseRoleConflict` | Case 2: another tool keeps removing the Keycloak role from the CNPG cluster spec. Keycloak keeps working, but its password rotation and deletion are no longer managed. |
