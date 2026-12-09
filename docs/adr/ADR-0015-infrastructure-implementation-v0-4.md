@@ -112,6 +112,12 @@ Options 1a, 2a, 3a, 4a, 5a, 6a, 7b, 8a, 9a and 10a (user decisions of 2026-12-09
   the written Secrets, and runs the `v0.3` checks. On the SNO lab: a test namespace of its
   own under `SuitePlatform` `prod`, with AWS buckets and an IAM user of their own,
   requested from lsn-assist through lsn-main; the `Suite` is deleted after the test.
+  Replaced on 2026-12-09 (user decision): the SNO runs a lasting dev environment instead,
+  `SuitePlatform` `dev` (namespace `lasuite-dev`, external Keycloak with
+  `realmManagement: None`) and one `Suite` per app namespace (`lasuite-dev-docs`,
+  `lasuite-dev-drive`, `lasuite-dev-messages`, `deletionPolicy: Retain`) on the existing
+  lab buckets; `SuitePlatform` `prod` is deleted. Docs runs there on its `Suite`; Drive
+  and Messages are installed by hand on the Secrets of theirs until `v0.7`.
 - **Release**: per-step local commits, pushed after review; `v0.4.0-rc.1` with the SNO
   gate (OLM upgrade from `v0.3.0` included), then `v0.4.0`.
 

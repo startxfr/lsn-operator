@@ -141,7 +141,19 @@ external, as connection Secrets. Missing providers are reported in the status.
       bumped its generation; finalizers now go through a metadata patch (`e595d47`).
 - [ ] `v0.4`, step 9: `v0.4.0-rc.1`; SNO gate in a namespace of its own with AWS buckets
       and an IAM user of their own (through lsn-main), OLM upgrade from `v0.3.0`; then
-      `v0.4.0`.
+      `v0.4.0`. The gate namespace was replaced by the `lasuite-dev` environment (user
+      decision, 2026-12-09, ADR-0015). Done so far, on 2026-12-09:
+  - `v0.4.0-rc.1` (tag on `1d5916a`, Release run 48215712553); the SNO CatalogSource
+    pinned to the rc.1 catalog by digest; OLM upgraded `v0.3.0` to `v0.4.0-rc.1`
+    (InstallPlan `install-fcnpk`) in about 80 s, operator without restart or error;
+  - `SuitePlatform` `dev` Available; `Suite` `docs` Available in about 2.5 min (CNPG,
+    Valkey, the Docs bucket); Docs Available on `docs-dev.apps.lsnsno.startx.fr`;
+    `verify-full` proven from a pod in each of the three namespaces (TLS 1.3, refused
+    by IP); `SuitePlatform` `prod` deleted, `lasuite-prod` kept;
+  - `drive` and `messages`: CNPG, Valkey and Secrets ready, `Degraded` only because the
+    IAM user of the lab buckets lacks `s3:GetBucketCORS` (user action).
+  - Left for `v0.4.0`: the IAM policy fix, the sign-in, media and WebSocket proof on
+    `docs-dev`, then the tag and the OLM upgrade.
 
 Tasks of the WP:
 
