@@ -22,6 +22,7 @@ ObjectBucketClaim for object storage.
 | `durableCache` | `url` | Valkey with persistence, for the Celery task queues of the app and, in Docs, the live state of collaborative documents. Optional: by default the `cache` URL, which loses the queued tasks if that Valkey restarts without persistence. |
 | `objectStorage` | `endpoint`, `region`, `bucket`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`; optional `signatureVersion` (default `s3v4`) | One bucket per app. `endpoint` is a URL, such as `https://s3.eu-west-3.amazonaws.com`: the apps address their bucket path-style on that endpoint, so give the regional endpoint on AWS. |
 | `oidc` | `issuer`, `clientId`, `clientSecret`; optional `internalIssuer` | `issuer` is the realm URL as the browser reaches it, such as `https://sso.example.com/realms/acme`. `internalIssuer` is the same realm as the pods reach it, when they cannot use the public URL. |
+| `identitySync` (Messages) | `url`, `realm`, `clientId`, `clientSecret` | The service account with which Messages manages the users and groups of its realm: `url` is Keycloak as the pods reach it. Written by the operator with a managed Keycloak. |
 
 The operator passes passwords and keys to the app containers as references to these
 Secrets; it never copies them into other objects. It reads only the values that end up in

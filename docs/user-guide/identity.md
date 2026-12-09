@@ -63,6 +63,15 @@ it. Change these in the Keycloak console and the operator sets them back:
   `unmanagedAttributePolicy: ADMIN_EDIT`, and the flow `lsn first broker login` with its
   sub-flows and their two authenticator configurations.
 
+The clients that the operator creates carry the attribute `lasuite.startx.fr/managed`:
+one per enabled app that signs users in (`docs`, `drive`, `messages`) and, with
+Messages, `serviceaccount-messages`. On every check a deleted client is created again,
+with a new secret in its connection Secret `<suite>-<app>-oidc` (or
+`<suite>-messages-identity-sync`); when the Suite changes, their enabled flag, name,
+flows, URLs, redirect URIs, web origins and `siret` mapper are set back, and the
+service account gets its four `realm-management` roles and the `kc-admin-api` scope
+again. A client of the same name without the attribute is never adopted.
+
 Everything else stays as you set it: themes, other realm settings and attributes, users,
 groups, your own flows and clients. A realm deleted in the console is created again on
 the next check. When the Suite is deleted, `deletionPolicy: Delete` deletes its realm, and
