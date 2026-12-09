@@ -259,6 +259,19 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
         at again every 30 s, until then); a Suite that gives clients to a platform that
         manages the realms gets `ClientsNotAllowed`. The kind e2e platforms are connection
         only, so their Suites give their client.
+- [x] `v0.5.0-rc.1` (2026-12-09): tag on `f266378`, Release run 48343109896 (a prerelease,
+      without the S3 backup of T7). Images, signed with cosign keyless (identity
+      `release.yml` at `refs/tags/v0.5.0-rc.1`):
+      `lsn-operator@sha256:8f8009cfed99e1b9a1cbaa06ae7945d2e7585abeff12c4fac246e4f01feca147`,
+      `lsn-operator-bundle@sha256:9fd7f93d0b434b672e2031202c488f4141b3fc1c0f98942706936b80498c80da`,
+      `lsn-operator-catalog@sha256:70c3ba375686cc5ac876df20d319b94fc5f5c08be6a8d021b28a67091f2862c7`.
+      The SNO CatalogSource pinned to that catalog; OLM upgraded `v0.4.1` to `v0.5.0-rc.1`
+      (InstallPlan `install-7nsq5`) in about 1 min, the operator without restart or error.
+      Step 1 of the gate (lsn-startx-context `environments/openshift/lasuite-dev/v0.5-gate.md`):
+      `SuitePlatform` `dev` `IdentityReady=True`, reason `ConnectionOnly`, and `Available`;
+      the `Suite`s `docs`, `drive` and `messages` `IdentityReady=True`, `ConnectionOnly`, and
+      `Available`; Docs `Available` after its one-time restart (keyed hash); `docs-dev`
+      answers 200. The next steps of the gate are the user's and lsn-assist's.
 - [ ] T12: e2e: community Keycloak operator on kind; RHBK on the SNO lab.
       Kind part done (0818fc5): the community Keycloak operator 26.6.4, a managed Keycloak
       on its managed database, a Suite whose realm and Docs client are created, Docs on
