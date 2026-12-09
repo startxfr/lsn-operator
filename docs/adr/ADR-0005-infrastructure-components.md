@@ -1,6 +1,6 @@
 # ADR-0005: Infrastructure components: managed or external, per tenant
 
-- Status: accepted (amended 2026-12-09: OpenSearch index prefix, v0.4 scope)
+- Status: accepted (amended 2026-12-09: OpenSearch index prefix, v0.4 scope, no automatic dedicated OpenSearch)
 - Date: 2026-12-07
 - Deciders: STARTX La Suite numérique team
 - Related: [ADR-0004](ADR-0004-api-platform-suite-and-app-resources.md),
@@ -69,6 +69,16 @@ Chosen option 1.
   - The prefix comes from the namespace and the name, which cannot change, so it needs no
     immutability rule. A new `Suite` starts with a new, empty index; the reindex procedure
     comes with the restore into a new `Suite` (`v1.1`).
+- **No automatic dedicated OpenSearch** (`v0.6`, decided with lsn-main): the table above
+  gives a `Suite` its own cluster while Messages cannot take the index prefix. The operator
+  does not do that by itself: a silent fallback would surprise the user with a second
+  cluster, its resources and its volume. A suite release declares, per app, the
+  capability `opensearch-index-prefix` when its Messages reads `OPENSEARCH_INDEX_PREFIX`.
+  Without it, a `Suite` on the shared cluster reports `ComponentCheckFailed` and asks for
+  `dedicated: true`, which stays available on request. The role of each `Suite` allows
+  `crud`, `create_index`, `indices:admin/get` and `indices:admin/delete` on its indices and
+  nothing at the cluster level (proven on the SNO lab, lsn-startx-context
+  `opensearch-role-proof.md`).
 - **`v0.4` implementation** ([ADR-0015](ADR-0015-infrastructure-implementation-v0-4.md)):
   no CNPG backup before `v0.8`, which uses the Barman Cloud plugin; OBC not implemented
   in `v0.4`, external S3 only.

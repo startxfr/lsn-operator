@@ -213,6 +213,21 @@ Tasks of the WP:
       `OpensearchUserRoleBinding` limited to the prefix `<namespace>_<name>_` (pattern
       `<namespace>_<name>_*`, ADR-0005 amended 2026-12-09), and
       `OPENSEARCH_INDEX_PREFIX` set for Messages; `dedicated: true` fallback.
+  - Done in code (`v0.6`, e2e still to come):
+    - the shared `OpenSearchCluster` `<platform>-opensearch` of the platform, created when a
+      first `Suite` with Messages needs it, kept until the platform goes;
+    - the user `<namespace>.<name>`, role and binding of each `Suite` next to the cluster,
+      with the role proven on the SNO (no cluster permission), deleted with the `Suite`;
+      the indices stay;
+    - the `search` Secret (`url` with the credentials, `indexPrefix`, `ca.crt`) and the CA
+      ConfigMap;
+    - `dedicated: true` in the `Suite` namespace, only on request: the suite release
+      capability `opensearch-index-prefix` gates the shared cluster (ADR-0005 amendment);
+    - an external OpenSearch;
+    - `instances` for the nodes;
+    - on OpenShift, the ServiceAccount `opensearch` and its use of the SCC checked with a
+      SubjectAccessReview, `ProviderMissing` until the baseline creates them.
+    An external OpenSearch is checked by reading its root as the user, over HTTPS.
   - SNO facts from lsn-assist (2026-12-08): opensearch-k8s-operator from its Helm chart
     3.0.14 (app 3.0.0) in `opensearch-operator`, outside OLM. Detect the CRD
     `opensearchclusters.opensearch.org`, version `v1`; the legacy `opensearch.opster.io`
@@ -258,7 +273,8 @@ Tasks of the WP:
     created again), so a spec change must be checked, not assumed. A NetworkPolicy that
     limits ingress to the cluster namespace and the operator namespace worked.
 - [x] Apply the inherited placement to PostgreSQL and Valkey (`v0.4`, step 7).
-- [ ] Apply the inherited placement to OpenSearch (`v0.6`).
+- [x] Apply the inherited placement to OpenSearch (`v0.6`): the platform placement for the
+      shared cluster, the merged placement of the `Suite` for a dedicated one.
 - [x] Report a removed provider at once: after the CloudNativePG CRDs were deleted, the
       `Suite` kept `True` conditions for about 60 s while its reconciles failed (Done
       criteria below): the CRD watch invalidated the discovery cache while the CRD was
