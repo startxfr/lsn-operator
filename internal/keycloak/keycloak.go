@@ -311,7 +311,7 @@ func (c *client) AddDefaultClientScope(ctx context.Context, realm, id, scope str
 				return c.gc.AddDefaultScopeToClient(ctx, token, realm, id, gocloak.PString(s.ID))
 			}
 		}
-		return &Error{Op: op, Status: 404, Message: "no client scope " + scope}
+		return fmt.Errorf("%s: %w", op, ErrScopeNotFound)
 	})
 }
 

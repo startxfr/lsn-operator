@@ -93,8 +93,8 @@ func (r *SuitePlatformReconciler) bootstrapOperatorClient(ctx context.Context, s
 	if err != nil {
 		return "", err
 	}
-	if err := verify.Login(ctx); err != nil {
-		return "the lsn-operator client was bootstrapped but cannot log in: " + err.Error(), nil
+	if why := adminAPIWorks(ctx, verify); why != "" {
+		return "the lsn-operator client was bootstrapped but " + why, nil
 	}
 	patch := client.MergeFrom(creds.DeepCopy())
 	if creds.Annotations == nil {
@@ -140,7 +140,8 @@ func bootstrap(ctx context.Context, admin keycloak.Admin, own keycloak.ClientCre
 	if err := admin.AddRealmRoles(ctx, keycloak.MasterRealm, user, "create-realm"); err != nil {
 		return "cannot grant create-realm to the lsn-operator client: " + err.Error()
 	}
-	if err := admin.AddDefaultClientScope(ctx, keycloak.MasterRealm, id, keycloak.AdminScope); err != nil {
+	err = admin.AddDefaultClientScope(ctx, keycloak.MasterRealm, id, keycloak.AdminScope)
+	if err != nil && !errors.Is(err, keycloak.ErrScopeNotFound) {
 		return "cannot add the kc-admin-api scope to the lsn-operator client: " + err.Error()
 	}
 	return ""
@@ -176,4 +177,20 @@ func (r *SuitePlatformReconciler) reader() client.Reader {
 		return r.APIReader
 	}
 	return r.Client
+}
+
+// checkRealm is a realm that never exists: reading it shows whether the Admin API accepts
+// a token, without reading anything.
+const checkRealm = "lsn-operator-admin-api-check"
+
+// adminAPIWorks makes one Admin API call with the client, and tells why it fails: a token
+// without the kc-admin-api scope where Keycloak asks for it gets 401.
+func adminAPIWorks(ctx context.Context, admin keycloak.Admin) string {
+	_, err := admin.GetRealm(ctx, checkRealm)
+	switch {
+	case err == nil, errors.Is(err, keycloak.ErrNotFound), errors.Is(err, keycloak.ErrForbidden):
+		return ""
+	default:
+		return "the Admin API refuses it: " + err.Error()
+	}
 }

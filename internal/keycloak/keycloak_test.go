@@ -235,7 +235,7 @@ func TestBootstrapCalls(t *testing.T) {
 	if err := a.AddDefaultClientScope(ctx, MasterRealm, id, AdminScope); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.AddDefaultClientScope(ctx, MasterRealm, id, "no-such-scope"); !errors.Is(err, ErrNotFound) {
+	if err := a.AddDefaultClientScope(ctx, MasterRealm, id, "no-such-scope"); !errors.Is(err, ErrScopeNotFound) {
 		t.Errorf("AddDefaultClientScope of a missing scope: %v, want ErrNotFound", err)
 	}
 	if !slices.Equal(k.grants, []string{"user-uuid-1:create-realm"}) || !slices.Equal(k.scopes, []string{"uuid-1:scope-2"}) {

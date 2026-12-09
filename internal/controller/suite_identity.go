@@ -249,7 +249,8 @@ func (r *SuiteReconciler) syncClients(ctx context.Context, admin keycloak.Admin,
 			if err := admin.AddClientRoles(ctx, realm, user, identity.RealmManagementClient, identity.IdentitySyncRoles...); err != nil {
 				return "", "", err
 			}
-			if err := admin.AddDefaultClientScope(ctx, realm, got.ID, keycloak.AdminScope); err != nil {
+			err = admin.AddDefaultClientScope(ctx, realm, got.ID, keycloak.AdminScope)
+			if err != nil && !errors.Is(err, keycloak.ErrScopeNotFound) {
 				return "", "", err
 			}
 		}

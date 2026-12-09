@@ -56,6 +56,21 @@ func TestBootstrap(t *testing.T) {
 		t.Error("the foreign client was changed")
 	}
 
+	// A Keycloak without the kc-admin-api scope (the community Keycloak 26.6) does not
+	// ask for it: the bootstrap goes on without it.
+	f = keycloak.NewFake()
+	f.AddRealm(keycloak.MasterRealm, []string{"create-realm"}, nil)
+	if why := bootstrap(ctx, f, own); why != "" {
+		t.Fatalf("without kc-admin-api: %q", why)
+	}
+	if why := adminAPIWorks(ctx, f); why != "" {
+		t.Errorf("adminAPIWorks: %q", why)
+	}
+	f.Err = &keycloak.Error{Op: "read realm", Status: 401}
+	if why := adminAPIWorks(ctx, f); !strings.Contains(why, "the Admin API refuses it") {
+		t.Errorf("adminAPIWorks with 401: %q", why)
+	}
+
 	// The initial admin no longer works.
 	f = keycloak.NewFake()
 	f.Err = &keycloak.Error{Op: "log in to the master realm", Status: 401}

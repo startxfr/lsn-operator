@@ -26,6 +26,10 @@ var (
 	ErrNotFound = errors.New("not found")
 	// ErrConflict: the object exists already (409).
 	ErrConflict = errors.New("conflict")
+	// ErrScopeNotFound: the client scope does not exist in the realm. Keycloak 26 of Red
+	// Hat has kc-admin-api in master, the community Keycloak 26.6 has not; where it is
+	// absent the Admin API does not ask for it.
+	ErrScopeNotFound = errors.New("client scope not found")
 )
 
 // Error is an answer of Keycloak with an HTTP error status. It never holds a token or a

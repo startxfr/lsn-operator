@@ -256,7 +256,7 @@ func (f *Fake) AddDefaultClientScope(_ context.Context, realm, id, scope string)
 		return &Error{Op: op, Status: http.StatusNotFound, Message: clientNotFound}
 	}
 	if !r.scopes[scope] {
-		return &Error{Op: op, Status: http.StatusNotFound, Message: "no client scope " + scope}
+		return fmt.Errorf("%s: %w", op, ErrScopeNotFound)
 	}
 	if !slices.Contains(r.defaultScopes[id], scope) {
 		r.defaultScopes[id] = append(r.defaultScopes[id], scope)
