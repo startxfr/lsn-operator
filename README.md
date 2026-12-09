@@ -4,10 +4,11 @@ A Kubernetes operator, written in Go, that deploys
 [La Suite numérique](https://lasuite.numerique.gouv.fr) (Docs, Drive, Meet,
 People, Conversations, Messages…) and the services they share.
 
-Status: **v0.3**. The `SuitePlatform` controller detects the platform
-and creates or adopts its namespace, and the `Suite` controller follows its platform. A
-`Docs` resource deploys Docs from the chart of its suite release, with connection Secrets
-written by hand; the `Suite` writes them from `v0.4`. Read the
+Status: **v0.4** (release candidate). The `SuitePlatform` controller detects the platform
+and creates or adopts its namespace. A `Suite` provides the infrastructure of its apps,
+PostgreSQL (CloudNativePG, server certificate verified), Valkey and external S3, managed or
+external, and writes their connection Secrets. A `Docs` resource deploys Docs from the
+chart of its suite release on these Secrets; from `v0.7` the `Suite` creates it. Read the
 [architecture overview](docs/architecture.md) first; the chart engine is
 [WP-0002](docs/wp/WP-0002-chart-engine-and-suite-releases.md), the release pipeline
 [WP-0006](docs/wp/WP-0006-olm-packaging-and-publication.md) (OLM bundle, [catalog](catalog/README.md)).
