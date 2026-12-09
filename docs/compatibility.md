@@ -6,6 +6,7 @@ listed here; each suite release pins the charts of its apps by digest
 
 | Operator | Suite release | Charts | Kubernetes tested | OpenShift tested |
 |---|---|---|---|---|
+| `v0.5.0` | `2027.1.0-alpha.2` | `charts/docs` `6.1.1-startx.5` | 1.33 (kind, CI e2e as `v0.5.0-rc.1`: a managed Keycloak with the community Keycloak operator `26.6.4` on a managed CloudNativePG database, realm, clients, sign-in by password grant, a deleted client created again that rolls Docs) | 4.22 (4.22.24, single-node lab, OLM upgrade from `v0.5.0-rc.1`; the `v0.5` gate of 2026-12-09 on `lasuite-dev`: a managed Red Hat build of Keycloak `26.6.9` on a managed CloudNativePG database with `verify-full`, the realms and clients of the three Suites, Docs rolled on a new client secret, browser sign-ins) |
 | `v0.5.0-rc.1` | `2027.1.0-alpha.2` | `charts/docs` `6.1.1-startx.5` | 1.33 (kind, CI e2e as `v0.4.1`, plus a managed Keycloak with the community Keycloak operator `26.6.4` on a managed CloudNativePG database: realm, clients, sign-in by password grant, a deleted client created again with a new secret that rolls Docs) | 4.22 (4.22.24, single-node lab, OLM upgrade from `v0.4.1`; `lasuite-dev` on an external connection-only Keycloak, the Red Hat build of Keycloak `26.6.9`) |
 | `v0.4.1` | `2027.1.0-alpha.2` | `charts/docs` `6.1.1-startx.5` | 1.33 (kind, CI e2e as `v0.4.0`, plus CloudNativePG uninstalled and reinstalled under a `Suite`) | 4.22 (4.22.24, single-node lab, OLM upgrade from `v0.4.0`; `lasuite-dev` as `v0.4.0`) |
 | `v0.4.0` | `2027.1.0-alpha.2` | `charts/docs` `6.1.1-startx.5` | 1.33 (kind, CI e2e: a `Suite` provides PostgreSQL from CloudNativePG 1.30.2, Valkey 8.1 and the test S3; Docs deployed on its Secrets and checked) | 4.22 (4.22.24, single-node lab, OLM upgrade from `v0.3.0` through `v0.4.0-rc.1`; `lasuite-dev`: CloudNativePG 1.30.2 with `verify-full`, Valkey on `restricted-v2`, external S3; Docs deployed) |
@@ -30,6 +31,9 @@ listed here; each suite release pins the charts of its apps by digest
   (reachable vulnerabilities fixed), and a `Suite` reports a provider removed or still
   being installed at once.
 
+- `v0.5.0`: identity, without the S3 backup of the managed Keycloak database, which comes
+  in `v0.5.1`. The managed Keycloak on OpenShift is the Red Hat build of Keycloak, proven at
+  the `v0.5` gate on the lab.
 - `v0.5.0-rc.1`: identity. The S3 backup of the managed Keycloak database is not in it
   (WP-0004 T7). The managed Keycloak on OpenShift (RHBK) is proven at the `v0.5` gate.
 
