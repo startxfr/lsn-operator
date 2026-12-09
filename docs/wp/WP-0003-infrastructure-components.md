@@ -151,9 +151,14 @@ external, as connection Secrets. Missing providers are reported in the status.
     `verify-full` proven from a pod in each of the three namespaces (TLS 1.3, refused
     by IP); `SuitePlatform` `prod` deleted, `lasuite-prod` kept;
   - `drive` and `messages`: CNPG, Valkey and Secrets ready, `Degraded` only because the
-    IAM user of the lab buckets lacks `s3:GetBucketCORS` (user action).
-  - Left for `v0.4.0`: the IAM policy fix, the sign-in, media and WebSocket proof on
-    `docs-dev`, then the tag and the OLM upgrade.
+    IAM user of the lab buckets lacked `s3:GetBucketCORS`. Once the user added it, both
+    went `InfrastructureReady` and `Available` (07:44 UTC), the CORS check passing on the
+    Drive and Messages buckets;
+  - Drive and Messages installed by lsn-assist on the Secrets of their `Suite`s
+    (`verify-full`, both Valkey, the lab buckets); media with and without a session
+    (200, 403) and the collaboration WebSocket (101) checked on `docs-dev` by
+    lsn-assist; a real sign-in on Docs, Drive and Messages reported by the user.
+  - Left for `v0.4.0`: the tag and the OLM upgrade from `v0.4.0-rc.1`.
 
 Tasks of the WP:
 

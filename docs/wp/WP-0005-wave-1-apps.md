@@ -37,6 +37,11 @@ level I.
       option added in the `lsn-messages` fork (95aa3a55, chart `0.1.0-startx.3`, relayed by
       lsn-main on 2026-12-09). `redis.existingSecret` stays the cache and sessions; unset,
       the broker falls back to the redis URL.
+- [ ] `v0.7`: Messages: restart `pymta` when its TLS certificate is renewed. The chart
+      does it with a `lookup` of the certificate Secret, which is empty when the operator
+      renders the chart without cluster access; the operator must set the rollout
+      annotation itself (a hash of the Secret) or rely on a reloader. Reported by
+      lsn-assist on 2026-12-09.
 - [ ] Cross-app wiring: `DRIVE_BASE_URL` for Messages, file-scanner endpoint and JWT keys for Docs and Drive.
 - [ ] Drive upload ACL: with ACLs disabled on the bucket (the AWS default), Drive needs
       `AWS_S3_UPLOAD_ACL=default`; its default `private` adds an `x-amz-acl` header to the
