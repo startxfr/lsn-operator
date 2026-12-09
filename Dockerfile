@@ -1,5 +1,5 @@
 # Build the manager binary
-FROM docker.io/library/golang:1.26 AS builder
+FROM docker.io/library/golang:1.26.12@sha256:805f66418d40714e1e2d270cf9f67d6e5e058bb059f0a39d3e51e924b27e33a8 AS builder
 ARG TARGETOS
 ARG TARGETARCH
 
