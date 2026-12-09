@@ -16,7 +16,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -78,13 +77,14 @@ func setState(conditions *[]metav1.Condition, generation int64, s state, reason,
 }
 
 // setProviders writes ProviderAvailable for the managed components among kinds and
-// returns the problem of each component. On a discovery error it sets the condition to
-// Unknown and returns the error.
+// returns the problem of each component, and when to check again a provider that is being
+// installed (0 when none is). On a discovery error it sets the condition to Unknown and
+// returns the error.
 func setProviders(ctx context.Context, checker platform.ProviderChecker, conditions *[]metav1.Condition,
 	generation int64, components map[lasuitev1alpha1.ComponentKind]lasuitev1alpha1.Component,
-	kinds []lasuitev1alpha1.ComponentKind) (map[lasuitev1alpha1.ComponentKind]string, error) {
+	kinds []lasuitev1alpha1.ComponentKind) (map[lasuitev1alpha1.ComponentKind]string, time.Duration, error) {
 	cond := metav1.Condition{Type: lasuitev1alpha1.ConditionProviderAvailable, ObservedGeneration: generation}
-	missing, err := platform.CheckProviders(ctx, checker, components, kinds)
+	missing, retry, err := platform.CheckProviders(ctx, checker, components, kinds)
 	var msgs []string
 	for _, k := range kinds {
 		if m := missing[k]; m != "" {
@@ -102,18 +102,23 @@ func setProviders(ctx context.Context, checker platform.ProviderChecker, conditi
 			"the providers of the managed components are installed"
 	}
 	meta.SetStatusCondition(conditions, cond)
-	return missing, err
+	return missing, retry, err
 }
 
-// crdGVK is the kind of the provider CustomResourceDefinitions, watched as metadata.
-var crdGVK = schema.GroupVersionKind{Group: "apiextensions.k8s.io", Version: "v1", Kind: "CustomResourceDefinition"}
+// sooner returns the shorter of two requeue delays, 0 meaning none.
+func sooner(a, b time.Duration) time.Duration {
+	if a == 0 || (b != 0 && b < a) {
+		return b
+	}
+	return a
+}
 
 // watchProviders makes a controller forget the discovered providers and reconcile every
 // object of list when a provider CustomResourceDefinition is created, changed or deleted.
 func watchProviders(b *builder.TypedBuilder[reconcile.Request], c client.Client, checker platform.ProviderChecker,
 	list client.ObjectList, requests func(client.ObjectList) []reconcile.Request) *builder.TypedBuilder[reconcile.Request] {
 	crd := &metav1.PartialObjectMetadata{}
-	crd.SetGroupVersionKind(crdGVK)
+	crd.SetGroupVersionKind(platform.CRDGVK)
 	names := platform.CRDNames()
 	return b.WatchesMetadata(crd, handler.EnqueueRequestsFromMapFunc(
 		func(ctx context.Context, _ client.Object) []reconcile.Request {

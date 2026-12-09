@@ -18,6 +18,7 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/discovery/cached/memory"
@@ -50,9 +51,12 @@ func cnpgCRD(plural, kind string) *apiextensionsv1.CustomResourceDefinition {
 	}
 }
 
-// TestProviderInstalledLater installs CloudNativePG after a SuitePlatform reported it
+// TestProviderInstalledAndRemoved installs CloudNativePG after a SuitePlatform reported it
 // missing: the CRD watch must clear the discovery cache and reconcile the platform again.
-func TestProviderInstalledLater(t *testing.T) {
+// It then deletes the Cluster CRD while a Cluster holds it with a finalizer: the API server
+// keeps serving the API of a terminating CRD, so the platform must report CloudNativePG
+// missing from the CRD itself, at once, not from discovery.
+func TestProviderInstalledAndRemoved(t *testing.T) {
 	env := &envtest.Environment{
 		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "config", "crd", "bases")},
 		ErrorIfCRDPathMissing: true,
@@ -76,9 +80,11 @@ func TestProviderInstalledLater(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// As in cmd/main.go: one memory-cached discovery client shared by the controllers.
+	// As in cmd/main.go: one memory-cached discovery client shared by the controllers, and
+	// the CRDs read from the manager cache.
 	providers := platform.DiscoveryProviders{
 		Discovery: memory.NewMemCacheClient(discovery.NewDiscoveryClientForConfigOrDie(cfg)),
+		CRDs:      mgr.GetClient(),
 	}
 	if err := (&controller.SuitePlatformReconciler{
 		Client: mgr.GetClient(), Scheme: scheme, Providers: providers,
@@ -112,10 +118,10 @@ func TestProviderInstalledLater(t *testing.T) {
 	}
 
 	// waitProviders waits until ProviderAvailable has a message that ok accepts.
-	waitProviders := func(ok func(string) bool) {
+	waitProviders := func(within time.Duration, ok func(string) bool) {
 		t.Helper()
 		var last string
-		for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
+		for deadline := time.Now().Add(within); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
 			got := &lasuitev1alpha1.SuitePlatform{}
 			if err := c.Get(ctx, client.ObjectKeyFromObject(sp), got); err != nil {
 				t.Fatal(err)
@@ -129,7 +135,7 @@ func TestProviderInstalledLater(t *testing.T) {
 		t.Fatalf("ProviderAvailable did not change as expected; last message: %q", last)
 	}
 
-	waitProviders(func(m string) bool { return strings.Contains(m, "CloudNativePG is not installed") })
+	waitProviders(30*time.Second, func(m string) bool { return strings.Contains(m, "CloudNativePG is not installed") })
 	crds := []*apiextensionsv1.CustomResourceDefinition{cnpgCRD("clusters", "Cluster"), cnpgCRD("databases", "Database")}
 	for _, crd := range crds {
 		if err := c.Create(ctx, crd); err != nil {
@@ -138,5 +144,35 @@ func TestProviderInstalledLater(t *testing.T) {
 	}
 	// The platform defaults still lack object storage and OpenSearch; only CloudNativePG
 	// must be gone from the message.
-	waitProviders(func(m string) bool { return m != "" && !strings.Contains(m, "CloudNativePG") })
+	waitProviders(30*time.Second, func(m string) bool { return m != "" && !strings.Contains(m, "CloudNativePG") })
+
+	// A Cluster with a finalizer keeps the CRD terminating, its API still served.
+	cluster := &unstructured.Unstructured{}
+	cluster.SetAPIVersion("postgresql.cnpg.io/v1")
+	cluster.SetKind("Cluster")
+	cluster.SetNamespace("default")
+	cluster.SetName("held")
+	cluster.SetFinalizers([]string{"lsn.startx.fr/test-hold"})
+	if err := c.Create(ctx, cluster); err != nil {
+		t.Fatal(err)
+	}
+	// As an uninstall: both CRDs are deleted; the held one stays terminating.
+	for _, crd := range crds {
+		if err := c.Delete(ctx, crd); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitProviders(10*time.Second, func(m string) bool {
+		return strings.Contains(m,
+			"CloudNativePG is being removed (CustomResourceDefinition clusters.postgresql.cnpg.io is being deleted)")
+	})
+	// Once the Cluster is released, the CRD goes away.
+	if err := c.Get(ctx, client.ObjectKeyFromObject(cluster), cluster); err != nil {
+		t.Fatal(err)
+	}
+	cluster.SetFinalizers(nil)
+	if err := c.Update(ctx, cluster); err != nil {
+		t.Fatal(err)
+	}
+	waitProviders(30*time.Second, func(m string) bool { return strings.Contains(m, "CloudNativePG is not installed") })
 }

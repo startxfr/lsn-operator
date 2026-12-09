@@ -88,8 +88,10 @@ func (r *SuitePlatformReconciler) reconcile(ctx context.Context, req ctrl.Reques
 
 	result, err := r.ensureNamespace(ctx, sp)
 	if err == nil {
-		_, err = setProviders(ctx, r.Providers, &sp.Status.Conditions, sp.Generation,
+		var retry time.Duration
+		_, retry, err = setProviders(ctx, r.Providers, &sp.Status.Conditions, sp.Generation,
 			infra.Effective(sp.Spec.Components, nil), infra.Kinds)
+		result.RequeueAfter = sooner(result.RequeueAfter, retry)
 	}
 	return result, r.updateStatus(ctx, sp, err)
 }

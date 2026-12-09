@@ -214,7 +214,8 @@ func main() {
 			cachedDiscovery.Invalidate()
 		}
 	}()
-	providers := platform.DiscoveryProviders{Discovery: cachedDiscovery}
+	// The provider CRDs are read from the cache of the controllers' CRD watch.
+	providers := platform.DiscoveryProviders{Discovery: cachedDiscovery, CRDs: mgr.GetClient()}
 	if err := (&controller.SuitePlatformReconciler{
 		Client:    mgr.GetClient(),
 		Scheme:    mgr.GetScheme(),

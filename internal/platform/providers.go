@@ -12,11 +12,14 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/discovery/cached/memory"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	"github.com/startxfr/lsn-operator/internal/infra"
@@ -68,42 +71,133 @@ type ProviderChecker interface {
 	Invalidate()
 }
 
+// CRDGVK is the kind of the provider CustomResourceDefinitions.
+var CRDGVK = schema.GroupVersionKind{Group: "apiextensions.k8s.io", Version: "v1", Kind: "CustomResourceDefinition"}
+
 // DiscoveryProviders checks providers through API discovery. Use a cached discovery
 // client: Invalidate is called when a provider CustomResourceDefinition changes.
 type DiscoveryProviders struct {
 	Discovery discovery.DiscoveryInterface
+	// CRDs, when set, reads the provider CustomResourceDefinitions first, as metadata: the
+	// cache of the controllers' CRD watch. A CRD that is absent or being deleted makes the
+	// provider missing at once, while discovery may still list its API: the API server
+	// serves a terminating CRD until its objects are deleted.
+	CRDs client.Reader
 }
 
 // Missing implements ProviderChecker.
-func (d DiscoveryProviders) Missing(_ context.Context, kind lasuitev1alpha1.ComponentKind, provider string) (string, error) {
+func (d DiscoveryProviders) Missing(ctx context.Context, kind lasuitev1alpha1.ComponentKind, provider string) (string, error) {
 	if msg, done := staticMissing(kind, provider); done {
 		return msg, nil
 	}
 	p := providerAPIs[provider]
+	var created time.Time
+	if d.CRDs != nil {
+		msg, newest, err := d.crdMissing(ctx, kind, p)
+		if msg != "" || err != nil {
+			return msg, err
+		}
+		created = newest
+	}
 	list, err := d.Discovery.ServerResourcesForGroupVersion(p.groupVersion)
+	var absent []string
 	switch {
 	// The server answers NotFound for a group version it does not serve; the memory
 	// cache answers its own ErrCacheNotFound.
 	case apierrors.IsNotFound(err), errors.Is(err, memory.ErrCacheNotFound):
-		return fmt.Sprintf("%s: %s is not installed (API %s is not served)", kind, p.name, p.groupVersion), nil
+		absent = p.resources
 	case err != nil:
 		return "", fmt.Errorf("discover %s: %w", p.groupVersion, err)
+	default:
+		served := map[string]bool{}
+		for _, r := range list.APIResources {
+			served[r.Name] = true
+		}
+		for _, r := range p.resources {
+			if !served[r] {
+				absent = append(absent, r)
+			}
+		}
 	}
-	served := map[string]bool{}
-	for _, r := range list.APIResources {
-		served[r.Name] = true
+	switch {
+	case len(absent) == 0:
+		return "", nil
+	case d.CRDs != nil:
+		// The CRDs exist, but discovery does not list their API yet, or the cache was
+		// filled before it did: the API server publishes a new CRD a moment after
+		// creating it, and no later CRD event may come to clear the cache.
+		d.Invalidate()
+		if age := time.Since(created); age > PendingLimit {
+			return "", &PendingError{RetryAfter: time.Minute, Message: fmt.Sprintf(
+				"%s: %s is installed, but the API server has not served %s in the %d minutes since its CRDs "+
+					"were created; check that they are established", kind, p.name, p.groupVersion, int(age.Minutes()))}
+		}
+		return "", &PendingError{RetryAfter: 5 * time.Second, Message: fmt.Sprintf(
+			"%s: %s is being installed (API %s is not served yet)", kind, p.name, p.groupVersion)}
+	case len(absent) == len(p.resources):
+		return notInstalled(kind, p), nil
+	default:
+		return newerVersion(kind, p, absent), nil
+	}
+}
+
+// PendingLimit is how long a provider may stay pending, its CRDs created and its API not
+// served, before the message says so and the checks slow down.
+const PendingLimit = 2 * time.Minute
+
+// PendingError is returned by Missing for a provider that is being installed: its CRDs
+// exist but its API is not served yet. The provider is missing for now; check again after
+// RetryAfter, since no event may come when the API is served.
+type PendingError struct {
+	Message    string
+	RetryAfter time.Duration
+}
+
+func (e *PendingError) Error() string { return e.Message }
+
+func newerVersion(kind lasuitev1alpha1.ComponentKind, p providerAPI, absent []string) string {
+	return fmt.Sprintf("%s: %s does not serve %s in %s; a newer version is needed",
+		kind, p.name, strings.Join(absent, ", "), p.groupVersion)
+}
+
+// crdMissing tells why the CustomResourceDefinitions of p make it unusable, or "" with the
+// creation time of the newest one.
+func (d DiscoveryProviders) crdMissing(ctx context.Context, kind lasuitev1alpha1.ComponentKind,
+	p providerAPI) (string, time.Time, error) {
+	var newest time.Time
+	gv, err := schema.ParseGroupVersion(p.groupVersion)
+	if err != nil {
+		return "", newest, err
 	}
 	var absent []string
 	for _, r := range p.resources {
-		if !served[r] {
+		crd := &metav1.PartialObjectMetadata{}
+		crd.SetGroupVersionKind(CRDGVK)
+		name := r + "." + gv.Group
+		switch err := d.CRDs.Get(ctx, client.ObjectKey{Name: name}, crd); {
+		case apierrors.IsNotFound(err):
 			absent = append(absent, r)
+		case err != nil:
+			return "", newest, fmt.Errorf("read CustomResourceDefinition %s: %w", name, err)
+		case crd.DeletionTimestamp != nil:
+			return fmt.Sprintf("%s: %s is being removed (CustomResourceDefinition %s is being deleted)",
+				kind, p.name, name), newest, nil
+		case crd.CreationTimestamp.After(newest):
+			newest = crd.CreationTimestamp.Time
 		}
 	}
-	if len(absent) > 0 {
-		return fmt.Sprintf("%s: %s does not serve %s in %s; a newer version is needed",
-			kind, p.name, strings.Join(absent, ", "), p.groupVersion), nil
+	switch {
+	case len(absent) == 0:
+		return "", newest, nil
+	case len(absent) == len(p.resources):
+		return notInstalled(kind, p), newest, nil
+	default:
+		return newerVersion(kind, p, absent), newest, nil
 	}
-	return "", nil
+}
+
+func notInstalled(kind lasuitev1alpha1.ComponentKind, p providerAPI) string {
+	return fmt.Sprintf("%s: %s is not installed (API %s is not served)", kind, p.name, p.groupVersion)
 }
 
 // Invalidate implements ProviderChecker.
@@ -147,23 +241,31 @@ func (s StaticProviders) Missing(_ context.Context, kind lasuitev1alpha1.Compone
 func (StaticProviders) Invalidate() {}
 
 // CheckProviders checks the managed components among kinds and returns the problem of
-// each component whose provider is not usable.
+// each component whose provider is not usable. retry is when to check again a provider
+// that is being installed (0 when none is): no event may tell when it is served.
 func CheckProviders(ctx context.Context, c ProviderChecker,
 	components map[lasuitev1alpha1.ComponentKind]lasuitev1alpha1.Component,
-	kinds []lasuitev1alpha1.ComponentKind) (map[lasuitev1alpha1.ComponentKind]string, error) {
-	missing := map[lasuitev1alpha1.ComponentKind]string{}
+	kinds []lasuitev1alpha1.ComponentKind) (missing map[lasuitev1alpha1.ComponentKind]string, retry time.Duration, err error) {
+	missing = map[lasuitev1alpha1.ComponentKind]string{}
 	for _, k := range kinds {
 		comp, ok := components[k]
 		if !ok || !comp.Managed {
 			continue
 		}
 		msg, err := c.Missing(ctx, k, comp.Provider)
-		if err != nil {
-			return nil, err
+		var pe *PendingError
+		switch {
+		case errors.As(err, &pe):
+			msg = pe.Message
+			if retry == 0 || pe.RetryAfter < retry {
+				retry = pe.RetryAfter
+			}
+		case err != nil:
+			return nil, 0, err
 		}
 		if msg != "" {
 			missing[k] = msg
 		}
 	}
-	return missing, nil
+	return missing, retry, nil
 }

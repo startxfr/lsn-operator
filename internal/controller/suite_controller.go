@@ -9,6 +9,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -96,10 +97,12 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if sp != nil && sp.DeletionTimestamp.IsZero() {
 		comps := infra.Effective(sp.Spec.Components, s.Spec.Components)
 		var missing map[lasuitev1alpha1.ComponentKind]string
-		missing, stepErr = setProviders(ctx, r.Providers, &s.Status.Conditions, s.Generation, comps,
+		var retry time.Duration
+		missing, retry, stepErr = setProviders(ctx, r.Providers, &s.Status.Conditions, s.Generation, comps,
 			infra.Needed(s.Spec.Apps))
 		if stepErr == nil {
 			result.RequeueAfter, stepErr = r.reconcileInfra(ctx, s, sp, missing)
+			result.RequeueAfter = sooner(result.RequeueAfter, retry)
 		}
 		if stepErr == nil {
 			followInfrastructure(s)

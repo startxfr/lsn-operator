@@ -247,12 +247,18 @@ Tasks of the WP:
     limits ingress to the cluster namespace and the operator namespace worked.
 - [x] Apply the inherited placement to PostgreSQL and Valkey (`v0.4`, step 7).
 - [ ] Apply the inherited placement to OpenSearch (`v0.6`).
-- [ ] Report a removed provider at once: after the CloudNativePG CRDs were deleted, the
+- [x] Report a removed provider at once: after the CloudNativePG CRDs were deleted, the
       `Suite` kept `True` conditions for about 60 s while its reconciles failed (Done
-      criteria below). Likely cause: the CRD watch invalidates the discovery cache while
-      the CRD is terminating and still listed, and no later event invalidates it again.
-      To investigate (a CRD with a `deletionTimestamp` counted as missing, or a cache
-      refresh on a `NotFound` apply); not fixed in `v0.4`.
+      criteria below): the CRD watch invalidated the discovery cache while the CRD was
+      terminating and still listed. Fixed for `v0.5`: the provider CRDs are read first, from
+      the cache of the CRD watch, and one that is absent or has a `deletionTimestamp` makes
+      the provider missing. The kind e2e that covers it showed the reverse case: after a
+      reinstall, discovery listed the API after the last CRD event, and the `Suite` stayed
+      `ProviderMissing`. A provider whose CRDs exist but whose API is not served yet is now
+      pending: the cache is cleared and the check runs again after 5 s, or after 1 min with
+      a message once the CRDs are more than 2 minutes old. The e2e
+      `A Suite when CloudNativePG is removed and installed again` asserts `ProviderMissing`
+      within 15 s of the uninstall (1.4 s on kind) and the recovery.
 - [ ] `v0.6`: platform prerequisite checks as `SuitePlatform` conditions: a LoadBalancer
       implementation is available, and cert-manager or the router certificate provides TLS.
       The operator does not install MetalLB or monitoring (cluster prerequisites).
