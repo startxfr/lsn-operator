@@ -3,7 +3,7 @@
 - Status: in progress
 - Owner: Christophe Larue
 - Created: 2026-12-07 · Updated: 2026-12-09
-- Target: `v0.3` (2026-12-23) for the API of ADR-0014; `v0.5` (2027-01-08) (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
+- Target: `v0.3` (2026-12-23) for the API of ADR-0014; `v0.5` (2027-01-08 at the latest), private mode; `v0.6` for ProConnect (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
 - Related: [ADR-0007](../adr/ADR-0007-identity-keycloak-admin-api.md),
   [ADR-0014](../adr/ADR-0014-keycloak-database-modes-and-external-levels.md),
   [user guide: identity](../user-guide/identity.md),
@@ -49,49 +49,67 @@ of it is reconciled continuously through the Admin API.
       checked by envtest and by a server-side dry run in the kind e2e; invalid cases in
       `test/e2e/testdata/invalid/`.
 
-`v0.5` (controller):
+`v0.5` (controller; private mode, user decisions of 2026-12-09: release as early as
+possible, 2027-01-08 at the latest; the three database modes and the S3 backup of the
+Keycloak database are in; the hand-made realms of `lasuite-dev` are deleted and created
+again by the operator). The T numbers are those of the `v0.5` plan, shared with
+lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
+[WP-0007](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0007-identity-keycloak-realm.md)):
 
-- [ ] Choose the Admin API client (a small internal package, or a maintained library),
+- [ ] T5: Choose the Admin API client (a small internal package, or a maintained library),
       pinned to the RHBK version tested.
-- [ ] Managed Keycloak: `Keycloak` resource, hostname, `instances`, placement, `caSecretRef`
+      Decision in ADR-0016, reviewed before any code depends on it.
+- [ ] T6: Managed Keycloak: `Keycloak` resource, hostname, `instances`, placement, `caSecretRef`
       trust for an external database.
-- [ ] Database, managed mode: CNPG `Cluster` in the platform namespace, `instances`,
+  - RHBK is installed per namespace (below): before it creates a `Keycloak` in a
+    platform namespace, the controller checks that the Keycloak CRDs are served and that
+    a Keycloak operator watches that namespace. Otherwise the `SuitePlatform` is
+    `Degraded`, reason `ProviderMissing`, naming the missing Subscription. The operator
+    never installs RHBK, and never changes the OperatorGroup or the Subscription that
+    the baseline put in an adopted namespace.
+- [ ] T7: Database, managed mode: CNPG `Cluster` in the platform namespace, `instances`,
       `storage`, S3 `backup` (choose the Barman Cloud plugin or `barmanObjectStore`).
-- [ ] Database, `cnpgClusterRef` mode: password Secret in the cluster namespace; role by
-      JSON Patch (`test` on `resourceVersion`, append, index-checked removal) with
-      `roleManagement: Operator`, or the role to declare in the status with `Customer`;
-      CNPG `Database`; credentials copied to the platform namespace; the role password
-      Secret labelled `cnpg.io/reload: "true"` and rotated with its copy from one value;
-      `deletionPolicy` (`databaseReclaimPolicy`; `ensure: absent` only once the `Database`
-      is gone, then an annotation on the cluster if the role stays pending);
-      `DatabaseRoleConflict` detected from the cluster spec, as `Degraded` with
-      `IdentityReady` still true; `DatabaseUnavailable`. RBAC and CSV text as in ADR-0014.
-- [ ] Database, external mode: JDBC URL with `sslMode` and the CA.
-- [ ] External Keycloak `realmManagement: None`: no Admin API call; realm and client
-      Secrets from the Suite; `IdentityReady=True`, reason `ConnectionOnly`; refuse
-      `clients` when the realm is managed (`ClientsNotAllowed`) and require them with
-      `None` (`ClientsRequired`).
-- [ ] RHBK is installed per namespace (below): before it creates a `Keycloak` in a
-      platform namespace, the controller checks that the Keycloak CRDs are served and that
-      a Keycloak operator watches that namespace. Otherwise the `SuitePlatform` is
-      `Degraded`, reason `ProviderMissing`, naming the missing Subscription. The operator
-      never installs RHBK, and never changes the OperatorGroup or the Subscription that
-      the baseline put in an adopted namespace.
-- [ ] Bootstrap the `lsn-operator` client from the initial admin Secret through the Admin
+      Needs T4 (lsn-assist): the backup bucket and its credentials on the SNO.
+- [ ] T8: Bootstrap the `lsn-operator` client from the initial admin Secret through the Admin
       API (RHBK writes `keycloak-initial-admin` itself; a `KeycloakRealmImport` cannot
       import into `master`, checked on the SNO on 2026-12-08): service account,
       `create-realm`, and `kc-admin-api` as a default client scope, without which every
       Admin call returns 401; rotate its secret.
-- [ ] Realm reconciler, from lsn-startx-context
+      Needs T5 and T6.
+- [ ] T9: Realm reconciler, from lsn-startx-context
       `environments/openshift/identity-test/realm/realm-template.yaml.tpl`: realms created
       only through the Admin API by `lsn-operator` (others answer 403; adoption not
       supported); managed settings; user profile with `siret` and `proconnect_roles`; the
       operator's own copy of first-broker-login with "detect existing user".
-- [ ] Clients per enabled app, redirect URIs `/api/v1.0/callback/` (and
+      Needs T5 and T8, and T2 (lsn-assist): the reference dump of the hand-made realms.
+- [ ] T10: Clients per enabled app, redirect URIs `/api/v1.0/callback/` (and
       `/api/v1.0/logout-callback/` for Messages), `siret` mapper on each client; write the
       OIDC connection Secret in the tenant namespace.
-- [ ] `serviceaccount-messages` with exactly `query-users`, `manage-users`, `view-users`
+      Needs T9.
+- [ ] T10: `serviceaccount-messages` with exactly `query-users`, `manage-users`, `view-users`
       and `view-realm`, and `kc-admin-api` as a default client scope.
+- [ ] T10: Reconcile only objects tagged `lasuite.startx.fr/managed`; tests prove admin objects are untouched.
+- [ ] T11: the other database and Keycloak modes, as three pull requests to `devel`; they may
+      come in a `v0.5.0-rc.2`:
+  - [ ] Database, `cnpgClusterRef` mode: password Secret in the cluster namespace; role by
+        JSON Patch (`test` on `resourceVersion`, append, index-checked removal) with
+        `roleManagement: Operator`, or the role to declare in the status with `Customer`;
+        CNPG `Database`; credentials copied to the platform namespace; the role password
+        Secret labelled `cnpg.io/reload: "true"` and rotated with its copy from one value;
+        `deletionPolicy` (`databaseReclaimPolicy`; `ensure: absent` only once the `Database`
+        is gone, then an annotation on the cluster if the role stays pending);
+        `DatabaseRoleConflict` detected from the cluster spec, as `Degraded` with
+        `IdentityReady` still true; `DatabaseUnavailable`. RBAC and CSV text as in ADR-0014.
+  - [ ] Database, external mode: JDBC URL with `sslMode` and the CA.
+  - [ ] External Keycloak `realmManagement: None`: no Admin API call; realm and client
+        Secrets from the Suite; `IdentityReady=True`, reason `ConnectionOnly`; refuse
+        `clients` when the realm is managed (`ClientsNotAllowed`) and require them with
+        `None` (`ClientsRequired`).
+- [ ] T12: e2e: community Keycloak operator on kind; RHBK on the SNO lab.
+      Needs T6 to T10; the `v0.5` gate on the SNO compares the realms with T2.
+
+Moved to `v0.6` with ProConnect (user decision, 2026-12-09; `v0.5` ships in private mode):
+
 - [ ] ProConnect IdP, from lsn-startx-context
       `environments/openshift/identity-test/proconnect/70-idp-job.yaml`: endpoints and JWKS
       from the discovery document of `integration`, `internet` or `rie`; RS256;
@@ -100,8 +118,6 @@ of it is reconciled continuously through the Admin API.
 - [ ] ProConnect nonce: test the 22-character Keycloak nonce on the ProConnect
       integration platform (minimum 32 documented); fall back to `disableNonce: true` only
       if ProConnect accepts it.
-- [ ] Reconcile only objects tagged `lasuite.startx.fr/managed`; tests prove admin objects are untouched.
-- [ ] e2e: community Keycloak operator on kind; RHBK on the SNO lab.
 
 ## Lab facts
 
