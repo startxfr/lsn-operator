@@ -387,7 +387,7 @@ each reviewed by lsn-main: O1, then the suite release of
 [WP-0003](WP-0003-infrastructure-components.md), then O2 and O4, then O3, then the shared
 OpenSearch and the prerequisite checks of WP-0003 with the Ingress TLS of T6, then O5.
 
-- [ ] O1, owner tags (a correctness fix, first):
+- [x] O1, owner tags (a correctness fix, first):
   - Realms and clients: `lasuite.startx.fr/managed` holds `<namespace>/<name>` of the
     owning `Suite`. A realm or client owned by another `Suite` gives `RealmConflict` and is
     never changed; the finalizer deletes only what its own `Suite` owns. Migration of the
@@ -402,6 +402,16 @@ OpenSearch and the prerequisite checks of WP-0003 with the Ingress TLS of T6, th
     of the master realm (the initial admin of a managed Keycloak, `adminSecretRef` of an
     external one); while none works, the platform keeps the `v0.5` client and says so.
     The old client is deleted only once the new one works.
+  - Done: the owner in `lasuite.startx.fr/managed`, `RealmConflict` naming the owner, the
+    owner-only deletion, and the `v0.5` realm and clients taken by the one Suite whose
+    realm name matches (none when several Suites on the same Keycloak use it). The master
+    client per platform, moved with the admin. Keycloak gives the admin roles of a realm
+    only to the client that created it, so the move copies the role mappings of the old
+    service account in master to the new one, before the Secret is switched and the old
+    client is deleted (kept when another platform of the cluster uses the same Keycloak).
+    The Admin API client gains `DeleteClient` and `RoleMappings`; envtest and unit tests.
+    The move is proven on the SNO at the `v0.6` gate (the platform `dev` is on the `v0.5`
+    client).
 - [ ] O2, back-channel logout on every managed client:
   `backchannel.logout.url` = `https://<host>/api/v1.0/backchannel-logout/`,
   `backchannel.logout.session.required: true`, `frontchannelLogout: false`, compared for

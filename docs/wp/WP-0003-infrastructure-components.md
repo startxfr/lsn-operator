@@ -191,8 +191,10 @@ Tasks of the WP:
       (`v0.4`, step 5).
 - [x] S3, external mode: the bucket of each enabled app checked, and its CORS rule for the
       app origin (checked, not set) on the browser-upload buckets (`v0.4`, step 6).
-- [ ] S3, managed mode: OBC per app (after `v0.4`, tested on the compact cluster with ODF);
-      S3 exposure for browsers.
+- [ ] S3, managed mode: OBC per app, tested on the compact cluster with ODF; S3 exposure
+      for browsers. Target: after the `v0.9` milestone (the compact cluster and OKD, user
+      decision of 2026-12-09, lsn-startx-context WP-0012), before `v1.0.0`, at the latest by
+      the `v1.0.0-rc.1` gate of 2027-02-26.
   - External credentials Secret (decided 2026-12-08, asked by lsn-assist for the SNO
     baseline): it holds only `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, the keys of
     an ObjectBucketClaim Secret, so that managed and external S3 share one layout. It is
