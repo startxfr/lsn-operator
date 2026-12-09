@@ -102,6 +102,11 @@ func Keycloak(sp *lasuitev1alpha1.SuitePlatform, db DBConnection) *unstructured.
 			"limits":   map[string]any{"memory": "1536Mi"},
 		},
 	}
+	if db.Hash != "" {
+		// Keycloak reads its database credentials at start: a changed connection must
+		// restart it, which a change of its environment does, through its operator.
+		spec["env"] = []any{map[string]any{keyName: "LSN_DATABASE_HASH", "value": db.Hash}}
+	}
 	if db.TrustSecret != "" {
 		spec["truststores"] = map[string]any{
 			truststoreName: map[string]any{"secret": map[string]any{keyName: db.TrustSecret}},
@@ -116,6 +121,9 @@ func Keycloak(sp *lasuitev1alpha1.SuitePlatform, db DBConnection) *unstructured.
 	u.SetNamespace(sp.Spec.Namespace)
 	u.SetName(KeycloakName(sp.Name))
 	u.SetLabels(Labels(sp.Name))
+	if db.Hash != "" {
+		u.SetAnnotations(map[string]string{AnnotationDatabaseHash: db.Hash})
+	}
 	return u
 }
 

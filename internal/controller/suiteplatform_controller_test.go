@@ -178,6 +178,10 @@ var _ = Describe("SuitePlatform controller", func() {
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "ctl-sp-kc-keycloak-db-ca"},
 			Data:       map[string][]byte{"ca.crt": []byte("cert"), "ca.key": []byte("private key")},
 		})).To(Succeed())
+		Expect(k8sClient.Create(ctx, &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "ctl-sp-kc-keycloak-db-app"},
+			Data:       map[string][]byte{"username": []byte("keycloak"), "password": []byte("pg-generated")},
+		})).To(Succeed())
 
 		// The database is ready: the CA without its key, then Keycloak and its Ingress.
 		Expect(reconcileOnce()).To(BeNumerically(">", 0), "a Keycloak that is not ready is looked at again")
@@ -194,6 +198,10 @@ var _ = Describe("SuitePlatform controller", func() {
 		Expect(host).To(Equal("https://auth.apps.example.com"))
 		store, _, _ := unstructured.NestedString(kc.Object, "spec", "truststores", "database", "secret", "name")
 		Expect(store).To(Equal("ctl-sp-kc-keycloak-db-trust"))
+		hash := kc.GetAnnotations()["lasuite.startx.fr/database-hash"]
+		Expect(hash).NotTo(BeEmpty())
+		env, _, _ := unstructured.NestedSlice(kc.Object, "spec", "env")
+		Expect(env).To(ContainElement(map[string]any{"name": "LSN_DATABASE_HASH", "value": hash}))
 		ing := &networkingv1.Ingress{}
 		Expect(k8sClient.Get(ctx, kcKey, ing)).To(Succeed())
 		Expect(ing.Spec.Rules[0].Host).To(Equal("auth.apps.example.com"))

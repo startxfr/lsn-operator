@@ -14,6 +14,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -44,9 +45,7 @@ const keycloakPoll = 30 * time.Second
 func (r *SuitePlatformReconciler) reconcileIdentity(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) (string, time.Duration, error) {
 	kc := sp.Spec.Identity.Keycloak
 	if !identity.ManagedDatabase(kc) && kc.Database.External != nil {
-		setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonDatabaseUnavailable,
-			"the external mode of the Keycloak database is not available in this version")
-		return "", 0, nil
+		return r.reconcileExternalDatabase(ctx, sp)
 	}
 	if msg, retry, err := r.cnpgMissing(ctx, sp); msg != "" || err != nil {
 		return msg, retry, err
@@ -78,6 +77,31 @@ func (r *SuitePlatformReconciler) reconcileIdentity(ctx context.Context, sp *las
 	}
 	poll, err := r.reconcileKeycloak(ctx, sp, identity.ManagedConnection(sp))
 	return "", poll, err
+}
+
+// withHash sets the hash of a database connection, from its credentials Secret and its
+// trust Secret in the platform namespace, or tells which Secret it waits for.
+func (r *SuitePlatformReconciler) withHash(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform,
+	db identity.DBConnection) (identity.DBConnection, string, error) {
+	creds := &corev1.Secret{}
+	err := r.Get(ctx, client.ObjectKey{Namespace: sp.Spec.Namespace, Name: db.CredentialsSecret}, creds)
+	switch {
+	case apierrors.IsNotFound(err) || err == nil && (len(creds.Data["username"]) == 0 || len(creds.Data["password"]) == 0):
+		return db, fmt.Sprintf("waiting for the Keycloak database credentials (Secret %s/%s with username and password)",
+			sp.Spec.Namespace, db.CredentialsSecret), nil
+	case err != nil:
+		return db, "", err
+	}
+	var ca []byte
+	if db.TrustSecret != "" {
+		trust := &corev1.Secret{}
+		if err := r.Get(ctx, client.ObjectKey{Namespace: sp.Spec.Namespace, Name: db.TrustSecret}, trust); err != nil {
+			return db, "", err
+		}
+		ca = trust.Data[infra.KeyCACert]
+	}
+	db.Hash = identity.DatabaseHash(db.URL, string(creds.Data["username"]), string(creds.Data["password"]), ca)
+	return db, "", nil
 }
 
 // copyCA copies only the ca.crt of a CloudNativePG CA Secret into the operator's trust
@@ -122,6 +146,17 @@ func (r *SuitePlatformReconciler) cnpgMissing(ctx context.Context, sp *lasuitev1
 // from the readiness of the resource. It returns when to look again.
 func (r *SuitePlatformReconciler) reconcileKeycloak(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform,
 	db identity.DBConnection) (time.Duration, error) {
+	if db.Hash == "" {
+		var why string
+		var err error
+		if db, why, err = r.withHash(ctx, sp, db); err != nil || why != "" {
+			if why != "" {
+				setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonDatabaseUnavailable, why)
+				return keycloakPoll, nil
+			}
+			return 0, err
+		}
+	}
 	kc := identity.Keycloak(sp, db)
 	if err := r.applyOwned(ctx, sp, kc); err != nil {
 		return 0, fmt.Errorf("apply the Keycloak resource: %w", err)

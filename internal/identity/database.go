@@ -98,6 +98,9 @@ type DBConnection struct {
 	// TrustSecret is the operator's Secret with only the ca.crt of the server, empty when
 	// the connection does not verify the server.
 	TrustSecret string
+	// Hash is DatabaseHash of the connection, set by the controller: a new value changes
+	// the pod template of Keycloak, which then restarts with the new credentials.
+	Hash string
 }
 
 // JDBCURL is a JDBC URL for PostgreSQL. With a CA, the SSL factory makes pgjdbc use the

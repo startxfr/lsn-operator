@@ -52,6 +52,9 @@ type SuitePlatformReconciler struct {
 	APIReader client.Reader
 	// NewKeycloakAdmin makes the Admin API clients; keycloak.New when nil.
 	NewKeycloakAdmin NewKeycloakAdmin
+	// PostgreSQLLogin tests the connection to an external Keycloak database;
+	// infra.PostgreSQLLogin when nil.
+	PostgreSQLLogin infra.PostgreSQLLoginFunc
 
 	// roleReadds records when the Keycloak role was last put back in an existing
 	// CloudNativePG cluster, by platform UID.
