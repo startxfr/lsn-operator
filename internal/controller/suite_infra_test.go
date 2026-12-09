@@ -305,11 +305,12 @@ var _ = Describe("Suite infrastructure", func() {
 		cachePW := string(secret("inf-vk-valkey-cache").Data["password"])
 		Expect(cachePW).NotTo(Equal(password))
 
-		Expect(string(secret("inf-vk-docs-durable-cache").Data["url"])).To(Equal(
-			"redis://:" + password + "@inf-vk-valkey-durable.default.svc:6379/0"))
-		for app, db := range map[string]string{"docs": "1", "drive": "2", "messages": "3"} {
+		for app, db := range map[string][2]string{"docs": {"1", "0"}, "drive": {"2", "2"}, "messages": {"3", "3"}} {
 			Expect(string(secret("inf-vk-" + app + "-cache").Data["url"])).To(Equal(
-				"redis://:"+cachePW+"@inf-vk-valkey-cache.default.svc:6379/"+db), app)
+				"redis://:"+cachePW+"@inf-vk-valkey-cache.default.svc:6379/"+db[0]), app)
+			// The Celery queues of every app are in the durable instance.
+			Expect(string(secret("inf-vk-" + app + "-durable-cache").Data["url"])).To(Equal(
+				"redis://:"+password+"@inf-vk-valkey-durable.default.svc:6379/"+db[1]), app)
 		}
 
 		By("keeping the volume of an existing durable Valkey when its size changes")
@@ -353,6 +354,7 @@ var _ = Describe("Suite infrastructure", func() {
 		Expect(pings).To(Equal([]string{"cache.example.com:6379 as app/vk-secret", "durable.example.com:6380 as app/vk-secret"}))
 		Expect(string(secret("inf-xvk-drive-cache").Data["url"])).To(Equal("redis://app:vk-secret@cache.example.com:6379/2"))
 		Expect(string(secret("inf-xvk-docs-durable-cache").Data["url"])).To(Equal("redis://app:vk-secret@durable.example.com:6380/0"))
+		Expect(string(secret("inf-xvk-messages-durable-cache").Data["url"])).To(Equal("redis://app:vk-secret@durable.example.com:6380/3"))
 		sts := &appsv1.StatefulSet{}
 		err := k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "inf-xvk-valkey-cache"}, sts)
 		Expect(err).To(HaveOccurred(), "no built-in Valkey for an external one")

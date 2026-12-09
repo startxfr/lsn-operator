@@ -28,7 +28,7 @@ func TestValkeyConfig(t *testing.T) {
 		}
 	}
 	cache := ValkeyConfig(ValkeyCache, "pw", 1000)
-	for _, want := range []string{"appendonly no", "maxmemory-policy volatile-lru", "maxmemory 1000"} {
+	for _, want := range []string{"appendonly no", "maxmemory-policy allkeys-lru", "maxmemory 1000"} {
 		if !strings.Contains(cache, want+"\n") {
 			t.Errorf("cache config lacks %q:\n%s", want, cache)
 		}

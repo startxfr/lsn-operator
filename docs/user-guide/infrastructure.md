@@ -98,12 +98,16 @@ gives `InfrastructureReady=False`, reason `ComponentCheckFailed`, naming the dat
 A built-in Valkey is two StatefulSets in the `Suite` namespace, each with one pod and its
 own generated password, running `valkey/valkey` 8.1:
 
-- `<suite>-valkey-durable`, for the Docs collaboration server: append-only file on a
-  volume (`storage`, default 1Gi), no eviction. It exists only when Docs is enabled.
-- `<suite>-valkey-cache`, for the caches and task queues of the apps, each in a database
-  of its own (Docs 1, Drive 2, Messages 3). It keeps no data. With a memory limit in
-  `resources`, Valkey uses four fifths of it and evicts only keys that expire, so the
-  task queues are never evicted.
+- `<suite>-valkey-durable`, for what must survive a restart: the Celery task queues of
+  the apps (outbound and inbound mail for Messages) and the live state of collaborative
+  documents in Docs. Append-only file on a volume (`storage`, default 1Gi), no
+  eviction: when it is full, writes fail rather than lose tasks.
+- `<suite>-valkey-cache`, for the caches and the sessions of the apps. It keeps no data
+  (a restart signs the users out) and, with a memory limit in `resources`, uses four
+  fifths of it and evicts the least recently used keys.
+
+Each app has a database of its own in each instance (cache: Docs 1, Drive 2, Messages 3;
+durable: Docs 0, Drive 2, Messages 3).
 
 The size of the volume is set when the `Suite` creates it; a later change of `storage`
 does not resize it. With `deletionPolicy: Delete` the volume goes with the `Suite`.
@@ -122,8 +126,8 @@ spec:
         credentialsSecretRef: {name: acme-valkey}  # keys password, optional username
 ```
 
-The durable server must not evict keys (`noeviction`, or a `volatile-*` policy when it
-also holds the caches). The operator authenticates and sends `PING` to each server; a
+The durable server holds the task queues and must not evict keys (`noeviction`, or a
+`volatile-*` policy when it also holds the caches). The operator authenticates and sends `PING` to each server; a
 failure gives `InfrastructureReady=False`, reason `ComponentCheckFailed`. TLS to an
 external Valkey is not supported yet.
 

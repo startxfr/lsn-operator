@@ -54,11 +54,10 @@ Options 1a, 2a, 3a, 4a, 5a, 6a, 7b, 8a, 9a and 10a (user decisions of 2026-12-09
   each.
   - `<suite>-valkey-durable`: AOF, `maxmemory-policy noeviction`, a PVC; used by the Docs
     collaboration server (`durableCache`).
-  - `<suite>-valkey-cache`: no persistence (`emptyDir`), `volatile-lru` (changed from
-    `allkeys-lru` at implementation, 2026-12-09: the Celery queues of the apps live in
-    the cache and have no time to live, so only expiring keys may be evicted); each app
-    gets its own database number in its `cache` URL. `maxmemory` is four fifths of the
-    memory limit, when one is set.
+  - `<suite>-valkey-cache`: no persistence (`emptyDir`), `allkeys-lru`; each app gets its
+    own database number in its `cache` URL. `maxmemory` is four fifths of the memory
+    limit, when one is set. (It briefly used `volatile-lru` while the Celery queues were
+    in it; they moved to the durable instance, see the amendment below.)
   - Image `docker.io/valkey/valkey` 8.1, pinned by digest in the operator and listed in
     the CSV `relatedImages`, so that `oc-mirror` finds it. It runs with any UID, so
     `restricted-v2` admits it on OpenShift.
@@ -151,6 +150,25 @@ defaults to `verify-full`. Checked in the app forks on 2026-12-09.
   `yhub.extraVolumes` of the Docs chart; extra volumes set in `spec.values` are then
   dropped and reported as `ValuesConflict`.
 - **Plan**: a new step 4b in WP-0003, before Valkey.
+
+### Amendment of 2026-12-09: the Celery queues in the durable Valkey
+
+Raised by lsn-main after the `volatile-lru` change; user decision of 2026-12-09.
+
+- The Celery queues of the apps lived in the Valkey cache, which keeps no data: a restart,
+  an eviction or a node drain of its pod lost every queued task, and for Messages
+  outbound and inbound mail. They move to the durable instance (append-only file on a
+  volume, no eviction), through the `durableCache` connection of each app.
+- The durable instance is therefore created in every `Suite` with Docs, Drive or
+  Messages, with its volume (default 1Gi), not only with Docs. Databases: Docs 0 (also
+  its collaboration server), Drive 2, Messages 3.
+- The cache holds only caches and sessions again, and goes back to `allkeys-lru`.
+- Apps: Docs and Drive read the broker from `DJANGO_CELERY_BROKER_URL`, set by the
+  operator from `durableCache` (Docs from this step; Drive in `v0.7`). The Messages chart
+  derives `CELERY_BROKER_URL` from its `redis` URL, the same as `REDIS_URL`: separating
+  them needs a chart option in the `lsn-messages` fork before `v0.7` (WP-0005).
+- Considered: an append-only file on the cache itself (two volumes, and the cache must
+  keep `volatile-lru`); keeping the queues on the cache with a documented risk.
 
 ## Consequences
 

@@ -285,7 +285,7 @@ spec:
           valueFrom:
             secretKeyRef:
               key: url
-              name: docs-cache
+              name: docs-yhub-cache
         - name: DJANGO_CONFIGURATION
           value: Production
         - name: DJANGO_CSRF_TRUSTED_ORIGINS
@@ -809,7 +809,7 @@ spec:
           valueFrom:
             secretKeyRef:
               key: url
-              name: docs-cache
+              name: docs-yhub-cache
         - name: DJANGO_CONFIGURATION
           value: Production
         - name: DJANGO_CSRF_TRUSTED_ORIGINS
@@ -1039,7 +1039,7 @@ spec:
           valueFrom:
             secretKeyRef:
               key: url
-              name: docs-cache
+              name: docs-yhub-cache
         - name: DJANGO_CONFIGURATION
           value: Production
         - name: DJANGO_CSRF_TRUSTED_ORIGINS

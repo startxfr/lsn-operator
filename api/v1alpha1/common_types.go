@@ -286,7 +286,9 @@ type AppConnections struct {
 	CollaborationDatabase *corev1.LocalObjectReference `json:"collaborationDatabase,omitempty"`
 	// +optional
 	Cache *corev1.LocalObjectReference `json:"cache,omitempty"`
-	// Durable Valkey, used by the Docs collaboration server (yhub).
+	// Durable Valkey: the Celery task queues of the app, and for Docs the live state of
+	// its collaboration server (yhub). Defaults to cache, which loses the queued tasks
+	// when it restarts if it keeps no data.
 	// +optional
 	DurableCache *corev1.LocalObjectReference `json:"durableCache,omitempty"`
 	// +optional

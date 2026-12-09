@@ -96,6 +96,10 @@ external, as connection Secrets. Missing providers are reported in the status.
     PING in the Redis protocol, without a client library; no TLS yet;
   - connection Secrets `<suite>-<app>-cache` (database 1, 2, 3) and
     `<suite>-docs-durable-cache` (database 0).
+  - Amended the same day (user decision, ADR-0015 amendment): the Celery queues of every
+    app go to the durable instance, now created whenever Docs, Drive or Messages is
+    enabled; `<suite>-<app>-durable-cache` for each app (Docs 0, Drive 2, Messages 3);
+    Docs reads its broker from `durableCache`; the cache is back to `allkeys-lru`.
 - [ ] `v0.4`, step 6: external S3: `HeadBucket` on each enabled app's bucket;
       `GetBucketCors` on the Drive and Messages buckets, requiring the app origin and
       `PUT` only (no app sends a cross-origin `GET`; `ExposeHeaders: ETag` recommended for

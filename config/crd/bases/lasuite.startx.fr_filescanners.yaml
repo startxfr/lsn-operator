@@ -215,8 +215,10 @@ spec:
                     type: object
                     x-kubernetes-map-type: atomic
                   durableCache:
-                    description: Durable Valkey, used by the Docs collaboration server
-                      (yhub).
+                    description: |-
+                      Durable Valkey: the Celery task queues of the app, and for Docs the live state of
+                      its collaboration server (yhub). Defaults to cache, which loses the queued tasks
+                      when it restarts if it keeps no data.
                     properties:
                       name:
                         default: ""

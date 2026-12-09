@@ -184,7 +184,7 @@ func Values(p Params) (map[string]any, error) {
 		"DB_USER":                            secretRef(db, KeyUsername),
 		"DB_PASSWORD":                        secretRef(db, KeyPassword),
 		"REDIS_URL":                          secretRef(cache, KeyURL),
-		"DJANGO_CELERY_BROKER_URL":           secretRef(cache, KeyURL),
+		"DJANGO_CELERY_BROKER_URL":           secretRef(durable, KeyURL),
 		"AWS_S3_ENDPOINT_URL":                secretRef(storage, KeyEndpoint),
 		"AWS_S3_REGION_NAME":                 optionalSecretRef(storage, KeyRegion),
 		"AWS_S3_SIGNATURE_VERSION":           optionalSecretRef(storage, KeySignature),

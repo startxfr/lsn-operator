@@ -251,10 +251,8 @@ func (r *SuiteReconciler) reconcileValkey(ctx context.Context, s *lasuitev1alpha
 	if len(apps) == 0 {
 		return nil
 	}
-	instances := []string{infra.ValkeyCache}
-	if enabled(s.Spec.Apps.Docs) {
-		instances = append(instances, infra.ValkeyDurable)
-	}
+	// Every app with Celery keeps its task queues in the durable instance.
+	instances := []string{infra.ValkeyCache, infra.ValkeyDurable}
 
 	// urls returns the URL of the database db of an instance.
 	var urls func(instance string, db int) string
@@ -281,17 +279,14 @@ func (r *SuiteReconciler) reconcileValkey(ctx context.Context, s *lasuitev1alpha
 	}
 
 	for _, app := range apps {
-		name := infra.SecretName(s.Name, app, infra.ConnectionCache)
-		secret := infra.CacheSecret(s.Namespace, name, s.Name, urls(infra.ValkeyCache, infra.CacheDatabase(app)))
-		if err := r.applyOwned(ctx, s, secret); err != nil {
-			return fmt.Errorf("apply Secret %s: %w", name, err)
-		}
-	}
-	if enabled(s.Spec.Apps.Docs) {
-		name := infra.SecretName(s.Name, "docs", infra.ConnectionDurableCache)
-		secret := infra.CacheSecret(s.Namespace, name, s.Name, urls(infra.ValkeyDurable, 0))
-		if err := r.applyOwned(ctx, s, secret); err != nil {
-			return fmt.Errorf("apply Secret %s: %w", name, err)
+		for connection, instance := range map[string]string{
+			infra.ConnectionCache: infra.ValkeyCache, infra.ConnectionDurableCache: infra.ValkeyDurable,
+		} {
+			name := infra.SecretName(s.Name, app, connection)
+			secret := infra.CacheSecret(s.Namespace, name, s.Name, urls(instance, infra.CacheDatabase(instance, app)))
+			if err := r.applyOwned(ctx, s, secret); err != nil {
+				return fmt.Errorf("apply Secret %s: %w", name, err)
+			}
 		}
 	}
 	return nil
@@ -401,9 +396,6 @@ func (r *SuiteReconciler) externalValkey(ctx context.Context, s *lasuitev1alpha1
 		return infra.ValkeyURL(e.Host, e.Port, user, password, db)
 	}, true, nil
 }
-
-// enabled tells whether an optional app is enabled.
-func enabled(a *lasuitev1alpha1.SuiteApp) bool { return a != nil && a.Enabled }
 
 // secretKey returns a key of a Secret, or nothing when the Secret or the key does not exist.
 func (r *SuiteReconciler) secretKey(ctx context.Context, namespace, name, key string) ([]byte, error) {

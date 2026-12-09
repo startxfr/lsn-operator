@@ -27,12 +27,11 @@ import (
 
 // The two Valkey instances of a Suite (ADR-0005, ADR-0015).
 const (
-	// ValkeyDurable keeps the live state of collaborative documents: append-only file and
-	// no eviction.
+	// ValkeyDurable keeps what must survive a restart: the Celery task queues of the apps
+	// and the live state of collaborative documents. Append-only file, no eviction.
 	ValkeyDurable = "durable"
-	// ValkeyCache holds caches and task queues, without persistence. It evicts only keys
-	// with a time to live (volatile-lru), so that the Celery queues, which have none, are
-	// never evicted.
+	// ValkeyCache holds caches and sessions only, without persistence, and evicts the
+	// least recently used keys when it is full.
 	ValkeyCache = "cache"
 
 	ValkeyPort           = 6379
@@ -55,8 +54,12 @@ const (
 	ConnectionDurableCache = "durableCache"
 )
 
-// cacheDatabases gives each app its own database number in the Valkey cache.
-var cacheDatabases = map[string]int{release.AppDocs: 1, release.AppDrive: 2, release.AppMessages: 3}
+// cacheDatabases gives each app its own database number in each Valkey instance. In the
+// durable instance, Docs keeps database 0, which its collaboration server already used.
+var (
+	cacheDatabases   = map[string]int{release.AppDocs: 1, release.AppDrive: 2, release.AppMessages: 3}
+	durableDatabases = map[string]int{release.AppDocs: 0, release.AppDrive: 2, release.AppMessages: 3}
+)
 
 // ValkeyName is the StatefulSet, Service and Secret of a Valkey instance.
 func ValkeyName(suite, instance string) string {
@@ -83,8 +86,11 @@ func CacheApps(apps lasuitev1alpha1.SuiteApps) []string {
 	return out
 }
 
-// CacheDatabase is the database number of an app in a Valkey cache.
-func CacheDatabase(app string) int {
+// CacheDatabase is the database number of an app in a Valkey instance.
+func CacheDatabase(instance, app string) int {
+	if instance == ValkeyDurable {
+		return durableDatabases[app]
+	}
 	return cacheDatabases[app]
 }
 
@@ -102,7 +108,7 @@ func ValkeyConfig(instance, password string, maxMemory int64) string {
 	if instance == ValkeyDurable {
 		lines = append(lines, "appendonly yes", "appendfsync everysec", "maxmemory-policy noeviction")
 	} else {
-		lines = append(lines, "appendonly no", "maxmemory-policy volatile-lru")
+		lines = append(lines, "appendonly no", "maxmemory-policy allkeys-lru")
 	}
 	if maxMemory > 0 {
 		lines = append(lines, fmt.Sprintf("maxmemory %d", maxMemory))
