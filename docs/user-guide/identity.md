@@ -41,9 +41,32 @@ kubectl get suite <name> -n <namespace> -o jsonpath='{range .status.conditions[?
 | SuitePlatform | `IdentityReady=False`, `DatabaseRoleMissing` | Case 2 with `roleManagement: Customer`: declare the role given in the message. |
 | SuitePlatform | `Degraded=True`, `DatabaseRoleConflict` | Case 2: another tool keeps removing the Keycloak role from the CNPG cluster spec. Keycloak keeps working, but its password rotation and deletion are no longer managed. |
 | Suite | `IdentityReady=True`, `Reconciled` | The operator manages the realm and its clients. |
+| Suite | `IdentityReady=False`, `PlatformIdentityNotReady` | The Suite uses the managed Keycloak of its SuitePlatform, which is not ready yet (the message repeats why). The Suite is not `Available` meanwhile; Suites with another identity are not affected. |
+| Suite | `IdentityReady=False`, `RealmConflict` | A realm of that name exists in Keycloak but was not created by the operator, which never adopts a realm: remove it, or set `spec.identity.realm` to another name. |
+| Suite | `IdentityReady=False`, `RealmDrift` | A flow of the realm differs from what the operator declares and cannot be repaired in place: delete it in the Keycloak console, the operator creates it again. |
 | Suite | `IdentityReady=True`, `ConnectionOnly` | Sign-in works; the operator does not manage the realm. The message lists what is unavailable. |
 | Suite | `IdentityReady=False`, `ClientsRequired` | Case 5: the Suite must list one client Secret per app. |
 | Suite | `IdentityReady=False`, `ClientsNotAllowed` | Cases 1 to 4: the operator creates the clients; remove `clients` from the Suite. |
+
+## What the operator owns in a realm
+
+With a managed Keycloak, the operator creates the realm of each Suite and owns part of
+it. Change these in the Keycloak console and the operator sets them back:
+
+- on every check of the Suite, at least every 10 minutes: the realm settings `enabled`,
+  `displayName`, `sslRequired` (`external`), `registrationAllowed`,
+  `resetPasswordAllowed`, `rememberMe` and `duplicateEmailsAllowed` (all false),
+  `loginWithEmailAllowed` (true), the access token lifespan (300 s), the SSO session idle
+  and maximum lifespans (8 h and 12 h), and the attribute `lasuite.startx.fr/managed`;
+- when the realm is created again or the Suite changes: the user profile attributes
+  `username`, `email`, `firstName`, `lastName`, `siret` and `proconnect_roles`, with
+  `unmanagedAttributePolicy: ADMIN_EDIT`, and the flow `lsn first broker login` with its
+  sub-flows and their two authenticator configurations.
+
+Everything else stays as you set it: themes, other realm settings and attributes, users,
+groups, your own flows and clients. A realm deleted in the console is created again on
+the next check. When the Suite is deleted, `deletionPolicy: Delete` deletes its realm, and
+`Retain`, the default, keeps it.
 
 ## Known limitations
 

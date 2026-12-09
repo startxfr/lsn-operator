@@ -166,12 +166,32 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
     to replace it with a permanent break-glass admin kept in a Secret, or to keep it as
     it is. The client secret is rotated by deleting its Secret; no periodic rotation in
     `v0.5`.
-- [ ] T9: Realm reconciler, from lsn-startx-context
+- [x] T9: Realm reconciler, from lsn-startx-context
       `environments/openshift/identity-test/realm/realm-template.yaml.tpl`: realms created
       only through the Admin API by `lsn-operator` (others answer 403; adoption not
       supported); managed settings; user profile with `siret` and `proconnect_roles`; the
       operator's own copy of first-broker-login with "detect existing user".
       Needs T5 and T8, and T2 (lsn-assist): the reference dump of the hand-made realms.
+      Done (6437a88, 5dfb71c) in the Suite controller, for a Suite that uses the platform's
+      managed Keycloak (no external OIDC provider, no client Secrets, an app that signs
+      users in):
+  - the realm `spec.identity.realm`, or `<namespace>-<name>`, with the settings of the
+    reference (§1) and the ownership tag, the user profile, and `lsn first broker login`
+    with its sub-flows; its two authenticator configurations are set and read back
+    (reference §5.1); the flow stays unbound until the ProConnect provider (v0.6);
+  - each pass reads the realm once: owned settings changed in the console are set back
+    (only the declared fields are compared, so Keycloak defaults and the `+` that
+    Keycloak adds are never drift), a realm deleted in the console is created again on
+    the next pass (its clients come back with new secrets in T10); the profile and the
+    flows are checked again when the realm is created or the Suite changes; the Suite
+    looks again every 10 minutes;
+  - a realm without the ownership tag, or answering 403, is never adopted
+    (`RealmConflict`); a flow whose steps differ is reported (`RealmDrift`): delete it in
+    the console and the operator creates it again;
+  - `deletionPolicy: Delete` deletes the realm, only when it carries the ownership tag;
+    `Retain`, the default, keeps it;
+  - the kind e2e platforms moved to a connection-only external Keycloak: kind has no
+    Keycloak operator until T12.
 - [ ] T10: Clients per enabled app, redirect URIs `/api/v1.0/callback/` (and
       `/api/v1.0/logout-callback/` for Messages), `siret` mapper on each client; write the
       OIDC connection Secret in the tenant namespace.
