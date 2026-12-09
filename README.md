@@ -49,11 +49,14 @@ Each `v*` tag publishes, on `quay.io/startx_lsn` (`linux/amd64`):
 - `lsn-operator-catalog`: the file-based catalog, channel `candidate-v0` for `0.x`
   ([catalog/README.md](catalog/README.md)).
 
-User guide: [identity](docs/user-guide/identity.md) (Keycloak, its database, external
-providers), [infrastructure components](docs/user-guide/infrastructure.md) (PostgreSQL,
-Valkey, S3: managed or external, sizes, checks),
+User guide ([index](docs/user-guide/README.md)): start with
+[getting started](docs/user-guide/getting-started.md), then
+[deploying an app](docs/user-guide/deploying-apps.md),
+[identity](docs/user-guide/identity.md) (Keycloak, its database, external providers),
+[infrastructure components](docs/user-guide/infrastructure.md) (PostgreSQL, Valkey, S3:
+managed or external, sizes, checks),
 [connection Secrets](docs/user-guide/connections.md) (database, caches, object storage,
-OIDC).
+OIDC) and [troubleshooting](docs/user-guide/troubleshooting.md).
 
 Tested versions of Kubernetes, OpenShift, suite releases and charts:
 [docs/compatibility.md](docs/compatibility.md).
@@ -64,7 +67,7 @@ signed with cosign keyless and carry their SBOM as an attestation, both stored a
 referrers in the Sigstore bundle format: verify them with cosign v3 or later.
 
 ```sh
-tag=v0.2.0-rc.1
+tag=v0.4.0
 identity="https://github.com/startxfr/lsn-operator/.github/workflows/release.yml@refs/tags/$tag"
 issuer=https://token.actions.githubusercontent.com
 cosign verify --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" \
@@ -100,6 +103,7 @@ point them at the shared `lsn` cluster. They use their own kubeconfig,
 
 ## Decisions and work
 
+- All the documentation, by what you want to do: [docs/](docs/README.md)
 - Architecture overview: [docs/architecture.md](docs/architecture.md)
 - Architecture decisions: [docs/adr/](docs/adr/)
 - Work packages: [docs/wp/](docs/wp/)

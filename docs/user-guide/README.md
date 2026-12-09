@@ -1,0 +1,19 @@
+# User guide
+
+For the person who installs and runs the operator. The pages describe operator `v0.4`;
+each one says what comes in a later release.
+
+| Page | Read it to |
+|---|---|
+| [Getting started](getting-started.md) | Go from an empty cluster to a running Docs, step by step. Start here. |
+| [Deploying an app](deploying-apps.md) | Understand the app resource (`Docs`): fields, exposure, upgrades, tuning, status, and how to install Drive and Messages until the operator does. |
+| [Infrastructure components](infrastructure.md) | Choose managed or external PostgreSQL, Valkey and S3, size them, and know what the operator checks. |
+| [Connection Secrets](connections.md) | Write the Secrets of an app yourself, or know what a `Suite` writes for it. |
+| [Identity](identity.md) | Choose one of the five ways to provide Keycloak or another OIDC provider. |
+| [Troubleshooting](troubleshooting.md) | Find the cause from a condition and its reason, with the command to run. |
+
+Each page links the others where they depend on each other. The reference for every field
+is in the CRDs: `kubectl explain suite.spec`, `kubectl explain docs.spec`.
+
+See also the [compatibility matrix](../compatibility.md) for the tested versions, and the
+[architecture overview](../architecture.md) for how the resources fit together.
