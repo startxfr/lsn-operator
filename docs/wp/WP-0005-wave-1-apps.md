@@ -47,6 +47,14 @@ level I.
         once (today the 10-minute resync corrects it).
 - [ ] `v0.8`: Messages: LoadBalancer Service from the platform settings, `externalTrafficPolicy: Local`, relay Secret.
 - [ ] `v0.8`: decide and implement NetworkPolicies for `Suite` namespaces (ADR if needed).
+      Inputs so far (relayed by lsn-main, 2026-12-09):
+  - Docs: port 8081 (`internal`) of `<fullname>-media-proxy` only from the yhub and
+    y-provider pods (WP-0002 notes).
+  - Messages (lsn-messages `devel`, context WP-0006): pymta calls the backend Service over
+    plain HTTP on `/api/v1.0/mta/` and `/api/v1.0/inbound/mta/`, which are exempt from
+    `SECURE_SSL_REDIRECT`, with a signed short-lived JWT. Allow `backend:80` ingress only
+    from the pymta, frontend and router pods, and from the internal doors where they
+    exist.
 - [ ] Run the lsn-startx-context WP-0008 scenario (single login, Drive attachment in
       Messages, EICAR rejected) on SNO and on a compact cluster.
 - [ ] Run two `Suite`s (dev and prod) on tainted node pools of one cluster.
