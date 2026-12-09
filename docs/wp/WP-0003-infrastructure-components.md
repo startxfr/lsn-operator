@@ -3,7 +3,7 @@
 - Status: in progress
 - Owner: Christophe Larue
 - Created: 2026-12-07 · Updated: 2026-12-09
-- Target: `v0.4` (2026-12-30): CNPG, Valkey, S3; `v0.6` (2027-01-15): shared OpenSearch, prerequisite checks, WP done (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
+- Target: `v0.4` (2026-12-30): CNPG, Valkey, external S3 ([ADR-0015](../adr/ADR-0015-infrastructure-implementation-v0-4.md)); `v0.6` (2027-01-15): shared OpenSearch, prerequisite checks, WP done (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
 - Related: [ADR-0005](../adr/ADR-0005-infrastructure-components.md),
   [ADR-0010](../adr/ADR-0010-environments-and-workload-placement.md),
   lsn-startx-context [ADR-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0010-infrastructure-providers.md)
@@ -32,13 +32,43 @@ external, as connection Secrets. Missing providers are reported in the status.
 
 ## Tasks
 
+`v0.4` plan (decided 2026-12-09, [ADR-0015](../adr/ADR-0015-infrastructure-implementation-v0-4.md)):
+
+- [x] `v0.4`, step 1: record the decisions (ADR-0015, ADR-0005 amended with the OpenSearch
+      index prefix agreed for lsn-startx-context WP-0009).
+- [ ] `v0.4`, step 2: API: `instances`, `storage` and `resources` on `Component`, refused
+      by CEL when not managed; `Suite` names limited to 63 characters; condition
+      `InfrastructureReady`; samples and user guide.
+- [ ] `v0.4`, step 3: `internal/platform`: provider CRD discovery (CNPG), cached and
+      refreshed on CRD events; `ProviderAvailable` on the `SuitePlatform` and the `Suite`;
+      `obc` reported as not implemented.
+- [ ] `v0.4`, step 4: PostgreSQL: CNPG `Cluster` per `Suite` (PostgreSQL 16 pinned), a
+      role and a `Database` per enabled app, the Docs collaboration database; external
+      mode with a login check.
+- [ ] `v0.4`, step 5: Valkey: durable and cache StatefulSets (`valkey/valkey` 8.1
+      pinned), generated passwords; external mode with a `PING` check.
+- [ ] `v0.4`, step 6: external S3: `HeadBucket` and `GetBucketCors` checks, expected CORS
+      in the status.
+- [ ] `v0.4`, step 7: connection Secrets `<suite>-<app>-<connection>` for the enabled apps;
+      placement on the CNPG `Cluster` and the Valkey pods; `deletionPolicy`;
+      `InfrastructureReady`; RBAC and CSV text; pinned images in `relatedImages`.
+- [ ] `v0.4`, step 8: kind e2e: CNPG operator, a `Suite` with managed PostgreSQL and
+      Valkey and the test S3, a `Docs` on the written Secrets, the `v0.3` checks.
+- [ ] `v0.4`, step 9: `v0.4.0-rc.1`; SNO gate in a namespace of its own with AWS buckets
+      and an IAM user of their own (through lsn-main), OLM upgrade from `v0.3.0`; then
+      `v0.4.0`.
+
+Tasks of the WP:
+
 - [x] Define the connection Secret key layout for each component: generic keys, the CNPG
       application Secret and OBC layouts (user decision of 2026-12-08,
       [connections](../user-guide/connections.md)).
 - [ ] `internal/platform`: provider CRD discovery, cached, refreshed on CRD events.
 - [ ] PostgreSQL: CNPG cluster per `Suite`, one `Database` and role per app, external mode.
 - [ ] Valkey: StatefulSet, Service, password Secret, AOF and `noeviction` for the durable one.
-- [ ] S3: OBC per app; S3 exposure for browsers; CORS for the app origins; external mode.
+- [ ] S3: OBC per app (after `v0.4`, tested on the compact cluster with ODF); S3 exposure
+      for browsers; CORS for the app origins (checked, not set, in external mode); external
+      mode.
   - External credentials Secret (decided 2026-12-08, asked by lsn-assist for the SNO
     baseline): it holds only `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, the keys of
     an ObjectBucketClaim Secret, so that managed and external S3 share one layout. It is
@@ -54,7 +84,9 @@ external, as connection Secrets. Missing providers are reported in the status.
   - The operator writes the per-app connection Secrets with the app setting names; the
     credentials Secret is never mounted in an app.
 - [ ] OpenSearch: platform cluster; per-`Suite` `OpensearchUser`, `OpensearchRole`,
-      `OpensearchUserRoleBinding` limited to the prefix; `dedicated: true` fallback.
+      `OpensearchUserRoleBinding` limited to the prefix `<namespace>_<name>_` (pattern
+      `<namespace>_<name>_*`, ADR-0005 amended 2026-12-09), and
+      `OPENSEARCH_INDEX_PREFIX` set for Messages; `dedicated: true` fallback.
   - SNO facts from lsn-assist (2026-12-08): opensearch-k8s-operator from its Helm chart
     3.0.14 (app 3.0.0) in `opensearch-operator`, outside OLM. Detect the CRD
     `opensearchclusters.opensearch.org`, version `v1`; the legacy `opensearch.opster.io`

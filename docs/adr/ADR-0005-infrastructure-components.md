@@ -1,12 +1,13 @@
 # ADR-0005: Infrastructure components: managed or external, per tenant
 
-- Status: accepted
+- Status: accepted (amended 2026-12-09: OpenSearch index prefix, v0.4 scope)
 - Date: 2026-12-07
 - Deciders: STARTX La Suite numérique team
 - Related: [ADR-0004](ADR-0004-api-platform-suite-and-app-resources.md),
   lsn-startx-context [ADR-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0010-infrastructure-providers.md)
   and [platform building blocks](https://github.com/startxfr/lsn-startx-context/blob/main/docs/analysis/openshift-readiness/platform-building-blocks.md),
-  [WP-0003](../wp/WP-0003-infrastructure-components.md)
+  [WP-0003](../wp/WP-0003-infrastructure-components.md),
+  [ADR-0015](ADR-0015-infrastructure-implementation-v0-4.md)
 
 ## Context and problem
 
@@ -36,10 +37,10 @@ Chosen option 1.
 
 | Kind | Managed provider | Placement | Notes |
 |---|---|---|---|
-| `postgresql` | CloudNativePG `Cluster` + `Database` per app | **one cluster per `Suite`** | Databases: docs, yhub, drive, messages. 1 instance on SNO, configurable. Optional `ScheduledBackup` to S3 |
+| `postgresql` | CloudNativePG `Cluster` + `Database` per app | **one cluster per `Suite`** | Databases: docs, yhub, drive, messages. 1 instance on SNO, configurable. Backups: see the amendment below |
 | `valkey` | built-in StatefulSet, no chart | **per `Suite`, two instances** | One durable (AOF, `noeviction`) for the Docs yhub, one cache for everything else |
-| `opensearch` | opensearch-k8s-operator `OpenSearchCluster` | **per `SuitePlatform`**, created when a first `Suite` enables Messages | Each `Suite` gets an index prefix (`<namespace>-<name>`) and its own OpenSearch user and role, limited to `<prefix>*` (`OpensearchUser`, `OpensearchRole`, `OpensearchUserRoleBinding`). This needs an index prefix setting in Messages, which today hard-codes the index name `messages`: a patch in the `lsn-messages` fork, tracked by lsn-startx-context [WP-0009](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0009-messages-configurable-search-index.md). Until it is there, or on request (`dedicated: true`), the `Suite` gets its own cluster. `setVMMaxMapCount: false`; the sysctl is the platform's job |
-| `objectStorage` | ODF / Rook `ObjectBucketClaim` | one bucket per app and `Suite` | When the OBC API is missing, external S3 is required, and that is the SNO case. MinIO is not supported |
+| `opensearch` | opensearch-k8s-operator `OpenSearchCluster` | **per `SuitePlatform`**, created when a first `Suite` enables Messages | Each `Suite` gets an index prefix (`<namespace>_<name>_`, amended 2026-12-09, see below) and its own OpenSearch user and role, limited to `<namespace>_<name>_*` (`OpensearchUser`, `OpensearchRole`, `OpensearchUserRoleBinding`). This needs an index prefix setting in Messages, which today hard-codes the index name `messages`: a patch in the `lsn-messages` fork, tracked by lsn-startx-context [WP-0009](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0009-messages-configurable-search-index.md). Until it is there, or on request (`dedicated: true`), the `Suite` gets its own cluster. `setVMMaxMapCount: false`; the sysctl is the platform's job |
+| `objectStorage` | ODF / Rook `ObjectBucketClaim` | one bucket per app and `Suite` | When the OBC API is missing, external S3 is required, and that is the SNO case. MinIO is not supported. OBC is not implemented in `v0.4` (amendment below) |
 | Keycloak | RHBK or community operator | **platform** | See [ADR-0007](ADR-0007-identity-keycloak-admin-api.md). Its database is a CNPG cluster in the platform namespace by default; [ADR-0014](ADR-0014-keycloak-database-modes-and-external-levels.md) adds an existing CNPG cluster or any PostgreSQL |
 
 - **External**: the operator only checks connectivity and writes the connection Secrets.
@@ -49,6 +50,28 @@ Chosen option 1.
   the only interface between the `Suite` controller and the app controllers.
 - **Generated secrets** (Django secret keys, JWT keys, Valkey passwords) are created once
   and never rotated silently.
+
+### Amendments of 2026-12-09
+
+- **OpenSearch index prefix** (agreed with lsn-main and lsn-assist for lsn-startx-context
+  [WP-0009](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0009-messages-configurable-search-index.md)).
+  - Messages reads `OPENSEARCH_INDEX_PREFIX`, empty by default, in the backend and the
+    workers, and concatenates it verbatim: the index is `<prefix>messages`, so an empty
+    prefix keeps the upstream name `messages`. Any other index of Messages takes the same
+    prefix.
+  - The operator sets the prefix to `<namespace>_<name>_` and the `OpensearchRole` index
+    pattern to `<namespace>_<name>_*`. The underscore cannot appear in Kubernetes names,
+    so it marks where the namespace and the name end. A dash would not: with
+    `<namespace>-<name>`, Suite `a-b` in `x` and Suite `b` in `x-a` share a prefix, and
+    the pattern of Suite `a` in `x` matches the indices of Suite `a-b`.
+  - `Suite` names are limited to 63 characters by CEL, so the index name stays under the
+    255 bytes that OpenSearch allows, without hashing.
+  - The prefix comes from the namespace and the name, which cannot change, so it needs no
+    immutability rule. A new `Suite` starts with a new, empty index; the reindex procedure
+    comes with the restore into a new `Suite` (`v1.1`).
+- **`v0.4` implementation** ([ADR-0015](ADR-0015-infrastructure-implementation-v0-4.md)):
+  no CNPG backup before `v0.8`, which uses the Barman Cloud plugin; OBC not implemented
+  in `v0.4`, external S3 only.
 
 ## Consequences
 

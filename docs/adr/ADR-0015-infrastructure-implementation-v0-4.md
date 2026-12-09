@@ -1,0 +1,122 @@
+# ADR-0015: Infrastructure components implementation for v0.4
+
+- Status: accepted
+- Date: 2026-12-09
+- Deciders: STARTX La Suite numérique team
+- Related: [ADR-0005](ADR-0005-infrastructure-components.md),
+  [ADR-0010](ADR-0010-environments-and-workload-placement.md),
+  [ADR-0014](ADR-0014-keycloak-database-modes-and-external-levels.md),
+  [WP-0003](../wp/WP-0003-infrastructure-components.md),
+  [WP-0007](../wp/WP-0007-suite-upgrades.md),
+  lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md)
+
+## Context and problem
+
+ADR-0005 decides the model: each component is managed through a provider or given by the
+customer, detected at run time, and handed to the apps as connection Secrets. In `v0.3`
+those Secrets are written by hand. In `v0.4` (2026-12-30) the `Suite` writes them for
+PostgreSQL, Valkey and S3; OpenSearch follows in `v0.6`. Building it raises eight choices:
+- the Valkey image, topology and transport;
+- the PostgreSQL version;
+- backups;
+- where the sizes go in the API;
+- managed S3 through ObjectBucketClaim;
+- who prepares external buckets and their CORS;
+- where the `v0.4` gate runs on the SNO lab;
+- how `v0.4` is reviewed and released.
+
+## Considered options
+
+1. Valkey image: (a) the official `valkey/valkey`; (b) Red Hat `rhel9/redis-7`; (c) a
+   STARTX image on UBI.
+2. Valkey topology: (a) one replica per instance; (b) primary, replica and Sentinel; (c)
+   one instance for both uses.
+3. Valkey transport: (a) no TLS, a generated password; (b) TLS through cert-manager; (c)
+   service-ca on OpenShift and cert-manager elsewhere.
+4. PostgreSQL: (a) 16, pinned; (b) 17, pinned; (c) the CNPG default image.
+5. Backups in `v0.4`: (a) none, the Barman Cloud plugin from `v0.8`; (b) the plugin now;
+   (c) the in-tree `barmanObjectStore` now.
+6. Sizes: (a) typed fields on `Component`; (b) fixed defaults; (c) a free-form map.
+7. Managed S3: (a) OBC implemented and tested with envtest; (b) external S3 only in
+   `v0.4`; (c) OBC on kind with Rook.
+8. External buckets and CORS: (a) prepared by the customer, checked by the operator; (b)
+   created by the operator; (c) not checked.
+9. SNO gate: (a) a namespace and AWS buckets of its own; (b) the existing lab buckets;
+   (c) kind only.
+10. Release: (a) as `v0.3`, per-step review and `v0.4.0-rc.1`; (b) one review at the end;
+    (c) no release candidate.
+
+## Decision
+
+Options 1a, 2a, 3a, 4a, 5a, 6a, 7b, 8a, 9a and 10a (user decisions of 2026-12-09).
+
+- **Valkey**: two StatefulSets per `Suite`, built by the operator (no chart), one replica
+  each.
+  - `<suite>-valkey-durable`: AOF, `maxmemory-policy noeviction`, a PVC; used by the Docs
+    collaboration server (`durableCache`).
+  - `<suite>-valkey-cache`: no persistence (`emptyDir`), `allkeys-lru`; each app gets its
+    own database number in its `cache` URL.
+  - Image `docker.io/valkey/valkey` 8.1, pinned by digest in the operator and listed in
+    the CSV `relatedImages`, so that `oc-mirror` finds it. It runs with any UID, so
+    `restricted-v2` admits it on OpenShift.
+  - No TLS: one generated password per instance, kept in a Secret and never rotated
+    silently. The traffic stays in the `Suite` namespace; the `v0.8` NetworkPolicies
+    close it to other namespaces. High availability is left to a later release.
+- **PostgreSQL**: one CNPG `Cluster` per `Suite`, PostgreSQL 16 with its image pinned by
+  digest in the operator and in `relatedImages`. The operator owns the cluster, so it
+  declares one role per app in `spec.managed.roles`, with generated passwords labelled
+  `cnpg.io/reload: "true"`, and one CNPG `Database` per app. Docs also gets its
+  collaboration database, written to its own `collaborationDatabase` Secret. A major
+  upgrade later goes through CNPG's offline major upgrade.
+- **Backups**: none in `v0.4`. The pre-upgrade backup of `v0.8` (WP-0007) uses the Barman
+  Cloud plugin, which the baseline installs; a missing plugin will be reported as
+  `ProviderMissing`. The in-tree `barmanObjectStore` is not used.
+- **Sizes**: `Component` gets `instances` (PostgreSQL only), `storage` (the
+  `DatabaseStorage` type of ADR-0014: `size`, `storageClassName`) and `resources`, all
+  refused by CEL when `managed` is false. Defaults: one PostgreSQL instance and 10Gi;
+  1Gi for the durable Valkey. The `Suite` value wins over the `SuitePlatform` default,
+  field by field.
+- **Object storage**: external S3 only in `v0.4`; the `obc` provider stays in the API but
+  reports `ProviderMissing` with a message saying it is not implemented yet. OBC moves to
+  a later release, tested on the compact cluster with ODF.
+  - The customer creates one bucket per app and its CORS rules. The operator checks them
+    with the credentials of the `Suite` (`HeadBucket`, `GetBucketCors`), reports a missing
+    bucket or missing CORS rules in the status, and shows the expected rules. It needs no
+    create rights.
+- **External components**: PostgreSQL, Valkey and S3 can all be external (ADR-0005). The
+  operator checks connectivity from its own pod (PostgreSQL login, Valkey `PING`, the S3
+  calls above) and writes the connection Secrets. A failed check gives `Degraded` with
+  the component and the error; it never logs credentials.
+- **Connection Secrets**: written in the `Suite` namespace, one per app and connection,
+  named `<suite>-<app>-<connection>` (such as `acme-docs-database`), with the key layout of
+  [connections](../user-guide/connections.md), and owned by the `Suite`. Only enabled apps
+  get Secrets. App resources are still created by hand until `v0.7`; they name these
+  Secrets in `spec.connections`.
+- **Conditions**: `ProviderAvailable` on the `SuitePlatform` and the `Suite`; a new
+  `InfrastructureReady` on the `Suite`.
+- **Placement and deletion**: the inherited placement (ADR-0010) applies to the CNPG
+  `Cluster` and the Valkey pods. `deletionPolicy: Retain` removes the owner references
+  from the CNPG `Cluster`, the PVCs and the password Secrets before the `Suite` goes;
+  `Delete` lets the garbage collector remove them.
+- **Gate**: the kind e2e installs the CNPG operator, creates a `Suite` with managed
+  PostgreSQL and Valkey and external S3 (the test S3 of `v0.3`), then a `Docs` that names
+  the written Secrets, and runs the `v0.3` checks. On the SNO lab: a test namespace of its
+  own under `SuitePlatform` `prod`, with AWS buckets and an IAM user of their own,
+  requested from lsn-assist through lsn-main; the `Suite` is deleted after the test.
+- **Release**: per-step local commits, pushed after review; `v0.4.0-rc.1` with the SNO
+  gate (OLM upgrade from `v0.3.0` included), then `v0.4.0`.
+
+## Consequences
+
+- Good: no new cluster prerequisite for `v0.4` beyond CNPG; Valkey and S3 work on any
+  cluster.
+- Good: the images the operator runs itself are pinned and mirrored like the app images.
+- Good: the operator needs no S3 create rights.
+- Bad: no backup before `v0.8`; a `Suite` of `v0.4` must not hold data that matters.
+- Bad: single-replica Valkey: a restart of the durable one interrupts collaboration for a
+  few seconds.
+- Bad: no TLS to Valkey until a later decision; isolation relies on namespaces and, from
+  `v0.8`, NetworkPolicies.
+- Bad: no managed object storage before the compact cluster; the SNO and kind use external
+  S3.
+- Follow-up: [WP-0003](../wp/WP-0003-infrastructure-components.md) `v0.4` plan.
