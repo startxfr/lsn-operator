@@ -154,6 +154,10 @@ setup-test-e2e: ## Set up a Kind cluster for e2e tests if it does not exist
 test-e2e: setup-test-e2e manifests generate fmt vet ## Run the e2e tests on Kind: build and deploy the operator, then test the API and the reconciliation.
 	KUBECONFIG=$(E2E_KUBECONFIG) KIND_CLUSTER=$(KIND_CLUSTER) go test ./test/e2e/ -timeout 45m -v -ginkgo.v
 
+.PHONY: test-olm-upgrade
+test-olm-upgrade: opm operator-sdk ## Install the newest published release through OLM on a kind cluster of its own, then upgrade it to this tree (needs docker, skopeo and yq).
+	KIND=$(KIND) KIND_VERSIONS_FILE=$(KIND_VERSIONS_FILE) hack/olm-upgrade-test.sh
+
 .PHONY: cleanup-test-e2e
 cleanup-test-e2e: ## Tear down the Kind cluster used for e2e tests
 	@$(KIND) delete cluster --name $(KIND_CLUSTER)

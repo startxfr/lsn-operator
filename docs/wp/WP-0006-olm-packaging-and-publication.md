@@ -96,6 +96,18 @@ published on OperatorHub.io and in `community-operators-prod` at capability leve
       new one), subscribes with the previous minor as `startingCSV`, then approves the
       upgrade to the new CSV and checks it `Succeeded`; plus the OLM upgrade on the SNO
       at the release, as for `v0.5`. To decide with lsn-main.
+      `v0.6` answer (approved by lsn-main): the job "Install and upgrade with OLM on kind" of
+      the OLM workflow, on every push, runs `make test-olm-upgrade`
+      (`hack/olm-upgrade-test.sh`):
+      - OLM `v0.46.0` from its release manifests, checked by SHA-256, on a kind cluster of
+        its own;
+      - a local registry with the newest bundle of `catalog/semver-template.yaml` that
+        exists on Quay, and a bundle of the commit with a version just above it;
+      - a catalog of these two bundles;
+      - a Manual Subscription at the published version, its InstallPlan approved, then the
+        upgrade's;
+      - the new CSV `Succeeded`, the old one gone, the operator on the image of the commit.
+      The OLM upgrade on the SNO stays at each release.
 - [x] `v0.2`: CSV: description stating this is a STARTX project built on La Suite
       numérique, not affiliated with DINUM, with its cluster-wide permissions; maintainer
       `dev@startx.fr`; La Suite numérique logo as icon (user decision 2026-12-08);

@@ -47,3 +47,37 @@ jobs:
 
       - name: Build the catalog image
         run: make catalog-build CATALOG_TEMPLATE=dist/semver-check.yaml OPM_RENDER_FLAGS=--use-http CATALOG_IMG=lsn-operator-catalog:ci
+
+  # Installs the newest published release through OLM on a kind cluster, then upgrades it
+  # to this commit (WP-0006, the install test at every minor). A job of its own, so that
+  # it does not lengthen the e2e tests.
+  olm-upgrade:
+    name: Install and upgrade with OLM on kind
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@v4
+
+      # The kind versions come from lsn-startx-context environments/kind, read from main.
+      - name: Clone lsn-startx-context
+        uses: actions/checkout@v4
+        with:
+          repository: startxfr/lsn-startx-context
+          ref: main
+          path: lsn-startx-context
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install kind
+        run: |
+          version="$(yq -r .kind.version lsn-startx-context/environments/kind/versions.yaml)"
+          curl -sSfLo ./kind "https://kind.sigs.k8s.io/dl/${version}/kind-linux-amd64"
+          chmod +x ./kind
+          sudo mv ./kind /usr/local/bin/kind
+          kind version
+
+      - name: Install the previous release, then upgrade it to this commit
+        run: make test-olm-upgrade KIND_VERSIONS_FILE=lsn-startx-context/environments/kind/versions.yaml
