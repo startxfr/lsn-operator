@@ -3,6 +3,8 @@
 # image), against the Keycloak Service. MODE=login: a test user signs in with a password
 # grant on a test client, and the Docs client authenticates with the secret of its
 # connection Secret. MODE=delete-docs-client: delete the Docs client, as in the console.
+# MODE=delete-client and MODE=client-absent: delete the client CLIENT, or check that it is
+# not in the realm.
 # Environment: KC (Keycloak URL), REALM, OP_ID and OP_SECRET (the lsn-operator client),
 # DOCS_ID and DOCS_SECRET (the Docs client). Prints OK or FAIL lines, then ALL CHECKS PASSED.
 set -u
@@ -36,6 +38,18 @@ login)
     "$KC/realms/$REALM/protocol/openid-connect/token" | field error)
   [ "$answer" = unauthorized_client ] || fail "the Docs client secret: $answer"
   echo "OK the Docs client authenticates with its connection Secret"
+  ;;
+delete-client)
+  id=$(admin "$KC/admin/realms/$REALM/clients?clientId=$CLIENT" | field id)
+  [ -n "$id" ] || fail "no client $CLIENT"
+  code=$(admin -o /dev/null -w '%{http_code}' -X DELETE "$KC/admin/realms/$REALM/clients/$id")
+  [ "$code" = 204 ] || fail "delete the client $CLIENT: $code"
+  echo "OK the client $CLIENT is deleted"
+  ;;
+client-absent)
+  id=$(admin "$KC/admin/realms/$REALM/clients?clientId=$CLIENT" | field id)
+  [ -z "$id" ] || fail "the client $CLIENT is still in the realm"
+  echo "OK the client $CLIENT is not in the realm"
   ;;
 delete-docs-client)
   id=$(admin "$KC/admin/realms/$REALM/clients?clientId=docs" | field id)

@@ -457,9 +457,16 @@ OpenSearch and the prerequisite checks of WP-0003 with the Ingress TLS of T6, th
   Done: suite release `2027.1.0-alpha.3` pins the Docs chart `6.1.1-startx.10`, which has
   both values (defaults true and `cached_db`) and the `clearsessions` CronJob (daily); the
   e2e, the samples and the guides use it.
-- [ ] O5, e2e on kind with the community Keycloak: a sign-in to Docs, then a silent login
+- [x] O5, e2e on kind with the community Keycloak: a sign-in to Docs, then a silent login
   on a second client of the realm; a back-channel logout that removes the Docs session
   row; an `extraClients` entry created, deleted in Keycloak, then created again.
+  Done in the identity e2e: a test CA and a certificate for docs.e2e.test, an nginx TLS
+  proxy in front of the Docs backend, a CoreDNS rewrite of docs.e2e.test to it (put back in
+  AfterAll), the CA given through `network.tls.trustedCASecretRef` (Keycloak restarts with
+  the `ingress` truststore); then, like a browser: sign-in to Docs, prompt=none on the
+  extra client `second` (a code, no login page), RP-initiated logout from `second`, Docs
+  signed out by the back-channel logout and no row of that session left; then `second`
+  deleted in Keycloak and created again with a new secret, and removed with its Secret.
 
 Moved to `v0.8` with ProConnect (user decisions, 2026-12-09, first to `v0.6` and then to `v0.8`; `v0.5` ships in private mode):
 

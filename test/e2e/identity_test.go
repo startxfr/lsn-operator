@@ -105,6 +105,7 @@ spec:
           command: [sh, /checks/checks.sh]
           env:
             - {name: MODE, value: %s}
+            - {name: CLIENT, value: second}
             - {name: KC, value: "http://e2e-identity-keycloak-service.%s.svc:8080"}
             - {name: REALM, value: %s-idp}
             - name: OP_ID
@@ -171,6 +172,7 @@ spec:
 	})
 
 	AfterAll(func() {
+		restoreDNS()
 		_, _ = kubectl(ns("delete", "docs", "docs", "--ignore-not-found", "--timeout=2m")...)
 		_, _ = kubectl(ns("delete", "suite", "idp", "--ignore-not-found", "--timeout=3m")...)
 		_, _ = kubectl("delete", "suiteplatform", "e2e-identity", "--ignore-not-found", "--timeout=3m")
@@ -269,4 +271,179 @@ spec:
 		_, err = kubectl(ns("rollout", "status", "deployment/docs-backend", "--timeout=10m")...)
 		Expect(err).NotTo(HaveOccurred())
 	})
+
+	It("trusts the certificate of Docs at its public host, behind a TLS proxy", func() {
+		By("issuing a certificate for docs.e2e.test from a test CA")
+		caCert, cert, key := testCertificate("docs.e2e.test")
+		dir := GinkgoT().TempDir()
+		for name, data := range map[string][]byte{"ca.crt": caCert, "tls.crt": cert, "tls.key": key} {
+			Expect(os.WriteFile(filepath.Join(dir, name), data, 0o600)).To(Succeed())
+		}
+		_, err := kubectl(ns("create", "secret", "tls", "docs-tls", "--cert="+filepath.Join(dir, "tls.crt"),
+			"--key="+filepath.Join(dir, "tls.key"))...)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = kubectl(pns("create", "secret", "generic", "e2e-apps-ca",
+			"--from-file=ca.crt="+filepath.Join(dir, "ca.crt"))...)
+		Expect(err).NotTo(HaveOccurred())
+
+		By("terminating TLS for docs.e2e.test in front of the Docs backend, as the router would")
+		path := filepath.Join(dir, "proxy.yaml")
+		Expect(os.WriteFile(path, []byte(fmt.Sprintf(docsTLSProxy, proxyImage, identityNamespace)), 0o600)).To(Succeed())
+		_, err = kubectl(ns("apply", "-f", path)...)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = kubectl(ns("rollout", "status", "deployment/docs-tls", "--timeout=3m")...)
+		Expect(err).NotTo(HaveOccurred())
+		rewriteDNS("docs.e2e.test", "docs-tls."+identityNamespace+".svc.cluster.local")
+
+		By("giving the CA to the platform, which restarts Keycloak with it")
+		_, err = kubectl("patch", "suiteplatform", "e2e-identity", "--type=merge",
+			"-p", `{"spec":{"network":{"tls":{"trustedCASecretRef":{"name":"e2e-apps-ca"}}}}}`)
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(jsonpath("{.spec.truststores.ingress.secret.name}", pns("keycloak", "e2e-identity-keycloak")...)).
+			WithTimeout(2 * time.Minute).WithPolling(interval).Should(Equal("e2e-identity-keycloak-ingress-trust"))
+		Eventually(func() (string, error) {
+			out, err := kubectl(pns("rollout", "status", "statefulset/e2e-identity-keycloak", "--timeout=10s")...)
+			return out, err
+		}).WithTimeout(10 * time.Minute).WithPolling(10 * time.Second).Should(ContainSubstring("rolling update complete"))
+		Eventually(condition("IdentityReady", platform...)).WithTimeout(5 * time.Minute).WithPolling(interval).
+			Should(Equal("True/Reconciled"))
+	})
+
+	It("signs in once for two clients of the realm, and signs out of both through the back-channel", func() {
+		By("adding a second client to the realm with extraClients")
+		_, err := kubectl(ns("patch", "suite", "idp", "--type=merge", "-p",
+			`{"spec":{"identity":{"extraClients":[{"clientId":"second","rootUrl":"https://second.e2e.test",`+
+				`"redirectUris":["https://second.e2e.test/callback"]}]}}}`)...)
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(jsonpath("{.data.clientId}", ns("secret", "idp-second-oidc")...)).
+			WithTimeout(3 * time.Minute).WithPolling(interval).ShouldNot(BeEmpty())
+
+		_, err = kubectl(ns("create", "configmap", "identity-sso",
+			"--from-file=sso.sh="+filepath.Join(testdata, "sso.sh"))...)
+		Expect(err).NotTo(HaveOccurred())
+		path := filepath.Join(GinkgoT().TempDir(), "sso.yaml")
+		job := fmt.Sprintf(ssoJob, curlImage, identityPlatformNamespace, identityNamespace)
+		Expect(os.WriteFile(path, []byte(job), 0o600)).To(Succeed())
+		_, err = kubectl(ns("apply", "-f", path)...)
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(jsonpath("{.status.succeeded}{.status.failed}", ns("job", "identity-sso")...)).
+			WithTimeout(5 * time.Minute).WithPolling(interval).ShouldNot(BeEmpty())
+		logs, _ := kubectl(ns("logs", "job/identity-sso")...)
+		_, _ = fmt.Fprintf(GinkgoWriter, "identity-sso:\n%s\n", logs)
+		Expect(logs).To(ContainSubstring("OK silent sign-in to second"))
+		Expect(logs).To(ContainSubstring("OK Docs signed out by the back-channel logout"))
+		Expect(logs).To(ContainSubstring("ALL CHECKS PASSED"))
+
+		By("finding no row of that session in the Docs database")
+		hash := ""
+		for _, line := range strings.Split(logs, "\n") {
+			if h, ok := strings.CutPrefix(line, "SESSION "); ok {
+				hash = strings.TrimSpace(h)
+			}
+		}
+		Expect(hash).To(HaveLen(64))
+		primary, err := kubectl(ns("get", "pod", "-l", "cnpg.io/cluster=idp-postgresql,cnpg.io/instanceRole=primary",
+			"-o", "jsonpath={.items[0].metadata.name}")...)
+		Expect(err).NotTo(HaveOccurred())
+		rows, err := kubectl(ns("exec", primary, "-c", "postgres", "--", "psql", "-d", "docs", "-tAc",
+			"select count(*) from django_session where encode(sha256(convert_to(session_key, 'UTF8')), 'hex') = '"+hash+"'")...)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(strings.TrimSpace(rows)).To(Equal("0"))
+	})
+
+	It("creates an extra client again when it is deleted in Keycloak, and deletes it when it is removed", func() {
+		old, err := jsonpath("{.data.clientSecret}", ns("secret", "idp-second-oidc")...)()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(checks("delete-client")).To(ContainSubstring("OK the client second is deleted"))
+		poke := "e2e.lasuite.startx.fr/poke=" + time.Now().Format(time.RFC3339Nano)
+		_, err = kubectl(ns("annotate", "suite", "idp", "--overwrite", poke)...)
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(jsonpath("{.data.clientSecret}", ns("secret", "idp-second-oidc")...)).
+			WithTimeout(3 * time.Minute).WithPolling(interval).ShouldNot(Equal(old))
+
+		_, err = kubectl(ns("patch", "suite", "idp", "--type=json",
+			"-p", `[{"op":"remove","path":"/spec/identity/extraClients"}]`)...)
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(func() bool {
+			_, err := kubectl(ns("get", "secret", "idp-second-oidc")...)
+			return err != nil && strings.Contains(err.Error(), "NotFound")
+		}).WithTimeout(3 * time.Minute).WithPolling(interval).Should(BeTrue())
+		Expect(checks("client-absent")).To(ContainSubstring("OK the client second is not in the realm"))
+	})
 })
+
+// proxyImage terminates TLS for Docs in the e2e test: the media proxy image of the suite
+// release.
+const proxyImage = "docker.io/nginxinc/nginx-unprivileged:1.29.8-alpine" +
+	"@sha256:0c79d56aee561a1d81c63f00eee5fb5fe29279560cdc55e91425133104c7fbe6"
+
+// docsTLSProxy stands for the router in front of Docs: TLS for docs.e2e.test with the
+// certificate of the test CA, to the backend Service, with the Host of the app.
+const docsTLSProxy = `apiVersion: v1
+kind: ConfigMap
+metadata: {name: docs-tls}
+data:
+  default.conf: |
+    server {
+      listen 8443 ssl;
+      ssl_certificate /tls/tls.crt;
+      ssl_certificate_key /tls/tls.key;
+      location / {
+        proxy_pass http://docs-backend.%[2]s.svc.cluster.local:80;
+        proxy_set_header Host docs.e2e.test;
+        proxy_set_header X-Forwarded-Proto https;
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: docs-tls}
+spec:
+  selector: {matchLabels: {app: docs-tls}}
+  template:
+    metadata: {labels: {app: docs-tls}}
+    spec:
+      containers:
+        - name: nginx
+          image: %[1]s
+          ports: [{containerPort: 8443}]
+          volumeMounts:
+            - {name: conf, mountPath: /etc/nginx/conf.d}
+            - {name: tls, mountPath: /tls}
+      volumes:
+        - {name: conf, configMap: {name: docs-tls}}
+        - {name: tls, secret: {secretName: docs-tls}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: docs-tls}
+spec:
+  selector: {app: docs-tls}
+  ports: [{port: 443, targetPort: 8443}]
+`
+
+// ssoJob runs sso.sh in the Suite namespace.
+const ssoJob = `apiVersion: batch/v1
+kind: Job
+metadata: {name: identity-sso}
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: sso
+          image: %[1]s
+          command: [sh, /sso/sso.sh]
+          env:
+            - {name: KC, value: "http://e2e-identity-keycloak-service.%[2]s.svc:8080"}
+            - {name: REALM, value: %[3]s-idp}
+            - {name: DOCS_HOST, value: docs.e2e.test}
+            - {name: DOCS_NAME, value: docs}
+            - {name: KC_USER, value: e2e}
+            - {name: KC_PASSWORD, value: e2e-password}
+            - {name: SECOND_ID, valueFrom: {secretKeyRef: {name: idp-second-oidc, key: clientId}}}
+            - {name: SECOND_SECRET, valueFrom: {secretKeyRef: {name: idp-second-oidc, key: clientSecret}}}
+          volumeMounts: [{name: sso, mountPath: /sso}]
+      volumes: [{name: sso, configMap: {name: identity-sso}}]
+`
