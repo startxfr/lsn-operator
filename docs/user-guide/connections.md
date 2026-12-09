@@ -29,7 +29,10 @@ Secrets; it never copies them into other objects. It reads only the values that 
 the configuration of the app: `endpoint` and `bucket` of `objectStorage`, `issuer` and
 `internalIssuer` of `oidc`, and `sslmode` and `ca.crt` of the databases. A CA is a public
 certificate: the operator copies it into the ConfigMap `<app>-database-ca`, which the
-pods mount. When one of these Secrets changes, the app is rendered again.
+pods mount. When one of these Secrets changes, the app is rendered again, and the pods
+that read them at start roll: a hash of their data is a pod annotation of these
+components (`lasuite.startx.fr/connections-hash`; in Docs, the backend with its workers
+and Jobs, and yhub). The backend Jobs run again before the pods roll.
 
 ## Example
 

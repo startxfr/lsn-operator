@@ -9,7 +9,9 @@ package controller
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -327,7 +329,36 @@ func (r *DocsReconciler) params(ctx context.Context, d *lasuitev1alpha1.Docs) (d
 		return p, s
 	}
 	p.DatabaseTLS.CA, p.CollaborationTLS.CA = []byte(dbCA), []byte(collabCA)
+	hash, err := r.connectionsHash(ctx, d)
+	if err != nil {
+		return p, &step{stateDegraded, lasuitev1alpha1.ReasonConnectionMissing, err.Error(), retryDelay}
+	}
+	p.ConnectionsHash = hash
 	return p, nil
+}
+
+// connectionsHash hashes the names and the data of the connection Secrets of a Docs
+// resource, in a fixed order: a changed value changes the hash.
+func (r *DocsReconciler) connectionsHash(ctx context.Context, d *lasuitev1alpha1.Docs) (string, error) {
+	c := d.Spec.Connections
+	h := sha256.New()
+	for _, ref := range []*corev1.LocalObjectReference{c.Database, c.CollaborationDatabase, c.Cache,
+		c.DurableCache, c.ObjectStorage, c.Search, c.OIDC} {
+		if ref == nil {
+			_, _ = h.Write([]byte{0})
+			continue
+		}
+		secret := &corev1.Secret{}
+		if err := r.Get(ctx, client.ObjectKey{Namespace: d.Namespace, Name: ref.Name}, secret); err != nil {
+			return "", fmt.Errorf("read connection Secret %s: %w", ref.Name, err)
+		}
+		_, _ = fmt.Fprintf(h, "%s\x00", ref.Name)
+		for _, k := range slices.Sorted(maps.Keys(secret.Data)) {
+			_, _ = fmt.Fprintf(h, "%s\x00%d\x00", k, len(secret.Data[k]))
+			_, _ = h.Write(secret.Data[k])
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))[:16], nil
 }
 
 // ensureCAConfigMap copies the CAs of the database Secrets into the ConfigMap that the

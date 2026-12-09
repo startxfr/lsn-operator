@@ -342,3 +342,28 @@ func TestCAConfigMap(t *testing.T) {
 		t.Errorf("got %+v", cm)
 	}
 }
+
+// TestConnectionsHashAnnotation checks that the components that read the connection
+// Secrets carry their hash as a pod annotation, so that a changed Secret rolls them.
+func TestConnectionsHashAnnotation(t *testing.T) {
+	p := testParams(false)
+	v, err := Values(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []string{"backend", "yhub"} {
+		if _, ok := v[c].(map[string]any)["podAnnotations"]; ok {
+			t.Errorf("%s: no hash, no annotation", c)
+		}
+	}
+	p.ConnectionsHash = "0123abcd"
+	if v, err = Values(p); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []string{"backend", "yhub"} {
+		ann, _ := v[c].(map[string]any)["podAnnotations"].(map[string]any)
+		if ann[AnnotationConnectionsHash] != "0123abcd" {
+			t.Errorf("%s: podAnnotations %v", c, ann)
+		}
+	}
+}

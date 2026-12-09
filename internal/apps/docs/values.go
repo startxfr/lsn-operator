@@ -114,7 +114,14 @@ type Params struct {
 	// that yhub uses (collaborationDatabase, or database).
 	DatabaseTLS      DatabaseTLS
 	CollaborationTLS DatabaseTLS
+	// ConnectionsHash is a hash of the data of the connection Secrets. The components
+	// that read them at start carry it as a pod annotation, so that a changed Secret,
+	// such as a new client secret, rolls their pods.
+	ConnectionsHash string
 }
+
+// AnnotationConnectionsHash is the pod annotation with Params.ConnectionsHash.
+const AnnotationConnectionsHash = "lasuite.startx.fr/connections-hash"
 
 // MissingConnections lists the connections that Docs needs and that the spec leaves out.
 func MissingConnections(c lasuitev1alpha1.AppConnections) []string {
@@ -224,6 +231,11 @@ func Values(p Params) (map[string]any, error) {
 	// (backend, Celery workers and Jobs share these values), and yhub reads the sslmode
 	// in its URL and trusts NODE_EXTRA_CA_CERTS.
 	backend := map[string]any{envVars: backendEnv}
+	if p.ConnectionsHash != "" {
+		// The backend (with its Celery workers and Jobs) and yhub read the connection
+		// Secrets as environment variables.
+		backend["podAnnotations"] = map[string]any{AnnotationConnectionsHash: p.ConnectionsHash}
+	}
 	if m := p.DatabaseTLS.Mode; m != "" {
 		backendEnv["PGSSLMODE"] = m
 	}
@@ -232,6 +244,9 @@ func Values(p Params) (map[string]any, error) {
 		mountCA(backend, CAConfigMapName(p.Name), KeyDatabaseCA)
 	}
 	yhub := map[string]any{envVars: yhubEnv}
+	if p.ConnectionsHash != "" {
+		yhub["podAnnotations"] = map[string]any{AnnotationConnectionsHash: p.ConnectionsHash}
+	}
 	if m := p.CollaborationTLS.Mode; m != "" {
 		yhubEnv["POSTGRES"] = yhubEnv["POSTGRES"].(string) + "?sslmode=" + m
 	}

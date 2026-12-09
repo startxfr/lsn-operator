@@ -237,6 +237,52 @@ var _ = Describe("Docs controller", func() {
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
 	})
 
+	It("rolls the pods that read the connection Secrets when one of them changes", func() {
+		d := newDocs("ctl-roll")
+		secret("ctl-roll-db", map[string]string{"host": "pg", "port": "5432", "dbname": "docs", "username": "docs", "password": "x"})
+		secret("ctl-roll-cache", map[string]string{"url": "redis://valkey:6379/0"})
+		secret("ctl-roll-s3", map[string]string{"endpoint": "http://minio.minio.svc.cluster.local:9000", "bucket": "docs"})
+		secret("ctl-roll-oidc", map[string]string{"issuer": "https://sso.example.com/realms/acme", "clientId": "docs", "clientSecret": "first"})
+		Expect(k8sClient.Create(ctx, d)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, d))).To(Succeed()) })
+		annotations := func() map[string]string {
+			GinkgoHelper()
+			out := map[string]string{}
+			for _, name := range []string{"ctl-roll-backend", "ctl-roll-yhub"} {
+				dep := &appsv1.Deployment{}
+				Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: name}, dep)).To(Succeed(), name)
+				out[name] = dep.Spec.Template.Annotations[docs.AnnotationConnectionsHash]
+				Expect(out[name]).NotTo(BeEmpty(), name)
+			}
+			return out
+		}
+		// The Deployments come after the Jobs of the pre phase.
+		completePhases := func() {
+			for range 3 {
+				jobs := &batchv1.JobList{}
+				appObjects(jobs, d)
+				for i := range jobs.Items {
+					completeJob(ctx, &jobs.Items[i])
+				}
+				reconcileDocs(d)
+			}
+		}
+		completePhases()
+		before := annotations()
+
+		oidc := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "ctl-roll-oidc"}, oidc)).To(Succeed())
+		oidc.Data["clientSecret"] = []byte("second")
+		Expect(k8sClient.Update(ctx, oidc)).To(Succeed())
+		// The backend Jobs carry the annotation too: the migration runs again before the
+		// Deployments roll.
+		completePhases()
+		after := annotations()
+		for name, hash := range after {
+			Expect(hash).NotTo(Equal(before[name]), "%s: a new client secret rolls the pods", name)
+		}
+	})
+
 	It("is Degraded while a connection Secret is missing", func() {
 		d := newDocs("ctl-docs-nodb")
 		Expect(k8sClient.Create(ctx, d)).To(Succeed())

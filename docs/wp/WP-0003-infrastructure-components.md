@@ -270,8 +270,9 @@ Tasks of the WP:
       within 15 s of the uninstall (1.4 s on kind) and the recovery.
 - [ ] Before `v1.0`: follow a rotation of the CloudNativePG CA. The operator copies the
       `ca.crt` of `<suite>-postgresql-ca` into the database connection Secrets and the
-      Docs ConfigMap `<docs>-database-ca`, but only on a later reconcile, and nothing
-      restarts the pods that read it at start. Re-read the CA Secret on its changes,
+      Docs ConfigMap `<docs>-database-ca`, but only on a later reconcile. Since the Docs
+      pods roll on a change of their connection Secrets (connections hash), what remains
+      is to refresh the copies when the CA Secret changes. Re-read the CA Secret on its changes,
       update the copies, and roll the app when `ca.crt` changes (a hash in a pod-template
       annotation). Same gap for the Keycloak truststore (WP-0004 T7; review of df81157,
       lsn-main 2026-12-09).

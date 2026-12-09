@@ -207,8 +207,10 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
       criterion); owned fields are realigned and the Secrets read back when the Suite
       changes or a Secret is missing. A client without the ownership tag is never adopted
       (`RealmConflict`); the built-in clients and the users are never touched. The pods
-      read the secret at start: they follow a new secret when the app is rendered again
-      (the operator deploys the apps from `v0.7`).
+      read the secret at start: for Docs, which the operator deploys, a hash of the
+      connection Secrets is a pod annotation, so a new secret rolls the backend and yhub
+      (review of 99dd7a5); Drive and Messages, installed by hand until `v0.7`, are rolled
+      by hand at the gate.
   - [ ] Delete the client and its Secret when an app is disabled; today they stay until
     the realm goes.
 - [ ] T11: the other database and Keycloak modes, as three pull requests to `devel`; they may
