@@ -143,6 +143,20 @@ func MissingConnections(c lasuitev1alpha1.AppConnections) []string {
 	return missing
 }
 
+// SessionEngine is the Django session engine of Docs: sessions in the database, behind the
+// cache, so that the back-channel logout of OpenID Connect can find and end them
+// (ADR-0022 of lsn-startx-context).
+const SessionEngine = "django.contrib.sessions.backends.cached_db"
+
+// Defaults returns the values that the operator sets for Docs as defaults, below the
+// values of the suite release and the user values: the silent login, which signs a user in
+// without a click when the realm already has their session, and the session engine of the
+// back-channel logout. The Docs chart reads them from oidc.silentLogin and
+// oidc.sessionEngine.
+func Defaults() map[string]any {
+	return map[string]any{"oidc": map[string]any{"silentLogin": true, "sessionEngine": SessionEngine}}
+}
+
 // Values returns the operator-owned values of the Docs chart.
 //
 // Passwords and keys reach the containers as secretKeyRef to the connection Secrets and

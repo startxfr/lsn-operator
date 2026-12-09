@@ -105,3 +105,33 @@ func TestRenderPhasesAndChecks(t *testing.T) {
 		t.Errorf("Refused = %v", refused)
 	}
 }
+
+func TestRenderOperatorDefaults(t *testing.T) {
+	c := testChart(map[string]string{
+		"cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: cm}\ndata:\n" +
+			"  silent: '{{ .Values.oidc.silentLogin }}'\n  engine: '{{ .Values.oidc.sessionEngine }}'\n" +
+			"  issuer: '{{ .Values.oidc.issuer }}'\n",
+	})
+	defaults := map[string]any{"oidc": map[string]any{"silentLogin": true, "sessionEngine": "db", "issuer": "default"}}
+	render := func(app release.App, user map[string]any) map[string]any {
+		t.Helper()
+		res, err := Render(context.Background(), Input{Chart: c, App: app, Name: "docs", Namespace: "acme", AppLabel: appLabel,
+			UserValues: user, OperatorDefaults: defaults,
+			OperatorValues: map[string]any{"oidc": map[string]any{"issuer": "operator"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.Objects[0].Object["data"].(map[string]any)
+	}
+	if got := render(release.App{}, nil); got["silent"] != "true" || got["engine"] != "db" || got["issuer"] != "operator" {
+		t.Errorf("defaults: %v", got)
+	}
+	rel := release.App{Values: map[string]any{"oidc": map[string]any{"sessionEngine": "release"}}}
+	if got := render(rel, map[string]any{"oidc": map[string]any{"silentLogin": false}}); got["silent"] != "false" ||
+		got["engine"] != "release" || got["issuer"] != "operator" {
+		t.Errorf("the release and the user win over the defaults, not over the operator values: %v", got)
+	}
+	if defaults["oidc"].(map[string]any)["sessionEngine"] != "db" {
+		t.Error("the defaults were modified")
+	}
+}

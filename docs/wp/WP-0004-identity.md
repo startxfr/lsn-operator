@@ -436,6 +436,11 @@ OpenSearch and the prerequisite checks of WP-0003 with the Ingress TLS of T6, th
   `SESSION_ENGINE=django.contrib.sessions.backends.cached_db`, through the Docs chart
   values (lsn-assist's C1), which the user may override; check that the chart has the
   `clearsessions` CronJob (C4). Coordinated through lsn-main.
+  Code ready (not ticked until the pin): a layer of operator defaults below the suite
+  release and the user values (`render.Input.OperatorDefaults`), and `docs.Defaults()` with
+  `oidc.silentLogin: true` and `oidc.sessionEngine: …cached_db`, the C1 value names. They
+  take effect with the suite release `2027.1.0-alpha.3` (WP-0003), which pins the Docs chart
+  with C1 and C4; its release notes say that the first upgrade signs Docs users out once.
 - [ ] O5, e2e on kind with the community Keycloak: a sign-in to Docs, then a silent login
   on a second client of the realm; a back-channel logout that removes the Docs session
   row; an `extraClients` entry created, deleted in Keycloak, then created again.

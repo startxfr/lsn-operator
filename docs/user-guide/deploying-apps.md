@@ -100,6 +100,12 @@ release and chart are in use. The `Progressing` state lasts until the Jobs end.
 yours; the resource then reports `Supported=False`, reason `ValuesConflict`, and the
 message lists the keys it ignored. Typical use: replicas and resources.
 
+The operator also sets defaults that your values and the suite release override. For Docs,
+from the suite release that pins a Docs chart with these values: `oidc.silentLogin: true`
+(a user signed in to another app of the Suite gets in without a click) and
+`oidc.sessionEngine: django.contrib.sessions.backends.cached_db` (database sessions, which
+the global logout needs). Set `oidc: {silentLogin: false}` to turn the silent login off.
+
 ```yaml
 spec:
   values:

@@ -95,6 +95,9 @@ type Input struct {
 	UserValues map[string]any
 	// OperatorValues are the values the operator owns: connections, hostnames, platform.
 	OperatorValues map[string]any
+	// OperatorDefaults are values the operator sets as defaults, such as the session
+	// engine of an app: the values of the suite release and the user values win over them.
+	OperatorDefaults map[string]any
 	// Placements are the effective placements of the components, already inherited from
 	// the SuitePlatform, the Suite and the app (ADR-0010).
 	Placements map[string]lasuitev1alpha1.Placement
@@ -150,7 +153,12 @@ func Render(ctx context.Context, in Input) (*Result, error) {
 		operator = map[string]any{}
 	}
 	mergeInto(operator, placement)
-	values, conflicts := MergeValues(in.App.Values, in.UserValues, operator, atomic...)
+	base := deepCopy(in.OperatorDefaults)
+	if base == nil {
+		base = map[string]any{}
+	}
+	mergeInto(base, deepCopy(in.App.Values))
+	values, conflicts := MergeValues(base, in.UserValues, operator, atomic...)
 
 	top, err := util.ToRenderValues(in.Chart, values, common.ReleaseOptions{
 		Name: in.Name, Namespace: in.Namespace, Revision: 1, IsInstall: true,

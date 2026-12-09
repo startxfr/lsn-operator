@@ -206,7 +206,8 @@ func (r *DocsReconciler) run(ctx context.Context, d *lasuitev1alpha1.Docs) step 
 	appLabel := apply.AppLabelValue(docsKind, d.Namespace, d.Name)
 	res, err := render.Render(ctx, render.Input{
 		Chart: ch, App: app, Name: d.Name, Namespace: d.Namespace, AppLabel: appLabel,
-		UserValues: user, OperatorValues: operator, Placements: placements(app, d.Spec.AppSettings),
+		UserValues: user, OperatorValues: operator, OperatorDefaults: docs.Defaults(),
+		Placements:   placements(app, d.Spec.AppSettings),
 		Capabilities: caps,
 	})
 	if err != nil {
