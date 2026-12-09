@@ -56,9 +56,12 @@ again by the operator). The T numbers are those of the `v0.5` plan, shared with
 lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
 [WP-0007](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0007-identity-keycloak-realm.md)):
 
-- [ ] T5: Choose the Admin API client (a small internal package, or a maintained library),
-      pinned to the RHBK version tested.
-      Decision in ADR-0016, reviewed before any code depends on it.
+- [x] T5, decision: the Admin API client is gocloak (`v15.0.0` while the operator builds
+      with Go 1.26), behind an internal interface in `internal/keycloak`
+      ([ADR-0016](../adr/ADR-0016-keycloak-admin-api-client.md), user decision of
+      2026-12-09).
+- [ ] T5, code: the dependency, and `internal/keycloak` with the token source, the
+      `caSecretRef` trust, the typed errors and the calls of T8 first.
 - [ ] T6: Managed Keycloak: `Keycloak` resource, hostname, `instances`, placement, `caSecretRef`
       trust for an external database.
   - RHBK is installed per namespace (below): before it creates a `Keycloak` in a

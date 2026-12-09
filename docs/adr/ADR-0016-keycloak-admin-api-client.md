@@ -1,8 +1,8 @@
 # ADR-0016: Keycloak Admin API client
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-09
-- Deciders: STARTX La Suite numérique team
+- Deciders: STARTX La Suite numérique team (user decision of 2026-12-09)
 - Related: [ADR-0007](ADR-0007-identity-keycloak-admin-api.md),
   [ADR-0014](ADR-0014-keycloak-database-modes-and-external-levels.md),
   [WP-0004](../wp/WP-0004-identity.md) (T5)
@@ -24,40 +24,42 @@ client does the operator use?
 ## Considered options
 
 1. **gocloak** (`github.com/Nerzal/gocloak`, Apache-2.0, maintained, about 330 methods,
-   tested against Keycloak 26.8). It covers every call above. `v15.0.0` needs Go 1.26, the
-   version of this project; `v15.1.0` (2026-11-21) already needs Go 1.27. It brings
-   `go-resty/resty/v2`, `golang-jwt/jwt/v5` and OpenTelemetry tracing as direct
-   dependencies.
-2. **A small internal package** `internal/keycloak` over `net/http` and `encoding/json`:
-   only the calls above, typed with the fields the operator manages, the token from
-   `golang.org/x/oauth2/clientcredentials` (already in the module graph), errors typed by
-   status code.
+   tested against Keycloak 26.8). It covers every call above, the user profile, the flows
+   and the client secrets included. `v15.0.0` needs Go 1.26, the version of this project;
+   `v15.1.0` (2026-11-21) needs Go 1.27.
+2. **A small internal package** over `net/http` and `encoding/json`: only the calls above,
+   typed with the fields the operator manages, errors typed by status code. No new
+   dependency, but about 800 lines to write and keep up with Keycloak.
 3. **A client generated** from the OpenAPI document that Keycloak publishes for the Admin
    API (for example with `oapi-codegen`): complete, but several thousand generated lines,
    and the document has gaps and loose types for representations with free-form maps.
 
 ## Decision
 
-Proposed: option 2, a small internal package, because:
+Chosen option 1, gocloak (user decision of 2026-12-09, against the internal package first
+proposed): it already covers every call the operator needs and is maintained, so the
+operator does not write and maintain its own Admin API client.
 
-- the operator uses a stable subset of about 30 calls, and the reconcilers need their
-  own types anyway: they compare only the fields that the operator declares (ADR-0007)
-  and check the ownership tag on every object;
-- no new third-party dependency in an operator that holds cluster-wide RBAC and the
-  Keycloak admin credentials, and no tie between the operator's Go version and a
-  library's minimum (gocloak raised it one minor release after `v15.0.0`);
-- TLS with the CA of `caSecretRef`, timeouts and the mapping of 401, 403, 404 and 409 to
-  conditions are written once, in one place, without going through resty's hooks.
+gocloak stays behind a small internal interface in `internal/keycloak`:
 
-Option 1 stays the fallback if the subset grows well beyond the list above (for example
-for People in wave 2): its types can then replace the internal ones call by call.
+- the reconcilers depend on that interface only, compare only the fields the operator
+  declares, check the ownership tag on every object, and use fakes in their unit tests;
+- the wrapper is the single place for the token source (password grant for the
+  bootstrap, client credentials afterwards), the TLS trust of `caSecretRef`, the timeouts,
+  and the mapping of 401, 403, 404 and 409 to typed errors for the conditions.
 
 ## Consequences
 
-- Good: a small, readable client; unit tests with `httptest` replaying recorded Keycloak
-  answers; the same code tested on kind (community operator) and on the SNO (RHBK).
-- Bad: about 800 lines to write and keep up with Keycloak changes ourselves; each new
-  call needs its representation typed by hand.
-- Follow-up: WP-0004 T5 creates `internal/keycloak` with the token source and the calls of
-  T8 (bootstrap) first; T9 and T10 add theirs. The versions tested are recorded in
-  [compatibility](../compatibility.md).
+- Good: no Admin API client to write; new calls (People in wave 2, ProConnect in `v0.6`)
+  are mostly there already; the interface keeps gocloak's types out of the reconcilers.
+- Bad: new direct dependencies in an operator that holds cluster-wide RBAC and the
+  Keycloak admin credentials: `github.com/Nerzal/gocloak/v15`, `github.com/go-resty/resty/v2`
+  and `github.com/golang-jwt/jwt/v5`; OpenTelemetry (`go.opentelemetry.io/otel`, already
+  an indirect dependency through Kubernetes) moves from `v1.45.0` to `v1.47.0`.
+  govulncheck on the module with gocloak `v15.0.0` (2026-12-09) finds nothing new, and
+  two fewer findings, those of `otel` and `otel/trace` fixed in `v1.47.0`.
+- Bad: the gocloak version is tied to the Go version: the operator pins `v15.0.0` while it
+  builds with Go 1.26, and moves to `v15.1` or later together with Go 1.27.
+- Follow-up: WP-0004 T5 adds the dependency and `internal/keycloak` with the token source
+  and the calls of T8 (bootstrap) first; T9 and T10 add theirs. The Keycloak versions
+  tested are recorded in [compatibility](../compatibility.md).
