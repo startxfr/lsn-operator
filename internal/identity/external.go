@@ -7,9 +7,8 @@ SPDX-License-Identifier: MIT
 package identity
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"fmt"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	"github.com/startxfr/lsn-operator/internal/infra"
@@ -59,10 +58,26 @@ func ExternalConnection(sp *lasuitev1alpha1.SuitePlatform) DBConnection {
 	return c
 }
 
-// DatabaseHash hashes what a Keycloak connection depends on.
-func DatabaseHash(url, username, password string, ca []byte) string {
-	h := sha256.New()
-	_, _ = fmt.Fprintf(h, "%s\x00%s\x00%d\x00%s\x00", url, username, len(password), password)
-	_, _ = h.Write(ca)
-	return hex.EncodeToString(h.Sum(nil))[:16]
+// DatabaseHash is a keyed hash of what a Keycloak connection depends on. The key, in
+// HashKeySecretName, keeps a weak password from being guessed offline from the hash that
+// the Keycloak resource publishes.
+func DatabaseHash(key []byte, url, username, password string, ca []byte) string {
+	return infra.KeyedHash(key, []byte(url), []byte(username), []byte(password), ca)
 }
+
+// HashKeySecretName is the Secret, in the platform namespace, with the key of the
+// database hash of Keycloak, generated once.
+func HashKeySecretName(platform string) string { return KeycloakName(platform) + "-hash-key" }
+
+// HashKeySecret is the Secret with the key of the database hash.
+func HashKeySecret(sp *lasuitev1alpha1.SuitePlatform, key []byte) *corev1.Secret {
+	return &corev1.Secret{
+		TypeMeta:   secretType,
+		ObjectMeta: metav1.ObjectMeta{Namespace: sp.Spec.Namespace, Name: HashKeySecretName(sp.Name), Labels: Labels(sp.Name)},
+		Type:       corev1.SecretTypeOpaque,
+		Data:       map[string][]byte{HashKeyKey: key},
+	}
+}
+
+// HashKeyKey is the key of HashKeySecret.
+const HashKeyKey = "key"

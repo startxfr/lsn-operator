@@ -17,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/infra"
 )
 
 func TestDatabaseCluster(t *testing.T) {
@@ -84,5 +85,16 @@ func TestManagedDatabase(t *testing.T) {
 		if got := ManagedDatabase(lasuitev1alpha1.KeycloakSpec{Database: c.db}); got != c.want {
 			t.Errorf("%+v: %v", c.db, got)
 		}
+	}
+}
+
+func TestDatabaseHashIsKeyed(t *testing.T) {
+	key, other := infra.NewHashKey(), infra.NewHashKey()
+	a := DatabaseHash(key, "jdbc:postgresql://pg:5432/keycloak", "keycloak", "weak", nil)
+	if a != DatabaseHash(key, "jdbc:postgresql://pg:5432/keycloak", "keycloak", "weak", nil) {
+		t.Error("the same inputs and key give the same hash")
+	}
+	if a == DatabaseHash(other, "jdbc:postgresql://pg:5432/keycloak", "keycloak", "weak", nil) {
+		t.Error("another key gives another hash")
 	}
 }

@@ -62,10 +62,12 @@ func CAConfigMapName(docsName string) string {
 
 // Keys of the Secret that the operator generates once for each Docs resource.
 const (
-	KeyDjangoSecretKey   = "django-secret-key"
-	KeyServerToServer    = "server-to-server-token"
-	KeyYProviderAPIKey   = "y-provider-api-key"
-	generatedSecretSufix = "-generated"
+	KeyDjangoSecretKey = "django-secret-key"
+	KeyServerToServer  = "server-to-server-token"
+	KeyYProviderAPIKey = "y-provider-api-key"
+	// KeyConnectionsHashKey is the key of the connections hash: only the operator reads it.
+	KeyConnectionsHashKey = "connections-hash-key"
+	generatedSecretSufix  = "-generated"
 
 	envVars = "envVars"
 	enabled = "enabled"

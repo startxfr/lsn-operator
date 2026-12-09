@@ -230,6 +230,7 @@ func main() {
 	}
 	if err := (&controller.DocsReconciler{
 		Client:    mgr.GetClient(),
+		APIReader: mgr.GetAPIReader(),
 		Scheme:    mgr.GetScheme(),
 		Discovery: cachedDiscovery,
 		Detector:  platform.DiscoveryDetector{Discovery: discoveryClient},

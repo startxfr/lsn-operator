@@ -103,10 +103,15 @@ var _ = Describe("Keycloak database on an external PostgreSQL", func() {
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: "ext-pg-keycloak-db-trust"}, trust)).To(Succeed())
 		Expect(trust.Data).To(Equal(map[string][]byte{"ca.crt": []byte("customer CA")}))
 		hash := kc.GetAnnotations()["lasuite.startx.fr/database-hash"]
+		hashKey := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: "ext-pg-keycloak-hash-key"}, hashKey)).To(Succeed())
+		Expect(hashKey.Data["key"]).To(HaveLen(32))
+		Expect(hashKey.OwnerReferences).To(HaveLen(1))
 
-		By("not testing again while nothing changes")
+		By("not testing again while nothing changes: the keyed hash is stable")
 		identityReady(lasuitev1alpha1.ReasonComponentNotReady)
 		Expect(targets).To(HaveLen(2))
+		Expect(keycloak().GetAnnotations()["lasuite.startx.fr/database-hash"]).To(Equal(hash))
 
 		By("keeping Keycloak as it is when new credentials fail, and restarting it when they work")
 		creds.Data["password"] = []byte("second")

@@ -32,7 +32,8 @@ certificate: the operator copies it into the ConfigMap `<app>-database-ca`, whic
 pods mount. When one of these Secrets changes, the app is rendered again, and the pods
 that read them at start roll: a hash of their data is a pod annotation of these
 components (`lasuite.startx.fr/connections-hash`; in Docs, the backend with its workers
-and Jobs, and yhub). The backend Jobs run again before the pods roll.
+and Jobs, and yhub). The hash is keyed with a secret key that only the operator reads
+(in the generated Secret of the app), so it tells nothing about the credentials. The backend Jobs run again before the pods roll.
 
 ## Example
 

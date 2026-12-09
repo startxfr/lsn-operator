@@ -100,8 +100,31 @@ func (r *SuitePlatformReconciler) withHash(ctx context.Context, sp *lasuitev1alp
 		}
 		ca = trust.Data[infra.KeyCACert]
 	}
-	db.Hash = identity.DatabaseHash(db.URL, string(creds.Data["username"]), string(creds.Data["password"]), ca)
+	key, err := r.hashKey(ctx, sp)
+	if err != nil {
+		return db, "", err
+	}
+	db.Hash = identity.DatabaseHash(key, db.URL, string(creds.Data["username"]), string(creds.Data["password"]), ca)
 	return db, "", nil
+}
+
+// hashKey returns the key of the database hash of the platform, generated once in a
+// Secret of the platform namespace owned by the SuitePlatform, read without cache so that
+// the hash, and Keycloak, stay as they are across reconciles and restarts.
+func (r *SuitePlatformReconciler) hashKey(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) ([]byte, error) {
+	s := &corev1.Secret{}
+	err := r.reader().Get(ctx, client.ObjectKey{Namespace: sp.Spec.Namespace, Name: identity.HashKeySecretName(sp.Name)}, s)
+	switch {
+	case err == nil && len(s.Data[identity.HashKeyKey]) > 0:
+		return s.Data[identity.HashKeyKey], nil
+	case err != nil && !apierrors.IsNotFound(err):
+		return nil, err
+	}
+	key := infra.NewHashKey()
+	if err := r.applyOwned(ctx, sp, toUnstructured(identity.HashKeySecret(sp, key))); err != nil {
+		return nil, fmt.Errorf("apply the hash key of the Keycloak database: %w", err)
+	}
+	return key, nil
 }
 
 // copyCA copies only the ca.crt of a CloudNativePG CA Secret into the operator's trust

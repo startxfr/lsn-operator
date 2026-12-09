@@ -269,6 +269,8 @@ var _ = Describe("Docs controller", func() {
 		}
 		completePhases()
 		before := annotations()
+		reconcileDocs(d)
+		Expect(annotations()).To(Equal(before), "the hash does not change while the Secrets do not")
 
 		oidc := &corev1.Secret{}
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "ctl-roll-oidc"}, oidc)).To(Succeed())
@@ -281,6 +283,29 @@ var _ = Describe("Docs controller", func() {
 		for name, hash := range after {
 			Expect(hash).NotTo(Equal(before[name]), "%s: a new client secret rolls the pods", name)
 		}
+	})
+
+	It("adds the key of the connections hash to the generated Secret of an older operator", func() {
+		d := newDocs("ctl-gen")
+		secret("ctl-gen-db", map[string]string{"host": "pg", "port": "5432", "dbname": "docs", "username": "docs", "password": "x"})
+		secret("ctl-gen-cache", map[string]string{"url": "redis://valkey:6379/0"})
+		secret("ctl-gen-s3", map[string]string{"endpoint": "http://minio.minio.svc.cluster.local:9000", "bucket": "docs"})
+		secret("ctl-gen-oidc", map[string]string{"issuer": "https://sso.example.com/realms/acme", "clientId": "docs", "clientSecret": "x"})
+		old := map[string]string{docs.KeyDjangoSecretKey: "django", docs.KeyServerToServer: "s2s", docs.KeyYProviderAPIKey: "yp"}
+		secret("ctl-gen-generated", old)
+		Expect(k8sClient.Create(ctx, d)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, d))).To(Succeed()) })
+		reconcileDocs(d)
+		gen := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "ctl-gen-generated"}, gen)).To(Succeed())
+		Expect(gen.Data[docs.KeyConnectionsHashKey]).To(HaveLen(64))
+		for k, v := range old {
+			Expect(string(gen.Data[k])).To(Equal(v), "%s is never rotated", k)
+		}
+		key := string(gen.Data[docs.KeyConnectionsHashKey])
+		reconcileDocs(d)
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "ctl-gen-generated"}, gen)).To(Succeed())
+		Expect(string(gen.Data[docs.KeyConnectionsHashKey])).To(Equal(key), "generated once")
 	})
 
 	It("is Degraded while a connection Secret is missing", func() {

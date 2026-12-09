@@ -9,9 +9,7 @@ package controller
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -46,6 +44,7 @@ import (
 	"github.com/startxfr/lsn-operator/internal/apply"
 	"github.com/startxfr/lsn-operator/internal/apps/docs"
 	"github.com/startxfr/lsn-operator/internal/chart"
+	"github.com/startxfr/lsn-operator/internal/infra"
 	"github.com/startxfr/lsn-operator/internal/platform"
 	"github.com/startxfr/lsn-operator/internal/release"
 	"github.com/startxfr/lsn-operator/internal/render"
@@ -70,6 +69,9 @@ type ReleaseFetcher func(ctx context.Context, src release.Source, version string
 // DocsReconciler deploys Docs from the chart of its suite release (ADR-0006, ADR-0013).
 type DocsReconciler struct {
 	client.Client
+	// APIReader reads the generated Secret without cache, so that no key is generated
+	// twice; the client when nil.
+	APIReader client.Reader
 	Scheme    *runtime.Scheme
 	Discovery discovery.DiscoveryInterface
 	Detector  platform.Detector
@@ -179,8 +181,12 @@ func (r *DocsReconciler) run(ctx context.Context, d *lasuitev1alpha1.Docs) step 
 		fmt.Sprintf("suite release %s (%s), chart %s %s", d.Spec.Version, resolved.Digest, ch.Name(), app.Chart.Version))
 	d.Status.ChartVersion = app.Chart.Version
 
-	// Operator-owned values.
-	params, s := r.params(ctx, d)
+	// Operator-owned values. The generated Secret holds the key of the connections hash.
+	generated, err := r.ensureGeneratedSecret(ctx, d)
+	if err != nil {
+		return step{stateDegraded, lasuitev1alpha1.ReasonApplyFailed, err.Error(), retryDelay}
+	}
+	params, s := r.params(ctx, d, generated[docs.KeyConnectionsHashKey])
 	if s != nil {
 		return *s
 	}
@@ -233,9 +239,6 @@ func (r *DocsReconciler) run(ctx context.Context, d *lasuitev1alpha1.Docs) step 
 	}
 
 	// Apply.
-	if err := r.ensureGeneratedSecret(ctx, d); err != nil {
-		return step{stateDegraded, lasuitev1alpha1.ReasonApplyFailed, err.Error(), retryDelay}
-	}
 	if err := r.ensureCAConfigMap(ctx, d, params); err != nil {
 		return step{stateDegraded, lasuitev1alpha1.ReasonApplyFailed, err.Error(), retryDelay}
 	}
@@ -274,7 +277,7 @@ func (r *DocsReconciler) release(ctx context.Context, src release.Source, versio
 
 // params reads what the Docs values need from the cluster: the platform and the
 // non-secret values of the connection Secrets.
-func (r *DocsReconciler) params(ctx context.Context, d *lasuitev1alpha1.Docs) (docs.Params, *step) {
+func (r *DocsReconciler) params(ctx context.Context, d *lasuitev1alpha1.Docs, hashKey []byte) (docs.Params, *step) {
 	p := docs.Params{Name: d.Name, Hostname: d.Spec.Hostname, Connections: d.Spec.Connections}
 	if missing := docs.MissingConnections(d.Spec.Connections); len(missing) > 0 {
 		return p, &step{stateDegraded, lasuitev1alpha1.ReasonConnectionMissing,
@@ -329,7 +332,7 @@ func (r *DocsReconciler) params(ctx context.Context, d *lasuitev1alpha1.Docs) (d
 		return p, s
 	}
 	p.DatabaseTLS.CA, p.CollaborationTLS.CA = []byte(dbCA), []byte(collabCA)
-	hash, err := r.connectionsHash(ctx, d)
+	hash, err := r.connectionsHash(ctx, d, hashKey)
 	if err != nil {
 		return p, &step{stateDegraded, lasuitev1alpha1.ReasonConnectionMissing, err.Error(), retryDelay}
 	}
@@ -337,28 +340,29 @@ func (r *DocsReconciler) params(ctx context.Context, d *lasuitev1alpha1.Docs) (d
 	return p, nil
 }
 
-// connectionsHash hashes the names and the data of the connection Secrets of a Docs
-// resource, in a fixed order: a changed value changes the hash.
-func (r *DocsReconciler) connectionsHash(ctx context.Context, d *lasuitev1alpha1.Docs) (string, error) {
+// connectionsHash is a keyed hash of the names and the data of the connection Secrets of
+// a Docs resource, in a fixed order: a changed value changes it. The key, in the
+// generated Secret, keeps a weak credential from being guessed offline from the hash that
+// the pod templates publish.
+func (r *DocsReconciler) connectionsHash(ctx context.Context, d *lasuitev1alpha1.Docs, key []byte) (string, error) {
 	c := d.Spec.Connections
-	h := sha256.New()
+	var parts [][]byte
 	for _, ref := range []*corev1.LocalObjectReference{c.Database, c.CollaborationDatabase, c.Cache,
 		c.DurableCache, c.ObjectStorage, c.Search, c.OIDC} {
 		if ref == nil {
-			_, _ = h.Write([]byte{0})
+			parts = append(parts, nil)
 			continue
 		}
 		secret := &corev1.Secret{}
 		if err := r.Get(ctx, client.ObjectKey{Namespace: d.Namespace, Name: ref.Name}, secret); err != nil {
 			return "", fmt.Errorf("read connection Secret %s: %w", ref.Name, err)
 		}
-		_, _ = fmt.Fprintf(h, "%s\x00", ref.Name)
+		parts = append(parts, []byte(ref.Name))
 		for _, k := range slices.Sorted(maps.Keys(secret.Data)) {
-			_, _ = fmt.Fprintf(h, "%s\x00%d\x00", k, len(secret.Data[k]))
-			_, _ = h.Write(secret.Data[k])
+			parts = append(parts, []byte(k), secret.Data[k])
 		}
 	}
-	return hex.EncodeToString(h.Sum(nil))[:16], nil
+	return infra.KeyedHash(key, parts...), nil
 }
 
 // ensureCAConfigMap copies the CAs of the database Secrets into the ConfigMap that the
@@ -382,30 +386,48 @@ func (r *DocsReconciler) ensureCAConfigMap(ctx context.Context, d *lasuitev1alph
 		client.FieldOwner(apply.FieldOwner), client.ForceOwnership)
 }
 
-// ensureGeneratedSecret creates the Secret of generated keys once. It is never rotated.
-func (r *DocsReconciler) ensureGeneratedSecret(ctx context.Context, d *lasuitev1alpha1.Docs) error {
+// ensureGeneratedSecret creates the Secret of generated keys once, and adds a key that a
+// newer operator needs to an existing Secret. A key is never rotated. It returns the
+// keys, read without cache so that none is generated twice.
+func (r *DocsReconciler) ensureGeneratedSecret(ctx context.Context, d *lasuitev1alpha1.Docs) (map[string][]byte, error) {
 	key := client.ObjectKey{Namespace: d.Namespace, Name: docs.GeneratedSecretName(d.Name)}
-	err := r.Get(ctx, key, &corev1.Secret{})
-	if !apierrors.IsNotFound(err) {
-		return err
+	reader := client.Reader(r.Client)
+	if r.APIReader != nil {
+		reader = r.APIReader
 	}
-	data := map[string][]byte{}
-	for _, k := range []string{docs.KeyDjangoSecretKey, docs.KeyServerToServer, docs.KeyYProviderAPIKey} {
+	secret := &corev1.Secret{}
+	err := reader.Get(ctx, key, secret)
+	if err != nil && !apierrors.IsNotFound(err) {
+		return nil, err
+	}
+	exists := err == nil
+	if secret.Data == nil {
+		secret.Data = map[string][]byte{}
+	}
+	added := false
+	for _, k := range []string{docs.KeyDjangoSecretKey, docs.KeyServerToServer, docs.KeyYProviderAPIKey, docs.KeyConnectionsHashKey} {
+		if len(secret.Data[k]) > 0 {
+			continue
+		}
 		b := make([]byte, 48)
 		if _, err := rand.Read(b); err != nil {
-			return err
+			return nil, err
 		}
-		data[k] = []byte(base64.RawURLEncoding.EncodeToString(b))
+		secret.Data[k] = []byte(base64.RawURLEncoding.EncodeToString(b))
+		added = true
 	}
-	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace, Labels: map[string]string{
-			lasuitev1alpha1.LabelManagedBy: lasuitev1alpha1.ManagedByValue}},
-		Data: data,
+	switch {
+	case exists && added:
+		return secret.Data, r.Update(ctx, secret)
+	case exists:
+		return secret.Data, nil
 	}
+	secret.ObjectMeta = metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace, Labels: map[string]string{
+		lasuitev1alpha1.LabelManagedBy: lasuitev1alpha1.ManagedByValue}}
 	if err := controllerutil.SetControllerReference(d, secret, r.Scheme); err != nil {
-		return err
+		return nil, err
 	}
-	return client.IgnoreAlreadyExists(r.Create(ctx, secret))
+	return secret.Data, r.Create(ctx, secret)
 }
 
 func (r *DocsReconciler) event(d *lasuitev1alpha1.Docs, eventType, reason, format string, args ...any) {
