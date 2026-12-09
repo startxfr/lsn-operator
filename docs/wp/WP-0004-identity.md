@@ -457,6 +457,15 @@ OpenSearch and the prerequisite checks of WP-0003 with the Ingress TLS of T6, th
   Done: suite release `2027.1.0-alpha.3` pins the Docs chart `6.1.1-startx.10`, which has
   both values (defaults true and `cached_db`) and the `clearsessions` CronJob (daily); the
   e2e, the samples and the guides use it.
+- [x] Flow order and realm drift (found by the O5 e2e, 2026-12-09): the steps of the
+  first broker login flow were created without priorities, so Keycloak listed siblings
+  in no stable order after a restart, and the next deep pass of a Suite reported
+  `RealmDrift`, made it Degraded and stopped its clients. Now each step gets its own
+  priority in the declared order (read and written through the executions API), a swap is
+  repaired silently with a log line, `RealmDrift` is kept for a step missing, added or
+  different, and it is reported as `IdentityReady=True` while the clients stay in sync,
+  since that flow only serves identity brokering and no realm content is needed to sign
+  in.
 - [x] O5, e2e on kind with the community Keycloak: a sign-in to Docs, then a silent login
   on a second client of the realm; a back-channel logout that removes the Docs session
   row; an `extraClients` entry created, deleted in Keycloak, then created again.

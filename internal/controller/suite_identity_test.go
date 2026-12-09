@@ -302,6 +302,67 @@ var _ = Describe("Suite realm", func() {
 		Expect(fake.ClientByClientID(realm, "by-hand")).NotTo(BeNil())
 	})
 
+	It("orders the steps of its flow by priority, and repairs a swap after a restart of Keycloak", func() {
+		key, fake, r := setup("rlm-order", true)
+		realm := "default-rlm-order"
+		reconcileSuite(r, key)
+		flow := identity.FirstBrokerLogin
+		declared := identity.Flatten(flow, identity.FirstBrokerLoginSteps())
+		inOrder := func() {
+			GinkgoHelper()
+			steps, err := fake.Executions(ctx, realm, flow)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(steps).To(HaveLen(len(declared)))
+			for i, d := range declared {
+				Expect(steps[i].Provider).To(Equal(d.Provider), "step %d", i+1)
+				Expect(steps[i].SubFlow).To(Equal(d.SubFlow), "step %d", i+1)
+				Expect(steps[i].Priority).To(BeNumerically(">", 0), "step %d has its own priority", i+1)
+			}
+		}
+		inOrder()
+
+		By("listing the steps of a flow of v0.5, all of priority 0, in another order, as after a restart")
+		steps, err := fake.Executions(ctx, realm, flow)
+		Expect(err).NotTo(HaveOccurred())
+		for _, e := range steps {
+			e.Priority = 0
+			Expect(fake.SetPriority(ctx, realm, flow, e)).To(Succeed())
+		}
+		fake.ReverseTies = true
+		swapped, _ := fake.Executions(ctx, realm, flow)
+		Expect(swapped[0].Provider).NotTo(Equal(declared[0].Provider), "the fake lists another order")
+
+		By("repairing the order at the next deep pass, without a drift")
+		s := &lasuitev1alpha1.Suite{}
+		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+		s.Spec.DeletionPolicy = lasuitev1alpha1.DeletionPolicyDelete
+		Expect(k8sClient.Update(ctx, s)).To(Succeed())
+		s, _ = reconcileSuite(r, key)
+		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionTrue,
+			lasuitev1alpha1.ReasonReconciled)
+		inOrder()
+	})
+
+	It("keeps its clients in sync while it reports a drift of its flow, and stays available", func() {
+		key, fake, r := setup("rlm-drift", true)
+		realm := "default-rlm-drift"
+		reconcileSuite(r, key)
+		Expect(fake.AddExecution(ctx, realm, "lsn handle existing account", "auth-otp-form")).To(Succeed())
+		fake.RemoveClient(realm, "drive")
+		s := &lasuitev1alpha1.Suite{}
+		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+		s.Spec.DeletionPolicy = lasuitev1alpha1.DeletionPolicyDelete
+		Expect(k8sClient.Update(ctx, s)).To(Succeed())
+		s, _ = reconcileSuite(r, key)
+		c := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionTrue,
+			lasuitev1alpha1.ReasonRealmDrift)
+		Expect(c.Message).To(ContainSubstring("the clients of realm default-rlm-drift are reconciled, but flow"))
+		Expect(c.Message).To(ContainSubstring("sub-flow lsn handle existing account"))
+		Expect(fake.ClientByClientID(realm, "drive")).NotTo(BeNil(), "a deleted client is created again despite the drift")
+		Expect(meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionDegraded)).To(
+			Or(BeNil(), HaveField("Status", metav1.ConditionFalse)))
+	})
+
 	It("never adopts a realm that it did not create", func() {
 		key, fake, r := setup("rlm-foreign", true)
 		fake.AddRealm("default-rlm-foreign", nil, nil)

@@ -301,3 +301,23 @@ func TestClientCalls(t *testing.T) {
 		t.Errorf("requests %v", rec.requests)
 	}
 }
+
+func TestStepPriority(t *testing.T) {
+	ctx := context.Background()
+	rec, a := startRecorder(t)
+	exec := "/admin/realms/acme/authentication/flows/lsn%20first%20broker%20login/executions"
+	rec.answers["GET "+exec] = `[{"id":"e1","providerId":"idp-review-profile","level":0,"index":0},` +
+		`{"id":"e3","providerId":"idp-create-user-if-unique","level":1,"index":0,"priority":20}]`
+	steps, err := a.Executions(ctx, "acme", "lsn first broker login")
+	if err != nil || len(steps) != 2 || steps[0].Priority != 0 || steps[1].Priority != 20 {
+		t.Fatalf("Executions: %+v, %v", steps, err)
+	}
+	err = a.SetPriority(ctx, "acme", "lsn first broker login", Execution{ID: "e3", Requirement: "ALTERNATIVE", Priority: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := rec.bodies["PUT "+exec]; !strings.Contains(b, `"priority":30`) || !strings.Contains(b, `"id":"e3"`) ||
+		!strings.Contains(b, `"requirement":"ALTERNATIVE"`) {
+		t.Errorf("priority body %q", b)
+	}
+}

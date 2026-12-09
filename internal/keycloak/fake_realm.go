@@ -11,7 +11,11 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"slices"
 )
+
+// illegalExecution is the message of Keycloak for an unknown step.
+const illegalExecution = "Illegal execution"
 
 // fakeFlows holds the authentication flows of a fake realm.
 type fakeFlows struct {
@@ -22,6 +26,7 @@ type fakeFlows struct {
 
 type fakeStep struct {
 	id, provider, subFlow, requirement, configID string
+	priority                                     int
 }
 
 func (f *Fake) flowsOf(r *fakeRealm) *fakeFlows {
@@ -178,9 +183,16 @@ func (f *Fake) Executions(_ context.Context, realm, flow string) ([]Execution, e
 	var out []Execution
 	var walk func(alias string, level int)
 	walk = func(alias string, level int) {
-		for i, s := range ff.steps[alias] {
+		// As Keycloak after a restart: the steps by priority, and ties in no stable order
+		// (reversed here when ReverseTies is set).
+		steps := slices.Clone(ff.steps[alias])
+		if f.ReverseTies {
+			slices.Reverse(steps)
+		}
+		slices.SortStableFunc(steps, func(a, b *fakeStep) int { return a.priority - b.priority })
+		for i, s := range steps {
 			out = append(out, Execution{ID: s.id, Provider: s.provider, SubFlow: s.subFlow,
-				Requirement: s.requirement, Level: level, Index: i, ConfigID: s.configID})
+				Requirement: s.requirement, Level: level, Index: i, Priority: s.priority, ConfigID: s.configID})
 			if s.subFlow != "" {
 				walk(s.subFlow, level+1)
 			}
@@ -248,9 +260,25 @@ func (f *Fake) SetRequirement(_ context.Context, realm, flow string, e Execution
 	}
 	s := f.step(f.flowsOf(r), e.ID)
 	if s == nil {
-		return &Error{Op: op, Status: http.StatusNotFound, Message: "Illegal execution"}
+		return &Error{Op: op, Status: http.StatusNotFound, Message: illegalExecution}
 	}
 	s.requirement = e.Requirement
+	return nil
+}
+
+func (f *Fake) SetPriority(_ context.Context, realm, flow string, e Execution) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	op := "set the priority of a step of flow " + flow + " in realm " + realm
+	r, err := f.realm(op, realm)
+	if err != nil {
+		return err
+	}
+	s := f.step(f.flowsOf(r), e.ID)
+	if s == nil {
+		return &Error{Op: op, Status: http.StatusNotFound, Message: illegalExecution}
+	}
+	s.priority = e.Priority
 	return nil
 }
 
@@ -292,7 +320,7 @@ func (f *Fake) CreateStepConfig(_ context.Context, realm, executionID string, a 
 	ff := f.flowsOf(r)
 	s := f.step(ff, executionID)
 	if s == nil {
-		return "", &Error{Op: op, Status: http.StatusNotFound, Message: "Illegal execution"}
+		return "", &Error{Op: op, Status: http.StatusNotFound, Message: illegalExecution}
 	}
 	a.ID = f.newID("config")
 	a.Config = maps.Clone(a.Config)

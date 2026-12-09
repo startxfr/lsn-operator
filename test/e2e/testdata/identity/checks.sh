@@ -51,6 +51,13 @@ client-absent)
   [ -z "$id" ] || fail "the client $CLIENT is still in the realm"
   echo "OK the client $CLIENT is not in the realm"
   ;;
+flow-order)
+  # The steps of the first broker login flow with their priorities, in the order that
+  # Keycloak lists them (no secret).
+  admin "$KC/admin/realms/$REALM/authentication/flows/lsn%20first%20broker%20login/executions" |
+    grep -oE '"(displayName|level|priority)":[^,}]*' | sed 's/^/STEP /'
+  echo "OK the steps of the flow are listed"
+  ;;
 delete-docs-client)
   id=$(admin "$KC/admin/realms/$REALM/clients?clientId=docs" | field id)
   [ -n "$id" ] || fail "no Docs client"

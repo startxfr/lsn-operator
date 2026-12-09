@@ -137,7 +137,8 @@ func (r *SuiteReconciler) reconcileIdentity(ctx context.Context, s *lasuitev1alp
 	owner := identity.Owner(s)
 	want := identity.DesiredRealm(name, owner)
 	prev := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady)
-	deep := prev == nil || prev.Status != metav1.ConditionTrue || prev.ObservedGeneration != s.Generation
+	deep := prev == nil || prev.Status != metav1.ConditionTrue || prev.ObservedGeneration != s.Generation ||
+		prev.Reason == lasuitev1alpha1.ReasonRealmDrift
 	got, err := admin.GetRealm(ctx, name)
 	switch {
 	case errors.Is(err, keycloak.ErrNotFound):
@@ -169,14 +170,17 @@ func (r *SuiteReconciler) reconcileIdentity(ctx context.Context, s *lasuitev1alp
 			}
 		}
 	}
+	// A drift of the content of the realm (the user profile, the first broker login flow)
+	// that the operator cannot repair is reported, but it neither stops the clients, through
+	// which the users sign in, nor makes the Suite unavailable: that flow only serves
+	// identity brokering.
+	drift := ""
 	if deep {
-		if why, err := syncRealmContent(ctx, admin, name); err != nil || why != "" {
-			if err != nil {
-				return r.realmProblem(s, "cannot reconcile the content of realm "+name, err)
-			}
-			setSuiteIdentity(s, metav1.ConditionFalse, lasuitev1alpha1.ReasonRealmDrift, why)
-			return identityRecheck, nil
+		why, err := syncRealmContent(ctx, admin, name)
+		if err != nil {
+			return r.realmProblem(s, "cannot reconcile the content of realm "+name, err)
 		}
+		drift = why
 	}
 	reason, why, err := r.syncClients(ctx, admin, s, sp, name, deep)
 	switch {
@@ -184,6 +188,11 @@ func (r *SuiteReconciler) reconcileIdentity(ctx context.Context, s *lasuitev1alp
 		return r.realmProblem(s, "cannot reconcile the clients of realm "+name, err)
 	case why != "":
 		setSuiteIdentity(s, metav1.ConditionFalse, reason, why)
+		return identityRecheck, nil
+	}
+	if drift != "" {
+		setSuiteIdentity(s, metav1.ConditionTrue, lasuitev1alpha1.ReasonRealmDrift,
+			"the clients of realm "+name+" are reconciled, but "+drift)
 		return identityRecheck, nil
 	}
 	setSuiteIdentity(s, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled,
@@ -540,6 +549,16 @@ func syncFlow(ctx context.Context, admin keycloak.Admin, realm, alias, descripti
 	if err != nil {
 		return "", err
 	}
+	changed, why, err := orderSteps(ctx, admin, realm, alias, steps, got)
+	if err != nil || why != "" {
+		return why, err
+	}
+	if changed {
+		logf.FromContext(ctx).Info("set the order of the steps of a flow", "realm", realm, "flow", alias)
+		if got, err = admin.Executions(ctx, realm, alias); err != nil {
+			return "", err
+		}
+	}
 	if len(got) != len(flat) {
 		return fmt.Sprintf("flow %q of realm %s has %d steps instead of %d: delete it in the console, "+
 			"the operator creates it again", alias, realm, len(got), len(flat)), nil
@@ -564,6 +583,80 @@ func syncFlow(ctx context.Context, admin keycloak.Admin, realm, alias, descripti
 		}
 	}
 	return "", nil
+}
+
+// stepNode is a step of a flow as Keycloak lists it, with its sub-steps.
+type stepNode struct {
+	e    keycloak.Execution
+	kids []*stepNode
+}
+
+// stepTree rebuilds the tree of the steps of a flow from the depth-first list of Keycloak.
+func stepTree(list []keycloak.Execution) []*stepNode {
+	var roots []*stepNode
+	var stack []*stepNode
+	for _, e := range list {
+		n := &stepNode{e: e}
+		for len(stack) > e.Level {
+			stack = stack[:len(stack)-1]
+		}
+		if len(stack) == 0 {
+			roots = append(roots, n)
+		} else {
+			parent := stack[len(stack)-1]
+			parent.kids = append(parent.kids, n)
+		}
+		stack = append(stack, n)
+	}
+	return roots
+}
+
+// stepKey names a step among its siblings: its authenticator, or its sub-flow.
+func stepKey(provider, subFlow string) string { return provider + "|" + subFlow }
+
+// orderSteps gives the siblings of each sub-flow of a flow increasing priorities in the
+// declared order. Keycloak lists the steps by priority and breaks ties in no stable
+// order, for instance after a restart, so steps created without a priority may come back
+// swapped: the priorities make the order stable, and repair a swap. It tells whether it
+// changed a priority, or why the steps do not match the declared ones (a step missing,
+// added or different), which a priority cannot fix.
+func orderSteps(ctx context.Context, admin keycloak.Admin, realm, alias string, steps []identity.Step,
+	list []keycloak.Execution) (bool, string, error) {
+	changed := false
+	var walk func(decl []identity.Step, nodes []*stepNode, where string) (string, error)
+	walk = func(decl []identity.Step, nodes []*stepNode, where string) (string, error) {
+		if len(decl) != len(nodes) {
+			return fmt.Sprintf("flow %q of realm %s has %d steps in %s instead of %d: delete it in the console, "+
+				"the operator creates it again", alias, realm, len(nodes), where, len(decl)), nil
+		}
+		byKey := make(map[string]*stepNode, len(nodes))
+		for _, n := range nodes {
+			byKey[stepKey(n.e.Provider, n.e.SubFlow)] = n
+		}
+		for i, d := range decl {
+			n, ok := byKey[stepKey(d.Provider, d.SubFlow)]
+			if !ok {
+				return fmt.Sprintf("flow %q of realm %s has no step %s%s in %s: delete it in the console, "+
+					"the operator creates it again", alias, realm, d.Provider, d.SubFlow, where), nil
+			}
+			if want := (i + 1) * 10; n.e.Priority != want {
+				e := n.e
+				e.Priority = want
+				if err := admin.SetPriority(ctx, realm, alias, e); err != nil {
+					return "", err
+				}
+				changed = true
+			}
+			if d.SubFlow != "" {
+				if why, err := walk(d.Steps, n.kids, "sub-flow "+d.SubFlow); err != nil || why != "" {
+					return why, err
+				}
+			}
+		}
+		return "", nil
+	}
+	why, err := walk(steps, stepTree(list), "the flow")
+	return changed, why, err
 }
 
 // syncStepConfig sets the authenticator configuration of a step and reads it back: a

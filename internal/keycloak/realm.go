@@ -60,6 +60,9 @@ type Execution struct {
 	Requirement string
 	Level       int
 	Index       int
+	// Priority orders the step among its siblings. Keycloak lists the steps by priority,
+	// and breaks ties in no stable order: the operator gives each step its own.
+	Priority int
 	// ConfigID is the authenticator configuration of the step, if any.
 	ConfigID string
 }
@@ -96,6 +99,9 @@ type RealmAdmin interface {
 	AddSubFlow(ctx context.Context, realm, flow, alias, description string) error
 	// SetRequirement sets the requirement of a step of flow, the top-level flow.
 	SetRequirement(ctx context.Context, realm, flow string, e Execution) error
+	// SetPriority sets the priority of the step e.ID of a flow, which orders it among its
+	// siblings; flow is the top-level flow.
+	SetPriority(ctx context.Context, realm, flow string, e Execution) error
 
 	AuthenticatorConfig(ctx context.Context, realm, id string) (*AuthenticatorConfig, error)
 	// CreateStepConfig creates the configuration of the step executionID.
@@ -219,26 +225,68 @@ func (c *client) CreateFlow(ctx context.Context, realm string, f Flow) error {
 	})
 }
 
+// executionsURL is the URL of the steps of a top-level flow. They are read and written as
+// raw JSON: the typed representations of gocloak have no priority.
+func (c *client) executionsURL(realm, flow string) string {
+	return c.base + "/admin/realms/" + url.PathEscape(realm) + "/authentication/flows/" + url.PathEscape(flow) + "/executions"
+}
+
+// execution is the representation of a step that Keycloak lists.
+type execution struct {
+	ID                   string `json:"id"`
+	Requirement          string `json:"requirement"`
+	Level                int    `json:"level"`
+	Index                int    `json:"index"`
+	Priority             int    `json:"priority"`
+	AuthenticationFlow   bool   `json:"authenticationFlow"`
+	DisplayName          string `json:"displayName"`
+	ProviderID           string `json:"providerId"`
+	AuthenticationConfig string `json:"authenticationConfig"`
+}
+
 func (c *client) Executions(ctx context.Context, realm, flow string) ([]Execution, error) {
 	var out []Execution
-	err := c.call(ctx, "list the steps of flow "+flow+" in realm "+realm, func(token string) error {
-		list, err := c.gc.GetAuthenticationExecutions(ctx, token, realm, flow)
+	op := "list the steps of flow " + flow + " in realm " + realm
+	err := c.call(ctx, op, func(token string) error {
+		var list []execution
+		resp, err := c.gc.RestyClient().R().SetContext(ctx).SetAuthToken(token).SetResult(&list).
+			Get(c.executionsURL(realm, flow))
 		if err != nil {
 			return err
 		}
+		if resp.IsError() {
+			return &Error{Op: op, Status: resp.StatusCode(), Message: resp.Status()}
+		}
 		for _, e := range list {
-			x := Execution{ID: gocloak.PString(e.ID), Requirement: gocloak.PString(e.Requirement),
-				Level: gocloak.PInt(e.Level), Index: gocloak.PInt(e.Index), ConfigID: gocloak.PString(e.AuthenticationConfig)}
-			if gocloak.PBool(e.AuthenticationFlow) {
-				x.SubFlow = gocloak.PString(e.DisplayName)
+			x := Execution{ID: e.ID, Requirement: e.Requirement, Level: e.Level, Index: e.Index, Priority: e.Priority,
+				ConfigID: e.AuthenticationConfig}
+			if e.AuthenticationFlow {
+				x.SubFlow = e.DisplayName
 			} else {
-				x.Provider = gocloak.PString(e.ProviderID)
+				x.Provider = e.ProviderID
 			}
 			out = append(out, x)
 		}
 		return nil
 	})
 	return out, err
+}
+
+func (c *client) SetPriority(ctx context.Context, realm, flow string, e Execution) error {
+	op := "set the priority of a step of flow " + flow + " in realm " + realm
+	return c.call(ctx, op, func(token string) error {
+		resp, err := c.gc.RestyClient().R().SetContext(ctx).SetAuthToken(token).
+			SetHeader("Content-Type", "application/json").
+			SetBody(map[string]any{"id": e.ID, "requirement": e.Requirement, "priority": e.Priority}).
+			Put(c.executionsURL(realm, flow))
+		if err != nil {
+			return err
+		}
+		if resp.IsError() {
+			return &Error{Op: op, Status: resp.StatusCode(), Message: resp.Status()}
+		}
+		return nil
+	})
 }
 
 func (c *client) AddExecution(ctx context.Context, realm, flow, provider string) error {

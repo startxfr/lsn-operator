@@ -322,6 +322,8 @@ spec:
 			WithTimeout(5 * time.Minute).WithPolling(interval).Should(Equal("True"))
 		Eventually(condition("IdentityReady", platform...)).WithTimeout(5 * time.Minute).WithPolling(interval).
 			Should(Equal("True/Reconciled"))
+		// After the restart, the steps keep the priorities that the operator gave them.
+		Expect(checks("flow-order")).To(ContainSubstring("OK the steps of the flow are listed"))
 	})
 
 	It("signs in once for two clients of the realm, and signs out of both through the back-channel", func() {
