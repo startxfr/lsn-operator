@@ -127,7 +127,7 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
     operator mounts the whole Secret. The other database modes answer
     `DatabaseUnavailable` until T11.
   - [ ] The S3 backup. Needs T4 (lsn-assist): the backup bucket and its credentials on the
-    SNO.
+    SNO. Not in `v0.5.0-rc.1` (lsn-main, 2026-12-09): it may come in `v0.5.0-rc.2`.
   - [ ] Before `v1.0`: follow a rotation of the database CA. CloudNativePG renews the CA of
     `<cluster>-ca`, but the trust Secret is only refreshed on a later reconcile and
     Keycloak reads its truststore at start only. Watch or re-read `<cluster>-ca`,
