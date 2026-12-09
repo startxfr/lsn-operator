@@ -20,6 +20,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/discovery/cached/memory"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -166,12 +167,10 @@ func TestProviderInstalledAndRemoved(t *testing.T) {
 		return strings.Contains(m,
 			"CloudNativePG is being removed (CustomResourceDefinition clusters.postgresql.cnpg.io is being deleted)")
 	})
-	// Once the Cluster is released, the CRD goes away.
-	if err := c.Get(ctx, client.ObjectKeyFromObject(cluster), cluster); err != nil {
-		t.Fatal(err)
-	}
-	cluster.SetFinalizers(nil)
-	if err := c.Update(ctx, cluster); err != nil {
+	// Once the Cluster is released, the CRD goes away. The CRD deletion also marks the
+	// Cluster for deletion, so a patch without resourceVersion avoids a conflict.
+	release := client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`))
+	if err := c.Patch(ctx, cluster, release); err != nil {
 		t.Fatal(err)
 	}
 	waitProviders(30*time.Second, func(m string) bool { return strings.Contains(m, "CloudNativePG is not installed") })
