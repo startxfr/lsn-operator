@@ -44,7 +44,13 @@ level I.
   - [ ] HTTP chart repositories, for a `spec.chart` override (the release schema accepts
         `oci://` only);
   - [ ] watches on Routes and Prometheus monitors, so that their drift is corrected at
-        once (today the 10-minute resync corrects it).
+        once (today the 10-minute resync corrects it);
+  - [ ] merge the extra volumes of `spec.values` with the ones the operator sets (the
+        database CA, ADR-0015 amendment): today, when a database has a CA, user
+        `backend.extraVolumes` and `yhub.extraVolumes` are dropped and reported as
+        `ValuesConflict` (accepted for `v0.4`, lsn-main 2026-12-09). The CA stays in the
+        ConfigMap `<app>-database-ca` even once the charts accept secret volumes in their
+        Jobs: it is public, and no secret material goes into a volume.
 - [ ] `v0.8`: Messages: LoadBalancer Service from the platform settings, `externalTrafficPolicy: Local`, relay Secret.
 - [ ] `v0.8`: decide and implement NetworkPolicies for `Suite` namespaces (ADR if needed).
       Inputs so far (relayed by lsn-main, 2026-12-09):
