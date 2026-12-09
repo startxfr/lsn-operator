@@ -41,9 +41,18 @@ external, as connection Secrets. Missing providers are reported in the status.
       `InfrastructureReady`; samples and user guide. Done on 2026-12-09: reasons
       `ProviderMissing`, `ComponentNotReady` and `ComponentCheckFailed`; four invalid cases;
       [infrastructure guide](../user-guide/infrastructure.md).
-- [ ] `v0.4`, step 3: `internal/platform`: provider CRD discovery (CNPG), cached and
+- [x] `v0.4`, step 3: `internal/platform`: provider CRD discovery (CNPG), cached and
       refreshed on CRD events; `ProviderAvailable` on the `SuitePlatform` and the `Suite`;
-      `obc` reported as not implemented.
+      `obc` reported as not implemented. Done on 2026-12-09: `internal/infra` computes the
+      effective components (platform defaults overridden field by field by the `Suite`)
+      and the kinds the enabled apps need; the provider check uses the cached discovery,
+      invalidated by a metadata-only watch on the provider CRDs (read-only RBAC on
+      CustomResourceDefinitions, in the CSV text). `ProviderAvailable=False` does not change
+      `Available`: missing components are reported by `InfrastructureReady` (step 7).
+      `test/integration` runs the controllers in a manager and installs the CNPG CRDs
+      after the fact; it found that the memory-cached discovery answers its own
+      `ErrCacheNotFound` for an absent API, which the unit tests with the fake client
+      could not show.
 - [ ] `v0.4`, step 4: PostgreSQL: CNPG `Cluster` per `Suite` (PostgreSQL 16 pinned), a
       role and a `Database` per enabled app, the Docs collaboration database; external
       mode with a login check.

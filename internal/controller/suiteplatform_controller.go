@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/infra"
 	"github.com/startxfr/lsn-operator/internal/platform"
 )
 
@@ -39,6 +40,8 @@ type SuitePlatformReconciler struct {
 	Scheme *runtime.Scheme
 	// Detector tells OpenShift from Kubernetes when spec.platform is auto.
 	Detector platform.Detector
+	// Providers checks the providers of the default components.
+	Providers platform.ProviderChecker
 }
 
 // +kubebuilder:rbac:groups=lasuite.startx.fr,resources=suiteplatforms,verbs=get;list;watch;create;update;patch;delete
@@ -46,6 +49,7 @@ type SuitePlatformReconciler struct {
 // +kubebuilder:rbac:groups=lasuite.startx.fr,resources=suiteplatforms/finalizers,verbs=update
 // +kubebuilder:rbac:groups=lasuite.startx.fr,resources=suites,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch;create;patch
+// +kubebuilder:rbac:groups=apiextensions.k8s.io,resources=customresourcedefinitions,verbs=get;list;watch
 
 // Reconcile detects the platform and ensures the platform namespace (WP-0001, v0.2).
 //
@@ -83,6 +87,10 @@ func (r *SuitePlatformReconciler) reconcile(ctx context.Context, req ctrl.Reques
 	sp.Status.DetectedPlatform = detected
 
 	result, err := r.ensureNamespace(ctx, sp)
+	if err == nil {
+		err = setProviders(ctx, r.Providers, &sp.Status.Conditions, sp.Generation,
+			infra.Effective(sp.Spec.Components, nil), infra.Kinds)
+	}
 	return result, r.updateStatus(ctx, sp, err)
 }
 
@@ -182,9 +190,19 @@ func suitesOf(ctx context.Context, c client.Client, platformName string) ([]stri
 }
 
 // SetupWithManager sets up the controller with the Manager. It also watches the Suites, for
-// the deletion guard, and the labelled platform namespaces, to create them again.
+// the deletion guard, the labelled platform namespaces, to create them again, and the
+// provider CustomResourceDefinitions, to report a provider installed or removed.
 func (r *SuitePlatformReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	b := watchProviders(ctrl.NewControllerManagedBy(mgr), r.Client, r.Providers, &lasuitev1alpha1.SuitePlatformList{},
+		func(l client.ObjectList) []reconcile.Request {
+			items := l.(*lasuitev1alpha1.SuitePlatformList).Items
+			requests := make([]reconcile.Request, 0, len(items))
+			for _, sp := range items {
+				requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKey{Name: sp.Name}})
+			}
+			return requests
+		})
+	return b.
 		For(&lasuitev1alpha1.SuitePlatform{}).
 		Watches(&lasuitev1alpha1.Suite{}, handler.EnqueueRequestsFromMapFunc(
 			func(_ context.Context, obj client.Object) []reconcile.Request {

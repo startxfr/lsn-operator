@@ -94,7 +94,9 @@ spec:
 
     The operator is installed in AllNamespaces mode only, so its permissions are
     cluster-wide. It reads and writes its own resources, and reads, creates and labels
-    namespaces; it never deletes a namespace.
+    namespaces; it never deletes a namespace. It reads CustomResourceDefinitions, to find
+    the operators that provide the components (CloudNativePG, the OpenSearch operator);
+    it never changes them and never installs an operator.
 
     It deploys each app from the chart of its suite release, in the app namespace, so it
     creates, updates and deletes the kinds those charts render: Deployments,

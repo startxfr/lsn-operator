@@ -9,10 +9,13 @@ package platform
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/discovery/cached/memory"
 	fakediscovery "k8s.io/client-go/discovery/fake"
 	clienttesting "k8s.io/client-go/testing"
 
@@ -72,5 +75,49 @@ func TestResolve(t *testing.T) {
 		if err != nil || got != want {
 			t.Fatalf("Resolve(%q) = %q, %v; want %q", spec, got, err, want)
 		}
+	}
+}
+
+func TestDiscoveryProviders(t *testing.T) {
+	ctx := context.Background()
+	cnpg := &metav1.APIResourceList{GroupVersion: "postgresql.cnpg.io/v1",
+		APIResources: []metav1.APIResource{{Name: "clusters"}, {Name: "databases"}}}
+	oldCNPG := &metav1.APIResourceList{GroupVersion: "postgresql.cnpg.io/v1",
+		APIResources: []metav1.APIResource{{Name: "clusters"}}}
+	cases := []struct {
+		name      string
+		resources []*metav1.APIResourceList
+		kind      lasuitev1alpha1.ComponentKind
+		provider  string
+		want      string
+	}{
+		{"cnpg served", []*metav1.APIResourceList{cnpg}, lasuitev1alpha1.ComponentPostgreSQL, "cnpg", ""},
+		{"cnpg absent", nil, lasuitev1alpha1.ComponentPostgreSQL, "cnpg",
+			"postgresql: CloudNativePG is not installed (API postgresql.cnpg.io/v1 is not served)"},
+		{"cnpg too old", []*metav1.APIResourceList{oldCNPG}, lasuitev1alpha1.ComponentPostgreSQL, "cnpg",
+			"postgresql: CloudNativePG does not serve databases in postgresql.cnpg.io/v1; a newer version is needed"},
+		{"builtin valkey", nil, lasuitev1alpha1.ComponentValkey, "builtin", ""},
+		{"obc", nil, lasuitev1alpha1.ComponentObjectStorage, "obc",
+			"objectStorage: managed object storage (ObjectBucketClaim) is not implemented yet; set managed: false with external S3 settings"},
+		{"wrong provider", nil, lasuitev1alpha1.ComponentPostgreSQL, "builtin",
+			`postgresql: provider "builtin" cannot manage this kind; use "cnpg"`},
+	}
+	for _, c := range cases {
+		d := fakeDiscovery()
+		d.Resources = c.resources
+		// The operator uses a memory cache over discovery, which has errors of its own.
+		for _, disc := range []discovery.DiscoveryInterface{d, memory.NewMemCacheClient(d)} {
+			got, err := DiscoveryProviders{Discovery: disc}.Missing(ctx, c.kind, c.provider)
+			if err != nil || got != c.want {
+				t.Errorf("%s (%T): got %q, %v; want %q", c.name, disc, got, err, c.want)
+			}
+		}
+	}
+}
+
+func TestCRDNames(t *testing.T) {
+	want := []string{"clusters.postgresql.cnpg.io", "databases.postgresql.cnpg.io", "opensearchclusters.opensearch.org"}
+	if got := CRDNames(); !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
 	}
 }

@@ -21,13 +21,20 @@ import (
 	"github.com/startxfr/lsn-operator/internal/platform"
 )
 
+// allProviders serves every provider the operator checks.
+var allProviders = platform.StaticProviders{"cnpg": true, "opensearch-operator": true}
+
+func suiteReconciler(providers platform.ProviderChecker) *SuiteReconciler {
+	return &SuiteReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Providers: providers}
+}
+
 var _ = Describe("Suite controller", func() {
 	ctx := context.Background()
 
 	reconcileSuite := func(name string) *lasuitev1alpha1.Suite {
 		GinkgoHelper()
 		key := client.ObjectKey{Namespace: testNamespace, Name: name}
-		_, err := (&SuiteReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}).
+		_, err := suiteReconciler(allProviders).
 			Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
 		s := &lasuitev1alpha1.Suite{}
@@ -39,7 +46,8 @@ var _ = Describe("Suite controller", func() {
 		GinkgoHelper()
 		_, err := (&SuitePlatformReconciler{
 			Client: k8sClient, Scheme: k8sClient.Scheme(),
-			Detector: platform.Static(lasuitev1alpha1.PlatformKubernetes),
+			Detector:  platform.Static(lasuitev1alpha1.PlatformKubernetes),
+			Providers: allProviders,
 		}).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: name}})
 		Expect(err).NotTo(HaveOccurred())
 	}
@@ -68,7 +76,7 @@ var _ = Describe("Suite controller", func() {
 		Expect(k8sClient.Create(ctx, s)).To(Succeed())
 		DeferCleanup(func() {
 			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, s))).To(Succeed())
-			_, err := (&SuiteReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}).
+			_, err := suiteReconciler(allProviders).
 				Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(s)})
 			Expect(err).NotTo(HaveOccurred())
 		})
@@ -109,13 +117,31 @@ var _ = Describe("Suite controller", func() {
 		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionDegraded, metav1.ConditionTrue, lasuitev1alpha1.ReasonPlatformNotReady)
 	})
 
+	It("reports the providers of its managed components", func() {
+		createPlatform("ctl-prov")
+		reconcilePlatform("ctl-prov")
+		createSuite("ctl-prov", "ctl-prov")
+		s := reconcileSuite("ctl-prov")
+		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionProviderAvailable, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled)
+
+		key := client.ObjectKeyFromObject(s)
+		_, err := suiteReconciler(platform.StaticProviders{"opensearch-operator": true}).
+			Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+		c := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionProviderAvailable, metav1.ConditionFalse, lasuitev1alpha1.ReasonProviderMissing)
+		Expect(c.Message).To(Equal("postgresql: CloudNativePG is not installed"))
+		// The Suite stays Available: the components are reported by InfrastructureReady.
+		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionAvailable, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled)
+	})
+
 	It("removes its finalizer on deletion", func() {
 		s := newSuite("ctl-gone")
 		s.Spec.PlatformRef.Name = "ctl-missing"
 		Expect(k8sClient.Create(ctx, s)).To(Succeed())
 		reconcileSuite("ctl-gone")
 		Expect(k8sClient.Delete(ctx, s)).To(Succeed())
-		_, err := (&SuiteReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}).
+		_, err := suiteReconciler(allProviders).
 			Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(s)})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(s), s))).To(BeTrue())

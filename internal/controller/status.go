@@ -7,14 +7,24 @@ SPDX-License-Identifier: MIT
 package controller
 
 import (
+	"context"
+	"slices"
+	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/platform"
 )
 
 // state is the summary of a reconcile, written as the three standard conditions.
@@ -63,4 +73,48 @@ func setState(conditions *[]metav1.Condition, generation int64, s state, reason,
 			Message:            message,
 		})
 	}
+}
+
+// setProviders writes ProviderAvailable for the managed components among kinds, and
+// returns the discovery error, if any, after setting the condition to Unknown.
+func setProviders(ctx context.Context, checker platform.ProviderChecker, conditions *[]metav1.Condition,
+	generation int64, components map[lasuitev1alpha1.ComponentKind]lasuitev1alpha1.Component,
+	kinds []lasuitev1alpha1.ComponentKind) error {
+	cond := metav1.Condition{Type: lasuitev1alpha1.ConditionProviderAvailable, ObservedGeneration: generation}
+	missing, err := platform.CheckProviders(ctx, checker, components, kinds)
+	switch {
+	case err != nil:
+		cond.Status, cond.Reason, cond.Message = metav1.ConditionUnknown, lasuitev1alpha1.ReasonDetectionFailed, err.Error()
+	case len(missing) > 0:
+		cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, lasuitev1alpha1.ReasonProviderMissing,
+			strings.Join(missing, "; ")
+	default:
+		cond.Status, cond.Reason, cond.Message = metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled,
+			"the providers of the managed components are installed"
+	}
+	meta.SetStatusCondition(conditions, cond)
+	return err
+}
+
+// crdGVK is the kind of the provider CustomResourceDefinitions, watched as metadata.
+var crdGVK = schema.GroupVersionKind{Group: "apiextensions.k8s.io", Version: "v1", Kind: "CustomResourceDefinition"}
+
+// watchProviders makes a controller forget the discovered providers and reconcile every
+// object of list when a provider CustomResourceDefinition is created, changed or deleted.
+func watchProviders(b *builder.TypedBuilder[reconcile.Request], c client.Client, checker platform.ProviderChecker,
+	list client.ObjectList, requests func(client.ObjectList) []reconcile.Request) *builder.TypedBuilder[reconcile.Request] {
+	crd := &metav1.PartialObjectMetadata{}
+	crd.SetGroupVersionKind(crdGVK)
+	names := platform.CRDNames()
+	return b.WatchesMetadata(crd, handler.EnqueueRequestsFromMapFunc(
+		func(ctx context.Context, _ client.Object) []reconcile.Request {
+			checker.Invalidate()
+			if err := c.List(ctx, list); err != nil {
+				return nil
+			}
+			return requests(list)
+		}),
+		builder.WithPredicates(predicate.NewPredicateFuncs(func(obj client.Object) bool {
+			return slices.Contains(names, obj.GetName())
+		})))
 }

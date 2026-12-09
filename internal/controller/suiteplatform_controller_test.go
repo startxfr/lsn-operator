@@ -26,12 +26,13 @@ import (
 )
 
 // expectCondition checks one condition of a status.
-func expectCondition(conditions []metav1.Condition, condType string, status metav1.ConditionStatus, reason string) {
+func expectCondition(conditions []metav1.Condition, condType string, status metav1.ConditionStatus, reason string) *metav1.Condition {
 	GinkgoHelper()
 	c := meta.FindStatusCondition(conditions, condType)
 	Expect(c).NotTo(BeNil(), "condition %s is missing", condType)
 	Expect(c.Status).To(Equal(status), "condition %s: %s", condType, c.Message)
 	Expect(c.Reason).To(Equal(reason), "condition %s: %s", condType, c.Message)
+	return c
 }
 
 var _ = Describe("SuitePlatform controller", func() {
@@ -39,9 +40,10 @@ var _ = Describe("SuitePlatform controller", func() {
 
 	reconciler := func() *SuitePlatformReconciler {
 		return &SuitePlatformReconciler{
-			Client:   k8sClient,
-			Scheme:   k8sClient.Scheme(),
-			Detector: platform.Static(lasuitev1alpha1.PlatformKubernetes),
+			Client:    k8sClient,
+			Scheme:    k8sClient.Scheme(),
+			Detector:  platform.Static(lasuitev1alpha1.PlatformKubernetes),
+			Providers: allProviders,
 		}
 	}
 
@@ -90,6 +92,24 @@ var _ = Describe("SuitePlatform controller", func() {
 		Expect(ns.Labels).To(HaveKeyWithValue(lasuitev1alpha1.LabelPlatform, "ctl-new"))
 		Expect(ns.Labels).To(HaveKeyWithValue(lasuitev1alpha1.LabelManagedBy, lasuitev1alpha1.ManagedByValue))
 		Expect(ns.OwnerReferences).To(BeEmpty())
+	})
+
+	It("reports the providers of its default components, and stays Available without them", func() {
+		create(newSuitePlatform("ctl-sp-prov"))
+		sp := reconcileAndGet("ctl-sp-prov")
+		c := expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionProviderAvailable, metav1.ConditionFalse, lasuitev1alpha1.ReasonProviderMissing)
+		// The fixture leaves objectStorage to its default, auto, which needs ObjectBucketClaim.
+		Expect(c.Message).To(HavePrefix("objectStorage: managed object storage (ObjectBucketClaim) is not implemented yet"))
+		expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionAvailable, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled)
+
+		sp.Spec.Components = append(sp.Spec.Components, lasuitev1alpha1.Component{
+			Kind: lasuitev1alpha1.ComponentObjectStorage, Managed: false,
+			External: &lasuitev1alpha1.ExternalComponent{Endpoint: "https://s3.example.com",
+				CredentialsSecretRef: corev1.LocalObjectReference{Name: "s3"}},
+		})
+		Expect(k8sClient.Update(ctx, sp)).To(Succeed())
+		sp = reconcileAndGet("ctl-sp-prov")
+		expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionProviderAvailable, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled)
 	})
 
 	It("uses spec.platform when it is not auto", func() {

@@ -206,21 +206,24 @@ func main() {
 		setupLog.Error(err, "unable to create the discovery client")
 		os.Exit(1)
 	}
-	if err := (&controller.SuitePlatformReconciler{
-		Client:   mgr.GetClient(),
-		Scheme:   mgr.GetScheme(),
-		Detector: platform.DiscoveryDetector{Discovery: discoveryClient},
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "SuitePlatform")
-		os.Exit(1)
-	}
-	// Capabilities of the renders: the served API versions, cached and refreshed hourly.
+	// Served APIs, for the capabilities of the renders and the provider checks: cached,
+	// refreshed hourly and when a provider CustomResourceDefinition changes.
 	cachedDiscovery := memory.NewMemCacheClient(discoveryClient)
 	go func() {
 		for range time.Tick(time.Hour) {
 			cachedDiscovery.Invalidate()
 		}
 	}()
+	providers := platform.DiscoveryProviders{Discovery: cachedDiscovery}
+	if err := (&controller.SuitePlatformReconciler{
+		Client:    mgr.GetClient(),
+		Scheme:    mgr.GetScheme(),
+		Detector:  platform.DiscoveryDetector{Discovery: discoveryClient},
+		Providers: providers,
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "SuitePlatform")
+		os.Exit(1)
+	}
 	if err := (&controller.DocsReconciler{
 		Client:    mgr.GetClient(),
 		Scheme:    mgr.GetScheme(),
@@ -234,8 +237,9 @@ func main() {
 		os.Exit(1)
 	}
 	if err := (&controller.SuiteReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
+		Client:    mgr.GetClient(),
+		Scheme:    mgr.GetScheme(),
+		Providers: providers,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Suite")
 		os.Exit(1)
