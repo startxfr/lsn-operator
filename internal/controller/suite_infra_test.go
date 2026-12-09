@@ -408,6 +408,8 @@ var _ = Describe("Suite infrastructure", func() {
 			switch bucket {
 			case "acme-messages":
 				return infra.S3Bucket{}, nil // does not exist
+			case "acme-denied":
+				return infra.S3Bucket{Exists: true, CORSError: errors.New("Access Denied.")}, nil
 			case "acme-drive":
 				return infra.S3Bucket{Exists: true, CORS: []infra.CORSRule{{
 					AllowedOrigins: []string{"https://drive.acme.example.com"}, AllowedMethods: []string{"PUT"}}}}, nil
@@ -439,6 +441,18 @@ var _ = Describe("Suite infrastructure", func() {
 		missing := &corev1.Secret{}
 		err := k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "inf-s3-messages-object-storage"}, missing)
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "no Secret for a missing bucket")
+
+		By("reporting CORS rules that the credentials cannot read, and writing the Secret anyway")
+		s = &lasuitev1alpha1.Suite{}
+		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+		s.Spec.Components[0].External.Settings["bucket.messages"] = "acme-denied"
+		Expect(k8sClient.Update(ctx, s)).To(Succeed())
+		s = run(r, key)
+		c = expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady,
+			metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentCheckFailed)
+		Expect(c.Message).To(ContainSubstring("objectStorage: cannot read the CORS rules of bucket acme-denied " +
+			"(the credentials need s3:GetBucketCORS): Access Denied."))
+		Expect(string(secret("inf-s3-messages-object-storage").Data["bucket"])).To(Equal("acme-denied"))
 	})
 
 	DescribeTable("keeps or leaves the infrastructure on deletion",

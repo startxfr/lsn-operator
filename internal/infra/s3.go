@@ -51,6 +51,9 @@ type S3Bucket struct {
 	Exists bool
 	// CORS lists the CORS rules, nil when the bucket has none.
 	CORS []CORSRule
+	// CORSError is why the CORS rules could not be read, such as a missing
+	// s3:GetBucketCORS permission, while the bucket exists.
+	CORSError error
 }
 
 // CORSRule is one CORS rule of a bucket.
@@ -88,8 +91,12 @@ func S3Inspect(ctx context.Context, t S3Target, bucket string, cors bool) (S3Buc
 		return b, err
 	}
 	cfg, err := client.GetBucketCors(ctx, bucket)
-	if err != nil || cfg == nil {
-		return b, err
+	if err != nil {
+		b.CORSError = err
+		return b, nil
+	}
+	if cfg == nil {
+		return b, nil
 	}
 	for _, r := range cfg.CORSRules {
 		b.CORS = append(b.CORS, CORSRule{AllowedOrigins: r.AllowedOrigin, AllowedMethods: r.AllowedMethod,

@@ -176,8 +176,10 @@ Messages buckets (`GetBucketCors`), with the credentials of the apps and path-st
 addressing, as the apps do. The origin of an app is `https://` and its hostname
 (`spec.apps.<app>.hostname`, or `<app>.<domain>`). A missing bucket or rule gives
 `InfrastructureReady=False`, reason `ComponentCheckFailed`, with the expected rule in
-the message. An app whose bucket exists gets its connection Secret even while its CORS
-rule is missing; uploads from the browser fail until the rule is there.
+the message. When the credentials cannot read the CORS rules (no `s3:GetBucketCORS`), the
+message says so; the operator does not skip the check. An app whose bucket exists gets
+its connection Secret even while its CORS rule is missing or unreadable; uploads from the
+browser fail until the rule is there.
 
 An S3 service behind a private CA is not supported yet.
 

@@ -50,6 +50,9 @@ func TestS3Inspect(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		case r.Method == http.MethodHead:
 			w.WriteHeader(http.StatusOK)
+		case r.URL.Query().Has("cors") && strings.HasPrefix(r.URL.Path, "/denied"):
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>`))
 		case r.URL.Query().Has("cors") && strings.HasPrefix(r.URL.Path, "/nocors"):
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`<Error><Code>NoSuchCORSConfiguration</Code><Message>none</Message></Error>`))
@@ -70,6 +73,10 @@ func TestS3Inspect(t *testing.T) {
 	}
 	if b, err := S3Inspect(ctx, target, "nocors", true); err != nil || !b.Exists || b.CORS != nil {
 		t.Errorf("nocors: %+v, %v", b, err)
+	}
+	if b, err := S3Inspect(ctx, target, "denied", true); err != nil || !b.Exists || b.CORSError == nil ||
+		!strings.Contains(b.CORSError.Error(), "Access Denied") {
+		t.Errorf("denied: %+v, %v", b, err)
 	}
 	if b, err := S3Inspect(ctx, target, "missing", false); err != nil || b.Exists {
 		t.Errorf("missing: %+v, %v", b, err)

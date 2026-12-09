@@ -457,7 +457,10 @@ func (r *SuiteReconciler) reconcileObjectStorage(ctx context.Context, s *lasuite
 		}
 		if browser {
 			origin := "https://" + appHostname(s, app)
-			if !infra.CORSAllows(b.CORS, origin, "PUT") {
+			if b.CORSError != nil {
+				fail("cannot read the CORS rules of bucket %s (the credentials need s3:GetBucketCORS): %v",
+					bucket, b.CORSError)
+			} else if !infra.CORSAllows(b.CORS, origin, "PUT") {
 				fail("bucket %s has no CORS rule allowing PUT from %s; expected rule: %s",
 					bucket, origin, infra.ExpectedCORS(origin))
 			}
