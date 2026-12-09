@@ -222,7 +222,7 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
       by hand at the gate.
   - [ ] Delete the client and its Secret when an app is disabled; today they stay until
     the realm goes.
-- [ ] T11: the other database and Keycloak modes, as three pull requests to `devel`; they may
+- [x] T11: the other database and Keycloak modes, as three pull requests to `devel`; they may
       come in a `v0.5.0-rc.2`:
   - [x] Database, `cnpgClusterRef` mode: password Secret in the cluster namespace; role by
         JSON Patch (`test` on `resourceVersion`, append, index-checked removal) with
@@ -231,8 +231,9 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
         Secret labelled `cnpg.io/reload: "true"` and rotated with its copy from one value;
         `deletionPolicy` (`databaseReclaimPolicy`; `ensure: absent` only once the `Database`
         is gone, then an annotation on the cluster if the role stays pending);
-        `DatabaseRoleConflict` detected from the cluster spec, as `Degraded` with
-        `IdentityReady` still true; `DatabaseUnavailable`. RBAC and CSV text as in ADR-0014.
+        `DatabaseRoleConflict` detected from the cluster spec, as the reason of
+        `IdentityReady=True`, with `Degraded` still false (ADR-0014 amendment);
+        `DatabaseUnavailable`. RBAC and CSV text as in ADR-0014.
         Done: the role `<platform>_keycloak`, its password Secret `<platform>-keycloak-db-role`
         in the cluster namespace (`cnpg.io/reload`), the copy
         `<platform>-keycloak-db-credentials` in the platform namespace, the entry added by a
@@ -268,7 +269,7 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
         at again every 30 s, until then); a Suite that gives clients to a platform that
         manages the realms gets `ClientsNotAllowed`. The kind e2e platforms are connection
         only, so their Suites give their client.
-  - [ ] Proof on a real cluster (checked 2026-12-09 by lsn-assist against the code): the three
+  - [x] Proof on a real cluster (checked 2026-12-09 by lsn-assist against the code): the three
         modes above and the external Keycloak with `realmManagement: Managed` are covered by
         the controller tests with fake CloudNativePG objects and a fake Admin API, not by a
         kind e2e or a lab run through the operator. The SNO gate proved the managed mode and
@@ -276,6 +277,26 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
         `keycloak-v0.5-lab-findings.md`) tested Keycloak, not the operator. To do before
         ticking T11: a lab run of each mode with a scratch `SuitePlatform` (lsn-assist), or a
         kind e2e. The three modes are the `v0.5` done criterion "each has an e2e or a lab proof".
+        Done on 2026-12-09 by lsn-assist on the SNO, operator `v0.5.0`, RHBK 26.6.9,
+        CloudNativePG 1.30.2 (lsn-startx-context
+        [`keycloak-v0.5-lab-findings.md`](https://github.com/startxfr/lsn-startx-context/blob/main/docs/analysis/openshift-readiness/keycloak-v0.5-lab-findings.md)
+        section 5, 2b613b2), all passed: `cnpgClusterRef` with `roleManagement: Operator`
+        (the role appended after the existing ones, the `Database` retained, the trust
+        Secret with `ca.crt` only, Keycloak Ready with `verify-full` in about 35 s) and
+        `Customer` (`DatabaseRoleMissing` with the entry, then Ready); an external
+        PostgreSQL (a wrong password refused before any `Keycloak` resource, `verify-full`
+        with `caSecretRef`, an IP host refused by the operator's own test, a password
+        rotation that restarts Keycloak in about 50 s); an external Keycloak with
+        `realmManagement: Managed` (realm and client of a Suite, the external issuer without
+        `internalIssuer`, the realm deleted with `deletionPolicy: Delete`).
+        `realmManagement: None` was proven by `dev` before the gate. Findings fixed in
+        `v0.5.1`: a removed role was not put back for 12 minutes, since nothing looked at a
+        working platform again (now every 3 minutes); the conflict wording (`IdentityReady`,
+        not `Degraded`); the `Keycloak` resource written as the deprecated `v2alpha1` (now
+        `v2beta1`). For WP-0013 O1 (`v0.6`): two platforms on one Keycloak would take the
+        `lsn-operator` client of the master realm from each other; an owner tag only on new
+        clients would leave the `v0.5.0` ones ambiguous, so a client per platform is the
+        likely fix.
 - [x] `v0.5.0-rc.1` (2026-12-09): tag on `f266378`, Release run 48343109896 (a prerelease,
       without the S3 backup of T7). Images, signed with cosign keyless (identity
       `release.yml` at `refs/tags/v0.5.0-rc.1`):

@@ -85,7 +85,8 @@ CEL enforces that exactly one mode applies.
    keeps working, and only password changes and deletion stop. The operator detects it
    from the cluster spec (its entry is missing), not from a failure. It puts the entry
    back; when the entry disappears again within a short interval, it stops and reports
-   `Degraded=True`, reason `DatabaseRoleConflict`, while `IdentityReady` stays true. The
+   `IdentityReady=True`, reason `DatabaseRoleConflict`, while `Degraded` stays false (as
+   amended below). The
    message says that password rotation and deletion are no longer managed, and asks the
    customer to declare the role or switch to `Customer`.
 

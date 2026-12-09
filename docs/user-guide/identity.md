@@ -263,9 +263,10 @@ spec:
 **Unavailable**: nothing. With `roleManagement: Operator`, a GitOps tool that applies its
 own `roles` list removes the Keycloak role from the cluster spec on every sync. Keycloak
 keeps working, but CNPG stops managing its password and its deletion: declare the role in
-that manifest, or switch to `Customer`. The operator puts the entry back once; if it is
-removed again within 10 minutes it stops and reports `IdentityReady=True` with the reason
-`DatabaseRoleConflict`.
+that manifest, or switch to `Customer`. The operator looks at the cluster at least every
+3 minutes and puts the entry back once; if it is removed again within 10 minutes it stops
+and reports `IdentityReady=True` with the reason `DatabaseRoleConflict`. `Degraded` stays
+`False`: the platform does not turn unavailable for it.
 
 **Rights**: the operator may patch CNPG clusters and manage CNPG `Database` objects in
 every namespace. It only touches its own role entry and its own `Database`.
