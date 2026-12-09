@@ -6,11 +6,14 @@ metadata:
   name: e2e-docs
 spec:
   namespace: lsn-e2e-docs-platform
+  # The test Keycloak, connection only: the Suites supply their clients (the managed
+  # Keycloak is tested with its operator in WP-0004 T12).
   identity:
     keycloak:
-      managed: true
-      hostname: auth.e2e.test
-      instances: 1
+      managed: false
+      external:
+        url: http://keycloak.lsn-e2e-docs.svc.cluster.local:8080
+        realmManagement: None
   components:
     - kind: postgresql
       managed: true

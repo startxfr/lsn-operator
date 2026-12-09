@@ -51,6 +51,19 @@ var _ = Describe("Samples and e2e test data", func() {
 		}
 	})
 
+	It("accepts the platforms and Suites of the e2e tests", func() {
+		for _, dir := range []string{"docs", "providers"} {
+			for _, f := range []string{"platform.yaml", "suite.yaml"} {
+				path := filepath.Join("..", "..", "test", "e2e", "testdata", dir, f)
+				obj := load(path)
+				if obj.GetKind() == "Suite" {
+					obj.SetNamespace(testNamespace)
+				}
+				Expect(k8sClient.Create(ctx, obj, client.DryRunAll)).To(Succeed(), path)
+			}
+		}
+	})
+
 	It("accepts every identity case of the user guide", func() {
 		files, err := filepath.Glob(filepath.Join("..", "..", "config", "samples", "identity", "*.yaml"))
 		Expect(err).NotTo(HaveOccurred())

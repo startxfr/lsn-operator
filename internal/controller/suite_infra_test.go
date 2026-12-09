@@ -42,6 +42,10 @@ var _ = Describe("Suite infrastructure", func() {
 			Expect(apierrors.IsAlreadyExists(err)).To(BeTrue(), "%v", err)
 		}
 		sp := newSuitePlatform(name)
+		// These tests are about the infrastructure: an external Keycloak in connection-only
+		// mode keeps the realm of the Suite out of them.
+		sp.Spec.Identity.Keycloak = lasuitev1alpha1.KeycloakSpec{Managed: false, External: &lasuitev1alpha1.ExternalKeycloak{
+			URL: "https://auth.example.com", RealmManagement: lasuitev1alpha1.RealmManagementNone}}
 		Expect(k8sClient.Create(ctx, sp)).To(Succeed())
 		DeferCleanup(func() {
 			if controllerutil.RemoveFinalizer(sp, lasuitev1alpha1.Finalizer) {

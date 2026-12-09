@@ -74,6 +74,15 @@ const (
 	// ReasonClientsNotAllowed: the operator manages the realm, so it creates the clients;
 	// remove clients from the Suite.
 	ReasonClientsNotAllowed = "ClientsNotAllowed"
+	// ReasonPlatformIdentityNotReady: the Suite uses the managed Keycloak of its
+	// SuitePlatform, which is not ready yet.
+	ReasonPlatformIdentityNotReady = "PlatformIdentityNotReady"
+	// ReasonRealmConflict: the realm of the Suite exists in Keycloak but was not created by
+	// the operator, which never adopts it.
+	ReasonRealmConflict = "RealmConflict"
+	// ReasonRealmDrift: an object of the realm differs from what the operator declares in
+	// a way it cannot repair by itself; the message says what to do.
+	ReasonRealmDrift = "RealmDrift"
 	// ReasonResolved: the suite release and the chart of the app were fetched and checked.
 	ReasonResolved = "Resolved"
 	// ReasonReleaseUnavailable: the suite release, or the chart it pins, cannot be fetched

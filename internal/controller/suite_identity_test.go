@@ -1,0 +1,236 @@
+/*
+Copyright 2026 STARTX.
+
+SPDX-License-Identifier: MIT
+*/
+
+package controller
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/identity"
+	"github.com/startxfr/lsn-operator/internal/keycloak"
+	"github.com/startxfr/lsn-operator/internal/platform"
+)
+
+var _ = Describe("Suite realm", func() {
+	ctx := context.Background()
+
+	// setup creates a platform with a managed Keycloak, ready or not, the operator's client
+	// Secret, and a Suite with apps that sign users in.
+	setup := func(name string, ready bool) (client.ObjectKey, *keycloak.Fake, *SuiteReconciler) {
+		GinkgoHelper()
+		s3 := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "acme-s3"},
+			StringData: map[string]string{"AWS_ACCESS_KEY_ID": "AKIA", "AWS_SECRET_ACCESS_KEY": "s3-secret-key"}}
+		if err := k8sClient.Create(ctx, s3); err != nil {
+			Expect(apierrors.IsAlreadyExists(err)).To(BeTrue(), "%v", err)
+		}
+		sp := newSuitePlatform(name)
+		Expect(k8sClient.Create(ctx, sp)).To(Succeed())
+		DeferCleanup(func() {
+			if controllerutil.RemoveFinalizer(sp, lasuitev1alpha1.Finalizer) {
+				_ = k8sClient.Update(ctx, sp)
+			}
+			_ = k8sClient.Delete(ctx, sp)
+		})
+		_, err := (&SuitePlatformReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(),
+			Detector: platform.Static(lasuitev1alpha1.PlatformKubernetes), Providers: allProviders}).
+			Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: name}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: name}, sp)).To(Succeed())
+		status, reason, msg := metav1.ConditionFalse, lasuitev1alpha1.ReasonDatabaseUnavailable, "the Keycloak database is not ready"
+		if ready {
+			status, reason, msg = metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled, "Keycloak is ready"
+		}
+		meta.SetStatusCondition(&sp.Status.Conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionIdentityReady,
+			Status: status, Reason: reason, Message: msg})
+		Expect(k8sClient.Status().Update(ctx, sp)).To(Succeed())
+		Expect(k8sClient.Create(ctx, &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Namespace: sp.Spec.Namespace, Name: identity.OperatorClientSecretName(name)},
+			Data:       map[string][]byte{"clientId": []byte("lsn-operator"), "clientSecret": []byte("op-secret")},
+		})).To(Succeed())
+
+		s := newSuite(name)
+		s.Spec.PlatformRef.Name = name
+		Expect(k8sClient.Create(ctx, s)).To(Succeed())
+		key := client.ObjectKeyFromObject(s)
+		fake := keycloak.NewFake()
+		r := suiteReconciler(allProviders)
+		r.NewKeycloakAdmin = func(cfg keycloak.Config, creds keycloak.Credentials) (keycloak.Admin, error) {
+			Expect(cfg.URL).To(Equal(identity.AdminURL(sp)))
+			Expect(creds).To(Equal(keycloak.ClientCredentials{ClientID: "lsn-operator", Secret: "op-secret"}))
+			return fake, nil
+		}
+		DeferCleanup(func() {
+			obj := &lasuitev1alpha1.Suite{}
+			if k8sClient.Get(ctx, key, obj) == nil {
+				if controllerutil.RemoveFinalizer(obj, lasuitev1alpha1.Finalizer) {
+					_ = k8sClient.Update(ctx, obj)
+				}
+				_ = k8sClient.Delete(ctx, obj)
+			}
+		})
+		return key, fake, r
+	}
+
+	reconcileSuite := func(r *SuiteReconciler, key client.ObjectKey) (*lasuitev1alpha1.Suite, time.Duration) {
+		GinkgoHelper()
+		result, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		s := &lasuitev1alpha1.Suite{}
+		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+		return s, result.RequeueAfter
+	}
+
+	It("waits for the identity of its platform, and is not Available meanwhile", func() {
+		key, fake, r := setup("rlm-wait", false)
+		s, _ := reconcileSuite(r, key)
+		c := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionFalse,
+			lasuitev1alpha1.ReasonPlatformIdentityNotReady)
+		Expect(c.Message).To(Equal("the Keycloak of SuitePlatform rlm-wait is not ready: the Keycloak database is not ready"))
+		Expect(meta.IsStatusConditionTrue(s.Status.Conditions, lasuitev1alpha1.ConditionAvailable)).To(BeFalse())
+		Expect(fake.Calls).To(BeEmpty())
+	})
+
+	It("creates its realm with the declared settings, user profile and flow, and keeps them", func() {
+		key, fake, r := setup("rlm-new", true)
+		s, requeue := reconcileSuite(r, key)
+		c := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionTrue,
+			lasuitev1alpha1.ReasonReconciled)
+		Expect(c.Message).To(Equal("realm default-rlm-new is reconciled"))
+		Expect(requeue).To(BeNumerically(">", 0))
+		Expect(requeue).To(BeNumerically("<=", identityRecheck))
+
+		realm, err := fake.GetRealm(ctx, "default-rlm-new")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(identity.RealmDrift(*realm, identity.DesiredRealm("default-rlm-new"))).To(BeEmpty())
+		profile, _ := fake.UserProfile(ctx, "default-rlm-new")
+		Expect(jsonContains(profile, []byte(identity.UserProfile))).To(BeTrue())
+		steps, err := fake.Executions(ctx, "default-rlm-new", identity.FirstBrokerLogin)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(steps).To(HaveLen(len(identity.Flatten(identity.FirstBrokerLogin, identity.FirstBrokerLoginSteps()))))
+		var configured []string
+		for _, e := range steps {
+			Expect(e.Requirement).NotTo(Equal("DISABLED"), "step %+v", e)
+			if e.ConfigID != "" {
+				cfg, err := fake.AuthenticatorConfig(ctx, "default-rlm-new", e.ConfigID)
+				Expect(err).NotTo(HaveOccurred())
+				configured = append(configured, cfg.Alias+"="+strings.Join(slices.Collect(mapValues(cfg.Config)), ","))
+			}
+		}
+		Expect(configured).To(ConsistOf("lsn review profile=missing", "lsn create unique user=false"))
+
+		By("setting back an owned setting changed in the console, with one read of the realm")
+		fake.SetRealmSettings("default-rlm-new", func(r *keycloak.Realm) {
+			r.RegistrationAllowed = true
+			r.Attributes["frontendUrl"] = "https://elsewhere.example.com"
+		})
+		fake.Calls = nil
+		s, _ = reconcileSuite(r, key)
+		Expect(fake.Calls).To(Equal([]string{"read realm default-rlm-new", "update realm default-rlm-new"}),
+			"the profile and the flows are not read again while the Suite is unchanged")
+		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled)
+		realm, _ = fake.GetRealm(ctx, "default-rlm-new")
+		Expect(realm.RegistrationAllowed).To(BeFalse())
+		Expect(realm.Attributes).To(HaveKeyWithValue("frontendUrl", "https://elsewhere.example.com"),
+			"attributes that the operator does not own stay")
+
+		By("creating it again after it was deleted in the console")
+		fake.RemoveRealm("default-rlm-new")
+		s, _ = reconcileSuite(r, key)
+		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled)
+		steps, err = fake.Executions(ctx, "default-rlm-new", identity.FirstBrokerLogin)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(steps).NotTo(BeEmpty())
+
+		By("setting the authenticator configurations again when the Suite changes")
+		fake.EmptyConfigs("default-rlm-new")
+		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+		s.Spec.Domain = "acme2.example.com"
+		Expect(k8sClient.Update(ctx, s)).To(Succeed())
+		reconcileSuite(r, key)
+		steps, _ = fake.Executions(ctx, "default-rlm-new", identity.FirstBrokerLogin)
+		for _, e := range steps {
+			if e.ConfigID != "" {
+				cfg, _ := fake.AuthenticatorConfig(ctx, "default-rlm-new", e.ConfigID)
+				Expect(cfg.Config).NotTo(BeEmpty(), "configuration %s read back", cfg.Alias)
+			}
+		}
+	})
+
+	It("never adopts a realm that it did not create", func() {
+		key, fake, r := setup("rlm-foreign", true)
+		fake.AddRealm("default-rlm-foreign", nil, nil)
+		s, _ := reconcileSuite(r, key)
+		c := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionFalse,
+			lasuitev1alpha1.ReasonRealmConflict)
+		Expect(c.Message).To(ContainSubstring("was not created by the operator"))
+		Expect(meta.IsStatusConditionTrue(s.Status.Conditions, lasuitev1alpha1.ConditionAvailable)).To(BeFalse())
+		realm, _ := fake.GetRealm(ctx, "default-rlm-foreign")
+		Expect(realm.Managed()).To(BeFalse(), "left alone")
+	})
+
+	It("keeps the realm with deletionPolicy Retain and deletes it with Delete", func() {
+		for _, policy := range []lasuitev1alpha1.DeletionPolicy{lasuitev1alpha1.DeletionPolicyRetain, lasuitev1alpha1.DeletionPolicyDelete} {
+			name := "rlm-" + strings.ToLower(string(policy))
+			key, fake, r := setup(name, true)
+			s, _ := reconcileSuite(r, key)
+			s.Spec.DeletionPolicy = policy
+			Expect(k8sClient.Update(ctx, s)).To(Succeed())
+			Expect(fake.HasRealm("default-" + name)).To(BeTrue())
+			Expect(k8sClient.Delete(ctx, s)).To(Succeed())
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key, s))).To(BeTrue(), "the finalizer is removed")
+			Expect(fake.HasRealm("default-"+name)).To(Equal(policy == lasuitev1alpha1.DeletionPolicyRetain), "policy %s", policy)
+		}
+	})
+})
+
+func mapValues(m map[string]string) func(func(string) bool) {
+	return func(yield func(string) bool) {
+		for _, v := range m {
+			if !yield(v) {
+				return
+			}
+		}
+	}
+}
+
+func TestJSONSubset(t *testing.T) {
+	cases := []struct {
+		got, want string
+		ok        bool
+	}{
+		{`{"a":1,"b":2}`, `{"a":1}`, true},
+		{`{"a":1}`, `{"a":2}`, false},
+		{`{"attributes":[{"name":"x","v":1,"extra":true},{"name":"y"}],"groups":[]}`,
+			`{"attributes":[{"name":"y"},{"name":"x","v":1}]}`, true},
+		{`{"attributes":[{"name":"x","v":1}]}`, `{"attributes":[{"name":"x","v":2}]}`, false},
+		{`{"attributes":[{"name":"x"}]}`, `{"attributes":[{"name":"z"}]}`, false},
+		{`{"l":[1,2]}`, `{"l":[1,2]}`, true},
+		{`{"l":[1,2,3]}`, `{"l":[1,2]}`, false},
+		{`not json`, `{}`, false},
+	}
+	for _, c := range cases {
+		if got := jsonContains([]byte(c.got), []byte(c.want)); got != c.ok {
+			t.Errorf("%s ⊇ %s: %v, want %v", c.got, c.want, got, c.ok)
+		}
+	}
+}

@@ -18,6 +18,10 @@ spec:
           region: us-east-1
           bucket.docs: docs-media
         credentialsSecretRef: {name: e2e-s3}
+  identity:
+    realm: docs
+    clients:
+      docs: {name: docs-oidc}
   apps:
     docs: {enabled: true}
   deletionPolicy: Delete

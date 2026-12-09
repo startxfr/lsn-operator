@@ -43,6 +43,10 @@ type SuiteReconciler struct {
 	ValkeyPing infra.ValkeyPingFunc
 	// S3Inspect reads an external bucket; infra.S3Inspect when nil.
 	S3Inspect infra.S3InspectFunc
+	// NewKeycloakAdmin makes the Admin API clients of the realms; keycloak.New when nil.
+	NewKeycloakAdmin NewKeycloakAdmin
+
+	admins adminCache
 }
 
 // +kubebuilder:rbac:groups=lasuite.startx.fr,resources=suites,verbs=get;list;watch;create;update;patch;delete
@@ -72,6 +76,11 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if !s.DeletionTimestamp.IsZero() {
 		if !controllerutil.ContainsFinalizer(s, lasuitev1alpha1.Finalizer) {
 			return ctrl.Result{}, nil
+		}
+		if s.Spec.DeletionPolicy == lasuitev1alpha1.DeletionPolicyDelete {
+			if err := r.deleteRealm(ctx, s); err != nil {
+				return ctrl.Result{}, fmt.Errorf("delete the realm of the Suite: %w", err)
+			}
 		}
 		if s.Spec.DeletionPolicy != lasuitev1alpha1.DeletionPolicyDelete {
 			if err := r.releaseInfra(ctx, s); err != nil {
@@ -106,6 +115,10 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		}
 		if stepErr == nil {
 			followInfrastructure(s)
+			var identityRetry time.Duration
+			identityRetry, stepErr = r.reconcileIdentity(ctx, s, sp)
+			result.RequeueAfter = sooner(result.RequeueAfter, identityRetry)
+			followIdentity(s)
 		}
 	}
 	s.Status.ObservedGeneration = s.Generation

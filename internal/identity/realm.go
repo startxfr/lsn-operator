@@ -1,0 +1,154 @@
+/*
+Copyright 2026 STARTX.
+
+SPDX-License-Identifier: MIT
+*/
+
+package identity
+
+import (
+	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/keycloak"
+)
+
+// The content of a Suite realm, from the realm template validated by hand in
+// lsn-startx-context WP-0007 (environments/openshift/lasuite-dev/keycloak/realm/
+// realm-template.yaml.tpl) and the reference read back from the lab realms
+// (docs/analysis/openshift-readiness/keycloak-realm-reference.md).
+
+// RealmName is the realm of a Suite: spec.identity.realm, or <namespace>-<name>.
+func RealmName(s *lasuitev1alpha1.Suite) string {
+	if s.Spec.Identity.Realm != "" {
+		return s.Spec.Identity.Realm
+	}
+	return s.Namespace + "-" + s.Name
+}
+
+// UsesManagedIdentity tells whether a Suite gets its realm from the platform's managed
+// Keycloak: the platform Keycloak is managed, the Suite has no external OIDC provider and
+// supplies no client Secrets, and an app that signs users in is enabled.
+func UsesManagedIdentity(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform) bool {
+	id := s.Spec.Identity
+	apps := s.Spec.Apps
+	signsIn := (apps.Docs != nil && apps.Docs.Enabled) || (apps.Drive != nil && apps.Drive.Enabled) ||
+		(apps.Messages != nil && apps.Messages.Enabled)
+	return sp.Spec.Identity.Keycloak.Managed && id.External == nil && id.Clients == nil && signsIn
+}
+
+// DesiredRealm is the realm settings that the operator owns.
+func DesiredRealm(name string) keycloak.Realm {
+	return keycloak.Realm{
+		Name: name, DisplayName: name, Enabled: true, SSLRequired: "external",
+		LoginWithEmailAllowed: true, AccessTokenLifespan: 300,
+		SSOSessionIdleTimeout: 28800, SSOSessionMaxLifespan: 43200,
+		Attributes: map[string]string{keycloak.ManagedAttribute: "true"},
+	}
+}
+
+// RealmDrift lists the owned settings of got that differ from want.
+func RealmDrift(got, want keycloak.Realm) []string {
+	var out []string
+	check := func(name string, differs bool) {
+		if differs {
+			out = append(out, name)
+		}
+	}
+	check("enabled", got.Enabled != want.Enabled)
+	check("displayName", got.DisplayName != want.DisplayName)
+	check("sslRequired", got.SSLRequired != want.SSLRequired)
+	check("registrationAllowed", got.RegistrationAllowed != want.RegistrationAllowed)
+	check("resetPasswordAllowed", got.ResetPasswordAllowed != want.ResetPasswordAllowed)
+	check("rememberMe", got.RememberMe != want.RememberMe)
+	check("duplicateEmailsAllowed", got.DuplicateEmailsAllowed != want.DuplicateEmailsAllowed)
+	check("loginWithEmailAllowed", got.LoginWithEmailAllowed != want.LoginWithEmailAllowed)
+	check("accessTokenLifespan", got.AccessTokenLifespan != want.AccessTokenLifespan)
+	check("ssoSessionIdleTimeout", got.SSOSessionIdleTimeout != want.SSOSessionIdleTimeout)
+	check("ssoSessionMaxLifespan", got.SSOSessionMaxLifespan != want.SSOSessionMaxLifespan)
+	for k, v := range want.Attributes {
+		check("attribute "+k, got.Attributes[k] != v)
+	}
+	return out
+}
+
+// UserProfile is the declarative user profile of a Suite realm: the default attributes,
+// siret and proconnect_roles for ProConnect, and unmanagedAttributePolicy ADMIN_EDIT,
+// which the Messages identity sync needs to keep its attributes on the users.
+const UserProfile = `{"attributes":[` +
+	`{"name":"username","displayName":"${username}","validations":{"length":{"min":3,"max":255},"username-prohibited-characters":{},"up-username-not-idn-homograph":{}},"permissions":{"view":["admin","user"],"edit":["admin","user"]},"multivalued":false},` +
+	`{"name":"email","displayName":"${email}","validations":{"email":{},"length":{"max":255}},"required":{"roles":["user"]},"permissions":{"view":["admin","user"],"edit":["admin","user"]},"multivalued":false},` +
+	`{"name":"firstName","displayName":"${firstName}","validations":{"length":{"max":255},"person-name-prohibited-characters":{}},"permissions":{"view":["admin","user"],"edit":["admin","user"]},"multivalued":false},` +
+	`{"name":"lastName","displayName":"${lastName}","validations":{"length":{"max":255},"person-name-prohibited-characters":{}},"permissions":{"view":["admin","user"],"edit":["admin","user"]},"multivalued":false},` +
+	`{"name":"siret","displayName":"SIRET","permissions":{"view":["admin","user"],"edit":["admin"]},"multivalued":false},` +
+	`{"name":"proconnect_roles","displayName":"ProConnect roles","permissions":{"view":["admin","user"],"edit":["admin"]},"multivalued":true}` +
+	`],"unmanagedAttributePolicy":"ADMIN_EDIT"}`
+
+// The requirements of the steps of a flow.
+const (
+	required    = "REQUIRED"
+	alternative = "ALTERNATIVE"
+)
+
+// Step is one step of a desired flow: an authenticator, or a sub-flow with its steps.
+type Step struct {
+	Provider    string
+	SubFlow     string
+	Description string
+	Requirement string
+	// Config is the authenticator configuration of the step, set and read back through
+	// the Admin API: a realm import leaves it empty.
+	Config *keycloak.AuthenticatorConfig
+	Steps  []Step
+}
+
+// FirstBrokerLogin is the alias of the operator's copy of the first broker login flow,
+// with "detect existing user". It stays unbound until an identity provider names it
+// (ProConnect, v0.6), and a Keycloak upgrade cannot change it.
+const FirstBrokerLogin = "lsn first broker login"
+
+// FirstBrokerLoginDescription describes the flow.
+const FirstBrokerLoginDescription = `First broker login of the Suite realm, with "detect existing user"`
+
+// FirstBrokerLoginSteps is the content of FirstBrokerLogin.
+func FirstBrokerLoginSteps() []Step {
+	return []Step{
+		{Provider: "idp-review-profile", Requirement: required, Config: &keycloak.AuthenticatorConfig{
+			Alias: "lsn review profile", Config: map[string]string{"update.profile.on.first.login": "missing"}}},
+		{SubFlow: "lsn user creation or linking", Requirement: required, Steps: []Step{
+			{Provider: "idp-create-user-if-unique", Requirement: alternative, Config: &keycloak.AuthenticatorConfig{
+				Alias: "lsn create unique user", Config: map[string]string{"require.password.update.after.registration": "false"}}},
+			{SubFlow: "lsn handle existing account", Requirement: alternative, Steps: []Step{
+				{Provider: "idp-confirm-link", Requirement: required},
+				{SubFlow: "lsn account verification options", Requirement: required, Steps: []Step{
+					{Provider: "idp-email-verification", Requirement: alternative},
+					{SubFlow: "lsn verify existing account by re-authentication", Requirement: alternative, Steps: []Step{
+						{Provider: "idp-username-password-form", Requirement: required},
+					}},
+				}},
+			}},
+		}},
+	}
+}
+
+// Flatten lists the steps of the top-level flow top depth-first, with their depth, as
+// Keycloak lists the executions of a flow.
+func Flatten(top string, steps []Step) []FlatStep {
+	var out []FlatStep
+	var walk func(steps []Step, parent string, level int)
+	walk = func(steps []Step, parent string, level int) {
+		for _, s := range steps {
+			out = append(out, FlatStep{Step: s, Parent: parent, Level: level})
+			if s.SubFlow != "" {
+				walk(s.Steps, s.SubFlow, level+1)
+			}
+		}
+	}
+	walk(steps, top, 0)
+	return out
+}
+
+// FlatStep is a step with the flow it belongs to and its depth.
+type FlatStep struct {
+	Step
+	Parent string
+	Level  int
+}
