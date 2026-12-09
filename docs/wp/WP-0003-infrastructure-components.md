@@ -207,7 +207,7 @@ Tasks of the WP:
     credentials Secret. On the SNO: three AWS buckets in `eu-north-1`.
   - The operator writes the per-app connection Secrets with the app setting names; the
     credentials Secret is never mounted in an app.
-- [ ] OpenSearch: platform cluster; per-`Suite` `OpensearchUser`, `OpensearchRole`,
+- [ ] `v0.6`, OpenSearch: platform cluster; per-`Suite` `OpensearchUser`, `OpensearchRole`,
       `OpensearchUserRoleBinding` limited to the prefix `<namespace>_<name>_` (pattern
       `<namespace>_<name>_*`, ADR-0005 amended 2026-12-09), and
       `OPENSEARCH_INDEX_PREFIX` set for Messages; `dedicated: true` fallback.
@@ -279,7 +279,16 @@ Tasks of the WP:
       lsn-main 2026-12-09).
 - [ ] `v0.6`: platform prerequisite checks as `SuitePlatform` conditions: a LoadBalancer
       implementation is available, and cert-manager or the router certificate provides TLS.
-      The operator does not install MetalLB or monitoring (cluster prerequisites).
+      The operator does not install MetalLB or monitoring (cluster prerequisites). With
+      them, the TLS of the Kubernetes Ingress of a managed Keycloak from
+      `network.tls.issuerRef` ([WP-0004](WP-0004-identity.md) T6).
+- [ ] `v0.6`: suite release `2027.1.0-alpha.3`, pinning the latest Docs chart by digest
+      (`startx.8`, the content of `startx.7`; `alpha.2` pins `6.1.1-startx.5`). It brings
+      the media security headers sent once (4b25a8a2) and the secret extra volumes
+      rendered in the Jobs and CronJobs (f5980b67). Drive `1.2.0-startx.3` and Messages
+      `0.1.0-startx.7` are already current. Check whether f5980b67 lets the operator drop
+      the Docs ConfigMap `<docs>-database-ca` workaround, or keep it, and say why
+      (lsn-assist, relayed by lsn-main 2026-12-09).
 - [x] Deletion policy: remove owner references on `Retain`; delete on `Delete` (`v0.4`,
       step 4; the durable Valkey volume follows it in step 5).
 - [x] e2e on kind with CNPG, Valkey and external S3, and the run on the SNO lab (`v0.4`,

@@ -84,6 +84,17 @@ published on OperatorHub.io and in `community-operators-prod` at capability leve
       every bundle a cluster may run, so that each one has an upgrade path.
 - [ ] From `v0.4`, at every minor: install test from the STARTX catalog on the SNO lab and
       upgrade from the previous minor, the same way.
+      What `v0.5` had: the OLM workflow builds the operator, bundle and catalog images,
+      validates the bundle and renders and validates a catalog with it, on every push, but
+      installs nothing; the SNO lab ran the OLM upgrades `v0.4.1` → `v0.5.0-rc.1` →
+      `v0.5.0` → `v0.5.1` from the published catalogs (InstallPlans `install-7nsq5`,
+      `install-gt7qd`, `install-8qntn`), never a fresh install. A fresh install from the
+      catalog cannot run on the SNO next to the installed operator: it is cluster-wide
+      (`AllNamespaces`) and owns the CRDs. Proposal for `v0.6`: a CI job on kind that
+      installs OLM, serves the catalog built in the job (the published bundles plus the
+      new one), subscribes with the previous minor as `startingCSV`, then approves the
+      upgrade to the new CSV and checks it `Succeeded`; plus the OLM upgrade on the SNO
+      at the release, as for `v0.5`. To decide with lsn-main.
 - [x] `v0.2`: CSV: description stating this is a STARTX project built on La Suite
       numérique, not affiliated with DINUM, with its cluster-wide permissions; maintainer
       `dev@startx.fr`; La Suite numérique logo as icon (user decision 2026-12-08);

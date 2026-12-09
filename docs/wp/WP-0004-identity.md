@@ -3,7 +3,7 @@
 - Status: in progress
 - Owner: Christophe Larue
 - Created: 2026-12-07 · Updated: 2026-12-09
-- Target: `v0.3` (2026-12-23) for the API of ADR-0014; `v0.5` (2027-01-08 at the latest), private mode; `v0.8` for ProConnect, first planned for `v0.6` (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
+- Target: `v0.3` (2026-12-23) for the API of ADR-0014; `v0.5` (2027-01-08 at the latest), private mode; `v0.6` (2027-01-15) for single sign-on and global logout (lsn-startx-context WP-0013); `v0.8` for ProConnect, first planned for `v0.6` (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
 - Related: [ADR-0007](../adr/ADR-0007-identity-keycloak-admin-api.md),
   [ADR-0014](../adr/ADR-0014-keycloak-database-modes-and-external-levels.md),
   [user guide: identity](../user-guide/identity.md),
@@ -100,13 +100,16 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
     with its message, or with `HasErrors`), polled every 30 s while it is not ready: the
     operator does not watch the resource, whose API may not be served when it starts.
   - [ ] Delete the `Keycloak` resource and its Route or Ingress when the platform moves to
-    an external Keycloak (today they stay until the `SuitePlatform` is deleted).
+    an external Keycloak (today they stay until the `SuitePlatform` is deleted). Target
+    `v0.6`.
   - [x] `caSecretRef` trust for an external database: done with T11 (the `ca.crt` of `caSecretRef` is copied without its key into the trust Secret; checked in the code and its tests, 2026-12-09).
   - [ ] TLS of the Kubernetes Ingress: the `Keycloak` resource announces
     `https://<hostname>` but the Ingress has no TLS block, so on plain Kubernetes
     something else must terminate TLS (noted in the identity guide). Fix it with
     `network.tls.issuerRef`: a cert-manager certificate for the host and the Ingress TLS
-    block (review of e7569f9, lsn-main 2026-12-09).
+    block (review of e7569f9, lsn-main 2026-12-09). Target `v0.6`, with the platform
+    prerequisite checks of [WP-0003](WP-0003-infrastructure-components.md) (cert-manager
+    present when `issuerRef` is set).
   - [ ] Before `v1.0`: a `resources` field on the managed Keycloak, as the components
     have, instead of the lab values (300m and 768Mi requested, 1536Mi limit) written in
     the `Keycloak` resource.
@@ -221,7 +224,8 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
       (review of 99dd7a5); Drive and Messages, installed by hand until `v0.7`, are rolled
       by hand at the gate.
   - [ ] Delete the client and its Secret when an app is disabled; today they stay until
-    the realm goes.
+    the realm goes. Target `v0.6`, under O3 below, which makes it the rule for a removed
+    `extraClients` entry too.
 - [x] T11: the other database and Keycloak modes, as three pull requests to `devel`; they may
       come in a `v0.5.0-rc.2`:
   - [x] Database, `cnpgClusterRef` mode: password Secret in the cluster namespace; role by
@@ -374,6 +378,47 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
       CI does not go through the managed path: T12 must bring it back on kind, with the
       community Keycloak operator, a managed `SuitePlatform` and a `Suite` whose realm,
       clients and sign-in are checked (review of 5dfb71c, lsn-main 2026-12-09).
+
+`v0.6` (2027-01-15): single sign-on and global logout across the apps of a `Suite`,
+lsn-startx-context [ADR-0022](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0022-single-sign-on-and-global-logout.md)
+and [WP-0013](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0013-single-sign-on-and-global-logout.md)
+(operator tasks O1 to O5; charts, forks and lab are lsn-assist's). Order of the series,
+each reviewed by lsn-main: O1, then the suite release of
+[WP-0003](WP-0003-infrastructure-components.md), then O2 and O4, then O3, then the shared
+OpenSearch and the prerequisite checks of WP-0003 with the Ingress TLS of T6, then O5.
+
+- [ ] O1, owner tags (a correctness fix, first):
+  - Realms and clients: `lasuite.startx.fr/managed` holds `<namespace>/<name>` of the
+    owning `Suite`. A realm or client owned by another `Suite` gives `RealmConflict` and is
+    never changed; the finalizer deletes only what its own `Suite` owns. Migration of the
+    `v0.5` value `"true"`: the `Suite` whose realm name matches rewrites it to its own
+    identity; if two `Suite`s claim it, neither does and both report `RealmConflict`.
+    Test: two `Suite`s with the same `spec.identity.realm`.
+  - The operator's client of the master realm: one client ID per `SuitePlatform`
+    (`lsn-operator-<platform>`), tagged with the platform, so that two platforms on one
+    Keycloak never take it from each other (T11 lab proofs; an owner tag alone was tried
+    and reverted in `v0.5.1`, since a `v0.5.0` client is untagged and ambiguous).
+    Migration of the `v0.5` client `lsn-operator`: creating the new client needs an admin
+    of the master realm (the initial admin of a managed Keycloak, `adminSecretRef` of an
+    external one); while none works, the platform keeps the `v0.5` client and says so.
+    The old client is deleted only once the new one works.
+- [ ] O2, back-channel logout on every managed client:
+  `backchannel.logout.url` = `https://<host>/api/v1.0/backchannel-logout/`,
+  `backchannel.logout.session.required: true`, `frontchannelLogout: false`, compared for
+  drift like the other fields and set on the `v0.5` clients at the first deep pass.
+- [ ] O3, `spec.identity.extraClients`: confidential clients for apps the `Suite` does not
+  deploy (`clientId`, `displayName`, `rootUrl`, `redirectUris`, optional
+  `postLogoutRedirectUris` and `backchannelLogoutUrl`), with the owner tag, repaired like
+  the app clients, each with a Secret `<suite>-<clientId>-oidc`. Removing an entry, or
+  disabling an app, deletes its client and Secret (the T10 line above). CEL and envtest
+  tests; a section of the identity guide.
+- [ ] O4, Docs values rendered by the operator: `FRONTEND_SILENT_LOGIN_ENABLED=True` and
+  `SESSION_ENGINE=django.contrib.sessions.backends.cached_db`, through the Docs chart
+  values (lsn-assist's C1), which the user may override; check that the chart has the
+  `clearsessions` CronJob (C4). Coordinated through lsn-main.
+- [ ] O5, e2e on kind with the community Keycloak: a sign-in to Docs, then a silent login
+  on a second client of the realm; a back-channel logout that removes the Docs session
+  row; an `extraClients` entry created, deleted in Keycloak, then created again.
 
 Moved to `v0.8` with ProConnect (user decisions, 2026-12-09, first to `v0.6` and then to `v0.8`; `v0.5` ships in private mode):
 
