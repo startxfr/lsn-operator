@@ -68,9 +68,9 @@ another. The role holds what Messages needs: `crud`, `create_index`, `indices:ad
 and `indices:admin/delete` on its indices, and nothing at the cluster level.
 
 Sharing needs a Messages that reads the prefix, which its suite release declares with the
-capability `opensearch-index-prefix`. Without it, the `Suite` reports
-`ComponentCheckFailed` and asks for a dedicated cluster; the operator never falls back to
-one by itself. A dedicated cluster, `<suite>-opensearch` in the `Suite` namespace, with the
+capability `opensearch-index-prefix`. Without it, the `Suite` reports `SearchReady=False`,
+reason `ComponentCheckFailed`, and asks for a dedicated cluster; the operator never falls
+back to one by itself. A dedicated cluster, `<suite>-opensearch` in the `Suite` namespace, with the
 placement of the `Suite`:
 
 ```yaml
@@ -117,7 +117,7 @@ subjects:
 ```
 
 The operator creates none of them. It checks the ServiceAccount, and asks the API server
-whether it may use the SCC; until then it creates no cluster, and reports
+whether it may use the SCC; until then it creates no cluster, and the platform reports
 `ProviderAvailable=False`, reason `ProviderMissing`, naming what is missing. The sysctl
 `vm.max_map_count` of the nodes is the platform's job too.
 
@@ -275,7 +275,8 @@ its own anti-affinity between instances. The shared OpenSearch takes the placeme
 | Condition | On | Meaning |
 |---|---|---|
 | `ProviderAvailable` | `SuitePlatform`, `Suite` | The providers of the managed components are served |
-| `InfrastructureReady` | `Suite` | Every component is ready and the connection Secrets are written |
+| `InfrastructureReady` | `Suite` | Every component is ready and the connection Secrets are written, OpenSearch apart |
+| `SearchReady` | `Suite` with Messages | OpenSearch is ready and the `search` Secret is written. Messages runs without search, so this condition does not change `Available` |
 
 Reasons when `InfrastructureReady` is `False`: `ProviderMissing`, `ComponentNotReady`
 (a managed component is being created) and `ComponentCheckFailed` (an external component

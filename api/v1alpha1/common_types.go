@@ -23,7 +23,11 @@ const (
 	// ConditionInfrastructureReady: the components of a Suite are ready and their
 	// connection Secrets are written.
 	ConditionInfrastructureReady = "InfrastructureReady"
-	ConditionSupported           = "Supported"
+	// ConditionSearchReady: the OpenSearch of the Messages of a Suite is ready and its
+	// search connection Secret is written. Messages runs without search, so it does not
+	// gate Available.
+	ConditionSearchReady = "SearchReady"
+	ConditionSupported   = "Supported"
 )
 
 // Condition reasons. They are part of the API: users and tools match on them.

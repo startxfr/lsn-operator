@@ -97,7 +97,7 @@ var _ = Describe("OpenSearch", func() {
 		return s
 	}
 	infraMessage := func(s *lasuitev1alpha1.Suite) string {
-		c := metaCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady)
+		c := metaCondition(s.Status.Conditions, lasuitev1alpha1.ConditionSearchReady)
 		Expect(c).NotTo(BeNil())
 		return c.Message
 	}
@@ -117,9 +117,14 @@ var _ = Describe("OpenSearch", func() {
 		ns, cluster := "lasuite-os-shared", "os-shared-opensearch"
 		r := suiteReconciler(allProviders)
 
-		By("refusing the shared cluster when the release does not declare the index prefix")
+		By("refusing the shared cluster when the release does not declare the index prefix, for search only")
 		r.Fetch = fetch()
-		Expect(infraMessage(run(r, key))).To(ContainSubstring("does not declare the capability opensearch-index-prefix"))
+		s := run(r, key)
+		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionSearchReady, metav1.ConditionFalse,
+			lasuitev1alpha1.ReasonComponentCheckFailed)
+		Expect(infraMessage(s)).To(ContainSubstring("does not declare the capability opensearch-index-prefix"))
+		Expect(metaCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady).Message).
+			NotTo(ContainSubstring("opensearch"), "search does not gate the infrastructure")
 
 		By("waiting for the cluster that the platform creates for its first Suite with Messages")
 		r = suiteReconciler(allProviders)
@@ -148,10 +153,9 @@ var _ = Describe("OpenSearch", func() {
 
 		By("giving the Suite its user, role and binding once the cluster runs, then its Secrets")
 		sharedOpenSearchReady(ctx, "os-shared", r, key)
-		s := run(r, key)
-		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady, metav1.ConditionFalse,
-			lasuitev1alpha1.ReasonComponentNotReady) // Valkey is not ready in this test
-		Expect(infraMessage(s)).NotTo(ContainSubstring("OpenSearch"))
+		s = run(r, key)
+		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionSearchReady, metav1.ConditionTrue,
+			lasuitev1alpha1.ReasonReconciled)
 		role := get(infra.OpenSearchRole, ns, "default.os-shared")
 		Expect(role).NotTo(BeNil())
 		_, hasCluster, _ := unstructured.NestedFieldNoCopy(role.Object, "spec", "clusterPermissions")

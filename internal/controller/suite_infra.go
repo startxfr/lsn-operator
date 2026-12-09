@@ -52,8 +52,14 @@ func (st *infraStatus) ready() bool {
 
 // condition returns InfrastructureReady for the problems found.
 func (st *infraStatus) condition(generation int64) metav1.Condition {
-	c := metav1.Condition{Type: lasuitev1alpha1.ConditionInfrastructureReady, ObservedGeneration: generation,
-		Status: metav1.ConditionFalse}
+	return st.conditionOf(lasuitev1alpha1.ConditionInfrastructureReady, generation,
+		"the components are ready and the connection Secrets are written")
+}
+
+// conditionOf returns a condition of type t for the problems found, with the message ok
+// when there is none.
+func (st *infraStatus) conditionOf(t string, generation int64, ok string) metav1.Condition {
+	c := metav1.Condition{Type: t, ObservedGeneration: generation, Status: metav1.ConditionFalse}
 	all := append(append(append([]string{}, st.providerMissing...), st.checkFailed...), st.notReady...)
 	switch {
 	case len(st.providerMissing) > 0:
@@ -63,8 +69,7 @@ func (st *infraStatus) condition(generation int64) metav1.Condition {
 	case len(st.notReady) > 0:
 		c.Reason = lasuitev1alpha1.ReasonComponentNotReady
 	default:
-		c.Status, c.Reason, c.Message = metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled,
-			"the components are ready and the connection Secrets are written"
+		c.Status, c.Reason, c.Message = metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled, ok
 		return c
 	}
 	c.Message = strings.Join(all, "; ")
@@ -72,12 +77,22 @@ func (st *infraStatus) condition(generation int64) metav1.Condition {
 }
 
 // reconcileInfra provides the components that the enabled apps need and writes their
-// connection Secrets (ADR-0005, ADR-0015).
+// connection Secrets (ADR-0005, ADR-0015). OpenSearch reports in SearchReady instead of
+// InfrastructureReady: Messages runs without search, so a search problem does not make
+// the Suite unavailable.
 func (r *SuiteReconciler) reconcileInfra(ctx context.Context, s *lasuitev1alpha1.Suite,
 	sp *lasuitev1alpha1.SuitePlatform, providerProblems map[lasuitev1alpha1.ComponentKind]string) (time.Duration, error) {
 	comps := infra.Effective(sp.Spec.Components, s.Spec.Components)
-	st := &infraStatus{}
+	st, search := &infraStatus{}, &infraStatus{}
 	for _, kind := range infra.Needed(s.Spec.Apps) {
+		if kind == lasuitev1alpha1.ComponentOpenSearch {
+			if msg := providerProblems[kind]; msg != "" {
+				search.providerMissing = append(search.providerMissing, msg)
+			} else if err := r.reconcileOpenSearch(ctx, s, sp, comps[kind], search); err != nil {
+				return 0, err
+			}
+			continue
+		}
 		if msg := providerProblems[kind]; msg != "" {
 			st.providerMissing = append(st.providerMissing, msg)
 			continue
@@ -90,15 +105,19 @@ func (r *SuiteReconciler) reconcileInfra(ctx context.Context, s *lasuitev1alpha1
 			err = r.reconcileValkey(ctx, s, sp, comps[kind], st)
 		case lasuitev1alpha1.ComponentObjectStorage:
 			err = r.reconcileObjectStorage(ctx, s, sp, comps[kind], st)
-		case lasuitev1alpha1.ComponentOpenSearch:
-			err = r.reconcileOpenSearch(ctx, s, sp, comps[kind], st)
 		}
 		if err != nil {
 			return 0, err
 		}
 	}
 	meta.SetStatusCondition(&s.Status.Conditions, st.condition(s.Generation))
-	if st.ready() {
+	if messagesEnabled(s) {
+		meta.SetStatusCondition(&s.Status.Conditions, search.conditionOf(lasuitev1alpha1.ConditionSearchReady,
+			s.Generation, "OpenSearch is ready and the search connection Secret is written"))
+	} else {
+		meta.RemoveStatusCondition(&s.Status.Conditions, lasuitev1alpha1.ConditionSearchReady)
+	}
+	if st.ready() && search.ready() {
 		return infraResyncDelay, nil
 	}
 	return infraWaitDelay, nil

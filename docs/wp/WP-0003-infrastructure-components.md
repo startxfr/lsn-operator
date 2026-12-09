@@ -223,6 +223,8 @@ Tasks of the WP:
       ConfigMap;
     - `dedicated: true` in the `Suite` namespace, only on request: the suite release
       capability `opensearch-index-prefix` gates the shared cluster (ADR-0005 amendment);
+    - the condition `SearchReady` of a `Suite` with Messages, which does not gate
+      `Available` (lsn-main, 2026-12-09: Messages runs without search);
     - an external OpenSearch;
     - `instances` for the nodes;
     - on OpenShift, the ServiceAccount `opensearch` and its use of the SCC checked with a

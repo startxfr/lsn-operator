@@ -74,8 +74,10 @@ Chosen option 1.
   does not do that by itself: a silent fallback would surprise the user with a second
   cluster, its resources and its volume. A suite release declares, per app, the
   capability `opensearch-index-prefix` when its Messages reads `OPENSEARCH_INDEX_PREFIX`.
-  Without it, a `Suite` on the shared cluster reports `ComponentCheckFailed` and asks for
-  `dedicated: true`, which stays available on request. The role of each `Suite` allows
+  Without it, a `Suite` on the shared cluster reports `SearchReady=False`, reason
+  `ComponentCheckFailed`, and asks for `dedicated: true`, which stays available on
+  request. OpenSearch reports in `SearchReady`, not in `InfrastructureReady`: Messages
+  runs without search, so a search problem never makes a `Suite` unavailable. The role of each `Suite` allows
   `crud`, `create_index`, `indices:admin/get` and `indices:admin/delete` on its indices and
   nothing at the cluster level (proven on the SNO lab, lsn-startx-context
   `opensearch-role-proof.md`).

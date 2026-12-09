@@ -22,7 +22,8 @@ reports three standard conditions, `Available`, `Progressing` and `Degraded`, an
 | `Progressing` | all | The operator is working towards it. The message says on what. |
 | `Degraded` | all | Something blocks it. The reason says what. |
 | `ProviderAvailable` | `SuitePlatform`, `Suite` | The providers of the managed components are served (CloudNativePG). |
-| `InfrastructureReady` | `Suite` | Every component is ready and the connection Secrets are written. |
+| `InfrastructureReady` | `Suite` | Every component is ready and the connection Secrets are written, OpenSearch apart. |
+| `SearchReady` | `Suite` with Messages | OpenSearch is ready and the `search` Secret is written; it does not change `Available`, since Messages runs without search. See [OpenSearch](infrastructure.md#opensearch). |
 | `IdentityReady` | `SuitePlatform`, `Suite` | The identity setup is consistent. See the [identity guide](identity.md#common-checks). |
 | `ReleaseResolved` | app | The suite release and its chart were fetched and checked. |
 | `Supported` | app | `False` when you use something that the operator cannot vouch for. |

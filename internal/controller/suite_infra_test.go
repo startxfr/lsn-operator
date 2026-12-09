@@ -226,7 +226,6 @@ var _ = Describe("Suite infrastructure", func() {
 		Expect(k8sClient.Create(ctx, ca)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ca) })
 		valkeyReady("inf-pg")
-		sharedOpenSearchReady(ctx, "inf-pg", r, key)
 		s = run(r, key)
 		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady,
 			metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled)
@@ -274,7 +273,6 @@ var _ = Describe("Suite infrastructure", func() {
 		}
 		run(r, key)
 		valkeyReady("inf-ext")
-		sharedOpenSearchReady(ctx, "inf-ext", r, key)
 		logins = nil
 		s := run(r, key)
 		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady,
