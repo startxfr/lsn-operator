@@ -1,0 +1,33 @@
+name: govulncheck
+
+# Fails on a known vulnerability that the operator's code can reach, in a module or in the
+# Go standard library. A vulnerability in the module graph that the code does not call is
+# listed but does not fail the check (govulncheck's default). Weekly as well, since new
+# vulnerabilities are published without any change here.
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "17 5 * * 1"
+
+permissions:
+  contents: read
+
+env:
+  GOVULNCHECK_VERSION: v1.10.0
+
+jobs:
+  govulncheck:
+    name: Reachable vulnerabilities
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Run govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION} ./...
