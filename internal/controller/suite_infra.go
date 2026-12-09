@@ -343,7 +343,13 @@ func (r *SuiteReconciler) managedValkey(ctx context.Context, s *lasuitev1alpha1.
 	if err := r.applyOwned(ctx, s, sts); err != nil {
 		return "", fmt.Errorf("apply StatefulSet %s: %w", name, err)
 	}
-	if err := r.Get(ctx, client.ObjectKeyFromObject(sts), observed); err != nil {
+	err = r.Get(ctx, client.ObjectKeyFromObject(sts), observed)
+	switch {
+	case apierrors.IsNotFound(err):
+		// Just created: the cache has not seen it yet.
+		st.notReady = append(st.notReady, fmt.Sprintf("valkey: %s: starting", name))
+		return password, nil
+	case err != nil:
 		return "", err
 	}
 	if ok, msg := infra.StatefulSetReady(observed); !ok {
