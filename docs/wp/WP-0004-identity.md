@@ -279,7 +279,33 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
       without change reads the realm and lists its clients, two Admin API calls). The
       `ProviderMissing` message of the Keycloak operator now names the OLM Subscription to
       create.
-- [ ] T12: e2e: community Keycloak operator on kind; RHBK on the SNO lab.
+- [x] `v0.5.0` (2026-12-09, lsn-main's OK after step 9 of the gate): tag on `543a934`,
+      Release run 48372226688, without the S3 backup of T7 (in `v0.5.1`). The CI of the
+      prepare commit `514c7ad` had found two flaky tests, fixed before the tag rather than
+      run again: a resourceVersion conflict in the provider integration test (`d8cf235`)
+      and a namespace shared by two e2e specs in random order (`543a934`). Images, signed
+      with cosign keyless (identity `release.yml` at `refs/tags/v0.5.0`), verified with
+      cosign v3:
+      `lsn-operator@sha256:d6eb9a3553879a075372d15e1df020e9c0811296e298205076f5389c33f6720b`
+      (its linux/amd64 manifest `sha256:87ecb9f772cb767f7a6199944438bc6e58e293be01531ab13f8e4f01526523a8`
+      runs on the SNO),
+      `lsn-operator-bundle@sha256:63e8219dcf69ba09946945ae534a35da7ddb0f52dd97d294e65a08dd78e3c86d`,
+      `lsn-operator-catalog@sha256:fa82a9cce6d409211945877997feadfb662a8eb52854d1419942a8ecaad0c4e9`.
+      The SNO CatalogSource pinned to that catalog; OLM upgraded `v0.5.0-rc.1` to `v0.5.0`
+      (InstallPlan `install-gt7qd`) in about 1 min. Then `SuitePlatform` `dev`, on the
+      managed RHBK `dev-keycloak`, `Available` and `IdentityReady=True`, reason
+      `Reconciled`; the `Suite`s `docs`, `drive` and `messages` `Available`,
+      `InfrastructureReady` and `IdentityReady=True`, `Reconciled`; Docs `Available`, its
+      pods not restarted by the upgrade; `docs-dev` answers 200. Follow-up for the `v0.5.1`
+      preparation (lsn-main): `make changelog` rewrites the whole file and drops the
+      hand-written note of a released section; it must only prepend the new section
+      (`git cliff --unreleased --tag vX.Y.Z --prepend CHANGELOG.md`), with the folding of an
+      rc section into its final described in the Makefile.
+- [x] T12: e2e: community Keycloak operator on kind; RHBK on the SNO lab.
+      SNO part done at the `v0.5` gate (2026-12-09): RHBK 26.6.9, the realms checked
+      against T2 and the done criterion by lsn-assist (steps 3 to 8), and the browser
+      sign-in of `docs1` by the user on Docs, Drive and Messages, through the realms of the
+      operator (step 9).
       Kind part done (0818fc5): the community Keycloak operator 26.6.4, a managed Keycloak
       on its managed database, a Suite whose realm and Docs client are created, Docs on
       the Secrets of the Suite, a test user signed in by password grant on a test client,
