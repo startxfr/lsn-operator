@@ -139,7 +139,7 @@ external, as connection Secrets. Missing providers are reported in the status.
       `6faedef` (48211270794) that found a test bug (`-n` after `--`) and an operator bug:
       adding the finalizer by a full update wrote `apps: {}` into a Suite without apps and
       bumped its generation; finalizers now go through a metadata patch (`e595d47`).
-- [ ] `v0.4`, step 9: `v0.4.0-rc.1`; SNO gate in a namespace of its own with AWS buckets
+- [x] `v0.4`, step 9: `v0.4.0-rc.1`; SNO gate in a namespace of its own with AWS buckets
       and an IAM user of their own (through lsn-main), OLM upgrade from `v0.3.0`; then
       `v0.4.0`. The gate namespace was replaced by the `lasuite-dev` environment (user
       decision, 2026-12-09, ADR-0015). Done so far, on 2026-12-09:
@@ -158,7 +158,16 @@ external, as connection Secrets. Missing providers are reported in the status.
     (`verify-full`, both Valkey, the lab buckets); media with and without a session
     (200, 403) and the collaboration WebSocket (101) checked on `docs-dev` by
     lsn-assist; a real sign-in on Docs, Drive and Messages reported by the user.
-  - Left for `v0.4.0`: the tag and the OLM upgrade from `v0.4.0-rc.1`.
+  - `v0.4.0` (tag on `266e3ad`, Release run 48259570129, second attempt after a GitHub
+    API 502 at the Release creation; the first attempt's images are orphans). Images,
+    signed with cosign keyless (identity `release.yml` at `refs/tags/v0.4.0`):
+    `lsn-operator@sha256:525c33afd9bd449bb92eed31c200c7044eab7ef2f83417469b7a7eb64677bda1`,
+    `lsn-operator-bundle@sha256:236adbd2b22b57263e61524eb5491703b9d3e656cb9ebd0eec6db2cd48282c4c`,
+    `lsn-operator-catalog@sha256:dd8d43d7dff809fe19353077e223082ea95471e2825c17f0741280d7453b55de`.
+    The SNO CatalogSource pinned to that catalog digest; OLM upgraded `v0.4.0-rc.1` to
+    `v0.4.0` (InstallPlan `install-fhvr2`) in about 3 min, the rc.1 CSV removed, the new
+    operator without restart or error. `SuitePlatform` `dev`, the `Suite`s `docs`,
+    `drive` and `messages` and Docs stayed `Available`; `docs-dev` answers 200.
 
 Tasks of the WP:
 
