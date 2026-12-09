@@ -3,7 +3,7 @@
 - Status: in progress
 - Owner: Christophe Larue
 - Created: 2026-12-07 · Updated: 2026-12-09
-- Target: `v0.4` (2026-12-30): CNPG, Valkey, external S3 ([ADR-0015](../adr/ADR-0015-infrastructure-implementation-v0-4.md)); `v0.6` (2027-01-15): shared OpenSearch, prerequisite checks, WP done (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
+- Target: `v0.4` (2026-12-30): CNPG, Valkey, external S3 ([ADR-0015](../adr/ADR-0015-infrastructure-implementation-v0-4.md)), delivered on 2026-12-09 in [`v0.4.0`](https://github.com/startxfr/lsn-operator/releases/tag/v0.4.0); `v0.6` (2027-01-15): shared OpenSearch, prerequisite checks, WP done (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
 - Related: [ADR-0005](../adr/ADR-0005-infrastructure-components.md),
   [ADR-0010](../adr/ADR-0010-environments-and-workload-placement.md),
   lsn-startx-context [ADR-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0010-infrastructure-providers.md)
@@ -174,12 +174,16 @@ Tasks of the WP:
 - [x] Define the connection Secret key layout for each component: generic keys, the CNPG
       application Secret and OBC layouts (user decision of 2026-12-08,
       [connections](../user-guide/connections.md)).
-- [ ] `internal/platform`: provider CRD discovery, cached, refreshed on CRD events.
-- [ ] PostgreSQL: CNPG cluster per `Suite`, one `Database` and role per app, external mode.
-- [ ] Valkey: StatefulSet, Service, password Secret, AOF and `noeviction` for the durable one.
-- [ ] S3: OBC per app (after `v0.4`, tested on the compact cluster with ODF); S3 exposure
-      for browsers; CORS for the app origins (checked, not set, in external mode); external
-      mode.
+- [x] `internal/platform`: provider CRD discovery, cached, refreshed on CRD events (`v0.4`,
+      step 3).
+- [x] PostgreSQL: CNPG cluster per `Suite`, one `Database` and role per app, external mode
+      (`v0.4`, steps 4 and 4b).
+- [x] Valkey: StatefulSet, Service, password Secret, AOF and `noeviction` for the durable one
+      (`v0.4`, step 5).
+- [x] S3, external mode: the bucket of each enabled app checked, and its CORS rule for the
+      app origin (checked, not set) on the browser-upload buckets (`v0.4`, step 6).
+- [ ] S3, managed mode: OBC per app (after `v0.4`, tested on the compact cluster with ODF);
+      S3 exposure for browsers.
   - External credentials Secret (decided 2026-12-08, asked by lsn-assist for the SNO
     baseline): it holds only `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, the keys of
     an ObjectBucketClaim Secret, so that managed and external S3 share one layout. It is
@@ -241,14 +245,16 @@ Tasks of the WP:
     existing StatefulSet after a spec change (a stuck first apply needed the CR deleted and
     created again), so a spec change must be checked, not assumed. A NetworkPolicy that
     limits ingress to the cluster namespace and the operator namespace worked.
-- [ ] Apply the inherited placement to every component: PostgreSQL and Valkey done in
-      `v0.4` (step 7); OpenSearch with it in `v0.6`.
+- [x] Apply the inherited placement to PostgreSQL and Valkey (`v0.4`, step 7).
+- [ ] Apply the inherited placement to OpenSearch (`v0.6`).
 - [ ] `v0.6`: platform prerequisite checks as `SuitePlatform` conditions: a LoadBalancer
       implementation is available, and cert-manager or the router certificate provides TLS.
       The operator does not install MetalLB or monitoring (cluster prerequisites).
 - [x] Deletion policy: remove owner references on `Retain`; delete on `Delete` (`v0.4`,
       step 4; the durable Valkey volume follows it in step 5).
-- [ ] e2e on kind (CNPG, Valkey, external S3, OpenSearch operator); manual run on the SNO lab.
+- [x] e2e on kind with CNPG, Valkey and external S3, and the run on the SNO lab (`v0.4`,
+      steps 8 and 9).
+- [ ] e2e on kind with the OpenSearch operator, and on the SNO lab (`v0.6`).
 
 ## Done criteria
 

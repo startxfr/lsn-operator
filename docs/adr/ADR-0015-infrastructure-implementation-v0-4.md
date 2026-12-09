@@ -1,6 +1,6 @@
 # ADR-0015: Infrastructure components implementation for v0.4
 
-- Status: accepted
+- Status: accepted, implemented in v0.4.0 (2026-12-09)
 - Date: 2026-12-09
 - Deciders: STARTX La Suite numérique team
 - Related: [ADR-0005](ADR-0005-infrastructure-components.md),
