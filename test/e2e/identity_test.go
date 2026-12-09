@@ -312,10 +312,14 @@ spec:
 		Expect(err).NotTo(HaveOccurred())
 		Eventually(jsonpath("{.spec.truststores.ingress.secret.name}", pns("keycloak", "e2e-identity-keycloak")...)).
 			WithTimeout(2 * time.Minute).WithPolling(interval).Should(Equal("e2e-identity-keycloak-ingress-trust"))
+		// The Keycloak operator rolls its StatefulSet with a partition: kubectl then says
+		// "partitioned roll out complete" rather than "rolling update complete".
 		Eventually(func() (string, error) {
 			out, err := kubectl(pns("rollout", "status", "statefulset/e2e-identity-keycloak", "--timeout=10s")...)
 			return out, err
-		}).WithTimeout(10 * time.Minute).WithPolling(10 * time.Second).Should(ContainSubstring("rolling update complete"))
+		}).WithTimeout(10 * time.Minute).WithPolling(10 * time.Second).Should(ContainSubstring("complete"))
+		Eventually(jsonpath(`{.status.conditions[?(@.type=="Ready")].status}`, pns("keycloak", "e2e-identity-keycloak")...)).
+			WithTimeout(5 * time.Minute).WithPolling(interval).Should(Equal("True"))
 		Eventually(condition("IdentityReady", platform...)).WithTimeout(5 * time.Minute).WithPolling(interval).
 			Should(Equal("True/Reconciled"))
 	})
