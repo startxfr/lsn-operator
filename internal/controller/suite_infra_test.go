@@ -61,6 +61,15 @@ var _ = Describe("Suite infrastructure", func() {
 
 		s := newSuite(name)
 		s.Spec.PlatformRef.Name = name
+		// With a connection-only Keycloak the Suite gives its realm and clients.
+		s.Spec.Identity = lasuitev1alpha1.SuiteIdentity{Mode: lasuitev1alpha1.IdentityPrivate, Realm: "acme",
+			Clients: &lasuitev1alpha1.SuiteClients{Docs: &corev1.LocalObjectReference{Name: "acme-oidc"},
+				Drive: &corev1.LocalObjectReference{Name: "acme-oidc"}, Messages: &corev1.LocalObjectReference{Name: "acme-oidc"}}}
+		oidc := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "acme-oidc"},
+			StringData: map[string]string{"clientId": "acme", "clientSecret": "acme-secret"}}
+		if err := k8sClient.Create(ctx, oidc); err != nil {
+			Expect(apierrors.IsAlreadyExists(err)).To(BeTrue(), "%v", err)
+		}
 		if edit != nil {
 			edit(s)
 		}

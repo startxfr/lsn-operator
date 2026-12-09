@@ -7,6 +7,8 @@ SPDX-License-Identifier: MIT
 package identity
 
 import (
+	"strings"
+
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	"github.com/startxfr/lsn-operator/internal/keycloak"
 )
@@ -27,15 +29,35 @@ func RealmName(s *lasuitev1alpha1.Suite) string {
 	return s.Namespace + "-" + s.Name
 }
 
-// UsesManagedIdentity tells whether a Suite gets its realm from the platform's managed
-// Keycloak: the platform Keycloak is managed, the Suite has no external OIDC provider and
-// supplies no client Secrets, and an app that signs users in is enabled.
+// SignsIn tells whether a Suite has an enabled app that signs users in.
+func SignsIn(s *lasuitev1alpha1.Suite) bool {
+	apps := s.Spec.Apps
+	return (apps.Docs != nil && apps.Docs.Enabled) || (apps.Drive != nil && apps.Drive.Enabled) ||
+		(apps.Messages != nil && apps.Messages.Enabled)
+}
+
+// RealmsManaged tells whether the operator manages the realms of the platform Keycloak:
+// a managed Keycloak, or an external one with realmManagement Managed (ADR-0014).
+func RealmsManaged(sp *lasuitev1alpha1.SuitePlatform) bool {
+	kc := sp.Spec.Identity.Keycloak
+	return kc.Managed || (kc.External != nil && kc.External.RealmManagement != lasuitev1alpha1.RealmManagementNone)
+}
+
+// UsesManagedIdentity tells whether a Suite gets its realm and clients from the operator:
+// the platform realms are managed, the Suite has no external OIDC provider and supplies
+// no client Secrets, and an app that signs users in is enabled.
 func UsesManagedIdentity(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform) bool {
 	id := s.Spec.Identity
-	apps := s.Spec.Apps
-	signsIn := (apps.Docs != nil && apps.Docs.Enabled) || (apps.Drive != nil && apps.Drive.Enabled) ||
-		(apps.Messages != nil && apps.Messages.Enabled)
-	return sp.Spec.Identity.Keycloak.Managed && id.External == nil && id.Clients == nil && signsIn
+	return RealmsManaged(sp) && id.External == nil && id.Clients == nil && SignsIn(s)
+}
+
+// AdminEndpoint is the URL of the platform Keycloak for the Admin API: the Service of a
+// managed Keycloak, or the URL of an external one.
+func AdminEndpoint(sp *lasuitev1alpha1.SuitePlatform) string {
+	if e := sp.Spec.Identity.Keycloak.External; e != nil && !sp.Spec.Identity.Keycloak.Managed {
+		return strings.TrimRight(e.URL, "/")
+	}
+	return AdminURL(sp)
 }
 
 // DesiredRealm is the realm settings that the operator owns.

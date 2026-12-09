@@ -123,6 +123,10 @@ func (r *SuitePlatformReconciler) reconcile(ctx context.Context, req ctrl.Reques
 // ProviderMissing while it is missing; once it is there, it reconciles the Keycloak
 // resource. It returns the problem, for ProviderAvailable, and when to check again.
 func (r *SuitePlatformReconciler) checkIdentity(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) (string, time.Duration, error) {
+	if kc := sp.Spec.Identity.Keycloak; !kc.Managed && kc.External != nil {
+		retry, err := r.reconcileExternalKeycloak(ctx, sp)
+		return "", retry, err
+	}
 	if r.Identity == nil || !sp.Spec.Identity.Keycloak.Managed {
 		meta.RemoveStatusCondition(&sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady)
 		return "", 0, nil

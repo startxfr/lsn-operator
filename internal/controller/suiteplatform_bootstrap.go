@@ -46,19 +46,19 @@ type NewKeycloakAdmin func(cfg keycloak.Config, creds keycloak.Credentials) (key
 // is used only when the operator's own credentials do not work. It returns "" once the
 // client works, or why it does not yet.
 func (r *SuitePlatformReconciler) bootstrapOperatorClient(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform,
-	kc *unstructured.Unstructured) (string, error) {
+	t bootstrapTarget) (string, error) {
 	creds, err := r.operatorClientSecret(ctx, sp)
 	if err != nil {
 		return "", err
 	}
-	cfg := keycloak.Config{URL: identity.AdminURL(sp)}
+	cfg := t.config
 	newAdmin := r.NewKeycloakAdmin
 	if newAdmin == nil {
 		newAdmin = keycloak.New
 	}
 	own := keycloak.ClientCredentials{ClientID: string(creds.Data[keyClientID]), Secret: string(creds.Data[keyClientSecret])}
 
-	if creds.Annotations[annotationBootstrapped] == string(kc.GetUID()) {
+	if creds.Annotations[annotationBootstrapped] == t.marker {
 		admin, err := newAdmin(cfg, own)
 		if err != nil {
 			return "", err
@@ -73,11 +73,10 @@ func (r *SuitePlatformReconciler) bootstrapOperatorClient(ctx context.Context, s
 	}
 
 	initial := &corev1.Secret{}
-	err = r.reader().Get(ctx, client.ObjectKey{Namespace: sp.Spec.Namespace, Name: identity.InitialAdminSecretName(sp.Name)}, initial)
+	err = r.reader().Get(ctx, client.ObjectKey{Namespace: sp.Spec.Namespace, Name: t.adminSecret}, initial)
 	switch {
 	case apierrors.IsNotFound(err):
-		return fmt.Sprintf("waiting for the initial admin of Keycloak (Secret %s) to bootstrap the lsn-operator client",
-			identity.InitialAdminSecretName(sp.Name)), nil
+		return fmt.Sprintf("waiting for the %s (Secret %s) to bootstrap the lsn-operator client", t.adminName, t.adminSecret), nil
 	case err != nil:
 		return "", err
 	}
@@ -100,8 +99,27 @@ func (r *SuitePlatformReconciler) bootstrapOperatorClient(ctx context.Context, s
 	if creds.Annotations == nil {
 		creds.Annotations = map[string]string{}
 	}
-	creds.Annotations[annotationBootstrapped] = string(kc.GetUID())
+	creds.Annotations[annotationBootstrapped] = t.marker
 	return "", r.Patch(ctx, creds, patch)
+}
+
+// bootstrapTarget is the Keycloak where the operator's client is bootstrapped.
+type bootstrapTarget struct {
+	config keycloak.Config
+	// adminSecret, in the platform namespace, holds the username and password of an
+	// admin of the master realm; adminName says what it is in the messages.
+	adminSecret, adminName string
+	// marker names this Keycloak: a new one (another Keycloak resource, another URL) needs
+	// a new bootstrap.
+	marker string
+}
+
+// managedTarget is the managed Keycloak of a platform, through its Service, with the
+// initial admin that the Keycloak operator writes.
+func managedTarget(sp *lasuitev1alpha1.SuitePlatform, kc *unstructured.Unstructured) bootstrapTarget {
+	return bootstrapTarget{config: keycloak.Config{URL: identity.AdminURL(sp)},
+		adminSecret: identity.InitialAdminSecretName(sp.Name), adminName: "initial admin of Keycloak",
+		marker: string(kc.GetUID())}
 }
 
 // bootstrap creates or realigns the operator's client in the master realm with the

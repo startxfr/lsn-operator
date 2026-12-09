@@ -17,6 +17,11 @@ spec:
           region: us-east-1
           bucket.docs: docs-media
         credentialsSecretRef: {name: e2e-s3}
+  # The platform Keycloak is connection only: the Suite gives its realm and client.
+  identity:
+    realm: providers
+    clients:
+      docs: {name: e2e-oidc}
   apps:
     docs: {enabled: true}
   deletionPolicy: Delete

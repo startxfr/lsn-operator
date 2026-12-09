@@ -202,7 +202,7 @@ func (r *SuitePlatformReconciler) reconcileKeycloak(ctx context.Context, sp *las
 		setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady, msg)
 		return keycloakPoll, nil
 	}
-	why, err := r.bootstrapOperatorClient(ctx, sp, observed)
+	why, err := r.bootstrapOperatorClient(ctx, sp, managedTarget(sp, observed))
 	switch {
 	case err != nil:
 		return 0, err

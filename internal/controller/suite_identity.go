@@ -28,6 +28,7 @@ import (
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	"github.com/startxfr/lsn-operator/internal/identity"
 	"github.com/startxfr/lsn-operator/internal/keycloak"
+	"github.com/startxfr/lsn-operator/internal/release"
 )
 
 // identityRecheck is when a Suite that uses the managed Keycloak looks at its realm again,
@@ -36,7 +37,7 @@ import (
 const identityRecheck = 10 * time.Minute
 
 // adminCache keeps one Admin API client per Keycloak, so that its token is reused across
-// reconciles; a client for other credentials, after a rotation, replaces it.
+// reconciles; a client for other credentials or another CA replaces it.
 type adminCache struct {
 	mu sync.Mutex
 	m  map[string]cachedAdmin
@@ -44,14 +45,16 @@ type adminCache struct {
 
 type cachedAdmin struct {
 	creds keycloak.ClientCredentials
+	ca    string
 	admin keycloak.Admin
 }
 
-func (c *adminCache) get(url string, creds keycloak.ClientCredentials,
+func (c *adminCache) get(cfg keycloak.Config, creds keycloak.ClientCredentials,
 	make func() (keycloak.Admin, error)) (keycloak.Admin, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if e, ok := c.m[url]; ok && e.creds == creds {
+	url := cfg.URL
+	if e, ok := c.m[url]; ok && e.creds == creds && e.ca == string(cfg.CA) {
 		return e.admin, nil
 	}
 	a, err := make()
@@ -61,7 +64,7 @@ func (c *adminCache) get(url string, creds keycloak.ClientCredentials,
 	if c.m == nil {
 		c.m = map[string]cachedAdmin{}
 	}
-	c.m[url] = cachedAdmin{creds: creds, admin: a}
+	c.m[url] = cachedAdmin{creds: creds, ca: string(cfg.CA), admin: a}
 	return a, nil
 }
 
@@ -77,12 +80,15 @@ func (r *SuiteReconciler) realmAdmin(ctx context.Context, sp *lasuitev1alpha1.Su
 		return nil, "", err
 	}
 	creds := keycloak.ClientCredentials{ClientID: string(sec.Data[keyClientID]), Secret: string(sec.Data[keyClientSecret])}
-	cfg := keycloak.Config{URL: identity.AdminURL(sp)}
+	cfg, why, err := externalAdminConfig(ctx, r.Client, sp)
+	if err != nil || why != "" {
+		return nil, why, err
+	}
 	newAdmin := r.NewKeycloakAdmin
 	if newAdmin == nil {
 		newAdmin = keycloak.New
 	}
-	a, err := r.admins.get(cfg.URL, creds, func() (keycloak.Admin, error) {
+	a, err := r.admins.get(cfg, creds, func() (keycloak.Admin, error) {
 		return newAdmin(cfg, creds)
 	})
 	return a, "", err
@@ -96,9 +102,17 @@ func (r *SuiteReconciler) realmAdmin(ctx context.Context, sp *lasuitev1alpha1.Su
 // ownership tag is never adopted. It sets IdentityReady and returns when to look again.
 func (r *SuiteReconciler) reconcileIdentity(ctx context.Context, s *lasuitev1alpha1.Suite,
 	sp *lasuitev1alpha1.SuitePlatform) (time.Duration, error) {
-	if !identity.UsesManagedIdentity(s, sp) {
+	id := s.Spec.Identity
+	switch {
+	case !identity.SignsIn(s):
 		meta.RemoveStatusCondition(&s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady)
 		return 0, nil
+	case id.External == nil && id.Clients != nil && identity.RealmsManaged(sp):
+		setSuiteIdentity(s, metav1.ConditionFalse, lasuitev1alpha1.ReasonClientsNotAllowed, fmt.Sprintf(
+			"SuitePlatform %s manages the realms: the operator creates the clients; remove spec.identity.clients", sp.Name))
+		return 0, nil
+	case !identity.UsesManagedIdentity(s, sp):
+		return r.connectionOnly(ctx, s)
 	}
 	if c := meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady); c == nil || c.Status != metav1.ConditionTrue {
 		msg := fmt.Sprintf("the Keycloak of SuitePlatform %s is not ready", sp.Name)
@@ -188,11 +202,11 @@ func desiredClients(s *lasuitev1alpha1.Suite) []desiredClient {
 		}
 	}
 	apps := s.Spec.Apps
-	add("docs", "Docs", apps.Docs != nil && apps.Docs.Enabled)
-	add("drive", "Drive", apps.Drive != nil && apps.Drive.Enabled)
-	add("messages", "Messages", apps.Messages != nil && apps.Messages.Enabled)
+	add(release.AppDocs, "Docs", apps.Docs != nil && apps.Docs.Enabled)
+	add(release.AppDrive, "Drive", apps.Drive != nil && apps.Drive.Enabled)
+	add(release.AppMessages, "Messages", apps.Messages != nil && apps.Messages.Enabled)
 	if apps.Messages != nil && apps.Messages.Enabled {
-		out = append(out, desiredClient{app: "messages", client: identity.IdentitySyncClient(), serviceAccount: true})
+		out = append(out, desiredClient{app: release.AppMessages, client: identity.IdentitySyncClient(), serviceAccount: true})
 	}
 	return out
 }
@@ -284,6 +298,53 @@ func (r *SuiteReconciler) writeClientSecret(ctx context.Context, admin keycloak.
 		obj = identity.IdentitySyncSecret(s, sp, realm, secret)
 	}
 	return r.applyOwned(ctx, s, obj)
+}
+
+// connectionOnly checks a Suite that gives its own clients, for a platform Keycloak in
+// connection-only mode or for another OIDC provider: the operator calls no Admin API,
+// and each enabled app that signs users in needs a Secret with clientId and clientSecret.
+// The Suite does not watch the Secrets of the customer: it looks again while one is missing.
+func (r *SuiteReconciler) connectionOnly(ctx context.Context, s *lasuitev1alpha1.Suite) (time.Duration, error) {
+	refs := map[string]*corev1.LocalObjectReference{}
+	if c := s.Spec.Identity.Clients; c != nil {
+		refs[release.AppDocs], refs[release.AppDrive], refs[release.AppMessages] = c.Docs, c.Drive, c.Messages
+	}
+	apps := s.Spec.Apps
+	enabled := map[string]bool{release.AppDocs: apps.Docs != nil && apps.Docs.Enabled, release.AppDrive: apps.Drive != nil && apps.Drive.Enabled,
+		release.AppMessages: apps.Messages != nil && apps.Messages.Enabled}
+	var missing []string
+	for _, app := range []string{release.AppDocs, release.AppDrive, release.AppMessages} {
+		if !enabled[app] {
+			continue
+		}
+		ref := refs[app]
+		if ref == nil {
+			missing = append(missing, "spec.identity.clients."+app)
+			continue
+		}
+		sec := &corev1.Secret{}
+		err := r.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: ref.Name}, sec)
+		switch {
+		case apierrors.IsNotFound(err):
+			missing = append(missing, "Secret "+ref.Name)
+		case err != nil:
+			return 0, err
+		case len(sec.Data["clientId"]) == 0 || len(sec.Data["clientSecret"]) == 0:
+			missing = append(missing, "clientId and clientSecret in Secret "+ref.Name)
+		}
+	}
+	if len(missing) > 0 {
+		setSuiteIdentity(s, metav1.ConditionFalse, lasuitev1alpha1.ReasonClientsRequired,
+			"the Suite gives its own clients, and needs "+strings.Join(missing, ", "))
+		return keycloakPoll, nil
+	}
+	where := "realm " + s.Spec.Identity.Realm
+	if e := s.Spec.Identity.External; e != nil {
+		where = "OIDC provider " + e.IssuerURL
+	}
+	setSuiteIdentity(s, metav1.ConditionTrue, lasuitev1alpha1.ReasonConnectionOnly,
+		fmt.Sprintf("connection only to the %s, with the clients of the Suite; %s", where, connectionOnlyFeatures))
+	return 0, nil
 }
 
 // mergedAttributes keeps the attributes that Keycloak and others set on a realm, with the

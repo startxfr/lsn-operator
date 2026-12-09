@@ -73,6 +73,9 @@ var _ = Describe("A Suite when CloudNativePG is removed and installed again", Or
 		_, err = kubectl(ns("create", "secret", "generic", "e2e-s3",
 			"--from-literal=AWS_ACCESS_KEY_ID=docs", "--from-literal=AWS_SECRET_ACCESS_KEY=docs-e2e-password")...)
 		Expect(err).NotTo(HaveOccurred())
+		_, err = kubectl(ns("create", "secret", "generic", "e2e-oidc",
+			"--from-literal=clientId=docs", "--from-literal=clientSecret=docs-e2e-client-secret")...)
+		Expect(err).NotTo(HaveOccurred())
 		_, err = kubectl(ns("rollout", "status", "deployment/s3", "--timeout=10m")...)
 		Expect(err).NotTo(HaveOccurred())
 		_, err = kubectl(ns("wait", "--for=condition=complete", "job/s3-bucket", "--timeout=5m")...)

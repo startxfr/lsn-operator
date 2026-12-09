@@ -267,7 +267,9 @@ var _ = Describe("SuitePlatform controller", func() {
 		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: "ctl-sp-kc"}})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "ctl-sp-kc"}, sp)).To(Succeed())
-		Expect(meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady)).To(BeNil())
+		c = expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionTrue,
+			lasuitev1alpha1.ReasonConnectionOnly)
+		Expect(c.Message).To(ContainSubstring("external Keycloak https://auth.example.com, connection only"))
 	})
 
 	It("uses spec.platform when it is not auto", func() {

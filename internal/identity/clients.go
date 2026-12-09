@@ -102,11 +102,18 @@ func ClientDrift(got, want keycloak.OIDCClient) []string {
 
 // Issuer is the URL of a realm as the browser reaches it.
 func Issuer(sp *lasuitev1alpha1.SuitePlatform, realm string) string {
+	if !sp.Spec.Identity.Keycloak.Managed {
+		return AdminEndpoint(sp) + "/realms/" + realm
+	}
 	return "https://" + sp.Spec.Identity.Keycloak.Hostname + "/realms/" + realm
 }
 
-// InternalIssuer is the URL of a realm as the pods reach it, through the Keycloak Service.
+// InternalIssuer is the URL of a realm as the pods reach it, through the Keycloak Service
+// of a managed Keycloak; empty for an external one, which the pods reach by its URL.
 func InternalIssuer(sp *lasuitev1alpha1.SuitePlatform, realm string) string {
+	if !sp.Spec.Identity.Keycloak.Managed {
+		return ""
+	}
 	return AdminURL(sp) + "/realms/" + realm
 }
 
@@ -116,13 +123,20 @@ func OIDCSecret(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform, app
 		TypeMeta:   secretType,
 		ObjectMeta: metav1.ObjectMeta{Namespace: s.Namespace, Name: infra.SecretName(s.Name, app, ConnectionOIDC), Labels: infra.Labels(s.Name)},
 		Type:       corev1.SecretTypeOpaque,
-		Data: map[string][]byte{
-			"issuer":         []byte(Issuer(sp, realm)),
-			"internalIssuer": []byte(InternalIssuer(sp, realm)),
-			"clientId":       []byte(clientID),
-			"clientSecret":   []byte(secret),
-		},
+		Data:       oidcData(sp, realm, clientID, secret),
 	}
+}
+
+func oidcData(sp *lasuitev1alpha1.SuitePlatform, realm, clientID, secret string) map[string][]byte {
+	data := map[string][]byte{
+		"issuer":       []byte(Issuer(sp, realm)),
+		"clientId":     []byte(clientID),
+		"clientSecret": []byte(secret),
+	}
+	if internal := InternalIssuer(sp, realm); internal != "" {
+		data["internalIssuer"] = []byte(internal)
+	}
+	return data
 }
 
 // IdentitySyncSecret is the identitySync connection Secret of Messages, in the Suite
@@ -134,7 +148,7 @@ func IdentitySyncSecret(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatf
 			Labels: infra.Labels(s.Name)},
 		Type: corev1.SecretTypeOpaque,
 		Data: map[string][]byte{
-			"url":          []byte(AdminURL(sp)),
+			"url":          []byte(AdminEndpoint(sp)),
 			"realm":        []byte(realm),
 			"clientId":     []byte(IdentitySyncClientID),
 			"clientSecret": []byte(secret),

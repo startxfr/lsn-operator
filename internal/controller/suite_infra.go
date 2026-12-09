@@ -29,6 +29,7 @@ import (
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	"github.com/startxfr/lsn-operator/internal/apply"
 	"github.com/startxfr/lsn-operator/internal/infra"
+	"github.com/startxfr/lsn-operator/internal/release"
 )
 
 // Requeue delays of the infrastructure: while a component is not ready, and once every
@@ -483,15 +484,15 @@ func (r *SuiteReconciler) reconcileObjectStorage(ctx context.Context, s *lasuite
 func appHostname(s *lasuitev1alpha1.Suite, app string) string {
 	var settings *lasuitev1alpha1.AppSettings
 	switch app {
-	case "docs":
+	case release.AppDocs:
 		if s.Spec.Apps.Docs != nil {
 			settings = &s.Spec.Apps.Docs.AppSettings
 		}
-	case "drive":
+	case release.AppDrive:
 		if s.Spec.Apps.Drive != nil {
 			settings = &s.Spec.Apps.Drive.AppSettings
 		}
-	case "messages":
+	case release.AppMessages:
 		if s.Spec.Apps.Messages != nil {
 			settings = &s.Spec.Apps.Messages.AppSettings
 		}
