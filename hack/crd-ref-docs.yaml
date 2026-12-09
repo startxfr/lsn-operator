@@ -1,0 +1,8 @@
+# Configuration of crd-ref-docs for `make crd-docs` (docs/reference/api.md).
+processor:
+  # The *List types only wrap the resources and add noise to the reference.
+  ignoreTypes:
+    - "List$"
+render:
+  # Version of the Kubernetes API reference that the links to core types point to.
+  kubernetesVersion: 1.33

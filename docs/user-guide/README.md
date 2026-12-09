@@ -13,7 +13,7 @@ each one says what comes in a later release.
 | [Troubleshooting](troubleshooting.md) | Find the cause from a condition and its reason, with the command to run. |
 
 Each page links the others where they depend on each other. The reference for every field
-is in the CRDs: `kubectl explain suite.spec`, `kubectl explain docs.spec`.
+is in the [API reference](../reference/api.md), generated from the Go types, and in the CRDs: `kubectl explain suite.spec`, `kubectl explain docs.spec`.
 
 See also the [compatibility matrix](../compatibility.md) for the tested versions, and the
 [architecture overview](../architecture.md) for how the resources fit together.

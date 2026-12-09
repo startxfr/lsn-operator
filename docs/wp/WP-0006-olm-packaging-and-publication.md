@@ -48,7 +48,8 @@ published on OperatorHub.io and in `community-operators-prod` at capability leve
       updated in the release-prep commit, reviewed before the tag, and the same section is
       the GitHub Release body. The release-prep commit also refreshes the version
       statements of `README.md`, `docs/architecture.md` and
-      `docs/user-guide/getting-started.md` (status, catalog tag, `install.yaml` URL).
+      `docs/user-guide/getting-started.md` (status, catalog tag, `install.yaml` URL), and
+      regenerates the API reference with `make crd-docs` (`docs/reference/api.md`).
 - [x] `v0.2`: on every push, CI builds the images without pushing them, and runs
       `operator-sdk bundle validate` and `opm validate`. A dry run with tag
       `v0.2.0-rc.1` on 2026-12-15 is followed by `v0.2.0` on 2026-12-17. The CI part runs

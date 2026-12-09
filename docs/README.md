@@ -5,6 +5,7 @@
 | Try the operator on a cluster | [Getting started](user-guide/getting-started.md) |
 | Use it: apps, infrastructure, identity, problems | [User guide](user-guide/README.md) |
 | Know what each release delivers, and what it was tested with | [Architecture overview](architecture.md#what-exists-today), [compatibility](compatibility.md) |
+| Look up a field of the API | [API reference](reference/api.md), generated from the Go types |
 | Understand how it is built | [Architecture overview](architecture.md) |
 | Know why it is built that way | [Architecture decision records](adr/README.md) |
 | Know what is planned and what is left | [Work packages](wp/README.md) |

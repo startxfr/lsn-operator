@@ -39,3 +39,8 @@ jobs:
 
       - name: Check the CRD size budget (ADR-0012)
         run: make check-crd-size
+
+      - name: Check that the API reference is up to date
+        run: |
+          make crd-docs
+          git diff --exit-code docs/reference/api.md
