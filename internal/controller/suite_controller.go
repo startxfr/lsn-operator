@@ -38,6 +38,8 @@ type SuiteReconciler struct {
 	PostgreSQLLogin infra.PostgreSQLLoginFunc
 	// ValkeyPing checks an external Valkey; infra.ValkeyPing when nil.
 	ValkeyPing infra.ValkeyPingFunc
+	// S3Inspect reads an external bucket; infra.S3Inspect when nil.
+	S3Inspect infra.S3InspectFunc
 }
 
 // +kubebuilder:rbac:groups=lasuite.startx.fr,resources=suites,verbs=get;list;watch;create;update;patch;delete

@@ -18,14 +18,21 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/infra"
 	"github.com/startxfr/lsn-operator/internal/platform"
 )
 
 // allProviders serves every provider the operator checks.
 var allProviders = platform.StaticProviders{"cnpg": true, "opensearch-operator": true}
 
+// s3Allowing is a fake S3 service where every bucket exists and allows PUT from
+// everywhere.
+func s3Allowing(_ context.Context, _ infra.S3Target, _ string, _ bool) (infra.S3Bucket, error) {
+	return infra.S3Bucket{Exists: true, CORS: []infra.CORSRule{{AllowedOrigins: []string{"*"}, AllowedMethods: []string{"PUT"}}}}, nil
+}
+
 func suiteReconciler(providers platform.ProviderChecker) *SuiteReconciler {
-	return &SuiteReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Providers: providers}
+	return &SuiteReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Providers: providers, S3Inspect: s3Allowing}
 }
 
 var _ = Describe("Suite controller", func() {

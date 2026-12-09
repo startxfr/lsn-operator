@@ -170,6 +170,7 @@ const (
 // +kubebuilder:validation:XValidation:rule="self.kind != 'objectStorage' || (!has(self.storage) && !has(self.resources))",message="storage and resources are not allowed for objectStorage"
 // +kubebuilder:validation:XValidation:rule="!has(self.external) || !has(self.external.sslMode) || self.kind == 'postgresql'",message="external.sslMode is only allowed for postgresql"
 // +kubebuilder:validation:XValidation:rule="self.kind != 'postgresql' || !has(self.external) || has(self.external.caSecretRef) || (has(self.external.sslMode) && self.external.sslMode in ['require', 'disable'])",message="an external postgresql needs external.caSecretRef, unless external.sslMode is require or disable"
+// +kubebuilder:validation:XValidation:rule="!has(self.external) || !has(self.external.caSecretRef) || self.kind == 'postgresql'",message="external.caSecretRef is only supported for postgresql"
 type Component struct {
 	Kind ComponentKind `json:"kind"`
 
@@ -230,8 +231,8 @@ type ExternalComponent struct {
 	SSLMode PostgreSQLSSLMode `json:"sslMode,omitempty"`
 
 	// Secret with the key ca.crt: the CA that signed the server certificate, in the same
-	// namespace as credentialsSecretRef. Required for postgresql unless sslMode is require
-	// or disable.
+	// namespace as credentialsSecretRef. Only for postgresql, where it is required unless
+	// sslMode is require or disable.
 	// +optional
 	CASecretRef *corev1.LocalObjectReference `json:"caSecretRef,omitempty"`
 }

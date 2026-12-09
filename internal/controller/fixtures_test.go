@@ -62,7 +62,9 @@ func newSuite(name string) *lasuitev1alpha1.Suite {
 				Kind:    lasuitev1alpha1.ComponentObjectStorage,
 				Managed: false,
 				External: &lasuitev1alpha1.ExternalComponent{
-					Endpoint:             "https://s3.example.com",
+					Endpoint: "https://s3.example.com",
+					Settings: map[string]string{"region": "eu-west-3", "bucket.docs": "acme-docs",
+						"bucket.drive": "acme-drive", "bucket.messages": "acme-messages"},
 					CredentialsSecretRef: corev1.LocalObjectReference{Name: "acme-s3"},
 				},
 			}},

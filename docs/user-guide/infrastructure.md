@@ -172,9 +172,14 @@ spec:
 ```
 
 The operator checks each bucket (`HeadBucket`) and the CORS rules of the Drive and
-Messages buckets (`GetBucketCors`). A missing bucket or rule gives
+Messages buckets (`GetBucketCors`), with the credentials of the apps and path-style
+addressing, as the apps do. The origin of an app is `https://` and its hostname
+(`spec.apps.<app>.hostname`, or `<app>.<domain>`). A missing bucket or rule gives
 `InfrastructureReady=False`, reason `ComponentCheckFailed`, with the expected rule in
-the message.
+the message. An app whose bucket exists gets its connection Secret even while its CORS
+rule is missing; uploads from the browser fail until the rule is there.
+
+An S3 service behind a private CA is not supported yet.
 
 ## Status
 

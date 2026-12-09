@@ -15,6 +15,7 @@ import (
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -31,9 +32,15 @@ import (
 var _ = Describe("Suite infrastructure", func() {
 	ctx := context.Background()
 
-	// setup creates an Available platform and a Suite on it, changed by edit.
+	// setup creates an Available platform and a Suite on it, changed by edit, with the S3
+	// credentials of the fixture.
 	setup := func(name string, edit func(*lasuitev1alpha1.Suite)) client.ObjectKey {
 		GinkgoHelper()
+		s3 := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "acme-s3"},
+			StringData: map[string]string{"AWS_ACCESS_KEY_ID": "AKIA", "AWS_SECRET_ACCESS_KEY": "s3-secret-key"}}
+		if err := k8sClient.Create(ctx, s3); err != nil {
+			Expect(apierrors.IsAlreadyExists(err)).To(BeTrue(), "%v", err)
+		}
 		sp := newSuitePlatform(name)
 		Expect(k8sClient.Create(ctx, sp)).To(Succeed())
 		DeferCleanup(func() {
@@ -365,6 +372,50 @@ var _ = Describe("Suite infrastructure", func() {
 			metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentCheckFailed)
 		Expect(c.Message).To(ContainSubstring("valkey: cannot reach cache.example.com:6379: WRONGPASS invalid username-password pair"))
 		Expect(c.Message).NotTo(ContainSubstring("vk-secret"))
+	})
+
+	It("checks the external buckets and the CORS rules of the browser uploads", func() {
+		key := setup("inf-s3", func(s *lasuitev1alpha1.Suite) {
+			s.Spec.Apps.Drive.Hostname = "files.acme.example.com"
+		})
+		var reads []string
+		r := suiteReconciler(allProviders)
+		r.S3Inspect = func(_ context.Context, t infra.S3Target, bucket string, cors bool) (infra.S3Bucket, error) {
+			reads = append(reads, fmt.Sprintf("%s %s cors=%t", t.Endpoint, bucket, cors))
+			switch bucket {
+			case "acme-messages":
+				return infra.S3Bucket{}, nil // does not exist
+			case "acme-drive":
+				return infra.S3Bucket{Exists: true, CORS: []infra.CORSRule{{
+					AllowedOrigins: []string{"https://drive.acme.example.com"}, AllowedMethods: []string{"PUT"}}}}, nil
+			}
+			return infra.S3Bucket{Exists: true}, nil
+		}
+		s := run(r, key)
+		Expect(reads).To(Equal([]string{
+			"https://s3.example.com acme-docs cors=false",
+			"https://s3.example.com acme-drive cors=true",
+			"https://s3.example.com acme-messages cors=true",
+		}))
+		c := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady,
+			metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentCheckFailed)
+		// The expected origin is the hostname of the app, here its own.
+		Expect(c.Message).To(ContainSubstring(`objectStorage: bucket acme-drive has no CORS rule allowing PUT from ` +
+			`https://files.acme.example.com; expected rule: [{"AllowedOrigins":["https://files.acme.example.com"],` +
+			`"AllowedMethods":["PUT"],"AllowedHeaders":["*"],"ExposeHeaders":["ETag"]}]`))
+		Expect(c.Message).To(ContainSubstring("objectStorage: bucket acme-messages does not exist on https://s3.example.com"))
+		Expect(c.Message).NotTo(ContainSubstring("s3-secret-key"))
+
+		docs := secret("inf-s3-docs-object-storage")
+		Expect(docs.Data).To(Equal(map[string][]byte{
+			"endpoint": []byte("https://s3.example.com"), "region": []byte("eu-west-3"), "bucket": []byte("acme-docs"),
+			"AWS_ACCESS_KEY_ID": []byte("AKIA"), "AWS_SECRET_ACCESS_KEY": []byte("s3-secret-key"),
+		}))
+		Expect(string(secret("inf-s3-drive-object-storage").Data["bucket"])).To(Equal("acme-drive"),
+			"a missing CORS rule does not keep the app from its bucket")
+		missing := &corev1.Secret{}
+		err := k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "inf-s3-messages-object-storage"}, missing)
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "no Secret for a missing bucket")
 	})
 
 	DescribeTable("keeps or leaves the infrastructure on deletion",

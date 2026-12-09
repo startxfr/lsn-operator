@@ -100,11 +100,14 @@ external, as connection Secrets. Missing providers are reported in the status.
     app go to the durable instance, now created whenever Docs, Drive or Messages is
     enabled; `<suite>-<app>-durable-cache` for each app (Docs 0, Drive 2, Messages 3);
     Docs reads its broker from `durableCache`; the cache is back to `allkeys-lru`.
-- [ ] `v0.4`, step 6: external S3: `HeadBucket` on each enabled app's bucket;
+- [x] `v0.4`, step 6: external S3: `HeadBucket` on each enabled app's bucket;
       `GetBucketCors` on the Drive and Messages buckets, requiring the app origin and
       `PUT` only (no app sends a cross-origin `GET`; `ExposeHeaders: ETag` recommended for
       Messages multipart imports; settled on 2026-12-09, ADR-0015); expected rule in the
-      status.
+      status. Done on 2026-12-09: minio-go v7.4.1 (path-style, SigV4 or V2 by
+      `signatureVersion`), the origin from the app hostname, connection Secrets
+      `<suite>-<app>-object-storage` for the buckets that exist; `caSecretRef` refused by
+      CEL for every kind but postgresql (no private CA for S3 yet).
 - [ ] `v0.4`, step 7: connection Secrets `<suite>-<app>-<connection>` for the enabled apps;
       placement on the CNPG `Cluster` and the Valkey pods; `deletionPolicy`;
       `InfrastructureReady`; RBAC and CSV text; pinned images in `relatedImages`.

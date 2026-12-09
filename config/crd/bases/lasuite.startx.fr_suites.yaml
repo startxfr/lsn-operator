@@ -736,8 +736,8 @@ spec:
                         caSecretRef:
                           description: |-
                             Secret with the key ca.crt: the CA that signed the server certificate, in the same
-                            namespace as credentialsSecretRef. Required for postgresql unless sslMode is require
-                            or disable.
+                            namespace as credentialsSecretRef. Only for postgresql, where it is required unless
+                            sslMode is require or disable.
                           properties:
                             name:
                               default: ""
@@ -922,6 +922,9 @@ spec:
                     rule: self.kind != 'postgresql' || !has(self.external) || has(self.external.caSecretRef)
                       || (has(self.external.sslMode) && self.external.sslMode in ['require',
                       'disable'])
+                  - message: external.caSecretRef is only supported for postgresql
+                    rule: '!has(self.external) || !has(self.external.caSecretRef)
+                      || self.kind == ''postgresql'''
                 type: array
                 x-kubernetes-list-map-keys:
                 - kind

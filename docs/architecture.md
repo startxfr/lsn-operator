@@ -107,7 +107,7 @@ metadata:
 spec:
   platformRef: {name: prod}           # inherits the prod placement
   version: "2027.1.0"                 # a suite release
-  domain: acme.example.com            # docs.acme.example.com, drive.…, mail.…
+  domain: acme.example.com            # docs.acme.example.com, drive.…, messages.…
   identity:
     mode: public-sector               # or private
     proconnect:

@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -86,8 +87,10 @@ func (r *SuiteReconciler) reconcileInfra(ctx context.Context, s *lasuitev1alpha1
 			err = r.reconcilePostgreSQL(ctx, s, sp, comps[kind], st)
 		case lasuitev1alpha1.ComponentValkey:
 			err = r.reconcileValkey(ctx, s, sp, comps[kind], st)
+		case lasuitev1alpha1.ComponentObjectStorage:
+			err = r.reconcileObjectStorage(ctx, s, sp, comps[kind], st)
 		default:
-			// Object storage follows in this release; OpenSearch in v0.6.
+			// OpenSearch comes in v0.6.
 		}
 		if err != nil {
 			return 0, err
@@ -395,6 +398,95 @@ func (r *SuiteReconciler) externalValkey(ctx context.Context, s *lasuitev1alpha1
 		e := endpoints[instance]
 		return infra.ValkeyURL(e.Host, e.Port, user, password, db)
 	}, true, nil
+}
+
+// reconcileObjectStorage checks the buckets of the enabled apps on an external S3
+// service, and the CORS rules of the buckets that browsers upload to, then writes the
+// objectStorage connection Secrets. Managed object storage is not implemented: its
+// provider is reported missing before this point.
+func (r *SuiteReconciler) reconcileObjectStorage(ctx context.Context, s *lasuitev1alpha1.Suite,
+	sp *lasuitev1alpha1.SuitePlatform, c lasuitev1alpha1.Component, st *infraStatus) error {
+	if c.Managed {
+		return nil
+	}
+	fail := func(format string, args ...any) {
+		st.checkFailed = append(st.checkFailed, "objectStorage: "+fmt.Sprintf(format, args...))
+	}
+	settings := c.External.Settings
+	ns := infra.ExternalNamespace(s.Spec.Components, lasuitev1alpha1.ComponentObjectStorage, s.Namespace, sp.Spec.Namespace)
+	creds := &corev1.Secret{}
+	key := client.ObjectKey{Namespace: ns, Name: c.External.CredentialsSecretRef.Name}
+	if err := r.Get(ctx, key, creds); err != nil {
+		if apierrors.IsNotFound(err) {
+			fail("credentials Secret %s not found", key)
+			return nil
+		}
+		return err
+	}
+	target := infra.S3Target{
+		Endpoint: c.External.Endpoint, Region: settings["region"], SignatureVersion: settings["signatureVersion"],
+		AccessKeyID: string(creds.Data[infra.KeyAccessKeyID]), SecretAccessKey: string(creds.Data[infra.KeySecretAccessKey]),
+	}
+	if target.AccessKeyID == "" || target.SecretAccessKey == "" {
+		fail("credentials Secret %s needs the keys %s and %s", key, infra.KeyAccessKeyID, infra.KeySecretAccessKey)
+		return nil
+	}
+	inspect := r.S3Inspect
+	if inspect == nil {
+		inspect = infra.S3Inspect
+	}
+	for _, app := range infra.CacheApps(s.Spec.Apps) {
+		bucket := settings["bucket."+app]
+		if bucket == "" {
+			fail("settings has no bucket.%s", app)
+			continue
+		}
+		browser := slices.Contains(infra.BrowserUploadApps, app)
+		b, err := inspect(ctx, target, bucket, browser)
+		switch {
+		case err != nil:
+			fail("cannot read bucket %s on %s: %v", bucket, target.Endpoint, err)
+			continue
+		case !b.Exists:
+			fail("bucket %s does not exist on %s", bucket, target.Endpoint)
+			continue
+		}
+		if browser {
+			origin := "https://" + appHostname(s, app)
+			if !infra.CORSAllows(b.CORS, origin, "PUT") {
+				fail("bucket %s has no CORS rule allowing PUT from %s; expected rule: %s",
+					bucket, origin, infra.ExpectedCORS(origin))
+			}
+		}
+		name := infra.SecretName(s.Name, app, infra.ConnectionObjectStorage)
+		if err := r.applyOwned(ctx, s, infra.ObjectStorageSecret(s.Namespace, name, s.Name, bucket, target)); err != nil {
+			return fmt.Errorf("apply Secret %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// appHostname is the hostname of an app of a Suite: its own, or <app>.<domain>.
+func appHostname(s *lasuitev1alpha1.Suite, app string) string {
+	var settings *lasuitev1alpha1.AppSettings
+	switch app {
+	case "docs":
+		if s.Spec.Apps.Docs != nil {
+			settings = &s.Spec.Apps.Docs.AppSettings
+		}
+	case "drive":
+		if s.Spec.Apps.Drive != nil {
+			settings = &s.Spec.Apps.Drive.AppSettings
+		}
+	case "messages":
+		if s.Spec.Apps.Messages != nil {
+			settings = &s.Spec.Apps.Messages.AppSettings
+		}
+	}
+	if settings != nil && settings.Hostname != "" {
+		return settings.Hostname
+	}
+	return app + "." + s.Spec.Domain
 }
 
 // secretKey returns a key of a Secret, or nothing when the Secret or the key does not exist.
