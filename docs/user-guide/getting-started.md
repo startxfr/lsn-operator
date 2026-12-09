@@ -213,7 +213,7 @@ metadata:
   namespace: acme
 spec:
   platformRef: {name: dev}
-  version: "2027.1.0-alpha.2"
+  version: "2027.1.0-alpha.3"
   domain: example.com
   identity:
     mode: private
@@ -267,7 +267,7 @@ metadata:
   name: docs
   namespace: acme
 spec:
-  version: "2027.1.0-alpha.2"
+  version: "2027.1.0-alpha.3"
   hostname: docs.example.com
   connections:
     database: {name: acme-docs-database}

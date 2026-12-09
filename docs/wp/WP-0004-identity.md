@@ -435,7 +435,7 @@ OpenSearch and the prerequisite checks of WP-0003 with the Ingress TLS of T6, th
   origin of the root URL as web origin; a removed `backchannelLogoutUrl` is cleared. Every
   pass deletes the clients that the Suite owns and no longer wants, with their Secret,
   and never touches the others. A Suite with only extra clients gets a realm too.
-- [ ] O4, Docs values rendered by the operator: `FRONTEND_SILENT_LOGIN_ENABLED=True` and
+- [x] O4, Docs values rendered by the operator: `FRONTEND_SILENT_LOGIN_ENABLED=True` and
   `SESSION_ENGINE=django.contrib.sessions.backends.cached_db`, through the Docs chart
   values (lsn-assist's C1), which the user may override; check that the chart has the
   `clearsessions` CronJob (C4). Coordinated through lsn-main.
@@ -444,6 +444,9 @@ OpenSearch and the prerequisite checks of WP-0003 with the Ingress TLS of T6, th
   `oidc.silentLogin: true` and `oidc.sessionEngine: …cached_db`, the C1 value names. They
   take effect with the suite release `2027.1.0-alpha.3` (WP-0003), which pins the Docs chart
   with C1 and C4; its release notes say that the first upgrade signs Docs users out once.
+  Done: suite release `2027.1.0-alpha.3` pins the Docs chart `6.1.1-startx.10`, which has
+  both values (defaults true and `cached_db`) and the `clearsessions` CronJob (daily); the
+  e2e, the samples and the guides use it.
 - [ ] O5, e2e on kind with the community Keycloak: a sign-in to Docs, then a silent login
   on a second client of the realm; a back-channel logout that removes the Docs session
   row; an `extraClients` entry created, deleted in Keycloak, then created again.
