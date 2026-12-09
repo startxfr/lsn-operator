@@ -15,10 +15,20 @@ spec:
       environment: integration
       clientSecretRef: {name: proconnect-client}
   components:
+    - kind: postgresql
+      managed: true
+      provider: cnpg
+      instances: 2
+      storage: {size: 20Gi}
     - kind: objectStorage
       managed: false
       external:
-        endpoint: https://s3.example.com
+        endpoint: https://s3.eu-west-3.amazonaws.com
+        settings:
+          region: eu-west-3
+          bucket.docs: acme-docs
+          bucket.drive: acme-drive
+          bucket.messages: acme-messages
         credentialsSecretRef: {name: acme-s3}
   apps:
     docs: {enabled: true}

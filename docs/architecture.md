@@ -92,7 +92,7 @@ spec:
       provider: opensearch-operator
     - kind: objectStorage
       managed: true
-      provider: auto                  # obc when the API exists, else must be external
+      provider: auto                  # obc when the API exists, else must be external (obc: after v0.4)
   network:
     tls: {}                           # router default certificate, or a cert-manager issuer
     loadBalancer:
@@ -114,10 +114,15 @@ spec:
       environment: integration        # integration | internet | rie
       clientSecretRef: {name: proconnect-client}
   components:
+    - kind: postgresql
+      managed: true
+      instances: 2                    # sizes win over the platform defaults
+      storage: {size: 20Gi}
     - kind: objectStorage
       managed: false
       external:
-        endpoint: https://s3.example.com
+        endpoint: https://s3.eu-west-3.amazonaws.com
+        settings: {region: eu-west-3, bucket.docs: acme-docs, bucket.drive: acme-drive, bucket.messages: acme-messages}
         credentialsSecretRef: {name: acme-s3}
   apps:
     docs: {enabled: true}

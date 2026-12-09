@@ -721,7 +721,8 @@ spec:
                 items:
                   description: |-
                     Component selects how an infrastructure component is provided. A SuitePlatform sets the
-                    defaults, and a Suite overrides them per kind.
+                    defaults, and a Suite overrides them per kind, field by field: a field the Suite sets
+                    wins over the platform default.
                   properties:
                     dedicated:
                       description: |-
@@ -761,6 +762,13 @@ spec:
                       - credentialsSecretRef
                       - endpoint
                       type: object
+                    instances:
+                      description: Instances of a managed PostgreSQL cluster. Default
+                        1.
+                      format: int32
+                      maximum: 9
+                      minimum: 1
+                      type: integer
                     kind:
                       description: ComponentKind names an infrastructure component.
                       enum:
@@ -787,6 +795,81 @@ spec:
                       - opensearch-operator
                       - obc
                       type: string
+                    resources:
+                      description: Compute resources of each instance of a managed
+                        component.
+                      properties:
+                        claims:
+                          description: |-
+                            Claims lists the names of resources, defined in spec.resourceClaims,
+                            that are used by this container.
+
+                            This field depends on the
+                            DynamicResourceAllocation feature gate.
+
+                            This field is immutable. It can only be set for containers.
+                          items:
+                            description: ResourceClaim references one entry in PodSpec.ResourceClaims.
+                            properties:
+                              name:
+                                description: |-
+                                  Name must match the name of one entry in pod.spec.resourceClaims of
+                                  the Pod where this field is used. It makes that resource available
+                                  inside a container.
+                                type: string
+                              request:
+                                description: |-
+                                  Request is the name chosen for a request in the referenced claim.
+                                  If empty, everything from the claim is made available, otherwise
+                                  only the result of this request.
+                                type: string
+                            required:
+                            - name
+                            type: object
+                          type: array
+                          x-kubernetes-list-map-keys:
+                          - name
+                          x-kubernetes-list-type: map
+                        limits:
+                          additionalProperties:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                          description: |-
+                            Limits describes the maximum amount of compute resources allowed.
+                            More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                          type: object
+                        requests:
+                          additionalProperties:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                          description: |-
+                            Requests describes the minimum amount of compute resources required.
+                            If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                            otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                            More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                          type: object
+                      type: object
+                    storage:
+                      description: |-
+                        Volume of each instance of a managed component: PostgreSQL (default 10Gi) or the
+                        durable Valkey (default 1Gi). The Valkey cache keeps no data.
+                      properties:
+                        size:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        storageClassName:
+                          description: Storage class. Empty means the cluster default.
+                          type: string
+                      type: object
                   required:
                   - kind
                   type: object
@@ -795,6 +878,14 @@ spec:
                     rule: self.managed || has(self.external)
                   - message: external is only allowed when managed is false
                     rule: '!self.managed || !has(self.external)'
+                  - message: instances, storage and resources are only allowed when
+                      managed is true
+                    rule: self.managed || (!has(self.instances) && !has(self.storage)
+                      && !has(self.resources))
+                  - message: instances is only allowed for postgresql
+                    rule: '!has(self.instances) || self.kind == ''postgresql'''
+                  - message: storage and resources are not allowed for objectStorage
+                    rule: self.kind != 'objectStorage' || (!has(self.storage) && !has(self.resources))
                 type: array
                 x-kubernetes-list-map-keys:
                 - kind
@@ -2205,6 +2296,9 @@ spec:
         required:
         - spec
         type: object
+        x-kubernetes-validations:
+        - message: the Suite name must be at most 63 characters
+          rule: self.metadata.name.size() <= 63
     served: true
     storage: true
     subresources:

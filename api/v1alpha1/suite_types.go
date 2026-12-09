@@ -200,6 +200,7 @@ type SuiteStatus struct {
 
 // Suite is one tenant of La Suite numérique: its release, domain, identity, components and
 // apps, all in its namespace.
+// +kubebuilder:validation:XValidation:rule="self.metadata.name.size() <= 63",message="the Suite name must be at most 63 characters"
 type Suite struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

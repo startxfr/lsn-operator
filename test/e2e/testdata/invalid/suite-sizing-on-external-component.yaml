@@ -1,0 +1,15 @@
+# expect: instances, storage and resources are only allowed when managed is true
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: Suite
+metadata: {name: invalid-external-sizing}
+spec:
+  platformRef: {name: prod}
+  version: "2027.1.0"
+  domain: acme.example.com
+  components:
+    - kind: postgresql
+      managed: false
+      instances: 2
+      external:
+        endpoint: postgres.example.com:5432
+        credentialsSecretRef: {name: acme-postgresql}

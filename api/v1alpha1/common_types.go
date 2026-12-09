@@ -20,7 +20,10 @@ const (
 	ConditionProviderAvailable = "ProviderAvailable"
 	ConditionReleaseResolved   = "ReleaseResolved"
 	ConditionIdentityReady     = "IdentityReady"
-	ConditionSupported         = "Supported"
+	// ConditionInfrastructureReady: the components of a Suite are ready and their
+	// connection Secrets are written.
+	ConditionInfrastructureReady = "InfrastructureReady"
+	ConditionSupported           = "Supported"
 )
 
 // Condition reasons. They are part of the API: users and tools match on them.
@@ -43,6 +46,15 @@ const (
 	ReasonPlatformNotFound = "PlatformNotFound"
 	// ReasonPlatformNotReady: the SuitePlatform exists but is not Available.
 	ReasonPlatformNotReady = "PlatformNotReady"
+	// ReasonProviderMissing: a managed component needs a provider whose API the cluster
+	// does not serve, or that the operator does not implement yet. The message names it.
+	ReasonProviderMissing = "ProviderMissing"
+	// ReasonComponentNotReady: a managed component is being created or is not ready yet.
+	ReasonComponentNotReady = "ComponentNotReady"
+	// ReasonComponentCheckFailed: an external component failed its check: connection,
+	// login, missing bucket or missing CORS rule. The message names the component and
+	// the check; it never contains credentials.
+	ReasonComponentCheckFailed = "ComponentCheckFailed"
 	// ReasonDatabaseUnavailable: the Keycloak database is missing or not ready.
 	ReasonDatabaseUnavailable = "DatabaseUnavailable"
 	// ReasonDatabaseRoleConflict: another manager of the CNPG cluster keeps removing the
@@ -149,9 +161,13 @@ const (
 )
 
 // Component selects how an infrastructure component is provided. A SuitePlatform sets the
-// defaults, and a Suite overrides them per kind.
+// defaults, and a Suite overrides them per kind, field by field: a field the Suite sets
+// wins over the platform default.
 // +kubebuilder:validation:XValidation:rule="self.managed || has(self.external)",message="external is required when managed is false"
 // +kubebuilder:validation:XValidation:rule="!self.managed || !has(self.external)",message="external is only allowed when managed is false"
+// +kubebuilder:validation:XValidation:rule="self.managed || (!has(self.instances) && !has(self.storage) && !has(self.resources))",message="instances, storage and resources are only allowed when managed is true"
+// +kubebuilder:validation:XValidation:rule="!has(self.instances) || self.kind == 'postgresql'",message="instances is only allowed for postgresql"
+// +kubebuilder:validation:XValidation:rule="self.kind != 'objectStorage' || (!has(self.storage) && !has(self.resources))",message="storage and resources are not allowed for objectStorage"
 type Component struct {
 	Kind ComponentKind `json:"kind"`
 
@@ -172,6 +188,21 @@ type Component struct {
 	// meaningful for opensearch, which is shared per SuitePlatform by default.
 	// +optional
 	Dedicated bool `json:"dedicated,omitempty"`
+
+	// Instances of a managed PostgreSQL cluster. Default 1.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=9
+	// +optional
+	Instances *int32 `json:"instances,omitempty"`
+
+	// Volume of each instance of a managed component: PostgreSQL (default 10Gi) or the
+	// durable Valkey (default 1Gi). The Valkey cache keeps no data.
+	// +optional
+	Storage *DatabaseStorage `json:"storage,omitempty"`
+
+	// Compute resources of each instance of a managed component.
+	// +optional
+	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
 
 	// +optional
 	External *ExternalComponent `json:"external,omitempty"`

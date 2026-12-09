@@ -1,0 +1,129 @@
+# Infrastructure components
+
+A `Suite` needs PostgreSQL, Valkey and S3 object storage for its apps, and OpenSearch for
+Messages. Each component is either **managed**, created by the operator through a
+provider, or **external**, given by you. The operator then writes the
+[connection Secrets](connections.md) of the apps.
+
+> Status: from operator `v0.4`, the `Suite` provides PostgreSQL (CloudNativePG), Valkey
+> (built in) and external S3. OpenSearch comes in `v0.6`; managed object storage through
+> ObjectBucketClaim comes later. Until `v0.7` you still create the app resources, such as
+> `Docs`, yourself, naming the Secrets that the `Suite` writes.
+
+## Where components are set
+
+`SuitePlatform.spec.components` holds the defaults for every `Suite` of the platform.
+`Suite.spec.components` overrides them per `kind`, field by field: a field set on the
+`Suite` wins, the others come from the platform.
+
+| `kind` | Managed `provider` | Managed by the operator | External |
+|---|---|---|---|
+| `postgresql` | `cnpg` | One CloudNativePG `Cluster` per `Suite`, PostgreSQL 16, one role and one database per enabled app | Your server, one database per app |
+| `valkey` | `builtin` | Two StatefulSets per `Suite`: a durable one (append-only file, no eviction) for the Docs collaboration server, and a cache | Your Valkey or Redis |
+| `objectStorage` | `obc`, or `auto` | Not yet: reported as `ProviderMissing` (planned after `v0.4`) | Your S3 service, one bucket per app |
+| `opensearch` | `opensearch-operator` | From `v0.6` | From `v0.6` |
+
+The operator never installs a provider. When a managed component needs a provider whose
+API the cluster does not serve, the `Suite` reports `ProviderAvailable=False`, reason
+`ProviderMissing`, naming it.
+
+## Sizes
+
+Managed components take three optional fields. CEL refuses them on an external component.
+
+| Field | Applies to | Default |
+|---|---|---|
+| `instances` | `postgresql` only | 1 |
+| `storage: {size, storageClassName}` | `postgresql`, durable `valkey` | 10Gi for PostgreSQL, 1Gi for Valkey; the cluster default storage class |
+| `resources` | `postgresql`, `valkey` | none |
+
+```yaml
+spec:
+  components:
+    - kind: postgresql
+      managed: true
+      provider: cnpg
+      instances: 2
+      storage: {size: 20Gi}
+```
+
+The Valkey cache keeps no data, and runs one replica, as does the durable Valkey. PostgreSQL
+backups come with `v0.8`.
+
+## External S3
+
+You create one bucket per enabled app, and the CORS rules of the buckets that browsers
+upload to. The operator needs no right to create them: it checks them.
+
+```yaml
+spec:
+  components:
+    - kind: objectStorage
+      managed: false
+      external:
+        endpoint: https://s3.eu-west-3.amazonaws.com
+        settings:
+          region: eu-west-3
+          bucket.docs: acme-docs
+          bucket.drive: acme-drive
+          bucket.messages: acme-messages
+          # signatureVersion: s3v4 (default)
+        credentialsSecretRef: {name: acme-s3}
+```
+
+- `endpoint` is a URL. The apps address their bucket path-style on it: on AWS, give the
+  regional endpoint.
+- The Secret `acme-s3`, in the `Suite` namespace, holds `AWS_ACCESS_KEY_ID` and
+  `AWS_SECRET_ACCESS_KEY`. For a platform default, it is in the platform namespace.
+- The credentials need `s3:ListBucket` and `s3:GetBucketCORS` on each bucket for the
+  checks, and `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on its objects for the
+  apps.
+- CORS: Drive and Messages upload from the browser with presigned `PUT` requests. Their
+  buckets need a rule that allows the app origin, such as `https://drive.acme.example.com`,
+  with the method `PUT` and the headers `*`. Expose the `ETag` header as well: Messages
+  reads it for multipart imports. Docs uploads through its backend, so its bucket needs
+  no CORS rule. No app sends a cross-origin `GET`: downloads go through the media
+  proxies of the apps.
+
+```json
+[{"AllowedOrigins": ["https://drive.acme.example.com"], "AllowedMethods": ["PUT"],
+  "AllowedHeaders": ["*"], "ExposeHeaders": ["ETag"]}]
+```
+
+The operator checks each bucket (`HeadBucket`) and the CORS rules of the Drive and
+Messages buckets (`GetBucketCors`). A missing bucket or rule gives
+`InfrastructureReady=False`, reason `ComponentCheckFailed`, with the expected rule in
+the message.
+
+## Status
+
+| Condition | On | Meaning |
+|---|---|---|
+| `ProviderAvailable` | `SuitePlatform`, `Suite` | The providers of the managed components are served |
+| `InfrastructureReady` | `Suite` | Every component is ready and the connection Secrets are written |
+
+Reasons when `InfrastructureReady` is `False`: `ProviderMissing`, `ComponentNotReady`
+(a managed component is being created) and `ComponentCheckFailed` (an external component
+failed its check; the message never contains credentials).
+
+## Connection Secrets
+
+The `Suite` writes one Secret per enabled app and connection, in its namespace, named
+`<suite>-<app>-<connection>`, such as `acme-docs-database` or `acme-docs-durable-cache`,
+with the keys of [connection Secrets](connections.md). An app resource names them:
+
+```yaml
+spec:
+  connections:
+    database: {name: acme-docs-database}
+    collaborationDatabase: {name: acme-docs-collaboration-database}
+    cache: {name: acme-docs-cache}
+    durableCache: {name: acme-docs-durable-cache}
+    objectStorage: {name: acme-docs-object-storage}
+```
+
+## Deletion
+
+`Suite.spec.deletionPolicy` decides what happens to the data when the `Suite` is deleted:
+`Retain` (default) keeps the CloudNativePG cluster, the volumes and the password Secrets;
+`Delete` removes them with the `Suite`.

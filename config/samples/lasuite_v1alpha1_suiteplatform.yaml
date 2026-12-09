@@ -21,8 +21,17 @@ spec:
       hostname: auth.apps.example.com
       instances: 1
   components:
-    - {kind: postgresql, managed: true, provider: cnpg}
-    - {kind: valkey, managed: true, provider: builtin}
+    - kind: postgresql
+      managed: true
+      provider: cnpg
+      instances: 1
+      storage: {size: 10Gi}
+      resources:
+        requests: {cpu: 100m, memory: 256Mi}
+    - kind: valkey
+      managed: true
+      provider: builtin
+      storage: {size: 1Gi}
     - {kind: opensearch, managed: true, provider: opensearch-operator}
     - {kind: objectStorage, managed: true, provider: auto}
   network:

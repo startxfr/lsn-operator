@@ -137,7 +137,7 @@ type KeycloakDatabase struct {
 	External *ExternalPostgreSQL `json:"external,omitempty"`
 }
 
-// DatabaseStorage sizes the volume of each PostgreSQL instance.
+// DatabaseStorage sizes the volume of each instance of a database or a durable cache.
 type DatabaseStorage struct {
 	// +optional
 	Size *resource.Quantity `json:"size,omitempty"`

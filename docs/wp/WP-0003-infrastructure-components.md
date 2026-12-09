@@ -36,9 +36,11 @@ external, as connection Secrets. Missing providers are reported in the status.
 
 - [x] `v0.4`, step 1: record the decisions (ADR-0015, ADR-0005 amended with the OpenSearch
       index prefix agreed for lsn-startx-context WP-0009).
-- [ ] `v0.4`, step 2: API: `instances`, `storage` and `resources` on `Component`, refused
+- [x] `v0.4`, step 2: API: `instances`, `storage` and `resources` on `Component`, refused
       by CEL when not managed; `Suite` names limited to 63 characters; condition
-      `InfrastructureReady`; samples and user guide.
+      `InfrastructureReady`; samples and user guide. Done on 2026-12-09: reasons
+      `ProviderMissing`, `ComponentNotReady` and `ComponentCheckFailed`; four invalid cases;
+      [infrastructure guide](../user-guide/infrastructure.md).
 - [ ] `v0.4`, step 3: `internal/platform`: provider CRD discovery (CNPG), cached and
       refreshed on CRD events; `ProviderAvailable` on the `SuitePlatform` and the `Suite`;
       `obc` reported as not implemented.
@@ -47,8 +49,11 @@ external, as connection Secrets. Missing providers are reported in the status.
       mode with a login check.
 - [ ] `v0.4`, step 5: Valkey: durable and cache StatefulSets (`valkey/valkey` 8.1
       pinned), generated passwords; external mode with a `PING` check.
-- [ ] `v0.4`, step 6: external S3: `HeadBucket` and `GetBucketCors` checks, expected CORS
-      in the status.
+- [ ] `v0.4`, step 6: external S3: `HeadBucket` on each enabled app's bucket;
+      `GetBucketCors` on the Drive and Messages buckets, requiring the app origin and
+      `PUT` only (no app sends a cross-origin `GET`; `ExposeHeaders: ETag` recommended for
+      Messages multipart imports; settled on 2026-12-09, ADR-0015); expected rule in the
+      status.
 - [ ] `v0.4`, step 7: connection Secrets `<suite>-<app>-<connection>` for the enabled apps;
       placement on the CNPG `Cluster` and the Valkey pods; `deletionPolicy`;
       `InfrastructureReady`; RBAC and CSV text; pinned images in `relatedImages`.

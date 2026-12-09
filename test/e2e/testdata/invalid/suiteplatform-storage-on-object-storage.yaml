@@ -1,0 +1,11 @@
+# expect: storage and resources are not allowed for objectStorage
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: SuitePlatform
+metadata: {name: invalid-s3-storage}
+spec:
+  namespace: invalid-s3-storage
+  components:
+    - kind: objectStorage
+      managed: true
+      provider: auto
+      storage: {size: 100Gi}

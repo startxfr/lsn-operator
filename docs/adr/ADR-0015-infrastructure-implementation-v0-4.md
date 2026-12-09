@@ -83,6 +83,13 @@ Options 1a, 2a, 3a, 4a, 5a, 6a, 7b, 8a, 9a and 10a (user decisions of 2026-12-09
     with the credentials of the `Suite` (`HeadBucket`, `GetBucketCors`), reports a missing
     bucket or missing CORS rules in the status, and shows the expected rules. It needs no
     create rights.
+  - CORS check (settled on 2026-12-09 with lsn-main, from lsn-assist's reading of the
+    Drive and Messages code): no app sends a cross-origin `GET`, `HEAD` or `POST`. Drive
+    and Messages upload with presigned `PUT` requests; downloads go through the media
+    proxies, and Messages export links are opened by navigation. The check therefore
+    requires, on the Drive and Messages buckets only, a rule allowing the app origin and
+    `PUT`; extra methods pass. `ExposeHeaders: ETag` is recommended (Messages reads it
+    for multipart imports). The Docs bucket needs no CORS rule.
 - **External components**: PostgreSQL, Valkey and S3 can all be external (ADR-0005). The
   operator checks connectivity from its own pod (PostgreSQL login, Valkey `PING`, the S3
   calls above) and writes the connection Secrets. A failed check gives `Degraded` with
