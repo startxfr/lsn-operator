@@ -268,6 +268,13 @@ Tasks of the WP:
       a message once the CRDs are more than 2 minutes old. The e2e
       `A Suite when CloudNativePG is removed and installed again` asserts `ProviderMissing`
       within 15 s of the uninstall (1.4 s on kind) and the recovery.
+- [ ] Before `v1.0`: follow a rotation of the CloudNativePG CA. The operator copies the
+      `ca.crt` of `<suite>-postgresql-ca` into the database connection Secrets and the
+      Docs ConfigMap `<docs>-database-ca`, but only on a later reconcile, and nothing
+      restarts the pods that read it at start. Re-read the CA Secret on its changes,
+      update the copies, and roll the app when `ca.crt` changes (a hash in a pod-template
+      annotation). Same gap for the Keycloak truststore (WP-0004 T7; review of df81157,
+      lsn-main 2026-12-09).
 - [ ] `v0.6`: platform prerequisite checks as `SuitePlatform` conditions: a LoadBalancer
       implementation is available, and cert-manager or the router certificate provides TLS.
       The operator does not install MetalLB or monitoring (cluster prerequisites).

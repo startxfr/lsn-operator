@@ -128,6 +128,13 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
     `DatabaseUnavailable` until T11.
   - [ ] The S3 backup. Needs T4 (lsn-assist): the backup bucket and its credentials on the
     SNO.
+  - [ ] Before `v1.0`: follow a rotation of the database CA. CloudNativePG renews the CA of
+    `<cluster>-ca`, but the trust Secret is only refreshed on a later reconcile and
+    Keycloak reads its truststore at start only. Watch or re-read `<cluster>-ca`,
+    update the trust Secret, and roll Keycloak when `ca.crt` changes: a hash of it in a
+    pod-template annotation through the resource's pod template, if the Keycloak
+    resource supports it, or the deletion of its pod (review of df81157, lsn-main
+    2026-12-09). WP-0003 has the same gap for the Docs `<docs>-database-ca` ConfigMap.
 - [ ] T8: Bootstrap the `lsn-operator` client from the initial admin Secret through the Admin
       API (RHBK writes `keycloak-initial-admin` itself; a `KeycloakRealmImport` cannot
       import into `master`, checked on the SNO on 2026-12-08): service account,
