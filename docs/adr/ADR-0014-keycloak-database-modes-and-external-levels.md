@@ -116,6 +116,33 @@ CEL enforces that exactly one mode applies.
    - `sslMode` defaults to `verify-full`;
    - `verify-ca` and `verify-full` need `caSecretRef` (key `ca.crt`).
 
+   > Amended on 2026-12-09 with the lab findings of lsn-assist (lsn-startx-context
+   > `docs/analysis/openshift-readiness/keycloak-v0.5-lab-findings.md`, T3 and T3b), and
+   > applied to the managed mode too (WP-0004 T7):
+   >
+   > - The connection is a JDBC URL in `spec.db.url`, with the `usernameSecret` and
+   >   `passwordSecret` of the `Keycloak` resource still used:
+   >   `jdbc:postgresql://<host>:<port>/<database>?sslmode=<sslMode>`, plus
+   >   `&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory` with a CA. The host must be
+   >   a name of the server certificate: `verify-full` with an IP fails.
+   > - The CA reaches the driver through `spec.truststores`, a supported field, and the
+   >   SSL factory, which makes pgjdbc use the JVM trust store that the Keycloak operator
+   >   builds; without them `verify-full` fails (the driver looks for `~/.postgresql/root.crt`,
+   >   and `HOME` is `/` under `restricted-v2`). `spec.unsupported.podTemplate` is not used.
+   > - The Keycloak operator mounts the whole Secret named by a truststore. The operator
+   >   therefore copies only the `ca.crt` of `caSecretRef` (or of the CNPG CA Secret) into a
+   >   Secret of its own, and never points a truststore at a Secret that holds a key.
+   > - A wrong TLS setting or URL does not show in the `Keycloak` status (`Ready=False`,
+   >   `HasErrors=False`, the cause only in the pod log). `DatabaseUnavailable` comes from
+   >   the operator's own connection test, with the same host, credentials, sslmode and CA,
+   >   before it creates or changes the `Keycloak` resource.
+   > - A `Keycloak` resource patched from a failing URL to a working one keeps its pod in
+   >   `CrashLoopBackOff` until the pod is deleted (the StatefulSet waits for it). The
+   >   operator refuses a database change that fails its connection test, and deletes the
+   >   stuck pod after a change that passes it.
+   > - The credentials are read when the pod starts: a new password needs a restart of
+   >   Keycloak, which the operator triggers when the credentials Secret changes.
+
 If a later CNPG release makes `managed.roles` a map-list keyed by `name`, the operator
 can switch to server-side apply. Nothing changes for users.
 
@@ -175,7 +202,8 @@ CEL cannot see the platform, so the controller checks the rest:
 - Checked by hand on the SNO lab on 2026-12-08 (CNPG 1.30.2, RHBK 26.6.9, lsn-startx-context
   WP-0007): the atomic `roles` list, the guarded JSON Patch (a stale `resourceVersion`
   is refused with 422), a role-owned `Database` without superuser, the deletion order,
-  the `cnpg.io/reload` label and the behaviour of a rewritten `roles` list. Not yet: the
-  external PostgreSQL mode, a real GitOps re-apply and the Barman backups.
+  the `cnpg.io/reload` label and the behaviour of a rewritten `roles` list. The external
+  PostgreSQL mode was checked on 2026-12-09 (amendment above). Not yet: a real GitOps
+  re-apply and the Barman backups.
 - Follow-up: the API, samples and user guide in `v0.3`; the controller in `v0.5`
   ([WP-0004](../wp/WP-0004-identity.md)).
