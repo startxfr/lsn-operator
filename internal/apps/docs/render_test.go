@@ -30,7 +30,7 @@ import (
 
 var update = flag.Bool("update", false, "rewrite the golden files")
 
-const testRelease = "2027.1.0-alpha.6"
+const testRelease = "2027.1.0-alpha.7"
 
 func testParams(openshift bool) Params {
 	ref := func(n string) *corev1.LocalObjectReference { return &corev1.LocalObjectReference{Name: n} }

@@ -1,4 +1,4 @@
-# The Drive entry of the coming suite release 2027.1.0-alpha.6 (chart 1.2.0-startx.7 and
+# The Drive entry of the coming suite release 2027.1.0-alpha.7 (chart 1.2.0-startx.7 and
 # backend 1.2.0-startx.2, with the file-scanner webhook, ADR-0018): the
 # chart and images, plus what the operator needs to deploy Drive itself: the components
 # that receive a placement, the phases of the chart Jobs, and the Django settings that
@@ -6,7 +6,7 @@
 # nothing in testdata is published.
 apiVersion: release.lasuite.startx.fr/v1alpha1
 kind: SuiteRelease
-version: 2027.1.0-alpha.6
+version: 2027.1.0-alpha.7
 minOperatorVersion: 0.7.0
 apps:
   drive:

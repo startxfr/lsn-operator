@@ -33,7 +33,7 @@ data:
   JWT_ISSUER_KEYS: docs:ZG9jcy1wdWJsaWMta2V5,drive:ZHJpdmUtcHVibGljLWtleQ
   JWT_SIGNING_KID: acme-1
   MAX_UPLOAD_SIZE: "104857600"
-  MAX_URL_SIZE: "2147483648"
+  MAX_URL_SIZE: "2147483645"
   SSRF_ALLOWED_HOSTS: docs-backend.acme.svc,drive-backend.acme.svc,s3.eu-west-3.amazonaws.com
   URL_DOWNLOAD_TIMEOUT: "30"
   WEBHOOK_MAX_ATTEMPTS: "3"
@@ -215,7 +215,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/config: 5e6087036e56f327e0cd2bfd109aa90c517debedc49ec700b8b2da7fb08365aa
+        checksum/config: 39d24d1526a0eb0ad1ee9504d2a137627a97e4e42cd1639dc88a6e3b4fb50f6b
         checksum/secret: 01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b # gitleaks:allow
         lasuite.startx.fr/connections-hash: 0123abcd
       labels:
@@ -450,7 +450,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/config: 5e6087036e56f327e0cd2bfd109aa90c517debedc49ec700b8b2da7fb08365aa
+        checksum/config: 39d24d1526a0eb0ad1ee9504d2a137627a97e4e42cd1639dc88a6e3b4fb50f6b
         checksum/secret: 01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b # gitleaks:allow
         lasuite.startx.fr/connections-hash: 0123abcd
       labels:

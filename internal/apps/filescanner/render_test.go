@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -134,6 +135,12 @@ func TestScannerPods(t *testing.T) {
 				if data[k] != want {
 					t.Errorf("%s: %s = %q, want %q", name, k, data[k], want)
 				}
+			}
+			// file-scanner 0.6.0 refuses to start when MAX_URL_SIZE is above what clamd
+			// can scan (2147483645 bytes): the chart default of 2147483648 made the app and
+			// the worker exit at once.
+			if size, err := strconv.ParseInt(data["MAX_URL_SIZE"], 10, 64); err != nil || size > 2147483645 {
+				t.Errorf("%s: MAX_URL_SIZE = %q, above what clamd can scan (2147483645)", name, data["MAX_URL_SIZE"])
 			}
 			found["config"] = true
 		case o.GetKind() == "Service" && o.GetName() == "filescanner":

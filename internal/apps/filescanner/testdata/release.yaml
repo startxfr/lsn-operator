@@ -1,11 +1,11 @@
-# The FileScanner entry of the coming suite release 2027.1.0-alpha.6 (lsn-operator
+# The FileScanner entry of the coming suite release 2027.1.0-alpha.7 (lsn-operator
 # ADR-0018): the chart of the STARTX fork lsn-file-scanner and its images, plus what the
 # operator needs to deploy it: the components that receive a placement. The chart has
 # no Job. Keep it in step with the release. Test input only: nothing in testdata is
 # published.
 apiVersion: release.lasuite.startx.fr/v1alpha1
 kind: SuiteRelease
-version: 2027.1.0-alpha.6
+version: 2027.1.0-alpha.7
 minOperatorVersion: 0.7.0
 apps:
   filescanner:
@@ -25,6 +25,10 @@ apps:
     values:
       image:
         digest: sha256:9c560894c3539c0c9ca30adfaa5bfb46af2b0bf0019bea424bbb0390ed3e87e1
+      # file-scanner 0.6.0 refuses to start when MAX_URL_SIZE is above what clamd can scan
+      # (2147483645 bytes), and the chart default is 2147483648.
+      config:
+        MAX_URL_SIZE: "2147483645"
       clamav:
         image:
           digest: sha256:918b668d446b43590ab99ed418b987b38dd8785a938a8d6e15f6836961458a83
