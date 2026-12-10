@@ -380,9 +380,11 @@ spec:
 		Expect(hash).To(HaveLen(64))
 		// C5 is recorded, not required: a session that the query cannot find is logged.
 		if data := sessionSQL("session_data", hash); data != "" {
-			hasSid, err := sessionHasOIDCSid(data)
-			Expect(err).NotTo(HaveOccurred())
-			_, _ = fmt.Fprintf(GinkgoWriter, "C5: the Docs session holds oidc_sid: %t\n", hasSid)
+			if hasSid, err := sessionHasOIDCSid(data); err != nil {
+				_, _ = fmt.Fprintf(GinkgoWriter, "C5: the Docs session cannot be decoded: %v\n", err)
+			} else {
+				_, _ = fmt.Fprintf(GinkgoWriter, "C5: the Docs session holds oidc_sid: %t\n", hasSid)
+			}
 		} else {
 			total, _ := kubectl("-n", identityNamespace, "exec", primary, "-c", "postgres", "--", "psql", "-d", docsDB,
 				"-tAc", "select current_database() || ': ' || count(*) from django_session")
@@ -410,21 +412,15 @@ spec:
 			return answer
 		}).WithTimeout(time.Minute).WithPolling(interval).ShouldNot(BeEmpty())
 		_, _ = fmt.Fprintf(GinkgoWriter, "Docs answered the back-channel logout of Keycloak with HTTP %s\n", answer)
-		backend, _ := kubectl(ns("logs", "deployment/docs-backend", "--tail=500")...)
-		if !strings.Contains(logs, "OK Docs signed out by the back-channel logout") {
-			// Known limitation of v0.6.0-rc.1 (WP-0004): the Docs backend image of the suite
-			// release 2027.1.0-alpha.3 (upstream v6.1.1) keeps its sessions in the cache whatever
-			// SESSION_ENGINE says, and refuses the logout ("requires database-backed sessions").
-			// Docs global logout needs a Docs backend with a configurable SESSION_ENGINE, coming
-			// with the suite release 2027.1.0-alpha.4; then this branch is no longer taken.
-			By("finding the sid of the logout token in the answer of Docs (Docs keeps its session)")
-			Expect(logoutTokenHasSid(backend)).To(BeTrue(), "no sid in the logout token that Docs received")
-			_, _ = fmt.Fprintf(GinkgoWriter, "Known limitation: Docs keeps its session after the global logout "+
-				"(HTTP %s), until a Docs backend honours SESSION_ENGINE (suite release 2027.1.0-alpha.4)\n", answer)
-			return
-		}
+		Expect(answer).To(HavePrefix("2"), "Docs refused the back-channel logout")
+		Expect(logs).To(ContainSubstring("OK Docs signed out by the back-channel logout"))
+
 		By("finding no row of that session in the Docs database")
 		Expect(sessionSQL("count(*)", hash)).To(Equal("0"))
+		// C5 is recorded: django-lasuite keeps the sid of the token-endpoint response, so
+		// oidc_sid is empty and the logout ends every session of the user in Docs (a known
+		// limitation of v0.6, WP-0013 C5). The test does not require other sessions to stay.
+		backend, _ := kubectl(ns("logs", "deployment/docs-backend", "--tail=500")...)
 		_, _ = fmt.Fprintf(GinkgoWriter, "C5: Docs logged out with a sid in the token: %t\n", logoutTokenHasSid(backend))
 	})
 

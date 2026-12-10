@@ -6,7 +6,7 @@ kind: Docs
 metadata:
   name: docs
 spec:
-  version: "2027.1.0-alpha.3"
+  version: "2027.1.0-alpha.4"
   hostname: docs.e2e.test
   openshift: false
   connections:
