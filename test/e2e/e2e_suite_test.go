@@ -8,6 +8,7 @@ package e2e
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"testing"
 
@@ -17,9 +18,18 @@ import (
 	"github.com/startxfr/lsn-operator/test/utils"
 )
 
-// managerImage is the operator image built and loaded into kind for the tests. It is
-// never pushed: the tag only exists on this machine and in the kind node.
-const managerImage = "localhost/lsn-operator:e2e"
+// defaultManagerImage is the operator image built and loaded into kind for the tests. It
+// is never pushed: the tag only exists on this machine and in the kind node.
+const defaultManagerImage = "localhost/lsn-operator:e2e"
+
+// managerImage is the operator image of the tests. With E2E_IMAGE, an image already in the
+// local container engine (built once by CI for every e2e job), the tests do not build one.
+var managerImage = func() string {
+	if img := os.Getenv("E2E_IMAGE"); img != "" {
+		return img
+	}
+	return defaultManagerImage
+}()
 
 // lasuiteResources are the plural names of the six kinds. Suites come before suiteplatforms,
 // the order in which AfterSuite deletes them (a SuitePlatform waits for its Suites).
@@ -27,7 +37,8 @@ var lasuiteResources = []string{"suites", "suiteplatforms", "docs", "drives", "m
 
 // TestE2E runs the end-to-end tests on a kind cluster (KIND_CLUSTER, default "lsn-operator-e2e"):
 // the operator image is built, loaded into kind and deployed with "make deploy", then the
-// tests check the API on real objects and the reconciliation (WP-0001, v0.2).
+// tests check the API on real objects and the reconciliation (WP-0001, v0.2). E2E_IMAGE
+// names an image to use instead of building one.
 func TestE2E(t *testing.T) {
 	RegisterFailHandler(Fail)
 	_, _ = fmt.Fprintf(GinkgoWriter, "Starting lsn-operator e2e suite\n")
@@ -35,15 +46,19 @@ func TestE2E(t *testing.T) {
 }
 
 var _ = BeforeSuite(func() {
-	By("building the operator image")
-	_, err := utils.Run(exec.Command("make", "docker-build", "IMG="+managerImage))
-	Expect(err).NotTo(HaveOccurred(), "failed to build the operator image")
+	if os.Getenv("E2E_IMAGE") == "" {
+		By("building the operator image")
+		_, err := utils.Run(exec.Command("make", "docker-build", "IMG="+managerImage))
+		Expect(err).NotTo(HaveOccurred(), "failed to build the operator image")
+	} else {
+		By("using the operator image of E2E_IMAGE: " + managerImage)
+	}
 
 	By("loading the operator image into kind")
 	Expect(utils.LoadImageToKindClusterWithName(managerImage)).To(Succeed(), "failed to load the image into kind")
 
 	By("deploying the operator and its CRDs")
-	_, err = utils.Run(exec.Command("make", "deploy", "IMG="+managerImage))
+	_, err := utils.Run(exec.Command("make", "deploy", "IMG="+managerImage))
 	Expect(err).NotTo(HaveOccurred(), "failed to deploy the operator")
 
 	By("waiting for the CRDs to be established")
