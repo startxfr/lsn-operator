@@ -267,6 +267,19 @@ func main() {
 		setupLog.Error(err, "unable to create controller", "controller", "Messages")
 		os.Exit(1)
 	}
+	if err := (&controller.FileScannerReconciler{
+		Client:    mgr.GetClient(),
+		APIReader: mgr.GetAPIReader(),
+		Scheme:    mgr.GetScheme(),
+		Discovery: cachedDiscovery,
+		Detector:  platform.DiscoveryDetector{Discovery: discoveryClient},
+		Fetch:     release.Fetch,
+		Charts:    &chart.Puller{CacheDir: cacheDir},
+		Recorder:  mgr.GetEventRecorder("lsn-operator"),
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "FileScanner")
+		os.Exit(1)
+	}
 	if err := (&controller.SuiteReconciler{
 		Client:    mgr.GetClient(),
 		APIReader: mgr.GetAPIReader(),

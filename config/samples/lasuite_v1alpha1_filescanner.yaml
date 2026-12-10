@@ -6,5 +6,12 @@ metadata:
     app.kubernetes.io/managed-by: kustomize
   name: filescanner
 spec:
-  version: "2027.1.0"
+  # The first suite release with the file scanner (ADR-0018).
+  version: "2027.1.0-alpha.6"
   openshift: false
+  # No hostname: Docs and Drive reach the scanner by its Service, filescanner.
+  connections:
+    # The queue of the worker: the url key, with its own database index.
+    durableCache: {name: filescanner-durable-cache}
+    # signingKey, signingKid and issuerKeys; optional allowedURLHosts, ssrfAllowedHosts.
+    apps: {name: filescanner-apps}

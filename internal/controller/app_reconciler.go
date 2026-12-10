@@ -99,6 +99,12 @@ type appKind interface {
 	values(ctx context.Context, r *appReconciler, a appObject, generated map[string][]byte) (appValues, *step)
 }
 
+// internalApp is an appKind without a public host, such as the file scanner: it needs no
+// spec.hostname, and its URL is that of its Service inside the cluster.
+type internalApp interface {
+	serviceURL(a appObject) string
+}
+
 // appReconciler deploys an app from the chart of its suite release (ADR-0006, ADR-0013).
 // Each app controller builds one around its appKind.
 type appReconciler struct {
@@ -163,10 +169,14 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 			Type: t, Status: status, ObservedGeneration: gen, Reason: reason, Message: message})
 	}
 
-	if spec.Hostname == "" {
-		return step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, "spec.hostname is required", 0}
+	if internal, ok := r.app.(internalApp); ok {
+		st.URL = internal.serviceURL(a)
+	} else {
+		if spec.Hostname == "" {
+			return step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, "spec.hostname is required", 0}
+		}
+		st.URL = "https://" + spec.Hostname
 	}
-	st.URL = "https://" + spec.Hostname
 
 	// Suite release and chart.
 	src := release.Source{Repository: lasuitev1alpha1.DefaultReleaseRepository}

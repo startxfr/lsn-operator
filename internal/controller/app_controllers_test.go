@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -31,6 +32,7 @@ import (
 	"github.com/startxfr/lsn-operator/internal/apply"
 	c "github.com/startxfr/lsn-operator/internal/apps/connection"
 	"github.com/startxfr/lsn-operator/internal/apps/drive"
+	"github.com/startxfr/lsn-operator/internal/apps/filescanner"
 	"github.com/startxfr/lsn-operator/internal/apps/messages"
 	"github.com/startxfr/lsn-operator/internal/chart"
 	"github.com/startxfr/lsn-operator/internal/ocitest"
@@ -55,10 +57,12 @@ func serveApp(app, chartFile string) string {
 	rel, err := release.Parse(data)
 	Expect(err).NotTo(HaveOccurred())
 	entry := rel.Apps[app]
+	// The chart keeps its own name, file-scanner for the app filescanner.
+	name := path.Base(entry.Chart.Repository)
 	chartDesc := reg.Push(GinkgoT(), entry.Chart.Version, "", registry.ConfigMediaType,
-		[]byte(`{"apiVersion":"v2","name":"`+app+`","version":"`+entry.Chart.Version+`"}`),
+		[]byte(`{"apiVersion":"v2","name":"`+name+`","version":"`+entry.Chart.Version+`"}`),
 		registry.ChartLayerMediaType, archive)
-	manifest := strings.Replace(string(data), entry.Chart.Repository, "oci://"+reg.Host()+"/charts/"+app, 1)
+	manifest := strings.Replace(string(data), entry.Chart.Repository, "oci://"+reg.Host()+"/charts/"+name, 1)
 	manifest = strings.Replace(manifest, entry.Chart.Digest, chartDesc.Digest.String(), 1)
 	reg.Push(GinkgoT(), appTestRelease, release.ArtifactType, "", nil, release.LayerMediaType, []byte(manifest))
 	return "oci://" + reg.Host() + "/releases/suite"
@@ -253,5 +257,52 @@ var _ = Describe("Drive and Messages controllers", func() {
 		Expect(e).To(HaveKeyWithValue("OPENSEARCH_INDEX_PREFIX", "acme_acme_"))
 		Expect(e).To(HaveKeyWithValue("DB_HOST", "pg"))
 		Expect(e).To(HaveKeyWithValue("PGSSLMODE", "verify-full"))
+	})
+
+	It("deploys the file scanner without a hostname until it is Available", func() {
+		repo := serveApp(release.AppFileScanner, "file-scanner-0.6.0-startx.1.tgz")
+		r := &FileScannerReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Discovery: discoveryClient(),
+			Detector: platform.Static(lasuitev1alpha1.PlatformKubernetes),
+			Fetch:    release.Fetch, Charts: &chart.Puller{CacheDir: GinkgoT().TempDir()}}
+		secret("ctl-fs-durable", map[string]string{"url": "redis://valkey-durable:6379/3"})
+		secret("ctl-fs-apps", map[string]string{filescanner.KeySigningKey: "seed", filescanner.KeySigningKID: "k1",
+			filescanner.KeyAllowedURLHosts: "s3.example.com"})
+		spec := appSpec("filescanner", repo, lasuitev1alpha1.AppConnections{
+			DurableCache: ref("ctl-fs-durable"), Apps: ref("ctl-fs-apps")})
+		spec.Hostname = ""
+		f := &lasuitev1alpha1.FileScanner{ObjectMeta: metav1.ObjectMeta{Name: "filescanner", Namespace: testNamespace},
+			Spec: lasuitev1alpha1.FileScannerSpec{AppSpec: spec}}
+		Expect(k8sClient.Create(ctx, f)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, f))).To(Succeed()) })
+
+		By("refusing an apps Secret without the public keys of the apps")
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(f)})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(f), f)).To(Succeed())
+		degraded := meta.FindStatusCondition(f.Status.Conditions, lasuitev1alpha1.ConditionDegraded)
+		Expect(degraded).NotTo(BeNil())
+		Expect(degraded.Reason).To(Equal(lasuitev1alpha1.ReasonConnectionMissing))
+		Expect(degraded.Message).To(ContainSubstring(filescanner.KeyIssuerKeys))
+
+		By("deploying it once the apps Secret is complete")
+		apps := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "ctl-fs-apps"}, apps)).To(Succeed())
+		apps.StringData = map[string]string{filescanner.KeyIssuerKeys: "drive:cHVi"}
+		Expect(k8sClient.Update(ctx, apps)).To(Succeed())
+		st := untilAvailable(r, f, fileScannerKind)
+		Expect(st.URL).To(Equal(filescanner.ServiceURL("filescanner", testNamespace)))
+		Expect(st.Inventory).To(ContainElement(lasuitev1alpha1.InventoryEntry{
+			Group: "", Kind: "Service", Namespace: testNamespace, Name: "filescanner"}))
+		for _, entry := range st.Inventory {
+			Expect(entry.Name).NotTo(HaveSuffix("-redis"))
+		}
+		e := env("filescanner-worker")
+		Expect(e).To(HaveKeyWithValue("WORKER_BROKER_URL", "ctl-fs-durable"))
+		Expect(e).To(HaveKeyWithValue("JWT_SIGNING_KEY", "ctl-fs-apps"))
+		cm := &corev1.ConfigMap{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "filescanner"}, cm)).To(Succeed())
+		Expect(cm.Data).To(HaveKeyWithValue("JWT_ISSUER_KEYS", "drive:cHVi"))
+		Expect(cm.Data).To(HaveKeyWithValue("ALLOWED_URL_HOSTS", "s3.example.com"))
+		Expect(cm.Data).NotTo(HaveKey("SSRF_ALLOWED_HOSTS"))
 	})
 })

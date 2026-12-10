@@ -118,6 +118,7 @@ rules:
   resources:
   - docs/finalizers
   - drives/finalizers
+  - filescanners/finalizers
   - messages/finalizers
   - suiteplatforms/finalizers
   - suites/finalizers
@@ -128,6 +129,7 @@ rules:
   resources:
   - docs/status
   - drives/status
+  - filescanners/status
   - messages/status
   - suiteplatforms/status
   - suites/status
@@ -135,6 +137,16 @@ rules:
   - get
   - patch
   - update
+- apiGroups:
+  - lasuite.startx.fr
+  resources:
+  - filescanners
+  verbs:
+  - get
+  - list
+  - patch
+  - update
+  - watch
 - apiGroups:
   - monitoring.coreos.com
   resources:

@@ -1,0 +1,40 @@
+# The FileScanner entry of the coming suite release 2027.1.0-alpha.6 (lsn-operator
+# ADR-0018): the chart of the STARTX fork lsn-file-scanner and its images, plus what the
+# operator needs to deploy it: the components that receive a placement. The chart has
+# no Job. Keep it in step with the release. Test input only: nothing in testdata is
+# published.
+apiVersion: release.lasuite.startx.fr/v1alpha1
+kind: SuiteRelease
+version: 2027.1.0-alpha.6
+minOperatorVersion: 0.7.0
+apps:
+  filescanner:
+    chart:
+      # Chart 0.6.0 with the STARTX patches: the OpenShift security contexts, the signing
+      # key and the broker read from one key of a Secret each.
+      repository: oci://quay.io/startx_lsn/charts/file-scanner
+      version: 0.6.0-startx.1
+      digest: sha256:4add30f8816780abe4d9a10778b1999229def76d30775051379fe4a7cf51d2e9
+    # The app and the worker run the same upstream image; clamav/clamav is amd64 only.
+    images:
+      - ghcr.io/suitenumerique/file-scanner:0.6.0@sha256:9c560894c3539c0c9ca30adfaa5bfb46af2b0bf0019bea424bbb0390ed3e87e1
+      - docker.io/clamav/clamav:1.4@sha256:918b668d446b43590ab99ed418b987b38dd8785a938a8d6e15f6836961458a83
+    values:
+      # The scanner image runs by its tag 0.6.0 for now: its tag is also the version label
+      # of every object, where a digest is not a valid value (a chart fix will pin it).
+      # The tag 1.4 moves: the digest goes in the tag, which no label carries.
+      clamav:
+        image:
+          tag: 1.4@sha256:918b668d446b43590ab99ed418b987b38dd8785a938a8d6e15f6836961458a83
+        # The signatures (about 350 MB) go to an emptyDir and are downloaded again when
+        # the pod restarts: the operator does not apply PersistentVolumeClaims.
+        persistence:
+          enabled: false
+    # Values paths that receive the placement of each component (ADR-0010).
+    components:
+      app:
+        path: app
+      worker:
+        path: worker
+      clamav:
+        path: clamav
