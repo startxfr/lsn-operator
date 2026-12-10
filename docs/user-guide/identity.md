@@ -95,17 +95,16 @@ When the operator looks at a Suite, and what it sets back then:
 - It looks at the Suite when its spec, metadata or status changes, when an object it owns
   changes (such as a connection Secret), when its `SuitePlatform` changes, and at least
   every 3 minutes.
-- Each of these passes sets the realm settings back, creates a deleted realm or client
-  again, and writes a deleted connection Secret again.
-- The settings of an existing client, an `extraClients` entry included, are set back only
-  by a full pass: after a change of the Suite spec (a new `metadata.generation`), while
-  `IdentityReady` is not `True` or its reason is `RealmDrift`, and when the realm is
-  created again. A change made in the console to the URL of a managed client therefore
-  stays until the next full pass, not 3 minutes. An annotation on the Suite starts a pass,
-  but not a full one.
-- To force a full pass, change the Suite spec. You can also delete the client in the
-  Keycloak console: it comes back at the next pass with the settings of the Suite and a
-  new secret, which rolls the pods of Docs.
+- Each of these passes sets the realm settings and the settings of the managed clients
+  back (an `extraClients` entry included; since `v0.7`, before only on a full pass),
+  creates a deleted realm or client again, and writes a deleted connection Secret again.
+  A change made in the console to the URL of a managed client is therefore undone within
+  3 minutes, and the operator logs the settings it set back.
+- A full pass also sets back the user profile and the flows of the realm, the roles of
+  the service account and the contents of the client Secrets: after a change of the
+  Suite spec (a new `metadata.generation`), while `IdentityReady` is not `True` or its
+  reason is `RealmDrift`, and when the realm is created again. An annotation on the Suite
+  starts a pass, but not a full one; to force one, change the Suite spec.
 - A client that you create by hand is never changed and gets no owner attribute.
 
 Since `v0.6` the client of each app has the back-channel logout of OpenID Connect:

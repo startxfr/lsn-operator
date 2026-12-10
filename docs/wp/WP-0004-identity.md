@@ -565,14 +565,19 @@ OpenSearch and the prerequisite checks of WP-0003 with the Ingress TLS of T6, th
       `2027.1.0-alpha.4`, no condition `False` but `Progressing` and `Degraded`;
       `docs-aio`, `drive-aio`, `messages-aio`, `docs-demo`, `drive-demo` and
       `messages-demo` answer 200. `main` promoted by lsn-main (`31facde`).
-- [ ] Follow-up: the C5 record of the O5 e2e prints whether `oidc_sid` is null or set in
-      the Docs session, not only that the key exists (`sessionHasOIDCSid`).
-- [ ] `v0.7`: the periodic recheck (every 3 minutes) also compares the settings of the
+- [x] Follow-up: the C5 record of the O5 e2e prints whether `oidc_sid` is null or set in
+      the Docs session, not only that the key exists. Done in `v0.7` (WP-0005 S5):
+      `sessionOIDCSid` records `absent`, `null` or `set`, never the sid.
+- [x] `v0.7`: the periodic recheck (every 3 minutes) also compares the settings of the
       managed clients, from the representations that the list call already returns, and
       sets them back, so that the 3-minute bound holds for clients as well; today only a
       full pass (a spec change, `IdentityReady` not `True`) does (lsn-assist's L4 proof on
       `v0.6.0-rc.2`; lsn-main's decision of 2026-12-10). A resync annotation is then not
       needed.
+      Done (WP-0005 S5): every pass compares the managed clients with `ClientDrift` on the
+      representations of the list and updates a drifting one, with a log line naming the
+      settings; the envtest spec sets the logout of a client back at the next pass,
+      without a change of the Suite.
 
 Moved to `v0.11` (2027-02-19) with ProConnect (user decisions: 2026-12-09, first to `v0.6` and then to `v0.8`; 2026-12-10, ADR-0023, to `v0.11`; `v0.5` ships in private mode):
 

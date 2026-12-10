@@ -36,7 +36,7 @@ with CI green):
 - [x] S0: [ADR-0017](../adr/ADR-0017-suite-composition.md) (Suite composition: owned
       fields, two values fields and their precedence, effective values, no adoption,
       disabled apps, `AppsReady`) and this breakdown.
-- [ ] S1: a generic app reconciler from the `Docs` controller (release, render, apply,
+- [x] S1: a generic app reconciler from the `Docs` controller (release, render, apply,
       inventory, prune, connection hash and roll, events), `Docs` its first user, with no
       change of behaviour: the Docs goldens stay as they are.
 - [x] S2: `internal/apps/drive` and `internal/apps/messages`: `Values` and `Defaults` from
@@ -48,7 +48,7 @@ with CI green):
       `AWS_S3_UPLOAD_ACL` stays the app default (below); Messages' `config.technicalDomain`
       comes with inbound mail in `v0.9`. Inbound mail (`pymta`, `mpa`) is off, an operator
       value, until `v0.9`.
-- [ ] S3: the `Drive` and `Messages` controllers on the generic reconciler. The `pymta`
+- [x] S3: the `Drive` and `Messages` controllers on the generic reconciler. The `pymta`
       rollout annotation (below) moves to `v0.9` with inbound mail, since `pymta` is off.
       The Drive chart names its CronJobs `<name>-backend-<job>`: with the name `drive`
       (ADR-0017) the longest one is exactly the 52 characters a CronJob name may have, and
@@ -58,7 +58,7 @@ with CI green):
       `AppsReady`, `AppConflict`), the `Suite` creating its app resources with field
       manager `suite`, the effective values Secret and the `ValuesOverridden` event,
       `Suite.status.apps[]`, and the cross-app wiring (below).
-- [ ] S5: identity follow-ups of [WP-0004](WP-0004-identity.md): the client settings
+- [x] S5: identity follow-ups of [WP-0004](WP-0004-identity.md): the client settings
       compared in the 3-minute recheck, and the C5 record of `oidc_sid` (null or set).
 - [ ] S6: e2e on kind for a `Suite` with Docs, Drive and Messages: single sign-on and
       global logout across the three apps, a Drive upload, a Messages sign-in. First, the
