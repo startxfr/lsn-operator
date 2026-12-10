@@ -348,9 +348,10 @@ spec:
 		Expect(err).NotTo(HaveOccurred())
 		sessionSQL := func(column, hash string) string {
 			GinkgoHelper()
-			out, err := kubectl(ns("exec", primary, "-c", "postgres", "--", "psql", "-d", "docs", "-tAc",
-				"select "+column+" from django_session where encode(sha256(convert_to(session_key, 'UTF8')), 'hex') = '"+
-					hash+"'")...)
+			// The namespace goes before "--": after it, every argument is the command's.
+			out, err := kubectl("-n", identityNamespace, "exec", primary, "-c", "postgres", "--", "psql", "-d", "docs",
+				"-tAc", "select "+column+" from django_session where encode(sha256(convert_to(session_key, 'UTF8')), 'hex') = '"+
+					hash+"'")
 			Expect(err).NotTo(HaveOccurred())
 			return strings.TrimSpace(out)
 		}
@@ -374,7 +375,7 @@ spec:
 		_, _ = fmt.Fprintf(GinkgoWriter, "C5: the Docs session holds oidc_sid: %t\n", hasSid)
 		pod, err := kubectl(ns("get", "pod", "-l", "job-name=identity-sso", "-o", "jsonpath={.items[0].metadata.name}")...)
 		Expect(err).NotTo(HaveOccurred())
-		_, err = kubectl(ns("exec", pod, "--", "touch", "/tmp/continue")...)
+		_, err = kubectl("-n", identityNamespace, "exec", pod, "--", "touch", "/tmp/continue")
 		Expect(err).NotTo(HaveOccurred())
 
 		Eventually(jsonpath("{.status.succeeded}{.status.failed}", ns("job", "identity-sso")...)).
