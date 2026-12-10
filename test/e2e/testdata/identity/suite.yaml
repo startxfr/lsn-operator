@@ -6,7 +6,7 @@ metadata:
   name: idp
 spec:
   platformRef: {name: e2e-identity}
-  version: "2027.1.0-alpha.5"
+  version: "2027.1.0-alpha.6"
   domain: e2e.test
   components:
     - kind: objectStorage
@@ -46,4 +46,16 @@ spec:
             default: {replicas: 1, concurrency: 1}
             imports: {replicas: 1, concurrency: 1}
             reindex: {replicas: 1, concurrency: 1}
+    # The file scanner of the Suite (ADR-0018): Docs and Drive switch to it once it is
+    # Available, and the EICAR test file is refused. One API replica for kind.
+    fileScanner:
+      enabled: true
+      values:
+        app: {replicaCount: 1}
+        # ClamAV holds its database in about 1.2 GiB; the chart asks 2 GiB, too much
+        # next to the other apps on the kind node of CI.
+        clamav:
+          resources:
+            requests: {cpu: 250m, memory: 1Gi}
+            limits: {memory: 3Gi}
   deletionPolicy: Delete

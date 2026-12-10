@@ -9,6 +9,7 @@ package e2e
 import (
 	"bytes"
 	"compress/zlib"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -248,9 +249,27 @@ spec:
 	})
 
 	It("creates Docs, Drive and Messages on the Secrets of the Suite, their OIDC clients included", func() {
-		for _, app := range [][]string{{"docs", "docs"}, {"drive", "drive"}, {"messages", "messages"}} {
+		for _, app := range [][]string{{"docs", "docs"}, {"drive", "drive"}, {"messages", "messages"},
+			{"filescanner", "filescanner"}} {
 			Eventually(condition("Available", ns(app...)...)).WithTimeout(20*time.Minute).WithPolling(10*time.Second).
 				Should(Equal("True/Reconciled"), app[0])
+		}
+		// Docs and Drive switch to the file scanner once it is Available (ADR-0018), then
+		// roll and become Available again.
+		for _, app := range []string{"docs", "drive"} {
+			Eventually(jsonpath("{.spec.connections.apps.name}", ns(app, app)...)).WithTimeout(3*time.Minute).
+				WithPolling(interval).Should(Equal("idp-"+app+"-apps"), app)
+			Eventually(func() (string, error) {
+				gen, err := jsonpath("{.metadata.generation}", ns(app, app)...)()
+				if err != nil {
+					return "", err
+				}
+				observed, err := jsonpath("{.status.observedGeneration}", ns(app, app)...)()
+				if err != nil || observed != gen {
+					return "generation " + gen + " not observed yet", err
+				}
+				return condition("Available", ns(app, app)...)()
+			}).WithTimeout(10*time.Minute).WithPolling(10*time.Second).Should(Equal("True/Reconciled"), app)
 		}
 		Eventually(condition("Available", suite...)).WithTimeout(2 * time.Minute).WithPolling(interval).
 			Should(Equal("True/Reconciled"))
@@ -343,8 +362,13 @@ spec:
 		Eventually(jsonpath("{.data.clientId}", ns("secret", "idp-second-oidc")...)).
 			WithTimeout(3 * time.Minute).WithPolling(interval).ShouldNot(BeEmpty())
 
+		eicarFile := filepath.Join(GinkgoT().TempDir(), "eicar.txt")
+		// The SHA-256 of the 68-byte EICAR file, as published by EICAR.
+		Expect(fmt.Sprintf("%x", sha256.Sum256([]byte(eicar())))).
+			To(Equal("275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f"))
+		Expect(os.WriteFile(eicarFile, []byte(eicar()), 0o600)).To(Succeed())
 		_, err = kubectl(ns("create", "configmap", "identity-sso",
-			"--from-file=sso.sh="+filepath.Join(testdata, "sso.sh"))...)
+			"--from-file=sso.sh="+filepath.Join(testdata, "sso.sh"), "--from-file=eicar.txt="+eicarFile)...)
 		Expect(err).NotTo(HaveOccurred())
 		path := filepath.Join(GinkgoT().TempDir(), "sso.yaml")
 		job := fmt.Sprintf(ssoJob, curlImage, identityPlatformNamespace, identityNamespace)
@@ -412,6 +436,9 @@ spec:
 			Expect(logs).To(ContainSubstring("OK silent sign-in to " + app))
 		}
 		Expect(logs).To(ContainSubstring("OK Drive upload (item ready)"))
+		Expect(logs).To(ContainSubstring("OK Drive upload of EICAR (item suspicious)"))
+		Expect(logs).To(ContainSubstring("OK Docs attachment (ready)"))
+		Expect(logs).To(ContainSubstring("OK Docs attachment of EICAR (removed from the document)"))
 		Expect(logs).To(ContainSubstring("OK silent sign-in to second"))
 		Expect(logs).To(ContainSubstring("OK logout at Keycloak"))
 		Expect(logs).To(ContainSubstring("ALL CHECKS PASSED"))
@@ -575,7 +602,7 @@ kind: Suite
 metadata: {name: second}
 spec:
   platformRef: {name: e2e-identity}
-  version: "2027.1.0-alpha.5"
+  version: "2027.1.0-alpha.6"
   domain: second.e2e.test
   deletionPolicy: Delete
 `), 0o600)).To(Succeed())
@@ -682,6 +709,19 @@ spec:
   policyTypes: [Ingress]
   ingress: [{}]
 `
+
+// eicarReversed is the EICAR antivirus test file, reversed: the repository never holds it
+// as such, which antivirus scanners on developer machines and in CI would report.
+const eicarReversed = `*H+H$!ELIF-TSET-SURIVITNA-DRADNATS-RACIE$}7)CC7)^P(45XZP\4[PA@%P!O5X`
+
+// eicar returns the EICAR test file, built at run time.
+func eicar() string {
+	r := []rune(eicarReversed)
+	for i, j := 0, len(r)-1; i < j; i, j = i+1, j-1 {
+		r[i], r[j] = r[j], r[i]
+	}
+	return string(r)
+}
 
 // ssoJob runs sso.sh in the Suite namespace.
 const ssoJob = `apiVersion: batch/v1

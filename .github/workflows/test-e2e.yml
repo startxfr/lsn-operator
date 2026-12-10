@@ -82,7 +82,7 @@ jobs:
             prepull: docs
           - name: identity
             focus: "A managed Keycloak gives a Suite"
-            prepull: docs drive messages
+            prepull: docs drive messages filescanner
           - name: providers
             focus: "A Suite when CloudNativePG is removed"
           - name: opensearch

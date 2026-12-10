@@ -4,7 +4,9 @@
 # 1. sign in to Docs through Keycloak, with the test user;
 # 2. sign in to Drive and Messages silently (silent=true, prompt=none): Keycloak answers
 #    with a code and no login page, and each app opens its session;
-# 3. upload a file to Drive, through the object storage, until the item is ready;
+# 3. upload a file to Drive, through the object storage, until the item is ready; with
+#    the file scanner (/sso/eicar.txt given), the EICAR test file too, which the scanner
+#    refuses, then a clean attachment and EICAR on a Docs document;
 # 4. sign in to a second client of the realm (an extraClients entry) with prompt=none;
 # 5. sign out from that second client (RP-initiated logout with its ID token);
 # 6. Keycloak calls the back-channel logout of Docs, Drive and Messages, through their
@@ -115,8 +117,8 @@ done
 echo "== upload a file to Drive"
 # As the Drive frontend does: create the item with its size, PUT the file to the object
 # storage with the presigned URL of the item (with the ACL of /config/, which the URL
-# signs), then end the upload; the malware check of the release (the dummy backend)
-# makes it ready. Django checks the CSRF token of a POST against the cookie: the
+# signs), then end the upload; the malware check (the file scanner of the Suite, or the
+# Dummy backend without it) makes it ready. Django checks the CSRF token of a POST against the cookie: the
 # script chooses its own, as a browser keeps the one it gets.
 drive="drive.e2e.test"
 csrf="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
@@ -128,32 +130,90 @@ post() {
     -H "Referer: https://${drive}/" -H "Content-Type: application/json" "$@"
 }
 printf 'Uploaded by the lsn-operator e2e test.\n' >"$work/e2e.txt"
-size="$(wc -c <"$work/e2e.txt" | tr -d ' ')"
-post /api/v1.0/items/ -o "$work/item.json" -d "{\"type\":\"file\",\"filename\":\"e2e.txt\",\"size\":${size}}"
-id="$(field id <"$work/item.json")"
-policy="$(field policy <"$work/item.json")"
-[ -n "$policy" ] || fail "Drive item: $(status "$work/fetch$n") $(head -c 300 "$work/item.json")"
-[ -n "$id" ] || fail "Drive item: no id"
 app drive "$drive" /api/v1.0/config/ -o "$work/config.json"
 acl="$(field AWS_S3_UPLOAD_ACL <"$work/config.json")"
-set -- -H "Content-Type: text/plain"
-[ -n "$acl" ] && [ "$acl" != default ] && set -- "$@" -H "x-amz-acl: ${acl}"
-# The presigned URL carries a signature: never print it.
-code="$(curl -sS -o "$work/put.out" -w '%{http_code}' -X PUT "$@" --data-binary "@$work/e2e.txt" "$policy")"
-[ "$code" = 200 ] || fail "PUT to the object storage: ${code} $(head -c 300 "$work/put.out")"
-ok "file PUT to the object storage (ACL ${acl:-none})"
-post "/api/v1.0/items/${id}/upload-ended/" -o "$work/ended.json"
-state="$(field upload_state <"$work/ended.json")"
-[ -n "$state" ] || fail "upload-ended: $(status "$work/fetch$n") $(head -c 300 "$work/ended.json")"
-i=0
-until [ "$state" = ready ]; do
-  i=$((i + 1))
-  [ "$i" -lt 30 ] || fail "the Drive item stays ${state}"
-  sleep 2
-  app drive "$drive" "/api/v1.0/items/${id}/" -o "$work/item.json"
-  state="$(field upload_state <"$work/item.json")"
-done
+# drive_upload <file> <expected state>: uploads a file and waits for the end of its
+# analysis: ready for a clean file, suspicious for one that the file scanner refuses.
+drive_upload() {
+  file="$1"
+  want="$2"
+  base="$(basename "$file")"
+  size="$(wc -c <"$file" | tr -d ' ')"
+  post /api/v1.0/items/ -o "$work/item.json" -d "{\"type\":\"file\",\"filename\":\"${base}\",\"size\":${size}}"
+  id="$(field id <"$work/item.json")"
+  policy="$(field policy <"$work/item.json")"
+  [ -n "$policy" ] || fail "Drive item: $(status "$work/fetch$n") $(head -c 300 "$work/item.json")"
+  [ -n "$id" ] || fail "Drive item: no id"
+  set -- -H "Content-Type: text/plain"
+  [ -n "$acl" ] && [ "$acl" != default ] && set -- "$@" -H "x-amz-acl: ${acl}"
+  # The presigned URL carries a signature: never print it.
+  code="$(curl -sS -o "$work/put.out" -w '%{http_code}' -X PUT "$@" --data-binary "@${file}" "$policy")"
+  [ "$code" = 200 ] || fail "PUT to the object storage: ${code} $(head -c 300 "$work/put.out")"
+  ok "${base} PUT to the object storage (ACL ${acl:-none})"
+  post "/api/v1.0/items/${id}/upload-ended/" -o "$work/ended.json"
+  state="$(field upload_state <"$work/ended.json")"
+  [ -n "$state" ] || fail "upload-ended: $(status "$work/fetch$n") $(head -c 300 "$work/ended.json")"
+  # The analysis is asynchronous with the file scanner: its verdict comes back by the
+  # webhook of Drive.
+  i=0
+  while :; do
+    case "$state" in ready | suspicious | file_too_large_to_analyze) break ;; esac
+    i=$((i + 1))
+    [ "$i" -lt 90 ] || fail "the Drive item ${base} stays ${state}"
+    sleep 2
+    app drive "$drive" "/api/v1.0/items/${id}/" -o "$work/item.json"
+    state="$(field upload_state <"$work/item.json")"
+  done
+  [ "$state" = "$want" ] || fail "the Drive item ${base} is ${state}, not ${want}"
+}
+drive_upload "$work/e2e.txt" ready
 ok "Drive upload (item ready)"
+if [ -f /sso/eicar.txt ]; then
+  # The EICAR test file, which every antivirus reports: the file scanner refuses it.
+  cp /sso/eicar.txt "$work/eicar.txt"
+  drive_upload "$work/eicar.txt" suspicious
+  ok "Drive upload of EICAR (item suspicious)"
+
+  echo "== attach a file to a Docs document"
+  # As the Docs editor does: the attachment goes through the backend, which stores it,
+  # then the file scanner checks it. A clean one becomes ready; EICAR is removed from the
+  # document, and media-check no longer finds it (404).
+  dpost() {
+    path="$1"
+    shift
+    app docs "$DOCS_HOST" "$path" -X POST -H "X-CSRFToken: ${csrf}" -H "Origin: https://${DOCS_HOST}" \
+      -H "Referer: https://${DOCS_HOST}/" "$@"
+  }
+  echo "csrftoken=${csrf}" >>"$work/jar-docs"
+  dpost /api/v1.0/documents/ -H "Content-Type: application/json" -d '{"title":"e2e"}' -o "$work/doc.json"
+  doc="$(field id <"$work/doc.json")"
+  [ -n "$doc" ] || fail "Docs document: $(status "$work/fetch$n") $(head -c 300 "$work/doc.json")"
+  # docs_attach <file> <expected>: ready, or gone (removed from the document).
+  docs_attach() {
+    file="$1"
+    want="$2"
+    base="$(basename "$file")"
+    dpost "/api/v1.0/documents/${doc}/attachment-upload/" -F "file=@${file};type=text/plain" -o "$work/attach.json"
+    check="$(field file <"$work/attach.json")"
+    [ -n "$check" ] || fail "Docs attachment ${base}: $(status "$work/fetch$n") $(head -c 300 "$work/attach.json")"
+    i=0
+    while :; do
+      app docs "$DOCS_HOST" "$check" -o "$work/check.json"
+      code="$(status "$work/fetch$n")"
+      got="$(field status <"$work/check.json")"
+      [ "$code" = 404 ] && got=gone
+      case "$got" in ready | gone) break ;; esac
+      i=$((i + 1))
+      [ "$i" -lt 90 ] || fail "the Docs attachment ${base} stays ${got:-$code}"
+      sleep 2
+    done
+    [ "$got" = "$want" ] || fail "the Docs attachment ${base} is ${got}, not ${want}"
+  }
+  docs_attach "$work/e2e.txt" ready
+  ok "Docs attachment (ready)"
+  docs_attach "$work/eicar.txt" gone
+  ok "Docs attachment of EICAR (removed from the document)"
+fi
 
 echo "== silent sign-in to a second client of the realm"
 redirect="${second}/callback"
