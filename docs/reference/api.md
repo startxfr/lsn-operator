@@ -157,7 +157,7 @@ _Appears in:_
 | `version` _string_ | Suite release whose chart, images and defaults the app uses. |  | Pattern: `^[0-9]\{4\}\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$` <br /> |
 | `release` _[ReleaseSource](#releasesource)_ | Where the suite release is found. Defaults to DefaultReleaseRepository. From v0.7<br />the Suite fills it from SuitePlatform.spec.releases. |  | Optional: \{\} <br /> |
 | `connections` _[AppConnections](#appconnections)_ |  |  | Optional: \{\} <br /> |
-| `suiteValues` _[JSON](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#json-v1-apiextensions-k8s-io)_ | Values of the app from Suite.spec.apps.\<app>.values, written by the Suite only<br />(ADR-0017). spec.values, written by the user, override them; the values that the<br />operator owns override both. |  | Optional: \{\} <br /> |
+| `suiteValues` _[JSON](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#json-v1-apiextensions-k8s-io)_ | Values of the app from Suite.spec.apps.\<app>.values, written by the Suite only.<br />spec.values, written by the user, override them; the values that the operator owns<br />override both. |  | Optional: \{\} <br /> |
 | `openshift` _boolean_ | Render for OpenShift (Routes) or Kubernetes (Ingresses). Set by the Suite from the<br />platform detection; always explicit. |  | Optional: \{\} <br /> |
 
 
@@ -374,7 +374,7 @@ _Appears in:_
 | `version` _string_ | Suite release whose chart, images and defaults the app uses. |  | Pattern: `^[0-9]\{4\}\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$` <br /> |
 | `release` _[ReleaseSource](#releasesource)_ | Where the suite release is found. Defaults to DefaultReleaseRepository. From v0.7<br />the Suite fills it from SuitePlatform.spec.releases. |  | Optional: \{\} <br /> |
 | `connections` _[AppConnections](#appconnections)_ |  |  | Optional: \{\} <br /> |
-| `suiteValues` _[JSON](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#json-v1-apiextensions-k8s-io)_ | Values of the app from Suite.spec.apps.\<app>.values, written by the Suite only<br />(ADR-0017). spec.values, written by the user, override them; the values that the<br />operator owns override both. |  | Optional: \{\} <br /> |
+| `suiteValues` _[JSON](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#json-v1-apiextensions-k8s-io)_ | Values of the app from Suite.spec.apps.\<app>.values, written by the Suite only.<br />spec.values, written by the user, override them; the values that the operator owns<br />override both. |  | Optional: \{\} <br /> |
 | `openshift` _boolean_ | Render for OpenShift (Routes) or Kubernetes (Ingresses). Set by the Suite from the<br />platform detection; always explicit. |  | Optional: \{\} <br /> |
 
 
@@ -421,7 +421,7 @@ _Appears in:_
 | `version` _string_ | Suite release whose chart, images and defaults the app uses. |  | Pattern: `^[0-9]\{4\}\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$` <br /> |
 | `release` _[ReleaseSource](#releasesource)_ | Where the suite release is found. Defaults to DefaultReleaseRepository. From v0.7<br />the Suite fills it from SuitePlatform.spec.releases. |  | Optional: \{\} <br /> |
 | `connections` _[AppConnections](#appconnections)_ |  |  | Optional: \{\} <br /> |
-| `suiteValues` _[JSON](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#json-v1-apiextensions-k8s-io)_ | Values of the app from Suite.spec.apps.\<app>.values, written by the Suite only<br />(ADR-0017). spec.values, written by the user, override them; the values that the<br />operator owns override both. |  | Optional: \{\} <br /> |
+| `suiteValues` _[JSON](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#json-v1-apiextensions-k8s-io)_ | Values of the app from Suite.spec.apps.\<app>.values, written by the Suite only.<br />spec.values, written by the user, override them; the values that the operator owns<br />override both. |  | Optional: \{\} <br /> |
 | `openshift` _boolean_ | Render for OpenShift (Routes) or Kubernetes (Ingresses). Set by the Suite from the<br />platform detection; always explicit. |  | Optional: \{\} <br /> |
 
 
@@ -566,7 +566,7 @@ _Appears in:_
 | `version` _string_ | Suite release whose chart, images and defaults the app uses. |  | Pattern: `^[0-9]\{4\}\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$` <br /> |
 | `release` _[ReleaseSource](#releasesource)_ | Where the suite release is found. Defaults to DefaultReleaseRepository. From v0.7<br />the Suite fills it from SuitePlatform.spec.releases. |  | Optional: \{\} <br /> |
 | `connections` _[AppConnections](#appconnections)_ |  |  | Optional: \{\} <br /> |
-| `suiteValues` _[JSON](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#json-v1-apiextensions-k8s-io)_ | Values of the app from Suite.spec.apps.\<app>.values, written by the Suite only<br />(ADR-0017). spec.values, written by the user, override them; the values that the<br />operator owns override both. |  | Optional: \{\} <br /> |
+| `suiteValues` _[JSON](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#json-v1-apiextensions-k8s-io)_ | Values of the app from Suite.spec.apps.\<app>.values, written by the Suite only.<br />spec.values, written by the user, override them; the values that the operator owns<br />override both. |  | Optional: \{\} <br /> |
 | `openshift` _boolean_ | Render for OpenShift (Routes) or Kubernetes (Ingresses). Set by the Suite from the<br />platform detection; always explicit. |  | Optional: \{\} <br /> |
 
 
@@ -748,7 +748,7 @@ _Appears in:_
 | `version` _string_ | Suite release whose chart, images and defaults the app uses. |  | Pattern: `^[0-9]\{4\}\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$` <br /> |
 | `release` _[ReleaseSource](#releasesource)_ | Where the suite release is found. Defaults to DefaultReleaseRepository. From v0.7<br />the Suite fills it from SuitePlatform.spec.releases. |  | Optional: \{\} <br /> |
 | `connections` _[AppConnections](#appconnections)_ |  |  | Optional: \{\} <br /> |
-| `suiteValues` _[JSON](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#json-v1-apiextensions-k8s-io)_ | Values of the app from Suite.spec.apps.\<app>.values, written by the Suite only<br />(ADR-0017). spec.values, written by the user, override them; the values that the<br />operator owns override both. |  | Optional: \{\} <br /> |
+| `suiteValues` _[JSON](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#json-v1-apiextensions-k8s-io)_ | Values of the app from Suite.spec.apps.\<app>.values, written by the Suite only.<br />spec.values, written by the user, override them; the values that the operator owns<br />override both. |  | Optional: \{\} <br /> |
 | `openshift` _boolean_ | Render for OpenShift (Routes) or Kubernetes (Ingresses). Set by the Suite from the<br />platform detection; always explicit. |  | Optional: \{\} <br /> |
 | `mailDomains` _string array_ | Mail domains served by this Messages instance. |  | Optional: \{\} <br /> |
 | `relay` _[SMTPRelay](#smtprelay)_ | Outbound relay. |  | Optional: \{\} <br /> |

@@ -400,9 +400,9 @@ spec:
                 type: object
               suiteValues:
                 description: |-
-                  Values of the app from Suite.spec.apps.<app>.values, written by the Suite only
-                  (ADR-0017). spec.values, written by the user, override them; the values that the
-                  operator owns override both.
+                  Values of the app from Suite.spec.apps.<app>.values, written by the Suite only.
+                  spec.values, written by the user, override them; the values that the operator owns
+                  override both.
                 x-kubernetes-preserve-unknown-fields: true
               values:
                 description: |-

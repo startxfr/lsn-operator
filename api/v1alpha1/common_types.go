@@ -366,9 +366,9 @@ type AppSpec struct {
 	// +optional
 	Connections AppConnections `json:"connections,omitempty"`
 
-	// Values of the app from Suite.spec.apps.<app>.values, written by the Suite only
-	// (ADR-0017). spec.values, written by the user, override them; the values that the
-	// operator owns override both.
+	// Values of the app from Suite.spec.apps.<app>.values, written by the Suite only.
+	// spec.values, written by the user, override them; the values that the operator owns
+	// override both.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	SuiteValues *apiextensionsv1.JSON `json:"suiteValues,omitempty"`
