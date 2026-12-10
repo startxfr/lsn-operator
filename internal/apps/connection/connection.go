@@ -33,6 +33,9 @@ const (
 	KeyCACert  = "ca.crt"
 	// KeyIndexPrefix is the prefix of the indices of a search Secret.
 	KeyIndexPrefix = "indexPrefix"
+	// KeyDriveURL is the public URL of the Drive of the Suite, in the apps Secret of
+	// Messages.
+	KeyDriveURL = "driveURL"
 )
 
 // AnnotationConnectionsHash is the pod annotation with the hash of the connection

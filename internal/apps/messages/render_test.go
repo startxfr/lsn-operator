@@ -46,6 +46,7 @@ func testParams(openshift bool) Params {
 			ObjectStorage: ref("messages-s3"),
 			Search:        ref("messages-search"),
 			OIDC:          ref("messages-oidc"),
+			Apps:          ref("messages-apps"),
 		},
 		Database: Database{Host: "acme-postgresql-rw.acme.svc", Port: "5432", DBName: "messages",
 			SSLMode: "verify-full", CA: true},
@@ -182,6 +183,7 @@ func TestBackendPods(t *testing.T) {
 				"PGSSLMODE":               "verify-full",
 				"PGSSLROOTCERT":           "/etc/lasuite/postgresql/ca.crt",
 				"OPENSEARCH_INDEX_PREFIX": "acme_acme_",
+				"DRIVE_BASE_URL":          "messages-apps",
 				"SALT_KEY":                "messages-generated",
 				"DJANGO_SECRET_KEY":       "messages-generated",
 			} {

@@ -174,6 +174,11 @@ func Values(p Params) (map[string]any, error) {
 	if p.Database.SSLMode != "" {
 		env["PGSSLMODE"] = p.Database.SSLMode
 	}
+	// The Drive of the Suite, for attachments: its public URL, which the browser and the
+	// backend call.
+	if conn.Apps != nil {
+		env["DRIVE_BASE_URL"] = c.SecretRef(conn.Apps.Name, c.KeyDriveURL)
+	}
 	if p.Database.CA {
 		env["PGSSLROOTCERT"] = databaseCADir + "/" + c.KeyCACert
 		c.SecretVolume(backend, "database-ca", db, c.KeyCACert, databaseCADir)

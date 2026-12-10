@@ -22,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	conn "github.com/startxfr/lsn-operator/internal/apps/connection"
 	"github.com/startxfr/lsn-operator/internal/identity"
 	"github.com/startxfr/lsn-operator/internal/infra"
 	"github.com/startxfr/lsn-operator/internal/release"
@@ -88,6 +89,9 @@ func (r *SuiteReconciler) reconcileApps(ctx context.Context, s *lasuitev1alpha1.
 	sp *lasuitev1alpha1.SuitePlatform) (time.Duration, error) {
 	ready := meta.IsStatusConditionTrue(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady) &&
 		meta.IsStatusConditionTrue(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady)
+	if err := r.writeAppsSecrets(ctx, s); err != nil {
+		return 0, fmt.Errorf("write the apps Secret: %w", err)
+	}
 	var statuses []lasuitev1alpha1.SuiteAppStatus
 	var conflicts, waiting []string
 	for _, app := range suiteApps {
@@ -218,8 +222,37 @@ func appConnections(s *lasuitev1alpha1.Suite, app string) lasuitev1alpha1.AppCon
 		if meta.IsStatusConditionTrue(s.Status.Conditions, lasuitev1alpha1.ConditionSearchReady) {
 			c.Search = ref(infra.ConnectionSearch)
 		}
+		if enabledApp(s.Spec.Apps.Drive) != nil {
+			c.Apps = ref(connectionApps)
+		}
 	}
 	return c
+}
+
+// connectionApps is the connection to the other apps of the Suite: for Messages, the URL
+// of Drive.
+const connectionApps = "apps"
+
+// writeAppsSecrets writes the apps Secret of Messages when the Suite also runs Drive, with
+// the public URL of Drive, and deletes it otherwise.
+func (r *SuiteReconciler) writeAppsSecrets(ctx context.Context, s *lasuitev1alpha1.Suite) error {
+	name := infra.SecretName(s.Name, release.AppMessages, connectionApps)
+	drive := enabledApp(s.Spec.Apps.Drive)
+	if s.Spec.Apps.Messages == nil || !s.Spec.Apps.Messages.Enabled || drive == nil {
+		old := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: s.Namespace, Name: name}}
+		return client.IgnoreNotFound(r.Delete(ctx, old))
+	}
+	host := drive.Hostname
+	if host == "" {
+		host = release.AppDrive + "." + s.Spec.Domain
+	}
+	secret := &corev1.Secret{
+		TypeMeta:   secretTypeMeta,
+		ObjectMeta: metav1.ObjectMeta{Namespace: s.Namespace, Name: name, Labels: infra.Labels(s.Name)},
+		Type:       corev1.SecretTypeOpaque,
+		Data:       map[string][]byte{conn.KeyDriveURL: []byte("https://" + host)},
+	}
+	return r.applyOwned(ctx, s, secret)
 }
 
 // appPlacement is the placement of an app: the platform, then the Suite, then the app,

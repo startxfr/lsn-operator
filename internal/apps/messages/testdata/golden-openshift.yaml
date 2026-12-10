@@ -87,6 +87,11 @@ spec:
               name: messages-generated
         - name: DJANGO_SETTINGS_MODULE
           value: messages.settings
+        - name: DRIVE_BASE_URL
+          valueFrom:
+            secretKeyRef:
+              key: driveURL
+              name: messages-apps
         - name: FRONTEND_SILENT_LOGIN_ENABLED
           value: "True"
         - name: HOME
@@ -330,6 +335,11 @@ spec:
               name: messages-generated
         - name: DJANGO_SETTINGS_MODULE
           value: messages.settings
+        - name: DRIVE_BASE_URL
+          valueFrom:
+            secretKeyRef:
+              key: driveURL
+              name: messages-apps
         - name: FRONTEND_SILENT_LOGIN_ENABLED
           value: "True"
         - name: HOME
@@ -626,6 +636,11 @@ spec:
               name: messages-generated
         - name: DJANGO_SETTINGS_MODULE
           value: messages.settings
+        - name: DRIVE_BASE_URL
+          valueFrom:
+            secretKeyRef:
+              key: driveURL
+              name: messages-apps
         - name: FRONTEND_SILENT_LOGIN_ENABLED
           value: "True"
         - name: HOME
@@ -966,6 +981,11 @@ spec:
               name: messages-generated
         - name: DJANGO_SETTINGS_MODULE
           value: messages.settings
+        - name: DRIVE_BASE_URL
+          valueFrom:
+            secretKeyRef:
+              key: driveURL
+              name: messages-apps
         - name: FRONTEND_SILENT_LOGIN_ENABLED
           value: "True"
         - name: HOME
@@ -1172,6 +1192,11 @@ spec:
               name: messages-generated
         - name: DJANGO_SETTINGS_MODULE
           value: messages.settings
+        - name: DRIVE_BASE_URL
+          valueFrom:
+            secretKeyRef:
+              key: driveURL
+              name: messages-apps
         - name: FRONTEND_SILENT_LOGIN_ENABLED
           value: "True"
         - name: HOME
@@ -1420,6 +1445,11 @@ spec:
               name: messages-generated
         - name: DJANGO_SETTINGS_MODULE
           value: messages.settings
+        - name: DRIVE_BASE_URL
+          valueFrom:
+            secretKeyRef:
+              key: driveURL
+              name: messages-apps
         - name: FRONTEND_SILENT_LOGIN_ENABLED
           value: "True"
         - name: HOME
@@ -1668,6 +1698,11 @@ spec:
               name: messages-generated
         - name: DJANGO_SETTINGS_MODULE
           value: messages.settings
+        - name: DRIVE_BASE_URL
+          valueFrom:
+            secretKeyRef:
+              key: driveURL
+              name: messages-apps
         - name: FRONTEND_SILENT_LOGIN_ENABLED
           value: "True"
         - name: HOME
@@ -1916,6 +1951,11 @@ spec:
               name: messages-generated
         - name: DJANGO_SETTINGS_MODULE
           value: messages.settings
+        - name: DRIVE_BASE_URL
+          valueFrom:
+            secretKeyRef:
+              key: driveURL
+              name: messages-apps
         - name: FRONTEND_SILENT_LOGIN_ENABLED
           value: "True"
         - name: HOME
@@ -2159,6 +2199,11 @@ spec:
                   name: messages-generated
             - name: DJANGO_SETTINGS_MODULE
               value: messages.settings
+            - name: DRIVE_BASE_URL
+              valueFrom:
+                secretKeyRef:
+                  key: driveURL
+                  name: messages-apps
             - name: FRONTEND_SILENT_LOGIN_ENABLED
               value: "True"
             - name: HOME

@@ -12,6 +12,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -84,6 +85,10 @@ var _ = Describe("Suite composition", func() {
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "messages"}, messages)).To(Succeed())
 		Expect(messages.Spec.MailDomains).To(Equal(s.Spec.Apps.Messages.MailDomains))
 		Expect(messages.Spec.Connections.Search).To(BeNil(), "no search before SearchReady")
+		Expect(messages.Spec.Connections.Apps.Name).To(Equal("cmp-messages-apps"))
+		apps := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "cmp-messages-apps"}, apps)).To(Succeed())
+		Expect(string(apps.Data["driveURL"])).To(Equal("https://drive.acme.example.com"))
 		Expect(appsReady().Message).To(ContainSubstring("not Available yet: docs, drive, messages"))
 
 		By("keeping the user's spec.values, and setting back an owned field")
@@ -112,6 +117,10 @@ var _ = Describe("Suite composition", func() {
 		err = k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "drive"}, &lasuitev1alpha1.Drive{})
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
 		Expect(s.Status.Apps).To(HaveLen(2))
+		err = k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "cmp-messages-apps"}, &corev1.Secret{})
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the apps Secret goes with Drive: %v", err)
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "messages"}, messages)).To(Succeed())
+		Expect(messages.Spec.Connections.Apps).To(BeNil())
 	})
 
 	It("never adopts an app resource that it did not create", func() {

@@ -300,7 +300,7 @@ func (r *SuitePlatformReconciler) ingressTrust(ctx context.Context, sp *lasuitev
 		return identity.IngressTrust{}, "", nil
 	}
 	secret := &corev1.Secret{
-		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
+		TypeMeta: secretTypeMeta,
 		ObjectMeta: metav1.ObjectMeta{Namespace: sp.Spec.Namespace, Name: identity.IngressTrustSecretName(sp.Name),
 			Labels: identity.Labels(sp.Name)},
 		Type: corev1.SecretTypeOpaque,

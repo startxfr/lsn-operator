@@ -359,6 +359,18 @@ func (r *appReconciler) connectionsHash(ctx context.Context, a appObject, key []
 			parts = append(parts, []byte(k), secret.Data[k])
 		}
 	}
+	// The apps Secret counts only when there is one, so that the hash of an app without
+	// it, and the pods that carry it, do not change.
+	if ref := c.Apps; ref != nil {
+		secret := &corev1.Secret{}
+		if err := r.Get(ctx, client.ObjectKey{Namespace: a.GetNamespace(), Name: ref.Name}, secret); err != nil {
+			return "", fmt.Errorf("read connection Secret %s: %w", ref.Name, err)
+		}
+		parts = append(parts, []byte(ref.Name))
+		for _, k := range slices.Sorted(maps.Keys(secret.Data)) {
+			parts = append(parts, []byte(k), secret.Data[k])
+		}
+	}
 	return infra.KeyedHash(key, parts...), nil
 }
 
@@ -505,6 +517,9 @@ func objectValues(field string, v *apiextensionsv1.JSON) (map[string]any, error)
 	return out, nil
 }
 
+// secretTypeMeta is the type of a Secret that is server-side applied.
+var secretTypeMeta = metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"}
+
 // valuesSecretKey is the key of the effective values in the values Secret.
 const valuesSecretKey = "values.yaml"
 
@@ -529,7 +544,7 @@ func (r *appReconciler) writeValuesSecret(ctx context.Context, a appObject, valu
 		return false, err
 	}
 	secret := &corev1.Secret{
-		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
+		TypeMeta: secretTypeMeta,
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: a.GetNamespace(), Labels: map[string]string{
 			lasuitev1alpha1.LabelManagedBy: lasuitev1alpha1.ManagedByValue}},
 		Type: corev1.SecretTypeOpaque,
