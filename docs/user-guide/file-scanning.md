@@ -4,7 +4,7 @@ How a `Suite` checks the files that people upload to Docs and Drive, what it nee
 it does not work.
 
 > Status, `v0.8`: **draft written from the code of 2026-12-10** (steps S2 and S3 of
-> [WP-0005](../wp/WP-0005-wave-1-apps.md), not committed yet); `v0.8` is not released. The points marked
+> [WP-0005](../wp/WP-0005-wave-1-apps.md)); `v0.8` is not released. The points marked
 > *to check at the gate* are proven by the `v0.8` gate, not before. Decisions:
 > [ADR-0018](../adr/ADR-0018-filescanner-in-a-suite.md).
 
@@ -62,7 +62,7 @@ What it needs on the cluster:
 
 | Need | Detail |
 |---|---|
-| Memory | About 3.2 GiB of memory requests for one scanner. ClamAV alone asks for **2 GiB and is limited to 4 GiB**. The STARTX single-node lab has room for two `Suite`s with a scanner. |
+| Memory | About 3 GiB of memory requests for one scanner (ClamAV 2 GiB, limited to **4 GiB**; the worker 512 MiB; the two API pods 256 MiB each). The STARTX single-node lab has room for two `Suite`s with a scanner. |
 | Architecture | The ClamAV image is **`amd64` only**. On a cluster of another architecture, the scanner does not start. |
 | Valkey | Its queue is the **durable Valkey** of the `Suite`, which the `Suite` already runs. The scanner uses database index 4 there. The bundled Redis of the chart is off. |
 | Network | The ClamAV pod downloads its virus signatures with `freshclam`: **outbound HTTPS** to the ClamAV mirrors ([Signatures](#signatures)). |
@@ -84,7 +84,7 @@ The scanner is an app of the `Suite` like the others: it counts in `AppsReady`, 
 
 1. The `Suite` creates the keys Secret, the scanner's Secrets and the `FileScanner`.
 2. The scanner starts. Docs and Drive **keep the Dummy backend** meanwhile.
-3. When the `FileScanner` is `Available` for its current spec, the `Suite` writes `<suite>-docs-apps` and
+3. When the `FileScanner` is `Available` for its current spec, the `Suite` writes, at its next reconcile (within about 30 s), `<suite>-docs-apps` and
    `<suite>-drive-apps`. The charts switch the apps to the file scanner backend, and their pods roll.
 4. **It never flaps back.** An app that switched keeps its Secret as long as the scanner is enabled: when the scanner
    restarts or rolls, the apps do not fall back to the Dummy backend. Uploads wait for it instead
@@ -99,7 +99,7 @@ To disable the scanner, set `enabled: false` ([Turn it off](#turn-it-off)).
 - **Scanner to app.** The scanner signs the verdict with its own key and posts it to the **internal Service of the app backend**
   (`http://<app>-backend.<namespace>.svc`), in the same namespace. The app checks the signature against the public
   key that the scanner publishes. The call is plain HTTP, which is why it is signed, and **only that path is exempt from the
-  HTTPS redirect** of the app.
+  HTTPS redirect** of the app (`api/v1.0/webhooks/malware/`, set by the charts when the scanner is on).
 - **The file.** The scanner downloads it from the bucket by the presigned URL. Its allow-lists hold the S3 host of the
   `Suite` and the backend Services of the apps, nothing else.
 
@@ -129,9 +129,10 @@ apps, in `spec.apps.fileScanner.components` and `spec.apps.fileScanner.placement
 
 ClamAV needs its virus database.
 
-- **Downloaded at every start.** In `v0.8` the signature database has **no persistent volume**. Chart `startx.3` starts each
-  pod from the database bundled in the image and fetches only the differences. Without that, each start would download
-  everything. A persistent volume comes in `v0.12` ([operator WP-0010](../wp/WP-0010-hardening-before-v1.md)).
+- **Not kept across restarts.** In `v0.8` the signature database has **no persistent volume**. Chart `0.6.0-startx.3`
+  (in suite release `2027.1.0-alpha.6`) starts each pod from the database bundled in the image and fetches only the
+  differences; without that, each start would download everything. *To check at the gate.* A persistent volume comes in
+  `v0.12` ([operator WP-0010](../wp/WP-0010-hardening-before-v1.md)).
 - **Outbound HTTPS is a prerequisite.** `freshclam` reaches the ClamAV mirrors. On a cluster without that access (air-gapped,
   or behind a proxy), use an internal mirror and set it through the values of the scanner. A mirror is the
   administrator's work, not the operator's.
@@ -164,7 +165,7 @@ Set `spec.apps.fileScanner.enabled: false` on the `Suite`.
 - The `FileScanner` resource goes, with its objects.
 - The `Suite` **deletes** `<suite>-filescanner-apps`, `<suite>-docs-apps` and `<suite>-drive-apps`: **Docs and Drive return to the
   Dummy backend, which reports every file as safe.**
-- `<suite>-filescanner-keys` stays, for when you enable the scanner again.
+- `<suite>-filescanner-keys` stays, for when you enable the scanner again. The queue Secret `<suite>-filescanner-durable-cache` stays too; it is harmless.
 
 ## A scanner on its own
 
@@ -190,11 +191,11 @@ Without either connection, or with no `issuerKeys`, the resource reports `Degrad
 
 | Symptom | Look at |
 |---|---|
-| `FileScanner` is `Degraded` with no issuer keys (reason `InvalidSpec` or `ConnectionMissing`) | Neither Docs nor Drive is enabled on the `Suite`: the scanner has nobody to serve. Enable one, or disable the scanner. |
+| `FileScanner` is `Degraded`, reason `InvalidSpec`: "the apps Secret lists no issuer keys" | Neither Docs nor Drive is enabled on the `Suite`: the scanner has nobody to serve. Enable one, or disable the scanner. |
 | `Degraded`, reason `ConnectionMissing` | A `FileScanner` made by hand lacks `durableCache` or `apps`, or one of the Secret keys. On a `Suite`, the `Suite` writes them: look at its conditions and at its durable Valkey ([infrastructure](infrastructure.md)). |
 | The scanner pods do not start, `Pending` | Not enough memory or no `amd64` node for `clamav`. `kubectl -n <namespace> describe pod`. |
 | The `clamav` pod crashes, or cannot write | On OpenShift, clamd runs under the random user of `restricted-v2`: the chart of the STARTX fork drops the fixed user IDs. *To check at the gate.* |
-| An upload stays pending | The scanner is down or cannot download the file. Look at the `worker` pod log, and at the S3 host in `ALLOWED_URL_HOSTS` of the scanner. The CronJobs of Drive resubmit pending analyses, every 5 minutes. |
+| An upload stays pending | The scanner is down or cannot download the file. Look at the `worker` pod log, and at the S3 host in `ALLOWED_URL_HOSTS` of the scanner. The analysis CronJobs of Drive resubmit the pending analyses. |
 | Every upload is refused or stays unknown | The scanner and the app may not agree on a key (a key changed by hand, or a Secret copied from another `Suite`). The pods log the refused signature; to start again from new keys, delete the keys Secret ([Keys](#keys)). |
 | The verdict never reaches the app | The webhook of the app must be reachable from the scanner on `<app>-backend`; check that no NetworkPolicy of yours blocks the namespace ([network policies](network-policies.md)). The scanner has no public port and sits in the namespace of the `Suite`. |
 | Signatures are old, or `freshclam` fails | Outbound HTTPS to the ClamAV mirrors is blocked: see [Signatures](#signatures). |
