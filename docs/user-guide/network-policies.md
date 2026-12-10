@@ -35,11 +35,13 @@ within 63 characters).
 | `allow-monitoring` | every pod | the monitoring namespaces (see below) | all. Not created on Kubernetes without `monitoringNamespaceLabels` |
 | `allow-operator` | every pod | the namespace of `lsn-operator`, which checks an external PostgreSQL, Valkey or S3 that may run in the namespace | all |
 | `allow-cloudnative-pg` | the pods of a CloudNativePG cluster | the CloudNativePG operator pods, in any namespace | 5432 and 8000 (the instance manager) |
-| `allow-opensearch-operator` | the pods of an OpenSearch cluster, if one runs in this namespace | the OpenSearch operator pods | 9200 |
-| `docs-media-proxy-internal` | the Docs media proxy | the Docs `yhub` and `yProvider` pods only | 8081, the internal plain-HTTP port |
+| `allow-opensearch-operator` | the pods labelled `opensearch.org/opensearch-cluster`. The policy is always created and has no effect when no OpenSearch runs in this namespace | the OpenSearch operator pods | 9200 |
+| `docs-media-proxy-internal` | the Docs media proxy, **only when the `Suite` has Docs** | the Docs `yhub` and `yProvider` pods only | 8081, the internal plain-HTTP port |
 
 The media proxy of Docs is outside `allow-same-namespace`: its public port is reached through the router, and
 its internal port 8081 only by the two Docs components that need it.
+
+The file scanner has no public port: it is reached only from its own namespace.
 
 **The router.** On OpenShift, the namespaces labelled `policy-group.network.openshift.io/ingress` and
 `policy-group.network.openshift.io/host-network`; you set nothing. On Kubernetes, the namespaces that match
@@ -54,9 +56,9 @@ Kubernetes, the namespaces that match `monitoringNamespaceLabels`; without it, n
 
 | What | How | Let in |
 |---|---|---|
-| **Keycloak, HTTP 8080** | the field `networkPolicy.http` of the `Keycloak` resource, which drives the policy of the Keycloak operator (a second policy could not close what that one opens) | its own namespace, the router, the operator's namespace, and the namespaces of the `Suite`s that use the managed Keycloak of the platform. The list follows the `Suite`s as they come and go |
+| **Keycloak, HTTP 8080** | the field `networkPolicy.http` of the `Keycloak` resource, which drives the policy of the Keycloak operator (a second policy could not close what that one opens) | its own namespace, the router, the operator's namespace, and the namespaces of **every `Suite` that references the `SuitePlatform`**. The list follows the `Suite`s as they come and go. On Kubernetes without `ingressNamespaceLabels` the router is every namespace, so 8080 is open to all, like the public ports of the apps |
 | **Keycloak, management 9000** | left as the Keycloak operator opens it | everyone. Closing it is part of the [hardening before `v1.0`](../wp/WP-0010-hardening-before-v1.md) |
-| **The shared OpenSearch** | a NetworkPolicy `<cluster>-ingress` owned by the `SuitePlatform` | its own namespace (the nodes and dashboards, on every port); port 9200 from the OpenSearch operator, the operator's namespace and the namespaces of the `Suite`s that run Messages; monitoring |
+| **The shared OpenSearch** | a NetworkPolicy `<cluster>-ingress` owned by the `SuitePlatform` | every pod of its own namespace (the nodes, the dashboards, the security configuration Job), on every port; port 9200 from the OpenSearch operator, the operator's namespace and the namespaces of the `Suite`s that run Messages; monitoring |
 
 Nothing else of the platform namespace is fenced in `v0.8`: it holds the objects of your own baseline, and a default
 deny there could break them.
@@ -91,7 +93,8 @@ spec:
 ## Turn them off
 
 Set `spec.network.policies.enabled: false` on the `SuitePlatform`. The operator deletes its NetworkPolicies from
-the `Suite` namespaces and from the platform namespace, and stops setting `networkPolicy` on the `Keycloak` resource.
+the `Suite` namespaces and from the platform namespace, and removes the field `networkPolicy` from the `Keycloak`
+resource; the Keycloak operator then applies its own default policy, which opens 8080 to every namespace.
 
 You can delete the policies by hand with
 `kubectl -n <namespace> delete networkpolicy -l app.kubernetes.io/managed-by=lsn-operator`, but the next
