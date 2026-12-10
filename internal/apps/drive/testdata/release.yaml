@@ -11,8 +11,8 @@ apps:
   drive:
     chart:
       repository: oci://quay.io/startx_lsn/charts/drive
-      version: 1.2.0-startx.5
-      digest: sha256:9227f596b902c3ac0e89e0ff413919fa3a4c5f6a0d1c63804d8c6ef67b5c5a37
+      version: 1.2.0-startx.6
+      digest: sha256:4030173b44184f31b0f4b9b7a3151e6941b0d5bab181231336ac936735247e5d
     images:
       - quay.io/startx_lsn/drive-backend:1.2.0-startx.1@sha256:df2d9ae06e82bebfaf79571d1d37180ae03855dcaa35362a25be54ff2d0308d3
       - docker.io/lasuite/drive-frontend:v1.2.0@sha256:bdcf6be79c90d396ede5dcfaa24de72cfb865cb8a9843c2369286f3b4e9eb6df

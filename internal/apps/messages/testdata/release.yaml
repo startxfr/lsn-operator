@@ -11,8 +11,8 @@ apps:
   messages:
     chart:
       repository: oci://quay.io/startx_lsn/charts/messages
-      version: 0.1.0-startx.10
-      digest: sha256:d3871af300e9cb3644ed711ab2281befa84fa25a8f1d4d2c9eae056727a6212b
+      version: 0.1.0-startx.11
+      digest: sha256:e50fa6797b2deabca13de380c42c3411c93e05217cba15dd1cd8a9387a005dc5
     images:
       - quay.io/startx_lsn/messages-backend:0.10.0-startx.4@sha256:632e5b5765ad443f730f2646e2ca138773f880a5205ebb81917b6e774b1b7011
       - ghcr.io/suitenumerique/messages-frontend:main@sha256:8f7a73c3366cb59b111f09aae2a149aa201675bbbbff7f76d0e99ba75a8c6208

@@ -150,7 +150,7 @@ var _ = Describe("Drive and Messages controllers", func() {
 	}
 
 	It("deploys Drive until it is Available", func() {
-		repo := serveApp(release.AppDrive, "drive-1.2.0-startx.5.tgz")
+		repo := serveApp(release.AppDrive, "drive-1.2.0-startx.6.tgz")
 		r := &DriveReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Discovery: discoveryClient(),
 			Detector: platform.Static(lasuitev1alpha1.PlatformKubernetes),
 			Fetch:    release.Fetch, Charts: &chart.Puller{CacheDir: GinkgoT().TempDir()}}
@@ -167,7 +167,7 @@ var _ = Describe("Drive and Messages controllers", func() {
 
 		st := untilAvailable(r, d, driveKind)
 		Expect(st.URL).To(Equal("https://drive.example.com"))
-		Expect(st.ChartVersion).To(Equal("1.2.0-startx.5"))
+		Expect(st.ChartVersion).To(Equal("1.2.0-startx.6"))
 		Expect(st.Inventory).To(ContainElement(lasuitev1alpha1.InventoryEntry{
 			Group: "apps", Kind: "Deployment", Namespace: testNamespace, Name: "drive-backend"}))
 
@@ -195,7 +195,7 @@ var _ = Describe("Drive and Messages controllers", func() {
 	})
 
 	It("deploys Messages until it is Available, with search and without inbound mail", func() {
-		repo := serveApp(release.AppMessages, "messages-0.1.0-startx.10.tgz")
+		repo := serveApp(release.AppMessages, "messages-0.1.0-startx.11.tgz")
 		r := &MessagesReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Discovery: discoveryClient(),
 			Detector: platform.Static(lasuitev1alpha1.PlatformKubernetes),
 			Fetch:    release.Fetch, Charts: &chart.Puller{CacheDir: GinkgoT().TempDir()}}

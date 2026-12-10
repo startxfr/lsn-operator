@@ -15,7 +15,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: drive
     app.kubernetes.io/version: latest
-    helm.sh/chart: drive-1.2.0-startx.5
+    helm.sh/chart: drive-1.2.0-startx.6
     lasuite.startx.fr/app: Drive.acme.drive
   name: drive-backend-migrate
   namespace: acme
@@ -290,7 +290,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: drive
     app.kubernetes.io/version: latest
-    helm.sh/chart: drive-1.2.0-startx.5
+    helm.sh/chart: drive-1.2.0-startx.6
     lasuite.startx.fr/app: Drive.acme.drive
   name: drive-media-proxy
   namespace: acme
@@ -306,7 +306,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: drive
     app.kubernetes.io/version: latest
-    helm.sh/chart: drive-1.2.0-startx.5
+    helm.sh/chart: drive-1.2.0-startx.6
     lasuite.startx.fr/app: Drive.acme.drive
   name: drive-backend
   namespace: acme
@@ -333,7 +333,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: drive
     app.kubernetes.io/version: latest
-    helm.sh/chart: drive-1.2.0-startx.5
+    helm.sh/chart: drive-1.2.0-startx.6
     lasuite.startx.fr/app: Drive.acme.drive
   name: drive-frontend
   namespace: acme
@@ -359,7 +359,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: drive
     app.kubernetes.io/version: latest
-    helm.sh/chart: drive-1.2.0-startx.5
+    helm.sh/chart: drive-1.2.0-startx.6
     lasuite.startx.fr/app: Drive.acme.drive
   name: drive-media-proxy
   namespace: acme
@@ -385,7 +385,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: drive
     app.kubernetes.io/version: latest
-    helm.sh/chart: drive-1.2.0-startx.5
+    helm.sh/chart: drive-1.2.0-startx.6
     lasuite.startx.fr/app: Drive.acme.drive
   name: drive-backend
   namespace: acme
@@ -589,7 +589,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: drive
     app.kubernetes.io/version: latest
-    helm.sh/chart: drive-1.2.0-startx.5
+    helm.sh/chart: drive-1.2.0-startx.6
     lasuite.startx.fr/app: Drive.acme.drive
   name: drive-backend-celery-beat
   namespace: acme
@@ -803,7 +803,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: drive
     app.kubernetes.io/version: latest
-    helm.sh/chart: drive-1.2.0-startx.5
+    helm.sh/chart: drive-1.2.0-startx.6
     lasuite.startx.fr/app: Drive.acme.drive
   name: drive-backend-celery-default
   namespace: acme
@@ -1016,7 +1016,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: drive
     app.kubernetes.io/version: latest
-    helm.sh/chart: drive-1.2.0-startx.5
+    helm.sh/chart: drive-1.2.0-startx.6
     lasuite.startx.fr/app: Drive.acme.drive
   name: drive-frontend
   namespace: acme
@@ -1058,7 +1058,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: drive
     app.kubernetes.io/version: latest
-    helm.sh/chart: drive-1.2.0-startx.5
+    helm.sh/chart: drive-1.2.0-startx.6
     lasuite.startx.fr/app: Drive.acme.drive
   name: drive-media-proxy
   namespace: acme
@@ -1130,7 +1130,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: drive
     app.kubernetes.io/version: latest
-    helm.sh/chart: drive-1.2.0-startx.5
+    helm.sh/chart: drive-1.2.0-startx.6
     lasuite.startx.fr/app: Drive.acme.drive
   name: drive-backend-check-pending-malware-analysis-tasks
   namespace: acme
@@ -1317,7 +1317,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: drive
     app.kubernetes.io/version: latest
-    helm.sh/chart: drive-1.2.0-startx.5
+    helm.sh/chart: drive-1.2.0-startx.6
     lasuite.startx.fr/app: Drive.acme.drive
   name: drive-backend-clean-pending-items
   namespace: acme
@@ -1504,7 +1504,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: drive
     app.kubernetes.io/version: latest
-    helm.sh/chart: drive-1.2.0-startx.5
+    helm.sh/chart: drive-1.2.0-startx.6
     lasuite.startx.fr/app: Drive.acme.drive
   name: drive-backend-clearsessions
   namespace: acme
@@ -1691,7 +1691,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: drive
     app.kubernetes.io/version: latest
-    helm.sh/chart: drive-1.2.0-startx.5
+    helm.sh/chart: drive-1.2.0-startx.6
     lasuite.startx.fr/app: Drive.acme.drive
   name: drive-backend-purge-deleted-items
   namespace: acme
@@ -1878,7 +1878,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: drive
     app.kubernetes.io/version: latest
-    helm.sh/chart: drive-1.2.0-startx.5
+    helm.sh/chart: drive-1.2.0-startx.6
     lasuite.startx.fr/app: Drive.acme.drive
   name: drive-backend-reschedule-processing-malware-analysis
   namespace: acme
@@ -2098,7 +2098,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: drive
     app.kubernetes.io/version: latest
-    helm.sh/chart: drive-1.2.0-startx.5
+    helm.sh/chart: drive-1.2.0-startx.6
     lasuite.startx.fr/app: Drive.acme.drive
   name: drive
   namespace: acme
@@ -2142,7 +2142,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: drive
     app.kubernetes.io/version: latest
-    helm.sh/chart: drive-1.2.0-startx.5
+    helm.sh/chart: drive-1.2.0-startx.6
     lasuite.startx.fr/app: Drive.acme.drive
   name: drive-admin
   namespace: acme
@@ -2180,7 +2180,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: drive
     app.kubernetes.io/version: latest
-    helm.sh/chart: drive-1.2.0-startx.5
+    helm.sh/chart: drive-1.2.0-startx.6
     lasuite.startx.fr/app: Drive.acme.drive
   name: drive-media
   namespace: acme
@@ -2211,7 +2211,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: drive
     app.kubernetes.io/version: latest
-    helm.sh/chart: drive-1.2.0-startx.5
+    helm.sh/chart: drive-1.2.0-startx.6
     lasuite.startx.fr/app: Drive.acme.drive
   name: drive-media-preview
   namespace: acme
@@ -2245,7 +2245,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: drive
     app.kubernetes.io/version: latest
-    helm.sh/chart: drive-1.2.0-startx.5
+    helm.sh/chart: drive-1.2.0-startx.6
     lasuite.startx.fr/app: Drive.acme.drive
   name: drive-backend-configure-wopi
   namespace: acme

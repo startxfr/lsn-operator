@@ -15,7 +15,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: messages
     app.kubernetes.io/version: 0.10.0
-    helm.sh/chart: messages-0.1.0-startx.10
+    helm.sh/chart: messages-0.1.0-startx.11
     lasuite.startx.fr/app: Messages.acme.messages
   name: messages-backend-migrate
   namespace: acme
@@ -264,7 +264,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: messages
     app.kubernetes.io/version: 0.10.0
-    helm.sh/chart: messages-0.1.0-startx.10
+    helm.sh/chart: messages-0.1.0-startx.11
     lasuite.startx.fr/app: Messages.acme.messages
   name: messages-backend-search-index
   namespace: acme
@@ -510,7 +510,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: messages
     app.kubernetes.io/version: 0.10.0
-    helm.sh/chart: messages-0.1.0-startx.10
+    helm.sh/chart: messages-0.1.0-startx.11
     lasuite.startx.fr/app: Messages.acme.messages
   name: messages-backend
   namespace: acme
@@ -536,7 +536,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: messages
     app.kubernetes.io/version: 0.10.0
-    helm.sh/chart: messages-0.1.0-startx.10
+    helm.sh/chart: messages-0.1.0-startx.11
     lasuite.startx.fr/app: Messages.acme.messages
   name: messages-frontend
   namespace: acme
@@ -562,7 +562,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: messages
     app.kubernetes.io/version: 0.10.0
-    helm.sh/chart: messages-0.1.0-startx.10
+    helm.sh/chart: messages-0.1.0-startx.11
     lasuite.startx.fr/app: Messages.acme.messages
   name: messages-backend
   namespace: acme
@@ -828,7 +828,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: messages
     app.kubernetes.io/version: 0.10.0
-    helm.sh/chart: messages-0.1.0-startx.10
+    helm.sh/chart: messages-0.1.0-startx.11
     lasuite.startx.fr/app: Messages.acme.messages
   name: messages-frontend
   namespace: acme
@@ -900,7 +900,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: messages
     app.kubernetes.io/version: 0.10.0
-    helm.sh/chart: messages-0.1.0-startx.10
+    helm.sh/chart: messages-0.1.0-startx.11
     lasuite.startx.fr/app: Messages.acme.messages
   name: messages-worker-beat
   namespace: acme
@@ -1365,7 +1365,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: messages
     app.kubernetes.io/version: 0.10.0
-    helm.sh/chart: messages-0.1.0-startx.10
+    helm.sh/chart: messages-0.1.0-startx.11
     lasuite.startx.fr/app: Messages.acme.messages
   name: messages-worker-default
   namespace: acme
@@ -1618,7 +1618,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: messages
     app.kubernetes.io/version: 0.10.0
-    helm.sh/chart: messages-0.1.0-startx.10
+    helm.sh/chart: messages-0.1.0-startx.11
     lasuite.startx.fr/app: Messages.acme.messages
   name: messages-worker-imports
   namespace: acme
@@ -1871,7 +1871,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: messages
     app.kubernetes.io/version: 0.10.0
-    helm.sh/chart: messages-0.1.0-startx.10
+    helm.sh/chart: messages-0.1.0-startx.11
     lasuite.startx.fr/app: Messages.acme.messages
   name: messages-worker-reindex
   namespace: acme
@@ -2124,7 +2124,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: messages
     app.kubernetes.io/version: 0.10.0
-    helm.sh/chart: messages-0.1.0-startx.10
+    helm.sh/chart: messages-0.1.0-startx.11
     lasuite.startx.fr/app: Messages.acme.messages
   name: messages-backend-clearsessions
   namespace: acme
@@ -2408,7 +2408,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: messages
     app.kubernetes.io/version: 0.10.0
-    helm.sh/chart: messages-0.1.0-startx.10
+    helm.sh/chart: messages-0.1.0-startx.11
     lasuite.startx.fr/app: Messages.acme.messages
   name: messages-ui
   namespace: acme

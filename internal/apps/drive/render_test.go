@@ -195,7 +195,7 @@ func TestBackendPods(t *testing.T) {
 
 func renderDrive(t *testing.T, params Params) *render.Result {
 	t.Helper()
-	ch, err := loader.Load(filepath.Join("testdata", "drive-1.2.0-startx.5.tgz"))
+	ch, err := loader.Load(filepath.Join("testdata", "drive-1.2.0-startx.6.tgz"))
 	if err != nil {
 		t.Fatal(err)
 	}
