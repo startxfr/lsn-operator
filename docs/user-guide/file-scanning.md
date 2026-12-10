@@ -90,6 +90,9 @@ The scanner is an app of the `Suite` like the others: it counts in `AppsReady`, 
    restarts or rolls, the apps do not fall back to the Dummy backend. Uploads wait for it instead
    ([The scanner is down](#when-something-stops-working)).
 
+**Docs and Drive roll twice** when you first enable the scanner: they are created, or already run, on the Dummy
+backend, and their pods roll a second time when they switch. This is expected, not a fault.
+
 To disable the scanner, set `enabled: false` ([Turn it off](#turn-it-off)).
 
 ## How the verdict comes back
@@ -114,7 +117,8 @@ The keys are generated **once**, by the operator, in `<suite>-filescanner-keys`:
 
 - **They are never rotated silently.** A key that is missing is generated; one that exists is kept, also across upgrades
   of the operator and of the suite release.
-- The `Suite` owns the Secret and it stays when you disable the scanner, so that it comes back with the same keys.
+- The `Suite` owns the Secret and it **stays when you disable the scanner**. Disabling and enabling the scanner again
+  **reuses the old keys**: to get new ones, delete the Secret by hand.
 - **To rotate every key**, delete `<suite>-filescanner-keys`: the operator generates **all of them again** at the next
   reconcile, and the pods of the scanner and of the apps **roll**. There is no way to rotate one key alone.
 - Enabling Docs or Drive later adds its key; the other keys do not change.
@@ -165,7 +169,8 @@ Set `spec.apps.fileScanner.enabled: false` on the `Suite`.
 - The `FileScanner` resource goes, with its objects.
 - The `Suite` **deletes** `<suite>-filescanner-apps`, `<suite>-docs-apps` and `<suite>-drive-apps`: **Docs and Drive return to the
   Dummy backend, which reports every file as safe.**
-- `<suite>-filescanner-keys` stays, for when you enable the scanner again. The queue Secret `<suite>-filescanner-durable-cache` stays too; it is harmless.
+- `<suite>-filescanner-keys` stays, and enabling the scanner again **reuses those keys**. For new keys, delete that
+  Secret by hand ([Keys](#keys)). The queue Secret `<suite>-filescanner-durable-cache` stays too; it is harmless.
 
 ## A scanner on its own
 
@@ -199,4 +204,5 @@ Without either connection, or with no `issuerKeys`, the resource reports `Degrad
 | Every upload is refused or stays unknown | The scanner and the app may not agree on a key (a key changed by hand, or a Secret copied from another `Suite`). The pods log the refused signature; to start again from new keys, delete the keys Secret ([Keys](#keys)). |
 | The verdict never reaches the app | The webhook of the app must be reachable from the scanner on `<app>-backend`; check that no NetworkPolicy of yours blocks the namespace ([network policies](network-policies.md)). The scanner has no public port and sits in the namespace of the `Suite`. |
 | Signatures are old, or `freshclam` fails | Outbound HTTPS to the ClamAV mirrors is blocked: see [Signatures](#signatures). |
+| Docs and Drive roll twice when the scanner is first enabled | Expected: they switch from the Dummy backend once the scanner is `Available` ([When the apps switch](#when-the-apps-switch)). |
 | Files are not scanned and nothing is wrong | The apps are on the Dummy backend: check the apps Secret ([Check that it works](#check-that-it-works)). |
