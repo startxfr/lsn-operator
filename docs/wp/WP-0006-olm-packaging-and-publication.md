@@ -119,7 +119,10 @@ published on OperatorHub.io and in `community-operators-prod` at capability leve
       approval, CSV `lsn-operator.v0.6.0` `Succeeded`, replaces `v0.6.0-rc.2`).
       `v0.7`: the SNO lab ran the OLM upgrade `v0.6.0` → `v0.7.0-rc.1` on 2026-12-10, from
       `lsn-operator-catalog@sha256:b6be6390…` pinned in the CatalogSource (InstallPlan
-      `install-phrfv`, CSV `lsn-operator.v0.7.0-rc.1` `Succeeded`, replaces `v0.6.0`).
+      `install-phrfv`, CSV `lsn-operator.v0.7.0-rc.1` `Succeeded`, replaces `v0.6.0`),
+      then `v0.7.0-rc.1` → `v0.7.0` from `lsn-operator-catalog@sha256:f0e279bc…`
+      (InstallPlan `install-mrfrh`, CSV `lsn-operator.v0.7.0` `Succeeded`, replaces
+      `v0.7.0-rc.1`; no app pod rolled, no Keycloak restart).
 - [x] `v0.2`: CSV: description stating this is a STARTX project built on La Suite
       numérique, not affiliated with DINUM, with its cluster-wide permissions; maintainer
       `dev@startx.fr`; La Suite numérique logo as icon (user decision 2026-12-08);

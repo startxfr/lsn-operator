@@ -1,6 +1,6 @@
 # WP-0005: Wave 1 apps: Docs, Drive, Messages, FileScanner
 
-- Status: draft
+- Status: in progress (`v0.7` delivered in `v0.7.0`)
 - Owner: Christophe Larue
 - Created: 2026-12-07 · Updated: 2026-12-10
 - Target: `v0.7` (2026-12-18): Docs, Drive, Messages, `Suite` composition; `v0.8` (2027-01-08): FileScanner, NetworkPolicies; `v0.9` (2027-01-22): Messages inbound through a LoadBalancer, the `pymta` TLS restart, the relay and `technicalDomain`; `v0.12` (2027-03-05): the chart-engine follow-ups (lsn-startx-context [ADR-0023](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0023-release-cadence-from-v0-7.md), [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
@@ -71,7 +71,7 @@ with CI green):
       the three apps answer 401 after the back-channel logout. No managed client setting
       is set back over four 3-minute rechecks. The ACL on a bucket with ACLs disabled
       (AWS) was confirmed at the gate: `private` is accepted (below).
-- [ ] S7: the `v0.7` gate: a suite release only if values must change; `v0.7.0-rc.1`; on
+- [x] S7: the `v0.7` gate: a suite release only if values must change; `v0.7.0-rc.1`; on
       the SNO lab, the `dev` `Suite`s `docs`, `drive` and `messages` recreated under the
       operator, not migrated, the hand-installed Drive and Messages removed (lab data loss
       accepted, user decision of 2026-12-10; a namespace deletion or `helm uninstall` that
@@ -119,6 +119,14 @@ with CI green):
         `lsn-operator-bundle@sha256:0e9d3151b6e2ae3333747f26835e34b6118941ea415b8b9c33373e09d67ce06d`,
         `lsn-operator-catalog@sha256:f0e279bc6d1734780f4af99b4c603b0cecdff4becfba129dfbbede23f91ba630`.
         The SNO OLM upgrade from `v0.7.0-rc.1` and the promotion of `main` are lsn-main's.
+  - [x] `v0.7.0` on the SNO lab (2026-12-10, lsn-assist's read-only checks): InstallPlan
+        `install-mrfrh`, CSV `lsn-operator.v0.7.0` `Succeeded`, replaces `v0.7.0-rc.1`;
+        the manager pod on `v0.7.0` with no restart and no error in its first 10 minutes;
+        `allinone` and the demo `Available` with `AppsReady` on `2027.1.0-alpha.5`; no
+        app pod rolled by the upgrade and no restart of the managed Keycloak; the global
+        logout on `allinone` (back-channel 204, then 401 on the three apps for both
+        sessions, C5 unchanged) and a Drive upload with the ACL `private` again. `main`
+        promoted by lsn-main (`aaf9a0d`).
 
 Items:
 
