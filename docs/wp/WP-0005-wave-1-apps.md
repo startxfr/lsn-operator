@@ -39,13 +39,21 @@ with CI green):
 - [ ] S1: a generic app reconciler from the `Docs` controller (release, render, apply,
       inventory, prune, connection hash and roll, events), `Docs` its first user, with no
       change of behaviour: the Docs goldens stay as they are.
-- [ ] S2: `internal/apps/drive` and `internal/apps/messages`: `Values` and `Defaults` from
+- [x] S2: `internal/apps/drive` and `internal/apps/messages`: `Values` and `Defaults` from
       the charts of `2027.1.0-alpha.4` (the `keycloak` preset, database sessions, silent
       login), the Celery broker on the durable Valkey (below), the Messages search Secret
-      and `OPENSEARCH_INDEX_PREFIX`, Drive's `AWS_S3_UPLOAD_ACL` (below); golden renders
-      for Kubernetes and OpenShift.
-- [ ] S3: the `Drive` and `Messages` controllers on the generic reconciler; the `pymta`
-      rollout annotation of Messages (below).
+      and `OPENSEARCH_INDEX_PREFIX`; golden renders for Kubernetes and OpenShift, with the
+      draft entries of the next suite release in `testdata/release.yaml` (components and
+      Job phases, which `2027.1.0-alpha.4` lacks for Drive and Messages). Drive's
+      `AWS_S3_UPLOAD_ACL` stays the app default (below); Messages' `config.technicalDomain`
+      comes with inbound mail in `v0.8`. Inbound mail (`pymta`, `mpa`) is off, an operator
+      value, until `v0.8`.
+- [ ] S3: the `Drive` and `Messages` controllers on the generic reconciler. The `pymta`
+      rollout annotation (below) moves to `v0.8` with inbound mail, since `pymta` is off.
+      The Drive chart names its CronJobs `<name>-backend-<job>`: with the name `drive`
+      (ADR-0017) the longest one is exactly the 52 characters a CronJob name may have, and
+      a longer name fails at the apply. A chart fix (shorter or truncated names) is asked
+      of lsn-assist.
 - [ ] S4: the composition of ADR-0017: the API (`spec.suiteValues`, `status.valuesSecret`,
       `AppsReady`, `AppConflict`), the `Suite` creating its app resources with field
       manager `suite`, the effective values Secret and the `ValuesOverridden` event,
@@ -61,7 +69,12 @@ with CI green):
       operator, not migrated, the hand-installed Drive and Messages removed (lab data loss
       accepted, user decision of 2026-12-10; a namespace deletion or `helm uninstall` that
       the guardrails refuse goes through the user), then `allinone` and `demo` under the
-      operator too.
+      operator too. The suite release is `2027.1.0-alpha.5`, with the Drive and Messages
+      entries of `internal/apps/{drive,messages}/testdata/release.yaml` and
+      `minOperatorVersion` `0.7.0`; the charts of `alpha.4` unless one needs a change
+      (lsn-main, 2026-12-10). Gate checks include a Drive upload, which confirms the app
+      default of `AWS_S3_UPLOAD_ACL` on the lab bucket. Inbound mail of the `dev` Messages
+      stops until `v0.8` unless the user asks for it as an extra gate step.
 
 Items:
 
@@ -72,7 +85,7 @@ Items:
       option added in the `lsn-messages` fork (95aa3a55, chart `0.1.0-startx.3`, relayed by
       lsn-main on 2026-12-09). `redis.existingSecret` stays the cache and sessions; unset,
       the broker falls back to the redis URL.
-- [ ] `v0.7`: Messages: restart `pymta` when its TLS certificate is renewed. The chart
+- [ ] `v0.8` (moved from `v0.7`: `pymta` is off until inbound mail): Messages: restart `pymta` when its TLS certificate is renewed. The chart
       does it with a `lookup` of the certificate Secret, which is empty when the operator
       renders the chart without cluster access; the operator must set the rollout
       annotation itself (a hash of the Secret) or rely on a reloader. Reported by
