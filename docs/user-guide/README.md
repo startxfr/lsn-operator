@@ -11,6 +11,7 @@ each one says what comes in a later release.
 | [Connection Secrets](connections.md) | Write the Secrets of an app yourself, or know what a `Suite` writes for it. |
 | [Identity](identity.md) | Choose one of the five ways to provide Keycloak or another OIDC provider. |
 | [Network policies](network-policies.md) | Know what the operator lets into a `Suite` namespace, set the router and monitoring labels on Kubernetes, and turn the policies off (`v0.8`, draft). |
+| [File scanning](file-scanning.md) | Check the files uploaded to Docs and Drive with a scanner, know when the apps switch to it, and what happens without it (`v0.8`, draft). |
 | [Troubleshooting](troubleshooting.md) | Find the cause from a condition and its reason, with the command to run. |
 
 Each page links the others where they depend on each other. The reference for every field
