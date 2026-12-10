@@ -478,6 +478,17 @@ OpenSearch and the prerequisite checks of WP-0003 with the Ingress TLS of T6, th
   extra client `second` (a code, no login page), RP-initiated logout from `second`, Docs
   signed out by the back-channel logout and no row of that session left; then `second`
   deleted in Keycloak and created again with a new secret, and removed with its Secret.
+  Docs part recorded, not required (2026-12-10, lsn-main's decision): the Docs backend
+  image of the suite release `2027.1.0-alpha.3`, upstream `lasuite/impress-backend:v6.1.1`,
+  hard-codes `SESSION_ENGINE` to the cache, so the operator value has no effect and Docs
+  answers the back-channel logout with 400 "requires database-backed sessions". The e2e
+  asserts the Keycloak side (the call at the public host of Docs through the trusted TLS
+  proxy, a `sid` in the logout token) and records the answer of Docs.
+- [ ] Docs global logout needs a Docs backend with a configurable `SESSION_ENGINE`
+  (lsn-docs `55686336`, in no image yet), coming with the suite release
+  `2027.1.0-alpha.4`. Then the O5 e2e requires the Docs sign-out and the removed session
+  row again, and WP-0013 C5 (`oidc_sid` in the session) can be read. Known limitation of
+  `v0.6.0-rc.1`: global logout reaches Drive and Messages, not Docs.
 
 Moved to `v0.8` with ProConnect (user decisions, 2026-12-09, first to `v0.6` and then to `v0.8`; `v0.5` ships in private mode):
 
