@@ -82,6 +82,16 @@ with CI green):
       (lsn-main, 2026-12-10). Gate checks include a Drive upload, which confirms the app
       default of `AWS_S3_UPLOAD_ACL` on the lab bucket. Inbound mail of the `dev` Messages
       stops until `v0.9` unless the user asks for it as an extra gate step.
+  - [x] `v0.7.0-rc.1` (2026-12-10, lsn-main's OK): tag on `5f999fc` (CI 6/6, E2E run
+        48560328502), Release run 48563587474, a pre-release with `install.yaml`,
+        `catalog.yaml` and three SBOMs. Suite release `2027.1.0-alpha.5` (published by
+        the suite-releases workflow, signature verified). Images, signed with cosign
+        keyless (identity `release.yml` at `refs/tags/v0.7.0-rc.1`), verified with
+        cosign v3:
+        `lsn-operator@sha256:29ab348e0b872aece747ebf730229024062ca126b0016674b79b551aaef95a55`,
+        `lsn-operator-bundle@sha256:dc6266245849843768d59dee4a9deca44656fec627871d14011206218a7ff8a6`,
+        `lsn-operator-catalog@sha256:b6be639085172985e66ac532c5fa1486304c5f1847126efcb2acc10eed5e1e9d`.
+        The SNO OLM upgrade and the gate are run by lsn-main and lsn-assist.
 
 Items:
 
