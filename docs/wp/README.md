@@ -9,7 +9,7 @@ the next free number, file name `WP-NNNN-kebab-title.md`, and add a line below.
 | [WP-0002](WP-0002-chart-engine-and-suite-releases.md) | Chart engine and suite releases | done | Christophe Larue |
 | [WP-0003](WP-0003-infrastructure-components.md) | Infrastructure components | done | Christophe Larue |
 | [WP-0004](WP-0004-identity.md) | Identity: Keycloak instance, realms and clients | done | Christophe Larue |
-| [WP-0005](WP-0005-wave-1-apps.md) | Wave 1 apps: Docs, Drive, Messages, FileScanner | draft | Christophe Larue |
+| [WP-0005](WP-0005-wave-1-apps.md) | Wave 1 apps: Docs, Drive, Messages, FileScanner | in progress | Christophe Larue |
 | [WP-0006](WP-0006-olm-packaging-and-publication.md) | OLM packaging and community publication | in progress | Christophe Larue |
 | [WP-0007](WP-0007-suite-upgrades.md) | Suite upgrades | draft | Christophe Larue |
 | [WP-0008](WP-0008-proconnect.md) | ProConnect identity provider | draft | Christophe Larue |

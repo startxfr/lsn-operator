@@ -40,6 +40,12 @@ Replace them with yours.
 
 The operator is installed once per cluster, in `AllNamespaces` mode only.
 
+With Argo CD, manage only the operator install and the `SuitePlatform` and `Suite` CRs.
+Use annotation tracking, and never name an Application after an app resource (such as
+`docs` or `filescanner`): the operator creates everything below the CRs, and the app
+charts set `app.kubernetes.io/instance` to the app name, the default tracking label of
+Argo CD.
+
 **With OLM (OpenShift, or Kubernetes with OLM).** The STARTX catalog carries the channel
 `candidate-v0`:
 
@@ -100,7 +106,7 @@ kubectl get deployment -A | grep lsn-operator
 ## 2. Install CloudNativePG
 
 A managed PostgreSQL is a CloudNativePG cluster. The operator never installs a provider:
-install CloudNativePG first, from OperatorHub or from its own manifests (`v0.5` is tested
+install CloudNativePG first, from OperatorHub or from its own manifests (`v0.7` is tested
 with 1.30.2, see [compatibility](../compatibility.md)). Without it, the `Suite` reports `ProviderAvailable=False`, reason
 `ProviderMissing`, naming `clusters.postgresql.cnpg.io`. Valkey is built in, and needs no
 provider.

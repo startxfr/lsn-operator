@@ -72,6 +72,11 @@ Moved from WP-0003 and WP-0004 on 2026-12-10:
       every source, and [ADR-0019](../adr/ADR-0019-networkpolicies-of-a-suite.md) leaves it
       so in `v0.8` (lsn-main, 2026-12-10). Restrict it to monitoring through the
       `Keycloak` resource.
+- [ ] Apply PersistentVolumeClaims of the charts (kind, RBAC, a bound claim left as it
+      is), for the ClamAV signatures of the file scanner. In `v0.8` the suite release turns
+      `clamav.persistence` off: the signatures go to an emptyDir, and chart
+      `0.6.0-startx.3` seeds it from the database bundled in the image, then fetches the
+      differences (lsn-main, 2026-12-10).
 - [ ] Egress NetworkPolicies: not in `v0.8` (user, 2026-12-10). Decide whether and how,
       with an ADR: each customer's S3, registry and proxy, the ClamAV mirrors, and the load
       balancer address that the back-channel logout goes through.

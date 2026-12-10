@@ -206,6 +206,10 @@ Items:
         `ValuesConflict` (accepted for `v0.4`, lsn-main 2026-12-09). The CA stays in the
         ConfigMap `<app>-database-ca` even once the charts accept secret volumes in their
         Jobs: it is public, and no secret material goes into a volume.
+- [ ] `v0.9`: e2e on kind of Messages mail, the kind half of the end-to-end test of
+      lsn-startx-context WP-0006: outbound mail and rspamd (`mpa`), with inbound mail.
+      Not in the `v0.7` S6 e2e, which covers the Messages sign-in only: `pymta` and `mpa`
+      are off until `v0.9` (lsn-operator, 2026-12-10).
 - [ ] `v0.9`: Messages: LoadBalancer Service from the platform settings, `externalTrafficPolicy: Local`, relay Secret, `config.technicalDomain`.
       With the NetworkPolicies of [ADR-0019](../adr/ADR-0019-networkpolicies-of-a-suite.md),
       a LoadBalancer Service is not behind a Route, so the default deny drops the inbound
