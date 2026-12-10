@@ -114,7 +114,9 @@ published on OperatorHub.io and in `community-operators-prod` at capability leve
       CSV `lsn-operator.v0.6.0-rc.1` `Succeeded`, replaces `v0.5.1`), then `v0.6.0-rc.1` →
       `v0.6.0-rc.2` the same day from `lsn-operator-catalog@sha256:e45c557a…` (InstallPlan
       `install-6cgd6`, automatic approval, CSV `lsn-operator.v0.6.0-rc.2` `Succeeded`,
-      replaces `v0.6.0-rc.1`).
+      replaces `v0.6.0-rc.1`), then `v0.6.0-rc.2` → `v0.6.0` from
+      `lsn-operator-catalog@sha256:1008cdaf…` (InstallPlan `install-jpgwc`, automatic
+      approval, CSV `lsn-operator.v0.6.0` `Succeeded`, replaces `v0.6.0-rc.2`).
 - [x] `v0.2`: CSV: description stating this is a STARTX project built on La Suite
       numérique, not affiliated with DINUM, with its cluster-wide permissions; maintainer
       `dev@startx.fr`; La Suite numérique logo as icon (user decision 2026-12-08);

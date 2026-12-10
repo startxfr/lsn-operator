@@ -549,6 +549,22 @@ OpenSearch and the prerequisite checks of WP-0003 with the Ingress TLS of T6, th
       and `messages` keep `backchannel.logout.url` and `backchannel.logout.session.required`
       `true`; the clients, `serviceaccount-messages` and the realm keep
       `lasuite.startx.fr/managed` = `lasuite-dev-allinone/allinone`. `main` not promoted.
+- [x] `v0.6.0` (2026-12-10, the user's go, lsn-main's OK): tag on `31facde` (CI 6/6),
+      Release run 48525879766, a full release (not a pre-release) with `install.yaml`,
+      `catalog.yaml` and three SBOMs; the changelog folds `rc.1` and `rc.2`. Suite release
+      `2027.1.0-alpha.4`, unchanged. Images, signed with cosign keyless (identity
+      `release.yml` at `refs/tags/v0.6.0`), verified with cosign v3:
+      `lsn-operator@sha256:980673abf6f2866bd001176ae769e2bbf328fb11bc16f2037c9e2662462039e6`,
+      `lsn-operator-bundle@sha256:75028f69a7efcf24c9b1e1b16c1f00fa2b86f92ca29f3dc20168b01297f675e6`,
+      `lsn-operator-catalog@sha256:1008cdaf5ac3e62165edb874e31f5833fafc48c1fd234cc23b12ac13b5ef215b`.
+      On the SNO (2026-12-10, checked by lsn-main): the CatalogSource `lsn-operator`
+      pinned to that catalog, OLM upgraded `v0.6.0-rc.2` to `v0.6.0` (InstallPlan
+      `install-jpgwc`, automatic approval, CSV `Succeeded`), no operator error in the log,
+      `dev-keycloak` not restarted. The platforms `dev` and `demo` `Available`; the
+      `Suite`s `docs`, `drive`, `messages`, `allinone` and `demo` `Available` on
+      `2027.1.0-alpha.4`, no condition `False` but `Progressing` and `Degraded`;
+      `docs-aio`, `drive-aio`, `messages-aio`, `docs-demo`, `drive-demo` and
+      `messages-demo` answer 200. `main` promoted by lsn-main (`31facde`).
 - [ ] Follow-up: the C5 record of the O5 e2e prints whether `oidc_sid` is null or set in
       the Docs session, not only that the key exists (`sessionHasOIDCSid`).
 - [ ] `v0.7`: the periodic recheck (every 3 minutes) also compares the settings of the
