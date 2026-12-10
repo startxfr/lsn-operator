@@ -68,6 +68,9 @@ jobs:
     runs-on: ubuntu-latest
     env:
       E2E_IMAGE: ${{ needs.image.outputs.ref }}
+      # lint and test already generate, format and vet the code and check the generated files; this job runs what is in the checkout
+      E2E_PREPARE: ""
+      DEPLOY_PREPARE: ""
     strategy:
       fail-fast: false
       matrix:

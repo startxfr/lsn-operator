@@ -156,8 +156,16 @@ setup-test-e2e: ## Set up a Kind cluster for e2e tests if it does not exist
 E2E_FOCUS ?=
 E2E_SKIP ?=
 
+# What test-e2e (and the "make deploy" of its BeforeSuite) regenerates first. CI sets both to
+# empty: the lint and test workflows already generate, format and vet the code and check that the
+# generated files are committed, so the e2e jobs only run what is in the checkout.
+# E2E_IMAGE, in the environment, names an operator image already in the container engine: the
+# suite then skips "make docker-build" (CI builds it once and loads it into every job).
+E2E_PREPARE ?= manifests generate fmt vet
+DEPLOY_PREPARE ?= manifests
+
 .PHONY: test-e2e
-test-e2e: setup-test-e2e manifests generate fmt vet ## Run the e2e tests on Kind: build and deploy the operator, then test the API and the reconciliation (E2E_FOCUS selects containers).
+test-e2e: setup-test-e2e $(E2E_PREPARE) ## Run the e2e tests on Kind: build and deploy the operator, then test the API and the reconciliation (E2E_FOCUS selects containers).
 	KUBECONFIG=$(E2E_KUBECONFIG) KIND_CLUSTER=$(KIND_CLUSTER) go test ./test/e2e/ -timeout 45m -v -ginkgo.v \
 		$(if $(E2E_FOCUS),-ginkgo.focus='$(E2E_FOCUS)') $(if $(E2E_SKIP),-ginkgo.skip='$(E2E_SKIP)')
 
@@ -270,7 +278,7 @@ uninstall: manifests kustomize ## Uninstall CRDs from the K8s cluster specified 
 	$(KUSTOMIZE) build config/crd | $(KUBECTL) delete --ignore-not-found=$(ignore-not-found) -f -
 
 .PHONY: deploy
-deploy: manifests kustomize ## Deploy controller to the K8s cluster specified in ~/.kube/config.
+deploy: $(DEPLOY_PREPARE) kustomize ## Deploy controller to the K8s cluster specified in ~/.kube/config.
 	$(KUSTOMIZE) build config/default | $(SET_IMG) | $(KUBECTL) apply --server-side -f -
 
 .PHONY: undeploy
