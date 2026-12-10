@@ -1,0 +1,55 @@
+# The Drive entry that the next suite release will carry (WP-0005 S7): the chart and
+# images of 2027.1.0-alpha.4, plus what the operator needs to deploy Drive itself: the
+# components that receive a placement, the phases of the chart Jobs, and the Django
+# settings that Docs takes from its release. Test input only: nothing in testdata is
+# published.
+apiVersion: release.lasuite.startx.fr/v1alpha1
+kind: SuiteRelease
+version: 2027.1.0-alpha.5
+minOperatorVersion: 0.7.0
+apps:
+  drive:
+    chart:
+      repository: oci://quay.io/startx_lsn/charts/drive
+      version: 1.2.0-startx.5
+      digest: sha256:9227f596b902c3ac0e89e0ff413919fa3a4c5f6a0d1c63804d8c6ef67b5c5a37
+    images:
+      - quay.io/startx_lsn/drive-backend:1.2.0-startx.1@sha256:df2d9ae06e82bebfaf79571d1d37180ae03855dcaa35362a25be54ff2d0308d3
+      - docker.io/lasuite/drive-frontend:v1.2.0@sha256:bdcf6be79c90d396ede5dcfaa24de72cfb865cb8a9843c2369286f3b4e9eb6df
+      - docker.io/nginxinc/nginx-unprivileged:1.29.8-alpine@sha256:0c79d56aee561a1d81c63f00eee5fb5fe29279560cdc55e91425133104c7fbe6
+    values:
+      image:
+        repository: quay.io/startx_lsn/drive-backend
+        tag: 1.2.0-startx.1@sha256:df2d9ae06e82bebfaf79571d1d37180ae03855dcaa35362a25be54ff2d0308d3
+      frontend:
+        image:
+          repository: lasuite/drive-frontend
+          tag: v1.2.0@sha256:bdcf6be79c90d396ede5dcfaa24de72cfb865cb8a9843c2369286f3b4e9eb6df
+      backend:
+        # Users sign in through OIDC; a Django superuser needs credentials that the
+        # operator does not hold.
+        createsuperuser:
+          enabled: false
+        envVars:
+          DJANGO_CONFIGURATION: Production
+          DJANGO_SETTINGS_MODULE: drive.settings
+          STORAGES_STATICFILES_BACKEND: django.contrib.staticfiles.storage.StaticFilesStorage
+          LOGGING_LEVEL_LOGGERS_ROOT: INFO
+          LOGGING_LEVEL_LOGGERS_APP: INFO
+      posthog:
+        ingress: {enabled: false}
+        ingressAssets: {enabled: false}
+    components:
+      backend:
+        path: backend
+      frontend:
+        path: frontend
+      mediaProxy:
+        path: mediaProxy
+    jobs:
+      - template: templates/backend_job_migrate.yaml
+        phase: pre
+      - template: templates/backend_job_configure_wopi.yaml
+        phase: post
+      - template: templates/backend_job_createsuperuser.yaml
+        phase: post
