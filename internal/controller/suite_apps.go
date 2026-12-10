@@ -8,11 +8,13 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -57,7 +59,8 @@ var suiteApps = []suiteApp{
 		}},
 	{name: release.AppDrive, kind: driveApp{},
 		settings: func(a lasuitev1alpha1.SuiteApps) *lasuitev1alpha1.SuiteApp { return enabledApp(a.Drive) },
-		build: func(obj appObject, _ *lasuitev1alpha1.Suite, spec lasuitev1alpha1.AppSpec) {
+		build: func(obj appObject, s *lasuitev1alpha1.Suite, spec lasuitev1alpha1.AppSpec) {
+			spec.SuiteValues = driveSDKValues(s, spec.SuiteValues)
 			obj.(*lasuitev1alpha1.Drive).Spec.AppSpec = spec
 		}},
 	{name: release.AppMessages, kind: messagesApp{},
@@ -278,6 +281,55 @@ func (r *SuiteReconciler) writeAppsSecrets(ctx context.Context, s *lasuitev1alph
 		Data:       map[string][]byte{conn.KeyDriveURL: []byte("https://" + host)},
 	}
 	return r.applyOwned(ctx, s, secret)
+}
+
+// driveSDKValues adds to the Suite values of Drive what the Drive picker of Messages
+// needs, when the Suite runs both apps: Messages opens the picker of Drive (/sdk) in a
+// popup and polls the relay API of Drive from its own origin. Drive serves both only with
+// SDK_ENABLED, and answers the relay cross-origin only to SDK_CORS_ALLOWED_ORIGINS. A key
+// that the Suite values already set is kept, and the values of the Drive resource win over
+// both. Values that are not an object are returned as they are: the Drive reconciler
+// reports them.
+func driveSDKValues(s *lasuitev1alpha1.Suite, values *apiextensionsv1.JSON) *apiextensionsv1.JSON {
+	m := s.Spec.Apps.Messages
+	if m == nil || !m.Enabled {
+		return values
+	}
+	host := m.Hostname
+	if host == "" {
+		host = release.AppMessages + "." + s.Spec.Domain
+	}
+	v := map[string]any{}
+	if values != nil && len(values.Raw) > 0 {
+		if err := json.Unmarshal(values.Raw, &v); err != nil || v == nil {
+			return values
+		}
+	}
+	child := func(parent map[string]any, key string) (map[string]any, bool) {
+		if parent[key] == nil {
+			parent[key] = map[string]any{}
+		}
+		c, ok := parent[key].(map[string]any)
+		return c, ok
+	}
+	backend, ok := child(v, "backend")
+	if !ok {
+		return values
+	}
+	env, ok := child(backend, "envVars")
+	if !ok {
+		return values
+	}
+	for k, val := range map[string]string{"SDK_ENABLED": "true", "SDK_CORS_ALLOWED_ORIGINS": "https://" + host} {
+		if _, set := env[k]; !set {
+			env[k] = val
+		}
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return values
+	}
+	return &apiextensionsv1.JSON{Raw: raw}
 }
 
 // appPlacement is the placement of an app: the platform, then the Suite, then the app,

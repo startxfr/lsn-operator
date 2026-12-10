@@ -275,6 +275,11 @@ spec:
 			Should(Equal("True/Reconciled"))
 		// Messages gets the URL of the Drive of its Suite.
 		Expect(jsonpath("{.spec.connections.apps.name}", ns("messages", "messages")...)()).To(Equal("idp-messages-apps"))
+		// Drive serves the picker that Messages opens, and answers the origin of Messages.
+		sdkEnv := `{.spec.template.spec.containers[0].env[?(@.name=="%s")].value}`
+		Expect(jsonpath(fmt.Sprintf(sdkEnv, "SDK_ENABLED"), ns("deployment", "drive-backend")...)()).To(Equal("true"))
+		Expect(jsonpath(fmt.Sprintf(sdkEnv, "SDK_CORS_ALLOWED_ORIGINS"), ns("deployment", "drive-backend")...)()).
+			To(Equal("https://messages.e2e.test"))
 		Expect(backendHash()).NotTo(BeEmpty())
 	})
 
