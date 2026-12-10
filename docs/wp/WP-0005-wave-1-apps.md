@@ -70,7 +70,7 @@ with CI green):
       `x-amz-acl: private`, accepted by the test S3), signs out from another client, and
       the three apps answer 401 after the back-channel logout. No managed client setting
       is set back over four 3-minute rechecks. The ACL on a bucket with ACLs disabled
-      (AWS) is still to confirm at the gate.
+      (AWS) was confirmed at the gate: `private` is accepted (below).
 - [ ] S7: the `v0.7` gate: a suite release only if values must change; `v0.7.0-rc.1`; on
       the SNO lab, the `dev` `Suite`s `docs`, `drive` and `messages` recreated under the
       operator, not migrated, the hand-installed Drive and Messages removed (lab data loss
@@ -92,6 +92,23 @@ with CI green):
         `lsn-operator-bundle@sha256:dc6266245849843768d59dee4a9deca44656fec627871d14011206218a7ff8a6`,
         `lsn-operator-catalog@sha256:b6be639085172985e66ac532c5fa1486304c5f1847126efcb2acc10eed5e1e9d`.
         The SNO OLM upgrade and the gate are run by lsn-main and lsn-assist.
+  - [x] The `v0.7` gate on the SNO lab passed with `v0.7.0-rc.1` on 2026-12-10
+        (lsn-startx-context `environments/openshift/lasuite-dev/v0.7-gate.md`, 6bc8e22):
+        - the hand Helm releases of Drive and Messages and the hand `Docs` removed in five
+          namespaces on `v0.6.0`, and the dev `Suite`s trashed;
+        - the OLM upgrade `v0.6.0` → `v0.7.0-rc.1` (InstallPlan `install-phrfv`);
+        - five `Suite`s on `2027.1.0-alpha.5`: `docs`, `drive` and `messages` of `dev`
+          recreated, `allinone` and `demo` moved in place. All are `Available` with
+          `AppsReady=True`, their apps owned by the `Suite`, and their `<app>-values`
+          Secrets present. The retained realms were found again, with no owner conflict;
+        - a Drive upload to the AWS bucket with the ACL `private`: the PUT answered 200 and
+          the item became ready, so `AWS_S3_UPLOAD_ACL=default` is not needed;
+        - `DRIVE_BASE_URL` set on `allinone` and `demo`;
+        - single sign-on and global logout on `allinone`, started from each of the three
+          apps: each back-channel logout answered 204, then `/users/me` 401 for both
+          sessions (C5 unchanged);
+        - the mailboxes of `docs1` recreated.
+        Still to do: the user's check in the browser. `v0.7.0` waits for the user's go.
 
 Items:
 
@@ -111,10 +128,12 @@ Items:
 - [ ] Cross-app wiring: `DRIVE_BASE_URL` for Messages (done in `v0.7`, from the Secret
       `<suite>-messages-apps`); the file-scanner endpoint and JWT keys for Docs and Drive
       with FileScanner in `v0.8`.
-- [ ] Drive upload ACL: with ACLs disabled on the bucket (the AWS default), Drive needs
+- [x] Drive upload ACL: with ACLs disabled on the bucket (the AWS default), Drive needs
       `AWS_S3_UPLOAD_ACL=default`; its default `private` adds an `x-amz-acl` header to the
       presigned PUTs. An app setting, not an S3 component setting. Reported by lsn-assist on
       2026-12-08, to confirm at the first Drive upload test on the SNO.
+      Closed at the `v0.7` gate (2026-12-10): the presigned PUT with `private` answered 200
+      on the AWS lab bucket and the item became ready; the default stays.
 - [ ] Exposure: Routes on OpenShift (verify `spec.tls.externalCertificate` on 4.22), Ingress on kind.
 - [ ] `v0.12` (user decisions of 2026-12-10, then ADR-0023): chart engine follow-ups, moved from
       [WP-0002](WP-0002-chart-engine-and-suite-releases.md) on 2026-12-09:
