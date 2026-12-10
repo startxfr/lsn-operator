@@ -1,0 +1,204 @@
+/*
+Copyright 2026 STARTX.
+
+SPDX-License-Identifier: MIT
+*/
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	"helm.sh/helm/v4/pkg/registry"
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/discovery"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/apply"
+	c "github.com/startxfr/lsn-operator/internal/apps/connection"
+	"github.com/startxfr/lsn-operator/internal/apps/drive"
+	"github.com/startxfr/lsn-operator/internal/apps/messages"
+	"github.com/startxfr/lsn-operator/internal/chart"
+	"github.com/startxfr/lsn-operator/internal/ocitest"
+	"github.com/startxfr/lsn-operator/internal/platform"
+	"github.com/startxfr/lsn-operator/internal/release"
+)
+
+// appTestRelease is the version of the testdata releases of Drive and Messages, the
+// entries that the next suite release will carry.
+const appTestRelease = "2027.1.0-alpha.5"
+
+// serveApp pushes the chart of an app and its testdata release, pointed at that chart,
+// to a registry served by the test, and returns the release repository.
+func serveApp(app, chartFile string) string {
+	GinkgoHelper()
+	reg := ocitest.NewRegistry(GinkgoT())
+	testdata := filepath.Join("..", "apps", app, "testdata")
+	archive, err := os.ReadFile(filepath.Join(testdata, chartFile))
+	Expect(err).NotTo(HaveOccurred())
+	data, err := os.ReadFile(filepath.Join(testdata, "release.yaml"))
+	Expect(err).NotTo(HaveOccurred())
+	rel, err := release.Parse(data)
+	Expect(err).NotTo(HaveOccurred())
+	entry := rel.Apps[app]
+	chartDesc := reg.Push(GinkgoT(), entry.Chart.Version, "", registry.ConfigMediaType,
+		[]byte(`{"apiVersion":"v2","name":"`+app+`","version":"`+entry.Chart.Version+`"}`),
+		registry.ChartLayerMediaType, archive)
+	manifest := strings.Replace(string(data), entry.Chart.Repository, "oci://"+reg.Host()+"/charts/"+app, 1)
+	manifest = strings.Replace(manifest, entry.Chart.Digest, chartDesc.Digest.String(), 1)
+	reg.Push(GinkgoT(), appTestRelease, release.ArtifactType, "", nil, release.LayerMediaType, []byte(manifest))
+	return "oci://" + reg.Host() + "/releases/suite"
+}
+
+// The Drive and Messages controllers run on the generic app reconciler: they render the
+// chart of their release in its phases until the app is Available. envtest runs no
+// workload controller, so the test marks Jobs complete and Deployments available itself.
+var _ = Describe("Drive and Messages controllers", func() {
+	ctx := context.Background()
+	ref := func(n string) *corev1.LocalObjectReference { return &corev1.LocalObjectReference{Name: n} }
+
+	secret := func(name string, data map[string]string) {
+		GinkgoHelper()
+		s := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace}, StringData: data}
+		Expect(k8sClient.Create(ctx, s)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, s))).To(Succeed()) })
+	}
+	connections := func(name string, search bool) lasuitev1alpha1.AppConnections {
+		GinkgoHelper()
+		secret(name+"-db", map[string]string{"host": "pg", "port": "5432", "dbname": "app", "username": "app",
+			"password": "x", "sslmode": "verify-full", "ca.crt": "DB CA"})
+		secret(name+"-cache", map[string]string{"url": "redis://valkey:6379/0"})
+		secret(name+"-durable", map[string]string{"url": "redis://valkey-durable:6379/0"})
+		secret(name+"-s3", map[string]string{"endpoint": "https://s3.eu-west-3.amazonaws.com", "region": "eu-west-3",
+			"bucket": name, "AWS_ACCESS_KEY_ID": "a", "AWS_SECRET_ACCESS_KEY": "b"})
+		secret(name+"-oidc", map[string]string{"issuer": "https://sso.example.com/realms/acme", "clientId": name, "clientSecret": "x"})
+		conn := lasuitev1alpha1.AppConnections{Database: ref(name + "-db"), Cache: ref(name + "-cache"),
+			DurableCache: ref(name + "-durable"), ObjectStorage: ref(name + "-s3"), OIDC: ref(name + "-oidc")}
+		if search {
+			secret(name+"-search", map[string]string{"url": "https://u:p@os:9200", "ca.crt": "OS CA", "indexPrefix": "acme_acme_"})
+			conn.Search = ref(name + "-search")
+		}
+		return conn
+	}
+	appSpec := func(name, repo string, conn lasuitev1alpha1.AppConnections) lasuitev1alpha1.AppSpec {
+		return lasuitev1alpha1.AppSpec{
+			AppSettings: lasuitev1alpha1.AppSettings{Hostname: name + ".example.com"},
+			Version:     appTestRelease,
+			Release:     &lasuitev1alpha1.ReleaseSource{Repository: repo, PlainHTTP: true},
+			Connections: conn,
+		}
+	}
+	discoveryClient := func() discovery.DiscoveryInterface {
+		GinkgoHelper()
+		dc, err := discovery.NewDiscoveryClientForConfig(cfg)
+		Expect(err).NotTo(HaveOccurred())
+		return dc
+	}
+	// untilAvailable reconciles, completing the Jobs and making the Deployments available
+	// between passes, until the app is Available, and returns its status.
+	untilAvailable := func(r reconcile.Reconciler, a appObject, kind string) *lasuitev1alpha1.AppStatus {
+		GinkgoHelper()
+		label := client.MatchingLabels{lasuitev1alpha1.LabelApp: apply.AppLabelValue(kind, a.GetNamespace(), a.GetName())}
+		for range 8 {
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(a), a)).To(Succeed())
+			if meta.IsStatusConditionTrue(a.GetAppStatus().Conditions, lasuitev1alpha1.ConditionAvailable) {
+				return a.GetAppStatus()
+			}
+			jobs := &batchv1.JobList{}
+			Expect(k8sClient.List(ctx, jobs, client.InNamespace(testNamespace), label)).To(Succeed())
+			for i := range jobs.Items {
+				completeJob(ctx, &jobs.Items[i])
+			}
+			deployments := &appsv1.DeploymentList{}
+			Expect(k8sClient.List(ctx, deployments, client.InNamespace(testNamespace), label)).To(Succeed())
+			for i := range deployments.Items {
+				makeAvailable(ctx, &deployments.Items[i])
+			}
+		}
+		Fail(fmt.Sprintf("not Available: %v", a.GetAppStatus().Conditions))
+		return nil
+	}
+	env := func(name string) map[string]string {
+		GinkgoHelper()
+		dep := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: name}, dep)).To(Succeed())
+		out := map[string]string{}
+		for _, e := range dep.Spec.Template.Spec.Containers[0].Env {
+			out[e.Name] = e.Value
+			if e.ValueFrom != nil && e.ValueFrom.SecretKeyRef != nil {
+				out[e.Name] = e.ValueFrom.SecretKeyRef.Name
+			}
+		}
+		Expect(dep.Spec.Template.Annotations).To(HaveKey(c.AnnotationConnectionsHash))
+		return out
+	}
+
+	It("deploys Drive until it is Available", func() {
+		repo := serveApp(release.AppDrive, "drive-1.2.0-startx.5.tgz")
+		r := &DriveReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Discovery: discoveryClient(),
+			Detector: platform.Static(lasuitev1alpha1.PlatformKubernetes),
+			Fetch:    release.Fetch, Charts: &chart.Puller{CacheDir: GinkgoT().TempDir()}}
+		// The name a Suite gives Drive (ADR-0017). The chart names its CronJobs
+		// <name>-backend-<job>, and the longest of them reaches the 52 characters a CronJob
+		// name may have with this name: a longer one fails at the apply.
+		d := &lasuitev1alpha1.Drive{ObjectMeta: metav1.ObjectMeta{Name: "drive", Namespace: testNamespace},
+			Spec: lasuitev1alpha1.DriveSpec{AppSpec: appSpec("drive", repo, connections("ctl-drive", false))}}
+		Expect(k8sClient.Create(ctx, d)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, d))).To(Succeed()) })
+
+		st := untilAvailable(r, d, driveKind)
+		Expect(st.URL).To(Equal("https://drive.example.com"))
+		Expect(st.ChartVersion).To(Equal("1.2.0-startx.5"))
+		Expect(st.Inventory).To(ContainElement(lasuitev1alpha1.InventoryEntry{
+			Group: "apps", Kind: "Deployment", Namespace: testNamespace, Name: "drive-backend"}))
+
+		generated := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: drive.GeneratedSecretName("drive")}, generated)).To(Succeed())
+		Expect(generated.Data).To(HaveKey(drive.KeyDjangoSecretKey))
+		e := env("drive-backend")
+		Expect(e).To(HaveKeyWithValue("DJANGO_CELERY_BROKER_URL", "ctl-drive-durable"))
+		Expect(e).To(HaveKeyWithValue("PGSSLROOTCERT", "/etc/lasuite/postgresql/ca.crt"))
+		Expect(e).To(HaveKeyWithValue("SESSION_ENGINE", drive.SessionEngine))
+	})
+
+	It("deploys Messages until it is Available, with search and without inbound mail", func() {
+		repo := serveApp(release.AppMessages, "messages-0.1.0-startx.10.tgz")
+		r := &MessagesReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Discovery: discoveryClient(),
+			Detector: platform.Static(lasuitev1alpha1.PlatformKubernetes),
+			Fetch:    release.Fetch, Charts: &chart.Puller{CacheDir: GinkgoT().TempDir()}}
+		m := &lasuitev1alpha1.Messages{ObjectMeta: metav1.ObjectMeta{Name: "ctl-messages", Namespace: testNamespace},
+			Spec: lasuitev1alpha1.MessagesSpec{AppSpec: appSpec("ctl-messages", repo, connections("ctl-messages", true))}}
+		Expect(k8sClient.Create(ctx, m)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, m))).To(Succeed()) })
+
+		st := untilAvailable(r, m, messagesKind)
+		Expect(st.URL).To(Equal("https://ctl-messages.example.com"))
+		Expect(st.Inventory).To(ContainElement(lasuitev1alpha1.InventoryEntry{
+			Group: "apps", Kind: "Deployment", Namespace: testNamespace, Name: "ctl-messages-backend"}))
+		for _, entry := range st.Inventory {
+			Expect(entry.Name).NotTo(ContainSubstring("pymta"))
+		}
+
+		generated := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: messages.GeneratedSecretName("ctl-messages")}, generated)).To(Succeed())
+		Expect(generated.Data).To(HaveKey(messages.KeySaltKey))
+		e := env("ctl-messages-backend")
+		Expect(e).To(HaveKeyWithValue("OPENSEARCH_INDEX_PREFIX", "acme_acme_"))
+		Expect(e).To(HaveKeyWithValue("DB_HOST", "pg"))
+		Expect(e).To(HaveKeyWithValue("PGSSLMODE", "verify-full"))
+	})
+})

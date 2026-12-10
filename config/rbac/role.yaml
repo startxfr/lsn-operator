@@ -101,6 +101,8 @@ rules:
   - lasuite.startx.fr
   resources:
   - docs
+  - drives
+  - messages
   verbs:
   - get
   - list
@@ -111,6 +113,8 @@ rules:
   - lasuite.startx.fr
   resources:
   - docs/finalizers
+  - drives/finalizers
+  - messages/finalizers
   - suiteplatforms/finalizers
   - suites/finalizers
   verbs:
@@ -119,6 +123,8 @@ rules:
   - lasuite.startx.fr
   resources:
   - docs/status
+  - drives/status
+  - messages/status
   - suiteplatforms/status
   - suites/status
   verbs:
