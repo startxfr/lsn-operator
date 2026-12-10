@@ -150,9 +150,16 @@ setup-test-e2e: ## Set up a Kind cluster for e2e tests if it does not exist
 	@mkdir -p "$(dir $(E2E_KUBECONFIG))"
 	$(KIND) get kubeconfig --name $(KIND_CLUSTER) > $(E2E_KUBECONFIG)
 
+# E2E_FOCUS runs only the e2e containers whose description matches the regular expression,
+# such as "Docs on kind", and E2E_SKIP leaves out those that match: CI runs one job per
+# Ordered container, and one job for the containers that no other job names.
+E2E_FOCUS ?=
+E2E_SKIP ?=
+
 .PHONY: test-e2e
-test-e2e: setup-test-e2e manifests generate fmt vet ## Run the e2e tests on Kind: build and deploy the operator, then test the API and the reconciliation.
-	KUBECONFIG=$(E2E_KUBECONFIG) KIND_CLUSTER=$(KIND_CLUSTER) go test ./test/e2e/ -timeout 45m -v -ginkgo.v
+test-e2e: setup-test-e2e manifests generate fmt vet ## Run the e2e tests on Kind: build and deploy the operator, then test the API and the reconciliation (E2E_FOCUS selects containers).
+	KUBECONFIG=$(E2E_KUBECONFIG) KIND_CLUSTER=$(KIND_CLUSTER) go test ./test/e2e/ -timeout 45m -v -ginkgo.v \
+		$(if $(E2E_FOCUS),-ginkgo.focus='$(E2E_FOCUS)') $(if $(E2E_SKIP),-ginkgo.skip='$(E2E_SKIP)')
 
 .PHONY: test-olm-upgrade
 test-olm-upgrade: opm operator-sdk ## Install the newest published release through OLM on a kind cluster of its own, then upgrade it to this tree (needs docker, skopeo and yq).

@@ -7,10 +7,31 @@ on:
 permissions:
   contents: read
 
+# One job per Ordered container of test/e2e, in parallel, each on a kind cluster of its
+# own; "other" runs the containers that no job names, so a new one is never left out.
+# Keep the focus of each job and the skip of "other" in step.
 jobs:
   test-e2e:
-    name: Run on kind
+    name: Run on kind (${{ matrix.name }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: api
+            focus: "v1alpha1 API on kind|reconciliation on kind"
+          - name: docs
+            focus: "A Suite with Docs on kind"
+            prepull: docs
+          - name: identity
+            focus: "A managed Keycloak gives a Suite"
+            prepull: docs
+          - name: providers
+            focus: "A Suite when CloudNativePG is removed"
+          - name: opensearch
+            focus: "OpenSearch shared by two Suites"
+          - name: other
+            skip: "v1alpha1 API on kind|reconciliation on kind|A Suite with Docs on kind|A managed Keycloak gives a Suite|A Suite when CloudNativePG is removed|OpenSearch shared by two Suites"
     steps:
       - name: Clone the code
         uses: actions/checkout@v4
@@ -41,7 +62,25 @@ jobs:
       - name: Allow OpenSearch on the kind node
         run: sudo sysctl -w vm.max_map_count=262144
 
+      - name: Create the kind cluster
+        run: >-
+          make setup-test-e2e KIND_CLUSTER=lsn-operator-e2e
+          KIND_VERSIONS_FILE=lsn-startx-context/environments/kind/versions.yaml
+
+      # Pull the app images into the node while the operator image builds; a pod pulls
+      # what is still missing itself.
+      - name: Pull the app images in the background
+        if: matrix.prepull != ''
+        run: |
+          release="$(ls releases/*.yaml | sort -V | tail -1)"
+          nohup hack/prepull-images.sh lsn-operator-e2e "$release" ${{ matrix.prepull }} > prepull.log 2>&1 &
+
       - name: Run the e2e tests
         run: >-
           make test-e2e KIND_CLUSTER=lsn-operator-e2e
           KIND_VERSIONS_FILE=lsn-startx-context/environments/kind/versions.yaml
+          E2E_FOCUS='${{ matrix.focus }}' E2E_SKIP='${{ matrix.skip }}'
+
+      - name: Show the image pulls
+        if: always() && matrix.prepull != ''
+        run: cat prepull.log || true
