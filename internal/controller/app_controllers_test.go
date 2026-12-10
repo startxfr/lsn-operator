@@ -19,11 +19,13 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/discovery"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/yaml"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	"github.com/startxfr/lsn-operator/internal/apply"
@@ -157,6 +159,9 @@ var _ = Describe("Drive and Messages controllers", func() {
 		// name may have with this name: a longer one fails at the apply.
 		d := &lasuitev1alpha1.Drive{ObjectMeta: metav1.ObjectMeta{Name: "drive", Namespace: testNamespace},
 			Spec: lasuitev1alpha1.DriveSpec{AppSpec: appSpec("drive", repo, connections("ctl-drive", false))}}
+		// The values of the Suite and of the app resource (ADR-0017): the app ones win.
+		d.Spec.SuiteValues = &apiextensionsv1.JSON{Raw: []byte(`{"backend":{"replicas":2},"frontend":{"replicas":2}}`)}
+		d.Spec.Values = &apiextensionsv1.JSON{Raw: []byte(`{"backend":{"replicas":1}}`)}
 		Expect(k8sClient.Create(ctx, d)).To(Succeed())
 		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, d))).To(Succeed()) })
 
@@ -169,6 +174,20 @@ var _ = Describe("Drive and Messages controllers", func() {
 		generated := &corev1.Secret{}
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: drive.GeneratedSecretName("drive")}, generated)).To(Succeed())
 		Expect(generated.Data).To(HaveKey(drive.KeyDjangoSecretKey))
+		By("writing the effective values in the values Secret")
+		Expect(st.ValuesSecret).To(Equal("drive-values"))
+		values := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "drive-values"}, values)).To(Succeed())
+		Expect(values.OwnerReferences).To(HaveLen(1))
+		effective := map[string]any{}
+		Expect(yaml.Unmarshal(values.Data["values.yaml"], &effective)).To(Succeed())
+		Expect(effective["backend"]).To(HaveKeyWithValue("replicas", BeNumerically("==", 1)))
+		Expect(effective["frontend"]).To(HaveKeyWithValue("replicas", BeNumerically("==", 2)))
+		Expect(effective["fullnameOverride"]).To(Equal("drive"))
+		dep := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "drive-backend"}, dep)).To(Succeed())
+		Expect(*dep.Spec.Replicas).To(BeNumerically("==", 1))
+
 		e := env("drive-backend")
 		Expect(e).To(HaveKeyWithValue("DJANGO_CELERY_BROKER_URL", "ctl-drive-durable"))
 		Expect(e).To(HaveKeyWithValue("PGSSLROOTCERT", "/etc/lasuite/postgresql/ca.crt"))

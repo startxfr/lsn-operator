@@ -27,7 +27,10 @@ const (
 	// search connection Secret is written. Messages runs without search, so it does not
 	// gate Available.
 	ConditionSearchReady = "SearchReady"
-	ConditionSupported   = "Supported"
+	// ConditionAppsReady: every enabled app of a Suite has its app resource, and each is
+	// Available (ADR-0017).
+	ConditionAppsReady = "AppsReady"
+	ConditionSupported = "Supported"
 )
 
 // Condition reasons. They are part of the API: users and tools match on them.
@@ -84,6 +87,11 @@ const (
 	// ReasonRealmConflict: the realm of the Suite exists in Keycloak but was not created by
 	// the operator, which never adopts it.
 	ReasonRealmConflict = "RealmConflict"
+	// ReasonAppConflict: a resource with the name of an app of the Suite exists and was not
+	// created by the Suite, which never adopts it (ADR-0017).
+	ReasonAppConflict = "AppConflict"
+	// ReasonAppsNotReady: an app of the Suite is not Available yet; the message names it.
+	ReasonAppsNotReady = "AppsNotReady"
 	// ReasonRealmDrift: an object of the realm differs from what the operator declares in
 	// a way it cannot repair by itself; the message says what to do.
 	ReasonRealmDrift = "RealmDrift"
@@ -358,6 +366,13 @@ type AppSpec struct {
 	// +optional
 	Connections AppConnections `json:"connections,omitempty"`
 
+	// Values of the app from Suite.spec.apps.<app>.values, written by the Suite only
+	// (ADR-0017). spec.values, written by the user, override them; the values that the
+	// operator owns override both.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	SuiteValues *apiextensionsv1.JSON `json:"suiteValues,omitempty"`
+
 	// Render for OpenShift (Routes) or Kubernetes (Ingresses). Set by the Suite from the
 	// platform detection; always explicit.
 	// +optional
@@ -376,6 +391,10 @@ type AppStatus struct {
 	URL string `json:"url,omitempty"`
 	// +optional
 	ChartVersion string `json:"chartVersion,omitempty"`
+	// Secret, in the namespace of the app, with the values of the last render in the key
+	// values.yaml: the chart, release, Suite, user and operator values merged.
+	// +optional
+	ValuesSecret string `json:"valuesSecret,omitempty"`
 	// Objects applied by the last successful render. Prune compares the next render with
 	// it.
 	// +optional

@@ -54,6 +54,23 @@ func MergeValues(releaseValues, userValues, operatorValues map[string]any,
 	return merged, conflicts
 }
 
+// OverriddenPaths lists, sorted, the leaf paths of upper that replace a value of lower:
+// the same path, a path under a leaf of lower, or a path above one of its leaves.
+func OverriddenPaths(lower, upper map[string]any) []string {
+	if len(lower) == 0 || len(upper) == 0 {
+		return nil
+	}
+	lowerLeaves := leafPaths(lower, "")
+	var out []string
+	for _, p := range leafPaths(upper, "") {
+		if collides(p, lowerLeaves) {
+			out = append(out, p)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 // deletePath removes the value at a dotted path, if any.
 func deletePath(values map[string]any, path string) {
 	keys := strings.Split(path, ".")

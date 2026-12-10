@@ -29,6 +29,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/tools/events"
@@ -38,6 +39,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/yaml"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	"github.com/startxfr/lsn-operator/internal/apply"
@@ -203,7 +205,11 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 	if s != nil {
 		return *s
 	}
-	user, err := userValues(spec.Values)
+	user, err := objectValues("spec.values", spec.Values)
+	if err != nil {
+		return step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, err.Error(), 0}
+	}
+	suite, err := objectValues("spec.suiteValues", spec.SuiteValues)
 	if err != nil {
 		return step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, err.Error(), 0}
 	}
@@ -215,7 +221,7 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 	appLabel := apply.AppLabelValue(r.app.kind(), a.GetNamespace(), a.GetName())
 	res, err := render.Render(ctx, render.Input{
 		Chart: ch, App: app, Name: a.GetName(), Namespace: a.GetNamespace(), AppLabel: appLabel,
-		UserValues: user, OperatorValues: vals.operator, OperatorDefaults: vals.defaults,
+		SuiteValues: suite, UserValues: user, OperatorValues: vals.operator, OperatorDefaults: vals.defaults,
 		Placements:   placements(app, spec.AppSettings),
 		Capabilities: caps,
 	})
@@ -232,7 +238,7 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 	}
 	if len(res.Conflicts) > 0 {
 		reason = lasuitev1alpha1.ReasonValuesConflict
-		unsupported = append(unsupported, "spec.values keys owned by the operator are ignored: "+strings.Join(res.Conflicts, ", "))
+		unsupported = append(unsupported, "values owned by the operator are ignored: "+strings.Join(res.Conflicts, ", "))
 	}
 	if len(res.Refused) > 0 {
 		refused := make([]string, 0, len(res.Refused))
@@ -246,6 +252,17 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 	setCond(lasuitev1alpha1.ConditionSupported, len(unsupported) == 0, reason, strings.Join(unsupported, "; "))
 	for _, j := range res.UnlistedJobs {
 		r.event(a, corev1.EventTypeWarning, "UnlistedJob", "Job from %s is in no phase of the suite release; it runs with the main phase", j)
+	}
+
+	// The effective values, for the user to read (ADR-0017).
+	changed, err := r.writeValuesSecret(ctx, a, res.Values)
+	if err != nil {
+		return step{stateDegraded, lasuitev1alpha1.ReasonApplyFailed, err.Error(), retryDelay}
+	}
+	st.ValuesSecret = valuesSecretName(a.GetName())
+	if changed && len(res.Overridden) > 0 {
+		r.event(a, corev1.EventTypeNormal, "ValuesOverridden",
+			"spec.values overrides the values of the Suite at %s", strings.Join(res.Overridden, ", "))
 	}
 
 	// Apply.
@@ -476,15 +493,59 @@ func componentPlacement(s lasuitev1alpha1.AppSettings, name string) *lasuitev1al
 	return nil
 }
 
-func userValues(v *apiextensionsv1.JSON) (map[string]any, error) {
+// objectValues decodes a values field of the spec, which must be an object.
+func objectValues(field string, v *apiextensionsv1.JSON) (map[string]any, error) {
 	if v == nil || len(v.Raw) == 0 {
 		return nil, nil
 	}
 	var out map[string]any
 	if err := json.Unmarshal(v.Raw, &out); err != nil {
-		return nil, errors.New("spec.values must be an object")
+		return nil, errors.New(field + " must be an object")
 	}
 	return out, nil
+}
+
+// valuesSecretKey is the key of the effective values in the values Secret.
+const valuesSecretKey = "values.yaml"
+
+// valuesSecretName is the Secret with the effective values of an app resource.
+func valuesSecretName(app string) string { return app + "-values" }
+
+// writeValuesSecret writes the effective values of the last render in the values Secret,
+// owned by the app resource: a Secret, because the values of the user may hold
+// credentials. It tells whether they changed.
+func (r *appReconciler) writeValuesSecret(ctx context.Context, a appObject, values map[string]any) (bool, error) {
+	data, err := yaml.Marshal(values)
+	if err != nil {
+		return false, err
+	}
+	name := valuesSecretName(a.GetName())
+	current := &corev1.Secret{}
+	err = r.Get(ctx, client.ObjectKey{Namespace: a.GetNamespace(), Name: name}, current)
+	switch {
+	case err == nil && string(current.Data[valuesSecretKey]) == string(data):
+		return false, nil
+	case err != nil && !apierrors.IsNotFound(err):
+		return false, err
+	}
+	secret := &corev1.Secret{
+		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: a.GetNamespace(), Labels: map[string]string{
+			lasuitev1alpha1.LabelManagedBy: lasuitev1alpha1.ManagedByValue}},
+		Type: corev1.SecretTypeOpaque,
+		Data: map[string][]byte{valuesSecretKey: data},
+	}
+	if err := controllerutil.SetControllerReference(a, secret, r.scheme); err != nil {
+		return false, err
+	}
+	m, err := runtime.DefaultUnstructuredConverter.ToUnstructured(secret)
+	if err != nil {
+		return false, err
+	}
+	u := &unstructured.Unstructured{Object: m}
+	unstructured.RemoveNestedField(u.Object, "metadata", "creationTimestamp")
+	return true, r.Apply(ctx, client.ApplyConfigurationFromUnstructured(u),
+		client.FieldOwner(apply.FieldOwner), client.ForceOwnership)
 }
 
 func equalStatus(a, b *lasuitev1alpha1.AppStatus) bool {

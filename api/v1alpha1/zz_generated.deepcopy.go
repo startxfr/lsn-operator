@@ -168,6 +168,11 @@ func (in *AppSpec) DeepCopyInto(out *AppSpec) {
 		**out = **in
 	}
 	in.Connections.DeepCopyInto(&out.Connections)
+	if in.SuiteValues != nil {
+		in, out := &in.SuiteValues, &out.SuiteValues
+		*out = new(apiextensionsv1.JSON)
+		(*in).DeepCopyInto(*out)
+	}
 	if in.OpenShift != nil {
 		in, out := &in.OpenShift, &out.OpenShift
 		*out = new(bool)

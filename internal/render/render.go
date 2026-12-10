@@ -91,7 +91,9 @@ type Input struct {
 	Namespace string
 	// AppLabel is the value of the lasuite.startx.fr/app label: <kind>.<namespace>.<name>.
 	AppLabel string
-	// UserValues are spec.values of the app.
+	// SuiteValues are spec.suiteValues of the app: the values of its Suite (ADR-0017).
+	SuiteValues map[string]any
+	// UserValues are spec.values of the app. They override SuiteValues.
 	UserValues map[string]any
 	// OperatorValues are the values the operator owns: connections, hostnames, platform.
 	OperatorValues map[string]any
@@ -133,6 +135,10 @@ type Result struct {
 	Objects []Object
 	// Conflicts are the user value paths dropped because the operator owns them.
 	Conflicts []string
+	// Overridden are the paths of SuiteValues that UserValues replace, sorted.
+	Overridden []string
+	// Values are the merged values given to the chart, without its own defaults.
+	Values map[string]any
 	// Refused objects make the app report Supported=False, reason UnsupportedKind.
 	Refused []Refusal
 	// UnlistedJobs are Jobs that neither the release nor an annotation places in a phase;
@@ -158,7 +164,14 @@ func Render(ctx context.Context, in Input) (*Result, error) {
 		base = map[string]any{}
 	}
 	mergeInto(base, deepCopy(in.App.Values))
-	values, conflicts := MergeValues(base, in.UserValues, operator, atomic...)
+	// The values of the Suite and of the app resource are both the user's: the app ones
+	// win, and the operator-owned values win over both.
+	user := deepCopy(in.SuiteValues)
+	if user == nil {
+		user = map[string]any{}
+	}
+	mergeInto(user, deepCopy(in.UserValues))
+	values, conflicts := MergeValues(base, user, operator, atomic...)
 
 	top, err := util.ToRenderValues(in.Chart, values, common.ReleaseOptions{
 		Name: in.Name, Namespace: in.Namespace, Revision: 1, IsInstall: true,
@@ -172,7 +185,7 @@ func Render(ctx context.Context, in Input) (*Result, error) {
 		return nil, fmt.Errorf("render chart %s: %w", in.Chart.Name(), err)
 	}
 
-	res := &Result{Conflicts: conflicts}
+	res := &Result{Conflicts: conflicts, Overridden: OverriddenPaths(in.SuiteValues, in.UserValues), Values: values}
 	for _, name := range slicesSortedKeys(files) {
 		template, ok := templatePath(name)
 		if !ok {

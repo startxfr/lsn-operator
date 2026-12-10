@@ -398,6 +398,12 @@ spec:
                     pattern: ^oci://.+
                     type: string
                 type: object
+              suiteValues:
+                description: |-
+                  Values of the app from Suite.spec.apps.<app>.values, written by the Suite only
+                  (ADR-0017). spec.values, written by the user, override them; the values that the
+                  operator owns override both.
+                x-kubernetes-preserve-unknown-fields: true
               values:
                 description: |-
                   Values merged over the chart and release defaults. Keys owned by the operator win
@@ -500,6 +506,11 @@ spec:
                 format: int64
                 type: integer
               url:
+                type: string
+              valuesSecret:
+                description: |-
+                  Secret, in the namespace of the app, with the values of the last render in the key
+                  values.yaml: the chart, release, Suite, user and operator values merged.
                 type: string
             type: object
         required:

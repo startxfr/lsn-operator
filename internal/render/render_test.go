@@ -135,3 +135,41 @@ func TestRenderOperatorDefaults(t *testing.T) {
 		t.Error("the defaults were modified")
 	}
 }
+
+// TestRenderSuiteValues checks the layers of ADR-0017: the values of the Suite override
+// the release, the values of the app resource override those of the Suite, the operator
+// values override both, and the overridden and conflicting paths are reported.
+func TestRenderSuiteValues(t *testing.T) {
+	c := testChart(map[string]string{
+		"cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: cm}\ndata:\n" +
+			"  replicas: '{{ .Values.backend.replicas }}'\n  workers: '{{ .Values.backend.workers }}'\n" +
+			"  level: '{{ .Values.log.level }}'\n  host: '{{ .Values.ingress.host }}'\n",
+	})
+	rel := release.App{Values: map[string]any{
+		"backend": map[string]any{"replicas": 3, "workers": 4}, "log": map[string]any{"level": "info"}}}
+	suite := map[string]any{"backend": map[string]any{"replicas": 2, "workers": 2}, "ingress": map[string]any{"host": "suite.example.com"}}
+	user := map[string]any{"backend": map[string]any{"replicas": 1}, "log": map[string]any{"level": "debug"}}
+	res, err := Render(context.Background(), Input{Chart: c, App: rel, Name: "docs", Namespace: "acme", AppLabel: appLabel,
+		SuiteValues: suite, UserValues: user,
+		OperatorValues: map[string]any{"ingress": map[string]any{"host": "docs.example.com"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := res.Objects[0].Object["data"].(map[string]any)
+	want := map[string]any{"replicas": "1", "workers": "2", "level": "debug", "host": "docs.example.com"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("rendered %v, want %v", got, want)
+	}
+	if !reflect.DeepEqual(res.Overridden, []string{"backend.replicas"}) {
+		t.Errorf("Overridden = %v", res.Overridden)
+	}
+	if !reflect.DeepEqual(res.Conflicts, []string{"ingress.host"}) {
+		t.Errorf("Conflicts = %v", res.Conflicts)
+	}
+	if res.Values["backend"].(map[string]any)["workers"] != 2 {
+		t.Errorf("Values = %v", res.Values)
+	}
+	if suite["backend"].(map[string]any)["replicas"] != 2 {
+		t.Error("the Suite values were modified")
+	}
+}
