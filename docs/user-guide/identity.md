@@ -82,12 +82,20 @@ Since `v0.6` the client of each app has the back-channel logout of OpenID Connec
 When a user signs out of one app, Keycloak calls the others, which end their session too.
 The service account `serviceaccount-messages` signs nobody in and has none.
 
-Known limitation of suite release `2027.1.0-alpha.3`: the apps refuse these calls, so the
-global logout is not yet effective. None of its charts sets `OIDC_OP_URL`, against which
-the apps check the issuer of the logout token, and its Docs backend (upstream
-`lasuite/impress-backend:v6.1.1`) keeps its sessions in the cache whatever `SESSION_ENGINE`
-says. An app session goes on until it expires (`SESSION_COOKIE_AGE`, 12 hours by default).
-Both come with suite release `2027.1.0-alpha.4`.
+The global logout works from suite release `2027.1.0-alpha.4`: its charts give the apps
+`OIDC_OP_URL`, the public issuer of the realm that they compare with the issuer of the
+logout token, and its Docs backend keeps its sessions in the database (`cached_db`), where
+the logout finds them. With `2027.1.0-alpha.3` the apps refuse these calls, and an app
+session goes on until it expires (`SESSION_COOKIE_AGE`, 12 hours by default). Know that:
+
+- A back-channel logout ends **all** the sessions of the user in that app, on every
+  device, not only the session of the browser that signed out: the apps do not keep the
+  session ID (`sid`) of Keycloak, so they end every session of the user they find.
+- The first upgrade of Docs to `2027.1.0-alpha.4` signs its users out once: their cache
+  sessions are not carried over to the database.
+- The operator deploys only Docs. Drive and Messages are rendered by hand from their
+  charts until `v0.7`; render them with the `keycloak` preset of the charts of
+  `2027.1.0-alpha.4`, which sets `OIDC_OP_URL` and the database sessions.
 
 Keycloak makes these calls from its pod, to the public host of each app: it must trust
 the certificate of the apps. A managed Keycloak trusts:

@@ -484,13 +484,21 @@ OpenSearch and the prerequisite checks of WP-0003 with the Ingress TLS of T6, th
   answers the back-channel logout with 400 "requires database-backed sessions". The e2e
   asserts the Keycloak side (the call at the public host of Docs through the trusted TLS
   proxy, a `sid` in the logout token) and records the answer of Docs.
-- [ ] Global logout effective in the apps, with the suite release `2027.1.0-alpha.4`: a
+- [x] Global logout effective in the apps, with the suite release `2027.1.0-alpha.4`: a
   Docs backend with a configurable `SESSION_ENGINE` (lsn-docs `55686336`, in no image
   yet), and `OIDC_OP_URL` (the realm issuer) in the `keycloak` preset of the three charts,
   since django-lasuite checks the issuer of the logout token against it (found by
   lsn-assist, 2026-12-10). Then the O5 e2e requires the Docs sign-out and the removed
   session row again, and WP-0013 C5 (`oidc_sid` in the session) can be read. Known
   limitation of `v0.6.0-rc.1`: the global logout is not yet effective in any app.
+  Done (2026-12-10): suite release `2027.1.0-alpha.4` published
+  (`sha256:54fb9a3520d399932f893f8c1470aabbae8d20925366449d7724a976dcdbec1b`, signed by
+  the suite-releases workflow): Docs backend `6.1.1-startx.1` and the charts with
+  `OIDC_OP_URL`. The O5 e2e requires the Docs sign-out again (E2E run 48491357348):
+  Keycloak's call answered 204, users/me 401, the session row gone. C5 recorded: the
+  session has the key `oidc_sid` (the test does not read its value) and the logout token
+  a sid; a back-channel logout ends every session of the user in the app (WP-0013 C5,
+  accepted for `v0.6`).
 - [x] `v0.6.0-rc.1` (2026-12-10, lsn-main's OK): tag on `4d950ce` (CI 6/6, E2E run
       48454675021), Release run 48462808274, a pre-release with `install.yaml`,
       `catalog.yaml` and three SBOMs. Suite release `2027.1.0-alpha.3`, with the known

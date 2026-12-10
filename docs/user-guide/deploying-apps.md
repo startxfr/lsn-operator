@@ -40,7 +40,7 @@ metadata:
   name: docs
   namespace: acme
 spec:
-  version: "2027.1.0-alpha.3"
+  version: "2027.1.0-alpha.4"
   hostname: docs.example.com
   connections:
     database: {name: acme-docs-database}
@@ -53,7 +53,7 @@ spec:
 
 | Field | Meaning |
 |---|---|
-| `version` | The suite release, such as `2027.1.0-alpha.3`. Required. It pins the chart and the images. |
+| `version` | The suite release, such as `2027.1.0-alpha.4`. Required. It pins the chart and the images. |
 | `hostname` | The public host name. Required on its own resource (a `Suite` will default it to `<app>.<domain>`). |
 | `connections` | The Secrets of the app. `database`, `cache`, `objectStorage` and `oidc` are needed for Docs; a missing one gives `ConnectionMissing`. `collaborationDatabase` and `durableCache` are optional, with the defaults of [connection Secrets](connections.md#keys). |
 | `openshift` | `true` renders Routes, `false` Ingresses. Left out, it follows the platform that the operator detects. |
@@ -104,9 +104,9 @@ The operator also sets defaults that your values and the suite release override.
 from the suite release that pins a Docs chart with these values: `oidc.silentLogin: true`
 (a user signed in to another app of the Suite gets in without a click) and
 `oidc.sessionEngine: django.contrib.sessions.backends.cached_db` (database sessions, which
-the global logout needs; the Docs backend of suite release `2027.1.0-alpha.3` ignores it,
-see the known limitation in the [identity guide](identity.md)). Set
-`oidc: {silentLogin: false}` to turn the silent login off.
+the global logout needs; the Docs backend reads it from suite release `2027.1.0-alpha.4`,
+see the [identity guide](identity.md)). Set `oidc: {silentLogin: false}` to turn the silent
+login off.
 
 ```yaml
 spec:

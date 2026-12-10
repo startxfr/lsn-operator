@@ -6,6 +6,7 @@ listed here; each suite release pins the charts of its apps by digest
 
 | Operator | Suite release | Charts | Kubernetes tested | OpenShift tested |
 |---|---|---|---|---|
+| `v0.6.0-rc.2` | `2027.1.0-alpha.4` | `charts/docs` `6.1.1-startx.11`, `charts/drive` `1.2.0-startx.5`, `charts/messages` `0.1.0-startx.10` (Drive and Messages installed by hand) | 1.33 (kind, CI e2e as `v0.6.0-rc.1` on `2027.1.0-alpha.4`, plus: Docs signed out by the back-channel logout of Keycloak, its session row deleted) | 4.22 (4.22.24, single-node lab, to confirm there: OLM upgrade from `v0.6.0-rc.1`, the global logout on the all-in-one `Suite`) |
 | `v0.6.0-rc.1` | `2027.1.0-alpha.3` | `charts/docs` `6.1.1-startx.10`, `charts/drive` `1.2.0-startx.4`, `charts/messages` `0.1.0-startx.9` (Drive and Messages installed by hand) | 1.33 (kind, CI e2e as `v0.5.1` on `2027.1.0-alpha.3`, plus: OpenSearch shared by two `Suite`s with opensearch-k8s-operator `3.0.14` and OpenSearch `2.19.2`, each user limited to its indices; single sign-on between Docs and an `extraClients` client with the community Keycloak operator `26.6.4`, and the back-channel logout call of Keycloak to Docs through a private CA, which Docs on `2027.1.0-alpha.3` refuses (known limitation); OLM install of `v0.5.1` and upgrade to the commit) | 4.22 (4.22.24, single-node lab, OLM upgrade from `v0.5.1`, the `v0.6` gate: the master client moved, the shared OpenSearch of `lasuite-dev`, the all-in-one `Suite` with single sign-on, and Keycloak calling the back-channel logout of the apps through the router CA) |
 | `v0.5.1` | `2027.1.0-alpha.2` | `charts/docs` `6.1.1-startx.5` | 1.33 (kind, CI e2e as `v0.5.0`, the `Keycloak` resource as `v2beta1` with the community Keycloak operator `26.6.4`) | 4.22 (4.22.24, single-node lab, OLM upgrade from `v0.5.0` without restart; `lasuite-dev` on the managed Red Hat build of Keycloak `26.6.9`, its `Keycloak` resource as `v2beta1`; the database modes and the external Keycloak with managed realms proven with `v0.5.0` by a lab run) |
 | `v0.5.0` | `2027.1.0-alpha.2` | `charts/docs` `6.1.1-startx.5` | 1.33 (kind, CI e2e as `v0.5.0-rc.1`: a managed Keycloak with the community Keycloak operator `26.6.4` on a managed CloudNativePG database, realm, clients, sign-in by password grant, a deleted client created again that rolls Docs) | 4.22 (4.22.24, single-node lab, OLM upgrade from `v0.5.0-rc.1`; the `v0.5` gate of 2026-12-09 on `lasuite-dev`: a managed Red Hat build of Keycloak `26.6.9` on a managed CloudNativePG database with `verify-full`, the realms and clients of the three Suites, Docs rolled on a new client secret, browser sign-ins) |
@@ -33,6 +34,10 @@ listed here; each suite release pins the charts of its apps by digest
   (reachable vulnerabilities fixed), and a `Suite` reports a provider removed or still
   being installed at once.
 
+- `v0.6.0-rc.2`: the global logout effective in Docs, Drive and Messages with
+  `2027.1.0-alpha.4`. Known limitation: a back-channel logout ends all the sessions of the
+  user in that app, not only the one that signed out. The first upgrade to
+  `2027.1.0-alpha.4` signs Docs users out once.
 - `v0.6.0-rc.1`: single sign-on and global logout in a `Suite`, OpenSearch for Messages,
   the TLS prerequisites; the OpenShift cell names the checks of the `v0.6` gate, to confirm
   there. Known limitation: the global logout is not yet effective in any app, as the apps of

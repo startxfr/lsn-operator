@@ -16,6 +16,7 @@ Candidate:
   - Image: quay.io/startx_lsn/lsn-operator-bundle:v0.5.0
   - Image: quay.io/startx_lsn/lsn-operator-bundle:v0.5.1
   - Image: quay.io/startx_lsn/lsn-operator-bundle:v0.6.0-rc.1
+  - Image: quay.io/startx_lsn/lsn-operator-bundle:v0.6.0-rc.2
 Fast:
   Bundles: []
 Stable:
