@@ -14,6 +14,11 @@ on:
 permissions:
   contents: read
 
+# A new push to a branch cancels the run still going for the same branch; tags and main are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') && github.ref != 'refs/heads/main' }}
+
 # Builds the operator, bundle and catalog images without pushing them to Quay, and
 # validates the bundle and the catalog (WP-0006). The bundle goes to a registry that lives
 # only for this job, because opm renders catalogs from pullable images.
