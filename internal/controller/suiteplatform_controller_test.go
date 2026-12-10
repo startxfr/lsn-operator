@@ -211,6 +211,22 @@ var _ = Describe("SuitePlatform controller", func() {
 		Expect(peers).To(ContainElement(map[string]any{"podSelector": map[string]any{}}))
 		_, managementSet, _ := unstructured.NestedSlice(kc.Object, "spec", "networkPolicy", "management")
 		Expect(managementSet).To(BeFalse(), "the management port stays as the Keycloak operator opens it")
+
+		By("removing the networkPolicy field of Keycloak when the policies are turned off, and setting it back")
+		policies := func(on bool) {
+			GinkgoHelper()
+			sp.Spec.Network.Policies.Enabled = &on
+			Expect(k8sClient.Update(ctx, sp)).To(Succeed())
+			reconcileOnce()
+			Expect(k8sClient.Get(ctx, kcKey, kc)).To(Succeed())
+		}
+		policies(false)
+		_, set, _ := unstructured.NestedMap(kc.Object, "spec", "networkPolicy")
+		Expect(set).To(BeFalse(), "server-side apply drops the field that the operator no longer sends: "+
+			"the Keycloak operator then applies its own default policy")
+		policies(true)
+		enabled, _, _ = unstructured.NestedBool(kc.Object, "spec", "networkPolicy", "enabled")
+		Expect(enabled).To(BeTrue())
 		ing := &networkingv1.Ingress{}
 		Expect(k8sClient.Get(ctx, kcKey, ing)).To(Succeed())
 		Expect(ing.Spec.Rules[0].Host).To(Equal("auth.apps.example.com"))

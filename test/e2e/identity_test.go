@@ -474,7 +474,119 @@ spec:
 		}
 		Expect(lines).To(BeEmpty())
 	})
+
+	It("fences the Suite namespace with its NetworkPolicies (ADR-0019)", func() {
+		By("starting probe pods in another namespace and in the Suite namespace")
+		_, err := kubectl("create", "namespace", identityProbeNamespace)
+		Expect(err).NotTo(HaveOccurred())
+		// probe-yhub carries the labels that the media proxy rule lets in (instance docs,
+		// component yhub), without app.kubernetes.io/name: no Service of Docs selects it.
+		for _, p := range [][]string{
+			{identityProbeNamespace, "probe", "app=lsn-probe"},
+			{identityNamespace, "probe", "app=lsn-probe"},
+			{identityNamespace, "probe-yhub", "app.kubernetes.io/instance=docs,app.kubernetes.io/component=yhub"},
+		} {
+			_, err = kubectl("-n", p[0], "run", p[1], "--image="+curlImage, "-l", p[2], "--command", "--", "sleep", "3600")
+			Expect(err).NotTo(HaveOccurred())
+			_, err = kubectl("-n", p[0], "wait", "--for=condition=Ready", "pod/"+p[1], "--timeout=3m")
+			Expect(err).NotTo(HaveOccurred())
+		}
+		DeferCleanup(func() {
+			_, _ = kubectl(ns("delete", "pod", "probe", "probe-yhub", "--ignore-not-found", "--wait=false")...)
+			_, _ = kubectl("delete", "namespace", identityProbeNamespace, "--ignore-not-found", "--wait=false")
+		})
+
+		// reach tells whether a pod opens a TCP connection to host:port: "closed" when the
+		// connection times out (curl exit code 28), which is what a port closed by a policy
+		// does, since its packets are dropped; "open" for any other outcome of curl (an
+		// answer, a protocol error, a reset); "" when the probe itself did not run.
+		reach := func(namespace, pod, host string, port int) func() string {
+			return func() string {
+				out, _ := kubectl("-n", namespace, "exec", pod, "--", "sh", "-c",
+					fmt.Sprintf("curl -s -o /dev/null --connect-timeout 3 -m 5 http://%s:%d/; echo \"exit=$?\"", host, port))
+				_, code, ok := strings.Cut(out, "exit=")
+				switch code = strings.TrimSpace(code); {
+				case !ok || code == "":
+					return ""
+				case code == "28":
+					return "closed"
+				}
+				return "open"
+			}
+		}
+		suiteHost := func(svc string) string { return svc + "." + identityNamespace + ".svc" }
+		for _, row := range []struct {
+			what           string
+			namespace, pod string
+			host           string
+			port           int
+			want           string
+		}{
+			{"another namespace to PostgreSQL", identityProbeNamespace, "probe",
+				suiteHost("idp-postgresql-rw"), 5432, "closed"},
+			{"another namespace to Valkey", identityProbeNamespace, "probe",
+				suiteHost("idp-valkey-cache"), 6379, "closed"},
+			{"another namespace to the media proxy internal port", identityProbeNamespace, "probe",
+				suiteHost("docs-media-proxy"), 8081, "closed"},
+			{"another namespace to the Docs backend, as the router (every namespace on kind)", identityProbeNamespace, "probe",
+				suiteHost("docs-backend"), 80, "open"},
+			{"the Suite namespace to PostgreSQL", identityNamespace, "probe", "idp-postgresql-rw", 5432, "open"},
+			{"the Suite namespace to the media proxy internal port", identityNamespace, "probe",
+				"docs-media-proxy", 8081, "closed"},
+			{"a yhub pod of Docs to the media proxy internal port", identityNamespace, "probe-yhub",
+				"docs-media-proxy", 8081, "open"},
+		} {
+			By(fmt.Sprintf("%s:%d %s: %s", row.host, row.port, row.want, row.what))
+			Eventually(reach(row.namespace, row.pod, row.host, row.port)).WithTimeout(time.Minute).
+				WithPolling(interval).Should(Equal(row.want), row.what)
+		}
+
+		By("refusing the media proxy internal port to the Docs backend itself")
+		out, _ := kubectl(ns("exec", "deployment/docs-backend", "--", "python", "-c",
+			"import socket\ntry:\n socket.create_connection(('docs-media-proxy', 8081), 3)\n print('open')\n"+
+				"except OSError as e:\n print('closed', e)")...)
+		Expect(out).To(HavePrefix("closed"), out)
+	})
+
+	It("never restarts Keycloak when a Suite joins the platform", func() {
+		// The HTTP peers of Keycloak follow the Suites of the platform (ADR-0019), through
+		// the Keycloak resource: a change of its networkPolicy must not roll Keycloak.
+		podUID := jsonpath("{.metadata.uid}/{.status.containerStatuses[0].restartCount}",
+			pns("pod", "e2e-identity-keycloak-0")...)
+		before, err := podUID()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(before).NotTo(BeEmpty())
+
+		_, err = kubectl("create", "namespace", identitySecondNamespace)
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() {
+			_, _ = kubectl("-n", identitySecondNamespace, "delete", "suite", "second", "--ignore-not-found", "--timeout=3m")
+			_, _ = kubectl("delete", "namespace", identitySecondNamespace, "--ignore-not-found", "--wait=false")
+		})
+		second := filepath.Join(GinkgoT().TempDir(), "second.yaml")
+		Expect(os.WriteFile(second, []byte(`apiVersion: lasuite.startx.fr/v1alpha1
+kind: Suite
+metadata: {name: second}
+spec:
+  platformRef: {name: e2e-identity}
+  version: "2027.1.0-alpha.5"
+  domain: second.e2e.test
+  deletionPolicy: Delete
+`), 0o600)).To(Succeed())
+		_, err = kubectl("-n", identitySecondNamespace, "apply", "-f", second)
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(jsonpath("{.spec.networkPolicy.http}", pns("keycloak", "e2e-identity-keycloak")...)).
+			WithTimeout(3 * time.Minute).WithPolling(interval).Should(ContainSubstring(identitySecondNamespace))
+		Consistently(podUID).WithTimeout(90 * time.Second).WithPolling(10 * time.Second).Should(Equal(before))
+		Expect(condition("IdentityReady", platform...)()).To(Equal("True/Reconciled"))
+	})
 })
+
+// The namespaces of the policy probes and of the second Suite of the identity e2e test.
+const (
+	identityProbeNamespace  = "lsn-e2e-identity-probe"
+	identitySecondNamespace = "lsn-e2e-identity-second"
+)
 
 // proxyImage terminates TLS for Docs in the e2e test: the media proxy image of the suite
 // release.
