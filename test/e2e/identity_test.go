@@ -602,7 +602,7 @@ kind: Suite
 metadata: {name: second}
 spec:
   platformRef: {name: e2e-identity}
-  version: "2027.1.0-alpha.7"
+  version: "2027.1.0-alpha.8"
   domain: second.e2e.test
   deletionPolicy: Delete
 `), 0o600)).To(Succeed())

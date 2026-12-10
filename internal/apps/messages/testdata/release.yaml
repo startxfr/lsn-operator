@@ -1,11 +1,11 @@
-# The Messages entry of the coming suite release 2027.1.0-alpha.7, the same as in
+# The Messages entry of the coming suite release 2027.1.0-alpha.8, the same as in
 # 2027.1.0-alpha.5 (releases/2027.1.0-alpha.5.yaml): the chart and images, plus what the
 # operator needs to deploy Messages itself: the components that receive a placement and
 # the phase of the chart Jobs (migrate and the search index, both in templates/jobs.yaml).
 # Keep it in step with the release. Test input only: nothing in testdata is published.
 apiVersion: release.lasuite.startx.fr/v1alpha1
 kind: SuiteRelease
-version: 2027.1.0-alpha.7
+version: 2027.1.0-alpha.8
 minOperatorVersion: 0.7.0
 apps:
   messages:

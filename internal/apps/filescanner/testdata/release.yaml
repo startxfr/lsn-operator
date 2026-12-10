@@ -1,21 +1,22 @@
-# The FileScanner entry of the coming suite release 2027.1.0-alpha.7 (lsn-operator
+# The FileScanner entry of the coming suite release 2027.1.0-alpha.8 (lsn-operator
 # ADR-0018): the chart of the STARTX fork lsn-file-scanner and its images, plus what the
 # operator needs to deploy it: the components that receive a placement. The chart has
 # no Job. Keep it in step with the release. Test input only: nothing in testdata is
 # published.
 apiVersion: release.lasuite.startx.fr/v1alpha1
 kind: SuiteRelease
-version: 2027.1.0-alpha.7
+version: 2027.1.0-alpha.8
 minOperatorVersion: 0.7.0
 apps:
   filescanner:
     chart:
       # Chart 0.6.0 with the STARTX patches: the OpenShift security contexts, the signing
       # key and the broker read from one key of a Secret each, image digests, and the
-      # ClamAV signatures seeded from the image.
+      # ClamAV signatures seeded from the image, and clamd limits that are never reported
+      # clean (AlertExceedsMax).
       repository: oci://quay.io/startx_lsn/charts/file-scanner
-      version: 0.6.0-startx.3
-      digest: sha256:363e840139abf83dcc586201d63e6819c79a6a52b991d8b0eb45a4e4ee0ad67a
+      version: 0.6.0-startx.4
+      digest: sha256:4ed2859e7a1e2ebfd5a0627aa3debe4c38b21e428b1064623bdb54b7cb04568b
     # The app and the worker run the same upstream image; clamav/clamav is amd64 only.
     images:
       - ghcr.io/suitenumerique/file-scanner:0.6.0@sha256:9c560894c3539c0c9ca30adfaa5bfb46af2b0bf0019bea424bbb0390ed3e87e1
@@ -25,10 +26,6 @@ apps:
     values:
       image:
         digest: sha256:9c560894c3539c0c9ca30adfaa5bfb46af2b0bf0019bea424bbb0390ed3e87e1
-      # file-scanner 0.6.0 refuses to start when MAX_URL_SIZE is above what clamd can scan
-      # (2147483645 bytes), and the chart default is 2147483648.
-      config:
-        MAX_URL_SIZE: "2147483645"
       clamav:
         image:
           digest: sha256:918b668d446b43590ab99ed418b987b38dd8785a938a8d6e15f6836961458a83

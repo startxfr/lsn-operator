@@ -42,7 +42,7 @@ import (
 
 // appTestRelease is the version of the testdata releases of Drive and Messages, the
 // entries that the next suite release will carry.
-const appTestRelease = "2027.1.0-alpha.7"
+const appTestRelease = "2027.1.0-alpha.8"
 
 // serveApp pushes the chart of an app and its testdata release, pointed at that chart,
 // to a registry served by the test, and returns the release repository.
@@ -260,7 +260,7 @@ var _ = Describe("Drive and Messages controllers", func() {
 	})
 
 	It("deploys the file scanner without a hostname until it is Available", func() {
-		repo := serveApp(release.AppFileScanner, "file-scanner-0.6.0-startx.3.tgz")
+		repo := serveApp(release.AppFileScanner, "file-scanner-0.6.0-startx.4.tgz")
 		r := &FileScannerReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Discovery: discoveryClient(),
 			Detector: platform.Static(lasuitev1alpha1.PlatformKubernetes),
 			Fetch:    release.Fetch, Charts: &chart.Puller{CacheDir: GinkgoT().TempDir()}}

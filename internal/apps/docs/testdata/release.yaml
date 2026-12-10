@@ -1,9 +1,9 @@
-# The Docs entry of the coming suite release 2027.1.0-alpha.7: chart 6.1.1-startx.13 and
+# The Docs entry of the coming suite release 2027.1.0-alpha.8: chart 6.1.1-startx.13 and
 # backend 6.1.1-startx.2, with the file-scanner webhook (ADR-0018). Keep it in step with the
 # release. Test input only: nothing in testdata is published.
 apiVersion: release.lasuite.startx.fr/v1alpha1
 kind: SuiteRelease
-version: 2027.1.0-alpha.7
+version: 2027.1.0-alpha.8
 minOperatorVersion: 0.7.0
 apps:
   docs:

@@ -154,6 +154,11 @@ func TestScannerPods(t *testing.T) {
 			if _, fixed := sc["runAsUser"]; fixed {
 				t.Errorf("%s: a fixed runAsUser on OpenShift: %v", name, sc)
 			}
+			if o.GetName() == "filescanner-clamav" {
+				checkClamdLimits(t, name, o.Unstructured)
+				found[o.GetName()] = true
+				continue
+			}
 			if o.GetName() != "filescanner-app" && o.GetName() != "filescanner-worker" {
 				continue
 			}
@@ -183,9 +188,38 @@ func TestScannerPods(t *testing.T) {
 			found[o.GetName()] = true
 		}
 	}
-	for _, want := range []string{"config", "service", "filescanner-app", "filescanner-worker"} {
+	for _, want := range []string{"config", "service", "filescanner-app", "filescanner-worker", "filescanner-clamav"} {
 		if !found[want] {
 			t.Errorf("%s not rendered", want)
+		}
+	}
+}
+
+// checkClamdLimits checks that clamd never reports a file that hits one of its limits as
+// clean: with AlertExceedsMax, a file over a size cap or a scan over MaxScanTime gets a
+// partial verdict, which Drive marks suspicious and Docs removes. MaxScanTime stays under
+// the timeout of the scanner on clamd, so that a slow scan comes back as partial.
+func checkClamdLimits(t *testing.T, name string, o *unstructured.Unstructured) {
+	t.Helper()
+	containers, _, _ := unstructured.NestedSlice(o.Object, "spec", "template", "spec", "containers")
+	env := map[string]string{}
+	for _, ct := range containers {
+		for _, e := range ct.(map[string]any)["env"].([]any) {
+			em := e.(map[string]any)
+			env[em["name"].(string)] = fmt.Sprint(em["value"])
+		}
+	}
+	if env["CLAMD_CONF_AlertExceedsMax"] != "yes" {
+		t.Errorf("%s: CLAMD_CONF_AlertExceedsMax = %q, want yes: a file over a clamd limit would be clean",
+			name, env["CLAMD_CONF_AlertExceedsMax"])
+	}
+	scanTime, err := strconv.ParseInt(env["CLAMD_CONF_MaxScanTime"], 10, 64)
+	if err != nil || scanTime <= 0 || scanTime >= 300000 {
+		t.Errorf("%s: CLAMD_CONF_MaxScanTime = %q, want under CLAMAV_TIMEOUT (300 s)", name, env["CLAMD_CONF_MaxScanTime"])
+	}
+	for _, k := range []string{"StreamMaxLength", "MaxFileSize", "MaxScanSize"} {
+		if v := env["CLAMD_CONF_"+k]; v != "2147483645" {
+			t.Errorf("%s: CLAMD_CONF_%s = %q, want 2147483645 (MAX_URL_SIZE)", name, k, v)
 		}
 	}
 }
@@ -206,7 +240,7 @@ func TestBrokerFallsBackToCache(t *testing.T) {
 
 func renderFileScanner(t *testing.T, params Params) *render.Result {
 	t.Helper()
-	ch, err := loader.Load(filepath.Join("testdata", "file-scanner-0.6.0-startx.3.tgz"))
+	ch, err := loader.Load(filepath.Join("testdata", "file-scanner-0.6.0-startx.4.tgz"))
 	if err != nil {
 		t.Fatal(err)
 	}

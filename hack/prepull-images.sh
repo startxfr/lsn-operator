@@ -5,7 +5,7 @@
 # pulls a missing image itself.
 #
 # Usage: hack/prepull-images.sh <kind cluster> <release file> <app>...
-#   hack/prepull-images.sh lsn-operator-e2e releases/2027.1.0-alpha.7.yaml docs drive messages filescanner
+#   hack/prepull-images.sh lsn-operator-e2e releases/2027.1.0-alpha.8.yaml docs drive messages filescanner
 set -uo pipefail
 
 cluster=${1:?kind cluster}

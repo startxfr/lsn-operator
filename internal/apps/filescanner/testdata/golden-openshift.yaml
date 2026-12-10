@@ -13,7 +13,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: file-scanner
     app.kubernetes.io/version: 0.6.0
-    helm.sh/chart: file-scanner-0.6.0-startx.3
+    helm.sh/chart: file-scanner-0.6.0-startx.4
     lasuite.startx.fr/app: FileScanner.acme.filescanner
   name: filescanner
   namespace: acme
@@ -48,7 +48,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: file-scanner
     app.kubernetes.io/version: 0.6.0
-    helm.sh/chart: file-scanner-0.6.0-startx.3
+    helm.sh/chart: file-scanner-0.6.0-startx.4
     lasuite.startx.fr/app: FileScanner.acme.filescanner
   name: filescanner
   namespace: acme
@@ -134,7 +134,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: file-scanner
     app.kubernetes.io/version: 0.6.0
-    helm.sh/chart: file-scanner-0.6.0-startx.3
+    helm.sh/chart: file-scanner-0.6.0-startx.4
     lasuite.startx.fr/app: FileScanner.acme.filescanner
   name: filescanner-clamav
   namespace: acme
@@ -149,7 +149,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: file-scanner
     app.kubernetes.io/version: 0.6.0
-    helm.sh/chart: file-scanner-0.6.0-startx.3
+    helm.sh/chart: file-scanner-0.6.0-startx.4
     lasuite.startx.fr/app: FileScanner.acme.filescanner
   name: filescanner
   namespace: acme
@@ -175,7 +175,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: file-scanner
     app.kubernetes.io/version: 0.6.0
-    helm.sh/chart: file-scanner-0.6.0-startx.3
+    helm.sh/chart: file-scanner-0.6.0-startx.4
     lasuite.startx.fr/app: FileScanner.acme.filescanner
   name: filescanner-clamav
   namespace: acme
@@ -201,7 +201,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: file-scanner
     app.kubernetes.io/version: 0.6.0
-    helm.sh/chart: file-scanner-0.6.0-startx.3
+    helm.sh/chart: file-scanner-0.6.0-startx.4
     lasuite.startx.fr/app: FileScanner.acme.filescanner
   name: filescanner-app
   namespace: acme
@@ -215,7 +215,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/config: 39d24d1526a0eb0ad1ee9504d2a137627a97e4e42cd1639dc88a6e3b4fb50f6b
+        checksum/config: 4b185662f13a0c1b8c9db90a8b018234a0772f453dc196e5366bc166ef1f8b01
         checksum/secret: 01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b # gitleaks:allow
         lasuite.startx.fr/connections-hash: 0123abcd
       labels:
@@ -306,7 +306,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: file-scanner
     app.kubernetes.io/version: 0.6.0
-    helm.sh/chart: file-scanner-0.6.0-startx.3
+    helm.sh/chart: file-scanner-0.6.0-startx.4
     lasuite.startx.fr/app: FileScanner.acme.filescanner
   name: filescanner-clamav
   namespace: acme
@@ -334,12 +334,16 @@ spec:
         env:
         - name: CLAMAV_DB_DIR
           value: /var/lib/clamav-db
+        - name: CLAMD_CONF_AlertExceedsMax
+          value: "yes"
         - name: CLAMD_CONF_MaxFileSize
-          value: 2200M
+          value: "2147483645"
         - name: CLAMD_CONF_MaxScanSize
-          value: 2200M
+          value: "2147483645"
+        - name: CLAMD_CONF_MaxScanTime
+          value: "270000"
         - name: CLAMD_CONF_StreamMaxLength
-          value: 2200M
+          value: "2147483645"
         - name: CLAMD_CONF_TemporaryDirectory
           value: /tmp
         image: clamav/clamav:1.4@sha256:918b668d446b43590ab99ed418b987b38dd8785a938a8d6e15f6836961458a83
@@ -436,7 +440,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: file-scanner
     app.kubernetes.io/version: 0.6.0
-    helm.sh/chart: file-scanner-0.6.0-startx.3
+    helm.sh/chart: file-scanner-0.6.0-startx.4
     lasuite.startx.fr/app: FileScanner.acme.filescanner
   name: filescanner-worker
   namespace: acme
@@ -450,7 +454,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/config: 39d24d1526a0eb0ad1ee9504d2a137627a97e4e42cd1639dc88a6e3b4fb50f6b
+        checksum/config: 4b185662f13a0c1b8c9db90a8b018234a0772f453dc196e5366bc166ef1f8b01
         checksum/secret: 01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b # gitleaks:allow
         lasuite.startx.fr/connections-hash: 0123abcd
       labels:
