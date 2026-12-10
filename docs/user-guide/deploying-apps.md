@@ -5,15 +5,14 @@ chart of a suite release, on the [connection Secrets](connections.md) that it na
 This guide describes the resource, what the operator does with it, and how to change it.
 [Getting started](getting-started.md) shows the first deployment.
 
-> Status, `v0.4`: only **`Docs`** is deployed by the operator (since `v0.3`). The
-> `Drive`, `Messages` and `FileScanner` kinds exist in the API, but no controller acts on
-> them yet: from `v0.7` the operator deploys Drive and Messages, from `v0.8`
-> FileScanner, and the `Suite` creates the app resources. See
-> [Drive and Messages until then](#drive-and-messages-until-v07).
+> Status, `v0.7`: the operator deploys **`Docs`** (since `v0.3`), **`Drive`** and
+> **`Messages`**, and a `Suite` creates the resources of its enabled apps
+> ([below](#created-by-a-suite)). `FileScanner` comes in `v0.8`, and the inbound mail of
+> Messages in `v0.9` ([app notes](#app-notes)).
 
 ## What the operator does
 
-For a `Docs` resource, the operator:
+For an app resource, the operator:
 
 1. fetches the **suite release** named in `spec.version` from OCI, then the chart that the
    release pins, by digest;
@@ -26,10 +25,34 @@ For a `Docs` resource, the operator:
    no longer renders is deleted. It only deletes objects that carry its label
    `lasuite.startx.fr/app`.
 
-It also creates two objects of its own: the Secret `<name>-generated`, with the Django
-secret key and the keys between the Docs components, written once and never rotated; and,
-when a connection Secret carries a CA, the ConfigMap `<name>-database-ca`. A change of a
-connection Secret renders the app again.
+It also creates objects of its own: the Secret `<name>-generated`, with the Django secret
+key and the other keys of the app (in Messages the salt key, which must never change),
+written once and never rotated; the Secret `<name>-values` with the
+[effective values](#effective-values); and, for Docs when a connection Secret carries a
+CA, the ConfigMap `<name>-database-ca` (Drive and Messages mount the CA from the database
+Secret). A change of a connection Secret renders the app again, and rolls the pods that
+read it.
+
+## Created by a Suite
+
+A `Suite` creates one resource per enabled app, named after the app (`docs`, `drive`,
+`messages`) in its namespace, once its infrastructure and identity are ready
+([ADR-0017](../adr/ADR-0017-suite-composition.md)). It sets, and sets back when they are
+changed, the fields it owns: `version`, `release`, `connections`, `openshift`, `hostname`
+(by default `<app>.<domain>`), `chart`, `placement`, `components`, `suiteValues` (from
+`Suite.spec.apps.<app>.values`) and, for Messages, the mail settings. It never writes
+`spec.values`: that field is yours, on the resource that the `Suite` created.
+
+- A resource of the same name that the `Suite` did not create is never taken: the
+  `Suite` reports `AppsReady=False`, reason `AppConflict`, and stays Degraded until you
+  delete it.
+- Disabling an app deletes its resource, the objects of its chart, and the `spec.values`
+  you set on it: put the values meant to last on the `Suite`.
+- `Suite.status.apps` gives the URL, chart version and readiness of each app;
+  `AppsReady` is `True` when all are Available, and the `Suite` is Available only then.
+
+To change a field that the `Suite` owns, change the `Suite`. An edit of that field on the
+app resource is set back; a server-side apply of it fails with a field conflict.
 
 ## The resource
 
@@ -54,7 +77,7 @@ spec:
 | Field | Meaning |
 |---|---|
 | `version` | The suite release, such as `2027.1.0-alpha.4`. Required. It pins the chart and the images. |
-| `hostname` | The public host name. Required on its own resource (a `Suite` will default it to `<app>.<domain>`). |
+| `hostname` | The public host name. Required on its own resource; a `Suite` sets `<app>.<domain>` unless `Suite.spec.apps.<app>.hostname` gives one. |
 | `connections` | The Secrets of the app. `database`, `cache`, `objectStorage` and `oidc` are needed for Docs; a missing one gives `ConnectionMissing`. `collaborationDatabase` and `durableCache` are optional, with the defaults of [connection Secrets](connections.md#keys). |
 | `openshift` | `true` renders Routes, `false` Ingresses. Left out, it follows the platform that the operator detects. |
 | `release` | Where suite releases come from, `repository` (default `oci://quay.io/startx_lsn/releases/suite`) and `plainHTTP` for a registry without TLS. For a mirror, or the kind registry. |
@@ -90,15 +113,20 @@ Deployments. The condition `ReleaseResolved` tells which
 release and chart are in use. The `Progressing` state lasts until the Jobs end.
 
 > There is no upgrade gate yet. The check of `minOperatorVersion` and `upgradeFrom`, the
-> refusal of a downgrade and the backup before an upgrade come with `v0.8`
+> refusal of a downgrade and the backup before an upgrade come with `v0.10`
 > ([releases/README.md](../../releases/README.md)). Until then, upgrade one release at a
 > time, and take a PostgreSQL backup yourself first.
 
 ## Tuning
 
-`spec.values` takes any value of the chart. The keys that the operator owns win over
-yours; the resource then reports `Supported=False`, reason `ValuesConflict`, and the
-message lists the keys it ignored. Typical use: replicas and resources.
+Values take any value of the chart, on two levels: `Suite.spec.apps.<app>.values`, which
+the `Suite` copies into the app's `spec.suiteValues`, and the app resource's own
+`spec.values`. From lowest to highest, each overriding the one below key by key: the
+defaults of the chart, the operator defaults below, the values of the suite release, the
+values of the `Suite`, the `spec.values` of the app, and the values that the operator owns
+(host names, connections, platform, placement). A value of yours at a key that the
+operator owns is ignored, and the resource reports `Supported=False`, reason
+`ValuesConflict`, listing the keys. Typical use: replicas and resources.
 
 The operator also sets defaults that your values and the suite release override. For Docs,
 from the suite release that pins a Docs chart with these values: `oidc.silentLogin: true`
@@ -109,12 +137,25 @@ see the [identity guide](identity.md)). Set `oidc: {silentLogin: false}` to turn
 login off.
 
 ```yaml
+# On the Suite: kept as long as the app is enabled.
 spec:
-  values:
-    backend: {replicas: 2}
-    frontend: {replicas: 2}
-    yProvider: {replicas: 1}
-    yhub: {replicas: 1}
+  apps:
+    docs:
+      enabled: true
+      values:
+        backend: {replicas: 2}
+        frontend: {replicas: 2}
+```
+
+### Effective values
+
+After each render, the operator writes the values given to the chart in the Secret named
+in `status.valuesSecret`, `<app>-values`, key `values.yaml` (a Secret, since your values
+may hold credentials). When `spec.values` overrides a value of the `Suite`, the app
+records the event `ValuesOverridden`, which lists the keys.
+
+```sh
+kubectl -n acme get secret docs-values -o jsonpath='{.data.values\.yaml}' | base64 -d
 ```
 
 `placement` applies to every pod of the app. `components` applies to one component of the
@@ -165,13 +206,17 @@ The objects of the app, its generated Secret and its CA ConfigMap are owned by t
 resource and go with it. The connection Secrets, the database and the bucket belong to the
 `Suite` or to you, and stay.
 
-## Drive and Messages until v0.7
+## App notes
 
-Until the operator deploys them, install the STARTX charts yourself, on the connection
-Secrets that the `Suite` writes (`<suite>-drive-database`, and so on). The charts are
-`oci://quay.io/startx_lsn/charts/drive` and `oci://quay.io/startx_lsn/charts/messages`.
-They follow one contract of values for OpenShift, the OIDC providers, `existingSecret` and
-placement, which is the same one the operator will use:
+The charts follow one contract of values for OpenShift, the OIDC providers,
+`existingSecret` and placement:
+[values contract of the STARTX charts](https://github.com/startxfr/lsn-startx-context/blob/main/docs/guides/startx-charts-values-contract.md).
 
-- [Values contract of the STARTX charts](https://github.com/startxfr/lsn-startx-context/blob/main/docs/guides/startx-charts-values-contract.md);
-- [Installing Messages on OpenShift](https://github.com/startxfr/lsn-startx-context/blob/main/docs/guides/messages-on-openshift.md).
+- **Drive.** The chart names its CronJobs `<name>-backend-<job>`, and a CronJob name has
+  at most 52 characters: the longest job fits with the name `drive`, the one a `Suite`
+  gives, and not with a longer name. The malware-check CronJobs run without effect until
+  FileScanner (`v0.8`).
+- **Messages.** Inbound mail (`pymta` and its spam filter) is off until `v0.9`, which
+  brings the platform LoadBalancer. When the `Suite` also runs Drive, Messages gets its
+  URL for attachments ([connections](connections.md#keys)). Messages creates a user at the
+  first sign-in but no mailbox: create the mailbox in its admin.

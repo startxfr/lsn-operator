@@ -12,9 +12,9 @@ A `Suite` provides the infrastructure of its apps, PostgreSQL (CloudNativePG, se
 certificate verified), Valkey, external S3 and OpenSearch for Messages, managed or
 external, gets its realm and the OIDC clients of its apps, with single sign-on and the
 back-channel logout between them (effective in the apps with suite release
-`2027.1.0-alpha.4`), and writes their connection Secrets. A `Docs` resource deploys Docs from the chart of its suite release on
-these Secrets, and rolls its pods when one of them changes; from `v0.7` the `Suite`
-creates it. Read the
+`2027.1.0-alpha.4`), writes their connection Secrets, and from `v0.7` creates the
+resources of its apps: `Docs`, `Drive` and `Messages` deploy each app from the chart of
+its suite release on these Secrets, and roll its pods when one of them changes. Read the
 [architecture overview](docs/architecture.md) first; the chart engine is
 [WP-0002](docs/wp/WP-0002-chart-engine-and-suite-releases.md), the release pipeline
 [WP-0006](docs/wp/WP-0006-olm-packaging-and-publication.md) (OLM bundle, [catalog](catalog/README.md)).

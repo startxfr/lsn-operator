@@ -2,13 +2,13 @@
 
 This guide takes you from an empty cluster to a running Docs, with the operator
 providing PostgreSQL, Valkey and, if you want, Keycloak. It follows what works in operator
-`v0.5`.
+`v0.7`.
 
-> Status, `v0.5`: the `SuitePlatform` runs a managed Keycloak or connects to yours. A
+> Status, `v0.7`: the `SuitePlatform` runs a managed Keycloak or connects to yours. A
 > `Suite` provides PostgreSQL and Valkey, checks your S3 buckets, gets its realm and the
-> client of each app when the operator manages the realms, and writes the
-> [connection Secrets](connections.md). You create the `Docs` resource yourself; from
-> `v0.7` the `Suite` creates the app resources.
+> client of each app when the operator manages the realms, writes the
+> [connection Secrets](connections.md), and creates the resource of each enabled app:
+> Docs here, and Drive and Messages the same way.
 > [What exists today](../architecture.md#what-exists-today) lists the releases.
 
 The steps:
@@ -230,7 +230,10 @@ spec:
           bucket.docs: acme-docs
         credentialsSecretRef: {name: acme-s3}
   apps:
-    docs: {enabled: true}
+    docs:
+      enabled: true
+      values:                         # optional: any value of the Docs chart
+        backend: {replicas: 1}
 ```
 
 `version` is a [suite release](../../releases/README.md): it pins the chart and the images
@@ -255,32 +258,14 @@ You should see `acme-docs-database`, `acme-docs-collaboration-database`,
 `acme-docs-oidc` once `IdentityReady` is `True`. If a condition stays `False`, the
 [troubleshooting guide](troubleshooting.md) says what to do.
 
-## 6. Create Docs
+## 6. Docs
 
-Until `v0.7` you create the app resource. It names the Secrets that the `Suite` wrote,
-and the OIDC Secret: yours on path A, `acme-docs-oidc` on path B:
-
-```yaml
-apiVersion: lasuite.startx.fr/v1alpha1
-kind: Docs
-metadata:
-  name: docs
-  namespace: acme
-spec:
-  version: "2027.1.0-alpha.4"
-  hostname: docs.example.com
-  connections:
-    database: {name: acme-docs-database}
-    collaborationDatabase: {name: acme-docs-collaboration-database}
-    cache: {name: acme-docs-cache}
-    durableCache: {name: acme-docs-durable-cache}
-    objectStorage: {name: acme-docs-object-storage}
-    oidc: {name: docs-oidc}           # path B: {name: acme-docs-oidc}
-```
-
-The operator fetches the suite release, renders the chart and applies it. `openshift` is
-detected from the platform. More about this resource, its fields and its upgrades:
-[Deploying an app](deploying-apps.md).
+Once the infrastructure and the identity are ready, the `Suite` creates the `Docs`
+resource `docs`, at `docs.example.com` (`docs.<domain>`), on the Secrets it wrote and the
+OIDC Secret: yours on path A, `acme-docs-oidc` on path B. The operator fetches the suite
+release, renders the chart and applies it; `openshift` follows the detected platform.
+The `Suite` is `Available` once Docs is. More about this resource, its fields, its values
+and its upgrades: [Deploying an app](deploying-apps.md).
 
 ## 7. Check it and clean up
 
@@ -296,10 +281,9 @@ attach an image: it is served through the media proxy of Docs. On path B the ope
 creates no user: add one to the realm `acme` in the Keycloak console first, with the admin
 of the Secret `dev-keycloak-initial-admin` in `lasuite-dev`.
 
-To remove everything, delete the app first, then the `Suite`:
+To remove everything, delete the `Suite`: its app resources go with it.
 
 ```sh
-kubectl -n acme delete docs docs
 kubectl -n acme delete suite acme
 ```
 
