@@ -1,8 +1,15 @@
 name: E2E Tests
 
+# A push that changes only documentation (docs/ and Markdown files) runs no e2e and no OLM; lint and the secret scan run on every push.
 on:
   push:
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
   pull_request:
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
 
 permissions:
   contents: read

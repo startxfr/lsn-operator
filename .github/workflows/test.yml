@@ -1,8 +1,20 @@
 name: Tests
 
+# A push that changes only documentation runs no tests; lint and the secret scan run on every push. The API reference is the exception: it is generated, and
+# this workflow checks that it matches the Go types, so a change to it still runs the tests.
 on:
   push:
+    paths:
+      - "**"
+      - "!docs/**"
+      - "!**/*.md"
+      - "docs/reference/api.md"
   pull_request:
+    paths:
+      - "**"
+      - "!docs/**"
+      - "!**/*.md"
+      - "docs/reference/api.md"
 
 permissions:
   contents: read
