@@ -499,8 +499,21 @@ OpenSearch and the prerequisite checks of WP-0003 with the Ingress TLS of T6, th
       `lsn-operator@sha256:e110ea8f5f83b8d936e3a555307ec22eb4f0ff82c9369b3d82727b8cc1542406`,
       `lsn-operator-bundle@sha256:6a39b1ca958bb4cf1df0530f1f1246edd928d385f3963ede6e493570f753eb6a`,
       `lsn-operator-catalog@sha256:35e95f4ef7224c6188f6d1e0843a8585b17cea2a49550da94e48d2e490e28e4e`.
-      Not installed on the SNO yet, and `main` not promoted: the `v0.6` gate waits for
-      the user's step a (the OpenSearch ServiceAccount and SCC in `lasuite-dev`) and go.
+      On the SNO (2026-12-10, after the user's go; checked by lsn-main): the CatalogSource
+      `lsn-operator` pinned to that catalog, OLM upgraded `v0.5.1` to `v0.6.0-rc.1`
+      (InstallPlan `install-5sd88`, automatic approval, CSV `Succeeded`). O1 proven: the
+      log line "moved to the operator's own client of the master realm" for both
+      platforms, `dev` (managed RHBK `dev-keycloak`) and `demo` (a second managed RHBK in
+      `lasuite-demo`, created minutes before the upgrade), `IdentityReady=True` on both;
+      `dev-keycloak` restarted once (the `ingress` truststore). The `opensearch` component
+      added to the `SuitePlatform` `dev` (500m CPU, 2Gi requested, 2Gi limit), which
+      `dev-opensearch` has. The `Suite`s `docs`, `drive` and `messages` and the `Docs`
+      resource on `2027.1.0-alpha.3`, every condition `True`; `messages` `SearchReady=True`
+      with the Secret `messages-messages-search` (`url`, `ca.crt`, `indexPrefix`). The
+      `Suite` `demo` stays on `2027.1.0-alpha.2`: `SearchReady=False/ComponentCheckFailed`
+      as expected (its Messages does not declare `opensearch-index-prefix`), `Available`
+      stays `True`. `ProviderAvailable=False/ProviderMissing` for `objectStorage` (OBC) on
+      both platforms, known and without effect. `main` not promoted.
 
 Moved to `v0.8` with ProConnect (user decisions, 2026-12-09, first to `v0.6` and then to `v0.8`; `v0.5` ships in private mode):
 
