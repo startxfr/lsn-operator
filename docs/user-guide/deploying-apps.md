@@ -104,7 +104,9 @@ The operator also sets defaults that your values and the suite release override.
 from the suite release that pins a Docs chart with these values: `oidc.silentLogin: true`
 (a user signed in to another app of the Suite gets in without a click) and
 `oidc.sessionEngine: django.contrib.sessions.backends.cached_db` (database sessions, which
-the global logout needs). Set `oidc: {silentLogin: false}` to turn the silent login off.
+the global logout needs; the Docs backend of suite release `2027.1.0-alpha.3` ignores it,
+see the known limitation in the [identity guide](identity.md)). Set
+`oidc: {silentLogin: false}` to turn the silent login off.
 
 ```yaml
 spec:

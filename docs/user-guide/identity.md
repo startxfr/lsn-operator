@@ -82,6 +82,13 @@ Since `v0.6` the client of each app has the back-channel logout of OpenID Connec
 When a user signs out of one app, Keycloak calls the others, which end their session too.
 The service account `serviceaccount-messages` signs nobody in and has none.
 
+Known limitation of suite release `2027.1.0-alpha.3`: the apps refuse these calls, so the
+global logout is not yet effective. None of its charts sets `OIDC_OP_URL`, against which
+the apps check the issuer of the logout token, and its Docs backend (upstream
+`lasuite/impress-backend:v6.1.1`) keeps its sessions in the cache whatever `SESSION_ENGINE`
+says. An app session goes on until it expires (`SESSION_COOKIE_AGE`, 12 hours by default).
+Both come with suite release `2027.1.0-alpha.4`.
+
 Keycloak makes these calls from its pod, to the public host of each app: it must trust
 the certificate of the apps. A managed Keycloak trusts:
 

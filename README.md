@@ -4,13 +4,15 @@ A Kubernetes operator, written in Go, that deploys
 [La Suite numérique](https://lasuite.numerique.gouv.fr) (Docs, Drive, Meet,
 People, Conversations, Messages…) and the services they share.
 
-Status: **v0.5**. The `SuitePlatform` controller detects the platform, creates or adopts
+Status: **v0.6**. The `SuitePlatform` controller detects the platform, creates or adopts
 its namespace, and provides the identity: a managed Keycloak, run by a Keycloak operator
 on its own database (a managed CloudNativePG cluster, a database in an existing one, or an
-external PostgreSQL), or an external Keycloak. A `Suite` provides the infrastructure of its
-apps, PostgreSQL (CloudNativePG, server certificate verified), Valkey and external S3,
-managed or external, gets its realm and the OIDC clients of its apps, and writes their
-connection Secrets. A `Docs` resource deploys Docs from the chart of its suite release on
+external PostgreSQL), or an external Keycloak, and the OpenSearch shared by its `Suite`s.
+A `Suite` provides the infrastructure of its apps, PostgreSQL (CloudNativePG, server
+certificate verified), Valkey, external S3 and OpenSearch for Messages, managed or
+external, gets its realm and the OIDC clients of its apps, with single sign-on and the
+back-channel logout between them (effective in the apps with suite release
+`2027.1.0-alpha.4`), and writes their connection Secrets. A `Docs` resource deploys Docs from the chart of its suite release on
 these Secrets, and rolls its pods when one of them changes; from `v0.7` the `Suite`
 creates it. Read the
 [architecture overview](docs/architecture.md) first; the chart engine is
@@ -71,7 +73,7 @@ signed with cosign keyless and carry their SBOM as an attestation, both stored a
 referrers in the Sigstore bundle format: verify them with cosign v3 or later.
 
 ```sh
-tag=v0.5.1
+tag=v0.6.0-rc.1
 identity="https://github.com/startxfr/lsn-operator/.github/workflows/release.yml@refs/tags/$tag"
 issuer=https://token.actions.githubusercontent.com
 cosign verify --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" \
