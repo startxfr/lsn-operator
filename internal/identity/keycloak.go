@@ -158,6 +158,14 @@ func Keycloak(sp *lasuitev1alpha1.SuitePlatform, db DBConnection, trust IngressT
 	return u
 }
 
+// SetNetworkPolicy restricts the HTTP port of a Keycloak resource to peers, through the
+// policy that the Keycloak operator writes (ADR-0019); the management port stays as the
+// Keycloak operator opens it. peers are NetworkPolicyPeer objects as unstructured maps.
+func SetNetworkPolicy(kc *unstructured.Unstructured, peers []any) {
+	spec, _ := kc.Object[keySpec].(map[string]any)
+	spec["networkPolicy"] = map[string]any{"enabled": true, keyHTTP: peers}
+}
+
 // scheduling turns a placement into the scheduling section of a Keycloak resource, which
 // has no node selector: its labels become a required node affinity, added to every term
 // of the placement's own required node affinity (the terms are ORed, their expressions

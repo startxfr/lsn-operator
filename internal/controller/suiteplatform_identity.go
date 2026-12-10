@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
@@ -197,6 +199,13 @@ func (r *SuitePlatformReconciler) reconcileKeycloak(ctx context.Context, sp *las
 		return 0, err
 	}
 	kc := identity.Keycloak(sp, db, trust)
+	if sp.Spec.Network.Policies.PoliciesEnabled() {
+		peers, err := r.keycloakPeers(ctx, sp)
+		if err != nil {
+			return 0, err
+		}
+		identity.SetNetworkPolicy(kc, peers)
+	}
 	if err := r.applyOwned(ctx, sp, kc); err != nil {
 		return 0, fmt.Errorf("apply the Keycloak resource: %w", err)
 	}
@@ -311,4 +320,33 @@ func (r *SuitePlatformReconciler) ingressTrust(ctx context.Context, sp *lasuitev
 	}
 	sum := sha256.Sum256(bundle)
 	return identity.IngressTrust{Secret: secret.Name, Hash: hex.EncodeToString(sum[:16])}, "", nil
+}
+
+// keycloakPeers are the sources that may reach the HTTP port of the managed Keycloak
+// (ADR-0019), as unstructured NetworkPolicyPeer maps for the Keycloak resource.
+func (r *SuitePlatformReconciler) keycloakPeers(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) ([]any, error) {
+	suites, err := suitesOf(ctx, r.Client, sp.Name)
+	if err != nil {
+		return nil, err
+	}
+	namespaces := make([]string, 0, len(suites))
+	for _, s := range suites {
+		ns, _, _ := strings.Cut(s, "/")
+		namespaces = append(namespaces, ns)
+	}
+	typed := infra.KeycloakPolicyPeers(infra.KeycloakPolicyParams{
+		OpenShift:              sp.Status.DetectedPlatform == lasuitev1alpha1.PlatformOpenShift,
+		IngressNamespaceLabels: sp.Spec.Network.Policies.IngressNamespaceLabels,
+		OperatorNamespace:      os.Getenv(EnvOperatorNamespace),
+		SuiteNamespaces:        namespaces,
+	})
+	peers := make([]any, 0, len(typed))
+	for i := range typed {
+		m, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&typed[i])
+		if err != nil {
+			return nil, err
+		}
+		peers = append(peers, m)
+	}
+	return peers, nil
 }

@@ -124,3 +124,23 @@ func TestSuitePoliciesKubernetes(t *testing.T) {
 		t.Errorf("monitoring labels: %v", got)
 	}
 }
+
+func TestKeycloakPolicyPeers(t *testing.T) {
+	peers := KeycloakPolicyPeers(KeycloakPolicyParams{
+		OpenShift: true, OperatorNamespace: "lsn-operator-system",
+		SuiteNamespaces: []string{"tenant-b", "tenant-a", "tenant-a"},
+	})
+	if len(peers) != 4 {
+		t.Fatalf("peers = %+v, want the namespace, the two router groups and the named namespaces", peers)
+	}
+	if peers[0].PodSelector == nil || peers[0].NamespaceSelector != nil {
+		t.Errorf("first peer is the namespace of Keycloak: %+v", peers[0])
+	}
+	if peers[1].NamespaceSelector.MatchLabels[OpenShiftIngressPolicyGroup] != "" {
+		t.Errorf("router peer: %+v", peers[1])
+	}
+	expr := peers[3].NamespaceSelector.MatchExpressions[0]
+	if want := []string{"lsn-operator-system", "tenant-a", "tenant-b"}; !reflect.DeepEqual(expr.Values, want) {
+		t.Errorf("named namespaces = %v, want %v (sorted, once each)", expr.Values, want)
+	}
+}

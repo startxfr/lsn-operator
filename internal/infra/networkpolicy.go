@@ -198,3 +198,39 @@ func policyPorts(ports ...intstr.IntOrString) []networkingv1.NetworkPolicyPort {
 	}
 	return out
 }
+
+// KeycloakPolicyParams are what the sources of a managed Keycloak depend on.
+type KeycloakPolicyParams struct {
+	OpenShift              bool
+	IngressNamespaceLabels map[string]string
+	OperatorNamespace      string
+	// SuiteNamespaces are the namespaces of the Suites of the platform, whose apps call
+	// Keycloak by its Service.
+	SuiteNamespaces []string
+}
+
+// KeycloakPolicyPeers are the sources that may reach the HTTP port of a managed Keycloak
+// (ADR-0019), for the networkPolicy field of the Keycloak resource: its own namespace, the
+// router, the operator and the Suite namespaces of the platform.
+func KeycloakPolicyPeers(p KeycloakPolicyParams) []networkingv1.NetworkPolicyPeer {
+	all := metav1.LabelSelector{}
+	peers := []networkingv1.NetworkPolicyPeer{{PodSelector: &all}}
+	peers = append(peers, routerPeers(SuitePolicyParams{OpenShift: p.OpenShift,
+		IngressNamespaceLabels: p.IngressNamespaceLabels})...)
+	names := map[string]bool{}
+	if p.OperatorNamespace != "" {
+		names[p.OperatorNamespace] = true
+	}
+	for _, ns := range p.SuiteNamespaces {
+		names[ns] = true
+	}
+	if len(names) > 0 {
+		sorted := make([]string, 0, len(names))
+		for ns := range names {
+			sorted = append(sorted, ns)
+		}
+		sort.Strings(sorted)
+		peers = append(peers, namespaceByName(sorted...))
+	}
+	return peers
+}

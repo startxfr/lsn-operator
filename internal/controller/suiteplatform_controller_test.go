@@ -202,6 +202,15 @@ var _ = Describe("SuitePlatform controller", func() {
 		Expect(hash).NotTo(BeEmpty())
 		env, _, _ := unstructured.NestedSlice(kc.Object, "spec", "env")
 		Expect(env).To(ContainElement(map[string]any{"name": "LSN_DATABASE_HASH", "value": hash}))
+		// ADR-0019: the HTTP port of Keycloak is restricted through the Keycloak operator's
+		// own policy; without a Suite, its namespace and the router (every namespace on
+		// Kubernetes without ingress labels).
+		enabled, _, _ := unstructured.NestedBool(kc.Object, "spec", "networkPolicy", "enabled")
+		Expect(enabled).To(BeTrue())
+		peers, _, _ := unstructured.NestedSlice(kc.Object, "spec", "networkPolicy", "http")
+		Expect(peers).To(ContainElement(map[string]any{"podSelector": map[string]any{}}))
+		_, managementSet, _ := unstructured.NestedSlice(kc.Object, "spec", "networkPolicy", "management")
+		Expect(managementSet).To(BeFalse(), "the management port stays as the Keycloak operator opens it")
 		ing := &networkingv1.Ingress{}
 		Expect(k8sClient.Get(ctx, kcKey, ing)).To(Succeed())
 		Expect(ing.Spec.Rules[0].Host).To(Equal("auth.apps.example.com"))
