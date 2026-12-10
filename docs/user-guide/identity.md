@@ -90,6 +90,24 @@ flows, URLs, redirect URIs, web origins, logout settings and `siret` mapper are 
 and the service account gets its four `realm-management` roles and the `kc-admin-api`
 scope again. A client of the same name without the attribute is never adopted.
 
+When the operator looks at a Suite, and what it sets back then:
+
+- It looks at the Suite when its spec, metadata or status changes, when an object it owns
+  changes (such as a connection Secret), when its `SuitePlatform` changes, and at least
+  every 3 minutes.
+- Each of these passes sets the realm settings back, creates a deleted realm or client
+  again, and writes a deleted connection Secret again.
+- The settings of an existing client, an `extraClients` entry included, are set back only
+  by a full pass: after a change of the Suite spec (a new `metadata.generation`), while
+  `IdentityReady` is not `True` or its reason is `RealmDrift`, and when the realm is
+  created again. A change made in the console to the URL of a managed client therefore
+  stays until the next full pass, not 3 minutes. An annotation on the Suite starts a pass,
+  but not a full one.
+- To force a full pass, change the Suite spec. You can also delete the client in the
+  Keycloak console: it comes back at the next pass with the settings of the Suite and a
+  new secret, which rolls the pods of Docs.
+- A client that you create by hand is never changed and gets no owner attribute.
+
 Since `v0.6` the client of each app has the back-channel logout of OpenID Connect:
 `backchannel.logout.url` is `https://<host>/api/v1.0/backchannel-logout/` and
 `backchannel.logout.session.required` is `true`, and its front-channel logout is off.
