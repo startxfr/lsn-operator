@@ -522,6 +522,35 @@ OpenSearch and the prerequisite checks of WP-0003 with the Ingress TLS of T6, th
       as expected (its Messages does not declare `opensearch-index-prefix`), `Available`
       stays `True`. `ProviderAvailable=False/ProviderMissing` for `objectStorage` (OBC) on
       both platforms, known and without effect. `main` not promoted.
+- [x] `v0.6.0-rc.2` (2026-12-10, lsn-main's OK): tag on `c52e539` (CI 6/6), Release run
+      48508041726, a pre-release with `install.yaml`, `catalog.yaml` and three SBOMs. Suite
+      release `2027.1.0-alpha.4`: the global logout effective in Docs, Drive and Messages;
+      the changelog folds the `rc.1` section (`make changelog` now renders from the last
+      tag that is not a release candidate). Images, signed with cosign keyless (identity
+      `release.yml` at `refs/tags/v0.6.0-rc.2`), verified with cosign v3:
+      `lsn-operator@sha256:6e667157c3114740fe8037958136e1e408698fa91ea5f0ac781542df8cd0d735`,
+      `lsn-operator-bundle@sha256:9e540d8cde2bf5a910eb46aaac48f0a425fe51ab82196bca1756e42db725c22f`,
+      `lsn-operator-catalog@sha256:e45c557a12372aee05343a9381464f1b207a54c03c54a83e3cd5689695e9c773`.
+      Before the upgrade, with the lab on `v0.6.0-rc.1`: lsn-assist moved the Drive (chart
+      `1.2.0-startx.5`, STARTX backend) and Messages (chart `0.1.0-startx.10`, backend
+      `0.10.0-startx.4`) of `dev` to `2027.1.0-alpha.4`, each answering the back-channel
+      logout with 204 on a sign-out of `docs1`; `demo` ran on `2027.1.0-alpha.4`.
+      On the SNO (2026-12-10, checked by lsn-main, the `v0.6` gate with the user's go): the
+      CatalogSource `lsn-operator` pinned to that catalog, OLM upgraded `v0.6.0-rc.1` to
+      `v0.6.0-rc.2` (InstallPlan `install-6cgd6`, automatic approval, CSV `Succeeded`), no
+      operator error in the log, `dev-keycloak` not restarted. The platforms `dev` and
+      `demo` `Available`; the `Suite`s `docs`, `drive`, `messages`, `allinone` (`dev`) and
+      `demo` (`demo`) `Available` on `2027.1.0-alpha.4`. Global logout on `allinone`
+      (lsn-assist, after the upgrade): `docs1` signed in with two cookie jars, silent login
+      (200) at the two other apps; a logout started at Docs; Keycloak's back-channel calls
+      answered 204 by Docs, Drive and Messages; `users/me` then 401 on the three apps for
+      both jars. C5 as documented: the second jar ended although its Keycloak session was
+      alive. The realm `allinone` after the upgrade (kcadm): the clients `docs`, `drive`
+      and `messages` keep `backchannel.logout.url` and `backchannel.logout.session.required`
+      `true`; the clients, `serviceaccount-messages` and the realm keep
+      `lasuite.startx.fr/managed` = `lasuite-dev-allinone/allinone`. `main` not promoted.
+- [ ] Follow-up: the C5 record of the O5 e2e prints whether `oidc_sid` is null or set in
+      the Docs session, not only that the key exists (`sessionHasOIDCSid`).
 
 Moved to `v0.8` with ProConnect (user decisions, 2026-12-09, first to `v0.6` and then to `v0.8`; `v0.5` ships in private mode):
 

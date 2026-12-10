@@ -111,7 +111,10 @@ published on OperatorHub.io and in `community-operators-prod` at capability leve
       `v0.6`: the SNO lab ran the OLM upgrade `v0.5.1` → `v0.6.0-rc.1` on 2026-12-10, from
       the published catalog `lsn-operator-catalog@sha256:35e95f4e…` pinned in the
       CatalogSource `lsn-operator`, with automatic approval (InstallPlan `install-5sd88`,
-      CSV `lsn-operator.v0.6.0-rc.1` `Succeeded`, replaces `v0.5.1`).
+      CSV `lsn-operator.v0.6.0-rc.1` `Succeeded`, replaces `v0.5.1`), then `v0.6.0-rc.1` →
+      `v0.6.0-rc.2` the same day from `lsn-operator-catalog@sha256:e45c557a…` (InstallPlan
+      `install-6cgd6`, automatic approval, CSV `lsn-operator.v0.6.0-rc.2` `Succeeded`,
+      replaces `v0.6.0-rc.1`).
 - [x] `v0.2`: CSV: description stating this is a STARTX project built on La Suite
       numérique, not affiliated with DINUM, with its cluster-wide permissions; maintainer
       `dev@startx.fr`; La Suite numérique logo as icon (user decision 2026-12-08);
