@@ -104,6 +104,10 @@ func (k driveApp) values(ctx context.Context, r *appReconciler, a appObject, gen
 		return appValues{}, s
 	}
 	p.OpenShift = openshift
+	p.Namespace = a.GetNamespace()
+	if p.FileScanner, s = r.fileScanner(ctx, a); s != nil {
+		return appValues{}, s
+	}
 
 	if s := r.readKeys(ctx, a, conn.ObjectStorage, map[string]*string{
 		c.KeyEndpoint: &p.ObjectStorage.Endpoint, c.KeyBucket: &p.ObjectStorage.Bucket}); s != nil {

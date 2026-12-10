@@ -40,7 +40,7 @@ import (
 
 // appTestRelease is the version of the testdata releases of Drive and Messages, the
 // entries that the next suite release will carry.
-const appTestRelease = "2027.1.0-alpha.5"
+const appTestRelease = "2027.1.0-alpha.6"
 
 // serveApp pushes the chart of an app and its testdata release, pointed at that chart,
 // to a registry served by the test, and returns the release repository.
@@ -150,7 +150,7 @@ var _ = Describe("Drive and Messages controllers", func() {
 	}
 
 	It("deploys Drive until it is Available", func() {
-		repo := serveApp(release.AppDrive, "drive-1.2.0-startx.6.tgz")
+		repo := serveApp(release.AppDrive, "drive-1.2.0-startx.7.tgz")
 		r := &DriveReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Discovery: discoveryClient(),
 			Detector: platform.Static(lasuitev1alpha1.PlatformKubernetes),
 			Fetch:    release.Fetch, Charts: &chart.Puller{CacheDir: GinkgoT().TempDir()}}
@@ -167,7 +167,7 @@ var _ = Describe("Drive and Messages controllers", func() {
 
 		st := untilAvailable(r, d, driveKind)
 		Expect(st.URL).To(Equal("https://drive.example.com"))
-		Expect(st.ChartVersion).To(Equal("1.2.0-startx.6"))
+		Expect(st.ChartVersion).To(Equal("1.2.0-startx.7"))
 		Expect(st.Inventory).To(ContainElement(lasuitev1alpha1.InventoryEntry{
 			Group: "apps", Kind: "Deployment", Namespace: testNamespace, Name: "drive-backend"}))
 
@@ -192,6 +192,40 @@ var _ = Describe("Drive and Messages controllers", func() {
 		Expect(e).To(HaveKeyWithValue("DJANGO_CELERY_BROKER_URL", "ctl-drive-durable"))
 		Expect(e).To(HaveKeyWithValue("PGSSLROOTCERT", "/etc/lasuite/postgresql/ca.crt"))
 		Expect(e).To(HaveKeyWithValue("SESSION_ENGINE", drive.SessionEngine))
+		Expect(e).NotTo(HaveKey("MALWARE_DETECTION_BACKEND"))
+
+		By("keeping the Dummy backend while the apps Secret has no scanner URL")
+		secret("ctl-drive-apps", map[string]string{"other": "x"})
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(d), d)).To(Succeed())
+		d.Spec.Connections.Apps = ref("ctl-drive-apps")
+		Expect(k8sClient.Update(ctx, d)).To(Succeed())
+		untilAvailable(r, d, driveKind)
+		Expect(env("drive-backend")).NotTo(HaveKey("MALWARE_DETECTION_BACKEND"))
+
+		By("refusing a scanner URL without the other keys of the scanner")
+		apps := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "ctl-drive-apps"}, apps)).To(Succeed())
+		apps.StringData = map[string]string{c.KeyFileScannerURL: "http://filescanner." + testNamespace + ".svc"}
+		Expect(k8sClient.Update(ctx, apps)).To(Succeed())
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(d)})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(d), d)).To(Succeed())
+		degraded := meta.FindStatusCondition(d.Status.Conditions, lasuitev1alpha1.ConditionDegraded)
+		Expect(degraded).NotTo(BeNil())
+		Expect(degraded.Reason).To(Equal(lasuitev1alpha1.ReasonConnectionMissing))
+		Expect(degraded.Message).To(ContainSubstring(c.KeyFileScannerIssuer))
+
+		By("switching to the file scanner once the apps Secret has all its keys")
+		apps.StringData = map[string]string{c.KeyFileScannerIssuer: "drive", c.KeyFileScannerPrivateKey: "seed",
+			c.KeyFileScannerWebhookURL: c.BackendURL("drive", testNamespace)}
+		Expect(k8sClient.Update(ctx, apps)).To(Succeed())
+		untilAvailable(r, d, driveKind)
+		e = env("drive-backend")
+		Expect(e).To(HaveKeyWithValue("MALWARE_DETECTION_BACKEND",
+			"lasuite.malware_detection.backends.filescanner.FileScannerBackend"))
+		Expect(e).To(HaveKeyWithValue("MALWARE_DETECTION_FILESCANNER_PRIVATE_KEY", "ctl-drive-apps"))
+		Expect(e).To(HaveKeyWithValue("DJANGO_ALLOWED_HOSTS", "drive.example.com,"+
+			strings.Join(c.BackendHosts("drive", testNamespace), ",")))
 	})
 
 	It("deploys Messages until it is Available, with search and without inbound mail", func() {

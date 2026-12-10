@@ -132,6 +132,10 @@ func docsParams(ctx context.Context, r *appReconciler, a appObject, hashKey []by
 		return p, s
 	}
 	p.OpenShift = openshift
+	p.Namespace = a.GetNamespace()
+	if p.FileScanner, s = r.fileScanner(ctx, a); s != nil {
+		return p, s
+	}
 
 	c := spec.Connections
 	if s := r.readKeys(ctx, a, c.ObjectStorage, map[string]*string{

@@ -150,7 +150,7 @@ func TestBackendPods(t *testing.T) {
 			}
 			pods++
 			name := o.GetKind() + "/" + o.GetName()
-			if m["image"] != "quay.io/startx_lsn/drive-backend:1.2.0-startx.1@sha256:df2d9ae06e82bebfaf79571d1d37180ae03855dcaa35362a25be54ff2d0308d3" {
+			if m["image"] != "quay.io/startx_lsn/drive-backend:1.2.0-startx.2@sha256:bf9339350f706fdd8a9918915aa292f7433ec46cd76000bd05d7c36109bd26e6" {
 				t.Errorf("%s: image %v", name, m["image"])
 			}
 			env := map[string]any{}
@@ -195,7 +195,7 @@ func TestBackendPods(t *testing.T) {
 
 func renderDrive(t *testing.T, params Params) *render.Result {
 	t.Helper()
-	ch, err := loader.Load(filepath.Join("testdata", "drive-1.2.0-startx.6.tgz"))
+	ch, err := loader.Load(filepath.Join("testdata", "drive-1.2.0-startx.7.tgz"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,4 +253,72 @@ func golden(t *testing.T, res *render.Result) string {
 		fmt.Fprintf(&b, "---\n# phase: %s, weight: %d, template: %s\n%s", o.Phase, o.Weight, o.Template, data)
 	}
 	return b.String()
+}
+
+// TestFileScanner checks the switch to the file scanner (ADR-0018): every pod of the
+// backend image gets the FileScanner backend with its settings from the apps Secret, the
+// webhook exempt from the https redirect, and the in-cluster names of the backend in the
+// allowed hosts, which the scanner posts its verdicts to.
+func TestFileScanner(t *testing.T) {
+	p := testParams(true)
+	p.Namespace = "acme"
+	p.FileScanner = true
+	if _, err := Values(p); err == nil || !strings.Contains(err.Error(), "apps connection") {
+		t.Errorf("Values() without the apps connection: error = %v", err)
+	}
+	p.Connections.Apps = &corev1.LocalObjectReference{Name: "acme-drive-apps"}
+	res := renderDrive(t, p)
+	pods := 0
+	for _, o := range res.Objects {
+		podPath := []string{"spec", "template", "spec"}
+		if o.GetKind() == "CronJob" {
+			podPath = []string{"spec", "jobTemplate", "spec", "template", "spec"}
+		}
+		containers, _, _ := unstructured.NestedSlice(o.Object, append(podPath, "containers")...)
+		for _, ctr := range containers {
+			m := ctr.(map[string]any)
+			if !strings.Contains(fmt.Sprint(m["image"]), "drive-backend") {
+				continue
+			}
+			pods++
+			name := o.GetKind() + "/" + o.GetName()
+			env := map[string]any{}
+			envList, _ := m["env"].([]any)
+			for _, e := range envList {
+				em := e.(map[string]any)
+				env[em["name"].(string)] = em["value"]
+				if vf, ok := em["valueFrom"].(map[string]any); ok {
+					ref := vf["secretKeyRef"].(map[string]any)
+					env[em["name"].(string)] = fmt.Sprint(ref["name"], "/", ref["key"])
+				}
+			}
+			for k, want := range map[string]any{
+				"MALWARE_DETECTION_BACKEND":                 "lasuite.malware_detection.backends.filescanner.FileScannerBackend",
+				"MALWARE_DETECTION_FILESCANNER_URL":         "acme-drive-apps/" + c.KeyFileScannerURL,
+				"MALWARE_DETECTION_FILESCANNER_ISSUER":      "acme-drive-apps/" + c.KeyFileScannerIssuer,
+				"MALWARE_DETECTION_FILESCANNER_WEBHOOK_URL": "acme-drive-apps/" + c.KeyFileScannerWebhookURL,
+				"MALWARE_DETECTION_FILESCANNER_PRIVATE_KEY": "acme-drive-apps/" + c.KeyFileScannerPrivateKey,
+				"SECURE_REDIRECT_EXEMPT":                    `^api/v1\.0/webhooks/malware/`,
+				"DJANGO_ALLOWED_HOSTS": "drive.acme.example.com,drive-backend,drive-backend.acme.svc," +
+					"drive-backend.acme.svc.cluster.local",
+			} {
+				if env[k] != want {
+					t.Errorf("%s: %s = %v, want %v", name, k, env[k], want)
+				}
+			}
+		}
+	}
+	if pods < 4 {
+		t.Errorf("found %d containers of the backend image, want the backend, the workers and the Jobs", pods)
+	}
+	for _, o := range res.Objects {
+		if o.GetKind() == "Service" && o.GetName() == "drive-backend" {
+			if port, _, _ := unstructured.NestedSlice(o.Object, "spec", "ports"); len(port) == 0 ||
+				fmt.Sprint(port[0].(map[string]any)["port"]) != "80" {
+				t.Errorf("Service drive-backend ports = %v, want 80: the webhook URL has no port", port)
+			}
+			return
+		}
+	}
+	t.Error("no Service drive-backend: the webhook URL names it")
 }

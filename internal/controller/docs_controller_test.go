@@ -37,8 +37,8 @@ import (
 )
 
 const (
-	docsTestRelease = "2027.1.0-alpha.2"
-	docsTestChart   = "6.1.1-startx.5"
+	docsTestRelease = "2027.1.0-alpha.6"
+	docsTestChart   = "6.1.1-startx.13"
 )
 
 // The Docs controller pulls the test release and the Docs chart from a registry served by
@@ -60,7 +60,7 @@ var _ = Describe("Docs controller", func() {
 			registry.ChartLayerMediaType, archive)
 
 		// The test release, pointed at the chart of this registry.
-		data, err := os.ReadFile(filepath.Join("..", "..", "releases", docsTestRelease+".yaml"))
+		data, err := os.ReadFile(filepath.Join("..", "apps", "docs", "testdata", "release.yaml"))
 		Expect(err).NotTo(HaveOccurred())
 		rel, err := release.Parse(data)
 		Expect(err).NotTo(HaveOccurred())

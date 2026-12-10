@@ -107,8 +107,10 @@ type DatabaseTLS struct {
 // Params is what the Docs values depend on.
 type Params struct {
 	// Name of the Docs resource, also the chart full name.
-	Name     string
-	Hostname string
+	Name string
+	// Namespace of the Docs resource: the in-cluster names of its backend.
+	Namespace string
+	Hostname  string
 	// OpenShift renders Routes instead of Ingresses.
 	OpenShift     bool
 	Connections   lasuitev1alpha1.AppConnections
@@ -122,6 +124,9 @@ type Params struct {
 	// that read them at start carry it as a pod annotation, so that a changed Secret,
 	// such as a new client secret, rolls their pods.
 	ConnectionsHash string
+	// FileScanner is true when the apps Secret points to a file scanner (ADR-0018):
+	// the uploads are scanned by it instead of the Dummy backend.
+	FileScanner bool
 }
 
 // AnnotationConnectionsHash is the pod annotation with Params.ConnectionsHash.
@@ -182,6 +187,9 @@ func Values(p Params) (map[string]any, error) {
 	if p.OIDC.Issuer == "" {
 		return nil, errors.New("oidc issuer is empty")
 	}
+	if p.FileScanner && (p.Connections.Apps == nil || p.Namespace == "") {
+		return nil, errors.New("the file scanner needs the apps connection and the namespace")
+	}
 	s3Port := s3.Port()
 	if s3Port == "" {
 		s3Port = map[string]string{"http": "80", "https": "443"}[s3.Scheme]
@@ -198,8 +206,13 @@ func Values(p Params) (map[string]any, error) {
 	}
 	storage := c.ObjectStorage.Name
 
+	hosts := []string{p.Hostname}
+	if p.FileScanner {
+		// The scanner posts its verdicts to the internal Service of the backend.
+		hosts = append(hosts, connection.BackendHosts(p.Name, p.Namespace)...)
+	}
 	backendEnv := map[string]any{
-		"DJANGO_ALLOWED_HOSTS":               p.Hostname,
+		"DJANGO_ALLOWED_HOSTS":               strings.Join(hosts, ","),
 		"DJANGO_CSRF_TRUSTED_ORIGINS":        public,
 		"DJANGO_SECRET_KEY":                  connection.SecretRef(gen, KeyDjangoSecretKey),
 		"DJANGO_SERVER_TO_SERVER_API_TOKENS": connection.SecretRef(gen, KeyServerToServer),
@@ -284,7 +297,7 @@ func Values(p Params) (map[string]any, error) {
 		"nginx.ingress.kubernetes.io/configuration-snippet": nil,
 	}
 
-	return map[string]any{
+	values := map[string]any{
 		"fullnameOverride":        p.Name,
 		"openshift":               p.OpenShift,
 		"ingress":                 route(),
@@ -315,7 +328,11 @@ func Values(p Params) (map[string]any, error) {
 				"bucket":  p.ObjectStorage.Bucket,
 			},
 		},
-	}, nil
+	}
+	if p.FileScanner {
+		values["malwareDetection"] = connection.FileScannerValues(c.Apps.Name)
+	}
+	return values, nil
 }
 
 // mountCA mounts one CA of the ConfigMap as databaseCADir/ca.crt, with the extra volumes

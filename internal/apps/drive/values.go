@@ -55,8 +55,10 @@ type OIDC struct {
 // Params is what the Drive values depend on.
 type Params struct {
 	// Name of the Drive resource, also the chart full name.
-	Name     string
-	Hostname string
+	Name string
+	// Namespace of the Drive resource: the in-cluster names of its backend.
+	Namespace string
+	Hostname  string
 	// OpenShift renders Routes instead of Ingresses.
 	OpenShift     bool
 	Connections   lasuitev1alpha1.AppConnections
@@ -69,6 +71,9 @@ type Params struct {
 	// ConnectionsHash is a hash of the data of the connection Secrets, carried by the
 	// backend pods, which read them at start.
 	ConnectionsHash string
+	// FileScanner is true when the apps Secret points to a file scanner (ADR-0018):
+	// the uploads are scanned by it instead of the Dummy backend.
+	FileScanner bool
 }
 
 // MissingConnections lists the connections that Drive needs and that the spec leaves out.
@@ -123,6 +128,9 @@ func Values(p Params) (map[string]any, error) {
 	if p.OIDC.Issuer == "" {
 		return nil, errors.New("oidc issuer is empty")
 	}
+	if p.FileScanner && (p.Connections.Apps == nil || p.Namespace == "") {
+		return nil, errors.New("the file scanner needs the apps connection and the namespace")
+	}
 	s3Port := s3.Port()
 	if s3Port == "" {
 		s3Port = map[string]string{"http": "80", "https": "443"}[s3.Scheme]
@@ -139,8 +147,13 @@ func Values(p Params) (map[string]any, error) {
 	}
 	storage := conn.ObjectStorage.Name
 
+	hosts := []string{p.Hostname}
+	if p.FileScanner {
+		// The scanner posts its verdicts to the internal Service of the backend.
+		hosts = append(hosts, c.BackendHosts(p.Name, p.Namespace)...)
+	}
 	env := map[string]any{
-		"DJANGO_ALLOWED_HOSTS":        p.Hostname,
+		"DJANGO_ALLOWED_HOSTS":        strings.Join(hosts, ","),
 		"DJANGO_CSRF_TRUSTED_ORIGINS": public,
 		"DJANGO_SECRET_KEY":           c.SecretRef(gen, KeyDjangoSecretKey),
 		"DB_HOST":                     c.SecretRef(db, c.KeyHost),
@@ -178,7 +191,7 @@ func Values(p Params) (map[string]any, error) {
 	}
 
 	route := func() map[string]any { return map[string]any{"enabled": true, valueHost: p.Hostname} }
-	return map[string]any{
+	values := map[string]any{
 		"fullnameOverride":    p.Name,
 		"openshift":           p.OpenShift,
 		"ingress":             route(),
@@ -208,5 +221,9 @@ func Values(p Params) (map[string]any, error) {
 				"bucket":  p.ObjectStorage.Bucket,
 			},
 		},
-	}, nil
+	}
+	if p.FileScanner {
+		values["malwareDetection"] = c.FileScannerValues(conn.Apps.Name)
+	}
+	return values, nil
 }

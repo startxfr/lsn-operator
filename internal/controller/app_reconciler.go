@@ -43,6 +43,7 @@ import (
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	"github.com/startxfr/lsn-operator/internal/apply"
+	conn "github.com/startxfr/lsn-operator/internal/apps/connection"
 	"github.com/startxfr/lsn-operator/internal/chart"
 	"github.com/startxfr/lsn-operator/internal/infra"
 	"github.com/startxfr/lsn-operator/internal/platform"
@@ -322,6 +323,29 @@ func (r *appReconciler) readKeys(ctx context.Context, a appObject, ref *corev1.L
 		*keys[k] = string(v)
 	}
 	return nil
+}
+
+// fileScanner tells whether the apps Secret of the app points to a file scanner
+// (ADR-0018): the Suite writes the key only once its FileScanner is Available.
+func (r *appReconciler) fileScanner(ctx context.Context, a appObject) (bool, *step) {
+	ref := a.GetAppSpec().Connections.Apps
+	if ref == nil {
+		return false, nil
+	}
+	var url, issuer, key, webhook string
+	if s := r.readKeys(ctx, a, ref, map[string]*string{conn.KeyFileScannerURL: &url}, conn.KeyFileScannerURL); s != nil {
+		return false, s
+	}
+	if url == "" {
+		return false, nil
+	}
+	// The chart reads the other keys as secretKeyRef: a missing one would only show as a
+	// pod that does not start.
+	if s := r.readKeys(ctx, a, ref, map[string]*string{conn.KeyFileScannerIssuer: &issuer,
+		conn.KeyFileScannerPrivateKey: &key, conn.KeyFileScannerWebhookURL: &webhook}); s != nil {
+		return false, s
+	}
+	return true, nil
 }
 
 // openShift tells whether the app renders for OpenShift: spec.openshift, or the platform

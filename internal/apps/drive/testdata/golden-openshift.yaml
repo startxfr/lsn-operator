@@ -15,7 +15,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: drive
     app.kubernetes.io/version: latest
-    helm.sh/chart: drive-1.2.0-startx.6
+    helm.sh/chart: drive-1.2.0-startx.7
     lasuite.startx.fr/app: Drive.acme.drive
   name: drive-backend-migrate
   namespace: acme
@@ -171,7 +171,7 @@ spec:
           value: given_name
         - name: SESSION_ENGINE
           value: django.contrib.sessions.backends.cached_db
-        image: quay.io/startx_lsn/drive-backend:1.2.0-startx.1@sha256:df2d9ae06e82bebfaf79571d1d37180ae03855dcaa35362a25be54ff2d0308d3
+        image: quay.io/startx_lsn/drive-backend:1.2.0-startx.2@sha256:bf9339350f706fdd8a9918915aa292f7433ec46cd76000bd05d7c36109bd26e6
         imagePullPolicy: IfNotPresent
         name: drive
         securityContext:
@@ -298,7 +298,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: drive
     app.kubernetes.io/version: latest
-    helm.sh/chart: drive-1.2.0-startx.6
+    helm.sh/chart: drive-1.2.0-startx.7
     lasuite.startx.fr/app: Drive.acme.drive
   name: drive-media-proxy
   namespace: acme
@@ -314,7 +314,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: drive
     app.kubernetes.io/version: latest
-    helm.sh/chart: drive-1.2.0-startx.6
+    helm.sh/chart: drive-1.2.0-startx.7
     lasuite.startx.fr/app: Drive.acme.drive
   name: drive-backend
   namespace: acme
@@ -341,7 +341,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: drive
     app.kubernetes.io/version: latest
-    helm.sh/chart: drive-1.2.0-startx.6
+    helm.sh/chart: drive-1.2.0-startx.7
     lasuite.startx.fr/app: Drive.acme.drive
   name: drive-frontend
   namespace: acme
@@ -367,7 +367,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: drive
     app.kubernetes.io/version: latest
-    helm.sh/chart: drive-1.2.0-startx.6
+    helm.sh/chart: drive-1.2.0-startx.7
     lasuite.startx.fr/app: Drive.acme.drive
   name: drive-media-proxy
   namespace: acme
@@ -393,7 +393,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: drive
     app.kubernetes.io/version: latest
-    helm.sh/chart: drive-1.2.0-startx.6
+    helm.sh/chart: drive-1.2.0-startx.7
     lasuite.startx.fr/app: Drive.acme.drive
   name: drive-backend
   namespace: acme
@@ -551,7 +551,7 @@ spec:
           value: django.contrib.sessions.backends.cached_db
         - name: HOME
           value: /tmp
-        image: quay.io/startx_lsn/drive-backend:1.2.0-startx.1@sha256:df2d9ae06e82bebfaf79571d1d37180ae03855dcaa35362a25be54ff2d0308d3
+        image: quay.io/startx_lsn/drive-backend:1.2.0-startx.2@sha256:bf9339350f706fdd8a9918915aa292f7433ec46cd76000bd05d7c36109bd26e6
         imagePullPolicy: IfNotPresent
         livenessProbe:
           failureThreshold: 3
@@ -607,7 +607,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: drive
     app.kubernetes.io/version: latest
-    helm.sh/chart: drive-1.2.0-startx.6
+    helm.sh/chart: drive-1.2.0-startx.7
     lasuite.startx.fr/app: Drive.acme.drive
   name: drive-backend-celery-beat
   namespace: acme
@@ -773,7 +773,7 @@ spec:
           value: given_name
         - name: SESSION_ENGINE
           value: django.contrib.sessions.backends.cached_db
-        image: quay.io/startx_lsn/drive-backend:1.2.0-startx.1@sha256:df2d9ae06e82bebfaf79571d1d37180ae03855dcaa35362a25be54ff2d0308d3
+        image: quay.io/startx_lsn/drive-backend:1.2.0-startx.2@sha256:bf9339350f706fdd8a9918915aa292f7433ec46cd76000bd05d7c36109bd26e6
         imagePullPolicy: IfNotPresent
         livenessProbe:
           exec:
@@ -829,7 +829,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: drive
     app.kubernetes.io/version: latest
-    helm.sh/chart: drive-1.2.0-startx.6
+    helm.sh/chart: drive-1.2.0-startx.7
     lasuite.startx.fr/app: Drive.acme.drive
   name: drive-backend-celery-default
   namespace: acme
@@ -994,7 +994,7 @@ spec:
           value: given_name
         - name: SESSION_ENGINE
           value: django.contrib.sessions.backends.cached_db
-        image: quay.io/startx_lsn/drive-backend:1.2.0-startx.1@sha256:df2d9ae06e82bebfaf79571d1d37180ae03855dcaa35362a25be54ff2d0308d3
+        image: quay.io/startx_lsn/drive-backend:1.2.0-startx.2@sha256:bf9339350f706fdd8a9918915aa292f7433ec46cd76000bd05d7c36109bd26e6
         imagePullPolicy: IfNotPresent
         livenessProbe:
           exec:
@@ -1050,7 +1050,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: drive
     app.kubernetes.io/version: latest
-    helm.sh/chart: drive-1.2.0-startx.6
+    helm.sh/chart: drive-1.2.0-startx.7
     lasuite.startx.fr/app: Drive.acme.drive
   name: drive-frontend
   namespace: acme
@@ -1100,7 +1100,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: drive
     app.kubernetes.io/version: latest
-    helm.sh/chart: drive-1.2.0-startx.6
+    helm.sh/chart: drive-1.2.0-startx.7
     lasuite.startx.fr/app: Drive.acme.drive
   name: drive-media-proxy
   namespace: acme
@@ -1172,7 +1172,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: drive
     app.kubernetes.io/version: latest
-    helm.sh/chart: drive-1.2.0-startx.6
+    helm.sh/chart: drive-1.2.0-startx.7
     lasuite.startx.fr/app: Drive.acme.drive
   name: drive-backend-check-pending-malware-analysis-tasks
   namespace: acme
@@ -1329,7 +1329,7 @@ spec:
               value: given_name
             - name: SESSION_ENGINE
               value: django.contrib.sessions.backends.cached_db
-            image: quay.io/startx_lsn/drive-backend:1.2.0-startx.1@sha256:df2d9ae06e82bebfaf79571d1d37180ae03855dcaa35362a25be54ff2d0308d3
+            image: quay.io/startx_lsn/drive-backend:1.2.0-startx.2@sha256:bf9339350f706fdd8a9918915aa292f7433ec46cd76000bd05d7c36109bd26e6
             imagePullPolicy: IfNotPresent
             name: drive
             securityContext:
@@ -1367,7 +1367,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: drive
     app.kubernetes.io/version: latest
-    helm.sh/chart: drive-1.2.0-startx.6
+    helm.sh/chart: drive-1.2.0-startx.7
     lasuite.startx.fr/app: Drive.acme.drive
   name: drive-backend-clean-pending-items
   namespace: acme
@@ -1524,7 +1524,7 @@ spec:
               value: given_name
             - name: SESSION_ENGINE
               value: django.contrib.sessions.backends.cached_db
-            image: quay.io/startx_lsn/drive-backend:1.2.0-startx.1@sha256:df2d9ae06e82bebfaf79571d1d37180ae03855dcaa35362a25be54ff2d0308d3
+            image: quay.io/startx_lsn/drive-backend:1.2.0-startx.2@sha256:bf9339350f706fdd8a9918915aa292f7433ec46cd76000bd05d7c36109bd26e6
             imagePullPolicy: IfNotPresent
             name: drive
             securityContext:
@@ -1562,7 +1562,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: drive
     app.kubernetes.io/version: latest
-    helm.sh/chart: drive-1.2.0-startx.6
+    helm.sh/chart: drive-1.2.0-startx.7
     lasuite.startx.fr/app: Drive.acme.drive
   name: drive-backend-clearsessions
   namespace: acme
@@ -1719,7 +1719,7 @@ spec:
               value: given_name
             - name: SESSION_ENGINE
               value: django.contrib.sessions.backends.cached_db
-            image: quay.io/startx_lsn/drive-backend:1.2.0-startx.1@sha256:df2d9ae06e82bebfaf79571d1d37180ae03855dcaa35362a25be54ff2d0308d3
+            image: quay.io/startx_lsn/drive-backend:1.2.0-startx.2@sha256:bf9339350f706fdd8a9918915aa292f7433ec46cd76000bd05d7c36109bd26e6
             imagePullPolicy: IfNotPresent
             name: drive
             securityContext:
@@ -1757,7 +1757,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: drive
     app.kubernetes.io/version: latest
-    helm.sh/chart: drive-1.2.0-startx.6
+    helm.sh/chart: drive-1.2.0-startx.7
     lasuite.startx.fr/app: Drive.acme.drive
   name: drive-backend-purge-deleted-items
   namespace: acme
@@ -1914,7 +1914,7 @@ spec:
               value: given_name
             - name: SESSION_ENGINE
               value: django.contrib.sessions.backends.cached_db
-            image: quay.io/startx_lsn/drive-backend:1.2.0-startx.1@sha256:df2d9ae06e82bebfaf79571d1d37180ae03855dcaa35362a25be54ff2d0308d3
+            image: quay.io/startx_lsn/drive-backend:1.2.0-startx.2@sha256:bf9339350f706fdd8a9918915aa292f7433ec46cd76000bd05d7c36109bd26e6
             imagePullPolicy: IfNotPresent
             name: drive
             securityContext:
@@ -1952,7 +1952,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: drive
     app.kubernetes.io/version: latest
-    helm.sh/chart: drive-1.2.0-startx.6
+    helm.sh/chart: drive-1.2.0-startx.7
     lasuite.startx.fr/app: Drive.acme.drive
   name: drive-backend-reschedule-processing-malware-analysis
   namespace: acme
@@ -2109,7 +2109,7 @@ spec:
               value: given_name
             - name: SESSION_ENGINE
               value: django.contrib.sessions.backends.cached_db
-            image: quay.io/startx_lsn/drive-backend:1.2.0-startx.1@sha256:df2d9ae06e82bebfaf79571d1d37180ae03855dcaa35362a25be54ff2d0308d3
+            image: quay.io/startx_lsn/drive-backend:1.2.0-startx.2@sha256:bf9339350f706fdd8a9918915aa292f7433ec46cd76000bd05d7c36109bd26e6
             imagePullPolicy: IfNotPresent
             name: drive
             securityContext:
@@ -2180,7 +2180,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: drive
     app.kubernetes.io/version: latest
-    helm.sh/chart: drive-1.2.0-startx.6
+    helm.sh/chart: drive-1.2.0-startx.7
     lasuite.startx.fr/app: Drive.acme.drive
   name: drive-admin
   namespace: acme
@@ -2207,7 +2207,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: drive
     app.kubernetes.io/version: latest
-    helm.sh/chart: drive-1.2.0-startx.6
+    helm.sh/chart: drive-1.2.0-startx.7
     lasuite.startx.fr/app: Drive.acme.drive
   name: drive-api
   namespace: acme
@@ -2234,7 +2234,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: drive
     app.kubernetes.io/version: latest
-    helm.sh/chart: drive-1.2.0-startx.6
+    helm.sh/chart: drive-1.2.0-startx.7
     lasuite.startx.fr/app: Drive.acme.drive
   name: drive-external-api
   namespace: acme
@@ -2261,7 +2261,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: drive
     app.kubernetes.io/version: latest
-    helm.sh/chart: drive-1.2.0-startx.6
+    helm.sh/chart: drive-1.2.0-startx.7
     lasuite.startx.fr/app: Drive.acme.drive
   name: drive-media
   namespace: acme
@@ -2288,7 +2288,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: drive
     app.kubernetes.io/version: latest
-    helm.sh/chart: drive-1.2.0-startx.6
+    helm.sh/chart: drive-1.2.0-startx.7
     lasuite.startx.fr/app: Drive.acme.drive
   name: drive-media-preview
   namespace: acme
@@ -2315,7 +2315,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: drive
     app.kubernetes.io/version: latest
-    helm.sh/chart: drive-1.2.0-startx.6
+    helm.sh/chart: drive-1.2.0-startx.7
     lasuite.startx.fr/app: Drive.acme.drive
   name: drive-static
   namespace: acme
@@ -2342,7 +2342,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: drive
     app.kubernetes.io/version: latest
-    helm.sh/chart: drive-1.2.0-startx.6
+    helm.sh/chart: drive-1.2.0-startx.7
     lasuite.startx.fr/app: Drive.acme.drive
   name: drive-ui
   namespace: acme
@@ -2373,7 +2373,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: drive
     app.kubernetes.io/version: latest
-    helm.sh/chart: drive-1.2.0-startx.6
+    helm.sh/chart: drive-1.2.0-startx.7
     lasuite.startx.fr/app: Drive.acme.drive
   name: drive-backend-configure-wopi
   namespace: acme
@@ -2529,7 +2529,7 @@ spec:
           value: given_name
         - name: SESSION_ENGINE
           value: django.contrib.sessions.backends.cached_db
-        image: quay.io/startx_lsn/drive-backend:1.2.0-startx.1@sha256:df2d9ae06e82bebfaf79571d1d37180ae03855dcaa35362a25be54ff2d0308d3
+        image: quay.io/startx_lsn/drive-backend:1.2.0-startx.2@sha256:bf9339350f706fdd8a9918915aa292f7433ec46cd76000bd05d7c36109bd26e6
         imagePullPolicy: IfNotPresent
         name: drive
         securityContext:

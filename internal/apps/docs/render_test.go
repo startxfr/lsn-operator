@@ -30,7 +30,7 @@ import (
 
 var update = flag.Bool("update", false, "rewrite the golden files")
 
-const testRelease = "2027.1.0-alpha.2"
+const testRelease = "2027.1.0-alpha.6"
 
 func testParams(openshift bool) Params {
 	ref := func(n string) *corev1.LocalObjectReference { return &corev1.LocalObjectReference{Name: n} }
@@ -168,11 +168,11 @@ func renderDocs(t *testing.T, openshift bool) *render.Result {
 func renderDocsWith(t *testing.T, params Params) *render.Result {
 	t.Helper()
 	openshift := params.OpenShift
-	c, err := loader.Load(filepath.Join("testdata", "docs-6.1.1-startx.5.tgz"))
+	c, err := loader.Load(filepath.Join("testdata", "docs-6.1.1-startx.13.tgz"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(filepath.Join("..", "..", "..", "releases", testRelease+".yaml"))
+	data, err := os.ReadFile(filepath.Join("testdata", "release.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,4 +367,73 @@ func TestConnectionsHashAnnotation(t *testing.T) {
 			t.Errorf("%s: podAnnotations %v", c, ann)
 		}
 	}
+}
+
+// TestFileScanner checks the switch to the file scanner (ADR-0018): every pod of the
+// backend image gets the FileScanner backend with its settings from the apps Secret, the
+// webhook exempt from the https redirect, and the in-cluster names of the backend in the
+// allowed hosts, which the scanner posts its verdicts to.
+func TestFileScanner(t *testing.T) {
+	p := testParams(true)
+	p.Namespace = "acme"
+	p.FileScanner = true
+	if _, err := Values(p); err == nil || !strings.Contains(err.Error(), "apps connection") {
+		t.Errorf("Values() without the apps connection: error = %v", err)
+	}
+	p.Connections.Apps = &corev1.LocalObjectReference{Name: "acme-docs-apps"}
+	res := renderDocsWith(t, p)
+	pods := 0
+	for _, o := range res.Objects {
+		podPath := []string{"spec", "template", "spec"}
+		if o.GetKind() == "CronJob" {
+			podPath = []string{"spec", "jobTemplate", "spec", "template", "spec"}
+		}
+		containers, _, _ := unstructured.NestedSlice(o.Object, append(podPath, "containers")...)
+		for _, ctr := range containers {
+			m := ctr.(map[string]any)
+			if !strings.Contains(fmt.Sprint(m["image"]), "docs-backend") {
+				continue
+			}
+			pods++
+			name := o.GetKind() + "/" + o.GetName()
+			env := map[string]any{}
+			envList, _ := m["env"].([]any)
+			for _, e := range envList {
+				em := e.(map[string]any)
+				env[em["name"].(string)] = em["value"]
+				if vf, ok := em["valueFrom"].(map[string]any); ok {
+					if ref, ok := vf["secretKeyRef"].(map[string]any); ok {
+						env[em["name"].(string)] = fmt.Sprint(ref["name"], "/", ref["key"])
+					}
+				}
+			}
+			for k, want := range map[string]any{
+				"MALWARE_DETECTION_BACKEND":                 "lasuite.malware_detection.backends.filescanner.FileScannerBackend",
+				"MALWARE_DETECTION_FILESCANNER_URL":         "acme-docs-apps/" + connection.KeyFileScannerURL,
+				"MALWARE_DETECTION_FILESCANNER_ISSUER":      "acme-docs-apps/" + connection.KeyFileScannerIssuer,
+				"MALWARE_DETECTION_FILESCANNER_WEBHOOK_URL": "acme-docs-apps/" + connection.KeyFileScannerWebhookURL,
+				"MALWARE_DETECTION_FILESCANNER_PRIVATE_KEY": "acme-docs-apps/" + connection.KeyFileScannerPrivateKey,
+				"SECURE_REDIRECT_EXEMPT":                    `^api/v1\.0/webhooks/malware/`,
+				"DJANGO_ALLOWED_HOSTS": "docs.acme.example.com,docs-backend,docs-backend.acme.svc," +
+					"docs-backend.acme.svc.cluster.local",
+			} {
+				if env[k] != want {
+					t.Errorf("%s: %s = %v, want %v", name, k, env[k], want)
+				}
+			}
+		}
+	}
+	if pods < 3 {
+		t.Errorf("found %d containers of the backend image, want the backend, the workers and the Jobs", pods)
+	}
+	for _, o := range res.Objects {
+		if o.GetKind() == "Service" && o.GetName() == "docs-backend" {
+			if port, _, _ := unstructured.NestedSlice(o.Object, "spec", "ports"); len(port) == 0 ||
+				fmt.Sprint(port[0].(map[string]any)["port"]) != "80" {
+				t.Errorf("Service docs-backend ports = %v, want 80: the webhook URL has no port", port)
+			}
+			return
+		}
+	}
+	t.Error("no Service docs-backend: the webhook URL names it")
 }

@@ -1,26 +1,27 @@
-# The Drive entry of suite release 2027.1.0-alpha.5 (releases/2027.1.0-alpha.5.yaml): the
+# The Drive entry of the coming suite release 2027.1.0-alpha.6 (chart 1.2.0-startx.7 and
+# backend 1.2.0-startx.2, with the file-scanner webhook, ADR-0018): the
 # chart and images, plus what the operator needs to deploy Drive itself: the components
 # that receive a placement, the phases of the chart Jobs, and the Django settings that
 # Docs takes from its release. Keep it in step with the release. Test input only:
 # nothing in testdata is published.
 apiVersion: release.lasuite.startx.fr/v1alpha1
 kind: SuiteRelease
-version: 2027.1.0-alpha.5
+version: 2027.1.0-alpha.6
 minOperatorVersion: 0.7.0
 apps:
   drive:
     chart:
       repository: oci://quay.io/startx_lsn/charts/drive
-      version: 1.2.0-startx.6
-      digest: sha256:4030173b44184f31b0f4b9b7a3151e6941b0d5bab181231336ac936735247e5d
+      version: 1.2.0-startx.7
+      digest: sha256:533d94776aa90396bb545a1dddc004f550a39c4040573496b24cf9b6d80fe7ff
     images:
-      - quay.io/startx_lsn/drive-backend:1.2.0-startx.1@sha256:df2d9ae06e82bebfaf79571d1d37180ae03855dcaa35362a25be54ff2d0308d3
+      - quay.io/startx_lsn/drive-backend:1.2.0-startx.2@sha256:bf9339350f706fdd8a9918915aa292f7433ec46cd76000bd05d7c36109bd26e6
       - docker.io/lasuite/drive-frontend:v1.2.0@sha256:bdcf6be79c90d396ede5dcfaa24de72cfb865cb8a9843c2369286f3b4e9eb6df
       - docker.io/nginxinc/nginx-unprivileged:1.29.8-alpine@sha256:0c79d56aee561a1d81c63f00eee5fb5fe29279560cdc55e91425133104c7fbe6
     values:
       image:
         repository: quay.io/startx_lsn/drive-backend
-        tag: 1.2.0-startx.1@sha256:df2d9ae06e82bebfaf79571d1d37180ae03855dcaa35362a25be54ff2d0308d3
+        tag: 1.2.0-startx.2@sha256:bf9339350f706fdd8a9918915aa292f7433ec46cd76000bd05d7c36109bd26e6
       frontend:
         image:
           repository: lasuite/drive-frontend

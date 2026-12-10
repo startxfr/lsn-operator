@@ -1,0 +1,86 @@
+# The Docs entry of the coming suite release 2027.1.0-alpha.6: chart 6.1.1-startx.13 and
+# backend 6.1.1-startx.2, with the file-scanner webhook (ADR-0018). Keep it in step with the
+# release. Test input only: nothing in testdata is published.
+apiVersion: release.lasuite.startx.fr/v1alpha1
+kind: SuiteRelease
+version: 2027.1.0-alpha.6
+minOperatorVersion: 0.7.0
+apps:
+  docs:
+    chart:
+      # Chart 6.1.1 with the STARTX patches (lsn-startx-context ADR-0012, ADR-0015,
+      # ADR-0017).
+      repository: oci://quay.io/startx_lsn/charts/docs
+      version: 6.1.1-startx.13
+      digest: sha256:ce4e4285a92f30a0b823806e7a84aac3cf40dd694ca3246d2790f31bda3560ff
+    # The STARTX backend, Docs v6.1.1, the media proxy and the jwt-keys Job images
+    # (multi-architecture index digests for the upstream ones).
+    images:
+      - quay.io/startx_lsn/docs-backend:6.1.1-startx.2@sha256:fc97886052bdbc1dc98b33c374595032b7dc865c479517d1c1b6c206dc1d087b
+      - docker.io/lasuite/impress-frontend:v6.1.1@sha256:d22ae3b1681da037639359144d73b53ac212fad63c5d1cf76cb561bc3f1726f3
+      - docker.io/lasuite/impress-y-provider:v6.1.1@sha256:f4322509364a2b06b0b90d630f68aaac29f8ff8575056b039b206f9aa4eb1385
+      - docker.io/lasuite/impress-yhub:v6.1.1@sha256:99f1f0fddf1af849deaf0d71c86a867d0f509842a2141199c21b52b2ef8b1522
+      - docker.io/nginxinc/nginx-unprivileged:1.29.8-alpine@sha256:0c79d56aee561a1d81c63f00eee5fb5fe29279560cdc55e91425133104c7fbe6
+      - docker.io/alpine/openssl:3.5.7@sha256:19f8eb9004a1dbaec323eed6094e9b6bcc1dbf2697ecb5fb8d2fad4e3336a8f7
+      - docker.io/dtzar/helm-kubectl:3.16.2@sha256:fa7d53dae0efe38e62e38a4d014c6841d89da07e9cce698f463c00fe3f682138
+    # The chart builds <repository>:<tag> and has no digest field: the digest goes in the
+    # tag. The STARTX backend reads SESSION_ENGINE, which the upstream image ignores.
+    values:
+      image:
+        repository: quay.io/startx_lsn/docs-backend
+        tag: 6.1.1-startx.2@sha256:fc97886052bdbc1dc98b33c374595032b7dc865c479517d1c1b6c206dc1d087b
+      backend:
+        # Users sign in through OIDC; a Django superuser needs credentials that the
+        # operator does not hold, and the chart renders its Job only on Kubernetes.
+        createsuperuser:
+          enabled: false
+        envVars:
+          DJANGO_CONFIGURATION: Production
+          DJANGO_SETTINGS_MODULE: impress.settings
+          STORAGES_STATICFILES_BACKEND: django.contrib.staticfiles.storage.StaticFilesStorage
+          LOGGING_LEVEL_HANDLERS_CONSOLE: ERROR
+          LOGGING_LEVEL_LOGGERS_ROOT: INFO
+          LOGGING_LEVEL_LOGGERS_APP: INFO
+      posthog:
+        ingress: {enabled: false}
+        ingressAssets: {enabled: false}
+      frontend:
+        image:
+          repository: lasuite/impress-frontend
+          tag: v6.1.1
+      yProvider:
+        image:
+          repository: lasuite/impress-y-provider
+          tag: v6.1.1
+      yhub:
+        image:
+          repository: lasuite/impress-yhub
+          tag: v6.1.1
+      # The backend and yhub sign their tokens with keys that a Job generates on the
+      # cluster, with a Role and RoleBinding of its own (ADR-0013).
+      jwtKeys:
+        enabled: true
+    # Values paths that receive the placement of each component (ADR-0010).
+    components:
+      backend:
+        path: backend
+      frontend:
+        path: frontend
+      yProvider:
+        path: yProvider
+      yhub:
+        path: yhub
+      docSpec:
+        path: docSpec
+      mediaProxy:
+        path: mediaProxy
+      jwtKeys:
+        path: jwtKeys.job
+    # The jwt-keys Job and its RBAC are already in the pre phase (sync-wave -2).
+    jobs:
+      - template: templates/backend_job_migrate.yaml
+        phase: pre
+      - template: templates/yhub_job_init_db.yaml
+        phase: pre
+      - template: templates/backend_job_createsuperuser.yaml
+        phase: post
