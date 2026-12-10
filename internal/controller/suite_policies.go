@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -84,7 +85,20 @@ func (r *SuiteReconciler) reconcilePolicies(ctx context.Context, s *lasuitev1alp
 // Services.
 func (r *SuiteReconciler) exposedPods(ctx context.Context, namespace string, openshift bool) ([]infra.ExposedPods, error) {
 	managed := client.MatchingLabels{lasuitev1alpha1.LabelManagedBy: lasuitev1alpha1.ManagedByValue}
-	services := map[string]bool{}
+	// The ports of each Service that a Route or an Ingress sends to; nil for all of them.
+	services := map[string][]servicePortRef{}
+	all := map[string]bool{}
+	use := func(name string, ref *servicePortRef) {
+		if ref == nil {
+			all[name] = true
+		}
+		if _, ok := services[name]; !ok {
+			services[name] = nil
+		}
+		if ref != nil {
+			services[name] = append(services[name], *ref)
+		}
+	}
 	if openshift {
 		routes := &unstructured.UnstructuredList{}
 		routes.SetGroupVersionKind(routeList)
@@ -93,8 +107,20 @@ func (r *SuiteReconciler) exposedPods(ctx context.Context, namespace string, ope
 			return nil, err
 		}
 		for _, rt := range routes.Items {
-			if name, _, _ := unstructured.NestedString(rt.Object, "spec", "to", "name"); name != "" {
-				services[name] = true
+			name, _, _ := unstructured.NestedString(rt.Object, "spec", "to", "name")
+			if name == "" {
+				continue
+			}
+			// spec.port.targetPort names a port of the Service, or a target port by number.
+			// A Route without it reaches every port.
+			target, _, _ := unstructured.NestedFieldNoCopy(rt.Object, "spec", "port", "targetPort")
+			switch t := target.(type) {
+			case string:
+				use(name, &servicePortRef{name: t})
+			case int64:
+				use(name, &servicePortRef{number: int32(t)})
+			default:
+				use(name, nil)
 			}
 		}
 	} else {
@@ -102,24 +128,28 @@ func (r *SuiteReconciler) exposedPods(ctx context.Context, namespace string, ope
 		if err := r.List(ctx, ingresses, client.InNamespace(namespace), managed); err != nil {
 			return nil, err
 		}
+		backend := func(b *networkingv1.IngressServiceBackend) {
+			if b == nil {
+				return
+			}
+			use(b.Name, &servicePortRef{number: b.Port.Number, name: b.Port.Name})
+		}
 		for _, ing := range ingresses.Items {
-			if b := ing.Spec.DefaultBackend; b != nil && b.Service != nil {
-				services[b.Service.Name] = true
+			if b := ing.Spec.DefaultBackend; b != nil {
+				backend(b.Service)
 			}
 			for _, rule := range ing.Spec.Rules {
 				if rule.HTTP == nil {
 					continue
 				}
 				for _, path := range rule.HTTP.Paths {
-					if path.Backend.Service != nil {
-						services[path.Backend.Service.Name] = true
-					}
+					backend(path.Backend.Service)
 				}
 			}
 		}
 	}
 	var out []infra.ExposedPods
-	for name := range services {
+	for name, refs := range services {
 		svc := &corev1.Service{}
 		if err := r.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, svc); err != nil {
 			if client.IgnoreNotFound(err) == nil {
@@ -133,9 +163,31 @@ func (r *SuiteReconciler) exposedPods(ctx context.Context, namespace string, ope
 			if target.Type == intstr.Int && target.IntVal == 0 {
 				target = intstr.FromInt32(port.Port)
 			}
-			e.Ports = append(e.Ports, target)
+			if !all[name] && !slices.ContainsFunc(refs, func(ref servicePortRef) bool { return ref.matches(port, target) }) {
+				continue
+			}
+			if !slices.Contains(e.Ports, target) {
+				e.Ports = append(e.Ports, target)
+			}
 		}
 		out = append(out, e)
 	}
 	return out, nil
+}
+
+// servicePortRef is a port of a Service that a Route or an Ingress sends to: by number or
+// by name.
+type servicePortRef struct {
+	number int32
+	name   string
+}
+
+// matches tells whether the reference names a port of a Service: an Ingress names the
+// Service port by its number or name; a Route names it by name, or the target port by
+// number.
+func (ref servicePortRef) matches(port corev1.ServicePort, target intstr.IntOrString) bool {
+	if ref.name != "" {
+		return ref.name == port.Name
+	}
+	return ref.number == port.Port || (target.Type == intstr.Int && ref.number == target.IntVal)
 }

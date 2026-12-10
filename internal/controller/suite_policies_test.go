@@ -41,7 +41,10 @@ var _ = Describe("Suite NetworkPolicies", func() {
 			ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "pol-web", Labels: managed},
 			Spec: corev1.ServiceSpec{
 				Selector: map[string]string{"app.kubernetes.io/component": "frontend"},
-				Ports:    []corev1.ServicePort{{Name: "http", Port: 80, TargetPort: intstr.FromString("http")}},
+				// The internal port, like the 8081 of the Docs media proxy, is not behind the
+				// Ingress: the router policy leaves it closed.
+				Ports: []corev1.ServicePort{{Name: "http", Port: 80, TargetPort: intstr.FromString("http")},
+					{Name: "internal", Port: 8081, TargetPort: intstr.FromInt32(8081)}},
 			},
 		}
 		ing := &networkingv1.Ingress{
@@ -91,6 +94,7 @@ var _ = Describe("Suite NetworkPolicies", func() {
 		router := got["pol-router-pol-web"]
 		Expect(router.Spec.PodSelector.MatchLabels).To(Equal(svc.Spec.Selector))
 		Expect(router.Spec.Ingress[0].From[0].NamespaceSelector.MatchLabels).To(Equal(map[string]string{"name": "ingress-nginx"}))
+		Expect(router.Spec.Ingress[0].Ports).To(HaveLen(1), "only the port behind the Ingress")
 		Expect(router.Spec.Ingress[0].Ports[0].Port.String()).To(Equal("http"))
 
 		By("deleting the router policy of an Ingress that is gone")
