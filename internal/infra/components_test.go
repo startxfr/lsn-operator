@@ -90,7 +90,8 @@ func TestNeeded(t *testing.T) {
 		want []lasuitev1alpha1.ComponentKind
 	}{
 		{lasuitev1alpha1.SuiteApps{}, nil},
-		{lasuitev1alpha1.SuiteApps{FileScanner: on}, nil},
+		// The file scanner alone keeps its queue in Valkey (ADR-0018).
+		{lasuitev1alpha1.SuiteApps{FileScanner: on}, []lasuitev1alpha1.ComponentKind{lasuitev1alpha1.ComponentValkey}},
 		{lasuitev1alpha1.SuiteApps{Docs: on, Drive: &lasuitev1alpha1.SuiteApp{}}, Kinds[:3]},
 		{lasuitev1alpha1.SuiteApps{Messages: &lasuitev1alpha1.SuiteMessagesApp{SuiteApp: *on}}, Kinds},
 	}

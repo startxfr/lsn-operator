@@ -47,8 +47,8 @@ type suiteApp struct {
 	build func(obj appObject, s *lasuitev1alpha1.Suite, spec lasuitev1alpha1.AppSpec)
 }
 
-// suiteApps are the apps of wave 1 that a Suite creates in v0.7. FileScanner comes in
-// v0.8.
+// suiteApps are the apps of wave 1 that a Suite creates: Docs, Drive and Messages from
+// v0.7, the file scanner from v0.8 (ADR-0018).
 var suiteApps = []suiteApp{
 	{name: release.AppDocs, kind: docsApp{},
 		settings: func(a lasuitev1alpha1.SuiteApps) *lasuitev1alpha1.SuiteApp { return enabledApp(a.Docs) },
@@ -72,6 +72,11 @@ var suiteApps = []suiteApp{
 			m.Spec.AppSpec = spec
 			m.Spec.MessagesSettings = s.Spec.Apps.Messages.MessagesSettings
 		}},
+	{name: release.AppFileScanner, kind: fileScannerApp{},
+		settings: func(a lasuitev1alpha1.SuiteApps) *lasuitev1alpha1.SuiteApp { return enabledApp(a.FileScanner) },
+		build: func(obj appObject, _ *lasuitev1alpha1.Suite, spec lasuitev1alpha1.AppSpec) {
+			obj.(*lasuitev1alpha1.FileScanner).Spec.AppSpec = spec
+		}},
 }
 
 func enabledApp(a *lasuitev1alpha1.SuiteApp) *lasuitev1alpha1.SuiteApp {
@@ -91,6 +96,10 @@ func (r *SuiteReconciler) reconcileApps(ctx context.Context, s *lasuitev1alpha1.
 		meta.IsStatusConditionTrue(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady)
 	if err := r.writeAppsSecrets(ctx, s); err != nil {
 		return 0, fmt.Errorf("write the apps Secret: %w", err)
+	}
+	scanning, err := r.writeFileScannerSecrets(ctx, s)
+	if err != nil {
+		return 0, fmt.Errorf("write the Secrets of the file scanner: %w", err)
 	}
 	var statuses []lasuitev1alpha1.SuiteAppStatus
 	var conflicts, waiting []string
@@ -122,7 +131,7 @@ func (r *SuiteReconciler) reconcileApps(ctx context.Context, s *lasuitev1alpha1.
 		desired := app.kind.newObject()
 		desired.SetName(app.name)
 		desired.SetNamespace(s.Namespace)
-		app.build(desired, s, r.appSpec(s, sp, app.name, settings))
+		app.build(desired, s, r.appSpec(s, sp, app.name, settings, scanning[app.name]))
 		if err := r.applyApp(ctx, s, desired); err != nil {
 			return 0, fmt.Errorf("apply %s %s: %w", app.kind.kind(), app.name, err)
 		}
@@ -163,8 +172,10 @@ func (r *SuiteReconciler) reconcileApps(ctx context.Context, s *lasuitev1alpha1.
 }
 
 // appSpec is the part of an app resource that the Suite owns (ADR-0017).
+//
+// scanning tells that the apps Secret of Docs or Drive points to the file scanner.
 func (r *SuiteReconciler) appSpec(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform, app string,
-	settings *lasuitev1alpha1.SuiteApp) lasuitev1alpha1.AppSpec {
+	settings *lasuitev1alpha1.SuiteApp, scanning bool) lasuitev1alpha1.AppSpec {
 	openshift := sp.Status.DetectedPlatform == lasuitev1alpha1.PlatformOpenShift
 	spec := lasuitev1alpha1.AppSpec{
 		AppSettings: lasuitev1alpha1.AppSettings{
@@ -174,11 +185,15 @@ func (r *SuiteReconciler) appSpec(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.
 			Components: settings.Components,
 		},
 		Version:     s.Spec.Version,
-		Connections: appConnections(s, app),
+		Connections: appConnections(s, app, scanning),
 		OpenShift:   &openshift,
 		SuiteValues: settings.Values,
 	}
-	if spec.Hostname == "" {
+	switch {
+	case app == release.AppFileScanner:
+		// The file scanner is reached inside the cluster only (ADR-0018).
+		spec.Hostname = ""
+	case spec.Hostname == "":
 		spec.Hostname = app + "." + s.Spec.Domain
 	}
 	if rel := sp.Spec.Releases; rel.Repository != "" || rel.PlainHTTP {
@@ -188,10 +203,16 @@ func (r *SuiteReconciler) appSpec(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.
 }
 
 // appConnections names the connection Secrets that the Suite writes for an app. Search
-// is given once the Suite has written it (SearchReady).
-func appConnections(s *lasuitev1alpha1.Suite, app string) lasuitev1alpha1.AppConnections {
+// is given once the Suite has written it (SearchReady), and the apps Secret of Docs and
+// Drive once it points to the file scanner (scanning).
+func appConnections(s *lasuitev1alpha1.Suite, app string, scanning bool) lasuitev1alpha1.AppConnections {
 	ref := func(connection string) *corev1.LocalObjectReference {
 		return &corev1.LocalObjectReference{Name: infra.SecretName(s.Name, app, connection)}
+	}
+	if app == release.AppFileScanner {
+		// Its queue in the durable Valkey, and its keys and hosts (ADR-0018).
+		return lasuitev1alpha1.AppConnections{DurableCache: ref(infra.ConnectionDurableCache),
+			Apps: ref(connectionApps)}
 	}
 	c := lasuitev1alpha1.AppConnections{
 		Database:      ref(infra.ConnectionDatabase),
@@ -215,6 +236,9 @@ func appConnections(s *lasuitev1alpha1.Suite, app string) lasuitev1alpha1.AppCon
 			c.OIDC = given
 		}
 	}
+	if scanning {
+		c.Apps = ref(connectionApps)
+	}
 	switch app {
 	case release.AppDocs:
 		c.CollaborationDatabase = ref(infra.ConnectionCollaborationDatabase)
@@ -230,7 +254,8 @@ func appConnections(s *lasuitev1alpha1.Suite, app string) lasuitev1alpha1.AppCon
 }
 
 // connectionApps is the connection to the other apps of the Suite: for Messages, the URL
-// of Drive.
+// of Drive; for Docs and Drive, the file scanner; for the file scanner, its keys and
+// hosts.
 const connectionApps = "apps"
 
 // writeAppsSecrets writes the apps Secret of Messages when the Suite also runs Drive, with

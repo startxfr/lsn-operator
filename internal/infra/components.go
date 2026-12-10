@@ -108,6 +108,10 @@ func override(base, s lasuitev1alpha1.Component) lasuitev1alpha1.Component {
 func Needed(apps lasuitev1alpha1.SuiteApps) []lasuitev1alpha1.ComponentKind {
 	data := enabled(apps.Docs) || enabled(apps.Drive) || (apps.Messages != nil && apps.Messages.Enabled)
 	if !data {
+		// The file scanner alone keeps its queue in Valkey.
+		if enabled(apps.FileScanner) {
+			return []lasuitev1alpha1.ComponentKind{lasuitev1alpha1.ComponentValkey}
+		}
 		return nil
 	}
 	kinds := []lasuitev1alpha1.ComponentKind{

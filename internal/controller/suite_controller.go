@@ -65,7 +65,7 @@ type SuiteReconciler struct {
 // +kubebuilder:rbac:groups=postgresql.cnpg.io,resources=clusters;databases,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=secrets;services,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=lasuite.startx.fr,resources=docs;drives;messages,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=lasuite.startx.fr,resources=docs;drives;messages;filescanners,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=ingresses,verbs=get;list;watch
 // +kubebuilder:rbac:groups=route.openshift.io,resources=routes,verbs=get;list;watch
@@ -222,6 +222,7 @@ func (r *SuiteReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&lasuitev1alpha1.Docs{}).
 		Owns(&lasuitev1alpha1.Drive{}).
 		Owns(&lasuitev1alpha1.Messages{}).
+		Owns(&lasuitev1alpha1.FileScanner{}).
 		Owns(&corev1.Secret{}).
 		Owns(&corev1.Service{}).
 		Owns(&appsv1.StatefulSet{}).

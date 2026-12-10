@@ -232,7 +232,11 @@ var _ = Describe("Suite infrastructure", func() {
 		// The Suite then waits for the apps it created (ADR-0017).
 		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionAppsReady,
 			metav1.ConditionFalse, lasuitev1alpha1.ReasonAppsNotReady)
-		markAppsAvailable(ctx, testNamespace)
+		markAppsAvailable(ctx)
+		run(r, key)
+		// Docs and Drive switch to the file scanner once it is Available, and roll
+		// (ADR-0018).
+		markAppsAvailable(ctx)
 		s = run(r, key)
 		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionAvailable,
 			metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled)

@@ -272,7 +272,7 @@ func (r *SuiteReconciler) externalPostgreSQL(ctx context.Context, s *lasuitev1al
 func (r *SuiteReconciler) reconcileValkey(ctx context.Context, s *lasuitev1alpha1.Suite,
 	sp *lasuitev1alpha1.SuitePlatform, c lasuitev1alpha1.Component, st *infraStatus) error {
 	apps := infra.CacheApps(s.Spec.Apps)
-	if len(apps) == 0 {
+	if !infra.ValkeyNeeded(s.Spec.Apps) {
 		return nil
 	}
 	// Every app with Celery keeps its task queues in the durable instance.
@@ -313,6 +313,15 @@ func (r *SuiteReconciler) reconcileValkey(ctx context.Context, s *lasuitev1alpha
 			if err := r.applyOwned(ctx, s, secret); err != nil {
 				return fmt.Errorf("apply Secret %s: %w", name, err)
 			}
+		}
+	}
+	// The queue of the file scanner, in the durable instance only (ADR-0018).
+	if enabledApp(s.Spec.Apps.FileScanner) != nil {
+		name := infra.SecretName(s.Name, release.AppFileScanner, infra.ConnectionDurableCache)
+		secret := infra.CacheSecret(s.Namespace, name, s.Name,
+			urls(infra.ValkeyDurable, infra.CacheDatabase(infra.ValkeyDurable, release.AppFileScanner)))
+		if err := r.applyOwned(ctx, s, secret); err != nil {
+			return fmt.Errorf("apply Secret %s: %w", name, err)
 		}
 	}
 	return nil

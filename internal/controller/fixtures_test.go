@@ -53,17 +53,19 @@ func newSuitePlatform(name string) *lasuitev1alpha1.SuitePlatform {
 // it and conflict with the Suites of the next specs (ADR-0017). They go after each spec.
 var _ = AfterEach(func() {
 	ctx := context.Background()
-	for _, obj := range []client.Object{&lasuitev1alpha1.Docs{}, &lasuitev1alpha1.Drive{}, &lasuitev1alpha1.Messages{}} {
+	for _, obj := range []client.Object{&lasuitev1alpha1.Docs{}, &lasuitev1alpha1.Drive{}, &lasuitev1alpha1.Messages{},
+		&lasuitev1alpha1.FileScanner{}} {
 		Expect(client.IgnoreNotFound(k8sClient.DeleteAllOf(ctx, obj, client.InNamespace(testNamespace)))).To(Succeed())
 	}
 })
 
-// markAppsAvailable reports every app resource of a namespace Available at its
+// markAppsAvailable reports every app resource of the test namespace Available at its
 // generation, as its controller would; envtest runs none.
-func markAppsAvailable(ctx context.Context, namespace string) {
+func markAppsAvailable(ctx context.Context) {
 	GinkgoHelper()
-	for _, list := range []client.ObjectList{&lasuitev1alpha1.DocsList{}, &lasuitev1alpha1.DriveList{}, &lasuitev1alpha1.MessagesList{}} {
-		Expect(k8sClient.List(ctx, list, client.InNamespace(namespace))).To(Succeed())
+	for _, list := range []client.ObjectList{&lasuitev1alpha1.DocsList{}, &lasuitev1alpha1.DriveList{},
+		&lasuitev1alpha1.MessagesList{}, &lasuitev1alpha1.FileScannerList{}} {
+		Expect(k8sClient.List(ctx, list, client.InNamespace(testNamespace))).To(Succeed())
 		items, err := meta.ExtractList(list)
 		Expect(err).NotTo(HaveOccurred())
 		for _, item := range items {

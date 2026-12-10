@@ -20,6 +20,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	conn "github.com/startxfr/lsn-operator/internal/apps/connection"
+	"github.com/startxfr/lsn-operator/internal/apps/filescanner"
 )
 
 // The composition of ADR-0017: the Suite creates its app resources with the fields it
@@ -102,8 +104,61 @@ var _ = Describe("Suite composition", func() {
 		Expect(d.Spec.Hostname).To(Equal("write.example.com"))
 		Expect(string(d.Spec.Values.Raw)).To(MatchJSON(`{"backend":{"replicas":1}}`))
 
+		By("creating the file scanner without a hostname, with its keys, and Docs and Drive still on Dummy")
+		scanner := &lasuitev1alpha1.FileScanner{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "filescanner"}, scanner)).To(Succeed())
+		Expect(metav1.IsControlledBy(scanner, s)).To(BeTrue())
+		Expect(scanner.Spec.Hostname).To(BeEmpty())
+		Expect(scanner.Spec.Connections).To(Equal(lasuitev1alpha1.AppConnections{
+			DurableCache: &corev1.LocalObjectReference{Name: "cmp-filescanner-durable-cache"},
+			Apps:         &corev1.LocalObjectReference{Name: "cmp-filescanner-apps"}}))
+		Expect(docs().Spec.Connections.Apps).To(BeNil())
+		readSecret := func(name string) map[string][]byte {
+			GinkgoHelper()
+			sec := &corev1.Secret{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: name}, sec)).To(Succeed())
+			return sec.Data
+		}
+		keys := readSecret("cmp-filescanner-keys")
+		Expect(keys).To(HaveKey(filescanner.KeysSigningKey))
+		Expect(keys).To(HaveKey(filescanner.KeysSigningKID))
+		Expect(keys).To(HaveKey(filescanner.AppKey("docs")))
+		Expect(keys).To(HaveKey(filescanner.AppKey("drive")))
+		scannerApps := readSecret("cmp-filescanner-apps")
+		Expect(scannerApps[filescanner.KeySigningKey]).To(Equal(keys[filescanner.KeysSigningKey]))
+		docsPub, err := filescanner.PublicKey(string(keys[filescanner.AppKey("docs")]))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(scannerApps[filescanner.KeyIssuerKeys])).To(HavePrefix("docs:" + docsPub + ",drive:"))
+		Expect(string(scannerApps[filescanner.KeySSRFAllowedHosts])).To(Equal(
+			"docs-backend." + testNamespace + ".svc,drive-backend." + testNamespace + ".svc"))
+		err = k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "cmp-docs-apps"}, &corev1.Secret{})
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "no apps Secret before the scanner is Available: %v", err)
+
+		By("switching Docs and Drive to the file scanner once it is Available")
+		markAppsAvailable(ctx)
+		_, err = r.reconcileApps(ctx, s, sp)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(appsReady().Status).To(Equal(metav1.ConditionFalse), "Docs and Drive roll")
+		Expect(docs().Spec.Connections.Apps).To(Equal(&corev1.LocalObjectReference{Name: "cmp-docs-apps"}))
+		docsApps := readSecret("cmp-docs-apps")
+		Expect(string(docsApps[conn.KeyFileScannerURL])).To(Equal("http://filescanner." + testNamespace + ".svc"))
+		Expect(string(docsApps[conn.KeyFileScannerIssuer])).To(Equal("docs"))
+		Expect(docsApps[conn.KeyFileScannerPrivateKey]).To(Equal(keys[filescanner.AppKey("docs")]))
+		Expect(string(docsApps[conn.KeyFileScannerWebhookURL])).To(Equal(conn.BackendURL("docs", testNamespace)))
+		Expect(readSecret("cmp-filescanner-keys")).To(Equal(keys), "the keys are never rotated")
+
+		By("keeping Docs on the scanner while the scanner rolls")
+		scanner = &lasuitev1alpha1.FileScanner{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "filescanner"}, scanner)).To(Succeed())
+		meta.SetStatusCondition(&scanner.Status.Conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionAvailable,
+			Status: metav1.ConditionFalse, Reason: lasuitev1alpha1.ReasonReconciled})
+		Expect(k8sClient.Status().Update(ctx, scanner)).To(Succeed())
+		_, err = r.reconcileApps(ctx, s, sp)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(docs().Spec.Connections.Apps).NotTo(BeNil())
+
 		By("becoming ready when every app is Available")
-		markAppsAvailable(ctx, testNamespace)
+		markAppsAvailable(ctx)
 		_, err = r.reconcileApps(ctx, s, sp)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(appsReady().Status).To(Equal(metav1.ConditionTrue))
@@ -116,11 +171,27 @@ var _ = Describe("Suite composition", func() {
 		Expect(err).NotTo(HaveOccurred())
 		err = k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "drive"}, &lasuitev1alpha1.Drive{})
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
-		Expect(s.Status.Apps).To(HaveLen(2))
+		Expect(s.Status.Apps).To(HaveLen(3))
 		err = k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "cmp-messages-apps"}, &corev1.Secret{})
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the apps Secret goes with Drive: %v", err)
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "messages"}, messages)).To(Succeed())
 		Expect(messages.Spec.Connections.Apps).To(BeNil())
+		err = k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "cmp-drive-apps"}, &corev1.Secret{})
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the scanner Secret of Drive goes with Drive: %v", err)
+		Expect(string(readSecret("cmp-filescanner-apps")[filescanner.KeyIssuerKeys])).To(Equal("docs:" + docsPub))
+
+		By("sending Docs back to Dummy when the scanner is disabled, and keeping the keys")
+		s.Spec.Apps.FileScanner.Enabled = false
+		_, err = r.reconcileApps(ctx, s, sp)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(docs().Spec.Connections.Apps).To(BeNil())
+		err = k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "filescanner"}, &lasuitev1alpha1.FileScanner{})
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
+		for _, name := range []string{"cmp-docs-apps", "cmp-filescanner-apps"} {
+			err = k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: name}, &corev1.Secret{})
+			Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%s: %v", name, err)
+		}
+		Expect(readSecret("cmp-filescanner-keys")[filescanner.AppKey("docs")]).To(Equal(keys[filescanner.AppKey("docs")]))
 	})
 
 	It("never adopts an app resource that it did not create", func() {

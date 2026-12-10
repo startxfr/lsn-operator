@@ -102,6 +102,7 @@ rules:
   resources:
   - docs
   - drives
+  - filescanners
   - messages
   - suiteplatforms
   - suites
@@ -137,16 +138,6 @@ rules:
   - get
   - patch
   - update
-- apiGroups:
-  - lasuite.startx.fr
-  resources:
-  - filescanners
-  verbs:
-  - get
-  - list
-  - patch
-  - update
-  - watch
 - apiGroups:
   - monitoring.coreos.com
   resources:

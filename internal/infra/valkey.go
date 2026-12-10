@@ -55,10 +55,12 @@ const (
 )
 
 // cacheDatabases gives each app its own database number in each Valkey instance. In the
-// durable instance, Docs keeps database 0, which its collaboration server already used.
+// durable instance, Docs keeps database 0, which its collaboration server already used,
+// and the file scanner keeps its queue in database 4 (ADR-0018).
 var (
 	cacheDatabases   = map[string]int{release.AppDocs: 1, release.AppDrive: 2, release.AppMessages: 3}
-	durableDatabases = map[string]int{release.AppDocs: 0, release.AppDrive: 2, release.AppMessages: 3}
+	durableDatabases = map[string]int{release.AppDocs: 0, release.AppDrive: 2, release.AppMessages: 3,
+		release.AppFileScanner: 4}
 )
 
 // ValkeyName is the StatefulSet, Service and Secret of a Valkey instance.
@@ -84,6 +86,12 @@ func CacheApps(apps lasuitev1alpha1.SuiteApps) []string {
 		out = append(out, release.AppMessages)
 	}
 	return out
+}
+
+// ValkeyNeeded tells whether a Suite runs Valkey: for the caches of its apps, or for the
+// queue of its file scanner, which only uses the durable instance.
+func ValkeyNeeded(apps lasuitev1alpha1.SuiteApps) bool {
+	return len(CacheApps(apps)) > 0 || enabled(apps.FileScanner)
 }
 
 // CacheDatabase is the database number of an app in a Valkey instance.
