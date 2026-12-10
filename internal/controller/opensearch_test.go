@@ -13,6 +13,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -145,6 +146,14 @@ var _ = Describe("OpenSearch", func() {
 		Expect(pools).To(HaveLen(1))
 		Expect(pools[0].(map[string]any)["nodeSelector"]).To(HaveKey("node-role.kubernetes.io/lasuite-os-shared"),
 			"the placement of the platform")
+		// ADR-0019: the cluster pods let in their namespace, and on the HTTP port the
+		// OpenSearch operator and the namespaces of the Messages Suites.
+		np := &networkingv1.NetworkPolicy{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: "os-shared-opensearch-ingress"}, np)).To(Succeed())
+		Expect(metav1.IsControlledBy(np, os)).To(BeFalse())
+		Expect(np.GetOwnerReferences()[0].Name).To(Equal("os-shared"))
+		Expect(np.Spec.PodSelector.MatchLabels).To(Equal(map[string]string{"opensearch.org/opensearch-cluster": cluster}))
+		Expect(np.Spec.Ingress[1].From[1].NamespaceSelector.MatchExpressions[0].Values).To(ContainElement(key.Namespace))
 		adminRef, _, _ := unstructured.NestedString(os.Object, "spec", "security", "config", "adminCredentialsSecret", "name")
 		admin := &corev1.Secret{}
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: adminRef}, admin)).To(Succeed())

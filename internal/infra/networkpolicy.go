@@ -42,6 +42,11 @@ const (
 	// cnpgStatusPort is the port of the instance manager of a CloudNativePG pod.
 	cnpgStatusPort = 8000
 	postgreSQLPort = 5432
+	// openSearchClusterLabel is set by the OpenSearch operator on the pods of a cluster,
+	// to the cluster name; it selects its StatefulSets.
+	openSearchClusterLabel = "opensearch.org/opensearch-cluster"
+	// openSearchOperatorName is the app.kubernetes.io/name of the OpenSearch operator pods.
+	openSearchOperatorName = "opensearch-operator"
 )
 
 // docsMediaProxyCallers are the Docs components that call the internal port of its media
@@ -133,6 +138,13 @@ func SuitePolicies(p SuitePolicyParams) []*networkingv1.NetworkPolicy {
 			PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{labelName: cnpgOperatorName}},
 		}},
 		Ports: policyPorts(intstr.FromInt32(postgreSQLPort), intstr.FromInt32(cnpgStatusPort)),
+	})
+	// A dedicated OpenSearch cluster runs in the Suite namespace: its operator manages it.
+	add("allow-opensearch-operator", metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
+		{Key: openSearchClusterLabel, Operator: metav1.LabelSelectorOpExists},
+	}}, networkingv1.NetworkPolicyIngressRule{
+		From:  []networkingv1.NetworkPolicyPeer{openSearchOperatorPeer()},
+		Ports: policyPorts(intstr.FromInt32(OpenSearchPort)),
 	})
 	if p.Docs != "" {
 		add("docs-media-proxy-internal", metav1.LabelSelector{MatchLabels: map[string]string{
@@ -234,3 +246,66 @@ func KeycloakPolicyPeers(p KeycloakPolicyParams) []networkingv1.NetworkPolicyPee
 	}
 	return peers
 }
+
+func openSearchOperatorPeer() networkingv1.NetworkPolicyPeer {
+	return networkingv1.NetworkPolicyPeer{
+		NamespaceSelector: &metav1.LabelSelector{},
+		PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{labelName: openSearchOperatorName}},
+	}
+}
+
+// OpenSearchPolicyParams are what the NetworkPolicy of a shared OpenSearch depends on.
+type OpenSearchPolicyParams struct {
+	Namespace string
+	Cluster   string
+	Labels    map[string]string
+	OpenShift bool
+	// MonitoringNamespaceLabels select the monitoring namespaces on Kubernetes.
+	MonitoringNamespaceLabels map[string]string
+	OperatorNamespace         string
+	// MessagesNamespaces are the namespaces of the Suites whose Messages uses the cluster.
+	MessagesNamespaces []string
+}
+
+// OpenSearchPolicy is the NetworkPolicy of the shared OpenSearch of a platform (ADR-0019),
+// on the pods of its cluster: everything from its own namespace (the nodes, the security
+// configuration Job), the HTTP port from the operator, the Messages Suites and the
+// OpenSearch operator, and monitoring.
+func OpenSearchPolicy(p OpenSearchPolicyParams) *networkingv1.NetworkPolicy {
+	all := metav1.LabelSelector{}
+	rules := []networkingv1.NetworkPolicyIngressRule{{From: []networkingv1.NetworkPolicyPeer{{PodSelector: &all}}}}
+	http := []networkingv1.NetworkPolicyPeer{openSearchOperatorPeer()}
+	names := map[string]bool{}
+	if p.OperatorNamespace != "" {
+		names[p.OperatorNamespace] = true
+	}
+	for _, ns := range p.MessagesNamespaces {
+		names[ns] = true
+	}
+	if len(names) > 0 {
+		sorted := make([]string, 0, len(names))
+		for ns := range names {
+			sorted = append(sorted, ns)
+		}
+		sort.Strings(sorted)
+		http = append(http, namespaceByName(sorted...))
+	}
+	rules = append(rules, networkingv1.NetworkPolicyIngressRule{From: http,
+		Ports: policyPorts(intstr.FromInt32(OpenSearchPort))})
+	if monitoring := monitoringPeers(SuitePolicyParams{OpenShift: p.OpenShift,
+		MonitoringNamespaceLabels: p.MonitoringNamespaceLabels}); len(monitoring) > 0 {
+		rules = append(rules, networkingv1.NetworkPolicyIngressRule{From: monitoring})
+	}
+	return &networkingv1.NetworkPolicy{
+		TypeMeta:   metaType("networking.k8s.io/v1", "NetworkPolicy"),
+		ObjectMeta: objectMeta(p.Namespace, OpenSearchPolicyName(p.Cluster), p.Labels),
+		Spec: networkingv1.NetworkPolicySpec{
+			PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{openSearchClusterLabel: p.Cluster}},
+			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
+			Ingress:     rules,
+		},
+	}
+}
+
+// OpenSearchPolicyName is the NetworkPolicy of an OpenSearch cluster.
+func OpenSearchPolicyName(cluster string) string { return ShortName(cluster, "ingress", 63) }

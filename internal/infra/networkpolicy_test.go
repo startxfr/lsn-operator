@@ -48,7 +48,7 @@ func TestSuitePoliciesOpenShift(t *testing.T) {
 	want := []string{
 		"acme-deny-ingress", "acme-allow-same-namespace", "acme-router-docs-frontend",
 		"acme-router-docs-media-proxy", "acme-allow-monitoring", "acme-allow-operator",
-		"acme-allow-cloudnative-pg", "acme-docs-media-proxy-internal",
+		"acme-allow-cloudnative-pg", "acme-allow-opensearch-operator", "acme-docs-media-proxy-internal",
 	}
 	if got := policyNames(policies); !reflect.DeepEqual(got, want) {
 		t.Fatalf("policies = %v, want %v", got, want)
@@ -142,5 +142,37 @@ func TestKeycloakPolicyPeers(t *testing.T) {
 	expr := peers[3].NamespaceSelector.MatchExpressions[0]
 	if want := []string{"lsn-operator-system", "tenant-a", "tenant-b"}; !reflect.DeepEqual(expr.Values, want) {
 		t.Errorf("named namespaces = %v, want %v (sorted, once each)", expr.Values, want)
+	}
+}
+
+func TestOpenSearchPolicy(t *testing.T) {
+	np := OpenSearchPolicy(OpenSearchPolicyParams{
+		Namespace: "lasuite-dev", Cluster: "dev-opensearch", OpenShift: true,
+		Labels:             map[string]string{"lasuite.startx.fr/platform": "dev"},
+		OperatorNamespace:  "lsn-operator-system",
+		MessagesNamespaces: []string{"tenant-b", "tenant-a"},
+	})
+	if np.Name != "dev-opensearch-ingress" || np.Namespace != "lasuite-dev" {
+		t.Errorf("name = %s/%s", np.Namespace, np.Name)
+	}
+	if got := np.Spec.PodSelector.MatchLabels; !reflect.DeepEqual(got, map[string]string{"opensearch.org/opensearch-cluster": "dev-opensearch"}) {
+		t.Errorf("pod selector = %v", got)
+	}
+	rules := np.Spec.Ingress
+	if len(rules) != 3 {
+		t.Fatalf("rules = %+v, want the namespace, the HTTP port and monitoring", rules)
+	}
+	if len(rules[0].Ports) != 0 || rules[0].From[0].PodSelector == nil || rules[0].From[0].NamespaceSelector != nil {
+		t.Errorf("first rule lets the whole namespace in on every port: %+v", rules[0])
+	}
+	if rules[1].Ports[0].Port.IntValue() != 9200 {
+		t.Errorf("second rule is the HTTP port: %+v", rules[1].Ports)
+	}
+	if got := rules[1].From[0].PodSelector.MatchLabels["app.kubernetes.io/name"]; got != "opensearch-operator" {
+		t.Errorf("the OpenSearch operator peer: %+v", rules[1].From[0])
+	}
+	if got := rules[1].From[1].NamespaceSelector.MatchExpressions[0].Values; !reflect.DeepEqual(got,
+		[]string{"lsn-operator-system", "tenant-a", "tenant-b"}) {
+		t.Errorf("named namespaces = %v", got)
 	}
 }

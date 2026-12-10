@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -127,13 +128,17 @@ func (r *SuitePlatformReconciler) reconcileSharedOpenSearch(ctx context.Context,
 		return "", 0, err
 	}
 	needed := false
+	var messages []string
 	for i := range suites.Items {
 		s := &suites.Items[i]
 		if s.Spec.PlatformRef.Name != sp.Name || !s.DeletionTimestamp.IsZero() || !messagesEnabled(s) {
 			continue
 		}
 		c := infra.Effective(sp.Spec.Components, s.Spec.Components)[lasuitev1alpha1.ComponentOpenSearch]
-		needed = needed || (c.Managed && !c.Dedicated)
+		if c.Managed && !c.Dedicated {
+			needed = true
+			messages = append(messages, s.Namespace)
+		}
 	}
 	if !needed || r.Providers == nil {
 		return "", 0, nil
@@ -159,7 +164,30 @@ func (r *SuitePlatformReconciler) reconcileSharedOpenSearch(ctx context.Context,
 	if msg != "" {
 		return msg, keycloakPoll, err
 	}
-	return "", 0, err
+	if err != nil {
+		return "", 0, err
+	}
+	return "", 0, r.openSearchPolicy(ctx, sp, spec, messages)
+}
+
+// openSearchPolicy applies the NetworkPolicy of the shared OpenSearch (ADR-0019), or
+// deletes it when the platform turns its NetworkPolicies off.
+func (r *SuitePlatformReconciler) openSearchPolicy(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform,
+	spec infra.OpenSearchSpec, messages []string) error {
+	settings := sp.Spec.Network.Policies
+	np := infra.OpenSearchPolicy(infra.OpenSearchPolicyParams{
+		Namespace: spec.Namespace, Cluster: spec.Name, Labels: spec.Labels, OpenShift: spec.OpenShift,
+		MonitoringNamespaceLabels: settings.MonitoringNamespaceLabels,
+		OperatorNamespace:         os.Getenv(EnvOperatorNamespace),
+		MessagesNamespaces:        messages,
+	})
+	if !settings.PoliciesEnabled() {
+		return client.IgnoreNotFound(r.Delete(ctx, np))
+	}
+	if err := applyControlled(ctx, r.Client, r.Scheme, sp, np); err != nil {
+		return fmt.Errorf("apply NetworkPolicy %s/%s: %w", np.Namespace, np.Name, err)
+	}
+	return nil
 }
 
 // reader reads without cache when the reconciler has an APIReader.
