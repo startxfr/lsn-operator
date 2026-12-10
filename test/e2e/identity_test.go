@@ -547,9 +547,10 @@ spec:
 		}
 
 		By("refusing the media proxy internal port to the Docs backend itself")
-		out, _ := kubectl(ns("exec", "deployment/docs-backend", "--", "python", "-c",
+		// The namespace goes before "--": ns() appends it, which would hand it to python.
+		out, _ := kubectl("-n", identityNamespace, "exec", "deployment/docs-backend", "--", "python", "-c",
 			"import socket\ntry:\n socket.create_connection(('docs-media-proxy', 8081), 3)\n print('open')\n"+
-				"except OSError as e:\n print('closed', e)")...)
+				"except OSError as e:\n print('closed', e)")
 		Expect(out).To(HavePrefix("closed"), out)
 	})
 
