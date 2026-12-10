@@ -2,7 +2,7 @@
 
 - Status: draft
 - Owner: Christophe Larue
-- Created: 2026-12-07 · Updated: 2026-12-09
+- Created: 2026-12-07 · Updated: 2026-12-10
 - Target: `v0.7` (2027-01-29): Docs, Drive, Messages, `Suite` composition; `v0.8` (2027-02-12): FileScanner, Messages inbound, NetworkPolicies (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
 - Related: [ADR-0004](../adr/ADR-0004-api-platform-suite-and-app-resources.md),
   [ADR-0008](../adr/ADR-0008-platforms-and-exposure.md),
@@ -30,6 +30,41 @@ level I.
 
 ## Tasks
 
+`v0.7` plan (approved by lsn-main on 2026-12-10; each step a reviewed series of commits
+with CI green):
+
+- [x] S0: [ADR-0017](../adr/ADR-0017-suite-composition.md) (Suite composition: owned
+      fields, two values fields and their precedence, effective values, no adoption,
+      disabled apps, `AppsReady`) and this breakdown.
+- [ ] S1: a generic app reconciler from the `Docs` controller (release, render, apply,
+      inventory, prune, connection hash and roll, events), `Docs` its first user, with no
+      change of behaviour: the Docs goldens stay as they are.
+- [ ] S2: `internal/apps/drive` and `internal/apps/messages`: `Values` and `Defaults` from
+      the charts of `2027.1.0-alpha.4` (the `keycloak` preset, database sessions, silent
+      login), the Celery broker on the durable Valkey (below), the Messages search Secret
+      and `OPENSEARCH_INDEX_PREFIX`, Drive's `AWS_S3_UPLOAD_ACL` (below); golden renders
+      for Kubernetes and OpenShift.
+- [ ] S3: the `Drive` and `Messages` controllers on the generic reconciler; the `pymta`
+      rollout annotation of Messages (below).
+- [ ] S4: the composition of ADR-0017: the API (`spec.suiteValues`, `status.valuesSecret`,
+      `AppsReady`, `AppConflict`), the `Suite` creating its app resources with field
+      manager `suite`, the effective values Secret and the `ValuesOverridden` event,
+      `Suite.status.apps[]`, and the cross-app wiring (below).
+- [ ] S5: identity follow-ups of [WP-0004](WP-0004-identity.md): the client settings
+      compared in the 3-minute recheck, and the C5 record of `oidc_sid` (null or set).
+- [ ] S6: e2e on kind for a `Suite` with Docs, Drive and Messages: single sign-on and
+      global logout across the three apps, a Drive upload, a Messages sign-in. First, the
+      E2E CI split (approved by lsn-main on 2026-12-10): one job per `Ordered` container
+      (a matrix), and the images pulled before the tests.
+- [ ] S7: the `v0.7` gate: a suite release only if values must change; `v0.7.0-rc.1`; on
+      the SNO lab, the `dev` `Suite`s `docs`, `drive` and `messages` recreated under the
+      operator, not migrated, the hand-installed Drive and Messages removed (lab data loss
+      accepted, user decision of 2026-12-10; a namespace deletion or `helm uninstall` that
+      the guardrails refuse goes through the user), then `allinone` and `demo` under the
+      operator too.
+
+Items:
+
 - [ ] `v0.7`: map `Suite.spec.apps.*` and connection Secrets to each chart's values (Docs, Drive, Messages, file-scanner).
 - [ ] `v0.7`: Celery broker on the durable Valkey (ADR-0015 amendment): Drive's
       `DJANGO_CELERY_BROKER_URL` from `durableCache`; for Messages,
@@ -48,8 +83,8 @@ level I.
       presigned PUTs. An app setting, not an S3 component setting. Reported by lsn-assist on
       2026-12-08, to confirm at the first Drive upload test on the SNO.
 - [ ] Exposure: Routes on OpenShift (verify `spec.tls.externalCertificate` on 4.22), Ingress on kind.
-- [ ] Chart engine follow-ups, moved from [WP-0002](WP-0002-chart-engine-and-suite-releases.md)
-      on 2026-12-09:
+- [ ] `v0.9` (user decision of 2026-12-10): chart engine follow-ups, moved from
+      [WP-0002](WP-0002-chart-engine-and-suite-releases.md) on 2026-12-09:
   - [ ] apply `spec.chart` overrides (today reported as `Supported=False`, reason
         `ChartOverride`, and the release chart is used);
   - [ ] HTTP chart repositories, for a `spec.chart` override (the release schema accepts
@@ -57,7 +92,7 @@ level I.
   - [ ] watches on Routes and Prometheus monitors, so that their drift is corrected at
         once (today the 10-minute resync corrects it);
   - [ ] merge the extra volumes of `spec.values` with the ones the operator sets (the
-        database CA, ADR-0015 amendment): today, when a database has a CA, user
+        database CA, ADR-0015 amendment; in `v0.7` only if Drive or Messages need it): today, when a database has a CA, user
         `backend.extraVolumes` and `yhub.extraVolumes` are dropped and reported as
         `ValuesConflict` (accepted for `v0.4`, lsn-main 2026-12-09). The CA stays in the
         ConfigMap `<app>-database-ca` even once the charts accept secret volumes in their
