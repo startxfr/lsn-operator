@@ -1,9 +1,9 @@
 # WP-0004: Identity: Keycloak instance, realms and clients
 
-- Status: in progress
+- Status: done (2026-12-10, `v0.7.0`; the open tasks moved to other WPs)
 - Owner: Christophe Larue
-- Created: 2026-12-07 · Updated: 2026-12-09
-- Target: `v0.3` (2026-12-23) for the API of ADR-0014; `v0.5` (2027-01-08 at the latest), private mode; `v0.6` for single sign-on and global logout (lsn-startx-context WP-0013), delivered on 2026-12-10 in `v0.6.0`; `v0.7` for the client settings in the periodic recheck, delivered on 2026-12-10 in `v0.7.0`; `v0.10` (2027-02-05) for the S3 backup of the Keycloak database; `v0.11` (2027-02-19) for ProConnect, first planned for `v0.6` and then `v0.8`; `v0.12` (2027-03-05) for the hardening before `v1.0` (lsn-startx-context [ADR-0023](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0023-release-cadence-from-v0-7.md), [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
+- Created: 2026-12-07 · Updated: 2026-12-10
+- Target: `v0.3` (2026-12-23) for the API of ADR-0014; `v0.5` (2027-01-08 at the latest), private mode; `v0.6` for single sign-on and global logout (lsn-startx-context WP-0013), delivered on 2026-12-10 in `v0.6.0`; `v0.7` for the client settings in the periodic recheck, delivered on 2026-12-10 in `v0.7.0`; moved on 2026-12-10: the S3 backup of the Keycloak database to [WP-0007](WP-0007-suite-upgrades.md) (`v0.10`), ProConnect to [WP-0008](WP-0008-proconnect.md) (`v0.11`), the hardening before `v1.0` to [WP-0010](WP-0010-hardening-before-v1.md) (`v0.12`) (lsn-startx-context [ADR-0023](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0023-release-cadence-from-v0-7.md), [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
 - Related: [ADR-0007](../adr/ADR-0007-identity-keycloak-admin-api.md),
   [ADR-0014](../adr/ADR-0014-keycloak-database-modes-and-external-levels.md),
   [user guide: identity](../user-guide/identity.md),
@@ -25,7 +25,7 @@ of it is reconciled continuously through the Admin API.
   - the `lsn-operator` admin client bootstrap;
   - Admin API client;
   - realm, clients, `serviceaccount-messages`, mappers;
-  - ProConnect identity provider and first-login flow;
+  - ProConnect identity provider and first-login flow (moved to [WP-0008](WP-0008-proconnect.md));
   - ownership tagging;
   - other OIDC providers (client Secrets supplied);
   - `IdentityReady` condition.
@@ -66,8 +66,9 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
       retry on 401; the `caSecretRef` CA; errors matching `ErrUnauthorized`,
       `ErrForbidden`, `ErrNotFound` and `ErrConflict`), the calls of T8, and an in-memory
       `Fake` for the reconcilers' tests. T9 and T10 add their calls.
-- [ ] T6: Managed Keycloak: `Keycloak` resource, hostname, `instances`, placement, `caSecretRef`
-      trust for an external database.
+- [x] T6: Managed Keycloak: `Keycloak` resource, hostname, `instances`, placement, `caSecretRef`
+      trust for an external database. Its two open sub-tasks moved to
+      [WP-0010](WP-0010-hardening-before-v1.md) on 2026-12-10.
   - [x] The provider check: RHBK is installed per namespace (below), so before it
     creates a `Keycloak` in a platform namespace, the controller checks that the Keycloak
     API is served and, on OLM, that a Keycloak operator watches that namespace: a
@@ -99,9 +100,6 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
     `IdentityReady` follows the `Ready` condition of the resource (`ComponentNotReady`
     with its message, or with `HasErrors`), polled every 30 s while it is not ready: the
     operator does not watch the resource, whose API may not be served when it starts.
-  - [ ] Delete the `Keycloak` resource and its Route or Ingress when the platform moves to
-    an external Keycloak (today they stay until the `SuitePlatform` is deleted). Not done
-    in `v0.6`; target `v0.12`, with the hardening before `v1.0` (ADR-0023).
   - [x] `caSecretRef` trust for an external database: done with T11 (the `ca.crt` of `caSecretRef` is copied without its key into the trust Secret; checked in the code and its tests, 2026-12-09).
   - [x] TLS of the Kubernetes Ingress: the `Keycloak` resource announces
     `https://<hostname>` but the Ingress has no TLS block, so on plain Kubernetes
@@ -113,11 +111,10 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
     for the host, with the Secret `<platform>-keycloak-tls`, and the annotation
     `cert-manager.io/cluster-issuer` or `cert-manager.io/issuer`; the platform checks
     cert-manager and the issuer (exists, `Ready`), in `ProviderAvailable`.
-  - [ ] `v0.12` (the hardening before `v1.0`): a `resources` field on the managed Keycloak, as the components
-    have, instead of the lab values (300m and 768Mi requested, 1536Mi limit) written in
-    the `Keycloak` resource.
-- [ ] T7: Database, managed mode: CNPG `Cluster` in the platform namespace, `instances`,
-      `storage`, S3 `backup` (with the CloudNativePG Barman Cloud plugin, in `v0.10`).
+- [x] T7: Database, managed mode: CNPG `Cluster` in the platform namespace, `instances`,
+      `storage`, S3 `backup` (with the CloudNativePG Barman Cloud plugin, in `v0.10`). The
+      S3 backup moved to [WP-0007](WP-0007-suite-upgrades.md) and the CA rotation to
+      [WP-0010](WP-0010-hardening-before-v1.md) on 2026-12-10.
   - [x] Without the backup: the CloudNativePG cluster `<platform>-keycloak-db` in the
     platform namespace, owned by the `SuitePlatform` (`initdb` of the database `keycloak`
     owned by the role `keycloak`, whose password CloudNativePG writes in
@@ -132,24 +129,6 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
     only the `ca.crt` of the cluster CA Secret, never its `ca.key`, since the Keycloak
     operator mounts the whole Secret. The other database modes answer
     `DatabaseUnavailable` until T11.
-  - [ ] The S3 backup, in `v0.10` (2027-02-05, ADR-0023; before that `v0.8`) with the other CloudNativePG backups of
-    [WP-0007](WP-0007-suite-upgrades.md) (user decision, 2026-12-09; first planned for
-    `v0.5.1`). lsn-assist found that the in-tree `barmanObjectStore` is deprecated (removed
-    in CloudNativePG 1.32) and fails with the standard PostgreSQL image, which has no
-    barman tools, and that the Barman Cloud plugin (`v0.16.0`) is not in OLM, must run in
-    the namespace of the CloudNativePG operator and needs cert-manager. So:
-    - the backup uses the plugin, never `barmanObjectStore`;
-    - the plugin is a cluster prerequisite that the operator checks (`ProviderMissing`)
-      and never installs;
-    - needs T4 (lsn-assist): the backup bucket and its credentials on the SNO.
-    Until then, the `backup` field is accepted and not acted on.
-  - [ ] `v0.12` (the hardening before `v1.0`): follow a rotation of the database CA. CloudNativePG renews the CA of
-    `<cluster>-ca`, but the trust Secret is only refreshed on a later reconcile and
-    Keycloak reads its truststore at start only. Watch or re-read `<cluster>-ca`,
-    update the trust Secret, and roll Keycloak when `ca.crt` changes: a hash of it in a
-    pod-template annotation through the resource's pod template, if the Keycloak
-    resource supports it, or the deletion of its pod (review of df81157, lsn-main
-    2026-12-09). WP-0003 has the same gap for the Docs `<docs>-database-ca` ConfigMap.
 - [x] T8: Bootstrap the `lsn-operator` client from the initial admin Secret through the Admin
       API (RHBK writes `keycloak-initial-admin` itself; a `KeycloakRealmImport` cannot
       import into `master`, checked on the SNO on 2026-12-08): service account,
@@ -166,21 +145,6 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
       client; the initial admin is used again only when Keycloak refuses it, or for a new
       `Keycloak`. A client `lsn-operator` that the operator did not create is left alone and
       reported. `IdentityReady=True` once the client works.
-  - [ ] `v0.12` (the hardening before `v1.0`): TLS between the operator and Keycloak. The bootstrap sends the
-    initial admin password, and later the client secret, over HTTP to the Keycloak
-    Service on port 8080. Plan a certificate on the Service (the OpenShift
-    service-serving certificate, with the service CA as the operator's trust; a
-    certificate from the platform issuer on Kubernetes). Until then the NetworkPolicies of
-    `v0.8` must restrict who reaches port 8080 (review of 940ebf8, lsn-main 2026-12-09).
-  - [ ] `v0.12` (the hardening before `v1.0`): restrict the admin console. The Route or Ingress exposes `/admin`
-    and the master realm publicly: a separate admin hostname (the Keycloak
-    `hostname-admin` option), or path rules. Known limitation in the identity guide.
-  - [ ] `v0.12` (the hardening before `v1.0`), with an ADR: the lifecycle of the temporary initial admin that the
-    Keycloak operator writes (Keycloak 26 shows it as temporary in the console). It is kept,
-    since a new bootstrap and the rotation of the client secret need it; the options are
-    to replace it with a permanent break-glass admin kept in a Secret, or to keep it as
-    it is. The client secret is rotated by deleting its Secret; no periodic rotation in
-    `v0.5`.
 - [x] T9: Realm reconciler, from lsn-startx-context
       `environments/openshift/identity-test/realm/realm-template.yaml.tpl`: realms created
       only through the Admin API by `lsn-operator` (others answer 403; adoption not
@@ -579,16 +543,18 @@ OpenSearch and the prerequisite checks of WP-0003 with the Ingress TLS of T6, th
       settings; the envtest spec sets the logout of a client back at the next pass,
       without a change of the Suite.
 
-Moved to `v0.11` (2027-02-19) with ProConnect (user decisions: 2026-12-09, first to `v0.6` and then to `v0.8`; 2026-12-10, ADR-0023, to `v0.11`; `v0.5` ships in private mode):
+Moved to other WPs on 2026-12-10 (pointers kept here):
 
-- [ ] ProConnect IdP, from lsn-startx-context
-      `environments/openshift/identity-test/proconnect/70-idp-job.yaml`: endpoints and JWKS
-      from the discovery document of `integration`, `internet` or `rie`; RS256;
-      `forwardParameters: claims`; first-login mappers (`usual_name`, `siret`); immutable
-      client ID; the redirect and post-logout URIs to register given in the status.
-- [ ] ProConnect nonce: test the 22-character Keycloak nonce on the ProConnect
-      integration platform (minimum 32 documented); fall back to `disableNonce: true` only
-      if ProConnect accepts it.
+- The S3 backup of the managed Keycloak database (T7), with the Barman Cloud plugin as a
+  cluster prerequisite and the backup bucket of the SNO (T4):
+  [WP-0007](WP-0007-suite-upgrades.md), `v0.10`.
+- The ProConnect identity provider and its nonce test:
+  [WP-0008](WP-0008-proconnect.md), `v0.11`.
+- The hardening before `v1.0`, in [WP-0010](WP-0010-hardening-before-v1.md), `v0.12`:
+  the deletion of the `Keycloak` resource when the platform moves to an external Keycloak
+  and a `resources` field (T6), the rotation of the database CA (T7), TLS between the
+  operator and Keycloak, the admin console, and the lifecycle of the initial admin with
+  an ADR (T8).
 
 ## Lab facts
 

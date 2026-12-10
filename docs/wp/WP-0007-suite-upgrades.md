@@ -2,7 +2,7 @@
 
 - Status: draft
 - Owner: Christophe Larue
-- Created: 2026-12-09 · Updated: 2026-12-09
+- Created: 2026-12-09 · Updated: 2026-12-10
 - Target: `v0.10` (2027-02-05): upgrade gate (enforcement of `upgradeFrom` and `minOperatorVersion`), CloudNativePG and Keycloak backups with the Barman Cloud plugin, pre-upgrade backup, ordered upgrade; first planned for `v0.8`, moved by lsn-startx-context [ADR-0023](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0023-release-cadence-from-v0-7.md) (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
 - Related: [ADR-0006](../adr/ADR-0006-charts-suite-releases-render-and-apply.md) (Upgrade),
   [WP-0002](WP-0002-chart-engine-and-suite-releases.md) (chart engine, done in `v0.3.0`;
@@ -38,6 +38,12 @@ backup of its databases, one app at a time; a downgrade is refused.
       and needs cert-manager, so the operator checks it (`ProviderMissing`) and never
       installs it. The S3 backup of the managed Keycloak database
       ([WP-0004](WP-0004-identity.md) T7) comes with it (user decision, 2026-12-09).
+  - The Keycloak database backup, moved from WP-0004 on 2026-12-10: first planned for
+    `v0.5.1`, then `v0.8`, then `v0.10` (ADR-0023). lsn-assist found that the Barman Cloud
+    plugin (`v0.16.0`) is not in OLM, must run in the namespace of the CloudNativePG
+    operator and needs cert-manager. It needs WP-0004 T4 (lsn-assist): the backup bucket
+    and its credentials on the SNO. Until then, the `backup` field of
+    `SuitePlatform.spec.identity.keycloak.database.managed` is accepted and not acted on.
 - [ ] Upgrade the apps one at a time in dependency order (ADR-0006): FileScanner, Drive,
       Docs, Messages; each one `Available` before the next.
 - [ ] e2e: upgrade a `Suite` between two test releases on kind, and refuse a downgrade.

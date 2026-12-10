@@ -1,0 +1,81 @@
+# WP-0010: Hardening before v1.0
+
+- Status: draft
+- Owner: Christophe Larue
+- Created: 2026-12-10 · Updated: 2026-12-10
+- Target: `v0.12` (2027-03-05), the hardening before `v1.0.0-rc.1` (2027-03-19) of
+  lsn-startx-context [ADR-0023](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0023-release-cadence-from-v0-7.md)
+  (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md),
+  the release roadmap, not this WP)
+- Related: [WP-0003](WP-0003-infrastructure-components.md) and
+  [WP-0004](WP-0004-identity.md) (done in `v0.6.0` and `v0.7.0`; these tasks come from
+  them), [ADR-0007](../adr/ADR-0007-identity-keycloak-admin-api.md),
+  [ADR-0014](../adr/ADR-0014-keycloak-database-modes-and-external-levels.md),
+  [ADR-0015](../adr/ADR-0015-infrastructure-implementation-v0-4.md),
+  [user guide: identity](../user-guide/identity.md)
+
+## Objective
+
+The infrastructure and the managed Keycloak keep working through a CA rotation, carry
+no secret in clear over the network, expose no admin console publicly, and leave nothing
+behind when a platform changes its identity mode.
+
+## Scope
+
+- In: the CA rotations of the CloudNativePG clusters (the `Suite` databases and the
+  managed Keycloak database), the managed Keycloak (its lifecycle, resources, TLS from the
+  operator, admin console, initial admin).
+- Out: the chart-engine follow-ups of `v0.12` (WP-0005), the managed object storage
+  (WP-0009), the OLM and community items of `v1.0.0-rc.1` (WP-0006).
+
+## Tasks
+
+Moved from WP-0003 and WP-0004 on 2026-12-10:
+
+- [ ] Follow a rotation of the CloudNativePG CA, for the `Suite` databases (from
+      WP-0003) and the managed Keycloak database (from WP-0004 T7):
+  - `Suite` databases: the operator copies the `ca.crt` of `<suite>-postgresql-ca` into
+    the database connection Secrets and the Docs ConfigMap `<docs>-database-ca`, but only
+    on a later reconcile. Since the app pods roll on a change of their connection Secrets
+    (connections hash), what remains is to refresh the copies when the CA Secret changes.
+    Re-read the CA Secret on its changes, update the copies, and roll the app when
+    `ca.crt` changes (a hash in a pod-template annotation).
+  - Keycloak database: CloudNativePG renews the CA of `<cluster>-ca`, but the trust Secret
+    is only refreshed on a later reconcile and Keycloak reads its truststore at start
+    only. Watch or re-read `<cluster>-ca`, update the trust Secret, and roll Keycloak when
+    `ca.crt` changes: a hash of it in a pod-template annotation through the resource's pod
+    template, if the Keycloak resource supports it, or the deletion of its pod.
+  - Review of df81157, lsn-main 2026-12-09.
+- [ ] Delete the `Keycloak` resource and its Route or Ingress when the platform moves to
+      an external Keycloak (today they stay until the `SuitePlatform` is deleted; from
+      WP-0004 T6).
+- [ ] A `resources` field on the managed Keycloak, as the components have, instead of the
+      lab values (300m and 768Mi requested, 1536Mi limit) written in the `Keycloak`
+      resource (from WP-0004 T6).
+- [ ] TLS between the operator and Keycloak. The bootstrap sends the initial admin
+      password, and later the client secret, over HTTP to the Keycloak Service on port
+      8080. Plan a certificate on the Service (the OpenShift service-serving certificate,
+      with the service CA as the operator's trust; a certificate from the platform issuer
+      on Kubernetes). Until then the NetworkPolicies of `v0.8` (WP-0005) must restrict who
+      reaches port 8080 (review of 940ebf8, lsn-main 2026-12-09; from WP-0004 T8).
+- [ ] Restrict the admin console. The Route or Ingress exposes `/admin` and the master
+      realm publicly: a separate admin hostname (the Keycloak `hostname-admin` option), or
+      path rules. Known limitation in the identity guide (from WP-0004 T8).
+- [ ] With an ADR (user decision of 2026-12-10: written at `v0.12`): the lifecycle of the
+      temporary initial admin that the Keycloak operator writes (Keycloak 26 shows it as
+      temporary in the console). It is kept, since a new bootstrap and the rotation of the
+      client secret need it; the options are to replace it with a permanent break-glass
+      admin kept in a Secret, or to keep it as it is. The client secret is rotated by
+      deleting its Secret; no periodic rotation (from WP-0004 T8).
+
+## Done criteria
+
+- On kind, a CA rotation of a `Suite` database and of the managed Keycloak database is
+  followed by the apps and by Keycloak without a manual step.
+- The operator reaches Keycloak over TLS only, and the admin console is not on the public
+  host.
+- A platform moved to an external Keycloak keeps no managed `Keycloak` resource.
+
+## Upstream contribution
+
+None.

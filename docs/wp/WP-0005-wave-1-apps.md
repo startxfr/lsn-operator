@@ -160,6 +160,10 @@ Items:
         ConfigMap `<app>-database-ca` even once the charts accept secret volumes in their
         Jobs: it is public, and no secret material goes into a volume.
 - [ ] `v0.9`: Messages: LoadBalancer Service from the platform settings, `externalTrafficPolicy: Local`, relay Secret, `config.technicalDomain`.
+- [ ] `v0.9` (moved from [WP-0003](WP-0003-infrastructure-components.md) on 2026-12-10):
+      the LoadBalancer check, with the LoadBalancer Service of Messages, the only one that
+      needs it, by the address that the Service gets, which is the only reliable signal
+      (no API tells that a cluster has a LoadBalancer implementation).
 - [ ] `v0.8`: decide and implement NetworkPolicies for `Suite` namespaces (ADR if needed).
       Inputs so far (relayed by lsn-main, 2026-12-09):
   - Docs: port 8081 (`internal`) of `<fullname>-media-proxy` only from the yhub and

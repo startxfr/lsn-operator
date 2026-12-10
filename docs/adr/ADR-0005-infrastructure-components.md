@@ -97,4 +97,6 @@ Chosen option 1.
 - Bad: shared OpenSearch depends on a Messages change (index prefix) that has to be made
   in the fork and proposed upstream (lsn-startx-context [WP-0009](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0009-messages-configurable-search-index.md)).
 - Bad: STARTX supports the built-in Valkey (there is no Red Hat Redis operator).
-- Follow-up: [WP-0003](../wp/WP-0003-infrastructure-components.md).
+- Follow-up: [WP-0003](../wp/WP-0003-infrastructure-components.md) (done in `v0.6.0`), then
+  [WP-0009](../wp/WP-0009-managed-object-storage.md) for the managed S3 (ObjectBucketClaim)
+  and [WP-0010](../wp/WP-0010-hardening-before-v1.md) for the CA rotation.

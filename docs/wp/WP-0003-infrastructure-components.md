@@ -1,9 +1,9 @@
 # WP-0003: Infrastructure components
 
-- Status: in progress
+- Status: done (2026-12-10, `v0.6.0`; the open tasks moved to other WPs)
 - Owner: Christophe Larue
 - Created: 2026-12-07 · Updated: 2026-12-10
-- Target: `v0.4` (2026-12-30): CNPG, Valkey, external S3 ([ADR-0015](../adr/ADR-0015-infrastructure-implementation-v0-4.md)), delivered on 2026-12-09 in [`v0.4.0`](https://github.com/startxfr/lsn-operator/releases/tag/v0.4.0); `v0.6`: shared OpenSearch and the TLS prerequisite check, delivered on 2026-12-10 in `v0.6.0`; `v0.9` (2027-01-22): the LoadBalancer check, with the inbound mail of Messages; `v0.12` (2027-03-05): managed S3 through ObjectBucketClaim (ODF) and the rotation of the CloudNativePG CA, WP done (lsn-startx-context [ADR-0023](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0023-release-cadence-from-v0-7.md), [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
+- Target: `v0.4` (2026-12-30): CNPG, Valkey, external S3 ([ADR-0015](../adr/ADR-0015-infrastructure-implementation-v0-4.md)), delivered on 2026-12-09 in [`v0.4.0`](https://github.com/startxfr/lsn-operator/releases/tag/v0.4.0); `v0.6`: shared OpenSearch and the TLS prerequisite check, delivered on 2026-12-10 in `v0.6.0`; the LoadBalancer check moved to [WP-0005](WP-0005-wave-1-apps.md) (`v0.9`), managed S3 through ObjectBucketClaim (ODF) to [WP-0009](WP-0009-managed-object-storage.md) and the rotation of the CloudNativePG CA to [WP-0010](WP-0010-hardening-before-v1.md) (`v0.12`) on 2026-12-10 (lsn-startx-context [ADR-0023](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0023-release-cadence-from-v0-7.md), [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
 - Related: [ADR-0005](../adr/ADR-0005-infrastructure-components.md),
   [ADR-0010](../adr/ADR-0010-environments-and-workload-placement.md),
   lsn-startx-context [ADR-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0010-infrastructure-providers.md)
@@ -191,23 +191,6 @@ Tasks of the WP:
       (`v0.4`, step 5).
 - [x] S3, external mode: the bucket of each enabled app checked, and its CORS rule for the
       app origin (checked, not set) on the browser-upload buckets (`v0.4`, step 6).
-- [ ] S3, managed mode: OBC per app, tested on the compact cluster with ODF; S3 exposure
-      for browsers. Target: `v0.12` (2027-03-05), with the compact cluster with ODF and OKD
-      (lsn-startx-context WP-0012 and ADR-0023), before `v1.0.0-rc.1` (2027-03-19).
-  - External credentials Secret (decided 2026-12-08, asked by lsn-assist for the SNO
-    baseline): it holds only `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, the keys of
-    an ObjectBucketClaim Secret, so that managed and external S3 share one layout. It is
-    named by `external.credentialsSecretRef`, in the platform namespace for a
-    `SuitePlatform` default and in the `Suite` namespace for a `Suite` override.
-  - `external.endpoint` is the S3 URL. `external.settings` holds `region`, `bucket.docs`,
-    `bucket.drive`, `bucket.messages`, and optionally `signatureVersion` (default
-    `s3v4`). No addressing style: Docs and Drive address their bucket path-style on the
-    endpoint, the regional one on AWS (checked on the real bucket on 2026-12-09), and have
-    no setting for it.
-  - One bucket per app, as in ADR-0005, possibly under a single IAM user and a single
-    credentials Secret. On the SNO: three AWS buckets in `eu-north-1`.
-  - The operator writes the per-app connection Secrets with the app setting names; the
-    credentials Secret is never mounted in an app.
 - [x] `v0.6`, OpenSearch: platform cluster; per-`Suite` `OpensearchUser`, `OpensearchRole`,
       `OpensearchUserRoleBinding` limited to the prefix `<namespace>_<name>_` (pattern
       `<namespace>_<name>_*`, ADR-0005 amended 2026-12-09), and
@@ -288,14 +271,6 @@ Tasks of the WP:
       a message once the CRDs are more than 2 minutes old. The e2e
       `A Suite when CloudNativePG is removed and installed again` asserts `ProviderMissing`
       within 15 s of the uninstall (1.4 s on kind) and the recovery.
-- [ ] `v0.12` (the hardening before `v1.0`, ADR-0023): follow a rotation of the CloudNativePG CA. The operator copies the
-      `ca.crt` of `<suite>-postgresql-ca` into the database connection Secrets and the
-      Docs ConfigMap `<docs>-database-ca`, but only on a later reconcile. Since the Docs
-      pods roll on a change of their connection Secrets (connections hash), what remains
-      is to refresh the copies when the CA Secret changes. Re-read the CA Secret on its changes,
-      update the copies, and roll the app when `ca.crt` changes (a hash in a pod-template
-      annotation). Same gap for the Keycloak truststore (WP-0004 T7; review of df81157,
-      lsn-main 2026-12-09).
 - [x] `v0.6`: platform prerequisite checks as `SuitePlatform` conditions: a LoadBalancer
       implementation is available, and cert-manager or the router certificate provides TLS.
       The operator does not install MetalLB or monitoring (cluster prerequisites). With
@@ -306,11 +281,7 @@ Tasks of the WP:
     `ProviderAvailable` (`tls: …`), looked at again every 30 s while it is not; the
     Keycloak Ingress gets its certificate from that issuer. Without `issuerRef`, the router
     or the ingress controller provides TLS and there is nothing to check.
-  - The LoadBalancer check moves to `v0.9` (ADR-0023), the line below.
-- [ ] `v0.9` (2027-01-22): the LoadBalancer check, with the LoadBalancer Service of Messages
-      (WP-0005), the only one that needs it, by the address that the Service gets, which is
-      the only reliable signal (no API tells that a cluster has a LoadBalancer
-      implementation).
+  - The LoadBalancer check moved to `v0.9` (ADR-0023), then to [WP-0005](WP-0005-wave-1-apps.md).
 - [x] `v0.6`: suite release `2027.1.0-alpha.3`, pinning the latest Docs chart by digest
       (`startx.8`, the content of `startx.7`; `alpha.2` pins `6.1.1-startx.5`). It brings
       the media security headers sent once (4b25a8a2) and the secret extra volumes
@@ -337,6 +308,17 @@ Tasks of the WP:
     join field, bulk index and delete through `/_bulk`, a search, and 403 on the index of
     the other Suite and on `_cat/indices`; the user deleted with its Suite. It logs the JVM
     options and the resources of the OpenSearch pods, for the sizing of the SNO.
+
+Moved to other WPs on 2026-12-10 (pointers kept here):
+
+- S3, managed mode (an ObjectBucketClaim per app, tested on the compact cluster with ODF,
+  the S3 exposure for browsers), with the decisions on the credentials layout:
+  [WP-0009](WP-0009-managed-object-storage.md), `v0.12`.
+- Follow a rotation of the CloudNativePG CA (the copies of `ca.crt` in the connection
+  Secrets and the Docs ConfigMap `<docs>-database-ca`):
+  [WP-0010](WP-0010-hardening-before-v1.md), `v0.12`.
+- The LoadBalancer check, with the LoadBalancer Service of Messages:
+  [WP-0005](WP-0005-wave-1-apps.md), `v0.9`.
 
 ## Done criteria
 

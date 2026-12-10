@@ -110,5 +110,7 @@ Chosen option 1.
   provider was tested against a fake ProConnect (signed userinfo, first-login mappers,
   detect existing user, the `claims` and `acr_values` forwarding, logout); its reference
   is `environments/openshift/identity-test/proconnect/70-idp-job.yaml`.
-- Follow-up: [WP-0004](../wp/WP-0004-identity.md). The realm content is validated by
-  lsn-startx-context WP-0007.
+- Follow-up: [WP-0004](../wp/WP-0004-identity.md) (done in `v0.7.0`), then
+  [WP-0008](../wp/WP-0008-proconnect.md) for ProConnect and
+  [WP-0010](../wp/WP-0010-hardening-before-v1.md) for the hardening of the managed
+  Keycloak. The realm content is validated by lsn-startx-context WP-0007.
