@@ -235,7 +235,7 @@ spec:
 		Expect(err).NotTo(HaveOccurred())
 		Eventually(condition("IdentityReady", suite...)).WithTimeout(5 * time.Minute).WithPolling(interval).
 			Should(Equal("True/Reconciled"))
-		Eventually(condition("Available", suite...)).WithTimeout(15 * time.Minute).WithPolling(10 * time.Second).
+		Eventually(condition("InfrastructureReady", suite...)).WithTimeout(15 * time.Minute).WithPolling(10 * time.Second).
 			Should(Equal("True/Reconciled"))
 		issuer, err := jsonpath("{.data.issuer}", ns("secret", "idp-docs-oidc")...)()
 		Expect(err).NotTo(HaveOccurred())
@@ -243,10 +243,10 @@ spec:
 			To(BeEquivalentTo("https://auth.e2e.test/realms/" + identityNamespace + "-idp"))
 	})
 
-	It("deploys Docs on the Secrets of the Suite, its OIDC client included", func() {
-		_, err := kubectl(ns("apply", "-f", filepath.Join(testdata, "docs.yaml"))...)
-		Expect(err).NotTo(HaveOccurred())
+	It("creates Docs on the Secrets of the Suite, its OIDC client included", func() {
 		Eventually(condition("Available", ns("docs", "docs")...)).WithTimeout(20 * time.Minute).WithPolling(10 * time.Second).
+			Should(Equal("True/Reconciled"))
+		Eventually(condition("Available", suite...)).WithTimeout(2 * time.Minute).WithPolling(interval).
 			Should(Equal("True/Reconciled"))
 		Expect(backendHash()).NotTo(BeEmpty())
 	})

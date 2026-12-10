@@ -18,5 +18,13 @@ spec:
           bucket.docs: docs-media
         credentialsSecretRef: {name: e2e-s3}
   apps:
-    docs: {enabled: true}
+    docs:
+      enabled: true
+      # One replica of each component for kind. The Suite creates the Docs resource
+      # (ADR-0017) at docs.e2e.test, with these values in its spec.suiteValues.
+      values:
+        backend: {replicas: 1}
+        frontend: {replicas: 1}
+        yProvider: {replicas: 1}
+        yhub: {replicas: 1}
   deletionPolicy: Delete

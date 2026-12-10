@@ -229,6 +229,11 @@ var _ = Describe("Suite infrastructure", func() {
 		s = run(r, key)
 		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady,
 			metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled)
+		// The Suite then waits for the apps it created (ADR-0017).
+		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionAppsReady,
+			metav1.ConditionFalse, lasuitev1alpha1.ReasonAppsNotReady)
+		markAppsAvailable(ctx, testNamespace)
+		s = run(r, key)
 		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionAvailable,
 			metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled)
 		for _, name := range []string{"inf-pg-docs-database", "inf-pg-docs-collaboration-database", "inf-pg-drive-database"} {

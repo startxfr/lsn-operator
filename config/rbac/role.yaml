@@ -103,7 +103,11 @@ rules:
   - docs
   - drives
   - messages
+  - suiteplatforms
+  - suites
   verbs:
+  - create
+  - delete
   - get
   - list
   - patch
@@ -131,19 +135,6 @@ rules:
   - get
   - patch
   - update
-- apiGroups:
-  - lasuite.startx.fr
-  resources:
-  - suiteplatforms
-  - suites
-  verbs:
-  - create
-  - delete
-  - get
-  - list
-  - patch
-  - update
-  - watch
 - apiGroups:
   - monitoring.coreos.com
   resources:

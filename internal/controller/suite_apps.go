@@ -1,0 +1,292 @@
+/*
+Copyright 2026 STARTX.
+
+SPDX-License-Identifier: MIT
+*/
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+
+	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/identity"
+	"github.com/startxfr/lsn-operator/internal/infra"
+	"github.com/startxfr/lsn-operator/internal/release"
+)
+
+// suiteFieldOwner is the server-side apply field manager of the fields that a Suite owns
+// on its app resources (ADR-0017). It never sends spec.values, which belongs to the user.
+const suiteFieldOwner = "suite"
+
+// appsRecheck is how often a Suite whose apps are not all Available looks at them again,
+// besides the watch on the app resources.
+const appsRecheck = 30 * time.Second
+
+// suiteApp describes one app kind that a Suite composes.
+type suiteApp struct {
+	// name is the key of the app in a suite release, and the name of its resource.
+	name string
+	kind appKind
+	// settings returns the settings of the app in the Suite, or nil when it is disabled.
+	settings func(apps lasuitev1alpha1.SuiteApps) *lasuitev1alpha1.SuiteApp
+	// build sets the spec of the app resource from the fields the Suite owns.
+	build func(obj appObject, s *lasuitev1alpha1.Suite, spec lasuitev1alpha1.AppSpec)
+}
+
+// suiteApps are the apps of wave 1 that a Suite creates in v0.7. FileScanner comes in
+// v0.8.
+var suiteApps = []suiteApp{
+	{name: release.AppDocs, kind: docsApp{},
+		settings: func(a lasuitev1alpha1.SuiteApps) *lasuitev1alpha1.SuiteApp { return enabledApp(a.Docs) },
+		build: func(obj appObject, _ *lasuitev1alpha1.Suite, spec lasuitev1alpha1.AppSpec) {
+			obj.(*lasuitev1alpha1.Docs).Spec.AppSpec = spec
+		}},
+	{name: release.AppDrive, kind: driveApp{},
+		settings: func(a lasuitev1alpha1.SuiteApps) *lasuitev1alpha1.SuiteApp { return enabledApp(a.Drive) },
+		build: func(obj appObject, _ *lasuitev1alpha1.Suite, spec lasuitev1alpha1.AppSpec) {
+			obj.(*lasuitev1alpha1.Drive).Spec.AppSpec = spec
+		}},
+	{name: release.AppMessages, kind: messagesApp{},
+		settings: func(a lasuitev1alpha1.SuiteApps) *lasuitev1alpha1.SuiteApp {
+			if a.Messages == nil {
+				return nil
+			}
+			return enabledApp(&a.Messages.SuiteApp)
+		},
+		build: func(obj appObject, s *lasuitev1alpha1.Suite, spec lasuitev1alpha1.AppSpec) {
+			m := obj.(*lasuitev1alpha1.Messages)
+			m.Spec.AppSpec = spec
+			m.Spec.MessagesSettings = s.Spec.Apps.Messages.MessagesSettings
+		}},
+}
+
+func enabledApp(a *lasuitev1alpha1.SuiteApp) *lasuitev1alpha1.SuiteApp {
+	if a == nil || !a.Enabled {
+		return nil
+	}
+	return a
+}
+
+// reconcileApps creates, updates and deletes the app resources of a Suite, and reports
+// them in status.apps and the AppsReady condition (ADR-0017). An app resource is created
+// once the infrastructure and the identity of the Suite are ready, so that its connection
+// Secrets exist; an existing one is kept in step whatever their state.
+func (r *SuiteReconciler) reconcileApps(ctx context.Context, s *lasuitev1alpha1.Suite,
+	sp *lasuitev1alpha1.SuitePlatform) (time.Duration, error) {
+	ready := meta.IsStatusConditionTrue(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady) &&
+		meta.IsStatusConditionTrue(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady)
+	var statuses []lasuitev1alpha1.SuiteAppStatus
+	var conflicts, waiting []string
+	for _, app := range suiteApps {
+		settings := app.settings(s.Spec.Apps)
+		current := app.kind.newObject()
+		err := r.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: app.name}, current)
+		switch {
+		case err != nil && !apierrors.IsNotFound(err):
+			return 0, err
+		case err == nil && !metav1.IsControlledBy(current, s):
+			if settings != nil {
+				conflicts = append(conflicts, fmt.Sprintf("%s %s", app.kind.kind(), app.name))
+			}
+			continue
+		case settings == nil:
+			if err == nil {
+				// A disabled app: its resource goes, and with it the objects of its chart.
+				if err := r.Delete(ctx, current); client.IgnoreNotFound(err) != nil {
+					return 0, err
+				}
+			}
+			continue
+		case err != nil && !ready:
+			waiting = append(waiting, app.name+" (waiting for the infrastructure and the identity of the Suite)")
+			continue
+		}
+
+		desired := app.kind.newObject()
+		desired.SetName(app.name)
+		desired.SetNamespace(s.Namespace)
+		app.build(desired, s, r.appSpec(s, sp, app.name, settings))
+		if err := r.applyApp(ctx, s, desired); err != nil {
+			return 0, fmt.Errorf("apply %s %s: %w", app.kind.kind(), app.name, err)
+		}
+		// Read it back: an apply that changed the spec makes the status of the app stale.
+		if err := r.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: app.name}, current); err != nil {
+			return 0, client.IgnoreNotFound(err)
+		}
+
+		st := current.GetAppStatus()
+		available := meta.IsStatusConditionTrue(st.Conditions, lasuitev1alpha1.ConditionAvailable) &&
+			st.ObservedGeneration == current.GetGeneration()
+		statuses = append(statuses, lasuitev1alpha1.SuiteAppStatus{Name: app.name, URL: st.URL,
+			ChartVersion: st.ChartVersion, Ready: available})
+		if !available {
+			waiting = append(waiting, app.name)
+		}
+	}
+	s.Status.Apps = statuses
+
+	cond := metav1.Condition{Type: lasuitev1alpha1.ConditionAppsReady, ObservedGeneration: s.Generation}
+	switch {
+	case len(conflicts) > 0:
+		cond.Status, cond.Reason = metav1.ConditionFalse, lasuitev1alpha1.ReasonAppConflict
+		cond.Message = strings.Join(conflicts, ", ") + " exists and was not created by the Suite, which never " +
+			"adopts it: delete it, and the Suite creates its own"
+	case len(waiting) > 0:
+		cond.Status, cond.Reason = metav1.ConditionFalse, lasuitev1alpha1.ReasonAppsNotReady
+		cond.Message = "not Available yet: " + strings.Join(waiting, ", ")
+	default:
+		cond.Status, cond.Reason = metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled
+		cond.Message = fmt.Sprintf("%d app(s) Available", len(statuses))
+	}
+	meta.SetStatusCondition(&s.Status.Conditions, cond)
+	if cond.Status != metav1.ConditionTrue {
+		return appsRecheck, nil
+	}
+	return 0, nil
+}
+
+// appSpec is the part of an app resource that the Suite owns (ADR-0017).
+func (r *SuiteReconciler) appSpec(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform, app string,
+	settings *lasuitev1alpha1.SuiteApp) lasuitev1alpha1.AppSpec {
+	openshift := sp.Status.DetectedPlatform == lasuitev1alpha1.PlatformOpenShift
+	spec := lasuitev1alpha1.AppSpec{
+		AppSettings: lasuitev1alpha1.AppSettings{
+			Hostname:   settings.Hostname,
+			Chart:      settings.Chart,
+			Placement:  appPlacement(sp, s, settings.Placement),
+			Components: settings.Components,
+		},
+		Version:     s.Spec.Version,
+		Connections: appConnections(s, app),
+		OpenShift:   &openshift,
+		SuiteValues: settings.Values,
+	}
+	if spec.Hostname == "" {
+		spec.Hostname = app + "." + s.Spec.Domain
+	}
+	if rel := sp.Spec.Releases; rel.Repository != "" || rel.PlainHTTP {
+		spec.Release = &lasuitev1alpha1.ReleaseSource{Repository: rel.Repository, PlainHTTP: rel.PlainHTTP}
+	}
+	return spec
+}
+
+// appConnections names the connection Secrets that the Suite writes for an app. Search
+// is given once the Suite has written it (SearchReady).
+func appConnections(s *lasuitev1alpha1.Suite, app string) lasuitev1alpha1.AppConnections {
+	ref := func(connection string) *corev1.LocalObjectReference {
+		return &corev1.LocalObjectReference{Name: infra.SecretName(s.Name, app, connection)}
+	}
+	c := lasuitev1alpha1.AppConnections{
+		Database:      ref(infra.ConnectionDatabase),
+		Cache:         ref(infra.ConnectionCache),
+		DurableCache:  ref(infra.ConnectionDurableCache),
+		ObjectStorage: ref(infra.ConnectionObjectStorage),
+		OIDC:          ref(identity.ConnectionOIDC),
+	}
+	if clients := s.Spec.Identity.Clients; clients != nil {
+		// Connection-only identity: the Suite gives the client Secrets of the user.
+		var given *corev1.LocalObjectReference
+		switch app {
+		case release.AppDocs:
+			given = clients.Docs
+		case release.AppDrive:
+			given = clients.Drive
+		case release.AppMessages:
+			given = clients.Messages
+		}
+		if given != nil {
+			c.OIDC = given
+		}
+	}
+	switch app {
+	case release.AppDocs:
+		c.CollaborationDatabase = ref(infra.ConnectionCollaborationDatabase)
+	case release.AppMessages:
+		if meta.IsStatusConditionTrue(s.Status.Conditions, lasuitev1alpha1.ConditionSearchReady) {
+			c.Search = ref(infra.ConnectionSearch)
+		}
+	}
+	return c
+}
+
+// appPlacement is the placement of an app: the platform, then the Suite, then the app,
+// each field replacing the one above, in the lighter form of the app resources
+// (ADR-0010, ADR-0012).
+func appPlacement(sp *lasuitev1alpha1.SuitePlatform, s *lasuitev1alpha1.Suite,
+	app *lasuitev1alpha1.AppPlacement) *lasuitev1alpha1.AppPlacement {
+	var out lasuitev1alpha1.AppPlacement
+	if p := infra.MergePlacement(sp.Spec.Placement, s.Spec.Placement); p != nil {
+		out = lasuitev1alpha1.AppPlacement{NodeSelector: p.NodeSelector, Tolerations: p.Tolerations,
+			PriorityClassName: p.PriorityClassName}
+	}
+	if app != nil {
+		if len(app.NodeSelector) > 0 {
+			out.NodeSelector = app.NodeSelector
+		}
+		if len(app.Tolerations) > 0 {
+			out.Tolerations = app.Tolerations
+		}
+		if app.PriorityClassName != "" {
+			out.PriorityClassName = app.PriorityClassName
+		}
+	}
+	if len(out.NodeSelector) == 0 && len(out.Tolerations) == 0 && out.PriorityClassName == "" {
+		return nil
+	}
+	return &out
+}
+
+// applyApp server-side applies the fields of an app resource that the Suite owns, with
+// the field manager suite and a controller reference to the Suite. spec.values is never
+// sent, so the user keeps it.
+func (r *SuiteReconciler) applyApp(ctx context.Context, s *lasuitev1alpha1.Suite, obj appObject) error {
+	if err := controllerutil.SetControllerReference(s, obj, r.Scheme); err != nil {
+		return err
+	}
+	obj.SetLabels(map[string]string{lasuitev1alpha1.LabelManagedBy: lasuitev1alpha1.ManagedByValue})
+	m, err := runtime.DefaultUnstructuredConverter.ToUnstructured(obj)
+	if err != nil {
+		return err
+	}
+	u := &unstructured.Unstructured{Object: m}
+	gvk, err := r.GroupVersionKindFor(obj)
+	if err != nil {
+		return err
+	}
+	u.SetGroupVersionKind(gvk)
+	delete(u.Object, "status")
+	unstructured.RemoveNestedField(u.Object, "metadata", "creationTimestamp")
+	unstructured.RemoveNestedField(u.Object, "spec", "values")
+	return r.Apply(ctx, client.ApplyConfigurationFromUnstructured(u),
+		client.FieldOwner(suiteFieldOwner), client.ForceOwnership)
+}
+
+// followApps makes a Suite that is otherwise Available wait for its apps: Progressing
+// while one is not Available, Degraded when one has a name conflict.
+func followApps(s *lasuitev1alpha1.Suite) {
+	if !meta.IsStatusConditionTrue(s.Status.Conditions, lasuitev1alpha1.ConditionAvailable) {
+		return
+	}
+	c := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionAppsReady)
+	if c == nil || c.Status == metav1.ConditionTrue {
+		return
+	}
+	state := stateProgressing
+	if c.Reason == lasuitev1alpha1.ReasonAppConflict {
+		state = stateDegraded
+	}
+	setState(&s.Status.Conditions, s.Generation, state, c.Reason, c.Message)
+}

@@ -131,8 +131,6 @@ var _ = Describe("A Suite with Docs on kind", Ordered, func() {
 			Should(Equal("True/Reconciled"))
 		Eventually(condition("InfrastructureReady", suite...)).WithTimeout(15 * time.Minute).WithPolling(10 * time.Second).
 			Should(Equal("True/Reconciled"))
-		Eventually(condition("Available", suite...)).WithTimeout(time.Minute).WithPolling(interval).
-			Should(Equal("True/Reconciled"))
 
 		By("verifying the server against the CA of the cluster")
 		// base64 of verify-full
@@ -145,13 +143,17 @@ var _ = Describe("A Suite with Docs on kind", Ordered, func() {
 		}
 	})
 
-	It("deploys Docs from the suite release on the Secrets of the Suite until it is Available", func() {
-		_, err := kubectl(ns("apply", "-f", filepath.Join(testdata, "docs.yaml"))...)
-		Expect(err).NotTo(HaveOccurred())
+	It("creates Docs, which deploys from the suite release on the Secrets of the Suite until it is Available", func() {
 		Eventually(condition("ReleaseResolved", docs...)).WithTimeout(5 * time.Minute).WithPolling(interval).
 			Should(Equal("True/Resolved"))
 		Eventually(condition("Available", docs...)).WithTimeout(20 * time.Minute).WithPolling(10 * time.Second).
 			Should(Equal("True/Reconciled"))
+		Eventually(condition("Available", suite...)).WithTimeout(2 * time.Minute).WithPolling(interval).
+			Should(Equal("True/Reconciled"))
+		Expect(jsonpath(`{.status.apps[?(@.name=="docs")].ready}`, suite...)()).To(Equal("true"))
+		Expect(jsonpath("{.metadata.ownerReferences[0].kind}", docs...)()).To(Equal("Suite"))
+		Expect(jsonpath("{.spec.suiteValues.backend.replicas}", docs...)()).To(Equal("1"))
+		Expect(jsonpath("{.status.valuesSecret}", docs...)()).To(Equal("docs-values"))
 
 		Expect(jsonpath("{.status.succeeded}", ns("job", "docs-backend-migrate")...)()).To(Equal("1"))
 		Expect(jsonpath("{.status.url}", docs...)()).To(Equal("https://docs.e2e.test"))

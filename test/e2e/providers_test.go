@@ -114,7 +114,9 @@ var _ = Describe("A Suite when CloudNativePG is removed and installed again", Or
 			Should(Equal("True/Reconciled"))
 		Eventually(condition("InfrastructureReady", suite...)).WithTimeout(10 * time.Minute).WithPolling(5 * time.Second).
 			Should(Equal("True/Reconciled"))
-		Eventually(condition("Available", suite...)).WithTimeout(time.Minute).WithPolling(interval).
-			Should(Equal("True/Reconciled"))
+		// The Suite then waits for its Docs, which cannot become Available in this test (see
+		// suite.yaml): it is no longer degraded.
+		Eventually(condition("Degraded", suite...)).WithTimeout(time.Minute).WithPolling(interval).
+			Should(HavePrefix("False/"))
 	})
 })

@@ -13,6 +13,7 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -45,6 +46,34 @@ func newSuitePlatform(name string) *lasuitev1alpha1.SuitePlatform {
 				{Kind: lasuitev1alpha1.ComponentValkey, Managed: true, Provider: "builtin"},
 			},
 		},
+	}
+}
+
+// envtest runs no garbage collector: the app resources that a Suite creates would outlive
+// it and conflict with the Suites of the next specs (ADR-0017). They go after each spec.
+var _ = AfterEach(func() {
+	ctx := context.Background()
+	for _, obj := range []client.Object{&lasuitev1alpha1.Docs{}, &lasuitev1alpha1.Drive{}, &lasuitev1alpha1.Messages{}} {
+		Expect(client.IgnoreNotFound(k8sClient.DeleteAllOf(ctx, obj, client.InNamespace(testNamespace)))).To(Succeed())
+	}
+})
+
+// markAppsAvailable reports every app resource of a namespace Available at its
+// generation, as its controller would; envtest runs none.
+func markAppsAvailable(ctx context.Context, namespace string) {
+	GinkgoHelper()
+	for _, list := range []client.ObjectList{&lasuitev1alpha1.DocsList{}, &lasuitev1alpha1.DriveList{}, &lasuitev1alpha1.MessagesList{}} {
+		Expect(k8sClient.List(ctx, list, client.InNamespace(namespace))).To(Succeed())
+		items, err := meta.ExtractList(list)
+		Expect(err).NotTo(HaveOccurred())
+		for _, item := range items {
+			a := item.(appObject)
+			st := a.GetAppStatus()
+			st.ObservedGeneration = a.GetGeneration()
+			st.URL = "https://" + a.GetAppSpec().Hostname
+			setState(&st.Conditions, a.GetGeneration(), stateAvailable, lasuitev1alpha1.ReasonReconciled, "")
+			Expect(k8sClient.Status().Update(ctx, a)).To(Succeed())
+		}
 	}
 }
 

@@ -22,6 +22,9 @@ spec:
     realm: providers
     clients:
       docs: {name: e2e-oidc}
+  # Docs makes the infrastructure needed. The Suite creates its resource, which cannot
+  # become Available here (the client Secret has no issuer): this test is about the
+  # providers.
   apps:
     docs: {enabled: true}
   deletionPolicy: Delete

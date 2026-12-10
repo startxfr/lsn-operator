@@ -64,6 +64,7 @@ type SuiteReconciler struct {
 // +kubebuilder:rbac:groups=postgresql.cnpg.io,resources=clusters;databases,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=secrets;services,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=lasuite.startx.fr,resources=docs;drives;messages,verbs=get;list;watch;create;update;patch;delete
 
 // Reconcile follows the SuitePlatform of a Suite, checks the providers of its components
 // and provides the components that its enabled apps need, with their connection Secrets
@@ -129,6 +130,12 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 			identityRetry, stepErr = r.reconcileIdentity(ctx, s, sp)
 			result.RequeueAfter = sooner(result.RequeueAfter, identityRetry)
 			followIdentity(s)
+		}
+		if stepErr == nil {
+			var appsRetry time.Duration
+			appsRetry, stepErr = r.reconcileApps(ctx, s, sp)
+			result.RequeueAfter = sooner(result.RequeueAfter, appsRetry)
+			followApps(s)
 		}
 	}
 	s.Status.ObservedGeneration = s.Generation
@@ -205,6 +212,9 @@ func (r *SuiteReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		})
 	return b.
 		For(&lasuitev1alpha1.Suite{}).
+		Owns(&lasuitev1alpha1.Docs{}).
+		Owns(&lasuitev1alpha1.Drive{}).
+		Owns(&lasuitev1alpha1.Messages{}).
 		Owns(&corev1.Secret{}).
 		Owns(&corev1.Service{}).
 		Owns(&appsv1.StatefulSet{}).
