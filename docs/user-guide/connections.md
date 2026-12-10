@@ -9,8 +9,8 @@ The keys do not depend on the app, and they match what the usual providers alrea
 the application Secret of a CloudNativePG cluster for a database, and the Secret of an
 ObjectBucketClaim for object storage.
 
-> Status: the layout is fixed from operator `v0.3`. `Docs` uses it from `v0.3`, the other
-> apps from `v0.7`.
+> Status: the layout is fixed from operator `v0.3`. `Docs` uses it since `v0.3`, `Drive` and
+> `Messages` since `v0.7`.
 
 ## Keys
 

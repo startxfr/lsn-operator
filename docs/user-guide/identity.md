@@ -124,9 +124,9 @@ session goes on until it expires (`SESSION_COOKIE_AGE`, 12 hours by default). Kn
   session ID (`sid`) of Keycloak, so they end every session of the user they find.
 - The first upgrade of Docs to `2027.1.0-alpha.4` signs its users out once: their cache
   sessions are not carried over to the database.
-- The operator deploys only Docs. Drive and Messages are rendered by hand from their
-  charts until `v0.7`; render them with the `keycloak` preset of the charts of
-  `2027.1.0-alpha.4`, which sets `OIDC_OP_URL` and the database sessions.
+- Since `v0.7` the `Suite` deploys Docs, Drive and Messages, and their charts of
+  `2027.1.0-alpha.5` set `OIDC_OP_URL` and the database sessions. An app that you render by
+  hand from its chart needs the `keycloak` preset of the charts of `2027.1.0-alpha.4` or later.
 
 Keycloak makes these calls from its pod, to the public host of each app: it must trust
 the certificate of the apps. A managed Keycloak trusts:
@@ -166,8 +166,7 @@ the next check. When the Suite is deleted, `deletionPolicy: Delete` deletes its 
 
 ## Clients for other apps
 
-An app that the Suite does not deploy, such as Drive or Messages installed by hand until
-`v0.7`, or another OpenID Connect app of yours, can join the realm of the Suite, with the
+An app that the Suite does not deploy, for example one that you install by hand, can join the realm of the Suite, with the
 same single sign-on and global logout as the apps of the Suite. Declare it in
 `spec.identity.extraClients`, when the operator manages the realms (cases 1 to 4):
 

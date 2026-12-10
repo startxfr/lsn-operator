@@ -6,7 +6,7 @@ provider, or **external**, given by you. The operator then writes the
 [connection Secrets](connections.md) of the apps.
 
 > Status: from operator `v0.4`, the `Suite` provides PostgreSQL (CloudNativePG), Valkey
-> (built in) and external S3; from `v0.6`, OpenSearch for Messages; from `v0.7`, it also
+> (built in) and external S3; from `v0.6`, OpenSearch for Messages; since `v0.7`, it also
 > creates the resources of its apps on these Secrets. Managed object storage through
 > ObjectBucketClaim comes in `v0.12`.
 
@@ -283,7 +283,7 @@ Reasons when `InfrastructureReady` is `False`: `ProviderMissing`, `ComponentNotR
 failed its check; the message never contains credentials).
 
 A `Suite` is `Available` when its `SuitePlatform` is, its infrastructure and identity are
-ready, and, from `v0.7`, its apps are Available (`AppsReady`, [deploying an
+ready, and, since `v0.7`, its apps are Available (`AppsReady`, [deploying an
 app](deploying-apps.md#created-by-a-suite)). While
 a component is being created it is `Progressing`; with a missing provider or a failed
 check it is `Degraded`, with the same reason and message as `InfrastructureReady`. A

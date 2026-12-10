@@ -4,7 +4,7 @@ A Kubernetes operator, written in Go, that deploys
 [La Suite numérique](https://lasuite.numerique.gouv.fr) (Docs, Drive, Meet,
 People, Conversations, Messages…) and the services they share.
 
-Status: **v0.6**. The `SuitePlatform` controller detects the platform, creates or adopts
+Status: **v0.7**. The `SuitePlatform` controller detects the platform, creates or adopts
 its namespace, and provides the identity: a managed Keycloak, run by a Keycloak operator
 on its own database (a managed CloudNativePG cluster, a database in an existing one, or an
 external PostgreSQL), or an external Keycloak, and the OpenSearch shared by its `Suite`s.
@@ -12,9 +12,11 @@ A `Suite` provides the infrastructure of its apps, PostgreSQL (CloudNativePG, se
 certificate verified), Valkey, external S3 and OpenSearch for Messages, managed or
 external, gets its realm and the OIDC clients of its apps, with single sign-on and the
 back-channel logout between them (effective in the apps with suite release
-`2027.1.0-alpha.4`), writes their connection Secrets, and from `v0.7` creates the
+`2027.1.0-alpha.5`), writes their connection Secrets, and creates and owns the
 resources of its apps: `Docs`, `Drive` and `Messages` deploy each app from the chart of
-its suite release on these Secrets, and roll its pods when one of them changes. Read the
+its suite release on these Secrets, and roll its pods when one of them changes. The
+values of an app are set on the `Suite` or on the app, and the `Suite` is `Available`
+only when its apps are (`AppsReady`). Read the
 [architecture overview](docs/architecture.md) first; the chart engine is
 [WP-0002](docs/wp/WP-0002-chart-engine-and-suite-releases.md), the release pipeline
 [WP-0006](docs/wp/WP-0006-olm-packaging-and-publication.md) (OLM bundle, [catalog](catalog/README.md)).
