@@ -239,6 +239,10 @@ Items:
 - [ ] `v0.9`: the suite release with the STARTX docs-backend image in which Docs keeps a file
       without a verdict instead of deleting it (lsn-docs patch by lsn-assist, lsn-startx-context
       ADR-0025).
+- [ ] `v0.9`: a re-scan path for the Docs attachments kept pending after an `UNKNOWN` verdict:
+      re-submitted later by the Docs patch if that stays small, otherwise a management command
+      or a Job of the operator ([ADR-0020](../adr/ADR-0020-scanner-availability-and-recovery.md);
+      lsn-assist looks at what Docs offers).
 - [ ] `v0.8`: decide and implement NetworkPolicies for `Suite` namespaces. Decided in
       [ADR-0019](../adr/ADR-0019-networkpolicies-of-a-suite.md) (2026-12-10), implemented in
       the `v0.8` steps above.

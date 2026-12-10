@@ -77,19 +77,24 @@ For `v0.9`:
   it, and logs an error, not malware. It ships in the STARTX docs-backend image of `v0.9`,
   and is proposed upstream later (the user's decision, lsn-startx-context ADR-0025; patch by
   lsn-assist).
+- **Re-scan (Docs).** A kept Docs file stays pending, and nothing analyses it again. Docs
+  gets its own path: the Docs patch re-submits an `UNKNOWN` file later if that stays small,
+  or a re-scan of the pending attachments runs as a management command or a Job of the
+  operator (lsn-assist looks at what Docs offers, 2026-12-11).
 - **Upstream fix.** The requeue of a failed submission in django-lasuite is the fix to
   propose upstream. It is not shipped from our fork.
 
 ## Consequences
 
-- Good: a scanner pod restart, a roll or a drained worker no longer costs any file; a longer
-  outage costs a re-scan in Drive, not a lost file in Docs.
+- Good: on a multi-node cluster, a scanner pod restart, a roll or a drained worker no longer
+  costs any file. On a single node, a node drain or reboot is still a full outage, longer
+  than the retries. A longer outage costs a re-scan, not a lost file in Docs.
 - Good: no change to django-lasuite, so no rebuild of every app image.
 - Bad: one more worker replica per `Suite` (about 512 MiB); a second ClamAV replica, when
   chosen, costs about 2 GiB more.
 - Bad: until `v0.9`, an outage longer than about 2 minutes still deletes the Docs
   attachments uploaded meanwhile. The user guide and the compatibility notes of `v0.8.1`
   say so, with the Drive re-scan from the admin.
-- Follow-up: the `v0.9` items in [WP-0005](../wp/WP-0005-wave-1-apps.md); the ClamAV volume
+- Follow-up: the Docs re-scan path, decided with the Docs patch; the `v0.9` items in [WP-0005](../wp/WP-0005-wave-1-apps.md); the ClamAV volume
   item of [WP-0010](../wp/WP-0010-hardening-before-v1.md) requires `ReadWriteMany` or keeps
   the emptyDir.
