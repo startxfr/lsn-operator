@@ -199,7 +199,7 @@ func TestBrokerFallsBackToCache(t *testing.T) {
 
 func renderFileScanner(t *testing.T, params Params) *render.Result {
 	t.Helper()
-	ch, err := loader.Load(filepath.Join("testdata", "file-scanner-0.6.0-startx.1.tgz"))
+	ch, err := loader.Load(filepath.Join("testdata", "file-scanner-0.6.0-startx.3.tgz"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -11,23 +11,26 @@ apps:
   filescanner:
     chart:
       # Chart 0.6.0 with the STARTX patches: the OpenShift security contexts, the signing
-      # key and the broker read from one key of a Secret each.
+      # key and the broker read from one key of a Secret each, image digests, and the
+      # ClamAV signatures seeded from the image.
       repository: oci://quay.io/startx_lsn/charts/file-scanner
-      version: 0.6.0-startx.1
-      digest: sha256:4add30f8816780abe4d9a10778b1999229def76d30775051379fe4a7cf51d2e9
+      version: 0.6.0-startx.3
+      digest: sha256:363e840139abf83dcc586201d63e6819c79a6a52b991d8b0eb45a4e4ee0ad67a
     # The app and the worker run the same upstream image; clamav/clamav is amd64 only.
     images:
       - ghcr.io/suitenumerique/file-scanner:0.6.0@sha256:9c560894c3539c0c9ca30adfaa5bfb46af2b0bf0019bea424bbb0390ed3e87e1
       - docker.io/clamav/clamav:1.4@sha256:918b668d446b43590ab99ed418b987b38dd8785a938a8d6e15f6836961458a83
+    # The images are pinned by their digest values, never in the tag, which the chart
+    # also uses as the version label.
     values:
-      # The scanner image runs by its tag 0.6.0 for now: its tag is also the version label
-      # of every object, where a digest is not a valid value (a chart fix will pin it).
-      # The tag 1.4 moves: the digest goes in the tag, which no label carries.
+      image:
+        digest: sha256:9c560894c3539c0c9ca30adfaa5bfb46af2b0bf0019bea424bbb0390ed3e87e1
       clamav:
         image:
-          tag: 1.4@sha256:918b668d446b43590ab99ed418b987b38dd8785a938a8d6e15f6836961458a83
-        # The signatures (about 350 MB) go to an emptyDir and are downloaded again when
-        # the pod restarts: the operator does not apply PersistentVolumeClaims.
+          digest: sha256:918b668d446b43590ab99ed418b987b38dd8785a938a8d6e15f6836961458a83
+        # The signatures go to an emptyDir (the operator does not apply
+        # PersistentVolumeClaims), seeded at start from the database of the image; only
+        # the differences are downloaded.
         persistence:
           enabled: false
     # Values paths that receive the placement of each component (ADR-0010).

@@ -13,7 +13,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: file-scanner
     app.kubernetes.io/version: 0.6.0
-    helm.sh/chart: file-scanner-0.6.0-startx.1
+    helm.sh/chart: file-scanner-0.6.0-startx.3
     lasuite.startx.fr/app: FileScanner.acme.filescanner
   name: filescanner
   namespace: acme
@@ -48,7 +48,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: file-scanner
     app.kubernetes.io/version: 0.6.0
-    helm.sh/chart: file-scanner-0.6.0-startx.1
+    helm.sh/chart: file-scanner-0.6.0-startx.3
     lasuite.startx.fr/app: FileScanner.acme.filescanner
   name: filescanner
   namespace: acme
@@ -61,31 +61,54 @@ data:
     # Starts freshclam and clamd without root. The image's own /init needs root
     # (it chowns the database volume and edits /etc/clamav in place); this one
     # copies the stock configuration into a writable directory, applies the
-    # CLAMD_CONF_<Option> environment the same way, fetches the signatures on an
-    # empty volume, then runs the two daemons as the container user.
+    # CLAMD_CONF_<Option> environment the same way, seeds the signature volume from
+    # the database the image ships (so that a restart fetches only the daily diffs,
+    # not the whole 350 MB), then runs the two daemons as the container user.
     set -eu
 
     conf_dir="${CLAMAV_CONF_DIR:-/config}"
     db_dir="${CLAMAV_DB_DIR:-/var/lib/clamav}"
+    # Where the image keeps the signatures it was built with. The volume is mounted on db_dir, not over this directory, so that they stay readable.
+    seed_dir="${CLAMAV_SEED_DIR:-/var/lib/clamav}"
     clamd_conf="$conf_dir/clamd.conf"
     freshclam_conf="$conf_dir/freshclam.conf"
 
     cp /etc/clamav/clamd.conf "$clamd_conf"
     cp /etc/clamav/freshclam.conf "$freshclam_conf"
 
-    # CLAMD_CONF_StreamMaxLength=2200M → "StreamMaxLength 2200M": replaces the
-    # option's line (commented or not), appends when the file has none.
-    env | grep '^CLAMD_CONF_' | while IFS='=' read -r key value; do
-      option="${key#CLAMD_CONF_}"
-      if grep -q "^#\\?$option " "$clamd_conf"; then
-        sed -i "s|^#\\?$option .*|$option $value|" "$clamd_conf"
+    # set_option <file> <option> <value>: replaces the option's line (commented or
+    # not), appends when the file has none.
+    set_option() {
+      if grep -q "^#\\?$2 " "$1"; then
+        sed -i "s|^#\\?$2 .*|$2 $3|" "$1"
       else
-        printf '%s %s\n' "$option" "$value" >> "$clamd_conf"
+        printf '%s %s\n' "$2" "$3" >> "$1"
       fi
+    }
+
+    # CLAMD_CONF_StreamMaxLength=2200M → "StreamMaxLength 2200M"
+    env | grep '^CLAMD_CONF_' | while IFS='=' read -r key value; do
+      set_option "$clamd_conf" "${key#CLAMD_CONF_}" "$value"
     done
 
-    # clamd refuses to start without a database: fetch it in the foreground
-    # first. TestDatabases/NotifyClamd are off for that one run (no clamd yet).
+    # Both daemons read and write the database in db_dir.
+    if [ "$db_dir" != "/var/lib/clamav" ]; then
+      set_option "$clamd_conf" DatabaseDirectory "$db_dir"
+      set_option "$freshclam_conf" DatabaseDirectory "$db_dir"
+    fi
+
+    # An empty volume starts from the database of the image (a local copy, a few
+    # seconds); freshclam then fetches only what changed since the image was built.
+    if [ "$db_dir" != "$seed_dir" ] && [ ! -f "$db_dir/main.cvd" ] && [ ! -f "$db_dir/main.cld" ] \
+       && { [ -f "$seed_dir/main.cvd" ] || [ -f "$seed_dir/main.cld" ]; }; then
+      echo "Seeding the signature database from the image ($seed_dir)"
+      for f in "$seed_dir"/*.cvd "$seed_dir"/*.cld; do
+        [ -f "$f" ] && cp "$f" "$db_dir/"
+      done
+    fi
+
+    # clamd refuses to start without a database: when the image has none (a *_base
+    # tag) and the volume is empty, fetch it in the foreground first. TestDatabases/NotifyClamd are off for that one run (no clamd yet).
     if [ ! -f "$db_dir/main.cvd" ] && [ ! -f "$db_dir/main.cld" ]; then
       echo "Downloading the initial signature database"
       sed -e 's|^\(TestDatabases \)|#\1|' -e '$a TestDatabases no' \
@@ -111,7 +134,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: file-scanner
     app.kubernetes.io/version: 0.6.0
-    helm.sh/chart: file-scanner-0.6.0-startx.1
+    helm.sh/chart: file-scanner-0.6.0-startx.3
     lasuite.startx.fr/app: FileScanner.acme.filescanner
   name: filescanner-clamav
   namespace: acme
@@ -126,7 +149,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: file-scanner
     app.kubernetes.io/version: 0.6.0
-    helm.sh/chart: file-scanner-0.6.0-startx.1
+    helm.sh/chart: file-scanner-0.6.0-startx.3
     lasuite.startx.fr/app: FileScanner.acme.filescanner
   name: filescanner
   namespace: acme
@@ -152,7 +175,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: file-scanner
     app.kubernetes.io/version: 0.6.0
-    helm.sh/chart: file-scanner-0.6.0-startx.1
+    helm.sh/chart: file-scanner-0.6.0-startx.3
     lasuite.startx.fr/app: FileScanner.acme.filescanner
   name: filescanner-clamav
   namespace: acme
@@ -178,7 +201,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: file-scanner
     app.kubernetes.io/version: 0.6.0
-    helm.sh/chart: file-scanner-0.6.0-startx.1
+    helm.sh/chart: file-scanner-0.6.0-startx.3
     lasuite.startx.fr/app: FileScanner.acme.filescanner
   name: filescanner-app
   namespace: acme
@@ -192,7 +215,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/config: 157579d94446767841de25ee4153ccda884461d85108cfbdbea5548c1efe7281
+        checksum/config: 5e6087036e56f327e0cd2bfd109aa90c517debedc49ec700b8b2da7fb08365aa
         checksum/secret: 01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b # gitleaks:allow
         lasuite.startx.fr/connections-hash: 0123abcd
       labels:
@@ -222,7 +245,7 @@ spec:
         - secretRef:
             name: filescanner
             optional: true
-        image: ghcr.io/suitenumerique/file-scanner:0.6.0
+        image: ghcr.io/suitenumerique/file-scanner:0.6.0@sha256:9c560894c3539c0c9ca30adfaa5bfb46af2b0bf0019bea424bbb0390ed3e87e1
         imagePullPolicy: IfNotPresent
         livenessProbe:
           failureThreshold: 3
@@ -283,7 +306,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: file-scanner
     app.kubernetes.io/version: 0.6.0
-    helm.sh/chart: file-scanner-0.6.0-startx.1
+    helm.sh/chart: file-scanner-0.6.0-startx.3
     lasuite.startx.fr/app: FileScanner.acme.filescanner
   name: filescanner-clamav
   namespace: acme
@@ -297,7 +320,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/entrypoint: 43f390bf5e4f4a9eebd424a6390cd0357e3dd41494c761422382311109eee413
+        checksum/entrypoint: 23a631bfa3d69c111d135eaf0b1dba298dc353c10ce7d7313499439531d28189
       labels:
         app.kubernetes.io/component: clamav
         app.kubernetes.io/instance: filescanner
@@ -309,6 +332,8 @@ spec:
         - /bin/sh
         - /entrypoint/entrypoint.sh
         env:
+        - name: CLAMAV_DB_DIR
+          value: /var/lib/clamav-db
         - name: CLAMD_CONF_MaxFileSize
           value: 2200M
         - name: CLAMD_CONF_MaxScanSize
@@ -365,7 +390,7 @@ spec:
         - mountPath: /entrypoint
           name: entrypoint
           readOnly: true
-        - mountPath: /var/lib/clamav
+        - mountPath: /var/lib/clamav-db
           name: signatures
         - mountPath: /tmp
           name: tmp
@@ -411,7 +436,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: file-scanner
     app.kubernetes.io/version: 0.6.0
-    helm.sh/chart: file-scanner-0.6.0-startx.1
+    helm.sh/chart: file-scanner-0.6.0-startx.3
     lasuite.startx.fr/app: FileScanner.acme.filescanner
   name: filescanner-worker
   namespace: acme
@@ -425,7 +450,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/config: 157579d94446767841de25ee4153ccda884461d85108cfbdbea5548c1efe7281
+        checksum/config: 5e6087036e56f327e0cd2bfd109aa90c517debedc49ec700b8b2da7fb08365aa
         checksum/secret: 01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b # gitleaks:allow
         lasuite.startx.fr/connections-hash: 0123abcd
       labels:
@@ -469,7 +494,7 @@ spec:
         - secretRef:
             name: filescanner
             optional: true
-        image: ghcr.io/suitenumerique/file-scanner:0.6.0
+        image: ghcr.io/suitenumerique/file-scanner:0.6.0@sha256:9c560894c3539c0c9ca30adfaa5bfb46af2b0bf0019bea424bbb0390ed3e87e1
         imagePullPolicy: IfNotPresent
         livenessProbe:
           exec:

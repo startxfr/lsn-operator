@@ -260,7 +260,7 @@ var _ = Describe("Drive and Messages controllers", func() {
 	})
 
 	It("deploys the file scanner without a hostname until it is Available", func() {
-		repo := serveApp(release.AppFileScanner, "file-scanner-0.6.0-startx.1.tgz")
+		repo := serveApp(release.AppFileScanner, "file-scanner-0.6.0-startx.3.tgz")
 		r := &FileScannerReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Discovery: discoveryClient(),
 			Detector: platform.Static(lasuitev1alpha1.PlatformKubernetes),
 			Fetch:    release.Fetch, Charts: &chart.Puller{CacheDir: GinkgoT().TempDir()}}
