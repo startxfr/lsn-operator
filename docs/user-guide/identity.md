@@ -18,9 +18,10 @@ The `SuitePlatform` declares the Keycloak once, for every Suite of the platform.
 
 > Status: the API and the validation below are available since operator `v0.3`. The
 > operator configures Keycloak, its database, the realms and the clients since `v0.5.0`.
-> Two parts come later, in `v0.8`: the S3 backup of a managed Keycloak database (with the
-> other CloudNativePG backups), and ProConnect, so a `public-sector` Suite runs as a
-> `private` one until then.
+> Single sign-on and global logout since `v0.6`, working from suite release
+> `2027.1.0-alpha.4`. Two parts come later, in `v0.8`: the S3 backup of a managed
+> Keycloak database (with the other CloudNativePG backups), and ProConnect, so a
+> `public-sector` Suite runs as a `private` one until then.
 
 ## Common checks
 
@@ -46,11 +47,24 @@ kubectl get suite <name> -n <namespace> -o jsonpath='{range .status.conditions[?
 | SuitePlatform | `IdentityReady=True`, `DatabaseRoleConflict` | Case 2: another tool keeps removing the Keycloak role from the CNPG cluster spec. Keycloak keeps working, but its password rotation and deletion are no longer managed. |
 | Suite | `IdentityReady=True`, `Reconciled` | The operator manages the realm and its clients. |
 | Suite | `IdentityReady=False`, `PlatformIdentityNotReady` | The Suite uses the managed Keycloak of its SuitePlatform, which is not ready yet (the message repeats why). The Suite is not `Available` meanwhile; Suites with another identity are not affected. |
-| Suite | `IdentityReady=False`, `RealmConflict` | A realm of that name exists in Keycloak but was not created by the operator, which never adopts a realm: remove it, or set `spec.identity.realm` to another name. |
+| Suite | `IdentityReady=False`, `RealmConflict` | A realm of that name exists in Keycloak but was not created by the operator, which never adopts a realm, or it belongs to another Suite, which the message names (`<namespace>/<name>`): remove it, or set `spec.identity.realm` to another name. |
 | Suite | `IdentityReady=True`, `RealmDrift` | The first broker login flow of the realm has a step missing, added or different, which the operator cannot repair in place: delete the flow in the Keycloak console, the operator creates it again. The clients stay in sync and the Suite stays available: that flow only serves identity brokering. Steps that only come back in another order, as after a restart of Keycloak, are put back in order without a report. |
 | Suite | `IdentityReady=True`, `ConnectionOnly` | Sign-in works; the operator does not manage the realm. The message lists what is unavailable. |
 | Suite | `IdentityReady=False`, `ClientsRequired` | Case 5: the Suite must list one client Secret per app. |
 | Suite | `IdentityReady=False`, `ClientsNotAllowed` | Cases 1 to 4: the operator creates the clients; remove `clients` from the Suite. |
+
+## Single sign-on
+
+The apps of a Suite share its realm, so a user signed in to one of them gets into the
+others without a click. Each app first tries a silent login, an OpenID Connect request
+with `prompt=none` that Keycloak answers without a login page when the user already has
+a session there (`FRONTEND_SILENT_LOGIN_ENABLED`, on by default with the `keycloak` preset
+of the charts). Docs tries it once per browser; Drive and Messages try it after a 401
+from their API, at most every 30 seconds; Messages does not try it in its native mobile
+apps.
+
+There is no single sign-on between Suites: each Suite has its own realm, so two Suites
+on one platform do not share a session.
 
 ## What the operator owns in a realm
 
@@ -164,10 +178,16 @@ You can also create a client by hand in the realm, in the Keycloak console. The 
 never touches a client without its ownership attribute. For the global logout, set its
 **Backchannel logout URL** to the logout URL of the app (for the apps of La Suite
 numérique, `https://<host>/api/v1.0/backchannel-logout/`), turn **Backchannel logout
-session required** on and **Front channel logout** off.
+session required** on and **Front channel logout** off. For an app of La Suite numérique,
+keep `OIDC_STORE_REFRESH_TOKEN` off: with it, the refresh of the access token drops the
+stored ID token, and the next logout of the user stays local to that app. The
+[values contract of the STARTX charts](https://github.com/startxfr/lsn-startx-context/blob/main/docs/guides/startx-charts-values-contract.md#single-sign-on-and-global-logout)
+gives the values of each chart for single sign-on and global logout.
 
 ## Known limitations
 
+- A logout started at ProConnect does not reach Keycloak, so the apps keep their
+  sessions; ProConnect comes in `v0.8`.
 - The Keycloak of a managed platform exposes its admin console (`/admin`) and the master
   realm on its public hostname. Restrict them at your router or ingress until the operator
   separates the admin hostname.
