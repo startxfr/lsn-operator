@@ -55,7 +55,7 @@ metadata:
   namespace: openshift-marketplace   # olm on Kubernetes
 spec:
   sourceType: grpc
-  image: quay.io/startx_lsn/lsn-operator-catalog:v0.6.0
+  image: quay.io/startx_lsn/lsn-operator-catalog:v0.7.0-rc.1
   displayName: La Suite numérique (STARTX)
 ---
 apiVersion: operators.coreos.com/v1
@@ -87,7 +87,7 @@ with cosign: see [Releases](../../README.md#releases) in the README.
 
 ```sh
 kubectl apply --server-side -f \
-  https://github.com/startxfr/lsn-operator/releases/download/v0.6.0/install.yaml
+  https://github.com/startxfr/lsn-operator/releases/download/v0.7.0-rc.1/install.yaml
 ```
 
 Check that the CRDs and the operator are there:
