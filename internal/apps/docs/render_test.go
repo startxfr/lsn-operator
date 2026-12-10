@@ -23,6 +23,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/apps/connection"
 	"github.com/startxfr/lsn-operator/internal/release"
 	"github.com/startxfr/lsn-operator/internal/render"
 )
@@ -96,13 +97,13 @@ func TestValuesCollaborationDatabase(t *testing.T) {
 	p := testParams(false)
 	got := env(p)
 	if got["POSTGRES"] != "postgres://$(DB_USER):$(DB_PASSWORD)@$(DB_HOST):$(DB_PORT)/$(DB_NAME)_yhub" ||
-		!reflect.DeepEqual(got["DB_HOST"], secretRef("docs-db", KeyHost)) {
+		!reflect.DeepEqual(got["DB_HOST"], connection.SecretRef("docs-db", KeyHost)) {
 		t.Errorf("default yhub database: %v %v", got["POSTGRES"], got["DB_HOST"])
 	}
 	p.Connections.CollaborationDatabase = &corev1.LocalObjectReference{Name: "docs-yhub-db"}
 	got = env(p)
 	if !strings.HasSuffix(got["POSTGRES"].(string), "/$(DB_NAME)") ||
-		!reflect.DeepEqual(got["DB_PASSWORD"], secretRef("docs-yhub-db", KeyPassword)) {
+		!reflect.DeepEqual(got["DB_PASSWORD"], connection.SecretRef("docs-yhub-db", KeyPassword)) {
 		t.Errorf("dedicated yhub database: %v %v", got["POSTGRES"], got["DB_PASSWORD"])
 	}
 }

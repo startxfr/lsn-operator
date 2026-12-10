@@ -18,29 +18,31 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/apps/connection"
 )
 
-// Keys of the connection Secrets (docs/user-guide/connections.md).
+// Keys of the connection Secrets (docs/user-guide/connections.md): aliases of the
+// constants of the connection package, which every app shares.
 const (
-	KeyHost       = "host"
-	KeyPort       = "port"
-	KeyDBName     = "dbname"
-	KeyUsername   = "username"
-	KeyPassword   = "password"
-	KeyURL        = "url"
-	KeyEndpoint   = "endpoint"
-	KeyRegion     = "region"
-	KeyBucket     = "bucket"
-	KeyAccessKey  = "AWS_ACCESS_KEY_ID"
-	KeySecretKey  = "AWS_SECRET_ACCESS_KEY"
-	KeySignature  = "signatureVersion"
-	KeyIssuer     = "issuer"
-	KeyIntIssuer  = "internalIssuer"
-	KeyClientID   = "clientId"
-	KeyClientSecr = "clientSecret"
+	KeyHost       = connection.KeyHost
+	KeyPort       = connection.KeyPort
+	KeyDBName     = connection.KeyDBName
+	KeyUsername   = connection.KeyUsername
+	KeyPassword   = connection.KeyPassword
+	KeyURL        = connection.KeyURL
+	KeyEndpoint   = connection.KeyEndpoint
+	KeyRegion     = connection.KeyRegion
+	KeyBucket     = connection.KeyBucket
+	KeyAccessKey  = connection.KeyAccessKey
+	KeySecretKey  = connection.KeySecretKey
+	KeySignature  = connection.KeySignature
+	KeyIssuer     = connection.KeyIssuer
+	KeyIntIssuer  = connection.KeyIntIssuer
+	KeyClientID   = connection.KeyClientID
+	KeyClientSecr = connection.KeyClientSecret
 	// KeySSLMode and KeyCACert are the optional TLS keys of a database Secret.
-	KeySSLMode = "sslmode"
-	KeyCACert  = "ca.crt"
+	KeySSLMode = connection.KeySSLMode
+	KeyCACert  = connection.KeyCACert
 )
 
 // databaseCADir is where the CA of a database is mounted in the containers.
@@ -123,7 +125,7 @@ type Params struct {
 }
 
 // AnnotationConnectionsHash is the pod annotation with Params.ConnectionsHash.
-const AnnotationConnectionsHash = "lasuite.startx.fr/connections-hash"
+const AnnotationConnectionsHash = connection.AnnotationConnectionsHash
 
 // MissingConnections lists the connections that Docs needs and that the spec leaves out.
 func MissingConnections(c lasuitev1alpha1.AppConnections) []string {
@@ -199,21 +201,21 @@ func Values(p Params) (map[string]any, error) {
 	backendEnv := map[string]any{
 		"DJANGO_ALLOWED_HOSTS":               p.Hostname,
 		"DJANGO_CSRF_TRUSTED_ORIGINS":        public,
-		"DJANGO_SECRET_KEY":                  secretRef(gen, KeyDjangoSecretKey),
-		"DJANGO_SERVER_TO_SERVER_API_TOKENS": secretRef(gen, KeyServerToServer),
-		"DB_HOST":                            secretRef(db, KeyHost),
-		"DB_PORT":                            secretRef(db, KeyPort),
-		"DB_NAME":                            secretRef(db, KeyDBName),
-		"DB_USER":                            secretRef(db, KeyUsername),
-		"DB_PASSWORD":                        secretRef(db, KeyPassword),
-		"REDIS_URL":                          secretRef(cache, KeyURL),
-		"DJANGO_CELERY_BROKER_URL":           secretRef(durable, KeyURL),
-		"AWS_S3_ENDPOINT_URL":                secretRef(storage, KeyEndpoint),
-		"AWS_S3_REGION_NAME":                 optionalSecretRef(storage, KeyRegion),
-		"AWS_S3_SIGNATURE_VERSION":           optionalSecretRef(storage, KeySignature),
-		"AWS_STORAGE_BUCKET_NAME":            secretRef(storage, KeyBucket),
-		"AWS_S3_ACCESS_KEY_ID":               secretRef(storage, KeyAccessKey),
-		"AWS_S3_SECRET_ACCESS_KEY":           secretRef(storage, KeySecretKey),
+		"DJANGO_SECRET_KEY":                  connection.SecretRef(gen, KeyDjangoSecretKey),
+		"DJANGO_SERVER_TO_SERVER_API_TOKENS": connection.SecretRef(gen, KeyServerToServer),
+		"DB_HOST":                            connection.SecretRef(db, KeyHost),
+		"DB_PORT":                            connection.SecretRef(db, KeyPort),
+		"DB_NAME":                            connection.SecretRef(db, KeyDBName),
+		"DB_USER":                            connection.SecretRef(db, KeyUsername),
+		"DB_PASSWORD":                        connection.SecretRef(db, KeyPassword),
+		"REDIS_URL":                          connection.SecretRef(cache, KeyURL),
+		"DJANGO_CELERY_BROKER_URL":           connection.SecretRef(durable, KeyURL),
+		"AWS_S3_ENDPOINT_URL":                connection.SecretRef(storage, KeyEndpoint),
+		"AWS_S3_REGION_NAME":                 connection.OptionalSecretRef(storage, KeyRegion),
+		"AWS_S3_SIGNATURE_VERSION":           connection.OptionalSecretRef(storage, KeySignature),
+		"AWS_STORAGE_BUCKET_NAME":            connection.SecretRef(storage, KeyBucket),
+		"AWS_S3_ACCESS_KEY_ID":               connection.SecretRef(storage, KeyAccessKey),
+		"AWS_S3_SECRET_ACCESS_KEY":           connection.SecretRef(storage, KeySecretKey),
 		"LOGIN_REDIRECT_URL":                 public,
 		"LOGIN_REDIRECT_URL_FAILURE":         public,
 		"LOGOUT_REDIRECT_URL":                public,
@@ -221,7 +223,7 @@ func Values(p Params) (map[string]any, error) {
 		"DJANGO_EMAIL_URL_APP":               public,
 		"YHUB_API_BASE_URL":                  fmt.Sprintf("http://%s-yhub:443", p.Name),
 		"Y_PROVIDER_API_BASE_URL":            fmt.Sprintf("http://%s-y-provider:443/api/", p.Name),
-		"Y_PROVIDER_API_KEY":                 secretRef(gen, KeyYProviderAPIKey),
+		"Y_PROVIDER_API_KEY":                 connection.SecretRef(gen, KeyYProviderAPIKey),
 		"CACHES_KEY_PREFIX":                  p.Name,
 	}
 
@@ -232,13 +234,13 @@ func Values(p Params) (map[string]any, error) {
 		yhubDB, yhubDBName = c.CollaborationDatabase.Name, "$(DB_NAME)"
 	}
 	yhubEnv := map[string]any{
-		"DB_HOST":                     secretRef(yhubDB, KeyHost),
-		"DB_PORT":                     secretRef(yhubDB, KeyPort),
-		"DB_NAME":                     secretRef(yhubDB, KeyDBName),
-		"DB_USER":                     secretRef(yhubDB, KeyUsername),
-		"DB_PASSWORD":                 secretRef(yhubDB, KeyPassword),
+		"DB_HOST":                     connection.SecretRef(yhubDB, KeyHost),
+		"DB_PORT":                     connection.SecretRef(yhubDB, KeyPort),
+		"DB_NAME":                     connection.SecretRef(yhubDB, KeyDBName),
+		"DB_USER":                     connection.SecretRef(yhubDB, KeyUsername),
+		"DB_PASSWORD":                 connection.SecretRef(yhubDB, KeyPassword),
 		"POSTGRES":                    "postgres://$(DB_USER):$(DB_PASSWORD)@$(DB_HOST):$(DB_PORT)/" + yhubDBName,
-		"REDIS":                       secretRef(durable, KeyURL),
+		"REDIS":                       connection.SecretRef(durable, KeyURL),
 		"REDIS_PREFIX":                "yhub",
 		"COLLABORATION_SERVER_ORIGIN": public,
 	}
@@ -298,7 +300,7 @@ func Values(p Params) (map[string]any, error) {
 		},
 		"backend":   backend,
 		"yhub":      yhub,
-		"yProvider": map[string]any{envVars: map[string]any{"COLLABORATION_SERVER_ORIGIN": public, "Y_PROVIDER_API_KEY": secretRef(gen, KeyYProviderAPIKey)}},
+		"yProvider": map[string]any{envVars: map[string]any{"COLLABORATION_SERVER_ORIGIN": public, "Y_PROVIDER_API_KEY": connection.SecretRef(gen, KeyYProviderAPIKey)}},
 		"serviceMedia": map[string]any{
 			valueHost: s3.Hostname(),
 			"port":    s3Port,
@@ -346,12 +348,4 @@ func CAConfigMap(namespace string, p Params) *corev1.ConfigMap {
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: CAConfigMapName(p.Name)},
 		Data:       data,
 	}
-}
-
-func secretRef(name, key string) map[string]any {
-	return map[string]any{"secretKeyRef": map[string]any{keyName: name, keyKey: key}}
-}
-
-func optionalSecretRef(name, key string) map[string]any {
-	return map[string]any{"secretKeyRef": map[string]any{keyName: name, keyKey: key, "optional": true}}
 }
