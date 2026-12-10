@@ -19,7 +19,7 @@ The steps:
 4. [Declare the platform](#3-declare-the-platform)
 5. [Write the Secrets you bring](#4-write-the-secrets-you-bring)
 6. [Create the Suite](#5-create-the-suite)
-7. [Create Docs](#6-create-docs)
+7. [Docs](#6-docs)
 8. [Check and clean up](#7-check-it-and-clean-up)
 
 ## Prerequisites
