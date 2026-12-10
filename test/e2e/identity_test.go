@@ -411,6 +411,7 @@ spec:
 		for _, app := range []string{"drive", "messages"} {
 			Expect(logs).To(ContainSubstring("OK silent sign-in to " + app))
 		}
+		Expect(logs).To(ContainSubstring("OK Drive upload (item ready)"))
 		Expect(logs).To(ContainSubstring("OK silent sign-in to second"))
 		Expect(logs).To(ContainSubstring("OK logout at Keycloak"))
 		Expect(logs).To(ContainSubstring("ALL CHECKS PASSED"))

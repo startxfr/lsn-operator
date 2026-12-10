@@ -4,9 +4,10 @@
 # 1. sign in to Docs through Keycloak, with the test user;
 # 2. sign in to Drive and Messages silently (silent=true, prompt=none): Keycloak answers
 #    with a code and no login page, and each app opens its session;
-# 3. sign in to a second client of the realm (an extraClients entry) with prompt=none;
-# 4. sign out from that second client (RP-initiated logout with its ID token);
-# 5. Keycloak calls the back-channel logout of Docs, Drive and Messages, through their
+# 3. upload a file to Drive, through the object storage, until the item is ready;
+# 4. sign in to a second client of the realm (an extraClients entry) with prompt=none;
+# 5. sign out from that second client (RP-initiated logout with its ID token);
+# 6. Keycloak calls the back-channel logout of Docs, Drive and Messages, through their
 #    public hosts (a TLS proxy whose CA the platform trusts), and their sessions end:
 #    users/me answers 401 or 403 in each app.
 #
@@ -110,6 +111,49 @@ for name in drive messages; do
   [ "$code" = 200 ] || fail "${name} users/me after the silent sign-in: ${code}"
   ok "silent sign-in to ${name} (a code, no login page; users/me 200)"
 done
+
+echo "== upload a file to Drive"
+# As the Drive frontend does: create the item with its size, PUT the file to the object
+# storage with the presigned URL of the item (with the ACL of /config/, which the URL
+# signs), then end the upload; the malware check of the release (the dummy backend)
+# makes it ready. Django checks the CSRF token of a POST against the cookie: the
+# script chooses its own, as a browser keeps the one it gets.
+drive="drive.e2e.test"
+csrf="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+echo "csrftoken=${csrf}" >>"$work/jar-drive"
+post() {
+  path="$1"
+  shift
+  app drive "$drive" "$path" -X POST -H "X-CSRFToken: ${csrf}" -H "Origin: https://${drive}" \
+    -H "Referer: https://${drive}/" -H "Content-Type: application/json" "$@"
+}
+printf 'Uploaded by the lsn-operator e2e test.\n' >"$work/e2e.txt"
+size="$(wc -c <"$work/e2e.txt" | tr -d ' ')"
+post /api/v1.0/items/ -o "$work/item.json" -d "{\"type\":\"file\",\"filename\":\"e2e.txt\",\"size\":${size}}"
+id="$(field id <"$work/item.json")"
+policy="$(field policy <"$work/item.json")"
+[ -n "$policy" ] || fail "Drive item: $(status "$work/fetch$n") $(head -c 300 "$work/item.json")"
+[ -n "$id" ] || fail "Drive item: no id"
+app drive "$drive" /api/v1.0/config/ -o "$work/config.json"
+acl="$(field AWS_S3_UPLOAD_ACL <"$work/config.json")"
+set -- -H "Content-Type: text/plain"
+[ -n "$acl" ] && [ "$acl" != default ] && set -- "$@" -H "x-amz-acl: ${acl}"
+# The presigned URL carries a signature: never print it.
+code="$(curl -sS -o "$work/put.out" -w '%{http_code}' -X PUT "$@" --data-binary "@$work/e2e.txt" "$policy")"
+[ "$code" = 200 ] || fail "PUT to the object storage: ${code} $(head -c 300 "$work/put.out")"
+ok "file PUT to the object storage (ACL ${acl:-none})"
+post "/api/v1.0/items/${id}/upload-ended/" -o "$work/ended.json"
+state="$(field upload_state <"$work/ended.json")"
+[ -n "$state" ] || fail "upload-ended: $(status "$work/fetch$n") $(head -c 300 "$work/ended.json")"
+i=0
+until [ "$state" = ready ]; do
+  i=$((i + 1))
+  [ "$i" -lt 30 ] || fail "the Drive item stays ${state}"
+  sleep 2
+  app drive "$drive" "/api/v1.0/items/${id}/" -o "$work/item.json"
+  state="$(field upload_state <"$work/item.json")"
+done
+ok "Drive upload (item ready)"
 
 echo "== silent sign-in to a second client of the realm"
 redirect="${second}/callback"
