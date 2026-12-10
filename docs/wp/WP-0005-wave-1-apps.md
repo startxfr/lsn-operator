@@ -1,6 +1,6 @@
 # WP-0005: Wave 1 apps: Docs, Drive, Messages, FileScanner
 
-- Status: in progress (`v0.7` delivered in `v0.7.0`)
+- Status: in progress (`v0.8` delivered in `v0.8.0`; the inbound mail of Messages stays `v0.9`)
 - Owner: Christophe Larue
 - Created: 2026-12-07 · Updated: 2026-12-10
 - Target: `v0.7` (2026-12-18): Docs, Drive, Messages, `Suite` composition; `v0.8` (2027-01-08): FileScanner, NetworkPolicies; `v0.9` (2027-01-22): Messages inbound through a LoadBalancer, the `pymta` TLS restart, the relay and `technicalDomain`; `v0.12` (2027-03-05): the chart-engine follow-ups (lsn-startx-context [ADR-0023](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0023-release-cadence-from-v0-7.md), [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
@@ -172,7 +172,7 @@ reviewed series of commits with CI green, sent to lsn-main before the next:
       item suspicious and Docs removes the attachment, a deep or very large archive included.
       Raising `MaxScanTime` in a release means raising `CLAMAV_TIMEOUT` and
       `WORKER_SCAN_TIME_LIMIT` with it.
-- [ ] v0.8 S6: the suite release `2027.1.0-alpha.8` (pins from lsn-assist; alpha.6 has a scanner that does not start, alpha.7 reports a file over a clamd limit as clean), `v0.8.0-rc.1`;
+- [x] v0.8 S6: the suite release `2027.1.0-alpha.8` (pins from lsn-assist; alpha.6 has a scanner that does not start, alpha.7 reports a file over a clamd limit as clean), `v0.8.0-rc.1`;
       the gate on the SNO lab, on `allinone` then the demo: the baseline traces, the
       policies, the probe matrix, EICAR refused, single sign-on and global logout (the
       back-channel hairpin through the router), a Drive upload; then `v0.8.0` on the

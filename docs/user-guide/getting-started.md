@@ -2,9 +2,9 @@
 
 This guide takes you from an empty cluster to a running Docs, with the operator
 providing PostgreSQL, Valkey and, if you want, Keycloak. It follows what works in operator
-`v0.7`.
+`v0.8`.
 
-> Status, `v0.7`: the `SuitePlatform` runs a managed Keycloak or connects to yours. A
+> Status, `v0.8`: the `SuitePlatform` runs a managed Keycloak or connects to yours. A
 > `Suite` provides PostgreSQL and Valkey, checks your S3 buckets, gets its realm and the
 > client of each app when the operator manages the realms, writes the
 > [connection Secrets](connections.md), and creates the resource of each enabled app:
@@ -61,7 +61,7 @@ metadata:
   namespace: openshift-marketplace   # olm on Kubernetes
 spec:
   sourceType: grpc
-  image: quay.io/startx_lsn/lsn-operator-catalog:v0.8.0-rc.1
+  image: quay.io/startx_lsn/lsn-operator-catalog:v0.8.0
   displayName: La Suite numérique (STARTX)
 ---
 apiVersion: operators.coreos.com/v1
@@ -93,7 +93,7 @@ with cosign: see [Releases](../../README.md#releases) in the README.
 
 ```sh
 kubectl apply --server-side -f \
-  https://github.com/startxfr/lsn-operator/releases/download/v0.8.0-rc.1/install.yaml
+  https://github.com/startxfr/lsn-operator/releases/download/v0.8.0/install.yaml
 ```
 
 Check that the CRDs and the operator are there:
@@ -106,7 +106,7 @@ kubectl get deployment -A | grep lsn-operator
 ## 2. Install CloudNativePG
 
 A managed PostgreSQL is a CloudNativePG cluster. The operator never installs a provider:
-install CloudNativePG first, from OperatorHub or from its own manifests (`v0.7` is tested
+install CloudNativePG first, from OperatorHub or from its own manifests (`v0.8` is tested
 with 1.30.2, see [compatibility](../compatibility.md)). Without it, the `Suite` reports `ProviderAvailable=False`, reason
 `ProviderMissing`, naming `clusters.postgresql.cnpg.io`. Valkey is built in, and needs no
 provider.

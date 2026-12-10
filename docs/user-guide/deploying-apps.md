@@ -5,9 +5,9 @@ chart of a suite release, on the [connection Secrets](connections.md) that it na
 This guide describes the resource, what the operator does with it, and how to change it.
 [Getting started](getting-started.md) shows the first deployment.
 
-> Status, `v0.7`: the operator deploys **`Docs`** (since `v0.3`), **`Drive`** and
+> Status, `v0.8`: the operator deploys **`Docs`** (since `v0.3`), **`Drive`** and
 > **`Messages`**, and a `Suite` creates the resources of its enabled apps
-> ([below](#created-by-a-suite)). `FileScanner` comes in `v0.8`, and the inbound mail of
+> ([below](#created-by-a-suite)). `FileScanner` is in `v0.8` ([file scanning](file-scanning.md)), and the inbound mail of
 > Messages in `v0.9` ([app notes](#app-notes)).
 
 ## What the operator does

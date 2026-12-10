@@ -3,9 +3,7 @@
 How a `Suite` checks the files that people upload to Docs and Drive, what it needs, and what to do when
 it does not work.
 
-> Status, `v0.8`: **draft written from the code of 2026-12-10** (steps S2 and S3 of
-> [WP-0005](../wp/WP-0005-wave-1-apps.md)); `v0.8` is not released. The points marked
-> *to check at the gate* are proven by the `v0.8` gate, not before. Decisions:
+> Status, `v0.8`: released in `v0.8.0`, proven on kind and on the OpenShift lab (the `v0.8` gate). Decisions:
 > [ADR-0018](../adr/ADR-0018-filescanner-in-a-suite.md).
 
 ## What it does
@@ -17,6 +15,9 @@ A `Suite` can run a **file scanner**: an API in front of the ClamAV antivirus, f
 2. The app asks the scanner to check it. It sends the **address of the file** (a presigned URL), not the file.
 3. The scanner downloads the file, scans it, and sends the **verdict** back to the app.
 4. The app lets the file through, or refuses it. The EICAR test file is refused.
+
+It covers the uploads of **Docs and Drive** only: the attachments of Messages are not scanned
+([What it does not do](#what-it-does-not-do)).
 
 The scanner has **no public host** and no Route or Ingress. Docs and Drive reach it inside the cluster, by
 its Service.
@@ -91,8 +92,9 @@ The scanner is an app of the `Suite` like the others: it counts in `AppsReady`, 
    restarts or rolls, the apps do not fall back to the Dummy backend. Uploads wait for it instead
    ([The scanner is down](#when-something-stops-working)).
 
-**Docs and Drive roll twice** when you first enable the scanner: they are created, or already run, on the Dummy
-backend, and their pods roll a second time when they switch. This is expected, not a fault.
+**Docs and Drive roll once or twice** when you first enable the scanner: they switch when it is `Available`. When
+the scanner is `Available` before an upgrade of the app ends (its pre-phase Jobs), the new version and the switch come
+in one roll; otherwise the pods roll a second time when they switch. Both are expected, not a fault.
 
 To disable the scanner, set `enabled: false` ([Turn it off](#turn-it-off)).
 
@@ -148,7 +150,7 @@ ClamAV needs its virus database.
 
 - **Not kept across restarts.** In `v0.8` the signature database has **no persistent volume**. Chart `0.6.0-startx.4`
   (in suite release `2027.1.0-alpha.8`) starts each pod from the database bundled in the image and fetches only the
-  differences; without that, each start would download everything. *To check at the gate.* A persistent volume comes in
+  differences; without that, each start would download everything (seen at the `v0.8` gate: only the daily diff is fetched). A persistent volume comes in
   `v0.12` ([operator WP-0010](../wp/WP-0010-hardening-before-v1.md)).
 - **Outbound HTTPS is a prerequisite.** `freshclam` reaches the ClamAV mirrors. On a cluster without that access (air-gapped,
   or behind a proxy), use an internal mirror and set it through the values of the scanner. A mirror is the
@@ -173,7 +175,7 @@ If the Secret does not exist, or has no `fileScannerURL`, the app is still on th
 **Try the EICAR file.** It is a harmless 68-character test string that every antivirus reports as a virus. Save it as a text file,
 and upload it to Drive, then insert it in a Docs document: both refuse it. A normal file goes through. In the apps of the STARTX
 forks, a refused file is flagged unsafe in Drive and removed from the document in Docs, and the security log of the backend
-names the file. *To check at the gate: EICAR refused on Drive and Docs, and what each app shows.*
+names the file. Seen at the `v0.8` gate on OpenShift: EICAR is suspicious in Drive and removed from the Docs document.
 
 ## Turn it off
 
@@ -212,10 +214,10 @@ Without either connection, or with no `issuerKeys`, the resource reports `Degrad
 | `FileScanner` is `Degraded`, reason `InvalidSpec`: "the apps Secret lists no issuer keys" | Neither Docs nor Drive is enabled on the `Suite`: the scanner has nobody to serve. Enable one, or disable the scanner. |
 | `Degraded`, reason `ConnectionMissing` | A `FileScanner` made by hand lacks `durableCache` or `apps`, or one of the Secret keys. On a `Suite`, the `Suite` writes them: look at its conditions and at its durable Valkey ([infrastructure](infrastructure.md)). |
 | The scanner pods do not start, `Pending` | Not enough memory or no `amd64` node for `clamav`. `kubectl -n <namespace> describe pod`. |
-| The `clamav` pod crashes, or cannot write | On OpenShift, clamd runs under the random user of `restricted-v2`: the chart of the STARTX fork drops the fixed user IDs. *To check at the gate.* |
+| The `clamav` pod crashes, or cannot write | On OpenShift, clamd runs under the random user of `restricted-v2`: the chart of the STARTX fork drops the fixed user IDs; proven at the `v0.8` gate. |
 | An upload stays pending | The scanner is down or cannot download the file. Look at the `worker` pod log, and at the S3 host in `ALLOWED_URL_HOSTS` of the scanner. The analysis CronJobs of Drive resubmit the pending analyses. |
 | Every upload is refused or stays unknown | The scanner and the app may not agree on a key (a key changed by hand, or a Secret copied from another `Suite`). The pods log the refused signature; to start again from new keys, delete the keys Secret ([Keys](#keys)). |
 | The verdict never reaches the app | The webhook of the app must be reachable from the scanner on `<app>-backend`; check that no NetworkPolicy of yours blocks the namespace ([network policies](network-policies.md)). The scanner has no public port and sits in the namespace of the `Suite`. |
 | Signatures are old, or `freshclam` fails | Outbound HTTPS to the ClamAV mirrors is blocked: see [Signatures](#signatures). |
-| Docs and Drive roll twice when the scanner is first enabled | Expected: they switch from the Dummy backend once the scanner is `Available` ([When the apps switch](#when-the-apps-switch)). |
+| Docs and Drive roll once or twice when the scanner is first enabled | Expected: they switch from the Dummy backend once the scanner is `Available` ([When the apps switch](#when-the-apps-switch)). |
 | Files are not scanned and nothing is wrong | The apps are on the Dummy backend: check the apps Secret ([Check that it works](#check-that-it-works)). |

@@ -4,7 +4,7 @@ A Kubernetes operator, written in Go, that deploys
 [La Suite numérique](https://lasuite.numerique.gouv.fr) (Docs, Drive, Meet,
 People, Conversations, Messages…) and the services they share.
 
-Status: **v0.7**. The `SuitePlatform` controller detects the platform, creates or adopts
+Status: **v0.8**. The `SuitePlatform` controller detects the platform, creates or adopts
 its namespace, and provides the identity: a managed Keycloak, run by a Keycloak operator
 on its own database (a managed CloudNativePG cluster, a database in an existing one, or an
 external PostgreSQL), or an external Keycloak, and the OpenSearch shared by its `Suite`s.
@@ -12,11 +12,14 @@ A `Suite` provides the infrastructure of its apps, PostgreSQL (CloudNativePG, se
 certificate verified), Valkey, external S3 and OpenSearch for Messages, managed or
 external, gets its realm and the OIDC clients of its apps, with single sign-on and the
 back-channel logout between them (effective in the apps with suite release
-`2027.1.0-alpha.5`), writes their connection Secrets, and creates and owns the
+`2027.1.0-alpha.8`), writes their connection Secrets, and creates and owns the
 resources of its apps: `Docs`, `Drive` and `Messages` deploy each app from the chart of
 its suite release on these Secrets, and roll its pods when one of them changes. The
 values of an app are set on the `Suite` or on the app, and the `Suite` is `Available`
-only when its apps are (`AppsReady`). Read the
+only when its apps are (`AppsReady`). From `v0.8`, a `Suite` fences its namespace with
+NetworkPolicies ([ADR-0019](docs/adr/ADR-0019-networkpolicies-of-a-suite.md)) and can run
+a file scanner (ClamAV) that checks the uploads of Docs and Drive
+([ADR-0018](docs/adr/ADR-0018-filescanner-in-a-suite.md)). Read the
 [architecture overview](docs/architecture.md) first; the chart engine is
 [WP-0002](docs/wp/WP-0002-chart-engine-and-suite-releases.md), the release pipeline
 [WP-0006](docs/wp/WP-0006-olm-packaging-and-publication.md) (OLM bundle, [catalog](catalog/README.md)).
@@ -75,7 +78,7 @@ signed with cosign keyless and carry their SBOM as an attestation, both stored a
 referrers in the Sigstore bundle format: verify them with cosign v3 or later.
 
 ```sh
-tag=v0.8.0-rc.1
+tag=v0.8.0
 identity="https://github.com/startxfr/lsn-operator/.github/workflows/release.yml@refs/tags/$tag"
 issuer=https://token.actions.githubusercontent.com
 cosign verify --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" \

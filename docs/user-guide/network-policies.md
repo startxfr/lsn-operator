@@ -3,9 +3,8 @@
 What the operator fences around a `Suite`, how to tell it where your router and monitoring are on
 Kubernetes, and how to turn it off.
 
-> Status, `v0.8`: **draft written from the code of 2026-12-10** (steps S4 of
-> [WP-0005](../wp/WP-0005-wave-1-apps.md)); `v0.8` is not released. The points marked *to check at the gate* are
-> proven by the `v0.8` gate, not before. Decisions: [ADR-0019](../adr/ADR-0019-networkpolicies-of-a-suite.md).
+> Status, `v0.8`: released in `v0.8.0`, proven on kind with kindnet and on OpenShift with OVN-Kubernetes
+> (the `v0.8` gate). Decisions: [ADR-0019](../adr/ADR-0019-networkpolicies-of-a-suite.md).
 
 ## What it does
 
@@ -118,8 +117,10 @@ NetworkPolicies do nothing on a CNI that does not enforce them, and the operator
 policies it applies, never an isolation. Tested:
 
 - **kindnet on kind**: the e2e tests check first that the CNI enforces NetworkPolicy, and fail if it stops.
-- **OVN-Kubernetes on OpenShift** (the STARTX lab): *to check at the gate*, with the flows that go out of the
-  cluster and back in through the router, which are the back-channel logout and Messages calling Drive.
+- **OVN-Kubernetes on OpenShift** (the STARTX lab, OpenShift 4.22, the `v0.8` gate): enforced. From another
+  namespace, PostgreSQL, Valkey, the app backends, the media proxy, the file scanner, Keycloak and OpenSearch
+  time out; the router reaches the apps and Keycloak; the flows that go out of the cluster and back in through
+  the router (the back-channel logout from the Keycloak namespace, Messages calling Drive) reach the backends.
 
 On another CNI, check once that a pod in another namespace is refused, as above.
 
