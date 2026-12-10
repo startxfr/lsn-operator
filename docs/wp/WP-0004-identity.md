@@ -3,7 +3,7 @@
 - Status: in progress
 - Owner: Christophe Larue
 - Created: 2026-12-07 · Updated: 2026-12-09
-- Target: `v0.3` (2026-12-23) for the API of ADR-0014; `v0.5` (2027-01-08 at the latest), private mode; `v0.6` for single sign-on and global logout (lsn-startx-context WP-0013), delivered on 2026-12-10 in `v0.6.0`; `v0.7` (2026-12-18) for the client settings in the periodic recheck; `v0.10` (2027-02-05) for the S3 backup of the Keycloak database; `v0.11` (2027-02-19) for ProConnect, first planned for `v0.6` and then `v0.8`; `v0.12` (2027-03-05) for the hardening before `v1.0` (lsn-startx-context [ADR-0023](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0023-release-cadence-from-v0-7.md), [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
+- Target: `v0.3` (2026-12-23) for the API of ADR-0014; `v0.5` (2027-01-08 at the latest), private mode; `v0.6` for single sign-on and global logout (lsn-startx-context WP-0013), delivered on 2026-12-10 in `v0.6.0`; `v0.7` for the client settings in the periodic recheck, delivered on 2026-12-10 in `v0.7.0`; `v0.10` (2027-02-05) for the S3 backup of the Keycloak database; `v0.11` (2027-02-19) for ProConnect, first planned for `v0.6` and then `v0.8`; `v0.12` (2027-03-05) for the hardening before `v1.0` (lsn-startx-context [ADR-0023](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0023-release-cadence-from-v0-7.md), [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
 - Related: [ADR-0007](../adr/ADR-0007-identity-keycloak-admin-api.md),
   [ADR-0014](../adr/ADR-0014-keycloak-database-modes-and-external-levels.md),
   [user guide: identity](../user-guide/identity.md),

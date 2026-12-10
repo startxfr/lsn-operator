@@ -111,6 +111,14 @@ with CI green):
         The user checked it in the browser and gave the go for `v0.7.0` (2026-12-10).
         After the gate, the user had the dev `Suite`s `docs`, `drive` and `messages`
         deleted: `allinone` (with the demo) is the lab reference from then on.
+  - [x] `v0.7.0` (2026-12-10, the user's go confirmed by lsn-main): tag on `5512a85`
+        (CI 6/6, E2E run 48569627978), Release run 48573135056, a release with
+        `install.yaml`, `catalog.yaml` and three SBOMs. Images, signed with cosign keyless
+        (identity `release.yml` at `refs/tags/v0.7.0`), verified with cosign v3:
+        `lsn-operator@sha256:7f4dc8d7da13e36c5fdb2e6c712a84ac057d96656675948c158d23aa00ab7ecc`,
+        `lsn-operator-bundle@sha256:0e9d3151b6e2ae3333747f26835e34b6118941ea415b8b9c33373e09d67ce06d`,
+        `lsn-operator-catalog@sha256:f0e279bc6d1734780f4af99b4c603b0cecdff4becfba129dfbbede23f91ba630`.
+        The SNO OLM upgrade from `v0.7.0-rc.1` and the promotion of `main` are lsn-main's.
 
 Items:
 
