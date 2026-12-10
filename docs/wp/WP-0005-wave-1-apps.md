@@ -230,6 +230,15 @@ Items:
       the LoadBalancer check, with the LoadBalancer Service of Messages, the only one that
       needs it, by the address that the Service gets, which is the only reliable signal
       (no API tells that a cluster has a LoadBalancer implementation).
+- [ ] `v0.9`: scanner availability ([ADR-0020](../adr/ADR-0020-scanner-availability-and-recovery.md)):
+      the PodDisruptionBudgets of the scanner API and worker on, two worker replicas by
+      default, and the ClamAV replicas as a size setting of the `FileScanner` (default 1);
+      the ClamAV Deployment never recreated.
+- [ ] `v0.9`: a documented re-scan of the Drive items left `SUSPICIOUS` by a scanner outage
+      (error 9100 or 5000), as a Job if it stays simple ([ADR-0020](../adr/ADR-0020-scanner-availability-and-recovery.md)).
+- [ ] `v0.9`: the suite release with the STARTX docs-backend image in which Docs keeps a file
+      without a verdict instead of deleting it (lsn-docs patch by lsn-assist, lsn-startx-context
+      ADR-0025).
 - [ ] `v0.8`: decide and implement NetworkPolicies for `Suite` namespaces. Decided in
       [ADR-0019](../adr/ADR-0019-networkpolicies-of-a-suite.md) (2026-12-10), implemented in
       the `v0.8` steps above.

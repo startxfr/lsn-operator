@@ -76,7 +76,9 @@ Moved from WP-0003 and WP-0004 on 2026-12-10:
       is), for the ClamAV signatures of the file scanner. In `v0.8` the suite release turns
       `clamav.persistence` off: the signatures go to an emptyDir, and chart
       `0.6.0-startx.3` seeds it from the database bundled in the image, then fetches the
-      differences (lsn-main, 2026-12-10).
+      differences (lsn-main, 2026-12-10). The volume must be `ReadWriteMany`, or the emptyDir
+      stays: a `ReadWriteOnce` claim makes the chart recreate ClamAV, an outage at every roll
+      ([ADR-0020](../adr/ADR-0020-scanner-availability-and-recovery.md), 2026-12-11).
 - [ ] An app whose Deployment stays unavailable reports `Degraded` with the reason and
       message of the last termination of its pods (`CrashLoopBackOff`, `OOMKilled`, the exit
       code), instead of `Reconciling` until a timeout. Needs `get` and `list` on pods, read

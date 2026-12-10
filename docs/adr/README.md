@@ -28,3 +28,4 @@ format. Copy [template.md](template.md), use the next free number, file name
 | [ADR-0017](ADR-0017-suite-composition.md) | Suite composition: the Suite creates its app resources | accepted | 2026-12-10 |
 | [ADR-0018](ADR-0018-filescanner-in-a-suite.md) | FileScanner in a Suite | accepted | 2026-12-10 |
 | [ADR-0019](ADR-0019-networkpolicies-of-a-suite.md) | NetworkPolicies of a Suite | accepted | 2026-12-10 |
+| [ADR-0020](ADR-0020-scanner-availability-and-recovery.md) | Scanner availability and recovery | accepted | 2026-12-11 |
