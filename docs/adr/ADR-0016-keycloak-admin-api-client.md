@@ -50,7 +50,7 @@ gocloak stays behind a small internal interface in `internal/keycloak`:
 
 ## Consequences
 
-- Good: no Admin API client to write; new calls (People in wave 2, ProConnect in `v0.8`)
+- Good: no Admin API client to write; new calls (People in wave 2, ProConnect in `v0.11`)
   are mostly there already; the interface keeps gocloak's types out of the reconcilers.
 - Bad: new direct dependencies in an operator that holds cluster-wide RBAC and the
   Keycloak admin credentials: `github.com/Nerzal/gocloak/v15`, `github.com/go-resty/resty/v2`

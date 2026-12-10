@@ -6,9 +6,9 @@ provider, or **external**, given by you. The operator then writes the
 [connection Secrets](connections.md) of the apps.
 
 > Status: from operator `v0.4`, the `Suite` provides PostgreSQL (CloudNativePG), Valkey
-> (built in) and external S3; from `v0.6`, OpenSearch for Messages. Managed object storage
-> through ObjectBucketClaim comes later. Until `v0.7` you still create the app resources, such as
-> `Docs`, yourself, naming the Secrets that the `Suite` writes.
+> (built in) and external S3; from `v0.6`, OpenSearch for Messages; from `v0.7`, it also
+> creates the resources of its apps on these Secrets. Managed object storage through
+> ObjectBucketClaim comes in `v0.12`.
 
 ## Where components are set
 
@@ -20,7 +20,7 @@ provider, or **external**, given by you. The operator then writes the
 |---|---|---|---|
 | `postgresql` | `cnpg` | One CloudNativePG `Cluster` per `Suite`, PostgreSQL 16, one role and one database per enabled app | Your server, one database per app |
 | `valkey` | `builtin` | Two StatefulSets per `Suite`: a durable one (append-only file, no eviction) for the Docs collaboration server, and a cache | Your Valkey or Redis |
-| `objectStorage` | `obc`, or `auto` | Not yet: reported as `ProviderMissing` (planned after `v0.4`) | Your S3 service, one bucket per app |
+| `objectStorage` | `obc`, or `auto` | Not yet: reported as `ProviderMissing` (planned for `v0.12`) | Your S3 service, one bucket per app |
 | `opensearch` | `opensearch-operator` | One `OpenSearchCluster` per `SuitePlatform`, shared by its `Suite`s with Messages, each with its own user and index prefix; or one per `Suite` with `dedicated: true` | Your OpenSearch, with a user for the `Suite` |
 
 The operator never installs a provider. When a managed component needs a provider whose
@@ -48,7 +48,7 @@ spec:
 ```
 
 The Valkey cache keeps no data, and runs one replica, as does the durable Valkey. PostgreSQL
-backups come with `v0.8`. OpenSearch needs 3 nodes at least to stay available when one
+backups come with `v0.10`. OpenSearch needs 3 nodes at least to stay available when one
 fails: its cluster managers need a quorum.
 
 ## OpenSearch
@@ -282,7 +282,9 @@ Reasons when `InfrastructureReady` is `False`: `ProviderMissing`, `ComponentNotR
 (a managed component is being created) and `ComponentCheckFailed` (an external component
 failed its check; the message never contains credentials).
 
-A `Suite` is `Available` when its `SuitePlatform` is and its infrastructure is ready. While
+A `Suite` is `Available` when its `SuitePlatform` is, its infrastructure and identity are
+ready, and, from `v0.7`, its apps are Available (`AppsReady`, [deploying an
+app](deploying-apps.md#created-by-a-suite)). While
 a component is being created it is `Progressing`; with a missing provider or a failed
 check it is `Degraded`, with the same reason and message as `InfrastructureReady`. A
 `Suite` without apps needs no infrastructure.

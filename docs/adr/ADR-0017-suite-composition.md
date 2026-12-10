@@ -3,7 +3,8 @@
 - Status: accepted (2026-12-10: key points by the user, the rest by lsn-main)
 - Date: 2026-12-10
 - Deciders: STARTX La Suite numérique team; user decisions of 2026-12-10 relayed by
-  lsn-main (values on both levels, chart-engine follow-ups in `v0.9`, the lab `Suite`s
+  lsn-main (values on both levels, chart-engine follow-ups in `v0.9`, since moved to
+  `v0.12` by lsn-startx-context ADR-0023, the lab `Suite`s
   recreated)
 - Related: [ADR-0004](ADR-0004-api-platform-suite-and-app-resources.md),
   [ADR-0006](ADR-0006-charts-suite-releases-render-and-apply.md),
@@ -130,7 +131,8 @@ requires `InfrastructureReady` and `IdentityReady`.
 
 **Out of `v0.7`** (user decision of 2026-12-10): the chart-engine follow-ups of
 [WP-0005](../wp/WP-0005-wave-1-apps.md) (applying `spec.chart` overrides, HTTP chart
-repositories, watches on Routes and monitors) move to `v0.9`. The merge of user
+repositories, watches on Routes and monitors) move to `v0.9`, and then to `v0.12` with the
+release cadence of lsn-startx-context [ADR-0023](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0023-release-cadence-from-v0-7.md). The merge of user
 `extraVolumes` with the operator's stays in `v0.7` only if Drive or Messages need it.
 
 ## Consequences

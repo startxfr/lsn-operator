@@ -2,8 +2,8 @@
 
 - Status: in progress
 - Owner: Christophe Larue
-- Created: 2026-12-07 · Updated: 2026-12-09
-- Target: `v0.4` (2026-12-30): CNPG, Valkey, external S3 ([ADR-0015](../adr/ADR-0015-infrastructure-implementation-v0-4.md)), delivered on 2026-12-09 in [`v0.4.0`](https://github.com/startxfr/lsn-operator/releases/tag/v0.4.0); `v0.6` (2027-01-15): shared OpenSearch, prerequisite checks, WP done (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
+- Created: 2026-12-07 · Updated: 2026-12-10
+- Target: `v0.4` (2026-12-30): CNPG, Valkey, external S3 ([ADR-0015](../adr/ADR-0015-infrastructure-implementation-v0-4.md)), delivered on 2026-12-09 in [`v0.4.0`](https://github.com/startxfr/lsn-operator/releases/tag/v0.4.0); `v0.6`: shared OpenSearch and the TLS prerequisite check, delivered on 2026-12-10 in `v0.6.0`; `v0.9` (2027-01-22): the LoadBalancer check, with the inbound mail of Messages; `v0.12` (2027-03-05): managed S3 through ObjectBucketClaim (ODF) and the rotation of the CloudNativePG CA, WP done (lsn-startx-context [ADR-0023](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0023-release-cadence-from-v0-7.md), [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
 - Related: [ADR-0005](../adr/ADR-0005-infrastructure-components.md),
   [ADR-0010](../adr/ADR-0010-environments-and-workload-placement.md),
   lsn-startx-context [ADR-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0010-infrastructure-providers.md)
@@ -192,9 +192,8 @@ Tasks of the WP:
 - [x] S3, external mode: the bucket of each enabled app checked, and its CORS rule for the
       app origin (checked, not set) on the browser-upload buckets (`v0.4`, step 6).
 - [ ] S3, managed mode: OBC per app, tested on the compact cluster with ODF; S3 exposure
-      for browsers. Target: after the `v0.9` milestone (the compact cluster and OKD, user
-      decision of 2026-12-09, lsn-startx-context WP-0012), before `v1.0.0`, at the latest by
-      the `v1.0.0-rc.1` gate of 2027-02-26.
+      for browsers. Target: `v0.12` (2027-03-05), with the compact cluster with ODF and OKD
+      (lsn-startx-context WP-0012 and ADR-0023), before `v1.0.0-rc.1` (2027-03-19).
   - External credentials Secret (decided 2026-12-08, asked by lsn-assist for the SNO
     baseline): it holds only `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, the keys of
     an ObjectBucketClaim Secret, so that managed and external S3 share one layout. It is
@@ -209,11 +208,11 @@ Tasks of the WP:
     credentials Secret. On the SNO: three AWS buckets in `eu-north-1`.
   - The operator writes the per-app connection Secrets with the app setting names; the
     credentials Secret is never mounted in an app.
-- [ ] `v0.6`, OpenSearch: platform cluster; per-`Suite` `OpensearchUser`, `OpensearchRole`,
+- [x] `v0.6`, OpenSearch: platform cluster; per-`Suite` `OpensearchUser`, `OpensearchRole`,
       `OpensearchUserRoleBinding` limited to the prefix `<namespace>_<name>_` (pattern
       `<namespace>_<name>_*`, ADR-0005 amended 2026-12-09), and
       `OPENSEARCH_INDEX_PREFIX` set for Messages; `dedicated: true` fallback.
-  - Done in code (`v0.6`, e2e still to come):
+  - Done in `v0.6.0` (2026-12-10), the e2e below included:
     - the shared `OpenSearchCluster` `<platform>-opensearch` of the platform, created when a
       first `Suite` with Messages needs it, kept until the platform goes;
     - the user `<namespace>.<name>`, role and binding of each `Suite` next to the cluster,
@@ -289,7 +288,7 @@ Tasks of the WP:
       a message once the CRDs are more than 2 minutes old. The e2e
       `A Suite when CloudNativePG is removed and installed again` asserts `ProviderMissing`
       within 15 s of the uninstall (1.4 s on kind) and the recovery.
-- [ ] Before `v1.0`: follow a rotation of the CloudNativePG CA. The operator copies the
+- [ ] `v0.12` (the hardening before `v1.0`, ADR-0023): follow a rotation of the CloudNativePG CA. The operator copies the
       `ca.crt` of `<suite>-postgresql-ca` into the database connection Secrets and the
       Docs ConfigMap `<docs>-database-ca`, but only on a later reconcile. Since the Docs
       pods roll on a change of their connection Secrets (connections hash), what remains
@@ -297,7 +296,7 @@ Tasks of the WP:
       update the copies, and roll the app when `ca.crt` changes (a hash in a pod-template
       annotation). Same gap for the Keycloak truststore (WP-0004 T7; review of df81157,
       lsn-main 2026-12-09).
-- [ ] `v0.6`: platform prerequisite checks as `SuitePlatform` conditions: a LoadBalancer
+- [x] `v0.6`: platform prerequisite checks as `SuitePlatform` conditions: a LoadBalancer
       implementation is available, and cert-manager or the router certificate provides TLS.
       The operator does not install MetalLB or monitoring (cluster prerequisites). With
       them, the TLS of the Kubernetes Ingress of a managed Keycloak from
@@ -307,22 +306,30 @@ Tasks of the WP:
     `ProviderAvailable` (`tls: …`), looked at again every 30 s while it is not; the
     Keycloak Ingress gets its certificate from that issuer. Without `issuerRef`, the router
     or the ingress controller provides TLS and there is nothing to check.
-  - Proposed for `v0.8` with the LoadBalancer Service of Messages (WP-0005), the only one
-    that needs it: the LoadBalancer check, by the address that the Service gets, which is
-    the only reliable signal (no API tells that a cluster has a LoadBalancer
-    implementation). To decide with lsn-main.
-- [ ] `v0.6`: suite release `2027.1.0-alpha.3`, pinning the latest Docs chart by digest
+  - The LoadBalancer check moves to `v0.9` (ADR-0023), the line below.
+- [ ] `v0.9` (2027-01-22): the LoadBalancer check, with the LoadBalancer Service of Messages
+      (WP-0005), the only one that needs it, by the address that the Service gets, which is
+      the only reliable signal (no API tells that a cluster has a LoadBalancer
+      implementation).
+- [x] `v0.6`: suite release `2027.1.0-alpha.3`, pinning the latest Docs chart by digest
       (`startx.8`, the content of `startx.7`; `alpha.2` pins `6.1.1-startx.5`). It brings
       the media security headers sent once (4b25a8a2) and the secret extra volumes
       rendered in the Jobs and CronJobs (f5980b67). Drive `1.2.0-startx.3` and Messages
       `0.1.0-startx.7` are already current. Check whether f5980b67 lets the operator drop
       the Docs ConfigMap `<docs>-database-ca` workaround, or keep it, and say why
       (lsn-assist, relayed by lsn-main 2026-12-09).
+      Done: `2027.1.0-alpha.3` (2026-12-09) pins Docs `6.1.1-startx.10`, and `alpha.4`
+      (2026-12-10) `6.1.1-startx.11`. The ConfigMap `<docs>-database-ca` stays for Docs (a
+      CA is public, and the Docs Jobs read it); Drive and Messages mount the CA from the
+      database Secret (`v0.7`).
 - [x] Deletion policy: remove owner references on `Retain`; delete on `Delete` (`v0.4`,
       step 4; the durable Valkey volume follows it in step 5).
 - [x] e2e on kind with CNPG, Valkey and external S3, and the run on the SNO lab (`v0.4`,
       steps 8 and 9).
-- [ ] e2e on kind with the OpenSearch operator, and on the SNO lab (`v0.6`).
+- [x] e2e on kind with the OpenSearch operator, and on the SNO lab (`v0.6`). Done in
+      `v0.6.0`: the kind e2e below is green, and on the SNO the shared `dev-opensearch`
+      serves the `Suite`s `messages` and `allinone` (`SearchReady=True`, the v0.6 gate of
+      2026-12-10, WP-0004).
   - The kind e2e "OpenSearch shared by two Suites on kind": opensearch-k8s-operator chart
     3.0.14 (checked by digest, operator image by digest, webhook off); a suite release with
     the capability served by a registry in the cluster; two Suites with Messages on one

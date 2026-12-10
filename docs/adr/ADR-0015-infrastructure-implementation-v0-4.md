@@ -70,7 +70,8 @@ Options 1a, 2a, 3a, 4a, 5a, 6a, 7b, 8a, 9a and 10a (user decisions of 2026-12-09
   `cnpg.io/reload: "true"`, and one CNPG `Database` per app. Docs also gets its
   collaboration database, written to its own `collaborationDatabase` Secret. A major
   upgrade later goes through CNPG's offline major upgrade.
-- **Backups**: none in `v0.4`. The pre-upgrade backup of `v0.8` (WP-0007) uses the Barman
+- **Backups**: none in `v0.4`. The pre-upgrade backup of `v0.10` (WP-0007; first planned for
+  `v0.8`, moved by lsn-startx-context ADR-0023) uses the Barman
   Cloud plugin, which the baseline installs; a missing plugin will be reported as
   `ProviderMissing`. The in-tree `barmanObjectStore` is not used.
 - **Sizes**: `Component` gets `instances` (PostgreSQL only), `storage` (the
@@ -182,7 +183,7 @@ Raised by lsn-main after the `volatile-lru` change; user decision of 2026-12-09.
   cluster.
 - Good: the images the operator runs itself are pinned and mirrored like the app images.
 - Good: the operator needs no S3 create rights.
-- Bad: no backup before `v0.8`; a `Suite` of `v0.4` must not hold data that matters.
+- Bad: no backup before `v0.10` (lsn-startx-context ADR-0023); a `Suite` of `v0.4` must not hold data that matters.
 - Bad: single-replica Valkey: a restart of the durable one interrupts collaboration for a
   few seconds.
 - Bad: no TLS to Valkey until a later decision; isolation relies on namespaces and, from

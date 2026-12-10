@@ -12,7 +12,8 @@
 ## Context and problem
 
 The roadmap (lsn-startx-context ADR-0017) moves the API from `v1alpha1` to `v1beta1` in
-`v1.0.0-rc.1` (2027-02-26), and to `v1` in `v2.0.0`. When a CRD serves two versions with
+`v1.0.0-rc.1` (2027-03-19, lsn-startx-context [ADR-0023](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0023-release-cadence-from-v0-7.md)), and to `v1` in `v2.0.0`,
+which has no date. When a CRD serves two versions with
 different schemas, Kubernetes needs a conversion webhook. A webhook brings a serving
 certificate, a Service in the operator namespace and OLM webhook support. ADR-0003 and
 ADR-0009 keep the bundle free of webhooks. Clusters that ran `0.x` versions already hold
@@ -29,8 +30,8 @@ ADR-0009 keep the bundle free of webhooks. Clusters that ran `0.x` versions alre
 
 Chosen option 1, because it keeps the bundle without webhooks and needs no reinstall.
 
-- **Breaking changes happen in `v1alpha1`**, while the operator is in `0.x` on the `alpha`
-  channel. The release notes list them, and the operator does not convert them.
+- **Breaking changes happen in `v1alpha1`**, while the operator is in `0.x` on the
+  `candidate-v0` channel. The release notes list them, and the operator does not convert them.
 - **At `v1.0.0-rc.1`**, every CRD serves `v1alpha1` and `v1beta1` with the same schema.
   `v1beta1` is the storage version. The conversion strategy is `None`, so the API server
   only rewrites `apiVersion`.

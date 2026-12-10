@@ -13,7 +13,7 @@ default `oci://quay.io/startx_lsn/releases/suite`.
 The Go types and checks are in [internal/release](../internal/release/release.go):
 
 - `version`: calendar version, equal to the file name and to the OCI tag.
-- `minOperatorVersion`, `upgradeFrom`: upgrade gate, enforced from `v0.8`.
+- `minOperatorVersion`, `upgradeFrom`: upgrade gate, enforced from `v0.10`.
 - `apps.<docs|drive|messages|filescanner>`:
   - `chart`: `oci://` repository, version and manifest digest. The operator pulls the
     chart by digest and checks its name and version.

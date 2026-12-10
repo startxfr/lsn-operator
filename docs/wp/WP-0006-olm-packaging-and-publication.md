@@ -3,7 +3,7 @@
 - Status: in progress
 - Owner: Christophe Larue
 - Created: 2026-12-07 · Updated: 2026-12-09
-- Target: `v0.2` (2026-12-18): bundle and catalog in every release; `v1.0.0-rc.1` (2027-02-26): `v1beta1`, `stable`; `v1.0.0` (2027-03-05) (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
+- Target: `v0.2` (2026-12-18): bundle and catalog in every release; `v1.0.0-rc.1` (2027-03-19): `v1beta1`, `stable`, scorecard, community content; `v1.0.0` (2027-03-26), dates of lsn-startx-context [ADR-0023](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0023-release-cadence-from-v0-7.md) (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
 - Related: [ADR-0009](../adr/ADR-0009-olm-distribution-and-capability-roadmap.md),
   [ADR-0012](../adr/ADR-0012-lighter-placement-below-suite.md),
   [ADR-0003](../adr/ADR-0003-scaffolding-and-repository-layout.md)

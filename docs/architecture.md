@@ -59,9 +59,10 @@ dates and gates):
 | `v0.2` | `SuitePlatform` detects OpenShift or Kubernetes and creates or adopts its namespace; `Suite` follows its platform; deletion guard; the OLM bundle and the catalog. |
 | `v0.3` | Chart engine: a suite release is pulled from OCI, the chart rendered and server-side applied. **`Docs` is deployed from hand-written connection Secrets.** Identity API (the controller comes in `v0.5`). |
 | `v0.4` | A `Suite` provides PostgreSQL (CloudNativePG, `verify-full`), Valkey and checks the external S3, and **writes the connection Secrets**. `InfrastructureReady` gates `Available`. You still create the `Docs` resource and the OIDC Secret. |
-| `v0.5` | Identity, in private mode. A `SuitePlatform` runs a **managed Keycloak** through a Keycloak operator (Red Hat build of Keycloak or the community one), on a managed CloudNativePG cluster, a database in an existing cluster (`cnpgClusterRef`) or an external PostgreSQL; or it uses an **external Keycloak**, whose realms it manages or only connects to. A `Suite` gets **its realm and one OIDC client per enabled app**, and the operator writes the `oidc` Secrets; `IdentityReady` gates `Available`. Docs rolls its pods when one of its Secrets changes. You still create the `Docs` resource. The S3 backup of the Keycloak database comes in `v0.8`. |
+| `v0.5` | Identity, in private mode. A `SuitePlatform` runs a **managed Keycloak** through a Keycloak operator (Red Hat build of Keycloak or the community one), on a managed CloudNativePG cluster, a database in an existing cluster (`cnpgClusterRef`) or an external PostgreSQL; or it uses an **external Keycloak**, whose realms it manages or only connects to. A `Suite` gets **its realm and one OIDC client per enabled app**, and the operator writes the `oidc` Secrets; `IdentityReady` gates `Available`. Docs rolls its pods when one of its Secrets changes. You still create the `Docs` resource. The S3 backup of the Keycloak database comes in `v0.10`. |
 | `v0.6` | Single sign-on and global logout across the apps of a `Suite` (lsn-startx-context ADR-0022): realms and clients tagged with their owner, one master client per platform, back-channel logout on the clients (effective in the apps from suite release `2027.1.0-alpha.4`), `extraClients` for apps the `Suite` does not deploy, the silent login and database sessions of Docs, Keycloak trusting the router CA or `network.tls.trustedCASecretRef`. **OpenSearch for Messages**, shared per platform with a user per `Suite` limited to its index prefix (`SearchReady`). The TLS of the Keycloak Ingress from a cert-manager issuer, checked as a prerequisite. |
-| `v0.7` to `v0.8` (planned) | `v0.7` the `Suite` creates the app resources (Docs, Drive, Messages) and wires them; `v0.8` ProConnect, FileScanner, NetworkPolicies, the upgrade gate, the CloudNativePG backups (the Keycloak database included), the LoadBalancer check with the Messages SMTP Service. |
+| `v0.7` (planned, 2026-12-18) | The `Suite` creates its app resources (Docs, Drive, Messages, [ADR-0017](adr/ADR-0017-suite-composition.md)), with values on the `Suite` and on the app, and wires them. |
+| `v0.8` to `v0.12` (planned, one minor every two weeks, lsn-startx-context [ADR-0023](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0023-release-cadence-from-v0-7.md)) | `v0.8` FileScanner and NetworkPolicies; `v0.9` the inbound mail of Messages through a LoadBalancer, with its check; `v0.10` safe upgrades: the upgrade gate, the CloudNativePG and Keycloak backups, the backup before an upgrade; `v0.11` ProConnect; `v0.12` managed S3 through ObjectBucketClaim, the compact cluster and OKD, the chart-engine follow-ups and the hardening before `v1.0`. Then `v1.0.0-rc.1` (2027-03-19) and `v1.0.0` (2027-03-26). |
 
 So today a `Suite` stops at the connection Secrets, the OIDC one included, and each app
 resource is created by you. [Getting started](user-guide/getting-started.md) shows the path
@@ -88,8 +89,8 @@ an environment `<env>` is a `SuitePlatform` in the namespace `lasuite-<env>`. Th
 `prod`; the STARTX lab runs `dev`. The fields that no controller reads yet are the ones of
 the releases listed above: the app settings of the `Suite`'s `apps`
 other than `enabled` and `hostname` (`v0.7`), the `mode` and `proconnect` of the `Suite`'s
-`identity` (every Suite runs in private mode until then) and the database `backup` of
-Keycloak (`v0.8`).
+`identity` (every Suite runs in private mode until `v0.11`) and the database `backup` of
+Keycloak (`v0.10`).
 
 ```yaml
 apiVersion: lasuite.startx.fr/v1alpha1

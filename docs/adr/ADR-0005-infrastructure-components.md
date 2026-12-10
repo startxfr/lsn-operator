@@ -82,7 +82,8 @@ Chosen option 1.
   nothing at the cluster level (proven on the SNO lab, lsn-startx-context
   `opensearch-role-proof.md`).
 - **`v0.4` implementation** ([ADR-0015](ADR-0015-infrastructure-implementation-v0-4.md)):
-  no CNPG backup before `v0.8`, which uses the Barman Cloud plugin; OBC not implemented
+  no CNPG backup before `v0.10` (first planned for `v0.8`, moved by lsn-startx-context
+  ADR-0023), which uses the Barman Cloud plugin; OBC not implemented
   in `v0.4`, external S3 only.
 
 ## Consequences

@@ -19,8 +19,8 @@ The `SuitePlatform` declares the Keycloak once, for every Suite of the platform.
 > Status: the API and the validation below are available since operator `v0.3`. The
 > operator configures Keycloak, its database, the realms and the clients since `v0.5.0`.
 > Single sign-on and global logout since `v0.6`, working from suite release
-> `2027.1.0-alpha.4`. Two parts come later, in `v0.8`: the S3 backup of a managed
-> Keycloak database (with the other CloudNativePG backups), and ProConnect, so a
+> `2027.1.0-alpha.4`. Two parts come later: the S3 backup of a managed Keycloak database
+> in `v0.10` (with the other CloudNativePG backups), and ProConnect in `v0.11`, so a
 > `public-sector` Suite runs as a `private` one until then.
 
 ## Common checks
@@ -205,7 +205,7 @@ gives the values of each chart for single sign-on and global logout.
 ## Known limitations
 
 - A logout started at ProConnect does not reach Keycloak, so the apps keep their
-  sessions; ProConnect comes in `v0.8`.
+  sessions; ProConnect comes in `v0.11`.
 - The Keycloak of a managed platform exposes its admin console (`/admin`) and the master
   realm on its public hostname. Restrict them at your router or ingress until the operator
   separates the admin hostname.
@@ -223,7 +223,7 @@ The default, and the setup of the STARTX single-node OpenShift lab.
   namespace: Red Hat build of Keycloak (one Subscription per namespace on OpenShift), or
   the community operator.
 - CloudNativePG, watching the platform namespace.
-- For backups, from `v0.8`: an S3 bucket and a Secret in the platform namespace with
+- For backups, from `v0.10`: an S3 bucket and a Secret in the platform namespace with
   `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, and the CloudNativePG Barman Cloud
   plugin installed in the cluster (the operator checks it and never installs it).
 - In public-sector mode: a ProConnect client, in a Secret with `clientId` and
@@ -286,7 +286,7 @@ spec:
 
 - Creates a CNPG cluster for Keycloak in the platform namespace, with the instances and
   storage given, and deletes it with the `SuitePlatform`. The `backup` field is accepted
-  but not acted on before `v0.8`.
+  but not acted on before `v0.10`.
 - Creates the `Keycloak` resource and its route or ingress at `hostname`.
 - Bootstraps its admin client `lsn-operator-<platform>` in the `master` realm, then
   manages one realm per Suite (named

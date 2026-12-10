@@ -3,7 +3,7 @@
 - Status: draft
 - Owner: Christophe Larue
 - Created: 2026-12-09 · Updated: 2026-12-09
-- Target: `v0.8` (2027-02-12): upgrade gate, pre-upgrade backup, ordered upgrade (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
+- Target: `v0.10` (2027-02-05): upgrade gate (enforcement of `upgradeFrom` and `minOperatorVersion`), CloudNativePG and Keycloak backups with the Barman Cloud plugin, pre-upgrade backup, ordered upgrade; first planned for `v0.8`, moved by lsn-startx-context [ADR-0023](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0023-release-cadence-from-v0-7.md) (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
 - Related: [ADR-0006](../adr/ADR-0006-charts-suite-releases-render-and-apply.md) (Upgrade),
   [WP-0002](WP-0002-chart-engine-and-suite-releases.md) (chart engine, done in `v0.3.0`;
   these tasks come from it), [WP-0003](WP-0003-infrastructure-components.md) (CNPG),
@@ -44,7 +44,7 @@ backup of its databases, one app at a time; a downgrade is refused.
 
 ## Done criteria
 
-- `v0.8`: a `Suite` upgrades between two suite releases, after a CNPG backup, and a
+- `v0.10`: a `Suite` upgrades between two suite releases, after a CNPG backup, and a
   downgrade is refused.
 
 ## Upstream contribution

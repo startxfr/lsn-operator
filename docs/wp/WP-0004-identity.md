@@ -3,7 +3,7 @@
 - Status: in progress
 - Owner: Christophe Larue
 - Created: 2026-12-07 · Updated: 2026-12-09
-- Target: `v0.3` (2026-12-23) for the API of ADR-0014; `v0.5` (2027-01-08 at the latest), private mode; `v0.6` (2027-01-15) for single sign-on and global logout (lsn-startx-context WP-0013); `v0.8` for ProConnect, first planned for `v0.6` (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
+- Target: `v0.3` (2026-12-23) for the API of ADR-0014; `v0.5` (2027-01-08 at the latest), private mode; `v0.6` for single sign-on and global logout (lsn-startx-context WP-0013), delivered on 2026-12-10 in `v0.6.0`; `v0.7` (2026-12-18) for the client settings in the periodic recheck; `v0.10` (2027-02-05) for the S3 backup of the Keycloak database; `v0.11` (2027-02-19) for ProConnect, first planned for `v0.6` and then `v0.8`; `v0.12` (2027-03-05) for the hardening before `v1.0` (lsn-startx-context [ADR-0023](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0023-release-cadence-from-v0-7.md), [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
 - Related: [ADR-0007](../adr/ADR-0007-identity-keycloak-admin-api.md),
   [ADR-0014](../adr/ADR-0014-keycloak-database-modes-and-external-levels.md),
   [user guide: identity](../user-guide/identity.md),
@@ -100,8 +100,8 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
     with its message, or with `HasErrors`), polled every 30 s while it is not ready: the
     operator does not watch the resource, whose API may not be served when it starts.
   - [ ] Delete the `Keycloak` resource and its Route or Ingress when the platform moves to
-    an external Keycloak (today they stay until the `SuitePlatform` is deleted). Target
-    `v0.6`.
+    an external Keycloak (today they stay until the `SuitePlatform` is deleted). Not done
+    in `v0.6`; target `v0.12`, with the hardening before `v1.0` (ADR-0023).
   - [x] `caSecretRef` trust for an external database: done with T11 (the `ca.crt` of `caSecretRef` is copied without its key into the trust Secret; checked in the code and its tests, 2026-12-09).
   - [x] TLS of the Kubernetes Ingress: the `Keycloak` resource announces
     `https://<hostname>` but the Ingress has no TLS block, so on plain Kubernetes
@@ -113,11 +113,11 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
     for the host, with the Secret `<platform>-keycloak-tls`, and the annotation
     `cert-manager.io/cluster-issuer` or `cert-manager.io/issuer`; the platform checks
     cert-manager and the issuer (exists, `Ready`), in `ProviderAvailable`.
-  - [ ] Before `v1.0`: a `resources` field on the managed Keycloak, as the components
+  - [ ] `v0.12` (the hardening before `v1.0`): a `resources` field on the managed Keycloak, as the components
     have, instead of the lab values (300m and 768Mi requested, 1536Mi limit) written in
     the `Keycloak` resource.
 - [ ] T7: Database, managed mode: CNPG `Cluster` in the platform namespace, `instances`,
-      `storage`, S3 `backup` (with the CloudNativePG Barman Cloud plugin, in `v0.8`).
+      `storage`, S3 `backup` (with the CloudNativePG Barman Cloud plugin, in `v0.10`).
   - [x] Without the backup: the CloudNativePG cluster `<platform>-keycloak-db` in the
     platform namespace, owned by the `SuitePlatform` (`initdb` of the database `keycloak`
     owned by the role `keycloak`, whose password CloudNativePG writes in
@@ -132,7 +132,7 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
     only the `ca.crt` of the cluster CA Secret, never its `ca.key`, since the Keycloak
     operator mounts the whole Secret. The other database modes answer
     `DatabaseUnavailable` until T11.
-  - [ ] The S3 backup, in `v0.8` with the other CloudNativePG backups of
+  - [ ] The S3 backup, in `v0.10` (2027-02-05, ADR-0023; before that `v0.8`) with the other CloudNativePG backups of
     [WP-0007](WP-0007-suite-upgrades.md) (user decision, 2026-12-09; first planned for
     `v0.5.1`). lsn-assist found that the in-tree `barmanObjectStore` is deprecated (removed
     in CloudNativePG 1.32) and fails with the standard PostgreSQL image, which has no
@@ -143,7 +143,7 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
       and never installs;
     - needs T4 (lsn-assist): the backup bucket and its credentials on the SNO.
     Until then, the `backup` field is accepted and not acted on.
-  - [ ] Before `v1.0`: follow a rotation of the database CA. CloudNativePG renews the CA of
+  - [ ] `v0.12` (the hardening before `v1.0`): follow a rotation of the database CA. CloudNativePG renews the CA of
     `<cluster>-ca`, but the trust Secret is only refreshed on a later reconcile and
     Keycloak reads its truststore at start only. Watch or re-read `<cluster>-ca`,
     update the trust Secret, and roll Keycloak when `ca.crt` changes: a hash of it in a
@@ -166,16 +166,16 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
       client; the initial admin is used again only when Keycloak refuses it, or for a new
       `Keycloak`. A client `lsn-operator` that the operator did not create is left alone and
       reported. `IdentityReady=True` once the client works.
-  - [ ] Before `v1.0`: TLS between the operator and Keycloak. The bootstrap sends the
+  - [ ] `v0.12` (the hardening before `v1.0`): TLS between the operator and Keycloak. The bootstrap sends the
     initial admin password, and later the client secret, over HTTP to the Keycloak
     Service on port 8080. Plan a certificate on the Service (the OpenShift
     service-serving certificate, with the service CA as the operator's trust; a
     certificate from the platform issuer on Kubernetes). Until then the NetworkPolicies of
     `v0.8` must restrict who reaches port 8080 (review of 940ebf8, lsn-main 2026-12-09).
-  - [ ] Before `v1.0`: restrict the admin console. The Route or Ingress exposes `/admin`
+  - [ ] `v0.12` (the hardening before `v1.0`): restrict the admin console. The Route or Ingress exposes `/admin`
     and the master realm publicly: a separate admin hostname (the Keycloak
     `hostname-admin` option), or path rules. Known limitation in the identity guide.
-  - [ ] Before `v1.0`, with an ADR: the lifecycle of the temporary initial admin that the
+  - [ ] `v0.12` (the hardening before `v1.0`), with an ADR: the lifecycle of the temporary initial admin that the
     Keycloak operator writes (Keycloak 26 shows it as temporary in the console). It is kept,
     since a new bootstrap and the rotation of the client secret need it; the options are
     to replace it with a permanent break-glass admin kept in a Secret, or to keep it as
@@ -193,7 +193,7 @@ lsn-assist (T1, T2 and T4 are its tasks, in lsn-startx-context
   - the realm `spec.identity.realm`, or `<namespace>-<name>`, with the settings of the
     reference (§1) and the ownership tag, the user profile, and `lsn first broker login`
     with its sub-flows; its two authenticator configurations are set and read back
-    (reference §5.1); the flow stays unbound until the ProConnect provider (v0.8);
+    (reference §5.1); the flow stays unbound until the ProConnect provider (`v0.11`);
   - each pass reads the realm once: owned settings changed in the console are set back
     (only the declared fields are compared, so Keycloak defaults and the `+` that
     Keycloak adds are never drift), a realm deleted in the console is created again on
@@ -574,7 +574,7 @@ OpenSearch and the prerequisite checks of WP-0003 with the Ingress TLS of T6, th
       `v0.6.0-rc.2`; lsn-main's decision of 2026-12-10). A resync annotation is then not
       needed.
 
-Moved to `v0.8` with ProConnect (user decisions, 2026-12-09, first to `v0.6` and then to `v0.8`; `v0.5` ships in private mode):
+Moved to `v0.11` (2027-02-19) with ProConnect (user decisions: 2026-12-09, first to `v0.6` and then to `v0.8`; 2026-12-10, ADR-0023, to `v0.11`; `v0.5` ships in private mode):
 
 - [ ] ProConnect IdP, from lsn-startx-context
       `environments/openshift/identity-test/proconnect/70-idp-job.yaml`: endpoints and JWKS
