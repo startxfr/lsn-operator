@@ -108,7 +108,9 @@ with CI green):
           apps: each back-channel logout answered 204, then `/users/me` 401 for both
           sessions (C5 unchanged);
         - the mailboxes of `docs1` recreated.
-        Still to do: the user's check in the browser. `v0.7.0` waits for the user's go.
+        The user checked it in the browser and gave the go for `v0.7.0` (2026-12-10).
+        After the gate, the user had the dev `Suite`s `docs`, `drive` and `messages`
+        deleted: `allinone` (with the demo) is the lab reference from then on.
 
 Items:
 
