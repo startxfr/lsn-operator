@@ -1,0 +1,52 @@
+# The Messages entry that the next suite release will carry (WP-0005 S7): the chart and
+# images of 2027.1.0-alpha.4, plus what the operator needs to deploy Messages itself: the
+# components that receive a placement and the phase of the chart Jobs (migrate and the
+# search index, both in templates/jobs.yaml). Test input only: nothing in testdata is
+# published.
+apiVersion: release.lasuite.startx.fr/v1alpha1
+kind: SuiteRelease
+version: 2027.1.0-alpha.5
+minOperatorVersion: 0.7.0
+apps:
+  messages:
+    chart:
+      repository: oci://quay.io/startx_lsn/charts/messages
+      version: 0.1.0-startx.10
+      digest: sha256:d3871af300e9cb3644ed711ab2281befa84fa25a8f1d4d2c9eae056727a6212b
+    images:
+      - quay.io/startx_lsn/messages-backend:0.10.0-startx.4@sha256:632e5b5765ad443f730f2646e2ca138773f880a5205ebb81917b6e774b1b7011
+      - ghcr.io/suitenumerique/messages-frontend:main@sha256:8f7a73c3366cb59b111f09aae2a149aa201675bbbbff7f76d0e99ba75a8c6208
+      - ghcr.io/suitenumerique/messages-mta-in-py:main@sha256:ed0d649d1d25e780f8662bbc48978bd5ca371aa806e476e909a9a3e97e6574cf
+      - docker.io/rspamd/rspamd:4.3.2@sha256:aa5fb5c7d82a4691799b317f2e1af45aa6aeac3158a3cfc62111c078f61a1c98
+      - docker.io/valkey/valkey:8.1.12-alpine@sha256:c3b7a10e8080c9de0c61791a78c791b293fa440e791d7b67bcd2be968f3446a7
+      - docker.io/alpinelinux/unbound:latest@sha256:2f775b890329cffcae608cb5ee882faed4acf30fb3e29ada032c366d0d97dfb9
+    values:
+      backend:
+        image:
+          repository: quay.io/startx_lsn/messages-backend
+          tag: 0.10.0-startx.4
+          digest: sha256:632e5b5765ad443f730f2646e2ca138773f880a5205ebb81917b6e774b1b7011
+      frontend:
+        image:
+          tag: main
+          digest: sha256:8f7a73c3366cb59b111f09aae2a149aa201675bbbbff7f76d0e99ba75a8c6208
+      pymta:
+        image:
+          tag: main
+          digest: sha256:ed0d649d1d25e780f8662bbc48978bd5ca371aa806e476e909a9a3e97e6574cf
+    capabilities:
+      - opensearch-index-prefix
+    components:
+      frontend:
+        path: frontend
+      backend:
+        path: backend
+      workers:
+        path: workers
+      pymta:
+        path: pymta
+      mpa:
+        path: mpa
+    jobs:
+      - template: templates/jobs.yaml
+        phase: pre
