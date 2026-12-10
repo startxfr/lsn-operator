@@ -491,6 +491,16 @@ OpenSearch and the prerequisite checks of WP-0003 with the Ingress TLS of T6, th
   lsn-assist, 2026-12-10). Then the O5 e2e requires the Docs sign-out and the removed
   session row again, and WP-0013 C5 (`oidc_sid` in the session) can be read. Known
   limitation of `v0.6.0-rc.1`: the global logout is not yet effective in any app.
+- [x] `v0.6.0-rc.1` (2026-12-10, lsn-main's OK): tag on `4d950ce` (CI 6/6, E2E run
+      48454675021), Release run 48462808274, a pre-release with `install.yaml`,
+      `catalog.yaml` and three SBOMs. Suite release `2027.1.0-alpha.3`, with the known
+      limitation above in its notes. Images, signed with cosign keyless (identity
+      `release.yml` at `refs/tags/v0.6.0-rc.1`), verified with cosign v3:
+      `lsn-operator@sha256:e110ea8f5f83b8d936e3a555307ec22eb4f0ff82c9369b3d82727b8cc1542406`,
+      `lsn-operator-bundle@sha256:6a39b1ca958bb4cf1df0530f1f1246edd928d385f3963ede6e493570f753eb6a`,
+      `lsn-operator-catalog@sha256:35e95f4ef7224c6188f6d1e0843a8585b17cea2a49550da94e48d2e490e28e4e`.
+      Not installed on the SNO yet, and `main` not promoted: the `v0.6` gate waits for
+      the user's step a (the OpenSearch ServiceAccount and SCC in `lasuite-dev`) and go.
 
 Moved to `v0.8` with ProConnect (user decisions, 2026-12-09, first to `v0.6` and then to `v0.8`; `v0.5` ships in private mode):
 
