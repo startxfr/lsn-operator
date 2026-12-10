@@ -553,6 +553,16 @@ metadata: {name: apps-tls}
 spec:
   selector: {app: apps-tls}
   ports: [{port: 443, targetPort: 8443}]
+---
+# The proxy stands for the router, which the NetworkPolicies of the Suite (ADR-0019) let
+# in from its own namespace: Keycloak calls the back-channel logout through it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: apps-tls-from-anywhere}
+spec:
+  podSelector: {matchLabels: {app: apps-tls}}
+  policyTypes: [Ingress]
+  ingress: [{}]
 `
 
 // ssoJob runs sso.sh in the Suite namespace.

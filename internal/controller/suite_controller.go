@@ -14,6 +14,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -65,6 +66,9 @@ type SuiteReconciler struct {
 // +kubebuilder:rbac:groups="",resources=secrets;services,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=lasuite.startx.fr,resources=docs;drives;messages,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=networking.k8s.io,resources=ingresses,verbs=get;list;watch
+// +kubebuilder:rbac:groups=route.openshift.io,resources=routes,verbs=get;list;watch
 
 // Reconcile follows the SuitePlatform of a Suite, checks the providers of its components
 // and provides the components that its enabled apps need, with their connection Secrets
@@ -115,11 +119,14 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	var result ctrl.Result
 	var stepErr error
 	if sp != nil && sp.DeletionTimestamp.IsZero() {
+		stepErr = r.reconcilePolicies(ctx, s, sp)
 		comps := infra.Effective(sp.Spec.Components, s.Spec.Components)
 		var missing map[lasuitev1alpha1.ComponentKind]string
 		var retry time.Duration
-		missing, retry, stepErr = setProviders(ctx, r.Providers, &s.Status.Conditions, s.Generation, comps,
-			infra.Needed(s.Spec.Apps))
+		if stepErr == nil {
+			missing, retry, stepErr = setProviders(ctx, r.Providers, &s.Status.Conditions, s.Generation, comps,
+				infra.Needed(s.Spec.Apps))
+		}
 		if stepErr == nil {
 			result.RequeueAfter, stepErr = r.reconcileInfra(ctx, s, sp, missing)
 			result.RequeueAfter = sooner(result.RequeueAfter, retry)
@@ -218,6 +225,7 @@ func (r *SuiteReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.Secret{}).
 		Owns(&corev1.Service{}).
 		Owns(&appsv1.StatefulSet{}).
+		Owns(&networkingv1.NetworkPolicy{}).
 		Watches(&lasuitev1alpha1.SuitePlatform{}, handler.EnqueueRequestsFromMapFunc(
 			func(ctx context.Context, obj client.Object) []reconcile.Request {
 				list := &lasuitev1alpha1.SuiteList{}

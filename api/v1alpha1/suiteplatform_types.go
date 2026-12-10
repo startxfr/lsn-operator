@@ -260,6 +260,34 @@ type PlatformNetwork struct {
 	TLS PlatformTLS `json:"tls,omitempty"`
 	// +optional
 	LoadBalancer *LoadBalancerSettings `json:"loadBalancer,omitempty"`
+	// +optional
+	Policies NetworkPolicies `json:"policies,omitempty"`
+}
+
+// NetworkPolicies are the NetworkPolicies that the operator applies to the Suites of the
+// platform and to its Keycloak and OpenSearch: ingress only. They take effect only where
+// the CNI of the cluster enforces NetworkPolicy.
+type NetworkPolicies struct {
+	// Apply the NetworkPolicies. Set false to remove them from every Suite of the
+	// platform.
+	// +kubebuilder:default=true
+	// +optional
+	Enabled *bool `json:"enabled,omitempty"`
+	// Labels of the namespace of the ingress controller, on Kubernetes. Without them the
+	// public ports of the apps are open to every namespace. On OpenShift the router
+	// namespace is found by its policy-group label.
+	// +optional
+	IngressNamespaceLabels map[string]string `json:"ingressNamespaceLabels,omitempty"`
+	// Labels of the namespace of the monitoring stack, on Kubernetes. Without them no
+	// monitoring traffic is let in. On OpenShift the monitoring namespaces are found by
+	// their policy-group label.
+	// +optional
+	MonitoringNamespaceLabels map[string]string `json:"monitoringNamespaceLabels,omitempty"`
+}
+
+// PoliciesEnabled says whether the operator applies its NetworkPolicies.
+func (n NetworkPolicies) PoliciesEnabled() bool {
+	return n.Enabled == nil || *n.Enabled
 }
 
 // PlatformTLS selects the certificates. Empty means the router or ingress default.

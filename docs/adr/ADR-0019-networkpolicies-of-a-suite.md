@@ -63,9 +63,15 @@ resource.
   Ingresses of the apps, on their target ports, computed from the rendered Routes,
   Ingresses and Services: the browsers, and the back-channel logout of Keycloak, which
   comes in through the public host;
-- an allow from monitoring to the metrics ports;
+- an allow from monitoring;
+- an allow from the operator's namespace: it checks the external PostgreSQL, Valkey and
+  S3 of a `Suite`, which may run in the `Suite` namespace;
 - an allow from the CloudNativePG operator to the PostgreSQL pods (5432 and the instance
   manager, 8000), by the pod labels of the operator in any namespace.
+
+> Amended on 2026-12-10 at implementation (`v0.8` S4): monitoring is let in on every port
+> rather than on metrics ports that differ by chart, and the operator's namespace is let
+> in, as the e2e tests run their S3 inside the `Suite` namespace and a customer may too.
 
 **In the platform namespace**:
 

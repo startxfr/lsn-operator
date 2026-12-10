@@ -1,0 +1,200 @@
+/*
+Copyright 2026 STARTX.
+
+SPDX-License-Identifier: MIT
+*/
+
+package infra
+
+import (
+	"sort"
+
+	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
+)
+
+// Labels of the OpenShift namespaces that the NetworkPolicies of a Suite let in
+// (ADR-0019): the router, on the pod network or on the host network, and monitoring.
+const (
+	OpenShiftIngressPolicyGroup     = "policy-group.network.openshift.io/ingress"
+	OpenShiftHostNetworkPolicyGroup = "policy-group.network.openshift.io/host-network"
+	OpenShiftMonitoringPolicyGroup  = "policy-group.network.openshift.io/monitoring"
+	// LabelNamespaceName is set by Kubernetes on every namespace to its name.
+	LabelNamespaceName = "kubernetes.io/metadata.name"
+)
+
+// Pod labels that the NetworkPolicies of a Suite select.
+const (
+	labelComponent = "app.kubernetes.io/component"
+	labelInstance  = "app.kubernetes.io/instance"
+	labelName      = "app.kubernetes.io/name"
+	// cnpgClusterLabel is on every pod of a CloudNativePG cluster.
+	cnpgClusterLabel = "cnpg.io/cluster"
+	// cnpgOperatorName is the app.kubernetes.io/name of the CloudNativePG operator pods.
+	cnpgOperatorName = "cloudnative-pg"
+	// mediaProxyComponent is the component of the media proxies of Docs and Drive.
+	mediaProxyComponent = "media-proxy"
+	// docsMediaProxyInternalPort is the plain-HTTP port of the Docs media proxy that the
+	// collaboration server and the document converter call.
+	docsMediaProxyInternalPort = 8081
+	// cnpgStatusPort is the port of the instance manager of a CloudNativePG pod.
+	cnpgStatusPort = 8000
+	postgreSQLPort = 5432
+)
+
+// docsMediaProxyCallers are the Docs components that call the internal port of its media
+// proxy.
+var docsMediaProxyCallers = []string{"yhub", "yProvider"}
+
+// ExposedPods are the pods behind a Route or an Ingress of an app, and their ports.
+type ExposedPods struct {
+	// Name of the Service, which names the policy.
+	Service string
+	// Selector of the Service.
+	Selector map[string]string
+	// Ports are the target ports of the Service, by number or by name.
+	Ports []intstr.IntOrString
+}
+
+// SuitePolicyParams are what the NetworkPolicies of a Suite namespace depend on.
+type SuitePolicyParams struct {
+	Namespace string
+	Suite     string
+	OpenShift bool
+	// IngressNamespaceLabels and MonitoringNamespaceLabels select the namespaces of the
+	// ingress controller and of monitoring on Kubernetes.
+	IngressNamespaceLabels    map[string]string
+	MonitoringNamespaceLabels map[string]string
+	// OperatorNamespace is the namespace of the operator, which checks the external
+	// components that may run in the Suite namespace. Empty: no policy for it.
+	OperatorNamespace string
+	// Exposed are the pods behind the Routes and Ingresses of the apps of the Suite.
+	Exposed []ExposedPods
+	// Docs is the name of the Docs resource of the Suite, empty without Docs.
+	Docs string
+}
+
+// PolicyLabels are the labels of the NetworkPolicies of a Suite: the operator lists and
+// prunes them by these.
+func PolicyLabels(suite string) map[string]string {
+	return Labels(suite)
+}
+
+// SuitePolicies returns the NetworkPolicies of a Suite namespace (ADR-0019), ingress only:
+// a default deny, the same namespace (except the media proxies), the router to the
+// exposed pods, monitoring, the operator, the CloudNativePG operator to the PostgreSQL
+// pods, and the callers of the internal port of the Docs media proxy.
+func SuitePolicies(p SuitePolicyParams) []*networkingv1.NetworkPolicy {
+	var out []*networkingv1.NetworkPolicy
+	add := func(suffix string, selector metav1.LabelSelector, rules ...networkingv1.NetworkPolicyIngressRule) {
+		out = append(out, &networkingv1.NetworkPolicy{
+			TypeMeta:   metaType("networking.k8s.io/v1", "NetworkPolicy"),
+			ObjectMeta: objectMeta(p.Namespace, ShortName(p.Suite, suffix, 63), PolicyLabels(p.Suite)),
+			Spec: networkingv1.NetworkPolicySpec{
+				PodSelector: selector,
+				PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
+				Ingress:     rules,
+			},
+		})
+	}
+	all := metav1.LabelSelector{}
+
+	add("deny-ingress", all)
+	add("allow-same-namespace", metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
+		{Key: labelComponent, Operator: metav1.LabelSelectorOpNotIn, Values: []string{mediaProxyComponent}},
+	}}, networkingv1.NetworkPolicyIngressRule{From: []networkingv1.NetworkPolicyPeer{{PodSelector: &all}}})
+
+	router := routerPeers(p)
+	exposed := append([]ExposedPods(nil), p.Exposed...)
+	sort.Slice(exposed, func(i, j int) bool { return exposed[i].Service < exposed[j].Service })
+	for _, e := range exposed {
+		if len(e.Selector) == 0 || len(e.Ports) == 0 {
+			continue
+		}
+		add("router-"+e.Service, metav1.LabelSelector{MatchLabels: e.Selector},
+			networkingv1.NetworkPolicyIngressRule{From: router, Ports: policyPorts(e.Ports...)})
+	}
+
+	if monitoring := monitoringPeers(p); len(monitoring) > 0 {
+		add("allow-monitoring", all, networkingv1.NetworkPolicyIngressRule{From: monitoring})
+	}
+	if p.OperatorNamespace != "" {
+		add("allow-operator", all, networkingv1.NetworkPolicyIngressRule{From: []networkingv1.NetworkPolicyPeer{
+			namespaceByName(p.OperatorNamespace),
+		}})
+	}
+	add("allow-cloudnative-pg", metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
+		{Key: cnpgClusterLabel, Operator: metav1.LabelSelectorOpExists},
+	}}, networkingv1.NetworkPolicyIngressRule{
+		From: []networkingv1.NetworkPolicyPeer{{
+			NamespaceSelector: &all,
+			PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{labelName: cnpgOperatorName}},
+		}},
+		Ports: policyPorts(intstr.FromInt32(postgreSQLPort), intstr.FromInt32(cnpgStatusPort)),
+	})
+	if p.Docs != "" {
+		add("docs-media-proxy-internal", metav1.LabelSelector{MatchLabels: map[string]string{
+			labelInstance: p.Docs, labelComponent: mediaProxyComponent,
+		}}, networkingv1.NetworkPolicyIngressRule{
+			From: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{
+				MatchLabels: map[string]string{labelInstance: p.Docs},
+				MatchExpressions: []metav1.LabelSelectorRequirement{
+					{Key: labelComponent, Operator: metav1.LabelSelectorOpIn, Values: docsMediaProxyCallers},
+				},
+			}}},
+			Ports: policyPorts(intstr.FromInt32(docsMediaProxyInternalPort)),
+		})
+	}
+	return out
+}
+
+// routerPeers are the sources of the public traffic: the router namespaces on OpenShift,
+// the namespaces with IngressNamespaceLabels on Kubernetes, or every namespace without
+// them.
+func routerPeers(p SuitePolicyParams) []networkingv1.NetworkPolicyPeer {
+	if p.OpenShift {
+		return []networkingv1.NetworkPolicyPeer{
+			namespaceWithLabel(OpenShiftIngressPolicyGroup, ""),
+			namespaceWithLabel(OpenShiftHostNetworkPolicyGroup, ""),
+		}
+	}
+	if len(p.IngressNamespaceLabels) > 0 {
+		return []networkingv1.NetworkPolicyPeer{{NamespaceSelector: &metav1.LabelSelector{MatchLabels: p.IngressNamespaceLabels}}}
+	}
+	return []networkingv1.NetworkPolicyPeer{{NamespaceSelector: &metav1.LabelSelector{}}}
+}
+
+// monitoringPeers are the monitoring namespaces, none on Kubernetes without
+// MonitoringNamespaceLabels.
+func monitoringPeers(p SuitePolicyParams) []networkingv1.NetworkPolicyPeer {
+	if p.OpenShift {
+		return []networkingv1.NetworkPolicyPeer{namespaceWithLabel(OpenShiftMonitoringPolicyGroup, "")}
+	}
+	if len(p.MonitoringNamespaceLabels) > 0 {
+		return []networkingv1.NetworkPolicyPeer{{NamespaceSelector: &metav1.LabelSelector{MatchLabels: p.MonitoringNamespaceLabels}}}
+	}
+	return nil
+}
+
+func namespaceWithLabel(key, value string) networkingv1.NetworkPolicyPeer {
+	return networkingv1.NetworkPolicyPeer{NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{key: value}}}
+}
+
+func namespaceByName(names ...string) networkingv1.NetworkPolicyPeer {
+	return networkingv1.NetworkPolicyPeer{NamespaceSelector: &metav1.LabelSelector{
+		MatchExpressions: []metav1.LabelSelectorRequirement{
+			{Key: LabelNamespaceName, Operator: metav1.LabelSelectorOpIn, Values: names},
+		},
+	}}
+}
+
+func policyPorts(ports ...intstr.IntOrString) []networkingv1.NetworkPolicyPort {
+	tcp := corev1.ProtocolTCP
+	out := make([]networkingv1.NetworkPolicyPort, 0, len(ports))
+	for i := range ports {
+		out = append(out, networkingv1.NetworkPolicyPort{Protocol: &tcp, Port: &ports[i]})
+	}
+	return out
+}

@@ -1,0 +1,126 @@
+/*
+Copyright 2026 STARTX.
+
+SPDX-License-Identifier: MIT
+*/
+
+package infra
+
+import (
+	"reflect"
+	"testing"
+
+	networkingv1 "k8s.io/api/networking/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
+)
+
+func policyByName(t *testing.T, policies []*networkingv1.NetworkPolicy, name string) *networkingv1.NetworkPolicy {
+	t.Helper()
+	for _, p := range policies {
+		if p.Name == name {
+			return p
+		}
+	}
+	t.Fatalf("no NetworkPolicy %s", name)
+	return nil
+}
+
+func policyNames(policies []*networkingv1.NetworkPolicy) []string {
+	names := make([]string, 0, len(policies))
+	for _, p := range policies {
+		names = append(names, p.Name)
+	}
+	return names
+}
+
+func TestSuitePoliciesOpenShift(t *testing.T) {
+	policies := SuitePolicies(SuitePolicyParams{
+		Namespace: "acme", Suite: "acme", OpenShift: true, OperatorNamespace: "lsn-operator-system",
+		Docs: "docs",
+		Exposed: []ExposedPods{
+			{Service: "docs-media-proxy", Selector: map[string]string{"app.kubernetes.io/component": "media-proxy"},
+				Ports: []intstr.IntOrString{intstr.FromInt32(8080)}},
+			{Service: "docs-frontend", Selector: map[string]string{"app.kubernetes.io/component": "frontend"},
+				Ports: []intstr.IntOrString{intstr.FromString("http")}},
+		},
+	})
+	want := []string{
+		"acme-deny-ingress", "acme-allow-same-namespace", "acme-router-docs-frontend",
+		"acme-router-docs-media-proxy", "acme-allow-monitoring", "acme-allow-operator",
+		"acme-allow-cloudnative-pg", "acme-docs-media-proxy-internal",
+	}
+	if got := policyNames(policies); !reflect.DeepEqual(got, want) {
+		t.Fatalf("policies = %v, want %v", got, want)
+	}
+	for _, p := range policies {
+		if p.Labels["app.kubernetes.io/managed-by"] != "lsn-operator" || p.Labels[LabelSuite] != "acme" {
+			t.Errorf("%s: labels %v", p.Name, p.Labels)
+		}
+		if !reflect.DeepEqual(p.Spec.PolicyTypes, []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}) {
+			t.Errorf("%s: policy types %v, want ingress only", p.Name, p.Spec.PolicyTypes)
+		}
+	}
+
+	deny := policyByName(t, policies, "acme-deny-ingress")
+	if len(deny.Spec.Ingress) != 0 || len(deny.Spec.PodSelector.MatchLabels)+len(deny.Spec.PodSelector.MatchExpressions) != 0 {
+		t.Errorf("deny-ingress: %+v", deny.Spec)
+	}
+	same := policyByName(t, policies, "acme-allow-same-namespace")
+	if got := same.Spec.PodSelector.MatchExpressions; len(got) != 1 || got[0].Operator != metav1.LabelSelectorOpNotIn ||
+		!reflect.DeepEqual(got[0].Values, []string{"media-proxy"}) {
+		t.Errorf("same-namespace leaves the media proxies out: %+v", got)
+	}
+
+	router := policyByName(t, policies, "acme-router-docs-frontend")
+	from := router.Spec.Ingress[0].From
+	if len(from) != 2 || from[0].NamespaceSelector.MatchLabels[OpenShiftIngressPolicyGroup] != "" ||
+		from[1].NamespaceSelector.MatchLabels == nil {
+		t.Errorf("router peers: %+v", from)
+	}
+	if port := router.Spec.Ingress[0].Ports[0].Port; port.String() != "http" {
+		t.Errorf("router port = %v, want the named target port http", port)
+	}
+
+	internal := policyByName(t, policies, "acme-docs-media-proxy-internal")
+	rule := internal.Spec.Ingress[0]
+	if rule.Ports[0].Port.IntValue() != 8081 || len(rule.From) != 1 || rule.From[0].NamespaceSelector != nil ||
+		!reflect.DeepEqual(rule.From[0].PodSelector.MatchExpressions[0].Values, []string{"yhub", "yProvider"}) {
+		t.Errorf("docs media proxy 8081: %+v", rule)
+	}
+
+	operator := policyByName(t, policies, "acme-allow-operator")
+	expr := operator.Spec.Ingress[0].From[0].NamespaceSelector.MatchExpressions[0]
+	if expr.Key != LabelNamespaceName || !reflect.DeepEqual(expr.Values, []string{"lsn-operator-system"}) {
+		t.Errorf("operator peer: %+v", expr)
+	}
+}
+
+func TestSuitePoliciesKubernetes(t *testing.T) {
+	exposed := []ExposedPods{{Service: "drive-frontend", Selector: map[string]string{"a": "b"},
+		Ports: []intstr.IntOrString{intstr.FromInt32(8080)}}}
+	policies := SuitePolicies(SuitePolicyParams{Namespace: "acme", Suite: "acme", Exposed: exposed})
+	names := policyNames(policies)
+	for _, n := range names {
+		switch n {
+		case "acme-allow-monitoring", "acme-allow-operator", "acme-docs-media-proxy-internal":
+			t.Errorf("unexpected %s without its settings", n)
+		}
+	}
+	router := policyByName(t, policies, "acme-router-drive-frontend")
+	if sel := router.Spec.Ingress[0].From[0].NamespaceSelector; sel == nil || len(sel.MatchLabels) != 0 {
+		t.Errorf("without ingress labels every namespace reaches the public ports: %+v", sel)
+	}
+
+	policies = SuitePolicies(SuitePolicyParams{Namespace: "acme", Suite: "acme", Exposed: exposed,
+		IngressNamespaceLabels:    map[string]string{"name": "ingress-nginx"},
+		MonitoringNamespaceLabels: map[string]string{"name": "monitoring"}})
+	router = policyByName(t, policies, "acme-router-drive-frontend")
+	if got := router.Spec.Ingress[0].From[0].NamespaceSelector.MatchLabels; !reflect.DeepEqual(got, map[string]string{"name": "ingress-nginx"}) {
+		t.Errorf("ingress labels: %v", got)
+	}
+	mon := policyByName(t, policies, "acme-allow-monitoring")
+	if got := mon.Spec.Ingress[0].From[0].NamespaceSelector.MatchLabels; !reflect.DeepEqual(got, map[string]string{"name": "monitoring"}) {
+		t.Errorf("monitoring labels: %v", got)
+	}
+}

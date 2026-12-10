@@ -755,6 +755,26 @@ _Appears in:_
 | `inbound` _[SMTPInbound](#smtpinbound)_ | Inbound SMTP Service, of type LoadBalancer with externalTrafficPolicy Local. |  | Optional: \{\} <br /> |
 
 
+#### NetworkPolicies
+
+
+
+NetworkPolicies are the NetworkPolicies that the operator applies to the Suites of the
+platform and to its Keycloak and OpenSearch: ingress only. They take effect only where
+the CNI of the cluster enforces NetworkPolicy.
+
+
+
+_Appears in:_
+- [PlatformNetwork](#platformnetwork)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `enabled` _boolean_ | Apply the NetworkPolicies. Set false to remove them from every Suite of the<br />platform. | true | Optional: \{\} <br /> |
+| `ingressNamespaceLabels` _object (keys:string, values:string)_ | Labels of the namespace of the ingress controller, on Kubernetes. Without them the<br />public ports of the apps are open to every namespace. On OpenShift the router<br />namespace is found by its policy-group label. |  | Optional: \{\} <br /> |
+| `monitoringNamespaceLabels` _object (keys:string, values:string)_ | Labels of the namespace of the monitoring stack, on Kubernetes. Without them no<br />monitoring traffic is let in. On OpenShift the monitoring namespaces are found by<br />their policy-group label. |  | Optional: \{\} <br /> |
+
+
 #### Placement
 
 
@@ -809,6 +829,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `tls` _[PlatformTLS](#platformtls)_ |  |  | Optional: \{\} <br /> |
 | `loadBalancer` _[LoadBalancerSettings](#loadbalancersettings)_ |  |  | Optional: \{\} <br /> |
+| `policies` _[NetworkPolicies](#networkpolicies)_ |  |  | Optional: \{\} <br /> |
 
 
 #### PlatformReference
