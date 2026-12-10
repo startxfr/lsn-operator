@@ -31,7 +31,7 @@ within 63 characters).
 |---|---|---|---|
 | `deny-ingress` | every pod | nobody | none: the default deny |
 | `allow-same-namespace` | every pod **except the media proxies** | the pods of the same namespace | all: the apps, their workers and Jobs, PostgreSQL and Valkey reach each other |
-| `router-<service>` | the pods behind the Route or Ingress of each app | the router (see below) | the target ports of the Service |
+| `router-<service>` | the pods behind the Route or Ingress of each app | the router (see below) | the Service ports that the Route or Ingress names (all of them when a Route names none), as their target ports. The Docs media proxy Service has the public port 8080, behind its Route or Ingress, and the internal port 8081: only 8080 opens to the router |
 | `allow-monitoring` | every pod | the monitoring namespaces (see below) | all. Not created on Kubernetes without `monitoringNamespaceLabels` |
 | `allow-operator` | every pod | the namespace of `lsn-operator`, which checks an external PostgreSQL, Valkey or S3 that may run in the namespace | all |
 | `allow-cloudnative-pg` | the pods of a CloudNativePG cluster | the CloudNativePG operator pods, in any namespace | 5432 and 8000 (the instance manager) |

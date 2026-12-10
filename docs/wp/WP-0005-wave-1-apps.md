@@ -157,7 +157,10 @@ reviewed series of commits with CI green, sent to lsn-main before the next:
       the rendered Routes, Ingresses and Services, the media proxy 8081 rule, the
       CloudNativePG operator; `Keycloak.spec.networkPolicy.http`; the OpenSearch policy;
       `SuitePlatform.spec.network.policies`; envtest specs.
-- [ ] v0.8 S5: e2e on kind: a clean file uploaded to Drive (and Docs) becomes ready and the
+- [ ] v0.8 S5: e2e on kind (the policy part in 7865f71 and b017d16; its probe matrix found
+      that `router-<service>` opened every port of the Service, so another namespace
+      reached the media proxy 8081; fixed before release in 34e97fa, for the `v0.8`
+      release notes as a fix, not a known issue): a clean file uploaded to Drive (and Docs) becomes ready and the
       EICAR test file is refused; a probe matrix of the policies, its refused rows
       included (another namespace to `<suite>-postgresql-rw:5432`, `docs-backend` to the
       media proxy 8081); the single sign-on and logout spec stays green under the policies.
