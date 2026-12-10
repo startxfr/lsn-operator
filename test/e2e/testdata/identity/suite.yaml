@@ -6,7 +6,7 @@ metadata:
   name: idp
 spec:
   platformRef: {name: e2e-identity}
-  version: "2027.1.0-alpha.4"
+  version: "2027.1.0-alpha.5"
   domain: e2e.test
   components:
     - kind: objectStorage
@@ -16,6 +16,8 @@ spec:
         settings:
           region: us-east-1
           bucket.docs: docs-media
+          bucket.drive: drive-media
+          bucket.messages: messages-media
         credentialsSecretRef: {name: e2e-s3}
   apps:
     docs:
@@ -27,4 +29,21 @@ spec:
         frontend: {replicas: 1}
         yProvider: {replicas: 1}
         yhub: {replicas: 1}
+    # Drive and Messages join the realm of the Suite: single sign-on and global logout
+    # across the three apps (WP-0005 S6). One replica of each component for kind.
+    drive:
+      enabled: true
+      values:
+        backend: {replicas: 1}
+        frontend: {replicas: 1}
+    messages:
+      enabled: true
+      values:
+        backend: {replicas: 1}
+        frontend: {replicas: 1}
+        workers:
+          pools:
+            default: {replicas: 1, concurrency: 1}
+            imports: {replicas: 1, concurrency: 1}
+            reindex: {replicas: 1, concurrency: 1}
   deletionPolicy: Delete

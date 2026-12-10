@@ -1,44 +1,49 @@
 #!/bin/sh
-# Single sign-on and global logout of the managed identity e2e test (WP-0013 O5), run in
-# the Suite namespace by a Job (curl image), as a browser would:
+# Single sign-on and global logout of the managed identity e2e test (WP-0013 O5, WP-0005
+# S6), run in the Suite namespace by a Job (curl image), as a browser would:
 # 1. sign in to Docs through Keycloak, with the test user;
-# 2. sign in to a second client of the realm (an extraClients entry) with prompt=none:
-#    Keycloak answers with a code and no login page;
-# 3. sign out from that second client (RP-initiated logout with its ID token);
-# 4. Keycloak calls the back-channel logout of Docs, through its public host (a TLS proxy
-#    whose CA the platform trusts), and the Docs session ends: users/me answers 401.
+# 2. sign in to Drive and Messages silently (silent=true, prompt=none): Keycloak answers
+#    with a code and no login page, and each app opens its session;
+# 3. sign in to a second client of the realm (an extraClients entry) with prompt=none;
+# 4. sign out from that second client (RP-initiated logout with its ID token);
+# 5. Keycloak calls the back-channel logout of Docs, Drive and Messages, through their
+#    public hosts (a TLS proxy whose CA the platform trusts), and their sessions end:
+#    users/me answers 401 or 403 in each app.
 #
 # Keycloak is reached by its Service: its public URL https://auth.e2e.test is rewritten,
-# and the X-Forwarded headers stand for the router. Docs is reached by its backend Service
-# with its Host header. The cookies are kept by hand, as Keycloak and Docs set Secure ones.
-# Environment: KC (Keycloak Service URL), REALM, DOCS_HOST, DOCS_NAME, SECOND_ID,
-# SECOND_SECRET, KC_USER, KC_PASSWORD (never printed). Prints OK lines, the SHA-256 of the
-# Docs session key, then ALL CHECKS PASSED, or FAIL and exits.
+# and the X-Forwarded headers stand for the router. Each app is reached by its backend
+# Service with its Host header. The cookies are kept by hand, one jar per site, as Keycloak
+# and the apps set Secure ones. Environment: KC (Keycloak Service URL), REALM, DOCS_HOST,
+# DOCS_NAME, SECOND_ID, SECOND_SECRET, KC_USER, KC_PASSWORD (never printed). Prints OK
+# lines, the SHA-256 of the Docs session key, then ALL CHECKS PASSED, or FAIL and exits.
 set -eu
 
 public="https://auth.e2e.test"
 second="https://second.e2e.test"
-backend="http://${DOCS_NAME}-backend"
-jar=/tmp/cookies
 work=/tmp/work
 mkdir -p "$work"
-: >"$jar"
+for site in kc docs drive messages; do : >"$work/jar-$site"; done
 n=0
 
 fail() { echo "FAIL $*"; exit 1; }
 ok() { echo "OK $*"; }
-cookies() { awk 'BEGIN{ORS="; "} {print}' "$jar"; }
+cookies() { awk 'BEGIN{ORS="; "} {print}' "$work/jar-$1"; }
 remember() {
-  tr -d '\r' <"$1" | sed -n 's/^[Ss]et-[Cc]ookie: *\([^=]*\)=\([^;]*\).*/\1=\2/p' | while IFS= read -r c; do
+  jar="$work/jar-$1"
+  tr -d '\r' <"$2" | sed -n 's/^[Ss]et-[Cc]ookie: *\([^=]*\)=\([^;]*\).*/\1=\2/p' | while IFS= read -r c; do
     grep -v "^${c%%=*}=" "$jar" >"$jar.tmp" || true
     echo "$c" >>"$jar.tmp"
     mv "$jar.tmp" "$jar"
   done
 }
+# fetch <site> <curl arguments>: a request with the cookies of site, which keeps the
+# cookies that it sets.
 fetch() {
+  site="$1"
+  shift
   n=$((n + 1))
-  curl -sS -D "$work/fetch$n" -H "Cookie: $(cookies)" "$@"
-  remember "$work/fetch$n"
+  curl -sS -D "$work/fetch$n" -H "Cookie: $(cookies "$site")" "$@"
+  remember "$site" "$work/fetch$n"
 }
 location() { tr -d '\r' <"$1" | sed -n 's/^[Ll]ocation: //p' | tail -1; }
 status() { tr -d '\r' <"$1" | sed -n 's/^HTTP\/[0-9.]* \([0-9]*\).*/\1/p' | tail -1; }
@@ -46,14 +51,24 @@ status() { tr -d '\r' <"$1" | sed -n 's/^HTTP\/[0-9.]* \([0-9]*\).*/\1/p' | tail
 kc() {
   url="$1"
   shift
-  fetch -H "X-Forwarded-Proto: https" -H "X-Forwarded-Host: auth.e2e.test" "$@" "${KC}${url#"$public"}"
+  fetch kc -H "X-Forwarded-Proto: https" -H "X-Forwarded-Host: auth.e2e.test" "$@" "${KC}${url#"$public"}"
 }
-app() { fetch -H "Host: ${DOCS_HOST}" -H "X-Forwarded-Proto: https" "$@"; }
+# app <app> <host> <path> <curl arguments>: a request to the backend of an app.
+app() {
+  name="$1"
+  host="$2"
+  path="$3"
+  shift 3
+  backend="http://${name}-backend"
+  [ "$name" = docs ] && backend="http://${DOCS_NAME}-backend"
+  fetch "$name" -H "Host: ${host}" -H "X-Forwarded-Proto: https" "$@" "${backend}${path}"
+}
+me() { app "$1" "$2" /api/v1.0/users/me/ -o /dev/null -w '%{http_code}'; }
 field() { grep -o "\"$1\":\"[^\"]*\"" | head -1 | sed 's/^.*:"//; s/"$//'; }
 param() { echo "$1" | sed -n "s/.*[?&]$2=\([^&]*\).*/\1/p"; }
 
 echo "== sign in to Docs through Keycloak"
-app -o /dev/null "${backend}/api/v1.0/authenticate/"
+app docs "$DOCS_HOST" /api/v1.0/authenticate/ -o /dev/null
 auth="$(location "$work/fetch$n")"
 case "$auth" in "$public"/*/protocol/openid-connect/auth*) ;; *) fail "authenticate: ${auth}" ;; esac
 kc "$auth" -o "$work/login.html"
@@ -62,14 +77,14 @@ action="$(sed -n 's/.*action="\([^"]*\)".*/\1/p' "$work/login.html" | head -1 | 
 kc "$action" -o /dev/null --data-urlencode "username=${KC_USER}" --data-urlencode "password=${KC_PASSWORD}"
 callback="$(location "$work/fetch$n")"
 case "$callback" in "https://${DOCS_HOST}/api/v1.0/callback/"*) ;; *) fail "login: no callback ($(status "$work/fetch$n"))" ;; esac
-app -o /dev/null "${backend}${callback#https://${DOCS_HOST}}"
-# The session cookie of Docs ends with sessionid (its name may carry a prefix).
-grep -q '^[^=]*sessionid=' "$jar" ||
-  fail "callback: no Docs session ($(status "$work/fetch$n") $(location "$work/fetch$n"); cookies: $(sed 's/=.*//' "$jar" | tr '\n' ' '))"
-code="$(app -o /dev/null -w '%{http_code}' "${backend}/api/v1.0/users/me/")"
+app docs "$DOCS_HOST" "${callback#https://${DOCS_HOST}}" -o /dev/null
+# The session cookie of an app ends with sessionid (its name carries a prefix).
+grep -q '^[^=]*sessionid=' "$work/jar-docs" ||
+  fail "callback: no Docs session ($(status "$work/fetch$n") $(location "$work/fetch$n"); cookies: $(sed 's/=.*//' "$work/jar-docs" | tr '\n' ' '))"
+code="$(me docs "$DOCS_HOST")"
 [ "$code" = 200 ] || fail "users/me: ${code}"
 ok "sign-in to Docs (users/me 200)"
-echo "SESSION $(sed -n 's/^[^=]*sessionid=//p' "$jar" | head -1 | tr -d '\n' | sha256sum | cut -d' ' -f1)"
+echo "SESSION $(sed -n 's/^[^=]*sessionid=//p' "$work/jar-docs" | head -1 | tr -d '\n' | sha256sum | cut -d' ' -f1)"
 # The test reads the session in the database here (WP-0013 C5: does it hold oidc_sid?),
 # then lets the script go on.
 echo "SIGNED-IN"
@@ -78,6 +93,22 @@ until [ -e /tmp/continue ]; do
   i=$((i + 1))
   [ "$i" -lt 120 ] || fail "the test did not let the script go on"
   sleep 1
+done
+
+for name in drive messages; do
+  host="${name}.e2e.test"
+  echo "== silent sign-in to ${name}"
+  app "$name" "$host" "/api/v1.0/authenticate/?silent=true" -o /dev/null
+  auth="$(location "$work/fetch$n")"
+  case "$auth" in "$public"/*/protocol/openid-connect/auth*prompt=none*) ;; *) fail "${name} authenticate: ${auth}" ;; esac
+  kc "$auth" -o /dev/null
+  callback="$(location "$work/fetch$n")"
+  case "$callback" in "https://${host}/api/v1.0/callback/"*code=*) ;; *) fail "${name}: no code from Keycloak ($(status "$work/fetch$n") ${callback})" ;; esac
+  case "$callback" in *error=*) fail "${name}: ${callback}" ;; esac
+  app "$name" "$host" "${callback#https://${host}}" -o /dev/null
+  code="$(me "$name" "$host")"
+  [ "$code" = 200 ] || fail "${name} users/me after the silent sign-in: ${code}"
+  ok "silent sign-in to ${name} (a code, no login page; users/me 200)"
 done
 
 echo "== silent sign-in to a second client of the realm"
@@ -101,14 +132,18 @@ code="$(status "$work/fetch$n")"
 case "$code" in 302|200) ;; *) fail "logout: ${code}" ;; esac
 ok "logout at Keycloak (${code})"
 
-echo "== the Docs session ends through the back-channel logout"
-i=0
-while :; do
-  code="$(app -o /dev/null -w '%{http_code}' "${backend}/api/v1.0/users/me/")"
-  case "$code" in 401|403) break ;; esac
-  i=$((i + 1))
-  [ "$i" -lt 30 ] || fail "Docs still signs the user in after the logout (users/me ${code})"
-  sleep 2
+echo "== the sessions of the apps end through the back-channel logout"
+for name in docs drive messages; do
+  host="${name}.e2e.test"
+  [ "$name" = docs ] && host="$DOCS_HOST"
+  i=0
+  while :; do
+    code="$(me "$name" "$host")"
+    case "$code" in 401|403) break ;; esac
+    i=$((i + 1))
+    [ "$i" -lt 30 ] || fail "${name} still signs the user in after the logout (users/me ${code})"
+    sleep 2
+  done
+  ok "${name} signed out by the back-channel logout (users/me ${code})"
 done
-ok "Docs signed out by the back-channel logout (users/me ${code})"
 echo "ALL CHECKS PASSED"

@@ -25,7 +25,7 @@ jobs:
             prepull: docs
           - name: identity
             focus: "A managed Keycloak gives a Suite"
-            prepull: docs
+            prepull: docs drive messages
           - name: providers
             focus: "A Suite when CloudNativePG is removed"
           - name: opensearch

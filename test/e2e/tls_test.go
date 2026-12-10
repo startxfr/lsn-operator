@@ -24,9 +24,9 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-// testCertificate returns a test CA and a certificate for host signed by it, with its key,
-// in PEM.
-func testCertificate(host string) (caPEM, certPEM, keyPEM []byte) {
+// testCertificate returns a test CA and a certificate for hosts signed by it, with its
+// key, in PEM.
+func testCertificate(hosts ...string) (caPEM, certPEM, keyPEM []byte) {
 	GinkgoHelper()
 	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	Expect(err).NotTo(HaveOccurred())
@@ -37,8 +37,8 @@ func testCertificate(host string) (caPEM, certPEM, keyPEM []byte) {
 	Expect(err).NotTo(HaveOccurred())
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	Expect(err).NotTo(HaveOccurred())
-	tmpl := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: host},
-		DNSNames: []string{host}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: hosts[0]},
+		DNSNames: hosts, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, caTmpl, &key.PublicKey, caKey)
 	Expect(err).NotTo(HaveOccurred())
@@ -52,9 +52,9 @@ func testCertificate(host string) (caPEM, certPEM, keyPEM []byte) {
 // corefile is the Corefile of the cluster before rewriteDNS, which restoreDNS puts back.
 var corefile string
 
-// rewriteDNS makes the cluster DNS answer for name with the address of target, as a
+// rewriteDNS makes the cluster DNS answer for each name with the address of target, as a
 // public DNS name would resolve to the router, and restarts CoreDNS.
-func rewriteDNS(name, target string) {
+func rewriteDNS(target string, names ...string) {
 	GinkgoHelper()
 	current, err := kubectl("-n", "kube-system", "get", "configmap", "coredns", "-o", "jsonpath={.data.Corefile}")
 	Expect(err).NotTo(HaveOccurred())
@@ -63,7 +63,11 @@ func rewriteDNS(name, target string) {
 	}
 	Expect(current).To(ContainSubstring(".:53 {"))
 	// answer auto gives the answer the asked name, which some resolvers check.
-	rewritten := strings.Replace(current, ".:53 {", ".:53 {\n    rewrite name exact "+name+" "+target+" answer auto", 1)
+	rules := ""
+	for _, name := range names {
+		rules += "\n    rewrite name exact " + name + " " + target + " answer auto"
+	}
+	rewritten := strings.Replace(current, ".:53 {", ".:53 {"+rules, 1)
 	setCorefile(rewritten)
 }
 

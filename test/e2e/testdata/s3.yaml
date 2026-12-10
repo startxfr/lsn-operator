@@ -43,5 +43,14 @@ spec:
           image: docker.io/pgsty/mc:latest@sha256:a06865b0188e26e91e710f38ade6025c71de209a90035607822f1518f949e6b9
           command: [sh, -c]
           args:
-            - mc alias set e2e http://s3:9000 docs docs-e2e-password && mc mb --ignore-existing e2e/docs-media
+            # Docs uploads through its backend; Drive and Messages upload from the browser, so
+            # their buckets need a CORS rule for their origin, which the Suite checks.
+            - |
+              set -e
+              mc alias set e2e http://s3:9000 docs docs-e2e-password
+              mc mb --ignore-existing e2e/docs-media e2e/drive-media e2e/messages-media
+              for app in drive messages; do
+                printf '<CORSConfiguration><CORSRule><AllowedOrigin>https://%s.e2e.test</AllowedOrigin><AllowedMethod>PUT</AllowedMethod><AllowedMethod>GET</AllowedMethod><AllowedHeader>*</AllowedHeader></CORSRule></CORSConfiguration>' "$app" > /tmp/cors.xml
+                mc cors set "e2e/$app-media" /tmp/cors.xml
+              done
           env: [{name: HOME, value: /tmp}]

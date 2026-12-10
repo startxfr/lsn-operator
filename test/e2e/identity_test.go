@@ -79,7 +79,7 @@ func keycloakOperatorManifest(namespace string) string {
 // community Keycloak operator; a Suite gets its realm and the client of Docs; a test user
 // signs in; a client deleted in the console comes back with a new secret, which rolls the
 // Docs pods (the done criterion of WP-0004).
-var _ = Describe("A managed Keycloak gives a Suite its realm and the client of Docs", Ordered, func() {
+var _ = Describe("A managed Keycloak gives a Suite its realm and the clients of its apps", Ordered, func() {
 	const interval = 5 * time.Second
 	testdata, _ := filepath.Abs(filepath.Join("testdata", "identity"))
 	s3, _ := filepath.Abs(filepath.Join("testdata", "s3.yaml"))
@@ -177,8 +177,12 @@ spec:
 			_, _ = fmt.Fprintf(GinkgoWriter, "Keycloak:\n%s\n", out)
 			out, _ = kubectl(ns("logs", "deployment/docs-backend", "--tail=80")...)
 			_, _ = fmt.Fprintf(GinkgoWriter, "Docs backend:\n%s\n", out)
-			out, _ = kubectl(ns("logs", "deployment/docs-tls", "--tail=40")...)
-			_, _ = fmt.Fprintf(GinkgoWriter, "Docs TLS proxy:\n%s\n", out)
+			for _, app := range []string{"drive", "messages"} {
+				out, _ = kubectl(ns("logs", "deployment/"+app+"-backend", "--tail=60")...)
+				_, _ = fmt.Fprintf(GinkgoWriter, "%s backend:\n%s\n", app, out)
+			}
+			out, _ = kubectl(ns("logs", "deployment/apps-tls", "--tail=60")...)
+			_, _ = fmt.Fprintf(GinkgoWriter, "TLS proxy of the apps:\n%s\n", out)
 		}
 	})
 
@@ -243,11 +247,15 @@ spec:
 			To(BeEquivalentTo("https://auth.e2e.test/realms/" + identityNamespace + "-idp"))
 	})
 
-	It("creates Docs on the Secrets of the Suite, its OIDC client included", func() {
-		Eventually(condition("Available", ns("docs", "docs")...)).WithTimeout(20 * time.Minute).WithPolling(10 * time.Second).
-			Should(Equal("True/Reconciled"))
+	It("creates Docs, Drive and Messages on the Secrets of the Suite, their OIDC clients included", func() {
+		for _, app := range [][]string{{"docs", "docs"}, {"drive", "drive"}, {"messages", "messages"}} {
+			Eventually(condition("Available", ns(app...)...)).WithTimeout(20*time.Minute).WithPolling(10*time.Second).
+				Should(Equal("True/Reconciled"), app[0])
+		}
 		Eventually(condition("Available", suite...)).WithTimeout(2 * time.Minute).WithPolling(interval).
 			Should(Equal("True/Reconciled"))
+		// Messages gets the URL of the Drive of its Suite.
+		Expect(jsonpath("{.spec.connections.apps.name}", ns("messages", "messages")...)()).To(Equal("idp-messages-apps"))
 		Expect(backendHash()).NotTo(BeEmpty())
 	})
 
@@ -283,28 +291,28 @@ spec:
 		Expect(err).NotTo(HaveOccurred())
 	})
 
-	It("trusts the certificate of Docs at its public host, behind a TLS proxy", func() {
-		By("issuing a certificate for docs.e2e.test from a test CA")
-		caCert, cert, key := testCertificate("docs.e2e.test")
+	It("trusts the certificates of the apps at their public hosts, behind a TLS proxy", func() {
+		By("issuing a certificate for the hosts of the apps from a test CA")
+		caCert, cert, key := testCertificate(appsHosts...)
 		dir := GinkgoT().TempDir()
 		for name, data := range map[string][]byte{"ca.crt": caCert, "tls.crt": cert, "tls.key": key} {
 			Expect(os.WriteFile(filepath.Join(dir, name), data, 0o600)).To(Succeed())
 		}
-		_, err := kubectl(ns("create", "secret", "tls", "docs-tls", "--cert="+filepath.Join(dir, "tls.crt"),
+		_, err := kubectl(ns("create", "secret", "tls", "apps-tls", "--cert="+filepath.Join(dir, "tls.crt"),
 			"--key="+filepath.Join(dir, "tls.key"))...)
 		Expect(err).NotTo(HaveOccurred())
 		_, err = kubectl(pns("create", "secret", "generic", "e2e-apps-ca",
 			"--from-file=ca.crt="+filepath.Join(dir, "ca.crt"))...)
 		Expect(err).NotTo(HaveOccurred())
 
-		By("terminating TLS for docs.e2e.test in front of the Docs backend, as the router would")
+		By("terminating TLS for the hosts of the apps in front of their backends, as the router would")
 		path := filepath.Join(dir, "proxy.yaml")
-		Expect(os.WriteFile(path, []byte(fmt.Sprintf(docsTLSProxy, proxyImage, identityNamespace)), 0o600)).To(Succeed())
+		Expect(os.WriteFile(path, []byte(fmt.Sprintf(appsTLSProxy, proxyImage, identityNamespace)), 0o600)).To(Succeed())
 		_, err = kubectl(ns("apply", "-f", path)...)
 		Expect(err).NotTo(HaveOccurred())
-		_, err = kubectl(ns("rollout", "status", "deployment/docs-tls", "--timeout=3m")...)
+		_, err = kubectl(ns("rollout", "status", "deployment/apps-tls", "--timeout=3m")...)
 		Expect(err).NotTo(HaveOccurred())
-		rewriteDNS("docs.e2e.test", "docs-tls."+identityNamespace+".svc.cluster.local")
+		rewriteDNS("apps-tls."+identityNamespace+".svc.cluster.local", appsHosts...)
 
 		By("giving the CA to the platform, which restarts Keycloak with it")
 		_, err = kubectl("patch", "suiteplatform", "e2e-identity", "--type=merge",
@@ -400,20 +408,27 @@ spec:
 			WithTimeout(5 * time.Minute).WithPolling(interval).ShouldNot(BeEmpty())
 		logs, _ = kubectl(ns("logs", "job/identity-sso")...)
 		_, _ = fmt.Fprintf(GinkgoWriter, "identity-sso:\n%s\n", logs)
+		for _, app := range []string{"drive", "messages"} {
+			Expect(logs).To(ContainSubstring("OK silent sign-in to " + app))
+		}
 		Expect(logs).To(ContainSubstring("OK silent sign-in to second"))
 		Expect(logs).To(ContainSubstring("OK logout at Keycloak"))
 		Expect(logs).To(ContainSubstring("ALL CHECKS PASSED"))
 
-		By("finding the back-channel logout call of Keycloak at the public host of Docs")
-		var answer string
-		Eventually(func() string {
-			out, _ := kubectl(ns("logs", "deployment/docs-tls", "--tail=200")...)
-			answer = backchannelAnswer(out)
-			return answer
-		}).WithTimeout(time.Minute).WithPolling(interval).ShouldNot(BeEmpty())
-		_, _ = fmt.Fprintf(GinkgoWriter, "Docs answered the back-channel logout of Keycloak with HTTP %s\n", answer)
-		Expect(answer).To(HavePrefix("2"), "Docs refused the back-channel logout")
-		Expect(logs).To(ContainSubstring("OK Docs signed out by the back-channel logout"))
+		By("finding the back-channel logout calls of Keycloak at the public hosts of the apps")
+		for _, host := range appsHosts {
+			var answer string
+			Eventually(func() string {
+				out, _ := kubectl(ns("logs", "deployment/apps-tls", "--tail=300")...)
+				answer = backchannelAnswer(out, host)
+				return answer
+			}).WithTimeout(time.Minute).WithPolling(interval).ShouldNot(BeEmpty(), host)
+			_, _ = fmt.Fprintf(GinkgoWriter, "%s answered the back-channel logout of Keycloak with HTTP %s\n", host, answer)
+			Expect(answer).To(HavePrefix("2"), "%s refused the back-channel logout", host)
+		}
+		for _, app := range []string{"docs", "drive", "messages"} {
+			Expect(logs).To(ContainSubstring("OK " + app + " signed out by the back-channel logout"))
+		}
 
 		By("finding no row of that session in the Docs database")
 		Expect(sessionSQL("count(*)", hash)).To(Equal("0"))
@@ -443,6 +458,21 @@ spec:
 		}).WithTimeout(3 * time.Minute).WithPolling(interval).Should(BeTrue())
 		Expect(checks("client-absent")).To(ContainSubstring("OK the client second is not in the realm"))
 	})
+
+	It("never sets back a client setting that nobody changed", func() {
+		// The 3-minute recheck compares the settings of the managed clients with Keycloak
+		// (WP-0005 S5): a setting that Keycloak stores in another form would be set back on
+		// every pass. No spec of this container changes a managed client in Keycloak.
+		out, err := kubectl("-n", operatorNamespace, "logs", "deployment/lsn-operator-controller-manager")
+		Expect(err).NotTo(HaveOccurred())
+		var lines []string
+		for _, line := range strings.Split(out, "\n") {
+			if strings.Contains(line, "setting back client settings changed outside the operator") {
+				lines = append(lines, line)
+			}
+		}
+		Expect(lines).To(BeEmpty())
+	})
 })
 
 // proxyImage terminates TLS for Docs in the e2e test: the media proxy image of the suite
@@ -450,15 +480,22 @@ spec:
 const proxyImage = "docker.io/nginxinc/nginx-unprivileged:1.29.8-alpine" +
 	"@sha256:0c79d56aee561a1d81c63f00eee5fb5fe29279560cdc55e91425133104c7fbe6"
 
-// docsTLSProxy stands for the router in front of Docs: TLS for docs.e2e.test with the
-// certificate of the test CA, to the backend Service, with the Host of the app.
-const docsTLSProxy = `apiVersion: v1
+// appsHosts are the public hosts of the apps of the Suite idp, behind the TLS proxy.
+var appsHosts = []string{"docs.e2e.test", "drive.e2e.test", "messages.e2e.test"}
+
+// appsTLSProxy stands for the router in front of the apps: TLS for their public hosts
+// with the certificate of the test CA, to the backend Service of each app, with its Host.
+// Its log names the host of each request, so that the test tells which app answered.
+const appsTLSProxy = `apiVersion: v1
 kind: ConfigMap
-metadata: {name: docs-tls}
+metadata: {name: apps-tls}
 data:
   default.conf: |
+    log_format withhost '$host "$request" $status "$http_user_agent"';
+    access_log /dev/stdout withhost;
     server {
       listen 8443 ssl;
+      server_name docs.e2e.test;
       ssl_certificate /tls/tls.crt;
       ssl_certificate_key /tls/tls.key;
       location / {
@@ -467,14 +504,36 @@ data:
         proxy_set_header X-Forwarded-Proto https;
       }
     }
+    server {
+      listen 8443 ssl;
+      server_name drive.e2e.test;
+      ssl_certificate /tls/tls.crt;
+      ssl_certificate_key /tls/tls.key;
+      location / {
+        proxy_pass http://drive-backend.%[2]s.svc.cluster.local:80;
+        proxy_set_header Host drive.e2e.test;
+        proxy_set_header X-Forwarded-Proto https;
+      }
+    }
+    server {
+      listen 8443 ssl;
+      server_name messages.e2e.test;
+      ssl_certificate /tls/tls.crt;
+      ssl_certificate_key /tls/tls.key;
+      location / {
+        proxy_pass http://messages-backend.%[2]s.svc.cluster.local:80;
+        proxy_set_header Host messages.e2e.test;
+        proxy_set_header X-Forwarded-Proto https;
+      }
+    }
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: {name: docs-tls}
+metadata: {name: apps-tls}
 spec:
-  selector: {matchLabels: {app: docs-tls}}
+  selector: {matchLabels: {app: apps-tls}}
   template:
-    metadata: {labels: {app: docs-tls}}
+    metadata: {labels: {app: apps-tls}}
     spec:
       containers:
         - name: nginx
@@ -484,14 +543,14 @@ spec:
             - {name: conf, mountPath: /etc/nginx/conf.d}
             - {name: tls, mountPath: /tls}
       volumes:
-        - {name: conf, configMap: {name: docs-tls}}
-        - {name: tls, secret: {secretName: docs-tls}}
+        - {name: conf, configMap: {name: apps-tls}}
+        - {name: tls, secret: {secretName: apps-tls}}
 ---
 apiVersion: v1
 kind: Service
-metadata: {name: docs-tls}
+metadata: {name: apps-tls}
 spec:
-  selector: {app: docs-tls}
+  selector: {app: apps-tls}
   ports: [{port: 443, targetPort: 8443}]
 `
 
@@ -521,14 +580,14 @@ spec:
       volumes: [{name: sso, configMap: {name: identity-sso}}]
 `
 
-// backchannelAnswer returns the HTTP status that the Docs TLS proxy logged for the
-// back-channel logout call of Keycloak, or "" if there is none yet.
-func backchannelAnswer(proxyLogs string) string {
+// backchannelAnswer returns the HTTP status that the TLS proxy logged for the back-channel
+// logout call of Keycloak to host, or "" if there is none yet.
+func backchannelAnswer(proxyLogs, host string) string {
 	for _, line := range strings.Split(proxyLogs, "\n") {
 		if !strings.Contains(line, "Apache-HttpClient") {
 			continue
 		}
-		if _, rest, ok := strings.Cut(line, `"POST /api/v1.0/backchannel-logout/ HTTP/1.1" `); ok {
+		if _, rest, ok := strings.Cut(line, host+` "POST /api/v1.0/backchannel-logout/ HTTP/1.1" `); ok {
 			status, _, _ := strings.Cut(rest, " ")
 			return status
 		}
