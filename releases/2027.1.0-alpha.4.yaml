@@ -1,0 +1,156 @@
+# Suite release 2027.1.0-alpha.4: the global logout of v0.6 effective in the apps
+# (lsn-startx-context WP-0013, ADR-0022). Over alpha.3:
+# - The keycloak preset of the three charts writes OIDC_OP_URL, the public issuer of the
+#   realm, which django-lasuite compares with the iss of the back-channel logout token:
+#   Docs chart 6.1.1-startx.11, Drive 1.2.0-startx.5, Messages 0.1.0-startx.10.
+# - Docs runs the STARTX backend 6.1.1-startx.1, upstream v6.1.1 with SESSION_ENGINE read
+#   from the environment (lsn-docs 55686336): its sessions move to the database
+#   (cached_db), which the back-channel logout needs. The first upgrade signs Docs users
+#   out once: their cache sessions are not carried over. The frontend, y-provider and
+#   yhub stay on the upstream v6.1.1 images.
+# - Messages runs the STARTX backend 0.10.0-startx.4, which has settings.OIDC_OP_URL
+#   (lsn-messages d91796e3). Drive keeps its backend 1.2.0-startx.1.
+# Known limitation: django-lasuite keeps the sid of the token-endpoint response, not of
+# the ID token, so oidc_sid stays empty and a back-channel logout ends every session of
+# the user in that app (WP-0013 C5; the fix is lsn-django-lasuite eea37d1, in no image).
+# Published to oci://quay.io/startx_lsn/releases/suite:2027.1.0-alpha.4 by the
+# suite-releases workflow. A published release is never changed: fix it in a new version.
+apiVersion: release.lasuite.startx.fr/v1alpha1
+kind: SuiteRelease
+version: 2027.1.0-alpha.4
+minOperatorVersion: 0.6.0
+upgradeFrom:
+  - 2027.1.0-alpha.3
+apps:
+  docs:
+    chart:
+      # Chart 6.1.1 with the STARTX patches (lsn-startx-context ADR-0012, ADR-0015,
+      # ADR-0017).
+      repository: oci://quay.io/startx_lsn/charts/docs
+      version: 6.1.1-startx.11
+      digest: sha256:67bc6ca3be794d9313f6e8cab42a470ef81e62bd56fe4742f4c1a64a9be068c6
+    # The STARTX backend, Docs v6.1.1, the media proxy and the jwt-keys Job images
+    # (multi-architecture index digests for the upstream ones).
+    images:
+      - quay.io/startx_lsn/docs-backend:6.1.1-startx.1@sha256:bdbfe5fd3c0939389133f0e71119738df542c996b355fec5f47dcd4426bf6b07
+      - docker.io/lasuite/impress-frontend:v6.1.1@sha256:d22ae3b1681da037639359144d73b53ac212fad63c5d1cf76cb561bc3f1726f3
+      - docker.io/lasuite/impress-y-provider:v6.1.1@sha256:f4322509364a2b06b0b90d630f68aaac29f8ff8575056b039b206f9aa4eb1385
+      - docker.io/lasuite/impress-yhub:v6.1.1@sha256:99f1f0fddf1af849deaf0d71c86a867d0f509842a2141199c21b52b2ef8b1522
+      - docker.io/nginxinc/nginx-unprivileged:1.29.8-alpine@sha256:0c79d56aee561a1d81c63f00eee5fb5fe29279560cdc55e91425133104c7fbe6
+      - docker.io/alpine/openssl:3.5.7@sha256:19f8eb9004a1dbaec323eed6094e9b6bcc1dbf2697ecb5fb8d2fad4e3336a8f7
+      - docker.io/dtzar/helm-kubectl:3.16.2@sha256:fa7d53dae0efe38e62e38a4d014c6841d89da07e9cce698f463c00fe3f682138
+    # The chart builds <repository>:<tag> and has no digest field: the digest goes in the
+    # tag. The STARTX backend reads SESSION_ENGINE, which the upstream image ignores.
+    values:
+      image:
+        repository: quay.io/startx_lsn/docs-backend
+        tag: 6.1.1-startx.1@sha256:bdbfe5fd3c0939389133f0e71119738df542c996b355fec5f47dcd4426bf6b07
+      backend:
+        # Users sign in through OIDC; a Django superuser needs credentials that the
+        # operator does not hold, and the chart renders its Job only on Kubernetes.
+        createsuperuser:
+          enabled: false
+        envVars:
+          DJANGO_CONFIGURATION: Production
+          DJANGO_SETTINGS_MODULE: impress.settings
+          STORAGES_STATICFILES_BACKEND: django.contrib.staticfiles.storage.StaticFilesStorage
+          LOGGING_LEVEL_HANDLERS_CONSOLE: ERROR
+          LOGGING_LEVEL_LOGGERS_ROOT: INFO
+          LOGGING_LEVEL_LOGGERS_APP: INFO
+      posthog:
+        ingress: {enabled: false}
+        ingressAssets: {enabled: false}
+      frontend:
+        image:
+          repository: lasuite/impress-frontend
+          tag: v6.1.1
+      yProvider:
+        image:
+          repository: lasuite/impress-y-provider
+          tag: v6.1.1
+      yhub:
+        image:
+          repository: lasuite/impress-yhub
+          tag: v6.1.1
+      # The backend and yhub sign their tokens with keys that a Job generates on the
+      # cluster, with a Role and RoleBinding of its own (ADR-0013).
+      jwtKeys:
+        enabled: true
+    # Values paths that receive the placement of each component (ADR-0010).
+    components:
+      backend:
+        path: backend
+      frontend:
+        path: frontend
+      yProvider:
+        path: yProvider
+      yhub:
+        path: yhub
+      docSpec:
+        path: docSpec
+      mediaProxy:
+        path: mediaProxy
+      jwtKeys:
+        path: jwtKeys.job
+    # The jwt-keys Job and its RBAC are already in the pre phase (sync-wave -2).
+    jobs:
+      - template: templates/backend_job_migrate.yaml
+        phase: pre
+      - template: templates/yhub_job_init_db.yaml
+        phase: pre
+      - template: templates/backend_job_createsuperuser.yaml
+        phase: post
+  drive:
+    chart:
+      # Chart 1.2.0 with the STARTX patches (C2 and C4 of WP-0013, OIDC_OP_URL).
+      repository: oci://quay.io/startx_lsn/charts/drive
+      version: 1.2.0-startx.5
+      digest: sha256:9227f596b902c3ac0e89e0ff413919fa3a4c5f6a0d1c63804d8c6ef67b5c5a37
+    images:
+      - quay.io/startx_lsn/drive-backend:1.2.0-startx.1@sha256:df2d9ae06e82bebfaf79571d1d37180ae03855dcaa35362a25be54ff2d0308d3
+      - docker.io/lasuite/drive-frontend:v1.2.0@sha256:bdcf6be79c90d396ede5dcfaa24de72cfb865cb8a9843c2369286f3b4e9eb6df
+      - docker.io/nginxinc/nginx-unprivileged:1.29.8-alpine@sha256:0c79d56aee561a1d81c63f00eee5fb5fe29279560cdc55e91425133104c7fbe6
+    # The chart builds <repository>:<tag> and has no digest field: the digest goes in the
+    # tag. The STARTX backend reads SESSION_ENGINE, which the upstream image ignores.
+    values:
+      image:
+        repository: quay.io/startx_lsn/drive-backend
+        tag: 1.2.0-startx.1@sha256:df2d9ae06e82bebfaf79571d1d37180ae03855dcaa35362a25be54ff2d0308d3
+      frontend:
+        image:
+          repository: lasuite/drive-frontend
+          tag: v1.2.0@sha256:bdcf6be79c90d396ede5dcfaa24de72cfb865cb8a9843c2369286f3b4e9eb6df
+  messages:
+    chart:
+      # Chart 0.1.0 with the STARTX patches (C3 and C4 of WP-0013, OIDC_OP_URL).
+      repository: oci://quay.io/startx_lsn/charts/messages
+      version: 0.1.0-startx.10
+      digest: sha256:d3871af300e9cb3644ed711ab2281befa84fa25a8f1d4d2c9eae056727a6212b
+    images:
+      - quay.io/startx_lsn/messages-backend:0.10.0-startx.4@sha256:632e5b5765ad443f730f2646e2ca138773f880a5205ebb81917b6e774b1b7011
+      - ghcr.io/suitenumerique/messages-frontend:main@sha256:8f7a73c3366cb59b111f09aae2a149aa201675bbbbff7f76d0e99ba75a8c6208
+      - ghcr.io/suitenumerique/messages-mta-in-py:main@sha256:ed0d649d1d25e780f8662bbc48978bd5ca371aa806e476e909a9a3e97e6574cf
+      - docker.io/rspamd/rspamd:4.3.2@sha256:aa5fb5c7d82a4691799b317f2e1af45aa6aeac3158a3cfc62111c078f61a1c98
+      - docker.io/valkey/valkey:8.1.12-alpine@sha256:c3b7a10e8080c9de0c61791a78c791b293fa440e791d7b67bcd2be968f3446a7
+      - docker.io/alpinelinux/unbound:latest@sha256:2f775b890329cffcae608cb5ee882faed4acf30fb3e29ada032c366d0d97dfb9
+    # The STARTX backend reads SESSION_ENGINE and OPENSEARCH_INDEX_PREFIX, and has
+    # settings.OIDC_OP_URL. It is built from lsn-messages devel, upstream main with the
+    # STARTX changes, ahead of the 0.10.0 tag: the frontend and the MTA are tag main, the
+    # digests proven on the SNO with the alpha.3 backend (sign-in, mailbox, inbound mail,
+    # search).
+    values:
+      backend:
+        image:
+          repository: quay.io/startx_lsn/messages-backend
+          tag: 0.10.0-startx.4
+          digest: sha256:632e5b5765ad443f730f2646e2ca138773f880a5205ebb81917b6e774b1b7011
+      frontend:
+        image:
+          tag: main
+          digest: sha256:8f7a73c3366cb59b111f09aae2a149aa201675bbbbff7f76d0e99ba75a8c6208
+      pymta:
+        image:
+          tag: main
+          digest: sha256:ed0d649d1d25e780f8662bbc48978bd5ca371aa806e476e909a9a3e97e6574cf
+    capabilities:
+      - opensearch-index-prefix
