@@ -54,16 +54,23 @@ with CI green):
       (ADR-0017) the longest one is exactly the 52 characters a CronJob name may have, and
       a longer name fails at the apply. A chart fix (shorter or truncated names) is asked
       of lsn-assist.
-- [ ] S4: the composition of ADR-0017: the API (`spec.suiteValues`, `status.valuesSecret`,
+- [x] S4: the composition of ADR-0017: the API (`spec.suiteValues`, `status.valuesSecret`,
       `AppsReady`, `AppConflict`), the `Suite` creating its app resources with field
       manager `suite`, the effective values Secret and the `ValuesOverridden` event,
       `Suite.status.apps[]`, and the cross-app wiring (below).
 - [x] S5: identity follow-ups of [WP-0004](WP-0004-identity.md): the client settings
       compared in the 3-minute recheck, and the C5 record of `oidc_sid` (null or set).
-- [ ] S6: e2e on kind for a `Suite` with Docs, Drive and Messages: single sign-on and
+- [x] S6: e2e on kind for a `Suite` with Docs, Drive and Messages: single sign-on and
       global logout across the three apps, a Drive upload, a Messages sign-in. First, the
       E2E CI split (approved by lsn-main on 2026-12-10): one job per `Ordered` container
       (a matrix), and the images pulled before the tests.
+      Done (2026-12-10): the E2E matrix takes 16 min instead of 28; the identity
+      container deploys the three apps on `2027.1.0-alpha.5`, signs in to Docs, then
+      silently to Drive and Messages, uploads a file to Drive (the presigned PUT signs
+      `x-amz-acl: private`, accepted by the test S3), signs out from another client, and
+      the three apps answer 401 after the back-channel logout. No managed client setting
+      is set back over four 3-minute rechecks. The ACL on a bucket with ACLs disabled
+      (AWS) is still to confirm at the gate.
 - [ ] S7: the `v0.7` gate: a suite release only if values must change; `v0.7.0-rc.1`; on
       the SNO lab, the `dev` `Suite`s `docs`, `drive` and `messages` recreated under the
       operator, not migrated, the hand-installed Drive and Messages removed (lab data loss
@@ -78,8 +85,9 @@ with CI green):
 
 Items:
 
-- [ ] `v0.7`: map `Suite.spec.apps.*` and connection Secrets to each chart's values (Docs, Drive, Messages, file-scanner).
-- [ ] `v0.7`: Celery broker on the durable Valkey (ADR-0015 amendment): Drive's
+- [x] `v0.7`: map `Suite.spec.apps.*` and connection Secrets to each chart's values (Docs,
+      Drive, Messages; file-scanner with FileScanner in `v0.8`).
+- [x] `v0.7`: Celery broker on the durable Valkey (ADR-0015 amendment): Drive's
       `DJANGO_CELERY_BROKER_URL` from `durableCache`; for Messages,
       `celery.broker.existingSecret: <suite>-messages-durable-cache` (`urlKey` `url`), the
       option added in the `lsn-messages` fork (95aa3a55, chart `0.1.0-startx.3`, relayed by
@@ -90,7 +98,9 @@ Items:
       renders the chart without cluster access; the operator must set the rollout
       annotation itself (a hash of the Secret) or rely on a reloader. Reported by
       lsn-assist on 2026-12-09.
-- [ ] Cross-app wiring: `DRIVE_BASE_URL` for Messages, file-scanner endpoint and JWT keys for Docs and Drive.
+- [ ] Cross-app wiring: `DRIVE_BASE_URL` for Messages (done in `v0.7`, from the Secret
+      `<suite>-messages-apps`); the file-scanner endpoint and JWT keys for Docs and Drive
+      with FileScanner in `v0.8`.
 - [ ] Drive upload ACL: with ACLs disabled on the bucket (the AWS default), Drive needs
       `AWS_S3_UPLOAD_ACL=default`; its default `private` adds an `x-amz-acl` header to the
       presigned PUTs. An app setting, not an S3 component setting. Reported by lsn-assist on
