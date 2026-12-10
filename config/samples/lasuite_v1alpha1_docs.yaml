@@ -6,7 +6,7 @@ metadata:
     app.kubernetes.io/managed-by: kustomize
   name: docs
 spec:
-  version: "2027.1.0-alpha.7"
+  version: "2027.1.0-alpha.8"
   hostname: docs.example.com
   openshift: false
   # Connection Secrets written by hand: docs/user-guide/connections.md.

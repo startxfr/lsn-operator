@@ -34,7 +34,8 @@ The operator never switches an app to the scanner before it is `Available`, so t
 ## Turn it on
 
 Enable the app `fileScanner` in the `Suite`, next to Docs, Drive or both, on a suite release that has the
-scanner (`2027.1.0-alpha.7` is the first that works: the scanner of `2027.1.0-alpha.6` does not start):
+scanner (`2027.1.0-alpha.8` or later: the scanner of `2027.1.0-alpha.6` does not start, and `2027.1.0-alpha.7` reports a file
+over a clamd limit as clean, see [Size and time limits](#size-and-time-limits)):
 
 ```yaml
 apiVersion: lasuite.startx.fr/v1alpha1
@@ -43,7 +44,7 @@ metadata:
   name: acme
   namespace: tenant-acme
 spec:
-  version: "2027.1.0-alpha.7"
+  version: "2027.1.0-alpha.8"
   # ...
   apps:
     docs:
@@ -129,12 +130,24 @@ The chart has three components that take a placement: `app` (the API), `worker` 
 apps, in `spec.apps.fileScanner.components` and `spec.apps.fileScanner.placement`
 ([tuning](deploying-apps.md#tuning)). Put `clamav` on an `amd64` node with room for its 2 GiB request.
 
+## Size and time limits
+
+clamd scans at most 2147483645 bytes per file, and stops a scan after `MaxScanTime` (270 s in chart `0.6.0-startx.4`). It
+runs with `AlertExceedsMax`: a file that hits a limit (size, time, archive depth, number of files, compression ratio) is
+reported **partial, never clean**. Drive marks the item suspicious and Docs removes the attachment, so a very large or deeply
+nested archive may be refused although it holds no malware. That is the intended behaviour: a file that was not fully
+scanned is not trusted.
+
+To accept bigger or slower files, raise the limits and the timeouts together in the values of the scanner: `MaxScanTime`
+must stay under `CLAMAV_TIMEOUT` (300 s), and the download time plus `CLAMAV_TIMEOUT` under `WORKER_SCAN_TIME_LIMIT`
+(600 s). Never turn `AlertExceedsMax` off: files over a limit would be reported clean.
+
 ## Signatures
 
 ClamAV needs its virus database.
 
-- **Not kept across restarts.** In `v0.8` the signature database has **no persistent volume**. Chart `0.6.0-startx.3`
-  (in suite release `2027.1.0-alpha.7`) starts each pod from the database bundled in the image and fetches only the
+- **Not kept across restarts.** In `v0.8` the signature database has **no persistent volume**. Chart `0.6.0-startx.4`
+  (in suite release `2027.1.0-alpha.8`) starts each pod from the database bundled in the image and fetches only the
   differences; without that, each start would download everything. *To check at the gate.* A persistent volume comes in
   `v0.12` ([operator WP-0010](../wp/WP-0010-hardening-before-v1.md)).
 - **Outbound HTTPS is a prerequisite.** `freshclam` reaches the ClamAV mirrors. On a cluster without that access (air-gapped,

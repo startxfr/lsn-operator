@@ -31,12 +31,20 @@ All notable changes to lsn-operator. The format follows
 > - **ClamAV**: about 3 GiB of memory requests per `Suite` (ClamAV 2 GiB), `amd64` only,
 >   outbound HTTPS to the ClamAV mirrors. The signatures have no persistent volume in
 >   `v0.8`: each start copies the database of the image, then fetches the differences.
-> - **Suite release `2027.1.0-alpha.7`** is the first with a working file scanner: Docs
->   and Drive charts and backends with the webhook of the verdicts. It declares
->   `minOperatorVersion` `0.8.0`, which the operator does not enforce before `v0.10`.
->   **Do not use `2027.1.0-alpha.6` with the file scanner on**: its scanner does not start
+> - **Suite release `2027.1.0-alpha.8`** is the release of `v0.8`: Docs and Drive charts
+>   and backends with the webhook of the verdicts, and the file-scanner chart
+>   `0.6.0-startx.4`. It declares `minOperatorVersion` `0.8.0`, which the operator does not
+>   enforce before `v0.10`.
+> - **A file that hits a clamd limit is never reported clean.** clamd runs with
+>   `AlertExceedsMax`: a file over a size cap (2147483645 bytes, the most clamd scans) or a
+>   scan longer than `MaxScanTime` (270 s) gets a partial verdict, so Drive marks the item
+>   suspicious and Docs removes the attachment. To accept bigger or slower files, raise the
+>   limits and the timeouts together (`CLAMAV_TIMEOUT`, `WORKER_SCAN_TIME_LIMIT`,
+>   `MaxScanTime`); never turn `AlertExceedsMax` off.
+> - **Do not use `2027.1.0-alpha.6` with the file scanner on**: its scanner does not start
 >   (file-scanner 0.6.0 refuses the chart default of `MAX_URL_SIZE`, above what clamd can
->   scan); alpha.7 sets it.
+>   scan). `2027.1.0-alpha.7` works but reports a file over a clamd limit as clean: use
+>   alpha.8.
 >
 > Found by the e2e tests before this release and fixed in it: the router policy opened
 > every port of a Service behind a Route or an Ingress, so another namespace could reach
@@ -61,6 +69,7 @@ All notable changes to lsn-operator. The format follows
 - **e2e**: Build the NetworkPolicy enforcement container
 - **policies**: Open only the Service ports behind a Route or an Ingress
 - **releases**: Suite release 2027.1.0-alpha.7, the file scanner starts
+- **releases**: Suite release 2027.1.0-alpha.8, clamd limits never reported clean
 
 ### Documentation
 
