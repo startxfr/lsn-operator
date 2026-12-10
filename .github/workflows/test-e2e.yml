@@ -22,10 +22,52 @@ concurrency:
 # One job per Ordered container of test/e2e, in parallel, each on a kind cluster of its
 # own; "other" runs the containers that no job names, so a new one is never left out.
 # Keep the focus of each job and the skip of "other" in step.
+#
+# The operator image is built once, by the "image" job (layers cached between runs), and every
+# e2e job loads that archive into its kind cluster: E2E_IMAGE tells the suite to use it instead
+# of building its own. The tag carries the commit, never "latest": the manager Deployment sets no
+# imagePullPolicy, and kind would try to pull a "latest" image.
 jobs:
+  image:
+    name: Build the operator image
+    runs-on: ubuntu-latest
+    outputs:
+      ref: ${{ steps.tag.outputs.ref }}
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@v4
+
+      - name: Name the image
+        id: tag
+        run: echo "ref=localhost/lsn-operator:ci-${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build the image, with the layer cache of earlier runs
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          tags: ${{ steps.tag.outputs.ref }}
+          outputs: type=docker,dest=${{ runner.temp }}/lsn-operator-image.tar
+          cache-from: type=gha,scope=operator-image
+          cache-to: type=gha,scope=operator-image,mode=max
+
+      - name: Keep the image for the e2e jobs
+        uses: actions/upload-artifact@v4
+        with:
+          name: operator-image
+          path: ${{ runner.temp }}/lsn-operator-image.tar
+          retention-days: 1
+          compression-level: 1
+
   test-e2e:
+    needs: image
     name: Run on kind (${{ matrix.name }})
     runs-on: ubuntu-latest
+    env:
+      E2E_IMAGE: ${{ needs.image.outputs.ref }}
     strategy:
       fail-fast: false
       matrix:
@@ -74,12 +116,21 @@ jobs:
       - name: Allow OpenSearch on the kind node
         run: sudo sysctl -w vm.max_map_count=262144
 
+      - name: Get the operator image
+        uses: actions/download-artifact@v4
+        with:
+          name: operator-image
+          path: ${{ runner.temp }}
+
+      - name: Load the operator image into docker
+        run: docker load --input "${{ runner.temp }}/lsn-operator-image.tar"
+
       - name: Create the kind cluster
         run: >-
           make setup-test-e2e KIND_CLUSTER=lsn-operator-e2e
           KIND_VERSIONS_FILE=lsn-startx-context/environments/kind/versions.yaml
 
-      # Pull the app images into the node while the operator image builds; a pod pulls
+      # Pull the app images into the node while the suite starts; a pod pulls
       # what is still missing itself.
       - name: Pull the app images in the background
         if: matrix.prepull != ''
