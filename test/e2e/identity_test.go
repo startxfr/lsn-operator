@@ -380,10 +380,10 @@ spec:
 		Expect(hash).To(HaveLen(64))
 		// C5 is recorded, not required: a session that the query cannot find is logged.
 		if data := sessionSQL("session_data", hash); data != "" {
-			if hasSid, err := sessionHasOIDCSid(data); err != nil {
+			if sid, err := sessionOIDCSid(data); err != nil {
 				_, _ = fmt.Fprintf(GinkgoWriter, "C5: the Docs session cannot be decoded: %v\n", err)
 			} else {
-				_, _ = fmt.Fprintf(GinkgoWriter, "C5: the Docs session holds oidc_sid: %t\n", hasSid)
+				_, _ = fmt.Fprintf(GinkgoWriter, "C5: oidc_sid in the Docs session: %s\n", sid)
 			}
 		} else {
 			total, _ := kubectl("-n", identityNamespace, "exec", primary, "-c", "postgres", "--", "psql", "-d", docsDB,
@@ -521,10 +521,6 @@ spec:
       volumes: [{name: sso, configMap: {name: identity-sso}}]
 `
 
-// sessionHasOIDCSid tells whether the data of a Django session, as stored in
-// django_session, holds the key oidc_sid. The data is signed, not encrypted: the payload
-// before the first colon is URL-safe base64, of zlib-compressed JSON when it starts with
-// a dot.
 // backchannelAnswer returns the HTTP status that the Docs TLS proxy logged for the
 // back-channel logout call of Keycloak, or "" if there is none yet.
 func backchannelAnswer(proxyLogs string) string {
@@ -559,26 +555,36 @@ func logoutTokenHasSid(backendLogs string) bool {
 	return false
 }
 
-func sessionHasOIDCSid(data string) (bool, error) {
+// sessionOIDCSid tells what the data of a Django session, as stored in django_session,
+// holds at the key oidc_sid: "absent", "null" (or empty), or "set"; the sid itself is
+// not returned (WP-0013 C5). The data is signed, not encrypted: the payload before the
+// first colon is URL-safe base64, of zlib-compressed JSON when it starts with a dot.
+func sessionOIDCSid(data string) (string, error) {
 	payload, _, _ := strings.Cut(data, ":")
 	compressed := strings.HasPrefix(payload, ".")
 	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(payload, "."))
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	if compressed {
 		r, err := zlib.NewReader(bytes.NewReader(raw))
 		if err != nil {
-			return false, err
+			return "", err
 		}
 		if raw, err = io.ReadAll(r); err != nil {
-			return false, err
+			return "", err
 		}
 	}
 	var session map[string]any
 	if err := json.Unmarshal(raw, &session); err != nil {
-		return false, err
+		return "", err
 	}
-	_, ok := session["oidc_sid"]
-	return ok, nil
+	sid, ok := session["oidc_sid"]
+	switch {
+	case !ok:
+		return "absent", nil
+	case sid == nil || sid == "":
+		return "null", nil
+	}
+	return "set", nil
 }

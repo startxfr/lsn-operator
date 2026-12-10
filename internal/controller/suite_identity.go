@@ -319,8 +319,14 @@ func (r *SuiteReconciler) syncClients(ctx context.Context, admin keycloak.Admin,
 		case got.Owner() != identity.Owner(s) && got.Owner() != keycloak.LegacyOwner:
 			return lasuitev1alpha1.ReasonRealmConflict, fmt.Sprintf("client %s of realm %s belongs to the Suite %s, "+
 				"which the operator leaves alone", want.ClientID, realm, got.Owner()), nil
-		case got.Owner() == keycloak.LegacyOwner, deep && len(identity.ClientDrift(got, want)) > 0:
+		case got.Owner() == keycloak.LegacyOwner, len(identity.ClientDrift(got, want)) > 0:
 			// A client of the operator v0.5 is in a realm of this Suite: it becomes the Suite's.
+			// A client whose settings changed outside the operator is set back on every pass,
+			// so within the 3-minute recheck: the list above already holds its settings.
+			if drift := identity.ClientDrift(got, want); len(drift) > 0 && got.Owner() != keycloak.LegacyOwner {
+				logf.FromContext(ctx).Info("setting back client settings changed outside the operator",
+					"realm", realm, "client", want.ClientID, "settings", strings.Join(drift, ", "))
+			}
 			want.ID = got.ID
 			if err := admin.UpdateClient(ctx, realm, want); err != nil {
 				return "", "", err

@@ -226,15 +226,19 @@ var _ = Describe("Suite realm", func() {
 		Expect(string(oidc("docs").Data["clientSecret"])).NotTo(Equal(old))
 		Expect(string(oidc("docs").Data["clientSecret"])).To(Equal(fake.ClientByClientID(realm, "docs").Secret))
 
-		By("setting the logout of a client back when the Suite changes")
+		By("setting the logout of a client back at the next pass, without a change of the Suite")
 		changed := *fake.ClientByClientID(realm, "drive")
 		changed.FrontchannelLogout = true
 		changed.Attributes = map[string]string{keycloak.ManagedAttribute: "default/rlm-cli"}
 		Expect(fake.UpdateClient(ctx, realm, changed)).To(Succeed())
-		s, _ := reconcileSuite(r, key)
-		s.Spec.DeletionPolicy = lasuitev1alpha1.DeletionPolicyDelete
-		Expect(k8sClient.Update(ctx, s)).To(Succeed())
+		generation := func() int64 {
+			s := &lasuitev1alpha1.Suite{}
+			Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+			return s.Generation
+		}
+		before := generation()
 		reconcileSuite(r, key)
+		Expect(generation()).To(Equal(before), "no change of the Suite")
 		fixed := fake.ClientByClientID(realm, "drive")
 		Expect(fixed.FrontchannelLogout).To(BeFalse())
 		Expect(fixed.Attributes).To(HaveKeyWithValue("backchannel.logout.url",
@@ -244,7 +248,7 @@ var _ = Describe("Suite realm", func() {
 		fake.RemoveClient(realm, "drive")
 		_, err := fake.CreateClient(ctx, realm, keycloak.OIDCClient{ClientID: "drive"})
 		Expect(err).NotTo(HaveOccurred())
-		s, _ = reconcileSuite(r, key)
+		s, _ := reconcileSuite(r, key)
 		c := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionFalse,
 			lasuitev1alpha1.ReasonRealmConflict)
 		Expect(c.Message).To(ContainSubstring("client drive"))
