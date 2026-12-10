@@ -77,6 +77,12 @@ Moved from WP-0003 and WP-0004 on 2026-12-10:
       `clamav.persistence` off: the signatures go to an emptyDir, and chart
       `0.6.0-startx.3` seeds it from the database bundled in the image, then fetches the
       differences (lsn-main, 2026-12-10).
+- [ ] An app whose Deployment stays unavailable reports `Degraded` with the reason and
+      message of the last termination of its pods (`CrashLoopBackOff`, `OOMKilled`, the exit
+      code), instead of `Reconciling` until a timeout. Needs `get` and `list` on pods, read
+      without cache (the API reader) once a Deployment has been unavailable for a while. Found
+      at the `v0.8` e2e: the file scanner of `2027.1.0-alpha.6` exited at start on its
+      `MAX_URL_SIZE`, and the `FileScanner` said only `Reconciling` (lsn-main, 2026-12-10).
 - [ ] Egress NetworkPolicies: not in `v0.8` (user, 2026-12-10). Decide whether and how,
       with an ADR: each customer's S3, registry and proxy, the ClamAV mirrors, and the load
       balancer address that the back-channel logout goes through.

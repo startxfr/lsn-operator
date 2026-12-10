@@ -34,7 +34,7 @@ The operator never switches an app to the scanner before it is `Available`, so t
 ## Turn it on
 
 Enable the app `fileScanner` in the `Suite`, next to Docs, Drive or both, on a suite release that has the
-scanner (`2027.1.0-alpha.6` is the first):
+scanner (`2027.1.0-alpha.7` is the first that works: the scanner of `2027.1.0-alpha.6` does not start):
 
 ```yaml
 apiVersion: lasuite.startx.fr/v1alpha1
@@ -43,7 +43,7 @@ metadata:
   name: acme
   namespace: tenant-acme
 spec:
-  version: "2027.1.0-alpha.6"
+  version: "2027.1.0-alpha.7"
   # ...
   apps:
     docs:
@@ -134,7 +134,7 @@ apps, in `spec.apps.fileScanner.components` and `spec.apps.fileScanner.placement
 ClamAV needs its virus database.
 
 - **Not kept across restarts.** In `v0.8` the signature database has **no persistent volume**. Chart `0.6.0-startx.3`
-  (in suite release `2027.1.0-alpha.6`) starts each pod from the database bundled in the image and fetches only the
+  (in suite release `2027.1.0-alpha.7`) starts each pod from the database bundled in the image and fetches only the
   differences; without that, each start would download everything. *To check at the gate.* A persistent volume comes in
   `v0.12` ([operator WP-0010](../wp/WP-0010-hardening-before-v1.md)).
 - **Outbound HTTPS is a prerequisite.** `freshclam` reaches the ClamAV mirrors. On a cluster without that access (air-gapped,

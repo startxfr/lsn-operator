@@ -6,6 +6,7 @@ listed here; each suite release pins the charts of its apps by digest
 
 | Operator | Suite release | Charts | Kubernetes tested | OpenShift tested |
 |---|---|---|---|---|
+| `v0.8.0-rc.1` | `2027.1.0-alpha.7` | `charts/docs` `6.1.1-startx.13`, `charts/drive` `1.2.0-startx.7`, `charts/messages` `0.1.0-startx.11`, `charts/file-scanner` `0.6.0-startx.3` (the `Suite` creates Docs, Drive, Messages and the file scanner) | 1.33 (kind with kindnet, CI e2e as `v0.7.0` on `2027.1.0-alpha.7`, plus: the NetworkPolicies of a `Suite` checked by a probe matrix, its closed rows included; no Keycloak restart when a `Suite` joins the platform; the file scanner: a clean file ready and EICAR refused on Drive and Docs) | 4.22 (4.22.24, single-node lab, to confirm at the `v0.8` gate: the policies on OVN-Kubernetes with the probe matrix, the back-channel logout through the router, ClamAV under the random user of `restricted-v2`, EICAR refused) |
 | `v0.7.0` | `2027.1.0-alpha.5` | `charts/docs` `6.1.1-startx.12`, `charts/drive` `1.2.0-startx.6`, `charts/messages` `0.1.0-startx.11` (the `Suite` creates Docs, Drive and Messages) | 1.33 (kind, CI e2e as `v0.7.0-rc.1`) | 4.22 (4.22.24, single-node lab, OLM upgrade from `v0.7.0-rc.1` without an app roll or a Keycloak restart; the `v0.7` gate passed with `v0.7.0-rc.1`: five `Suite`s that deploy their apps on `2027.1.0-alpha.5`, a Drive upload to the AWS bucket, the global logout on the all-in-one `Suite` from each app, and checked in a browser by the user) |
 | `v0.7.0-rc.1` | `2027.1.0-alpha.5` | `charts/docs` `6.1.1-startx.12`, `charts/drive` `1.2.0-startx.6`, `charts/messages` `0.1.0-startx.11` (the `Suite` creates Docs, Drive and Messages) | 1.33 (kind, CI e2e as `v0.6.0` on `2027.1.0-alpha.5`, plus: a `Suite` with Docs, Drive and Messages, single sign-on and global logout across the three, a Drive upload through the object storage, no managed client setting set back) | 4.22 (4.22.24, single-node lab, the `v0.7` gate passed: OLM upgrade from `v0.6.0`; five `Suite`s on `2027.1.0-alpha.5` (`docs`, `drive` and `messages` of `dev` recreated, `allinone` and `demo` moved in place) `Available` with `AppsReady=True`; a Drive upload to the AWS bucket with the ACL `private`; Messages given the URL of Drive; the global logout on `allinone` from each app: the back-channel logout answered 204, then 401 for both sessions) |
 | `v0.6.0` | `2027.1.0-alpha.4` | `charts/docs` `6.1.1-startx.11`, `charts/drive` `1.2.0-startx.5`, `charts/messages` `0.1.0-startx.10` (Drive and Messages installed by hand) | 1.33 (kind, CI e2e as `v0.6.0-rc.2`) | 4.22 (4.22.24, single-node lab, the `v0.6` gate passed with `v0.6.0-rc.2`: the global logout on the all-in-one `Suite` and on the `demo` platform, and checked in a browser by the user; OLM upgrade from `v0.6.0-rc.2` without a Keycloak restart, the `Suite`s of `dev` and `demo` available on `2027.1.0-alpha.4`) |
@@ -37,6 +38,12 @@ listed here; each suite release pins the charts of its apps by digest
   (reachable vulnerabilities fixed), and a `Suite` reports a provider removed or still
   being installed at once.
 
+- `v0.8.0-rc.1`: NetworkPolicies on every `Suite` namespace by default (ADR-0019), effective
+  where the CNI enforces them; the file scanner of a `Suite` (ADR-0018), with Docs and
+  Drive switched to it once it is `Available` (they roll twice at the first enable).
+  `2027.1.0-alpha.7` declares `minOperatorVersion` `0.8.0`, enforced from `v0.10`. Known
+  limitation, unchanged: a back-channel logout ends all the sessions of the user in that
+  app.
 - `v0.7.0`: the `Suite` deploys Docs, Drive and Messages (the release candidate folded).
   Messages has no inbound mail until `v0.9`; `2027.1.0-alpha.5` needs this operator
   (`minOperatorVersion` enforced from `v0.10`). Known limitation, unchanged: a

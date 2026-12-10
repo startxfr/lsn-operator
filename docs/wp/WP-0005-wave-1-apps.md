@@ -164,7 +164,15 @@ reviewed series of commits with CI green, sent to lsn-main before the next:
       EICAR test file is refused; a probe matrix of the policies, its refused rows
       included (another namespace to `<suite>-postgresql-rw:5432`, `docs-backend` to the
       media proxy 8081); the single sign-on and logout spec stays green under the policies.
-- [ ] v0.8 S6: the suite release `2027.1.0-alpha.6` (pins from lsn-assist), `v0.8.0-rc.1`;
+- [ ] A suite release after `2027.1.0-alpha.7` pins file-scanner chart `0.6.0-startx.4`
+      (lsn-assist): `MAX_URL_SIZE` 2147483645 by default (the alpha.7 override can go), a chart
+      test that starts the image, and clamd `AlertExceedsMax yes` with `MaxScanTime` 270 s. A
+      security behaviour change for its release notes: a scan that hits a clamd limit (time,
+      size, recursion, files, ratio) is reported partial, no longer clean, so Drive marks the
+      item suspicious and Docs removes the attachment, a deep or very large archive included.
+      Raising `MaxScanTime` in a release means raising `CLAMAV_TIMEOUT` and
+      `WORKER_SCAN_TIME_LIMIT` with it.
+- [ ] v0.8 S6: the suite release `2027.1.0-alpha.7` (pins from lsn-assist; alpha.6 has a scanner that does not start), `v0.8.0-rc.1`;
       the gate on the SNO lab, on `allinone` then the demo: the baseline traces, the
       policies, the probe matrix, EICAR refused, single sign-on and global logout (the
       back-channel hairpin through the router), a Drive upload; then `v0.8.0` on the
