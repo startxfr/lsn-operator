@@ -1,0 +1,505 @@
+/*
+Copyright 2026 STARTX.
+
+SPDX-License-Identifier: MIT
+*/
+
+package controller
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	policyv1 "k8s.io/api/policy/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/tools/events"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/apply"
+	"github.com/startxfr/lsn-operator/internal/chart"
+	"github.com/startxfr/lsn-operator/internal/infra"
+	"github.com/startxfr/lsn-operator/internal/platform"
+	"github.com/startxfr/lsn-operator/internal/release"
+	"github.com/startxfr/lsn-operator/internal/render"
+)
+
+const (
+	// connectionsIndex indexes app resources by the Secrets their connections name.
+	connectionsIndex = ".spec.connections"
+	// waitDelay is how often an app resource is checked while its apply waits.
+	waitDelay = 15 * time.Second
+	// resyncDelay corrects drift on the kinds that are not watched, such as Routes.
+	resyncDelay = 10 * time.Minute
+	// retryDelay is how long to wait after a failure that a watch cannot end.
+	retryDelay = time.Minute
+)
+
+// ReleaseFetcher fetches a suite release. release.Fetch in production.
+type ReleaseFetcher func(ctx context.Context, src release.Source, version string) (*release.Resolved, error)
+
+// appObject is an app resource: Docs, Drive, Messages or FileScanner.
+type appObject interface {
+	client.Object
+	GetAppSpec() *lasuitev1alpha1.AppSpec
+	GetAppStatus() *lasuitev1alpha1.AppStatus
+}
+
+// appValues are what an app kind gives the render: the values the operator owns, its
+// defaults, and the objects to write before the apply.
+type appValues struct {
+	operator map[string]any
+	defaults map[string]any
+	// prepare writes the objects that the chart needs and does not render, such as the
+	// ConfigMap of the database CAs. Nil when there are none.
+	prepare func(ctx context.Context) error
+}
+
+// appKind is what differs between the app kinds.
+type appKind interface {
+	// kind is the kind in the app label of the rendered objects, such as Docs.
+	kind() string
+	// releaseApp is the key of the app in a suite release.
+	releaseApp() string
+	newObject() appObject
+	newList() client.ObjectList
+	listItems(list client.ObjectList) []client.Object
+	// generatedSecret names the Secret of the keys generated once for an app resource,
+	// and lists them; hashKey is the key of the connections hash.
+	generatedSecret(name string) (secret string, keys []string, hashKey string)
+	// values reads the connection Secrets and builds the values of the app. A non-nil
+	// step stops the reconcile.
+	values(ctx context.Context, r *appReconciler, a appObject, generated map[string][]byte) (appValues, *step)
+}
+
+// appReconciler deploys an app from the chart of its suite release (ADR-0006, ADR-0013).
+// Each app controller builds one around its appKind.
+type appReconciler struct {
+	client.Client
+	// apiReader reads the generated Secret without cache, so that no key is generated
+	// twice.
+	apiReader client.Reader
+	scheme    *runtime.Scheme
+	discovery discovery.DiscoveryInterface
+	detector  platform.Detector
+	fetch     ReleaseFetcher
+	charts    *chart.Puller
+	recorder  events.EventRecorder
+	// releases caches fetched releases: a published release never changes.
+	releases *sync.Map
+	app      appKind
+}
+
+// step is the outcome of one part of a reconcile: the condition to write when it stops
+// the reconcile, and when to look again.
+type step struct {
+	state   state
+	reason  string
+	message string
+	requeue time.Duration
+}
+
+func (r *appReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	a := r.app.newObject()
+	if err := r.Get(ctx, req.NamespacedName, a); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if !a.GetDeletionTimestamp().IsZero() {
+		// The rendered objects and the generated Secret are owned: the garbage collector
+		// deletes them.
+		return ctrl.Result{}, nil
+	}
+
+	st := a.GetAppStatus()
+	before := st.DeepCopy()
+	s := r.run(ctx, a)
+	st.ObservedGeneration = a.GetGeneration()
+	setState(&st.Conditions, a.GetGeneration(), s.state, s.reason, s.message)
+	if !equalStatus(before, st) {
+		if err := r.Status().Update(ctx, a); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	return ctrl.Result{RequeueAfter: s.requeue}, nil
+}
+
+// run does the reconcile and returns the state to report. It also writes the
+// ReleaseResolved and Supported conditions, the URL, the chart version and the inventory.
+func (r *appReconciler) run(ctx context.Context, a appObject) step {
+	spec, st, gen := a.GetAppSpec(), a.GetAppStatus(), a.GetGeneration()
+	setCond := func(t string, ok bool, reason, message string) {
+		status := metav1.ConditionFalse
+		if ok {
+			status = metav1.ConditionTrue
+		}
+		meta.SetStatusCondition(&st.Conditions, metav1.Condition{
+			Type: t, Status: status, ObservedGeneration: gen, Reason: reason, Message: message})
+	}
+
+	if spec.Hostname == "" {
+		return step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, "spec.hostname is required", 0}
+	}
+	st.URL = "https://" + spec.Hostname
+
+	// Suite release and chart.
+	src := release.Source{Repository: lasuitev1alpha1.DefaultReleaseRepository}
+	if rel := spec.Release; rel != nil {
+		if rel.Repository != "" {
+			src.Repository = rel.Repository
+		}
+		src.PlainHTTP = rel.PlainHTTP
+	}
+	resolved, err := r.release(ctx, src, spec.Version)
+	if err != nil {
+		setCond(lasuitev1alpha1.ConditionReleaseResolved, false, lasuitev1alpha1.ReasonReleaseUnavailable, err.Error())
+		return step{stateDegraded, lasuitev1alpha1.ReasonReleaseUnavailable, err.Error(), retryDelay}
+	}
+	app, ok := resolved.Release.Apps[r.app.releaseApp()]
+	if !ok {
+		msg := fmt.Sprintf("suite release %s does not list %s", spec.Version, r.app.releaseApp())
+		setCond(lasuitev1alpha1.ConditionReleaseResolved, false, lasuitev1alpha1.ReasonReleaseUnavailable, msg)
+		return step{stateDegraded, lasuitev1alpha1.ReasonReleaseUnavailable, msg, 0}
+	}
+	ch, err := r.charts.Pull(chart.Ref{Repository: app.Chart.Repository, Version: app.Chart.Version,
+		Digest: app.Chart.Digest, PlainHTTP: src.PlainHTTP})
+	if err != nil {
+		setCond(lasuitev1alpha1.ConditionReleaseResolved, false, lasuitev1alpha1.ReasonReleaseUnavailable, err.Error())
+		return step{stateDegraded, lasuitev1alpha1.ReasonReleaseUnavailable, err.Error(), retryDelay}
+	}
+	setCond(lasuitev1alpha1.ConditionReleaseResolved, true, lasuitev1alpha1.ReasonResolved,
+		fmt.Sprintf("suite release %s (%s), chart %s %s", spec.Version, resolved.Digest, ch.Name(), app.Chart.Version))
+	st.ChartVersion = app.Chart.Version
+
+	// Operator-owned values. The generated Secret holds the key of the connections hash.
+	generated, err := r.ensureGeneratedSecret(ctx, a)
+	if err != nil {
+		return step{stateDegraded, lasuitev1alpha1.ReasonApplyFailed, err.Error(), retryDelay}
+	}
+	vals, s := r.app.values(ctx, r, a, generated)
+	if s != nil {
+		return *s
+	}
+	user, err := userValues(spec.Values)
+	if err != nil {
+		return step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, err.Error(), 0}
+	}
+	caps, err := render.Capabilities(r.discovery)
+	if err != nil {
+		return step{stateDegraded, lasuitev1alpha1.ReasonApplyFailed, err.Error(), retryDelay}
+	}
+
+	appLabel := apply.AppLabelValue(r.app.kind(), a.GetNamespace(), a.GetName())
+	res, err := render.Render(ctx, render.Input{
+		Chart: ch, App: app, Name: a.GetName(), Namespace: a.GetNamespace(), AppLabel: appLabel,
+		UserValues: user, OperatorValues: vals.operator, OperatorDefaults: vals.defaults,
+		Placements:   placements(app, spec.AppSettings),
+		Capabilities: caps,
+	})
+	if err != nil {
+		return step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, err.Error(), 0}
+	}
+
+	// Supported: what the operator cannot vouch for.
+	var unsupported []string
+	reason := lasuitev1alpha1.ReasonSupported
+	if spec.Chart != nil {
+		reason = lasuitev1alpha1.ReasonChartOverride
+		unsupported = append(unsupported, "spec.chart is not applied yet; the chart of the suite release is used")
+	}
+	if len(res.Conflicts) > 0 {
+		reason = lasuitev1alpha1.ReasonValuesConflict
+		unsupported = append(unsupported, "spec.values keys owned by the operator are ignored: "+strings.Join(res.Conflicts, ", "))
+	}
+	if len(res.Refused) > 0 {
+		refused := make([]string, 0, len(res.Refused))
+		for _, rf := range res.Refused {
+			refused = append(refused, rf.String())
+		}
+		msg := "the chart renders objects the operator does not apply: " + strings.Join(refused, "; ")
+		setCond(lasuitev1alpha1.ConditionSupported, false, lasuitev1alpha1.ReasonUnsupportedKind, msg)
+		return step{stateDegraded, lasuitev1alpha1.ReasonUnsupportedKind, msg, 0}
+	}
+	setCond(lasuitev1alpha1.ConditionSupported, len(unsupported) == 0, reason, strings.Join(unsupported, "; "))
+	for _, j := range res.UnlistedJobs {
+		r.event(a, corev1.EventTypeWarning, "UnlistedJob", "Job from %s is in no phase of the suite release; it runs with the main phase", j)
+	}
+
+	// Apply.
+	if vals.prepare != nil {
+		if err := vals.prepare(ctx); err != nil {
+			return step{stateDegraded, lasuitev1alpha1.ReasonApplyFailed, err.Error(), retryDelay}
+		}
+	}
+	applier := &apply.Applier{Client: r.Client}
+	out, err := applier.Apply(ctx, a, appLabel, res, st.Inventory)
+	st.Inventory = out.Inventory
+	if err != nil {
+		return step{stateDegraded, lasuitev1alpha1.ReasonApplyFailed, err.Error(), retryDelay}
+	}
+	for _, e := range out.Pruned {
+		r.event(a, corev1.EventTypeNormal, "Pruned", "%s %s is no longer rendered; deleted", e.Kind, e.Name)
+	}
+	switch {
+	case out.Failed != "":
+		return step{stateDegraded, lasuitev1alpha1.ReasonJobFailed, out.Failed, retryDelay}
+	case !out.Done:
+		return step{stateProgressing, lasuitev1alpha1.ReasonReconciling,
+			fmt.Sprintf("%s phase: waiting for %s", out.Phase, out.Waiting), waitDelay}
+	}
+	return step{stateAvailable, lasuitev1alpha1.ReasonReconciled, "", resyncDelay}
+}
+
+// release fetches a suite release, from the cache when it was fetched before.
+func (r *appReconciler) release(ctx context.Context, src release.Source, version string) (*release.Resolved, error) {
+	key := fmt.Sprintf("%s|%t|%s", src.Repository, src.PlainHTTP, version)
+	if v, ok := r.releases.Load(key); ok {
+		return v.(*release.Resolved), nil
+	}
+	resolved, err := r.fetch(ctx, src, version)
+	if err != nil {
+		return nil, err
+	}
+	r.releases.Store(key, resolved)
+	return resolved, nil
+}
+
+// readKeys reads keys of a connection Secret of an app resource into the given strings.
+// A missing key stops the reconcile unless it is optional.
+func (r *appReconciler) readKeys(ctx context.Context, a appObject, ref *corev1.LocalObjectReference,
+	keys map[string]*string, optional ...string) *step {
+	secret := &corev1.Secret{}
+	if err := r.Get(ctx, client.ObjectKey{Namespace: a.GetNamespace(), Name: ref.Name}, secret); err != nil {
+		return &step{stateDegraded, lasuitev1alpha1.ReasonConnectionMissing,
+			fmt.Sprintf("Secret %s: %v", ref.Name, err), retryDelay}
+	}
+	for _, k := range slices.Sorted(maps.Keys(keys)) {
+		v, ok := secret.Data[k]
+		if !ok && !slices.Contains(optional, k) {
+			return &step{stateDegraded, lasuitev1alpha1.ReasonConnectionMissing,
+				fmt.Sprintf("Secret %s has no key %s", ref.Name, k), 0}
+		}
+		*keys[k] = string(v)
+	}
+	return nil
+}
+
+// openShift tells whether the app renders for OpenShift: spec.openshift, or the platform
+// detection when it is not set.
+func (r *appReconciler) openShift(ctx context.Context, a appObject) (bool, *step) {
+	if o := a.GetAppSpec().OpenShift; o != nil {
+		return *o, nil
+	}
+	t, err := r.detector.Detect(ctx)
+	if err != nil {
+		return false, &step{stateDegraded, lasuitev1alpha1.ReasonDetectionFailed, err.Error(), retryDelay}
+	}
+	return t == lasuitev1alpha1.PlatformOpenShift, nil
+}
+
+// connectionsHash is a keyed hash of the names and the data of the connection Secrets of
+// an app resource, in a fixed order: a changed value changes it. The key, in the
+// generated Secret, keeps a weak credential from being guessed offline from the hash that
+// the pod templates publish.
+func (r *appReconciler) connectionsHash(ctx context.Context, a appObject, key []byte) (string, error) {
+	c := a.GetAppSpec().Connections
+	var parts [][]byte
+	for _, ref := range []*corev1.LocalObjectReference{c.Database, c.CollaborationDatabase, c.Cache,
+		c.DurableCache, c.ObjectStorage, c.Search, c.OIDC} {
+		if ref == nil {
+			parts = append(parts, nil)
+			continue
+		}
+		secret := &corev1.Secret{}
+		if err := r.Get(ctx, client.ObjectKey{Namespace: a.GetNamespace(), Name: ref.Name}, secret); err != nil {
+			return "", fmt.Errorf("read connection Secret %s: %w", ref.Name, err)
+		}
+		parts = append(parts, []byte(ref.Name))
+		for _, k := range slices.Sorted(maps.Keys(secret.Data)) {
+			parts = append(parts, []byte(k), secret.Data[k])
+		}
+	}
+	return infra.KeyedHash(key, parts...), nil
+}
+
+// ensureGeneratedSecret creates the Secret of generated keys once, and adds a key that a
+// newer operator needs to an existing Secret. A key is never rotated. It returns the
+// keys, read without cache so that none is generated twice.
+func (r *appReconciler) ensureGeneratedSecret(ctx context.Context, a appObject) (map[string][]byte, error) {
+	name, keys, _ := r.app.generatedSecret(a.GetName())
+	key := client.ObjectKey{Namespace: a.GetNamespace(), Name: name}
+	reader := client.Reader(r.Client)
+	if r.apiReader != nil {
+		reader = r.apiReader
+	}
+	secret := &corev1.Secret{}
+	err := reader.Get(ctx, key, secret)
+	if err != nil && !apierrors.IsNotFound(err) {
+		return nil, err
+	}
+	exists := err == nil
+	if secret.Data == nil {
+		secret.Data = map[string][]byte{}
+	}
+	added := false
+	for _, k := range keys {
+		if len(secret.Data[k]) > 0 {
+			continue
+		}
+		b := make([]byte, 48)
+		if _, err := rand.Read(b); err != nil {
+			return nil, err
+		}
+		secret.Data[k] = []byte(base64.RawURLEncoding.EncodeToString(b))
+		added = true
+	}
+	switch {
+	case exists && added:
+		return secret.Data, r.Update(ctx, secret)
+	case exists:
+		return secret.Data, nil
+	}
+	secret.ObjectMeta = metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace, Labels: map[string]string{
+		lasuitev1alpha1.LabelManagedBy: lasuitev1alpha1.ManagedByValue}}
+	if err := controllerutil.SetControllerReference(a, secret, r.scheme); err != nil {
+		return nil, err
+	}
+	return secret.Data, r.Create(ctx, secret)
+}
+
+func (r *appReconciler) event(a appObject, eventType, reason, format string, args ...any) {
+	if r.recorder != nil {
+		r.recorder.Eventf(a, nil, eventType, reason, "Reconcile", format, args...)
+	}
+}
+
+// setup sets up the controller of the app kind with the Manager. The owned kinds are
+// watched so that a change by hand is corrected; the connection Secrets so that a change
+// renders again.
+func (r *appReconciler) setup(mgr ctrl.Manager, name string) error {
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(), r.app.newObject(), connectionsIndex,
+		func(obj client.Object) []string {
+			return connectionSecrets(obj.(appObject).GetAppSpec().Connections)
+		}); err != nil {
+		return err
+	}
+	return ctrl.NewControllerManagedBy(mgr).
+		For(r.app.newObject()).
+		Owns(&appsv1.Deployment{}).
+		Owns(&appsv1.StatefulSet{}).
+		Owns(&batchv1.Job{}).
+		Owns(&batchv1.CronJob{}).
+		Owns(&corev1.Service{}).
+		Owns(&corev1.ConfigMap{}).
+		Owns(&corev1.Secret{}).
+		Owns(&corev1.ServiceAccount{}).
+		Owns(&networkingv1.Ingress{}).
+		Owns(&policyv1.PodDisruptionBudget{}).
+		Owns(&rbacv1.Role{}).
+		Owns(&rbacv1.RoleBinding{}).
+		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(
+			func(ctx context.Context, obj client.Object) []reconcile.Request {
+				list := r.app.newList()
+				if err := r.List(ctx, list, client.InNamespace(obj.GetNamespace()),
+					client.MatchingFields{connectionsIndex: obj.GetName()}); err != nil {
+					logf.FromContext(ctx).Error(err, "cannot list the apps of a connection Secret",
+						"kind", r.app.kind(), "secret", obj.GetName())
+					return nil
+				}
+				items := r.app.listItems(list)
+				requests := make([]reconcile.Request, 0, len(items))
+				for _, item := range items {
+					requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(item)})
+				}
+				return requests
+			})).
+		Named(name).
+		Complete(reconcile.Func(func(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+			return retryOnConflict(r.reconcile(ctx, req))
+		}))
+}
+
+// placements gives each component of the release the placement of the app, with the
+// fields of the component placement replacing those of the app (ADR-0010).
+func placements(app release.App, s lasuitev1alpha1.AppSettings) map[string]lasuitev1alpha1.Placement {
+	out := map[string]lasuitev1alpha1.Placement{}
+	for name := range app.Components {
+		var p lasuitev1alpha1.Placement
+		for _, level := range []*lasuitev1alpha1.AppPlacement{s.Placement, componentPlacement(s, name)} {
+			if level == nil {
+				continue
+			}
+			if len(level.NodeSelector) > 0 {
+				p.NodeSelector = level.NodeSelector
+			}
+			if len(level.Tolerations) > 0 {
+				p.Tolerations = level.Tolerations
+			}
+			if level.PriorityClassName != "" {
+				p.PriorityClassName = level.PriorityClassName
+			}
+		}
+		if len(p.NodeSelector) > 0 || len(p.Tolerations) > 0 {
+			out[name] = p
+		}
+	}
+	return out
+}
+
+func componentPlacement(s lasuitev1alpha1.AppSettings, name string) *lasuitev1alpha1.AppPlacement {
+	if c, ok := s.Components[name]; ok {
+		return c.Placement
+	}
+	return nil
+}
+
+func userValues(v *apiextensionsv1.JSON) (map[string]any, error) {
+	if v == nil || len(v.Raw) == 0 {
+		return nil, nil
+	}
+	var out map[string]any
+	if err := json.Unmarshal(v.Raw, &out); err != nil {
+		return nil, errors.New("spec.values must be an object")
+	}
+	return out, nil
+}
+
+func equalStatus(a, b *lasuitev1alpha1.AppStatus) bool {
+	x, _ := json.Marshal(a)
+	y, _ := json.Marshal(b)
+	return string(x) == string(y)
+}
+
+func connectionSecrets(c lasuitev1alpha1.AppConnections) []string {
+	var names []string
+	for _, ref := range []*corev1.LocalObjectReference{c.Database, c.CollaborationDatabase, c.Cache,
+		c.DurableCache, c.ObjectStorage, c.Search, c.OIDC, c.Apps} {
+		if ref != nil && !slices.Contains(names, ref.Name) {
+			names = append(names, ref.Name)
+		}
+	}
+	return names
+}
