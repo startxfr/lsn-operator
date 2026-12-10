@@ -26,3 +26,5 @@ format. Copy [template.md](template.md), use the next free number, file name
 | [ADR-0015](ADR-0015-infrastructure-implementation-v0-4.md) | Infrastructure components implementation for v0.4 | accepted, implemented in v0.4.0 | 2026-12-09 |
 | [ADR-0016](ADR-0016-keycloak-admin-api-client.md) | Keycloak Admin API client | accepted | 2026-12-09 |
 | [ADR-0017](ADR-0017-suite-composition.md) | Suite composition: the Suite creates its app resources | accepted | 2026-12-10 |
+| [ADR-0018](ADR-0018-filescanner-in-a-suite.md) | FileScanner in a Suite | accepted | 2026-12-10 |
+| [ADR-0019](ADR-0019-networkpolicies-of-a-suite.md) | NetworkPolicies of a Suite | accepted | 2026-12-10 |

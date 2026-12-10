@@ -128,6 +128,45 @@ with CI green):
         sessions, C5 unchanged) and a Drive upload with the ACL `private` again. `main`
         promoted by lsn-main (`aaf9a0d`).
 
+`v0.8` plan (2027-01-08; approved by lsn-main on 2026-12-10, scope decided by the user the
+same day; [ADR-0018](../adr/ADR-0018-filescanner-in-a-suite.md) and
+[ADR-0019](../adr/ADR-0019-networkpolicies-of-a-suite.md); from lsn-assist's study,
+lsn-startx-context `docs/analysis/v0.8-filescanner-and-networkpolicies.md`). Each step a
+reviewed series of commits with CI green, sent to lsn-main before the next:
+
+- [ ] v0.8 S0: ADR-0018 (FileScanner in a `Suite`), ADR-0019 (NetworkPolicies of a
+      `Suite`), this breakdown, and an e2e container that checks that the kind CNI
+      enforces NetworkPolicy (kind cannot run on the workstation: rootless podman without
+      `Delegate=yes`, so the check runs in CI).
+- [ ] v0.8 S1 (lsn-assist, in the forks; reviewed by lsn-operator and lsn-main): the
+      django-lasuite webhook route in `lsn-drive`, close to upstream #818, and in
+      `lsn-docs`, with tests; new STARTX images; the Drive and Docs charts build
+      `MALWARE_DETECTION_PARAMETERS` from a Secret with `$(VAR)` expansion; the fork
+      `lsn-file-scanner` (created by the user) with the OpenShift fixes in its chart, its
+      chart on Quay; clamd under a random user checked on the SNO. In parallel with S2 to
+      S4.
+- [ ] v0.8 S2: `internal/apps/filescanner` (values the operator owns, defaults, the
+      components `app`, `worker` and `clamav`, the broker on the durable Valkey, the
+      bundled Redis off), golden renders for Kubernetes and OpenShift, and the
+      `FileScanner` controller on the generic reconciler.
+- [ ] v0.8 S3: the `Suite` creates `filescanner`; the keys Secret
+      `<suite>-filescanner-keys`; the scanner URL, issuer, seed and webhook URL in the
+      `apps` Secrets of Docs and Drive; their switch to `FileScannerBackend` once the
+      scanner is `Available`, Dummy otherwise; `status.apps`.
+- [ ] v0.8 S4: the NetworkPolicies of ADR-0019: the `Suite` namespace policies derived from
+      the rendered Routes, Ingresses and Services, the media proxy 8081 rule, the
+      CloudNativePG operator; `Keycloak.spec.networkPolicy.http`; the OpenSearch policy;
+      `SuitePlatform.spec.network.policies`; envtest specs.
+- [ ] v0.8 S5: e2e on kind: a clean file uploaded to Drive (and Docs) becomes ready and the
+      EICAR test file is refused; a probe matrix of the policies, its refused rows
+      included (another namespace to `<suite>-postgresql-rw:5432`, `docs-backend` to the
+      media proxy 8081); the single sign-on and logout spec stays green under the policies.
+- [ ] v0.8 S6: the suite release `2027.1.0-alpha.6` (pins from lsn-assist), `v0.8.0-rc.1`;
+      the gate on the SNO lab, on `allinone` then the demo: the baseline traces, the
+      policies, the probe matrix, EICAR refused, single sign-on and global logout (the
+      back-channel hairpin through the router), a Drive upload; then `v0.8.0` on the
+      user's go.
+
 Items:
 
 - [x] `v0.7`: map `Suite.spec.apps.*` and connection Secrets to each chart's values (Docs,
@@ -172,7 +211,9 @@ Items:
       the LoadBalancer check, with the LoadBalancer Service of Messages, the only one that
       needs it, by the address that the Service gets, which is the only reliable signal
       (no API tells that a cluster has a LoadBalancer implementation).
-- [ ] `v0.8`: decide and implement NetworkPolicies for `Suite` namespaces (ADR if needed).
+- [ ] `v0.8`: decide and implement NetworkPolicies for `Suite` namespaces. Decided in
+      [ADR-0019](../adr/ADR-0019-networkpolicies-of-a-suite.md) (2026-12-10), implemented in
+      the `v0.8` steps above.
       Inputs so far (relayed by lsn-main, 2026-12-09):
   - Docs: port 8081 (`internal`) of `<fullname>-media-proxy` only from the yhub and
     y-provider pods (WP-0002 notes).

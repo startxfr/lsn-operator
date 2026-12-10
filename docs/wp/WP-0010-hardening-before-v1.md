@@ -68,6 +68,14 @@ Moved from WP-0003 and WP-0004 on 2026-12-10:
       admin kept in a Secret, or to keep it as it is. The client secret is rotated by
       deleting its Secret; no periodic rotation (from WP-0004 T8).
 
+- [ ] Keycloak 9000 (management, health and metrics): the Keycloak operator opens it to
+      every source, and [ADR-0019](../adr/ADR-0019-networkpolicies-of-a-suite.md) leaves it
+      so in `v0.8` (lsn-main, 2026-12-10). Restrict it to monitoring through the
+      `Keycloak` resource.
+- [ ] Egress NetworkPolicies: not in `v0.8` (user, 2026-12-10). Decide whether and how,
+      with an ADR: each customer's S3, registry and proxy, the ClamAV mirrors, and the load
+      balancer address that the back-channel logout goes through.
+
 ## Done criteria
 
 - On kind, a CA rotation of a `Suite` database and of the managed Keycloak database is
