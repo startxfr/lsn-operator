@@ -13,10 +13,12 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 )
 
-// After a failed spec, and before the AfterAll of its container tears everything down,
-// the state of the namespaces under test goes to the test output, so that a red run in
-// CI explains itself. The dump never reads a Secret: the output of CI is public.
-var _ = AfterEach(func() {
+// After a failed spec, the state of the namespaces under test goes to the test output, so
+// that a red run in CI explains itself. A JustAfterEach runs right after the spec, before
+// any AfterEach and before the AfterAll that an Ordered container runs when a spec fails:
+// a suite-level AfterEach ran after the namespaces were gone. The dump never reads a
+// Secret: the output of CI is public.
+var _ = JustAfterEach(func() {
 	if CurrentSpecReport().Failed() {
 		dumpTestNamespaces()
 	}
