@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -24,6 +25,10 @@ const providersNamespace = "lsn-e2e-providers"
 // still serves the API of the terminating CRDs, and recover once it is back. The test
 // installs CloudNativePG itself: Ginkgo shuffles the top-level containers, and the Docs
 // test uninstalls it when it ends.
+// cnpgFinalizedKinds are the kinds of CloudNativePG whose objects carry a finalizer of its
+// operator in the e2e tests.
+var cnpgFinalizedKinds = []string{"clusters.postgresql.cnpg.io", "databases.postgresql.cnpg.io"}
+
 var _ = Describe("A Suite when CloudNativePG is removed and installed again", Ordered, func() {
 	const interval = 2 * time.Second
 	testdata, _ := filepath.Abs(filepath.Join("testdata", "providers"))
@@ -105,6 +110,19 @@ var _ = Describe("A Suite when CloudNativePG is removed and installed again", Or
 	})
 
 	It("recovers once CloudNativePG is installed again", func() {
+		// The CRDs go only once their objects are gone, and the finalizers of the clusters
+		// and databases of CloudNativePG wait for its operator, which the uninstall removes
+		// too: whether it handles them before it stops is a race. Nothing runs them now, so
+		// the test strips them, as an administrator would after an uninstall.
+		for _, kind := range cnpgFinalizedKinds {
+			out, _ := kubectl("get", kind, "--all-namespaces", "-o",
+				`jsonpath={range .items[*]}{.metadata.namespace}{"/"}{.metadata.name}{"\n"}{end}`)
+			for _, item := range strings.Fields(out) {
+				namespace, name, _ := strings.Cut(item, "/")
+				_, _ = kubectl("-n", namespace, "patch", kind, name, "--type=merge",
+					"-p", `{"metadata":{"finalizers":null}}`)
+			}
+		}
 		_, err := kubectl("wait", "--for=delete", "namespace/cnpg-system",
 			"crd/clusters.postgresql.cnpg.io", "crd/databases.postgresql.cnpg.io", "--timeout=5m")
 		Expect(err).NotTo(HaveOccurred())
