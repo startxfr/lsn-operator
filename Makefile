@@ -469,12 +469,15 @@ $(GIT_CLIFF): | $(LOCALBIN)
 # released section goes in the notes of the new one. Release candidates are folded
 # (ignore_tags in cliff.toml): the new section holds the commits of the earlier release
 # candidates of its version, so their sections are removed, for a final as for a later rc.
-# Copy their hand-written notes into the new section first if they still hold, then write
-# its opening note by hand after this target.
+# The range starts at the last tag that is not a release candidate: --unreleased would stop
+# at an earlier rc tag despite ignore_tags. Copy the hand-written notes of the removed
+# sections into the new one first if they still hold, then write its opening note by hand
+# after this target.
 CHANGELOG_BASE = $(firstword $(subst -, ,$(VERSION)))
+CHANGELOG_FROM = $(shell git describe --tags --abbrev=0 --exclude '*-rc.*')
 changelog: git-cliff ## Add the section of the release v$(VERSION) to CHANGELOG.md (release-prep commit).
 	@! grep -q '^## \[$(VERSION)\]' CHANGELOG.md || { echo "CHANGELOG.md already has a section $(VERSION)"; exit 1; }
-	$(GIT_CLIFF) --unreleased --tag v$(VERSION) --prepend CHANGELOG.md
+	$(GIT_CLIFF) $(CHANGELOG_FROM)..HEAD --tag v$(VERSION) --prepend CHANGELOG.md
 	awk -v rc='## [$(CHANGELOG_BASE)-rc.' -v keep='## [$(VERSION)]' \
 		'/^## \[/ { skip = index($$0, rc) == 1 && index($$0, keep) != 1 } !skip' CHANGELOG.md > CHANGELOG.md.tmp
 	mv CHANGELOG.md.tmp CHANGELOG.md
