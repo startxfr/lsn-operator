@@ -496,19 +496,24 @@ spec:
 			_, _ = kubectl("delete", "namespace", identityProbeNamespace, "--ignore-not-found", "--wait=false")
 		})
 
-		// reach tells whether a pod opens a TCP connection to host:port: "closed" when the
-		// connection times out (curl exit code 28), which is what a port closed by a policy
-		// does, since its packets are dropped; "open" for any other outcome of curl (an
-		// answer, a protocol error, a reset); "" when the probe itself did not run.
+		// reach tells whether a pod opens a TCP connection to host:port. A port closed by a
+		// policy drops its packets: curl times out (exit code 28) before it connects
+		// (time_connect 0), and reach answers "closed". A connection made, whatever follows
+		// (an answer, a protocol error, a reset, or a reply that never comes), is "open".
+		// A probe that did not run, or a host that does not resolve (exit code 6), answers
+		// "", which fails the row whatever it expects.
 		reach := func(namespace, pod, host string, port int) func() string {
 			return func() string {
-				out, _ := kubectl("-n", namespace, "exec", pod, "--", "sh", "-c",
-					fmt.Sprintf("curl -s -o /dev/null --connect-timeout 3 -m 5 http://%s:%d/; echo \"exit=$?\"", host, port))
+				out, _ := kubectl("-n", namespace, "exec", pod, "--", "sh", "-c", fmt.Sprintf(
+					"curl -s -o /dev/null -w 'connect=%%{time_connect} ' --connect-timeout 3 -m 5 http://%s:%d/; "+
+						"echo \"exit=$?\"", host, port))
+				_, connect, _ := strings.Cut(out, "connect=")
+				connect, _, _ = strings.Cut(connect, " ")
 				_, code, ok := strings.Cut(out, "exit=")
 				switch code = strings.TrimSpace(code); {
-				case !ok || code == "":
+				case !ok || code == "" || code == "6":
 					return ""
-				case code == "28":
+				case code == "28" && strings.Trim(connect, "0.") == "":
 					return "closed"
 				}
 				return "open"
