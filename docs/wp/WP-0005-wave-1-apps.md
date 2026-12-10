@@ -207,6 +207,10 @@ Items:
         ConfigMap `<app>-database-ca` even once the charts accept secret volumes in their
         Jobs: it is public, and no secret material goes into a volume.
 - [ ] `v0.9`: Messages: LoadBalancer Service from the platform settings, `externalTrafficPolicy: Local`, relay Secret, `config.technicalDomain`.
+      With the NetworkPolicies of [ADR-0019](../adr/ADR-0019-networkpolicies-of-a-suite.md),
+      a LoadBalancer Service is not behind a Route, so the default deny drops the inbound
+      SMTP: add a `<suite>-loadbalancer-<service>` policy that lets every source in on the
+      ports of the LoadBalancer Services of the Suite (lsn-main, 2026-12-10).
 - [ ] `v0.9` (moved from [WP-0003](WP-0003-infrastructure-components.md) on 2026-12-10):
       the LoadBalancer check, with the LoadBalancer Service of Messages, the only one that
       needs it, by the address that the Service gets, which is the only reliable signal
