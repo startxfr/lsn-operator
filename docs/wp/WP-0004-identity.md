@@ -551,6 +551,12 @@ OpenSearch and the prerequisite checks of WP-0003 with the Ingress TLS of T6, th
       `lasuite.startx.fr/managed` = `lasuite-dev-allinone/allinone`. `main` not promoted.
 - [ ] Follow-up: the C5 record of the O5 e2e prints whether `oidc_sid` is null or set in
       the Docs session, not only that the key exists (`sessionHasOIDCSid`).
+- [ ] `v0.7`: the periodic recheck (every 3 minutes) also compares the settings of the
+      managed clients, from the representations that the list call already returns, and
+      sets them back, so that the 3-minute bound holds for clients as well; today only a
+      full pass (a spec change, `IdentityReady` not `True`) does (lsn-assist's L4 proof on
+      `v0.6.0-rc.2`; lsn-main's decision of 2026-12-10). A resync annotation is then not
+      needed.
 
 Moved to `v0.8` with ProConnect (user decisions, 2026-12-09, first to `v0.6` and then to `v0.8`; `v0.5` ships in private mode):
 

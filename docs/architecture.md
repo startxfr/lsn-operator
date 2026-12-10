@@ -3,7 +3,7 @@
 How `lsn-operator` is structured. This page ties the decisions together; each
 choice and its alternatives are in the ADRs it links to.
 
-- Written 2026-12-07, updated 2026-12-10 for `v0.6.0-rc.2`. The design below is the target;
+- Written 2026-12-07, updated 2026-12-10 for `v0.6.0`. The design below is the target;
   [what exists today](#what-exists-today) says which part is built.
 - Inputs: the OpenShift readiness analysis and ADR-0009 to ADR-0014 of
   [lsn-startx-context](https://github.com/startxfr/lsn-startx-context/tree/main/docs).
@@ -65,7 +65,7 @@ dates and gates):
 
 So today a `Suite` stops at the connection Secrets, the OIDC one included, and each app
 resource is created by you. [Getting started](user-guide/getting-started.md) shows the path
-that works in `v0.5`.
+that works in `v0.6`.
 
 ## Responsibilities
 
