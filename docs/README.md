@@ -10,6 +10,7 @@
 | Know why it is built that way | [Architecture decision records](adr/README.md) |
 | Know what is planned and what is left | [Work packages](wp/README.md) |
 | Know what changed in a release | [CHANGELOG](../CHANGELOG.md) |
+| Know what a release taught us, and the process changes it brought | [Retrospectives](retrospectives/2026-12-10-v0.8.md) |
 | Build, publish or package it | [Catalog and OLM](../catalog/README.md), [suite releases](../releases/README.md), and [Development](../README.md#development) in the README |
 
 The user guide and the architecture overview describe the current release. The ADRs and
