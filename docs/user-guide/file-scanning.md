@@ -162,7 +162,10 @@ spec:
             enabled: false
 ```
 
-The same keys set to `true` turn them on in a single-node OpenShift. A second ClamAV replica needs the emptyDir or a
+The same keys set to `true` turn them on in a single-node OpenShift. A budget keeps one pod up (`minAvailable: 1`): with
+one replica of the API (`app.replicaCount: 1`) or of the worker (`worker.replicaCount: 1`) and its budget on, no drain
+can evict that pod, so every drain of its node stalls, on a multi-node cluster too. Keep two replicas, or turn that
+budget off. A second ClamAV replica needs the emptyDir or a
 `ReadWriteMany` signature volume: the chart refuses a `ReadWriteOnce` one, and with any persistent volume of its own it
 recreates ClamAV at each roll, which stops the scans.
 

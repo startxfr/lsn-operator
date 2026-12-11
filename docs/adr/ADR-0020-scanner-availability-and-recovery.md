@@ -109,6 +109,9 @@ For `v0.9`:
 - Good: no change to django-lasuite, so no rebuild of every app image.
 - Bad: one more worker replica per `Suite` (about 512 MiB); a second ClamAV replica, when
   chosen, costs about 2 GiB more.
+- Bad: a budget keeps one pod up. A user who brings the API or the worker down to one
+  replica and keeps its budget on stalls every drain of that node, on a multi-node cluster
+  too: they must keep two replicas or turn that budget off (the user guide says so).
 - Bad: until `v0.9`, an outage longer than about 2 minutes still deletes the Docs
   attachments uploaded meanwhile. The user guide and the compatibility notes of `v0.8.1`
   say so, with the Drive re-scan from the admin.

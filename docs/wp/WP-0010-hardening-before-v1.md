@@ -2,7 +2,7 @@
 
 - Status: draft
 - Owner: Christophe Larue
-- Created: 2026-12-10 · Updated: 2026-12-10
+- Created: 2026-12-10 · Updated: 2026-12-11
 - Target: `v0.12` (2027-03-05), the hardening before `v1.0.0-rc.1` (2027-03-19) of
   lsn-startx-context [ADR-0023](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0023-release-cadence-from-v0-7.md)
   (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md),
@@ -79,6 +79,12 @@ Moved from WP-0003 and WP-0004 on 2026-12-10:
       differences (lsn-main, 2026-12-10). The volume must be `ReadWriteMany`, or the emptyDir
       stays: a `ReadWriteOnce` claim makes the chart recreate ClamAV, an outage at every roll
       ([ADR-0020](../adr/ADR-0020-scanner-availability-and-recovery.md), 2026-12-11).
+      - [ ] A chart change, to propose to the lsn-file-scanner fork (ask lsn-main first):
+            chart `0.6.0-startx.4` sets `strategy: Recreate` whenever
+            `clamav.persistence.enabled` is true, `ReadWriteMany` included
+            (`templates/clamav.yaml`, the `if .Values.clamav.persistence.enabled` block of the
+            Deployment). With a `ReadWriteMany` volume, ClamAV must roll; until the chart
+            changes, the emptyDir stays (lsn-operator, 2026-12-11).
 - [ ] An app whose Deployment stays unavailable reports `Degraded` with the reason and
       message of the last termination of its pods (`CrashLoopBackOff`, `OOMKilled`, the exit
       code), instead of `Reconciling` until a timeout. Needs `get` and `list` on pods, read
