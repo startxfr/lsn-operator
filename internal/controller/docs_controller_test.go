@@ -36,6 +36,7 @@ import (
 	"github.com/startxfr/lsn-operator/internal/ocitest"
 	"github.com/startxfr/lsn-operator/internal/platform"
 	"github.com/startxfr/lsn-operator/internal/release"
+	"github.com/startxfr/lsn-operator/internal/version"
 )
 
 const (
@@ -428,6 +429,28 @@ var _ = Describe("Docs controller", func() {
 		resolved := meta.FindStatusCondition(got.Status.Conditions, lasuitev1alpha1.ConditionReleaseResolved)
 		Expect(resolved.Status).To(Equal(metav1.ConditionFalse))
 		Expect(resolved.Reason).To(Equal(lasuitev1alpha1.ReasonReleaseUnavailable))
+	})
+
+	It("is Degraded with OperatorTooOld when its suite release needs a later operator", func() {
+		// The test release needs operator 0.7.0.
+		defer func(v string) { version.Version = v }(version.Version)
+		version.Version = "0.6.0"
+		d := newDocs("ctl-docs-tooold")
+		Expect(k8sClient.Create(ctx, d)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, d))).To(Succeed()) })
+		got := reconcileDocs(d)
+		resolved := meta.FindStatusCondition(got.Status.Conditions, lasuitev1alpha1.ConditionReleaseResolved)
+		Expect(resolved.Status).To(Equal(metav1.ConditionFalse))
+		Expect(resolved.Reason).To(Equal(lasuitev1alpha1.ReasonOperatorTooOld))
+		Expect(resolved.Message).To(ContainSubstring("needs operator 0.7.0 or later, this one is 0.6.0"))
+		degraded := meta.FindStatusCondition(got.Status.Conditions, lasuitev1alpha1.ConditionDegraded)
+		Expect(degraded.Reason).To(Equal(lasuitev1alpha1.ReasonOperatorTooOld))
+
+		By("reading the release again with the right operator")
+		version.Version = "0.7.0"
+		got = reconcileDocs(d)
+		resolved = meta.FindStatusCondition(got.Status.Conditions, lasuitev1alpha1.ConditionReleaseResolved)
+		Expect(resolved.Status).To(Equal(metav1.ConditionTrue))
 	})
 })
 

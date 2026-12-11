@@ -8,12 +8,15 @@ package release
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/startxfr/lsn-operator/internal/ocitest"
+	"github.com/startxfr/lsn-operator/internal/version"
 )
 
 const testVersion = "2027.1.0-alpha.1"
@@ -132,19 +135,55 @@ func TestFetch(t *testing.T) {
 		t.Errorf("Fetch() = %s %s, want %s %s", got.Digest, got.Release.Version, pushed.Digest, testVersion)
 	}
 
-	for version, want := range map[string]string{
+	for tag, want := range map[string]string{
 		"2027.1.0":    "declares version " + testVersion,
 		"2027.2.0":    "expected one layer of media type",
 		"2027.3.0":    "not found",
 		"latest":      "not a calendar version",
 		"../2027.1.0": "not a calendar version",
 	} {
-		if _, err := Fetch(ctx, src, version); err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("Fetch(%s) error = %v, want it to contain %q", version, err, want)
+		if _, err := Fetch(ctx, src, tag); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("Fetch(%s) error = %v, want it to contain %q", tag, err, want)
 		}
 	}
 
 	if _, err := Fetch(ctx, Source{Repository: "https://" + reg.Host()}, testVersion); err == nil {
 		t.Error("Fetch() accepted a repository that is not oci://")
+	}
+}
+
+// TestOperatorTooOld checks the lenient pre-read: a release that needs a later operator
+// says so, even when it holds a field that this operator does not know, and an operator
+// that is the right one, a release candidate of it, or a dev build reads the release.
+func TestOperatorTooOld(t *testing.T) {
+	defer func(v string) { version.Version = v }(version.Version)
+	valid := string(readTestRelease(t))
+	later := regexp.MustCompile(`minOperatorVersion: .*`).ReplaceAllString(valid, "minOperatorVersion: 9.0.0")
+	unknown := later + "fieldOfALaterOperator: true\n"
+	for _, tc := range []struct {
+		name, have, data string
+		tooOld           bool
+	}{
+		{"older operator", "0.9.0", later, true},
+		{"older operator, a field it does not know", "0.9.0", unknown, true},
+		{"older operator, release candidate", "0.9.0-rc.1", later, true},
+		{"the same operator", "9.0.0", later, false},
+		{"a release candidate of the operator the release needs", "9.0.0-rc.1", later, false},
+		{"a later operator", "9.1.0", later, false},
+		{"a dev build enforces nothing", "dev", later, false},
+		{"no enforcement without a version", "", unknown, false},
+	} {
+		version.Version = tc.have
+		_, err := Parse([]byte(tc.data))
+		var tooOld *OperatorTooOldError
+		if got := errors.As(err, &tooOld); got != tc.tooOld {
+			t.Errorf("%s: Parse() error = %v, too old = %v, want %v", tc.name, err, got, tc.tooOld)
+		}
+		if tc.tooOld && !strings.Contains(err.Error(), "needs operator 9.0.0") {
+			t.Errorf("%s: message %q does not name the version", tc.name, err)
+		}
+		if !tc.tooOld && tc.data == unknown && (err == nil || !strings.Contains(err.Error(), "unknown field")) {
+			t.Errorf("%s: an unknown field must still be refused, got %v", tc.name, err)
+		}
 	}
 }

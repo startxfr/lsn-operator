@@ -100,6 +100,8 @@ const (
 	// ReasonReleaseUnavailable: the suite release, or the chart it pins, cannot be fetched
 	// or does not list the app.
 	ReasonReleaseUnavailable = "ReleaseUnavailable"
+	// ReasonOperatorTooOld: the suite release needs a later operator than the running one.
+	ReasonOperatorTooOld = "OperatorTooOld"
 	// ReasonSupported: the app runs a combination the operator supports.
 	ReasonSupported = "Supported"
 	// ReasonChartOverride: spec.chart replaces the chart of the release.

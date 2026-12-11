@@ -17,6 +17,8 @@ import (
 	"strings"
 
 	"sigs.k8s.io/yaml"
+
+	"github.com/startxfr/lsn-operator/internal/version"
 )
 
 // Format of the manifest. A change that is not backward compatible gets a new APIVersion
@@ -122,11 +124,48 @@ var (
 	label     = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 )
 
+// OperatorTooOldError says that a release needs a later operator than this one.
+type OperatorTooOldError struct {
+	// Min is the minOperatorVersion of the release, Have the version of this operator.
+	Min, Have string
+}
+
+func (e *OperatorTooOldError) Error() string {
+	return fmt.Sprintf("the suite release needs operator %s or later, this one is %s", e.Min, e.Have)
+}
+
+// checkOperator reads minOperatorVersion alone, before the strict decode, so that a release
+// with a field that this operator does not know says which operator it needs, not "unknown
+// field". Only an operator that has this check says so: the earlier ones refuse such a
+// release as unknown. A build without a version (dev, tests), a missing or an unparseable
+// minOperatorVersion enforces nothing here: Validate reports the last one.
+func checkOperator(data []byte) error {
+	have, ok := version.Current()
+	if !ok {
+		return nil
+	}
+	var head struct {
+		MinOperatorVersion string `json:"minOperatorVersion"`
+	}
+	if err := yaml.Unmarshal(data, &head); err != nil {
+		return nil
+	}
+	min, err := version.Parse(head.MinOperatorVersion)
+	if err != nil || have.Compare(min) >= 0 {
+		return nil
+	}
+	return &OperatorTooOldError{Min: min.String(), Have: have.String()}
+}
+
 // Parse reads and validates a manifest. Unknown fields are refused, so a typo cannot
-// silently drop a setting.
+// silently drop a setting. A release that needs a later operator gives an
+// OperatorTooOldError, whatever else it holds.
 func Parse(data []byte) (*SuiteRelease, error) {
 	if len(data) > MaxSize {
 		return nil, fmt.Errorf("suite release is larger than %d bytes", MaxSize)
+	}
+	if err := checkOperator(data); err != nil {
+		return nil, err
 	}
 	var r SuiteRelease
 	if err := yaml.UnmarshalStrict(data, &r); err != nil {

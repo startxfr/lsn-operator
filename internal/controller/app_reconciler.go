@@ -208,8 +208,9 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 	}
 	resolved, err := r.release(ctx, src, spec.Version)
 	if err != nil {
-		setCond(lasuitev1alpha1.ConditionReleaseResolved, false, lasuitev1alpha1.ReasonReleaseUnavailable, err.Error())
-		return step{stateDegraded, lasuitev1alpha1.ReasonReleaseUnavailable, err.Error(), retryDelay}
+		reason, requeue := releaseFailure(err)
+		setCond(lasuitev1alpha1.ConditionReleaseResolved, false, reason, err.Error())
+		return step{stateDegraded, reason, err.Error(), requeue}
 	}
 	app, ok := resolved.Release.Apps[r.app.releaseApp()]
 	if !ok {
@@ -698,4 +699,15 @@ func addRescan(res *render.Result, a appObject, appLabel, releaseApp string, app
 		return nil
 	}
 	return fmt.Errorf("re-scan CronJob: the chart renders no Deployment %s", name)
+}
+
+// releaseFailure gives the reason of a suite release that cannot be used, and when to try
+// again. A release that needs a later operator is not tried again: the operator restarts
+// when it is upgraded.
+func releaseFailure(err error) (string, time.Duration) {
+	var tooOld *release.OperatorTooOldError
+	if errors.As(err, &tooOld) {
+		return lasuitev1alpha1.ReasonOperatorTooOld, 0
+	}
+	return lasuitev1alpha1.ReasonReleaseUnavailable, retryDelay
 }
