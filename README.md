@@ -116,6 +116,18 @@ They end with `make undeploy`, which removes the CRDs and every lasuite object, 
 point them at the shared `lsn` cluster. They use their own kubeconfig,
 `bin/e2e.kubeconfig`; `make cleanup-test-e2e` deletes the cluster.
 
+With rootless podman (RHEL 9), two steps need help:
+
+- `kind create` fails with `requires setting systemd property "Delegate=yes"` when the shell
+  runs without the delegated cgroup controllers, as a terminal of VS Code does: create the
+  cluster in a delegated scope, `systemd-run --user --scope -p Delegate=yes make
+  setup-test-e2e`, then run `make test-e2e` as usual.
+- `kind load docker-image` fails (`ctr ... import --all-platforms`: *no unpack platforms
+  defined*), so the suite cannot load the operator image. Put first on `PATH` a `kind`
+  script that, for `load docker-image <image> --name <cluster>`, runs `podman save <image> |
+  podman exec -i <cluster>-control-plane ctr --namespace=k8s.io images import --no-unpack -`
+  and hands every other command to the real `kind`.
+
 ## Decisions and work
 
 - All the documentation, by what you want to do: [docs/](docs/README.md)

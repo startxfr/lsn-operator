@@ -91,6 +91,13 @@ Moved from WP-0003 and WP-0004 on 2026-12-10:
       not applied (`Supported` False, reason `NotApplied`). A chart change to propose to the
       lsn-messages fork (`templates/pymta.yaml`, the Service): ask lsn-main first
       (lsn-operator, 2026-12-11).
+- [ ] A non-root user for the spam filter of Messages on Kubernetes in the chart itself:
+      chart `0.1.0-startx.11` gives rspamd, its Valkey and its unbound one security context
+      with `runAsNonRoot` and no user on Kubernetes, so the Valkey and unbound images run
+      as root and are refused. The operator sets `mpa.securityContext.runAsUser` 10001 as a
+      default since `6b0d2c2`. A chart change to propose to the lsn-messages fork
+      (`templates/mpa.yaml`, `messages.securityContext`): ask lsn-main first (lsn-operator,
+      2026-12-11).
 - [ ] An app whose Deployment stays unavailable reports `Degraded` with the reason and
       message of the last termination of its pods (`CrashLoopBackOff`, `OOMKilled`, the exit
       code), instead of `Reconciling` until a timeout. Needs `get` and `list` on pods, read
