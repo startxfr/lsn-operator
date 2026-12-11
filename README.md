@@ -12,7 +12,7 @@ A `Suite` provides the infrastructure of its apps, PostgreSQL (CloudNativePG, se
 certificate verified), Valkey, external S3 and OpenSearch for Messages, managed or
 external, gets its realm and the OIDC clients of its apps, with single sign-on and the
 back-channel logout between them (effective in the apps with suite release
-`2027.1.0-alpha.8`), writes their connection Secrets, and creates and owns the
+`2027.1.0-alpha.9`), writes their connection Secrets, and creates and owns the
 resources of its apps: `Docs`, `Drive` and `Messages` deploy each app from the chart of
 its suite release on these Secrets, and roll its pods when one of them changes. The
 values of an app are set on the `Suite` or on the app, and the `Suite` is `Available`
