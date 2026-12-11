@@ -36,6 +36,11 @@ const (
 	cnpgOperatorName = "cloudnative-pg"
 	// mediaProxyComponent is the component of the media proxies of Docs and Drive.
 	mediaProxyComponent = "media-proxy"
+	// mpaComponent and mpaValkeyComponent are the spam filter of Messages (rspamd) and its
+	// Valkey, which has no password.
+	mpaComponent       = "mpa"
+	mpaValkeyComponent = "mpa-valkey"
+	mpaValkeyPort      = 6379
 	// docsMediaProxyInternalPort is the plain-HTTP port of the Docs media proxy that the
 	// collaboration server and the document converter call.
 	docsMediaProxyInternalPort = 8081
@@ -79,6 +84,11 @@ type SuitePolicyParams struct {
 	Exposed []ExposedPods
 	// Docs is the name of the Docs resource of the Suite, empty without Docs.
 	Docs string
+	// LoadBalanced are the pods behind the Services of type LoadBalancer of the apps of
+	// the Suite, such as the inbound SMTP of Messages: every source may reach their ports.
+	LoadBalanced []ExposedPods
+	// Messages is the name of the Messages resource of the Suite, empty without Messages.
+	Messages string
 }
 
 // PolicyLabels are the labels of the NetworkPolicies of a Suite: the operator lists and
@@ -88,9 +98,11 @@ func PolicyLabels(suite string) map[string]string {
 }
 
 // SuitePolicies returns the NetworkPolicies of a Suite namespace (ADR-0019), ingress only:
-// a default deny, the same namespace (except the media proxies), the router to the
-// exposed pods, monitoring, the operator, the CloudNativePG operator to the PostgreSQL
-// pods, and the callers of the internal port of the Docs media proxy.
+// a default deny, the same namespace (except the media proxies and the Valkey of the spam
+// filter of Messages), the router to the exposed pods, every source to the pods behind a
+// LoadBalancer Service, monitoring, the operator, the CloudNativePG operator to the
+// PostgreSQL pods, the callers of the internal port of the Docs media proxy, and rspamd to
+// its Valkey.
 func SuitePolicies(p SuitePolicyParams) []*networkingv1.NetworkPolicy {
 	var out []*networkingv1.NetworkPolicy
 	add := func(suffix string, selector metav1.LabelSelector, rules ...networkingv1.NetworkPolicyIngressRule) {
@@ -108,7 +120,7 @@ func SuitePolicies(p SuitePolicyParams) []*networkingv1.NetworkPolicy {
 
 	add("deny-ingress", all)
 	add("allow-same-namespace", metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
-		{Key: labelComponent, Operator: metav1.LabelSelectorOpNotIn, Values: []string{mediaProxyComponent}},
+		{Key: labelComponent, Operator: metav1.LabelSelectorOpNotIn, Values: []string{mediaProxyComponent, mpaValkeyComponent}},
 	}}, networkingv1.NetworkPolicyIngressRule{From: []networkingv1.NetworkPolicyPeer{{PodSelector: &all}}})
 
 	router := routerPeers(p)
@@ -120,6 +132,18 @@ func SuitePolicies(p SuitePolicyParams) []*networkingv1.NetworkPolicy {
 		}
 		add("router-"+e.Service, metav1.LabelSelector{MatchLabels: e.Selector},
 			networkingv1.NetworkPolicyIngressRule{From: router, Ports: policyPorts(e.Ports...)})
+	}
+
+	// A LoadBalancer Service is not behind a Route or an Ingress: its clients come from
+	// anywhere, such as the mail servers that send to the inbound SMTP of Messages.
+	balanced := append([]ExposedPods(nil), p.LoadBalanced...)
+	sort.Slice(balanced, func(i, j int) bool { return balanced[i].Service < balanced[j].Service })
+	for _, e := range balanced {
+		if len(e.Selector) == 0 || len(e.Ports) == 0 {
+			continue
+		}
+		add("loadbalancer-"+e.Service, metav1.LabelSelector{MatchLabels: e.Selector},
+			networkingv1.NetworkPolicyIngressRule{Ports: policyPorts(e.Ports...)})
 	}
 
 	if monitoring := monitoringPeers(p); len(monitoring) > 0 {
@@ -146,6 +170,17 @@ func SuitePolicies(p SuitePolicyParams) []*networkingv1.NetworkPolicy {
 		From:  []networkingv1.NetworkPolicyPeer{openSearchOperatorPeer()},
 		Ports: policyPorts(intstr.FromInt32(OpenSearchPort)),
 	})
+	if p.Messages != "" {
+		// The Valkey of the spam filter has no password: only rspamd may reach it.
+		add("messages-mpa-valkey", metav1.LabelSelector{MatchLabels: map[string]string{
+			labelInstance: p.Messages, labelComponent: mpaValkeyComponent,
+		}}, networkingv1.NetworkPolicyIngressRule{
+			From: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{
+				MatchLabels: map[string]string{labelInstance: p.Messages, labelComponent: mpaComponent},
+			}}},
+			Ports: policyPorts(intstr.FromInt32(mpaValkeyPort)),
+		})
+	}
 	if p.Docs != "" {
 		add("docs-media-proxy-internal", metav1.LabelSelector{MatchLabels: map[string]string{
 			labelInstance: p.Docs, labelComponent: mediaProxyComponent,

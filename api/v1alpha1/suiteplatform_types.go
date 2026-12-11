@@ -316,8 +316,13 @@ type IssuerReference struct {
 
 // LoadBalancerSettings apply to the LoadBalancer Services, such as Messages SMTP.
 type LoadBalancerSettings struct {
+	// LoadBalancer class. Not applied yet: the Messages chart has no value for it
+	// (Supported=False on the Messages resources with inbound mail).
 	// +optional
 	Class string `json:"class,omitempty"`
+	// Annotations of the LoadBalancer Services, such as
+	// service.beta.kubernetes.io/aws-load-balancer-type: nlb on AWS, which keeps the
+	// address of the client (a Classic ELB hides it from the spam filter).
 	// +optional
 	Annotations map[string]string `json:"annotations,omitempty"`
 }

@@ -29,13 +29,15 @@ within 63 characters).
 | Suffix | Pods | Let in from | Ports |
 |---|---|---|---|
 | `deny-ingress` | every pod | nobody | none: the default deny |
-| `allow-same-namespace` | every pod **except the media proxies** | the pods of the same namespace | all: the apps, their workers and Jobs, PostgreSQL and Valkey reach each other |
+| `allow-same-namespace` | every pod **except the media proxies and the Valkey of the spam filter of Messages** | the pods of the same namespace | all: the apps, their workers and Jobs, PostgreSQL and Valkey reach each other |
 | `router-<service>` | the pods behind the Route or Ingress of each app | the router (see below) | the Service ports that the Route or Ingress names (all of them when a Route names none), as their target ports. The Docs media proxy Service has the public port 8080, behind its Route or Ingress, and the internal port 8081: only 8080 opens to the router |
 | `allow-monitoring` | every pod | the monitoring namespaces (see below) | all. Not created on Kubernetes without `monitoringNamespaceLabels` |
 | `allow-operator` | every pod | the namespace of `lsn-operator`, which checks an external PostgreSQL, Valkey or S3 that may run in the namespace | all |
 | `allow-cloudnative-pg` | the pods of a CloudNativePG cluster | the CloudNativePG operator pods, in any namespace | 5432 and 8000 (the instance manager) |
 | `allow-opensearch-operator` | the pods labelled `opensearch.org/opensearch-cluster`. The policy is always created and has no effect when no OpenSearch runs in this namespace | the OpenSearch operator pods | 9200 |
 | `docs-media-proxy-internal` | the Docs media proxy, **only when the `Suite` has Docs** | the Docs `yhub` and `yProvider` pods only | 8081, the internal plain-HTTP port |
+| `loadbalancer-<service>` | the pods behind a Service of type LoadBalancer of an app: from `v0.9`, the inbound SMTP of Messages (`messages-pymta`), **only while inbound mail is on** | **every source**: the mail servers of the Internet | the target ports of the Service (2525, behind port 25) |
+| `messages-mpa-valkey` | the Valkey of the spam filter of Messages, **only when the `Suite` has Messages** | the spam filter (`mpa`) pods only | 6379. That Valkey has no password |
 
 The media proxy of Docs is outside `allow-same-namespace`: its public port is reached through the router, and
 its internal port 8081 only by the two Docs components that need it.

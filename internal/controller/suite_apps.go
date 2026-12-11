@@ -135,6 +135,9 @@ func (r *SuiteReconciler) reconcileApps(ctx context.Context, s *lasuitev1alpha1.
 		desired.SetName(app.name)
 		desired.SetNamespace(s.Namespace)
 		app.build(desired, s, r.appSpec(s, sp, app.name, settings, scanning[app.name]))
+		if m, ok := desired.(*lasuitev1alpha1.Messages); ok {
+			inboundLoadBalancer(m, sp)
+		}
 		if err := r.applyApp(ctx, s, desired); err != nil {
 			return 0, fmt.Errorf("apply %s %s: %w", app.kind.kind(), app.name, err)
 		}
@@ -399,4 +402,16 @@ func followApps(s *lasuitev1alpha1.Suite) {
 		state = stateDegraded
 	}
 	setState(&s.Status.Conditions, s.Generation, state, c.Reason, c.Message)
+}
+
+// inboundLoadBalancer gives the inbound SMTP Service of Messages the LoadBalancer settings
+// of the platform, unless the Suite sets its own.
+func inboundLoadBalancer(m *lasuitev1alpha1.Messages, sp *lasuitev1alpha1.SuitePlatform) {
+	in := m.Spec.Inbound
+	if in == nil || in.LoadBalancer != nil || sp.Spec.Network.LoadBalancer == nil {
+		return
+	}
+	in = in.DeepCopy()
+	in.LoadBalancer = sp.Spec.Network.LoadBalancer.DeepCopy()
+	m.Spec.Inbound = in
 }

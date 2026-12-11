@@ -8,9 +8,16 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"strings"
 	"sync"
 
+	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/tools/events"
@@ -29,7 +36,7 @@ import (
 const messagesKind = "Messages"
 
 // MessagesReconciler deploys Messages from the chart of its suite release (ADR-0006,
-// ADR-0013). Inbound mail is off until v0.8.
+// ADR-0013). Inbound mail is on when spec.inbound is set.
 type MessagesReconciler struct {
 	client.Client
 	// APIReader reads the generated Secret without cache, so that no key is generated
@@ -130,8 +137,29 @@ func (k messagesApp) values(ctx context.Context, r *appReconciler, a appObject, 
 			return appValues{}, s
 		}
 	}
+	m := a.(*lasuitev1alpha1.Messages)
+	var relaySecret []string
+	if rl := m.Spec.Relay; rl != nil {
+		p.Relay = &messages.Relay{Host: rl.Host, Port: rl.Port}
+		if rl.SecretRef != nil {
+			// Only checks that the keys are there: the chart reads them as secretKeyRef.
+			var user, password string
+			if s := r.readKeys(ctx, a, rl.SecretRef, map[string]*string{
+				messages.KeyRelayUsername: &user, messages.KeyRelayPassword: &password}); s != nil {
+				s.requeue = retryDelay
+				return appValues{}, s
+			}
+			p.Relay.Secret = rl.SecretRef.Name
+			relaySecret = append(relaySecret, rl.SecretRef.Name)
+		}
+	}
+	notApplied, s := k.inbound(ctx, r, m, &p)
+	if s != nil {
+		return appValues{}, s
+	}
+
 	_, _, hashKey := k.generatedSecret(a.GetName())
-	hash, err := r.connectionsHash(ctx, a, generated[hashKey])
+	hash, err := r.connectionsHash(ctx, a, generated[hashKey], relaySecret...)
 	if err != nil {
 		return appValues{}, &step{stateDegraded, lasuitev1alpha1.ReasonConnectionMissing, err.Error(), retryDelay}
 	}
@@ -141,5 +169,126 @@ func (k messagesApp) values(ctx context.Context, r *appReconciler, a appObject, 
 	if err != nil {
 		return appValues{}, &step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, err.Error(), 0}
 	}
-	return appValues{operator: operator, defaults: messages.Defaults()}, nil
+	return appValues{operator: operator, defaults: messages.Defaults(), notApplied: notApplied}, nil
+}
+
+// inbound reads the inbound mail settings: the LoadBalancer annotations, and the hash of
+// the certificate of pymta when the values give it a Secret. It lists the settings that
+// the chart cannot take.
+func (messagesApp) inbound(ctx context.Context, r *appReconciler, m *lasuitev1alpha1.Messages,
+	p *messages.Params) ([]string, *step) {
+	in := m.Spec.Inbound
+	if in == nil {
+		return nil, nil
+	}
+	p.Inbound = true
+	var notApplied []string
+	if in.LoadBalancerIP != "" {
+		notApplied = append(notApplied, "spec.inbound.loadBalancerIP (the chart has no value for it)")
+	}
+	if lb := in.LoadBalancer; lb != nil {
+		p.LoadBalancerAnnotations = lb.Annotations
+		if lb.Class != "" {
+			notApplied = append(notApplied, "spec.inbound.loadBalancer.class (the chart has no value for it)")
+		}
+	}
+	name, err := pymtaTLSSecret(m.Spec.AppSpec)
+	if err != nil {
+		return nil, &step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, err.Error(), 0}
+	}
+	if name == "" {
+		return notApplied, nil
+	}
+	secret := &corev1.Secret{}
+	if err := r.Get(ctx, client.ObjectKey{Namespace: m.Namespace, Name: name}, secret); err != nil {
+		return nil, &step{stateDegraded, lasuitev1alpha1.ReasonConnectionMissing,
+			fmt.Sprintf("Secret %s of pymta.tls.existingSecret: %v", name, apierrors.ReasonForError(err)), retryDelay}
+	}
+	crt, ok := secret.Data[corev1.TLSCertKey]
+	if !ok || len(crt) == 0 {
+		return nil, &step{stateDegraded, lasuitev1alpha1.ReasonConnectionMissing,
+			fmt.Sprintf("Secret %s of pymta.tls.existingSecret has no %s", name, corev1.TLSCertKey), retryDelay}
+	}
+	sum := sha256.Sum256(crt)
+	p.PymtaTLSHash = hex.EncodeToString(sum[:])
+	return notApplied, nil
+}
+
+// pymtaTLSSecret is the Secret of the pymta certificate that the values give
+// (pymta.tls.enabled and pymta.tls.existingSecret), the app values winning over those of
+// the Suite. Empty when there is none.
+func pymtaTLSSecret(spec lasuitev1alpha1.AppSpec) (string, error) {
+	enabled, name := false, ""
+	for _, field := range []struct {
+		path string
+		raw  *apiextensionsv1.JSON
+	}{{"spec.suiteValues", spec.SuiteValues}, {"spec.values", spec.Values}} {
+		v, err := objectValues(field.path, field.raw)
+		if err != nil {
+			return "", err
+		}
+		tls, _, _ := unstructured.NestedMap(v, "pymta", "tls")
+		if e, ok := tls["enabled"].(bool); ok {
+			enabled = e
+		}
+		if n, ok := tls["existingSecret"].(string); ok {
+			name = n
+		}
+	}
+	if !enabled {
+		return "", nil
+	}
+	return name, nil
+}
+
+// watchedSecrets are the relay Secret and the Secret of the pymta certificate: a change of
+// the credentials rolls the backend image, and a renewal of the certificate rolls pymta.
+func (messagesApp) watchedSecrets(a appObject) []string {
+	m := a.(*lasuitev1alpha1.Messages)
+	var names []string
+	if rl := m.Spec.Relay; rl != nil && rl.SecretRef != nil {
+		names = append(names, rl.SecretRef.Name)
+	}
+	if m.Spec.Inbound != nil {
+		if name, err := pymtaTLSSecret(m.Spec.AppSpec); err == nil && name != "" {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// afterApply waits for the address of the inbound SMTP Service, which the LoadBalancer
+// gives: the target of the MX records. No address is not a failure: some clusters take
+// minutes, and a cluster without a LoadBalancer implementation never gives one.
+func (messagesApp) afterApply(ctx context.Context, r *appReconciler, a appObject) *step {
+	m := a.(*lasuitev1alpha1.Messages)
+	if m.Spec.Inbound == nil {
+		m.Status.Inbound = nil
+		return nil
+	}
+	if m.Status.Inbound == nil {
+		m.Status.Inbound = &lasuitev1alpha1.MessagesInboundStatus{}
+	}
+	svc := &corev1.Service{}
+	name := messages.PymtaService(m.Name)
+	if err := r.Get(ctx, client.ObjectKey{Namespace: m.Namespace, Name: name}, svc); err != nil {
+		return &step{stateProgressing, lasuitev1alpha1.ReasonReconciling,
+			fmt.Sprintf("inbound SMTP: Service %s: %v", name, apierrors.ReasonForError(err)), waitDelay}
+	}
+	m.Status.Inbound.Address = ""
+	for _, ing := range svc.Status.LoadBalancer.Ingress {
+		if ing.Hostname != "" {
+			m.Status.Inbound.Address = ing.Hostname
+			break
+		}
+		if ing.IP != "" {
+			m.Status.Inbound.Address = ing.IP
+			break
+		}
+	}
+	if m.Status.Inbound.Address == "" {
+		return &step{stateProgressing, lasuitev1alpha1.ReasonReconciling,
+			"inbound SMTP: no LoadBalancer address yet for Service " + name, waitDelay}
+	}
+	return nil
 }

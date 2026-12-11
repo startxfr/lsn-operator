@@ -84,6 +84,22 @@ type appValues struct {
 	// fileScanner is true when the app sends its files to the file scanner of its Suite:
 	// the re-scan CronJob is rendered then, if the release declares it (ADR-0020).
 	fileScanner bool
+	// notApplied lists the fields of the spec that the operator does not apply yet: they
+	// make Supported False with the reason NotApplied.
+	notApplied []string
+}
+
+// secretWatcher is an app kind that reads Secrets beyond its connections, such as the
+// relay Secret of Messages: a change of one of them reconciles the app.
+type secretWatcher interface {
+	watchedSecrets(a appObject) []string
+}
+
+// afterApplier is an app kind that checks more than the applied objects before the app
+// is Available, such as the LoadBalancer address of Messages. A non-nil step replaces
+// Available.
+type afterApplier interface {
+	afterApply(ctx context.Context, r *appReconciler, a appObject) *step
 }
 
 // appKind is what differs between the app kinds.
@@ -148,11 +164,11 @@ func (r *appReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	}
 
 	st := a.GetAppStatus()
-	before := st.DeepCopy()
+	before := statusJSON(a)
 	s := r.run(ctx, a)
 	st.ObservedGeneration = a.GetGeneration()
 	setState(&st.Conditions, a.GetGeneration(), s.state, s.reason, s.message)
-	if !equalStatus(before, st) {
+	if statusJSON(a) != before {
 		if err := r.Status().Update(ctx, a); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -245,7 +261,7 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 	}
 
 	// Supported: what the operator cannot vouch for.
-	reason, unsupported := unsupportedSpec(spec, res)
+	reason, unsupported := unsupportedSpec(spec, res, vals.notApplied)
 	if len(res.Refused) > 0 {
 		refused := make([]string, 0, len(res.Refused))
 		for _, rf := range res.Refused {
@@ -295,6 +311,11 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 	case !out.Done:
 		return step{stateProgressing, lasuitev1alpha1.ReasonReconciling,
 			fmt.Sprintf("%s phase: waiting for %s", out.Phase, out.Waiting), waitDelay}
+	}
+	if after, ok := r.app.(afterApplier); ok {
+		if s := after.afterApply(ctx, r, a); s != nil {
+			return *s
+		}
 	}
 	return step{stateAvailable, lasuitev1alpha1.ReasonReconciled, "", resyncDelay}
 }
@@ -373,7 +394,7 @@ func (r *appReconciler) openShift(ctx context.Context, a appObject) (bool, *step
 // an app resource, in a fixed order: a changed value changes it. The key, in the
 // generated Secret, keeps a weak credential from being guessed offline from the hash that
 // the pod templates publish.
-func (r *appReconciler) connectionsHash(ctx context.Context, a appObject, key []byte) (string, error) {
+func (r *appReconciler) connectionsHash(ctx context.Context, a appObject, key []byte, extra ...string) (string, error) {
 	c := a.GetAppSpec().Connections
 	var parts [][]byte
 	for _, ref := range []*corev1.LocalObjectReference{c.Database, c.CollaborationDatabase, c.Cache,
@@ -391,14 +412,19 @@ func (r *appReconciler) connectionsHash(ctx context.Context, a appObject, key []
 			parts = append(parts, []byte(k), secret.Data[k])
 		}
 	}
-	// The apps Secret counts only when there is one, so that the hash of an app without
-	// it, and the pods that carry it, do not change.
+	// The apps Secret and the extra Secrets, such as the relay of Messages, count only
+	// when there are some, so that the hash of an app without them, and the pods that
+	// carry it, do not change.
+	var optional []string
 	if ref := c.Apps; ref != nil {
+		optional = append(optional, ref.Name)
+	}
+	for _, name := range append(optional, extra...) {
 		secret := &corev1.Secret{}
-		if err := r.Get(ctx, client.ObjectKey{Namespace: a.GetNamespace(), Name: ref.Name}, secret); err != nil {
-			return "", fmt.Errorf("read connection Secret %s: %w", ref.Name, err)
+		if err := r.Get(ctx, client.ObjectKey{Namespace: a.GetNamespace(), Name: name}, secret); err != nil {
+			return "", fmt.Errorf("read connection Secret %s: %w", name, err)
 		}
-		parts = append(parts, []byte(ref.Name))
+		parts = append(parts, []byte(name))
 		for _, k := range slices.Sorted(maps.Keys(secret.Data)) {
 			parts = append(parts, []byte(k), secret.Data[k])
 		}
@@ -463,7 +489,15 @@ func (r *appReconciler) event(a appObject, eventType, reason, format string, arg
 func (r *appReconciler) setup(mgr ctrl.Manager, name string) error {
 	if err := mgr.GetFieldIndexer().IndexField(context.Background(), r.app.newObject(), connectionsIndex,
 		func(obj client.Object) []string {
-			return connectionSecrets(obj.(appObject).GetAppSpec().Connections)
+			names := connectionSecrets(obj.(appObject).GetAppSpec().Connections)
+			if w, ok := r.app.(secretWatcher); ok {
+				for _, n := range w.watchedSecrets(obj.(appObject)) {
+					if !slices.Contains(names, n) {
+						names = append(names, n)
+					}
+				}
+			}
+			return names
 		}); err != nil {
 		return err
 	}
@@ -595,10 +629,15 @@ func (r *appReconciler) writeValuesSecret(ctx context.Context, a appObject, valu
 		client.FieldOwner(apply.FieldOwner), client.ForceOwnership)
 }
 
-func equalStatus(a, b *lasuitev1alpha1.AppStatus) bool {
-	x, _ := json.Marshal(a)
-	y, _ := json.Marshal(b)
-	return string(x) == string(y)
+// statusJSON is the whole status of an app resource, the fields of its kind included,
+// such as status.inbound of Messages.
+func statusJSON(a appObject) string {
+	u, err := runtime.DefaultUnstructuredConverter.ToUnstructured(a)
+	if err != nil {
+		return ""
+	}
+	out, _ := json.Marshal(u["status"])
+	return string(out)
 }
 
 func connectionSecrets(c lasuitev1alpha1.AppConnections) []string {
@@ -614,9 +653,13 @@ func connectionSecrets(c lasuitev1alpha1.AppConnections) []string {
 
 // unsupportedSpec lists what the operator cannot vouch for in an app spec and its render,
 // with the reason of the Supported condition.
-func unsupportedSpec(spec *lasuitev1alpha1.AppSpec, res *render.Result) (string, []string) {
+func unsupportedSpec(spec *lasuitev1alpha1.AppSpec, res *render.Result, notApplied []string) (string, []string) {
 	var unsupported []string
 	reason := lasuitev1alpha1.ReasonSupported
+	if len(notApplied) > 0 {
+		reason = lasuitev1alpha1.ReasonNotApplied
+		unsupported = append(unsupported, "not applied: "+strings.Join(notApplied, ", "))
+	}
 	if spec.Chart != nil {
 		reason = lasuitev1alpha1.ReasonChartOverride
 		unsupported = append(unsupported, "spec.chart is not applied yet; the chart of the suite release is used")

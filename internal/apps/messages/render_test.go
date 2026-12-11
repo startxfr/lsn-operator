@@ -269,3 +269,99 @@ func golden(t *testing.T, res *render.Result) string {
 	}
 	return b.String()
 }
+
+// TestInboundAndRelay checks inbound mail (pymta and rspamd, on only with Inbound), the
+// LoadBalancer Service with externalTrafficPolicy Local and the annotations of the
+// platform on it alone, the hash of the certificate on the pymta pods, and the relay.
+func TestInboundAndRelay(t *testing.T) {
+	byName := func(res *render.Result) map[string]*unstructured.Unstructured {
+		out := map[string]*unstructured.Unstructured{}
+		for _, o := range res.Objects {
+			out[o.GetKind()+"/"+o.GetName()] = o.Unstructured
+		}
+		return out
+	}
+	off := byName(renderMessages(t, testParams(true)))
+	for name := range off {
+		if strings.Contains(name, "pymta") || strings.Contains(name, "mpa") {
+			t.Errorf("without inbound mail: %s rendered", name)
+		}
+	}
+
+	p := testParams(true)
+	p.Inbound = true
+	p.LoadBalancerAnnotations = map[string]string{
+		"service.beta.kubernetes.io/aws-load-balancer-type":            "nlb",
+		"service.beta.kubernetes.io/aws-load-balancer-eip-allocations": "eipalloc-0123",
+	}
+	p.PymtaTLSHash = "abc123"
+	p.Relay = &Relay{Host: "email-smtp.eu-north-1.amazonaws.com", Secret: "acme-relay"}
+	res := renderMessages(t, p)
+	if len(res.Refused) > 0 {
+		t.Errorf("inbound mail renders objects that the operator refuses: %v", res.Refused)
+	}
+	objects := byName(res)
+
+	svc := objects["Service/messages-pymta"]
+	if svc == nil {
+		t.Fatal("no Service messages-pymta")
+	}
+	spec := func(o *unstructured.Unstructured, path ...string) any {
+		v, _, _ := unstructured.NestedFieldNoCopy(o.Object, path...)
+		return v
+	}
+	if spec(svc, "spec", "type") != "LoadBalancer" || spec(svc, "spec", "externalTrafficPolicy") != "Local" {
+		t.Errorf("Service messages-pymta: type %v, externalTrafficPolicy %v", spec(svc, "spec", "type"),
+			spec(svc, "spec", "externalTrafficPolicy"))
+	}
+	if got := svc.GetAnnotations(); !reflect.DeepEqual(got, p.LoadBalancerAnnotations) {
+		t.Errorf("Service messages-pymta annotations = %v", got)
+	}
+	for name, o := range objects {
+		if name != "Service/messages-pymta" && len(o.GetAnnotations()) > 0 {
+			for k := range o.GetAnnotations() {
+				if strings.HasPrefix(k, "service.beta.kubernetes.io/") {
+					t.Errorf("%s gets the LoadBalancer annotation %s", name, k)
+				}
+			}
+		}
+	}
+	pymta := objects["Deployment/messages-pymta"]
+	if pymta == nil {
+		t.Fatal("no Deployment messages-pymta")
+	}
+	ann, _, _ := unstructured.NestedStringMap(pymta.Object, "spec", "template", "metadata", "annotations")
+	if ann[AnnotationPymtaTLS] != "abc123" {
+		t.Errorf("pymta pods: %s = %q", AnnotationPymtaTLS, ann[AnnotationPymtaTLS])
+	}
+	if objects["Deployment/messages-mpa"] == nil {
+		t.Error("inbound mail without the spam filter (mpa)")
+	}
+
+	env := map[string]string{}
+	containers, _, _ := unstructured.NestedSlice(objects["Deployment/messages-backend"].Object,
+		"spec", "template", "spec", "containers")
+	for _, e := range containers[0].(map[string]any)["env"].([]any) {
+		em := e.(map[string]any)
+		env[em["name"].(string)] = fmt.Sprint(em["value"])
+		if vf, ok := em["valueFrom"].(map[string]any); ok {
+			ref := vf["secretKeyRef"].(map[string]any)
+			env[em["name"].(string)] = fmt.Sprint(ref["name"], "/", ref["key"])
+		}
+	}
+	for k, want := range map[string]string{
+		"MTA_OUT_MODE":           "relay",
+		"MTA_OUT_RELAY_HOST":     "email-smtp.eu-north-1.amazonaws.com:587",
+		"MTA_OUT_RELAY_USERNAME": "acme-relay/" + KeyRelayUsername,
+		"MTA_OUT_RELAY_PASSWORD": "acme-relay/" + KeyRelayPassword,
+	} {
+		if env[k] != want {
+			t.Errorf("backend: %s = %q, want %q", k, env[k], want)
+		}
+	}
+
+	p.Relay.Host = ""
+	if _, err := Values(p); err == nil {
+		t.Error("a relay without a host is accepted")
+	}
+}

@@ -43,6 +43,7 @@ const (
 	valueEnabled        = "enabled"
 	valueExistingSecret = "existingSecret"
 	valueURLKey         = "urlKey"
+	valueHost           = "host"
 )
 
 // databaseCADir is where the CA of the database is mounted in the pods of the backend
@@ -93,7 +94,37 @@ type Params struct {
 	// ConnectionsHash is a hash of the data of the connection Secrets, carried by the
 	// backend and worker pods, which read them at start.
 	ConnectionsHash string
+	// Inbound turns inbound mail on: pymta behind a LoadBalancer Service, and rspamd.
+	Inbound bool
+	// LoadBalancerAnnotations go to the inbound SMTP Service, and nowhere else.
+	LoadBalancerAnnotations map[string]string
+	// PymtaTLSHash is a hash of the certificate (tls.crt) of pymta.tls.existingSecret:
+	// pymta reads it at start, so a renewal must roll it.
+	PymtaTLSHash string
+	// Relay is the outbound relay; nil keeps the outbound mode of the chart.
+	Relay *Relay
 }
+
+// Relay is the outbound SMTP relay.
+type Relay struct {
+	Host string
+	// Port, 587 when zero.
+	Port int32
+	// Secret with the keys username and password; empty for a relay without credentials.
+	Secret string
+}
+
+// Inbound SMTP and relay settings of the chart.
+const (
+	// AnnotationPymtaTLS carries the hash of the pymta certificate on its pods. The chart
+	// sets its own annotation from a lookup, which is empty when the operator renders.
+	AnnotationPymtaTLS = "lasuite.startx.fr/pymta-tls-hash"
+	// DefaultRelayPort is the submission port, with STARTTLS.
+	DefaultRelayPort = 587
+	// KeyRelayUsername and KeyRelayPassword are the keys of the relay Secret.
+	KeyRelayUsername = "username"
+	KeyRelayPassword = "password"
+)
 
 // MissingConnections lists the connections that Messages needs and that the spec leaves
 // out. Search is optional: without it, Messages runs without search.
@@ -130,7 +161,8 @@ func Defaults() map[string]any {
 // Each connection is a block of the chart with an existingSecret: the passwords and keys
 // never leave their Secrets. The database TLS variables go in the top-level envVars,
 // which reach every pod of the backend image (backend, workers, Jobs). Inbound mail
-// (pymta and its spam filter) comes with the platform LoadBalancer in v0.8: it is off.
+// (pymta and its spam filter) is on only with Inbound: a LoadBalancer Service with
+// externalTrafficPolicy Local, so that the spam filter sees the address of the client.
 func Values(p Params) (map[string]any, error) {
 	if missing := MissingConnections(p.Connections); len(missing) > 0 {
 		return nil, fmt.Errorf("missing connections: %s", strings.Join(missing, ", "))
@@ -210,7 +242,7 @@ func Values(p Params) (map[string]any, error) {
 	values := map[string]any{
 		"fullnameOverride": p.Name,
 		"openshift":        p.OpenShift,
-		"host":             p.Hostname,
+		valueHost:          p.Hostname,
 		"ingress":          map[string]any{valueEnabled: true},
 		"secrets": map[string]any{
 			valueExistingSecret: GeneratedSecretName(p.Name),
@@ -221,7 +253,7 @@ func Values(p Params) (map[string]any, error) {
 			},
 		},
 		"database": map[string]any{
-			"host":              p.Database.Host,
+			valueHost:           p.Database.Host,
 			"port":              port,
 			"name":              p.Database.DBName,
 			valueExistingSecret: db,
@@ -239,8 +271,24 @@ func Values(p Params) (map[string]any, error) {
 			valueExistingSecret: conn.OIDC.Name,
 			"secretKeys":        map[string]any{"clientId": c.KeyClientID, "clientSecret": c.KeyClientSecret},
 		},
-		"pymta": map[string]any{valueEnabled: false},
-		"mpa":   map[string]any{valueEnabled: false},
+		"pymta": pymtaValues(p),
+		"mpa":   map[string]any{valueEnabled: p.Inbound},
+	}
+	if p.Relay != nil {
+		if p.Relay.Host == "" {
+			return nil, errors.New("relay host is empty")
+		}
+		port := p.Relay.Port
+		if port == 0 {
+			port = DefaultRelayPort
+		}
+		relay := map[string]any{valueHost: fmt.Sprintf("%s:%d", p.Relay.Host, port)}
+		if p.Relay.Secret != "" {
+			relay[valueExistingSecret] = p.Relay.Secret
+			relay["usernameKey"] = KeyRelayUsername
+			relay["passwordKey"] = KeyRelayPassword
+		}
+		values["smtp"] = map[string]any{"mode": "relay", "relay": relay}
 	}
 	if len(env) > 0 {
 		values["envVars"] = env
@@ -253,3 +301,30 @@ func Values(p Params) (map[string]any, error) {
 	}
 	return values, nil
 }
+
+// pymtaValues turns pymta on with inbound mail: its Service is a LoadBalancer with
+// externalTrafficPolicy Local and the annotations of the platform, and its pods carry the
+// hash of the certificate.
+func pymtaValues(p Params) map[string]any {
+	pymta := map[string]any{valueEnabled: p.Inbound}
+	if !p.Inbound {
+		return pymta
+	}
+	service := map[string]any{"type": "LoadBalancer", "externalTrafficPolicy": "Local"}
+	if len(p.LoadBalancerAnnotations) > 0 {
+		annotations := map[string]any{}
+		for k, v := range p.LoadBalancerAnnotations {
+			annotations[k] = v
+		}
+		service["annotations"] = annotations
+	}
+	pymta["service"] = service
+	if p.PymtaTLSHash != "" {
+		pymta["podAnnotations"] = map[string]any{AnnotationPymtaTLS: p.PymtaTLSHash}
+	}
+	return pymta
+}
+
+// PymtaService is the inbound SMTP Service of a Messages resource: the chart names it
+// <fullname>-pymta, and the operator sets the full name to the name of the resource.
+func PymtaService(name string) string { return name + "-pymta" }

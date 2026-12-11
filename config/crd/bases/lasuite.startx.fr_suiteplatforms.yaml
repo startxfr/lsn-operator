@@ -558,8 +558,15 @@ spec:
                       annotations:
                         additionalProperties:
                           type: string
+                        description: |-
+                          Annotations of the LoadBalancer Services, such as
+                          service.beta.kubernetes.io/aws-load-balancer-type: nlb on AWS, which keeps the
+                          address of the client (a Classic ELB hides it from the spam filter).
                         type: object
                       class:
+                        description: |-
+                          LoadBalancer class. Not applied yet: the Messages chart has no value for it
+                          (Supported=False on the Messages resources with inbound mail).
                         type: string
                     type: object
                   policies:

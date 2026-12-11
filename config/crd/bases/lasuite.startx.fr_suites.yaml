@@ -613,12 +613,34 @@ spec:
                         description: Hostname of the app. Defaults to <app>.<Suite.spec.domain>.
                         type: string
                       inbound:
-                        description: Inbound SMTP Service, of type LoadBalancer with
-                          externalTrafficPolicy Local.
+                        description: |-
+                          Inbound mail from outside, through a Service of type LoadBalancer with
+                          externalTrafficPolicy Local. Off when unset.
                         properties:
+                          loadBalancer:
+                            description: |-
+                              Settings of the LoadBalancer Service. A Suite fills them from
+                              SuitePlatform.spec.network.loadBalancer when they are unset.
+                            properties:
+                              annotations:
+                                additionalProperties:
+                                  type: string
+                                description: |-
+                                  Annotations of the LoadBalancer Services, such as
+                                  service.beta.kubernetes.io/aws-load-balancer-type: nlb on AWS, which keeps the
+                                  address of the client (a Classic ELB hides it from the spam filter).
+                                type: object
+                              class:
+                                description: |-
+                                  LoadBalancer class. Not applied yet: the Messages chart has no value for it
+                                  (Supported=False on the Messages resources with inbound mail).
+                                type: string
+                            type: object
                           loadBalancerIP:
-                            description: Fixed IP requested from the LoadBalancer
-                              implementation.
+                            description: |-
+                              Fixed IP requested from the LoadBalancer implementation. Not applied yet: the chart
+                              has no value for it (Supported=False). On AWS, give an Elastic IP through the
+                              LoadBalancer annotations of the platform.
                             type: string
                         type: object
                       mailDomains:
@@ -693,7 +715,9 @@ spec:
                             minimum: 1
                             type: integer
                           secretRef:
-                            description: Secret with the keys username and password.
+                            description: |-
+                              Secret with the keys username and password. A change of its data rolls the pods
+                              of the backend image.
                             properties:
                               name:
                                 default: ""

@@ -8,6 +8,7 @@ package infra
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	networkingv1 "k8s.io/api/networking/v1"
@@ -68,8 +69,8 @@ func TestSuitePoliciesOpenShift(t *testing.T) {
 	}
 	same := policyByName(t, policies, "acme-allow-same-namespace")
 	if got := same.Spec.PodSelector.MatchExpressions; len(got) != 1 || got[0].Operator != metav1.LabelSelectorOpNotIn ||
-		!reflect.DeepEqual(got[0].Values, []string{"media-proxy"}) {
-		t.Errorf("same-namespace leaves the media proxies out: %+v", got)
+		!reflect.DeepEqual(got[0].Values, []string{"media-proxy", "mpa-valkey"}) {
+		t.Errorf("same-namespace leaves the media proxies and the Valkey of the spam filter out: %+v", got)
 	}
 
 	router := policyByName(t, policies, "acme-router-docs-frontend")
@@ -122,6 +123,43 @@ func TestSuitePoliciesKubernetes(t *testing.T) {
 	mon := policyByName(t, policies, "acme-allow-monitoring")
 	if got := mon.Spec.Ingress[0].From[0].NamespaceSelector.MatchLabels; !reflect.DeepEqual(got, map[string]string{"name": "monitoring"}) {
 		t.Errorf("monitoring labels: %v", got)
+	}
+}
+
+// TestSuitePoliciesInboundMail checks the policies of the inbound mail of Messages: every
+// source reaches the target port of the LoadBalancer Service, and only rspamd reaches its
+// Valkey.
+func TestSuitePoliciesInboundMail(t *testing.T) {
+	pymta := map[string]string{"app.kubernetes.io/instance": "messages", "app.kubernetes.io/component": "pymta"}
+	policies := SuitePolicies(SuitePolicyParams{Namespace: "acme", Suite: "acme", Messages: "messages",
+		LoadBalanced: []ExposedPods{{Service: "messages-pymta", Selector: pymta,
+			Ports: []intstr.IntOrString{intstr.FromInt32(2525)}}}})
+
+	lb := policyByName(t, policies, "acme-loadbalancer-messages-pymta")
+	if !reflect.DeepEqual(lb.Spec.PodSelector.MatchLabels, pymta) {
+		t.Errorf("loadbalancer policy selects %v", lb.Spec.PodSelector.MatchLabels)
+	}
+	if rule := lb.Spec.Ingress; len(rule) != 1 || len(rule[0].From) != 0 || len(rule[0].Ports) != 1 ||
+		rule[0].Ports[0].Port.IntValue() != 2525 {
+		t.Errorf("loadbalancer policy: every source on 2525 only, got %+v", rule)
+	}
+
+	valkey := policyByName(t, policies, "acme-messages-mpa-valkey")
+	if got := valkey.Spec.PodSelector.MatchLabels; got["app.kubernetes.io/component"] != "mpa-valkey" ||
+		got["app.kubernetes.io/instance"] != "messages" {
+		t.Errorf("mpa valkey policy selects %v", got)
+	}
+	rule := valkey.Spec.Ingress[0]
+	if len(rule.From) != 1 || rule.From[0].NamespaceSelector != nil ||
+		rule.From[0].PodSelector.MatchLabels["app.kubernetes.io/component"] != "mpa" ||
+		rule.Ports[0].Port.IntValue() != 6379 {
+		t.Errorf("mpa valkey policy: only rspamd on 6379, got %+v", rule)
+	}
+
+	for _, n := range policyNames(SuitePolicies(SuitePolicyParams{Namespace: "acme", Suite: "acme"})) {
+		if strings.Contains(n, "loadbalancer") || strings.Contains(n, "mpa") {
+			t.Errorf("%s without inbound mail or Messages", n)
+		}
 	}
 }
 

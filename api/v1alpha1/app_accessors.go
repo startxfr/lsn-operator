@@ -25,7 +25,7 @@ func (d *Drive) GetAppStatus() *AppStatus { return &d.Status }
 func (m *Messages) GetAppSpec() *AppSpec { return &m.Spec.AppSpec }
 
 // GetAppStatus returns the status of the app.
-func (m *Messages) GetAppStatus() *AppStatus { return &m.Status }
+func (m *Messages) GetAppStatus() *AppStatus { return &m.Status.AppStatus }
 
 // GetAppSpec returns the common spec of the app.
 func (f *FileScanner) GetAppSpec() *AppSpec { return &f.Spec.AppSpec }

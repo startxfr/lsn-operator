@@ -8,6 +8,7 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"path"
@@ -21,6 +22,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -258,6 +260,119 @@ var _ = Describe("Drive and Messages controllers", func() {
 		Expect(e).To(HaveKeyWithValue("OPENSEARCH_INDEX_PREFIX", "acme_acme_"))
 		Expect(e).To(HaveKeyWithValue("DB_HOST", "pg"))
 		Expect(e).To(HaveKeyWithValue("PGSSLMODE", "verify-full"))
+	})
+
+	It("receives mail through a LoadBalancer and sends it through the relay (WP-0011)", func() {
+		repo := serveApp(release.AppMessages, "messages-0.1.0-startx.11.tgz")
+		r := &MessagesReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Discovery: discoveryClient(),
+			Detector: platform.Static(lasuitev1alpha1.PlatformKubernetes),
+			Fetch:    release.Fetch, Charts: &chart.Puller{CacheDir: GinkgoT().TempDir()}}
+		secret("ctl-inbound-relay", map[string]string{"username": "relay-user", "password": "relay-password"})
+		annotations := map[string]string{"example.com/lb-type": "nlb", "example.com/lb-ip": "eip-1"}
+		spec := appSpec("ctl-inbound", repo, connections("ctl-inbound", false))
+		spec.Values = &apiextensionsv1.JSON{Raw: []byte(
+			`{"pymta":{"tls":{"enabled":true,"existingSecret":"ctl-inbound-pymta-tls"}}}`)}
+		m := &lasuitev1alpha1.Messages{ObjectMeta: metav1.ObjectMeta{Name: "ctl-inbound", Namespace: testNamespace},
+			Spec: lasuitev1alpha1.MessagesSpec{AppSpec: spec, MessagesSettings: lasuitev1alpha1.MessagesSettings{
+				Inbound: &lasuitev1alpha1.SMTPInbound{LoadBalancer: &lasuitev1alpha1.LoadBalancerSettings{
+					Class: "example.com/lb", Annotations: annotations}},
+				Relay: &lasuitev1alpha1.SMTPRelay{Host: "relay.example.com",
+					SecretRef: &corev1.LocalObjectReference{Name: "ctl-inbound-relay"}},
+			}}}
+		Expect(k8sClient.Create(ctx, m)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, m))).To(Succeed()) })
+		reconcileOnce := func() *lasuitev1alpha1.Messages {
+			GinkgoHelper()
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(m)})
+			Expect(err).NotTo(HaveOccurred())
+			got := &lasuitev1alpha1.Messages{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+			return got
+		}
+		label := client.MatchingLabels{lasuitev1alpha1.LabelApp: apply.AppLabelValue(messagesKind, testNamespace, "ctl-inbound")}
+		pymtaHash := func() string {
+			GinkgoHelper()
+			dep := &appsv1.Deployment{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "ctl-inbound-pymta"}, dep)).To(Succeed())
+			return dep.Spec.Template.Annotations[messages.AnnotationPymtaTLS]
+		}
+
+		By("waiting for the Secret of the pymta certificate")
+		got := reconcileOnce()
+		degraded := meta.FindStatusCondition(got.Status.Conditions, lasuitev1alpha1.ConditionDegraded)
+		Expect(degraded).NotTo(BeNil())
+		Expect(degraded.Reason).To(Equal(lasuitev1alpha1.ReasonConnectionMissing))
+		Expect(degraded.Message).To(ContainSubstring("ctl-inbound-pymta-tls"))
+
+		By("waiting for the LoadBalancer address once everything else is ready")
+		tlsSecret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "ctl-inbound-pymta-tls", Namespace: testNamespace},
+			Type: corev1.SecretTypeTLS, Data: map[string][]byte{"tls.crt": []byte("CERT1"), "tls.key": []byte("KEY")}}
+		Expect(k8sClient.Create(ctx, tlsSecret)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, tlsSecret))).To(Succeed()) })
+		var progressing *metav1.Condition
+		for range 8 {
+			got = reconcileOnce()
+			progressing = meta.FindStatusCondition(got.Status.Conditions, lasuitev1alpha1.ConditionProgressing)
+			if progressing != nil && strings.Contains(progressing.Message, "no LoadBalancer address yet") {
+				break
+			}
+			jobs := &batchv1.JobList{}
+			Expect(k8sClient.List(ctx, jobs, client.InNamespace(testNamespace), label)).To(Succeed())
+			for i := range jobs.Items {
+				completeJob(ctx, &jobs.Items[i])
+			}
+			deployments := &appsv1.DeploymentList{}
+			Expect(k8sClient.List(ctx, deployments, client.InNamespace(testNamespace), label)).To(Succeed())
+			for i := range deployments.Items {
+				makeAvailable(ctx, &deployments.Items[i])
+			}
+		}
+		Expect(progressing).NotTo(BeNil())
+		Expect(progressing.Status).To(Equal(metav1.ConditionTrue))
+		Expect(progressing.Message).To(ContainSubstring("no LoadBalancer address yet"))
+		Expect(meta.IsStatusConditionTrue(got.Status.Conditions, lasuitev1alpha1.ConditionDegraded)).To(BeFalse())
+		Expect(got.Status.Inbound).NotTo(BeNil())
+		Expect(got.Status.Inbound.Address).To(BeEmpty())
+		supported := meta.FindStatusCondition(got.Status.Conditions, lasuitev1alpha1.ConditionSupported)
+		Expect(supported.Reason).To(Equal(lasuitev1alpha1.ReasonNotApplied))
+		Expect(supported.Message).To(ContainSubstring("spec.inbound.loadBalancer.class"))
+
+		svc := &corev1.Service{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "ctl-inbound-pymta"}, svc)).To(Succeed())
+		Expect(svc.Spec.Type).To(Equal(corev1.ServiceTypeLoadBalancer))
+		Expect(svc.Spec.ExternalTrafficPolicy).To(Equal(corev1.ServiceExternalTrafficPolicyLocal))
+		Expect(svc.Annotations).To(Equal(annotations))
+		Expect(pymtaHash()).To(Equal(fmt.Sprintf("%x", sha256.Sum256([]byte("CERT1")))))
+		e := env("ctl-inbound-backend")
+		Expect(e).To(HaveKeyWithValue("MTA_OUT_RELAY_HOST", "relay.example.com:587"))
+		Expect(e).To(HaveKeyWithValue("MTA_OUT_RELAY_PASSWORD", "ctl-inbound-relay"))
+		for _, cond := range got.Status.Conditions {
+			Expect(cond.Message).NotTo(ContainSubstring("relay-password"))
+		}
+
+		By("becoming Available with the address of the LoadBalancer")
+		svc.Status.LoadBalancer.Ingress = []corev1.LoadBalancerIngress{{Hostname: "lb.example.com"}}
+		Expect(k8sClient.Status().Update(ctx, svc)).To(Succeed())
+		untilAvailable(r, m, messagesKind)
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+		Expect(got.Status.Inbound).To(Equal(&lasuitev1alpha1.MessagesInboundStatus{Address: "lb.example.com"}))
+
+		By("rolling pymta when its certificate is renewed")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(tlsSecret), tlsSecret)).To(Succeed())
+		tlsSecret.Data["tls.crt"] = []byte("CERT2")
+		Expect(k8sClient.Update(ctx, tlsSecret)).To(Succeed())
+		reconcileOnce()
+		Expect(pymtaHash()).To(Equal(fmt.Sprintf("%x", sha256.Sum256([]byte("CERT2")))))
+
+		By("removing the inbound Service and its status when inbound mail is turned off")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
+		m.Spec.Inbound = nil
+		Expect(k8sClient.Update(ctx, m)).To(Succeed())
+		untilAvailable(r, m, messagesKind)
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+		Expect(got.Status.Inbound).To(BeNil())
+		err := k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "ctl-inbound-pymta"}, &corev1.Service{})
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
 	})
 
 	It("deploys the file scanner without a hostname until it is Available", func() {

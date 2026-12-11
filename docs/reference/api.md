@@ -173,7 +173,7 @@ _Appears in:_
 - [Docs](#docs)
 - [Drive](#drive)
 - [FileScanner](#filescanner)
-- [Messages](#messages)
+- [MessagesStatus](#messagesstatus)
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
@@ -598,6 +598,7 @@ InventoryEntry is an object applied for an app.
 
 _Appears in:_
 - [AppStatus](#appstatus)
+- [MessagesStatus](#messagesstatus)
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
@@ -678,11 +679,12 @@ LoadBalancerSettings apply to the LoadBalancer Services, such as Messages SMTP.
 
 _Appears in:_
 - [PlatformNetwork](#platformnetwork)
+- [SMTPInbound](#smtpinbound)
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `class` _string_ |  |  | Optional: \{\} <br /> |
-| `annotations` _object (keys:string, values:string)_ |  |  | Optional: \{\} <br /> |
+| `class` _string_ | LoadBalancer class. Not applied yet: the Messages chart has no value for it<br />(Supported=False on the Messages resources with inbound mail). |  | Optional: \{\} <br /> |
+| `annotations` _object (keys:string, values:string)_ | Annotations of the LoadBalancer Services, such as<br />service.beta.kubernetes.io/aws-load-balancer-type: nlb on AWS, which keeps the<br />address of the client (a Classic ELB hides it from the spam filter). |  | Optional: \{\} <br /> |
 
 
 #### Messages
@@ -704,7 +706,23 @@ hand-written connection Secrets.
 | `apiVersion` _string_ | APIVersion defines the versioned schema of this representation of an object.<br />Servers should convert recognized schemas to the latest internal value, and<br />may reject unrecognized values.<br />More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources |  | Optional: \{\} <br /> |
 | `metadata` _[ObjectMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#objectmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  |  |
 | `spec` _[MessagesSpec](#messagesspec)_ |  |  |  |
-| `status` _[AppStatus](#appstatus)_ |  |  |  |
+| `status` _[MessagesStatus](#messagesstatus)_ |  |  |  |
+
+
+#### MessagesInboundStatus
+
+
+
+MessagesInboundStatus is the observed state of the inbound SMTP Service.
+
+
+
+_Appears in:_
+- [MessagesStatus](#messagesstatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `address` _string_ | Address that the LoadBalancer gave the inbound SMTP Service, a host name or an IP:<br />the target of the MX record of the mail domains. It says where the Service is<br />published, not that port 25 is reachable from outside: firewalls and security<br />groups are not checked. Empty until the LoadBalancer gives one. |  | Optional: \{\} <br /> |
 
 
 #### MessagesSettings
@@ -724,7 +742,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `mailDomains` _string array_ | Mail domains served by this Messages instance. |  | Optional: \{\} <br /> |
 | `relay` _[SMTPRelay](#smtprelay)_ | Outbound relay. |  | Optional: \{\} <br /> |
-| `inbound` _[SMTPInbound](#smtpinbound)_ | Inbound SMTP Service, of type LoadBalancer with externalTrafficPolicy Local. |  | Optional: \{\} <br /> |
+| `inbound` _[SMTPInbound](#smtpinbound)_ | Inbound mail from outside, through a Service of type LoadBalancer with<br />externalTrafficPolicy Local. Off when unset. |  | Optional: \{\} <br /> |
 
 
 #### MessagesSpec
@@ -752,7 +770,29 @@ _Appears in:_
 | `openshift` _boolean_ | Render for OpenShift (Routes) or Kubernetes (Ingresses). Set by the Suite from the<br />platform detection; always explicit. |  | Optional: \{\} <br /> |
 | `mailDomains` _string array_ | Mail domains served by this Messages instance. |  | Optional: \{\} <br /> |
 | `relay` _[SMTPRelay](#smtprelay)_ | Outbound relay. |  | Optional: \{\} <br /> |
-| `inbound` _[SMTPInbound](#smtpinbound)_ | Inbound SMTP Service, of type LoadBalancer with externalTrafficPolicy Local. |  | Optional: \{\} <br /> |
+| `inbound` _[SMTPInbound](#smtpinbound)_ | Inbound mail from outside, through a Service of type LoadBalancer with<br />externalTrafficPolicy Local. Off when unset. |  | Optional: \{\} <br /> |
+
+
+#### MessagesStatus
+
+
+
+MessagesStatus is the observed state of a Messages app.
+
+
+
+_Appears in:_
+- [Messages](#messages)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `observedGeneration` _integer_ |  |  | Optional: \{\} <br /> |
+| `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#condition-v1-meta) array_ |  |  | Optional: \{\} <br /> |
+| `url` _string_ |  |  | Optional: \{\} <br /> |
+| `chartVersion` _string_ |  |  | Optional: \{\} <br /> |
+| `valuesSecret` _string_ | Secret, in the namespace of the app, with the values of the last render in the key<br />values.yaml: the chart, release, Suite, user and operator values merged. |  | Optional: \{\} <br /> |
+| `inventory` _[InventoryEntry](#inventoryentry) array_ | Objects applied by the last successful render. Prune compares the next render with<br />it. |  | Optional: \{\} <br /> |
+| `inbound` _[MessagesInboundStatus](#messagesinboundstatus)_ | Inbound SMTP, when spec.inbound is set. |  | Optional: \{\} <br /> |
 
 
 #### NetworkPolicies
@@ -994,7 +1034,10 @@ _Appears in:_
 
 
 
-SMTPInbound configures the inbound SMTP Service.
+SMTPInbound turns inbound mail on: the SMTP server (pymta) behind a Service of type
+LoadBalancer, with externalTrafficPolicy Local, and the spam filter (rspamd). Set it to
+{} for the defaults. Without it, Messages receives no mail from outside. The Service gets
+the annotations of SuitePlatform.spec.network.loadBalancer.
 
 
 
@@ -1005,14 +1048,16 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `loadBalancerIP` _string_ | Fixed IP requested from the LoadBalancer implementation. |  | Optional: \{\} <br /> |
+| `loadBalancerIP` _string_ | Fixed IP requested from the LoadBalancer implementation. Not applied yet: the chart<br />has no value for it (Supported=False). On AWS, give an Elastic IP through the<br />LoadBalancer annotations of the platform. |  | Optional: \{\} <br /> |
+| `loadBalancer` _[LoadBalancerSettings](#loadbalancersettings)_ | Settings of the LoadBalancer Service. A Suite fills them from<br />SuitePlatform.spec.network.loadBalancer when they are unset. |  | Optional: \{\} <br /> |
 
 
 #### SMTPRelay
 
 
 
-SMTPRelay is the outbound mail relay.
+SMTPRelay is the outbound mail relay: an authenticated SMTP relay, STARTTLS on its
+port. Without it, Messages keeps the outbound mode of its chart.
 
 
 
@@ -1025,7 +1070,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `host` _string_ |  |  | MinLength: 1 <br /> |
 | `port` _integer_ |  | 587 | Maximum: 65535 <br />Minimum: 1 <br />Optional: \{\} <br /> |
-| `secretRef` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#localobjectreference-v1-core)_ | Secret with the keys username and password. |  | Optional: \{\} <br /> |
+| `secretRef` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#localobjectreference-v1-core)_ | Secret with the keys username and password. A change of its data rolls the pods<br />of the backend image. |  | Optional: \{\} <br /> |
 
 
 #### Suite
@@ -1175,7 +1220,7 @@ _Appears in:_
 | `components` _object (keys:string, values:[AppComponent](#appcomponent))_ | Per chart component settings, keyed by the component name of the suite release. |  | Optional: \{\} <br /> |
 | `mailDomains` _string array_ | Mail domains served by this Messages instance. |  | Optional: \{\} <br /> |
 | `relay` _[SMTPRelay](#smtprelay)_ | Outbound relay. |  | Optional: \{\} <br /> |
-| `inbound` _[SMTPInbound](#smtpinbound)_ | Inbound SMTP Service, of type LoadBalancer with externalTrafficPolicy Local. |  | Optional: \{\} <br /> |
+| `inbound` _[SMTPInbound](#smtpinbound)_ | Inbound mail from outside, through a Service of type LoadBalancer with<br />externalTrafficPolicy Local. Off when unset. |  | Optional: \{\} <br /> |
 
 
 #### SuitePlatform

@@ -8,7 +8,7 @@ This guide describes the resource, what the operator does with it, and how to ch
 > Status, `v0.8`: the operator deploys **`Docs`** (since `v0.3`), **`Drive`** and
 > **`Messages`**, and a `Suite` creates the resources of its enabled apps
 > ([below](#created-by-a-suite)). `FileScanner` is in `v0.8` ([file scanning](file-scanning.md)), and the inbound mail of
-> Messages in `v0.9` ([app notes](#app-notes)).
+> Messages in `v0.9` ([Messages mail](#messages-mail)).
 
 ## What the operator does
 
@@ -216,10 +216,9 @@ The charts follow one contract of values for OpenShift, the OIDC providers,
   at most 52 characters: the longest job fits with the name `drive`, the one a `Suite`
   gives, and not with a longer name. The malware-check CronJobs run without effect until
   FileScanner (`v0.8`).
-- **Messages.** Inbound mail (`pymta` and its spam filter) is off until `v0.9`, which
-  brings the platform LoadBalancer. When the `Suite` also runs Drive, Messages gets its
-  URL for attachments ([connections](connections.md#keys)). Messages creates a user at the
-  first sign-in but no mailbox: create the mailbox in its admin.
+- **Messages.** When the `Suite` also runs Drive, Messages gets its URL for attachments
+  ([connections](connections.md#keys)). Messages creates a user at the first sign-in but no
+  mailbox: create the mailbox in its admin. Its mail is described [below](#messages-mail).
 - **Messages attaches Drive files as public links.** When a user picks a Drive file in
   Messages, Drive sets the link of that file to **public, without any warning**: anyone who
   has the link can open the file without an account. The message carries that link, so
@@ -232,6 +231,77 @@ The charts follow one contract of values for OpenShift, the OIDC providers,
     the messages already sent then stops working for every recipient; copies already
     downloaded stay with them.
   - Before you attach a sensitive file, set a link expiry or a link password on it in Drive.
-- **Mail that cannot leave.** A message that cannot be delivered (no relay and no DKIM key
-  before `v0.9`, or a remote server that does not answer) is retried for about 6 days, then
-  marked as failed. Nothing needs to be done; the user can also delete it.
+- **Mail that cannot leave.** A message that cannot be delivered (no relay, or a remote
+  server that does not answer) is retried for about 6 days, then marked as failed. Nothing
+  needs to be done; the user can also delete it.
+
+### Messages mail
+
+From `v0.9`. Both directions are off until you set them, so that no `Suite` gets a paid
+LoadBalancer or an open port 25 by surprise.
+
+**Inbound** (`spec.apps.messages.inbound` on the `Suite`, `spec.inbound` on a `Messages`).
+Set it, even to `{}`, and the operator turns on the SMTP server (`pymta`) and the spam filter
+(`mpa`, rspamd with its own Valkey and resolver). `pymta` sits behind a Service
+`<messages>-pymta` of type **LoadBalancer**, port 25, with `externalTrafficPolicy: Local`,
+and gets the annotations of `SuitePlatform.spec.network.loadBalancer.annotations`, or those of
+`inbound.loadBalancer` when the `Suite` sets its own. The NetworkPolicy
+`<suite>-loadbalancer-<messages>-pymta` lets every source in on that port only
+([NetworkPolicies](network-policies.md)).
+
+```yaml
+spec:
+  apps:
+    messages:
+      enabled: true
+      inbound: {}
+      relay:
+        host: email-smtp.eu-north-1.amazonaws.com   # your relay
+        port: 587                                   # the default
+        secretRef: {name: messages-relay}           # keys username and password
+      values:
+        config: {technicalDomain: mail.example.com}
+        pymta:
+          hostname: mx.mail.example.com             # the name in the SMTP greeting
+          tls: {enabled: true, existingSecret: messages-pymta-tls}
+```
+
+- **The address.** The `Messages` resource stays `Progressing` with *inbound SMTP: no
+  LoadBalancer address yet* until the LoadBalancer gives the Service an address, then
+  `status.inbound.address` holds it, a host name or an IP: the target of your MX record. It
+  says where the Service is published, not that port 25 is open: firewalls and security
+  groups are yours to check. A cluster without a LoadBalancer implementation never gives an
+  address, and Messages never becomes `Available` with inbound mail.
+- **The address of the sender.** The spam filter checks the address of the server that
+  sends (SPF, DNS block lists, rate limits). `externalTrafficPolicy: Local` keeps it only if
+  the LoadBalancer passes it on. On AWS, a **Classic ELB**, the default for a Service of type
+  LoadBalancer, **hides it**: every message seems to come from the ELB. A **Network Load
+  Balancer** keeps it; ask for one on the platform:
+
+  ```yaml
+  spec:
+    network:
+      loadBalancer:
+        annotations:
+          service.beta.kubernetes.io/aws-load-balancer-type: nlb
+  ```
+
+- **The MX record.** An MX record must name a host that has an address (an A or AAAA
+  record), not a CNAME. A Classic ELB has only a host name, whose addresses change; give an
+  NLB fixed addresses (on AWS, Elastic IPs with the annotation
+  `service.beta.kubernetes.io/aws-load-balancer-eip-allocations`) and point the A record of
+  the MX host to them.
+- **The certificate of STARTTLS.** Give `pymta` a Secret of type `kubernetes.io/tls`, for
+  example one that a cert-manager `Certificate` of yours writes, with `pymta.tls.enabled`
+  and `pymta.tls.existingSecret`. The operator puts a hash of its certificate on the `pymta`
+  pods, so that a renewal rolls them (pymta reads it at start). Until the Secret exists,
+  Messages is `Degraded` with the reason `ConnectionMissing`. The operator creates no
+  `Certificate`.
+- **Not applied yet.** The chart has no value for `inbound.loadBalancerIP` nor for the
+  LoadBalancer class: setting either makes `Supported` False with the reason `NotApplied`.
+
+**Outbound** (`relay`). Messages sends through an authenticated SMTP relay, STARTTLS on its
+port (587 by default): many clouds block outbound port 25, and direct delivery needs
+addresses with a good reputation. The Secret holds `username` and `password`; a change of
+it rolls the pods of the backend. Without `relay`, Messages keeps the outbound mode of its
+chart.

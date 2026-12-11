@@ -106,6 +106,9 @@ const (
 	ReasonChartOverride = "ChartOverride"
 	// ReasonValuesConflict: spec.values sets keys that the operator owns; they are ignored.
 	ReasonValuesConflict = "ValuesConflict"
+	// ReasonNotApplied: the spec sets a field that the operator does not apply yet, such
+	// as a LoadBalancer class that the chart has no value for.
+	ReasonNotApplied = "NotApplied"
 	// ReasonUnsupportedKind: the chart renders objects the operator does not apply.
 	ReasonUnsupportedKind = "UnsupportedKind"
 	// ReasonInvalidSpec: the spec cannot be applied, such as a missing hostname or a

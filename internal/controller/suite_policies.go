@@ -43,9 +43,16 @@ func (r *SuiteReconciler) reconcilePolicies(ctx context.Context, s *lasuitev1alp
 		if err != nil {
 			return err
 		}
-		docs := ""
+		docs, msgs := "", ""
 		if s.Spec.Apps.Docs != nil && s.Spec.Apps.Docs.Enabled {
 			docs = release.AppDocs
+		}
+		if s.Spec.Apps.Messages != nil && s.Spec.Apps.Messages.Enabled {
+			msgs = release.AppMessages
+		}
+		balanced, err := r.loadBalancedPods(ctx, s.Namespace)
+		if err != nil {
+			return err
 		}
 		want = infra.SuitePolicies(infra.SuitePolicyParams{
 			Namespace: s.Namespace, Suite: s.Name, OpenShift: openshift,
@@ -54,6 +61,8 @@ func (r *SuiteReconciler) reconcilePolicies(ctx context.Context, s *lasuitev1alp
 			OperatorNamespace:         os.Getenv(EnvOperatorNamespace),
 			Exposed:                   exposed,
 			Docs:                      docs,
+			LoadBalanced:              balanced,
+			Messages:                  msgs,
 		})
 	}
 	keep := map[string]bool{}
@@ -165,6 +174,36 @@ func (r *SuiteReconciler) exposedPods(ctx context.Context, namespace string, ope
 			}
 			if !all[name] && !slices.ContainsFunc(refs, func(ref servicePortRef) bool { return ref.matches(port, target) }) {
 				continue
+			}
+			if !slices.Contains(e.Ports, target) {
+				e.Ports = append(e.Ports, target)
+			}
+		}
+		out = append(out, e)
+	}
+	return out, nil
+}
+
+// loadBalancedPods returns the pods behind the Services of type LoadBalancer that the
+// operator applied for apps in the namespace, with the target ports of the Services. The
+// Service of the inbound SMTP of Messages exists only while inbound mail is on, and so
+// does its policy.
+func (r *SuiteReconciler) loadBalancedPods(ctx context.Context, namespace string) ([]infra.ExposedPods, error) {
+	services := &corev1.ServiceList{}
+	if err := r.List(ctx, services, client.InNamespace(namespace),
+		client.MatchingLabels{lasuitev1alpha1.LabelManagedBy: lasuitev1alpha1.ManagedByValue}); err != nil {
+		return nil, err
+	}
+	var out []infra.ExposedPods
+	for _, svc := range services.Items {
+		if svc.Spec.Type != corev1.ServiceTypeLoadBalancer {
+			continue
+		}
+		e := infra.ExposedPods{Service: svc.Name, Selector: svc.Spec.Selector}
+		for _, port := range svc.Spec.Ports {
+			target := port.TargetPort
+			if target.Type == intstr.Int && target.IntVal == 0 {
+				target = intstr.FromInt32(port.Port)
 			}
 			if !slices.Contains(e.Ports, target) {
 				e.Ports = append(e.Ports, target)

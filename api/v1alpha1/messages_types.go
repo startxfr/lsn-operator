@@ -23,12 +23,14 @@ type MessagesSettings struct {
 	// +optional
 	Relay *SMTPRelay `json:"relay,omitempty"`
 
-	// Inbound SMTP Service, of type LoadBalancer with externalTrafficPolicy Local.
+	// Inbound mail from outside, through a Service of type LoadBalancer with
+	// externalTrafficPolicy Local. Off when unset.
 	// +optional
 	Inbound *SMTPInbound `json:"inbound,omitempty"`
 }
 
-// SMTPRelay is the outbound mail relay.
+// SMTPRelay is the outbound mail relay: an authenticated SMTP relay, STARTTLS on its
+// port. Without it, Messages keeps the outbound mode of its chart.
 type SMTPRelay struct {
 	// +kubebuilder:validation:MinLength=1
 	Host string `json:"host"`
@@ -37,16 +39,45 @@ type SMTPRelay struct {
 	// +kubebuilder:validation:Maximum=65535
 	// +optional
 	Port int32 `json:"port,omitempty"`
-	// Secret with the keys username and password.
+	// Secret with the keys username and password. A change of its data rolls the pods
+	// of the backend image.
 	// +optional
 	SecretRef *corev1.LocalObjectReference `json:"secretRef,omitempty"`
 }
 
-// SMTPInbound configures the inbound SMTP Service.
+// SMTPInbound turns inbound mail on: the SMTP server (pymta) behind a Service of type
+// LoadBalancer, with externalTrafficPolicy Local, and the spam filter (rspamd). Set it to
+// {} for the defaults. Without it, Messages receives no mail from outside. The Service gets
+// the annotations of SuitePlatform.spec.network.loadBalancer.
 type SMTPInbound struct {
-	// Fixed IP requested from the LoadBalancer implementation.
+	// Fixed IP requested from the LoadBalancer implementation. Not applied yet: the chart
+	// has no value for it (Supported=False). On AWS, give an Elastic IP through the
+	// LoadBalancer annotations of the platform.
 	// +optional
 	LoadBalancerIP string `json:"loadBalancerIP,omitempty"`
+	// Settings of the LoadBalancer Service. A Suite fills them from
+	// SuitePlatform.spec.network.loadBalancer when they are unset.
+	// +optional
+	LoadBalancer *LoadBalancerSettings `json:"loadBalancer,omitempty"`
+}
+
+// MessagesStatus is the observed state of a Messages app.
+type MessagesStatus struct {
+	AppStatus `json:",inline"`
+
+	// Inbound SMTP, when spec.inbound is set.
+	// +optional
+	Inbound *MessagesInboundStatus `json:"inbound,omitempty"`
+}
+
+// MessagesInboundStatus is the observed state of the inbound SMTP Service.
+type MessagesInboundStatus struct {
+	// Address that the LoadBalancer gave the inbound SMTP Service, a host name or an IP:
+	// the target of the MX record of the mail domains. It says where the Service is
+	// published, not that port 25 is reachable from outside: firewalls and security
+	// groups are not checked. Empty until the LoadBalancer gives one.
+	// +optional
+	Address string `json:"address,omitempty"`
 }
 
 // MessagesSpec is the desired state of a Messages app.
@@ -69,8 +100,8 @@ type Messages struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
-	Spec   MessagesSpec `json:"spec"`
-	Status AppStatus    `json:"status,omitempty"`
+	Spec   MessagesSpec   `json:"spec"`
+	Status MessagesStatus `json:"status,omitempty"`
 }
 
 // +kubebuilder:object:root=true
