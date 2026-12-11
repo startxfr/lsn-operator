@@ -35,6 +35,7 @@ import (
 	"github.com/startxfr/lsn-operator/internal/controller"
 	"github.com/startxfr/lsn-operator/internal/platform"
 	"github.com/startxfr/lsn-operator/internal/release"
+	"github.com/startxfr/lsn-operator/internal/version"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -317,7 +318,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	setupLog.Info("starting manager")
+	setupLog.Info("starting manager", "version", version.Version)
 	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
 		setupLog.Error(err, "problem running manager")
 		os.Exit(1)

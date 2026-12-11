@@ -44,12 +44,17 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
+      - name: Read the version of the Makefile
+        id: version
+        run: echo "version=$(sed -n 's/^VERSION ?= //p' Makefile)" >> "$GITHUB_OUTPUT"
+
       - name: Build the image, with the layer cache of earlier runs
         uses: docker/build-push-action@v6
         with:
           context: .
           platforms: linux/amd64
           tags: ${{ steps.tag.outputs.ref }}
+          build-args: VERSION=${{ steps.version.outputs.version }}
           outputs: type=docker,dest=${{ runner.temp }}/lsn-operator-image.tar
           cache-from: type=gha,scope=operator-image
           cache-to: type=gha,scope=operator-image,mode=max
