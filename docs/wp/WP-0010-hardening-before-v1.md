@@ -85,6 +85,12 @@ Moved from WP-0003 and WP-0004 on 2026-12-10:
             (`templates/clamav.yaml`, the `if .Values.clamav.persistence.enabled` block of the
             Deployment). With a `ReadWriteMany` volume, ClamAV must roll; until the chart
             changes, the emptyDir stays (lsn-operator, 2026-12-11).
+- [ ] The LoadBalancer class and a fixed IP of the inbound SMTP Service of Messages:
+      chart `0.1.0-startx.11` has no value for `loadBalancerClass` nor `loadBalancerIP`, so
+      `SuitePlatform.spec.network.loadBalancer.class` and `spec.inbound.loadBalancerIP` are
+      not applied (`Supported` False, reason `NotApplied`). A chart change to propose to the
+      lsn-messages fork (`templates/pymta.yaml`, the Service): ask lsn-main first
+      (lsn-operator, 2026-12-11).
 - [ ] An app whose Deployment stays unavailable reports `Degraded` with the reason and
       message of the last termination of its pods (`CrashLoopBackOff`, `OOMKilled`, the exit
       code), instead of `Reconciling` until a timeout. Needs `get` and `list` on pods, read
