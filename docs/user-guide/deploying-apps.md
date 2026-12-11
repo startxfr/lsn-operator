@@ -304,4 +304,16 @@ spec:
 port (587 by default): many clouds block outbound port 25, and direct delivery needs
 addresses with a good reputation. The Secret holds `username` and `password`; a change of
 it rolls the pods of the backend. Without `relay`, Messages keeps the outbound mode of its
-chart.
+chart. Any authenticated submission relay works, such as Amazon SES (its SMTP endpoint, or
+a Mail Manager ingress point of type AUTH).
+
+- **Check the certificate of the relay.** By default Messages uses STARTTLS when the relay
+  offers it, **without checking its certificate**, and sends its credentials in clear when
+  the relay offers no STARTTLS. With a relay that has a valid certificate, set
+  `smtp.tlsSecurityLevel: secure` in the values of Messages: STARTTLS becomes mandatory,
+  and the certificate chain and the host name are checked before the credentials are sent.
+- **Accepted is not delivered.** Messages marks a message sent once the relay accepts it.
+  What the relay does next is not seen: a relay that drops a message it cannot send loses
+  it silently. Amazon SES Mail Manager does so when the failure policy of the rule is
+  `DROP`. Check deliveries on the side of the relay (its logs, metrics or archive), and
+  prefer a failure policy that keeps a trace.
