@@ -307,11 +307,14 @@ it rolls the pods of the backend. Without `relay`, Messages keeps the outbound m
 chart. Any authenticated submission relay works, such as Amazon SES (its SMTP endpoint, or
 a Mail Manager ingress point of type AUTH).
 
-- **Check the certificate of the relay.** By default Messages uses STARTTLS when the relay
-  offers it, **without checking its certificate**, and sends its credentials in clear when
-  the relay offers no STARTTLS. With a relay that has a valid certificate, set
-  `smtp.tlsSecurityLevel: secure` in the values of Messages: STARTTLS becomes mandatory,
-  and the certificate chain and the host name are checked before the credentials are sent.
+- **The certificate of the relay is checked when the relay has credentials.** With a
+  `secretRef`, the operator sets `smtp.tlsSecurityLevel: secure` as a default: STARTTLS is
+  mandatory, and the certificate chain and the host name are checked before the credentials
+  are sent. The chart default, `may`, uses STARTTLS without checking the certificate, and
+  sends the credentials in clear when the relay offers no STARTTLS. To accept a relay with
+  a self-signed certificate, set `smtp.tlsSecurityLevel: may` in the values of Messages:
+  that exposes the password to anyone on the path. Without a `secretRef`, the chart default
+  applies.
 - **Accepted is not delivered.** Messages marks a message sent once the relay accepts it.
   What the relay does next is not seen: a relay that drops a message it cannot send loses
   it silently. Amazon SES Mail Manager does so when the failure policy of the rule is

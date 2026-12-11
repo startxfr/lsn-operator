@@ -169,7 +169,7 @@ func (k messagesApp) values(ctx context.Context, r *appReconciler, a appObject, 
 	if err != nil {
 		return appValues{}, &step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, err.Error(), 0}
 	}
-	return appValues{operator: operator, defaults: messages.Defaults(), notApplied: notApplied}, nil
+	return appValues{operator: operator, defaults: messages.Defaults(p.Relay), notApplied: notApplied}, nil
 }
 
 // inbound reads the inbound mail settings: the LoadBalancer annotations, and the hash of

@@ -210,6 +210,12 @@ func TestBackendPods(t *testing.T) {
 
 func renderMessages(t *testing.T, params Params) *render.Result {
 	t.Helper()
+	return renderMessagesWith(t, params, nil)
+}
+
+// renderMessagesWith renders with more user values, merged over the test ones.
+func renderMessagesWith(t *testing.T, params Params, more map[string]any) *render.Result {
+	t.Helper()
 	ch, err := loader.Load(filepath.Join("testdata", "messages-0.1.0-startx.11.tgz"))
 	if err != nil {
 		t.Fatal(err)
@@ -231,6 +237,9 @@ func renderMessages(t *testing.T, params Params) *render.Result {
 		t.Fatal(err)
 	}
 	user := map[string]any{"backend": map[string]any{"replicas": 1}, "host": "wrong.example.com"}
+	for k, v := range more {
+		user[k] = v
+	}
 	kv, err := common.ParseKubeVersion("v1.33.1")
 	if err != nil {
 		t.Fatal(err)
@@ -241,7 +250,7 @@ func renderMessages(t *testing.T, params Params) *render.Result {
 	}
 	res, err := render.Render(context.Background(), render.Input{
 		Chart: ch, App: app, Name: params.Name, Namespace: "acme", AppLabel: "Messages.acme.messages",
-		UserValues: user, OperatorValues: operator, OperatorDefaults: Defaults(),
+		UserValues: user, OperatorValues: operator, OperatorDefaults: Defaults(params.Relay),
 		Capabilities: &common.Capabilities{
 			KubeVersion: *kv, APIVersions: versions, HelmVersion: common.DefaultCapabilities.HelmVersion,
 		},
@@ -399,4 +408,53 @@ func TestSpamFilterUser(t *testing.T) {
 		}
 	}
 
+}
+
+// TestRelayTLSLevel checks the TLS level of the outbound relay: secure when the relay has
+// credentials, the chart default without, and the user value wins in both directions.
+func TestRelayTLSLevel(t *testing.T) {
+	level := func(p Params, user map[string]any) string {
+		t.Helper()
+		res := renderMessagesWith(t, p, user)
+		for _, c := range res.Conflicts {
+			if strings.HasPrefix(c, "smtp") {
+				t.Errorf("the user value of the TLS level conflicts with the operator: %s", c)
+			}
+		}
+		for _, o := range res.Objects {
+			if o.GetKind() != "Deployment" || o.GetName() != "messages-backend" {
+				continue
+			}
+			containers, _, _ := unstructured.NestedSlice(o.Object, "spec", "template", "spec", "containers")
+			for _, e := range containers[0].(map[string]any)["env"].([]any) {
+				if em := e.(map[string]any); em["name"] == "MTA_OUT_SMTP_TLS_SECURITY_LEVEL" {
+					return fmt.Sprint(em["value"])
+				}
+			}
+		}
+		return ""
+	}
+	withSecret := testParams(true)
+	withSecret.Relay = &Relay{Host: "relay.example.com", Secret: "acme-relay"}
+	noSecret := testParams(true)
+	noSecret.Relay = &Relay{Host: "relay.example.com"}
+	may := map[string]any{"smtp": map[string]any{"tlsSecurityLevel": "may"}}
+	secure := map[string]any{"smtp": map[string]any{"tlsSecurityLevel": "secure"}}
+
+	for _, tc := range []struct {
+		name string
+		p    Params
+		user map[string]any
+		want string
+	}{
+		{"credentials", withSecret, nil, "secure"},
+		{"no credentials: the chart default", noSecret, nil, ""},
+		{"no relay: the chart default", testParams(true), nil, ""},
+		{"credentials, the user accepts may", withSecret, may, "may"},
+		{"no credentials, the user asks secure", noSecret, secure, "secure"},
+	} {
+		if got := level(tc.p, tc.user); got != tc.want {
+			t.Errorf("%s: MTA_OUT_SMTP_TLS_SECURITY_LEVEL = %q, want %q", tc.name, got, tc.want)
+		}
+	}
 }

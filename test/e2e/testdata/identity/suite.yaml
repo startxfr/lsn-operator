@@ -47,6 +47,9 @@ spec:
         port: 2525
         secretRef: {name: e2e-relay}
       values:
+        # The sink has no STARTTLS: the default of a relay with credentials, secure, would
+        # refuse to send. A real relay keeps the default.
+        smtp: {tlsSecurityLevel: may}
         backend: {replicas: 1}
         frontend: {replicas: 1}
         pymta: {replicas: 1}

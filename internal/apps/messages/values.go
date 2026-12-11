@@ -151,21 +151,33 @@ const SessionEngine = "django.contrib.sessions.backends.cached_db"
 
 // Defaults returns the values that the operator sets for Messages as defaults, below the
 // values of the suite release and the user values: the silent login and the session
-// engine of the back-channel logout (oidc.silentLogin and oidc.sessionEngine), and the
-// user of the spam filter.
+// engine of the back-channel logout (oidc.silentLogin and oidc.sessionEngine), the user of
+// the spam filter, and the TLS level of a relay with credentials.
 //
 // The spam filter (mpa: rspamd, its Valkey and its resolver) runs its three containers with
 // one security context. The chart drops runAsUser on OpenShift, which gives a random user;
 // on Kubernetes it sets none, and the Valkey and unbound images then run as root, which
 // runAsNonRoot refuses. A fixed non-root user, which the chart supports as it supports the
 // random one of OpenShift, makes them start; OpenShift ignores it.
-func Defaults() map[string]any {
-	return map[string]any{
+//
+// A relay with credentials gets smtp.tlsSecurityLevel secure: the chart default, may, sends
+// the password over an unverified TLS, or in clear when the relay offers no STARTTLS. A
+// relay with a self-signed certificate sets may in the values, and accepts that risk.
+func Defaults(relay *Relay) map[string]any {
+	d := map[string]any{
 		"oidc": map[string]any{"silentLogin": true, "sessionEngine": SessionEngine},
 		"mpa": map[string]any{"securityContext": map[string]any{
 			"runAsUser": int64(MPAUser), "runAsGroup": int64(MPAUser)}},
 	}
+	if relay != nil && relay.Secret != "" {
+		d["smtp"] = map[string]any{"tlsSecurityLevel": TLSSecure}
+	}
+	return d
 }
+
+// TLSSecure is the outbound TLS level that makes STARTTLS mandatory and checks the chain
+// and the host name of the relay.
+const TLSSecure = "secure"
 
 // MPAUser is the user of the spam filter containers on Kubernetes.
 const MPAUser = 10001
