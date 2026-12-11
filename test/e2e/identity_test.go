@@ -281,6 +281,10 @@ spec:
 		Expect(jsonpath(fmt.Sprintf(sdkEnv, "SDK_CORS_ALLOWED_ORIGINS"), ns("deployment", "drive-backend")...)()).
 			To(Equal("https://messages.e2e.test"))
 		Expect(backendHash()).NotTo(BeEmpty())
+		// The scanner keeps its PodDisruptionBudgets on plain Kubernetes (ADR-0020).
+		for _, pdb := range []string{"filescanner-app", "filescanner-worker"} {
+			Expect(jsonpath("{.spec.minAvailable}", ns("poddisruptionbudget", pdb)...)()).To(Equal("1"), pdb)
+		}
 	})
 
 	It("signs a test user in, and authenticates the Docs client with its Secret", func() {

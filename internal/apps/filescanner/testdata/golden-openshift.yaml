@@ -445,7 +445,7 @@ metadata:
   name: filescanner-worker
   namespace: acme
 spec:
-  replicas: 1
+  replicas: 2
   selector:
     matchLabels:
       app.kubernetes.io/component: worker
@@ -545,3 +545,47 @@ spec:
       - emptyDir:
           sizeLimit: 256Mi
         name: tmp
+---
+# phase: main, weight: 0, template: templates/pdb.yaml
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  labels:
+    app.kubernetes.io/component: app
+    app.kubernetes.io/instance: filescanner
+    app.kubernetes.io/managed-by: lsn-operator
+    app.kubernetes.io/name: file-scanner
+    app.kubernetes.io/version: 0.6.0
+    helm.sh/chart: file-scanner-0.6.0-startx.4
+    lasuite.startx.fr/app: FileScanner.acme.filescanner
+  name: filescanner-app
+  namespace: acme
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: app
+      app.kubernetes.io/instance: filescanner
+      app.kubernetes.io/name: file-scanner
+---
+# phase: main, weight: 0, template: templates/pdb.yaml
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  labels:
+    app.kubernetes.io/component: worker
+    app.kubernetes.io/instance: filescanner
+    app.kubernetes.io/managed-by: lsn-operator
+    app.kubernetes.io/name: file-scanner
+    app.kubernetes.io/version: 0.6.0
+    helm.sh/chart: file-scanner-0.6.0-startx.4
+    lasuite.startx.fr/app: FileScanner.acme.filescanner
+  name: filescanner-worker
+  namespace: acme
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: worker
+      app.kubernetes.io/instance: filescanner
+      app.kubernetes.io/name: file-scanner

@@ -132,6 +132,40 @@ The chart has three components that take a placement: `app` (the API), `worker` 
 apps, in `spec.apps.fileScanner.components` and `spec.apps.fileScanner.placement`
 ([tuning](deploying-apps.md#tuning)). Put `clamav` on an `amd64` node with room for its 2 GiB request.
 
+From `v0.9`, the operator sets these defaults, so that a file is not lost when one scanner pod stops
+([ADR-0020](../adr/ADR-0020-scanner-availability-and-recovery.md)). The values of the scanner, in
+`spec.apps.fileScanner.values`, win over each of them:
+
+| Value | Default | Why |
+|---|---|---|
+| `worker.replicaCount` | `2` | a roll or a drained node leaves one worker consuming the queue |
+| `clamav.replicaCount` | `1` | the size of the scanner: each ClamAV replica requests about 2 GiB of memory |
+| `clamav.persistence.enabled` | `false` | the signatures go to an emptyDir, seeded from the image, so ClamAV rolls (the old clamd answers until the new one does) instead of being recreated |
+| `app.podDisruptionBudget.enabled`, `worker.podDisruptionBudget.enabled` | `true`, except on a single-node OpenShift | a node drain never stops both pods of the API or of the worker at once |
+
+On OpenShift, the operator reads the control plane topology of `Infrastructure/cluster`. When it is `SingleReplica`
+(single-node OpenShift), it leaves both PodDisruptionBudgets off: on one node a drain stops every pod anyway, and a
+budget would only stall it, the drains of the machine-config updates included. The `FileScanner` gets the event
+`DisruptionBudgetsOff` when this happens. Plain Kubernetes gives no such signal: on a single-node Kubernetes cluster, turn
+them off yourself:
+
+```yaml
+spec:
+  apps:
+    fileScanner:
+      values:
+        app:
+          podDisruptionBudget:
+            enabled: false
+        worker:
+          podDisruptionBudget:
+            enabled: false
+```
+
+The same keys set to `true` turn them on in a single-node OpenShift. A second ClamAV replica needs the emptyDir or a
+`ReadWriteMany` signature volume: the chart refuses a `ReadWriteOnce` one, and with any persistent volume of its own it
+recreates ClamAV at each roll, which stops the scans.
+
 ## Size and time limits
 
 clamd scans at most 2147483645 bytes per file, and stops a scan after `MaxScanTime` (270 s in chart `0.6.0-startx.4`). It

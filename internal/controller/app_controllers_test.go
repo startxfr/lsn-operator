@@ -23,6 +23,7 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/discovery"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -304,5 +305,61 @@ var _ = Describe("Drive and Messages controllers", func() {
 		Expect(cm.Data).To(HaveKeyWithValue("JWT_ISSUER_KEYS", "drive:cHVi"))
 		Expect(cm.Data).To(HaveKeyWithValue("ALLOWED_URL_HOSTS", "s3.example.com"))
 		Expect(cm.Data).NotTo(HaveKey("SSRF_ALLOWED_HOSTS"))
+
+		By("keeping a file when one scanner pod stops (ADR-0020)")
+		worker := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "filescanner-worker"}, worker)).To(Succeed())
+		Expect(worker.Spec.Replicas).To(HaveValue(BeEquivalentTo(2)))
+		clamav := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "filescanner-clamav"}, clamav)).To(Succeed())
+		Expect(clamav.Spec.Replicas).To(HaveValue(BeEquivalentTo(1)))
+		Expect(clamav.Spec.Strategy.Type).NotTo(Equal(appsv1.RecreateDeploymentStrategyType))
+		Expect(st.Inventory).To(ContainElements(
+			lasuitev1alpha1.InventoryEntry{Group: "policy", Kind: "PodDisruptionBudget", Namespace: testNamespace, Name: "filescanner-app"},
+			lasuitev1alpha1.InventoryEntry{Group: "policy", Kind: "PodDisruptionBudget", Namespace: testNamespace, Name: "filescanner-worker"}))
 	})
+
+	// On OpenShift, the PodDisruptionBudgets of the scanner follow the control plane
+	// topology of Infrastructure/cluster (ADR-0020): off on a single node, where they would
+	// stall every drain, on otherwise.
+	DescribeTable("renders the PodDisruptionBudgets of the scanner from the OpenShift topology",
+		func(name, topology string, want bool) {
+			infra := &unstructured.Unstructured{}
+			infra.SetGroupVersionKind(platform.InfrastructureGVK)
+			infra.SetName("cluster")
+			Expect(unstructured.SetNestedField(infra.Object, topology, "status", "controlPlaneTopology")).To(Succeed())
+			Expect(k8sClient.Create(ctx, infra)).To(Succeed())
+			DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, infra))).To(Succeed()) })
+
+			repo := serveApp(release.AppFileScanner, "file-scanner-0.6.0-startx.4.tgz")
+			r := &FileScannerReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Discovery: discoveryClient(),
+				Detector: platform.Static(lasuitev1alpha1.PlatformOpenShift),
+				Fetch:    release.Fetch, Charts: &chart.Puller{CacheDir: GinkgoT().TempDir()}}
+			secret(name+"-durable", map[string]string{"url": "redis://valkey-durable:6379/3"})
+			secret(name+"-apps", map[string]string{filescanner.KeySigningKey: "seed", filescanner.KeySigningKID: "k1",
+				filescanner.KeyIssuerKeys: "drive:cHVi"})
+			spec := appSpec(name, repo, lasuitev1alpha1.AppConnections{
+				DurableCache: ref(name + "-durable"), Apps: ref(name + "-apps")})
+			spec.Hostname = ""
+			f := &lasuitev1alpha1.FileScanner{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace},
+				Spec: lasuitev1alpha1.FileScannerSpec{AppSpec: spec}}
+			Expect(k8sClient.Create(ctx, f)).To(Succeed())
+			DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, f))).To(Succeed()) })
+
+			st := untilAvailable(r, f, fileScannerKind)
+			pdbs := 0
+			for _, e := range st.Inventory {
+				if e.Kind == "PodDisruptionBudget" {
+					pdbs++
+				}
+			}
+			if want {
+				Expect(pdbs).To(Equal(2))
+			} else {
+				Expect(pdbs).To(BeZero())
+			}
+		},
+		Entry("single node: off", "fs-single", platform.TopologySingleReplica, false),
+		Entry("highly available: on", "fs-ha", "HighlyAvailable", true),
+	)
 })

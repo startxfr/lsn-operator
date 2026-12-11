@@ -11,11 +11,13 @@ import (
 	"strings"
 	"sync"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	"github.com/startxfr/lsn-operator/internal/apps/filescanner"
@@ -43,6 +45,8 @@ type FileScannerReconciler struct {
 
 	// releases caches fetched releases: a published release never changes.
 	releases sync.Map
+	// singleNode caches whether the OpenShift control plane runs on a single node.
+	singleNode singleNodeCache
 }
 
 // The objects that the file scanner renders are those of Docs: their RBAC is on
@@ -50,6 +54,7 @@ type FileScannerReconciler struct {
 // +kubebuilder:rbac:groups=lasuite.startx.fr,resources=filescanners,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=lasuite.startx.fr,resources=filescanners/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=lasuite.startx.fr,resources=filescanners/finalizers,verbs=update
+// +kubebuilder:rbac:groups=config.openshift.io,resources=infrastructures,resourceNames=cluster,verbs=get
 
 // Reconcile renders and applies the file-scanner chart of the suite release.
 func (r *FileScannerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -65,11 +70,14 @@ func (r *FileScannerReconciler) SetupWithManager(mgr ctrl.Manager) error {
 func (r *FileScannerReconciler) app() *appReconciler {
 	return &appReconciler{Client: r.Client, apiReader: r.APIReader, scheme: r.Scheme, discovery: r.Discovery,
 		detector: r.Detector, fetch: r.Fetch, charts: r.Charts, recorder: r.Recorder, releases: &r.releases,
-		app: fileScannerApp{}}
+		app: fileScannerApp{singleNode: &r.singleNode}}
 }
 
-// fileScannerApp is the appKind of the file scanner.
-type fileScannerApp struct{}
+// fileScannerApp is the appKind of the file scanner. singleNode is nil when the Suite
+// uses it only to create the resource.
+type fileScannerApp struct {
+	singleNode *singleNodeCache
+}
 
 func (fileScannerApp) kind() string               { return fileScannerKind }
 func (fileScannerApp) releaseApp() string         { return release.AppFileScanner }
@@ -133,5 +141,26 @@ func (k fileScannerApp) values(ctx context.Context, r *appReconciler, a appObjec
 	if err != nil {
 		return appValues{}, &step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, err.Error(), 0}
 	}
-	return appValues{operator: operator}, nil
+	return appValues{operator: operator, defaults: filescanner.Defaults(k.disruptionBudgets(ctx, r, a, openshift))}, nil
+}
+
+// disruptionBudgets tells whether the PodDisruptionBudgets of the scanner are on by default
+// (ADR-0020): always, except on an OpenShift whose control plane runs on a single node,
+// where they would stall every drain, the machine-config ones included. The values of the
+// release and the user win over this default, in both directions.
+func (k fileScannerApp) disruptionBudgets(ctx context.Context, r *appReconciler, a appObject, openshift bool) bool {
+	if !openshift || k.singleNode == nil {
+		return true
+	}
+	var reader client.Reader = r.Client
+	if r.apiReader != nil {
+		reader = r.apiReader
+	}
+	single, first := k.singleNode.get(ctx, reader)
+	if single && first {
+		const msg = "PodDisruptionBudgets of the file scanner not rendered: single-node control plane"
+		logf.FromContext(ctx).Info(msg)
+		r.event(a, corev1.EventTypeNormal, "DisruptionBudgetsOff", "%s", msg)
+	}
+	return !single
 }

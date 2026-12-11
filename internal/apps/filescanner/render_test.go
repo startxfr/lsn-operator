@@ -224,6 +224,61 @@ func checkClamdLimits(t *testing.T, name string, o *unstructured.Unstructured) {
 	}
 }
 
+// TestAvailability checks the defaults of ADR-0020: two workers, one ClamAV that rolls
+// instead of being recreated, and the PodDisruptionBudgets of the API and the worker,
+// which the user values switch off or on whatever the default.
+func TestAvailability(t *testing.T) {
+	pdbs := func(res *render.Result) []string {
+		var names []string
+		for _, o := range res.Objects {
+			if o.GetKind() == "PodDisruptionBudget" {
+				names = append(names, o.GetName())
+			}
+		}
+		return names
+	}
+	res := renderFileScanner(t, testParams(true))
+	for _, o := range res.Objects {
+		if o.GetKind() != "Deployment" {
+			continue
+		}
+		replicas, _, _ := unstructured.NestedFieldNoCopy(o.Object, "spec", "replicas")
+		strategy, _, _ := unstructured.NestedString(o.Object, "spec", "strategy", "type")
+		want := map[string]int{"filescanner-app": 2, "filescanner-worker": 2, "filescanner-clamav": 1}[o.GetName()]
+		if fmt.Sprint(replicas) != fmt.Sprint(want) {
+			t.Errorf("%s: replicas = %v, want %d", o.GetName(), replicas, want)
+		}
+		if strategy == "Recreate" {
+			t.Errorf("%s: strategy Recreate: every roll would stop the scanner", o.GetName())
+		}
+	}
+	if got := pdbs(res); fmt.Sprint(got) != "[filescanner-app filescanner-worker]" {
+		t.Errorf("PodDisruptionBudgets = %v, want the app and the worker", got)
+	}
+	if got := pdbs(renderFileScannerWith(t, testParams(true), Defaults(false), nil)); len(got) > 0 {
+		t.Errorf("single node: PodDisruptionBudgets = %v, want none", got)
+	}
+
+	// The user values win in both directions.
+	off := map[string]any{"app": map[string]any{"podDisruptionBudget": map[string]any{"enabled": false}},
+		"worker": map[string]any{"podDisruptionBudget": map[string]any{"enabled": false}}}
+	if got := pdbs(renderFileScannerWith(t, testParams(true), Defaults(true), off)); len(got) > 0 {
+		t.Errorf("switched off by the user: PodDisruptionBudgets = %v", got)
+	}
+	on := map[string]any{"worker": map[string]any{"podDisruptionBudget": map[string]any{"enabled": true}}}
+	if got := pdbs(renderFileScannerWith(t, testParams(true), Defaults(false), on)); fmt.Sprint(got) != "[filescanner-worker]" {
+		t.Errorf("switched on by the user on a single node: PodDisruptionBudgets = %v", got)
+	}
+	two := map[string]any{"clamav": map[string]any{"replicaCount": 2}}
+	for _, o := range renderFileScannerWith(t, testParams(true), Defaults(true), two).Objects {
+		if o.GetKind() == "Deployment" && o.GetName() == "filescanner-clamav" {
+			if r, _, _ := unstructured.NestedFieldNoCopy(o.Object, "spec", "replicas"); fmt.Sprint(r) != "2" {
+				t.Errorf("clamav.replicaCount 2: replicas = %v", r)
+			}
+		}
+	}
+}
+
 // TestBrokerFallsBackToCache checks that the worker uses the cache of the Suite when it
 // has no durable one.
 func TestBrokerFallsBackToCache(t *testing.T) {
@@ -239,6 +294,12 @@ func TestBrokerFallsBackToCache(t *testing.T) {
 }
 
 func renderFileScanner(t *testing.T, params Params) *render.Result {
+	t.Helper()
+	return renderFileScannerWith(t, params, Defaults(true), nil)
+}
+
+// renderFileScannerWith renders with the given operator defaults and user values.
+func renderFileScannerWith(t *testing.T, params Params, defaults, user map[string]any) *render.Result {
 	t.Helper()
 	ch, err := loader.Load(filepath.Join("testdata", "file-scanner-0.6.0-startx.4.tgz"))
 	if err != nil {
@@ -270,7 +331,7 @@ func renderFileScanner(t *testing.T, params Params) *render.Result {
 	}
 	res, err := render.Render(context.Background(), render.Input{
 		Chart: ch, App: app, Name: params.Name, Namespace: "acme", AppLabel: "FileScanner.acme.filescanner",
-		OperatorValues: operator,
+		UserValues: user, OperatorValues: operator, OperatorDefaults: defaults,
 		Capabilities: &common.Capabilities{
 			KubeVersion: *kv, APIVersions: versions, HelmVersion: common.DefaultCapabilities.HelmVersion,
 		},

@@ -51,7 +51,11 @@ spec:
     fileScanner:
       enabled: true
       values:
+        # One API and one worker (the default is two workers, ADR-0020): the memory of
+        # the kind node of CI. The PodDisruptionBudgets stay on, as on any multi-node
+        # cluster; kind runs no drain.
         app: {replicaCount: 1}
+        worker: {replicaCount: 1}
         # ClamAV holds its database in about 1.2 GiB; the chart asks 2 GiB, too much
         # next to the other apps on the kind node of CI.
         clamav:

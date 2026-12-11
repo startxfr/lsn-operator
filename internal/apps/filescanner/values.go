@@ -44,6 +44,9 @@ const (
 	generatedSecretSuffix = "-generated"
 )
 
+// keyEnabled switches a part of the chart on or off.
+const keyEnabled = "enabled"
+
 // GeneratedSecretName is the Secret, in the FileScanner namespace, with the keys the
 // operator generates once: never rotated, deleted with the FileScanner resource.
 func GeneratedSecretName(name string) string {
@@ -91,6 +94,26 @@ func MissingConnections(conn lasuitev1alpha1.AppConnections) []string {
 	return missing
 }
 
+// Defaults returns the values that the operator sets as defaults of the file-scanner chart
+// (ADR-0020); the values of the suite release and the user values win over them. A file
+// is not lost when one scanner pod stops: two workers, so that a roll or a drained node
+// leaves one consuming the queue, and ClamAV on an emptyDir, so that its Deployment rolls
+// (the old clamd answers until the new one does) instead of being recreated. The ClamAV
+// replicas are a size setting, clamav.replicaCount, 1 by default: each one requests about
+// 2 GiB. With disruptionBudgets, the API and the worker get a PodDisruptionBudget each, so
+// that a drain never stops both pods at once; on a single node, where a drain stops every
+// pod anyway, they would only block it.
+func Defaults(disruptionBudgets bool) map[string]any {
+	pdb := func() map[string]any {
+		return map[string]any{keyEnabled: disruptionBudgets, "minAvailable": int64(1)}
+	}
+	return map[string]any{
+		"app":    map[string]any{"podDisruptionBudget": pdb()},
+		"worker": map[string]any{"replicaCount": int64(2), "podDisruptionBudget": pdb()},
+		"clamav": map[string]any{"replicaCount": int64(1), "persistence": map[string]any{keyEnabled: false}},
+	}
+}
+
 // Values returns the operator-owned values of the file-scanner chart.
 //
 // The chart's bundled Redis is off: the worker's broker is the durable Valkey of the
@@ -130,11 +153,11 @@ func Values(p Params) (map[string]any, error) {
 	return map[string]any{
 		"fullnameOverride": p.Name,
 		"openshift":        fmt.Sprint(p.OpenShift),
-		"redis":            map[string]any{"enabled": false},
+		"redis":            map[string]any{keyEnabled: false},
 		"broker":           map[string]any{"existingSecret": broker.Name, "urlKey": c.KeyURL},
 		"signingKey":       map[string]any{"existingSecret": conn.Apps.Name, "key": KeySigningKey},
 		"config":           config,
-		"ingress":          map[string]any{"enabled": false},
+		"ingress":          map[string]any{keyEnabled: false},
 		"app":              app,
 		"worker":           worker,
 	}, nil
