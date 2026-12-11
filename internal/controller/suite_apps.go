@@ -190,7 +190,7 @@ func (r *SuiteReconciler) appSpec(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.
 			Placement:  appPlacement(sp, s, settings.Placement),
 			Components: settings.Components,
 		},
-		Version:     s.Spec.Version,
+		Version:     versionInUse(s),
 		Connections: appConnections(s, app, scanning),
 		OpenShift:   &openshift,
 		SuiteValues: settings.Values,

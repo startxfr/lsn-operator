@@ -287,6 +287,7 @@ func main() {
 		Scheme:    mgr.GetScheme(),
 		Providers: providers,
 		Fetch:     release.Fetch,
+		Recorder:  mgr.GetEventRecorder("lsn-operator"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Suite")
 		os.Exit(1)

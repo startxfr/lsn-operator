@@ -25,10 +25,11 @@ backup of its databases, one app at a time; a downgrade is refused.
 
 ## Tasks
 
-- [ ] Upgrade gate: check a new version against the release's `upgradeFrom` list and
-      `minOperatorVersion`; refuse a downgrade. Report the refusal in the conditions and
-      keep the running version (fields already in the release schema since `v0.3`,
-      validated but not enforced).
+- [ ] Upgrade gate ([ADR-0021](../adr/ADR-0021-upgrade-gate-and-backup-before-upgrade.md)):
+      on the `Suite` only, check a new version against the release's `upgradeFrom` list and
+      refuse a downgrade; a standalone app resource gets the `minOperatorVersion` check only.
+      Report the refusal in the conditions and keep the running version (fields already in the
+      release schema since `v0.3`, validated but not enforced).
       - [ ] Read `minOperatorVersion` leniently before the strict decode of a release, so
             that a release with a field from a later operator gives "needs operator X"
             instead of "unknown field". The operator binary must know its own version

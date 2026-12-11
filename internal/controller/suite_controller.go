@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -52,6 +53,8 @@ type SuiteReconciler struct {
 	// Fetch reads the suite release of a Suite, for the capabilities of its apps. Without
 	// it, the capabilities are not checked.
 	Fetch ReleaseFetcher
+	// Recorder says in an event that the upgrade gate refuses a suite release.
+	Recorder events.EventRecorder
 
 	admins   adminCache
 	releases sync.Map
@@ -119,6 +122,7 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	var result ctrl.Result
 	var stepErr error
 	if sp != nil && sp.DeletionTimestamp.IsZero() {
+		r.gateVersion(ctx, s, sp)
 		stepErr = r.reconcilePolicies(ctx, s, sp)
 		comps := infra.Effective(sp.Spec.Components, s.Spec.Components)
 		var missing map[lasuitev1alpha1.ComponentKind]string
@@ -143,6 +147,7 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 			appsRetry, stepErr = r.reconcileApps(ctx, s, sp)
 			result.RequeueAfter = sooner(result.RequeueAfter, appsRetry)
 			followApps(s)
+			recordVersion(s)
 		}
 	}
 	s.Status.ObservedGeneration = s.Generation

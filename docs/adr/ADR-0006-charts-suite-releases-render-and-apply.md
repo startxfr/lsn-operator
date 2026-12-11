@@ -108,7 +108,7 @@ Chart source option 2 and consumption option 1.
 - Helm hook delete policies and Argo CD hook deletion are not honoured. The inventory and
   prune handle cleanup.
 
-**Upgrade.**
+**Upgrade.** (Made precise by [ADR-0021](ADR-0021-upgrade-gate-and-backup-before-upgrade.md).)
 
 1. A new `Suite.spec.version` is checked against the release's `upgradeFrom` list and its
    minimum operator version. Downgrades are refused (`ReleaseResolved=False`).

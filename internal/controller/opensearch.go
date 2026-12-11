@@ -297,28 +297,19 @@ func (r *SuiteReconciler) reconcileOpenSearch(ctx context.Context, s *lasuitev1a
 // dedicated cluster, which it asks for: the operator never falls back to one silently.
 func (r *SuiteReconciler) sharedOpenSearchAllowed(ctx context.Context, s *lasuitev1alpha1.Suite,
 	sp *lasuitev1alpha1.SuitePlatform) string {
-	if r.Fetch == nil {
+	version := versionInUse(s)
+	resolved, err := r.suiteRelease(ctx, sp, version)
+	if err != nil {
+		return fmt.Sprintf("opensearch: cannot read the suite release %s: %v", version, err)
+	}
+	if resolved == nil {
 		return ""
 	}
-	src := release.Source{Repository: lasuitev1alpha1.DefaultReleaseRepository, PlainHTTP: sp.Spec.Releases.PlainHTTP}
-	if sp.Spec.Releases.Repository != "" {
-		src.Repository = sp.Spec.Releases.Repository
-	}
-	key := fmt.Sprintf("%s|%t|%s", src.Repository, src.PlainHTTP, s.Spec.Version)
-	v, ok := r.releases.Load(key)
-	if !ok {
-		resolved, err := r.Fetch(ctx, src, s.Spec.Version)
-		if err != nil {
-			return fmt.Sprintf("opensearch: cannot read the suite release %s: %v", s.Spec.Version, err)
-		}
-		r.releases.Store(key, resolved)
-		v = resolved
-	}
-	app, ok := v.(*release.Resolved).Release.Apps[release.AppMessages]
+	app, ok := resolved.Release.Apps[release.AppMessages]
 	if !ok || !app.Has(release.CapabilityOpenSearchIndexPrefix) {
 		return fmt.Sprintf("opensearch: the Messages of suite release %s does not declare the capability %s, "+
 			"which a shared OpenSearch needs: set dedicated: true on the opensearch component of the Suite, "+
-			"or use a release that declares it", s.Spec.Version, release.CapabilityOpenSearchIndexPrefix)
+			"or use a release that declares it", version, release.CapabilityOpenSearchIndexPrefix)
 	}
 	return ""
 }

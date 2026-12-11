@@ -100,6 +100,11 @@ const (
 	// ReasonReleaseUnavailable: the suite release, or the chart it pins, cannot be fetched
 	// or does not list the app.
 	ReasonReleaseUnavailable = "ReleaseUnavailable"
+	// ReasonDowngradeRefused: the Suite asks for an older suite release than the one it runs.
+	ReasonDowngradeRefused = "DowngradeRefused"
+	// ReasonUpgradePathMissing: the suite release does not list the running one in its
+	// upgradeFrom.
+	ReasonUpgradePathMissing = "UpgradePathMissing"
 	// ReasonOperatorTooOld: the suite release needs a later operator than the running one.
 	ReasonOperatorTooOld = "OperatorTooOld"
 	// ReasonSupported: the app runs a combination the operator supports.
