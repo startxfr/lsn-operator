@@ -151,10 +151,24 @@ const SessionEngine = "django.contrib.sessions.backends.cached_db"
 
 // Defaults returns the values that the operator sets for Messages as defaults, below the
 // values of the suite release and the user values: the silent login and the session
-// engine of the back-channel logout (oidc.silentLogin and oidc.sessionEngine).
+// engine of the back-channel logout (oidc.silentLogin and oidc.sessionEngine), and the
+// user of the spam filter.
+//
+// The spam filter (mpa: rspamd, its Valkey and its resolver) runs its three containers with
+// one security context. The chart drops runAsUser on OpenShift, which gives a random user;
+// on Kubernetes it sets none, and the Valkey and unbound images then run as root, which
+// runAsNonRoot refuses. A fixed non-root user, which the chart supports as it supports the
+// random one of OpenShift, makes them start; OpenShift ignores it.
 func Defaults() map[string]any {
-	return map[string]any{"oidc": map[string]any{"silentLogin": true, "sessionEngine": SessionEngine}}
+	return map[string]any{
+		"oidc": map[string]any{"silentLogin": true, "sessionEngine": SessionEngine},
+		"mpa": map[string]any{"securityContext": map[string]any{
+			"runAsUser": int64(MPAUser), "runAsGroup": int64(MPAUser)}},
+	}
 }
+
+// MPAUser is the user of the spam filter containers on Kubernetes.
+const MPAUser = 10001
 
 // Values returns the operator-owned values of the Messages chart.
 //

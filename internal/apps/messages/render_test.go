@@ -337,7 +337,6 @@ func TestInboundAndRelay(t *testing.T) {
 	if objects["Deployment/messages-mpa"] == nil {
 		t.Error("inbound mail without the spam filter (mpa)")
 	}
-
 	env := map[string]string{}
 	containers, _, _ := unstructured.NestedSlice(objects["Deployment/messages-backend"].Object,
 		"spec", "template", "spec", "containers")
@@ -364,4 +363,40 @@ func TestInboundAndRelay(t *testing.T) {
 	if _, err := Values(p); err == nil {
 		t.Error("a relay without a host is accepted")
 	}
+}
+
+// TestSpamFilterUser checks the user of the spam filter: fixed and non-root on Kubernetes,
+// where the Valkey and unbound images run as root unless a user is given and
+// runAsNonRoot refuses them (found by the e2e on kind); left to OpenShift there.
+func TestSpamFilterUser(t *testing.T) {
+	// On Kubernetes the Valkey and unbound images run as root unless a user is given:
+	// runAsNonRoot would refuse them (found by the e2e on kind).
+	k8s := testParams(false)
+	k8s.Inbound = true
+	for _, o := range renderMessages(t, k8s).Objects {
+		if o.GetKind() != "Deployment" || !strings.HasPrefix(o.GetName(), "messages-mpa") {
+			continue
+		}
+		containers, _, _ := unstructured.NestedSlice(o.Object, "spec", "template", "spec", "containers")
+		for _, ct := range containers {
+			sc, _ := ct.(map[string]any)["securityContext"].(map[string]any)
+			if fmt.Sprint(sc["runAsUser"]) != fmt.Sprint(MPAUser) || sc["runAsNonRoot"] != true {
+				t.Errorf("Kubernetes: %s: securityContext %v, want runAsNonRoot with user %d", o.GetName(), sc, MPAUser)
+			}
+		}
+	}
+	openshift := testParams(true)
+	openshift.Inbound = true
+	for _, o := range renderMessages(t, openshift).Objects {
+		if o.GetKind() != "Deployment" || !strings.HasPrefix(o.GetName(), "messages-mpa") {
+			continue
+		}
+		containers, _, _ := unstructured.NestedSlice(o.Object, "spec", "template", "spec", "containers")
+		for _, ct := range containers {
+			if sc, _ := ct.(map[string]any)["securityContext"].(map[string]any); sc["runAsUser"] != nil {
+				t.Errorf("OpenShift: %s gets a fixed user: %v", o.GetName(), sc)
+			}
+		}
+	}
+
 }
