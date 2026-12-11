@@ -1,7 +1,7 @@
 # ADR-0021: Upgrade gate and backup before an upgrade
 
-- Status: accepted (2026-12-12, lsn-main, for `v0.10`); the gate is implemented, the backup part
-  is being implemented
+- Status: accepted (2026-12-12, lsn-main, for `v0.10`); the gate and the ordered upgrades are
+  implemented, the backup part is being implemented
 - Date: 2026-12-12
 - Deciders: STARTX La Suite numérique team, lsn-main
 - Related: [ADR-0006](ADR-0006-charts-suite-releases-render-and-apply.md) (Upgrade, which this
@@ -55,7 +55,7 @@ install at its first `v0.10` reconcile: it records its current `spec.version`, w
 **Ordered upgrades.** When the apps of a `Suite` change release, they are applied one at a time:
 FileScanner, Drive, Docs, Messages; the next one only when the previous one is `Available` with its
 `observedGeneration` current. The `Suite` stays `Progressing` with "upgrading to X: App (n of 4)"; a
-failed app stops the sequence. No new API field. *Implemented in a following step.*
+failed app stops the sequence. No new API field. Only the apps that the `Suite` owns count; one that does not exist yet is created at once.
 
 **Backups.** The backups use the Barman Cloud plugin, never the in-tree `barmanObjectStore`.
 - The plugin and cert-manager are prerequisites of the cluster (lsn-socle, the platform): the

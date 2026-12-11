@@ -15,6 +15,9 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	"github.com/startxfr/lsn-operator/internal/release"
@@ -190,5 +193,104 @@ func TestAppsGetTheRunningVersion(t *testing.T) {
 	app = (&SuiteReconciler{}).appSpec(s, &lasuitev1alpha1.SuitePlatform{}, "docs", &lasuitev1alpha1.SuiteApp{}, false)
 	if app.Version != "2027.1.0-alpha.9" {
 		t.Errorf("an allowed Suite gives its apps %s", app.Version)
+	}
+}
+
+// planFixture makes a Suite on release alpha.11 with the four apps, and the app resources
+// at the given releases (empty: no resource), each with its Available state.
+func planFixture(t *testing.T, apps map[string]struct {
+	version   string
+	available bool
+}) (*SuiteReconciler, *lasuitev1alpha1.Suite) {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	if err := lasuitev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	s := &lasuitev1alpha1.Suite{ObjectMeta: metav1.ObjectMeta{Name: "acme", Namespace: "ns", UID: "suite-uid"}}
+	s.Spec.Version = "2027.1.0-alpha.11"
+	s.Spec.Apps = lasuitev1alpha1.SuiteApps{
+		Docs: &lasuitev1alpha1.SuiteApp{Enabled: true}, Drive: &lasuitev1alpha1.SuiteApp{Enabled: true},
+		FileScanner: &lasuitev1alpha1.SuiteApp{Enabled: true},
+		Messages:    &lasuitev1alpha1.SuiteMessagesApp{SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true}},
+	}
+	controller := true
+	owner := []metav1.OwnerReference{{APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "Suite", Name: "acme",
+		UID: "suite-uid", Controller: &controller}}
+	var objs []client.Object
+	for name, a := range apps {
+		om := metav1.ObjectMeta{Name: name, Namespace: "ns", OwnerReferences: owner, Generation: 2}
+		spec := lasuitev1alpha1.AppSpec{Version: a.version}
+		status := lasuitev1alpha1.AppStatus{ObservedGeneration: 1}
+		if a.available {
+			status.ObservedGeneration = 2
+			status.Conditions = []metav1.Condition{{Type: lasuitev1alpha1.ConditionAvailable, Status: metav1.ConditionTrue}}
+		}
+		switch name {
+		case "docs":
+			objs = append(objs, &lasuitev1alpha1.Docs{ObjectMeta: om, Spec: lasuitev1alpha1.DocsSpec{AppSpec: spec}, Status: status})
+		case "drive":
+			objs = append(objs, &lasuitev1alpha1.Drive{ObjectMeta: om, Spec: lasuitev1alpha1.DriveSpec{AppSpec: spec}, Status: status})
+		case "messages":
+			objs = append(objs, &lasuitev1alpha1.Messages{ObjectMeta: om,
+				Spec: lasuitev1alpha1.MessagesSpec{AppSpec: spec}, Status: lasuitev1alpha1.MessagesStatus{AppStatus: status}})
+		case "filescanner":
+			objs = append(objs, &lasuitev1alpha1.FileScanner{ObjectMeta: om,
+				Spec: lasuitev1alpha1.FileScannerSpec{AppSpec: spec}, Status: status})
+		}
+	}
+	return &SuiteReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()}, s
+}
+
+// TestPlanUpgrade checks the order of the apps: FileScanner, Drive, Docs, Messages, one at a
+// time, the next only when the previous one is Available on the new release.
+func TestPlanUpgrade(t *testing.T) {
+	const old, now = "2027.1.0-alpha.9", "2027.1.0-alpha.11"
+	type app = struct {
+		version   string
+		available bool
+	}
+	for _, tc := range []struct {
+		name    string
+		apps    map[string]app
+		pending bool
+		mover   string
+		message string
+	}{
+		{"all on the release", map[string]app{"filescanner": {now, true}, "drive": {now, true}, "docs": {now, true}, "messages": {now, true}},
+			false, "", ""},
+		{"nothing made yet", nil, false, "", ""},
+		{"the file scanner first", map[string]app{"filescanner": {old, true}, "drive": {old, true}, "docs": {old, true}, "messages": {old, true}},
+			true, "filescanner", "upgrading to 2027.1.0-alpha.11: filescanner (1 of 4)"},
+		{"Drive waits for the scanner to be Available", map[string]app{"filescanner": {now, false}, "drive": {old, true}, "docs": {old, true}, "messages": {old, true}},
+			true, "", "upgrading to 2027.1.0-alpha.11: filescanner (1 of 4)"},
+		{"Drive next", map[string]app{"filescanner": {now, true}, "drive": {old, true}, "docs": {old, true}, "messages": {old, true}},
+			true, "drive", "upgrading to 2027.1.0-alpha.11: drive (2 of 4)"},
+		{"Docs waits for Drive", map[string]app{"filescanner": {now, true}, "drive": {now, false}, "docs": {old, true}, "messages": {old, true}},
+			true, "", "upgrading to 2027.1.0-alpha.11: drive (2 of 4)"},
+		{"Messages last", map[string]app{"filescanner": {now, true}, "drive": {now, true}, "docs": {now, true}, "messages": {old, true}},
+			true, "messages", "upgrading to 2027.1.0-alpha.11: messages (4 of 4)"},
+		{"an app that does not exist yet does not wait", map[string]app{"filescanner": {now, true}, "drive": {old, true}},
+			true, "drive", "upgrading to 2027.1.0-alpha.11: drive (2 of 4)"},
+		{"an app already on the release is not moved again", map[string]app{"filescanner": {old, true}, "drive": {now, true}},
+			true, "filescanner", "upgrading to 2027.1.0-alpha.11: filescanner (1 of 4)"},
+	} {
+		r, s := planFixture(t, tc.apps)
+		got, err := r.planUpgrade(context.Background(), s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.pending != tc.pending || got.mover != tc.mover || got.message != tc.message {
+			t.Errorf("%s: plan = %+v, want pending %v, mover %q, message %q", tc.name, got, tc.pending, tc.mover, tc.message)
+		}
+	}
+
+	// A Suite that the gate refuses has its apps on the release in use: nothing moves.
+	r, s := planFixture(t, map[string]app{"filescanner": {old, true}, "drive": {old, true}})
+	s.Status.Version = old
+	s.Status.Conditions = []metav1.Condition{{Type: lasuitev1alpha1.ConditionReleaseResolved,
+		Status: metav1.ConditionFalse, Reason: lasuitev1alpha1.ReasonDowngradeRefused}}
+	if got, _ := r.planUpgrade(context.Background(), s); got.pending {
+		t.Errorf("an upgrade is planned while the gate refuses: %+v", got)
 	}
 }

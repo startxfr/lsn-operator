@@ -104,6 +104,10 @@ func (r *SuiteReconciler) reconcileApps(ctx context.Context, s *lasuitev1alpha1.
 	if err != nil {
 		return 0, fmt.Errorf("write the Secrets of the file scanner: %w", err)
 	}
+	turn, err := r.planUpgrade(ctx, s)
+	if err != nil {
+		return 0, err
+	}
 	var statuses []lasuitev1alpha1.SuiteAppStatus
 	var conflicts, waiting []string
 	for _, app := range suiteApps {
@@ -128,6 +132,15 @@ func (r *SuiteReconciler) reconcileApps(ctx context.Context, s *lasuitev1alpha1.
 			continue
 		case err != nil && !ready:
 			waiting = append(waiting, app.name+" (waiting for the infrastructure and the identity of the Suite)")
+			continue
+		}
+
+		if turn.pending && err == nil && current.GetAppSpec().Version != versionInUse(s) && app.name != turn.mover {
+			// Not its turn: the apps move to the new release one at a time, in order.
+			st := current.GetAppStatus()
+			statuses = append(statuses, lasuitev1alpha1.SuiteAppStatus{Name: app.name, URL: st.URL,
+				ChartVersion: st.ChartVersion, Ready: false})
+			waiting = append(waiting, app.name)
 			continue
 		}
 
@@ -166,6 +179,9 @@ func (r *SuiteReconciler) reconcileApps(ctx context.Context, s *lasuitev1alpha1.
 	case len(waiting) > 0:
 		cond.Status, cond.Reason = metav1.ConditionFalse, lasuitev1alpha1.ReasonAppsNotReady
 		cond.Message = "not Available yet: " + strings.Join(waiting, ", ")
+		if turn.message != "" {
+			cond.Message = turn.message + "; not Available yet: " + strings.Join(waiting, ", ")
+		}
 	default:
 		cond.Status, cond.Reason = metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled
 		cond.Message = fmt.Sprintf("%d app(s) Available", len(statuses))

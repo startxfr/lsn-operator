@@ -3,9 +3,9 @@
 How a `Suite` moves from one suite release to another, and what the operator refuses. It
 describes operator `v0.10`; the gate does not exist before it.
 
-> Status: the gate (the path, the downgrade, the operator version) and the record of the
-> running release are in `devel` for `v0.10`. The ordered upgrade of the apps and the backup
-> before an upgrade come next, in the same release
+> Status: the gate (the path, the downgrade, the operator version), the record of the
+> running release and the ordered upgrade of the apps are in `devel` for `v0.10`. The backup
+> before an upgrade comes next, in the same release
 > ([ADR-0021](../adr/ADR-0021-upgrade-gate-and-backup-before-upgrade.md)).
 
 ## Change the release
@@ -36,6 +36,20 @@ kubectl -n <namespace> get suite <name> -o jsonpath='{.status.version}{"\n"}{ran
 
 The same check applies to a `Docs`, `Drive`, `Messages` or `FileScanner` that you manage on its
 own, for the operator version only (`OperatorTooOld` in its `ReleaseResolved`).
+
+## One app at a time
+
+When the release changes, the apps move one at a time, in this order: FileScanner, Drive, Docs,
+Messages. An app moves only when the previous one is `Available` on the new release. While it
+goes on, the `Suite` is `Progressing`, and `AppsReady` says where it is:
+
+```
+upgrading to 2027.1.0-alpha.11: drive (2 of 4); not Available yet: drive, docs, messages
+```
+
+An app that does not become `Available` stops the sequence: the apps after it stay on the old
+release. Look at its own conditions (`kubectl get drive drive -o yaml`) and its pods. Setting
+`spec.version` back to the release the `Suite` runs moves the apps back.
 
 ## Known behaviour
 

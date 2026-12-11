@@ -12,8 +12,11 @@ import (
 	"slices"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	"github.com/startxfr/lsn-operator/internal/release"
@@ -127,4 +130,64 @@ func recordVersion(s *lasuitev1alpha1.Suite) {
 		meta.IsStatusConditionTrue(s.Status.Conditions, lasuitev1alpha1.ConditionAppsReady) {
 		s.Status.Version = s.Spec.Version
 	}
+}
+
+// upgradeOrder is the order in which the apps of a Suite move to a new release: the file
+// scanner that the others call, then Drive, Docs and Messages (ADR-0006).
+var upgradeOrder = []string{release.AppFileScanner, release.AppDrive, release.AppDocs, release.AppMessages}
+
+// upgradeTurn says which app of a Suite may change release now.
+type upgradeTurn struct {
+	// pending is true while an app resource runs another release than the one in use.
+	pending bool
+	// mover is the app that changes release in this reconcile, empty when the upgrade waits.
+	mover string
+	// message says where the upgrade is, such as "upgrading to 2027.1.0: Drive (2 of 4)".
+	message string
+}
+
+// planUpgrade orders the move of the apps to the release in use (ADR-0021): one at a time,
+// and the next one only when the previous one is Available on the new release with its
+// generation observed. It looks only at the app resources that the Suite owns and that it
+// still wants; an app that does not exist yet is created at once. A Suite whose apps all run
+// the release in use has no upgrade pending.
+func (r *SuiteReconciler) planUpgrade(ctx context.Context, s *lasuitev1alpha1.Suite) (upgradeTurn, error) {
+	target := versionInUse(s)
+	var enabled []suiteApp
+	for _, name := range upgradeOrder {
+		for _, app := range suiteApps {
+			if app.name == name && app.settings(s.Spec.Apps) != nil {
+				enabled = append(enabled, app)
+			}
+		}
+	}
+	var turn upgradeTurn
+	first := -1
+	for i, app := range enabled {
+		current := app.kind.newObject()
+		err := r.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: app.name}, current)
+		switch {
+		case apierrors.IsNotFound(err):
+			continue
+		case err != nil:
+			return upgradeTurn{}, err
+		case !metav1.IsControlledBy(current, s):
+			continue
+		}
+		old := current.GetAppSpec().Version != target
+		st := current.GetAppStatus()
+		available := meta.IsStatusConditionTrue(st.Conditions, lasuitev1alpha1.ConditionAvailable) &&
+			st.ObservedGeneration == current.GetGeneration()
+		turn.pending = turn.pending || old
+		if first < 0 && (old || !available) {
+			first = i
+			if old {
+				turn.mover = app.name
+			}
+		}
+	}
+	if turn.pending && first >= 0 {
+		turn.message = fmt.Sprintf("upgrading to %s: %s (%d of %d)", target, enabled[first].name, first+1, len(enabled))
+	}
+	return turn, nil
 }
