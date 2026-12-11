@@ -70,6 +70,16 @@ For `v0.9`:
   requests about 2 GiB). The ClamAV Deployment always rolls, never recreates: a persistent
   signature volume is used only if it is `ReadWriteMany`; otherwise the emptyDir seeded
   from the image stays.
+  *Implementation (lsn-main, 2026-12-11):* these are operator defaults, under the values of
+  the release and of the user, which win in both directions: `worker.replicaCount` 2,
+  `clamav.replicaCount` 1 (the size setting is this documented value; a typed sizing API
+  belongs to [WP-0010](../wp/WP-0010-hardening-before-v1.md)), `clamav.persistence.enabled`
+  false, and the two budgets on. On OpenShift, when `Infrastructure/cluster` reports the
+  control plane topology `SingleReplica`, the budgets are off: on one node they would stall
+  every drain, the machine-config ones included, and a drain there is a full outage anyway.
+  A failed read of the topology means multi-node, and the first answer is kept. Chart
+  `0.6.0-startx.4` recreates ClamAV with any persistent volume, `ReadWriteMany` included:
+  the volume item of WP-0010 needs a chart change for it to roll.
 - **Re-scan (Drive).** A documented procedure, as a Job if it stays simple, re-analyses the
   Drive items that are `SUSPICIOUS` with the error 9100 or 5000, through the analysis entry
   point of the admin action. A clean verdict makes them ready.
@@ -82,9 +92,12 @@ For `v0.9`:
   keeps the file with its *processing* status (the media answers 403, and Docs shows
   "Analyzing the file") and adds the management command `rescan_unknown_attachments
   [--dry-run]`, which re-analyses the failed records whose file is still there and not
-  ready, except the 413 ones. That command runs on a schedule, every 15 to 30 minutes: a
-  CronJob of the Docs chart (lsn-docs fork) or a Job of the operator, decided in the `v0.9`
-  work, with the Drive re-scan next to it.
+  ready, except the 413 ones. That command runs on a schedule, every 15 to 30 minutes.
+  *Decided (user and lsn-main, 2026-12-11):* a CronJob rendered by the operator, with the
+  Drive re-scan next to it as a second one, not a CronJob of the Docs chart: one place for
+  both apps, and no change of the Docs chart in the lsn-docs fork. The CronJobs are not
+  rendered when the scanner is off; they run with `concurrencyPolicy: Forbid`, a bounded
+  history, and a command that can run twice without harm.
 - **Upstream fix.** The requeue of a failed submission in django-lasuite is the fix to
   propose upstream. It is not shipped from our fork.
 
@@ -99,6 +112,6 @@ For `v0.9`:
 - Bad: until `v0.9`, an outage longer than about 2 minutes still deletes the Docs
   attachments uploaded meanwhile. The user guide and the compatibility notes of `v0.8.1`
   say so, with the Drive re-scan from the admin.
-- Follow-up: the Docs re-scan path, decided with the Docs patch; the `v0.9` items in [WP-0011](../wp/WP-0011-v0-9-messages-mail-and-scanner-resilience.md); the ClamAV volume
+- Follow-up: the `v0.9` items in [WP-0011](../wp/WP-0011-v0-9-messages-mail-and-scanner-resilience.md); the ClamAV volume
   item of [WP-0010](../wp/WP-0010-hardening-before-v1.md) requires `ReadWriteMany` or keeps
   the emptyDir.
