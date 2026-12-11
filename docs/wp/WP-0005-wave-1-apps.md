@@ -236,13 +236,16 @@ Items:
       the ClamAV Deployment never recreated.
 - [ ] `v0.9`: a documented re-scan of the Drive items left `SUSPICIOUS` by a scanner outage
       (error 9100 or 5000), as a Job if it stays simple ([ADR-0020](../adr/ADR-0020-scanner-availability-and-recovery.md)).
-- [ ] `v0.9`: the suite release with the STARTX docs-backend image in which Docs keeps a file
-      without a verdict instead of deleting it (lsn-docs patch by lsn-assist, lsn-startx-context
+- [ ] `v0.9`: the suite release pins docs-backend `6.1.1-startx.3` once it is published: Docs
+      keeps a file without a verdict instead of deleting it, and has the command
+      `rescan_unknown_attachments` (lsn-docs patch 0003 by lsn-assist, lsn-startx-context
       ADR-0025).
-- [ ] `v0.9`: a re-scan path for the Docs attachments kept pending after an `UNKNOWN` verdict:
-      re-submitted later by the Docs patch if that stays small, otherwise a management command
-      or a Job of the operator ([ADR-0020](../adr/ADR-0020-scanner-availability-and-recovery.md);
-      lsn-assist looks at what Docs offers).
+- [ ] `v0.9`: run `rescan_unknown_attachments` every 15 to 30 minutes, as a CronJob of the Docs
+      chart (lsn-docs fork) or a Job of the operator, with the Drive re-scan next to it
+      ([ADR-0020](../adr/ADR-0020-scanner-availability-and-recovery.md)).
+- [ ] `v0.9`: the user guide (file scanning) says what a user sees after a scanner outage:
+      Docs shows "Analyzing the file" until the re-scan, and Drive items stay suspicious until
+      theirs.
 - [ ] `v0.8`: decide and implement NetworkPolicies for `Suite` namespaces. Decided in
       [ADR-0019](../adr/ADR-0019-networkpolicies-of-a-suite.md) (2026-12-10), implemented in
       the `v0.8` steps above.

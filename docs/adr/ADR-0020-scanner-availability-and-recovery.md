@@ -77,10 +77,14 @@ For `v0.9`:
   it, and logs an error, not malware. It ships in the STARTX docs-backend image of `v0.9`,
   and is proposed upstream later (the user's decision, lsn-startx-context ADR-0025; patch by
   lsn-assist).
-- **Re-scan (Docs).** A kept Docs file stays pending, and nothing analyses it again. Docs
-  gets its own path: the Docs patch re-submits an `UNKNOWN` file later if that stays small,
-  or a re-scan of the pending attachments runs as a management command or a Job of the
-  operator (lsn-assist looks at what Docs offers, 2026-12-11).
+- **Re-scan (Docs).** A kept Docs file stays pending, and nothing analyses it again. The
+  Docs patch (lsn-docs patch 0003, docs-backend `6.1.1-startx.3`, approved 2026-12-11)
+  keeps the file with its *processing* status (the media answers 403, and Docs shows
+  "Analyzing the file") and adds the management command `rescan_unknown_attachments
+  [--dry-run]`, which re-analyses the failed records whose file is still there and not
+  ready, except the 413 ones. That command runs on a schedule, every 15 to 30 minutes: a
+  CronJob of the Docs chart (lsn-docs fork) or a Job of the operator, decided in the `v0.9`
+  work, with the Drive re-scan next to it.
 - **Upstream fix.** The requeue of a failed submission in django-lasuite is the fix to
   propose upstream. It is not shipped from our fork.
 
