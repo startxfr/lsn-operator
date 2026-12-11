@@ -181,6 +181,28 @@ To accept bigger or slower files, raise the limits and the timeouts together in 
 must stay under `CLAMAV_TIMEOUT` (300 s), and the download time plus `CLAMAV_TIMEOUT` under `WORKER_SCAN_TIME_LIMIT`
 (600 s). Never turn `AlertExceedsMax` off: files over a limit would be reported clean.
 
+## Re-scan after an outage
+
+From `v0.9`, when the suite release declares the capability `malware-rescan` for an app
+([releases](../../releases/README.md)), and the app uses the file scanner, the operator runs
+the re-scan command of the app every 20 minutes in the CronJob `<app>-malware-rescan`
+([ADR-0020](../adr/ADR-0020-scanner-availability-and-recovery.md)). The files that the scanner
+left without a verdict are analysed again, and turn ready when clean:
+
+| App | Command | Files |
+|---|---|---|
+| Docs | `python manage.py rescan_unknown_attachments` | the attachments shown as "Analyzing the file" |
+
+The pod runs the backend image with its settings and Secrets, never its volumes, and one run at a time
+(`concurrencyPolicy: Forbid`); a run that has not ended after 15 minutes is stopped. The last successful run
+and the last three failed ones are kept for a day. To see what a run would do without submitting anything:
+
+```sh
+kubectl -n <namespace> exec deploy/<app>-backend -- python manage.py rescan_unknown_attachments --dry-run
+```
+
+The CronJob is removed when the file scanner is turned off.
+
 ## Signatures
 
 ClamAV needs its virus database.

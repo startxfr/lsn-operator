@@ -29,7 +29,9 @@ import (
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	"github.com/startxfr/lsn-operator/internal/apply"
+	c "github.com/startxfr/lsn-operator/internal/apps/connection"
 	"github.com/startxfr/lsn-operator/internal/apps/docs"
+	"github.com/startxfr/lsn-operator/internal/apps/rescan"
 	"github.com/startxfr/lsn-operator/internal/chart"
 	"github.com/startxfr/lsn-operator/internal/ocitest"
 	"github.com/startxfr/lsn-operator/internal/platform"
@@ -39,6 +41,8 @@ import (
 const (
 	docsTestRelease = "2027.1.0-alpha.9"
 	docsTestChart   = "6.1.1-startx.13"
+	// docsTestReleaseNoRescan is the test release without the capability malware-rescan.
+	docsTestReleaseNoRescan = "2027.1.0-alpha.9-norescan"
 )
 
 // The Docs controller pulls the test release and the Docs chart from a registry served by
@@ -67,6 +71,11 @@ var _ = Describe("Docs controller", func() {
 		manifest := strings.Replace(string(data), rel.Apps[release.AppDocs].Chart.Repository,
 			"oci://"+reg.Host()+"/charts/docs", 1)
 		manifest = strings.Replace(manifest, rel.Apps[release.AppDocs].Chart.Digest, chartDesc.Digest.String(), 1)
+		// The same release without the re-scan capability, as before alpha.10.
+		without := strings.ReplaceAll(manifest, docsTestRelease, docsTestReleaseNoRescan)
+		reg.Push(GinkgoT(), docsTestReleaseNoRescan, release.ArtifactType, "", nil, release.LayerMediaType, []byte(without))
+		manifest = strings.Replace(manifest, "\n  docs:\n", "\n  docs:\n    capabilities: ["+rescan.Capability+"]\n", 1)
+		Expect(manifest).To(ContainSubstring(rescan.Capability))
 		reg.Push(GinkgoT(), docsTestRelease, release.ArtifactType, "", nil, release.LayerMediaType, []byte(manifest))
 		repo = "oci://" + reg.Host() + "/releases/suite"
 
@@ -177,6 +186,97 @@ var _ = Describe("Docs controller", func() {
 			"%v", got.Status.Conditions)
 		Expect(got.Status.Inventory).To(ContainElement(lasuitev1alpha1.InventoryEntry{
 			Group: "apps", Kind: "Deployment", Namespace: testNamespace, Name: "ctl-docs-backend"}))
+	})
+
+	It("renders the re-scan CronJob only with the file scanner and the capability (ADR-0020)", func() {
+		d := newDocs("ctl-rescan")
+		secret("ctl-rescan-db", map[string]string{"host": "pg", "port": "5432", "dbname": "docs", "username": "docs", "password": "x"})
+		secret("ctl-rescan-cache", map[string]string{"url": "redis://valkey:6379/0"})
+		secret("ctl-rescan-s3", map[string]string{"endpoint": "http://minio.minio.svc.cluster.local:9000", "bucket": "docs"})
+		secret("ctl-rescan-oidc", map[string]string{"issuer": "https://sso.example.com/realms/acme", "clientId": "docs", "clientSecret": "x"})
+		scanner := map[string]string{c.KeyFileScannerURL: "http://filescanner." + testNamespace + ".svc",
+			c.KeyFileScannerIssuer: "docs", c.KeyFileScannerPrivateKey: "seed",
+			c.KeyFileScannerWebhookURL: c.BackendURL("ctl-rescan", testNamespace)}
+		secret("ctl-rescan-apps", scanner)
+		d.Spec.Connections.Apps = &corev1.LocalObjectReference{Name: "ctl-rescan-apps"}
+		Expect(k8sClient.Create(ctx, d)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, d))).To(Succeed()) })
+
+		untilAvailable := func() *lasuitev1alpha1.Docs {
+			GinkgoHelper()
+			for range 8 {
+				got := reconcileDocs(d)
+				if meta.IsStatusConditionTrue(got.Status.Conditions, lasuitev1alpha1.ConditionAvailable) {
+					return got
+				}
+				jobs := &batchv1.JobList{}
+				appObjects(jobs, d)
+				for i := range jobs.Items {
+					completeJob(ctx, &jobs.Items[i])
+				}
+				deployments := &appsv1.DeploymentList{}
+				appObjects(deployments, d)
+				for i := range deployments.Items {
+					makeAvailable(ctx, &deployments.Items[i])
+				}
+			}
+			Fail("Docs not Available")
+			return nil
+		}
+		key := client.ObjectKey{Namespace: testNamespace, Name: rescan.Name("ctl-rescan")}
+		gone := func() {
+			GinkgoHelper()
+			untilAvailable()
+			err := k8sClient.Get(ctx, key, &batchv1.CronJob{})
+			Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
+		}
+
+		By("rendering it from the backend Deployment")
+		got := untilAvailable()
+		cj := &batchv1.CronJob{}
+		Expect(k8sClient.Get(ctx, key, cj)).To(Succeed())
+		Expect(cj.OwnerReferences).To(HaveLen(1))
+		Expect(cj.OwnerReferences[0].UID).To(Equal(got.UID))
+		Expect(cj.Spec.Schedule).To(Equal(rescan.Schedule))
+		Expect(cj.Spec.ConcurrencyPolicy).To(Equal(batchv1.ForbidConcurrent))
+		Expect(cj.Spec.SuccessfulJobsHistoryLimit).To(HaveValue(BeEquivalentTo(1)))
+		Expect(cj.Spec.FailedJobsHistoryLimit).To(HaveValue(BeEquivalentTo(3)))
+		Expect(cj.Spec.StartingDeadlineSeconds).NotTo(BeNil())
+		job := cj.Spec.JobTemplate.Spec
+		Expect(job.BackoffLimit).To(HaveValue(BeEquivalentTo(0)))
+		Expect(job.ActiveDeadlineSeconds).NotTo(BeNil())
+		Expect(job.TTLSecondsAfterFinished).NotTo(BeNil())
+		pod := job.Template.Spec
+		Expect(pod.RestartPolicy).To(Equal(corev1.RestartPolicyNever))
+		Expect(pod.InitContainers).To(BeEmpty())
+		Expect(pod.Containers).To(HaveLen(1))
+		Expect(pod.Containers[0].Command).To(Equal(rescan.Commands[release.AppDocs]))
+		Expect(pod.Containers[0].Ports).To(BeEmpty())
+		Expect(pod.Containers[0].ReadinessProbe).To(BeNil())
+		Expect(job.Template.Labels).To(HaveKeyWithValue("app.kubernetes.io/component", rescan.Component))
+		Expect(job.Template.Labels).NotTo(HaveKey(lasuitev1alpha1.LabelApp))
+		backend := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "ctl-rescan-backend"}, backend)).To(Succeed())
+		Expect(pod.Containers[0].Image).To(Equal(backend.Spec.Template.Spec.Containers[0].Image))
+		Expect(pod.ServiceAccountName).To(Equal(backend.Spec.Template.Spec.ServiceAccountName))
+		Expect(pod.Containers[0].Env).To(Equal(backend.Spec.Template.Spec.Containers[0].Env))
+
+		By("removing it when the scanner is turned off")
+		apps := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "ctl-rescan-apps"}, apps)).To(Succeed())
+		apps.Data[c.KeyFileScannerURL] = nil
+		Expect(k8sClient.Update(ctx, apps)).To(Succeed())
+		gone()
+
+		By("rendering it again with the scanner, then removing it with a release without the capability")
+		apps.Data[c.KeyFileScannerURL] = []byte(scanner[c.KeyFileScannerURL])
+		Expect(k8sClient.Update(ctx, apps)).To(Succeed())
+		untilAvailable()
+		Expect(k8sClient.Get(ctx, key, cj)).To(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(d), d)).To(Succeed())
+		d.Spec.Version = docsTestReleaseNoRescan
+		Expect(k8sClient.Update(ctx, d)).To(Succeed())
+		gone()
 	})
 
 	It("passes the TLS of the database to the pods, with its CA in a ConfigMap", func() {
@@ -334,8 +434,8 @@ var _ = Describe("Docs controller", func() {
 // completeJob marks a Job complete, as the Job controller would.
 func completeJob(ctx context.Context, j *batchv1.Job) {
 	GinkgoHelper()
-	for _, c := range j.Status.Conditions {
-		if c.Type == batchv1.JobComplete {
+	for _, cond := range j.Status.Conditions {
+		if cond.Type == batchv1.JobComplete {
 			return
 		}
 	}

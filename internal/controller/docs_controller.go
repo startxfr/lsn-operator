@@ -113,7 +113,7 @@ func (k docsApp) values(ctx context.Context, r *appReconciler, a appObject, gene
 	if err != nil {
 		return appValues{}, &step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, err.Error(), 0}
 	}
-	return appValues{operator: operator, defaults: docs.Defaults(), prepare: func(ctx context.Context) error {
+	return appValues{operator: operator, defaults: docs.Defaults(), fileScanner: params.FileScanner, prepare: func(ctx context.Context) error {
 		return ensureDocsCAConfigMap(ctx, r, a, params)
 	}}, nil
 }

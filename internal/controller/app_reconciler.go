@@ -44,6 +44,7 @@ import (
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	"github.com/startxfr/lsn-operator/internal/apply"
 	conn "github.com/startxfr/lsn-operator/internal/apps/connection"
+	"github.com/startxfr/lsn-operator/internal/apps/rescan"
 	"github.com/startxfr/lsn-operator/internal/chart"
 	"github.com/startxfr/lsn-operator/internal/infra"
 	"github.com/startxfr/lsn-operator/internal/platform"
@@ -80,6 +81,9 @@ type appValues struct {
 	// prepare writes the objects that the chart needs and does not render, such as the
 	// ConfigMap of the database CAs. Nil when there are none.
 	prepare func(ctx context.Context) error
+	// fileScanner is true when the app sends its files to the file scanner of its Suite:
+	// the re-scan CronJob is rendered then, if the release declares it (ADR-0020).
+	fileScanner bool
 }
 
 // appKind is what differs between the app kinds.
@@ -241,16 +245,7 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 	}
 
 	// Supported: what the operator cannot vouch for.
-	var unsupported []string
-	reason := lasuitev1alpha1.ReasonSupported
-	if spec.Chart != nil {
-		reason = lasuitev1alpha1.ReasonChartOverride
-		unsupported = append(unsupported, "spec.chart is not applied yet; the chart of the suite release is used")
-	}
-	if len(res.Conflicts) > 0 {
-		reason = lasuitev1alpha1.ReasonValuesConflict
-		unsupported = append(unsupported, "values owned by the operator are ignored: "+strings.Join(res.Conflicts, ", "))
-	}
+	reason, unsupported := unsupportedSpec(spec, res)
 	if len(res.Refused) > 0 {
 		refused := make([]string, 0, len(res.Refused))
 		for _, rf := range res.Refused {
@@ -259,6 +254,9 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 		msg := "the chart renders objects the operator does not apply: " + strings.Join(refused, "; ")
 		setCond(lasuitev1alpha1.ConditionSupported, false, lasuitev1alpha1.ReasonUnsupportedKind, msg)
 		return step{stateDegraded, lasuitev1alpha1.ReasonUnsupportedKind, msg, 0}
+	}
+	if err := addRescan(res, a, appLabel, r.app.releaseApp(), app, vals.fileScanner); err != nil {
+		return step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, err.Error(), 0}
 	}
 	setCond(lasuitev1alpha1.ConditionSupported, len(unsupported) == 0, reason, strings.Join(unsupported, "; "))
 	for _, j := range res.UnlistedJobs {
@@ -612,4 +610,49 @@ func connectionSecrets(c lasuitev1alpha1.AppConnections) []string {
 		}
 	}
 	return names
+}
+
+// unsupportedSpec lists what the operator cannot vouch for in an app spec and its render,
+// with the reason of the Supported condition.
+func unsupportedSpec(spec *lasuitev1alpha1.AppSpec, res *render.Result) (string, []string) {
+	var unsupported []string
+	reason := lasuitev1alpha1.ReasonSupported
+	if spec.Chart != nil {
+		reason = lasuitev1alpha1.ReasonChartOverride
+		unsupported = append(unsupported, "spec.chart is not applied yet; the chart of the suite release is used")
+	}
+	if len(res.Conflicts) > 0 {
+		reason = lasuitev1alpha1.ReasonValuesConflict
+		unsupported = append(unsupported, "values owned by the operator are ignored: "+strings.Join(res.Conflicts, ", "))
+	}
+	return reason, unsupported
+}
+
+// addRescan adds to the render the CronJob that analyses again the files that the scanner
+// left without a verdict (ADR-0020), made from the rendered backend Deployment, when the
+// app uses the file scanner and its release declares the capability. An app without a
+// known command gets none: the capability may come from a later operator.
+func addRescan(res *render.Result, a appObject, appLabel, releaseApp string, app release.App, fileScanner bool) error {
+	command, ok := rescan.Commands[releaseApp]
+	if !ok || !fileScanner || !app.Has(rescan.Capability) {
+		return nil
+	}
+	name := rescan.BackendDeployment(a.GetName())
+	for _, o := range res.Objects {
+		if o.GetKind() != "Deployment" || o.GetName() != name {
+			continue
+		}
+		cj, err := rescan.CronJob(o.Unstructured, a.GetName(), command)
+		if err != nil {
+			return fmt.Errorf("re-scan CronJob: %w", err)
+		}
+		labels := cj.GetLabels()
+		labels[lasuitev1alpha1.LabelApp] = appLabel
+		labels[lasuitev1alpha1.LabelManagedBy] = lasuitev1alpha1.ManagedByValue
+		cj.SetLabels(labels)
+		res.Objects = append(res.Objects, render.Object{Unstructured: cj, Template: "lsn-operator/" + rescan.Component,
+			Phase: render.PhaseMain})
+		return nil
+	}
+	return fmt.Errorf("re-scan CronJob: the chart renders no Deployment %s", name)
 }

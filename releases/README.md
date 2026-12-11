@@ -30,6 +30,13 @@ The Go types and checks are in [internal/release](../internal/release/release.go
     (`dedicated: true` on its `opensearch` component). The operator ignores a capability
     that it does not know. From operator `v0.6`; an older operator refuses a release
     with this field, so such a release sets `minOperatorVersion` to `0.6.0` at least.
+    `malware-rescan` (Docs, Drive): the backend image has the re-scan command of the STARTX
+    fork, and from operator `v0.9` the operator runs it every 20 minutes in a CronJob
+    while the app uses the file scanner ([ADR-0020](../docs/adr/ADR-0020-scanner-availability-and-recovery.md)).
+    Declare it only in a release whose image has the command: `go test
+    ./internal/apps/rescan/` refuses an app whose command the operator does not know
+    ([internal/apps/rescan](../internal/apps/rescan/rescan.go)). An older operator ignores
+    it and runs no CronJob, so it needs no higher `minOperatorVersion`.
 
 Unknown fields are refused.
 
@@ -43,4 +50,4 @@ The [Suite releases](../.github/workflows/suite-releases.yml) workflow runs on `
 A published release never changes: the workflow fails if a file differs from its published
 version. Fix a release in a new version.
 
-Check a file locally with `go test ./internal/release/`.
+Check a file locally with `go test ./internal/release/ ./internal/apps/rescan/`.

@@ -97,7 +97,10 @@ For `v0.9`:
   Drive re-scan next to it as a second one, not a CronJob of the Docs chart: one place for
   both apps, and no change of the Docs chart in the lsn-docs fork. The CronJobs are not
   rendered when the scanner is off; they run with `concurrencyPolicy: Forbid`, a bounded
-  history, and a command that can run twice without harm.
+  history, and a command that can run twice without harm. A suite release declares the
+  capability `malware-rescan` on an app whose image has the command, and the operator
+  knows the command of each app (lsn-main, 2026-12-11): no change of the release schema,
+  and an older operator ignores the capability.
 - **Upstream fix.** The requeue of a failed submission in django-lasuite is the fix to
   propose upstream. It is not shipped from our fork.
 
