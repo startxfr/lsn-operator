@@ -1,9 +1,9 @@
 # WP-0005: Wave 1 apps: Docs, Drive, Messages, FileScanner
 
-- Status: in progress (`v0.8` delivered in `v0.8.0`; the inbound mail of Messages stays `v0.9`)
+- Status: done (`v0.7` in `v0.7.0`, `v0.8` in `v0.8.0` and `v0.8.1`)
 - Owner: Christophe Larue
-- Created: 2026-12-07 · Updated: 2026-12-10
-- Target: `v0.7` (2026-12-18): Docs, Drive, Messages, `Suite` composition; `v0.8` (2027-01-08): FileScanner, NetworkPolicies; `v0.9` (2027-01-22): Messages inbound through a LoadBalancer, the `pymta` TLS restart, the relay and `technicalDomain`; `v0.12` (2027-03-05): the chart-engine follow-ups (lsn-startx-context [ADR-0023](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0023-release-cadence-from-v0-7.md), [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
+- Created: 2026-12-07 · Updated: 2026-12-11
+- Target: `v0.7` (2026-12-18): Docs, Drive, Messages, `Suite` composition; `v0.8` (2027-01-08): FileScanner, NetworkPolicies (lsn-startx-context [ADR-0023](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0023-release-cadence-from-v0-7.md), [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
 - Related: [ADR-0004](../adr/ADR-0004-api-platform-suite-and-app-resources.md),
   [ADR-0008](../adr/ADR-0008-platforms-and-exposure.md),
   lsn-startx-context [ADR-0014](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0014-deployment-waves-and-mvp.md),
@@ -194,11 +194,6 @@ Items:
       option added in the `lsn-messages` fork (95aa3a55, chart `0.1.0-startx.3`, relayed by
       lsn-main on 2026-12-09). `redis.existingSecret` stays the cache and sessions; unset,
       the broker falls back to the redis URL.
-- [ ] `v0.9` (moved from `v0.7`: `pymta` is off until inbound mail): Messages: restart `pymta` when its TLS certificate is renewed. The chart
-      does it with a `lookup` of the certificate Secret, which is empty when the operator
-      renders the chart without cluster access; the operator must set the rollout
-      annotation itself (a hash of the Secret) or rely on a reloader. Reported by
-      lsn-assist on 2026-12-09.
 - [x] Cross-app wiring: `DRIVE_BASE_URL` for Messages (done in `v0.7`, from the Secret
       `<suite>-messages-apps`); the file-scanner endpoint and JWT keys for Docs and Drive
       with FileScanner in `v0.8`.
@@ -209,57 +204,11 @@ Items:
       2026-12-08, to confirm at the first Drive upload test on the SNO.
       Closed at the `v0.7` gate (2026-12-10): the presigned PUT with `private` answered 200
       on the AWS lab bucket and the item became ready; the default stays.
-- [ ] Exposure: Routes on OpenShift (verify `spec.tls.externalCertificate` on 4.22), Ingress on kind.
-- [ ] `v0.12` (user decisions of 2026-12-10, then ADR-0023): chart engine follow-ups, moved from
-      [WP-0002](WP-0002-chart-engine-and-suite-releases.md) on 2026-12-09:
-  - [ ] apply `spec.chart` overrides (today reported as `Supported=False`, reason
-        `ChartOverride`, and the release chart is used);
-  - [ ] HTTP chart repositories, for a `spec.chart` override (the release schema accepts
-        `oci://` only);
-  - [ ] watches on Routes and Prometheus monitors, so that their drift is corrected at
-        once (today the 10-minute resync corrects it);
-  - [ ] merge the extra volumes of `spec.values` with the ones the operator sets (the
-        database CA, ADR-0015 amendment; in `v0.7` only if Drive or Messages need it): today, when a database has a CA, user
-        `backend.extraVolumes` and `yhub.extraVolumes` are dropped and reported as
-        `ValuesConflict` (accepted for `v0.4`, lsn-main 2026-12-09). The CA stays in the
-        ConfigMap `<app>-database-ca` even once the charts accept secret volumes in their
-        Jobs: it is public, and no secret material goes into a volume.
-- [ ] `v0.9`: e2e on kind of Messages mail, the kind half of the end-to-end test of
-      lsn-startx-context WP-0006: outbound mail and rspamd (`mpa`), with inbound mail.
-      Not in the `v0.7` S6 e2e, which covers the Messages sign-in only: `pymta` and `mpa`
-      are off until `v0.9` (lsn-operator, 2026-12-10).
-- [ ] `v0.9`: Messages: LoadBalancer Service from the platform settings, `externalTrafficPolicy: Local`, relay Secret, `config.technicalDomain`.
-      With the NetworkPolicies of [ADR-0019](../adr/ADR-0019-networkpolicies-of-a-suite.md),
-      a LoadBalancer Service is not behind a Route, so the default deny drops the inbound
-      SMTP: add a `<suite>-loadbalancer-<service>` policy that lets every source in on the
-      ports of the LoadBalancer Services of the Suite (lsn-main, 2026-12-10).
-- [ ] `v0.9` (moved from [WP-0003](WP-0003-infrastructure-components.md) on 2026-12-10):
-      the LoadBalancer check, with the LoadBalancer Service of Messages, the only one that
-      needs it, by the address that the Service gets, which is the only reliable signal
-      (no API tells that a cluster has a LoadBalancer implementation).
-- [ ] `v0.9`: scanner availability ([ADR-0020](../adr/ADR-0020-scanner-availability-and-recovery.md)):
-      the PodDisruptionBudgets of the scanner API and worker on, two worker replicas by
-      default, and the ClamAV replicas as a size setting of the `FileScanner` (default 1);
-      the ClamAV Deployment never recreated.
-- [ ] `v0.9`: a documented re-scan of the Drive items left `SUSPICIOUS` by a scanner outage
-      (error 9100 or 5000), as a Job if it stays simple ([ADR-0020](../adr/ADR-0020-scanner-availability-and-recovery.md)).
 - [x] `v0.9`: the suite release pins docs-backend `6.1.1-startx.3` once it is published: Docs
       keeps a file without a verdict instead of deleting it, and has the command
       `rescan_unknown_attachments` (lsn-docs patch 0003 by lsn-assist, lsn-startx-context
       ADR-0025).
       Done early, in suite release `2027.1.0-alpha.9` (b512d1c, 2026-12-11), on the lab with operator `v0.8.1`.
-- [ ] `v0.9`: run `rescan_unknown_attachments` every 15 to 30 minutes, as a CronJob of the Docs
-      chart (lsn-docs fork) or a Job of the operator, with the Drive re-scan next to it
-      ([ADR-0020](../adr/ADR-0020-scanner-availability-and-recovery.md)).
-- [ ] `v0.9` gate: a scanner outage test (the F7 of the `v0.8` gate, never run): stop the
-      scanner through the `Suite` values (the operator reverts a manual scale), once shorter
-      and once longer than the retries (about 2.5 min), and check that a Drive item ends ready
-      or suspicious then ready after the re-scan, and that a Docs attachment is kept
-      ("Analyzing the file") then ready after `rescan_unknown_attachments`. Not proven on a
-      cluster yet: the Docs patch has only its own tests (lsn-assist, 2026-12-11).
-- [ ] `v0.9`: the user guide (file scanning) says what a user sees after a scanner outage:
-      Docs shows "Analyzing the file" until the re-scan, and Drive items stay suspicious until
-      theirs.
 - [x] `v0.8`: decide and implement NetworkPolicies for `Suite` namespaces. Decided in
       [ADR-0019](../adr/ADR-0019-networkpolicies-of-a-suite.md) (2026-12-10), implemented in
       the `v0.8` steps above.
@@ -272,16 +221,26 @@ Items:
     from the pymta, frontend and router pods, and from the internal doors where they
     exist.
       Done: decided in ADR-0019, implemented in S4 and S5 above, released in `v0.8.0` and enforced by OVN-Kubernetes at the `v0.8` gate.
-- [ ] Run the lsn-startx-context WP-0008 scenario (single login, Drive attachment in
-      Messages, EICAR rejected) on SNO and on a compact cluster.
-- [ ] Run two `Suite`s (dev and prod) on tainted node pools of one cluster.
+
+- Moved on 2026-12-11 (user decision: a delivered WP is done, its future tasks go to the WP
+  of their release):
+  - the `v0.9` tasks (Messages mail, the scanner resilience of ADR-0020, the outage gate test)
+    → [WP-0011](WP-0011-v0-9-messages-mail-and-scanner-resilience.md);
+  - the chart engine follow-ups (`v0.12`) → [WP-0010](WP-0010-hardening-before-v1.md);
+  - Exposure (Routes on OpenShift, Ingress on kind), the WP-0008 scenario on SNO and on a
+    compact cluster, and two `Suite`s on tainted node pools → lsn-startx-context
+    [WP-0008](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0008-mvp-integration-openshift.md)
+    (MVP integration).
 
 ## Done criteria
 
-- The scenario of lsn-startx-context [WP-0008](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0008-mvp-integration-openshift.md)
-  passes when driven only by `SuitePlatform` and `Suite` resources.
-- The dev and prod `Suite`s run on their own nodes, each with its own Keycloak and
-  OpenSearch.
+- Met for `v0.7` and `v0.8`: a `Suite` deploys Docs, Drive, Messages and its file scanner
+  on the OpenShift lab and on kind, behind its NetworkPolicies (the `v0.7` and `v0.8`
+  gates).
+- Moved with their tasks to lsn-startx-context WP-0008: the scenario of
+  [WP-0008](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0008-mvp-integration-openshift.md)
+  driven only by `SuitePlatform` and `Suite` resources, and the dev and prod `Suite`s on
+  their own nodes.
 
 ## Upstream contribution
 

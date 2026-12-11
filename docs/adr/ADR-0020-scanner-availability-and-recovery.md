@@ -7,7 +7,7 @@
   change of the Docs fork, both relayed by lsn-main
 - Related: [ADR-0018](ADR-0018-filescanner-in-a-suite.md),
   [ADR-0010](ADR-0010-environments-and-workload-placement.md),
-  [WP-0005](../wp/WP-0005-wave-1-apps.md) (`v0.9`),
+  [WP-0011](../wp/WP-0011-v0-9-messages-mail-and-scanner-resilience.md) (`v0.9`),
   [WP-0010](../wp/WP-0010-hardening-before-v1.md) (the ClamAV volume),
   lsn-startx-context ADR-0022 (django-lasuite fork as a last resort) and ADR-0025 (Docs
   keeps a file without a verdict)
@@ -99,6 +99,6 @@ For `v0.9`:
 - Bad: until `v0.9`, an outage longer than about 2 minutes still deletes the Docs
   attachments uploaded meanwhile. The user guide and the compatibility notes of `v0.8.1`
   say so, with the Drive re-scan from the admin.
-- Follow-up: the Docs re-scan path, decided with the Docs patch; the `v0.9` items in [WP-0005](../wp/WP-0005-wave-1-apps.md); the ClamAV volume
+- Follow-up: the Docs re-scan path, decided with the Docs patch; the `v0.9` items in [WP-0011](../wp/WP-0011-v0-9-messages-mail-and-scanner-resilience.md); the ClamAV volume
   item of [WP-0010](../wp/WP-0010-hardening-before-v1.md) requires `ReadWriteMany` or keeps
   the emptyDir.

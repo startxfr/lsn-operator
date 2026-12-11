@@ -2,7 +2,7 @@
 
 - Status: draft
 - Owner: Christophe Larue
-- Created: 2026-12-10 · Updated: 2026-12-10
+- Created: 2026-12-10 · Updated: 2026-12-11
 - Target: `v0.11` (2027-02-19), first planned for `v0.6` and then `v0.8`, moved by
   lsn-startx-context [ADR-0023](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0023-release-cadence-from-v0-7.md)
   (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
@@ -41,9 +41,20 @@ to `v0.8`; 2026-12-10, ADR-0023, to `v0.11`; `v0.5` ships in private mode):
       from the discovery document of `integration`, `internet` or `rie`; RS256;
       `forwardParameters: claims`; first-login mappers (`usual_name`, `siret`); immutable
       client ID; the redirect and post-logout URIs to register given in the status.
-- [ ] ProConnect nonce: test the 22-character Keycloak nonce on the ProConnect
-      integration platform (minimum 32 documented); fall back to `disableNonce: true` only
-      if ProConnect accepts it.
+- [ ] Configure the ProConnect integration platform as a generic OIDC identity provider
+      (`v0.11`, moved 2026-12-10, before that `v0.8`). Check that it handles:
+  - [x] userinfo returned as a signed JWT (Keycloak side, fake upstream; to repeat with the real platform);
+  - [ ] `nonce`, and a `state` of at least 32 characters (`state` is 238 characters, **`nonce` is 22**: below the minimum, see the ProConnect section of lsn-startx-context WP-0007).
+        Merged with the earlier task of this WP: test the 22-character Keycloak nonce on the
+        ProConnect integration platform (minimum 32 documented); fall back to
+        `disableNonce: true` only if ProConnect accepts it;
+  - [x] no extra authorize parameter (`Y000400`) (the request carries only the six standard parameters; to repeat with the real platform);
+  - [ ] `acr` requested through `claims` (not sent by default; possible by forwarding the `claims` parameter of the application, see the ProConnect section of lsn-startx-context WP-0007);
+  - [x] logout via `session/end` (Keycloak sends `id_token_hint`, `state` and `post_logout_redirect_uri`; to repeat with the real platform).
+      (moved from lsn-startx-context WP-0007, 2026-12-11; the ticked checks were made there, on a fake upstream)
+- [ ] Write the DataPass procedure: one ProConnect client per tenant realm, filed on behalf of
+      the administration, with STARTX as the technical contact.
+      (moved from lsn-startx-context WP-0007, 2026-12-11)
 - [ ] e2e on kind with a stand-in OpenID Connect provider for ProConnect, and the run on
       the SNO lab against the ProConnect integration platform.
 

@@ -88,6 +88,21 @@ Moved from WP-0003 and WP-0004 on 2026-12-10:
 - [ ] Egress NetworkPolicies: not in `v0.8` (user, 2026-12-10). Decide whether and how,
       with an ADR: each customer's S3, registry and proxy, the ClamAV mirrors, and the load
       balancer address that the back-channel logout goes through.
+- [ ] `v0.12` (user decisions of 2026-12-10, then ADR-0023): chart engine follow-ups, moved from
+      [WP-0002](WP-0002-chart-engine-and-suite-releases.md) on 2026-12-09:
+  - [ ] apply `spec.chart` overrides (today reported as `Supported=False`, reason
+        `ChartOverride`, and the release chart is used);
+  - [ ] HTTP chart repositories, for a `spec.chart` override (the release schema accepts
+        `oci://` only);
+  - [ ] watches on Routes and Prometheus monitors, so that their drift is corrected at
+        once (today the 10-minute resync corrects it);
+  - [ ] merge the extra volumes of `spec.values` with the ones the operator sets (the
+        database CA, ADR-0015 amendment; in `v0.7` only if Drive or Messages need it): today, when a database has a CA, user
+        `backend.extraVolumes` and `yhub.extraVolumes` are dropped and reported as
+        `ValuesConflict` (accepted for `v0.4`, lsn-main 2026-12-09). The CA stays in the
+        ConfigMap `<app>-database-ca` even once the charts accept secret volumes in their
+        Jobs: it is public, and no secret material goes into a volume.
+      (moved from WP-0005, 2026-12-11)
 
 ## Done criteria
 
