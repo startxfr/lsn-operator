@@ -37,7 +37,7 @@ import (
 )
 
 const (
-	docsTestRelease = "2027.1.0-alpha.8"
+	docsTestRelease = "2027.1.0-alpha.9"
 	docsTestChart   = "6.1.1-startx.13"
 )
 

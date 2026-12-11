@@ -42,7 +42,7 @@ import (
 
 // appTestRelease is the version of the testdata releases of Drive and Messages, the
 // entries that the next suite release will carry.
-const appTestRelease = "2027.1.0-alpha.8"
+const appTestRelease = "2027.1.0-alpha.9"
 
 // serveApp pushes the chart of an app and its testdata release, pointed at that chart,
 // to a registry served by the test, and returns the release repository.

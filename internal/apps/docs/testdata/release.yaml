@@ -1,9 +1,9 @@
-# The Docs entry of the coming suite release 2027.1.0-alpha.8: chart 6.1.1-startx.13 and
-# backend 6.1.1-startx.2, with the file-scanner webhook (ADR-0018). Keep it in step with the
+# The Docs entry of the coming suite release 2027.1.0-alpha.9: chart 6.1.1-startx.13 and
+# backend 6.1.1-startx.3, with the file-scanner webhook (ADR-0018). Keep it in step with the
 # release. Test input only: nothing in testdata is published.
 apiVersion: release.lasuite.startx.fr/v1alpha1
 kind: SuiteRelease
-version: 2027.1.0-alpha.8
+version: 2027.1.0-alpha.9
 minOperatorVersion: 0.7.0
 apps:
   docs:
@@ -16,7 +16,7 @@ apps:
     # The STARTX backend, Docs v6.1.1, the media proxy and the jwt-keys Job images
     # (multi-architecture index digests for the upstream ones).
     images:
-      - quay.io/startx_lsn/docs-backend:6.1.1-startx.2@sha256:fc97886052bdbc1dc98b33c374595032b7dc865c479517d1c1b6c206dc1d087b
+      - quay.io/startx_lsn/docs-backend:6.1.1-startx.3@sha256:e18df0a69252aeb86686da6265a29624650303fbf22c6a4605a5656f4b51c300
       - docker.io/lasuite/impress-frontend:v6.1.1@sha256:d22ae3b1681da037639359144d73b53ac212fad63c5d1cf76cb561bc3f1726f3
       - docker.io/lasuite/impress-y-provider:v6.1.1@sha256:f4322509364a2b06b0b90d630f68aaac29f8ff8575056b039b206f9aa4eb1385
       - docker.io/lasuite/impress-yhub:v6.1.1@sha256:99f1f0fddf1af849deaf0d71c86a867d0f509842a2141199c21b52b2ef8b1522
@@ -28,7 +28,7 @@ apps:
     values:
       image:
         repository: quay.io/startx_lsn/docs-backend
-        tag: 6.1.1-startx.2@sha256:fc97886052bdbc1dc98b33c374595032b7dc865c479517d1c1b6c206dc1d087b
+        tag: 6.1.1-startx.3@sha256:e18df0a69252aeb86686da6265a29624650303fbf22c6a4605a5656f4b51c300
       backend:
         # Users sign in through OIDC; a Django superuser needs credentials that the
         # operator does not hold, and the chart renders its Job only on Kubernetes.

@@ -1,11 +1,11 @@
-# The FileScanner entry of the coming suite release 2027.1.0-alpha.8 (lsn-operator
+# The FileScanner entry of the coming suite release 2027.1.0-alpha.9 (lsn-operator
 # ADR-0018): the chart of the STARTX fork lsn-file-scanner and its images, plus what the
 # operator needs to deploy it: the components that receive a placement. The chart has
 # no Job. Keep it in step with the release. Test input only: nothing in testdata is
 # published.
 apiVersion: release.lasuite.startx.fr/v1alpha1
 kind: SuiteRelease
-version: 2027.1.0-alpha.8
+version: 2027.1.0-alpha.9
 minOperatorVersion: 0.7.0
 apps:
   filescanner:
