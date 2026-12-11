@@ -156,10 +156,14 @@ spec:
 		ns("deployment", "docs-backend")...)
 
 	BeforeAll(func() {
-		for _, n := range []string{identityNamespace, identityPlatformNamespace} {
+		for _, n := range []string{identityNamespace, identityPlatformNamespace, identityMailNamespace} {
 			_, err := kubectl("create", "namespace", n)
 			Expect(err).NotTo(HaveOccurred())
 		}
+		// Test credentials of the SMTP sink that stands for the relay: not a secret.
+		_, err := kubectl(ns("create", "secret", "generic", "e2e-relay",
+			"--from-literal=username=e2e-relay-user", "--from-literal=password=e2e-relay-password")...)
+		Expect(err).NotTo(HaveOccurred())
 	})
 
 	AfterEach(func() {
@@ -182,6 +186,12 @@ spec:
 				out, _ = kubectl(ns("logs", "deployment/"+app+"-backend", "--tail=60")...)
 				_, _ = fmt.Fprintf(GinkgoWriter, "%s backend:\n%s\n", app, out)
 			}
+			for _, d := range []string{"messages-pymta", "messages-mpa", "messages-worker-default"} {
+				out, _ = kubectl(ns("logs", "deployment/"+d, "--tail=60")...)
+				_, _ = fmt.Fprintf(GinkgoWriter, "%s:\n%s\n", d, out)
+			}
+			out, _ = kubectl("-n", identityMailNamespace, "logs", "deployment/smtp-sink", "--tail=30")
+			_, _ = fmt.Fprintf(GinkgoWriter, "SMTP sink:\n%s\n", out)
 			out, _ = kubectl(ns("logs", "deployment/apps-tls", "--tail=60")...)
 			_, _ = fmt.Fprintf(GinkgoWriter, "TLS proxy of the apps:\n%s\n", out)
 		}
@@ -192,7 +202,7 @@ spec:
 		_, _ = kubectl(ns("delete", "docs", "docs", "--ignore-not-found", "--timeout=2m")...)
 		_, _ = kubectl(ns("delete", "suite", "idp", "--ignore-not-found", "--timeout=3m")...)
 		_, _ = kubectl("delete", "suiteplatform", "e2e-identity", "--ignore-not-found", "--timeout=3m")
-		_, _ = kubectl("delete", "namespace", identityNamespace, identityPlatformNamespace,
+		_, _ = kubectl("delete", "namespace", identityNamespace, identityPlatformNamespace, identityMailNamespace,
 			"--ignore-not-found", "--timeout=5m")
 		if keycloakOperator != "" {
 			_, _ = kubectl("delete", "-f", keycloakOperator, "--ignore-not-found", "--timeout=2m")
@@ -249,6 +259,13 @@ spec:
 	})
 
 	It("creates Docs, Drive and Messages on the Secrets of the Suite, their OIDC clients included", func() {
+		// kind has no LoadBalancer: give the inbound SMTP Service of Messages the address
+		// that a LoadBalancer would, or Messages waits for it.
+		Eventually(func() error {
+			_, err := kubectl(ns("patch", "service", "messages-pymta", "--subresource=status", "--type=merge",
+				"-p", `{"status":{"loadBalancer":{"ingress":[{"hostname":"mx.e2e.test"}]}}}`)...)
+			return err
+		}).WithTimeout(20 * time.Minute).WithPolling(10 * time.Second).Should(Succeed())
 		for _, app := range [][]string{{"docs", "docs"}, {"drive", "drive"}, {"messages", "messages"},
 			{"filescanner", "filescanner"}} {
 			Eventually(condition("Available", ns(app...)...)).WithTimeout(20*time.Minute).WithPolling(10*time.Second).
@@ -281,10 +298,112 @@ spec:
 		Expect(jsonpath(fmt.Sprintf(sdkEnv, "SDK_CORS_ALLOWED_ORIGINS"), ns("deployment", "drive-backend")...)()).
 			To(Equal("https://messages.e2e.test"))
 		Expect(backendHash()).NotTo(BeEmpty())
+		// The address of the inbound SMTP, for the MX records (WP-0011).
+		Expect(jsonpath("{.status.inbound.address}", ns("messages", "messages")...)()).To(Equal("mx.e2e.test"))
+		Expect(jsonpath("{.spec.externalTrafficPolicy}", ns("service", "messages-pymta")...)()).To(Equal("Local"))
 		// The scanner keeps its PodDisruptionBudgets on plain Kubernetes (ADR-0020).
 		for _, pdb := range []string{"filescanner-app", "filescanner-worker"} {
 			Expect(jsonpath("{.spec.minAvailable}", ns("poddisruptionbudget", pdb)...)()).To(Equal("1"), pdb)
 		}
+	})
+
+	It("receives mail through pymta and rspamd, and sends mail through the relay (WP-0011)", func() {
+		mns := func(args ...string) []string { return append(args, "-n", identityMailNamespace) }
+		// The sink and the client run in the image of the Messages backend: nothing more to pull.
+		image, err := jsonpath("{.spec.template.spec.containers[0].image}", ns("deployment", "messages-backend")...)()
+		Expect(err).NotTo(HaveOccurred())
+		_, err = kubectl(mns("create", "configmap", "smtp-e2e",
+			"--from-file=smtp.py="+filepath.Join(filepath.Dir(testdata), "mail", "smtp.py"))...)
+		Expect(err).NotTo(HaveOccurred())
+		pod := func(command string) string {
+			return fmt.Sprintf(`      restartPolicy: %%s
+      securityContext: {runAsNonRoot: true, runAsUser: 1001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: smtp
+          image: %s
+          command: [%s]
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 128Mi}}
+          volumeMounts: [{name: smtp, mountPath: /mail}]
+      volumes: [{name: smtp, configMap: {name: smtp-e2e}}]
+`, image, command)
+		}
+		apply := func(name, manifest string) {
+			GinkgoHelper()
+			path := filepath.Join(GinkgoT().TempDir(), name+".yaml")
+			Expect(os.WriteFile(path, []byte(manifest), 0o600)).To(Succeed())
+			_, err := kubectl(mns("apply", "-f", path)...)
+			Expect(err).NotTo(HaveOccurred())
+		}
+		apply("smtp-sink", `apiVersion: apps/v1
+kind: Deployment
+metadata: {name: smtp-sink}
+spec:
+  selector: {matchLabels: {app: smtp-sink}}
+  template:
+    metadata: {labels: {app: smtp-sink}}
+    spec:
+`+fmt.Sprintf(pod(`python, -u, /mail/smtp.py, sink, "2525"`), "Always")+`---
+apiVersion: v1
+kind: Service
+metadata: {name: smtp-sink}
+spec:
+  selector: {app: smtp-sink}
+  ports: [{port: 2525, targetPort: 2525}]
+`)
+		_, err = kubectl(mns("rollout", "status", "deployment/smtp-sink", "--timeout=5m")...)
+		Expect(err).NotTo(HaveOccurred())
+
+		By("creating the mailbox e2e@mail.e2e.test")
+		shell := func(code string) (string, error) {
+			// The namespace goes before "--": ns() appends it, which would hand it to python.
+			return kubectl("-n", identityNamespace, "exec", "deployment/messages-backend", "--",
+				"python", "manage.py", "shell", "-c", code)
+		}
+		out, err := shell("from core import models\n" +
+			"d, _ = models.MailDomain.objects.get_or_create(name='mail.e2e.test')\n" +
+			"models.Mailbox.objects.get_or_create(local_part='e2e', domain=d)\nprint('MAILBOX OK')")
+		Expect(err).NotTo(HaveOccurred(), out)
+		Expect(out).To(ContainSubstring("MAILBOX OK"))
+
+		By("sending a message from outside to the ClusterIP of pymta, as a mail server of the Internet")
+		stamp := time.Now().UTC().Format("150405")
+		inbound, messageID := "e2e inbound "+stamp, "lsn-e2e-inbound-"+stamp
+		apply("smtp-client", `apiVersion: batch/v1
+kind: Job
+metadata: {name: smtp-client}
+spec:
+  backoffLimit: 2
+  template:
+    spec:
+`+fmt.Sprintf(pod(fmt.Sprintf(`python, -u, /mail/smtp.py, send, messages-pymta.%s.svc, "25", `+
+			`sender@outside.e2e.test, e2e@mail.e2e.test, %q, "<%s@outside.e2e.test>"`,
+			identityNamespace, inbound, messageID)), "Never"))
+		_, err = kubectl(mns("wait", "--for=condition=complete", "job/smtp-client", "--timeout=5m")...)
+		Expect(err).NotTo(HaveOccurred())
+		out, _ = kubectl(mns("logs", "job/smtp-client")...)
+		Expect(out).To(ContainSubstring("SENT refused={}"))
+
+		By("finding it in the mailbox, after the spam filter")
+		Eventually(func() (string, error) {
+			return shell(fmt.Sprintf("from core import models\n"+
+				"print('COUNT', models.Message.objects.filter(subject=%q).count())", inbound))
+		}).WithTimeout(5 * time.Minute).WithPolling(10 * time.Second).Should(ContainSubstring("COUNT 1"))
+		Eventually(func() (string, error) { return kubectl(ns("logs", "deployment/messages-mpa", "--tail=500")...) }).
+			WithTimeout(time.Minute).WithPolling(interval).Should(ContainSubstring(messageID))
+
+		By("sending a message out through the relay, with its credentials")
+		outbound := "e2e outbound " + time.Now().UTC().Format("150405")
+		out, err = kubectl("-n", identityNamespace, "exec", "deployment/messages-backend", "--",
+			// From an address without a mailbox: send_mail of Messages 0.10.0 fails on a
+			// mailbox that has no contact, as the one made above.
+			"python", "manage.py", "send_mail", "--to", "someone@outside.e2e.test", "--from", "noreply@mail.e2e.test",
+			"--subject", outbound, "--body", "Outbound mail of the lsn-operator e2e test.")
+		Expect(err).NotTo(HaveOccurred(), out)
+		Eventually(func() (string, error) { return kubectl(mns("logs", "deployment/smtp-sink")...) }).
+			WithTimeout(2 * time.Minute).WithPolling(interval).
+			Should(ContainSubstring("RECEIVED auth=e2e-relay-user from=noreply@mail.e2e.test " +
+				"to=someone@outside.e2e.test subject=" + outbound))
 	})
 
 	It("signs a test user in, and authenticates the Docs client with its Secret", func() {
@@ -576,6 +695,10 @@ spec:
 				"docs-media-proxy", 8081, "closed"},
 			{"a yhub pod of Docs to the media proxy internal port", identityNamespace, "probe-yhub",
 				"docs-media-proxy", 8081, "open"},
+			{"another namespace to the inbound SMTP, as a mail server of the Internet", identityProbeNamespace, "probe",
+				suiteHost("messages-pymta"), 25, "open"},
+			{"the Suite namespace to the Valkey of the spam filter", identityNamespace, "probe",
+				"messages-mpa-valkey", 6379, "closed"},
 		} {
 			By(fmt.Sprintf("%s:%d %s: %s", row.host, row.port, row.want, row.what))
 			Eventually(reach(row.namespace, row.pod, row.host, row.port)).WithTimeout(time.Minute).
@@ -627,6 +750,7 @@ spec:
 // The namespaces of the policy probes and of the second Suite of the identity e2e test.
 const (
 	identityProbeNamespace  = "lsn-e2e-identity-probe"
+	identityMailNamespace   = "lsn-e2e-identity-mail"
 	identitySecondNamespace = "lsn-e2e-identity-second"
 )
 

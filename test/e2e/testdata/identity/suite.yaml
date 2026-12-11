@@ -38,9 +38,18 @@ spec:
         frontend: {replicas: 1}
     messages:
       enabled: true
+      # Inbound mail (pymta and the spam filter) and the outbound relay (WP-0011). kind has
+      # no LoadBalancer: the test gives the pymta Service the address a LoadBalancer
+      # would. The relay is the SMTP sink of the test, with test credentials.
+      inbound: {}
+      relay:
+        host: smtp-sink.lsn-e2e-identity-mail.svc.cluster.local
+        port: 2525
+        secretRef: {name: e2e-relay}
       values:
         backend: {replicas: 1}
         frontend: {replicas: 1}
+        pymta: {replicas: 1}
         workers:
           pools:
             default: {replicas: 1, concurrency: 1}
