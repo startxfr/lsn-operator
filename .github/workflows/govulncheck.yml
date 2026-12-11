@@ -2,13 +2,16 @@ name: govulncheck
 
 # Fails on a known vulnerability that the operator's code can reach, in a module or in the
 # Go standard library. A vulnerability in the module graph that the code does not call is
-# listed but does not fail the check (govulncheck's default). Weekly as well, since new
-# vulnerabilities are published without any change here.
+# listed but does not fail the check (govulncheck's default). Weekly on main as well, since
+# new vulnerabilities are published without any change here: a scheduled failure opens
+# nothing by itself, the next session reads it. The Release workflow runs the same check
+# before it publishes.
 on:
   push:
   pull_request:
   schedule:
     - cron: "17 5 * * 1"
+  workflow_dispatch:
 
 permissions:
   contents: read

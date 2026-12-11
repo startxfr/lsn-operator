@@ -114,6 +114,17 @@ fmt: ## Run go fmt against code.
 vet: ## Run go vet against code.
 	go vet ./...
 
+# The tool builds of the local targets add lines to go.sum: run this after them, right
+# before staging a change of go.mod or go.sum. It leaves the tidied files in place.
+.PHONY: tidy-check
+tidy-check: ## Fail when go mod tidy changes go.mod or go.sum.
+	go mod tidy
+	git diff --exit-code go.mod go.sum
+
+# The local checks before a commit, in the order of CI: tidy-check last, after the builds.
+.PHONY: check
+check: test lint check-api-text tidy-check ## Run the unit tests, the linter, the API text check and the tidy check.
+
 .PHONY: test
 test: manifests generate fmt vet setup-envtest ## Run tests.
 	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test $$(go list ./... | grep -v /e2e) -coverprofile cover.out

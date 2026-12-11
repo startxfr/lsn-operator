@@ -97,6 +97,7 @@ Requirements: Go (version in `go.mod`), `kubectl`, and for the e2e tests `kind` 
 make build          # generate code and CRDs, then build bin/manager
 make test           # unit tests and API validation tests (envtest)
 make lint           # golangci-lint
+make check          # before a commit: test, lint, check-api-text, then tidy-check (go.mod and go.sum tidy)
 make crd-docs       # regenerate docs/reference/api.md after an API change
 make test-e2e       # build, load and deploy the operator on kind, then test it
 make install        # install the CRDs in the current kubectl context

@@ -15,10 +15,29 @@ concurrency:
 # Release of a signed v* tag (WP-0006): gitleaks on the tagged tree, then the operator,
 # bundle and catalog images on quay.io/${QUAY_NAMESPACE} (linux/amd64), signed with cosign
 # keyless and attested with an SPDX SBOM, then the GitHub Release. A tag with a pre-release
-# part (v0.2.0-rc.1) gives a GitHub pre-release.
+# part (v0.2.0-rc.1) gives a GitHub pre-release. Nothing is published when the tagged code
+# reaches a known vulnerability: a new advisory may have appeared since the branch run.
 jobs:
+  govulncheck:
+    name: Reachable vulnerabilities
+    runs-on: ubuntu-latest
+    env:
+      GOVULNCHECK_VERSION: v1.10.0
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Run govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION} ./...
+
   release:
     name: Publish ${{ github.ref_name }}
+    needs: govulncheck
     runs-on: ubuntu-latest
     permissions:
       contents: write # GitHub Release
