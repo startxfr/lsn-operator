@@ -2,9 +2,9 @@
 
 This guide takes you from an empty cluster to a running Docs, with the operator
 providing PostgreSQL, Valkey and, if you want, Keycloak. It follows what works in operator
-`v0.8`.
+`v0.9`.
 
-> Status, `v0.8`: the `SuitePlatform` runs a managed Keycloak or connects to yours. A
+> Status, `v0.9`: the `SuitePlatform` runs a managed Keycloak or connects to yours. A
 > `Suite` provides PostgreSQL and Valkey, checks your S3 buckets, gets its realm and the
 > client of each app when the operator manages the realms, writes the
 > [connection Secrets](connections.md), and creates the resource of each enabled app:
@@ -61,7 +61,7 @@ metadata:
   namespace: openshift-marketplace   # olm on Kubernetes
 spec:
   sourceType: grpc
-  image: quay.io/startx_lsn/lsn-operator-catalog:v0.8.1
+  image: quay.io/startx_lsn/lsn-operator-catalog:v0.9.0-rc.1
   displayName: La Suite numérique (STARTX)
 ---
 apiVersion: operators.coreos.com/v1
@@ -93,7 +93,7 @@ with cosign: see [Releases](../../README.md#releases) in the README.
 
 ```sh
 kubectl apply --server-side -f \
-  https://github.com/startxfr/lsn-operator/releases/download/v0.8.1/install.yaml
+  https://github.com/startxfr/lsn-operator/releases/download/v0.9.0-rc.1/install.yaml
 ```
 
 Check that the CRDs and the operator are there:
@@ -219,7 +219,7 @@ metadata:
   namespace: acme
 spec:
   platformRef: {name: dev}
-  version: "2027.1.0-alpha.9"
+  version: "2027.1.0-alpha.11"
   domain: example.com
   identity:
     mode: private

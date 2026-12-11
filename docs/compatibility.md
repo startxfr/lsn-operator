@@ -6,6 +6,7 @@ listed here; each suite release pins the charts of its apps by digest
 
 | Operator | Suite release | Charts | Kubernetes tested | OpenShift tested |
 |---|---|---|---|---|
+| `v0.9.0-rc.1` | `2027.1.0-alpha.11` | `charts/docs` `6.1.1-startx.13` (backend `6.1.1-startx.3`), `charts/drive` `1.2.0-startx.7` (backend `1.2.0-startx.4`), `charts/messages` `0.1.0-startx.11`, `charts/file-scanner` `0.6.0-startx.4` | 1.33 (kind with kindnet, CI e2e: inbound mail through pymta and rspamd to a mailbox, outbound through a relay with credentials, the policies of the inbound Service and of the Valkey of the spam filter, the scanner budgets, the Docs and Drive re-scan CronJobs and a dry-run Job of each) | 4.22 (4.22.24, single-node lab, to confirm at the `v0.9` gate: the OLM upgrade from `v0.8.1` with the new RBAC rule, no scanner budget on a single node, the re-scan CronJobs, the inbound mail through an NLB and the outbound mail through SES) |
 | `v0.8.1` | `2027.1.0-alpha.9` | as `2027.1.0-alpha.8`, with the Docs backend `6.1.1-startx.3` (a file without a verdict kept, `rescan_unknown_attachments`) | 1.33 (kind with kindnet, CI e2e as `v0.8.1` on `2027.1.0-alpha.9`) | 4.22 (4.22.24, single-node lab, 2026-12-11: `allinone` and `demo` moved in place from `2027.1.0-alpha.8` through their committed manifests; only Docs rolled (backend, Celery worker, migration Job) to `6.1.1-startx.3`, Keycloak not restarted; `rescan_unknown_attachments --dry-run` present, nothing pending) |
 | `v0.8.1` | `2027.1.0-alpha.8` | as `v0.8.0` | 1.33 (kind with kindnet, CI e2e as `v0.8.0`, plus: the `Suite` sets `SDK_ENABLED` and `SDK_CORS_ALLOWED_ORIGINS` on Drive; govulncheck with no reachable vulnerability) | 4.22 (4.22.24, single-node lab: OLM upgrade from `v0.8.0` (InstallPlan `install-q5gvs`) with no Keycloak restart; Drive rolled once in the `demo` `Suite` and got `SDK_ENABLED` and `SDK_CORS_ALLOWED_ORIGINS` from the operator; on `allinone` the manual workaround was removed and Drive kept both values with no roll. A patch has no gate (ADR-0023)) |
 | `v0.8.0` | `2027.1.0-alpha.8` | `charts/docs` `6.1.1-startx.13`, `charts/drive` `1.2.0-startx.7`, `charts/messages` `0.1.0-startx.11`, `charts/file-scanner` `0.6.0-startx.4` (the `Suite` creates Docs, Drive, Messages and the file scanner) | 1.33 (kind with kindnet, CI e2e as `v0.8.0-rc.1`) | 4.22 (4.22.24, single-node lab, OVN-Kubernetes; the `v0.8` gate passed with `v0.8.0-rc.1`: OLM upgrade from `v0.7.0` (InstallPlan `install-nlrjg`) with no Keycloak restart and no app roll; the NetworkPolicies enforced by OVN-Kubernetes, checked by a probe matrix with its closed rows, the router to the apps and Keycloak, and the back-channel logout path through the router; `allinone` and `demo` moved in place to `2027.1.0-alpha.8` with their file scanner, ClamAV under the random user of `restricted-v2` with the signatures seeded from the image; a clean file ready and EICAR refused on Drive and Docs, the global logout, checked in a browser by the user. F7 (scanner down), F10 (keys rotation) and 3.6 (policies off and on) were not run; 3.4 with the workaround is not checked in a browser; the user accepted these gaps for `v0.8.0`. Messages attaching from Drive needs the workaround of the `v0.8.0` notes until `v0.8.1`) |
@@ -41,6 +42,15 @@ listed here; each suite release pins the charts of its apps by digest
   (reachable vulnerabilities fixed), and a `Suite` reports a provider removed or still
   being installed at once.
 
+- `v0.9.0-rc.1`: the file scanner survives a stopped pod (two workers, budgets except on a single-node
+  OpenShift, ClamAV that rolls), the re-scan CronJobs `<app>-malware-rescan` for the suite
+  releases that declare `malware-rescan` (`2027.1.0-alpha.10` Docs, `2027.1.0-alpha.11` Docs and Drive),
+  and the mail of Messages, off until `inbound` or `relay` is set: a LoadBalancer Service with
+  `status.inbound.address`, a relay that checks its TLS certificate when it has credentials. New read-only
+  RBAC on `Infrastructure/cluster`. `2027.1.0-alpha.11` rolls Drive once (backend `1.2.0-startx.4`);
+  an older operator ignores the capability and runs no CronJob. Known limitations: a relay that drops a
+  message after accepting it loses it silently; the LoadBalancer class and a fixed IP are not applied; on
+  a real outage the re-scans are proven only at the gate. Details: the [CHANGELOG](../CHANGELOG.md).
 - `v0.8.1`: a patch of `v0.8.0`. `golang.org/x/net` v0.64.0 (GO-2026-7051, GO-2026-7052), and the
   `Suite` sets the Drive values that the picker of Messages needs, which fixes the known issue of `v0.8.0`.
   Known issue, until `v0.9`: a scanner outage longer than about 2 minutes leaves the Drive items uploaded

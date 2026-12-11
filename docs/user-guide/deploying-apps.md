@@ -5,7 +5,7 @@ chart of a suite release, on the [connection Secrets](connections.md) that it na
 This guide describes the resource, what the operator does with it, and how to change it.
 [Getting started](getting-started.md) shows the first deployment.
 
-> Status, `v0.8`: the operator deploys **`Docs`** (since `v0.3`), **`Drive`** and
+> Status, `v0.9`: the operator deploys **`Docs`** (since `v0.3`), **`Drive`** and
 > **`Messages`**, and a `Suite` creates the resources of its enabled apps
 > ([below](#created-by-a-suite)). `FileScanner` is in `v0.8` ([file scanning](file-scanning.md)), and the inbound mail of
 > Messages in `v0.9` ([Messages mail](#messages-mail)).
@@ -63,7 +63,7 @@ metadata:
   name: docs
   namespace: acme
 spec:
-  version: "2027.1.0-alpha.9"
+  version: "2027.1.0-alpha.11"
   hostname: docs.example.com
   connections:
     database: {name: acme-docs-database}
@@ -76,7 +76,7 @@ spec:
 
 | Field | Meaning |
 |---|---|
-| `version` | The suite release, such as `2027.1.0-alpha.9`. Required. It pins the chart and the images. |
+| `version` | The suite release, such as `2027.1.0-alpha.11`. Required. It pins the chart and the images. |
 | `hostname` | The public host name. Required on its own resource; a `Suite` sets `<app>.<domain>` unless `Suite.spec.apps.<app>.hostname` gives one. |
 | `connections` | The Secrets of the app. `database`, `cache`, `objectStorage` and `oidc` are needed for Docs; a missing one gives `ConnectionMissing`. `collaborationDatabase` and `durableCache` are optional, with the defaults of [connection Secrets](connections.md#keys). |
 | `openshift` | `true` renders Routes, `false` Ingresses. Left out, it follows the platform that the operator detects. |

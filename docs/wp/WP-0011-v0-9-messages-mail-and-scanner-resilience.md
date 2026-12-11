@@ -92,6 +92,18 @@ losing or blocking files for good.
       cluster yet: the Docs patch has only its own tests (lsn-assist, 2026-12-11).
       (moved from WP-0005, 2026-12-11)
 
+## Decisions
+
+- Outbound relay of the lab: Amazon SES, confirmed by the user 2026-12-11. The operator stays
+  generic (host, port, a Secret with `username` and `password`). The user's endpoint is an SES
+  Mail Manager ingress point (AUTH, 587), whose rule sends through SES with the failure policy
+  `DROP`: a failed send is silent, so the gate checks SES itself, not only the SMTP answer. A
+  relay with credentials gets `smtp.tlsSecurityLevel: secure` by default.
+- Inbound on the lab: a Network Load Balancer with an Elastic IP (tag `lsn-mail-aio-mx`), the MX
+  record pointing to a host with an A record; the user owns the DNS and the SES account.
+- Releases: `2027.1.0-alpha.10` (Docs capability), then `2027.1.0-alpha.11` (Docs and Drive,
+  `drive-backend:1.2.0-startx.4`), the user's choice of 2026-12-11.
+
 ## Done criteria
 
 - On the SNO lab, a message sent from outside on port 25 reaches a mailbox of a `Suite`,

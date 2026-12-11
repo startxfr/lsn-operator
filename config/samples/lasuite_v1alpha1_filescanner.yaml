@@ -7,7 +7,7 @@ metadata:
   name: filescanner
 spec:
   # The first suite release with the file scanner (ADR-0018).
-  version: "2027.1.0-alpha.9"
+  version: "2027.1.0-alpha.11"
   openshift: false
   # No hostname: Docs and Drive reach the scanner by its Service, filescanner.
   connections:

@@ -1,6 +1,6 @@
 # User guide
 
-For the person who installs and runs the operator. The pages describe operator `v0.8`;
+For the person who installs and runs the operator. The pages describe operator `v0.9`;
 each one says what comes in a later release.
 
 | Page | Read it to |
