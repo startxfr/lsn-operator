@@ -181,6 +181,25 @@ To accept bigger or slower files, raise the limits and the timeouts together in 
 must stay under `CLAMAV_TIMEOUT` (300 s), and the download time plus `CLAMAV_TIMEOUT` under `WORKER_SCAN_TIME_LIMIT`
 (600 s). Never turn `AlertExceedsMax` off: files over a limit would be reported clean.
 
+## After a scanner outage
+
+The apps send a file to the scanner and wait for its verdict. When the scanner cannot be reached, they retry the
+submission for about 2.5 minutes, and the scanner retries a scan it has accepted for about 1 minute. A restart of one
+scanner pod (30 to 40 s) or a roll fits in these retries, and from `v0.9` two workers and the PodDisruptionBudgets keep
+one pod up during a drain of a multi-node cluster ([Size and placement](#size-and-placement)). A longer outage, such
+as a drain or reboot of a single-node cluster or a crash loop, leaves the files uploaded meanwhile **without a
+verdict**. What the users see then:
+
+| App | What the user sees | Until |
+|---|---|---|
+| Docs, suite release `2027.1.0-alpha.9` or later | the attachment stays in its document, shown as **"Analyzing the file"**; it cannot be opened or downloaded | the re-scan gives a verdict: the file opens when it is clean |
+| Docs, earlier releases | the attachment **disappears** from its document, and its file is deleted | never: upload it again |
+| Drive | the item is marked **suspicious**: only the user who uploaded it still sees it, and it is hidden from everyone else in the folder | the re-scan gives a verdict: the item turns ready when it is clean, and visible again to all who have access |
+
+Nothing is lost, and a file without a verdict is not given to the other users. A file that the scanner
+found infected, or could not fully scan (too large, too deep an archive), keeps its state: the re-scans never pick
+it.
+
 ## Re-scan after an outage
 
 From `v0.9`, when the suite release declares the capability `malware-rescan` for an app
@@ -192,6 +211,11 @@ left without a verdict are analysed again, and turn ready when clean:
 | App | Command | Files |
 |---|---|---|
 | Docs | `python manage.py rescan_unknown_attachments` | the attachments shown as "Analyzing the file" |
+| Drive | `python manage.py rescan_suspicious_items` | the items left suspicious with the error 9100 (scanner unreachable) or 5000 (scan failed), from the suite release that declares the capability for Drive |
+
+A clean file is ready again at most about 20 minutes after the scanner is back, plus the time of the scan. Without
+the capability in the suite release, or with an operator older than `v0.9`, there is no schedule: run the command by
+hand, or for Drive use the action *trigger file analysis* of its admin on the items.
 
 The pod runs the backend image with its settings and Secrets, never its volumes, and one run at a time
 (`concurrencyPolicy: Forbid`); a run that has not ended after 15 minutes is stopped. The last successful run
@@ -274,7 +298,7 @@ Without either connection, or with no `issuerKeys`, the resource reports `Degrad
 | `Degraded`, reason `ConnectionMissing` | A `FileScanner` made by hand lacks `durableCache` or `apps`, or one of the Secret keys. On a `Suite`, the `Suite` writes them: look at its conditions and at its durable Valkey ([infrastructure](infrastructure.md)). |
 | The scanner pods do not start, `Pending` | Not enough memory or no `amd64` node for `clamav`. `kubectl -n <namespace> describe pod`. |
 | The `clamav` pod crashes, or cannot write | On OpenShift, clamd runs under the random user of `restricted-v2`: the chart of the STARTX fork drops the fixed user IDs; proven at the `v0.8` gate. |
-| Drive items stay suspicious, or Docs attachments stay "Analyzing the file", after the scanner was down | Until `v0.9`, a scanner outage longer than about 2 minutes (a node drain or reboot, a crash loop) is not waited out: the apps retry the submission for about 2.5 minutes, and the scanner retries an accepted scan for about 1 minute, then report the file as *unknown*. Drive marks the items uploaded meanwhile **suspicious**: re-scan them from the Drive admin (the action *trigger file analysis* on the items), and they turn ready when clean. From suite release `2027.1.0-alpha.9`, Docs **keeps** the attachments uploaded meanwhile and shows "Analyzing the file": re-scan them with `kubectl -n <namespace> exec deploy/docs-backend -- python manage.py rescan_unknown_attachments` (add `--dry-run` to list them first), and they turn ready when clean. With an earlier suite release, Docs removes them from their document and deletes the files: they must be uploaded again. A restart of one scanner pod (about 30 to 40 s) is within the retries. `v0.9` runs both re-scans on a schedule ([ADR-0020](../adr/ADR-0020-scanner-availability-and-recovery.md)). |
+| Drive items stay suspicious, or Docs attachments stay "Analyzing the file", after the scanner was down | The outage was longer than the retries ([After a scanner outage](#after-a-scanner-outage)). With the CronJob `<app>-malware-rescan`, wait up to 20 minutes after the scanner is back, then check its last Job: `kubectl -n <namespace> get jobs -l app.kubernetes.io/component=malware-rescan` and its logs. Without it, re-scan by hand ([Re-scan after an outage](#re-scan-after-an-outage)). With a Docs release before `2027.1.0-alpha.9`, the attachments were deleted: upload them again. |
 | An upload stays pending | The scanner is down or cannot download the file. Look at the `worker` pod log, and at the S3 host in `ALLOWED_URL_HOSTS` of the scanner. The analysis CronJobs of Drive resubmit the pending analyses. |
 | Every upload is refused or stays unknown | The scanner and the app may not agree on a key (a key changed by hand, or a Secret copied from another `Suite`). The pods log the refused signature; to start again from new keys, delete the keys Secret ([Keys](#keys)). |
 | The verdict never reaches the app | The webhook of the app must be reachable from the scanner on `<app>-backend`; check that no NetworkPolicy of yours blocks the namespace ([network policies](network-policies.md)). The scanner has no public port and sits in the namespace of the `Suite`. |
