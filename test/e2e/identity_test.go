@@ -406,6 +406,42 @@ spec:
 				"to=someone@outside.e2e.test subject=" + outbound))
 	})
 
+	It("runs the Docs re-scan from a CronJob made from the backend (ADR-0020)", func() {
+		// The release declares malware-rescan on Docs and Docs uses the scanner: the CronJob
+		// runs the command of the fork in the image of the backend.
+		cronjob := ns("cronjob", "docs-malware-rescan")
+		Eventually(jsonpath("{.spec.schedule}", cronjob...)).WithTimeout(2 * time.Minute).WithPolling(interval).
+			Should(Equal("*/20 * * * *"))
+		backendImage, err := jsonpath("{.spec.template.spec.containers[0].image}", ns("deployment", "docs-backend")...)()
+		Expect(err).NotTo(HaveOccurred())
+		pod := "{.spec.jobTemplate.spec.template.spec.containers[0]"
+		Expect(jsonpath(pod+".image}", cronjob...)()).To(Equal(backendImage))
+		Expect(jsonpath(pod+".command}", cronjob...)()).
+			To(Equal(`["python","manage.py","rescan_unknown_attachments"]`))
+
+		By("running a Job made from the CronJob with --dry-run")
+		out, err := kubectl(ns("create", "job", "docs-rescan-dry-run", "--from=cronjob/docs-malware-rescan",
+			"--dry-run=client", "-o", "json")...)
+		Expect(err).NotTo(HaveOccurred())
+		var job map[string]any
+		Expect(json.Unmarshal([]byte(out), &job)).To(Succeed())
+		spec := job["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)
+		container := spec["containers"].([]any)[0].(map[string]any)
+		container["command"] = append(container["command"].([]any), "--dry-run")
+		manifest, err := json.Marshal(job)
+		Expect(err).NotTo(HaveOccurred())
+		path := filepath.Join(GinkgoT().TempDir(), "rescan-dry-run.json")
+		Expect(os.WriteFile(path, manifest, 0o600)).To(Succeed())
+		_, err = kubectl(ns("apply", "-f", path)...)
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() { _, _ = kubectl(ns("delete", "job", "docs-rescan-dry-run", "--ignore-not-found")...) })
+		_, err = kubectl(ns("wait", "--for=condition=complete", "job/docs-rescan-dry-run", "--timeout=5m")...)
+		Expect(err).NotTo(HaveOccurred())
+		logs, err := kubectl(ns("logs", "job/docs-rescan-dry-run")...)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(logs).To(ContainSubstring("to analyse again"))
+	})
+
 	It("signs a test user in, and authenticates the Docs client with its Secret", func() {
 		_, err := kubectl(pns("create", "configmap", "identity-checks",
 			"--from-file=checks.sh="+filepath.Join(testdata, "checks.sh"))...)
@@ -734,7 +770,7 @@ kind: Suite
 metadata: {name: second}
 spec:
   platformRef: {name: e2e-identity}
-  version: "2027.1.0-alpha.9"
+  version: "2027.1.0-alpha.10"
   domain: second.e2e.test
   deletionPolicy: Delete
 `), 0o600)).To(Succeed())

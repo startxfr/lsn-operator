@@ -6,7 +6,7 @@ metadata:
   name: providers
 spec:
   platformRef: {name: e2e-providers}
-  version: "2027.1.0-alpha.9"
+  version: "2027.1.0-alpha.10"
   domain: e2e.test
   components:
     - kind: objectStorage
