@@ -2,7 +2,7 @@
 
 - Status: draft
 - Owner: Christophe Larue
-- Created: 2026-12-09 · Updated: 2026-12-10
+- Created: 2026-12-09 · Updated: 2026-12-11
 - Target: `v0.10` (2027-02-05): upgrade gate (enforcement of `upgradeFrom` and `minOperatorVersion`), CloudNativePG and Keycloak backups with the Barman Cloud plugin, pre-upgrade backup, ordered upgrade; first planned for `v0.8`, moved by lsn-startx-context [ADR-0023](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0023-release-cadence-from-v0-7.md) (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
 - Related: [ADR-0006](../adr/ADR-0006-charts-suite-releases-render-and-apply.md) (Upgrade),
   [WP-0002](WP-0002-chart-engine-and-suite-releases.md) (chart engine, done in `v0.3.0`;
@@ -29,6 +29,11 @@ backup of its databases, one app at a time; a downgrade is refused.
       `minOperatorVersion`; refuse a downgrade. Report the refusal in the conditions and
       keep the running version (fields already in the release schema since `v0.3`,
       validated but not enforced).
+      - [ ] Read `minOperatorVersion` leniently before the strict decode of a release, so
+            that a release with a field from a later operator gives "needs operator X"
+            instead of "unknown field". The operator binary must know its own version
+            (build flag). Asked by lsn-main on 2026-12-11; the `malware-rescan` capability of
+            `v0.9` did not need it (lsn-operator).
 - [ ] On-demand CNPG `Backup` of the `Suite` databases before an upgrade; wait for it,
       and stop the upgrade when it fails.
 - [ ] The CloudNativePG backups use the Barman Cloud plugin, never the in-tree
