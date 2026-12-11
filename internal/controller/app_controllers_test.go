@@ -37,6 +37,7 @@ import (
 	"github.com/startxfr/lsn-operator/internal/apps/drive"
 	"github.com/startxfr/lsn-operator/internal/apps/filescanner"
 	"github.com/startxfr/lsn-operator/internal/apps/messages"
+	"github.com/startxfr/lsn-operator/internal/apps/rescan"
 	"github.com/startxfr/lsn-operator/internal/chart"
 	"github.com/startxfr/lsn-operator/internal/ocitest"
 	"github.com/startxfr/lsn-operator/internal/platform"
@@ -50,6 +51,12 @@ const appTestRelease = "2027.1.0-alpha.9"
 // serveApp pushes the chart of an app and its testdata release, pointed at that chart,
 // to a registry served by the test, and returns the release repository.
 func serveApp(app, chartFile string) string {
+	GinkgoHelper()
+	return serveAppWith(app, chartFile, nil)
+}
+
+// serveAppWith is serveApp with a change of the release manifest, such as a capability.
+func serveAppWith(app, chartFile string, edit func(manifest string) string) string {
 	GinkgoHelper()
 	reg := ocitest.NewRegistry(GinkgoT())
 	testdata := filepath.Join("..", "apps", app, "testdata")
@@ -67,6 +74,9 @@ func serveApp(app, chartFile string) string {
 		registry.ChartLayerMediaType, archive)
 	manifest := strings.Replace(string(data), entry.Chart.Repository, "oci://"+reg.Host()+"/charts/"+name, 1)
 	manifest = strings.Replace(manifest, entry.Chart.Digest, chartDesc.Digest.String(), 1)
+	if edit != nil {
+		manifest = edit(manifest)
+	}
 	reg.Push(GinkgoT(), appTestRelease, release.ArtifactType, "", nil, release.LayerMediaType, []byte(manifest))
 	return "oci://" + reg.Host() + "/releases/suite"
 }
@@ -157,7 +167,10 @@ var _ = Describe("Drive and Messages controllers", func() {
 	}
 
 	It("deploys Drive until it is Available", func() {
-		repo := serveApp(release.AppDrive, "drive-1.2.0-startx.7.tgz")
+		// The release declares the re-scan of Drive (ADR-0020).
+		repo := serveAppWith(release.AppDrive, "drive-1.2.0-startx.7.tgz", func(m string) string {
+			return strings.Replace(m, "\n  drive:\n", "\n  drive:\n    capabilities: ["+rescan.Capability+"]\n", 1)
+		})
 		r := &DriveReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Discovery: discoveryClient(),
 			Detector: platform.Static(lasuitev1alpha1.PlatformKubernetes),
 			Fetch:    release.Fetch, Charts: &chart.Puller{CacheDir: GinkgoT().TempDir()}}
@@ -200,6 +213,9 @@ var _ = Describe("Drive and Messages controllers", func() {
 		Expect(e).To(HaveKeyWithValue("PGSSLROOTCERT", "/etc/lasuite/postgresql/ca.crt"))
 		Expect(e).To(HaveKeyWithValue("SESSION_ENGINE", drive.SessionEngine))
 		Expect(e).NotTo(HaveKey("MALWARE_DETECTION_BACKEND"))
+		rescanKey := client.ObjectKey{Namespace: testNamespace, Name: rescan.Name("drive")}
+		err := k8sClient.Get(ctx, rescanKey, &batchv1.CronJob{})
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "a re-scan CronJob without the file scanner: %v", err)
 
 		By("keeping the Dummy backend while the apps Secret has no scanner URL")
 		secret("ctl-drive-apps", map[string]string{"other": "x"})
@@ -214,7 +230,7 @@ var _ = Describe("Drive and Messages controllers", func() {
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "ctl-drive-apps"}, apps)).To(Succeed())
 		apps.StringData = map[string]string{c.KeyFileScannerURL: "http://filescanner." + testNamespace + ".svc"}
 		Expect(k8sClient.Update(ctx, apps)).To(Succeed())
-		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(d)})
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(d)})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(d), d)).To(Succeed())
 		degraded := meta.FindStatusCondition(d.Status.Conditions, lasuitev1alpha1.ConditionDegraded)
@@ -233,6 +249,18 @@ var _ = Describe("Drive and Messages controllers", func() {
 		Expect(e).To(HaveKeyWithValue("MALWARE_DETECTION_FILESCANNER_PRIVATE_KEY", "ctl-drive-apps"))
 		Expect(e).To(HaveKeyWithValue("DJANGO_ALLOWED_HOSTS", "drive.example.com,"+
 			strings.Join(c.BackendHosts("drive", testNamespace), ",")))
+
+		By("running the re-scan of the suspicious items from a CronJob made from the backend")
+		cj := &batchv1.CronJob{}
+		Expect(k8sClient.Get(ctx, rescanKey, cj)).To(Succeed())
+		Expect(cj.Spec.ConcurrencyPolicy).To(Equal(batchv1.ForbidConcurrent))
+		container := cj.Spec.JobTemplate.Spec.Template.Spec.Containers[0]
+		Expect(container.Command).To(Equal([]string{"python", "manage.py", "rescan_suspicious_items"}))
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "drive-backend"}, dep)).To(Succeed())
+		Expect(container.Image).To(Equal(dep.Spec.Template.Spec.Containers[0].Image))
+		for _, v := range cj.Spec.JobTemplate.Spec.Template.Spec.Volumes {
+			Expect(v.PersistentVolumeClaim).To(BeNil(), v.Name)
+		}
 	})
 
 	It("deploys Messages until it is Available, with search and without inbound mail", func() {

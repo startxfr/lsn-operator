@@ -30,6 +30,9 @@ var Commands = map[string][]string{
 	// lsn-docs fa199f182, docs-backend 6.1.1-startx.3: the attachments kept in their
 	// processing status when the scan gave no verdict.
 	release.AppDocs: {"python", "manage.py", "rescan_unknown_attachments"},
+	// lsn-drive 44415a02, drive-backend 1.2.0-startx.4: the items left suspicious with the
+	// error 9100 or 5000.
+	release.AppDrive: {"python", "manage.py", "rescan_suspicious_items"},
 }
 
 // Settings of the CronJob (lsn-main, 2026-12-11).
