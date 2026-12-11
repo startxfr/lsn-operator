@@ -220,3 +220,18 @@ The charts follow one contract of values for OpenShift, the OIDC providers,
   brings the platform LoadBalancer. When the `Suite` also runs Drive, Messages gets its
   URL for attachments ([connections](connections.md#keys)). Messages creates a user at the
   first sign-in but no mailbox: create the mailbox in its admin.
+- **Messages attaches Drive files as public links.** When a user picks a Drive file in
+  Messages, Drive sets the link of that file to **public, without any warning**: anyone who
+  has the link can open the file without an account. The message carries that link, so
+  every recipient, and anyone the message is forwarded to, can open it. This is the
+  behaviour of the upstream apps, and the operator does not change it.
+  - The link role does not change: read only by default, but a file whose link was set to
+    *editor* becomes editable by anyone with the link.
+  - A link password set on the file still applies.
+  - The owner can set the link back to restricted in the share dialog of Drive. The link in
+    the messages already sent then stops working for every recipient; copies already
+    downloaded stay with them.
+  - Before you attach a sensitive file, set a link expiry or a link password on it in Drive.
+- **Mail that cannot leave.** A message that cannot be delivered (no relay and no DKIM key
+  before `v0.9`, or a remote server that does not answer) is retried for about 6 days, then
+  marked as failed. Nothing needs to be done; the user can also delete it.

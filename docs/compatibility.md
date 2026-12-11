@@ -45,6 +45,8 @@ listed here; each suite release pins the charts of its apps by digest
   Known issue, until `v0.9`: a scanner outage longer than about 2 minutes leaves the Drive items uploaded
   meanwhile suspicious (re-scan them from the Drive admin) and deletes the Docs attachments uploaded meanwhile
   ([file scanning](user-guide/file-scanning.md#when-something-stops-working)).
+  Messages attaches Drive files as public links (upstream behaviour, documented in the
+  [app notes](user-guide/deploying-apps.md#app-notes)).
 - `v0.8.0`: as `v0.8.0-rc.1`, proven on the OpenShift lab. Known issue, fixed in `v0.8.1`: Messages cannot attach a file
   from Drive (the Drive picker answers 404) until `v0.8.1`; the workaround is `SDK_ENABLED` and
   `SDK_CORS_ALLOWED_ORIGINS` (the URL of Messages) in `spec.apps.drive.values.backend.envVars` of the
