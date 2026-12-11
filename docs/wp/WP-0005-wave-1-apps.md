@@ -243,6 +243,12 @@ Items:
 - [ ] `v0.9`: run `rescan_unknown_attachments` every 15 to 30 minutes, as a CronJob of the Docs
       chart (lsn-docs fork) or a Job of the operator, with the Drive re-scan next to it
       ([ADR-0020](../adr/ADR-0020-scanner-availability-and-recovery.md)).
+- [ ] `v0.9` gate: a scanner outage test (the F7 of the `v0.8` gate, never run): stop the
+      scanner through the `Suite` values (the operator reverts a manual scale), once shorter
+      and once longer than the retries (about 2.5 min), and check that a Drive item ends ready
+      or suspicious then ready after the re-scan, and that a Docs attachment is kept
+      ("Analyzing the file") then ready after `rescan_unknown_attachments`. Not proven on a
+      cluster yet: the Docs patch has only its own tests (lsn-assist, 2026-12-11).
 - [ ] `v0.9`: the user guide (file scanning) says what a user sees after a scanner outage:
       Docs shows "Analyzing the file" until the re-scan, and Drive items stay suspicious until
       theirs.
