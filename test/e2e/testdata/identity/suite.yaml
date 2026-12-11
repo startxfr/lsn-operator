@@ -6,7 +6,7 @@ metadata:
   name: idp
 spec:
   platformRef: {name: e2e-identity}
-  version: "2027.1.0-alpha.10"
+  version: "2027.1.0-alpha.11"
   domain: e2e.test
   components:
     - kind: objectStorage
