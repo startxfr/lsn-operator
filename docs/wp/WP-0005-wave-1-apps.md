@@ -134,36 +134,42 @@ same day; [ADR-0018](../adr/ADR-0018-filescanner-in-a-suite.md) and
 lsn-startx-context `docs/analysis/v0.8-filescanner-and-networkpolicies.md`). Each step a
 reviewed series of commits with CI green, sent to lsn-main before the next:
 
-- [ ] v0.8 S0: ADR-0018 (FileScanner in a `Suite`), ADR-0019 (NetworkPolicies of a
+- [x] v0.8 S0: ADR-0018 (FileScanner in a `Suite`), ADR-0019 (NetworkPolicies of a
       `Suite`), this breakdown, and an e2e container that checks that the kind CNI
       enforces NetworkPolicy (kind cannot run on the workstation: rootless podman without
       `Delegate=yes`, so the check runs in CI).
-- [ ] v0.8 S1 (lsn-assist, in the forks; reviewed by lsn-operator and lsn-main): the
+      Done: 2f8f51d (ADR-0018, ADR-0019, the plan), f2ddbab and 8d1266c (the CNI check); in `v0.8.0`.
+- [x] v0.8 S1 (lsn-assist, in the forks; reviewed by lsn-operator and lsn-main): the
       django-lasuite webhook route in `lsn-drive`, close to upstream #818, and in
       `lsn-docs`, with tests; new STARTX images; the Drive and Docs charts build
       `MALWARE_DETECTION_PARAMETERS` from a Secret with `$(VAR)` expansion; the fork
       `lsn-file-scanner` (created by the user) with the OpenShift fixes in its chart, its
       chart on Quay; clamd under a random user checked on the SNO. In parallel with S2 to
       S4.
-- [ ] v0.8 S2: `internal/apps/filescanner` (values the operator owns, defaults, the
+      Done by lsn-assist in the forks (lsn-drive `36132bf9`, lsn-docs `e8af356e2`, lsn-file-scanner chart `0.6.0-startx.4`); clamd under a random user seen at the `v0.8` gate; in `v0.8.0`.
+- [x] v0.8 S2: `internal/apps/filescanner` (values the operator owns, defaults, the
       components `app`, `worker` and `clamav`, the broker on the durable Valkey, the
       bundled Redis off), golden renders for Kubernetes and OpenShift, and the
       `FileScanner` controller on the generic reconciler.
-- [ ] v0.8 S3: the `Suite` creates `filescanner`; the keys Secret
+      Done: 86a4cde and 584ef50; in `v0.8.0`.
+- [x] v0.8 S3: the `Suite` creates `filescanner`; the keys Secret
       `<suite>-filescanner-keys`; the scanner URL, issuer, seed and webhook URL in the
       `apps` Secrets of Docs and Drive; their switch to `FileScannerBackend` once the
       scanner is `Available`, Dummy otherwise; `status.apps`.
-- [ ] v0.8 S4: the NetworkPolicies of ADR-0019: the `Suite` namespace policies derived from
+      Done: 1a4bcb1; in `v0.8.0`.
+- [x] v0.8 S4: the NetworkPolicies of ADR-0019: the `Suite` namespace policies derived from
       the rendered Routes, Ingresses and Services, the media proxy 8081 rule, the
       CloudNativePG operator; `Keycloak.spec.networkPolicy.http`; the OpenSearch policy;
       `SuitePlatform.spec.network.policies`; envtest specs.
-- [ ] v0.8 S5: e2e on kind (the policy part in 7865f71 and b017d16; its probe matrix found
+      Done: ffd5a32, 3749d27 and 5fb8a82, the router ports fixed in 34e97fa; in `v0.8.0`.
+- [x] v0.8 S5: e2e on kind (the policy part in 7865f71 and b017d16; its probe matrix found
       that `router-<service>` opened every port of the Service, so another namespace
       reached the media proxy 8081; fixed before release in 34e97fa, for the `v0.8`
       release notes as a fix, not a known issue): a clean file uploaded to Drive (and Docs) becomes ready and the
       EICAR test file is refused; a probe matrix of the policies, its refused rows
       included (another namespace to `<suite>-postgresql-rw:5432`, `docs-backend` to the
       media proxy 8081); the single sign-on and logout spec stays green under the policies.
+      Done: 7865f71, b017d16, 11531d3, f7ba34b and the dumps f00abc6 and bc091f4; green on 9ad5e50 and every later release head; in `v0.8.0`.
 - [x] Suite release `2027.1.0-alpha.8` pins file-scanner chart `0.6.0-startx.4`
       (lsn-assist), before `v0.8.0-rc.1` (lsn-main decision of 2026-12-10): `MAX_URL_SIZE`
       2147483645 by default (the alpha.7 override is gone), a chart test that starts the image, and clamd `AlertExceedsMax yes` with `MaxScanTime` 270 s. A
@@ -193,9 +199,10 @@ Items:
       renders the chart without cluster access; the operator must set the rollout
       annotation itself (a hash of the Secret) or rely on a reloader. Reported by
       lsn-assist on 2026-12-09.
-- [ ] Cross-app wiring: `DRIVE_BASE_URL` for Messages (done in `v0.7`, from the Secret
+- [x] Cross-app wiring: `DRIVE_BASE_URL` for Messages (done in `v0.7`, from the Secret
       `<suite>-messages-apps`); the file-scanner endpoint and JWT keys for Docs and Drive
       with FileScanner in `v0.8`.
+      Done: `DRIVE_BASE_URL` in `v0.7.0` (a22724d), the file-scanner keys in `v0.8.0` (1a4bcb1), and the Drive picker values in `v0.8.1` (58c6924).
 - [x] Drive upload ACL: with ACLs disabled on the bucket (the AWS default), Drive needs
       `AWS_S3_UPLOAD_ACL=default`; its default `private` adds an `x-amz-acl` header to the
       presigned PUTs. An app setting, not an S3 component setting. Reported by lsn-assist on
@@ -236,10 +243,11 @@ Items:
       the ClamAV Deployment never recreated.
 - [ ] `v0.9`: a documented re-scan of the Drive items left `SUSPICIOUS` by a scanner outage
       (error 9100 or 5000), as a Job if it stays simple ([ADR-0020](../adr/ADR-0020-scanner-availability-and-recovery.md)).
-- [ ] `v0.9`: the suite release pins docs-backend `6.1.1-startx.3` once it is published: Docs
+- [x] `v0.9`: the suite release pins docs-backend `6.1.1-startx.3` once it is published: Docs
       keeps a file without a verdict instead of deleting it, and has the command
       `rescan_unknown_attachments` (lsn-docs patch 0003 by lsn-assist, lsn-startx-context
       ADR-0025).
+      Done early, in suite release `2027.1.0-alpha.9` (b512d1c, 2026-12-11), on the lab with operator `v0.8.1`.
 - [ ] `v0.9`: run `rescan_unknown_attachments` every 15 to 30 minutes, as a CronJob of the Docs
       chart (lsn-docs fork) or a Job of the operator, with the Drive re-scan next to it
       ([ADR-0020](../adr/ADR-0020-scanner-availability-and-recovery.md)).
@@ -252,7 +260,7 @@ Items:
 - [ ] `v0.9`: the user guide (file scanning) says what a user sees after a scanner outage:
       Docs shows "Analyzing the file" until the re-scan, and Drive items stay suspicious until
       theirs.
-- [ ] `v0.8`: decide and implement NetworkPolicies for `Suite` namespaces. Decided in
+- [x] `v0.8`: decide and implement NetworkPolicies for `Suite` namespaces. Decided in
       [ADR-0019](../adr/ADR-0019-networkpolicies-of-a-suite.md) (2026-12-10), implemented in
       the `v0.8` steps above.
       Inputs so far (relayed by lsn-main, 2026-12-09):
@@ -263,6 +271,7 @@ Items:
     `SECURE_SSL_REDIRECT`, with a signed short-lived JWT. Allow `backend:80` ingress only
     from the pymta, frontend and router pods, and from the internal doors where they
     exist.
+      Done: decided in ADR-0019, implemented in S4 and S5 above, released in `v0.8.0` and enforced by OVN-Kubernetes at the `v0.8` gate.
 - [ ] Run the lsn-startx-context WP-0008 scenario (single login, Drive attachment in
       Messages, EICAR rejected) on SNO and on a compact cluster.
 - [ ] Run two `Suite`s (dev and prod) on tainted node pools of one cluster.
