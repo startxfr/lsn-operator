@@ -36,7 +36,7 @@ within 63 characters).
 | `allow-cloudnative-pg` | the pods of a CloudNativePG cluster | the CloudNativePG operator pods, in any namespace | 5432 and 8000 (the instance manager) |
 | `allow-opensearch-operator` | the pods labelled `opensearch.org/opensearch-cluster`. The policy is always created and has no effect when no OpenSearch runs in this namespace | the OpenSearch operator pods | 9200 |
 | `docs-media-proxy-internal` | the Docs media proxy, **only when the `Suite` has Docs** | the Docs `yhub` and `yProvider` pods only | 8081, the internal plain-HTTP port |
-| `loadbalancer-<service>` | the pods behind a Service of type LoadBalancer of an app: from `v0.9`, the inbound SMTP of Messages (`messages-pymta`), **only while inbound mail is on** | **every source**: the mail servers of the Internet | the target ports of the Service (2525, behind port 25) |
+| `loadbalancer-<service>` | the pods behind a Service of type LoadBalancer of an app: from `v0.9`, the inbound SMTP of Messages (`messages-pymta`), **only while inbound mail is on** | **every source**: the mail servers of the Internet | the target port 2525 of the Service, behind port 25. Only the Service that the operator made for the `Messages` of the `Suite` counts: a Service of your own with the label of the operator gets no policy |
 | `messages-mpa-valkey` | the Valkey of the spam filter of Messages, **only when the `Suite` has Messages** | the spam filter (`mpa`) pods only | 6379. That Valkey has no password |
 
 The media proxy of Docs is outside `allow-same-namespace`: its public port is reached through the router, and

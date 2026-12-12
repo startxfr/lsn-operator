@@ -25,6 +25,10 @@ const (
 	LabelNamespaceName = "kubernetes.io/metadata.name"
 )
 
+// InboundSMTPPort is the target port of the inbound SMTP Service of Messages (pymta, behind
+// port 25): the only port that a LoadBalancer policy opens to every source.
+const InboundSMTPPort = 2525
+
 // Pod labels that the NetworkPolicies of a Suite select.
 const (
 	labelComponent = "app.kubernetes.io/component"

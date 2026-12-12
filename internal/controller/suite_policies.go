@@ -14,6 +14,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -50,7 +51,7 @@ func (r *SuiteReconciler) reconcilePolicies(ctx context.Context, s *lasuitev1alp
 		if s.Spec.Apps.Messages != nil && s.Spec.Apps.Messages.Enabled {
 			msgs = release.AppMessages
 		}
-		balanced, err := r.loadBalancedPods(ctx, s.Namespace)
+		balanced, err := r.loadBalancedPods(ctx, s)
 		if err != nil {
 			return err
 		}
@@ -184,19 +185,30 @@ func (r *SuiteReconciler) exposedPods(ctx context.Context, namespace string, ope
 	return out, nil
 }
 
-// loadBalancedPods returns the pods behind the Services of type LoadBalancer that the
-// operator applied for apps in the namespace, with the target ports of the Services. The
-// Service of the inbound SMTP of Messages exists only while inbound mail is on, and so
-// does its policy.
-func (r *SuiteReconciler) loadBalancedPods(ctx context.Context, namespace string) ([]infra.ExposedPods, error) {
+// loadBalancedPods returns the pods behind the inbound SMTP Service of Messages, which is the
+// only Service of type LoadBalancer that the operator applies for an app, with its target
+// port. The Service exists only while inbound mail is on, and so does its policy. The policy
+// opens its pods to every source, so the Service must be the operator's: controlled by the
+// Messages resource of the Suite, which the Suite controls, and only the SMTP port is opened.
+// A Service that a user made, with the label of the operator or even a forged owner reference,
+// opens nothing (lsn-security C7).
+func (r *SuiteReconciler) loadBalancedPods(ctx context.Context, s *lasuitev1alpha1.Suite) ([]infra.ExposedPods, error) {
+	messages := &lasuitev1alpha1.Messages{}
+	err := r.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: release.AppMessages}, messages)
+	if apierrors.IsNotFound(err) || (err == nil && !metav1.IsControlledBy(messages, s)) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
 	services := &corev1.ServiceList{}
-	if err := r.List(ctx, services, client.InNamespace(namespace),
+	if err := r.List(ctx, services, client.InNamespace(s.Namespace),
 		client.MatchingLabels{lasuitev1alpha1.LabelManagedBy: lasuitev1alpha1.ManagedByValue}); err != nil {
 		return nil, err
 	}
 	var out []infra.ExposedPods
 	for _, svc := range services.Items {
-		if svc.Spec.Type != corev1.ServiceTypeLoadBalancer {
+		if svc.Spec.Type != corev1.ServiceTypeLoadBalancer || !metav1.IsControlledBy(&svc, messages) {
 			continue
 		}
 		e := infra.ExposedPods{Service: svc.Name, Selector: svc.Spec.Selector}
@@ -205,7 +217,7 @@ func (r *SuiteReconciler) loadBalancedPods(ctx context.Context, namespace string
 			if target.Type == intstr.Int && target.IntVal == 0 {
 				target = intstr.FromInt32(port.Port)
 			}
-			if !slices.Contains(e.Ports, target) {
+			if target.Type == intstr.Int && target.IntVal == infra.InboundSMTPPort && !slices.Contains(e.Ports, target) {
 				e.Ports = append(e.Ports, target)
 			}
 		}
