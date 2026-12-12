@@ -29,6 +29,12 @@ const (
 // port 25): the only port that a LoadBalancer policy opens to every source.
 const InboundSMTPPort = 2525
 
+// InboundSMTPSelects tells whether a pod selector selects the pymta pods of the Messages named
+// instance: it holds both labels with those values.
+func InboundSMTPSelects(selector map[string]string, instance string) bool {
+	return selector[labelInstance] == instance && selector[labelComponent] == "pymta"
+}
+
 // Pod labels that the NetworkPolicies of a Suite select.
 const (
 	labelComponent = "app.kubernetes.io/component"

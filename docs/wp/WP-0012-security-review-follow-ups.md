@@ -29,6 +29,9 @@ fixed in `v0.10.0` are fixed or decided, with an ADR for the operator RBAC.
       StatefulSets in every namespace. Direction: cluster-wide reads and the CRDs only, and the
       write verbs in a `lsn-operator-tenant` ClusterRole bound by a RoleBinding in each managed
       namespace (created at onboarding of a `SuitePlatform` or a `Suite`).
+  - Say in it that no role may ever grant update on `suites/status`: the record `status.upgrade` of
+    the backup gate (C4) is safe only because the generated editor, admin and viewer roles give `get`
+    only, so that only the operator writes it.
 - [ ] Cache of the manager (C2): `cache.ByObject` for Secrets with the managed-by label selector,
       user-named Secrets read through the API reader, metadata only for the connections watch.
 - [ ] Release by digest (C5): resolve the tag once, record the digest in the `Suite` status, pass
@@ -47,6 +50,10 @@ fixed in `v0.10.0` are fixed or decided, with an ADR for the operator RBAC.
 - [ ] To look at (asked by lsn-security for lsn-socle): an optional S3 Secret per app
       (`spec.apps.<app>.s3SecretRef`, falling back to the one of the `Suite`), so that one key per
       bucket can be issued: today one Secret gives every app the keys to every app's bucket.
+- [ ] An allowlist of release repositories (W1): a standalone app's `spec.release` lets its creator have
+      the operator apply any chart with its own identity (Roles, RoleBindings, Secrets and Deployments
+      of its namespace). An operator flag or a ConfigMap in the operator namespace, by default the
+      official repository only.
 - [ ] Release chain, open from part 1 of the review: the exact tags in the comments of the pinned
       actions, the other workflows pinned by SHA with a Dependabot configuration for GitHub
       Actions, O4 (split the signing job by privilege), O5 (`ubi-micro` by digest), O6 (suite

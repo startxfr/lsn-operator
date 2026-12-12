@@ -50,10 +50,14 @@ func TestLoadBalancedPods(t *testing.T) {
 	lb := func(name string, owners []metav1.OwnerReference, ports ...int32) *corev1.Service {
 		svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "ns", OwnerReferences: owners,
 			Labels: map[string]string{lasuitev1alpha1.LabelManagedBy: lasuitev1alpha1.ManagedByValue}},
-			Spec: corev1.ServiceSpec{Type: corev1.ServiceTypeLoadBalancer, Selector: map[string]string{"x": name}}}
+			Spec: corev1.ServiceSpec{Type: corev1.ServiceTypeLoadBalancer, Selector: map[string]string{"app.kubernetes.io/instance": "messages", "app.kubernetes.io/component": "pymta"}}}
 		for _, p := range ports {
 			svc.Spec.Ports = append(svc.Spec.Ports, corev1.ServicePort{Port: p, TargetPort: intstr.FromInt32(p)})
 		}
+		return svc
+	}
+	withSelector := func(svc *corev1.Service, sel map[string]string) *corev1.Service {
+		svc.Spec.Selector = sel
 		return svc
 	}
 	ports := func(e []int32) []intstr.IntOrString {
@@ -79,6 +83,9 @@ func TestLoadBalancedPods(t *testing.T) {
 			[]client.Object{messages("suite"), lb("evil", owned("another-uid"), 2525)}, nil, nil},
 		{"a Service of a user that targets the SMTP port of another pod, without owner",
 			[]client.Object{messages("suite"), lb("evil", nil, 2525)}, nil, nil},
+		{"an owned Service that selects other pods",
+			[]client.Object{messages("suite"), withSelector(lb("messages-pymta", owned("messages-uid"), 2525),
+				map[string]string{"cnpg.io/cluster": "acme-postgresql"})}, nil, nil},
 		{"a Messages that this Suite does not control",
 			[]client.Object{messages(""), lb("messages-pymta", owned("messages-uid"), 2525)}, nil, nil},
 		{"no Messages", []client.Object{lb("messages-pymta", owned("messages-uid"), 2525)}, nil, nil},

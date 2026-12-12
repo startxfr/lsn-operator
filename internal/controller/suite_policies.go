@@ -189,9 +189,11 @@ func (r *SuiteReconciler) exposedPods(ctx context.Context, namespace string, ope
 // only Service of type LoadBalancer that the operator applies for an app, with its target
 // port. The Service exists only while inbound mail is on, and so does its policy. The policy
 // opens its pods to every source, so the Service must be the operator's: controlled by the
-// Messages resource of the Suite, which the Suite controls, and only the SMTP port is opened.
-// A Service that a user made, with the label of the operator or even a forged owner reference,
-// opens nothing (lsn-security C7).
+// Messages resource of the Suite, which the Suite controls, selecting the pymta pods of that
+// Messages, and only the SMTP port is opened. A Service that a user made, with the label of the
+// operator, opens nothing. An owner reference proves little, since it is the UID of an object that
+// the user can read: what contains a forged one is the selector and the port, which only the
+// pymta pods listen on (lsn-security C7).
 func (r *SuiteReconciler) loadBalancedPods(ctx context.Context, s *lasuitev1alpha1.Suite) ([]infra.ExposedPods, error) {
 	messages := &lasuitev1alpha1.Messages{}
 	err := r.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: release.AppMessages}, messages)
@@ -208,7 +210,8 @@ func (r *SuiteReconciler) loadBalancedPods(ctx context.Context, s *lasuitev1alph
 	}
 	var out []infra.ExposedPods
 	for _, svc := range services.Items {
-		if svc.Spec.Type != corev1.ServiceTypeLoadBalancer || !metav1.IsControlledBy(&svc, messages) {
+		if svc.Spec.Type != corev1.ServiceTypeLoadBalancer || !metav1.IsControlledBy(&svc, messages) ||
+			!infra.InboundSMTPSelects(svc.Spec.Selector, messages.Name) {
 			continue
 		}
 		e := infra.ExposedPods{Service: svc.Name, Selector: svc.Spec.Selector}
