@@ -40,14 +40,20 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# The newest published bundle of the catalog template, and a version just above it.
+# The newest published bundle of the catalog template, and a version just above it. A line of the
+# template is a digest with its version as a trailing comment, or, for the release being prepared,
+# a tag.
 previous=""
-for image in $(grep -o "${QUAY_BUNDLE}:v[^ ]*" catalog/semver-template.yaml | tac); do
-  if skopeo inspect --raw "docker://${image}" >/dev/null 2>&1; then
-    previous=${image##*:v}
+previous_ref=""
+while read -r ref comment_version; do
+  version_tag="$comment_version"
+  case "$ref" in *@*) ;; *) version_tag="${ref##*:}" ;; esac
+  if skopeo inspect --raw "docker://${ref}" >/dev/null 2>&1; then
+    previous=${version_tag#v}
+    previous_ref=$ref
     break
   fi
-done
+done < <(sed -n -E "s|^[[:space:]]*- Image: (${QUAY_BUNDLE}[^[:space:]]*)([[:space:]]+# (v[^[:space:]]+))?.*|\\1 \\3|p" catalog/semver-template.yaml | tac)
 [ -n "$previous" ] || { echo "no published bundle of catalog/semver-template.yaml on Quay"; exit 1; }
 case "$previous" in
   *-*) version="${previous}.ci.${RUN}" ;;
@@ -75,7 +81,7 @@ for node in $("$KIND" get nodes --name "$CLUSTER"); do
 done
 
 log "images and catalog"
-skopeo copy --all --dest-tls-verify=false "docker://${QUAY_BUNDLE}:v${previous}" \
+skopeo copy --all --dest-tls-verify=false "docker://${previous_ref}" \
   "docker://${REGISTRY}/lsn-operator-bundle:v${previous}"
 make docker-build IMG="${REGISTRY}/lsn-operator:ci"
 docker push "${REGISTRY}/lsn-operator:ci"

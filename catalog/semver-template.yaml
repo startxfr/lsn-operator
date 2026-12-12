@@ -6,28 +6,28 @@ GenerateMajorChannels: true
 GenerateMinorChannels: false
 Candidate:
   Bundles:
-  - Image: quay.io/startx_lsn/lsn-operator-bundle:v0.2.0
-  - Image: quay.io/startx_lsn/lsn-operator-bundle:v0.3.0-rc.1
-  - Image: quay.io/startx_lsn/lsn-operator-bundle:v0.3.0
-  - Image: quay.io/startx_lsn/lsn-operator-bundle:v0.4.0-rc.1
-  - Image: quay.io/startx_lsn/lsn-operator-bundle:v0.4.0
-  - Image: quay.io/startx_lsn/lsn-operator-bundle:v0.4.1
-  - Image: quay.io/startx_lsn/lsn-operator-bundle:v0.5.0-rc.1
-  - Image: quay.io/startx_lsn/lsn-operator-bundle:v0.5.0
-  - Image: quay.io/startx_lsn/lsn-operator-bundle:v0.5.1
-  - Image: quay.io/startx_lsn/lsn-operator-bundle:v0.6.0-rc.1
-  - Image: quay.io/startx_lsn/lsn-operator-bundle:v0.6.0-rc.2
-  - Image: quay.io/startx_lsn/lsn-operator-bundle:v0.6.0
-  - Image: quay.io/startx_lsn/lsn-operator-bundle:v0.7.0-rc.1
-  - Image: quay.io/startx_lsn/lsn-operator-bundle:v0.7.0
-  - Image: quay.io/startx_lsn/lsn-operator-bundle:v0.8.0-rc.1
-  - Image: quay.io/startx_lsn/lsn-operator-bundle:v0.8.0
-  - Image: quay.io/startx_lsn/lsn-operator-bundle:v0.8.1
-  - Image: quay.io/startx_lsn/lsn-operator-bundle:v0.9.0-rc.1
-  - Image: quay.io/startx_lsn/lsn-operator-bundle:v0.10.0-rc.1
-  - Image: quay.io/startx_lsn/lsn-operator-bundle:v0.10.0-rc.2
-  - Image: quay.io/startx_lsn/lsn-operator-bundle:v0.10.0-rc.3
-  - Image: quay.io/startx_lsn/lsn-operator-bundle:v0.10.0
+  - Image: quay.io/startx_lsn/lsn-operator-bundle@sha256:5601eed43f1fd73d8ac8d8952e53d4118ab2419a9999325de3dad7e4811e1297 # v0.2.0
+  - Image: quay.io/startx_lsn/lsn-operator-bundle@sha256:72a5e425c69b749b57a06974fd5b1a4702312399d4ec7d1ab92a13a65cdbb134 # v0.3.0-rc.1
+  - Image: quay.io/startx_lsn/lsn-operator-bundle@sha256:f2ad8c90c842c5b86047457fd46ad8701f81f472d77ffda04375b6ccb655fb69 # v0.3.0
+  - Image: quay.io/startx_lsn/lsn-operator-bundle@sha256:6db327fc14e6bf41d9c26a0b05475de2232f9e551177da10cd99bfedcf89066b # v0.4.0-rc.1
+  - Image: quay.io/startx_lsn/lsn-operator-bundle@sha256:236adbd2b22b57263e61524eb5491703b9d3e656cb9ebd0eec6db2cd48282c4c # v0.4.0
+  - Image: quay.io/startx_lsn/lsn-operator-bundle@sha256:3caf0cb0c29caf8975b5104b59d5099e7de297d43c8deca4b3e4e1ca48c7851e # v0.4.1
+  - Image: quay.io/startx_lsn/lsn-operator-bundle@sha256:9fd7f93d0b434b672e2031202c488f4141b3fc1c0f98942706936b80498c80da # v0.5.0-rc.1
+  - Image: quay.io/startx_lsn/lsn-operator-bundle@sha256:63e8219dcf69ba09946945ae534a35da7ddb0f52dd97d294e65a08dd78e3c86d # v0.5.0
+  - Image: quay.io/startx_lsn/lsn-operator-bundle@sha256:6d06523f58cf6c49ddcb4693cd30b7393fa6ad877e24fd97717b64bc807ed8c2 # v0.5.1
+  - Image: quay.io/startx_lsn/lsn-operator-bundle@sha256:6a39b1ca958bb4cf1df0530f1f1246edd928d385f3963ede6e493570f753eb6a # v0.6.0-rc.1
+  - Image: quay.io/startx_lsn/lsn-operator-bundle@sha256:9e540d8cde2bf5a910eb46aaac48f0a425fe51ab82196bca1756e42db725c22f # v0.6.0-rc.2
+  - Image: quay.io/startx_lsn/lsn-operator-bundle@sha256:75028f69a7efcf24c9b1e1b16c1f00fa2b86f92ca29f3dc20168b01297f675e6 # v0.6.0
+  - Image: quay.io/startx_lsn/lsn-operator-bundle@sha256:dc6266245849843768d59dee4a9deca44656fec627871d14011206218a7ff8a6 # v0.7.0-rc.1
+  - Image: quay.io/startx_lsn/lsn-operator-bundle@sha256:0e9d3151b6e2ae3333747f26835e34b6118941ea415b8b9c33373e09d67ce06d # v0.7.0
+  - Image: quay.io/startx_lsn/lsn-operator-bundle@sha256:228d2b304ca8165db5d4427cdf1b078b6e0f57699050be9cdef9fc6e04baace7 # v0.8.0-rc.1
+  - Image: quay.io/startx_lsn/lsn-operator-bundle@sha256:5236cd9968147f3b5efbb9da9cc56e6e2a030e21c993d6e6d53de98bcb240664 # v0.8.0
+  - Image: quay.io/startx_lsn/lsn-operator-bundle@sha256:0d1c6631b84687f1317f436107db404be90db81e2e67362b176542e38fb7111c # v0.8.1
+  - Image: quay.io/startx_lsn/lsn-operator-bundle@sha256:6d6db452beebb653c64642fc73a23dfb08259fa98d3a74ca26b746ffef894b3c # v0.9.0-rc.1
+  - Image: quay.io/startx_lsn/lsn-operator-bundle@sha256:96a08e169232d97067f394a275fc325ba48caaf5d26f809e980ea0d6d65398c0 # v0.10.0-rc.1
+  - Image: quay.io/startx_lsn/lsn-operator-bundle@sha256:2bb80e44849ee216846fb7def8588e0da1b70c2cee1a7d4363390b508aefc6fb # v0.10.0-rc.2
+  - Image: quay.io/startx_lsn/lsn-operator-bundle@sha256:437e41b97a0da9b4acdd7b0109332c417d76e70c62014d56ce3743c0a097db09 # v0.10.0-rc.3
+  - Image: quay.io/startx_lsn/lsn-operator-bundle@sha256:c0907622790bbbf726f866f9acc519469c3955ece089273ef26d500e15236e05 # v0.10.0
 Fast:
   Bundles: []
 Stable:

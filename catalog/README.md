@@ -24,19 +24,25 @@ written by hand.
 The release-prep commit on `devel`:
 
 1. sets `VERSION` in the `Makefile`;
-2. adds the bundle image of the new version to the right list, for example
-   `- Image: quay.io/startx_lsn/lsn-operator-bundle:v0.2.0`. A release candidate is
-   replaced by its final version in the release-prep commit of that version;
-3. runs `make changelog` and commits `CHANGELOG.md`.
+2. adds the bundle image of the new version to the right list **by tag**, for example
+   `- Image: quay.io/startx_lsn/lsn-operator-bundle:v0.11.0`. A release candidate is replaced by its final version
+   in the release-prep commit of that version. It is the only line of the template that has a tag;
+3. replaces the tag line of the previous release by its digest, with the version as a trailing comment
+   (`- Image: quay.io/startx_lsn/lsn-operator-bundle@sha256:... # v0.10.0`). Take the digest from the release (the
+   digest in the release notes, or `skopeo inspect --format '{{.Digest}}' docker://...:v0.10.0`), and check that the
+   bundle is signed by the workflow of its own tag, for example with `cosign verify` (v3 or later) or
+   `sigstore-go`, against `release.yml@refs/tags/<version>`: the digest is reviewed in git, so nothing
+   asks the registry about a past tag, which someone could have moved;
+4. runs `make changelog` and commits `CHANGELOG.md`.
 
 After the tag, the release workflow pushes the operator image and takes its digest, builds the bundle with the
 manager image by that digest (`make check-bundle-digests` refuses a tag in the CSV: the Deployment,
-`relatedImages` and `containerImage`), and pushes it. It then writes `dist/semver-pinned.yaml` with
-`hack/pin-bundles.sh`, which replaces the tag of every bundle of the template by its digest, runs
-`make catalog-render` on it (which pulls the bundle images and runs `opm validate`), stops if a bundle
-of the rendered catalog is named by a tag, then builds and pushes the catalog image. The template in
-the repository keeps tags, which are easier to read and review; a tag can be moved, a digest cannot, and
-`oc-mirror` needs the digests.
+`relatedImages` and `containerImage`), and pushes it. It then takes the digest that the registry gave to the
+bundle it pushed, and writes `dist/semver-pinned.yaml` with `hack/pin-bundles.sh`, which replaces the one tag
+line of the template by that digest and stops on any other bundle that is named by a tag. It runs
+`make catalog-render` on the copy (which pulls the bundle images and runs `opm validate`), stops if a bundle of
+the rendered catalog is named by a tag, then builds and pushes the catalog image. A tag can be moved and a digest
+cannot, and `oc-mirror` needs the digests.
 
 ## Local check
 

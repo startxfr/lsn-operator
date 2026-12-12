@@ -95,7 +95,9 @@ fixed in `v0.10.0` are fixed or decided, with an ADR for the operator RBAC.
   - A CI check refuses a tag in the images of the CSV (the bundle step of `release.yml` and the OLM job).
   - `oc-mirror` needs the digests too (disconnected installs: WP-0006). WP-0013 E3 is the same item.
   - Done in `devel` for the next release: `make check-bundle-digests`, `IMG` set to the pushed image by digest
-    in `release.yml`, `hack/pin-bundles.sh` for the catalog, and the same path run on a local registry by the OLM CI job.
+    in `release.yml`, `hack/pin-bundles.sh` for the catalog (the template names past bundles by digest, checked against the
+    signature of their own tag; the script pins only the bundle pushed in the same job), and the same path run on a local
+    registry by the OLM CI job.
     Checked locally on `v0.10.0`: a `make bundle` with the digest of the manager gives the digest in the Deployment, `relatedImages`
     and `containerImage`, and a tag is refused. It applies from the release after `v0.10.0`.
 - [ ] `https` for the backup endpoint (C6): refuse `http://` in the backup settings of a

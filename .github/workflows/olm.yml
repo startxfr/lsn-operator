@@ -76,9 +76,19 @@ jobs:
       - name: Render and validate a catalog with this bundle
         run: make catalog-validate OPM_RENDER_FLAGS=--use-http
 
+      # The committed template names the past bundles by reviewed digests; the one tag it may hold is
+      # the release being prepared (hack/pin-bundles.sh pins it at release).
+      - name: The catalog template names past bundles by digest
+        run: |
+          tags="$(grep -E '^[[:space:]]*- Image: [^@[:space:]]+:[^@[:space:]]+[[:space:]]*(#.*)?$' catalog/semver-template.yaml || true)"
+          if [ -n "$tags" ] && [ "$(printf '%s\n' "$tags" | wc -l)" -gt 1 ]; then
+            echo "::error::more than one bundle of the template is named by a tag"; printf '%s\n' "$tags"; exit 1
+          fi
+
       - name: Pin the bundle of the catalog by digest
         run: |
-          SKOPEO_FLAGS=--tls-verify=false hack/pin-bundles.sh dist/semver-check.yaml dist/semver-pinned.yaml
+          bundle="$(docker inspect --format '{{index .RepoDigests 0}}' "$BUNDLE_IMG")"
+          hack/pin-bundles.sh dist/semver-check.yaml dist/semver-pinned.yaml ci "$bundle"
           grep -q '@sha256:' dist/semver-pinned.yaml
 
       - name: Build the catalog image

@@ -139,12 +139,14 @@ jobs:
       - name: Build and push the bundle image
         run: make bundle check-bundle-digests bundle-build bundle-push
 
-      # The catalog names every bundle by digest too: hack/pin-bundles.sh resolves the tags of the
-      # template, and a bundle image line without a digest in the rendered catalog stops the job.
+      # The catalog names every bundle by digest too. The template names the past bundles by reviewed
+      # digests; hack/pin-bundles.sh pins the bundle that this job just pushed, and stops on any other
+      # tag. A bundle image line without a digest in the rendered catalog stops the job.
       - name: Build and push the catalog image
         run: |
+          bundle="$(docker inspect --format '{{index .RepoDigests 0}}' "${IMAGE_TAG_BASE}-bundle:v${VERSION}")"
           mkdir -p dist
-          hack/pin-bundles.sh catalog/semver-template.yaml dist/semver-pinned.yaml
+          hack/pin-bundles.sh catalog/semver-template.yaml dist/semver-pinned.yaml "v${VERSION}" "$bundle"
           make catalog-build catalog-push CATALOG_TEMPLATE=dist/semver-pinned.yaml
           if grep -E '^image: ' dist/catalog/lsn-operator/catalog.yaml | grep -v '@sha256:'; then
             echo "::error::the catalog names a bundle by tag"; exit 1
