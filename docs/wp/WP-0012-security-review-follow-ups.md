@@ -82,6 +82,10 @@ fixed in `v0.10.0` are fixed or decided, with an ADR for the operator RBAC.
   - Covered by ADR-0022 and WP-0013 A4.
 - [ ] Candidate (lsn-main, 2026-12-12): read `--allow-plain-http-registries` also from an environment variable,
       which a `Subscription` `config.env` can set, so that the flag can be set under OLM. Not needed for the lab.
+- [ ] Say it when the Pod Security label waits too long (lsn-security, on feec008): if the platform detection stays
+      empty for about 5 minutes, a condition or a Warning event on the `Suite` ("Pod Security label waiting for the
+      platform detection"). Otherwise a broken detection on Kubernetes silently leaves the namespace without its
+      second line.
 - [ ] To look at (asked by lsn-security for lsn-socle): an optional S3 Secret per app
       (`spec.apps.<app>.s3SecretRef`, falling back to the one of the `Suite`), so that one key per
       bucket can be issued: today one Secret gives every app the keys to every app's bucket.
