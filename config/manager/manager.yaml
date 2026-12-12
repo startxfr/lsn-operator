@@ -64,6 +64,10 @@ spec:
           - --leader-elect
           - --health-probe-bind-address=:8081
           - --cache-dir=/var/cache/lsn-operator
+          # Since v0.10.0-rc.2 a release source with plainHTTP (a registry without TLS) is refused
+          # unless this flag is added: a SuitePlatform with releases.plainHTTP true stops
+          # resolving its releases until then. For a local test registry only.
+          # - --allow-plain-http-registries
         image: controller:latest
         name: manager
         # Images the operator runs itself, pinned by digest; OLM lists RELATED_IMAGE_*
