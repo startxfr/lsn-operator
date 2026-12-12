@@ -220,13 +220,58 @@ func (r *SuiteReconciler) loadBalancedPods(ctx context.Context, s *lasuitev1alph
 			if target.Type == intstr.Int && target.IntVal == 0 {
 				target = intstr.FromInt32(port.Port)
 			}
-			if target.Type == intstr.Int && target.IntVal == infra.InboundSMTPPort && !slices.Contains(e.Ports, target) {
-				e.Ports = append(e.Ports, target)
+			smtp := intstr.FromInt32(infra.InboundSMTPPort)
+			if slices.Contains(e.Ports, smtp) {
+				continue
+			}
+			// The one port that is opened is the number 2525, whether the Service names it or not.
+			named, err := r.resolvesToSMTP(ctx, svc.Namespace, svc.Spec.Selector, target)
+			if err != nil {
+				return nil, err
+			}
+			if named {
+				e.Ports = append(e.Ports, smtp)
 			}
 		}
-		out = append(out, e)
+		if len(e.Ports) > 0 {
+			out = append(out, e)
+		}
 	}
 	return out, nil
+}
+
+// resolvesToSMTP tells whether the target port of a Service is the inbound SMTP port: the number
+// 2525, or a name that the pymta pods give to their container port 2525. The name is read from
+// the pods that the selector selects, never from the Service alone: no name opens a port that
+// the pymta pods do not listen on, and without pods yet there is no policy yet.
+func (r *SuiteReconciler) resolvesToSMTP(ctx context.Context, namespace string, selector map[string]string,
+	target intstr.IntOrString) (bool, error) {
+	if target.Type == intstr.Int {
+		return target.IntVal == infra.InboundSMTPPort, nil
+	}
+	var reader client.Reader = r.Client
+	if r.APIReader != nil {
+		reader = r.APIReader
+	}
+	pods := &corev1.PodList{}
+	if err := reader.List(ctx, pods, client.InNamespace(namespace), client.MatchingLabels(selector)); err != nil {
+		return false, err
+	}
+	found := false
+	for _, pod := range pods.Items {
+		for _, c := range pod.Spec.Containers {
+			for _, p := range c.Ports {
+				if p.Name != target.StrVal {
+					continue
+				}
+				if p.ContainerPort != infra.InboundSMTPPort {
+					return false, nil
+				}
+				found = true
+			}
+		}
+	}
+	return found, nil
 }
 
 // servicePortRef is a port of a Service that a Route or an Ingress sends to: by number or

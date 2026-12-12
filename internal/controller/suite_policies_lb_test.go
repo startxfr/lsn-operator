@@ -56,6 +56,18 @@ func TestLoadBalancedPods(t *testing.T) {
 		}
 		return svc
 	}
+	// The Service as the Messages chart renders it: port 25, named target port smtp.
+	chart := func(owners []metav1.OwnerReference) *corev1.Service {
+		svc := lb("messages-pymta", owners)
+		svc.Spec.Ports = []corev1.ServicePort{{Name: "smtp", Port: 25, TargetPort: intstr.FromString("smtp")}}
+		return svc
+	}
+	pod := func(name string, port int32) *corev1.Pod {
+		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "ns",
+			Labels: map[string]string{"app.kubernetes.io/instance": "messages", "app.kubernetes.io/component": "pymta"}},
+			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "pymta",
+				Ports: []corev1.ContainerPort{{Name: "smtp", ContainerPort: port}, {Name: "metrics", ContainerPort: 9090}}}}}}
+	}
 	withSelector := func(svc *corev1.Service, sel map[string]string) *corev1.Service {
 		svc.Spec.Selector = sel
 		return svc
@@ -83,6 +95,13 @@ func TestLoadBalancedPods(t *testing.T) {
 			[]client.Object{messages("suite"), lb("evil", owned("another-uid"), 2525)}, nil, nil},
 		{"a Service of a user that targets the SMTP port of another pod, without owner",
 			[]client.Object{messages("suite"), lb("evil", nil, 2525)}, nil, nil},
+		{"the Service of the chart, with a named target port that the pymta pods give to 2525",
+			[]client.Object{messages("suite"), chart(owned("messages-uid")), pod("pymta-0", 2525)},
+			[]string{"messages-pymta"}, []int32{2525}},
+		{"a named target port that the pods give to another port",
+			[]client.Object{messages("suite"), chart(owned("messages-uid")), pod("pymta-0", 8080)}, nil, nil},
+		{"a named target port with no pod yet",
+			[]client.Object{messages("suite"), chart(owned("messages-uid"))}, nil, nil},
 		{"an owned Service that selects other pods",
 			[]client.Object{messages("suite"), withSelector(lb("messages-pymta", owned("messages-uid"), 2525),
 				map[string]string{"cnpg.io/cluster": "acme-postgresql"})}, nil, nil},
