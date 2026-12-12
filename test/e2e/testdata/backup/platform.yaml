@@ -1,0 +1,24 @@
+# The SuitePlatform of the upgrade and backup e2e test: CloudNativePG and the built-in Valkey,
+# small for kind. The Keycloak is the test one, connection only, as in the Docs e2e.
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: SuitePlatform
+metadata:
+  name: e2e-backup
+spec:
+  namespace: lsn-e2e-backup-platform
+  identity:
+    keycloak:
+      managed: false
+      external:
+        url: http://keycloak.lsn-e2e-backup.svc.cluster.local:8080
+        realmManagement: None
+  components:
+    - kind: postgresql
+      managed: true
+      provider: cnpg
+      instances: 1
+      storage: {size: 1Gi}
+    - kind: valkey
+      managed: true
+      provider: builtin
+      storage: {size: 256Mi}

@@ -52,7 +52,7 @@ backup of its databases, one app at a time; a downgrade is refused.
     `SuitePlatform.spec.identity.keycloak.database.managed` is accepted and not acted on.
 - [ ] Upgrade the apps one at a time in dependency order (ADR-0006): FileScanner, Drive,
       Docs, Messages; each one `Available` before the next.
-- [ ] e2e: upgrade a `Suite` between two test releases on kind, and refuse a downgrade.
+- [ ] e2e: upgrade a `Suite` between two test releases on kind, and refuse a downgrade: `test/e2e/backup_test.go` (alpha.10 to alpha.11 with a real backup; green locally, to confirm in CI).
 
 ## Done criteria
 

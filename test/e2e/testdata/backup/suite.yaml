@@ -1,0 +1,40 @@
+# The Suite of the upgrade and backup e2e test: Docs alone, on the release before the last,
+# with its PostgreSQL backed up to the test S3 through the Barman Cloud plugin. The test then
+# asks for the last release, and the Suite takes a backup before it moves Docs.
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: Suite
+metadata:
+  name: e2e
+spec:
+  platformRef: {name: e2e-backup}
+  version: "2027.1.0-alpha.10"
+  domain: e2e.test
+  components:
+    - kind: postgresql
+      managed: true
+      provider: cnpg
+      backup:
+        destinationPath: s3://backups/lab
+        endpointURL: http://s3.lsn-e2e-backup.svc.cluster.local:9000
+        credentialsSecretRef: {name: e2e-s3}
+    - kind: objectStorage
+      managed: false
+      external:
+        endpoint: http://s3.lsn-e2e-backup.svc.cluster.local:9000
+        settings:
+          region: us-east-1
+          bucket.docs: docs-media
+        credentialsSecretRef: {name: e2e-s3}
+  identity:
+    realm: docs
+    clients:
+      docs: {name: docs-oidc}
+  apps:
+    docs:
+      enabled: true
+      values:
+        backend: {replicas: 1}
+        frontend: {replicas: 1}
+        yProvider: {replicas: 1}
+        yhub: {replicas: 1}
+  deletionPolicy: Delete

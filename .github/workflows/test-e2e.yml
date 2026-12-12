@@ -88,12 +88,15 @@ jobs:
           - name: identity
             focus: "A managed Keycloak gives a Suite"
             prepull: docs drive messages filescanner
+          - name: upgrade
+            focus: "A Suite upgrade with a backup on kind"
+            prepull: docs
           - name: providers
             focus: "A Suite when CloudNativePG is removed"
           - name: opensearch
             focus: "OpenSearch shared by two Suites"
           - name: other
-            skip: "v1alpha1 API on kind|reconciliation on kind|A Suite with Docs on kind|A managed Keycloak gives a Suite|A Suite when CloudNativePG is removed|OpenSearch shared by two Suites"
+            skip: "v1alpha1 API on kind|reconciliation on kind|A Suite with Docs on kind|A managed Keycloak gives a Suite|A Suite upgrade with a backup on kind|A Suite when CloudNativePG is removed|OpenSearch shared by two Suites"
     steps:
       - name: Clone the code
         uses: actions/checkout@v4

@@ -1,0 +1,19 @@
+# The bucket of the backups, on the test S3 (../s3.yaml). TEST DATA ONLY.
+apiVersion: batch/v1
+kind: Job
+metadata: {name: backup-bucket}
+spec:
+  backoffLimit: 20
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: mc
+          image: docker.io/pgsty/mc:latest@sha256:a06865b0188e26e91e710f38ade6025c71de209a90035607822f1518f949e6b9
+          command: [sh, -c]
+          args:
+            - |
+              set -e
+              mc alias set e2e http://s3:9000 docs docs-e2e-password
+              mc mb --ignore-existing e2e/backups
+          env: [{name: HOME, value: /tmp}]
