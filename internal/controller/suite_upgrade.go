@@ -76,20 +76,57 @@ func versionInUse(s *lasuitev1alpha1.Suite) string {
 	return s.Spec.Version
 }
 
+// appRelease is the suite release that the Suite last wrote on an app resource (status.apps).
+func appRelease(s *lasuitev1alpha1.Suite, app string) string {
+	for _, a := range s.Status.Apps {
+		if a.Name == app {
+			return a.Release
+		}
+	}
+	return ""
+}
+
+// setAppRelease records the release that the Suite writes on an app resource.
+func setAppRelease(s *lasuitev1alpha1.Suite, app, rel string) {
+	for i := range s.Status.Apps {
+		if s.Status.Apps[i].Name == app {
+			s.Status.Apps[i].Release = rel
+			return
+		}
+	}
+	s.Status.Apps = append(s.Status.Apps, lasuitev1alpha1.SuiteAppStatus{Name: app, Release: rel})
+}
+
+// acceptedRelease tells whether the status of a Suite names a release for an app: the release
+// the Suite runs, the one of the upgrade it let start, or the one it last wrote on the app. An app
+// applies no other (lsn-security C4): a release written by a user is never fetched or applied.
+func acceptedRelease(s *lasuitev1alpha1.Suite, app, rel string) bool {
+	if rel == "" {
+		return false
+	}
+	return rel == s.Status.Version || (s.Status.Upgrade != nil && rel == s.Status.Upgrade.To) ||
+		rel == appRelease(s, app)
+}
+
 // appVersion is the suite release that an app resource gets: the one the Suite asks for, and,
-// while the gate holds the Suite, the one the resource has now when the Suite put it there (the
-// release it runs, or the one of the upgrade it let start); another release, written by a user
-// on the resource, is put back to the one the Suite runs (lsn-security C4). An app that does
-// not exist yet gets the release the Suite runs.
-func appVersion(s *lasuitev1alpha1.Suite, current appObject) string {
+// while the gate holds the Suite, no move at all: the release the resource has now, as long as
+// the status of the Suite names it. A release that a user wrote on the resource is put back to
+// the one the Suite last wrote, which the app has never applied. A Suite that has no record of
+// what it wrote on an app (made by an earlier operator) trusts the release the resource has,
+// and records it, rather than move an app that may run it. An app that does not exist yet gets
+// the release the Suite runs.
+func appVersion(s *lasuitev1alpha1.Suite, app string, current appObject) string {
 	if !frozen(s) {
 		return s.Spec.Version
 	}
 	if current != nil {
 		have := current.GetAppSpec().Version
-		if have != "" && (have == s.Status.Version || (s.Status.Upgrade != nil && have == s.Status.Upgrade.To)) {
+		if have != "" && (acceptedRelease(s, app, have) || appRelease(s, app) == "") {
 			return have
 		}
+	}
+	if recorded := appRelease(s, app); recorded != "" {
+		return recorded
 	}
 	return s.Status.Version
 }
@@ -149,10 +186,11 @@ func (r *SuiteReconciler) gateVersion(ctx context.Context, s *lasuitev1alpha1.Su
 	}
 	target := s.Spec.Version
 	others := slices.DeleteFunc(slices.Sorted(maps.Keys(in)), func(v string) bool { return v == target })
-	if u := s.Status.Upgrade; u != nil && (len(others) == 0 || (u.To != target && len(in[u.To]) == 0)) {
-		// The upgrade is done, or it never started and another release is asked for: the
-		// record no longer protects anything. It stays while an app runs its release, so that
-		// an upgrade that is held half way keeps the apps where they are.
+	if u := s.Status.Upgrade; u != nil && (len(others) == 0 || len(in[u.To]) == 0) {
+		// The upgrade is done, or no app runs its release: it never began, or the record is old,
+		// and the backup is looked at again (a backup protects an upgrade that has not started
+		// for 24 hours). The record stays while an app runs its release, so that an upgrade that
+		// is held half way keeps the apps where they are.
 		s.Status.Upgrade = nil
 	}
 	if s.Status.Version != "" && len(others) == 0 {
@@ -263,6 +301,9 @@ func recordVersion(s *lasuitev1alpha1.Suite, out appsOutcome) {
 	ready := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionAppsReady)
 	if out.available && ready != nil && ready.Status == metav1.ConditionTrue && ready.ObservedGeneration == s.Generation {
 		s.Status.Version = s.Spec.Version
+		if u := s.Status.Upgrade; u != nil && u.To == s.Status.Version {
+			s.Status.Upgrade = nil
+		}
 	}
 }
 

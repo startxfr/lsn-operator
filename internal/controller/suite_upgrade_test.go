@@ -205,7 +205,7 @@ func TestGateVersion(t *testing.T) {
 // the release it has, and an app that does not exist gets the one the Suite runs.
 func TestFrozenKeepsEveryApp(t *testing.T) {
 	_, s := suiteFixture(t, a9, a10, nil)
-	if appVersion(s, nil) != a9 || versionInUse(s) != a9 {
+	if appVersion(s, "filescanner", nil) != a9 || versionInUse(s) != a9 {
 		t.Error("a Suite without a gate decision moves")
 	}
 	s.Status.Conditions = []metav1.Condition{{Type: lasuitev1alpha1.ConditionReleaseResolved,
@@ -215,21 +215,36 @@ func TestFrozenKeepsEveryApp(t *testing.T) {
 	if err := r.Get(context.Background(), client.ObjectKey{Namespace: "ns", Name: "filescanner"}, fs); err != nil {
 		t.Fatal(err)
 	}
-	if got := appVersion(s, fs); got != a10 {
-		t.Errorf("a frozen Suite leaves an app on %s that it did not start the upgrade to: got %s, want %s", a11, got, a10)
+	// A Suite that has no record of what it wrote (made by an earlier operator) trusts the
+	// release the app has: it may run it, and moving it would be a downgrade over its database.
+	if got := appVersion(s, "filescanner", fs); got != a11 {
+		t.Errorf("a frozen Suite with no record moves an app that runs %s to %s", a11, got)
+	}
+	// With a record, a release that is none of the Suite's is put back to the one it wrote.
+	s.Status.Apps = []lasuitev1alpha1.SuiteAppStatus{{Name: "filescanner", Release: a10}}
+	if got := appVersion(s, "filescanner", fs); got != a10 {
+		t.Errorf("a frozen Suite leaves a release that a user wrote (%s): got %s, want %s", a11, got, a10)
 	}
 	s.Status.Upgrade = &lasuitev1alpha1.SuiteUpgradeStatus{To: a11}
-	if got := appVersion(s, fs); got != a11 {
+	if got := appVersion(s, "filescanner", fs); got != a11 {
 		t.Errorf("a frozen Suite gives an app that runs %s, the release of its upgrade, the release %s: it moves back", a11, got)
 	}
-	if got := appVersion(s, nil); got != a10 {
+	s.Status.Upgrade = nil
+	s.Status.Apps = []lasuitev1alpha1.SuiteAppStatus{{Name: "filescanner", Release: a11}}
+	if got := appVersion(s, "filescanner", fs); got != a11 {
+		t.Errorf("a frozen Suite moves an app away from the release it wrote last: %s", got)
+	}
+	if got := appVersion(s, "filescanner", nil); got != a11 {
+		t.Errorf("a frozen Suite gives a missing app %s, want the one it wrote last, %s", got, a11)
+	}
+	if got := appVersion(s, "docs", nil); got != a10 {
 		t.Errorf("a frozen Suite gives a new app %s, want the one it runs, %s", got, a10)
 	}
 	if versionInUse(s) != a10 {
 		t.Errorf("versionInUse = %s while frozen", versionInUse(s))
 	}
 	s.Status.Version = ""
-	if frozen(s) || appVersion(s, nil) != a9 {
+	if frozen(s) || appVersion(s, "docs", nil) != a9 {
 		t.Error("a Suite that has run no release is frozen")
 	}
 }

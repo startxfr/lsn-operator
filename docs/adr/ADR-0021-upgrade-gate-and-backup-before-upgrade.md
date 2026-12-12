@@ -96,9 +96,18 @@ failed app stops the sequence. An app that waits for its turn gets no other spec
   command to delete it, and the apps keep their release (the freeze above). The user retries by
   deleting the failed `Backup`. When the backup completes, the `Suite` writes `status.upgrade`
   (`to`, `backup`) and lets the apps move: from then on a deleted backup holds nothing. The decision rests on
-  this record, never on the release of the apps, which a user can edit: while the gate holds the `Suite`, an app
-  whose release is neither the one the `Suite` runs nor `status.upgrade.to` is put back to the one it runs. The
-  record is cleared when the upgrade is done. The gate is a safety net against mistakes, not a security boundary:
+  this record, never on the release of the apps, which a user can edit. The `Suite` also records in
+  `status.apps[].release` the release it last wrote on each app resource, before it writes it, and an
+  app resource applies only a release that the status of its `Suite` names: `status.version`,
+  `status.upgrade.to` or its own `status.apps[].release`. Any other release is a user's: the app
+  fetches and applies nothing and says so (`ReleaseResolved` False), and the `Suite` puts the
+  release it wrote back. While the gate holds the `Suite` no app is moved, forwards or backwards: each keeps
+  the release it runs. A `Suite` that has no record of what it wrote on an app (made by `v0.10.0-rc.1`,
+  which began an upgrade without one) trusts the release the resource has and records it. The release
+  of the upgrade under way is named for every app, so a user who writes it on an app that waits for its
+  turn is not put back; the app then moves early, which the backup already covers. `status.upgrade` is
+  cleared when the upgrade is done, and when no app runs its release (the backup is then looked at
+  again). The gate is a safety net against mistakes, not a security boundary:
   a user who may edit the `Suite` can remove its backup settings, and the upgrade then goes on with a warning. A completed backup protects an upgrade that has not started for 24 hours, then the `Suite` takes another
   one; a backup that timed out and completes later lets the upgrade go on. The backup is named after the
   release with its `.` and other characters turned into `-`, so two releases that differ only by them

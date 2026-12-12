@@ -79,7 +79,7 @@ another one. A backup that failed to end in 30 minutes and completes later lets 
 `Backup` of the same name that the `Suite` did not make stops the upgrade: delete or rename it. Once the
 backup has completed, the `Suite` writes `status.upgrade` and the upgrade is under way: deleting the backup then does
 not hold it, and an app that someone edited to the new release before that does not skip the backup: the `Suite` puts it
-back. The gate is a safety net against mistakes, not a security boundary. The
+back. The `Suite` also records the release it last wrote on each app in `status.apps[].release`; an app applies only a release that the status of its `Suite` names, so a release that someone writes on an app resource is not applied and the `Suite` puts it back. While the gate holds the `Suite`, no app moves. If you run `v0.10.0-rc.1`, finish any upgrade under way before you upgrade the operator. The gate is a safety net against mistakes, not a security boundary. The
 backup protects the databases that the migrations of the new release change; there is no restore by the
 operator (`v0.10`): restore from the backup with CloudNativePG.
 

@@ -8,7 +8,9 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"strings"
+	"sync"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -16,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/release"
 )
 
 // TestReleaseSource checks that a user cannot move the release source of an app that a Suite
@@ -72,7 +75,7 @@ func TestReleaseSource(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			src, ignored, err := r.releaseSource(context.Background(), tc.app)
+			src, ignored, _, err := r.releaseSource(context.Background(), tc.app)
 			if tc.errContains != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.errContains) {
 					t.Fatalf("error = %v, want %q", err, tc.errContains)
@@ -86,5 +89,56 @@ func TestReleaseSource(t *testing.T) {
 				t.Errorf("source %+v ignored %v, want %s plain %v ignored %v", src, ignored, tc.repo, tc.plain, tc.ignored)
 			}
 		})
+	}
+}
+
+// TestAppFetchesOnlyNamedReleases checks the app side of the gate (lsn-security C4): an app that
+// a Suite owns fetches and applies only a release that the status of its Suite names, so a
+// release that a user wrote on the resource is never fetched, whatever the Suite does about it.
+func TestAppFetchesOnlyNamedReleases(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := lasuitev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	sp := &lasuitev1alpha1.SuitePlatform{ObjectMeta: metav1.ObjectMeta{Name: "p"}}
+	for _, tc := range []struct {
+		name    string
+		status  lasuitev1alpha1.SuiteStatus
+		version string
+		fetched int
+	}{
+		{"a release that the Suite runs", lasuitev1alpha1.SuiteStatus{Version: a9}, a9, 1},
+		{"the release of the upgrade it let start",
+			lasuitev1alpha1.SuiteStatus{Version: a9, Upgrade: &lasuitev1alpha1.SuiteUpgradeStatus{To: a10}}, a10, 1},
+		{"the release it wrote on this app", lasuitev1alpha1.SuiteStatus{Version: a9,
+			Apps: []lasuitev1alpha1.SuiteAppStatus{{Name: "docs", Release: a10}}}, a10, 1},
+		{"a release that a user wrote while the backup is not done", lasuitev1alpha1.SuiteStatus{Version: a9,
+			Apps: []lasuitev1alpha1.SuiteAppStatus{{Name: "docs", Release: a9}}}, a10, 0},
+		{"the release another app of the Suite was given", lasuitev1alpha1.SuiteStatus{Version: a9,
+			Apps: []lasuitev1alpha1.SuiteAppStatus{{Name: "drive", Release: a10}}}, a10, 0},
+		{"a Suite that recorded nothing yet", lasuitev1alpha1.SuiteStatus{}, a10, 0},
+	} {
+		isController := true
+		suite := &lasuitev1alpha1.Suite{ObjectMeta: metav1.ObjectMeta{Name: "s", Namespace: "acme", UID: "u1"},
+			Spec: lasuitev1alpha1.SuiteSpec{PlatformRef: lasuitev1alpha1.PlatformReference{Name: "p"},
+				Apps: lasuitev1alpha1.SuiteApps{Docs: &lasuitev1alpha1.SuiteApp{Enabled: true}}}, Status: tc.status}
+		docs := &lasuitev1alpha1.Docs{ObjectMeta: metav1.ObjectMeta{Name: "docs", Namespace: "acme",
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "Suite",
+				Name: "s", UID: "u1", Controller: &isController}}}}
+		docs.Spec.Hostname, docs.Spec.Version = "docs.example.com", tc.version
+		fetched := 0
+		r := &appReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(sp, suite, docs).Build(),
+			app: docsApp{}, releases: &sync.Map{},
+			fetch: func(context.Context, release.Source, string) (*release.Resolved, error) {
+				fetched++
+				return nil, errors.New("stop here")
+			}}
+		got := r.run(context.Background(), docs)
+		if fetched != tc.fetched {
+			t.Errorf("%s: %d fetches, want %d (step %+v)", tc.name, fetched, tc.fetched, got)
+		}
+		if tc.fetched == 0 && (got.state != stateDegraded || !strings.Contains(got.message, "not one that the Suite")) {
+			t.Errorf("%s: step %+v does not say the release is not the Suite's", tc.name, got)
+		}
 	}
 }

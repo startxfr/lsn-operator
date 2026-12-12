@@ -171,7 +171,7 @@ var _ = Describe("Suite composition", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(appsReady().Status).To(Equal(metav1.ConditionTrue))
 		Expect(s.Status.Apps).To(ContainElement(lasuitev1alpha1.SuiteAppStatus{Name: "docs",
-			URL: "https://write.example.com", Ready: true}))
+			URL: "https://write.example.com", Release: s.Spec.Version, Ready: true}))
 
 		By("deleting the resource of a disabled app")
 		s.Spec.Apps.Drive.Enabled = false
@@ -361,6 +361,131 @@ var _ = Describe("Suite upgrade", func() {
 		step()
 		Expect(s.Status.Version).To(Equal(a10), "every app was applied on a10: that is what the Suite runs, Available or not")
 		Expect(meta.IsStatusConditionTrue(s.Status.Conditions, lasuitev1alpha1.ConditionAppsReady)).To(BeFalse())
+	})
+
+	// Review scenarios of lsn-main (2026-12-12): while the gate holds a Suite, no app is moved, in
+	// either direction, and a release that a user wrote is put back.
+	It("moves no app while it holds the Suite: a target changed half way, an upgrade begun by rc.1, a user edit", func() {
+		defer func(v string) { version.Version = v }(version.Version)
+		version.Version = "0.10.0"
+		s := newSuite("upg-hold")
+		s.Spec.Apps.Messages = nil
+		s.Spec.Version = a9
+		Expect(k8sClient.Create(ctx, s)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, s))).To(Succeed()) })
+		sp := newSuitePlatform("prod")
+		r := &SuiteReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Fetch: testRegistry.fetch}
+		for _, t := range []string{lasuitev1alpha1.ConditionInfrastructureReady, lasuitev1alpha1.ConditionIdentityReady} {
+			meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{Type: t, Status: metav1.ConditionTrue,
+				Reason: lasuitev1alpha1.ReasonReconciled})
+		}
+		s.Status.Version = a9
+		step := func() {
+			GinkgoHelper()
+			_, err := r.gateVersion(ctx, s, sp)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = r.appsStep(ctx, s, sp)
+			Expect(err).NotTo(HaveOccurred())
+		}
+		specOf := func(app string) string {
+			GinkgoHelper()
+			switch app {
+			case "filescanner":
+				f := &lasuitev1alpha1.FileScanner{}
+				Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: app}, f)).To(Succeed())
+				return f.Spec.Version
+			case "drive":
+				d := &lasuitev1alpha1.Drive{}
+				Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: app}, d)).To(Succeed())
+				return d.Spec.Version
+			}
+			d := &lasuitev1alpha1.Docs{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: app}, d)).To(Succeed())
+			return d.Spec.Version
+		}
+		// held: the gate holds the Suite at this reconcile, whatever it said before.
+		held := func() {
+			GinkgoHelper()
+			r.setRelease(s, false, lasuitev1alpha1.ReasonUpgradeBackupFailed, "held")
+			_, err := r.appsStep(ctx, s, sp)
+			Expect(err).NotTo(HaveOccurred())
+		}
+		step()
+		markAppsAvailable(ctx)
+		step()
+
+		By("moving FileScanner and Drive to a10, then asking for a11 half way")
+		s.Spec.Version = a10
+		step()
+		markAppsAvailable(ctx)
+		step()
+		markAppsAvailable(ctx)
+		Expect([]string{specOf("filescanner"), specOf("drive"), specOf("docs")}).To(Equal([]string{a10, a10, a9}))
+		s.Spec.Version = a11
+		step()
+		markAppsAvailable(ctx)
+		Expect(specOf("filescanner")).To(Equal(a11), "the file scanner moves first")
+		Expect(s.Status.Upgrade).NotTo(BeNil())
+		Expect(s.Status.Upgrade.To).To(Equal(a11))
+
+		By("holding the Suite: Drive stays on a10, which matches neither a9 nor a11 (review, medium 1)")
+		held()
+		Expect([]string{specOf("filescanner"), specOf("drive"), specOf("docs")}).To(Equal([]string{a11, a10, a9}))
+
+		By("the release of the upgrade, written on Docs before its turn, is named by the status: kept (documented)")
+		docs := &lasuitev1alpha1.Docs{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "docs"}, docs)).To(Succeed())
+		docs.Spec.Version = a11
+		Expect(k8sClient.Update(ctx, docs)).To(Succeed())
+		held()
+		Expect(specOf("docs")).To(Equal(a11), "a11 is the release of the upgrade that the gate let start: it is named")
+
+		By("a release that no status names is put back to the one the Suite wrote, held or not")
+		docs = &lasuitev1alpha1.Docs{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "docs"}, docs)).To(Succeed())
+		docs.Spec.Version = "2027.1.0-alpha.99"
+		Expect(k8sClient.Update(ctx, docs)).To(Succeed())
+		held()
+		Expect(specOf("docs")).To(Equal(a11), "back to the last release that the Suite named for it")
+	})
+
+	It("keeps an app where it is when an earlier operator began its upgrade, and records it (review, medium 2)", func() {
+		defer func(v string) { version.Version = v }(version.Version)
+		version.Version = "0.10.0"
+		s := newSuite("upg-rc1")
+		s.Spec.Apps.Messages = nil
+		s.Spec.Version = a9
+		Expect(k8sClient.Create(ctx, s)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, s))).To(Succeed()) })
+		sp := newSuitePlatform("prod")
+		r := &SuiteReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Fetch: testRegistry.fetch}
+		for _, t := range []string{lasuitev1alpha1.ConditionInfrastructureReady, lasuitev1alpha1.ConditionIdentityReady} {
+			meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{Type: t, Status: metav1.ConditionTrue,
+				Reason: lasuitev1alpha1.ReasonReconciled})
+		}
+		s.Status.Version = a9
+		for i := 0; i < 2; i++ {
+			_, err := r.gateVersion(ctx, s, sp)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = r.appsStep(ctx, s, sp)
+			Expect(err).NotTo(HaveOccurred())
+			markAppsAvailable(ctx)
+		}
+
+		By("an operator that wrote no record moved the file scanner to a10, then was replaced")
+		fs := &lasuitev1alpha1.FileScanner{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "filescanner"}, fs)).To(Succeed())
+		fs.Spec.Version = a10
+		Expect(k8sClient.Update(ctx, fs)).To(Succeed())
+		s.Status.Apps, s.Status.Upgrade = nil, nil
+		s.Spec.Version = a10
+		r.setRelease(s, false, lasuitev1alpha1.ReasonUpgradeBackupPending, "the backup flow holds")
+		_, err := r.appsStep(ctx, s, sp)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "filescanner"}, fs)).To(Succeed())
+		Expect(fs.Spec.Version).To(Equal(a10), "the Suite does not move it back to a9")
+		Expect(appRelease(s, "filescanner")).To(Equal(a10), "and records it, so that the app may apply it")
+		Expect(appRelease(s, "drive")).To(Equal(a9))
 	})
 })
 

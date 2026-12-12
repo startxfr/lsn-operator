@@ -35,10 +35,13 @@ import (
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/yaml"
 
@@ -200,10 +203,9 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 	}
 
 	// Suite release and chart.
-	src, ignored, err := r.releaseSource(ctx, a)
-	if err != nil {
-		setCond(lasuitev1alpha1.ConditionReleaseResolved, false, lasuitev1alpha1.ReasonReleaseUnavailable, err.Error())
-		return step{stateDegraded, lasuitev1alpha1.ReasonReleaseUnavailable, err.Error(), retryDelay}
+	src, ignored, stop := r.sourceStep(ctx, a, setCond)
+	if stop != nil {
+		return *stop
 	}
 	resolved, err := r.release(ctx, src, spec.Version)
 	if err != nil {
@@ -335,11 +337,12 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 // (lsn-security F1): when a Suite enables this app, the app is the Suite's. If it is not
 // controlled by that Suite, nothing is fetched until it is: the Suite never adopts a resource that it
 // did not create, so the user has to delete or rename it.
-func (r *appReconciler) releaseSource(ctx context.Context, a appObject) (src release.Source, ignored bool, err error) {
+func (r *appReconciler) releaseSource(ctx context.Context, a appObject) (src release.Source, ignored bool,
+	owner *lasuitev1alpha1.Suite, err error) {
 	spec := a.GetAppSpec()
 	suites := &lasuitev1alpha1.SuiteList{}
 	if err := r.List(ctx, suites, client.InNamespace(a.GetNamespace())); err != nil {
-		return src, false, fmt.Errorf("list the Suites of the namespace: %w", err)
+		return src, false, nil, fmt.Errorf("list the Suites of the namespace: %w", err)
 	}
 	var enabling []*lasuitev1alpha1.Suite
 	for i := range suites.Items {
@@ -347,7 +350,6 @@ func (r *appReconciler) releaseSource(ctx context.Context, a appObject) (src rel
 			enabling = append(enabling, s)
 		}
 	}
-	var owner *lasuitev1alpha1.Suite
 	if c := metav1.GetControllerOf(a); c != nil && c.Kind == "Suite" && c.APIVersion == lasuitev1alpha1.GroupVersion.String() {
 		for i := range suites.Items {
 			if suites.Items[i].Name == c.Name && suites.Items[i].UID == c.UID {
@@ -356,14 +358,14 @@ func (r *appReconciler) releaseSource(ctx context.Context, a appObject) (src rel
 		}
 		if owner == nil {
 			// Owned by a Suite that is gone or that is not the one named: not owned.
-			return src, false, fmt.Errorf("the Suite %s that owns this app does not exist", c.Name)
+			return src, false, nil, fmt.Errorf("the Suite %s that owns this app does not exist", c.Name)
 		}
 	}
 	switch {
 	case owner != nil:
 		// The Suite that owns it, whether it still enables the app or not.
 	case len(enabling) > 0:
-		return src, false, fmt.Errorf("the Suite %s of this namespace enables %s and does not own this resource: "+
+		return src, false, nil, fmt.Errorf("the Suite %s of this namespace enables %s and does not own this resource: "+
 			"delete or rename it, and the Suite makes its own", enabling[0].Name, a.GetName())
 	default:
 		src = release.Source{Repository: lasuitev1alpha1.DefaultReleaseRepository}
@@ -373,13 +375,54 @@ func (r *appReconciler) releaseSource(ctx context.Context, a appObject) (src rel
 			}
 			src.PlainHTTP = rel.PlainHTTP
 		}
-		return src, false, nil
+		return src, false, nil, nil
 	}
 	sp := &lasuitev1alpha1.SuitePlatform{}
 	if err := r.Get(ctx, client.ObjectKey{Name: owner.Spec.PlatformRef.Name}, sp); err != nil {
-		return src, false, fmt.Errorf("the SuitePlatform %s of the Suite: %w", owner.Spec.PlatformRef.Name, err)
+		return src, false, nil, fmt.Errorf("the SuitePlatform %s of the Suite: %w", owner.Spec.PlatformRef.Name, err)
 	}
-	return platformReleaseSource(sp), spec.Release != nil && !reflect.DeepEqual(spec.Release, suiteAppRelease(sp)), nil
+	return platformReleaseSource(sp), spec.Release != nil && !reflect.DeepEqual(spec.Release, suiteAppRelease(sp)), owner, nil
+}
+
+// releaseNames is the part of the status of a Suite that tells which releases its apps may run.
+func releaseNames(s *lasuitev1alpha1.Suite) string {
+	names := []string{s.Status.Version}
+	if s.Status.Upgrade != nil {
+		names = append(names, s.Status.Upgrade.To)
+	}
+	for _, a := range s.Status.Apps {
+		names = append(names, a.Name+"="+a.Release)
+	}
+	return strings.Join(names, "|")
+}
+
+// sourceStep finds where the release of an app comes from, or the step that stops the reconcile:
+// no source, or a release that the Suite of the app never gave it (lsn-security C4). Such a release
+// was written by a user: nothing is fetched or applied, the app keeps running what it runs, and the
+// Suite puts the release back.
+func (r *appReconciler) sourceStep(ctx context.Context, a appObject,
+	setCond func(t string, ok bool, reason, message string)) (release.Source, bool, *step) {
+	src, ignored, owner, err := r.releaseSource(ctx, a)
+	if err != nil {
+		setCond(lasuitev1alpha1.ConditionReleaseResolved, false, lasuitev1alpha1.ReasonReleaseUnavailable, err.Error())
+		return src, false, &step{stateDegraded, lasuitev1alpha1.ReasonReleaseUnavailable, err.Error(), retryDelay}
+	}
+	if version := a.GetAppSpec().Version; owner != nil && !acceptedRelease(owner, a.GetName(), version) {
+		msg := fmt.Sprintf("suite release %s is not one that the Suite %s gave this app (it runs %s, and wrote %s "+
+			"here last): nothing is fetched or applied until the Suite sets it", version, owner.Name,
+			cmpOr(owner.Status.Version, "none"), cmpOr(appRelease(owner, a.GetName()), "none"))
+		setCond(lasuitev1alpha1.ConditionReleaseResolved, false, lasuitev1alpha1.ReasonReleaseUnavailable, msg)
+		return src, false, &step{stateDegraded, lasuitev1alpha1.ReasonReleaseUnavailable, msg, retryDelay}
+	}
+	return src, ignored, nil
+}
+
+// cmpOr is v, or or when v is empty.
+func cmpOr(v, or string) string {
+	if v == "" {
+		return or
+	}
+	return v
 }
 
 // enables tells whether a Suite enables the app that a resource is: the same name and kind.
@@ -603,6 +646,28 @@ func (r *appReconciler) setup(mgr ctrl.Manager, name string) error {
 				}
 				return requests
 			})).
+		// The status of the Suite names the releases that its apps may run: an app that waited
+		// for it looks again as soon as it changes.
+		Watches(&lasuitev1alpha1.Suite{}, handler.EnqueueRequestsFromMapFunc(
+			func(ctx context.Context, obj client.Object) []reconcile.Request {
+				list := r.app.newList()
+				if err := r.List(ctx, list, client.InNamespace(obj.GetNamespace())); err != nil {
+					logf.FromContext(ctx).Error(err, "cannot list the apps of a Suite", "kind", r.app.kind())
+					return nil
+				}
+				var requests []reconcile.Request
+				for _, item := range r.app.listItems(list) {
+					requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(item)})
+				}
+				return requests
+			}), builder.WithPredicates(predicate.Funcs{
+			UpdateFunc: func(e event.UpdateEvent) bool {
+				before, okBefore := e.ObjectOld.(*lasuitev1alpha1.Suite)
+				after, okAfter := e.ObjectNew.(*lasuitev1alpha1.Suite)
+				return !okBefore || !okAfter || releaseNames(before) != releaseNames(after)
+			},
+			CreateFunc: func(event.CreateEvent) bool { return true },
+		})).
 		Named(name).
 		Complete(reconcile.Func(func(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 			return retryOnConflict(r.reconcile(ctx, req))

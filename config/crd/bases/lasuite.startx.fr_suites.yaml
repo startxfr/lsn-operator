@@ -2403,6 +2403,12 @@ spec:
                       type: string
                     ready:
                       type: boolean
+                    release:
+                      description: |-
+                        Release is the suite release that the Suite last wrote on the app resource. The app
+                        applies only a release that the status of its Suite names: status.version,
+                        status.upgrade.to or this one, so that a release written by a user is never applied.
+                      type: string
                     url:
                       type: string
                   required:

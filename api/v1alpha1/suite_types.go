@@ -225,6 +225,11 @@ type SuiteAppStatus struct {
 	URL string `json:"url,omitempty"`
 	// +optional
 	ChartVersion string `json:"chartVersion,omitempty"`
+	// Release is the suite release that the Suite last wrote on the app resource. The app
+	// applies only a release that the status of its Suite names: status.version,
+	// status.upgrade.to or this one, so that a release written by a user is never applied.
+	// +optional
+	Release string `json:"release,omitempty"`
 	// +optional
 	Ready bool `json:"ready,omitempty"`
 }

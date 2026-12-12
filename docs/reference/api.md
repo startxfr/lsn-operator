@@ -1135,6 +1135,7 @@ _Appears in:_
 | `name` _string_ |  |  |  |
 | `url` _string_ |  |  | Optional: \{\} <br /> |
 | `chartVersion` _string_ |  |  | Optional: \{\} <br /> |
+| `release` _string_ | Release is the suite release that the Suite last wrote on the app resource. The app<br />applies only a release that the status of its Suite names: status.version,<br />status.upgrade.to or this one, so that a release written by a user is never applied. |  | Optional: \{\} <br /> |
 | `ready` _boolean_ |  |  | Optional: \{\} <br /> |
 
 

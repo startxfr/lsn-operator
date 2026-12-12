@@ -110,6 +110,10 @@ func (r *SuiteReconciler) reconcileApps(ctx context.Context, s *lasuitev1alpha1.
 	}
 	var statuses []lasuitev1alpha1.SuiteAppStatus
 	var conflicts, waiting []string
+	status := func(app, url, chartVersion string, ready bool) lasuitev1alpha1.SuiteAppStatus {
+		return lasuitev1alpha1.SuiteAppStatus{Name: app, URL: url, ChartVersion: chartVersion,
+			Release: appRelease(s, app), Ready: ready}
+	}
 	// applied: every enabled app got spec.version in this pass; available: every one is Available.
 	out := appsOutcome{applied: true, available: true}
 	for _, app := range suiteApps {
@@ -139,21 +143,22 @@ func (r *SuiteReconciler) reconcileApps(ctx context.Context, s *lasuitev1alpha1.
 			continue
 		}
 
-		if turn.pending && err == nil && current.GetAppSpec().Version != s.Spec.Version && app.name != turn.mover {
-			// Not its turn: the apps move to the new release one at a time, in order.
-			st := current.GetAppStatus()
-			statuses = append(statuses, lasuitev1alpha1.SuiteAppStatus{Name: app.name, URL: st.URL,
-				ChartVersion: st.ChartVersion, Ready: false})
-			waiting = append(waiting, app.name)
-			out.applied, out.available = false, false
-			continue
-		}
-
 		var existing appObject
 		if err == nil {
 			existing = current
 		}
-		version := appVersion(s, existing)
+		version, wait, err := r.decideRelease(ctx, s, app, existing, turn)
+		if err != nil {
+			return 0, appsOutcome{}, err
+		}
+		if wait {
+			// Not its turn: the apps move to the new release one at a time, in order.
+			st := current.GetAppStatus()
+			statuses = append(statuses, status(app.name, st.URL, st.ChartVersion, false))
+			waiting = append(waiting, app.name)
+			out.applied, out.available = false, false
+			continue
+		}
 		out.applied = out.applied && version == s.Spec.Version
 		desired := app.kind.newObject()
 		desired.SetName(app.name)
@@ -174,8 +179,7 @@ func (r *SuiteReconciler) reconcileApps(ctx context.Context, s *lasuitev1alpha1.
 		st := current.GetAppStatus()
 		available := meta.IsStatusConditionTrue(st.Conditions, lasuitev1alpha1.ConditionAvailable) &&
 			st.ObservedGeneration == current.GetGeneration()
-		statuses = append(statuses, lasuitev1alpha1.SuiteAppStatus{Name: app.name, URL: st.URL,
-			ChartVersion: st.ChartVersion, Ready: available})
+		statuses = append(statuses, status(app.name, st.URL, st.ChartVersion, available))
 		if !available {
 			waiting = append(waiting, app.name)
 			out.available = false
@@ -189,6 +193,47 @@ func (r *SuiteReconciler) reconcileApps(ctx context.Context, s *lasuitev1alpha1.
 		return appsRecheck, out, nil
 	}
 	return 0, out, nil
+}
+
+// decideRelease says which suite release the Suite writes on an app resource, or that the app
+// waits for its turn. It writes the release down in the status before the app can see it: the app
+// applies only a release that the status of its Suite names.
+//
+// An app that runs a release which the Suite wrote (or one of an earlier operator, when the Suite
+// has no record of what it wrote) is not moved before its turn. A release that no status names, written
+// by a user on an app that is not at its turn, is put back to the one the Suite wrote.
+func (r *SuiteReconciler) decideRelease(ctx context.Context, s *lasuitev1alpha1.Suite, app suiteApp,
+	existing appObject, turn upgradeTurn) (version string, wait bool, err error) {
+	have := ""
+	if existing != nil {
+		have = existing.GetAppSpec().Version
+	}
+	trusted := existing != nil && (acceptedRelease(s, app.name, have) || appRelease(s, app.name) == "")
+	if turn.pending && trusted && have != s.Spec.Version && app.name != turn.mover {
+		return "", true, nil
+	}
+	version = appVersion(s, app.name, existing)
+	if turn.pending && existing != nil && !trusted && app.name != turn.mover {
+		version = appRelease(s, app.name)
+	}
+	if appRelease(s, app.name) != version {
+		setAppRelease(s, app.name, version)
+		if err := r.persistStatus(ctx, s); err != nil {
+			return "", false, fmt.Errorf("record the release of %s: %w", app.name, err)
+		}
+	}
+	return version, false, nil
+}
+
+// persistStatus writes the status of a Suite now, and keeps the object as it is but for its
+// resource version, so that the write at the end of the reconcile still goes through.
+func (r *SuiteReconciler) persistStatus(ctx context.Context, s *lasuitev1alpha1.Suite) error {
+	written := s.DeepCopy()
+	if err := r.Status().Update(ctx, written); err != nil {
+		return err
+	}
+	s.ResourceVersion = written.ResourceVersion
+	return nil
 }
 
 // appsReadyCondition says whether the app resources of a Suite are all there and Available,
