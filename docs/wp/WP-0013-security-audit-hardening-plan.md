@@ -85,7 +85,12 @@ Rendering ([ADR-0023](../adr/ADR-0023-policy-for-rendered-workloads.md)):
   - ServiceAccounts that the chart creates;
   - images named by the release;
   - Role rules from the allowlist of the release;
-  - RoleBinding subjects in the namespace.
+  - RoleBinding subjects in the namespace;
+  - the rest of the Pod Security baseline, beyond the minimal check of `v0.10.0` (R2 of the review of
+    `6206d25`): `hostPort`, `procMount: Unmasked`, a seccomp profile `Unconfined`, `seLinuxOptions`
+    with a type, `windowsOptions.hostProcess`, unsafe `sysctls` and an AppArmor profile `unconfined`.
+    The render check is the only line for a standalone app (no `Suite`, so no Pod Security label)
+    and for a namespace that a cluster admin labelled more loosely.
 - [ ] B2: exposure.
   - `*.hosts`, `ingressAdmin`, `ingressMetrics`, `route.tls` and annotations are owned by the
     operator.
