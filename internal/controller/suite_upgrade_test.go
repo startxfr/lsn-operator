@@ -8,8 +8,11 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -30,10 +33,17 @@ type fakeReleases struct {
 	needs       map[string]string
 }
 
-func (f fakeReleases) fetch(_ context.Context, _ release.Source, v string) (*release.Resolved, error) {
+// fakeDigest is the digest that the fake registry gives to a release: the same at every fetch.
+func fakeDigest(rel string) string {
+	return fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(rel)))
+}
+
+// fetch reads a version or a version@digest. A digest that is not the one of the release is not found.
+func (f fakeReleases) fetch(_ context.Context, _ release.Source, reference string) (*release.Resolved, error) {
+	v := release.VersionOf(reference)
 	from, ok := f.upgradeFrom[v]
-	if !ok {
-		return nil, fmt.Errorf("fetch release %s: not found", v)
+	if !ok || (release.DigestOf(reference) != "" && release.DigestOf(reference) != fakeDigest(v)) {
+		return nil, fmt.Errorf("fetch release %s: not found", reference)
 	}
 	if min := f.needs[v]; min != "" {
 		have, okHave := version.Current()
@@ -42,7 +52,16 @@ func (f fakeReleases) fetch(_ context.Context, _ release.Source, v string) (*rel
 			return nil, fmt.Errorf("release %s: %w", v, &release.OperatorTooOldError{Min: need.String(), Have: have.String()})
 		}
 	}
-	return &release.Resolved{Release: &release.SuiteRelease{Version: v, UpgradeFrom: from}}, nil
+	return &release.Resolved{Release: &release.SuiteRelease{Version: v, UpgradeFrom: from}, Digest: fakeDigest(v)}, nil
+}
+
+// appVersions lists the releases of the app resources of a fixture.
+func appVersions(apps map[string]appState) []string {
+	out := make([]string, 0, len(apps))
+	for _, a := range apps {
+		out = append(out, a.version)
+	}
+	return out
 }
 
 // appState is an app resource of a fixture: its release, and whether it is Available.
@@ -62,6 +81,13 @@ func suiteFixture(t *testing.T, specVersion, running string, apps map[string]app
 	}
 	s := &lasuitev1alpha1.Suite{ObjectMeta: metav1.ObjectMeta{Name: "acme", Namespace: "ns", UID: "suite-uid"}}
 	s.Spec.Version, s.Status.Version = specVersion, running
+	// What a Suite that has reconciled before has recorded: the digest of each release it uses.
+	s.Status.ReleaseDigests = map[string]string{}
+	for _, v := range append([]string{running}, appVersions(apps)...) {
+		if v != "" {
+			s.Status.ReleaseDigests[v] = fakeDigest(v)
+		}
+	}
 	s.Spec.Apps = lasuitev1alpha1.SuiteApps{
 		Docs: &lasuitev1alpha1.SuiteApp{Enabled: true}, Drive: &lasuitev1alpha1.SuiteApp{Enabled: true},
 		FileScanner: &lasuitev1alpha1.SuiteApp{Enabled: true},
@@ -440,5 +466,104 @@ func TestUpgradeRecord(t *testing.T) {
 	}
 	if u := gate(a9, a9, allAt(a9), &lasuitev1alpha1.SuiteUpgradeStatus{To: a10, Backup: "b"}).Status.Upgrade; u != nil {
 		t.Errorf("an upgrade that never began keeps its record when another release is asked for: %+v", u)
+	}
+}
+
+// TestGatePinsReleases checks that the Suite resolves a release named by a tag once, records its
+// digest, and afterwards fetches only that digest (ADR-0027).
+func TestGatePinsReleases(t *testing.T) {
+	defer func(v string) { version.Version = v }(version.Version)
+	version.Version = "0.11.0"
+	var asked []string
+	fetch := func(ctx context.Context, src release.Source, reference string) (*release.Resolved, error) {
+		asked = append(asked, reference)
+		return testRegistry.fetch(ctx, src, reference)
+	}
+	gate := func(r *SuiteReconciler, s *lasuitev1alpha1.Suite) {
+		t.Helper()
+		r.Fetch = fetch
+		if _, err := r.gateVersion(context.Background(), s, &lasuitev1alpha1.SuitePlatform{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A Suite that runs a release and has recorded no digest (made by v0.10): the tag is resolved
+	// once, the digest recorded for the release it runs.
+	r, s := suiteFixture(t, a10, a10, allAt(a10))
+	s.Status.ReleaseDigests = nil
+	gate(r, s)
+	if got := s.Status.ReleaseDigests[a10]; got != fakeDigest(a10) {
+		t.Fatalf("digest recorded for %s: %q, want %s", a10, got, fakeDigest(a10))
+	}
+	if !slices.Equal(asked, []string{a10}) {
+		t.Errorf("fetches %v: the tag must be resolved once", asked)
+	}
+	asked = nil
+	gate(r, s)
+	gate(r, s)
+	if len(asked) != 0 {
+		t.Errorf("a release that is recorded is fetched again: %v", asked)
+	}
+
+	// An upgrade: the release it asks for is resolved by tag once, then fetched by digest.
+	r, s = suiteFixture(t, a11, a10, allAt(a10))
+	asked = nil
+	gate(r, s)
+	if len(asked) != 1 || asked[0] != a11 || s.Status.ReleaseDigests[a11] != fakeDigest(a11) {
+		t.Errorf("the target is resolved once as a tag: fetches %v, digests %v", asked, s.Status.ReleaseDigests)
+	}
+	asked = nil
+	gate(r, s)
+	if len(asked) != 0 {
+		t.Errorf("the second pass reads the release by its digest from memory: fetches %v", asked)
+	}
+	// After a restart nothing is in memory: the release is fetched by digest, never by tag.
+	r.releases = sync.Map{}
+	gate(r, s)
+	if len(asked) != 1 || asked[0] != a11+"@"+fakeDigest(a11) {
+		t.Errorf("after a restart the recorded digest is fetched: %v", asked)
+	}
+
+	// spec.version pins the digest of its release.
+	r, s = suiteFixture(t, a11+"@"+fakeDigest(a11), a10, allAt(a10))
+	asked = nil
+	gate(r, s)
+	if c := releaseResolved(t, s); c.Status != metav1.ConditionTrue && c.Reason != lasuitev1alpha1.ReasonUpgradeWithoutBackup {
+		t.Errorf("a pinned release: %s %s (%s)", c.Status, c.Reason, c.Message)
+	}
+	if len(asked) != 1 || asked[0] != a11+"@"+fakeDigest(a11) || s.Status.ReleaseDigests[a11] != fakeDigest(a11) {
+		t.Errorf("a pinned release is fetched by its digest and never by tag: %v", asked)
+	}
+
+	// A pinned digest that the registry does not hold is not applied: the Suite stays where it is.
+	r, s = suiteFixture(t, a11+"@sha256:"+strings.Repeat("c", 64), a10, allAt(a10))
+	gate(r, s)
+	if c := releaseResolved(t, s); c.Status != metav1.ConditionFalse || c.Reason != lasuitev1alpha1.ReasonReleaseUnavailable || !frozen(s) {
+		t.Errorf("a pin that the registry does not hold: %s %s frozen=%v", c.Status, c.Reason, frozen(s))
+	}
+
+	// A pin that differs from the digest recorded for the same version is refused: a release never changes.
+	r, s = suiteFixture(t, a11+"@sha256:"+strings.Repeat("d", 64), a10, allAt(a10))
+	s.Status.ReleaseDigests[a11] = fakeDigest(a11)
+	gate(r, s)
+	if c := releaseResolved(t, s); c.Reason != lasuitev1alpha1.ReasonDigestMismatch || !frozen(s) || !strings.Contains(c.Message, "publish a new version") {
+		t.Errorf("a pin that differs from the record: %s %s %q frozen=%v", c.Status, c.Reason, c.Message, frozen(s))
+	}
+}
+
+// TestPruneDigests checks that the digests of releases that nothing names any more are dropped.
+func TestPruneDigests(t *testing.T) {
+	_, s := suiteFixture(t, a11, a10, allAt(a10))
+	s.Status.ReleaseDigests = map[string]string{a9: "x", a10: "x", a11: "x"}
+	s.Status.Apps = []lasuitev1alpha1.SuiteAppStatus{{Name: "docs", Release: a10}}
+	pruneDigests(s)
+	if _, ok := s.Status.ReleaseDigests[a9]; ok || len(s.Status.ReleaseDigests) != 2 {
+		t.Errorf("digests after prune: %v", s.Status.ReleaseDigests)
+	}
+	s.Status.Upgrade = &lasuitev1alpha1.SuiteUpgradeStatus{To: a9}
+	s.Status.ReleaseDigests[a9] = "x"
+	pruneDigests(s)
+	if _, ok := s.Status.ReleaseDigests[a9]; !ok {
+		t.Error("the release of the upgrade under way lost its digest")
 	}
 }

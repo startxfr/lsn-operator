@@ -85,8 +85,10 @@ fixed in `v0.10.0` are fixed or decided, with an ADR for the operator RBAC.
     release, and a pinned identity is worth little until publishing is from `main` only
     (lsn-startx-context ADR-0027, rule 5).
   - Tracked here; WP-0013 schedules it for `v0.11` (task F1).
-  - Design: [ADR-0027](../adr/ADR-0027-suite-releases-pinned-by-digest-and-verified.md) (proposed): the digest pin first, then
+  - Design: [ADR-0027](../adr/ADR-0027-suite-releases-pinned-by-digest-and-verified.md) (accepted by the user, 2026-12-12): the digest pin first, then
     the signature check with `sigstore-go`; `2027.1.0-alpha.12` (alpha.11 published again from `main`) is in `devel`.
+  - Step 1 (the digest pin) is in `devel`: `spec.version` accepts `version@sha256:`, the `Suite` records `status.releaseDigests`,
+    its apps fetch that digest, a standalone app records its own; the signature check (step 2) is next.
 - [x] The operator image by digest (F-REL-1, lsn-security, on `v0.10.0`): the CSV of the bundle names
       `quay.io/startx_lsn/lsn-operator:v0.10.0` by tag, in the Deployment of the manager and in
       `relatedImages`, so OLM pulls the manager by tag, and a tag can be moved. Right after C5:

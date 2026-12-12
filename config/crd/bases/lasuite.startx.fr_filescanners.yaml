@@ -367,9 +367,11 @@ spec:
                   and the app reports Supported=False, reason ValuesConflict.
                 x-kubernetes-preserve-unknown-fields: true
               version:
-                description: Suite release whose chart, images and defaults the app
-                  uses.
-                pattern: ^[0-9]{4}\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$
+                description: |-
+                  Suite release whose chart, images and defaults the app uses. On an app that no Suite owns,
+                  follow it with @sha256: and the digest of its manifest to pin the content. The app of a
+                  Suite takes the release that its Suite gives it, as a version alone.
+                pattern: ^[0-9]{4}\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(@sha256:[0-9a-f]{64})?$
                 type: string
             required:
             - version
@@ -462,6 +464,14 @@ spec:
               observedGeneration:
                 format: int64
                 type: integer
+              releaseDigest:
+                type: string
+              releaseVersion:
+                description: |-
+                  ReleaseVersion and ReleaseDigest name the suite release that the app applied last, and the
+                  digest of its manifest. On an app that no Suite owns, a version given without a digest is
+                  resolved once and then fetched by this digest, until spec.version changes.
+                type: string
               url:
                 type: string
               valuesSecret:

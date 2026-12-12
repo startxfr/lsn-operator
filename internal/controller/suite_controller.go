@@ -165,6 +165,7 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	}
 	result.RequeueAfter = sooner(result.RequeueAfter, gateRetry)
 	s.Status.ObservedGeneration = s.Generation
+	pruneDigests(s)
 	if err := r.Status().Update(ctx, s); err != nil {
 		return ctrl.Result{}, err
 	}

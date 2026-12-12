@@ -287,10 +287,14 @@ var _ = Describe("Suite upgrade", func() {
 			}
 		}
 		Expect(versions()).To(Equal(map[string]string{"filescanner": a9, "drive": a9, "docs": a9}))
+		Expect(s.Status.ReleaseDigests).To(Equal(map[string]string{a9: fakeDigest(a9)}),
+			"the Suite recorded the digest of the release it runs, for its apps to fetch")
 
 		By("moving the file scanner first, and nothing else while it is not Available")
 		s.Spec.Version = a10
 		step()
+		Expect(s.Status.ReleaseDigests).To(HaveKeyWithValue(a10, fakeDigest(a10)),
+			"the release it moves to is resolved once and recorded before an app can see it")
 		Expect(versions()).To(Equal(map[string]string{"filescanner": a10, "drive": a9, "docs": a9}))
 		Expect(meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionAppsReady).Message).
 			To(HavePrefix("upgrading to " + a10 + ": FileScanner (1 of 3)"))

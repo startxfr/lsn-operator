@@ -27,6 +27,7 @@ you ask for and decides:
 | `False`, `UpgradePathMissing` | the release does not list the running one in its `upgradeFrom` | upgrade first to a release that lists it, one step after the other; the release file lists its `upgradeFrom` |
 | `False`, `OperatorTooOld` | the release needs a later operator (its `minOperatorVersion`) | upgrade the operator first |
 | `False`, `ReleaseUnavailable` | the release cannot be read (a typo, or the registry) | check `spec.version` and the release repository |
+| `False`, `DigestMismatch` | `spec.version` pins a digest that differs from the one the `Suite` recorded for the same release | a published release never changes: pin the recorded digest (`status.releaseDigests`), or publish and use a new version |
 
 When the gate refuses, **nothing rolls**: every app keeps the release it has now, forward or back
 (an upgrade half done stays half done), and `ReleaseResolved` and a Warning event say why. The
@@ -39,6 +40,31 @@ kubectl -n <namespace> get suite <name> -o jsonpath='{.status.version}{"\n"}{ran
 
 The same check applies to a `Docs`, `Drive`, `Messages` or `FileScanner` that you manage on its
 own, for the operator version only (`OperatorTooOld` in its `ReleaseResolved`).
+
+## Pin a release by its digest
+
+The `Suite` reads a release you name by its version once, records the digest of its manifest in
+`status.releaseDigests`, and every app of the `Suite` fetches that digest from then on, never the tag. What the
+gate looked at is what the apps apply, and a tag that someone moves afterwards changes nothing. To fix the
+content yourself, for example from a GitOps repository, follow the version with the digest:
+
+```sh
+kubectl -n <namespace> patch suite <name> --type merge \
+  -p '{"spec":{"version":"2027.1.0-alpha.12@sha256:<digest of the release>"}}'
+```
+
+The operator then fetches that digest only, and refuses a registry that returns another manifest. A digest
+that differs from the one recorded for the same version is refused (`DigestMismatch`). Read the digest of a
+release you already run with:
+
+```sh
+kubectl -n <namespace> get suite <name> -o jsonpath='{.status.releaseDigests}{"\n"}'
+```
+
+The apps of a `Suite` take the release from their `Suite`: a digest written on the resource of one of them is
+not one the `Suite` gave, and nothing is fetched or applied from it. An app that you manage on its own
+(`Docs`, `Drive`, `Messages`, `FileScanner` without a `Suite`) may carry the digest in its `spec.version`, and
+otherwise records in `status.releaseVersion` and `status.releaseDigest` the digest its version resolved to.
 
 ## One app at a time
 

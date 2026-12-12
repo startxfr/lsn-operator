@@ -100,6 +100,9 @@ const (
 	// ReasonReleaseUnavailable: the suite release, or the chart it pins, cannot be fetched
 	// or does not list the app.
 	ReasonReleaseUnavailable = "ReleaseUnavailable"
+	// ReasonDigestMismatch: spec.version pins a digest that is not the one recorded for the
+	// same version. A published release never changes: publish a new version.
+	ReasonDigestMismatch = "DigestMismatch"
 	// ReasonDowngradeRefused: the Suite asks for an older suite release than the one it runs.
 	ReasonDowngradeRefused = "DowngradeRefused"
 	// ReasonUpgradePathMissing: the suite release does not list the running one in its
@@ -384,8 +387,10 @@ type AppSettings struct {
 type AppSpec struct {
 	AppSettings `json:",inline"`
 
-	// Suite release whose chart, images and defaults the app uses.
-	// +kubebuilder:validation:Pattern=`^[0-9]{4}\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`
+	// Suite release whose chart, images and defaults the app uses. On an app that no Suite owns,
+	// follow it with @sha256: and the digest of its manifest to pin the content. The app of a
+	// Suite takes the release that its Suite gives it, as a version alone.
+	// +kubebuilder:validation:Pattern=`^[0-9]{4}\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(@sha256:[0-9a-f]{64})?$`
 	Version string `json:"version"`
 
 	// Where the suite release is found. Defaults to DefaultReleaseRepository. From v0.7
@@ -421,6 +426,13 @@ type AppStatus struct {
 	URL string `json:"url,omitempty"`
 	// +optional
 	ChartVersion string `json:"chartVersion,omitempty"`
+	// ReleaseVersion and ReleaseDigest name the suite release that the app applied last, and the
+	// digest of its manifest. On an app that no Suite owns, a version given without a digest is
+	// resolved once and then fetched by this digest, until spec.version changes.
+	// +optional
+	ReleaseVersion string `json:"releaseVersion,omitempty"`
+	// +optional
+	ReleaseDigest string `json:"releaseDigest,omitempty"`
 	// Secret, in the namespace of the app, with the values of the last render in the key
 	// values.yaml: the chart, release, Suite, user and operator values merged.
 	// +optional

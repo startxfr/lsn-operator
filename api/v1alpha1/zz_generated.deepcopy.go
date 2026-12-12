@@ -1505,6 +1505,13 @@ func (in *SuiteStatus) DeepCopyInto(out *SuiteStatus) {
 			(*in)[i].DeepCopyInto(&(*out)[i])
 		}
 	}
+	if in.ReleaseDigests != nil {
+		in, out := &in.ReleaseDigests, &out.ReleaseDigests
+		*out = make(map[string]string, len(*in))
+		for key, val := range *in {
+			(*out)[key] = val
+		}
+	}
 	if in.Upgrade != nil {
 		in, out := &in.Upgrade, &out.Upgrade
 		*out = new(SuiteUpgradeStatus)

@@ -2382,8 +2382,11 @@ spec:
                 - message: platformRef is immutable
                   rule: self == oldSelf
               version:
-                description: Suite release to deploy, in calendar versioning.
-                pattern: ^[0-9]{4}\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$
+                description: |-
+                  Suite release to deploy, in calendar versioning. Follow it with @sha256: and the digest of
+                  its manifest (2027.1.0-alpha.12@sha256:...) to pin the content: the operator then fetches it
+                  by digest, never by tag, and refuses a registry that returns another manifest.
+                pattern: ^[0-9]{4}\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(@sha256:[0-9a-f]{64})?$
                 type: string
             required:
             - domain
@@ -2483,6 +2486,16 @@ spec:
               realm:
                 description: Realm in use.
                 type: string
+              releaseDigests:
+                additionalProperties:
+                  type: string
+                description: |-
+                  ReleaseDigests holds the digest of the manifest of each suite release that the Suite uses
+                  (status.version, the release it moves to, the release it wrote on each app), by version. A
+                  release named by its version is resolved to its digest once, and the apps of the Suite fetch
+                  that digest, never the tag again: what the upgrade gate looked at is what the apps apply,
+                  and a tag that moves later changes nothing.
+                type: object
               upgrade:
                 description: |-
                   Upgrade is the upgrade under way once the gate let it start: the release the apps move

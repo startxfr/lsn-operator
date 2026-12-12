@@ -154,7 +154,7 @@ _Appears in:_
 | `values` _[JSON](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#json-v1-apiextensions-k8s-io)_ | Values merged over the chart and release defaults. Keys owned by the operator win<br />and the app reports Supported=False, reason ValuesConflict. |  | Optional: \{\} <br /> |
 | `placement` _[AppPlacement](#appplacement)_ |  |  | Optional: \{\} <br /> |
 | `components` _object (keys:string, values:[AppComponent](#appcomponent))_ | Per chart component settings, keyed by the component name of the suite release. |  | Optional: \{\} <br /> |
-| `version` _string_ | Suite release whose chart, images and defaults the app uses. |  | Pattern: `^[0-9]\{4\}\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$` <br /> |
+| `version` _string_ | Suite release whose chart, images and defaults the app uses. On an app that no Suite owns,<br />follow it with @sha256: and the digest of its manifest to pin the content. The app of a<br />Suite takes the release that its Suite gives it, as a version alone. |  | Pattern: `^[0-9]\{4\}\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(@sha256:[0-9a-f]\{64\})?$` <br /> |
 | `release` _[ReleaseSource](#releasesource)_ | Where the suite release is found. Defaults to DefaultReleaseRepository. From v0.7<br />the Suite fills it from SuitePlatform.spec.releases. |  | Optional: \{\} <br /> |
 | `connections` _[AppConnections](#appconnections)_ |  |  | Optional: \{\} <br /> |
 | `suiteValues` _[JSON](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#json-v1-apiextensions-k8s-io)_ | Values of the app from Suite.spec.apps.\<app>.values, written by the Suite only.<br />spec.values, written by the user, override them; the values that the operator owns<br />override both. |  | Optional: \{\} <br /> |
@@ -181,6 +181,8 @@ _Appears in:_
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#condition-v1-meta) array_ |  |  | Optional: \{\} <br /> |
 | `url` _string_ |  |  | Optional: \{\} <br /> |
 | `chartVersion` _string_ |  |  | Optional: \{\} <br /> |
+| `releaseVersion` _string_ | ReleaseVersion and ReleaseDigest name the suite release that the app applied last, and the<br />digest of its manifest. On an app that no Suite owns, a version given without a digest is<br />resolved once and then fetched by this digest, until spec.version changes. |  | Optional: \{\} <br /> |
+| `releaseDigest` _string_ |  |  | Optional: \{\} <br /> |
 | `valuesSecret` _string_ | Secret, in the namespace of the app, with the values of the last render in the key<br />values.yaml: the chart, release, Suite, user and operator values merged. |  | Optional: \{\} <br /> |
 | `inventory` _[InventoryEntry](#inventoryentry) array_ | Objects applied by the last successful render. Prune compares the next render with<br />it. |  | Optional: \{\} <br /> |
 
@@ -373,7 +375,7 @@ _Appears in:_
 | `values` _[JSON](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#json-v1-apiextensions-k8s-io)_ | Values merged over the chart and release defaults. Keys owned by the operator win<br />and the app reports Supported=False, reason ValuesConflict. |  | Optional: \{\} <br /> |
 | `placement` _[AppPlacement](#appplacement)_ |  |  | Optional: \{\} <br /> |
 | `components` _object (keys:string, values:[AppComponent](#appcomponent))_ | Per chart component settings, keyed by the component name of the suite release. |  | Optional: \{\} <br /> |
-| `version` _string_ | Suite release whose chart, images and defaults the app uses. |  | Pattern: `^[0-9]\{4\}\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$` <br /> |
+| `version` _string_ | Suite release whose chart, images and defaults the app uses. On an app that no Suite owns,<br />follow it with @sha256: and the digest of its manifest to pin the content. The app of a<br />Suite takes the release that its Suite gives it, as a version alone. |  | Pattern: `^[0-9]\{4\}\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(@sha256:[0-9a-f]\{64\})?$` <br /> |
 | `release` _[ReleaseSource](#releasesource)_ | Where the suite release is found. Defaults to DefaultReleaseRepository. From v0.7<br />the Suite fills it from SuitePlatform.spec.releases. |  | Optional: \{\} <br /> |
 | `connections` _[AppConnections](#appconnections)_ |  |  | Optional: \{\} <br /> |
 | `suiteValues` _[JSON](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#json-v1-apiextensions-k8s-io)_ | Values of the app from Suite.spec.apps.\<app>.values, written by the Suite only.<br />spec.values, written by the user, override them; the values that the operator owns<br />override both. |  | Optional: \{\} <br /> |
@@ -420,7 +422,7 @@ _Appears in:_
 | `values` _[JSON](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#json-v1-apiextensions-k8s-io)_ | Values merged over the chart and release defaults. Keys owned by the operator win<br />and the app reports Supported=False, reason ValuesConflict. |  | Optional: \{\} <br /> |
 | `placement` _[AppPlacement](#appplacement)_ |  |  | Optional: \{\} <br /> |
 | `components` _object (keys:string, values:[AppComponent](#appcomponent))_ | Per chart component settings, keyed by the component name of the suite release. |  | Optional: \{\} <br /> |
-| `version` _string_ | Suite release whose chart, images and defaults the app uses. |  | Pattern: `^[0-9]\{4\}\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$` <br /> |
+| `version` _string_ | Suite release whose chart, images and defaults the app uses. On an app that no Suite owns,<br />follow it with @sha256: and the digest of its manifest to pin the content. The app of a<br />Suite takes the release that its Suite gives it, as a version alone. |  | Pattern: `^[0-9]\{4\}\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(@sha256:[0-9a-f]\{64\})?$` <br /> |
 | `release` _[ReleaseSource](#releasesource)_ | Where the suite release is found. Defaults to DefaultReleaseRepository. From v0.7<br />the Suite fills it from SuitePlatform.spec.releases. |  | Optional: \{\} <br /> |
 | `connections` _[AppConnections](#appconnections)_ |  |  | Optional: \{\} <br /> |
 | `suiteValues` _[JSON](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#json-v1-apiextensions-k8s-io)_ | Values of the app from Suite.spec.apps.\<app>.values, written by the Suite only.<br />spec.values, written by the user, override them; the values that the operator owns<br />override both. |  | Optional: \{\} <br /> |
@@ -565,7 +567,7 @@ _Appears in:_
 | `values` _[JSON](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#json-v1-apiextensions-k8s-io)_ | Values merged over the chart and release defaults. Keys owned by the operator win<br />and the app reports Supported=False, reason ValuesConflict. |  | Optional: \{\} <br /> |
 | `placement` _[AppPlacement](#appplacement)_ |  |  | Optional: \{\} <br /> |
 | `components` _object (keys:string, values:[AppComponent](#appcomponent))_ | Per chart component settings, keyed by the component name of the suite release. |  | Optional: \{\} <br /> |
-| `version` _string_ | Suite release whose chart, images and defaults the app uses. |  | Pattern: `^[0-9]\{4\}\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$` <br /> |
+| `version` _string_ | Suite release whose chart, images and defaults the app uses. On an app that no Suite owns,<br />follow it with @sha256: and the digest of its manifest to pin the content. The app of a<br />Suite takes the release that its Suite gives it, as a version alone. |  | Pattern: `^[0-9]\{4\}\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(@sha256:[0-9a-f]\{64\})?$` <br /> |
 | `release` _[ReleaseSource](#releasesource)_ | Where the suite release is found. Defaults to DefaultReleaseRepository. From v0.7<br />the Suite fills it from SuitePlatform.spec.releases. |  | Optional: \{\} <br /> |
 | `connections` _[AppConnections](#appconnections)_ |  |  | Optional: \{\} <br /> |
 | `suiteValues` _[JSON](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#json-v1-apiextensions-k8s-io)_ | Values of the app from Suite.spec.apps.\<app>.values, written by the Suite only.<br />spec.values, written by the user, override them; the values that the operator owns<br />override both. |  | Optional: \{\} <br /> |
@@ -765,7 +767,7 @@ _Appears in:_
 | `values` _[JSON](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#json-v1-apiextensions-k8s-io)_ | Values merged over the chart and release defaults. Keys owned by the operator win<br />and the app reports Supported=False, reason ValuesConflict. |  | Optional: \{\} <br /> |
 | `placement` _[AppPlacement](#appplacement)_ |  |  | Optional: \{\} <br /> |
 | `components` _object (keys:string, values:[AppComponent](#appcomponent))_ | Per chart component settings, keyed by the component name of the suite release. |  | Optional: \{\} <br /> |
-| `version` _string_ | Suite release whose chart, images and defaults the app uses. |  | Pattern: `^[0-9]\{4\}\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$` <br /> |
+| `version` _string_ | Suite release whose chart, images and defaults the app uses. On an app that no Suite owns,<br />follow it with @sha256: and the digest of its manifest to pin the content. The app of a<br />Suite takes the release that its Suite gives it, as a version alone. |  | Pattern: `^[0-9]\{4\}\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(@sha256:[0-9a-f]\{64\})?$` <br /> |
 | `release` _[ReleaseSource](#releasesource)_ | Where the suite release is found. Defaults to DefaultReleaseRepository. From v0.7<br />the Suite fills it from SuitePlatform.spec.releases. |  | Optional: \{\} <br /> |
 | `connections` _[AppConnections](#appconnections)_ |  |  | Optional: \{\} <br /> |
 | `suiteValues` _[JSON](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#json-v1-apiextensions-k8s-io)_ | Values of the app from Suite.spec.apps.\<app>.values, written by the Suite only.<br />spec.values, written by the user, override them; the values that the operator owns<br />override both. |  | Optional: \{\} <br /> |
@@ -792,6 +794,8 @@ _Appears in:_
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#condition-v1-meta) array_ |  |  | Optional: \{\} <br /> |
 | `url` _string_ |  |  | Optional: \{\} <br /> |
 | `chartVersion` _string_ |  |  | Optional: \{\} <br /> |
+| `releaseVersion` _string_ | ReleaseVersion and ReleaseDigest name the suite release that the app applied last, and the<br />digest of its manifest. On an app that no Suite owns, a version given without a digest is<br />resolved once and then fetched by this digest, until spec.version changes. |  | Optional: \{\} <br /> |
+| `releaseDigest` _string_ |  |  | Optional: \{\} <br /> |
 | `valuesSecret` _string_ | Secret, in the namespace of the app, with the values of the last render in the key<br />values.yaml: the chart, release, Suite, user and operator values merged. |  | Optional: \{\} <br /> |
 | `inventory` _[InventoryEntry](#inventoryentry) array_ | Objects applied by the last successful render. Prune compares the next render with<br />it. |  | Optional: \{\} <br /> |
 | `inbound` _[MessagesInboundStatus](#messagesinboundstatus)_ | Inbound SMTP, when spec.inbound is set. |  | Optional: \{\} <br /> |
@@ -1302,7 +1306,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `platformRef` _[PlatformReference](#platformreference)_ | SuitePlatform this Suite belongs to. Immutable. |  |  |
-| `version` _string_ | Suite release to deploy, in calendar versioning. |  | Pattern: `^[0-9]\{4\}\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$` <br /> |
+| `version` _string_ | Suite release to deploy, in calendar versioning. Follow it with @sha256: and the digest of<br />its manifest (2027.1.0-alpha.12@sha256:...) to pin the content: the operator then fetches it<br />by digest, never by tag, and refuses a registry that returns another manifest. |  | Pattern: `^[0-9]\{4\}\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(@sha256:[0-9a-f]\{64\})?$` <br /> |
 | `domain` _string_ | Base domain. Apps default to \<app>.\<domain>. |  | MaxLength: 253 <br />Pattern: `^([a-z0-9]([-a-z0-9]*[a-z0-9])?\.)+[a-z]\{2,\}$` <br /> |
 | `identity` _[SuiteIdentity](#suiteidentity)_ |  |  | Optional: \{\} <br /> |
 | `placement` _[Placement](#placement)_ | Placement for this Suite, over the platform placement. |  | Optional: \{\} <br /> |
@@ -1327,6 +1331,7 @@ _Appears in:_
 | `observedGeneration` _integer_ |  |  | Optional: \{\} <br /> |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#condition-v1-meta) array_ |  |  | Optional: \{\} <br /> |
 | `version` _string_ | Suite release in use. |  | Optional: \{\} <br /> |
+| `releaseDigests` _object (keys:string, values:string)_ | ReleaseDigests holds the digest of the manifest of each suite release that the Suite uses<br />(status.version, the release it moves to, the release it wrote on each app), by version. A<br />release named by its version is resolved to its digest once, and the apps of the Suite fetch<br />that digest, never the tag again: what the upgrade gate looked at is what the apps apply,<br />and a tag that moves later changes nothing. |  | Optional: \{\} <br /> |
 | `upgrade` _[SuiteUpgradeStatus](#suiteupgradestatus)_ | Upgrade is the upgrade under way once the gate let it start: the release the apps move<br />to, and the backup taken before. It is cleared when the upgrade is done, or when<br />spec.version changes. The operator decides from it, not from the apps, whether the gate<br />was passed: an app edited to a release does not pass it. |  | Optional: \{\} <br /> |
 | `realm` _string_ | Realm in use. |  | Optional: \{\} <br /> |
 | `apps` _[SuiteAppStatus](#suiteappstatus) array_ |  |  | Optional: \{\} <br /> |

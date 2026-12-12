@@ -159,7 +159,7 @@ func (r *SuiteReconciler) reconcileApps(ctx context.Context, s *lasuitev1alpha1.
 			out.applied, out.available = false, false
 			continue
 		}
-		out.applied = out.applied && version == s.Spec.Version
+		out.applied = out.applied && version == suiteVersion(s)
 		desired := app.kind.newObject()
 		desired.SetName(app.name)
 		desired.SetNamespace(s.Namespace)
@@ -209,7 +209,7 @@ func (r *SuiteReconciler) decideRelease(ctx context.Context, s *lasuitev1alpha1.
 		have = existing.GetAppSpec().Version
 	}
 	trusted := existing != nil && trustedRelease(s, app.name, have)
-	if turn.pending && trusted && have != s.Spec.Version && app.name != turn.mover {
+	if turn.pending && trusted && have != suiteVersion(s) && app.name != turn.mover {
 		if appRelease(s, app.name) == "" && have == s.Status.Version {
 			// An app made by an earlier operator that waits for its turn is recorded at once: until
 			// it is, spec.version would pass for a release that operator wrote.

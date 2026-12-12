@@ -101,44 +101,100 @@ func TestAppFetchesOnlyNamedReleases(t *testing.T) {
 		t.Fatal(err)
 	}
 	sp := &lasuitev1alpha1.SuitePlatform{ObjectMeta: metav1.ObjectMeta{Name: "p"}}
+	digests := map[string]string{a9: fakeDigest(a9), a10: fakeDigest(a10)}
 	for _, tc := range []struct {
 		name    string
 		status  lasuitev1alpha1.SuiteStatus
 		version string
 		fetched int
+		// message is what the step says when nothing is fetched.
+		message string
+		// noDigests leaves the digests out of the status of the Suite.
+		noDigests bool
 	}{
-		{"a release that the Suite runs", lasuitev1alpha1.SuiteStatus{Version: a9}, a9, 1},
-		{"the release of the upgrade it let start",
-			lasuitev1alpha1.SuiteStatus{Version: a9, Upgrade: &lasuitev1alpha1.SuiteUpgradeStatus{To: a10}}, a10, 1},
-		{"the release it wrote on this app", lasuitev1alpha1.SuiteStatus{Version: a9,
-			Apps: []lasuitev1alpha1.SuiteAppStatus{{Name: "docs", Release: a10}}}, a10, 1},
-		{"a release that a user wrote while the backup is not done", lasuitev1alpha1.SuiteStatus{Version: a9,
-			Apps: []lasuitev1alpha1.SuiteAppStatus{{Name: "docs", Release: a9}}}, a10, 0},
-		{"the release another app of the Suite was given", lasuitev1alpha1.SuiteStatus{Version: a9,
-			Apps: []lasuitev1alpha1.SuiteAppStatus{{Name: "drive", Release: a10}}}, a10, 0},
-		{"a Suite that recorded nothing yet", lasuitev1alpha1.SuiteStatus{}, a10, 0},
+		{name: "a release that the Suite runs", status: lasuitev1alpha1.SuiteStatus{Version: a9}, version: a9, fetched: 1},
+		{name: "the release of the upgrade it let start",
+			status: lasuitev1alpha1.SuiteStatus{Version: a9, Upgrade: &lasuitev1alpha1.SuiteUpgradeStatus{To: a10}}, version: a10, fetched: 1},
+		{name: "the release it wrote on this app", status: lasuitev1alpha1.SuiteStatus{Version: a9,
+			Apps: []lasuitev1alpha1.SuiteAppStatus{{Name: "docs", Release: a10}}}, version: a10, fetched: 1},
+		{name: "a release that a user wrote while the backup is not done", status: lasuitev1alpha1.SuiteStatus{Version: a9,
+			Apps: []lasuitev1alpha1.SuiteAppStatus{{Name: "docs", Release: a9}}}, version: a10, message: "not one that the Suite"},
+		{name: "the release another app of the Suite was given", status: lasuitev1alpha1.SuiteStatus{Version: a9,
+			Apps: []lasuitev1alpha1.SuiteAppStatus{{Name: "drive", Release: a10}}}, version: a10, message: "not one that the Suite"},
+		{name: "a Suite that recorded nothing yet", status: lasuitev1alpha1.SuiteStatus{}, version: a10, message: "not one that the Suite"},
+		// An app admin may edit the app resource (ADR-0022): the digest that they write is not one that
+		// the Suite recorded, and the release they name is not fetched.
+		{name: "an app admin pins another digest on the release the Suite runs", status: lasuitev1alpha1.SuiteStatus{Version: a9},
+			version: a9 + "@sha256:" + strings.Repeat("e", 64), message: "not one that the Suite"},
+		{name: "an app admin pins the recorded digest", status: lasuitev1alpha1.SuiteStatus{Version: a9},
+			version: a9 + "@" + fakeDigest(a9), message: "not one that the Suite"},
+		{name: "the Suite has not recorded the digest of the release it runs", status: lasuitev1alpha1.SuiteStatus{Version: a9},
+			version: a9, noDigests: true, message: "has not recorded the digest"},
 	} {
 		isController := true
 		suite := &lasuitev1alpha1.Suite{ObjectMeta: metav1.ObjectMeta{Name: "s", Namespace: "acme", UID: "u1"},
 			Spec: lasuitev1alpha1.SuiteSpec{PlatformRef: lasuitev1alpha1.PlatformReference{Name: "p"},
 				Apps: lasuitev1alpha1.SuiteApps{Docs: &lasuitev1alpha1.SuiteApp{Enabled: true}}}, Status: tc.status}
+		if !tc.noDigests {
+			suite.Status.ReleaseDigests = digests
+		}
 		docs := &lasuitev1alpha1.Docs{ObjectMeta: metav1.ObjectMeta{Name: "docs", Namespace: "acme",
 			OwnerReferences: []metav1.OwnerReference{{APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "Suite",
 				Name: "s", UID: "u1", Controller: &isController}}}}
 		docs.Spec.Hostname, docs.Spec.Version = "docs.example.com", tc.version
-		fetched := 0
+		fetched, asked := 0, ""
 		r := &appReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(sp, suite, docs).Build(),
 			app: docsApp{}, releases: &sync.Map{},
-			fetch: func(context.Context, release.Source, string) (*release.Resolved, error) {
+			fetch: func(_ context.Context, _ release.Source, reference string) (*release.Resolved, error) {
 				fetched++
+				asked = reference
 				return nil, errors.New("stop here")
 			}}
 		got := r.run(context.Background(), docs)
 		if fetched != tc.fetched {
 			t.Errorf("%s: %d fetches, want %d (step %+v)", tc.name, fetched, tc.fetched, got)
 		}
-		if tc.fetched == 0 && (got.state != stateDegraded || !strings.Contains(got.message, "not one that the Suite")) {
-			t.Errorf("%s: step %+v does not say the release is not the Suite's", tc.name, got)
+		if tc.fetched == 0 && (got.state != stateDegraded || !strings.Contains(got.message, tc.message)) {
+			t.Errorf("%s: step %+v does not say %q", tc.name, got, tc.message)
 		}
+		// The app of a Suite fetches the digest that its Suite recorded, never the tag.
+		if tc.fetched == 1 && asked != tc.version+"@"+fakeDigest(tc.version) {
+			t.Errorf("%s: fetched %q, want %q", tc.name, asked, tc.version+"@"+fakeDigest(tc.version))
+		}
+	}
+}
+
+// TestStandaloneReleaseReference checks what an app that no Suite owns fetches: a version alone is
+// resolved as a tag until the app has recorded the digest it resolved, then that digest is fetched
+// until spec.version changes; a pin in spec.version is taken as it is (ADR-0027).
+func TestStandaloneReleaseReference(t *testing.T) {
+	r := &appReconciler{}
+	d9, d10 := fakeDigest(a9), fakeDigest(a10)
+	docs := func(version, recVersion, recDigest string) *lasuitev1alpha1.Docs {
+		d := &lasuitev1alpha1.Docs{}
+		d.Spec.Version = version
+		d.Status.ReleaseVersion, d.Status.ReleaseDigest = recVersion, recDigest
+		return d
+	}
+	for _, tc := range []struct {
+		name string
+		app  *lasuitev1alpha1.Docs
+		want string
+	}{
+		{"a version alone, nothing recorded: resolved as a tag", docs(a9, "", ""), a9},
+		{"a version alone, its digest recorded: fetched by digest", docs(a9, a9, d9), a9 + "@" + d9},
+		{"the version changed: resolved as a tag again", docs(a10, a9, d9), a10},
+		{"a pin in spec.version wins over the record", docs(a9+"@"+d10, a9, d9), a9 + "@" + d10},
+	} {
+		got, wait := r.releaseReference(tc.app, nil)
+		if got != tc.want || wait != "" {
+			t.Errorf("%s: reference %q (wait %q), want %q", tc.name, got, wait, tc.want)
+		}
+	}
+	// recordApplied keeps what was resolved.
+	d := docs(a9, "", "")
+	r.recordApplied(d, &release.Resolved{Release: &release.SuiteRelease{Version: a9}, Digest: d9})
+	if d.Status.ReleaseVersion != a9 || d.Status.ReleaseDigest != d9 {
+		t.Errorf("recorded %q %q", d.Status.ReleaseVersion, d.Status.ReleaseDigest)
 	}
 }

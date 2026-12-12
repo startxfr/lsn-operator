@@ -203,15 +203,13 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 	}
 
 	// Suite release and chart.
-	src, ignored, stop := r.sourceStep(ctx, a, setCond)
+	src, ignored, owner, stop := r.sourceStep(ctx, a, setCond)
 	if stop != nil {
 		return *stop
 	}
-	resolved, err := r.release(ctx, src, spec.Version)
-	if err != nil {
-		reason, requeue := releaseFailure(err)
-		setCond(lasuitev1alpha1.ConditionReleaseResolved, false, reason, err.Error())
-		return step{stateDegraded, reason, err.Error(), requeue}
+	resolved, stop := r.resolveStep(ctx, a, src, owner, setCond)
+	if stop != nil {
+		return *stop
 	}
 	app, ok := resolved.Release.Apps[r.app.releaseApp()]
 	if !ok {
@@ -384,6 +382,9 @@ func releaseNames(s *lasuitev1alpha1.Suite) string {
 	if s.Status.Upgrade != nil {
 		names = append(names, s.Status.Upgrade.To)
 	}
+	for _, v := range slices.Sorted(maps.Keys(s.Status.ReleaseDigests)) {
+		names = append(names, v+"@"+s.Status.ReleaseDigests[v])
+	}
 	for _, a := range s.Status.Apps {
 		names = append(names, a.Name+"="+a.Release)
 	}
@@ -418,20 +419,68 @@ func refusedStep(res *render.Result, setCond func(t string, ok bool, reason, mes
 // was written by a user: nothing is fetched or applied, the app keeps running what it runs, and the
 // Suite puts the release back.
 func (r *appReconciler) sourceStep(ctx context.Context, a appObject,
-	setCond func(t string, ok bool, reason, message string)) (release.Source, bool, *step) {
+	setCond func(t string, ok bool, reason, message string)) (release.Source, bool, *lasuitev1alpha1.Suite, *step) {
 	src, ignored, owner, err := r.releaseSource(ctx, a)
 	if err != nil {
 		setCond(lasuitev1alpha1.ConditionReleaseResolved, false, lasuitev1alpha1.ReasonReleaseUnavailable, err.Error())
-		return src, false, &step{stateDegraded, lasuitev1alpha1.ReasonReleaseUnavailable, err.Error(), retryDelay}
+		return src, false, nil, &step{stateDegraded, lasuitev1alpha1.ReasonReleaseUnavailable, err.Error(), retryDelay}
 	}
 	if version := a.GetAppSpec().Version; owner != nil && !acceptedRelease(owner, a.GetName(), version) {
 		msg := fmt.Sprintf("suite release %s is not one that the Suite %s gave this app (it runs %s, and wrote %s "+
 			"here last): nothing is fetched or applied until the Suite sets it", version, owner.Name,
 			cmpOr(owner.Status.Version, "none"), cmpOr(appRelease(owner, a.GetName()), "none"))
 		setCond(lasuitev1alpha1.ConditionReleaseResolved, false, lasuitev1alpha1.ReasonReleaseUnavailable, msg)
-		return src, false, &step{stateDegraded, lasuitev1alpha1.ReasonReleaseUnavailable, msg, retryDelay}
+		return src, false, owner, &step{stateDegraded, lasuitev1alpha1.ReasonReleaseUnavailable, msg, retryDelay}
 	}
-	return src, ignored, nil
+	return src, ignored, owner, nil
+}
+
+// resolveStep fetches the suite release of an app by its digest, and records it, or gives the step
+// that stops the reconcile: the Suite has not recorded the digest yet, or the release cannot be read.
+func (r *appReconciler) resolveStep(ctx context.Context, a appObject, src release.Source, owner *lasuitev1alpha1.Suite,
+	setCond func(t string, ok bool, reason, message string)) (*release.Resolved, *step) {
+	reference, wait := r.releaseReference(a, owner)
+	if wait != "" {
+		setCond(lasuitev1alpha1.ConditionReleaseResolved, false, lasuitev1alpha1.ReasonReleaseUnavailable, wait)
+		return nil, &step{stateDegraded, lasuitev1alpha1.ReasonReleaseUnavailable, wait, retryDelay}
+	}
+	resolved, err := r.release(ctx, src, reference)
+	if err != nil {
+		reason, requeue := releaseFailure(err)
+		setCond(lasuitev1alpha1.ConditionReleaseResolved, false, reason, err.Error())
+		return nil, &step{stateDegraded, reason, err.Error(), requeue}
+	}
+	r.recordApplied(a, resolved)
+	return resolved, nil
+}
+
+// releaseReference is what an app fetches: its release by digest, never by tag. The app of a Suite
+// takes the digest that its Suite recorded for the release (the Suite resolved the tag once, at the
+// gate), so that an app admin who edits the app cannot change the content, and a tag that moves
+// changes nothing. It waits while the Suite has not recorded one. An app that no Suite owns takes the
+// digest that spec.version pins, or the one it recorded when it resolved the same version before,
+// and a version alone is resolved as a tag until it has one.
+func (r *appReconciler) releaseReference(a appObject, owner *lasuitev1alpha1.Suite) (string, string) {
+	spec, st := a.GetAppSpec(), a.GetAppStatus()
+	if owner != nil {
+		digest := owner.Status.ReleaseDigests[spec.Version]
+		if digest == "" {
+			return "", fmt.Sprintf("the Suite %s has not recorded the digest of suite release %s yet", owner.Name, spec.Version)
+		}
+		return release.Ref{Version: spec.Version, Digest: digest}.String(), ""
+	}
+	if release.DigestOf(spec.Version) == "" && st.ReleaseVersion == spec.Version && st.ReleaseDigest != "" {
+		return release.Ref{Version: spec.Version, Digest: st.ReleaseDigest}.String(), ""
+	}
+	return spec.Version, ""
+}
+
+// recordApplied keeps the version and the digest of the release that an app resolved, so that it
+// fetches that digest again, not the tag.
+func (r *appReconciler) recordApplied(a appObject, resolved *release.Resolved) {
+	st := a.GetAppStatus()
+	st.ReleaseVersion = resolved.Release.Version
+	st.ReleaseDigest = resolved.Digest
 }
 
 // cmpOr is v, or or when v is empty.
@@ -452,17 +501,22 @@ func (r *appReconciler) enables(s *lasuitev1alpha1.Suite, a appObject) bool {
 	return false
 }
 
-// release fetches a suite release, from the cache when it was fetched before.
-func (r *appReconciler) release(ctx context.Context, src release.Source, version string) (*release.Resolved, error) {
-	key := fmt.Sprintf("%s|%t|%s", src.Repository, src.PlainHTTP, version)
-	if v, ok := r.releases.Load(key); ok {
-		return v.(*release.Resolved), nil
+// release fetches a suite release. A release named with a digest is kept, since a release never
+// changes; a tag is never kept, it moves (ADR-0027).
+func (r *appReconciler) release(ctx context.Context, src release.Source, reference string) (*release.Resolved, error) {
+	key, cached := releaseKey(src, reference)
+	if cached {
+		if v, ok := r.releases.Load(key); ok {
+			return v.(*release.Resolved), nil
+		}
 	}
-	resolved, err := r.fetch(ctx, src, version)
+	resolved, err := r.fetch(ctx, src, reference)
 	if err != nil {
 		return nil, err
 	}
-	r.releases.Store(key, resolved)
+	if key, ok := releaseKey(src, release.Ref{Version: resolved.Release.Version, Digest: resolved.Digest}.String()); ok {
+		r.releases.Store(key, resolved)
+	}
 	return resolved, nil
 }
 
@@ -861,6 +915,10 @@ func releaseFailure(err error) (string, time.Duration) {
 	var tooOld *release.OperatorTooOldError
 	if errors.As(err, &tooOld) {
 		return lasuitev1alpha1.ReasonOperatorTooOld, 0
+	}
+	var mismatch *digestMismatchError
+	if errors.As(err, &mismatch) {
+		return lasuitev1alpha1.ReasonDigestMismatch, 0
 	}
 	return lasuitev1alpha1.ReasonReleaseUnavailable, retryDelay
 }

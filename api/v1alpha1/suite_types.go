@@ -17,8 +17,10 @@ type SuiteSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="platformRef is immutable"
 	PlatformRef PlatformReference `json:"platformRef"`
 
-	// Suite release to deploy, in calendar versioning.
-	// +kubebuilder:validation:Pattern=`^[0-9]{4}\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`
+	// Suite release to deploy, in calendar versioning. Follow it with @sha256: and the digest of
+	// its manifest (2027.1.0-alpha.12@sha256:...) to pin the content: the operator then fetches it
+	// by digest, never by tag, and refuses a registry that returns another manifest.
+	// +kubebuilder:validation:Pattern=`^[0-9]{4}\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(@sha256:[0-9a-f]{64})?$`
 	Version string `json:"version"`
 
 	// Base domain. Apps default to <app>.<domain>.
@@ -245,6 +247,13 @@ type SuiteStatus struct {
 	// Suite release in use.
 	// +optional
 	Version string `json:"version,omitempty"`
+	// ReleaseDigests holds the digest of the manifest of each suite release that the Suite uses
+	// (status.version, the release it moves to, the release it wrote on each app), by version. A
+	// release named by its version is resolved to its digest once, and the apps of the Suite fetch
+	// that digest, never the tag again: what the upgrade gate looked at is what the apps apply,
+	// and a tag that moves later changes nothing.
+	// +optional
+	ReleaseDigests map[string]string `json:"releaseDigests,omitempty"`
 	// Upgrade is the upgrade under way once the gate let it start: the release the apps move
 	// to, and the backup taken before. It is cleared when the upgrade is done, or when
 	// spec.version changes. The operator decides from it, not from the apps, whether the gate

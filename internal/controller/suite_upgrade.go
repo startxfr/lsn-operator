@@ -35,24 +35,100 @@ func platformReleaseSource(sp *lasuitev1alpha1.SuitePlatform) release.Source {
 	return src
 }
 
-// suiteRelease reads a suite release of the platform of a Suite, from the cache when it was
-// read before: a published release never changes. It is nil without a fetcher.
+// suiteVersion is the suite release that spec.version asks for, without the digest that it may pin.
+func suiteVersion(s *lasuitev1alpha1.Suite) string { return release.VersionOf(s.Spec.Version) }
+
+// releaseKey is the key of a release in a cache: a digest only. A release is content addressed
+// and never changes, so it may be kept; a tag moves and is never kept (ADR-0027).
+func releaseKey(src release.Source, reference string) (string, bool) {
+	digest := release.DigestOf(reference)
+	if digest == "" {
+		return "", false
+	}
+	return fmt.Sprintf("%s|%t|%s", src.Repository, src.PlainHTTP, digest), true
+}
+
+// suiteRelease reads a suite release of the platform of a Suite. The reference is a version, which is
+// resolved as a tag and never kept, or a version with a digest, which is kept: a published release
+// never changes. It is nil without a fetcher.
 func (r *SuiteReconciler) suiteRelease(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform,
-	version string) (*release.Resolved, error) {
+	reference string) (*release.Resolved, error) {
 	if r.Fetch == nil {
 		return nil, nil
 	}
 	src := platformReleaseSource(sp)
-	key := fmt.Sprintf("%s|%t|%s", src.Repository, src.PlainHTTP, version)
-	if v, ok := r.releases.Load(key); ok {
-		return v.(*release.Resolved), nil
+	key, cached := releaseKey(src, reference)
+	if cached {
+		if v, ok := r.releases.Load(key); ok {
+			return v.(*release.Resolved), nil
+		}
 	}
-	resolved, err := r.Fetch(ctx, src, version)
+	resolved, err := r.Fetch(ctx, src, reference)
 	if err != nil {
 		return nil, err
 	}
-	r.releases.Store(key, resolved)
+	// What a tag resolved to is content addressed once it is read: keep it under its digest.
+	if key, ok := releaseKey(src, release.Ref{Version: resolved.Release.Version, Digest: resolved.Digest}.String()); ok {
+		r.releases.Store(key, resolved)
+	}
 	return resolved, nil
+}
+
+// pinRelease gives the digest of a suite release that the Suite uses, and records it in the status:
+// the digest recorded before, or the one that spec.version pins for its own version, or, for a
+// version that is only a tag, the digest that the tag resolves to now, once. The apps of the Suite
+// fetch that digest and never the tag, so that what the gate looked at is what they apply. A
+// digest in spec.version that differs from the one recorded for the same version is refused:
+// a release never changes.
+func (r *SuiteReconciler) pinRelease(ctx context.Context, s *lasuitev1alpha1.Suite,
+	sp *lasuitev1alpha1.SuitePlatform, version string) (*release.Resolved, error) {
+	have := s.Status.ReleaseDigests[version]
+	want := ""
+	if version == suiteVersion(s) {
+		want = release.DigestOf(s.Spec.Version)
+	}
+	if want != "" && have != "" && want != have {
+		return nil, &digestMismatchError{version: version, pinned: want, recorded: have}
+	}
+	digest := cmpOr(want, have)
+	resolved, err := r.suiteRelease(ctx, sp, release.Ref{Version: version, Digest: digest}.String())
+	if err != nil || resolved == nil {
+		return resolved, err
+	}
+	if s.Status.ReleaseDigests == nil {
+		s.Status.ReleaseDigests = map[string]string{}
+	}
+	s.Status.ReleaseDigests[version] = resolved.Digest
+	return resolved, nil
+}
+
+// digestMismatchError says that spec.version pins another digest than the one recorded for its version.
+type digestMismatchError struct{ version, pinned, recorded string }
+
+func (e *digestMismatchError) Error() string {
+	return fmt.Sprintf("spec.version pins %s for release %s, which the Suite recorded as %s: a published "+
+		"release never changes, publish a new version", e.pinned, e.version, e.recorded)
+}
+
+// pruneDigests keeps the digests of the releases that the status and the spec name.
+func pruneDigests(s *lasuitev1alpha1.Suite, keep ...string) {
+	if len(s.Status.ReleaseDigests) == 0 {
+		return
+	}
+	named := map[string]bool{s.Status.Version: true, suiteVersion(s): true}
+	if s.Status.Upgrade != nil {
+		named[s.Status.Upgrade.To] = true
+	}
+	for _, a := range s.Status.Apps {
+		named[a.Release] = true
+	}
+	for _, v := range keep {
+		named[v] = true
+	}
+	maps.DeleteFunc(s.Status.ReleaseDigests, func(v, _ string) bool { return !named[v] })
+	if len(s.Status.ReleaseDigests) == 0 {
+		s.Status.ReleaseDigests = nil
+	}
 }
 
 // frozen tells whether the upgrade gate holds the apps of a Suite where they are (ADR-0021).
@@ -73,7 +149,7 @@ func versionInUse(s *lasuitev1alpha1.Suite) string {
 	if frozen(s) {
 		return s.Status.Version
 	}
-	return s.Spec.Version
+	return suiteVersion(s)
 }
 
 // appRelease is the suite release that the Suite last wrote on an app resource (status.apps).
@@ -116,7 +192,7 @@ func trustedRelease(s *lasuitev1alpha1.Suite, app, have string) bool {
 	if acceptedRelease(s, app, have) {
 		return true
 	}
-	return have != "" && appRelease(s, app) == "" && have == s.Spec.Version
+	return have != "" && appRelease(s, app) == "" && have == suiteVersion(s)
 }
 
 // appVersion is the suite release that an app resource gets: the one the Suite asks for, and,
@@ -128,7 +204,7 @@ func trustedRelease(s *lasuitev1alpha1.Suite, app, have string) bool {
 // the release the Suite runs.
 func appVersion(s *lasuitev1alpha1.Suite, app string, current appObject) string {
 	if !frozen(s) {
-		return s.Spec.Version
+		return suiteVersion(s)
 	}
 	if current != nil {
 		have := current.GetAppSpec().Version
@@ -195,8 +271,13 @@ func (r *SuiteReconciler) gateVersion(ctx context.Context, s *lasuitev1alpha1.Su
 		r.setRelease(s, false, lasuitev1alpha1.ReasonReconciling, "cannot read the apps of the Suite: "+err.Error())
 		return 0, err
 	}
-	target := s.Spec.Version
+	target := suiteVersion(s)
 	others := slices.DeleteFunc(slices.Sorted(maps.Keys(in)), func(v string) bool { return v == target })
+	if err := r.pinInUse(ctx, s, sp, in); err != nil {
+		reason, _ := releaseFailure(err)
+		r.setRelease(s, false, reason, err.Error())
+		return 0, nil
+	}
 	if u := s.Status.Upgrade; u != nil && (len(others) == 0 || len(in[u.To]) == 0) {
 		// The upgrade is done, or no app runs its release: it never began, or the record is old,
 		// and the backup is looked at again (a backup protects an upgrade that has not started
@@ -208,7 +289,7 @@ func (r *SuiteReconciler) gateVersion(ctx context.Context, s *lasuitev1alpha1.Su
 		r.setRelease(s, true, lasuitev1alpha1.ReasonResolved, "suite release "+target)
 		return 0, nil
 	}
-	resolved, err := r.suiteRelease(ctx, sp, target)
+	resolved, err := r.pinRelease(ctx, s, sp, target)
 	if err != nil {
 		reason, _ := releaseFailure(err)
 		r.setRelease(s, false, reason, err.Error())
@@ -248,6 +329,31 @@ func (r *SuiteReconciler) gateVersion(ctx context.Context, s *lasuitev1alpha1.Su
 	return r.backupBeforeUpgrade(ctx, s, sp, others), nil
 }
 
+// pinInUse records the digest of every suite release that the Suite uses and has no digest for yet:
+// the release it runs and the one of each app, which are resolved once as tags, and the one it
+// asks for, whose digest may be pinned in spec.version. A release already recorded is not fetched.
+func (r *SuiteReconciler) pinInUse(ctx context.Context, s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform,
+	in map[string][]string) error {
+	versions := map[string]bool{suiteVersion(s): true}
+	if s.Status.Version != "" {
+		versions[s.Status.Version] = true
+	}
+	for v := range in {
+		versions[v] = true
+	}
+	for _, v := range slices.Sorted(maps.Keys(versions)) {
+		pinned := v == suiteVersion(s) && release.DigestOf(s.Spec.Version) != ""
+		recorded := s.Status.ReleaseDigests[v] != ""
+		if recorded && (!pinned || release.DigestOf(s.Spec.Version) == s.Status.ReleaseDigests[v]) {
+			continue
+		}
+		if _, err := r.pinRelease(ctx, s, sp, v); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // compareOrZero is release.Compare for versions that were already compared once.
 func compareOrZero(a, b string) int {
 	c, _ := release.Compare(a, b)
@@ -265,7 +371,7 @@ func (r *SuiteReconciler) setRelease(s *lasuitev1alpha1.Suite, ok bool, reason, 
 }
 
 // warnReasons are the reasons of ReleaseResolved that a Warning event says.
-var warnReasons = []string{lasuitev1alpha1.ReasonDowngradeRefused, lasuitev1alpha1.ReasonUpgradePathMissing,
+var warnReasons = []string{lasuitev1alpha1.ReasonDigestMismatch, lasuitev1alpha1.ReasonDowngradeRefused, lasuitev1alpha1.ReasonUpgradePathMissing,
 	lasuitev1alpha1.ReasonOperatorTooOld, lasuitev1alpha1.ReasonInvalidSpec, lasuitev1alpha1.ReasonUpgradeBackupFailed,
 	lasuitev1alpha1.ReasonUpgradeWithoutBackup}
 
@@ -298,7 +404,7 @@ type appsOutcome struct {
 // generation observed, and AppsReady says so for this generation. Nothing is recorded while
 // the gate holds the Suite or does not resolve its release.
 func recordVersion(s *lasuitev1alpha1.Suite, out appsOutcome) {
-	if frozen(s) || !out.applied || s.Status.Version == s.Spec.Version {
+	if frozen(s) || !out.applied || s.Status.Version == suiteVersion(s) {
 		return
 	}
 	if c := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionReleaseResolved); c != nil &&
@@ -306,12 +412,12 @@ func recordVersion(s *lasuitev1alpha1.Suite, out appsOutcome) {
 		return
 	}
 	if s.Status.Version == "" {
-		s.Status.Version = s.Spec.Version
+		s.Status.Version = suiteVersion(s)
 		return
 	}
 	ready := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionAppsReady)
 	if out.available && ready != nil && ready.Status == metav1.ConditionTrue && ready.ObservedGeneration == s.Generation {
-		s.Status.Version = s.Spec.Version
+		s.Status.Version = suiteVersion(s)
 		if u := s.Status.Upgrade; u != nil && u.To == s.Status.Version {
 			s.Status.Upgrade = nil
 		}
@@ -341,7 +447,7 @@ func (r *SuiteReconciler) planUpgrade(ctx context.Context, s *lasuitev1alpha1.Su
 	if frozen(s) {
 		return upgradeTurn{}, nil
 	}
-	target := s.Spec.Version
+	target := suiteVersion(s)
 	var enabled []suiteApp
 	for _, name := range upgradeOrder {
 		for _, app := range suiteApps {

@@ -56,7 +56,7 @@ func preUpgradeBackupName(suite, target string) string {
 // settings, the upgrade goes on with a warning. It returns when to look again.
 func (r *SuiteReconciler) backupBeforeUpgrade(ctx context.Context, s *lasuitev1alpha1.Suite,
 	sp *lasuitev1alpha1.SuitePlatform, from []string) time.Duration {
-	target := s.Spec.Version
+	target := suiteVersion(s)
 	running := strings.Join(from, ", ")
 	// start lets the apps move, and writes it down: from then on the Suite decides from the
 	// record, not from the release of its apps, that the gate was passed (lsn-security C4).
@@ -170,7 +170,7 @@ func (r *SuiteReconciler) backupBeforeUpgrade(ctx context.Context, s *lasuitev1a
 func (r *SuiteReconciler) backupFailure(s *lasuitev1alpha1.Suite, name, what string) string {
 	return fmt.Sprintf("the backup %s before the upgrade to %s %s; the Suite keeps %s. Fix the cause, then delete it "+
 		"to take another one: kubectl -n %s delete backups.postgresql.cnpg.io %s",
-		name, s.Spec.Version, what, s.Status.Version, s.Namespace, name)
+		name, suiteVersion(s), what, s.Status.Version, s.Namespace, name)
 }
 
 // archivesWAL tells whether a cluster uses the Barman Cloud plugin.
