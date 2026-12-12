@@ -38,14 +38,16 @@ func platformReleaseSource(sp *lasuitev1alpha1.SuitePlatform) release.Source {
 // suiteVersion is the suite release that spec.version asks for, without the digest that it may pin.
 func suiteVersion(s *lasuitev1alpha1.Suite) string { return release.VersionOf(s.Spec.Version) }
 
-// releaseKey is the key of a release in a cache: a digest only. A release is content addressed
-// and never changes, so it may be kept; a tag moves and is never kept (ADR-0027).
+// releaseKey is the key of a release in a cache: a digest, and the version it was read for. A release is
+// content addressed and never changes, so it may be kept; a tag moves and is never kept (ADR-0027). The
+// version is part of the key because a digest read for one version is not a release of another: a hit
+// must not skip the check, made at the fetch, that the release declares the version that was asked.
 func releaseKey(src release.Source, reference string) (string, bool) {
 	digest := release.DigestOf(reference)
 	if digest == "" {
 		return "", false
 	}
-	return fmt.Sprintf("%s|%t|%s", src.Repository, src.PlainHTTP, digest), true
+	return fmt.Sprintf("%s|%t|%s|%s", src.Repository, src.PlainHTTP, release.VersionOf(reference), digest), true
 }
 
 // suiteRelease reads a suite release of the platform of a Suite. The reference is a version, which is
@@ -136,17 +138,20 @@ func pruneDigests(s *lasuitev1alpha1.Suite, keep ...string) {
 // True for spec.version: a refusal, a release that cannot be read, a backup that is not done.
 // Then every app keeps the release its resource has now, and none moves, forward or back.
 func frozen(s *lasuitev1alpha1.Suite) bool {
-	if s.Status.Version == "" {
+	c := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionReleaseResolved)
+	if c == nil || c.Status == metav1.ConditionTrue {
 		return false
 	}
-	c := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionReleaseResolved)
-	return c != nil && c.Status != metav1.ConditionTrue
+	// A Suite that has run no release is not held by the gate, so that its apps are made and say what is
+	// wrong; but a digest that spec.version pins against the one recorded is a refusal to apply what the
+	// Suite recorded, and the apps do not move for it, whatever the status says.
+	return s.Status.Version != "" || c.Reason == lasuitev1alpha1.ReasonDigestMismatch
 }
 
 // versionInUse is the suite release that a Suite is judged by: the one it asks for, and, while
 // the gate holds it, the one it runs.
 func versionInUse(s *lasuitev1alpha1.Suite) string {
-	if frozen(s) {
+	if frozen(s) && s.Status.Version != "" {
 		return s.Status.Version
 	}
 	return suiteVersion(s)
@@ -339,7 +344,8 @@ func (r *SuiteReconciler) gateVersion(ctx context.Context, s *lasuitev1alpha1.Su
 
 // pinInUse records the digest of every suite release that the Suite uses and has no digest for yet:
 // the release it runs and the one of each app, which are resolved once as tags, and the one it
-// asks for, whose digest may be pinned in spec.version. A release already recorded is not fetched.
+// asks for, whose digest may be pinned in spec.version. A release already recorded is not fetched. Only
+// a failure on the release it asks for is returned.
 func (r *SuiteReconciler) pinInUse(ctx context.Context, s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform,
 	in map[string][]string) error {
 	versions := map[string]bool{suiteVersion(s): true}
@@ -355,7 +361,10 @@ func (r *SuiteReconciler) pinInUse(ctx context.Context, s *lasuitev1alpha1.Suite
 		if recorded && (!pinned || release.DigestOf(s.Spec.Version) == s.Status.ReleaseDigests[v]) {
 			continue
 		}
-		if _, err := r.pinRelease(ctx, s, sp, v); err != nil {
+		// Only the release the Suite asks for holds the gate. A release that is in use and cannot be read
+		// (it left the registry, the repository moved) has no digest recorded, and the apps that run it
+		// wait for one; the Suite can still move to a release that can be read.
+		if _, err := r.pinRelease(ctx, s, sp, v); err != nil && v == suiteVersion(s) {
 			return err
 		}
 	}

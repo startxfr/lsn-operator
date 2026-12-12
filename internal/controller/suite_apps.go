@@ -224,6 +224,10 @@ func (r *SuiteReconciler) decideRelease(ctx context.Context, s *lasuitev1alpha1.
 	if turn.pending && existing != nil && !trusted && app.name != turn.mover {
 		version = cmpOr(appRelease(s, app.name), s.Status.Version)
 	}
+	if version == "" {
+		// A Suite that has run no release and is held (a pin that differs from the record) has none to give.
+		return "", true, nil
+	}
 	if appRelease(s, app.name) != version {
 		setAppRelease(s, app.name, version)
 		if err := r.persistStatus(ctx, s); err != nil {

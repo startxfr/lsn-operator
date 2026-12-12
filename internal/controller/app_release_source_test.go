@@ -191,6 +191,13 @@ func TestStandaloneReleaseReference(t *testing.T) {
 			t.Errorf("%s: reference %q (wait %q), want %q", tc.name, got, wait, tc.want)
 		}
 	}
+	// A digest that comes from a pin is not kept: when the pin is removed, the version is resolved as a tag again.
+	pinned := docs(a9+"@"+d10, "", "")
+	r.recordApplied(pinned, &release.Resolved{Release: &release.SuiteRelease{Version: a9}, Digest: d10})
+	pinned.Spec.Version = a9
+	if got, _ := r.releaseReference(pinned, nil); got != a9 {
+		t.Errorf("a pin that was removed still fetches %q, want the tag %q", got, a9)
+	}
 	// recordApplied keeps what was resolved.
 	d := docs(a9, "", "")
 	r.recordApplied(d, &release.Resolved{Release: &release.SuiteRelease{Version: a9}, Digest: d9})

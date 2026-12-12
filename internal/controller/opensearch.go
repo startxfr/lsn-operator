@@ -298,7 +298,8 @@ func (r *SuiteReconciler) reconcileOpenSearch(ctx context.Context, s *lasuitev1a
 func (r *SuiteReconciler) sharedOpenSearchAllowed(ctx context.Context, s *lasuitev1alpha1.Suite,
 	sp *lasuitev1alpha1.SuitePlatform) string {
 	version := versionInUse(s)
-	resolved, err := r.suiteRelease(ctx, sp, version)
+	// By the digest that the Suite recorded for it, so that the release is read from memory, not by tag.
+	resolved, err := r.suiteRelease(ctx, sp, release.Ref{Version: version, Digest: s.Status.ReleaseDigests[version]}.String())
 	if err != nil {
 		return fmt.Sprintf("opensearch: cannot read the suite release %s: %v", version, err)
 	}

@@ -610,7 +610,9 @@ func TestAppAdminCannotHoldTheSuite(t *testing.T) {
 				t.Errorf("docs written %q, target %s: the Suite is frozen by an app admin", written, target)
 			}
 			for _, ref := range asked {
-				if release.VersionOf(ref) == unknown || strings.Contains(ref, strings.Repeat("f", 64)) || ref == "not a version" {
+				// What the admin wrote is never fetched, the old release (a9) included: the Suite runs a10.
+				if release.VersionOf(ref) == unknown || strings.Contains(ref, strings.Repeat("f", 64)) || ref == "not a version" ||
+					release.VersionOf(ref) == written {
 					t.Errorf("docs written %q: the Suite fetched %q", written, ref)
 				}
 			}
@@ -640,5 +642,101 @@ func TestGateRetries(t *testing.T) {
 	}
 	if retry := gate(a11+"@sha256:"+strings.Repeat("c", 64), map[string]string{a11: fakeDigest(a11)}); retry != 0 {
 		t.Errorf("a pin that differs from the record: retry %v, want none", retry)
+	}
+}
+
+// TestCacheDoesNotLendADigestToAnotherVersion checks that a pin that names a version with the digest of
+// another release is refused, even when that release is in memory: a hit must not skip the check, made
+// at the fetch, that the release declares the version that was asked (review of 809e0c2).
+func TestCacheDoesNotLendADigestToAnotherVersion(t *testing.T) {
+	defer func(v string) { version.Version = v }(version.Version)
+	version.Version = "0.11.0"
+	r, s := suiteFixture(t, a10, a10, allAt(a10))
+	r.Fetch = testRegistry.fetch
+	sp := &lasuitev1alpha1.SuitePlatform{}
+	if _, err := r.gateVersion(context.Background(), s, sp); err != nil {
+		t.Fatal(err)
+	}
+	// a10 is now in memory under its digest. A pin of a11 to that digest must not find it.
+	s.Spec.Version = a11 + "@" + fakeDigest(a10)
+	if _, err := r.gateVersion(context.Background(), s, sp); err != nil {
+		t.Fatal(err)
+	}
+	if c := releaseResolved(t, s); c.Status != metav1.ConditionFalse || c.Reason != lasuitev1alpha1.ReasonReleaseUnavailable {
+		t.Errorf("a11 pinned to the digest of a10: %s %s (%s)", c.Status, c.Reason, c.Message)
+	}
+	if d, ok := s.Status.ReleaseDigests[a11]; ok {
+		t.Errorf("a digest was recorded for %s: %s", a11, d)
+	}
+	// The keys of the cache differ by version.
+	src := release.Source{Repository: "oci://r"}
+	k1, _ := releaseKey(src, a10+"@"+fakeDigest(a10))
+	k2, _ := releaseKey(src, a11+"@"+fakeDigest(a10))
+	if k1 == k2 {
+		t.Error("the same cache key for two versions")
+	}
+}
+
+// TestOnlyTheTargetHoldsTheGate checks that a release in use that cannot be read does not hold the Suite when the
+// release it asks for can be read: its apps wait for a digest, the Suite moves.
+func TestOnlyTheTargetHoldsTheGate(t *testing.T) {
+	defer func(v string) { version.Version = v }(version.Version)
+	version.Version = "0.11.0"
+	gone := "2027.1.0-alpha.8" // not in the registry of the test
+	r, s := suiteFixture(t, a10, gone, allAt(gone))
+	s.Status.ReleaseDigests = nil // the first start after the upgrade: nothing is recorded
+	r.Fetch = testRegistry.fetch
+	if _, err := r.gateVersion(context.Background(), s, &lasuitev1alpha1.SuitePlatform{}); err != nil {
+		t.Fatal(err)
+	}
+	if c := releaseResolved(t, s); c.Status != metav1.ConditionTrue && c.Reason != lasuitev1alpha1.ReasonUpgradeWithoutBackup {
+		t.Errorf("a release in use that left the registry holds the Suite: %s %s (%s)", c.Status, c.Reason, c.Message)
+	}
+	if frozen(s) {
+		t.Error("the Suite is frozen by a release it is leaving")
+	}
+	if _, ok := s.Status.ReleaseDigests[gone]; ok || s.Status.ReleaseDigests[a10] != fakeDigest(a10) {
+		t.Errorf("digests %v: the release that is gone has none, the target has", s.Status.ReleaseDigests)
+	}
+}
+
+// TestDigestMismatchHoldsAndClears checks that a pin that differs from the record holds a Suite that has
+// run no release too, and that it stops holding once the pin is right.
+func TestDigestMismatchHoldsAndClears(t *testing.T) {
+	defer func(v string) { version.Version = v }(version.Version)
+	version.Version = "0.11.0"
+	r, s := suiteFixture(t, a10+"@sha256:"+strings.Repeat("d", 64), "", nil)
+	s.Status.ReleaseDigests = map[string]string{a10: fakeDigest(a10)}
+	r.Fetch = testRegistry.fetch
+	sp := &lasuitev1alpha1.SuitePlatform{}
+	if _, err := r.gateVersion(context.Background(), s, sp); err != nil {
+		t.Fatal(err)
+	}
+	if c := releaseResolved(t, s); c.Reason != lasuitev1alpha1.ReasonDigestMismatch {
+		t.Fatalf("ReleaseResolved = %s %s", c.Status, c.Reason)
+	}
+	if !frozen(s) {
+		t.Fatal("a Suite that has run no release is not held by a digest mismatch")
+	}
+	// The held Suite has no release to give a new app: it waits, it does not write the version of the pin.
+	var docs suiteApp
+	for _, a := range suiteApps {
+		if a.name == "docs" {
+			docs = a
+		}
+	}
+	if given, wait, err := r.decideRelease(context.Background(), s, docs, nil, upgradeTurn{}); err != nil || !wait || given != "" {
+		t.Errorf("decideRelease = %q, wait %v, %v: a held Suite gave a release", given, wait, err)
+	}
+	if versionInUse(s) != a10 {
+		t.Errorf("versionInUse = %q", versionInUse(s))
+	}
+	// The pin is put right: the hold ends.
+	s.Spec.Version = a10 + "@" + fakeDigest(a10)
+	if _, err := r.gateVersion(context.Background(), s, sp); err != nil {
+		t.Fatal(err)
+	}
+	if c := releaseResolved(t, s); c.Status != metav1.ConditionTrue || frozen(s) {
+		t.Errorf("after the pin is fixed: %s %s frozen=%v", c.Status, c.Reason, frozen(s))
 	}
 }

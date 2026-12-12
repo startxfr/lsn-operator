@@ -479,6 +479,12 @@ func (r *appReconciler) releaseReference(a appObject, owner *lasuitev1alpha1.Sui
 // fetches that digest again, not the tag.
 func (r *appReconciler) recordApplied(a appObject, resolved *release.Resolved) {
 	st := a.GetAppStatus()
+	if release.DigestOf(a.GetAppSpec().Version) != "" {
+		// The digest comes from the pin in spec.version, which says it. Nothing is kept: when the pin is
+		// removed, the version is resolved as a tag again, as the user asks.
+		st.ReleaseVersion, st.ReleaseDigest = "", ""
+		return
+	}
 	st.ReleaseVersion = resolved.Release.Version
 	st.ReleaseDigest = resolved.Digest
 }
