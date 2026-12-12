@@ -34,10 +34,12 @@ jobs:
       LAYER_MEDIA_TYPE: application/vnd.startx.lasuite.suiterelease.v1alpha1+yaml
     steps:
       - name: Clone the code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
 
@@ -46,15 +48,15 @@ jobs:
         run: go test ./internal/release/ -run TestPublishedReleases
 
       - name: Install oras
-        uses: oras-project/setup-oras@v2
+        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2
         with:
           version: 1.4.0
 
       - name: Install cosign
-        uses: sigstore/cosign-installer@v4.1.4 # no floating major tag upstream
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Log in to quay.io
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: quay.io
           username: ${{ vars.QUAY_USERNAME }}

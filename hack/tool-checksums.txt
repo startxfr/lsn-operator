@@ -1,0 +1,14 @@
+# SHA-256 of the tools that the Makefile and the release workflow download (lsn-security O3).
+# Format of sha256sum: the name is <tool>_<version>_<os>_<arch> and is not the name of the
+# download. The hashes are the ones of the checksum files of the upstream releases. To bump a
+# tool, change its version, read the new hashes in the upstream checksum file, and update
+# this file in the same commit: a download that does not match stops the build.
+551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks_v8.30.1_linux_amd64
+348284cbd5298f70e2b0a01f9f86820a3149aa6e7e19272e886a9d5769c7fb69  operator-sdk_v1.41.1_linux_amd64
+719e5565cb11895995284d236e94bc14af0c9e7c96954ce4f30f450d8c86995e  operator-sdk_v1.41.1_linux_arm64
+d1d55418a37f142913b7155cfdd16416aeaa657eb25e27644bd37a91451f7751  operator-sdk_v1.41.1_darwin_amd64
+e9f3bdc229697a30f725ffa5bbb15ee59ca7eba6e6f58b3028bf940903ed0df6  operator-sdk_v1.41.1_darwin_arm64
+cf1bd699be72e0a4511208afdf45444fc47d21eb2ffed0c204520ff50b5a4691  opm_v1.74.0_linux_amd64
+348a9682975eb220bea3b98b83aa82dc6d2630e6868331ed9bf14f97e462d8be  opm_v1.74.0_linux_arm64
+a448e5972689036cb1168b83e18195b193bb513399c234d402c425b073a52ea6  opm_v1.74.0_darwin_amd64
+0ce2671c543e637ae24cb98dfeeec1a9554e3955a72c59eb872750eaf915627f  opm_v1.74.0_darwin_arm64

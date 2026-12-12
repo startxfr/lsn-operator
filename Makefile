@@ -372,6 +372,15 @@ mv $(1) $(1)-$(3) ;\
 ln -sf $(1)-$(3) $(1)
 endef
 
+# verify-download checks a downloaded file against hack/tool-checksums.txt (lsn-security O3):
+# $(1) is the file, $(2) the name of its line there. A missing line or a wrong hash stops the
+# build; the file keeps its .part name and is never used.
+SHA256SUM ?= $(shell command -v sha256sum >/dev/null 2>&1 && echo sha256sum || echo shasum -a 256)
+define verify-download
+want=$$(awk -v n="$(2)" '$$2 == n { print $$1 }' hack/tool-checksums.txt) ;\
+{ test -n "$$want" && echo "$$want  $(1)" | $(SHA256SUM) -c - ; } || { echo "no matching SHA-256 for $(2) in hack/tool-checksums.txt" >&2 ; exit 1 ; }
+endef
+
 .PHONY: operator-sdk
 OPERATOR_SDK ?= $(LOCALBIN)/operator-sdk
 operator-sdk: ## Download operator-sdk locally if necessary.
@@ -381,8 +390,9 @@ ifeq (, $(shell which operator-sdk 2>/dev/null))
 	set -e ;\
 	mkdir -p $(dir $(OPERATOR_SDK)) ;\
 	OS=$(shell go env GOOS) && ARCH=$(shell go env GOARCH) && \
-	curl -sSLo $(OPERATOR_SDK) https://github.com/operator-framework/operator-sdk/releases/download/$(OPERATOR_SDK_VERSION)/operator-sdk_$${OS}_$${ARCH} ;\
-	chmod +x $(OPERATOR_SDK) ;\
+	curl -sSfLo $(OPERATOR_SDK).part https://github.com/operator-framework/operator-sdk/releases/download/$(OPERATOR_SDK_VERSION)/operator-sdk_$${OS}_$${ARCH} ;\
+	$(call verify-download,$(OPERATOR_SDK).part,operator-sdk_$(OPERATOR_SDK_VERSION)_$${OS}_$${ARCH}) ;\
+	chmod +x $(OPERATOR_SDK).part && mv $(OPERATOR_SDK).part $(OPERATOR_SDK) ;\
 	}
 else
 OPERATOR_SDK = $(shell which operator-sdk)
@@ -429,8 +439,9 @@ ifeq (,$(shell which opm 2>/dev/null))
 	set -e ;\
 	mkdir -p $(dir $(OPM)) ;\
 	OS=$(shell go env GOOS) && ARCH=$(shell go env GOARCH) && \
-	curl -sSLo $(OPM) https://github.com/operator-framework/operator-registry/releases/download/$(OPM_VERSION)/$${OS}-$${ARCH}-opm ;\
-	chmod +x $(OPM) ;\
+	curl -sSfLo $(OPM).part https://github.com/operator-framework/operator-registry/releases/download/$(OPM_VERSION)/$${OS}-$${ARCH}-opm ;\
+	$(call verify-download,$(OPM).part,opm_$(OPM_VERSION)_$${OS}_$${ARCH}) ;\
+	chmod +x $(OPM).part && mv $(OPM).part $(OPM) ;\
 	}
 else
 OPM = $(shell which opm)

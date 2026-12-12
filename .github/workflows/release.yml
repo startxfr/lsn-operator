@@ -25,10 +25,12 @@ jobs:
       GOVULNCHECK_VERSION: v1.10.0
     steps:
       - name: Clone the code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false # the token of the job stays out of .git/config
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
 
@@ -47,13 +49,20 @@ jobs:
       QUAY_NAMESPACE: ${{ vars.QUAY_NAMESPACE }}
     steps:
       - name: Clone the code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false # the token of the job stays out of .git/config
 
       # Same rules as the pre-commit hook of the workspace (lsn-startx-context ADR-0018).
       - name: Scan the tagged tree for secrets
         run: |
-          curl -sSfL https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz \
-            | tar -xz -C "$RUNNER_TEMP" gitleaks
+          # hack/tool-checksums.txt holds the SHA-256 of the download (lsn-security O3).
+          archive="$RUNNER_TEMP/gitleaks.tar.gz"
+          curl -sSfLo "$archive" \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "$(awk '$2 == "gitleaks_v8.30.1_linux_amd64" { print $1 }' hack/tool-checksums.txt)  $archive" \
+            | sha256sum -c -
+          tar -xz -C "$RUNNER_TEMP" -f "$archive" gitleaks
           mkdir "$RUNNER_TEMP/tree"
           git archive HEAD | tar -x -C "$RUNNER_TEMP/tree"
           "$RUNNER_TEMP/gitleaks" dir --config .gitleaks.toml --redact --verbose "$RUNNER_TEMP/tree"
@@ -75,18 +84,20 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
 
       - name: Install cosign
-        uses: sigstore/cosign-installer@v4.1.4 # no floating major tag upstream
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Install syft
-        uses: anchore/sbom-action/download-syft@v0
+        uses: anchore/sbom-action/download-syft@e22c389904149dbc22b58101806040fa8d37a610 # v0
+        with:
+          syft-version: v1.57.2
 
       - name: Log in to quay.io
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: quay.io
           username: ${{ vars.QUAY_USERNAME }}
