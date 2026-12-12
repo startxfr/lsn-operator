@@ -86,6 +86,10 @@ fixed in `v0.10.0` are fixed or decided, with an ADR for the operator RBAC.
       empty for about 5 minutes, a condition or a Warning event on the `Suite` ("Pod Security label waiting for the
       platform detection"). Otherwise a broken detection on Kubernetes silently leaves the namespace without its
       second line.
+- [ ] The e2e fixtures that are pulled anonymously from docker.io (the S3 test service `pgsty/silo` and `pgsty/mc`, and
+      others) hit the Docker Hub rate limit (a 429 failed the `identity` job on `ad7f671`, not our code), and will
+      more as we push more. Mirror them by digest to `quay.io/startx_lsn` or another registry with no anonymous limit
+      (lsn-main, 2026-12-12); the user does the Quay side.
 - [ ] To look at (asked by lsn-security for lsn-socle): an optional S3 Secret per app
       (`spec.apps.<app>.s3SecretRef`, falling back to the one of the `Suite`), so that one key per
       bucket can be issued: today one Secret gives every app the keys to every app's bucket.
