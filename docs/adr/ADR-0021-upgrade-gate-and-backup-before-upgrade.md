@@ -78,7 +78,7 @@ failed app stops the sequence. An app that waits for its turn gets no other spec
 - The plugin and cert-manager are prerequisites of the cluster (lsn-socle, the platform): the
   operator checks them (`ProviderMissing`) and never installs them.
 - The settings are on the `Suite`, on its PostgreSQL component, with the type `DatabaseBackup`; the
-  operator appends the name of the `Suite` to the destination path. There is no `SuitePlatform`
+  operator appends the namespace and the name of the `Suite` to the destination path. There is no `SuitePlatform`
   default for now. The credentials Secret is in the namespace of the `Suite`, with the keys
   `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. The `ObjectStore` refers to the Secret by name and
   key, so the operator copies and logs nothing (a change of the first decision, which copied the
@@ -95,7 +95,11 @@ failed app stops the sequence. An app that waits for its turn gets no other spec
   in 30 minutes, stops the upgrade: `ReleaseResolved` False, `UpgradeBackupFailed` with the
   command to delete it, and the apps keep their release (the freeze above). The user retries by
   deleting the failed `Backup`. Once an app runs the new release, the upgrade is under way and a
-  deleted backup holds nothing. Without backup settings, or with a PostgreSQL that the operator
+  deleted backup holds nothing. A completed backup protects an upgrade that has not started for 24 hours, then the `Suite` takes another
+  one; a backup that timed out and completes later lets the upgrade go on. The backup is named after the
+  release with its `.` and other characters turned into `-`, so two releases that differ only by them
+  would share a name (not handled). A `Backup` of that name that the `Suite` did not make stops the upgrade
+  with `UpgradeBackupFailed`. Without backup settings, or with a PostgreSQL that the operator
   does not manage, the upgrade goes on: `ReleaseResolved` True with the reason
   `UpgradeWithoutBackup` and a Warning event. There is no `requireBackup` flag now.
 
@@ -106,7 +110,8 @@ failed app stops the sequence. An app that waits for its turn gets no other spec
 - Bad: before `v0.10`, nothing is enforced: `v0.8` and `v0.9` keep their behaviour, and an `alpha`
   release that needs a later operator says "unknown field" to them.
 - Bad: a refusal keeps the running release, so a user who really needs an older release must
-  recreate the `Suite`: a downgrade is not supported (restore is out of scope, WP-0007).
+  recreate the `Suite`: a downgrade is not supported (restore is out of scope, WP-0007). An upgrade
+  that is half done can only go forward: the `Suite` cannot be rolled back through its `spec.version`.
 - Bad: the gate trusts `status.version`, which a `Suite` made before `v0.10` does not have: its
   first `v0.10` reconcile is not gated.
 - Follow-up: the lsn-socle part (the plugin and cert-manager), the restore, and a `SuitePlatform`

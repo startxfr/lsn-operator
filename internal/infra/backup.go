@@ -39,8 +39,8 @@ const (
 func BackupStoreName(cluster string) string { return cluster + "-backup" }
 
 // BackupObjectStore is the object store of the backups of a cluster. The destination path
-// of the settings gets path appended, such as the name of the Suite, so that several Suites
-// share a bucket; the plugin adds the name of the cluster after it. The credentials are
+// of the settings gets path appended, such as the namespace and the name of the Suite, so
+// that several Suites share a bucket; the plugin adds the name of the cluster after it. The credentials are
 // read from the Secret that the settings name, which is in namespace.
 func BackupObjectStore(namespace, cluster string, labels map[string]string, b lasuitev1alpha1.DatabaseBackup,
 	path string) *unstructured.Unstructured {

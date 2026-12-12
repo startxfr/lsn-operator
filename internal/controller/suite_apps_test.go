@@ -452,6 +452,14 @@ var _ = Describe("Suite backup before an upgrade", func() {
 		cluster.Object["status"] = map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True"}}}
 		Expect(k8sClient.Status().Update(ctx, cluster)).To(Succeed())
 
+		By("refusing a Backup of the same name that the Suite did not make")
+		foreign := infra.PreUpgradeBackup(testNamespace, backupKey.Name, infra.ClusterName("upg-bk"), nil)
+		Expect(k8sClient.Create(ctx, foreign)).To(Succeed())
+		step()
+		Expect(releaseResolved2(s).Reason).To(Equal(lasuitev1alpha1.ReasonUpgradeBackupFailed))
+		Expect(releaseResolved2(s).Message).To(ContainSubstring("that this Suite did not make"))
+		Expect(k8sClient.Delete(ctx, backup())).To(Succeed())
+
 		By("taking the backup, and holding the apps while it runs")
 		step()
 		Expect(releaseResolved2(s).Reason).To(Equal(lasuitev1alpha1.ReasonUpgradeBackupPending))
@@ -474,7 +482,13 @@ var _ = Describe("Suite backup before an upgrade", func() {
 		Expect(c.Message).To(ContainSubstring("kubectl -n default delete backups.postgresql.cnpg.io upg-bk-pre-2027-1-0-alpha-10"))
 		step()
 		Expect(drive()).To(Equal(a9))
-		Expect(rec.events).To(HaveLen(1), "the failure is said once")
+		failures := 0
+		for _, e := range rec.events {
+			if strings.Contains(e, "bucket not found") {
+				failures++
+			}
+		}
+		Expect(failures).To(Equal(1), "the failure is said once")
 
 		By("taking another one when the user deletes the failed one")
 		Expect(k8sClient.Delete(ctx, backup())).To(Succeed())
@@ -492,6 +506,18 @@ var _ = Describe("Suite backup before an upgrade", func() {
 		now = now.Add(-31 * time.Minute)
 		step()
 		Expect(backup()).NotTo(BeNil())
+
+		By("taking another backup when the completed one is a day old and nothing has moved")
+		setPhase("completed", "")
+		now = now.Add(25 * time.Hour)
+		step()
+		Expect(releaseResolved2(s).Reason).To(Equal(lasuitev1alpha1.ReasonUpgradeBackupPending))
+		Expect(releaseResolved2(s).Message).To(ContainSubstring("older than 24 hours"))
+		Expect(backup()).To(BeNil())
+		now = now.Add(-25 * time.Hour)
+		step()
+		Expect(backup()).NotTo(BeNil())
+		Expect(drive()).To(Equal(a9))
 
 		By("moving the apps after a completed backup")
 		setPhase("completed", "")

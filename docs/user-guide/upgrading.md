@@ -51,8 +51,8 @@ upgrading to 2027.1.0-alpha.11: Drive (2 of 4); not Available yet: drive, docs, 
 ```
 
 An app that waits for its turn gets no other change of its spec either. An app that does not become `Available` stops the sequence: the apps after it stay on the old
-release. Look at its own conditions (`kubectl get drive drive -o yaml`) and its pods. Setting
-`spec.version` back to the release the `Suite` runs moves the apps back.
+release. Look at its own conditions (`kubectl get drive drive -o yaml`) and its pods. An upgrade that is half done can only go forward: the apps that moved do not go back, and asking
+for the old release is refused. Fix the app that does not become `Available`, or ask for a later release.
 
 ## The backup before an upgrade
 
@@ -74,7 +74,10 @@ backup; the `Suite` takes another one:
 kubectl -n <namespace> delete backups.postgresql.cnpg.io <suite>-pre-<release>
 ```
 
-Once an app runs the new release, the upgrade is under way: deleting the backup then does not hold it. The
+A completed backup protects the upgrade for 24 hours: if the apps have not moved by then, the `Suite` takes
+another one. A backup that failed to end in 30 minutes and completes later lets the upgrade go on. A
+`Backup` of the same name that the `Suite` did not make stops the upgrade: delete or rename it. Once an
+app runs the new release, the upgrade is under way: deleting the backup then does not hold it. The
 backup protects the databases that the migrations of the new release change; there is no restore by the
 operator (`v0.10`): restore from the backup with CloudNativePG.
 
@@ -89,7 +92,7 @@ spec:
     - kind: postgresql
       managed: true
       backup:
-        destinationPath: s3://my-bucket/backups      # the operator adds the name of the Suite
+        destinationPath: s3://my-bucket/backups      # the operator adds the namespace and the name of the Suite
         endpointURL: https://s3.eu-west-3.amazonaws.com   # omit it for AWS
         credentialsSecretRef: {name: pg-backup-s3}  # in the namespace of the Suite
         retentionPolicy: 30d                         # the default

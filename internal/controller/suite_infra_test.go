@@ -305,7 +305,7 @@ var _ = Describe("Suite infrastructure", func() {
 		Expect(os).NotTo(BeNil())
 		Expect(os.GetOwnerReferences()).To(HaveLen(1))
 		dest, _, _ := unstructured.NestedString(os.Object, "spec", "configuration", "destinationPath")
-		Expect(dest).To(Equal("s3://backups/lab/inf-bk"))
+		Expect(dest).To(Equal("s3://backups/lab/default/inf-bk"))
 		endpoint, _, _ := unstructured.NestedString(os.Object, "spec", "configuration", "endpointURL")
 		Expect(endpoint).To(Equal("https://s3.example.com"))
 		ref, _, _ := unstructured.NestedStringMap(os.Object, "spec", "configuration", "s3Credentials", "secretAccessKey")

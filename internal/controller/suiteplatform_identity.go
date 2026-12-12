@@ -375,11 +375,17 @@ func (r *SuitePlatformReconciler) reconcileDatabaseBackup(ctx context.Context, s
 		backup = db.Backup
 	}
 	if backup == nil {
+		// Only an object store that this platform made.
 		store := &unstructured.Unstructured{}
 		store.SetGroupVersionKind(infra.BarmanObjectStore)
-		store.SetNamespace(sp.Spec.Namespace)
-		store.SetName(infra.BackupStoreName(cluster))
-		if err := r.Delete(ctx, store); err != nil && !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) {
+		err := r.Get(ctx, client.ObjectKey{Namespace: sp.Spec.Namespace, Name: infra.BackupStoreName(cluster)}, store)
+		switch {
+		case apierrors.IsNotFound(err) || meta.IsNoMatchError(err) || err == nil && !metav1.IsControlledBy(store, sp):
+			return "", 0, nil
+		case err != nil:
+			return "", 0, fmt.Errorf("read the object store of the Keycloak database backups: %w", err)
+		}
+		if err := r.Delete(ctx, store); err != nil && !apierrors.IsNotFound(err) {
 			return "", 0, fmt.Errorf("delete the object store of the Keycloak database backups: %w", err)
 		}
 		return "", 0, nil

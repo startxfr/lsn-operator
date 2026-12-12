@@ -597,6 +597,10 @@ var infraKinds = []schema.GroupVersionKind{
 	corev1.SchemeGroupVersion.WithKind("Secret"),
 	infra.CNPGCluster,
 	infra.CNPGDatabase,
+	// The object store that the cluster archives to, and the backups taken before an upgrade:
+	// a retained cluster keeps them.
+	infra.BarmanObjectStore,
+	infra.CNPGBackup,
 	infra.OpenSearchCluster,
 }
 
@@ -651,11 +655,20 @@ func (r *SuiteReconciler) reconcileBackupStore(ctx context.Context, s *lasuitev1
 	c lasuitev1alpha1.Component, st *infraStatus) (bool, error) {
 	cluster := infra.ClusterName(s.Name)
 	if c.Backup == nil {
+		// Only an object store that this Suite made: one that the user made by hand under the
+		// same name is not ours to delete.
 		store := &unstructured.Unstructured{}
 		store.SetGroupVersionKind(infra.BarmanObjectStore)
-		store.SetNamespace(s.Namespace)
-		store.SetName(infra.BackupStoreName(cluster))
-		if err := r.Delete(ctx, store); err != nil && !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) {
+		err := r.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: infra.BackupStoreName(cluster)}, store)
+		switch {
+		case apierrors.IsNotFound(err) || meta.IsNoMatchError(err):
+			return true, nil
+		case err != nil:
+			return false, fmt.Errorf("read the object store of the backups: %w", err)
+		case !metav1.IsControlledBy(store, s):
+			return true, nil
+		}
+		if err := r.Delete(ctx, store); err != nil && !apierrors.IsNotFound(err) {
 			return false, fmt.Errorf("delete the object store of the backups: %w", err)
 		}
 		return true, nil
@@ -672,7 +685,8 @@ func (r *SuiteReconciler) reconcileBackupStore(ctx context.Context, s *lasuitev1
 			return false, nil
 		}
 	}
-	store := infra.BackupObjectStore(s.Namespace, cluster, infra.Labels(s.Name), *c.Backup, s.Name)
+	// The path has the namespace too: two Suites of the same name in two namespaces share a bucket.
+	store := infra.BackupObjectStore(s.Namespace, cluster, infra.Labels(s.Name), *c.Backup, s.Namespace+"/"+s.Name)
 	if err := r.applyOwned(ctx, s, store); err != nil {
 		return false, fmt.Errorf("apply the object store of the backups: %w", err)
 	}
