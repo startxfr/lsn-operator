@@ -461,6 +461,7 @@ var _ = Describe("Suite backup before an upgrade", func() {
 		Expect(k8sClient.Delete(ctx, backup())).To(Succeed())
 
 		By("taking the backup, and holding the apps while it runs")
+		Expect(s.Status.Upgrade).To(BeNil())
 		step()
 		Expect(releaseResolved2(s).Reason).To(Equal(lasuitev1alpha1.ReasonUpgradeBackupPending))
 		b := backup()
@@ -472,6 +473,16 @@ var _ = Describe("Suite backup before an upgrade", func() {
 		step()
 		Expect(releaseResolved2(s).Message).To(ContainSubstring(`phase "running"`))
 		Expect(drive()).To(Equal(a9))
+
+		By("putting back a release that a user wrote on an app while the backup runs (lsn-security C4)")
+		d := &lasuitev1alpha1.Drive{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "drive"}, d)).To(Succeed())
+		d.Spec.Version = a10
+		Expect(k8sClient.Update(ctx, d)).To(Succeed())
+		step()
+		Expect(releaseResolved2(s).Reason).To(Equal(lasuitev1alpha1.ReasonUpgradeBackupPending))
+		Expect(drive()).To(Equal(a9), "the Suite puts back the release it runs")
+		Expect(s.Status.Upgrade).To(BeNil(), "no backup, no record: the gate was not passed")
 
 		By("stopping on a failed backup, and saying how to try again")
 		setPhase("failed", "bucket not found")
@@ -526,12 +537,14 @@ var _ = Describe("Suite backup before an upgrade", func() {
 		Expect(c.Status).To(Equal(metav1.ConditionTrue))
 		Expect(c.Message).To(ContainSubstring("after the backup upg-bk-pre-2027-1-0-alpha-10"))
 		Expect(drive()).To(Equal(a10))
+		Expect(s.Status.Upgrade).To(Equal(&lasuitev1alpha1.SuiteUpgradeStatus{To: a10, Backup: "upg-bk-pre-2027-1-0-alpha-10"}))
 
 		By("not holding an upgrade that is under way when the backup is deleted")
 		Expect(k8sClient.Delete(ctx, backup())).To(Succeed())
 		step()
 		Expect(releaseResolved2(s).Status).To(Equal(metav1.ConditionTrue))
 		Expect(backup()).To(BeNil(), "no new backup once the apps run the new release")
+		Expect(s.Status.Upgrade).NotTo(BeNil(), "the record stays while the upgrade is under way")
 	})
 
 	It("upgrades with a warning when the PostgreSQL has no backup settings", func() {

@@ -76,8 +76,10 @@ kubectl -n <namespace> delete backups.postgresql.cnpg.io <suite>-pre-<release>
 
 A completed backup protects the upgrade for 24 hours: if the apps have not moved by then, the `Suite` takes
 another one. A backup that failed to end in 30 minutes and completes later lets the upgrade go on. A
-`Backup` of the same name that the `Suite` did not make stops the upgrade: delete or rename it. Once an
-app runs the new release, the upgrade is under way: deleting the backup then does not hold it. The
+`Backup` of the same name that the `Suite` did not make stops the upgrade: delete or rename it. Once the
+backup has completed, the `Suite` writes `status.upgrade` and the upgrade is under way: deleting the backup then does
+not hold it, and an app that someone edited to the new release before that does not skip the backup: the `Suite` puts it
+back. The gate is a safety net against mistakes, not a security boundary. The
 backup protects the databases that the migrations of the new release change; there is no restore by the
 operator (`v0.10`): restore from the backup with CloudNativePG.
 

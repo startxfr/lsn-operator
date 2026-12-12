@@ -1326,7 +1326,25 @@ _Appears in:_
 | `observedGeneration` _integer_ |  |  | Optional: \{\} <br /> |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#condition-v1-meta) array_ |  |  | Optional: \{\} <br /> |
 | `version` _string_ | Suite release in use. |  | Optional: \{\} <br /> |
+| `upgrade` _[SuiteUpgradeStatus](#suiteupgradestatus)_ | Upgrade is the upgrade under way once the gate let it start: the release the apps move<br />to, and the backup taken before. It is cleared when the upgrade is done, or when<br />spec.version changes. The operator decides from it, not from the apps, whether the gate<br />was passed: an app edited to a release does not pass it. |  | Optional: \{\} <br /> |
 | `realm` _string_ | Realm in use. |  | Optional: \{\} <br /> |
 | `apps` _[SuiteAppStatus](#suiteappstatus) array_ |  |  | Optional: \{\} <br /> |
+
+
+#### SuiteUpgradeStatus
+
+
+
+SuiteUpgradeStatus is an upgrade that the gate let start (ADR-0021).
+
+
+
+_Appears in:_
+- [SuiteStatus](#suitestatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `to` _string_ | To is the suite release that the apps move to. |  |  |
+| `backup` _string_ | Backup is the CloudNativePG Backup that completed before the upgrade. Empty when the<br />Suite had no backup to take (no databases, or no backup settings). |  | Optional: \{\} <br /> |
 
 

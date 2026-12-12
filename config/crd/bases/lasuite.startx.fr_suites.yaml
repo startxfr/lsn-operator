@@ -2477,6 +2477,24 @@ spec:
               realm:
                 description: Realm in use.
                 type: string
+              upgrade:
+                description: |-
+                  Upgrade is the upgrade under way once the gate let it start: the release the apps move
+                  to, and the backup taken before. It is cleared when the upgrade is done, or when
+                  spec.version changes. The operator decides from it, not from the apps, whether the gate
+                  was passed: an app edited to a release does not pass it.
+                properties:
+                  backup:
+                    description: |-
+                      Backup is the CloudNativePG Backup that completed before the upgrade. Empty when the
+                      Suite had no backup to take (no databases, or no backup settings).
+                    type: string
+                  to:
+                    description: To is the suite release that the apps move to.
+                    type: string
+                required:
+                - to
+                type: object
               version:
                 description: Suite release in use.
                 type: string

@@ -240,6 +240,12 @@ type SuiteStatus struct {
 	// Suite release in use.
 	// +optional
 	Version string `json:"version,omitempty"`
+	// Upgrade is the upgrade under way once the gate let it start: the release the apps move
+	// to, and the backup taken before. It is cleared when the upgrade is done, or when
+	// spec.version changes. The operator decides from it, not from the apps, whether the gate
+	// was passed: an app edited to a release does not pass it.
+	// +optional
+	Upgrade *SuiteUpgradeStatus `json:"upgrade,omitempty"`
 	// Realm in use.
 	// +optional
 	Realm string `json:"realm,omitempty"`
@@ -247,6 +253,16 @@ type SuiteStatus struct {
 	// +listType=map
 	// +listMapKey=name
 	Apps []SuiteAppStatus `json:"apps,omitempty"`
+}
+
+// SuiteUpgradeStatus is an upgrade that the gate let start (ADR-0021).
+type SuiteUpgradeStatus struct {
+	// To is the suite release that the apps move to.
+	To string `json:"to"`
+	// Backup is the CloudNativePG Backup that completed before the upgrade. Empty when the
+	// Suite had no backup to take (no databases, or no backup settings).
+	// +optional
+	Backup string `json:"backup,omitempty"`
 }
 
 // +kubebuilder:object:root=true

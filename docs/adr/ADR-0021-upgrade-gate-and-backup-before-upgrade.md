@@ -94,8 +94,12 @@ failed app stops the sequence. An app that waits for its turn gets no other spec
   uses the plugin: `UpgradeBackupPending` while it runs. A failed backup, or one that does not end
   in 30 minutes, stops the upgrade: `ReleaseResolved` False, `UpgradeBackupFailed` with the
   command to delete it, and the apps keep their release (the freeze above). The user retries by
-  deleting the failed `Backup`. Once an app runs the new release, the upgrade is under way and a
-  deleted backup holds nothing. A completed backup protects an upgrade that has not started for 24 hours, then the `Suite` takes another
+  deleting the failed `Backup`. When the backup completes, the `Suite` writes `status.upgrade`
+  (`to`, `backup`) and lets the apps move: from then on a deleted backup holds nothing. The decision rests on
+  this record, never on the release of the apps, which a user can edit: while the gate holds the `Suite`, an app
+  whose release is neither the one the `Suite` runs nor `status.upgrade.to` is put back to the one it runs. The
+  record is cleared when the upgrade is done. The gate is a safety net against mistakes, not a security boundary:
+  a user who may edit the `Suite` can remove its backup settings, and the upgrade then goes on with a warning. A completed backup protects an upgrade that has not started for 24 hours, then the `Suite` takes another
   one; a backup that timed out and completes later lets the upgrade go on. The backup is named after the
   release with its `.` and other characters turned into `-`, so two releases that differ only by them
   would share a name (not handled). A `Backup` of that name that the `Suite` did not make stops the upgrade

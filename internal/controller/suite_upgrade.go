@@ -77,14 +77,19 @@ func versionInUse(s *lasuitev1alpha1.Suite) string {
 }
 
 // appVersion is the suite release that an app resource gets: the one the Suite asks for, and,
-// while the gate holds the Suite, the one the resource has now (the one the Suite runs for an
-// app that does not exist yet).
+// while the gate holds the Suite, the one the resource has now when the Suite put it there (the
+// release it runs, or the one of the upgrade it let start); another release, written by a user
+// on the resource, is put back to the one the Suite runs (lsn-security C4). An app that does
+// not exist yet gets the release the Suite runs.
 func appVersion(s *lasuitev1alpha1.Suite, current appObject) string {
 	if !frozen(s) {
 		return s.Spec.Version
 	}
-	if current != nil && current.GetAppSpec().Version != "" {
-		return current.GetAppSpec().Version
+	if current != nil {
+		have := current.GetAppSpec().Version
+		if have != "" && (have == s.Status.Version || (s.Status.Upgrade != nil && have == s.Status.Upgrade.To)) {
+			return have
+		}
 	}
 	return s.Status.Version
 }
@@ -144,6 +149,12 @@ func (r *SuiteReconciler) gateVersion(ctx context.Context, s *lasuitev1alpha1.Su
 	}
 	target := s.Spec.Version
 	others := slices.DeleteFunc(slices.Sorted(maps.Keys(in)), func(v string) bool { return v == target })
+	if u := s.Status.Upgrade; u != nil && (len(others) == 0 || (u.To != target && len(in[u.To]) == 0)) {
+		// The upgrade is done, or it never started and another release is asked for: the
+		// record no longer protects anything. It stays while an app runs its release, so that
+		// an upgrade that is held half way keeps the apps where they are.
+		s.Status.Upgrade = nil
+	}
 	if s.Status.Version != "" && len(others) == 0 {
 		r.setRelease(s, true, lasuitev1alpha1.ReasonResolved, "suite release "+target)
 		return 0, nil

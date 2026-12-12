@@ -58,6 +58,14 @@ func (r *SuiteReconciler) backupBeforeUpgrade(ctx context.Context, s *lasuitev1a
 	sp *lasuitev1alpha1.SuitePlatform, from []string) time.Duration {
 	target := s.Spec.Version
 	running := strings.Join(from, ", ")
+	// start lets the apps move, and writes it down: from then on the Suite decides from the
+	// record, not from the release of its apps, that the gate was passed (lsn-security C4).
+	start := func(backup string) {
+		if u := s.Status.Upgrade; u != nil && u.To == target {
+			return
+		}
+		s.Status.Upgrade = &lasuitev1alpha1.SuiteUpgradeStatus{To: target, Backup: backup}
+	}
 	proceed := func(note string) time.Duration {
 		r.setRelease(s, true, lasuitev1alpha1.ReasonResolved,
 			fmt.Sprintf("suite release %s, upgrading from %s%s", target, running, note))
@@ -72,29 +80,27 @@ func (r *SuiteReconciler) backupBeforeUpgrade(ctx context.Context, s *lasuitev1a
 		len(infra.Databases(s.Spec.Apps, nil)) > 0
 	if !needed || !comp.Managed || comp.Backup == nil {
 		if !needed {
+			start("")
 			return proceed("")
 		}
 		why := "the PostgreSQL of the Suite has no backup settings"
 		if !comp.Managed {
 			why = "the PostgreSQL is not managed by the operator"
 		}
+		start("")
 		r.setRelease(s, true, lasuitev1alpha1.ReasonUpgradeWithoutBackup, fmt.Sprintf(
 			"suite release %s, upgrading from %s without a backup of the databases: %s", target, running, why))
 		return 0
 	}
-	started, err := r.upgradeStarted(ctx, s, target)
-	if err != nil {
-		return hold(lasuitev1alpha1.ReasonUpgradeBackupPending, "cannot look at the apps: "+err.Error(), backupPoll)
-	}
-	if started {
-		// The apps already run the new release: the backup was taken, and a deleted one
-		// must not hold an upgrade that is under way.
+	if u := s.Status.Upgrade; u != nil && u.To == target {
+		// The backup completed before the apps moved, and the Suite wrote it down: a deleted
+		// Backup, or an app edited to the new release, changes nothing to an upgrade under way.
 		return proceed("")
 	}
 
 	cluster := &unstructured.Unstructured{}
 	cluster.SetGroupVersionKind(infra.CNPGCluster)
-	err = r.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: infra.ClusterName(s.Name)}, cluster)
+	err := r.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: infra.ClusterName(s.Name)}, cluster)
 	switch {
 	case apierrors.IsNotFound(err):
 		return hold(lasuitev1alpha1.ReasonUpgradeBackupPending, "waiting for the PostgreSQL cluster before the backup", backupPoll)
@@ -147,6 +153,7 @@ func (r *SuiteReconciler) backupBeforeUpgrade(ctx context.Context, s *lasuitev1a
 		return hold(lasuitev1alpha1.ReasonUpgradeBackupPending, fmt.Sprintf(
 			"the backup %s is older than %d hours: taking another one", name, int(backupMaxAge.Hours())), backupPoll)
 	case phase == "completed":
+		start(name)
 		return proceed(", after the backup " + name)
 	case phase == "failed":
 		why, _, _ := unstructured.NestedString(backup.Object, "status", "error")
@@ -175,30 +182,6 @@ func archivesWAL(cluster *unstructured.Unstructured) bool {
 		}
 	}
 	return false
-}
-
-// upgradeStarted tells whether an app of the Suite already runs the release being upgraded to.
-func (r *SuiteReconciler) upgradeStarted(ctx context.Context, s *lasuitev1alpha1.Suite, target string) (bool, error) {
-	for _, app := range suiteApps {
-		if app.settings(s.Spec.Apps) == nil {
-			continue
-		}
-		current := app.kind.newObject()
-		err := r.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: app.name}, current)
-		switch {
-		case apierrors.IsNotFound(err):
-			continue
-		case err != nil:
-			return false, err
-		case !metav1.IsControlledBy(current, s):
-			// An app resource that the Suite did not make is not the Suite's upgrade.
-			continue
-		}
-		if current.GetAppSpec().Version == target {
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 // clock is the time of the reconciler, replaced in tests.

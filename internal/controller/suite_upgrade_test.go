@@ -215,8 +215,12 @@ func TestFrozenKeepsEveryApp(t *testing.T) {
 	if err := r.Get(context.Background(), client.ObjectKey{Namespace: "ns", Name: "filescanner"}, fs); err != nil {
 		t.Fatal(err)
 	}
+	if got := appVersion(s, fs); got != a10 {
+		t.Errorf("a frozen Suite leaves an app on %s that it did not start the upgrade to: got %s, want %s", a11, got, a10)
+	}
+	s.Status.Upgrade = &lasuitev1alpha1.SuiteUpgradeStatus{To: a11}
 	if got := appVersion(s, fs); got != a11 {
-		t.Errorf("a frozen Suite gives an app that runs %s the release %s: it moves back", a11, got)
+		t.Errorf("a frozen Suite gives an app that runs %s, the release of its upgrade, the release %s: it moves back", a11, got)
 	}
 	if got := appVersion(s, nil); got != a10 {
 		t.Errorf("a frozen Suite gives a new app %s, want the one it runs, %s", got, a10)
@@ -383,5 +387,36 @@ func TestPlanUpgrade(t *testing.T) {
 		if got, _ := r.planUpgrade(context.Background(), s); got.pending || got.mover != "" {
 			t.Errorf("%s: an upgrade is planned while the gate holds the Suite: %+v", reason, got)
 		}
+	}
+}
+
+// TestUpgradeRecord checks the record of an upgrade that the gate let start (lsn-security C4):
+// the gate writes it, keeps it while an app runs the release, and clears it when the upgrade
+// is done or never began.
+func TestUpgradeRecord(t *testing.T) {
+	defer func(v string) { version.Version = v }(version.Version)
+	version.Version = "0.10.0"
+	gate := func(spec, running string, apps map[string]appState, record *lasuitev1alpha1.SuiteUpgradeStatus) *lasuitev1alpha1.Suite {
+		t.Helper()
+		r, s := suiteFixture(t, spec, running, apps)
+		r.Fetch = testRegistry.fetch
+		s.Status.Upgrade = record
+		if _, err := r.gateVersion(context.Background(), s, &lasuitev1alpha1.SuitePlatform{}); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	if u := gate(a10, a9, allAt(a9), nil).Status.Upgrade; u == nil || u.To != a10 {
+		t.Errorf("an upgrade that starts is not recorded: %+v", u)
+	}
+	half := map[string]appState{"filescanner": {a10, true}, "drive": {a10, true}, "docs": {a9, true}, "messages": {a9, true}}
+	if u := gate(a10, a9, half, &lasuitev1alpha1.SuiteUpgradeStatus{To: a10, Backup: "b"}).Status.Upgrade; u == nil || u.Backup != "b" {
+		t.Errorf("an upgrade under way lost its record: %+v", u)
+	}
+	if u := gate(a10, a10, allAt(a10), &lasuitev1alpha1.SuiteUpgradeStatus{To: a10, Backup: "b"}).Status.Upgrade; u != nil {
+		t.Errorf("a finished upgrade keeps its record: %+v", u)
+	}
+	if u := gate(a9, a9, allAt(a9), &lasuitev1alpha1.SuiteUpgradeStatus{To: a10, Backup: "b"}).Status.Upgrade; u != nil {
+		t.Errorf("an upgrade that never began keeps its record when another release is asked for: %+v", u)
 	}
 }
