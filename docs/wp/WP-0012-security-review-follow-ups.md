@@ -80,6 +80,8 @@ fixed in `v0.10.0` are fixed or decided, with an ADR for the operator RBAC.
       namespace selector on the platform); a `SuitePlatform` may adopt any namespace without the
       platform label, `kube-system` and `openshift-*` included (refuse system namespaces).
   - Covered by ADR-0022 and WP-0013 A4.
+- [ ] Candidate (lsn-main, 2026-12-12): read `--allow-plain-http-registries` also from an environment variable,
+      which a `Subscription` `config.env` can set, so that the flag can be set under OLM. Not needed for the lab.
 - [ ] To look at (asked by lsn-security for lsn-socle): an optional S3 Secret per app
       (`spec.apps.<app>.s3SecretRef`, falling back to the one of the `Suite`), so that one key per
       bucket can be issued: today one Secret gives every app the keys to every app's bucket.
