@@ -17,3 +17,4 @@ the next free number, file name `WP-NNNN-kebab-title.md`, and add a line below.
 | [WP-0010](WP-0010-hardening-before-v1.md) | Hardening before v1.0 | draft | Christophe Larue |
 | [WP-0011](WP-0011-v0-9-messages-mail-and-scanner-resilience.md) | v0.9: Messages mail and scanner resilience | ready | Christophe Larue |
 | [WP-0012](WP-0012-security-review-follow-ups.md) | Security review follow-ups | draft | Christophe Larue |
+| [WP-0013](WP-0013-security-audit-hardening-plan.md) | Security audit of 2026-12-12, hardening plan | ready | Christophe Larue |

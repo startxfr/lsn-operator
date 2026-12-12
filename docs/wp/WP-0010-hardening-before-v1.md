@@ -58,15 +58,18 @@ Moved from WP-0003 and WP-0004 on 2026-12-10:
       with the service CA as the operator's trust; a certificate from the platform issuer
       on Kubernetes). Until then the NetworkPolicies of `v0.8` (WP-0005) must restrict who
       reaches port 8080 (review of 940ebf8, lsn-main 2026-12-09; from WP-0004 T8).
+  - Taken over by WP-0013 D1 (ADR-0025 point 1), in `v0.11` (the user, 2026-12-12).
 - [ ] Restrict the admin console. The Route or Ingress exposes `/admin` and the master
       realm publicly: a separate admin hostname (the Keycloak `hostname-admin` option), or
       path rules. Known limitation in the identity guide (from WP-0004 T8).
+  - Stays here, in `v0.12`: no WP-0013 task covers it (WP-0013, Scope).
 - [ ] With an ADR (user decision of 2026-12-10: written at `v0.12`): the lifecycle of the
       temporary initial admin that the Keycloak operator writes (Keycloak 26 shows it as
       temporary in the console). It is kept, since a new bootstrap and the rotation of the
       client secret need it; the options are to replace it with a permanent break-glass
       admin kept in a Secret, or to keep it as it is. The client secret is rotated by
       deleting its Secret; no periodic rotation (from WP-0004 T8).
+  - Superseded: moved to `v0.11` by ADR-0025 point 4 (the user, 2026-12-12); task D3 of WP-0013.
 
 - [ ] Keycloak 9000 (management, health and metrics): the Keycloak operator opens it to
       every source, and [ADR-0019](../adr/ADR-0019-networkpolicies-of-a-suite.md) leaves it
@@ -107,6 +110,7 @@ Moved from WP-0003 and WP-0004 on 2026-12-10:
 - [ ] Egress NetworkPolicies: not in `v0.8` (user, 2026-12-10). Decide whether and how,
       with an ADR: each customer's S3, registry and proxy, the ClamAV mirrors, and the load
       balancer address that the back-channel logout goes through.
+  - Replaced by WP-0013 N2 and ADR-0025 point 6, in `v0.11` (the user, 2026-12-12).
 - [ ] `v0.12` (user decisions of 2026-12-10, then ADR-0023): chart engine follow-ups, moved from
       [WP-0002](WP-0002-chart-engine-and-suite-releases.md) on 2026-12-09:
   - [ ] apply `spec.chart` overrides (today reported as `Supported=False`, reason

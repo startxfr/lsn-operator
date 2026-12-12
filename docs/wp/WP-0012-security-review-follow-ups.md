@@ -21,6 +21,8 @@ fixed in `v0.10.0` are fixed or decided, with an ADR for the operator RBAC.
   of downloaded tools), C1b (service account token Secrets), C3 (the Suite owns the release
   source of its apps, `plainHTTP` behind `--allow-plain-http-registries`), C4 (the backup gate
   decided from `status.upgrade`), C7 (the LoadBalancer policy of the inbound SMTP Service only).
+- The security audit of 2026-12-12 adds [WP-0013](WP-0013-security-audit-hardening-plan.md): the items
+  below stay tracked here, WP-0013 gives their release where it schedules them.
 
 ## Tasks
 
@@ -51,8 +53,10 @@ fixed in `v0.10.0` are fixed or decided, with an ADR for the operator RBAC.
   - Say in it that no role may ever grant update on `suites/status`: the record `status.upgrade` of
     the backup gate (C4) is safe only because the generated editor, admin and viewer roles give `get`
     only, so that only the operator writes it.
+  - Taken over by ADR-0022 and WP-0013 A1.
 - [ ] Cache of the manager (C2): `cache.ByObject` for Secrets with the managed-by label selector,
       user-named Secrets read through the API reader, metadata only for the connections watch.
+  - Tracked here; WP-0013 schedules it for `v0.11` (task A3).
 - [ ] Release by digest (C5): resolve the tag once, record the digest in the `Suite` status, pass
       it to the apps and fetch by digest, so that what the gate checked is what the apps apply.
       Verify the cosign signature with the identity pinned to `suite-releases.yml@refs/heads/main`.
@@ -64,6 +68,7 @@ fixed in `v0.10.0` are fixed or decided, with an ADR for the operator RBAC.
     `suite-releases.yml@refs/heads/devel`, so anyone who can push `devel` can produce a validly signed
     release, and a pinned identity is worth little until publishing is from `main` only
     (lsn-startx-context ADR-0027, rule 5).
+  - Tracked here; WP-0013 schedules it for `v0.11` (task F1).
 - [ ] `https` for the backup endpoint (C6): refuse `http://` in the backup settings of a
       `SuitePlatform`, unless an explicit flag allows it; support a CA for the endpoint.
 - [ ] The `secure` TLS level of the relay of Messages (C8): the operator default must win over the
@@ -74,13 +79,16 @@ fixed in `v0.10.0` are fixed or decided, with an ADR for the operator RBAC.
       default external credentials and a realm in the shared Keycloak (`spec.allowedNamespaces` or a
       namespace selector on the platform); a `SuitePlatform` may adopt any namespace without the
       platform label, `kube-system` and `openshift-*` included (refuse system namespaces).
+  - Covered by ADR-0022 and WP-0013 A4.
 - [ ] To look at (asked by lsn-security for lsn-socle): an optional S3 Secret per app
       (`spec.apps.<app>.s3SecretRef`, falling back to the one of the `Suite`), so that one key per
       bucket can be issued: today one Secret gives every app the keys to every app's bucket.
+  - Part of ADR-0024 (per-`Suite` isolation of external data), WP-0013 D5.
 - [ ] An allowlist of release repositories (W1): a standalone app's `spec.release` lets its creator have
       the operator apply any chart with its own identity (Roles, RoleBindings, Secrets and Deployments
       of its namespace). An operator flag or a ConfigMap in the operator namespace, by default the
       official repository only.
+  - Covered by WP-0013 A4 and B6 (ADR-0022).
 - [ ] Release chain, open from part 1 of the review: the exact tags in the comments of the pinned
       actions, the other workflows pinned by SHA with a Dependabot configuration for GitHub
       Actions, O4 (split the signing job by privilege), O5 (`ubi-micro` by digest), O7 (tags from `main` only, with a tag ruleset: the

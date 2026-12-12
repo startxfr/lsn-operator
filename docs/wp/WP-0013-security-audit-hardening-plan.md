@@ -1,0 +1,197 @@
+# WP-0013: Security audit of 2026-12-12, hardening plan
+
+- Status: ready
+- Owner: Christophe Larue
+- Created: 2026-12-12 · Updated: 2026-12-12
+- Target: `v0.10.0` for the tasks marked so, `v0.11` and `v0.12` for the others (see lsn-startx-context
+  [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md)
+  for the dates)
+- Related: [ADR-0022](../adr/ADR-0022-threat-model-and-delegation.md),
+  [ADR-0023](../adr/ADR-0023-policy-for-rendered-workloads.md),
+  [ADR-0024](../adr/ADR-0024-per-suite-isolation-of-external-data.md),
+  [ADR-0025](../adr/ADR-0025-transport-security-and-identity-hardening.md),
+  [WP-0010](WP-0010-hardening-before-v1.md), [WP-0012](WP-0012-security-review-follow-ups.md),
+  lsn-startx-context ADR-0027 (CI supply-chain rules)
+
+## Objective
+
+The operator is a security boundary between the people who use it, as ADR-0022 defines it, on OpenShift
+and on standard Kubernetes. The findings of the audit of 2026-12-12 are fixed, or have a recorded
+decision.
+
+## Scope
+
+- In:
+  - the findings of the audit by lsn-security of 2026-12-12 (a read of the whole repository:
+    deployment and runtime, API surface and rendering, identity and secrets, supply chain);
+  - the user's decisions of the same day: La Suite admins are namespace admins only and may delegate
+    one app by RoleBinding; the `SuitePlatform` is created by the cluster admin; user values go
+    through an allowlist and a policy; external data is isolated per `Suite`; SecNumCloud and the
+    ANSSI are the framework.
+- Out, tracked in [WP-0012](WP-0012-security-review-follow-ups.md), which keeps the work and its
+  order (some are scheduled here for `v0.11`, as said in the tasks): O6, the release by digest and
+  its signature check (WP-0012 C5), the cache of the manager (WP-0012 C2), `https` for the backup
+  endpoint (WP-0012 C6), the relay TLS level (WP-0012 C8), WP-0012 C9, W1 (taken by task A4 here)
+  and the release-chain items. The RBAC decision of WP-0012 (C1a) is taken by ADR-0022 and done by
+  task A1 here.
+- Out: restricting the Keycloak admin console stays in [WP-0010](WP-0010-hardening-before-v1.md).
+- Out: what the cluster provides (etcd encryption, audit logs, IPsec): lsn-socle.
+
+## Tasks
+
+The identifiers are those of the audit report; the network tasks are N1 to N5, so that they do not
+clash with the C items of WP-0012.
+
+### `v0.10.0` (before the final release)
+
+- [ ] B1-min: the check after rendering of [ADR-0023](../adr/ADR-0023-policy-for-rendered-workloads.md)
+      for pods and volumes. It refuses `privileged`, `host*`, `hostPath`, added capabilities,
+      `allowPrivilegeEscalation: true` and `runAsUser: 0`, with `PolicyRefused`. Test: a `spec.values`
+      with a privileged sidecar and a hostPath volume is refused, and nothing is applied.
+- [ ] B1-psa: the label `pod-security.kubernetes.io/enforce=restricted` on every `Suite` namespace the
+      operator manages. If a chart needs more than `restricted`, that is recorded as a finding of its
+      fork.
+- [ ] E1: the logger in production mode (`Development: false`, JSON); `--zap-devel` for local runs.
+- [ ] E2: `readOnlyRootFilesystem: true`, plus `runAsNonRoot` and `seccompProfile` at container level,
+      in `config/manager/manager.yaml` and the CSV.
+
+### `v0.11`
+
+Access model ([ADR-0022](../adr/ADR-0022-threat-model-and-delegation.md)):
+- [ ] A1: the RBAC of the operator.
+  - Cluster-wide reads, its CRDs and its own namespace only.
+  - The writes in a ClusterRole `lsn-operator-tenant`, bound by a RoleBinding per managed namespace.
+  - A `Suite` in a namespace without that RoleBinding reports it.
+  - The cluster-wide write rules go: Secrets, ServiceAccounts, ConfigMaps, Services, Deployments,
+    StatefulSets, Jobs, CronJobs, Roles, RoleBindings and Namespaces.
+  - An upgrade note for existing installations.
+- [ ] A2: the delegation ClusterRoles, bound by RoleBinding: `lsn-suite-admin`, `lsn-<app>-admin`
+      (docs, drive, messages, filescanner) and `lsn-viewer`.
+  - No write on any status, and no Secrets, pods or logs.
+  - They replace the generated roles.
+  - A user guide page, "Onboard a team and delegate an app".
+- [ ] A3: scheduled here for `v0.11`, tracked in WP-0012 (task C2, the Secrets cache filtered by
+      label); in addition, `cache.TransformStripManagedFields` and the memory limit sized by test.
+- [ ] A4: guardrails on `SuitePlatform`.
+  - The fields `allowedNamespaces` (or a namespace selector), `allowedDomains` and
+    `allowedReleaseRepositories`.
+  - `kube-*`, `openshift-*` and `default` are refused.
+  - A `Suite` outside the allowed namespaces is refused.
+  - This also covers W1 of WP-0012 (with B6): the repositories allowed for standalone apps.
+
+Rendering ([ADR-0023](../adr/ADR-0023-policy-for-rendered-workloads.md)):
+- [ ] B1: the allowlist of user value paths, per app, in the suite release (`ValueNotAllowed`), and
+      the rest of the check after rendering:
+  - ServiceAccounts that the chart creates;
+  - images named by the release;
+  - Role rules from the allowlist of the release;
+  - RoleBinding subjects in the namespace.
+- [ ] B2: exposure.
+  - `*.hosts`, `ingressAdmin`, `ingressMetrics`, `route.tls` and annotations are owned by the
+    operator.
+  - Hosts are under `allowedDomains`.
+  - HSTS is set.
+  - Annotations come from an allowlist.
+- [ ] B3: the ValidatingAdmissionPolicies shipped in the bundle: the pod rules on objects with
+      `managed-by=lsn-operator`; and `spec.suiteValues` and `spec.openshift` writable by the
+      operator's ServiceAccount only.
+- [ ] B6: the release repositories of standalone apps limited to `allowedReleaseRepositories` (A4).
+
+Network ([ADR-0025](../adr/ADR-0025-transport-security-and-identity-hardening.md)):
+- [ ] N1: the NetworkPolicy peers of CloudNativePG and of the OpenSearch operator select their
+      namespace by `kubernetes.io/metadata.name` (configurable), not by a pod label in any namespace.
+- [ ] N2: egress NetworkPolicies per `Suite` namespace (point 6 of ADR-0025).
+  - First in an audit mode, then enforced.
+  - The cloud metadata address is never allowed.
+  - This replaces the egress task of WP-0010.
+
+Identity and secrets ([ADR-0024](../adr/ADR-0024-per-suite-isolation-of-external-data.md),
+[ADR-0025](../adr/ADR-0025-transport-security-and-identity-hardening.md)):
+- [ ] D1: Keycloak over HTTPS inside the cluster, for the operator and for the apps, with
+      `proxy-trusted-addresses`. This replaces the TLS task of WP-0010.
+- [ ] D3: disable the initial master admin after the bootstrap; a new bootstrap uses a credential
+      that a person gives. This replaces the ADR task on the initial admin in WP-0010 (moved from
+      `v0.12`).
+- [ ] D5: isolation per `Suite` of the external data components, with the migration of existing
+      `Suite`s and a provider table in the compatibility guide.
+
+Supply chain (with WP-0012):
+- [ ] F1: scheduled here for `v0.11`, tracked in WP-0012: O6, then the digest pin, then the signature
+      check (WP-0012 C5), in its order.
+
+### `v0.12`
+
+- [ ] B4: no takeover. Read the object before its first apply, and before deleting a Job; refuse
+      (`AppConflict`) an object without the app label and its controller reference.
+- [ ] B5: CRD validation.
+  - Patterns and maximum lengths on `Hostname`, `Endpoint`, `SMTPRelay.Host` and `LoadBalancerIP`.
+  - CEL limits on the size of `values` and `suiteValues`.
+  - No `*` in the host of a redirect URI.
+- [ ] N3: no SSRF through endpoints.
+  - Refuse loopback, link-local and cluster ranges, and `.svc` names, unless the platform allows
+    them.
+  - Never copy a raw reply into a status.
+  - No HTTP redirects.
+- [ ] N4: on Kubernetes, a platform without `ingressNamespaceLabels` is refused, rather than open to
+      every namespace.
+- [ ] N5: ingress and egress NetworkPolicies for the operator namespace, in the bundle.
+- [ ] D2: external endpoints `https` and `verify-full` by default.
+  - `insecure: true` sets a Warning condition.
+  - `rediss://` for Valkey.
+  - `caSecretRef` per component.
+  - No database connection Secret before its CA exists.
+- [ ] D4: realms and clients.
+  - Brute-force protection, password policy and refresh token rotation.
+  - PKCE `S256` in the values of Docs and Drive.
+  - The drift check covers `implicitFlowEnabled` and PKCE.
+- [ ] D6: the `SALT_KEY` and `SECRET_KEY` Secrets carry the `Suite` label and are kept with its data
+      on a `Retain` deletion; `SALT_KEY` in its list form.
+- [ ] D7: a rotation procedure for every generated secret, triggered by an annotation, documented and
+      tested on kind.
+- [ ] D8: the smaller points.
+  - `http://…:443` from Docs to yhub.
+  - The Valkey hash keyed.
+  - The orphaned role password of `cnpgClusterRef`.
+  - The pod logs printed by the public CI.
+- [ ] E3: the bundle by digest (`USE_IMAGE_DIGESTS=true`), and the `disconnected` annotation.
+- [ ] E4: the metrics certificate: OpenShift service-ca, cert-manager elsewhere; no
+      `insecureSkipVerify` in the ServiceMonitor.
+- [ ] E5: the ConfigMaps rule of the leader election role removed.
+- [ ] E6: the cluster's trusted CA bundle injected (`inject-trusted-cabundle`); `proxy-aware` once
+      tested.
+- [ ] E7: the TLS profile of the cluster followed by the metrics server; a decision on FIPS.
+- [ ] F2: the release-chain items of WP-0012, plus Dependabot for `gomod` and `docker`, and a
+      vulnerability scan of the image (grype or trivy on the SBOM).
+- [ ] F3: watch `gocloak`; replace it with a small client if it stays unmaintained.
+- [ ] G: the SecNumCloud and ANSSI file.
+  - A written threat model (ADR-0022 is its base).
+  - `SECURITY.md` and private vulnerability reporting.
+  - Structured events for the sensitive actions of the operator: bootstrap, upgrade, deletion.
+  - The requirements on the cluster: etcd encryption, audit logs, network encryption (lsn-socle).
+  - A penetration test before qualification.
+
+## Done criteria
+
+- Every task is done, or has a decision recorded here or in an ADR.
+- On kind, without SCCs:
+  - an app admin bound to `lsn-docs-admin` cannot get a privileged pod, a hostPath volume, another
+    ServiceAccount, another image or another host;
+  - two `Suite`s of one platform cannot read each other's data;
+  - no credential crosses the network in clear.
+
+## Upstream contribution
+
+None.
+
+## Notes
+
+- Audit report: given to the user on 2026-12-12 (session lsn-security). Three read-only reviews,
+  with the findings of the highest severity re-read in the code.
+- Strong points kept as they are:
+  - secrets generated with `crypto/rand`, and keyed hashes;
+  - a hardened container: non-root, seccomp, capabilities dropped;
+  - images signed with an SBOM;
+  - `verify-full` for the managed databases;
+  - `lookup` and DNS off in the Helm engine;
+  - a fixed list of kinds, forced into the app namespace;
+  - no `bind` or `escalate` in the RBAC of the operator.
