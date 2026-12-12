@@ -37,6 +37,14 @@ fixed in `v0.10.0` are fixed or decided, with an ADR for the operator RBAC.
 - [ ] Release by digest (C5): resolve the tag once, record the digest in the `Suite` status, pass
       it to the apps and fetch by digest, so that what the gate checked is what the apps apply.
       Verify the cosign signature with the identity pinned to `suite-releases.yml@refs/heads/main`.
+  - Also accept `version@sha256:<digest>` in `Suite.spec.version` and in the release setting of the
+    platform, so that GitOps can pin a release by digest before any signature check exists.
+  - Order (lsn-security, from its review of the registry): publish the suite releases from `main` only
+    and send `devel` to a separate development repository (O6), then the digest pin, then the
+    verification with sigstore-go. Today `2027.1.0-alpha.11` is signed with the identity
+    `suite-releases.yml@refs/heads/devel`, so anyone who can push `devel` can produce a validly signed
+    release, and a pinned identity is worth little until publishing is from `main` only
+    (lsn-startx-context ADR-0027, rule 5).
 - [ ] `https` for the backup endpoint (C6): refuse `http://` in the backup settings of a
       `SuitePlatform`, unless an explicit flag allows it; support a CA for the endpoint.
 - [ ] The `secure` TLS level of the relay of Messages (C8): the operator default must win over the
