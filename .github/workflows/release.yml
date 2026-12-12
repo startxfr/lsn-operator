@@ -41,6 +41,10 @@ jobs:
   release:
     name: Publish ${{ github.ref_name }}
     needs: govulncheck
+    # The environment holds the Quay robot of the operator images and a deployment rule for v* tags
+    # (WP-0012, the user's steps). Without it GitHub creates an empty one and the repository secrets
+    # still work.
+    environment: release
     runs-on: ubuntu-latest
     permissions:
       contents: write # GitHub Release
@@ -56,7 +60,10 @@ jobs:
           fetch-depth: 0 # the history of main, for the check below
 
       # A release is signed and cannot be undone: only a commit that was promoted to main
-      # is released (lsn-startx-context ADR-0027, rule 5).
+      # is released (lsn-startx-context ADR-0027, rule 5). This catches a mistake, not an attack:
+      # the workflow that runs is the one of the tagged commit, so who can push a tag can tag a
+      # commit without this check. Against that, the user restricts who may create v* tags (a
+      # ruleset) and the environment of this job to v* tags (WP-0012).
       - name: Check that the tagged commit is on main
         run: |
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main \

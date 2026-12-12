@@ -51,6 +51,9 @@ jobs:
     name: Publish suite releases
     needs: validate
     if: github.ref == 'refs/heads/main'
+    # The environment holds the Quay secret of the releases and a deployment rule for main (ADR-0026,
+    # the user's steps). Without it GitHub creates an empty one and the repository secrets still work.
+    environment: suite-releases
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -72,6 +75,8 @@ jobs:
 
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.6 # one version to sign and to verify
 
       - name: Log in to quay.io
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
