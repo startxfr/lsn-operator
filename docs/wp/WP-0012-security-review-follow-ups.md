@@ -24,6 +24,11 @@ fixed in `v0.10.0` are fixed or decided, with an ADR for the operator RBAC.
 
 ## Tasks
 
+- [ ] First, O6 (decided by lsn-main, 2026-12-12): suite releases are published from `main` only, with the
+      signing identity `refs/heads/main`; `devel` may publish only to a separate development repository
+      that the operator does not trust by default. It comes before the digest pin and the signature
+      check. An ADR proposes how the e2e still runs on a new release before it is published (for
+      example a CI-only development repository).
 - [ ] ADR on the RBAC of the operator, then its change (C1a): today the operator holds create,
       update and delete on Secrets, ServiceAccounts, ConfigMaps, Services, Deployments and
       StatefulSets in every namespace. Direction: cluster-wide reads and the CRDs only, and the
@@ -64,8 +69,7 @@ fixed in `v0.10.0` are fixed or decided, with an ADR for the operator RBAC.
       official repository only.
 - [ ] Release chain, open from part 1 of the review: the exact tags in the comments of the pinned
       actions, the other workflows pinned by SHA with a Dependabot configuration for GitHub
-      Actions, O4 (split the signing job by privilege), O5 (`ubi-micro` by digest), O6 (suite
-      releases published from `main` only), O7 (tags from `main` only, with a tag ruleset: the
+      Actions, O4 (split the signing job by privilege), O5 (`ubi-micro` by digest), O7 (tags from `main` only, with a tag ruleset: the
       user's setting).
 
 ## Done criteria
