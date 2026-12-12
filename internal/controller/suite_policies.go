@@ -12,12 +12,14 @@ import (
 	"os"
 	"slices"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -225,7 +227,7 @@ func (r *SuiteReconciler) loadBalancedPods(ctx context.Context, s *lasuitev1alph
 				continue
 			}
 			// The one port that is opened is the number 2525, whether the Service names it or not.
-			named, err := r.resolvesToSMTP(ctx, svc.Namespace, svc.Spec.Selector, target)
+			named, err := r.resolvesToSMTP(ctx, messages, svc.Spec.Selector, target)
 			if err != nil {
 				return nil, err
 			}
@@ -241,25 +243,27 @@ func (r *SuiteReconciler) loadBalancedPods(ctx context.Context, s *lasuitev1alph
 }
 
 // resolvesToSMTP tells whether the target port of a Service is the inbound SMTP port: the number
-// 2525, or a name that the pymta pods give to their container port 2525. The name is read from
-// the pods that the selector selects, never from the Service alone: no name opens a port that
-// the pymta pods do not listen on, and without pods yet there is no policy yet.
-func (r *SuiteReconciler) resolvesToSMTP(ctx context.Context, namespace string, selector map[string]string,
-	target intstr.IntOrString) (bool, error) {
+// 2525, or a name that the pod template of a Deployment of the Messages resource, the one that
+// the selector selects, gives to its container port 2525. The name is read from what the
+// operator rendered, never from the Service alone and never from live pods, which a user can
+// make and which come and go: no name opens a port that pymta does not listen on, and without
+// the Deployment yet there is no policy yet.
+func (r *SuiteReconciler) resolvesToSMTP(ctx context.Context, messages *lasuitev1alpha1.Messages,
+	selector map[string]string, target intstr.IntOrString) (bool, error) {
 	if target.Type == intstr.Int {
 		return target.IntVal == infra.InboundSMTPPort, nil
 	}
-	var reader client.Reader = r.Client
-	if r.APIReader != nil {
-		reader = r.APIReader
-	}
-	pods := &corev1.PodList{}
-	if err := reader.List(ctx, pods, client.InNamespace(namespace), client.MatchingLabels(selector)); err != nil {
+	deployments := &appsv1.DeploymentList{}
+	if err := r.List(ctx, deployments, client.InNamespace(messages.Namespace)); err != nil {
 		return false, err
 	}
 	found := false
-	for _, pod := range pods.Items {
-		for _, c := range pod.Spec.Containers {
+	for i := range deployments.Items {
+		d := &deployments.Items[i]
+		if !metav1.IsControlledBy(d, messages) || !labels.SelectorFromSet(selector).Matches(labels.Set(d.Spec.Template.Labels)) {
+			continue
+		}
+		for _, c := range d.Spec.Template.Spec.Containers {
 			for _, p := range c.Ports {
 				if p.Name != target.StrVal {
 					continue

@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -31,6 +32,9 @@ func TestLoadBalancedPods(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := appsv1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	yes := true
@@ -62,11 +66,14 @@ func TestLoadBalancedPods(t *testing.T) {
 		svc.Spec.Ports = []corev1.ServicePort{{Name: "smtp", Port: 25, TargetPort: intstr.FromString("smtp")}}
 		return svc
 	}
-	pod := func(name string, port int32) *corev1.Pod {
-		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "ns",
-			Labels: map[string]string{"app.kubernetes.io/instance": "messages", "app.kubernetes.io/component": "pymta"}},
-			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "pymta",
-				Ports: []corev1.ContainerPort{{Name: "smtp", ContainerPort: port}, {Name: "metrics", ContainerPort: 9090}}}}}}
+	// The pymta Deployment as the chart renders it, owned by Messages: the pod template names the port.
+	pymta := func(port int32, owners []metav1.OwnerReference) *appsv1.Deployment {
+		return &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "messages-pymta", Namespace: "ns", OwnerReferences: owners},
+			Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app.kubernetes.io/instance": "messages",
+					"app.kubernetes.io/component": "pymta", "app.kubernetes.io/name": "messages"}},
+				Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "pymta",
+					Ports: []corev1.ContainerPort{{Name: "smtp", ContainerPort: port}, {Name: "metrics", ContainerPort: 9090}}}}}}}}
 	}
 	withSelector := func(svc *corev1.Service, sel map[string]string) *corev1.Service {
 		svc.Spec.Selector = sel
@@ -95,12 +102,14 @@ func TestLoadBalancedPods(t *testing.T) {
 			[]client.Object{messages("suite"), lb("evil", owned("another-uid"), 2525)}, nil, nil},
 		{"a Service of a user that targets the SMTP port of another pod, without owner",
 			[]client.Object{messages("suite"), lb("evil", nil, 2525)}, nil, nil},
-		{"the Service of the chart, with a named target port that the pymta pods give to 2525",
-			[]client.Object{messages("suite"), chart(owned("messages-uid")), pod("pymta-0", 2525)},
+		{"the Service of the chart, with a named target port that the pymta Deployment gives to 2525",
+			[]client.Object{messages("suite"), chart(owned("messages-uid")), pymta(2525, owned("messages-uid"))},
 			[]string{"messages-pymta"}, []int32{2525}},
-		{"a named target port that the pods give to another port",
-			[]client.Object{messages("suite"), chart(owned("messages-uid")), pod("pymta-0", 8080)}, nil, nil},
-		{"a named target port with no pod yet",
+		{"a named target port that the Deployment gives to another port",
+			[]client.Object{messages("suite"), chart(owned("messages-uid")), pymta(8080, owned("messages-uid"))}, nil, nil},
+		{"a named target port in a Deployment that Messages does not own, like a pod of a user",
+			[]client.Object{messages("suite"), chart(owned("messages-uid")), pymta(2525, nil)}, nil, nil},
+		{"a named target port with no Deployment yet",
 			[]client.Object{messages("suite"), chart(owned("messages-uid"))}, nil, nil},
 		{"an owned Service that selects other pods",
 			[]client.Object{messages("suite"), withSelector(lb("messages-pymta", owned("messages-uid"), 2525),
