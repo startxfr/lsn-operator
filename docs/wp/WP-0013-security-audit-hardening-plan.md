@@ -48,9 +48,16 @@ clash with the C items of WP-0012.
       for pods and volumes. It refuses `privileged`, `host*`, `hostPath`, added capabilities,
       `allowPrivilegeEscalation: true` and `runAsUser: 0`, with `PolicyRefused`. Test: a `spec.values`
       with a privileged sidecar and a hostPath volume is refused, and nothing is applied.
-- [ ] B1-psa: the label `pod-security.kubernetes.io/enforce=restricted` on every `Suite` namespace the
-      operator manages. If a chart needs more than `restricted`, that is recorded as a finding of its
-      fork.
+- [ ] B1-psa: the Pod Security labels on every `Suite` namespace that the operator manages. For
+      `v0.10.0` they are `enforce=baseline`, `warn=restricted` and `audit=restricted` (lsn-main and
+      lsn-security, 2026-12-12; an amendment of ADR-0023, told to the user).
+  - Why: the Jobs of the Docs, Drive and Messages charts do not meet `restricted` (the e2e after the push
+    of `509108b`). `baseline` still refuses what gives root on the node (privileged, host namespaces,
+    `hostPath`, `hostPort`, capabilities beyond the default set, unsafe sysctls), and B1-min stays in
+    front of it.
+  - The operator marks the labels it sets (an annotation such as
+    `lsn.startx.fr/pod-security-set-by=lsn-operator`), so that B1-psa-2 can raise them later. A level
+    that a cluster admin set, without that annotation, is never changed.
 - [ ] E1: the logger in production mode (`Development: false`, JSON); `--zap-devel` for local runs.
 - [ ] E2: `readOnlyRootFilesystem: true`, plus `runAsNonRoot` and `seccompProfile` at container level,
       in `config/manager/manager.yaml` and the CSV.
@@ -80,6 +87,15 @@ Access model ([ADR-0022](../adr/ADR-0022-threat-model-and-delegation.md)):
   - This also covers W1 of WP-0012 (with B6): the repositories allowed for standalone apps.
 
 Rendering ([ADR-0023](../adr/ADR-0023-policy-for-rendered-workloads.md)):
+- [ ] B1-psa-2: `enforce=restricted`, the level of ADR-0023. Target `v0.11`, `v0.12` if the forks need
+      more time.
+  - First, the chart forks of Docs, Drive and Messages meet `restricted` on every Deployment, StatefulSet,
+    Job and CronJob: `allowPrivilegeEscalation: false`, `runAsNonRoot: true`, `seccompProfile:
+    RuntimeDefault`, `capabilities.drop: [ALL]`. Each change is a chart change of its fork (ask lsn-main
+    first), checked by the `warn` and `audit` labels of B1-psa, which list the gaps meanwhile.
+  - Then the operator raises to `enforce=restricted` the namespaces whose label it set (its annotation),
+    and new namespaces get `restricted` at once.
+  - Test on kind: a `Suite` of Docs, Drive and Messages runs under `enforce=restricted` with no warning.
 - [ ] B1: the allowlist of user value paths, per app, in the suite release (`ValueNotAllowed`), and
       the rest of the check after rendering:
   - ServiceAccounts that the chart creates;
