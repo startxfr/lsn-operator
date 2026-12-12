@@ -21,17 +21,17 @@ concurrency:
 # (ADR-0006, ADR-0013), signed with cosign keyless. A published release is immutable: the
 # workflow skips a version already published with the same content and fails when the
 # content differs. Fix a release in a new version.
+#
+# Publishing happens from main only (ADR-0026, O6): main moves by promotion of a reviewed
+# devel, so the signing identity of a release is suite-releases.yml@refs/heads/main and
+# nobody who can only push devel can produce a validly signed release. Every other ref only
+# validates the manifests, with no registry login and no signing right.
 jobs:
-  publish:
-    name: Publish suite releases
+  validate:
+    name: Validate the manifests
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write # cosign keyless signing
-    env:
-      QUAY_NAMESPACE: ${{ vars.QUAY_NAMESPACE }}
-      ARTIFACT_TYPE: application/vnd.startx.lasuite.suiterelease.v1alpha1
-      LAYER_MEDIA_TYPE: application/vnd.startx.lasuite.suiterelease.v1alpha1+yaml
     steps:
       - name: Clone the code
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -46,6 +46,24 @@ jobs:
       # Same checks as the operator applies when it reads a release.
       - name: Validate the manifests
         run: go test ./internal/release/ -run TestPublishedReleases
+
+  publish:
+    name: Publish suite releases
+    needs: validate
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # cosign keyless signing
+    env:
+      QUAY_NAMESPACE: ${{ vars.QUAY_NAMESPACE }}
+      ARTIFACT_TYPE: application/vnd.startx.lasuite.suiterelease.v1alpha1
+      LAYER_MEDIA_TYPE: application/vnd.startx.lasuite.suiterelease.v1alpha1+yaml
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Install oras
         uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2
@@ -65,9 +83,11 @@ jobs:
       - name: Publish, sign and verify
         working-directory: releases
         run: |
+          # Second guard besides the job condition: a release is never signed from another ref.
+          test "$GITHUB_REF" = "refs/heads/main" || { echo "::error::suite releases are published from main only"; exit 1; }
           test -n "$QUAY_NAMESPACE" || { echo "::error::repository variable QUAY_NAMESPACE is not set"; exit 1; }
           repo="quay.io/${QUAY_NAMESPACE}/releases/suite"
-          identity="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/suite-releases.yml@${GITHUB_REF}"
+          identity="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/suite-releases.yml@refs/heads/main"
           issuer="https://token.actions.githubusercontent.com"
           for file in *.yaml; do
             version="${file%.yaml}"

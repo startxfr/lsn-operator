@@ -34,3 +34,4 @@ format. Copy [template.md](template.md), use the next free number, file name
 | [ADR-0023](ADR-0023-policy-for-rendered-workloads.md) | Policy for rendered workloads and user values | accepted | 2026-12-12 |
 | [ADR-0024](ADR-0024-per-suite-isolation-of-external-data.md) | Per-`Suite` isolation of external data components | accepted | 2026-12-12 |
 | [ADR-0025](ADR-0025-transport-security-and-identity-hardening.md) | Transport security and identity hardening | accepted | 2026-12-12 |
+| [ADR-0026](ADR-0026-suite-releases-published-from-main-only.md) | Suite releases are published from `main` only | proposed | 2026-12-12 |

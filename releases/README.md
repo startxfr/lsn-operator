@@ -42,12 +42,33 @@ Unknown fields are refused.
 
 ## Publication
 
-The [Suite releases](../.github/workflows/suite-releases.yml) workflow runs on `devel` and
-`main` when this directory changes. It pushes each file as an OCI artifact (artifact type
+The [Suite releases](../.github/workflows/suite-releases.yml) workflow publishes from `main` only
+([ADR-0026](../docs/adr/ADR-0026-suite-releases-published-from-main-only.md)). On `devel` (or any other ref)
+it only validates the files. On `main` it pushes each file as an OCI artifact (artifact type
 `application/vnd.startx.lasuite.suiterelease.v1alpha1`, one layer of media type
-`application/vnd.startx.lasuite.suiterelease.v1alpha1+yaml`), then signs it with cosign.
+`application/vnd.startx.lasuite.suiterelease.v1alpha1+yaml`), then signs it with cosign keyless and
+verifies the signature. A release file is reviewed on `devel` and reaches the registry when `devel` is
+promoted to `main`.
 
 A published release never changes: the workflow fails if a file differs from its published
 version. Fix a release in a new version.
 
 Check a file locally with `go test ./internal/release/ ./internal/apps/rescan/`.
+
+### Verify a published release
+
+The signing identity of a release is the workflow on `main`. Use cosign v3 or later:
+
+```sh
+repo=quay.io/startx_lsn/releases/suite
+digest="$(oras manifest fetch --descriptor "$repo:2027.1.0-alpha.11" | jq -r .digest)"
+cosign verify \
+  --certificate-identity https://github.com/startxfr/lsn-operator/.github/workflows/suite-releases.yml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  "$repo@$digest"
+```
+
+The releases published before ADR-0026 (up to `2027.1.0-alpha.11`) were signed from `devel`: the command
+above fails for them, and they carry the identity `...suite-releases.yml@refs/heads/devel`. The operator
+does not verify the signature yet. Before it does (WP-0012 C5, `v0.11`), the releases in use are published
+again from `main` under a new version.

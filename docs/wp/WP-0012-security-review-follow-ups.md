@@ -26,11 +26,14 @@ fixed in `v0.10.0` are fixed or decided, with an ADR for the operator RBAC.
 
 ## Tasks
 
-- [ ] First, O6 (decided by lsn-main, 2026-12-12): suite releases are published from `main` only, with the
+- [x] First, O6 (decided by lsn-main, 2026-12-12; [ADR-0026](../adr/ADR-0026-suite-releases-published-from-main-only.md)): suite releases are published from `main` only, with the
       signing identity `refs/heads/main`; `devel` may publish only to a separate development repository
       that the operator does not trust by default. It comes before the digest pin and the signature
       check. An ADR proposes how the e2e still runs on a new release before it is published (for
       example a CI-only development repository).
+  - Done in ADR-0026: the workflow publishes from `main` only and `devel` validates; no development
+    repository (the e2e pushes a new release into the kind registry instead). The two points below stay
+    open and are done with C5.
   - Before the operator verifies signatures pinned to `refs/heads/main`, every suite release still
     in use (today `2027.1.0-alpha.11`) is published again from `main`, as a new version whose
     `upgradeFrom` lists the one signed from `devel`, so that no `Suite` stops at the operator upgrade.
@@ -44,7 +47,8 @@ fixed in `v0.10.0` are fixed or decided, with an ADR for the operator RBAC.
     Either the upgrade guide says "move every `Suite` to the republished release, then upgrade the
     operator", or the apps stop fetching the release they run (the digest recorded in the `Suite`
     status, C5, would let them apply it without a new fetch). The ADR decides.
-  - A development repository is trusted only under an explicit operator flag, off by default.
+  - Not needed with ADR-0026: no development repository exists. If one is created later, it is trusted
+    only under an explicit operator flag, off by default.
 - [ ] ADR on the RBAC of the operator, then its change (C1a): today the operator holds create,
       update and delete on Secrets, ServiceAccounts, ConfigMaps, Services, Deployments and
       StatefulSets in every namespace. Direction: cluster-wide reads and the CRDs only, and the
