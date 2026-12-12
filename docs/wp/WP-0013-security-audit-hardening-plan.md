@@ -93,6 +93,20 @@ Rendering ([ADR-0023](../adr/ADR-0023-policy-for-rendered-workloads.md)):
     Job and CronJob: `allowPrivilegeEscalation: false`, `runAsNonRoot: true`, `seccompProfile:
     RuntimeDefault`, `capabilities.drop: [ALL]`. Each change is a chart change of its fork (ask lsn-main
     first), checked by the `warn` and `audit` labels of B1-psa, which list the gaps meanwhile.
+  - The gaps, measured by lsn-operator on 2026-12-12 with `helm template` of the published charts of
+    `2027.1.0-alpha.11` on plain Kubernetes at default values. Each workload below lacks all four settings,
+    unless the line says otherwise; their `openshift` mode sets them, the Kubernetes default does not:
+    - Drive (chart `1.2.0-startx.7`), all 7 workloads, container `drive`: Deployments `drive-backend`,
+      `drive-backend-celery-default`, `drive-backend-celery-beat` and `drive-frontend`; Jobs
+      `drive-backend-migrate`, `drive-backend-createsuperuser` and `drive-backend-configure-wopi`.
+    - Messages (chart `0.1.0-startx.11`), 8 of 9: Deployments `messages-backend`, `messages-frontend`,
+      `messages-worker-default`, `messages-worker-imports`, `messages-worker-reindex` and
+      `messages-worker-beat` (container `beat` and init container `wait-for-migrations`); Jobs
+      `messages-backend-migrate` (`migrate`) and `messages-backend-search-index` (`search-index`).
+      `messages-pymta` lacks the seccomp profile only.
+    - Docs (`6.1.1-startx.13`) and the file scanner (`0.6.0-startx.4`) comply.
+    - The e2e fixtures of lsn-operator (`docs-checks`, `search-checks` and others) get a restricted
+      context too.
   - Then the operator raises to `enforce=restricted` the namespaces whose label it set (its annotation),
     and new namespaces get `restricted` at once.
   - Test on kind: a `Suite` of Docs, Drive and Messages runs under `enforce=restricted` with no warning.
