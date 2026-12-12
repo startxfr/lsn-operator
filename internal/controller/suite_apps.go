@@ -210,6 +210,14 @@ func (r *SuiteReconciler) decideRelease(ctx context.Context, s *lasuitev1alpha1.
 	}
 	trusted := existing != nil && trustedRelease(s, app.name, have)
 	if turn.pending && trusted && have != s.Spec.Version && app.name != turn.mover {
+		if appRelease(s, app.name) == "" && have == s.Status.Version {
+			// An app made by an earlier operator that waits for its turn is recorded at once: until
+			// it is, spec.version would pass for a release that operator wrote.
+			setAppRelease(s, app.name, have)
+			if err := r.persistStatus(ctx, s); err != nil {
+				return "", false, fmt.Errorf("record the release of %s: %w", app.name, err)
+			}
+		}
 		return "", true, nil
 	}
 	version = appVersion(s, app.name, existing)

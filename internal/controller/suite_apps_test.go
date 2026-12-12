@@ -486,6 +486,18 @@ var _ = Describe("Suite upgrade", func() {
 		Expect(fs.Spec.Version).To(Equal(a10), "the Suite does not move it back to a9")
 		Expect(appRelease(s, "filescanner")).To(Equal(a10), "and records it, so that the app may apply it")
 		Expect(appRelease(s, "drive")).To(Equal(a9))
+		Expect(appRelease(s, "docs")).To(Equal(a9), "an app that waits for its turn is recorded too")
+
+		By("putting back the target, written by a user on an app that waits, before the backup is done")
+		docs := &lasuitev1alpha1.Docs{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "docs"}, docs)).To(Succeed())
+		docs.Spec.Version = a10
+		Expect(k8sClient.Update(ctx, docs)).To(Succeed())
+		r.setRelease(s, false, lasuitev1alpha1.ReasonUpgradeBackupPending, "the backup flow holds")
+		_, err = r.appsStep(ctx, s, sp)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "docs"}, docs)).To(Succeed())
+		Expect(docs.Spec.Version).To(Equal(a9))
 
 		By("putting back a release that no earlier operator could have written, on an app that waits")
 		drive := &lasuitev1alpha1.Drive{}
