@@ -8,6 +8,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -365,6 +366,83 @@ var _ = Describe("SuitePlatform controller", func() {
 		By("deleting the Suite, which releases the platform")
 		Expect(k8sClient.Delete(ctx, s)).To(Succeed())
 		deletePlatform("ctl-inuse")
+	})
+
+	It("backs up the Keycloak database through the Barman Cloud plugin, and waits for what it needs", func() {
+		sp := newSuitePlatform("ctl-sp-bk")
+		sp.Spec.Identity.Keycloak.Database = &lasuitev1alpha1.KeycloakDatabase{Managed: true,
+			Backup: &lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://backups/lab",
+				CredentialsSecretRef: corev1.LocalObjectReference{Name: "kc-backup"}}}
+		create(sp)
+		key := client.ObjectKey{Name: "ctl-sp-bk"}
+		ns := "lasuite-ctl-sp-bk"
+		reconcileWith := func(providers platform.ProviderChecker) *lasuitev1alpha1.SuitePlatform {
+			GinkgoHelper()
+			r := reconciler()
+			r.Providers, r.Identity = providers, keycloakChecker{}
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+			got := &lasuitev1alpha1.SuitePlatform{}
+			Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
+			return got
+		}
+		cluster := func() *unstructured.Unstructured {
+			u := &unstructured.Unstructured{}
+			u.SetGroupVersionKind(infra.CNPGCluster)
+			if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: "ctl-sp-bk-keycloak-db"}, u); err != nil {
+				Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
+				return nil
+			}
+			return u
+		}
+		store := func() *unstructured.Unstructured {
+			u := &unstructured.Unstructured{}
+			u.SetGroupVersionKind(infra.BarmanObjectStore)
+			if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: "ctl-sp-bk-keycloak-db-backup"}, u); err != nil {
+				Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
+				return nil
+			}
+			return u
+		}
+
+		By("saying that the plugin is missing, and creating no cluster without its backups")
+		sp = reconcileWith(allProviders)
+		c := expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionFalse,
+			lasuitev1alpha1.ReasonProviderMissing)
+		Expect(c.Message).To(ContainSubstring("Keycloak database: backup: the Barman Cloud plugin of CloudNativePG is not installed"))
+		Expect(cluster()).To(BeNil())
+
+		By("waiting for the credentials Secret of the platform namespace")
+		withPlugin := platform.StaticProviders{"cnpg": true, "opensearch-operator": true, infra.ProviderBarmanCloud: true}
+		sp = reconcileWith(withPlugin)
+		c = expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionFalse,
+			lasuitev1alpha1.ReasonDatabaseUnavailable)
+		Expect(c.Message).To(ContainSubstring("waiting for the backup credentials of the Keycloak database (Secret lasuite-ctl-sp-bk/kc-backup"))
+		Expect(cluster()).To(BeNil())
+
+		By("applying the object store, without a secret value, and the plugin on the cluster")
+		Expect(k8sClient.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "kc-backup"},
+			StringData: map[string]string{"AWS_ACCESS_KEY_ID": "AKIA", "AWS_SECRET_ACCESS_KEY": "kc-backup-secret"}})).To(Succeed())
+		reconcileWith(withPlugin)
+		os := store()
+		Expect(os).NotTo(BeNil())
+		Expect(os.GetOwnerReferences()).To(HaveLen(1))
+		dest, _, _ := unstructured.NestedString(os.Object, "spec", "configuration", "destinationPath")
+		Expect(dest).To(Equal("s3://backups/lab/ctl-sp-bk"))
+		Expect(fmt.Sprint(os.Object)).NotTo(ContainSubstring("kc-backup-secret"))
+		plugins, _, _ := unstructured.NestedSlice(cluster().Object, "spec", "plugins")
+		Expect(plugins).To(HaveLen(1))
+		Expect(plugins[0]).To(HaveKeyWithValue("parameters", map[string]any{"barmanObjectName": "ctl-sp-bk-keycloak-db-backup"}))
+
+		By("removing them when the settings go")
+		current := &lasuitev1alpha1.SuitePlatform{}
+		Expect(k8sClient.Get(ctx, key, current)).To(Succeed())
+		current.Spec.Identity.Keycloak.Database.Backup = nil
+		Expect(k8sClient.Update(ctx, current)).To(Succeed())
+		reconcileWith(withPlugin)
+		Expect(store()).To(BeNil())
+		_, hasPlugins, _ := unstructured.NestedSlice(cluster().Object, "spec", "plugins")
+		Expect(hasPlugins).To(BeFalse())
 	})
 })
 

@@ -86,7 +86,9 @@ failed app stops the sequence. An app that waits for its turn gets no other spec
   adds nothing and one more place for a secret).
 - With backups set, the operator renders an `ObjectStore` and the plugin on the CNPG `Cluster`.
   The Keycloak database of the platform gets the same objects from its existing `backup` field,
-  with no backup before an upgrade (the platform has no suite release).
+  with no backup before an upgrade (the platform has no suite release). Its credentials Secret is in the
+  platform namespace and the destination path gets the name of the platform; the cluster is applied only
+  once the plugin and the Secret are there.
 - Before an upgrade the gate allows, the `Suite` creates a CNPG `Backup` (method `plugin`, named
   `<suite>-pre-<release>`, owned by the `Suite`) and waits for it, once the cluster is Ready and
   uses the plugin: `UpgradeBackupPending` while it runs. A failed backup, or one that does not end

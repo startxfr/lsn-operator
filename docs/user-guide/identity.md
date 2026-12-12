@@ -278,6 +278,16 @@ spec:
     docs: {enabled: true}
 ```
 
+**Backups of the Keycloak database** (`v0.10`). With `database.backup`, the operator archives the WAL of the
+managed cluster to the bucket through the Barman Cloud plugin of CloudNativePG, which the cluster must provide
+(with cert-manager); the operator never installs it. The Secret `credentialsSecretRef` is in the platform
+namespace, with the keys `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, and the operator adds the name of
+the platform to `destinationPath`. Without the plugin, `IdentityReady` says `ProviderMissing`; without the
+Secret, it says `DatabaseUnavailable`; the database cluster is applied in neither case, so that it never runs
+without the backups you asked for. Taking `backup` away removes the object store and the plugin. The operator
+takes no backup of its own before an upgrade here, and does not restore. See
+[Upgrading a Suite](upgrading.md#backups-of-the-databases).
+
 `database` can be left out: it defaults to a managed CNPG cluster with one instance.
 
 **What the operator does**

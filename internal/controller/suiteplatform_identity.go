@@ -44,6 +44,7 @@ const keycloakRecheck = 3 * time.Minute
 
 // +kubebuilder:rbac:groups=k8s.keycloak.org,resources=keycloaks,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=postgresql.cnpg.io,resources=clusters,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=barmancloud.cnpg.io,resources=objectstores,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update;patch
 
 // reconcileIdentity reconciles a managed Keycloak whose operator is installed: its
@@ -64,6 +65,9 @@ func (r *SuitePlatformReconciler) reconcileIdentity(ctx context.Context, sp *las
 		return r.reconcileRefDatabase(ctx, sp)
 	}
 
+	if msg, retry, err := r.reconcileDatabaseBackup(ctx, sp); msg != "" || err != nil || retry > 0 {
+		return msg, retry, err
+	}
 	cluster := identity.DatabaseCluster(sp, infra.Image(infra.EnvPostgreSQLImage, infra.PostgreSQLImage))
 	if err := r.applyOwned(ctx, sp, cluster); err != nil {
 		return "", 0, fmt.Errorf("apply the Keycloak database cluster: %w", err)
@@ -158,7 +162,14 @@ func (r *SuitePlatformReconciler) copyCA(ctx context.Context, sp *lasuitev1alpha
 // cnpgMissing checks CloudNativePG for the Keycloak database and sets IdentityReady to
 // ProviderMissing while it is missing.
 func (r *SuitePlatformReconciler) cnpgMissing(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) (string, time.Duration, error) {
-	msg, err := r.Providers.Missing(ctx, lasuitev1alpha1.ComponentPostgreSQL, infra.ProviderCNPG)
+	return r.databaseProviderMissing(ctx, sp, lasuitev1alpha1.ComponentPostgreSQL, infra.ProviderCNPG)
+}
+
+// databaseProviderMissing checks a provider that the Keycloak database needs, CloudNativePG
+// or the Barman Cloud plugin of its backups, and says so in IdentityReady when it is not there.
+func (r *SuitePlatformReconciler) databaseProviderMissing(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform,
+	kind lasuitev1alpha1.ComponentKind, provider string) (string, time.Duration, error) {
+	msg, err := r.Providers.Missing(ctx, kind, provider)
 	var retry time.Duration
 	var pe *platform.PendingError
 	switch {
@@ -349,4 +360,47 @@ func (r *SuitePlatformReconciler) keycloakPeers(ctx context.Context, sp *lasuite
 		peers = append(peers, m)
 	}
 	return peers, nil
+}
+
+// reconcileDatabaseBackup applies the object store of the backups of the managed Keycloak
+// database when it has backup settings, and removes it when it has none (ADR-0021). With
+// settings, the Barman Cloud plugin and the credentials Secret, in the platform namespace,
+// must be there before the cluster is applied: a cluster applied without its backups would
+// stop archiving its WAL. It returns a provider problem, for ProviderAvailable, and when to
+// look again; IdentityReady says what it waits for.
+func (r *SuitePlatformReconciler) reconcileDatabaseBackup(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) (string, time.Duration, error) {
+	cluster := identity.DatabaseClusterName(sp.Name)
+	var backup *lasuitev1alpha1.DatabaseBackup
+	if db := sp.Spec.Identity.Keycloak.Database; db != nil {
+		backup = db.Backup
+	}
+	if backup == nil {
+		store := &unstructured.Unstructured{}
+		store.SetGroupVersionKind(infra.BarmanObjectStore)
+		store.SetNamespace(sp.Spec.Namespace)
+		store.SetName(infra.BackupStoreName(cluster))
+		if err := r.Delete(ctx, store); err != nil && !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) {
+			return "", 0, fmt.Errorf("delete the object store of the Keycloak database backups: %w", err)
+		}
+		return "", 0, nil
+	}
+	if msg, retry, err := r.databaseProviderMissing(ctx, sp, platform.KindBackup, infra.ProviderBarmanCloud); msg != "" || err != nil {
+		return msg, retry, err
+	}
+	secret := &corev1.Secret{}
+	err := r.reader().Get(ctx, client.ObjectKey{Namespace: sp.Spec.Namespace, Name: backup.CredentialsSecretRef.Name}, secret)
+	switch {
+	case err != nil && !apierrors.IsNotFound(err):
+		return "", 0, err
+	case err != nil || len(secret.Data[infra.KeyAccessKeyID]) == 0 || len(secret.Data[infra.KeySecretAccessKey]) == 0:
+		setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonDatabaseUnavailable, fmt.Sprintf(
+			"waiting for the backup credentials of the Keycloak database (Secret %s/%s with %s and %s)",
+			sp.Spec.Namespace, backup.CredentialsSecretRef.Name, infra.KeyAccessKeyID, infra.KeySecretAccessKey))
+		return "", keycloakPoll, nil
+	}
+	store := infra.BackupObjectStore(sp.Spec.Namespace, cluster, identity.Labels(sp.Name), *backup, sp.Name)
+	if err := r.applyOwned(ctx, sp, store); err != nil {
+		return "", 0, fmt.Errorf("apply the object store of the Keycloak database backups: %w", err)
+	}
+	return "", 0, nil
 }

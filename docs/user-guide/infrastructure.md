@@ -48,7 +48,7 @@ spec:
 ```
 
 The Valkey cache keeps no data, and runs one replica, as does the durable Valkey. PostgreSQL
-backups come with `v0.10`. OpenSearch needs 3 nodes at least to stay available when one
+backups to S3 come with `v0.10` ([Upgrading a Suite](upgrading.md#backups-of-the-databases)). OpenSearch needs 3 nodes at least to stay available when one
 fails: its cluster managers need a quorum.
 
 ## OpenSearch

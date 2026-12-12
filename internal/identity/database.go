@@ -43,7 +43,8 @@ func ManagedDatabase(kc lasuitev1alpha1.KeycloakSpec) bool {
 // DatabaseCluster is the CloudNativePG cluster of the managed Keycloak database, in the
 // platform namespace: one database, keycloak, owned by the role keycloak, whose password
 // CloudNativePG writes in DatabaseAppSecretName. It uses the PostgreSQL image of the Suite
-// clusters and the platform placement.
+// clusters and the platform placement, and archives to the object store of the backup
+// settings when there are some.
 func DatabaseCluster(sp *lasuitev1alpha1.SuitePlatform, image string) *unstructured.Unstructured {
 	instances := int64(1)
 	storage := map[string]any{"size": infra.DefaultPostgreSQLStorage}
@@ -65,6 +66,9 @@ func DatabaseCluster(sp *lasuitev1alpha1.SuitePlatform, image string) *unstructu
 		"imageName": image,
 		"storage":   storage,
 		"bootstrap": map[string]any{"initdb": map[string]any{"database": DatabaseName, "owner": DatabaseOwner}},
+	}
+	if db := sp.Spec.Identity.Keycloak.Database; db != nil && db.Backup != nil {
+		infra.ClusterBackupPlugin(spec, infra.BackupStoreName(DatabaseClusterName(sp.Name)))
 	}
 	infra.ClusterPlacement(spec, sp.Spec.Placement)
 	u := &unstructured.Unstructured{Object: map[string]any{keySpec: spec}}

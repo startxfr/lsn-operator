@@ -61,6 +61,24 @@ func TestDatabaseCluster(t *testing.T) {
 	}
 }
 
+func TestDatabaseClusterBackup(t *testing.T) {
+	sp := platform()
+	if _, found, _ := unstructured.NestedSlice(DatabaseCluster(sp, "img").Object, "spec", "plugins"); found {
+		t.Error("a plugin without backup settings")
+	}
+	sp.Spec.Identity.Keycloak.Database = &lasuitev1alpha1.KeycloakDatabase{Managed: true,
+		Backup: &lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://b/p"}}
+	plugins, _, _ := unstructured.NestedSlice(DatabaseCluster(sp, "img").Object, "spec", "plugins")
+	if len(plugins) != 1 {
+		t.Fatalf("plugins = %v", plugins)
+	}
+	p := plugins[0].(map[string]any)
+	if p["name"] != infra.BarmanPlugin || p["isWALArchiver"] != true ||
+		p["parameters"].(map[string]any)["barmanObjectName"] != "dev-keycloak-db-backup" {
+		t.Errorf("plugin = %v", p)
+	}
+}
+
 func TestDatabaseTrustSecret(t *testing.T) {
 	u := DatabaseTrustSecret(platform(), []byte("-----BEGIN CERTIFICATE-----\n"))
 	data, _, _ := unstructured.NestedStringMap(u.Object, "data")
