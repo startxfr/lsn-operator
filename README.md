@@ -4,7 +4,7 @@ A Kubernetes operator, written in Go, that deploys
 [La Suite numérique](https://lasuite.numerique.gouv.fr) (Docs, Drive, Meet,
 People, Conversations, Messages…) and the services they share.
 
-Status: **v0.9**. The `SuitePlatform` controller detects the platform, creates or adopts
+Status: **v0.10**. The `SuitePlatform` controller detects the platform, creates or adopts
 its namespace, and provides the identity: a managed Keycloak, run by a Keycloak operator
 on its own database (a managed CloudNativePG cluster, a database in an existing one, or an
 external PostgreSQL), or an external Keycloak, and the OpenSearch shared by its `Suite`s.
@@ -78,7 +78,7 @@ signed with cosign keyless and carry their SBOM as an attestation, both stored a
 referrers in the Sigstore bundle format: verify them with cosign v3 or later.
 
 ```sh
-tag=v0.9.0-rc.1
+tag=v0.10.0-rc.1
 identity="https://github.com/startxfr/lsn-operator/.github/workflows/release.yml@refs/tags/$tag"
 issuer=https://token.actions.githubusercontent.com
 cosign verify --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" \

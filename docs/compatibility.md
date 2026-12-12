@@ -6,6 +6,7 @@ listed here; each suite release pins the charts of its apps by digest
 
 | Operator | Suite release | Charts | Kubernetes tested | OpenShift tested |
 |---|---|---|---|---|
+| `v0.10.0-rc.1` | `2027.1.0-alpha.11` | `charts/docs` `6.1.1-startx.13` (backend `6.1.1-startx.3`), `charts/drive` `1.2.0-startx.7` (backend `1.2.0-startx.4`), `charts/messages` `0.1.0-startx.11`, `charts/file-scanner` `0.6.0-startx.4` | 1.33 (kind with kindnet, CI e2e as `v0.9.0-rc.1`, plus: a `Suite` on `2027.1.0-alpha.10` upgraded to `alpha.11` after a real backup through the Barman Cloud plugin (v0.16.0, cert-manager v1.21.3, CloudNativePG 1.30.2) to the test S3, and a downgrade refused with nothing moved) | 4.22 (4.22.24, single-node lab, to confirm at the gate: the OLM upgrade from `v0.8.1` with the new RBAC, the scanner defaults on a single node, the re-scan CronJobs, the inbound mail through an NLB and the outbound mail through SES, the record of `status.version`, an upgrade between two suite releases, the refusals, a backup to a real bucket) |
 | `v0.9.0-rc.1` | `2027.1.0-alpha.11` | `charts/docs` `6.1.1-startx.13` (backend `6.1.1-startx.3`), `charts/drive` `1.2.0-startx.7` (backend `1.2.0-startx.4`), `charts/messages` `0.1.0-startx.11`, `charts/file-scanner` `0.6.0-startx.4` | 1.33 (kind with kindnet, CI e2e: inbound mail through pymta and rspamd to a mailbox, outbound through a relay with credentials, the policies of the inbound Service and of the Valkey of the spam filter, the scanner budgets, the Docs and Drive re-scan CronJobs and a dry-run Job of each) | 4.22 (4.22.24, single-node lab, to confirm at the `v0.9` gate: the OLM upgrade from `v0.8.1` with the new RBAC rule, no scanner budget on a single node, the re-scan CronJobs, the inbound mail through an NLB and the outbound mail through SES) |
 | `v0.8.1` | `2027.1.0-alpha.9` | as `2027.1.0-alpha.8`, with the Docs backend `6.1.1-startx.3` (a file without a verdict kept, `rescan_unknown_attachments`) | 1.33 (kind with kindnet, CI e2e as `v0.8.1` on `2027.1.0-alpha.9`) | 4.22 (4.22.24, single-node lab, 2026-12-11: `allinone` and `demo` moved in place from `2027.1.0-alpha.8` through their committed manifests; only Docs rolled (backend, Celery worker, migration Job) to `6.1.1-startx.3`, Keycloak not restarted; `rescan_unknown_attachments --dry-run` present, nothing pending) |
 | `v0.8.1` | `2027.1.0-alpha.8` | as `v0.8.0` | 1.33 (kind with kindnet, CI e2e as `v0.8.0`, plus: the `Suite` sets `SDK_ENABLED` and `SDK_CORS_ALLOWED_ORIGINS` on Drive; govulncheck with no reachable vulnerability) | 4.22 (4.22.24, single-node lab: OLM upgrade from `v0.8.0` (InstallPlan `install-q5gvs`) with no Keycloak restart; Drive rolled once in the `demo` `Suite` and got `SDK_ENABLED` and `SDK_CORS_ALLOWED_ORIGINS` from the operator; on `allinone` the manual workaround was removed and Drive kept both values with no roll. A patch has no gate (ADR-0023)) |
@@ -42,6 +43,15 @@ listed here; each suite release pins the charts of its apps by digest
   (reachable vulnerabilities fixed), and a `Suite` reports a provider removed or still
   being installed at once.
 
+- `v0.10.0-rc.1`: `v0.9` was folded into it (no `v0.9.0`; `v0.9.0-rc.1` stays as the only `v0.9` tag, and its row
+  is kept as history). It holds the scanner that survives a stopped pod, the re-scan CronJobs, the opt-in mail of
+  Messages and a relay that checks its TLS certificate, and the safe upgrades of ADR-0021: the `Suite` records
+  its release (`status.version`), a gate refuses a downgrade, a missing path and an operator that is too old and
+  holds every app where it is, the apps move one at a time, and a backup of the databases through the Barman
+  Cloud plugin comes before they move. The upgrade is judged from `v0.9.0-rc.1` or `v0.8.1` the same way: a
+  `Suite` with no `status.version` takes its current release as the one it runs at its first reconcile. New
+  RBAC on `Infrastructure/cluster`, backups and object stores. Needs, to back up, cert-manager and the plugin on
+  the cluster. Known limitations: see the [CHANGELOG](../CHANGELOG.md).
 - `v0.9.0-rc.1`: the file scanner survives a stopped pod (two workers, budgets except on a single-node
   OpenShift, ClamAV that rolls), the re-scan CronJobs `<app>-malware-rescan` for the suite
   releases that declare `malware-rescan` (`2027.1.0-alpha.10` Docs, `2027.1.0-alpha.11` Docs and Drive),

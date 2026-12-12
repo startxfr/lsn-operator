@@ -64,6 +64,12 @@ backup of its databases, one app at a time; a downgrade is refused.
       `test/e2e/backup_test.go` (alpha.10 to alpha.11 with a real backup), `46e5d12`, green in CI
       (run 48912367573, job `Run on kind (upgrade)`).
 
+## Notes on the release
+
+`v0.10.0-rc.1` carries the scope of `v0.9` as well (user decision, 2026-12-12; see
+[WP-0011](WP-0011-v0-9-messages-mail-and-scanner-resilience.md)): there is no `v0.9.0`. The lab gate runs
+once for both scopes, on the release candidate, and the final `v0.10.0` needs it and a new go.
+
 ## Done criteria
 
 Met in `devel` on 2026-12-12 (no `v0.10` tag yet; the gate on the lab is still to run):

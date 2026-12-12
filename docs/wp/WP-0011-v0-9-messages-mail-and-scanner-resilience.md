@@ -3,7 +3,7 @@
 - Status: ready
 - Owner: Christophe Larue
 - Created: 2026-12-11 · Updated: 2026-12-11
-- Target: `v0.9` (Fri 2027-01-22), lsn-startx-context
+- Target: `v0.9` (Fri 2027-01-22), shipped in `v0.10.0-rc.1` and then `v0.10`, lsn-startx-context
   [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md)
 - Related: [WP-0005](WP-0005-wave-1-apps.md) (done; these tasks come from it),
   [ADR-0019](../adr/ADR-0019-networkpolicies-of-a-suite.md),
@@ -94,6 +94,9 @@ losing or blocking files for good.
 
 ## Decisions
 
+- The `v0.9` scope ships in `v0.10` (user decision, 2026-12-12): `v0.9.0-rc.1` is the only `v0.9` tag and there
+  is no `v0.9.0`, since `main` had moved on with the work of [WP-0007](WP-0007-suite-upgrades.md). The lab gate
+  of `v0.9` runs once, on `v0.10.0-rc.1`, with the items of `v0.10`.
 - Outbound relay of the lab: Amazon SES, confirmed by the user 2026-12-11. The operator stays
   generic (host, port, a Secret with `username` and `password`). The user's endpoint is an SES
   Mail Manager ingress point (AUTH, 587), whose rule sends through SES with the failure policy
