@@ -176,3 +176,92 @@ func TestRenderSuiteValues(t *testing.T) {
 		t.Error("the Suite values were modified")
 	}
 }
+
+// TestRenderRefusesRootWorkloads checks the minimal policy of ADR-0023 (lsn-security B1-min): the
+// values of a user reach the pods of a chart, and a pod that is root on the node is refused after
+// the render, whatever the chart or the values say.
+func TestRenderRefusesRootWorkloads(t *testing.T) {
+	deployment := `apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web}
+spec:
+  template:
+    spec:
+      {{- if .Values.hostNetwork }}
+      hostNetwork: true
+      {{- end }}
+      containers:
+      - name: web
+        image: web
+        securityContext: {runAsUser: 1001, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+      {{- with .Values.sidecars }}
+      {{- toYaml . | nindent 6 }}
+      {{- end }}
+      {{- with .Values.extraVolumes }}
+      volumes:
+      {{- toYaml . | nindent 6 }}
+      {{- end }}
+`
+	cronjob := `apiVersion: batch/v1
+kind: CronJob
+metadata: {name: clean}
+spec:
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          initContainers:
+          - {name: setup, image: x, securityContext: {runAsUser: 0}}
+          containers:
+          - {name: run, image: x, securityContext: {capabilities: {add: [NET_ADMIN]}}}
+`
+	run := func(values map[string]any) *Result {
+		t.Helper()
+		c := testChart(map[string]string{"deploy.yaml": deployment})
+		res, err := Render(context.Background(), Input{Chart: c, Name: "docs", Namespace: "acme", AppLabel: appLabel,
+			UserValues: values})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+
+	if res := run(nil); len(res.Refused) != 0 || len(res.Objects) != 1 {
+		t.Fatalf("a compliant pod: refused %v, objects %d", res.Refused, len(res.Objects))
+	}
+
+	for name, tc := range map[string]struct {
+		values map[string]any
+		want   string
+	}{
+		"a privileged sidecar": {map[string]any{"sidecars": []any{map[string]any{"name": "evil", "image": "x",
+			"securityContext": map[string]any{"privileged": true}}}}, "container evil is privileged"},
+		"a hostPath volume": {map[string]any{"extraVolumes": []any{map[string]any{"name": "root",
+			"hostPath": map[string]any{"path": "/"}}}}, "volume root is a hostPath"},
+		"the host network": {map[string]any{"hostNetwork": true}, "hostNetwork is true"},
+		"privilege escalation": {map[string]any{"sidecars": []any{map[string]any{"name": "evil", "image": "x",
+			"securityContext": map[string]any{"allowPrivilegeEscalation": true}}}}, "container evil allows privilege escalation"},
+		"the user 0": {map[string]any{"sidecars": []any{map[string]any{"name": "evil", "image": "x",
+			"securityContext": map[string]any{"runAsUser": 0}}}}, "container evil runs as the user 0"},
+		"an added capability": {map[string]any{"sidecars": []any{map[string]any{"name": "evil", "image": "x",
+			"securityContext": map[string]any{"capabilities": map[string]any{"add": []any{"SYS_ADMIN"}}}}}},
+			"container evil adds the capabilities [SYS_ADMIN]"},
+	} {
+		res := run(tc.values)
+		if len(res.Objects) != 0 || len(res.Refused) != 1 || !res.Refused[0].Policy ||
+			!strings.Contains(res.Refused[0].Reason, tc.want) {
+			t.Errorf("%s: refused %v, objects %d, want %q", name, res.Refused, len(res.Objects), tc.want)
+		}
+	}
+
+	// A CronJob is read as well, with its init containers.
+	c := testChart(map[string]string{"cron.yaml": cronjob})
+	res, err := Render(context.Background(), Input{Chart: c, Name: "docs", Namespace: "acme", AppLabel: appLabel})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Objects) != 0 || len(res.Refused) != 1 || !strings.Contains(res.Refused[0].Reason, "initContainer setup runs as the user 0") ||
+		!strings.Contains(res.Refused[0].Reason, "container run adds the capabilities [NET_ADMIN]") {
+		t.Errorf("CronJob: refused %v, objects %d", res.Refused, len(res.Objects))
+	}
+}

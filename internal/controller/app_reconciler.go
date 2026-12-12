@@ -268,14 +268,8 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 		notApplied = append(slices.Clone(notApplied), "spec.release (the Suite sets the release source of its apps)")
 	}
 	reason, unsupported := unsupportedSpec(spec, res, notApplied)
-	if len(res.Refused) > 0 {
-		refused := make([]string, 0, len(res.Refused))
-		for _, rf := range res.Refused {
-			refused = append(refused, rf.String())
-		}
-		msg := "the chart renders objects the operator does not apply: " + strings.Join(refused, "; ")
-		setCond(lasuitev1alpha1.ConditionSupported, false, lasuitev1alpha1.ReasonUnsupportedKind, msg)
-		return step{stateDegraded, lasuitev1alpha1.ReasonUnsupportedKind, msg, 0}
+	if stop := refusedStep(res, setCond); stop != nil {
+		return *stop
 	}
 	if err := addRescan(res, a, appLabel, r.app.releaseApp(), app, vals.fileScanner); err != nil {
 		return step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, err.Error(), 0}
@@ -394,6 +388,29 @@ func releaseNames(s *lasuitev1alpha1.Suite) string {
 		names = append(names, a.Name+"="+a.Release)
 	}
 	return strings.Join(names, "|")
+}
+
+// refusedStep is the step that stops the reconcile when the render holds an object that the operator
+// will not apply: a kind it does not support (UnsupportedKind), or a workload that breaks its policy
+// (PolicyRefused, ADR-0023). Nothing is applied then.
+func refusedStep(res *render.Result, setCond func(t string, ok bool, reason, message string)) *step {
+	if len(res.Refused) == 0 {
+		return nil
+	}
+	refused, reason := make([]string, 0, len(res.Refused)), lasuitev1alpha1.ReasonUnsupportedKind
+	for _, rf := range res.Refused {
+		refused = append(refused, rf.String())
+		if rf.Policy {
+			reason = lasuitev1alpha1.ReasonPolicyRefused
+		}
+	}
+	msg := "the chart renders objects the operator does not apply: " + strings.Join(refused, "; ")
+	if reason == lasuitev1alpha1.ReasonPolicyRefused {
+		msg = "the rendered objects break the policy of the operator for workloads (ADR-0023), and nothing is " +
+			"applied: " + strings.Join(refused, "; ")
+	}
+	setCond(lasuitev1alpha1.ConditionSupported, false, reason, msg)
+	return &step{stateDegraded, reason, msg, 0}
 }
 
 // sourceStep finds where the release of an app comes from, or the step that stops the reconcile:

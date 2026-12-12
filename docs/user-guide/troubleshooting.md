@@ -74,6 +74,7 @@ it is `Degraded`, with the reason of `InfrastructureReady`.
 | `JobFailed` | A Job of the release failed, such as the database migration. The apply stops at its phase. | `kubectl -n <namespace> get jobs`, then `kubectl -n <namespace> logs job/<name>`. A wrong database host or password is the usual cause. |
 | `ApplyFailed` | The API server refused an object of the render. | The message says which, for example an admission policy of the cluster that refuses it. |
 | `UnsupportedKind` | The chart renders objects that the operator does not apply (`Supported=False`). | Use the chart of a tested suite release. |
+| `PolicyRefused` | The chart, with your `spec.values`, renders a pod that is root on the node: a privileged container, `hostNetwork`, `hostPID` or `hostIPC`, a `hostPath` volume, an added capability, privilege escalation, or the user 0 (`Supported=False`, ADR-0023). Nothing of the app is applied. | Remove what the message names from `spec.values` (a sidecar, `extraVolumes`, `securityContext`). |
 | `ValuesConflict` | Your `spec.values` set keys that the operator owns. They are ignored (`Supported=False`). | Remove those keys from `spec.values`; the message lists them. |
 | `ChartOverride` | `spec.chart` is set. It is not applied yet; the chart of the release runs. | Remove it. |
 | `DetectionFailed` | Same as for the platform, when `spec.openshift` is not set. | Wait for the API server, or set `spec.openshift`. |

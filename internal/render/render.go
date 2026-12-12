@@ -49,8 +49,12 @@ var (
 )
 
 const (
-	batchGroup = "batch"
-	kindSecret = "Secret"
+	appsGroup       = "apps"
+	batchGroup      = "batch"
+	kindSecret      = "Secret"
+	kindDeployment  = "Deployment"
+	kindStatefulSet = "StatefulSet"
+	kindCronJob     = "CronJob"
 )
 
 // Annotations that place objects in phases.
@@ -63,13 +67,13 @@ const (
 
 // Supported kinds, the ones the operator's ClusterRole lets it apply (ADR-0013).
 var supported = map[schema.GroupKind]bool{
-	{Group: "apps", Kind: "Deployment"}:           true,
-	{Group: "apps", Kind: "StatefulSet"}:          true,
+	{Group: appsGroup, Kind: kindDeployment}:      true,
+	{Group: appsGroup, Kind: kindStatefulSet}:     true,
 	{Group: "", Kind: "Service"}:                  true,
 	{Group: "networking.k8s.io", Kind: "Ingress"}: true,
 	{Group: "route.openshift.io", Kind: "Route"}:  true,
 	jobKind:                                                   true,
-	{Group: batchGroup, Kind: "CronJob"}:                      true,
+	{Group: batchGroup, Kind: kindCronJob}:                    true,
 	{Group: "", Kind: "ConfigMap"}:                            true,
 	{Group: "", Kind: kindSecret}:                             true,
 	{Group: "", Kind: "ServiceAccount"}:                       true,
@@ -83,7 +87,7 @@ var supported = map[schema.GroupKind]bool{
 // kindOrder applies, within a phase and a weight, the objects that others depend on first.
 var kindOrder = []string{
 	"ServiceAccount", kindSecret, "ConfigMap", "Role", "RoleBinding", "Service",
-	"Deployment", "StatefulSet", jobKind.Kind, "CronJob", "PodDisruptionBudget",
+	kindDeployment, kindStatefulSet, jobKind.Kind, kindCronJob, "PodDisruptionBudget",
 	"Ingress", "Route", "ServiceMonitor", "PodMonitor",
 }
 
@@ -131,6 +135,9 @@ type Refusal struct {
 	Kind     schema.GroupVersionKind
 	Name     string
 	Reason   string
+	// Policy is true when the object is of a supported kind and breaks the policy of the
+	// operator for rendered workloads (ADR-0023), not when its kind is unsupported.
+	Policy bool
 }
 
 func (r Refusal) String() string {
@@ -226,6 +233,11 @@ func (res *Result) add(in Input, template string, u *unstructured.Unstructured) 
 			refuse("Secret of type " + t + " is not allowed")
 			return
 		}
+	}
+	if violations := podViolations(u); len(violations) > 0 {
+		res.Refused = append(res.Refused, Refusal{Template: template, Kind: gvk, Name: u.GetName(), Policy: true,
+			Reason: "policy: " + strings.Join(violations, ", ")})
+		return
 	}
 	switch ns := u.GetNamespace(); ns {
 	case "", in.Namespace:

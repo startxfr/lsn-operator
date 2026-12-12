@@ -127,6 +127,9 @@ const (
 	ReasonNotApplied = "NotApplied"
 	// ReasonUnsupportedKind: the chart renders objects the operator does not apply.
 	ReasonUnsupportedKind = "UnsupportedKind"
+	// ReasonPolicyRefused: a rendered workload breaks the policy of the operator, such as a
+	// privileged container or a hostPath volume (ADR-0023). Nothing of the app is applied.
+	ReasonPolicyRefused = "PolicyRefused"
 	// ReasonInvalidSpec: the spec cannot be applied, such as a missing hostname or a
 	// component the release does not declare.
 	ReasonInvalidSpec = "InvalidSpec"
