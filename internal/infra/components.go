@@ -97,9 +97,12 @@ func override(base, s lasuitev1alpha1.Component) lasuitev1alpha1.Component {
 	if s.Resources != nil {
 		c.Resources = s.Resources.DeepCopy()
 	}
+	if s.Backup != nil {
+		c.Backup = s.Backup.DeepCopy()
+	}
 	c.External = s.External.DeepCopy()
 	if !c.Managed {
-		c.Instances, c.Storage, c.Resources = nil, nil, nil
+		c.Instances, c.Storage, c.Resources, c.Backup = nil, nil, nil, nil
 	}
 	return c
 }

@@ -1,7 +1,7 @@
 # ADR-0021: Upgrade gate and backup before an upgrade
 
-- Status: accepted (2026-12-12, lsn-main, for `v0.10`); the gate and the ordered upgrades are
-  implemented, the backup part is being implemented
+- Status: accepted (2026-12-12, lsn-main, for `v0.10`); the gate, the ordered upgrades and the
+  backup objects are implemented, the backup before an upgrade is being implemented
 - Date: 2026-12-12
 - Deciders: STARTX La Suite numérique team, lsn-main
 - Related: [ADR-0006](ADR-0006-charts-suite-releases-render-and-apply.md) (Upgrade, which this
@@ -61,9 +61,12 @@ failed app stops the sequence. No new API field. Only the apps that the `Suite` 
 - The plugin and cert-manager are prerequisites of the cluster (lsn-socle, the platform): the
   operator checks them (`ProviderMissing`) and never installs them.
 - The settings are on the `Suite`, on its PostgreSQL component, with the type `DatabaseBackup`; the
-  operator prefixes the destination path with the `Suite`. There is no `SuitePlatform` default for
-  now. The credentials are copied into a Secret that the operator owns, with the key names of the
-  plugin, and never logged.
+  operator appends the name of the `Suite` to the destination path. There is no `SuitePlatform`
+  default for now. The credentials Secret is in the namespace of the `Suite`, with the keys
+  `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. The `ObjectStore` refers to the Secret by name and
+  key, so the operator copies and logs nothing (a change of the first decision, which copied the
+  credentials into a Secret of the operator: the plugin lets the references name any key, so a copy
+  adds nothing and one more place for a secret).
 - With backups set, the operator renders an `ObjectStore` and the plugin on the CNPG `Cluster`.
   The Keycloak database of the platform gets the same objects from its existing `backup` field,
   with no backup before an upgrade (the platform has no suite release).

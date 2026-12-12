@@ -748,6 +748,48 @@ spec:
                     defaults, and a Suite overrides them per kind, field by field: a field the Suite sets
                     wins over the platform default.
                   properties:
+                    backup:
+                      description: |-
+                        Backups of a managed PostgreSQL to S3-compatible object storage, with the Barman Cloud
+                        plugin of CloudNativePG, which the cluster provides together with cert-manager. The
+                        operator adds the name of the Suite to the destination path, makes a backup before it
+                        upgrades the apps, and does not install the plugin. Only for a managed postgresql.
+                      properties:
+                        credentialsSecretRef:
+                          description: |-
+                            Secret with the keys AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, in the namespace of
+                            the database: the platform namespace for the Keycloak database, the namespace of the
+                            Suite for the PostgreSQL of a Suite.
+                          properties:
+                            name:
+                              default: ""
+                              description: |-
+                                Name of the referent.
+                                This field is effectively required, but due to backwards compatibility is
+                                allowed to be empty. Instances of this type with an empty value here are
+                                almost certainly wrong.
+                                More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                              type: string
+                          type: object
+                          x-kubernetes-map-type: atomic
+                        destinationPath:
+                          description: Destination, such as s3://bucket/path.
+                          pattern: ^s3://.+
+                          type: string
+                        endpointURL:
+                          description: Endpoint of an S3-compatible service other
+                            than AWS.
+                          pattern: ^https?://.+
+                          type: string
+                        retentionPolicy:
+                          description: How long backups are kept, such as 30d. Defaults
+                            to 30d.
+                          pattern: ^[1-9][0-9]*[dwm]$
+                          type: string
+                      required:
+                      - credentialsSecretRef
+                      - destinationPath
+                      type: object
                     dedicated:
                       description: |-
                         Dedicated asks for a component of its own instead of the shared one. Only
@@ -951,6 +993,8 @@ spec:
                   - message: external.caSecretRef is only supported for postgresql
                     rule: '!has(self.external) || !has(self.external.caSecretRef)
                       || self.kind == ''postgresql'''
+                  - message: backup only applies to a managed postgresql
+                    rule: '!has(self.backup) || (self.kind == ''postgresql'' && self.managed)'
                 type: array
                 x-kubernetes-list-map-keys:
                 - kind

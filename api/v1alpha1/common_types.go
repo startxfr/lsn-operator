@@ -202,6 +202,7 @@ const (
 // +kubebuilder:validation:XValidation:rule="!has(self.external) || !has(self.external.sslMode) || self.kind == 'postgresql'",message="external.sslMode is only allowed for postgresql"
 // +kubebuilder:validation:XValidation:rule="self.kind != 'postgresql' || !has(self.external) || has(self.external.caSecretRef) || (has(self.external.sslMode) && self.external.sslMode in ['require', 'disable'])",message="an external postgresql needs external.caSecretRef, unless external.sslMode is require or disable"
 // +kubebuilder:validation:XValidation:rule="!has(self.external) || !has(self.external.caSecretRef) || self.kind == 'postgresql'",message="external.caSecretRef is only supported for postgresql"
+// +kubebuilder:validation:XValidation:rule="!has(self.backup) || (self.kind == 'postgresql' && self.managed)",message="backup only applies to a managed postgresql"
 type Component struct {
 	Kind ComponentKind `json:"kind"`
 
@@ -239,6 +240,13 @@ type Component struct {
 	// Compute resources of each instance of a managed component.
 	// +optional
 	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
+
+	// Backups of a managed PostgreSQL to S3-compatible object storage, with the Barman Cloud
+	// plugin of CloudNativePG, which the cluster provides together with cert-manager. The
+	// operator adds the name of the Suite to the destination path, makes a backup before it
+	// upgrades the apps, and does not install the plugin. Only for a managed postgresql.
+	// +optional
+	Backup *DatabaseBackup `json:"backup,omitempty"`
 
 	// +optional
 	External *ExternalComponent `json:"external,omitempty"`

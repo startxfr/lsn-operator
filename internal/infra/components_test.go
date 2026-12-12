@@ -136,3 +136,20 @@ func TestClusterPlacement(t *testing.T) {
 		t.Errorf("topologySpreadConstraints = %v", tsc)
 	}
 }
+
+// TestEffectiveBackup checks that the backup settings of a Suite reach the effective
+// component, and go with the component when it is not managed.
+func TestEffectiveBackup(t *testing.T) {
+	backup := &lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://b/p"}
+	got := Effective(nil, []lasuitev1alpha1.Component{{Kind: lasuitev1alpha1.ComponentPostgreSQL, Managed: true, Backup: backup}})
+	if b := got[lasuitev1alpha1.ComponentPostgreSQL].Backup; b == nil || b.DestinationPath != "s3://b/p" || b == backup {
+		t.Errorf("the effective backup = %+v, want a copy of the settings", b)
+	}
+	got = Effective(nil, []lasuitev1alpha1.Component{{Kind: lasuitev1alpha1.ComponentPostgreSQL, Managed: false, Backup: backup}})
+	if got[lasuitev1alpha1.ComponentPostgreSQL].Backup != nil {
+		t.Error("an external PostgreSQL keeps backup settings")
+	}
+	if Effective(nil, nil)[lasuitev1alpha1.ComponentPostgreSQL].Backup != nil {
+		t.Error("backup settings from nowhere")
+	}
+}

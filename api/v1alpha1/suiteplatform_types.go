@@ -155,8 +155,9 @@ type DatabaseBackup struct {
 	// +kubebuilder:validation:Pattern=`^https?://.+`
 	// +optional
 	EndpointURL string `json:"endpointURL,omitempty"`
-	// Secret in the platform namespace with the keys AWS_ACCESS_KEY_ID and
-	// AWS_SECRET_ACCESS_KEY.
+	// Secret with the keys AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, in the namespace of
+	// the database: the platform namespace for the Keycloak database, the namespace of the
+	// Suite for the PostgreSQL of a Suite.
 	CredentialsSecretRef corev1.LocalObjectReference `json:"credentialsSecretRef"`
 	// How long backups are kept, such as 30d. Defaults to 30d.
 	// +kubebuilder:validation:Pattern=`^[1-9][0-9]*[dwm]$`

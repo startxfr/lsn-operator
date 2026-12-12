@@ -265,6 +265,11 @@ func (in *Component) DeepCopyInto(out *Component) {
 		*out = new(v1.ResourceRequirements)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.Backup != nil {
+		in, out := &in.Backup, &out.Backup
+		*out = new(DatabaseBackup)
+		**out = **in
+	}
 	if in.External != nil {
 		in, out := &in.External, &out.External
 		*out = new(ExternalComponent)

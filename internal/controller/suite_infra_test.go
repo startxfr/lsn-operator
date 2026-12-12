@@ -251,6 +251,85 @@ var _ = Describe("Suite infrastructure", func() {
 		Expect(string(secret("inf-pg-docs-database").Data["password"])).To(Equal(password), "the password is generated once")
 	})
 
+	It("backs up its PostgreSQL through the Barman Cloud plugin, and stops when it is not there", func() {
+		backup := &lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://backups/lab/", EndpointURL: "https://s3.example.com",
+			CredentialsSecretRef: corev1.LocalObjectReference{Name: "inf-bk-creds"}}
+		key := setup("inf-bk", func(s *lasuitev1alpha1.Suite) {
+			s.Spec.Components = []lasuitev1alpha1.Component{{Kind: lasuitev1alpha1.ComponentPostgreSQL, Managed: true,
+				Provider: "cnpg", Backup: backup}}
+		})
+		cluster := func() *unstructured.Unstructured {
+			u := &unstructured.Unstructured{}
+			u.SetGroupVersionKind(infra.CNPGCluster)
+			if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "inf-bk-postgresql"}, u); err != nil {
+				Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
+				return nil
+			}
+			return u
+		}
+		store := func() *unstructured.Unstructured {
+			u := &unstructured.Unstructured{}
+			u.SetGroupVersionKind(infra.BarmanObjectStore)
+			if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "inf-bk-postgresql-backup"}, u); err != nil {
+				Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
+				return nil
+			}
+			return u
+		}
+
+		By("reporting the plugin as missing instead of creating a cluster without backups")
+		s := run(suiteReconciler(allProviders), key)
+		c := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady,
+			metav1.ConditionFalse, lasuitev1alpha1.ReasonProviderMissing)
+		Expect(c.Message).To(ContainSubstring("backup: the Barman Cloud plugin of CloudNativePG is not installed"))
+		Expect(cluster()).To(BeNil())
+
+		By("waiting for the credentials Secret")
+		withPlugin := platform.StaticProviders{"cnpg": true, "opensearch-operator": true, infra.ProviderBarmanCloud: true}
+		r := suiteReconciler(withPlugin)
+		s = run(r, key)
+		// The managed object storage of the fixture is not implemented, so the reason stays
+		// ProviderMissing: the message is what this spec is about.
+		c = expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady,
+			metav1.ConditionFalse, lasuitev1alpha1.ReasonProviderMissing)
+		Expect(c.Message).To(ContainSubstring("the backup credentials Secret inf-bk-creds of the namespace default has no key AWS_ACCESS_KEY_ID"))
+		Expect(cluster()).To(BeNil())
+
+		By("rendering the object store, with the Suite in the destination, and the plugin on the cluster")
+		creds := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "inf-bk-creds"},
+			StringData: map[string]string{"AWS_ACCESS_KEY_ID": "AKIA", "AWS_SECRET_ACCESS_KEY": "backup-secret"}}
+		Expect(k8sClient.Create(ctx, creds)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, creds) })
+		run(r, key)
+		os := store()
+		Expect(os).NotTo(BeNil())
+		Expect(os.GetOwnerReferences()).To(HaveLen(1))
+		dest, _, _ := unstructured.NestedString(os.Object, "spec", "configuration", "destinationPath")
+		Expect(dest).To(Equal("s3://backups/lab/inf-bk"))
+		endpoint, _, _ := unstructured.NestedString(os.Object, "spec", "configuration", "endpointURL")
+		Expect(endpoint).To(Equal("https://s3.example.com"))
+		ref, _, _ := unstructured.NestedStringMap(os.Object, "spec", "configuration", "s3Credentials", "secretAccessKey")
+		Expect(ref).To(Equal(map[string]string{"name": "inf-bk-creds", "key": "AWS_SECRET_ACCESS_KEY"}))
+		retention, _, _ := unstructured.NestedString(os.Object, "spec", "retentionPolicy")
+		Expect(retention).To(Equal("30d"))
+		Expect(fmt.Sprint(os.Object)).NotTo(ContainSubstring("backup-secret"), "no secret value in the object store")
+		plugins, _, _ := unstructured.NestedSlice(cluster().Object, "spec", "plugins")
+		Expect(plugins).To(HaveLen(1))
+		Expect(plugins[0]).To(HaveKeyWithValue("name", "barman-cloud.cloudnative-pg.io"))
+		Expect(plugins[0]).To(HaveKeyWithValue("isWALArchiver", true))
+		Expect(plugins[0].(map[string]any)["parameters"]).To(HaveKeyWithValue("barmanObjectName", "inf-bk-postgresql-backup"))
+
+		By("removing the object store and the plugin when the backup settings go")
+		current := &lasuitev1alpha1.Suite{}
+		Expect(k8sClient.Get(ctx, key, current)).To(Succeed())
+		current.Spec.Components[0].Backup = nil
+		Expect(k8sClient.Update(ctx, current)).To(Succeed())
+		run(r, key)
+		Expect(store()).To(BeNil())
+		_, found, _ := unstructured.NestedSlice(cluster().Object, "spec", "plugins")
+		Expect(found).To(BeFalse())
+	})
+
 	It("checks an external PostgreSQL and copies its credentials into the connection Secrets", func() {
 		creds := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "inf-ext-pg"},
 			StringData: map[string]string{"username": "app", "password": "s3cret-value"}}

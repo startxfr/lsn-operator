@@ -230,7 +230,7 @@ func OpenSearchAccess(clusterNamespace, cluster, namespace, suite string, labels
 	ref := map[string]any{keyName: cluster}
 	user := map[string]any{
 		keyOpenSearchCluster: ref,
-		"passwordFrom":       map[string]any{keyName: OpenSearchUserSecretName(namespace, suite), "key": keyPassword},
+		"passwordFrom":       map[string]any{keyName: OpenSearchUserSecretName(namespace, suite), keySecretKey: keyPassword},
 	}
 	role := map[string]any{
 		keyOpenSearchCluster: ref,

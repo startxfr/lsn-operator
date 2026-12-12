@@ -51,6 +51,36 @@ An app that does not become `Available` stops the sequence: the apps after it st
 release. Look at its own conditions (`kubectl get drive drive -o yaml`) and its pods. Setting
 `spec.version` back to the release the `Suite` runs moves the apps back.
 
+## Backups of the databases
+
+A `Suite` with a managed PostgreSQL can back it up to S3-compatible storage with the Barman Cloud plugin
+of CloudNativePG: set `backup` on its `postgresql` component.
+
+```yaml
+spec:
+  components:
+    - kind: postgresql
+      managed: true
+      backup:
+        destinationPath: s3://my-bucket/backups      # the operator adds the name of the Suite
+        endpointURL: https://s3.eu-west-3.amazonaws.com   # omit it for AWS
+        credentialsSecretRef: {name: pg-backup-s3}  # in the namespace of the Suite
+        retentionPolicy: 30d                         # the default
+```
+
+The Secret holds the keys `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`; the operator only refers to
+it, never copies it. The cluster must provide the plugin (v0.16.0 or later, in the namespace of the
+CloudNativePG operator, with cert-manager): the operator checks it and never installs it. Without it,
+`ProviderAvailable` and `InfrastructureReady` say `ProviderMissing` with *the Barman Cloud plugin of
+CloudNativePG is not installed*, and the PostgreSQL cluster is not created or changed, so that it never
+runs without the backups you asked for. A missing credentials Secret, or one without a key, stops it the
+same way, and the message names the Secret.
+
+With the settings, the operator creates an `ObjectStore` named `<suite>-postgresql-backup` in the
+namespace of the `Suite` and the plugin on the cluster: the WAL is archived to the bucket. Taking the
+settings away removes the `ObjectStore` and the plugin. Scheduled base backups and a restore are not
+managed by the operator in `v0.10`.
+
 ## Known behaviour
 
 - A `Suite` made before `v0.10` has no `status.version`: its first reconcile by `v0.10` takes its

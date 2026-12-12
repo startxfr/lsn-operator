@@ -25,12 +25,14 @@ import (
 // CloudNativePG kinds, used as unstructured objects: the operator does not depend on the
 // CloudNativePG Go module, and the API may be absent.
 var (
-	CNPGCluster  = schema.GroupVersionKind{Group: "postgresql.cnpg.io", Version: "v1", Kind: "Cluster"}
-	CNPGDatabase = schema.GroupVersionKind{Group: "postgresql.cnpg.io", Version: "v1", Kind: "Database"}
+	CNPGCluster  = schema.GroupVersionKind{Group: CNPGGroup, Version: "v1", Kind: "Cluster"}
+	CNPGDatabase = schema.GroupVersionKind{Group: CNPGGroup, Version: "v1", Kind: "Database"}
 )
 
 // Defaults of a managed PostgreSQL (ADR-0015).
 const (
+	// CNPGGroup is the API group of CloudNativePG.
+	CNPGGroup                = "postgresql.cnpg.io"
 	DefaultPostgreSQLStorage = "10Gi"
 	PostgreSQLPort           = 5432
 	// LabelSuite marks the infrastructure objects of a Suite with its name.
@@ -168,6 +170,9 @@ func PostgreSQLCluster(namespace, suite, image string, c lasuitev1alpha1.Compone
 			return nil, err
 		}
 		spec["resources"] = res
+	}
+	if c.Backup != nil {
+		ClusterBackupPlugin(spec, BackupStoreName(ClusterName(suite)))
 	}
 	ClusterPlacement(spec, placement)
 	u := &unstructured.Unstructured{Object: map[string]any{keySpec: spec}}

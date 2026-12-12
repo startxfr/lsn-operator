@@ -166,6 +166,9 @@ func (r *SuiteReconciler) reconcilePostgreSQL(ctx context.Context, s *lasuitev1a
 		}
 	}
 
+	if ok, err := r.reconcileBackupStore(ctx, s, c, st); err != nil || !ok {
+		return err
+	}
 	cluster, err := infra.PostgreSQLCluster(s.Namespace, s.Name,
 		infra.Image(infra.EnvPostgreSQLImage, infra.PostgreSQLImage), c, dbs,
 		infra.MergePlacement(sp.Spec.Placement, s.Spec.Placement))
@@ -637,4 +640,41 @@ func (r *SuiteReconciler) releaseInfra(ctx context.Context, s *lasuitev1alpha1.S
 		}
 	}
 	return nil
+}
+
+// reconcileBackupStore applies the object store of the backups of the cluster of a Suite
+// when its PostgreSQL has backup settings, and removes it when it has none. It returns
+// false, with the reason in st, when the cluster must not be applied yet: the credentials
+// Secret of the settings is missing or lacks a key, and a cluster applied without its
+// backups would stop archiving its WAL.
+func (r *SuiteReconciler) reconcileBackupStore(ctx context.Context, s *lasuitev1alpha1.Suite,
+	c lasuitev1alpha1.Component, st *infraStatus) (bool, error) {
+	cluster := infra.ClusterName(s.Name)
+	if c.Backup == nil {
+		store := &unstructured.Unstructured{}
+		store.SetGroupVersionKind(infra.BarmanObjectStore)
+		store.SetNamespace(s.Namespace)
+		store.SetName(infra.BackupStoreName(cluster))
+		if err := r.Delete(ctx, store); err != nil && !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) {
+			return false, fmt.Errorf("delete the object store of the backups: %w", err)
+		}
+		return true, nil
+	}
+	name := c.Backup.CredentialsSecretRef.Name
+	for _, key := range []string{infra.KeyAccessKeyID, infra.KeySecretAccessKey} {
+		v, err := r.secretKey(ctx, s.Namespace, name, key)
+		if err != nil {
+			return false, err
+		}
+		if len(v) == 0 {
+			st.checkFailed = append(st.checkFailed, fmt.Sprintf(
+				"postgresql: the backup credentials Secret %s of the namespace %s has no key %s", name, s.Namespace, key))
+			return false, nil
+		}
+	}
+	store := infra.BackupObjectStore(s.Namespace, cluster, infra.Labels(s.Name), *c.Backup, s.Name)
+	if err := r.applyOwned(ctx, s, store); err != nil {
+		return false, fmt.Errorf("apply the object store of the backups: %w", err)
+	}
+	return true, nil
 }

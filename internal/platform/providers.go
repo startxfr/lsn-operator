@@ -46,11 +46,19 @@ var providerAPIs = map[string]providerAPI{
 		resources: []string{"opensearchclusters", "opensearchusers", "opensearchroles", "opensearchuserrolebindings"},
 		kind:      lasuitev1alpha1.ComponentOpenSearch,
 	},
+	infra.ProviderBarmanCloud: {
+		name: "the Barman Cloud plugin of CloudNativePG", groupVersion: "barmancloud.cnpg.io/v1",
+		resources: []string{"objectstores"}, kind: KindBackup,
+	},
 	ProviderCertManager: {
 		name: "cert-manager", groupVersion: "cert-manager.io/v1",
 		resources: []string{"certificates", "issuers", "clusterissuers"}, kind: KindTLS,
 	},
 }
+
+// KindBackup is the backup of a managed PostgreSQL, as a kind of provider check: the Barman
+// Cloud plugin of CloudNativePG, when a postgresql component has backup settings.
+const KindBackup lasuitev1alpha1.ComponentKind = "backup"
 
 // KindTLS is the certificates of a platform, as a kind of provider check: cert-manager,
 // when network.tls.issuerRef names an issuer.
@@ -276,6 +284,10 @@ func CheckProviders(ctx context.Context, c ProviderChecker,
 			continue
 		}
 		msg, err := c.Missing(ctx, k, comp.Provider)
+		if k == lasuitev1alpha1.ComponentPostgreSQL && comp.Backup != nil && msg == "" && err == nil {
+			// Backups need the plugin as well, whatever the provider of the cluster says.
+			msg, err = c.Missing(ctx, KindBackup, infra.ProviderBarmanCloud)
+		}
 		var pe *PendingError
 		switch {
 		case errors.As(err, &pe):

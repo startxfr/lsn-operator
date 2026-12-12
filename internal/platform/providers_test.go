@@ -21,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/infra"
 )
 
 // TestDiscoveryProvidersCRDs checks that the provider CRDs decide before discovery, which
@@ -131,5 +132,34 @@ func TestDiscoveryProvidersPendingTooLong(t *testing.T) {
 	if !errors.As(err, &pe) || pe.RetryAfter != time.Minute ||
 		!strings.Contains(pe.Message, "has not served postgresql.cnpg.io/v1 in the 10 minutes since its CRDs were created") {
 		t.Fatalf("got %v; want a slow PendingError that names the delay", err)
+	}
+}
+
+// TestBackupNeedsThePlugin checks that a managed PostgreSQL with backup settings is missing
+// its provider when the Barman Cloud plugin is not there, and only then.
+func TestBackupNeedsThePlugin(t *testing.T) {
+	pg := func(backup *lasuitev1alpha1.DatabaseBackup) map[lasuitev1alpha1.ComponentKind]lasuitev1alpha1.Component {
+		return map[lasuitev1alpha1.ComponentKind]lasuitev1alpha1.Component{lasuitev1alpha1.ComponentPostgreSQL: {
+			Kind: lasuitev1alpha1.ComponentPostgreSQL, Managed: true, Provider: infra.ProviderCNPG, Backup: backup}}
+	}
+	kinds := []lasuitev1alpha1.ComponentKind{lasuitev1alpha1.ComponentPostgreSQL}
+	backup := &lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://b/p"}
+	for _, tc := range []struct {
+		name      string
+		providers StaticProviders
+		backup    *lasuitev1alpha1.DatabaseBackup
+		want      string
+	}{
+		{"no backup, no plugin", StaticProviders{infra.ProviderCNPG: true}, nil, ""},
+		{"backup, plugin", StaticProviders{infra.ProviderCNPG: true, infra.ProviderBarmanCloud: true}, backup, ""},
+		{"backup, no plugin", StaticProviders{infra.ProviderCNPG: true}, backup,
+			"backup: the Barman Cloud plugin of CloudNativePG is not installed"},
+		{"no CloudNativePG says it first", StaticProviders{infra.ProviderBarmanCloud: true}, backup,
+			"postgresql: CloudNativePG is not installed"},
+	} {
+		missing, _, err := CheckProviders(context.Background(), tc.providers, pg(tc.backup), kinds)
+		if err != nil || missing[lasuitev1alpha1.ComponentPostgreSQL] != tc.want {
+			t.Errorf("%s: missing = %q, %v; want %q", tc.name, missing[lasuitev1alpha1.ComponentPostgreSQL], err, tc.want)
+		}
 	}
 }

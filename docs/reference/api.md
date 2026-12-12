@@ -253,6 +253,7 @@ _Appears in:_
 | `instances` _integer_ | Instances of a managed PostgreSQL cluster, or nodes of a managed OpenSearch cluster.<br />Default 1. OpenSearch needs 3 nodes at least to stay available when one fails (a<br />quorum of its cluster managers). |  | Maximum: 9 <br />Minimum: 1 <br />Optional: \{\} <br /> |
 | `storage` _[DatabaseStorage](#databasestorage)_ | Volume of each instance of a managed component: PostgreSQL (default 10Gi), OpenSearch<br />(default 20Gi) or the durable Valkey (default 1Gi). The Valkey cache keeps no data. |  | Optional: \{\} <br /> |
 | `resources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#resourcerequirements-v1-core)_ | Compute resources of each instance of a managed component. |  | Optional: \{\} <br /> |
+| `backup` _[DatabaseBackup](#databasebackup)_ | Backups of a managed PostgreSQL to S3-compatible object storage, with the Barman Cloud<br />plugin of CloudNativePG, which the cluster provides together with cert-manager. The<br />operator adds the name of the Suite to the destination path, makes a backup before it<br />upgrades the apps, and does not install the plugin. Only for a managed postgresql. |  | Optional: \{\} <br /> |
 | `external` _[ExternalComponent](#externalcomponent)_ |  |  | Optional: \{\} <br /> |
 
 
@@ -285,13 +286,14 @@ DatabaseBackup sends base backups and WAL archives to S3-compatible object stora
 
 
 _Appears in:_
+- [Component](#component)
 - [KeycloakDatabase](#keycloakdatabase)
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `destinationPath` _string_ | Destination, such as s3://bucket/path. |  | Pattern: `^s3://.+` <br /> |
 | `endpointURL` _string_ | Endpoint of an S3-compatible service other than AWS. |  | Pattern: `^https?://.+` <br />Optional: \{\} <br /> |
-| `credentialsSecretRef` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#localobjectreference-v1-core)_ | Secret in the platform namespace with the keys AWS_ACCESS_KEY_ID and<br />AWS_SECRET_ACCESS_KEY. |  |  |
+| `credentialsSecretRef` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#localobjectreference-v1-core)_ | Secret with the keys AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, in the namespace of<br />the database: the platform namespace for the Keycloak database, the namespace of the<br />Suite for the PostgreSQL of a Suite. |  |  |
 | `retentionPolicy` _string_ | How long backups are kept, such as 30d. Defaults to 30d. |  | Pattern: `^[1-9][0-9]*[dwm]$` <br />Optional: \{\} <br /> |
 
 
