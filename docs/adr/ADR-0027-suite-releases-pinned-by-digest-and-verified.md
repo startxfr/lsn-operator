@@ -1,8 +1,8 @@
 # ADR-0027: Suite releases are pinned by digest and their signature is verified
 
-- Status: proposed
+- Status: accepted (the user, 2026-12-12)
 - Date: 2026-12-12
-- Deciders: lsn-security (review), lsn-main; the user accepts
+- Deciders: the user (2026-12-12, both steps for `v0.11`, `enforce` by default), lsn-security (review), lsn-main
 - Related: [ADR-0006](ADR-0006-charts-suite-releases-render-and-apply.md),
   [ADR-0013](ADR-0013-chart-engine-implementation.md),
   [ADR-0021](ADR-0021-upgrade-gate-and-backup-before-upgrade.md),
