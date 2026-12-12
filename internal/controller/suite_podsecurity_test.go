@@ -20,8 +20,8 @@ import (
 )
 
 // TestReconcilePodSecurity checks the Pod Security label of the namespace of a Suite
-// (lsn-security B1-psa and R1): set unless OpenShift is detected, so also when the detection is empty or
-// unknown, never replaced, and not set on OpenShift.
+// (lsn-security B1-psa and R1): set once the platform is detected and is not OpenShift, so also for an
+// unknown type, never replaced, not set on OpenShift, and not set before the detection, where it waits.
 func TestReconcilePodSecurity(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
@@ -41,15 +41,19 @@ func TestReconcilePodSecurity(t *testing.T) {
 		{"Kubernetes, the admin chose baseline", lasuitev1alpha1.PlatformKubernetes,
 			map[string]string{labelPodSecurityEnforce: "baseline"}, "baseline"},
 		{"OpenShift, the SCCs do the job", lasuitev1alpha1.PlatformOpenShift, nil, ""},
-		{"platform not detected yet: fails closed", "", nil, "restricted"},
+		{"platform not detected yet: waits, sets nothing", "", nil, ""},
 		{"platform of an unknown type: fails closed", "other", nil, "restricted"},
 	} {
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "acme", Labels: tc.labels}}
 		r := &SuiteReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns).Build()}
 		s := &lasuitev1alpha1.Suite{ObjectMeta: metav1.ObjectMeta{Name: "s", Namespace: "acme"}}
 		sp := &lasuitev1alpha1.SuitePlatform{Status: lasuitev1alpha1.SuitePlatformStatus{DetectedPlatform: tc.platform}}
-		if err := r.reconcilePodSecurity(context.Background(), s, sp); err != nil {
+		wait, err := r.reconcilePodSecurity(context.Background(), s, sp)
+		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if (wait != 0) != (tc.platform == "") {
+			t.Errorf("%s: waits %v, want a wait only before the detection", tc.name, wait)
 		}
 		got := &corev1.Namespace{}
 		if err := r.Get(context.Background(), client.ObjectKey{Name: "acme"}, got); err != nil {

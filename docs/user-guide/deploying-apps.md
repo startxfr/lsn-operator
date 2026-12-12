@@ -97,7 +97,7 @@ ingress controller or of cert-manager.
 
 ## Pod Security of the namespace
 
-Unless it detects OpenShift, the operator gives the namespace of a `Suite` the label
+Once its platform is detected, and unless that is OpenShift, the operator gives the namespace of a `Suite` the label
 `pod-security.kubernetes.io/enforce=restricted` when it has no such label, so that the API server refuses a
 privileged pod even if a chart or the operator has a bug (ADR-0023). A namespace that already has the label keeps
 its value: it is yours to set, and **before you create the `Suite`**, since the operator labels the namespace at
