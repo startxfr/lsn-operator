@@ -97,14 +97,20 @@ ingress controller or of cert-manager.
 
 ## Pod Security of the namespace
 
-Once its platform is detected, and unless that is OpenShift, the operator gives the namespace of a `Suite` the label
-`pod-security.kubernetes.io/enforce=restricted` when it has no such label, so that the API server refuses a
-privileged pod even if a chart or the operator has a bug (ADR-0023). A namespace that already has the label keeps
-its value: it is yours to set, and **before you create the `Suite`**, since the operator labels the namespace at
-the first reconcile (an admin who wants a looser level sets it first). If a component of your `Suite` needs more than `restricted`, say so in the issue
-of its fork rather than loosening the label. On OpenShift the operator sets nothing: the security context
-constraints do that job. The operator itself runs with a read-only root file system and logs in JSON
-(`--zap-devel` gives the readable development format, for a local run).
+Once its platform is detected, and unless that is OpenShift, the operator labels the namespace of a `Suite`
+(ADR-0023): `pod-security.kubernetes.io/enforce=baseline`, so that the API server refuses a pod that is root on
+the node (privileged, host namespaces, `hostPath`, added capabilities) even if a chart or the operator has a
+bug, and `warn=restricted` and `audit=restricted`, which tell you what the charts do not set yet to meet the
+`restricted` standard (a pod of the Drive or Messages chart makes `kubectl` warn on Kubernetes). It also adds
+the annotation `lsn.startx.fr/pod-security-set-by=lsn-operator`, which says the labels are the operator's: a
+later release will raise them to `restricted` once the charts comply, and puts them back if they are changed.
+
+To choose another level, set the `pod-security.kubernetes.io/enforce` label on the namespace **before you
+create the `Suite`**: a namespace that has one and no annotation is yours, and the operator never touches it.
+To take over a namespace that the operator labelled, remove the annotation and then change the labels. On
+OpenShift the operator sets nothing: the security context constraints do that job. The operator itself runs with
+a read-only root file system and logs in JSON (`--zap-devel` gives the readable development format, for a local
+run).
 
 ## Choosing the suite release
 

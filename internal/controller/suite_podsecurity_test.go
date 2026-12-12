@@ -8,6 +8,7 @@ package controller
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -19,9 +20,10 @@ import (
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 )
 
-// TestReconcilePodSecurity checks the Pod Security label of the namespace of a Suite
-// (lsn-security B1-psa and R1): set once the platform is detected and is not OpenShift, so also for an
-// unknown type, never replaced, not set on OpenShift, and not set before the detection, where it waits.
+// TestReconcilePodSecurity checks the Pod Security labels of the namespace of a Suite (lsn-security
+// B1-psa and R1, ADR-0023 amended): baseline enforced, restricted warned and audited, written once
+// the platform is detected and is not OpenShift, marked by an annotation, and never over the choice
+// of an admin.
 func TestReconcilePodSecurity(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
@@ -30,21 +32,49 @@ func TestReconcilePodSecurity(t *testing.T) {
 	if err := lasuitev1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
+	ours := map[string]string{annotationPodSecuritySetBy: podSecuritySetByValue}
+	want := map[string]string{labelPodSecurityEnforce: "baseline", labelPodSecurityWarn: "restricted",
+		labelPodSecurityAudit: "restricted"}
+	with := func(base map[string]string, extra map[string]string) map[string]string {
+		out := map[string]string{}
+		for k, v := range base {
+			out[k] = v
+		}
+		for k, v := range extra {
+			out[k] = v
+		}
+		return out
+	}
 	for _, tc := range []struct {
-		name     string
-		platform lasuitev1alpha1.PlatformType
-		labels   map[string]string
-		want     string
+		name        string
+		platform    lasuitev1alpha1.PlatformType
+		labels      map[string]string
+		annotations map[string]string
+		wantLabels  map[string]string
+		wantMarked  bool
+		wantWait    bool
 	}{
-		{"Kubernetes, no label", lasuitev1alpha1.PlatformKubernetes, nil, "restricted"},
-		{"Kubernetes, other labels", lasuitev1alpha1.PlatformKubernetes, map[string]string{"team": "a"}, "restricted"},
-		{"Kubernetes, the admin chose baseline", lasuitev1alpha1.PlatformKubernetes,
-			map[string]string{labelPodSecurityEnforce: "baseline"}, "baseline"},
-		{"OpenShift, the SCCs do the job", lasuitev1alpha1.PlatformOpenShift, nil, ""},
-		{"platform not detected yet: waits, sets nothing", "", nil, ""},
-		{"platform of an unknown type: fails closed", "other", nil, "restricted"},
+		{name: "Kubernetes, nothing set", platform: lasuitev1alpha1.PlatformKubernetes,
+			wantLabels: want, wantMarked: true},
+		{name: "Kubernetes, other labels kept", platform: lasuitev1alpha1.PlatformKubernetes,
+			labels: map[string]string{"team": "a"}, wantLabels: with(want, map[string]string{"team": "a"}), wantMarked: true},
+		{name: "Kubernetes, the admin chose an enforce level: never touched", platform: lasuitev1alpha1.PlatformKubernetes,
+			labels:     map[string]string{labelPodSecurityEnforce: "privileged"},
+			wantLabels: map[string]string{labelPodSecurityEnforce: "privileged"}},
+		{name: "Kubernetes, the admin set warn only: enforce is added, warn kept", platform: lasuitev1alpha1.PlatformKubernetes,
+			labels:     map[string]string{labelPodSecurityWarn: "baseline"},
+			wantLabels: with(want, map[string]string{labelPodSecurityWarn: "baseline"}), wantMarked: true},
+		{name: "ours, a later release raises the labels", platform: lasuitev1alpha1.PlatformKubernetes,
+			labels:      map[string]string{labelPodSecurityEnforce: "old", labelPodSecurityWarn: "old", labelPodSecurityAudit: "old"},
+			annotations: ours, wantLabels: want, wantMarked: true},
+		{name: "ours, a label that was removed comes back", platform: lasuitev1alpha1.PlatformKubernetes,
+			labels:      map[string]string{labelPodSecurityEnforce: "baseline"},
+			annotations: ours, wantLabels: want, wantMarked: true},
+		{name: "OpenShift, the SCCs do the job", platform: lasuitev1alpha1.PlatformOpenShift},
+		{name: "platform not detected yet: waits, sets nothing", platform: "", wantWait: true},
+		{name: "platform of an unknown type: fails closed", platform: "other", wantLabels: want, wantMarked: true},
 	} {
-		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "acme", Labels: tc.labels}}
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "acme", Labels: tc.labels, Annotations: tc.annotations}}
 		r := &SuiteReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns).Build()}
 		s := &lasuitev1alpha1.Suite{ObjectMeta: metav1.ObjectMeta{Name: "s", Namespace: "acme"}}
 		sp := &lasuitev1alpha1.SuitePlatform{Status: lasuitev1alpha1.SuitePlatformStatus{DetectedPlatform: tc.platform}}
@@ -52,18 +82,24 @@ func TestReconcilePodSecurity(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
-		if (wait != 0) != (tc.platform == "") {
+		if (wait != 0) != tc.wantWait {
 			t.Errorf("%s: waits %v, want a wait only before the detection", tc.name, wait)
 		}
 		got := &corev1.Namespace{}
 		if err := r.Get(context.Background(), client.ObjectKey{Name: "acme"}, got); err != nil {
 			t.Fatal(err)
 		}
-		if got.Labels[labelPodSecurityEnforce] != tc.want {
-			t.Errorf("%s: label %q, want %q", tc.name, got.Labels[labelPodSecurityEnforce], tc.want)
+		expected := tc.wantLabels
+		if tc.wantLabels == nil {
+			expected = tc.labels
 		}
-		if tc.labels["team"] != "" && got.Labels["team"] != "a" {
-			t.Errorf("%s: the other labels were lost: %v", tc.name, got.Labels)
+		if len(expected) == 0 && len(got.Labels) == 0 {
+			// nothing expected, nothing set
+		} else if !reflect.DeepEqual(got.Labels, expected) {
+			t.Errorf("%s: labels %v, want %v", tc.name, got.Labels, expected)
+		}
+		if _, marked := got.Annotations[annotationPodSecuritySetBy]; marked != tc.wantMarked {
+			t.Errorf("%s: marked %v, want %v", tc.name, marked, tc.wantMarked)
 		}
 	}
 }
