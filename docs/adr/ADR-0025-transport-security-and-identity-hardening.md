@@ -1,6 +1,6 @@
 # ADR-0025: Transport security and identity hardening
 
-- Status: proposed
+- Status: accepted (the user, 2026-12-12)
 - Date: 2026-12-12
 - Deciders: the user (decisions of 2026-12-12, on the security audit of lsn-security), lsn-main
 - Related: [ADR-0007](ADR-0007-identity-keycloak-admin-api.md),

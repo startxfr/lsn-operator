@@ -1,6 +1,6 @@
 # ADR-0023: Policy for rendered workloads and user values
 
-- Status: proposed
+- Status: accepted (the user, 2026-12-12)
 - Date: 2026-12-12
 - Deciders: the user (decisions of 2026-12-12, on the security audit of lsn-security), lsn-main
 - Related: [ADR-0006](ADR-0006-charts-suite-releases-render-and-apply.md),

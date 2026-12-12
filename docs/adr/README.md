@@ -30,7 +30,7 @@ format. Copy [template.md](template.md), use the next free number, file name
 | [ADR-0019](ADR-0019-networkpolicies-of-a-suite.md) | NetworkPolicies of a Suite | accepted | 2026-12-10 |
 | [ADR-0020](ADR-0020-scanner-availability-and-recovery.md) | Scanner availability and recovery | accepted | 2026-12-11 |
 | [ADR-0021](ADR-0021-upgrade-gate-and-backup-before-upgrade.md) | Upgrade gate and backup before an upgrade | accepted, gate, ordered upgrades and backups implemented | 2026-12-12 |
-| [ADR-0022](ADR-0022-threat-model-and-delegation.md) | Threat model, trust boundaries and delegation | proposed | 2026-12-12 |
-| [ADR-0023](ADR-0023-policy-for-rendered-workloads.md) | Policy for rendered workloads and user values | proposed | 2026-12-12 |
-| [ADR-0024](ADR-0024-per-suite-isolation-of-external-data.md) | Per-`Suite` isolation of external data components | proposed | 2026-12-12 |
-| [ADR-0025](ADR-0025-transport-security-and-identity-hardening.md) | Transport security and identity hardening | proposed | 2026-12-12 |
+| [ADR-0022](ADR-0022-threat-model-and-delegation.md) | Threat model, trust boundaries and delegation | accepted | 2026-12-12 |
+| [ADR-0023](ADR-0023-policy-for-rendered-workloads.md) | Policy for rendered workloads and user values | accepted | 2026-12-12 |
+| [ADR-0024](ADR-0024-per-suite-isolation-of-external-data.md) | Per-`Suite` isolation of external data components | accepted | 2026-12-12 |
+| [ADR-0025](ADR-0025-transport-security-and-identity-hardening.md) | Transport security and identity hardening | accepted | 2026-12-12 |

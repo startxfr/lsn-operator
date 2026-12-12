@@ -1,6 +1,6 @@
 # ADR-0022: Threat model, trust boundaries and delegation
 
-- Status: proposed
+- Status: accepted (the user, 2026-12-12)
 - Date: 2026-12-12
 - Deciders: the user (decisions of 2026-12-12, on the security audit of lsn-security), lsn-main
 - Related: [ADR-0004](ADR-0004-api-platform-suite-and-app-resources.md),
