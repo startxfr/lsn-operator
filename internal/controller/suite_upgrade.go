@@ -9,7 +9,9 @@ package controller
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -45,89 +47,201 @@ func (r *SuiteReconciler) suiteRelease(ctx context.Context, sp *lasuitev1alpha1.
 	return resolved, nil
 }
 
-// refusals are the reasons of ReleaseResolved that keep a Suite on the release it runs.
-var refusals = []string{lasuitev1alpha1.ReasonDowngradeRefused, lasuitev1alpha1.ReasonUpgradePathMissing,
-	lasuitev1alpha1.ReasonOperatorTooOld}
-
-// versionInUse is the suite release that the apps of a Suite get: the one it asks for, unless
-// the upgrade gate refused it, and then the one it runs.
-func versionInUse(s *lasuitev1alpha1.Suite) string {
+// frozen tells whether the upgrade gate holds the apps of a Suite where they are (ADR-0021).
+// It does whenever the Suite has run a release (status.version) and ReleaseResolved is not
+// True for spec.version: a refusal, a release that cannot be read, a backup that is not done.
+// Then every app keeps the release its resource has now, and none moves, forward or back.
+func frozen(s *lasuitev1alpha1.Suite) bool {
+	if s.Status.Version == "" {
+		return false
+	}
 	c := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionReleaseResolved)
-	if c != nil && c.Status == metav1.ConditionFalse && slices.Contains(refusals, c.Reason) && s.Status.Version != "" {
+	return c != nil && c.Status != metav1.ConditionTrue
+}
+
+// versionInUse is the suite release that a Suite is judged by: the one it asks for, and, while
+// the gate holds it, the one it runs.
+func versionInUse(s *lasuitev1alpha1.Suite) string {
+	if frozen(s) {
 		return s.Status.Version
 	}
 	return s.Spec.Version
 }
 
+// appVersion is the suite release that an app resource gets: the one the Suite asks for, and,
+// while the gate holds the Suite, the one the resource has now (the one the Suite runs for an
+// app that does not exist yet).
+func appVersion(s *lasuitev1alpha1.Suite, current appObject) string {
+	if !frozen(s) {
+		return s.Spec.Version
+	}
+	if current != nil && current.GetAppSpec().Version != "" {
+		return current.GetAppSpec().Version
+	}
+	return s.Status.Version
+}
+
+// releasesInUse lists the suite releases that a Suite runs, with who runs them: the release it
+// recorded (status.version) and the release of each app resource that it owns and still wants.
+// Apps move one at a time, so an upgrade under way runs two.
+func (r *SuiteReconciler) releasesInUse(ctx context.Context, s *lasuitev1alpha1.Suite) (map[string][]string, error) {
+	in := map[string][]string{}
+	if s.Status.Version != "" {
+		in[s.Status.Version] = append(in[s.Status.Version], "the Suite")
+	}
+	for _, app := range suiteApps {
+		if app.settings(s.Spec.Apps) == nil {
+			continue
+		}
+		current := app.kind.newObject()
+		err := r.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: app.name}, current)
+		switch {
+		case apierrors.IsNotFound(err):
+			continue
+		case err != nil:
+			return nil, err
+		case !metav1.IsControlledBy(current, s):
+			continue
+		}
+		if v := current.GetAppSpec().Version; v != "" {
+			in[v] = append(in[v], app.kind.kind())
+		}
+	}
+	return in, nil
+}
+
 // gateVersion is the upgrade gate (ADR-0021): a Suite moves to another suite release only
-// along a path that the release declares. It sets ReleaseResolved, and the Suite keeps the
-// release it runs while the gate refuses:
-//   - the release needs a later operator (OperatorTooOld);
-//   - the release is older than the one in use (DowngradeRefused);
-//   - the release does not list the one in use in upgradeFrom (UpgradePathMissing).
+// along a path that the release declares, and sets ReleaseResolved. It looks at every release
+// that the Suite runs, the one it recorded and the one of each app, so that an upgrade under
+// way, or a request to go back in the middle of it, is judged against what is really there.
+// The release it asks for is refused when:
+//   - it needs a later operator (OperatorTooOld);
+//   - it is older than a release in use (DowngradeRefused);
+//   - it does not list a release in use in its upgradeFrom (UpgradePathMissing);
+//   - a release has no valid calendar version (InvalidSpec).
 //
-// A Suite that has run no release yet (status.version empty: a new Suite, or one made before
-// v0.10), or that asks for the one it runs, is not gated. Where the release cannot be read,
-// nothing moves either, and the gate says so: the apps report the same on their own.
-func (r *SuiteReconciler) gateVersion(ctx context.Context, s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform) {
+// Whenever it does not say True and the Suite has run a release, the apps do not move (see
+// frozen). A Suite that has run none yet (status.version empty: a new Suite, or one made
+// before v0.10) is not gated; where the release cannot be read, the apps report it.
+func (r *SuiteReconciler) gateVersion(ctx context.Context, s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform) error {
 	if r.Fetch == nil {
-		return
+		return nil
 	}
-	if s.Status.Version == s.Spec.Version {
-		r.setRelease(s, true, lasuitev1alpha1.ReasonResolved, "suite release "+s.Spec.Version)
-		return
+	in, err := r.releasesInUse(ctx, s)
+	if err != nil {
+		r.setRelease(s, false, lasuitev1alpha1.ReasonReconciling, "cannot read the apps of the Suite: "+err.Error())
+		return err
 	}
-	resolved, err := r.suiteRelease(ctx, sp, s.Spec.Version)
+	target := s.Spec.Version
+	others := slices.DeleteFunc(slices.Sorted(maps.Keys(in)), func(v string) bool { return v == target })
+	if s.Status.Version != "" && len(others) == 0 {
+		r.setRelease(s, true, lasuitev1alpha1.ReasonResolved, "suite release "+target)
+		return nil
+	}
+	resolved, err := r.suiteRelease(ctx, sp, target)
 	if err != nil {
 		reason, _ := releaseFailure(err)
 		r.setRelease(s, false, reason, err.Error())
-		return
+		return nil
 	}
 	if s.Status.Version == "" {
-		r.setRelease(s, true, lasuitev1alpha1.ReasonResolved, "suite release "+s.Spec.Version)
-		return
+		r.setRelease(s, true, lasuitev1alpha1.ReasonResolved, "suite release "+target)
+		return nil
 	}
-	running := s.Status.Version
-	order, err := release.Compare(s.Spec.Version, running)
-	switch {
-	case err != nil:
-		r.setRelease(s, false, lasuitev1alpha1.ReasonInvalidSpec, err.Error())
-	case order < 0:
+
+	newest := ""
+	for _, v := range others {
+		order, err := release.Compare(target, v)
+		if err != nil {
+			r.setRelease(s, false, lasuitev1alpha1.ReasonInvalidSpec, err.Error())
+			return nil
+		}
+		if order < 0 && (newest == "" || compareOrZero(v, newest) > 0) {
+			newest = v
+		}
+	}
+	if newest != "" {
 		r.setRelease(s, false, lasuitev1alpha1.ReasonDowngradeRefused, fmt.Sprintf(
-			"suite release %s is older than %s, which the Suite runs: a downgrade is refused; "+
-				"set spec.version to %s or to a later release", s.Spec.Version, running, running))
-	case !slices.Contains(resolved.Release.UpgradeFrom, running):
-		r.setRelease(s, false, lasuitev1alpha1.ReasonUpgradePathMissing, fmt.Sprintf(
-			"suite release %s does not list %s, which the Suite runs, in its upgradeFrom (%v): "+
-				"upgrade to a release that does first, or set spec.version to %s",
-			s.Spec.Version, running, resolved.Release.UpgradeFrom, running))
-	default:
-		r.setRelease(s, true, lasuitev1alpha1.ReasonResolved, fmt.Sprintf("suite release %s, upgrading from %s",
-			s.Spec.Version, running))
+			"suite release %s is older than %s, the release of %s: a downgrade is refused; "+
+				"set spec.version to %s or to a later release", target, newest, strings.Join(in[newest], " and "), newest))
+		return nil
 	}
+	for _, v := range others {
+		if !slices.Contains(resolved.Release.UpgradeFrom, v) {
+			r.setRelease(s, false, lasuitev1alpha1.ReasonUpgradePathMissing, fmt.Sprintf(
+				"suite release %s does not list %s, the release of %s, in its upgradeFrom (%v): "+
+					"upgrade to a release that does first, or set spec.version to %s",
+				target, v, strings.Join(in[v], " and "), resolved.Release.UpgradeFrom, s.Status.Version))
+			return nil
+		}
+	}
+	r.setRelease(s, true, lasuitev1alpha1.ReasonResolved, fmt.Sprintf("suite release %s, upgrading from %s",
+		target, strings.Join(others, ", ")))
+	return nil
 }
 
-// setRelease sets the ReleaseResolved condition of a Suite, and says so in an event when it
-// changes from resolved to refused or the other way.
+// compareOrZero is release.Compare for versions that were already compared once.
+func compareOrZero(a, b string) int {
+	c, _ := release.Compare(a, b)
+	return c
+}
+
+// setRelease sets the ReleaseResolved condition of a Suite.
 func (r *SuiteReconciler) setRelease(s *lasuitev1alpha1.Suite, ok bool, reason, message string) {
 	status := metav1.ConditionFalse
 	if ok {
 		status = metav1.ConditionTrue
 	}
-	before := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionReleaseResolved)
-	changed := before == nil || before.Status != status || before.Reason != reason
 	meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionReleaseResolved,
 		Status: status, ObservedGeneration: s.Generation, Reason: reason, Message: message})
-	if changed && !ok && r.Recorder != nil {
-		r.Recorder.Eventf(s, nil, corev1.EventTypeWarning, reason, "Upgrade", "%s", message)
-	}
 }
 
-// recordVersion sets status.version, the suite release that the Suite runs, once its apps
-// are all Available on spec.version.
-func recordVersion(s *lasuitev1alpha1.Suite) {
-	if versionInUse(s) == s.Spec.Version &&
-		meta.IsStatusConditionTrue(s.Status.Conditions, lasuitev1alpha1.ConditionAppsReady) {
+// warnReasons are the reasons of ReleaseResolved that a Warning event says.
+var warnReasons = []string{lasuitev1alpha1.ReasonDowngradeRefused, lasuitev1alpha1.ReasonUpgradePathMissing,
+	lasuitev1alpha1.ReasonOperatorTooOld, lasuitev1alpha1.ReasonInvalidSpec}
+
+// announceGate says in a Warning event that the gate refuses, once the status that says so is
+// written. It speaks when the reason or the message changes, not at every reconcile.
+func (r *SuiteReconciler) announceGate(s *lasuitev1alpha1.Suite, before *metav1.Condition) {
+	c := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionReleaseResolved)
+	if r.Recorder == nil || c == nil || !slices.Contains(warnReasons, c.Reason) {
+		return
+	}
+	if before != nil && before.Reason == c.Reason && before.Message == c.Message {
+		return
+	}
+	r.Recorder.Eventf(s, nil, corev1.EventTypeWarning, c.Reason, "Upgrade", "%s", c.Message)
+}
+
+// appsOutcome is what reconcileApps tells the Suite about its apps.
+type appsOutcome struct {
+	// applied is true when every enabled app has been applied with spec.version in this
+	// reconcile: none is held back, waiting for its turn, in conflict or not made yet.
+	applied bool
+	// available is true when every enabled app is Available with its generation observed.
+	available bool
+}
+
+// recordVersion sets status.version, the suite release that the Suite runs, so that the gate
+// protects it afterwards. A first install records it as soon as every app has been applied
+// with it, available or not: a Suite that never becomes Available is still on that release. An
+// upgrade records it only when every app runs the new release, is Available with its
+// generation observed, and AppsReady says so for this generation. Nothing is recorded while
+// the gate holds the Suite or does not resolve its release.
+func recordVersion(s *lasuitev1alpha1.Suite, out appsOutcome) {
+	if frozen(s) || !out.applied || s.Status.Version == s.Spec.Version {
+		return
+	}
+	if c := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionReleaseResolved); c != nil &&
+		c.Status != metav1.ConditionTrue {
+		return
+	}
+	if s.Status.Version == "" {
+		s.Status.Version = s.Spec.Version
+		return
+	}
+	ready := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionAppsReady)
+	if out.available && ready != nil && ready.Status == metav1.ConditionTrue && ready.ObservedGeneration == s.Generation {
 		s.Status.Version = s.Spec.Version
 	}
 }
@@ -138,7 +252,7 @@ var upgradeOrder = []string{release.AppFileScanner, release.AppDrive, release.Ap
 
 // upgradeTurn says which app of a Suite may change release now.
 type upgradeTurn struct {
-	// pending is true while an app resource runs another release than the one in use.
+	// pending is true while an app resource runs another release than the one asked for.
 	pending bool
 	// mover is the app that changes release in this reconcile, empty when the upgrade waits.
 	mover string
@@ -146,13 +260,16 @@ type upgradeTurn struct {
 	message string
 }
 
-// planUpgrade orders the move of the apps to the release in use (ADR-0021): one at a time,
-// and the next one only when the previous one is Available on the new release with its
-// generation observed. It looks only at the app resources that the Suite owns and that it
-// still wants; an app that does not exist yet is created at once. A Suite whose apps all run
-// the release in use has no upgrade pending.
+// planUpgrade orders the move of the apps to spec.version (ADR-0021): one at a time, and the
+// next one only when the previous one is Available on the new release with its generation
+// observed. It looks only at the app resources that the Suite owns and that it still wants;
+// an app that does not exist yet is created at once. Nothing is planned while the gate holds
+// the Suite.
 func (r *SuiteReconciler) planUpgrade(ctx context.Context, s *lasuitev1alpha1.Suite) (upgradeTurn, error) {
-	target := versionInUse(s)
+	if frozen(s) {
+		return upgradeTurn{}, nil
+	}
+	target := s.Spec.Version
 	var enabled []suiteApp
 	for _, name := range upgradeOrder {
 		for _, app := range suiteApps {
@@ -187,7 +304,7 @@ func (r *SuiteReconciler) planUpgrade(ctx context.Context, s *lasuitev1alpha1.Su
 		}
 	}
 	if turn.pending && first >= 0 {
-		turn.message = fmt.Sprintf("upgrading to %s: %s (%d of %d)", target, enabled[first].name, first+1, len(enabled))
+		turn.message = fmt.Sprintf("upgrading to %s: %s (%d of %d)", target, enabled[first].kind.kind(), first+1, len(enabled))
 	}
 	return turn, nil
 }

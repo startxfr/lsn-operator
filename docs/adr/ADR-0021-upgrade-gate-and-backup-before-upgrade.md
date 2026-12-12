@@ -35,27 +35,44 @@ operator does not know. Only operators from `v0.10` do this: `v0.8` and `v0.9` k
 release as an unknown field. A standalone `Docs`, `Drive`, `Messages` or `FileScanner` gets this
 check and no more.
 
-**Gate on the `Suite`.** The `Suite` records the release it runs in `status.version`, once its apps
-are `Available` on `spec.version`. When `spec.version` differs from it, the `Suite` fetches the
-release and sets `ReleaseResolved`:
+**Gate on the `Suite`.** The `Suite` records the release it runs in `status.version`. When it has
+run a release, the gate looks at every release in use, the recorded one and the one of each app
+resource that it owns and wants, because an upgrade under way runs two and an app moves one at a
+time. It reads the release that `spec.version` asks for and sets `ReleaseResolved`:
 
-| Case | `ReleaseResolved` | The apps get |
-|---|---|---|
-| no `status.version` (a new `Suite`, or one made before `v0.10`) | True | `spec.version` |
-| the release it runs | True | `spec.version` |
-| a release older than the one it runs (calendar order, prereleases ordered: alpha, beta, rc, then the release, numbers as numbers) | False, `DowngradeRefused` | the release it runs |
-| a release whose `upgradeFrom` does not list the one it runs | False, `UpgradePathMissing` | the release it runs |
-| a release that needs a later operator | False, `OperatorTooOld` | the release it runs |
-| a release that cannot be fetched | False, `ReleaseUnavailable` | `spec.version`; the apps report it and keep running |
+| Case | `ReleaseResolved` |
+|---|---|
+| no `status.version` (a new `Suite`, or one made before `v0.10`) | True; not gated |
+| every release in use is the one asked for | True, with no fetch |
+| a release in use is newer than the one asked for: a downgrade, or a request to go back in the middle of an upgrade | False, `DowngradeRefused` |
+| the one asked for does not list a release in use in its `upgradeFrom`: a new target while an upgrade is under way must list both releases in use | False, `UpgradePathMissing` |
+| the one asked for needs a later operator | False, `OperatorTooOld` |
+| a release is not a valid calendar version (a stored `status.version` with a leading zero, say) | False, `InvalidSpec` |
+| the release cannot be read | False, `ReleaseUnavailable` |
 
-The message names both versions and what to do, and a Warning event says it once. Nothing rolls
-while the gate refuses. An existing `Suite` with an empty `status.version` is taken as a first
-install at its first `v0.10` reconcile: it records its current `spec.version`, with no check.
+Calendar versions are ordered with prereleases (alpha, beta, rc, then the release, numbers as
+numbers); a leading zero or an uppercase prerelease is refused, since `upgradeFrom` is matched by
+the exact string.
+
+**Freeze.** Whenever the `Suite` has run a release and `ReleaseResolved` is not True, whatever the
+reason, no app moves: each app resource keeps the release it has now, never one older or newer,
+and an app that does not exist yet gets the recorded one. Other spec changes still apply. The
+message names the releases and who runs them, a Warning event says it when the reason or the
+message changes, after the status is written, and not at every reconcile; an unreadable release
+gets no event.
+
+**Recording.** `status.version` is set when the reconcile had no error and, with the gate not
+holding the `Suite`, every enabled app was applied with `spec.version` in that pass. A first
+install records it at once, Available or not, so that the gate protects a `Suite` that never
+becomes `Available`. An upgrade records it only when every app is Available with its
+`observedGeneration` current and `AppsReady` says so for this generation of the `Suite`. An
+existing `Suite` with an empty `status.version` is taken as a first install at its first `v0.10`
+reconcile: it records its current `spec.version`, with no check.
 
 **Ordered upgrades.** When the apps of a `Suite` change release, they are applied one at a time:
 FileScanner, Drive, Docs, Messages; the next one only when the previous one is `Available` with its
-`observedGeneration` current. The `Suite` stays `Progressing` with "upgrading to X: App (n of 4)"; a
-failed app stops the sequence. No new API field. Only the apps that the `Suite` owns count; one that does not exist yet is created at once.
+`observedGeneration` current. The `Suite` stays `Progressing` with "upgrading to X: Drive (2 of 4)"; a
+failed app stops the sequence. An app that waits for its turn gets no other spec change either. No new API field. Only the apps that the `Suite` owns count; one that does not exist yet is created at once.
 
 **Backups.** The backups use the Barman Cloud plugin, never the in-tree `barmanObjectStore`.
 - The plugin and cert-manager are prerequisites of the cluster (lsn-socle, the platform): the

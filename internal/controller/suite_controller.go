@@ -122,9 +122,13 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	}
 	var result ctrl.Result
 	var stepErr error
+	var gateBefore *metav1.Condition
 	if sp != nil && sp.DeletionTimestamp.IsZero() {
-		r.gateVersion(ctx, s, sp)
-		stepErr = r.reconcilePolicies(ctx, s, sp)
+		gateBefore = meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionReleaseResolved).DeepCopy()
+		stepErr = r.gateVersion(ctx, s, sp)
+		if stepErr == nil {
+			stepErr = r.reconcilePolicies(ctx, s, sp)
+		}
 		comps := infra.Effective(sp.Spec.Components, s.Spec.Components)
 		var missing map[lasuitev1alpha1.ComponentKind]string
 		var retry time.Duration
@@ -145,16 +149,15 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		}
 		if stepErr == nil {
 			var appsRetry time.Duration
-			appsRetry, stepErr = r.reconcileApps(ctx, s, sp)
+			appsRetry, stepErr = r.appsStep(ctx, s, sp)
 			result.RequeueAfter = sooner(result.RequeueAfter, appsRetry)
-			followApps(s)
-			recordVersion(s)
 		}
 	}
 	s.Status.ObservedGeneration = s.Generation
 	if err := r.Status().Update(ctx, s); err != nil {
 		return ctrl.Result{}, err
 	}
+	r.announceGate(s, gateBefore)
 	return result, stepErr
 }
 

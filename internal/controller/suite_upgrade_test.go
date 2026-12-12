@@ -8,7 +8,6 @@ package controller
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -24,8 +23,8 @@ import (
 	"github.com/startxfr/lsn-operator/internal/version"
 )
 
-// releases is a fake registry: version → the upgradeFrom list of the release; a version that
-// is not there cannot be fetched. needs gives the operator a release asks for.
+// fakeReleases is a fake registry: version → the upgradeFrom list of the release; a version
+// that is not there cannot be fetched. needs gives the operator a release asks for.
 type fakeReleases struct {
 	upgradeFrom map[string][]string
 	needs       map[string]string
@@ -46,173 +45,39 @@ func (f fakeReleases) fetch(_ context.Context, _ release.Source, v string) (*rel
 	return &release.Resolved{Release: &release.SuiteRelease{Version: v, UpgradeFrom: from}}, nil
 }
 
-func TestGateVersion(t *testing.T) {
-	defer func(v string) { version.Version = v }(version.Version)
-	version.Version = "0.10.0"
-	reg := fakeReleases{
-		upgradeFrom: map[string][]string{
-			"2027.1.0-alpha.9":  {"2027.1.0-alpha.8"},
-			"2027.1.0-alpha.10": {"2027.1.0-alpha.8", "2027.1.0-alpha.9"},
-			"2027.1.0-alpha.11": {"2027.1.0-alpha.9", "2027.1.0-alpha.10"},
-			"2027.1.0":          {"2027.1.0-alpha.11"},
-			"2027.2.0":          {"2027.1.0"},
-		},
-		needs: map[string]string{"2027.2.0": "0.11.0"},
-	}
-	for _, tc := range []struct {
-		name, running, want string
-		wantOK              bool
-		reason              string
-		inUse               string
-	}{
-		{"a new Suite takes the release", "", "2027.1.0-alpha.10", true, lasuitev1alpha1.ReasonResolved, "2027.1.0-alpha.10"},
-		{"the release it runs", "2027.1.0-alpha.10", "2027.1.0-alpha.10", true, lasuitev1alpha1.ReasonResolved, "2027.1.0-alpha.10"},
-		{"an upgrade along the path", "2027.1.0-alpha.9", "2027.1.0-alpha.11", true, lasuitev1alpha1.ReasonResolved, "2027.1.0-alpha.11"},
-		{"a downgrade", "2027.1.0-alpha.11", "2027.1.0-alpha.10", false, lasuitev1alpha1.ReasonDowngradeRefused, "2027.1.0-alpha.11"},
-		{"a downgrade to a release that lists it", "2027.1.0", "2027.1.0-alpha.11", false, lasuitev1alpha1.ReasonDowngradeRefused, "2027.1.0"},
-		{"no path", "2027.1.0-alpha.8", "2027.1.0-alpha.11", false, lasuitev1alpha1.ReasonUpgradePathMissing, "2027.1.0-alpha.8"},
-		{"a release that needs a later operator", "2027.1.0", "2027.2.0", false, lasuitev1alpha1.ReasonOperatorTooOld, "2027.1.0"},
-		{"an unknown release: the apps report it and keep running", "2027.1.0-alpha.9", "2027.1.0-alpha.99", false,
-			lasuitev1alpha1.ReasonReleaseUnavailable, "2027.1.0-alpha.99"},
-	} {
-		s := &lasuitev1alpha1.Suite{}
-		s.Spec.Version = tc.want
-		s.Status.Version = tc.running
-		r := &SuiteReconciler{Fetch: reg.fetch}
-		r.gateVersion(context.Background(), s, &lasuitev1alpha1.SuitePlatform{})
-
-		c := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionReleaseResolved)
-		if c == nil {
-			t.Fatalf("%s: no ReleaseResolved", tc.name)
-		}
-		if ok := c.Status == metav1.ConditionTrue; ok != tc.wantOK || c.Reason != tc.reason {
-			t.Errorf("%s: ReleaseResolved = %s %s (%s), want ok %v, reason %s", tc.name, c.Status, c.Reason, c.Message, tc.wantOK, tc.reason)
-		}
-		if got := versionInUse(s); got != tc.inUse {
-			t.Errorf("%s: the apps get %s, want %s", tc.name, got, tc.inUse)
-		}
-		if !tc.wantOK && c.Message == "" {
-			t.Errorf("%s: a refusal without a message", tc.name)
-		}
-	}
-}
-
-// TestGateMessages checks what a user reads: both versions, and what to do.
-func TestGateMessages(t *testing.T) {
-	reg := fakeReleases{upgradeFrom: map[string][]string{
-		"2027.1.0-alpha.9": {"2027.1.0-alpha.8"}, "2027.1.0-alpha.11": {"2027.1.0-alpha.10"}}}
-	for _, tc := range []struct{ running, want, reason, contains string }{
-		{"2027.1.0-alpha.11", "2027.1.0-alpha.9", lasuitev1alpha1.ReasonDowngradeRefused,
-			"set spec.version to 2027.1.0-alpha.11 or to a later release"},
-		{"2027.1.0-alpha.9", "2027.1.0-alpha.11", lasuitev1alpha1.ReasonUpgradePathMissing,
-			"does not list 2027.1.0-alpha.9, which the Suite runs, in its upgradeFrom ([2027.1.0-alpha.10])"},
-	} {
-		s := &lasuitev1alpha1.Suite{}
-		s.Spec.Version, s.Status.Version = tc.want, tc.running
-		(&SuiteReconciler{Fetch: reg.fetch}).gateVersion(context.Background(), s, &lasuitev1alpha1.SuitePlatform{})
-		c := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionReleaseResolved)
-		if c.Reason != tc.reason || !strings.Contains(c.Message, tc.contains) {
-			t.Errorf("%s: %s %q does not contain %q", tc.reason, c.Reason, c.Message, tc.contains)
-		}
-	}
-}
-
-// TestGateNeedsAFetcher checks that the gate does nothing without a fetcher, and does not
-// fetch for the release that is running.
-func TestGateNeedsAFetcher(t *testing.T) {
-	s := &lasuitev1alpha1.Suite{}
-	s.Spec.Version, s.Status.Version = "2027.1.0-alpha.9", "2027.1.0-alpha.11"
-	(&SuiteReconciler{}).gateVersion(context.Background(), s, &lasuitev1alpha1.SuitePlatform{})
-	if len(s.Status.Conditions) != 0 || versionInUse(s) != "2027.1.0-alpha.9" {
-		t.Errorf("a Suite reconciler without a fetcher gates: %v", s.Status.Conditions)
-	}
-	s.Spec.Version = "2027.1.0-alpha.11"
-	fetched := false
-	(&SuiteReconciler{Fetch: func(context.Context, release.Source, string) (*release.Resolved, error) {
-		fetched = true
-		return nil, errors.New("registry down")
-	}}).gateVersion(context.Background(), s, &lasuitev1alpha1.SuitePlatform{})
-	if fetched {
-		t.Error("the release that the Suite runs is fetched again at every reconcile")
-	}
-}
-
-// TestRecordVersion checks that status.version follows spec.version only once the apps
-// are Available, and never while the gate keeps the Suite on the running release.
-func TestRecordVersion(t *testing.T) {
-	ready := func(ok bool) []metav1.Condition {
-		st := metav1.ConditionFalse
-		if ok {
-			st = metav1.ConditionTrue
-		}
-		return []metav1.Condition{{Type: lasuitev1alpha1.ConditionAppsReady, Status: st}}
-	}
-	s := &lasuitev1alpha1.Suite{}
-	s.Spec.Version = "2027.1.0-alpha.11"
-	s.Status.Version = "2027.1.0-alpha.9"
-	s.Status.Conditions = ready(false)
-	recordVersion(s)
-	if s.Status.Version != "2027.1.0-alpha.9" {
-		t.Errorf("status.version = %s before the apps are Available", s.Status.Version)
-	}
-	s.Status.Conditions = ready(true)
-	recordVersion(s)
-	if s.Status.Version != "2027.1.0-alpha.11" {
-		t.Errorf("status.version = %s once the apps are Available", s.Status.Version)
-	}
-
-	s.Spec.Version, s.Status.Version = "2027.1.0-alpha.9", "2027.1.0-alpha.11"
-	s.Status.Conditions = append(ready(true), metav1.Condition{Type: lasuitev1alpha1.ConditionReleaseResolved,
-		Status: metav1.ConditionFalse, Reason: lasuitev1alpha1.ReasonDowngradeRefused})
-	recordVersion(s)
-	if s.Status.Version != "2027.1.0-alpha.11" {
-		t.Errorf("a refused downgrade is recorded as the running version: %s", s.Status.Version)
-	}
-
-	n := &lasuitev1alpha1.Suite{}
-	n.Spec.Version = "2027.1.0-alpha.9"
-	n.Status.Conditions = ready(true)
-	recordVersion(n)
-	if n.Status.Version != "2027.1.0-alpha.9" {
-		t.Errorf("a new Suite does not record its first release: %s", n.Status.Version)
-	}
-}
-
-// TestAppsGetTheRunningVersion checks that the apps of a Suite that the gate refuses stay on
-// the release they run.
-func TestAppsGetTheRunningVersion(t *testing.T) {
-	s := &lasuitev1alpha1.Suite{}
-	s.Spec.Version, s.Status.Version = "2027.1.0-alpha.9", "2027.1.0-alpha.11"
-	s.Status.Conditions = []metav1.Condition{{Type: lasuitev1alpha1.ConditionReleaseResolved,
-		Status: metav1.ConditionFalse, Reason: lasuitev1alpha1.ReasonDowngradeRefused}}
-	app := (&SuiteReconciler{}).appSpec(s, &lasuitev1alpha1.SuitePlatform{}, "docs", &lasuitev1alpha1.SuiteApp{}, false)
-	if app.Version != "2027.1.0-alpha.11" {
-		t.Errorf("a refused Suite gives its apps %s", app.Version)
-	}
-	s.Status.Conditions = nil
-	app = (&SuiteReconciler{}).appSpec(s, &lasuitev1alpha1.SuitePlatform{}, "docs", &lasuitev1alpha1.SuiteApp{}, false)
-	if app.Version != "2027.1.0-alpha.9" {
-		t.Errorf("an allowed Suite gives its apps %s", app.Version)
-	}
-}
-
-// planFixture makes a Suite on release alpha.11 with the four apps, and the app resources
-// at the given releases (empty: no resource), each with its Available state.
-func planFixture(t *testing.T, apps map[string]struct {
+// appState is an app resource of a fixture: its release, and whether it is Available.
+type appState struct {
 	version   string
 	available bool
-}) (*SuiteReconciler, *lasuitev1alpha1.Suite) {
+}
+
+// suiteFixture makes a Suite on spec.version with the four apps enabled (the disabled ones
+// are named), recorded as running running, and the app resources in the given states, owned
+// by the Suite. The reconciler reads them through a fake client.
+func suiteFixture(t *testing.T, specVersion, running string, apps map[string]appState, disabled ...string) (*SuiteReconciler, *lasuitev1alpha1.Suite) {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	if err := lasuitev1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	s := &lasuitev1alpha1.Suite{ObjectMeta: metav1.ObjectMeta{Name: "acme", Namespace: "ns", UID: "suite-uid"}}
-	s.Spec.Version = "2027.1.0-alpha.11"
+	s.Spec.Version, s.Status.Version = specVersion, running
 	s.Spec.Apps = lasuitev1alpha1.SuiteApps{
 		Docs: &lasuitev1alpha1.SuiteApp{Enabled: true}, Drive: &lasuitev1alpha1.SuiteApp{Enabled: true},
 		FileScanner: &lasuitev1alpha1.SuiteApp{Enabled: true},
 		Messages:    &lasuitev1alpha1.SuiteMessagesApp{SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true}},
+	}
+	for _, name := range disabled {
+		switch name {
+		case "docs":
+			s.Spec.Apps.Docs = nil
+		case "drive":
+			s.Spec.Apps.Drive = nil
+		case "messages":
+			s.Spec.Apps.Messages = nil
+		case "filescanner":
+			s.Spec.Apps.FileScanner = nil
+		}
 	}
 	controller := true
 	owner := []metav1.OwnerReference{{APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "Suite", Name: "acme",
@@ -242,40 +107,264 @@ func planFixture(t *testing.T, apps map[string]struct {
 	return &SuiteReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()}, s
 }
 
+func allAt(v string) map[string]appState {
+	return map[string]appState{"filescanner": {v, true}, "drive": {v, true}, "docs": {v, true}, "messages": {v, true}}
+}
+
+const (
+	a9, a10, a11 = "2027.1.0-alpha.9", "2027.1.0-alpha.10", "2027.1.0-alpha.11"
+)
+
+var testRegistry = fakeReleases{
+	upgradeFrom: map[string][]string{
+		a9:         {"2027.1.0-alpha.8"},
+		a10:        {"2027.1.0-alpha.8", a9},
+		a11:        {a9, a10},
+		"2027.1.0": {a11},
+		"2027.2.0": {"2027.1.0"},
+		"2027.1.1": {a10, a11}, // lists X and Y, for a target that skips
+	},
+	needs: map[string]string{"2027.2.0": "0.11.0"},
+}
+
+func releaseResolved(t *testing.T, s *lasuitev1alpha1.Suite) *metav1.Condition {
+	t.Helper()
+	c := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionReleaseResolved)
+	if c == nil {
+		t.Fatal("no ReleaseResolved")
+	}
+	return c
+}
+
+func TestGateVersion(t *testing.T) {
+	defer func(v string) { version.Version = v }(version.Version)
+	version.Version = "0.10.0"
+	for _, tc := range []struct {
+		name          string
+		want, running string
+		apps          map[string]appState
+		wantOK        bool
+		reason        string
+		frozen        bool
+		contains      string
+	}{
+		{"a new Suite takes the release", a10, "", nil, true, lasuitev1alpha1.ReasonResolved, false, ""},
+		{"the release it runs", a10, a10, allAt(a10), true, lasuitev1alpha1.ReasonResolved, false, ""},
+		{"an upgrade along the path", a11, a9, allAt(a9), true, lasuitev1alpha1.ReasonResolved, false, ""},
+		{"a downgrade", a10, a11, allAt(a11), false, lasuitev1alpha1.ReasonDowngradeRefused, true,
+			"set spec.version to " + a11 + " or to a later release"},
+		{"a downgrade to a release that lists it", "2027.1.0-alpha.9", "2027.1.0", allAt("2027.1.0"), false,
+			lasuitev1alpha1.ReasonDowngradeRefused, true, ""},
+		{"no path", a11, "2027.1.0-alpha.8", allAt("2027.1.0-alpha.8"), false,
+			lasuitev1alpha1.ReasonUpgradePathMissing, true, "does not list 2027.1.0-alpha.8, the release of the Suite and Docs"},
+		{"a release that needs a later operator", "2027.2.0", "2027.1.0", allAt("2027.1.0"), false,
+			lasuitev1alpha1.ReasonOperatorTooOld, true, ""},
+		{"an unreadable release holds the apps", "2027.1.0-alpha.99", a9, allAt(a9), false,
+			lasuitev1alpha1.ReasonReleaseUnavailable, true, ""},
+		{"an unreadable release of a new Suite does not hold anything", "2027.1.0-alpha.99", "", nil, false,
+			lasuitev1alpha1.ReasonReleaseUnavailable, false, ""},
+		{"a stored version that does not compare holds the apps", a11, "2027.01.0", allAt("2027.01.0"), false,
+			lasuitev1alpha1.ReasonInvalidSpec, true, ""},
+
+		// An upgrade from a9 to a10 under way: FileScanner and Drive moved, Docs and Messages not.
+		{"the upgrade under way goes on", a10, a9,
+			map[string]appState{"filescanner": {a10, true}, "drive": {a10, false}, "docs": {a9, true}, "messages": {a9, true}},
+			true, lasuitev1alpha1.ReasonResolved, false, ""},
+		{"back to the old release in the middle", a9, a9,
+			map[string]appState{"filescanner": {a10, true}, "drive": {a10, false}, "docs": {a9, true}, "messages": {a9, true}},
+			false, lasuitev1alpha1.ReasonDowngradeRefused, true, "the release of Drive and FileScanner"},
+		{"a new target that lists both releases in use", a11, a9,
+			map[string]appState{"filescanner": {a10, true}, "drive": {a10, true}, "docs": {a9, true}, "messages": {a9, true}},
+			true, lasuitev1alpha1.ReasonResolved, false, ""},
+		{"a new target that lists only one of them", "2027.1.1", a9,
+			map[string]appState{"filescanner": {a10, true}, "drive": {a10, true}, "docs": {a9, true}, "messages": {a9, true}},
+			false, lasuitev1alpha1.ReasonUpgradePathMissing, true, "does not list " + a9},
+		{"a new target older than one in use", a10, a9,
+			map[string]appState{"filescanner": {a11, true}, "drive": {a9, true}, "docs": {a9, true}, "messages": {a9, true}},
+			false, lasuitev1alpha1.ReasonDowngradeRefused, true, "FileScanner"},
+	} {
+		r, s := suiteFixture(t, tc.want, tc.running, tc.apps)
+		r.Fetch = testRegistry.fetch
+		if err := r.gateVersion(context.Background(), s, &lasuitev1alpha1.SuitePlatform{}); err != nil {
+			t.Fatal(err)
+		}
+		c := releaseResolved(t, s)
+		if ok := c.Status == metav1.ConditionTrue; ok != tc.wantOK || c.Reason != tc.reason {
+			t.Errorf("%s: ReleaseResolved = %s %s (%s), want ok %v, reason %s", tc.name, c.Status, c.Reason, c.Message, tc.wantOK, tc.reason)
+		}
+		if got := frozen(s); got != tc.frozen {
+			t.Errorf("%s: frozen = %v, want %v", tc.name, got, tc.frozen)
+		}
+		if !strings.Contains(c.Message, tc.contains) || (!tc.wantOK && c.Message == "") {
+			t.Errorf("%s: message %q does not contain %q", tc.name, c.Message, tc.contains)
+		}
+	}
+}
+
+// TestFrozenKeepsEveryApp checks that while the gate holds a Suite, each app resource keeps
+// the release it has, and an app that does not exist gets the one the Suite runs.
+func TestFrozenKeepsEveryApp(t *testing.T) {
+	_, s := suiteFixture(t, a9, a10, nil)
+	if appVersion(s, nil) != a9 || versionInUse(s) != a9 {
+		t.Error("a Suite without a gate decision moves")
+	}
+	s.Status.Conditions = []metav1.Condition{{Type: lasuitev1alpha1.ConditionReleaseResolved,
+		Status: metav1.ConditionFalse, Reason: lasuitev1alpha1.ReasonReleaseUnavailable}}
+	r, _ := suiteFixture(t, a9, a10, map[string]appState{"filescanner": {a11, true}})
+	fs := &lasuitev1alpha1.FileScanner{}
+	if err := r.Get(context.Background(), client.ObjectKey{Namespace: "ns", Name: "filescanner"}, fs); err != nil {
+		t.Fatal(err)
+	}
+	if got := appVersion(s, fs); got != a11 {
+		t.Errorf("a frozen Suite gives an app that runs %s the release %s: it moves back", a11, got)
+	}
+	if got := appVersion(s, nil); got != a10 {
+		t.Errorf("a frozen Suite gives a new app %s, want the one it runs, %s", got, a10)
+	}
+	if versionInUse(s) != a10 {
+		t.Errorf("versionInUse = %s while frozen", versionInUse(s))
+	}
+	s.Status.Version = ""
+	if frozen(s) || appVersion(s, nil) != a9 {
+		t.Error("a Suite that has run no release is frozen")
+	}
+}
+
+// TestGateNeedsAFetcher checks that the gate does nothing without a fetcher, and does not
+// fetch while every app runs the release that the Suite asks for.
+func TestGateNeedsAFetcher(t *testing.T) {
+	r, s := suiteFixture(t, a9, a11, allAt(a11))
+	if err := r.gateVersion(context.Background(), s, &lasuitev1alpha1.SuitePlatform{}); err != nil || len(s.Status.Conditions) != 0 || frozen(s) {
+		t.Errorf("a Suite reconciler without a fetcher gates: %v", s.Status.Conditions)
+	}
+	r, s = suiteFixture(t, a11, a11, allAt(a11))
+	fetched := false
+	r.Fetch = func(context.Context, release.Source, string) (*release.Resolved, error) {
+		fetched = true
+		return nil, fmt.Errorf("registry down")
+	}
+	if err := r.gateVersion(context.Background(), s, &lasuitev1alpha1.SuitePlatform{}); err != nil {
+		t.Fatal(err)
+	}
+	if fetched || frozen(s) {
+		t.Errorf("the release that the Suite runs is fetched again at every reconcile (fetched %v, frozen %v)", fetched, frozen(s))
+	}
+}
+
+// TestRecordVersion checks when status.version follows spec.version.
+func TestRecordVersion(t *testing.T) {
+	appsReady := func(generation int64, ok bool) []metav1.Condition {
+		st := metav1.ConditionFalse
+		if ok {
+			st = metav1.ConditionTrue
+		}
+		return []metav1.Condition{{Type: lasuitev1alpha1.ConditionAppsReady, Status: st, ObservedGeneration: generation}}
+	}
+	resolved := metav1.Condition{Type: lasuitev1alpha1.ConditionReleaseResolved, Status: metav1.ConditionTrue}
+	refused := metav1.Condition{Type: lasuitev1alpha1.ConditionReleaseResolved, Status: metav1.ConditionFalse,
+		Reason: lasuitev1alpha1.ReasonDowngradeRefused}
+	for _, tc := range []struct {
+		name       string
+		running    string
+		conditions []metav1.Condition
+		out        appsOutcome
+		generation int64
+		want       string
+	}{
+		{"an upgrade, every app on it and Available", a9, append(appsReady(3, true), resolved), appsOutcome{true, true}, 3, a11},
+		{"an upgrade, an app not Available", a9, append(appsReady(3, true), resolved), appsOutcome{true, false}, 3, a9},
+		{"an upgrade, an app not applied yet", a9, append(appsReady(3, true), resolved), appsOutcome{false, true}, 3, a9},
+		{"an upgrade, AppsReady of an older generation", a9, append(appsReady(2, true), resolved), appsOutcome{true, true}, 3, a9},
+		{"an upgrade, AppsReady false", a9, append(appsReady(3, false), resolved), appsOutcome{true, true}, 3, a9},
+		{"a refused release is not recorded", a9, append(appsReady(3, true), refused), appsOutcome{true, true}, 3, a9},
+		{"a first install is recorded once every app is applied, Available or not", "", append(appsReady(3, false), resolved),
+			appsOutcome{true, false}, 3, a11},
+		{"a first install waits for every app to be applied", "", append(appsReady(3, false), resolved), appsOutcome{false, false}, 3, ""},
+		{"a first install on a release that does not resolve", "", []metav1.Condition{{Type: lasuitev1alpha1.ConditionReleaseResolved,
+			Status: metav1.ConditionFalse, Reason: lasuitev1alpha1.ReasonReleaseUnavailable}}, appsOutcome{true, true}, 3, ""},
+		{"nothing to do on the release it runs", a11, append(appsReady(3, true), resolved), appsOutcome{true, true}, 3, a11},
+	} {
+		s := &lasuitev1alpha1.Suite{}
+		s.Spec.Version, s.Status.Version, s.Generation = a11, tc.running, tc.generation
+		s.Status.Conditions = tc.conditions
+		recordVersion(s, tc.out)
+		if s.Status.Version != tc.want {
+			t.Errorf("%s: status.version = %q, want %q", tc.name, s.Status.Version, tc.want)
+		}
+	}
+}
+
+// fakeRecorder counts the events of a test.
+type fakeRecorder struct{ events []string }
+
+func (f *fakeRecorder) Eventf(_ runtime.Object, _ runtime.Object, _, reason, _, note string, args ...any) {
+	f.events = append(f.events, reason+": "+fmt.Sprintf(note, args...))
+}
+
+// TestAnnounceGate checks that a refusal is said once, again when its message changes, and
+// not for a decision that is not a refusal.
+func TestAnnounceGate(t *testing.T) {
+	rec := &fakeRecorder{}
+	r := &SuiteReconciler{Recorder: rec}
+	s := &lasuitev1alpha1.Suite{}
+	set := func(ok bool, reason, message string) {
+		before := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionReleaseResolved).DeepCopy()
+		r.setRelease(s, ok, reason, message)
+		r.announceGate(s, before)
+	}
+	set(true, lasuitev1alpha1.ReasonResolved, "suite release X")
+	set(false, lasuitev1alpha1.ReasonDowngradeRefused, "older than Y")
+	set(false, lasuitev1alpha1.ReasonDowngradeRefused, "older than Y")
+	set(false, lasuitev1alpha1.ReasonDowngradeRefused, "older than Y")
+	if len(rec.events) != 1 {
+		t.Fatalf("events = %v, want one for the same refusal at every reconcile", rec.events)
+	}
+	set(false, lasuitev1alpha1.ReasonDowngradeRefused, "older than Z")
+	set(false, lasuitev1alpha1.ReasonReleaseUnavailable, "registry down")
+	set(true, lasuitev1alpha1.ReasonResolved, "suite release X")
+	set(false, lasuitev1alpha1.ReasonDowngradeRefused, "older than Z")
+	if len(rec.events) != 3 {
+		t.Errorf("events = %v, want a new message and a new refusal said, an unreadable release not", rec.events)
+	}
+}
+
 // TestPlanUpgrade checks the order of the apps: FileScanner, Drive, Docs, Messages, one at a
 // time, the next only when the previous one is Available on the new release.
 func TestPlanUpgrade(t *testing.T) {
-	const old, now = "2027.1.0-alpha.9", "2027.1.0-alpha.11"
-	type app = struct {
-		version   string
-		available bool
-	}
+	const old, now = a9, a11
 	for _, tc := range []struct {
-		name    string
-		apps    map[string]app
-		pending bool
-		mover   string
-		message string
+		name     string
+		apps     map[string]appState
+		disabled []string
+		pending  bool
+		mover    string
+		message  string
 	}{
-		{"all on the release", map[string]app{"filescanner": {now, true}, "drive": {now, true}, "docs": {now, true}, "messages": {now, true}},
-			false, "", ""},
-		{"nothing made yet", nil, false, "", ""},
-		{"the file scanner first", map[string]app{"filescanner": {old, true}, "drive": {old, true}, "docs": {old, true}, "messages": {old, true}},
-			true, "filescanner", "upgrading to 2027.1.0-alpha.11: filescanner (1 of 4)"},
-		{"Drive waits for the scanner to be Available", map[string]app{"filescanner": {now, false}, "drive": {old, true}, "docs": {old, true}, "messages": {old, true}},
-			true, "", "upgrading to 2027.1.0-alpha.11: filescanner (1 of 4)"},
-		{"Drive next", map[string]app{"filescanner": {now, true}, "drive": {old, true}, "docs": {old, true}, "messages": {old, true}},
-			true, "drive", "upgrading to 2027.1.0-alpha.11: drive (2 of 4)"},
-		{"Docs waits for Drive", map[string]app{"filescanner": {now, true}, "drive": {now, false}, "docs": {old, true}, "messages": {old, true}},
-			true, "", "upgrading to 2027.1.0-alpha.11: drive (2 of 4)"},
-		{"Messages last", map[string]app{"filescanner": {now, true}, "drive": {now, true}, "docs": {now, true}, "messages": {old, true}},
-			true, "messages", "upgrading to 2027.1.0-alpha.11: messages (4 of 4)"},
-		{"an app that does not exist yet does not wait", map[string]app{"filescanner": {now, true}, "drive": {old, true}},
-			true, "drive", "upgrading to 2027.1.0-alpha.11: drive (2 of 4)"},
-		{"an app already on the release is not moved again", map[string]app{"filescanner": {old, true}, "drive": {now, true}},
-			true, "filescanner", "upgrading to 2027.1.0-alpha.11: filescanner (1 of 4)"},
+		{"all on the release", allAt(now), nil, false, "", ""},
+		{"nothing made yet", nil, nil, false, "", ""},
+		{"the file scanner first", allAt(old), nil, true, "filescanner", "upgrading to " + now + ": FileScanner (1 of 4)"},
+		{"Drive waits for the scanner to be Available", map[string]appState{"filescanner": {now, false}, "drive": {old, true}, "docs": {old, true}, "messages": {old, true}},
+			nil, true, "", "upgrading to " + now + ": FileScanner (1 of 4)"},
+		{"Drive next", map[string]appState{"filescanner": {now, true}, "drive": {old, true}, "docs": {old, true}, "messages": {old, true}},
+			nil, true, "drive", "upgrading to " + now + ": Drive (2 of 4)"},
+		{"Docs waits for Drive", map[string]appState{"filescanner": {now, true}, "drive": {now, false}, "docs": {old, true}, "messages": {old, true}},
+			nil, true, "", "upgrading to " + now + ": Drive (2 of 4)"},
+		{"Messages last", map[string]appState{"filescanner": {now, true}, "drive": {now, true}, "docs": {now, true}, "messages": {old, true}},
+			nil, true, "messages", "upgrading to " + now + ": Messages (4 of 4)"},
+		{"an app that does not exist yet does not wait", map[string]appState{"filescanner": {now, true}, "drive": {old, true}},
+			nil, true, "drive", "upgrading to " + now + ": Drive (2 of 4)"},
+		{"an app already on the release is not moved again", map[string]appState{"filescanner": {old, true}, "drive": {now, true}},
+			nil, true, "filescanner", "upgrading to " + now + ": FileScanner (1 of 4)"},
+		{"an app disabled in the middle is left out", map[string]appState{"filescanner": {now, true}, "drive": {now, true}, "docs": {old, true}},
+			[]string{"messages"}, true, "docs", "upgrading to " + now + ": Docs (3 of 3)"},
+		{"the disabled app that was next does not hold the others", map[string]appState{"filescanner": {now, true}, "drive": {old, true}, "docs": {old, true}},
+			[]string{"drive"}, true, "docs", "upgrading to " + now + ": Docs (2 of 3)"},
+		// A new target while the upgrade to another one is under way: the apps that moved to a10
+		// and are Available move on to a11 in order, and the ones still on a9 follow.
+		{"a new allowed target in the middle", map[string]appState{"filescanner": {a10, true}, "drive": {a10, true}, "docs": {a9, true}, "messages": {a9, true}},
+			nil, true, "filescanner", "upgrading to " + now + ": FileScanner (1 of 4)"},
 	} {
-		r, s := planFixture(t, tc.apps)
+		r, s := suiteFixture(t, now, old, tc.apps, tc.disabled...)
 		got, err := r.planUpgrade(context.Background(), s)
 		if err != nil {
 			t.Fatal(err)
@@ -285,12 +374,14 @@ func TestPlanUpgrade(t *testing.T) {
 		}
 	}
 
-	// A Suite that the gate refuses has its apps on the release in use: nothing moves.
-	r, s := planFixture(t, map[string]app{"filescanner": {old, true}, "drive": {old, true}})
-	s.Status.Version = old
-	s.Status.Conditions = []metav1.Condition{{Type: lasuitev1alpha1.ConditionReleaseResolved,
-		Status: metav1.ConditionFalse, Reason: lasuitev1alpha1.ReasonDowngradeRefused}}
-	if got, _ := r.planUpgrade(context.Background(), s); got.pending {
-		t.Errorf("an upgrade is planned while the gate refuses: %+v", got)
+	// While the gate holds the Suite, whatever the reason, nothing moves: no plan.
+	for _, reason := range []string{lasuitev1alpha1.ReasonDowngradeRefused, lasuitev1alpha1.ReasonReleaseUnavailable,
+		lasuitev1alpha1.ReasonInvalidSpec} {
+		r, s := suiteFixture(t, a9, a11, map[string]appState{"filescanner": {a11, true}, "drive": {a9, true}})
+		s.Status.Conditions = []metav1.Condition{{Type: lasuitev1alpha1.ConditionReleaseResolved,
+			Status: metav1.ConditionFalse, Reason: reason}}
+		if got, _ := r.planUpgrade(context.Background(), s); got.pending || got.mover != "" {
+			t.Errorf("%s: an upgrade is planned while the gate holds the Suite: %+v", reason, got)
+		}
 	}
 }

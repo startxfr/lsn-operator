@@ -16,8 +16,9 @@ Set `spec.version` of the `Suite` to the next suite release:
 kubectl -n <namespace> patch suite <name> --type merge -p '{"spec":{"version":"2027.1.0-alpha.11"}}'
 ```
 
-The `Suite` records the release it runs in `status.version`, once its apps are `Available` on it.
-Before it moves, it reads the release you ask for and decides:
+The `Suite` records the release it runs in `status.version`: at once for a new `Suite`, and for an
+upgrade once every app runs the new release and is `Available`. Before it moves, it reads the release
+you ask for and decides:
 
 | `ReleaseResolved` | Meaning | What to do |
 |---|---|---|
@@ -27,8 +28,10 @@ Before it moves, it reads the release you ask for and decides:
 | `False`, `OperatorTooOld` | the release needs a later operator (its `minOperatorVersion`) | upgrade the operator first |
 | `False`, `ReleaseUnavailable` | the release cannot be read (a typo, or the registry) | check `spec.version` and the release repository |
 
-When the gate refuses, **nothing rolls**: the apps keep the release the `Suite` runs, and
-`ReleaseResolved` and a Warning event say why. Look at it with:
+When the gate refuses, **nothing rolls**: every app keeps the release it has now, forward or back
+(an upgrade half done stays half done), and `ReleaseResolved` and a Warning event say why. The
+gate also looks at the release of each app, so asking to go back in the middle of an upgrade is a
+downgrade and is refused, and a new release asked in the middle must list every release in use. Look at it with:
 
 ```sh
 kubectl -n <namespace> get suite <name> -o jsonpath='{.status.version}{"\n"}{range .status.conditions[?(@.type=="ReleaseResolved")]}{.status} {.reason}: {.message}{"\n"}{end}'
@@ -44,10 +47,10 @@ Messages. An app moves only when the previous one is `Available` on the new rele
 goes on, the `Suite` is `Progressing`, and `AppsReady` says where it is:
 
 ```
-upgrading to 2027.1.0-alpha.11: drive (2 of 4); not Available yet: drive, docs, messages
+upgrading to 2027.1.0-alpha.11: Drive (2 of 4); not Available yet: drive, docs, messages
 ```
 
-An app that does not become `Available` stops the sequence: the apps after it stay on the old
+An app that waits for its turn gets no other change of its spec either. An app that does not become `Available` stops the sequence: the apps after it stay on the old
 release. Look at its own conditions (`kubectl get drive drive -o yaml`) and its pods. Setting
 `spec.version` back to the release the `Suite` runs moves the apps back.
 

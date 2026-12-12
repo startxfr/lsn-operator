@@ -66,8 +66,16 @@ func splitVersion(v string) (parsedVersion, error) {
 		return parsedVersion{}, fmt.Errorf("release version %q is not a calendar version such as 2027.1.0", v)
 	}
 	core, pre, hasPre := strings.Cut(v, "-")
+	// 2027.01.0 would equal 2027.1.0 here and differ in an upgradeFrom list, which is matched
+	// by the exact string, and RC.1 would sort before alpha.1: both are refused.
+	if strings.ToLower(pre) != pre {
+		return parsedVersion{}, fmt.Errorf("release version %q: a prerelease is in lowercase", v)
+	}
 	var p parsedVersion
 	for i, field := range strings.Split(core, ".") {
+		if len(field) > 1 && field[0] == '0' {
+			return parsedVersion{}, fmt.Errorf("release version %q: %q has a leading zero", v, field)
+		}
 		n, err := strconv.Atoi(field)
 		if err != nil {
 			return parsedVersion{}, fmt.Errorf("release version %q: %w", v, err)

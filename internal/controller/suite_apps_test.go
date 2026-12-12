@@ -22,6 +22,7 @@ import (
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	conn "github.com/startxfr/lsn-operator/internal/apps/connection"
 	"github.com/startxfr/lsn-operator/internal/apps/filescanner"
+	"github.com/startxfr/lsn-operator/internal/version"
 )
 
 // The composition of ADR-0017: the Suite creates its app resources with the fields it
@@ -57,7 +58,7 @@ var _ = Describe("Suite composition", func() {
 		}
 
 		By("waiting for the infrastructure and the identity before creating anything")
-		_, err := r.reconcileApps(ctx, s, sp)
+		_, _, err := r.reconcileApps(ctx, s, sp)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(appsReady().Reason).To(Equal(lasuitev1alpha1.ReasonAppsNotReady))
 		Expect(appsReady().Message).To(ContainSubstring("waiting for the infrastructure and the identity"))
@@ -66,7 +67,7 @@ var _ = Describe("Suite composition", func() {
 
 		By("creating the app resources with the fields the Suite owns")
 		ready()
-		_, err = r.reconcileApps(ctx, s, sp)
+		_, _, err = r.reconcileApps(ctx, s, sp)
 		Expect(err).NotTo(HaveOccurred())
 		d := docs()
 		Expect(metav1.IsControlledBy(d, s)).To(BeTrue())
@@ -101,7 +102,7 @@ var _ = Describe("Suite composition", func() {
 		d.Spec.Values = &apiextensionsv1.JSON{Raw: []byte(`{"backend":{"replicas":1}}`)}
 		d.Spec.Hostname = "changed.example.com"
 		Expect(k8sClient.Patch(ctx, d, patch, client.FieldOwner("someone"))).To(Succeed())
-		_, err = r.reconcileApps(ctx, s, sp)
+		_, _, err = r.reconcileApps(ctx, s, sp)
 		Expect(err).NotTo(HaveOccurred())
 		d = docs()
 		Expect(d.Spec.Hostname).To(Equal("write.example.com"))
@@ -139,7 +140,7 @@ var _ = Describe("Suite composition", func() {
 
 		By("switching Docs and Drive to the file scanner once it is Available")
 		markAppsAvailable(ctx)
-		_, err = r.reconcileApps(ctx, s, sp)
+		_, _, err = r.reconcileApps(ctx, s, sp)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(appsReady().Status).To(Equal(metav1.ConditionFalse), "Docs and Drive roll")
 		Expect(docs().Spec.Connections.Apps).To(Equal(&corev1.LocalObjectReference{Name: "cmp-docs-apps"}))
@@ -156,13 +157,13 @@ var _ = Describe("Suite composition", func() {
 		meta.SetStatusCondition(&scanner.Status.Conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionAvailable,
 			Status: metav1.ConditionFalse, Reason: lasuitev1alpha1.ReasonReconciled})
 		Expect(k8sClient.Status().Update(ctx, scanner)).To(Succeed())
-		_, err = r.reconcileApps(ctx, s, sp)
+		_, _, err = r.reconcileApps(ctx, s, sp)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(docs().Spec.Connections.Apps).NotTo(BeNil())
 
 		By("becoming ready when every app is Available")
 		markAppsAvailable(ctx)
-		_, err = r.reconcileApps(ctx, s, sp)
+		_, _, err = r.reconcileApps(ctx, s, sp)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(appsReady().Status).To(Equal(metav1.ConditionTrue))
 		Expect(s.Status.Apps).To(ContainElement(lasuitev1alpha1.SuiteAppStatus{Name: "docs",
@@ -170,7 +171,7 @@ var _ = Describe("Suite composition", func() {
 
 		By("deleting the resource of a disabled app")
 		s.Spec.Apps.Drive.Enabled = false
-		_, err = r.reconcileApps(ctx, s, sp)
+		_, _, err = r.reconcileApps(ctx, s, sp)
 		Expect(err).NotTo(HaveOccurred())
 		err = k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "drive"}, &lasuitev1alpha1.Drive{})
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
@@ -185,7 +186,7 @@ var _ = Describe("Suite composition", func() {
 
 		By("sending Docs back to Dummy when the scanner is disabled, and keeping the keys")
 		s.Spec.Apps.FileScanner.Enabled = false
-		_, err = r.reconcileApps(ctx, s, sp)
+		_, _, err = r.reconcileApps(ctx, s, sp)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(docs().Spec.Connections.Apps).To(BeNil())
 		err = k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "filescanner"}, &lasuitev1alpha1.FileScanner{})
@@ -211,7 +212,7 @@ var _ = Describe("Suite composition", func() {
 				Reason: lasuitev1alpha1.ReasonReconciled})
 		}
 		r := &SuiteReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
-		_, err := r.reconcileApps(ctx, s, newSuitePlatform("prod"))
+		_, _, err := r.reconcileApps(ctx, s, newSuitePlatform("prod"))
 		Expect(err).NotTo(HaveOccurred())
 		c := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionAppsReady)
 		Expect(c.Reason).To(Equal(lasuitev1alpha1.ReasonAppConflict))
@@ -224,3 +225,133 @@ var _ = Describe("Suite composition", func() {
 		Expect(string(data)).NotTo(ContainSubstring("suiteValues"))
 	})
 })
+
+// The upgrade of ADR-0021 through the real chain: the gate, the apps one at a time, and the
+// record of the release that the Suite runs, on a real API server.
+var _ = Describe("Suite upgrade", func() {
+	ctx := context.Background()
+
+	It("moves the apps in order, never back, and records the release only when they all run it", func() {
+		defer func(v string) { version.Version = v }(version.Version)
+		version.Version = "0.10.0"
+		s := newSuite("upg")
+		s.Spec.Apps.Messages = nil
+		s.Spec.Version = a9
+		Expect(k8sClient.Create(ctx, s)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, s))).To(Succeed()) })
+		sp := newSuitePlatform("prod")
+		rec := &fakeRecorder{}
+		r := &SuiteReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Fetch: testRegistry.fetch, Recorder: rec}
+
+		// The Suite runs a9: its three apps exist on it, Available.
+		for _, t := range []string{lasuitev1alpha1.ConditionInfrastructureReady, lasuitev1alpha1.ConditionIdentityReady} {
+			meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{Type: t, Status: metav1.ConditionTrue,
+				Reason: lasuitev1alpha1.ReasonReconciled})
+		}
+		s.Status.Version = a9
+		step := func() {
+			GinkgoHelper()
+			before := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionReleaseResolved).DeepCopy()
+			Expect(r.gateVersion(ctx, s, sp)).To(Succeed())
+			_, err := r.appsStep(ctx, s, sp)
+			Expect(err).NotTo(HaveOccurred())
+			r.announceGate(s, before)
+		}
+		step()
+		markAppsAvailable(ctx)
+		step()
+		Expect(s.Status.Version).To(Equal(a9))
+		versions := func() map[string]string {
+			GinkgoHelper()
+			return map[string]string{
+				"filescanner": func() string {
+					f := &lasuitev1alpha1.FileScanner{}
+					_ = k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "filescanner"}, f)
+					return f.Spec.Version
+				}(),
+				"drive": func() string {
+					d := &lasuitev1alpha1.Drive{}
+					_ = k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "drive"}, d)
+					return d.Spec.Version
+				}(),
+				"docs": func() string {
+					d := &lasuitev1alpha1.Docs{}
+					_ = k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "docs"}, d)
+					return d.Spec.Version
+				}(),
+			}
+		}
+		Expect(versions()).To(Equal(map[string]string{"filescanner": a9, "drive": a9, "docs": a9}))
+
+		By("moving the file scanner first, and nothing else while it is not Available")
+		s.Spec.Version = a10
+		step()
+		Expect(versions()).To(Equal(map[string]string{"filescanner": a10, "drive": a9, "docs": a9}))
+		Expect(meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionAppsReady).Message).
+			To(HavePrefix("upgrading to " + a10 + ": FileScanner (1 of 3)"))
+		step()
+		Expect(versions()["drive"]).To(Equal(a9))
+		Expect(s.Status.Version).To(Equal(a9), "an upgrade half done is not the release the Suite runs")
+
+		By("moving Drive when the file scanner is Available")
+		markAppsAvailable(ctx)
+		step()
+		Expect(versions()).To(Equal(map[string]string{"filescanner": a10, "drive": a10, "docs": a9}))
+		Expect(s.Status.Version).To(Equal(a9))
+
+		By("keeping the apps where they are when the Suite is asked to go back in the middle")
+		s.Spec.Version = a9
+		markAppsAvailable(ctx)
+		step()
+		step()
+		Expect(versions()).To(Equal(map[string]string{"filescanner": a10, "drive": a10, "docs": a9}), "no app goes back")
+		Expect(releaseResolved2(s).Reason).To(Equal(lasuitev1alpha1.ReasonDowngradeRefused))
+		Expect(s.Status.Version).To(Equal(a9))
+		Expect(rec.events).To(HaveLen(1), "the refusal is said once, not at every reconcile")
+
+		By("finishing the upgrade, and recording the release only then")
+		s.Spec.Version = a10
+		step()
+		Expect(versions()).To(Equal(map[string]string{"filescanner": a10, "drive": a10, "docs": a10}),
+			"Docs moves: the apps before it are Available on a10")
+		Expect(s.Status.Version).To(Equal(a9), "Docs is not Available on a10 yet")
+		step()
+		Expect(s.Status.Version).To(Equal(a9))
+		markAppsAvailable(ctx)
+		step()
+		Expect(s.Status.Version).To(Equal(a10))
+		step()
+		Expect(versions()).To(Equal(map[string]string{"filescanner": a10, "drive": a10, "docs": a10}))
+	})
+
+	It("records the release of a first install once every app is applied, Available or not", func() {
+		defer func(v string) { version.Version = v }(version.Version)
+		version.Version = "0.10.0"
+		s := newSuite("upg-first")
+		s.Spec.Apps.Messages = nil
+		s.Spec.Version = a10
+		Expect(k8sClient.Create(ctx, s)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, s))).To(Succeed()) })
+		r := &SuiteReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Fetch: testRegistry.fetch}
+		sp := newSuitePlatform("prod")
+		step := func() {
+			GinkgoHelper()
+			Expect(r.gateVersion(ctx, s, sp)).To(Succeed())
+			_, err := r.appsStep(ctx, s, sp)
+			Expect(err).NotTo(HaveOccurred())
+		}
+		step()
+		Expect(s.Status.Version).To(BeEmpty(), "the infrastructure is not ready: no app was made")
+		for _, t := range []string{lasuitev1alpha1.ConditionInfrastructureReady, lasuitev1alpha1.ConditionIdentityReady} {
+			meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{Type: t, Status: metav1.ConditionTrue,
+				Reason: lasuitev1alpha1.ReasonReconciled})
+		}
+		step()
+		Expect(s.Status.Version).To(Equal(a10), "every app was applied on a10: that is what the Suite runs, Available or not")
+		Expect(meta.IsStatusConditionTrue(s.Status.Conditions, lasuitev1alpha1.ConditionAppsReady)).To(BeFalse())
+	})
+})
+
+func releaseResolved2(s *lasuitev1alpha1.Suite) *metav1.Condition {
+	return meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionReleaseResolved)
+}

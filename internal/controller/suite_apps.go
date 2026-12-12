@@ -94,69 +94,81 @@ func enabledApp(a *lasuitev1alpha1.SuiteApp) *lasuitev1alpha1.SuiteApp {
 // once the infrastructure and the identity of the Suite are ready, so that its connection
 // Secrets exist; an existing one is kept in step whatever their state.
 func (r *SuiteReconciler) reconcileApps(ctx context.Context, s *lasuitev1alpha1.Suite,
-	sp *lasuitev1alpha1.SuitePlatform) (time.Duration, error) {
+	sp *lasuitev1alpha1.SuitePlatform) (time.Duration, appsOutcome, error) {
 	ready := meta.IsStatusConditionTrue(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady) &&
 		meta.IsStatusConditionTrue(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady)
 	if err := r.writeAppsSecrets(ctx, s); err != nil {
-		return 0, fmt.Errorf("write the apps Secret: %w", err)
+		return 0, appsOutcome{}, fmt.Errorf("write the apps Secret: %w", err)
 	}
 	scanning, err := r.writeFileScannerSecrets(ctx, s)
 	if err != nil {
-		return 0, fmt.Errorf("write the Secrets of the file scanner: %w", err)
+		return 0, appsOutcome{}, fmt.Errorf("write the Secrets of the file scanner: %w", err)
 	}
 	turn, err := r.planUpgrade(ctx, s)
 	if err != nil {
-		return 0, err
+		return 0, appsOutcome{}, err
 	}
 	var statuses []lasuitev1alpha1.SuiteAppStatus
 	var conflicts, waiting []string
+	// applied: every enabled app got spec.version in this pass; available: every one is Available.
+	out := appsOutcome{applied: true, available: true}
 	for _, app := range suiteApps {
 		settings := app.settings(s.Spec.Apps)
 		current := app.kind.newObject()
 		err := r.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: app.name}, current)
 		switch {
 		case err != nil && !apierrors.IsNotFound(err):
-			return 0, err
+			return 0, appsOutcome{}, err
 		case err == nil && !metav1.IsControlledBy(current, s):
 			if settings != nil {
 				conflicts = append(conflicts, fmt.Sprintf("%s %s", app.kind.kind(), app.name))
+				out.applied, out.available = false, false
 			}
 			continue
 		case settings == nil:
 			if err == nil {
 				// A disabled app: its resource goes, and with it the objects of its chart.
 				if err := r.Delete(ctx, current); client.IgnoreNotFound(err) != nil {
-					return 0, err
+					return 0, appsOutcome{}, err
 				}
 			}
 			continue
 		case err != nil && !ready:
 			waiting = append(waiting, app.name+" (waiting for the infrastructure and the identity of the Suite)")
+			out.applied, out.available = false, false
 			continue
 		}
 
-		if turn.pending && err == nil && current.GetAppSpec().Version != versionInUse(s) && app.name != turn.mover {
+		if turn.pending && err == nil && current.GetAppSpec().Version != s.Spec.Version && app.name != turn.mover {
 			// Not its turn: the apps move to the new release one at a time, in order.
 			st := current.GetAppStatus()
 			statuses = append(statuses, lasuitev1alpha1.SuiteAppStatus{Name: app.name, URL: st.URL,
 				ChartVersion: st.ChartVersion, Ready: false})
 			waiting = append(waiting, app.name)
+			out.applied, out.available = false, false
 			continue
 		}
 
+		var existing appObject
+		if err == nil {
+			existing = current
+		}
+		version := appVersion(s, existing)
+		out.applied = out.applied && version == s.Spec.Version
 		desired := app.kind.newObject()
 		desired.SetName(app.name)
 		desired.SetNamespace(s.Namespace)
-		app.build(desired, s, r.appSpec(s, sp, app.name, settings, scanning[app.name]))
+		app.build(desired, s, r.appSpec(s, sp, app.name, settings, scanning[app.name], version))
 		if m, ok := desired.(*lasuitev1alpha1.Messages); ok {
 			inboundLoadBalancer(m, sp)
 		}
 		if err := r.applyApp(ctx, s, desired); err != nil {
-			return 0, fmt.Errorf("apply %s %s: %w", app.kind.kind(), app.name, err)
+			return 0, appsOutcome{}, fmt.Errorf("apply %s %s: %w", app.kind.kind(), app.name, err)
 		}
 		// Read it back: an apply that changed the spec makes the status of the app stale.
 		if err := r.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: app.name}, current); err != nil {
-			return 0, client.IgnoreNotFound(err)
+			// Not found just after the apply: look again, never go on as if it were there.
+			return 0, appsOutcome{}, fmt.Errorf("read %s %s after the apply: %w", app.kind.kind(), app.name, err)
 		}
 
 		st := current.GetAppStatus()
@@ -166,10 +178,22 @@ func (r *SuiteReconciler) reconcileApps(ctx context.Context, s *lasuitev1alpha1.
 			ChartVersion: st.ChartVersion, Ready: available})
 		if !available {
 			waiting = append(waiting, app.name)
+			out.available = false
 		}
 	}
 	s.Status.Apps = statuses
 
+	cond := appsReadyCondition(s, conflicts, waiting, len(statuses), turn)
+	meta.SetStatusCondition(&s.Status.Conditions, cond)
+	if cond.Status != metav1.ConditionTrue {
+		return appsRecheck, out, nil
+	}
+	return 0, out, nil
+}
+
+// appsReadyCondition says whether the app resources of a Suite are all there and Available,
+// and where an upgrade is.
+func appsReadyCondition(s *lasuitev1alpha1.Suite, conflicts, waiting []string, count int, turn upgradeTurn) metav1.Condition {
 	cond := metav1.Condition{Type: lasuitev1alpha1.ConditionAppsReady, ObservedGeneration: s.Generation}
 	switch {
 	case len(conflicts) > 0:
@@ -184,20 +208,29 @@ func (r *SuiteReconciler) reconcileApps(ctx context.Context, s *lasuitev1alpha1.
 		}
 	default:
 		cond.Status, cond.Reason = metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled
-		cond.Message = fmt.Sprintf("%d app(s) Available", len(statuses))
+		cond.Message = fmt.Sprintf("%d app(s) Available", count)
 	}
-	meta.SetStatusCondition(&s.Status.Conditions, cond)
-	if cond.Status != metav1.ConditionTrue {
-		return appsRecheck, nil
+	return cond
+}
+
+// appsStep reconciles the app resources of a Suite, reports them in its conditions, and
+// records the release that the Suite runs once they run it (recordVersion).
+func (r *SuiteReconciler) appsStep(ctx context.Context, s *lasuitev1alpha1.Suite,
+	sp *lasuitev1alpha1.SuitePlatform) (time.Duration, error) {
+	retry, out, err := r.reconcileApps(ctx, s, sp)
+	followApps(s)
+	if err == nil {
+		recordVersion(s, out)
 	}
-	return 0, nil
+	return retry, err
 }
 
 // appSpec is the part of an app resource that the Suite owns (ADR-0017).
 //
-// scanning tells that the apps Secret of Docs or Drive points to the file scanner.
+// scanning tells that the apps Secret of Docs or Drive points to the file scanner, and version
+// is the suite release that the app resource gets (see appVersion).
 func (r *SuiteReconciler) appSpec(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform, app string,
-	settings *lasuitev1alpha1.SuiteApp, scanning bool) lasuitev1alpha1.AppSpec {
+	settings *lasuitev1alpha1.SuiteApp, scanning bool, version string) lasuitev1alpha1.AppSpec {
 	openshift := sp.Status.DetectedPlatform == lasuitev1alpha1.PlatformOpenShift
 	spec := lasuitev1alpha1.AppSpec{
 		AppSettings: lasuitev1alpha1.AppSettings{
@@ -206,7 +239,7 @@ func (r *SuiteReconciler) appSpec(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.
 			Placement:  appPlacement(sp, s, settings.Placement),
 			Components: settings.Components,
 		},
-		Version:     versionInUse(s),
+		Version:     version,
 		Connections: appConnections(s, app, scanning),
 		OpenShift:   &openshift,
 		SuiteValues: settings.Values,

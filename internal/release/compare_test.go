@@ -45,7 +45,8 @@ func TestCompare(t *testing.T) {
 			}
 		}
 	}
-	for _, bad := range []string{"", "latest", "2027.1", "v2027.1.0", "../2027.1.0"} {
+	for _, bad := range []string{"", "latest", "2027.1", "v2027.1.0", "../2027.1.0", "2027.01.0", "2027.1.00",
+		"2027.1.0-RC.1", "2027.1.0-Alpha.1"} {
 		if _, err := Compare(bad, "2027.1.0"); err == nil {
 			t.Errorf("Compare(%q) accepts a version that is not a calendar version", bad)
 		}
