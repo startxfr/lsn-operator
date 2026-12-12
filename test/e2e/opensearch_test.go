@@ -105,6 +105,14 @@ var _ = Describe("OpenSearch shared by two Suites on kind", Ordered, func() {
 			Expect(err).NotTo(HaveOccurred())
 		}
 
+		By("letting the operator read the releases of the local registry, which has no TLS")
+		_, err = kubectl("-n", operatorNamespace, "patch", "deployment/lsn-operator-controller-manager", "--type=json",
+			"-p", `[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--allow-plain-http-registries"}]`)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = kubectl("-n", operatorNamespace, "rollout", "status", "deployment/lsn-operator-controller-manager",
+			"--timeout=3m")
+		Expect(err).NotTo(HaveOccurred())
+
 		By("installing the OpenSearch operator")
 		dir, err := os.MkdirTemp("", "lsn-e2e-opensearch-")
 		Expect(err).NotTo(HaveOccurred())

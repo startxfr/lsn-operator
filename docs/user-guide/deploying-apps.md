@@ -80,7 +80,7 @@ spec:
 | `hostname` | The public host name. Required on its own resource; a `Suite` sets `<app>.<domain>` unless `Suite.spec.apps.<app>.hostname` gives one. |
 | `connections` | The Secrets of the app. `database`, `cache`, `objectStorage` and `oidc` are needed for Docs; a missing one gives `ConnectionMissing`. `collaborationDatabase` and `durableCache` are optional, with the defaults of [connection Secrets](connections.md#keys). |
 | `openshift` | `true` renders Routes, `false` Ingresses. Left out, it follows the platform that the operator detects. |
-| `release` | Where suite releases come from, `repository` (default `oci://quay.io/startx_lsn/releases/suite`) and `plainHTTP` for a registry without TLS. For a mirror, or the kind registry. |
+| `release` | Where suite releases come from, `repository` (default `oci://quay.io/startx_lsn/releases/suite`) and `plainHTTP` for a registry without TLS. For a mirror, or the kind registry. `plainHTTP` is refused unless the operator runs with `--allow-plain-http-registries`. An app that a `Suite` owns ignores this field (`Supported` says so): the `Suite` writes the release source of its `SuitePlatform`, so a user of the namespace cannot make the operator apply the charts of another registry. |
 | `values` | Helm values merged over the defaults of the release. See [Tuning](#tuning). |
 | `placement`, `components` | Where the pods run. See [Tuning](#tuning). |
 | `chart` | Replaces the chart of the release. Not applied yet: the resource reports `Supported=False`, reason `ChartOverride`, and uses the chart of the release. |

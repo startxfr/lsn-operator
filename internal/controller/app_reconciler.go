@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -199,12 +200,10 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 	}
 
 	// Suite release and chart.
-	src := release.Source{Repository: lasuitev1alpha1.DefaultReleaseRepository}
-	if rel := spec.Release; rel != nil {
-		if rel.Repository != "" {
-			src.Repository = rel.Repository
-		}
-		src.PlainHTTP = rel.PlainHTTP
+	src, ignored, err := r.releaseSource(ctx, a)
+	if err != nil {
+		setCond(lasuitev1alpha1.ConditionReleaseResolved, false, lasuitev1alpha1.ReasonReleaseUnavailable, err.Error())
+		return step{stateDegraded, lasuitev1alpha1.ReasonReleaseUnavailable, err.Error(), retryDelay}
 	}
 	resolved, err := r.release(ctx, src, spec.Version)
 	if err != nil {
@@ -262,7 +261,11 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 	}
 
 	// Supported: what the operator cannot vouch for.
-	reason, unsupported := unsupportedSpec(spec, res, vals.notApplied)
+	notApplied := vals.notApplied
+	if ignored {
+		notApplied = append(slices.Clone(notApplied), "spec.release (the Suite sets the release source of its apps)")
+	}
+	reason, unsupported := unsupportedSpec(spec, res, notApplied)
 	if len(res.Refused) > 0 {
 		refused := make([]string, 0, len(res.Refused))
 		for _, rf := range res.Refused {
@@ -319,6 +322,37 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 		}
 	}
 	return step{stateAvailable, lasuitev1alpha1.ReasonReconciled, "", resyncDelay}
+}
+
+// releaseSource tells where the suite release of an app comes from. An app that a Suite
+// owns gets the source of the SuitePlatform of that Suite and nothing else: a user of the
+// namespace who writes spec.release on it, to have the operator apply the charts of another
+// registry, is ignored (ignored is true when the field is set and differs). A standalone app, whose
+// creator owns it, reads spec.release.
+func (r *appReconciler) releaseSource(ctx context.Context, a appObject) (src release.Source, ignored bool, err error) {
+	spec := a.GetAppSpec()
+	owner := metav1.GetControllerOf(a)
+	if owner == nil || owner.Kind != "Suite" || owner.APIVersion != lasuitev1alpha1.GroupVersion.String() {
+		src = release.Source{Repository: lasuitev1alpha1.DefaultReleaseRepository}
+		if rel := spec.Release; rel != nil {
+			if rel.Repository != "" {
+				src.Repository = rel.Repository
+			}
+			src.PlainHTTP = rel.PlainHTTP
+		}
+		return src, false, nil
+	}
+	suite := &lasuitev1alpha1.Suite{}
+	if err := r.Get(ctx, client.ObjectKey{Namespace: a.GetNamespace(), Name: owner.Name}, suite); err != nil {
+		return src, false, fmt.Errorf("the Suite %s that owns this app: %w", owner.Name, err)
+	}
+	sp := &lasuitev1alpha1.SuitePlatform{}
+	if err := r.Get(ctx, client.ObjectKey{Name: suite.Spec.PlatformRef.Name}, sp); err != nil {
+		return src, false, fmt.Errorf("the SuitePlatform %s of the Suite: %w", suite.Spec.PlatformRef.Name, err)
+	}
+	src = platformReleaseSource(sp)
+	want := suiteAppRelease(sp)
+	return src, spec.Release != nil && !reflect.DeepEqual(spec.Release, want), nil
 }
 
 // release fetches a suite release, from the cache when it was fetched before.

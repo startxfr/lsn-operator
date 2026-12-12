@@ -9,6 +9,7 @@ package release
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -51,6 +52,22 @@ func Fetch(ctx context.Context, src Source, version string) (*Resolved, error) {
 	repo.Client = &auth.Client{Client: retry.DefaultClient, Cache: auth.NewCache()}
 	repo.ManifestMediaTypes = []string{ocispec.MediaTypeImageManifest}
 	return FetchFrom(ctx, repo, version)
+}
+
+// ErrPlainHTTP is what a fetch refuses a plain-HTTP registry with.
+var ErrPlainHTTP = errors.New("a release source with plainHTTP is not allowed: " +
+	"start the operator with --allow-plain-http-registries to use a registry without TLS")
+
+// RefusePlainHTTP wraps a fetch so that it refuses a source with plainHTTP: a registry without
+// TLS lets anyone on the path change the release, and so the charts that the operator applies.
+func RefusePlainHTTP(fetch func(context.Context, Source, string) (*Resolved, error),
+) func(context.Context, Source, string) (*Resolved, error) {
+	return func(ctx context.Context, src Source, version string) (*Resolved, error) {
+		if src.PlainHTTP {
+			return nil, ErrPlainHTTP
+		}
+		return fetch(ctx, src, version)
+	}
 }
 
 // FetchFrom reads the release version from target. Every byte read is checked against its

@@ -25,6 +25,16 @@ import (
 	"github.com/startxfr/lsn-operator/internal/release"
 )
 
+// platformReleaseSource is where the suite releases of a platform are read: the apps of its
+// Suites read them from the same place.
+func platformReleaseSource(sp *lasuitev1alpha1.SuitePlatform) release.Source {
+	src := release.Source{Repository: lasuitev1alpha1.DefaultReleaseRepository, PlainHTTP: sp.Spec.Releases.PlainHTTP}
+	if sp.Spec.Releases.Repository != "" {
+		src.Repository = sp.Spec.Releases.Repository
+	}
+	return src
+}
+
 // suiteRelease reads a suite release of the platform of a Suite, from the cache when it was
 // read before: a published release never changes. It is nil without a fetcher.
 func (r *SuiteReconciler) suiteRelease(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform,
@@ -32,10 +42,7 @@ func (r *SuiteReconciler) suiteRelease(ctx context.Context, sp *lasuitev1alpha1.
 	if r.Fetch == nil {
 		return nil, nil
 	}
-	src := release.Source{Repository: lasuitev1alpha1.DefaultReleaseRepository, PlainHTTP: sp.Spec.Releases.PlainHTTP}
-	if sp.Spec.Releases.Repository != "" {
-		src.Repository = sp.Spec.Releases.Repository
-	}
+	src := platformReleaseSource(sp)
 	key := fmt.Sprintf("%s|%t|%s", src.Repository, src.PlainHTTP, version)
 	if v, ok := r.releases.Load(key); ok {
 		return v.(*release.Resolved), nil

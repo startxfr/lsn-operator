@@ -59,7 +59,7 @@ func main() {
 	var enableLeaderElection bool
 	var probeAddr string
 	var secureMetrics bool
-	var enableHTTP2 bool
+	var enableHTTP2, allowPlainHTTP bool
 	var tlsOpts []func(*tls.Config)
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
 		"Use :8443 for HTTPS or :8080 for HTTP, or leave as 0 to disable the metrics service.")
@@ -76,6 +76,9 @@ func main() {
 		"The directory that contains the metrics server certificate.")
 	flag.StringVar(&metricsCertName, "metrics-cert-name", "tls.crt", "The name of the metrics server certificate file.")
 	flag.StringVar(&metricsCertKey, "metrics-cert-key", "tls.key", "The name of the metrics server key file.")
+	flag.BoolVar(&allowPlainHTTP, "allow-plain-http-registries", false,
+		"Allow a release source with plainHTTP, a registry without TLS. For a local test registry only: "+
+			"anyone on the path to such a registry can change the charts that the operator applies.")
 	flag.BoolVar(&enableHTTP2, "enable-http2", false,
 		"If set, HTTP/2 will be enabled for the metrics and webhook servers")
 	opts := zap.Options{
@@ -86,6 +89,11 @@ func main() {
 		"Directory that caches the charts pulled from the suite releases, by digest.")
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
+
+	fetch := release.Fetch
+	if !allowPlainHTTP {
+		fetch = release.RefusePlainHTTP(release.Fetch)
+	}
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
 
@@ -235,7 +243,7 @@ func main() {
 		Scheme:    mgr.GetScheme(),
 		Discovery: cachedDiscovery,
 		Detector:  platform.DiscoveryDetector{Discovery: discoveryClient},
-		Fetch:     release.Fetch,
+		Fetch:     fetch,
 		Charts:    &chart.Puller{CacheDir: cacheDir},
 		Recorder:  mgr.GetEventRecorder("lsn-operator"),
 	}).SetupWithManager(mgr); err != nil {
@@ -248,7 +256,7 @@ func main() {
 		Scheme:    mgr.GetScheme(),
 		Discovery: cachedDiscovery,
 		Detector:  platform.DiscoveryDetector{Discovery: discoveryClient},
-		Fetch:     release.Fetch,
+		Fetch:     fetch,
 		Charts:    &chart.Puller{CacheDir: cacheDir},
 		Recorder:  mgr.GetEventRecorder("lsn-operator"),
 	}).SetupWithManager(mgr); err != nil {
@@ -261,7 +269,7 @@ func main() {
 		Scheme:    mgr.GetScheme(),
 		Discovery: cachedDiscovery,
 		Detector:  platform.DiscoveryDetector{Discovery: discoveryClient},
-		Fetch:     release.Fetch,
+		Fetch:     fetch,
 		Charts:    &chart.Puller{CacheDir: cacheDir},
 		Recorder:  mgr.GetEventRecorder("lsn-operator"),
 	}).SetupWithManager(mgr); err != nil {
@@ -274,7 +282,7 @@ func main() {
 		Scheme:    mgr.GetScheme(),
 		Discovery: cachedDiscovery,
 		Detector:  platform.DiscoveryDetector{Discovery: discoveryClient},
-		Fetch:     release.Fetch,
+		Fetch:     fetch,
 		Charts:    &chart.Puller{CacheDir: cacheDir},
 		Recorder:  mgr.GetEventRecorder("lsn-operator"),
 	}).SetupWithManager(mgr); err != nil {
@@ -286,7 +294,7 @@ func main() {
 		APIReader: mgr.GetAPIReader(),
 		Scheme:    mgr.GetScheme(),
 		Providers: providers,
-		Fetch:     release.Fetch,
+		Fetch:     fetch,
 		Recorder:  mgr.GetEventRecorder("lsn-operator"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Suite")

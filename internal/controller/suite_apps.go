@@ -251,10 +251,17 @@ func (r *SuiteReconciler) appSpec(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.
 	case spec.Hostname == "":
 		spec.Hostname = app + "." + s.Spec.Domain
 	}
-	if rel := sp.Spec.Releases; rel.Repository != "" || rel.PlainHTTP {
-		spec.Release = &lasuitev1alpha1.ReleaseSource{Repository: rel.Repository, PlainHTTP: rel.PlainHTTP}
-	}
+	spec.Release = suiteAppRelease(sp)
 	return spec
+}
+
+// suiteAppRelease is the spec.release that a Suite writes on its apps: the release source of
+// its platform, or none when the platform has no setting.
+func suiteAppRelease(sp *lasuitev1alpha1.SuitePlatform) *lasuitev1alpha1.ReleaseSource {
+	if rel := sp.Spec.Releases; rel.Repository != "" || rel.PlainHTTP {
+		return &lasuitev1alpha1.ReleaseSource{Repository: rel.Repository, PlainHTTP: rel.PlainHTTP}
+	}
+	return nil
 }
 
 // appConnections names the connection Secrets that the Suite writes for an app. Search
