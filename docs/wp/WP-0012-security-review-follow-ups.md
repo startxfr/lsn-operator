@@ -90,6 +90,10 @@ fixed in `v0.10.0` are fixed or decided, with an ADR for the operator RBAC.
       others) hit the Docker Hub rate limit (a 429 failed the `identity` job on `ad7f671`, not our code), and will
       more as we push more. Mirror them by digest to `quay.io/startx_lsn` or another registry with no anonymous limit
       (lsn-main, 2026-12-12); the user does the Quay side.
+- [ ] A platform reports `ProviderAvailable=False` (`ProviderMissing`) for the kinds of component that its spec does not
+      list, because the check runs on the defaults filled in: `objectStorage` (managed object storage is not
+      implemented) and `opensearch` (no operator) on a platform that has neither. Seen on the OKD trial of 2026-12-12.
+      It blocks nothing, but it misleads. Check only the kinds that the platform lists, or that a Suite needs.
 - [ ] To look at (asked by lsn-security for lsn-socle): an optional S3 Secret per app
       (`spec.apps.<app>.s3SecretRef`, falling back to the one of the `Suite`), so that one key per
       bucket can be issued: today one Secret gives every app the keys to every app's bucket.
