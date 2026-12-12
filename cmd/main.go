@@ -81,8 +81,9 @@ func main() {
 			"anyone on the path to such a registry can change the charts that the operator applies.")
 	flag.BoolVar(&enableHTTP2, "enable-http2", false,
 		"If set, HTTP/2 will be enabled for the metrics and webhook servers")
+	// Production logger: JSON, info level. --zap-devel gives the development one, for local runs.
 	opts := zap.Options{
-		Development: true,
+		Development: false,
 	}
 	var cacheDir string
 	flag.StringVar(&cacheDir, "cache-dir", filepath.Join(os.TempDir(), "lsn-operator"),

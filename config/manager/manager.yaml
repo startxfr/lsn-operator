@@ -86,6 +86,10 @@ spec:
         ports: []
         securityContext:
           allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          seccompProfile:
+            type: RuntimeDefault
           capabilities:
             drop:
             - "ALL"
@@ -112,9 +116,15 @@ spec:
         volumeMounts:
           - name: cache
             mountPath: /var/cache/lsn-operator
+          # The root file system is read only: the temporary files of the chart pulls go here.
+          - name: tmp
+            mountPath: /tmp
       volumes:
         - name: cache
           emptyDir:
             sizeLimit: 256Mi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 128Mi
       serviceAccountName: controller-manager
       terminationGracePeriodSeconds: 10
