@@ -86,6 +86,9 @@ Rendering ([ADR-0023](../adr/ADR-0023-policy-for-rendered-workloads.md)):
   - images named by the release;
   - Role rules from the allowlist of the release;
   - RoleBinding subjects in the namespace;
+  - the value paths that a lab or a user already sets must stay on the allowlist of the file-scanner release,
+    first `clamav.extraConf.*` (at least `AlertEncrypted`, user decision G7 of 2026-12-12: set per `Suite`
+    in `spec.apps.fileScanner.values.clamav.extraConf`, rendered as `CLAMD_CONF_AlertEncrypted` by the chart);
   - the rest of the Pod Security baseline, beyond the minimal check of `v0.10.0` (R2 of the review of
     `6206d25`): `hostPort`, `procMount: Unmasked`, a seccomp profile `Unconfined`, `seLinuxOptions`
     with a type, `windowsOptions.hostProcess`, unsafe `sysctls` and an AppArmor profile `unconfined`.
