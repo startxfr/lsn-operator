@@ -116,6 +116,11 @@ managed by the operator in `v0.10`, except the backup before an upgrade.
 - A `Suite` made before `v0.10` has no `status.version`: its first reconcile by `v0.10` takes its
   current `spec.version` as the release it runs, with no check. Change the version afterwards.
 - A new `Suite` is not gated: it can start on any release the operator can read.
+- A `Suite` made again after `deletionPolicy: Retain` sees the `<suite>-pre-<release>` backups of its
+  predecessor as not its own: delete them with `kubectl delete backups.postgresql.cnpg.io`, or the upgrade to
+  that release stops at `UpgradeBackupFailed`.
+- Taking `backup` away deletes the object store a moment before the cluster drops the plugin: one WAL archive
+  error may show in the cluster in between.
 - Only operators from `v0.10` say `OperatorTooOld`. `v0.8` and `v0.9` refuse a release with a
   field they do not know as an unknown field.
 - A release candidate of the operator counts as its release: `v0.10.0-rc.1` accepts a release that

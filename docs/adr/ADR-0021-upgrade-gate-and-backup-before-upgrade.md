@@ -114,5 +114,12 @@ failed app stops the sequence. An app that waits for its turn gets no other spec
   that is half done can only go forward: the `Suite` cannot be rolled back through its `spec.version`.
 - Bad: the gate trusts `status.version`, which a `Suite` made before `v0.10` does not have: its
   first `v0.10` reconcile is not gated.
+- Bad: a `Suite` made again after `deletionPolicy: Retain` finds the old `<suite>-pre-<release>` backups
+  that its predecessor made, which it does not own: the upgrade to such a release stops at
+  `UpgradeBackupFailed` until the user deletes them.
+- Bad: taking the backup settings away deletes the `ObjectStore` one reconcile before the cluster drops
+  the plugin, so one WAL archive error may show in between.
+- Bad: the Keycloak database backups follow the life of the platform, which has no `Retain`: the data
+  stays in the bucket, the `ObjectStore` and the `Backup` records go with it.
 - Follow-up: the lsn-socle part (the plugin and cert-manager), the restore, and a `SuitePlatform`
   default for the backup settings.
