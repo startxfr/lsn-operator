@@ -506,11 +506,20 @@ spec:
 		rewriteDNS("apps-tls."+identityNamespace+".svc.cluster.local", appsHosts...)
 
 		By("giving the CA to the platform, which restarts Keycloak with it")
+		// The waits below look at the state of the StatefulSet, which still says "rolled out" until the
+		// Keycloak operator has noticed the change: a check that runs then reaches a Keycloak that is
+		// about to restart. So the restart itself is waited for first: the pod gets another UID.
+		oldPod, err := jsonpath("{.metadata.uid}", pns("pod", "e2e-identity-keycloak-0")...)()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(oldPod).NotTo(BeEmpty())
 		_, err = kubectl("patch", "suiteplatform", "e2e-identity", "--type=merge",
 			"-p", `{"spec":{"network":{"tls":{"trustedCASecretRef":{"name":"e2e-apps-ca"}}}}}`)
 		Expect(err).NotTo(HaveOccurred())
 		Eventually(jsonpath("{.spec.truststores.ingress.secret.name}", pns("keycloak", "e2e-identity-keycloak")...)).
 			WithTimeout(2 * time.Minute).WithPolling(interval).Should(Equal("e2e-identity-keycloak-ingress-trust"))
+		Eventually(jsonpath("{.metadata.uid}", pns("pod", "e2e-identity-keycloak-0")...)).
+			WithTimeout(5*time.Minute).WithPolling(interval).Should(And(Not(BeEmpty()), Not(Equal(oldPod))),
+			"Keycloak restarts with the CA of the apps")
 		// The Keycloak operator rolls its StatefulSet with a partition: kubectl then says
 		// "partitioned roll out complete" rather than "rolling update complete".
 		Eventually(func() (string, error) {
