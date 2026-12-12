@@ -1,8 +1,8 @@
 # ADR-0026: Suite releases are published from `main` only
 
-- Status: proposed
+- Status: accepted (the user, 2026-12-12)
 - Date: 2026-12-12
-- Deciders: lsn-main (O6, decided 2026-12-12), lsn-security (review); the user accepts
+- Deciders: the user (2026-12-12, including "no development repository"), lsn-main (O6), lsn-security (review)
 - Related: [ADR-0006](ADR-0006-charts-suite-releases-render-and-apply.md),
   [ADR-0013](ADR-0013-chart-engine-implementation.md),
   [ADR-0021](ADR-0021-upgrade-gate-and-backup-before-upgrade.md),
@@ -91,7 +91,9 @@ secrets still work. To make the guarantee real:
 
 1. In Quay, a robot account with write on `startx_lsn/releases/suite` only.
 2. In the GitHub repository, the environment `suite-releases`: that robot's token as its secret
-   `QUAY_PASSWORD` (and `QUAY_USERNAME` as its variable), with the deployment branch rule "main only".
+   `QUAY_PASSWORD` (and `QUAY_USERNAME` as its variable), with the deployment branch rule "main only". Delete that token from
+   the repository secrets: a workflow of `devel` may not use the environment, but it can still read a
+   repository secret.
 3. Remove the write on `releases/suite` from the robot that `release.yml` and the other workflows use. Moving
    the shared secret is not enough, because `release.yml` uses `QUAY_PASSWORD` too: the robot must be
    dedicated.
