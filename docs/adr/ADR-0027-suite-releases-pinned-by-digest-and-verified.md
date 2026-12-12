@@ -131,7 +131,11 @@ A read-only trial in a copy of the repository, nothing kept in `go.mod`:
   `https://sigstore.dev/cosign/sign/v1` whose subject is the manifest digest (10 KB), and, next to it, the SBOM
   attestation bundles (`https://spdx.dev/Document`, 760 KB here). The registry (quay.io) answers the referrers API.
   The verifier therefore keeps only the bundles whose annotation `dev.sigstore.bundle.predicateType` is the
-  sign predicate, and bounds the size it reads (64 KiB), so that a large attached artifact costs nothing.
+  sign predicate, and bounds the size it reads. The annotation is only a filter: anyone who can attach a
+  referrer can set it. So the size is taken from the descriptor of the referrer and anything over 64 KiB is
+  skipped before it is fetched, and after the verification the verifier checks the `predicateType` inside the
+  signed DSSE statement (`https://sigstore.dev/cosign/sign/v1`), not the annotation. A test re-annotates a valid
+  SBOM attestation bundle as a sign predicate and checks that it is refused. This is part of step 2.
 - **Tests.** `sigstore-go` has a virtual Sigstore (`pkg/testing/ca`) that produces a trust root and signed entities,
   so the unit tests need no network: a valid bundle, a bundle of another digest, a bundle of another identity, one
   valid among invalid extras.
