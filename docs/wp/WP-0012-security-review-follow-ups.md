@@ -47,6 +47,18 @@ fixed in `v0.10.0` are fixed or decided, with an ADR for the operator RBAC.
     Either the upgrade guide says "move every `Suite` to the republished release, then upgrade the
     operator", or the apps stop fetching the release they run (the digest recorded in the `Suite`
     status, C5, would let them apply it without a new fetch). The ADR decides.
+  - User task before C5 (lsn-security F-O6-1): the `suite-releases` environment of the repository with a
+    dedicated Quay robot (write on `startx_lsn/releases/suite` only), its token as the secret of that
+    environment with the deployment branch rule "main only", and the write on `releases/suite` removed from
+    the robot of `release.yml` and the other workflows. Steps in ADR-0026. Until then a `devel` pusher
+    can replace the content under a published tag with the repository secret.
+  - User task with it (lsn-security, on the check of `release.yml`): that check catches a mistake, not an
+    attack, because the workflow that runs is the `release.yml` of the tagged commit; someone who can
+    push `devel` can tag a commit whose workflow has no check and still get a valid keyless signature
+    `release.yml@refs/tags/vX`. The controls are the user's: a GitHub ruleset that lets only an admin
+    create or move `v*` tags; an environment `release` that holds the Quay robot of the operator images,
+    with a deployment rule limited to `v*` tags (the release job already names it, `environment:
+    release`).
   - Not needed with ADR-0026: no development repository exists. If one is created later, it is trusted
     only under an explicit operator flag, off by default.
 - [ ] ADR on the RBAC of the operator, then its change (C1a): today the operator holds create,

@@ -34,21 +34,21 @@ losing or blocking files for good.
       renders the chart without cluster access; the operator must set the rollout
       annotation itself (a hash of the Secret) or rely on a reloader. Reported by
       lsn-assist on 2026-12-09.
-      (moved from WP-0005, 2026-12-11)      In `devel`: `543e1c1` (the operator hashes `tls.crt` of the `pymta.tls.existingSecret` Secret, puts the hash on the pods and watches the Secret; envtest `messages_inbound_test.go`).
-
+      (moved from WP-0005, 2026-12-11)
+      In `devel`: `543e1c1` (the operator hashes `tls.crt` of the `pymta.tls.existingSecret` Secret, puts the hash on the pods and watches the Secret; envtest `messages_inbound_test.go`).
 - [x] `v0.9`: Messages: LoadBalancer Service from the platform settings, `externalTrafficPolicy: Local`, relay Secret, `config.technicalDomain`.
       With the NetworkPolicies of [ADR-0019](../adr/ADR-0019-networkpolicies-of-a-suite.md),
       a LoadBalancer Service is not behind a Route, so the default deny drops the inbound
       SMTP: add a `<suite>-loadbalancer-<service>` policy that lets every source in on the
       ports of the LoadBalancer Services of the Suite (lsn-main, 2026-12-10).
-      (moved from WP-0005, 2026-12-11)      In `devel`: `543e1c1`, then the narrower policy of the security fixes `814f1a6`, `999cef2`, `c6cf9fe`, `54e40ec` (only the inbound SMTP Service of the `Suite`, selecting `pymta`, the port the chart names); relay with a TLS check by default `6a98f3a`.
-
+      (moved from WP-0005, 2026-12-11)
+      In `devel`: `543e1c1`, then the narrower policy of the security fixes `814f1a6`, `999cef2`, `c6cf9fe`, `54e40ec` (only the inbound SMTP Service of the `Suite`, selecting `pymta`, the port the chart names); relay with a TLS check by default `6a98f3a`.
 - [x] `v0.9` (moved from [WP-0003](WP-0003-infrastructure-components.md) on 2026-12-10):
       the LoadBalancer check, with the LoadBalancer Service of Messages, the only one that
       needs it, by the address that the Service gets, which is the only reliable signal
       (no API tells that a cluster has a LoadBalancer implementation).
-      (moved from WP-0005, 2026-12-11)      In `devel`: `543e1c1` (`status.inbound.address`; `Progressing` until the Service has an address, never `Degraded`).
-
+      (moved from WP-0005, 2026-12-11)
+      In `devel`: `543e1c1` (`status.inbound.address`; `Progressing` until the Service has an address, never `Degraded`).
 - [x] e2e on kind of Messages mail, the kind half of the end-to-end test of
       lsn-startx-context WP-0006: outbound mail and rspamd (`mpa`), with inbound mail.
       Not in the `v0.7` S6 e2e, which covers the Messages sign-in only: `pymta` and `mpa`
@@ -60,8 +60,8 @@ losing or blocking files for good.
       inbound mail, search and imports are shown, and outbound mail and rspamd too. The lab
       user needs a mailbox to get past "No access" (made by hand); the chart does not create
       one.
-      (moved from WP-0005 and lsn-startx-context WP-0006, 2026-12-11)      In `devel`: `579e04b`, green in the CI e2e (inbound through `pymta` and `rspamd` to a mailbox, outbound through a relay with credentials). The SNO half is the next task and the gate.
-
+      (moved from WP-0005 and lsn-startx-context WP-0006, 2026-12-11)
+      In `devel`: `579e04b`, green in the CI e2e (inbound through `pymta` and `rspamd` to a mailbox, outbound through a relay with credentials). The SNO half is the next task and the gate.
 - [ ] Inbound mail on the real port 25 from outside (proven on port 8025 only). Target:
       `v0.9` (moved from `v0.8`, replan of 2026-12-10), with the platform LoadBalancer for
       inbound mail.
@@ -73,22 +73,22 @@ losing or blocking files for good.
       the PodDisruptionBudgets of the scanner API and worker on, two worker replicas by
       default, and the ClamAV replicas as a size setting of the `FileScanner` (default 1);
       the ClamAV Deployment never recreated.
-      (moved from WP-0005, 2026-12-11)      In `devel`: `d9664ff`, `9efe24c` (ADR-0020).
-
+      (moved from WP-0005, 2026-12-11)
+      In `devel`: `d9664ff`, `9efe24c` (ADR-0020).
 - [x] `v0.9`: a documented re-scan of the Drive items left `SUSPICIOUS` by a scanner outage
       (error 9100 or 5000), as a Job if it stays simple ([ADR-0020](../adr/ADR-0020-scanner-availability-and-recovery.md)).
-      (moved from WP-0005, 2026-12-11)      In `devel`: `1e688c5` (a CronJob every 20 minutes), `9ed6053` (user guide), e2e `01f05cd` on `2027.1.0-alpha.11`.
-
+      (moved from WP-0005, 2026-12-11)
+      In `devel`: `1e688c5` (a CronJob every 20 minutes), `9ed6053` (user guide), e2e `01f05cd` on `2027.1.0-alpha.11`.
 - [x] `v0.9`: run `rescan_unknown_attachments` every 15 to 30 minutes, as a CronJob of the Docs
       chart (lsn-docs fork) or a Job of the operator, with the Drive re-scan next to it
       ([ADR-0020](../adr/ADR-0020-scanner-availability-and-recovery.md)).
-      (moved from WP-0005, 2026-12-11)      In `devel`: `c2fab9a` (the operator runs it every 20 minutes, ADR-0020), release `d444d06`, e2e `993109a` on `2027.1.0-alpha.10`.
-
+      (moved from WP-0005, 2026-12-11)
+      In `devel`: `c2fab9a` (the operator runs it every 20 minutes, ADR-0020), release `d444d06`, e2e `993109a` on `2027.1.0-alpha.10`.
 - [x] `v0.9`: the user guide (file scanning) says what a user sees after a scanner outage:
       Docs shows "Analyzing the file" until the re-scan, and Drive items stay suspicious until
       theirs.
-      (moved from WP-0005, 2026-12-11)      In `devel`: `9ed6053` (`docs/user-guide/file-scanning.md`).
-
+      (moved from WP-0005, 2026-12-11)
+      In `devel`: `9ed6053` (`docs/user-guide/file-scanning.md`).
 
 ### Gate
 

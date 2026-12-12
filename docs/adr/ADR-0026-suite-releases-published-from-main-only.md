@@ -71,7 +71,7 @@ and needs no second repository, no new secret and no operator flag.
 
 ## Consequences
 
-- Good: a release is signed with an identity that only the promotion of a reviewed `devel` can produce. A
+- Good: no one who can only push `devel` can sign a release that verifies against the `main` identity. A
   verifier, now by hand and later in the operator, pins one identity. The `validate` job has no right to
   publish, as lsn-startx-context ADR-0027 asks (rules 3 and 5).
 - Good: no operator code, manifest or CRD changes. The change is the workflow and the documentation.
@@ -79,7 +79,28 @@ and needs no second repository, no new secret and no operator flag.
   release that is not promoted is not possible; the in-cluster registry covers the CI.
 - Bad: the republication of `alpha.11` costs one ordinary upgrade (with a backup) for each `Suite`, once,
   before the verifying operator.
-- Not covered: the GitHub settings that complete this (a protected `main`, an environment restricted to
-  `main` for the Quay secret). They belong to the user, as in ADR-0027.
-- Follow-up: the republished release and the upgrade guide, with WP-0012 C5; an e2e helper that pushes the
+- Bad, until the user's steps below and C5 are done: `QUAY_PASSWORD` is a repository secret, so a workflow
+  run on any branch can read it. Someone who can push `devel` can commit a workflow that uses it, and
+  replace the content under an existing tag such as `releases/suite:2027.1.0-alpha.11`. They cannot make a
+  signature of `main`, but today's operator fetches by tag and verifies nothing, so the result is the same as
+  a forged release. The digest pin and the signature check of C5 close this on the operator side.
+
+**The user's steps (GitHub and Quay settings, not done by agents).** The `publish` job already names the
+environment `suite-releases`; until it is configured, GitHub creates it without rules and the repository
+secrets still work. To make the guarantee real:
+
+1. In Quay, a robot account with write on `startx_lsn/releases/suite` only.
+2. In the GitHub repository, the environment `suite-releases`: that robot's token as its secret
+   `QUAY_PASSWORD` (and `QUAY_USERNAME` as its variable), with the deployment branch rule "main only".
+3. Remove the write on `releases/suite` from the robot that `release.yml` and the other workflows use. Moving
+   the shared secret is not enough, because `release.yml` uses `QUAY_PASSWORD` too: the robot must be
+   dedicated.
+4. A protected `main`, as in ADR-0027.
+5. For the operator images, `release.yml` (the same family): a GitHub ruleset that lets only an admin create or
+   move `v*` tags, and the environment `release` (the release job names it) that holds the Quay robot of the
+   operator images, with a deployment rule limited to `v*` tags. The check that a tagged commit is on `main`
+   catches a mistake, not an attack: the workflow that runs is the one of the tagged commit, so someone who can
+   push a tag can tag a commit without the check.
+
+- Follow-up: the user's steps above (WP-0012, before C5); the republished release and the upgrade guide, with WP-0012 C5; an e2e helper that pushes the
   newest `releases/*.yaml` into the kind registry (WP-0012); the signature check in the operator (WP-0013 F1).
