@@ -15,8 +15,9 @@ concurrency:
 # Release of a signed v* tag (WP-0006): gitleaks on the tagged tree, then the operator,
 # bundle and catalog images on quay.io/${QUAY_NAMESPACE} (linux/amd64), signed with cosign
 # keyless and attested with an SPDX SBOM, then the GitHub Release. A tag with a pre-release
-# part (v0.2.0-rc.1) gives a GitHub pre-release. Nothing is published when the tagged code
-# reaches a known vulnerability: a new advisory may have appeared since the branch run.
+# part (v0.2.0-rc.1) gives a GitHub pre-release. Nothing is published when the tagged commit
+# is not on main, or when the tagged code reaches a known vulnerability: a new advisory may
+# have appeared since the branch run.
 jobs:
   govulncheck:
     name: Reachable vulnerabilities
@@ -52,6 +53,14 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false # the token of the job stays out of .git/config
+          fetch-depth: 0 # the history of main, for the check below
+
+      # A release is signed and cannot be undone: only a commit that was promoted to main
+      # is released (lsn-startx-context ADR-0027, rule 5).
+      - name: Check that the tagged commit is on main
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+            || { echo "::error::${GITHUB_REF_NAME} (${GITHUB_SHA}) is not an ancestor of main: promote main before you tag"; exit 1; }
 
       # Same rules as the pre-commit hook of the workspace (lsn-startx-context ADR-0018).
       - name: Scan the tagged tree for secrets
