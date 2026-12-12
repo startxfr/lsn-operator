@@ -1,8 +1,8 @@
 # WP-0007: Suite upgrades
 
-- Status: draft
+- Status: in progress
 - Owner: Christophe Larue
-- Created: 2026-12-09 · Updated: 2026-12-11
+- Created: 2026-12-09 · Updated: 2026-12-12
 - Target: `v0.10` (2027-02-05): upgrade gate (enforcement of `upgradeFrom` and `minOperatorVersion`), CloudNativePG and Keycloak backups with the Barman Cloud plugin, pre-upgrade backup, ordered upgrade; first planned for `v0.8`, moved by lsn-startx-context [ADR-0023](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0023-release-cadence-from-v0-7.md) (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
 - Related: [ADR-0006](../adr/ADR-0006-charts-suite-releases-render-and-apply.md) (Upgrade),
   [WP-0002](WP-0002-chart-engine-and-suite-releases.md) (chart engine, done in `v0.3.0`;
@@ -70,9 +70,14 @@ backup of its databases, one app at a time; a downgrade is refused.
 [WP-0011](WP-0011-v0-9-messages-mail-and-scanner-resilience.md)): there is no `v0.9.0`. The lab gate runs
 once for both scopes, on the release candidate, and the final `v0.10.0` needs it and a new go.
 
+The gate was tightened by the security review of 2026-12-12 (lsn-security C4, in `v0.10.0-rc.2`): the backup gate is
+decided from a record in `status.upgrade`, a held `Suite` moves no app, the apps apply only the releases that the
+`Suite` names, the release of each app is recorded, and with no record only the releases an rc.1 could write are
+trusted. In `devel`: `2ee2ae1`, `395c0a7`, `0ed4f5e`, `f092903` (ADR-0021).
+
 ## Done criteria
 
-Met in `devel` on 2026-12-12 (no `v0.10` tag yet; the gate on the lab is still to run):
+Met in `devel` on 2026-12-12 (candidates `v0.10.0-rc.1` to `rc.3` tagged, no final `v0.10.0` yet; the gate on the lab is still to run, and the status moves to `done` with it):
 
 - `v0.10`: a `Suite` upgrades between two suite releases, after a CNPG backup, and a
   downgrade is refused.
