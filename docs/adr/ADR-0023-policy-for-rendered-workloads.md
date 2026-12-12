@@ -83,3 +83,33 @@ root on the nodes. Option 1 leaves the exposure open.
 - Bad: some current `spec.values` stop being applied. The upgrade guide lists them, and `Supported`
   names each one.
 - Follow-up: [WP-0013](../wp/WP-0013-security-audit-hardening-plan.md) (tasks B1 to B6).
+
+## Amendment of 2026-12-12 (`v0.10.0`): baseline now, restricted with the charts
+
+Point 3 of the decision asked for `pod-security.kubernetes.io/enforce=restricted` on every `Suite`
+namespace. The e2e of the first implementation showed that the charts of the apps do not meet
+`restricted` on Kubernetes: with their default values, no workload of the Drive chart and eight of the nine
+of the Messages chart set `allowPrivilegeEscalation: false`, drop `ALL` capabilities, `runAsNonRoot` or the
+`RuntimeDefault` seccomp profile (the pymta pod lacks the seccomp profile only); their `openshift` mode sets
+them. The migration Jobs of Drive and Messages were refused, and the apps with them. The Docs and file scanner
+charts comply.
+
+So, for `v0.10.0`, on Kubernetes (every platform that is not detected as OpenShift):
+
+- the namespace of a `Suite` gets `enforce=baseline`, which refuses what is root on the node (privileged,
+  host namespaces, `hostPath`, `hostPort`, added capabilities beyond the default set, `procMount`, unsafe
+  sysctls, AppArmor and seccomp `unconfined`, SELinux types, `hostProcess`), and `warn=restricted` and
+  `audit=restricted`, which say what the charts still lack, without refusing anything;
+- the operator writes the annotation `lsn.startx.fr/pod-security-set-by=lsn-operator` with them. A namespace
+  that has the annotation is the operator's: a later release may change its three labels, and puts them
+  back when they differ (to loosen them, remove the annotation). A namespace without the annotation that
+  has an `enforce` label is the choice of its admin, and is never touched; the admin sets it before the
+  `Suite` is created;
+- the operator waits for the detection of the platform before it writes anything, and never labels
+  OpenShift, where the security context constraints do that job;
+- `restricted` becomes the enforced level in a later release, once the Drive and Messages forks set a
+  restricted security context on Kubernetes (WP-0013, B1-psa-2). Only the namespaces that carry the
+  annotation are raised.
+
+The check after rendering (point 2) is unchanged, and it is the first line.
+
