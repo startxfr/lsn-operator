@@ -128,12 +128,7 @@ jobs:
       # gave, not by the tag, which can be moved (WP-0012 F-REL-1).
       - name: Pin the operator image by digest
         run: |
-          ref="$(docker inspect --format '{{index .RepoDigests 0}}' "${IMAGE_TAG_BASE}:v${VERSION}")"
-          case "$ref" in
-            "${IMAGE_TAG_BASE}@sha256:"*) ;;
-            *) echo "::error::the pushed operator image has no digest reference: ${ref}"; exit 1 ;;
-          esac
-          echo "IMG=${ref}" >> "$GITHUB_ENV"
+          echo "IMG=$(hack/image-digest.sh "${IMAGE_TAG_BASE}:v${VERSION}")" >> "$GITHUB_ENV"
 
       # check-bundle-digests refuses a tag in the CSV (the Deployment, relatedImages, containerImage).
       - name: Build and push the bundle image
@@ -144,7 +139,7 @@ jobs:
       # tag. A bundle image line without a digest in the rendered catalog stops the job.
       - name: Build and push the catalog image
         run: |
-          bundle="$(docker inspect --format '{{index .RepoDigests 0}}' "${IMAGE_TAG_BASE}-bundle:v${VERSION}")"
+          bundle="$(hack/image-digest.sh "${IMAGE_TAG_BASE}-bundle:v${VERSION}")"
           mkdir -p dist
           hack/pin-bundles.sh catalog/semver-template.yaml dist/semver-pinned.yaml "v${VERSION}" "$bundle"
           make catalog-build catalog-push CATALOG_TEMPLATE=dist/semver-pinned.yaml
@@ -157,7 +152,7 @@ jobs:
           mkdir -p dist/sbom
           for name in lsn-operator lsn-operator-bundle lsn-operator-catalog; do
             image="quay.io/${QUAY_NAMESPACE}/${name}:v${VERSION}"
-            ref="$(docker inspect --format '{{index .RepoDigests 0}}' "$image")"
+            ref="$(hack/image-digest.sh "$image")"
             echo "${name}: ${ref}"
             syft scan "registry:${ref}" -o "spdx-json=dist/sbom/${name}.spdx.json"
             cosign sign --yes "$ref"

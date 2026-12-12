@@ -53,12 +53,9 @@ jobs:
         run: |
           docker tag lsn-operator:ci localhost:5000/lsn-operator:ci
           docker push localhost:5000/lsn-operator:ci
-          ref="$(docker inspect --format '{{index .RepoDigests 0}}' localhost:5000/lsn-operator:ci)"
-          case "$ref" in
-            "localhost:5000/lsn-operator@sha256:"*) ;;
-            *) echo "::error::no digest reference: ${ref}"; exit 1 ;;
-          esac
-          echo "IMG=${ref}" >> "$GITHUB_ENV"
+          # RepoDigests lists lsn-operator@... too (the image was built under that name): take the entry
+          # of the repository that was pushed to.
+          echo "IMG=$(hack/image-digest.sh localhost:5000/lsn-operator:ci)" >> "$GITHUB_ENV"
 
       - name: A bundle that names an image by tag is refused
         run: |
@@ -87,7 +84,7 @@ jobs:
 
       - name: Pin the bundle of the catalog by digest
         run: |
-          bundle="$(docker inspect --format '{{index .RepoDigests 0}}' "$BUNDLE_IMG")"
+          bundle="$(hack/image-digest.sh "$BUNDLE_IMG")"
           hack/pin-bundles.sh dist/semver-check.yaml dist/semver-pinned.yaml ci "$bundle"
           grep -q '@sha256:' dist/semver-pinned.yaml
 
