@@ -95,6 +95,16 @@ create the DNS record, and it does not provide a certificate: on OpenShift the r
 certificate or the one of your Route policy applies, on Kubernetes the one of your
 ingress controller or of cert-manager.
 
+## Pod Security of the namespace
+
+On Kubernetes, the operator gives the namespace of a `Suite` the label
+`pod-security.kubernetes.io/enforce=restricted` when it has no such label, so that the API server refuses a
+privileged pod even if a chart or the operator has a bug (ADR-0023). A namespace that already has the label keeps
+its value: it is yours to set. If a component of your `Suite` needs more than `restricted`, say so in the issue
+of its fork rather than loosening the label. On OpenShift the operator sets nothing: the security context
+constraints do that job. The operator itself runs with a read-only root file system and logs in JSON
+(`--zap-devel` gives the readable development format, for a local run).
+
 ## Choosing the suite release
 
 A suite release is a file in [releases/](../../releases/README.md), published as an OCI
@@ -191,7 +201,7 @@ The columns are the version, the URL, `Available` and the age. The details are i
 | `Progressing` | The operator is working: fetching the release, waiting for a Job, applying a phase. The message names the phase and what it waits for. |
 | `Degraded` | Something blocks it. The reason says what, see [troubleshooting](troubleshooting.md). |
 | `ReleaseResolved` | The suite release and its chart were fetched and checked. The message gives the release digest and the chart version. |
-| `Supported` | `False` when you use a chart override, a conflicting value, or a chart that renders an object the operator does not apply. |
+| `Supported` | `False` when you use a chart override, a conflicting value, or a chart that renders an object the operator does not apply (`UnsupportedKind`) or a pod that is root on the node (`PolicyRefused`: privileged, `host*`, `hostPath`, added capabilities, privilege escalation, user 0). |
 | `status.url` | `https://<hostname>`. |
 | `status.chartVersion` | The chart version in use. |
 | `status.inventory` | The objects applied for the app. The operator prunes from this list. |

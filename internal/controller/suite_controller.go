@@ -132,6 +132,9 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		gateBefore = meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionReleaseResolved).DeepCopy()
 		gateRetry, stepErr = r.gateVersion(ctx, s, sp)
 		if stepErr == nil {
+			stepErr = r.reconcilePodSecurity(ctx, s, sp)
+		}
+		if stepErr == nil {
 			stepErr = r.reconcilePolicies(ctx, s, sp)
 		}
 		comps := infra.Effective(sp.Spec.Components, s.Spec.Components)
