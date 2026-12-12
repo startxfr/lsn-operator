@@ -44,11 +44,16 @@ clash with the C items of WP-0012.
 
 ### `v0.10.0` (before the final release)
 
-- [ ] B1-min: the check after rendering of [ADR-0023](../adr/ADR-0023-policy-for-rendered-workloads.md)
+B1-min, B1-psa, E1 and E2 are in `v0.10.0-rc.3`: the CI on the tag is green (Tests 48976864751, E2E 48976864750,
+OLM 48976864848), and the SNO runs it (lsn-main and lsn-security, 2026-12-12).
+
+- [x] B1-min: the check after rendering of [ADR-0023](../adr/ADR-0023-policy-for-rendered-workloads.md)
       for pods and volumes. It refuses `privileged`, `host*`, `hostPath`, added capabilities,
       `allowPrivilegeEscalation: true` and `runAsUser: 0`, with `PolicyRefused`. Test: a `spec.values`
       with a privileged sidecar and a hostPath volume is refused, and nothing is applied.
-- [ ] B1-psa: the Pod Security labels on every `Suite` namespace that the operator manages. For
+  - Done: `6206d25` (`internal/render/policy.go`; test `TestRenderRefusesRootWorkloads` with user values that add a
+    sidecar, a hostPath volume, `runAsUser: 0` and `NET_ADMIN`; the render fails before any apply).
+- [x] B1-psa: the Pod Security labels on every `Suite` namespace that the operator manages. For
       `v0.10.0` they are `enforce=baseline`, `warn=restricted` and `audit=restricted` (lsn-main and
       lsn-security, 2026-12-12; an amendment of ADR-0023, told to the user).
   - Why: the Jobs of the Docs, Drive and Messages charts do not meet `restricted` (the e2e after the push
@@ -58,9 +63,15 @@ clash with the C items of WP-0012.
   - The operator marks the labels it sets (an annotation such as
     `lsn.startx.fr/pod-security-set-by=lsn-operator`), so that B1-psa-2 can raise them later. A level
     that a cluster admin set, without that annotation, is never changed.
-- [ ] E1: the logger in production mode (`Development: false`, JSON); `--zap-devel` for local runs.
-- [ ] E2: `readOnlyRootFilesystem: true`, plus `runAsNonRoot` and `seccompProfile` at container level,
+  - Done: `509108b`, then `feec008` (no label before the platform is detected) and `a22e9b4` (the operator owns all
+    three labels); test `TestReconcilePodSecurity`. On the SNO (OpenShift) no label is set, as decided: the SCCs
+    apply.
+- [x] E1: the logger in production mode (`Development: false`, JSON); `--zap-devel` for local runs.
+  - Done: `14964fe` (`cmd/main.go`).
+- [x] E2: `readOnlyRootFilesystem: true`, plus `runAsNonRoot` and `seccompProfile` at container level,
       in `config/manager/manager.yaml` and the CSV.
+  - Done: `14964fe` (`config/manager/manager.yaml` and the CSV of the bundle); the manager runs with a read-only root
+    on the SNO with `v0.10.0-rc.3`.
 
 ### `v0.11`
 
