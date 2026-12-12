@@ -86,9 +86,14 @@ Rendering ([ADR-0023](../adr/ADR-0023-policy-for-rendered-workloads.md)):
   - images named by the release;
   - Role rules from the allowlist of the release;
   - RoleBinding subjects in the namespace;
-  - the value paths that a lab or a user already sets must stay on the allowlist of the file-scanner release,
-    first `clamav.extraConf.*` (at least `AlertEncrypted`, user decision G7 of 2026-12-12: set per `Suite`
-    in `spec.apps.fileScanner.values.clamav.extraConf`, rendered as `CLAMD_CONF_AlertEncrypted` by the chart);
+  - the value paths that a lab or a user already sets stay on the allowlist of the file-scanner release,
+    as long as they cannot weaken a security control. First the `AlertEncrypted*` keys of
+    `clamav.extraConf` (user decision G7 of 2026-12-12: set per `Suite` in
+    `spec.apps.fileScanner.values.clamav.extraConf`, rendered as `CLAMD_CONF_AlertEncrypted` by the chart).
+    Name each allowed key: never `clamav.extraConf.*` as a whole. Other clamd keys could turn scanning down
+    for every user of the `Suite` (`ScanArchive`, `MaxFileSize`, `MaxScanSize`, the `Scan*` and `Alert*`
+    switches) or change where clamd listens and logs. A key that only makes scanning stricter may be
+    added by name.
   - the rest of the Pod Security baseline, beyond the minimal check of `v0.10.0` (R2 of the review of
     `6206d25`): `hostPort`, `procMount: Unmasked`, a seccomp profile `Unconfined`, `seLinuxOptions`
     with a type, `windowsOptions.hostProcess`, unsafe `sysctls` and an AppArmor profile `unconfined`.
