@@ -29,6 +29,11 @@ fixed in `v0.10.0` are fixed or decided, with an ADR for the operator RBAC.
       that the operator does not trust by default. It comes before the digest pin and the signature
       check. An ADR proposes how the e2e still runs on a new release before it is published (for
       example a CI-only development repository).
+  - Before the operator verifies signatures pinned to `refs/heads/main`, every suite release still
+    in use (today `2027.1.0-alpha.11`) is published again from `main`, as a new version whose
+    `upgradeFrom` lists the one signed from `devel`, so that no `Suite` stops at the operator upgrade.
+    There is no list of accepted `devel` digests.
+  - A development repository is trusted only under an explicit operator flag, off by default.
 - [ ] ADR on the RBAC of the operator, then its change (C1a): today the operator holds create,
       update and delete on Secrets, ServiceAccounts, ConfigMaps, Services, Deployments and
       StatefulSets in every namespace. Direction: cluster-wide reads and the CRDs only, and the
