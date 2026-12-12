@@ -20,7 +20,8 @@ import (
 )
 
 // TestReconcilePodSecurity checks the Pod Security label of the namespace of a Suite
-// (lsn-security B1-psa): set on Kubernetes when absent, never replaced, and not set on OpenShift.
+// (lsn-security B1-psa and R1): set unless OpenShift is detected, so also when the detection is empty or
+// unknown, never replaced, and not set on OpenShift.
 func TestReconcilePodSecurity(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
@@ -40,7 +41,8 @@ func TestReconcilePodSecurity(t *testing.T) {
 		{"Kubernetes, the admin chose baseline", lasuitev1alpha1.PlatformKubernetes,
 			map[string]string{labelPodSecurityEnforce: "baseline"}, "baseline"},
 		{"OpenShift, the SCCs do the job", lasuitev1alpha1.PlatformOpenShift, nil, ""},
-		{"platform not detected yet", "", nil, ""},
+		{"platform not detected yet: fails closed", "", nil, "restricted"},
+		{"platform of an unknown type: fails closed", "other", nil, "restricted"},
 	} {
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "acme", Labels: tc.labels}}
 		r := &SuiteReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns).Build()}

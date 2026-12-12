@@ -24,15 +24,16 @@ const (
 	podSecurityRestricted = "restricted"
 )
 
-// reconcilePodSecurity gives the namespace of a Suite on Kubernetes the Pod Security label
-// enforce=restricted, as a second line behind the check of the rendered workloads (ADR-0023,
-// WP-0013 B1-psa): the API server refuses a privileged pod even if the operator has a bug. A
-// namespace that already has the label keeps its value: it is the choice of its admin. OpenShift is
-// left alone, where the security context constraints do that job and a label would also
-// bind the workloads of the components that run under their own constraints.
+// reconcilePodSecurity gives the namespace of a Suite the Pod Security label enforce=restricted, as
+// a second line behind the check of the rendered workloads (ADR-0023, WP-0013 B1-psa): the API
+// server refuses a privileged pod even if the operator has a bug. It fails closed: an empty or
+// unknown detection of the platform counts as Kubernetes. A namespace that already has the label keeps
+// its value, which is the choice of its admin. OpenShift is left alone, where the security context
+// constraints do that job and a label would also bind the workloads of the components that run
+// under their own constraints.
 func (r *SuiteReconciler) reconcilePodSecurity(ctx context.Context, s *lasuitev1alpha1.Suite,
 	sp *lasuitev1alpha1.SuitePlatform) error {
-	if sp.Status.DetectedPlatform != lasuitev1alpha1.PlatformKubernetes {
+	if sp.Status.DetectedPlatform == lasuitev1alpha1.PlatformOpenShift {
 		return nil
 	}
 	ns := &corev1.Namespace{}
