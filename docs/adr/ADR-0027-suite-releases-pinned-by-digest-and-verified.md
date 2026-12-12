@@ -79,10 +79,8 @@ Chosen option: "digest, then signature", in two steps that can ship apart (the f
 - **Finding the bundle.** The referrers API of the registry, and for a registry without it the fallback tag
   `sha256-<digest>`. Several bundles may exist; one that is valid for the policy is enough, and an invalid extra
   one does not fail the check.
-- **The library.** `sigstore-go` (the verifier of the Sigstore project, in the Go module cache as v1.4.1 on
-  2026-12-12), not the `cosign` command and not a copy of its code. A spike confirms the size of the dependency,
-  that `govulncheck` stays clean, and the test setup (its virtual Sigstore CA gives a trust root and bundles to the
-  unit tests).
+- **The library.** `sigstore-go` v1.3.0 (the verifier of the Sigstore project), not the `cosign` command and not a
+  copy of its code. It is the version that fits the Go of the operator, and the spike below measured its cost.
 - **The trust root.** The public-good Sigstore root, embedded in the operator image, and no fetch of the TUF
   repository by default: the operator needs no outbound access for it, which fits the egress policies of
   ADR-0025, and a disconnected cluster verifies too. The release process refreshes the embedded root, and a test
@@ -113,13 +111,39 @@ Chosen option: "digest, then signature", in two steps that can ship apart (the f
   each `Suite`, the `Suite`s that run a release it cannot verify, so that a cluster on automatic OLM approval
   sees why they froze.
 
+## Spike result (2026-12-12)
+
+A read-only trial in a copy of the repository, nothing kept in `go.mod`:
+
+- **Version.** `sigstore-go` v1.4.0 and v1.4.1 need Go 1.27.0, and the operator builds with Go 1.26.12: the first
+  version to use is **v1.3.0** (needs Go 1.25.8). A later bump of Go allows v1.4.
+- **Cost.** `go.mod` requires 133 modules and gets 166 (+33; the build list goes from 484 to 679). The manager binary
+  grows from 90.6 MB to 94.9 MB (+4.3 MB, 4.8 %) with the offline path linked (embedded trusted root, no TUF
+  fetch). `govulncheck` finds nothing that the code calls (one advisory in an imported package that is not
+  reached). The cost is acceptable for a check of this value; the dependency list goes through review at the
+  commit.
+- **A real signature verifies.** The signature of the operator image `v0.10.0`, taken from the registry, is accepted
+  against its real certificate identity (`release.yml@refs/tags/v0.10.0`, the GitHub issuer) with the live
+  public-good root; it is refused for another artifact digest ("provided artifact digest does not match any digest
+  in statement"), and for another identity (`@refs/heads/main`). The binding to the digest (requirement 1) works.
+- **What cosign v3 stores.** The referrers of an image are Sigstore bundles of type
+  `application/vnd.dev.sigstore.bundle.v0.3+json`: a DSSE in-toto statement of predicate
+  `https://sigstore.dev/cosign/sign/v1` whose subject is the manifest digest (10 KB), and, next to it, the SBOM
+  attestation bundles (`https://spdx.dev/Document`, 760 KB here). The registry (quay.io) answers the referrers API.
+  The verifier therefore keeps only the bundles whose annotation `dev.sigstore.bundle.predicateType` is the
+  sign predicate, and bounds the size it reads (64 KiB), so that a large attached artifact costs nothing.
+- **Tests.** `sigstore-go` has a virtual Sigstore (`pkg/testing/ca`) that produces a trust root and signed entities,
+  so the unit tests need no network: a valid bundle, a bundle of another digest, a bundle of another identity, one
+  valid among invalid extras.
+
 ## Consequences
 
 - Good: what the gate checked is what the apps apply, across restarts. A moved tag is noticed at the next
   resolution, not applied silently. A release that `main` did not sign is refused.
-- Good: GitOps can pin a release by digest on any operator of this version, signed or not.
-- Bad: a new dependency, with its size and its advisories, and a trust root to keep current in the image. The
-  spike decides if the cost is acceptable; if it is not, step 1 ships alone and the signature waits.
+- Good: GitOps can pin a release by digest. In `enforce` the pinned release must be signed by `main` too, so a pin
+  is a choice among valid releases, not a way around the check.
+- Bad: a new dependency (+33 required modules, +4.3 MB in the manager, see the spike result) and a trust root to keep current in
+  the image. If the cost became unacceptable, step 1 ships alone and the signature waits.
 - Bad: a cluster that mirrors the releases must copy the referrers too, or set its own identity and issuer.
 - Bad: the in-memory cache grows with the number of digests in use. A release is small (at most 64 KiB), so
   this is negligible.
