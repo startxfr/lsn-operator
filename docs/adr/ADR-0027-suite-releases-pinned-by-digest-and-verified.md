@@ -45,7 +45,9 @@ Chosen option: "digest, then signature", in two steps that can ship apart (the f
 
 - **A reference with a digest.** `spec.version` of a `Suite` and of an app resource, and the release setting of a
   platform, accept `<calendar version>` or `<calendar version>@sha256:<digest>`. The second form fetches by
-  digest, never by tag, so GitOps can pin a release before any signature check exists. The CRD pattern
+  digest, never by tag, so that GitOps can pin a release. **A digest given by a user is not a bypass**: in
+  `enforce` it passes the same signature check as a tag (step 2), and the digest of a release signed from
+  `devel`, or not signed, is refused. The CRD pattern
   allows both forms; everything that compares versions (the gate, `upgradeFrom`, `status.version`,
   `status.apps[].release`) uses the version part, and the digest is kept next to it.
 - **The `Suite` resolves once and says what it resolved.** When the gate (ADR-0021) resolves a version given
@@ -53,6 +55,13 @@ Chosen option: "digest, then signature", in two steps that can ship apart (the f
   `status.upgrade.digest` for the one it moves to). The `Suite` writes `version@digest` on the `spec.version`
   of the app resources it owns, so the apps fetch what the gate checked, by digest, and a restart cannot bring
   another content. A standalone app resolves its own tag, and records the digest in its status.
+- **An app admin cannot change the release.** The admin of one app may edit its resource (ADR-0022), so they could
+  rewrite the `version@digest` that the `Suite` wrote. The app of a `Suite` therefore applies only when the
+  version and the digest of its spec both equal what the `Suite` records in its status (the rule of ADR-0021 C4,
+  extended to the digest); otherwise it waits and says why (`ReleaseUnavailable`, "differs from the release
+  of the Suite"). A test edits the digest of an owned app and checks that nothing rolls.
+- **The cache is keyed by digest only.** A tag is resolved at the gate and is never cached or reused: a release
+  in memory is the content of a digest, which cannot change.
 - **A fetched release must hash to its reference.** The existing check that every byte matches its digest
   stays; the manifest digest must also equal the one asked for.
 
@@ -63,29 +72,46 @@ Chosen option: "digest, then signature", in two steps that can ship apart (the f
   identity `https://github.com/startxfr/lsn-operator/.github/workflows/suite-releases.yml@refs/heads/main` and the
   issuer `https://token.actions.githubusercontent.com`. The check is offline once it has the trust root and the
   bundle: the certificate, the transparency log entry and the timestamp are in the bundle.
+- **The signature is bound to the digest.** The verification policy requires that the signed artifact digest
+  equals the manifest digest that is fetched (the artifact digest policy of `sigstore-go`). Anyone who can write to
+  the repository can attach a referrer, so "a valid bundle among the referrers" proves nothing: a test attaches
+  a valid bundle of another release to this one and checks that it is refused.
+- **Finding the bundle.** The referrers API of the registry, and for a registry without it the fallback tag
+  `sha256-<digest>`. Several bundles may exist; one that is valid for the policy is enough, and an invalid extra
+  one does not fail the check.
 - **The library.** `sigstore-go` (the verifier of the Sigstore project, in the Go module cache as v1.4.1 on
   2026-12-12), not the `cosign` command and not a copy of its code. A spike confirms the size of the dependency,
   that `govulncheck` stays clean, and the test setup (its virtual Sigstore CA gives a trust root and bundles to the
   unit tests).
-- **The trust root.** The public-good Sigstore root, embedded in the operator image and refreshed with each
-  release, because a cluster that cannot reach the TUF repository must still verify. A file can replace it:
-  `--sigstore-trusted-root=<path>` (a ConfigMap mounted by the bundle), for private Sigstore instances and
-  disconnected clusters.
+- **The trust root.** The public-good Sigstore root, embedded in the operator image, and no fetch of the TUF
+  repository by default: the operator needs no outbound access for it, which fits the egress policies of
+  ADR-0025, and a disconnected cluster verifies too. The release process refreshes the embedded root, and a test
+  fails when it is older than six months. A file can replace it: `--sigstore-trusted-root=<path>`, read from a
+  ConfigMap of the operator namespace only, never from a namespace of a `Suite`, for private Sigstore
+  instances and disconnected clusters. **Failure mode:** when Sigstore rotates its keys, an operator with an old
+  root cannot verify new signatures and the `Suite`s freeze (fail closed). The fix is to upgrade the operator
+  or to mount a newer `trusted_root.json`; the upgrade guide says so.
 - **The settings.** Operator flags, not a field of a user resource: a namespace actor must not be able to turn the
   check off. `--release-signature=enforce|warn|off`, `--release-signer-identity`, `--release-signer-issuer`,
-  with the values above as defaults. A mirror of the releases in another repository re-signs or sets the
-  identity it uses; a release that is only copied keeps its signature, because the signature is of the digest and
-  travels with the manifest when the mirror copies the referrers.
+  with the values above as defaults, only in the Deployment or the Subscription config of the operator (cluster
+  admin). The identity and the issuer are exact strings: no regular expression and no prefix, which invite
+  patterns that are too broad. A mirror that copies the releases and their referrers keeps the signature, because
+  it is of the digest. A mirror that re-signs is not supported now; the override of the two strings is enough
+  for a private chain.
 - **What a failure does.** In `enforce`, a release without a valid signature of the expected identity is not
   resolved: `ReleaseResolved` is `False`, reason `SignatureInvalid` (or `SignatureMissing`), the message says
   which identity was found. For a `Suite` that already runs, the gate freezes it as for any unresolvable release
-  (ADR-0021): nothing rolls. In `warn`, the release is resolved, a Warning event and a condition say that it is not
+  (ADR-0021): nothing of the release rolls. The freeze does not switch the security controls off: the operator
+  keeps reconciling what is not part of the release (NetworkPolicies, Pod Security labels, RBAC, the Secrets it
+  rotates), and a test checks it. In `warn`, the release is resolved, a Warning event and a condition say that it is not
   verified. In `off`, nothing is checked, and the operator says so once in its log at start.
 - **The default is `enforce`.** The only release still in use, `2027.1.0-alpha.11`, is published again from
   `main` as `2027.1.0-alpha.12` (ADR-0026), so no `Suite` has to stay on an unverifiable release. The
   upgrade guide for this operator says: move every `Suite` to `2027.1.0-alpha.12` first (an ordinary upgrade
   with its backup, which rolls no app), then upgrade the operator. A `Suite` that forgot keeps running and is
-  frozen with a clear reason; moving it back to the right order fixes it.
+  frozen with a clear reason. At start, an operator in `enforce` lists once, in its log and in a condition of
+  each `Suite`, the `Suite`s that run a release it cannot verify, so that a cluster on automatic OLM approval
+  sees why they froze.
 
 ## Consequences
 
@@ -94,9 +120,9 @@ Chosen option: "digest, then signature", in two steps that can ship apart (the f
 - Good: GitOps can pin a release by digest on any operator of this version, signed or not.
 - Bad: a new dependency, with its size and its advisories, and a trust root to keep current in the image. The
   spike decides if the cost is acceptable; if it is not, step 1 ships alone and the signature waits.
-- Bad: a cluster that mirrors the releases must copy the referrers too, or set its own identity.
-- Bad: the apps keep an in-memory cache keyed by the reference, so the memory use grows with the number of
-  digests in use. A release is small (at most 64 KiB), so this is negligible.
+- Bad: a cluster that mirrors the releases must copy the referrers too, or set its own identity and issuer.
+- Bad: the in-memory cache grows with the number of digests in use. A release is small (at most 64 KiB), so
+  this is negligible.
 - Not covered: the Quay and GitHub settings of ADR-0026 (the user's steps). Until they are done, a workflow on
   any branch can still replace a tag; this ADR makes the operator notice.
 - Follow-up: WP-0012 C5 (the two steps), WP-0013 F1; the upgrade guide; the republication of
