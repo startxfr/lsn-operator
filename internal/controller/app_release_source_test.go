@@ -29,8 +29,9 @@ func TestReleaseSource(t *testing.T) {
 	sp := &lasuitev1alpha1.SuitePlatform{ObjectMeta: metav1.ObjectMeta{Name: "p"},
 		Spec: lasuitev1alpha1.SuitePlatformSpec{Releases: lasuitev1alpha1.ReleaseSource{Repository: platformRepo}}}
 	suite := &lasuitev1alpha1.Suite{ObjectMeta: metav1.ObjectMeta{Name: "s", Namespace: "acme", UID: "u1"},
-		Spec: lasuitev1alpha1.SuiteSpec{PlatformRef: lasuitev1alpha1.PlatformReference{Name: "p"}}}
-	r := &appReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(sp, suite).Build()}
+		Spec: lasuitev1alpha1.SuiteSpec{PlatformRef: lasuitev1alpha1.PlatformReference{Name: "p"},
+			Apps: lasuitev1alpha1.SuiteApps{Docs: &lasuitev1alpha1.SuiteApp{Enabled: true}}}}
+	r := &appReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(sp, suite).Build(), app: docsApp{}}
 
 	evil := &lasuitev1alpha1.ReleaseSource{Repository: "oci://evil.example.com/suite", PlainHTTP: true}
 	owned := func(rel *lasuitev1alpha1.ReleaseSource, suiteName string) *lasuitev1alpha1.Docs {
@@ -41,8 +42,14 @@ func TestReleaseSource(t *testing.T) {
 		d.Spec.Release = rel
 		return d
 	}
-	standalone := &lasuitev1alpha1.Docs{ObjectMeta: metav1.ObjectMeta{Name: "docs", Namespace: "acme"}}
+	// In a namespace where no Suite enables Docs, the creator of the app owns it.
+	standalone := &lasuitev1alpha1.Docs{ObjectMeta: metav1.ObjectMeta{Name: "docs", Namespace: "other"}}
 	standalone.Spec.Release = evil
+	// In the namespace of the Suite, the same app whose owner reference was removed.
+	orphan := &lasuitev1alpha1.Docs{ObjectMeta: metav1.ObjectMeta{Name: "docs", Namespace: "acme"}}
+	orphan.Spec.Release = evil
+	forged := owned(evil, "s")
+	forged.OwnerReferences[0].UID = "someone-elses"
 
 	tests := []struct {
 		name        string
@@ -58,6 +65,10 @@ func TestReleaseSource(t *testing.T) {
 		{name: "owned, not written by the Suite yet", app: owned(nil, "s"), repo: platformRepo},
 		{name: "owned by a Suite that is gone", app: owned(nil, "gone"), errContains: "Suite gone"},
 		{name: "standalone keeps its own", app: standalone, repo: evil.Repository, plain: true},
+		// lsn-security F1: removing the owner reference in the patch that sets spec.release
+		// must not make the app the user's: nothing is fetched from the source of the user.
+		{name: "the Suite enables it and the owner reference was removed", app: orphan, errContains: "does not own this resource"},
+		{name: "an owner reference with another UID", app: forged, errContains: "does not exist"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

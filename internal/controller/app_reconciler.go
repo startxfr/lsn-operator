@@ -327,12 +327,45 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 // releaseSource tells where the suite release of an app comes from. An app that a Suite
 // owns gets the source of the SuitePlatform of that Suite and nothing else: a user of the
 // namespace who writes spec.release on it, to have the operator apply the charts of another
-// registry, is ignored (ignored is true when the field is set and differs). A standalone app, whose
-// creator owns it, reads spec.release.
+// registry, is ignored (ignored is true when the field is set and differs). A standalone app,
+// whose creator owns it, reads spec.release.
+//
+// Whether an app is the Suite's is decided from the Suites of the namespace, not from the owner
+// reference of the app, which its user can remove in the same patch that sets spec.release
+// (lsn-security F1): when a Suite enables this app, the app is the Suite's. If it is not
+// controlled by that Suite, nothing is fetched until it is: the Suite never adopts a resource that it
+// did not create, so the user has to delete or rename it.
 func (r *appReconciler) releaseSource(ctx context.Context, a appObject) (src release.Source, ignored bool, err error) {
 	spec := a.GetAppSpec()
-	owner := metav1.GetControllerOf(a)
-	if owner == nil || owner.Kind != "Suite" || owner.APIVersion != lasuitev1alpha1.GroupVersion.String() {
+	suites := &lasuitev1alpha1.SuiteList{}
+	if err := r.List(ctx, suites, client.InNamespace(a.GetNamespace())); err != nil {
+		return src, false, fmt.Errorf("list the Suites of the namespace: %w", err)
+	}
+	var enabling []*lasuitev1alpha1.Suite
+	for i := range suites.Items {
+		if s := &suites.Items[i]; s.DeletionTimestamp.IsZero() && r.enables(s, a) {
+			enabling = append(enabling, s)
+		}
+	}
+	var owner *lasuitev1alpha1.Suite
+	if c := metav1.GetControllerOf(a); c != nil && c.Kind == "Suite" && c.APIVersion == lasuitev1alpha1.GroupVersion.String() {
+		for i := range suites.Items {
+			if suites.Items[i].Name == c.Name && suites.Items[i].UID == c.UID {
+				owner = &suites.Items[i]
+			}
+		}
+		if owner == nil {
+			// Owned by a Suite that is gone or that is not the one named: not owned.
+			return src, false, fmt.Errorf("the Suite %s that owns this app does not exist", c.Name)
+		}
+	}
+	switch {
+	case owner != nil:
+		// The Suite that owns it, whether it still enables the app or not.
+	case len(enabling) > 0:
+		return src, false, fmt.Errorf("the Suite %s of this namespace enables %s and does not own this resource: "+
+			"delete or rename it, and the Suite makes its own", enabling[0].Name, a.GetName())
+	default:
 		src = release.Source{Repository: lasuitev1alpha1.DefaultReleaseRepository}
 		if rel := spec.Release; rel != nil {
 			if rel.Repository != "" {
@@ -342,17 +375,21 @@ func (r *appReconciler) releaseSource(ctx context.Context, a appObject) (src rel
 		}
 		return src, false, nil
 	}
-	suite := &lasuitev1alpha1.Suite{}
-	if err := r.Get(ctx, client.ObjectKey{Namespace: a.GetNamespace(), Name: owner.Name}, suite); err != nil {
-		return src, false, fmt.Errorf("the Suite %s that owns this app: %w", owner.Name, err)
-	}
 	sp := &lasuitev1alpha1.SuitePlatform{}
-	if err := r.Get(ctx, client.ObjectKey{Name: suite.Spec.PlatformRef.Name}, sp); err != nil {
-		return src, false, fmt.Errorf("the SuitePlatform %s of the Suite: %w", suite.Spec.PlatformRef.Name, err)
+	if err := r.Get(ctx, client.ObjectKey{Name: owner.Spec.PlatformRef.Name}, sp); err != nil {
+		return src, false, fmt.Errorf("the SuitePlatform %s of the Suite: %w", owner.Spec.PlatformRef.Name, err)
 	}
-	src = platformReleaseSource(sp)
-	want := suiteAppRelease(sp)
-	return src, spec.Release != nil && !reflect.DeepEqual(spec.Release, want), nil
+	return platformReleaseSource(sp), spec.Release != nil && !reflect.DeepEqual(spec.Release, suiteAppRelease(sp)), nil
+}
+
+// enables tells whether a Suite enables the app that a resource is: the same name and kind.
+func (r *appReconciler) enables(s *lasuitev1alpha1.Suite, a appObject) bool {
+	for _, app := range suiteApps {
+		if app.name == a.GetName() && app.kind.releaseApp() == r.app.releaseApp() && app.settings(s.Spec.Apps) != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // release fetches a suite release, from the cache when it was fetched before.
