@@ -103,3 +103,43 @@ func TestPlacementValues(t *testing.T) {
 		t.Error("a placement for an undeclared component must be refused")
 	}
 }
+
+// TestMergeValuesEmptyAndSiblingKeys checks what counts as a conflict with a value that the
+// operator owns: only the same path, a path under it or above one of its leaves. An empty
+// map of the user sets nothing (a `worker: {}` left by an edit), and a sibling key of an owned
+// key, such as worker.replicaCount next to worker.podAnnotations, is the user's.
+func TestMergeValuesEmptyAndSiblingKeys(t *testing.T) {
+	operator := map[string]any{
+		"worker": map[string]any{"podAnnotations": map[string]any{"lasuite.startx.fr/connections-hash": "abc"}},
+		"app":    map[string]any{},
+	}
+	for _, tc := range []struct {
+		name          string
+		user          map[string]any
+		wantConflicts []string
+		wantReplicas  any
+	}{
+		{"an empty object", map[string]any{"worker": map[string]any{}}, nil, nil},
+		{"empty objects at several levels", map[string]any{"worker": map[string]any{"podAnnotations": map[string]any{}},
+			"app": map[string]any{}}, nil, nil},
+		{"a sibling key of an owned key", map[string]any{"worker": map[string]any{"replicaCount": 0}}, nil, 0},
+		{"a sibling key next to an empty object", map[string]any{"worker": map[string]any{"replicaCount": 0,
+			"podAnnotations": map[string]any{}}}, nil, 0},
+		{"the same path as an owned leaf", map[string]any{"worker": map[string]any{"podAnnotations": map[string]any{
+			"lasuite.startx.fr/connections-hash": "mine"}}}, []string{"worker.podAnnotations.lasuite.startx.fr/connections-hash"}, nil},
+		{"a scalar where the operator has a map", map[string]any{"worker": "off"}, []string{"worker"}, nil},
+		{"a key under an owned empty object is the user's", map[string]any{"app": map[string]any{"replicaCount": 1}}, nil, nil},
+	} {
+		merged, conflicts := MergeValues(nil, tc.user, operator)
+		if !reflect.DeepEqual(conflicts, tc.wantConflicts) {
+			t.Errorf("%s: conflicts = %v, want %v", tc.name, conflicts, tc.wantConflicts)
+		}
+		worker := merged["worker"].(map[string]any)
+		if worker["podAnnotations"].(map[string]any)["lasuite.startx.fr/connections-hash"] != "abc" {
+			t.Errorf("%s: the value of the operator was lost: %v", tc.name, worker)
+		}
+		if worker["replicaCount"] != tc.wantReplicas {
+			t.Errorf("%s: worker.replicaCount = %v, want %v", tc.name, worker["replicaCount"], tc.wantReplicas)
+		}
+	}
+}

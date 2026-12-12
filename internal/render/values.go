@@ -37,9 +37,11 @@ func MergeValues(releaseValues, userValues, operatorValues map[string]any,
 	if merged == nil {
 		merged = map[string]any{}
 	}
-	owned := append(leafPaths(operatorValues, ""), atomic...)
+	// An empty map sets nothing, on either side: it owns nothing and conflicts with nothing.
+	owned := append(leafPathsOf(operatorValues, "", true), atomic...)
 	user := deepCopy(userValues)
-	for _, p := range leafPaths(userValues, "") {
+	// A `worker: {}` left by an edit must not be reported against worker.podAnnotations.
+	for _, p := range leafPathsOf(userValues, "", true) {
 		if collides(p, owned) {
 			conflicts = append(conflicts, p)
 			deletePath(user, p)
@@ -98,6 +100,11 @@ func collides(p string, owned []string) bool {
 // leafPaths lists the dotted paths of the values that are not maps. An empty map is a
 // leaf: it sets the path to an empty map.
 func leafPaths(values map[string]any, prefix string) []string {
+	return leafPathsOf(values, prefix, false)
+}
+
+// leafPathsOf is leafPaths, leaving out the empty maps when skipEmpty is set.
+func leafPathsOf(values map[string]any, prefix string, skipEmpty bool) []string {
 	var paths []string
 	for _, k := range slices.Sorted(maps.Keys(values)) {
 		p := k
@@ -105,7 +112,9 @@ func leafPaths(values map[string]any, prefix string) []string {
 			p = prefix + "." + k
 		}
 		if sub, ok := values[k].(map[string]any); ok && len(sub) > 0 {
-			paths = append(paths, leafPaths(sub, p)...)
+			paths = append(paths, leafPathsOf(sub, p, skipEmpty)...)
+		} else if ok && skipEmpty {
+			continue
 		} else {
 			paths = append(paths, p)
 		}
