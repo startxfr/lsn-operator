@@ -91,7 +91,10 @@ All notable changes to lsn-operator. The format follows
 > - **The managed Keycloak is reached over plain HTTP inside the cluster** (D1). Restrict who can reach it with
 >   the NetworkPolicies, or encrypt the cluster network.
 > - **The operator does not verify the signature of the suite releases**, and the releases published so far were
->   signed from the `devel` branch (O6, C5).
+>   signed from the `devel` branch (O6, C5). A suite release is fetched by its tag, so whoever holds the Quay
+>   credentials of `releases/suite` can replace it; until the settings of ADR-0026 are done (the environment
+>   `suite-releases` and a dedicated robot), that is any workflow on any branch of the repository. C5 (`v0.11`)
+>   closes it.
 > - **There are no egress NetworkPolicies** (N2): a compromised pod can reach anything its network allows.
 >
 
