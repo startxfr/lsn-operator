@@ -1,0 +1,62 @@
+# WP-0012: Security review follow-ups
+
+- Status: draft
+- Owner: Christophe Larue
+- Created: 2026-12-12 · Updated: 2026-12-12
+- Target: `v0.11`, after the four findings fixed for `v0.10.0` (see lsn-startx-context
+  [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md)
+  for the dates)
+- Related: [ADR-0021](../adr/ADR-0021-upgrade-gate-and-backup-before-upgrade.md),
+  [WP-0006](WP-0006-olm-packaging-and-publication.md) (release chain)
+
+## Objective
+
+The findings of the security review of `v0.10` (session lsn-security, 2026-12-12) that are not
+fixed in `v0.10.0` are fixed or decided, with an ADR for the operator RBAC.
+
+## Scope
+
+- In: the findings below.
+- Out: the findings fixed in `v0.10`: O1 to O3 (actions pinned, no persisted token, checksums
+  of downloaded tools), C1b (service account token Secrets), C3 (the Suite owns the release
+  source of its apps, `plainHTTP` behind `--allow-plain-http-registries`), C4 (the backup gate
+  decided from `status.upgrade`), C7 (the LoadBalancer policy of the inbound SMTP Service only).
+
+## Tasks
+
+- [ ] ADR on the RBAC of the operator, then its change (C1a): today the operator holds create,
+      update and delete on Secrets, ServiceAccounts, ConfigMaps, Services, Deployments and
+      StatefulSets in every namespace. Direction: cluster-wide reads and the CRDs only, and the
+      write verbs in a `lsn-operator-tenant` ClusterRole bound by a RoleBinding in each managed
+      namespace (created at onboarding of a `SuitePlatform` or a `Suite`).
+- [ ] Cache of the manager (C2): `cache.ByObject` for Secrets with the managed-by label selector,
+      user-named Secrets read through the API reader, metadata only for the connections watch.
+- [ ] Release by digest (C5): resolve the tag once, record the digest in the `Suite` status, pass
+      it to the apps and fetch by digest, so that what the gate checked is what the apps apply.
+      Verify the cosign signature with the identity pinned to `suite-releases.yml@refs/heads/main`.
+- [ ] `https` for the backup endpoint (C6): refuse `http://` in the backup settings of a
+      `SuitePlatform`, unless an explicit flag allows it; support a CA for the endpoint.
+- [ ] The `secure` TLS level of the relay of Messages (C8): the operator default must win over the
+      release values, or a Warning event says when the level is lower while credentials are set.
+- [ ] A comment and a test so that no default of the operator relies on an empty map protecting its
+      path from user keys (C9, since `abb6b9d`).
+- [ ] To look at: a `Suite` of any namespace may name any `SuitePlatform` and receive copies of its
+      default external credentials and a realm in the shared Keycloak (`spec.allowedNamespaces` or a
+      namespace selector on the platform); a `SuitePlatform` may adopt any namespace without the
+      platform label, `kube-system` and `openshift-*` included (refuse system namespaces).
+- [ ] To look at (asked by lsn-security for lsn-socle): an optional S3 Secret per app
+      (`spec.apps.<app>.s3SecretRef`, falling back to the one of the `Suite`), so that one key per
+      bucket can be issued: today one Secret gives every app the keys to every app's bucket.
+- [ ] Release chain, open from part 1 of the review: the exact tags in the comments of the pinned
+      actions, the other workflows pinned by SHA with a Dependabot configuration for GitHub
+      Actions, O4 (split the signing job by privilege), O5 (`ubi-micro` by digest), O6 (suite
+      releases published from `main` only), O7 (tags from `main` only, with a tag ruleset: the
+      user's setting).
+
+## Done criteria
+
+Every task is done or has a decision recorded here or in an ADR.
+
+## Upstream contribution
+
+None.
