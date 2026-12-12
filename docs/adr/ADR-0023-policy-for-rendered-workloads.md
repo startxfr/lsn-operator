@@ -102,7 +102,8 @@ So, for `v0.10.0`, on Kubernetes (every platform that is not detected as OpenShi
   `audit=restricted`, which say what the charts still lack, without refusing anything;
 - the operator writes the annotation `lsn.startx.fr/pod-security-set-by=lsn-operator` with them. A namespace
   that has the annotation is the operator's: a later release may change its three labels, and puts them
-  back when they differ (to loosen them, remove the annotation). A namespace without the annotation that
+  back when they differ (to loosen them, remove the annotation). Once the operator sets `enforce` it owns all
+  three labels, so a `warn` or `audit` label that an admin had set is replaced. A namespace without the annotation that
   has an `enforce` label is the choice of its admin, and is never touched; the admin sets it before the
   `Suite` is created;
 - the operator waits for the detection of the platform before it writes anything, and never labels

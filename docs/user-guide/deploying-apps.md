@@ -103,7 +103,7 @@ the node (privileged, host namespaces, `hostPath`, added capabilities) even if a
 bug, and `warn=restricted` and `audit=restricted`, which tell you what the charts do not set yet to meet the
 `restricted` standard (a pod of the Drive or Messages chart makes `kubectl` warn on Kubernetes). It also adds
 the annotation `lsn.startx.fr/pod-security-set-by=lsn-operator`, which says the labels are the operator's: a
-later release will raise them to `restricted` once the charts comply, and puts them back if they are changed.
+later release will raise them to `restricted` once the charts comply, and puts them back if they are changed. Once it sets `enforce`, the operator owns all three labels: a `warn` or `audit` label that you had set is replaced.
 
 To choose another level, set the `pod-security.kubernetes.io/enforce` label on the namespace **before you
 create the `Suite`**: a namespace that has one and no annotation is yours, and the operator never touches it.

@@ -51,7 +51,8 @@ var podSecurityLabels = map[string]string{
 // with the annotation is the operator's: it puts back any of the three labels that is missing or
 // differs, which is how a later release raises them (to loosen them, remove the annotation). A
 // namespace without the annotation that has an enforce label is the choice of its admin: it is
-// never touched. One without either gets the labels that it lacks, and the annotation.
+// never touched. One without either gets the three labels and the annotation: once it sets
+// enforce, the operator owns all three, so a warn or audit label of an admin is replaced.
 //
 // It waits until the SuitePlatform has detected its platform (it returns how long to wait, and
 // sets nothing): a label that went on an OpenShift namespace before the detection would stay,
@@ -80,9 +81,7 @@ func (r *SuiteReconciler) reconcilePodSecurity(ctx context.Context, s *lasuitev1
 		ns.Labels = map[string]string{}
 	}
 	for label, want := range podSecurityLabels {
-		have, set := ns.Labels[label]
-		// Ours: put back what differs. Not yet: keep a warn or audit label that an admin set.
-		if (ours && have != want) || (!ours && !set) {
+		if ns.Labels[label] != want {
 			ns.Labels[label] = want
 			changed = true
 		}
