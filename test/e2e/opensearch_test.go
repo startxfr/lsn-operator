@@ -228,7 +228,12 @@ spec:
           image: %s
           command: [sh, /checks/checks.sh]
           # The restricted Pod Security standard that the namespace warns about (user 100 is curl_user).
-          securityContext: {allowPrivilegeEscalation: false, runAsNonRoot: true, runAsUser: 100, capabilities: {drop: [ALL]}, seccompProfile: {type: RuntimeDefault}}
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            runAsUser: 100
+            capabilities: {drop: [ALL]}
+            seccompProfile: {type: RuntimeDefault}
           env:
             - {name: URL_A, valueFrom: {secretKeyRef: {name: a-messages-search, key: url}}}
             - {name: PREFIX_A, valueFrom: {secretKeyRef: {name: a-messages-search, key: indexPrefix}}}
