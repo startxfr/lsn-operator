@@ -54,6 +54,8 @@ func TestRenderPhasesAndChecks(t *testing.T) {
 			"- {apiVersion: batch/v1, kind: CronJob, metadata: {name: index}}\n",
 		"crd.yaml":   "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata: {name: x.example.com}\n",
 		"other.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: elsewhere, namespace: kube-system}\n",
+		"token.yaml": "apiVersion: v1\nkind: Secret\ntype: kubernetes.io/service-account-token\n" +
+			"metadata:\n  name: stolen\n  annotations: {kubernetes.io/service-account.name: default}\n",
 	})
 	app := release.App{Jobs: []release.Job{
 		{Template: "templates/migrate.yaml", Phase: release.PhasePre},
@@ -100,6 +102,7 @@ func TestRenderPhasesAndChecks(t *testing.T) {
 	wantRefused := []string{
 		"CustomResourceDefinition.apiextensions.k8s.io x.example.com from templates/crd.yaml: kind not supported",
 		"ConfigMap elsewhere from templates/other.yaml: namespace kube-system is not the app namespace",
+		"Secret stolen from templates/token.yaml: Secret of type kubernetes.io/service-account-token is not allowed",
 	}
 	if !reflect.DeepEqual(refused, wantRefused) {
 		t.Errorf("Refused = %v", refused)

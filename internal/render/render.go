@@ -23,6 +23,7 @@ import (
 	"helm.sh/helm/v4/pkg/chart/common/util"
 	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
 	"helm.sh/helm/v4/pkg/engine"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
@@ -42,9 +43,15 @@ const (
 
 var phaseOrder = map[Phase]int{PhasePre: 0, PhaseMain: 1, PhasePost: 2}
 
-var jobKind = schema.GroupKind{Group: batchGroup, Kind: "Job"}
+var (
+	jobKind    = schema.GroupKind{Group: batchGroup, Kind: "Job"}
+	secretKind = schema.GroupKind{Kind: kindSecret}
+)
 
-const batchGroup = "batch"
+const (
+	batchGroup = "batch"
+	kindSecret = "Secret"
+)
 
 // Annotations that place objects in phases.
 const (
@@ -64,7 +71,7 @@ var supported = map[schema.GroupKind]bool{
 	jobKind:                                                   true,
 	{Group: batchGroup, Kind: "CronJob"}:                      true,
 	{Group: "", Kind: "ConfigMap"}:                            true,
-	{Group: "", Kind: "Secret"}:                               true,
+	{Group: "", Kind: kindSecret}:                             true,
 	{Group: "", Kind: "ServiceAccount"}:                       true,
 	{Group: "policy", Kind: "PodDisruptionBudget"}:            true,
 	{Group: "rbac.authorization.k8s.io", Kind: "Role"}:        true,
@@ -75,7 +82,7 @@ var supported = map[schema.GroupKind]bool{
 
 // kindOrder applies, within a phase and a weight, the objects that others depend on first.
 var kindOrder = []string{
-	"ServiceAccount", "Secret", "ConfigMap", "Role", "RoleBinding", "Service",
+	"ServiceAccount", kindSecret, "ConfigMap", "Role", "RoleBinding", "Service",
 	"Deployment", "StatefulSet", jobKind.Kind, "CronJob", "PodDisruptionBudget",
 	"Ingress", "Route", "ServiceMonitor", "PodMonitor",
 }
@@ -211,6 +218,14 @@ func (res *Result) add(in Input, template string, u *unstructured.Unstructured) 
 	if !supported[gvk.GroupKind()] {
 		refuse("kind not supported")
 		return
+	}
+	if gvk.GroupKind() == secretKind {
+		// A token Secret of a ServiceAccount hands out the credentials of that account to
+		// whoever reads it: a chart, or a release source, must not be able to ask for one.
+		if t, _, _ := unstructured.NestedString(u.Object, "type"); t == string(corev1.SecretTypeServiceAccountToken) {
+			refuse("Secret of type " + t + " is not allowed")
+			return
+		}
 	}
 	switch ns := u.GetNamespace(); ns {
 	case "", in.Namespace:
