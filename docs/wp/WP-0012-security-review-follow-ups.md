@@ -33,6 +33,15 @@ fixed in `v0.10.0` are fixed or decided, with an ADR for the operator RBAC.
     in use (today `2027.1.0-alpha.11`) is published again from `main`, as a new version whose
     `upgradeFrom` lists the one signed from `devel`, so that no `Suite` stops at the operator upgrade.
     There is no list of accepted `devel` digests.
+  - When the `Suite`s move matters (lsn-security): the republished version helps only if every `Suite`
+    moves to it before the operator that enforces the signature is installed. Today the operator reads
+    the current release too: each app resource fetches the release of its own `spec.version` at every
+    reconcile after a restart (`app_reconciler.go`, `release()` and its in-memory cache), and the gate
+    fetches the target only, and nothing when every app already runs it (`gateVersion`). An
+    enforcing operator would therefore refuse `alpha.11` for the apps of a `Suite` that still runs it.
+    Either the upgrade guide says "move every `Suite` to the republished release, then upgrade the
+    operator", or the apps stop fetching the release they run (the digest recorded in the `Suite`
+    status, C5, would let them apply it without a new fetch). The ADR decides.
   - A development repository is trusted only under an explicit operator flag, off by default.
 - [ ] ADR on the RBAC of the operator, then its change (C1a): today the operator holds create,
       update and delete on Secrets, ServiceAccounts, ConfigMaps, Services, Deployments and
