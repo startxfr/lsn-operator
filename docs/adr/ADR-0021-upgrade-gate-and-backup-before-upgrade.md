@@ -103,7 +103,9 @@ failed app stops the sequence. An app that waits for its turn gets no other spec
   fetches and applies nothing and says so (`ReleaseResolved` False), and the `Suite` puts the
   release it wrote back. While the gate holds the `Suite` no app is moved, forwards or backwards: each keeps
   the release it runs. A `Suite` that has no record of what it wrote on an app (made by `v0.10.0-rc.1`,
-  which began an upgrade without one) trusts the release the resource has and records it. The release
+  which began an upgrade without one) trusts the release the resource has only when it is `status.version` or
+  `spec.version`, the releases that operator could have written, and records it; any other is put back to
+  `status.version`. The release
   of the upgrade under way is named for every app, so a user who writes it on an app that waits for its
   turn is not put back; the app then moves early, which the backup already covers. `status.upgrade` is
   cleared when the upgrade is done, and when no app runs its release (the backup is then looked at

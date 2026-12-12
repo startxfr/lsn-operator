@@ -216,9 +216,16 @@ func TestFrozenKeepsEveryApp(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A Suite that has no record of what it wrote (made by an earlier operator) trusts the
-	// release the app has: it may run it, and moving it would be a downgrade over its database.
+	// release the app has when an earlier operator could have written it (spec.version here):
+	// the app may run it, and moving it would be a downgrade over its database. Another
+	// release is a user's: it goes back to the release the Suite runs.
+	s.Spec.Version = a11
 	if got := appVersion(s, "filescanner", fs); got != a11 {
-		t.Errorf("a frozen Suite with no record moves an app that runs %s to %s", a11, got)
+		t.Errorf("a frozen Suite with no record moves an app that runs %s, spec.version, to %s", a11, got)
+	}
+	s.Spec.Version = a9
+	if got := appVersion(s, "filescanner", fs); got != a10 {
+		t.Errorf("a frozen Suite with no record trusts %s, a release that no earlier operator wrote: got %s", a11, got)
 	}
 	// With a record, a release that is none of the Suite's is put back to the one it wrote.
 	s.Status.Apps = []lasuitev1alpha1.SuiteAppStatus{{Name: "filescanner", Release: a10}}

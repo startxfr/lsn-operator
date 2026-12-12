@@ -486,6 +486,18 @@ var _ = Describe("Suite upgrade", func() {
 		Expect(fs.Spec.Version).To(Equal(a10), "the Suite does not move it back to a9")
 		Expect(appRelease(s, "filescanner")).To(Equal(a10), "and records it, so that the app may apply it")
 		Expect(appRelease(s, "drive")).To(Equal(a9))
+
+		By("putting back a release that no earlier operator could have written, on an app that waits")
+		drive := &lasuitev1alpha1.Drive{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "drive"}, drive)).To(Succeed())
+		drive.Spec.Version = a11
+		Expect(k8sClient.Update(ctx, drive)).To(Succeed())
+		s.Status.Apps = nil
+		r.setRelease(s, false, lasuitev1alpha1.ReasonUpgradeBackupPending, "the backup flow holds")
+		_, err = r.appsStep(ctx, s, sp)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "drive"}, drive)).To(Succeed())
+		Expect(drive.Spec.Version).To(Equal(a9), "newer than the target and written by no operator: back to status.version")
 	})
 })
 

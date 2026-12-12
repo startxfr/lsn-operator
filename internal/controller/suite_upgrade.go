@@ -108,12 +108,23 @@ func acceptedRelease(s *lasuitev1alpha1.Suite, app, rel string) bool {
 		rel == appRelease(s, app)
 }
 
+// trustedRelease tells whether the Suite stands by the release an app resource has: the status
+// names it, or the Suite has no record of what it wrote on the app (made by an earlier operator)
+// and it is a release that such an operator could have written, status.version or spec.version.
+// Anything else, with no record, is a user's.
+func trustedRelease(s *lasuitev1alpha1.Suite, app, have string) bool {
+	if acceptedRelease(s, app, have) {
+		return true
+	}
+	return have != "" && appRelease(s, app) == "" && have == s.Spec.Version
+}
+
 // appVersion is the suite release that an app resource gets: the one the Suite asks for, and,
 // while the gate holds the Suite, no move at all: the release the resource has now, as long as
 // the status of the Suite names it. A release that a user wrote on the resource is put back to
 // the one the Suite last wrote, which the app has never applied. A Suite that has no record of
-// what it wrote on an app (made by an earlier operator) trusts the release the resource has,
-// and records it, rather than move an app that may run it. An app that does not exist yet gets
+// what it wrote on an app (made by an earlier operator) trusts the release the resource has when it
+// is status.version or spec.version, and records it, rather than move an app that may run it. An app that does not exist yet gets
 // the release the Suite runs.
 func appVersion(s *lasuitev1alpha1.Suite, app string, current appObject) string {
 	if !frozen(s) {
@@ -121,7 +132,7 @@ func appVersion(s *lasuitev1alpha1.Suite, app string, current appObject) string 
 	}
 	if current != nil {
 		have := current.GetAppSpec().Version
-		if have != "" && (acceptedRelease(s, app, have) || appRelease(s, app) == "") {
+		if trustedRelease(s, app, have) {
 			return have
 		}
 	}

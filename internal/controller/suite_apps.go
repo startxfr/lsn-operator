@@ -199,8 +199,8 @@ func (r *SuiteReconciler) reconcileApps(ctx context.Context, s *lasuitev1alpha1.
 // waits for its turn. It writes the release down in the status before the app can see it: the app
 // applies only a release that the status of its Suite names.
 //
-// An app that runs a release which the Suite wrote (or one of an earlier operator, when the Suite
-// has no record of what it wrote) is not moved before its turn. A release that no status names, written
+// An app that runs a release which the Suite wrote (or one that an earlier operator could have
+// written, when the Suite has no record of what it wrote) is not moved before its turn. A release that no status names, written
 // by a user on an app that is not at its turn, is put back to the one the Suite wrote.
 func (r *SuiteReconciler) decideRelease(ctx context.Context, s *lasuitev1alpha1.Suite, app suiteApp,
 	existing appObject, turn upgradeTurn) (version string, wait bool, err error) {
@@ -208,13 +208,13 @@ func (r *SuiteReconciler) decideRelease(ctx context.Context, s *lasuitev1alpha1.
 	if existing != nil {
 		have = existing.GetAppSpec().Version
 	}
-	trusted := existing != nil && (acceptedRelease(s, app.name, have) || appRelease(s, app.name) == "")
+	trusted := existing != nil && trustedRelease(s, app.name, have)
 	if turn.pending && trusted && have != s.Spec.Version && app.name != turn.mover {
 		return "", true, nil
 	}
 	version = appVersion(s, app.name, existing)
 	if turn.pending && existing != nil && !trusted && app.name != turn.mover {
-		version = appRelease(s, app.name)
+		version = cmpOr(appRelease(s, app.name), s.Status.Version)
 	}
 	if appRelease(s, app.name) != version {
 		setAppRelease(s, app.name, version)
