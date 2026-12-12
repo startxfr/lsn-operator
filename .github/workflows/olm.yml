@@ -46,8 +46,27 @@ jobs:
       - name: Build the operator image
         run: make docker-build IMG=lsn-operator:ci
 
+      # The path of the release workflow, on the local registry: the manager image by digest in
+      # the bundle, a check that refuses a tag, and the bundle pinned by digest in the catalog
+      # (WP-0012 F-REL-1).
+      - name: Push the operator image and take its digest
+        run: |
+          docker tag lsn-operator:ci localhost:5000/lsn-operator:ci
+          docker push localhost:5000/lsn-operator:ci
+          ref="$(docker inspect --format '{{index .RepoDigests 0}}' localhost:5000/lsn-operator:ci)"
+          case "$ref" in
+            "localhost:5000/lsn-operator@sha256:"*) ;;
+            *) echo "::error::no digest reference: ${ref}"; exit 1 ;;
+          esac
+          echo "IMG=${ref}" >> "$GITHUB_ENV"
+
+      - name: A bundle that names an image by tag is refused
+        run: |
+          make bundle IMG=localhost:5000/lsn-operator:ci
+          if make check-bundle-digests; then echo "::error::a tag in the CSV was accepted"; exit 1; fi
+
       - name: Generate and validate the bundle
-        run: make bundle
+        run: make bundle check-bundle-digests
 
       - name: Build the bundle image
         run: |
@@ -57,8 +76,17 @@ jobs:
       - name: Render and validate a catalog with this bundle
         run: make catalog-validate OPM_RENDER_FLAGS=--use-http
 
+      - name: Pin the bundle of the catalog by digest
+        run: |
+          SKOPEO_FLAGS=--tls-verify=false hack/pin-bundles.sh dist/semver-check.yaml dist/semver-pinned.yaml
+          grep -q '@sha256:' dist/semver-pinned.yaml
+
       - name: Build the catalog image
-        run: make catalog-build CATALOG_TEMPLATE=dist/semver-check.yaml OPM_RENDER_FLAGS=--use-http CATALOG_IMG=lsn-operator-catalog:ci
+        run: |
+          make catalog-build CATALOG_TEMPLATE=dist/semver-pinned.yaml OPM_RENDER_FLAGS=--use-http CATALOG_IMG=lsn-operator-catalog:ci
+          if grep -E '^image: ' dist/catalog/lsn-operator/catalog.yaml | grep -v '@sha256:'; then
+            echo "::error::the catalog names a bundle by tag"; exit 1
+          fi
 
   # Installs the newest published release through OLM on a kind cluster, then upgrades it
   # to this commit (WP-0006, the install test at every minor). A job of its own, so that

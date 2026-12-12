@@ -29,9 +29,14 @@ The release-prep commit on `devel`:
    replaced by its final version in the release-prep commit of that version;
 3. runs `make changelog` and commits `CHANGELOG.md`.
 
-After the tag, the release workflow pushes the bundle image, runs `make catalog-render`
-(which pulls the bundle images and runs `opm validate`), then builds and pushes the
-catalog image.
+After the tag, the release workflow pushes the operator image and takes its digest, builds the bundle with the
+manager image by that digest (`make check-bundle-digests` refuses a tag in the CSV: the Deployment,
+`relatedImages` and `containerImage`), and pushes it. It then writes `dist/semver-pinned.yaml` with
+`hack/pin-bundles.sh`, which replaces the tag of every bundle of the template by its digest, runs
+`make catalog-render` on it (which pulls the bundle images and runs `opm validate`), stops if a bundle
+of the rendered catalog is named by a tag, then builds and pushes the catalog image. The template in
+the repository keeps tags, which are easier to read and review; a tag can be moved, a digest cannot, and
+`oc-mirror` needs the digests.
 
 ## Local check
 

@@ -404,7 +404,7 @@ bundle: manifests kustomize operator-sdk ## Generate bundle manifests and metada
 	$(OPERATOR_SDK) generate kustomize manifests -q
 	$(KUSTOMIZE) build config/manifests | $(SET_IMG) | $(OPERATOR_SDK) generate bundle $(BUNDLE_GEN_FLAGS)
 	@# generate bundle lists the RELATED_IMAGE_* images of the manager, pinned by digest, but
-	@# not the manager image, which is a tag: add it first.
+	@# not the manager image, which is IMG (a tag, or a digest at release): add it first.
 	$(YQ) -i '.spec.relatedImages = [{"name": "manager", "image": "$(IMG)"}] + ((.spec.relatedImages // []) | map(select(.name != "manager")))' \
 		bundle/manifests/lsn-operator.clusterserviceversion.yaml
 	$(OPERATOR_SDK) bundle validate ./bundle
@@ -420,6 +420,21 @@ check-api-text: ## Fail when a CRD or the CSV cites an ADR.
 	@if grep -rnE 'ADR-[0-9]' $(API_TEXT_PATHS); then \
 		echo "API text must not cite ADRs: explain the behaviour in the Go doc comment instead"; exit 1; \
 	fi
+
+# The release bundle names every image by digest (WP-0012 F-REL-1): a tag can be moved, a digest
+# cannot, and oc-mirror needs digests. The release workflow builds the bundle with IMG set to the
+# pushed manager image by digest, then runs this check. A development bundle (CI, kind) keeps tags.
+CSV ?= bundle/manifests/lsn-operator.clusterserviceversion.yaml
+CSV_IMAGES = [.metadata.annotations.containerImage, (.spec.install.spec.deployments[].spec.template.spec | ((.containers // [])[], (.initContainers // [])[]) | .image), (.spec.relatedImages // [])[].image] | .[] | select(. != null)
+
+.PHONY: check-bundle-digests
+check-bundle-digests: ## Fail when the CSV names an image by a tag (the Deployment, relatedImages, containerImage).
+	@images="$$($(YQ) -r '$(CSV_IMAGES)' $(CSV))" || exit 1; \
+	test -n "$$images" || { echo "no image found in $(CSV)"; exit 1; }; \
+	if printf '%s\n' "$$images" | grep -v '@sha256:'; then \
+		echo "the CSV names the images above by tag: a release bundle names them by digest"; exit 1; \
+	fi; \
+	echo "the CSV names every image by digest"
 
 .PHONY: bundle-build
 bundle-build: ## Build the bundle image.

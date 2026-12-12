@@ -87,13 +87,17 @@ fixed in `v0.10.0` are fixed or decided, with an ADR for the operator RBAC.
   - Tracked here; WP-0013 schedules it for `v0.11` (task F1).
   - Design: [ADR-0027](../adr/ADR-0027-suite-releases-pinned-by-digest-and-verified.md) (proposed): the digest pin first, then
     the signature check with `sigstore-go`; `2027.1.0-alpha.12` (alpha.11 published again from `main`) is in `devel`.
-- [ ] The operator image by digest (F-REL-1, lsn-security, on `v0.10.0`): the CSV of the bundle names
+- [x] The operator image by digest (F-REL-1, lsn-security, on `v0.10.0`): the CSV of the bundle names
       `quay.io/startx_lsn/lsn-operator:v0.10.0` by tag, in the Deployment of the manager and in
       `relatedImages`, so OLM pulls the manager by tag, and a tag can be moved. Right after C5:
   - At release, the bundle uses digests: `USE_IMAGE_DIGESTS=true`, or a rewrite to `@sha256:` before the bundle is built
     and signed (the image is built and pushed first, so its digest is known), and the catalog names the bundle by digest.
   - A CI check refuses a tag in the images of the CSV (the bundle step of `release.yml` and the OLM job).
   - `oc-mirror` needs the digests too (disconnected installs: WP-0006). WP-0013 E3 is the same item.
+  - Done in `devel` for the next release: `make check-bundle-digests`, `IMG` set to the pushed image by digest
+    in `release.yml`, `hack/pin-bundles.sh` for the catalog, and the same path run on a local registry by the OLM CI job.
+    Checked locally on `v0.10.0`: a `make bundle` with the digest of the manager gives the digest in the Deployment, `relatedImages`
+    and `containerImage`, and a tag is refused. It applies from the release after `v0.10.0`.
 - [ ] `https` for the backup endpoint (C6): refuse `http://` in the backup settings of a
       `SuitePlatform`, unless an explicit flag allows it; support a CA for the endpoint.
 - [ ] The `secure` TLS level of the relay of Messages (C8): the operator default must win over the

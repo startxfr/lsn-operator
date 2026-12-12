@@ -124,11 +124,31 @@ jobs:
       - name: Build and push the operator image
         run: make docker-build docker-push
 
-      - name: Build and push the bundle image
-        run: make bundle bundle-build bundle-push
+      # The bundle and the plain manifests name the manager image by the digest that the registry
+      # gave, not by the tag, which can be moved (WP-0012 F-REL-1).
+      - name: Pin the operator image by digest
+        run: |
+          ref="$(docker inspect --format '{{index .RepoDigests 0}}' "${IMAGE_TAG_BASE}:v${VERSION}")"
+          case "$ref" in
+            "${IMAGE_TAG_BASE}@sha256:"*) ;;
+            *) echo "::error::the pushed operator image has no digest reference: ${ref}"; exit 1 ;;
+          esac
+          echo "IMG=${ref}" >> "$GITHUB_ENV"
 
+      # check-bundle-digests refuses a tag in the CSV (the Deployment, relatedImages, containerImage).
+      - name: Build and push the bundle image
+        run: make bundle check-bundle-digests bundle-build bundle-push
+
+      # The catalog names every bundle by digest too: hack/pin-bundles.sh resolves the tags of the
+      # template, and a bundle image line without a digest in the rendered catalog stops the job.
       - name: Build and push the catalog image
-        run: make catalog-build catalog-push
+        run: |
+          mkdir -p dist
+          hack/pin-bundles.sh catalog/semver-template.yaml dist/semver-pinned.yaml
+          make catalog-build catalog-push CATALOG_TEMPLATE=dist/semver-pinned.yaml
+          if grep -E '^image: ' dist/catalog/lsn-operator/catalog.yaml | grep -v '@sha256:'; then
+            echo "::error::the catalog names a bundle by tag"; exit 1
+          fi
 
       - name: Sign the images and attach their SBOMs
         run: |
