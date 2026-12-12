@@ -240,7 +240,15 @@ func (r *SuiteReconciler) releasesInUse(ctx context.Context, s *lasuitev1alpha1.
 		case !metav1.IsControlledBy(current, s):
 			continue
 		}
-		if v := current.GetAppSpec().Version; v != "" {
+		// What runs is what the Suite gave the app: the release on the resource when the Suite stands by
+		// it (trustedRelease), otherwise what the Suite last wrote. The admin of an app may edit the
+		// resource (ADR-0022), and a release or a digest that they write is not looked at by the gate, so
+		// that it can neither be fetched by the Suite nor hold the Suite (lsn-security F-C5-1).
+		v := current.GetAppSpec().Version
+		if !trustedRelease(s, app.name, v) {
+			v = appRelease(s, app.name)
+		}
+		if v != "" {
 			in[v] = append(in[v], app.kind.kind())
 		}
 	}
@@ -274,9 +282,9 @@ func (r *SuiteReconciler) gateVersion(ctx context.Context, s *lasuitev1alpha1.Su
 	target := suiteVersion(s)
 	others := slices.DeleteFunc(slices.Sorted(maps.Keys(in)), func(v string) bool { return v == target })
 	if err := r.pinInUse(ctx, s, sp, in); err != nil {
-		reason, _ := releaseFailure(err)
+		reason, retry := releaseFailure(err)
 		r.setRelease(s, false, reason, err.Error())
-		return 0, nil
+		return retry, nil
 	}
 	if u := s.Status.Upgrade; u != nil && (len(others) == 0 || len(in[u.To]) == 0) {
 		// The upgrade is done, or no app runs its release: it never began, or the record is old,
@@ -291,9 +299,9 @@ func (r *SuiteReconciler) gateVersion(ctx context.Context, s *lasuitev1alpha1.Su
 	}
 	resolved, err := r.pinRelease(ctx, s, sp, target)
 	if err != nil {
-		reason, _ := releaseFailure(err)
+		reason, retry := releaseFailure(err)
 		r.setRelease(s, false, reason, err.Error())
-		return 0, nil
+		return retry, nil
 	}
 	if s.Status.Version == "" {
 		r.setRelease(s, true, lasuitev1alpha1.ReasonResolved, "suite release "+target)

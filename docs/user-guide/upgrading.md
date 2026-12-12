@@ -27,7 +27,7 @@ you ask for and decides:
 | `False`, `UpgradePathMissing` | the release does not list the running one in its `upgradeFrom` | upgrade first to a release that lists it, one step after the other; the release file lists its `upgradeFrom` |
 | `False`, `OperatorTooOld` | the release needs a later operator (its `minOperatorVersion`) | upgrade the operator first |
 | `False`, `ReleaseUnavailable` | the release cannot be read (a typo, or the registry) | check `spec.version` and the release repository |
-| `False`, `DigestMismatch` | `spec.version` pins a digest that differs from the one the `Suite` recorded for the same release | a published release never changes: pin the recorded digest (`status.releaseDigests`), or publish and use a new version |
+| `False`, `DigestMismatch` | `spec.version` pins a digest that differs from the one the `Suite` recorded for the same release | a published release never changes: pin the recorded digest (`status.releaseDigests`), or publish and use a new version. If the record is the wrong one, see [Troubleshooting](troubleshooting.md#suite) |
 
 When the gate refuses, **nothing rolls**: every app keeps the release it has now, forward or back
 (an upgrade half done stays half done), and `ReleaseResolved` and a Warning event say why. The

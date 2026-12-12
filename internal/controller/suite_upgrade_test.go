@@ -10,10 +10,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -86,6 +88,12 @@ func suiteFixture(t *testing.T, specVersion, running string, apps map[string]app
 	for _, v := range append([]string{running}, appVersions(apps)...) {
 		if v != "" {
 			s.Status.ReleaseDigests[v] = fakeDigest(v)
+		}
+	}
+	// And what it wrote on each app resource: the apps run what the Suite gave them.
+	for name, a := range apps {
+		if a.version != "" {
+			setAppRelease(s, name, a.version)
 		}
 	}
 	s.Spec.Apps = lasuitev1alpha1.SuiteApps{
@@ -565,5 +573,72 @@ func TestPruneDigests(t *testing.T) {
 	pruneDigests(s)
 	if _, ok := s.Status.ReleaseDigests[a9]; !ok {
 		t.Error("the release of the upgrade under way lost its digest")
+	}
+}
+
+// TestAppAdminCannotHoldTheSuite checks that a release written on an app resource by its admin (who may
+// edit it, ADR-0022) is not looked at by the gate: nothing is fetched for it, the Suite is not held, and
+// the upgrade of the Suite admin goes through (lsn-security F-C5-1).
+func TestAppAdminCannotHoldTheSuite(t *testing.T) {
+	defer func(v string) { version.Version = v }(version.Version)
+	version.Version = "0.11.0"
+	unknown := "2099.1.0"
+	pinned := a9 + "@sha256:" + strings.Repeat("f", 64)
+	for _, written := range []string{unknown, pinned, a9, "not a version"} {
+		for _, target := range []string{a10, a11} {
+			apps := allAt(a10)
+			apps["docs"] = appState{written, true}
+			r, s := suiteFixture(t, target, a10, apps)
+			// The Suite wrote a10 on every app and recorded it; the digest of what the admin wrote is not recorded.
+			for _, app := range []string{"filescanner", "drive", "docs", "messages"} {
+				setAppRelease(s, app, a10)
+			}
+			delete(s.Status.ReleaseDigests, written)
+			var asked []string
+			r.Fetch = func(ctx context.Context, src release.Source, ref string) (*release.Resolved, error) {
+				asked = append(asked, ref)
+				return testRegistry.fetch(ctx, src, ref)
+			}
+			if _, err := r.gateVersion(context.Background(), s, &lasuitev1alpha1.SuitePlatform{}); err != nil {
+				t.Fatal(err)
+			}
+			c := releaseResolved(t, s)
+			if c.Status != metav1.ConditionTrue && c.Reason != lasuitev1alpha1.ReasonUpgradeWithoutBackup {
+				t.Errorf("docs written %q, target %s: ReleaseResolved = %s %s (%s)", written, target, c.Status, c.Reason, c.Message)
+			}
+			if frozen(s) {
+				t.Errorf("docs written %q, target %s: the Suite is frozen by an app admin", written, target)
+			}
+			for _, ref := range asked {
+				if release.VersionOf(ref) == unknown || strings.Contains(ref, strings.Repeat("f", 64)) || ref == "not a version" {
+					t.Errorf("docs written %q: the Suite fetched %q", written, ref)
+				}
+			}
+			if _, recorded := s.Status.ReleaseDigests[written]; recorded && written != a9 {
+				t.Errorf("docs written %q: a digest was recorded for it", written)
+			}
+		}
+	}
+}
+
+// TestGateRetries checks that a Suite held because its release cannot be read tries again by itself,
+// and that a refusal that only the user can fix does not.
+func TestGateRetries(t *testing.T) {
+	gate := func(target string, record map[string]string) time.Duration {
+		t.Helper()
+		r, s := suiteFixture(t, target, a10, allAt(a10))
+		maps.Copy(s.Status.ReleaseDigests, record)
+		r.Fetch = testRegistry.fetch
+		retry, err := r.gateVersion(context.Background(), s, &lasuitev1alpha1.SuitePlatform{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return retry
+	}
+	if retry := gate("2027.1.0-alpha.99", nil); retry != retryDelay {
+		t.Errorf("a release that cannot be read: retry %v, want %v", retry, retryDelay)
+	}
+	if retry := gate(a11+"@sha256:"+strings.Repeat("c", 64), map[string]string{a11: fakeDigest(a11)}); retry != 0 {
+		t.Errorf("a pin that differs from the record: retry %v, want none", retry)
 	}
 }
