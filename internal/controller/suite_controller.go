@@ -56,6 +56,9 @@ type SuiteReconciler struct {
 	// Recorder says in an event that the upgrade gate refuses a suite release.
 	Recorder events.EventRecorder
 
+	// now is the clock, replaced in tests.
+	now func() time.Time
+
 	admins   adminCache
 	releases sync.Map
 }
@@ -67,6 +70,7 @@ type SuiteReconciler struct {
 // +kubebuilder:rbac:groups=apiextensions.k8s.io,resources=customresourcedefinitions,verbs=get;list;watch
 // +kubebuilder:rbac:groups=postgresql.cnpg.io,resources=clusters;databases,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=barmancloud.cnpg.io,resources=objectstores,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=postgresql.cnpg.io,resources=backups,verbs=get;list;watch;create
 // +kubebuilder:rbac:groups="",resources=secrets;services,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=lasuite.startx.fr,resources=docs;drives;messages;filescanners,verbs=get;list;watch;create;update;patch;delete
@@ -122,10 +126,11 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	}
 	var result ctrl.Result
 	var stepErr error
+	var gateRetry time.Duration
 	var gateBefore *metav1.Condition
 	if sp != nil && sp.DeletionTimestamp.IsZero() {
 		gateBefore = meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionReleaseResolved).DeepCopy()
-		stepErr = r.gateVersion(ctx, s, sp)
+		gateRetry, stepErr = r.gateVersion(ctx, s, sp)
 		if stepErr == nil {
 			stepErr = r.reconcilePolicies(ctx, s, sp)
 		}
@@ -153,6 +158,7 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 			result.RequeueAfter = sooner(result.RequeueAfter, appsRetry)
 		}
 	}
+	result.RequeueAfter = sooner(result.RequeueAfter, gateRetry)
 	s.Status.ObservedGeneration = s.Generation
 	if err := r.Status().Update(ctx, s); err != nil {
 		return ctrl.Result{}, err

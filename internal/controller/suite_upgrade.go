@@ -12,6 +12,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -118,35 +119,37 @@ func (r *SuiteReconciler) releasesInUse(ctx context.Context, s *lasuitev1alpha1.
 //   - it needs a later operator (OperatorTooOld);
 //   - it is older than a release in use (DowngradeRefused);
 //   - it does not list a release in use in its upgradeFrom (UpgradePathMissing);
-//   - a release has no valid calendar version (InvalidSpec).
+//   - a release has no valid calendar version (InvalidSpec);
+//   - the databases are being backed up before the upgrade (UpgradeBackupPending), or the
+//     backup failed (UpgradeBackupFailed).
 //
 // Whenever it does not say True and the Suite has run a release, the apps do not move (see
 // frozen). A Suite that has run none yet (status.version empty: a new Suite, or one made
 // before v0.10) is not gated; where the release cannot be read, the apps report it.
-func (r *SuiteReconciler) gateVersion(ctx context.Context, s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform) error {
+func (r *SuiteReconciler) gateVersion(ctx context.Context, s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform) (time.Duration, error) {
 	if r.Fetch == nil {
-		return nil
+		return 0, nil
 	}
 	in, err := r.releasesInUse(ctx, s)
 	if err != nil {
 		r.setRelease(s, false, lasuitev1alpha1.ReasonReconciling, "cannot read the apps of the Suite: "+err.Error())
-		return err
+		return 0, err
 	}
 	target := s.Spec.Version
 	others := slices.DeleteFunc(slices.Sorted(maps.Keys(in)), func(v string) bool { return v == target })
 	if s.Status.Version != "" && len(others) == 0 {
 		r.setRelease(s, true, lasuitev1alpha1.ReasonResolved, "suite release "+target)
-		return nil
+		return 0, nil
 	}
 	resolved, err := r.suiteRelease(ctx, sp, target)
 	if err != nil {
 		reason, _ := releaseFailure(err)
 		r.setRelease(s, false, reason, err.Error())
-		return nil
+		return 0, nil
 	}
 	if s.Status.Version == "" {
 		r.setRelease(s, true, lasuitev1alpha1.ReasonResolved, "suite release "+target)
-		return nil
+		return 0, nil
 	}
 
 	newest := ""
@@ -154,7 +157,7 @@ func (r *SuiteReconciler) gateVersion(ctx context.Context, s *lasuitev1alpha1.Su
 		order, err := release.Compare(target, v)
 		if err != nil {
 			r.setRelease(s, false, lasuitev1alpha1.ReasonInvalidSpec, err.Error())
-			return nil
+			return 0, nil
 		}
 		if order < 0 && (newest == "" || compareOrZero(v, newest) > 0) {
 			newest = v
@@ -164,7 +167,7 @@ func (r *SuiteReconciler) gateVersion(ctx context.Context, s *lasuitev1alpha1.Su
 		r.setRelease(s, false, lasuitev1alpha1.ReasonDowngradeRefused, fmt.Sprintf(
 			"suite release %s is older than %s, the release of %s: a downgrade is refused; "+
 				"set spec.version to %s or to a later release", target, newest, strings.Join(in[newest], " and "), newest))
-		return nil
+		return 0, nil
 	}
 	for _, v := range others {
 		if !slices.Contains(resolved.Release.UpgradeFrom, v) {
@@ -172,12 +175,10 @@ func (r *SuiteReconciler) gateVersion(ctx context.Context, s *lasuitev1alpha1.Su
 				"suite release %s does not list %s, the release of %s, in its upgradeFrom (%v): "+
 					"upgrade to a release that does first, or set spec.version to %s",
 				target, v, strings.Join(in[v], " and "), resolved.Release.UpgradeFrom, s.Status.Version))
-			return nil
+			return 0, nil
 		}
 	}
-	r.setRelease(s, true, lasuitev1alpha1.ReasonResolved, fmt.Sprintf("suite release %s, upgrading from %s",
-		target, strings.Join(others, ", ")))
-	return nil
+	return r.backupBeforeUpgrade(ctx, s, sp, others), nil
 }
 
 // compareOrZero is release.Compare for versions that were already compared once.
@@ -198,7 +199,8 @@ func (r *SuiteReconciler) setRelease(s *lasuitev1alpha1.Suite, ok bool, reason, 
 
 // warnReasons are the reasons of ReleaseResolved that a Warning event says.
 var warnReasons = []string{lasuitev1alpha1.ReasonDowngradeRefused, lasuitev1alpha1.ReasonUpgradePathMissing,
-	lasuitev1alpha1.ReasonOperatorTooOld, lasuitev1alpha1.ReasonInvalidSpec}
+	lasuitev1alpha1.ReasonOperatorTooOld, lasuitev1alpha1.ReasonInvalidSpec, lasuitev1alpha1.ReasonUpgradeBackupFailed,
+	lasuitev1alpha1.ReasonUpgradeWithoutBackup}
 
 // announceGate says in a Warning event that the gate refuses, once the status that says so is
 // written. It speaks when the reason or the message changes, not at every reconcile.

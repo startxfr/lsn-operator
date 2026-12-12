@@ -4,8 +4,8 @@ How a `Suite` moves from one suite release to another, and what the operator ref
 describes operator `v0.10`; the gate does not exist before it.
 
 > Status: the gate (the path, the downgrade, the operator version), the record of the
-> running release and the ordered upgrade of the apps are in `devel` for `v0.10`. The backup
-> before an upgrade comes next, in the same release
+> running release, the ordered upgrade of the apps and the backup before an upgrade are in
+> `devel` for `v0.10`
 > ([ADR-0021](../adr/ADR-0021-upgrade-gate-and-backup-before-upgrade.md)).
 
 ## Change the release
@@ -54,6 +54,30 @@ An app that waits for its turn gets no other change of its spec either. An app t
 release. Look at its own conditions (`kubectl get drive drive -o yaml`) and its pods. Setting
 `spec.version` back to the release the `Suite` runs moves the apps back.
 
+## The backup before an upgrade
+
+When the PostgreSQL of the `Suite` is managed and has `backup` settings ([below](#backups-of-the-databases)),
+the apps move only after a backup of it has completed. The `Suite` takes a CloudNativePG `Backup` named
+`<suite>-pre-<release>` through the plugin, and waits for it:
+
+| `ReleaseResolved` | Meaning |
+|---|---|
+| `False`, `UpgradeBackupPending` | the cluster is not Ready yet, or the backup is running (its phase is in the message): the apps stay on the release they run |
+| `True`, `Resolved`, "after the backup ..." | the backup completed: the apps move, one at a time |
+| `False`, `UpgradeBackupFailed` | the backup failed, or did not end in 30 minutes: the upgrade stops, and the apps keep the release they run |
+| `True`, `UpgradeWithoutBackup` | no backup settings, or a PostgreSQL that the operator does not manage: the upgrade goes on, with a Warning event |
+
+After `UpgradeBackupFailed`, fix the cause (the message has the error of the backup), then delete the failed
+backup; the `Suite` takes another one:
+
+```sh
+kubectl -n <namespace> delete backups.postgresql.cnpg.io <suite>-pre-<release>
+```
+
+Once an app runs the new release, the upgrade is under way: deleting the backup then does not hold it. The
+backup protects the databases that the migrations of the new release change; there is no restore by the
+operator (`v0.10`): restore from the backup with CloudNativePG.
+
 ## Backups of the databases
 
 A `Suite` with a managed PostgreSQL can back it up to S3-compatible storage with the Barman Cloud plugin
@@ -82,7 +106,7 @@ same way, and the message names the Secret.
 With the settings, the operator creates an `ObjectStore` named `<suite>-postgresql-backup` in the
 namespace of the `Suite` and the plugin on the cluster: the WAL is archived to the bucket. Taking the
 settings away removes the `ObjectStore` and the plugin. Scheduled base backups and a restore are not
-managed by the operator in `v0.10`.
+managed by the operator in `v0.10`, except the backup before an upgrade.
 
 ## Known behaviour
 

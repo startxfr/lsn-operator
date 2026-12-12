@@ -9,6 +9,8 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"strings"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -17,11 +19,13 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	conn "github.com/startxfr/lsn-operator/internal/apps/connection"
 	"github.com/startxfr/lsn-operator/internal/apps/filescanner"
+	"github.com/startxfr/lsn-operator/internal/infra"
 	"github.com/startxfr/lsn-operator/internal/version"
 )
 
@@ -252,8 +256,9 @@ var _ = Describe("Suite upgrade", func() {
 		step := func() {
 			GinkgoHelper()
 			before := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionReleaseResolved).DeepCopy()
-			Expect(r.gateVersion(ctx, s, sp)).To(Succeed())
-			_, err := r.appsStep(ctx, s, sp)
+			_, err := r.gateVersion(ctx, s, sp)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = r.appsStep(ctx, s, sp)
 			Expect(err).NotTo(HaveOccurred())
 			r.announceGate(s, before)
 		}
@@ -307,7 +312,13 @@ var _ = Describe("Suite upgrade", func() {
 		Expect(versions()).To(Equal(map[string]string{"filescanner": a10, "drive": a10, "docs": a9}), "no app goes back")
 		Expect(releaseResolved2(s).Reason).To(Equal(lasuitev1alpha1.ReasonDowngradeRefused))
 		Expect(s.Status.Version).To(Equal(a9))
-		Expect(rec.events).To(HaveLen(1), "the refusal is said once, not at every reconcile")
+		refusals := 0
+		for _, e := range rec.events {
+			if strings.HasPrefix(e, lasuitev1alpha1.ReasonDowngradeRefused+":") {
+				refusals++
+			}
+		}
+		Expect(refusals).To(Equal(1), "the refusal is said once, not at every reconcile")
 
 		By("finishing the upgrade, and recording the release only then")
 		s.Spec.Version = a10
@@ -336,8 +347,9 @@ var _ = Describe("Suite upgrade", func() {
 		sp := newSuitePlatform("prod")
 		step := func() {
 			GinkgoHelper()
-			Expect(r.gateVersion(ctx, s, sp)).To(Succeed())
-			_, err := r.appsStep(ctx, s, sp)
+			_, err := r.gateVersion(ctx, s, sp)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = r.appsStep(ctx, s, sp)
 			Expect(err).NotTo(HaveOccurred())
 		}
 		step()
@@ -355,3 +367,184 @@ var _ = Describe("Suite upgrade", func() {
 func releaseResolved2(s *lasuitev1alpha1.Suite) *metav1.Condition {
 	return meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionReleaseResolved)
 }
+
+// The backup before an upgrade (ADR-0021): the apps move only after a backup of the databases
+// has completed, and a failed one stops the upgrade until the user deletes it.
+var _ = Describe("Suite backup before an upgrade", func() {
+	ctx := context.Background()
+
+	It("waits for the backup, stops on a failed one and goes on when a new one completes", func() {
+		defer func(v string) { version.Version = v }(version.Version)
+		version.Version = "0.10.0"
+		s := newSuite("upg-bk")
+		s.Spec.Apps.Messages, s.Spec.Apps.FileScanner = nil, nil
+		s.Spec.Version = a9
+		s.Spec.Components = append(s.Spec.Components, lasuitev1alpha1.Component{Kind: lasuitev1alpha1.ComponentPostgreSQL,
+			Managed: true, Provider: "cnpg", Backup: &lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://b/p",
+				CredentialsSecretRef: corev1.LocalObjectReference{Name: "creds"}}})
+		Expect(k8sClient.Create(ctx, s)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, s))).To(Succeed()) })
+		sp := newSuitePlatform("prod")
+		rec := &fakeRecorder{}
+		now := time.Now()
+		r := &SuiteReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Fetch: testRegistry.fetch, Recorder: rec,
+			now: func() time.Time { return now }}
+		for _, t := range []string{lasuitev1alpha1.ConditionInfrastructureReady, lasuitev1alpha1.ConditionIdentityReady} {
+			meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{Type: t, Status: metav1.ConditionTrue,
+				Reason: lasuitev1alpha1.ReasonReconciled})
+		}
+		s.Status.Version = a9
+		step := func() {
+			GinkgoHelper()
+			before := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionReleaseResolved).DeepCopy()
+			_, err := r.gateVersion(ctx, s, sp)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = r.appsStep(ctx, s, sp)
+			Expect(err).NotTo(HaveOccurred())
+			r.announceGate(s, before)
+		}
+		step()
+		markAppsAvailable(ctx)
+		step()
+
+		cluster := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"instances": int64(1),
+			"plugins": []any{map[string]any{"name": "barman-cloud.cloudnative-pg.io"}}}}}
+		cluster.SetGroupVersionKind(infra.CNPGCluster)
+		cluster.SetNamespace(testNamespace)
+		cluster.SetName(infra.ClusterName("upg-bk"))
+		Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, cluster) })
+		backupKey := client.ObjectKey{Namespace: testNamespace, Name: "upg-bk-pre-2027-1-0-alpha-10"}
+		backup := func() *unstructured.Unstructured {
+			GinkgoHelper()
+			u := &unstructured.Unstructured{}
+			u.SetGroupVersionKind(infra.CNPGBackup)
+			if err := k8sClient.Get(ctx, backupKey, u); err != nil {
+				Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
+				return nil
+			}
+			return u
+		}
+		setPhase := func(phase, errText string) {
+			GinkgoHelper()
+			u := backup()
+			Expect(u).NotTo(BeNil())
+			u.Object["status"] = map[string]any{"phase": phase, "error": errText}
+			Expect(k8sClient.Status().Update(ctx, u)).To(Succeed())
+		}
+		// Drive is the first app to move: the file scanner is not enabled here.
+		drive := func() string {
+			d := &lasuitev1alpha1.Drive{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "drive"}, d)).To(Succeed())
+			return d.Spec.Version
+		}
+		DeferCleanup(func() {
+			if u := backup(); u != nil {
+				_ = k8sClient.Delete(ctx, u)
+			}
+		})
+
+		By("waiting for the cluster to be Ready before the backup")
+		s.Spec.Version = a10
+		step()
+		Expect(releaseResolved2(s).Reason).To(Equal(lasuitev1alpha1.ReasonUpgradeBackupPending))
+		Expect(backup()).To(BeNil())
+		cluster.Object["status"] = map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True"}}}
+		Expect(k8sClient.Status().Update(ctx, cluster)).To(Succeed())
+
+		By("taking the backup, and holding the apps while it runs")
+		step()
+		Expect(releaseResolved2(s).Reason).To(Equal(lasuitev1alpha1.ReasonUpgradeBackupPending))
+		b := backup()
+		Expect(b).NotTo(BeNil())
+		method, _, _ := unstructured.NestedString(b.Object, "spec", "method")
+		Expect(method).To(Equal("plugin"))
+		Expect(b.GetOwnerReferences()).To(HaveLen(1))
+		setPhase("running", "")
+		step()
+		Expect(releaseResolved2(s).Message).To(ContainSubstring(`phase "running"`))
+		Expect(drive()).To(Equal(a9))
+
+		By("stopping on a failed backup, and saying how to try again")
+		setPhase("failed", "bucket not found")
+		step()
+		c := releaseResolved2(s)
+		Expect(c.Reason).To(Equal(lasuitev1alpha1.ReasonUpgradeBackupFailed))
+		Expect(c.Message).To(ContainSubstring("bucket not found"))
+		Expect(c.Message).To(ContainSubstring("kubectl -n default delete backups.postgresql.cnpg.io upg-bk-pre-2027-1-0-alpha-10"))
+		step()
+		Expect(drive()).To(Equal(a9))
+		Expect(rec.events).To(HaveLen(1), "the failure is said once")
+
+		By("taking another one when the user deletes the failed one")
+		Expect(k8sClient.Delete(ctx, backup())).To(Succeed())
+		step()
+		Expect(releaseResolved2(s).Reason).To(Equal(lasuitev1alpha1.ReasonUpgradeBackupPending))
+		Expect(backup()).NotTo(BeNil())
+
+		By("stopping on a backup that does not end in time")
+		now = now.Add(31 * time.Minute)
+		setPhase("running", "")
+		step()
+		Expect(releaseResolved2(s).Reason).To(Equal(lasuitev1alpha1.ReasonUpgradeBackupFailed))
+		Expect(releaseResolved2(s).Message).To(ContainSubstring("did not end in 30 minutes"))
+		Expect(k8sClient.Delete(ctx, backup())).To(Succeed())
+		now = now.Add(-31 * time.Minute)
+		step()
+		Expect(backup()).NotTo(BeNil())
+
+		By("moving the apps after a completed backup")
+		setPhase("completed", "")
+		step()
+		c = releaseResolved2(s)
+		Expect(c.Status).To(Equal(metav1.ConditionTrue))
+		Expect(c.Message).To(ContainSubstring("after the backup upg-bk-pre-2027-1-0-alpha-10"))
+		Expect(drive()).To(Equal(a10))
+
+		By("not holding an upgrade that is under way when the backup is deleted")
+		Expect(k8sClient.Delete(ctx, backup())).To(Succeed())
+		step()
+		Expect(releaseResolved2(s).Status).To(Equal(metav1.ConditionTrue))
+		Expect(backup()).To(BeNil(), "no new backup once the apps run the new release")
+	})
+
+	It("upgrades with a warning when the PostgreSQL has no backup settings", func() {
+		defer func(v string) { version.Version = v }(version.Version)
+		version.Version = "0.10.0"
+		s := newSuite("upg-nobk")
+		s.Spec.Apps.Messages, s.Spec.Apps.FileScanner = nil, nil
+		s.Spec.Version = a9
+		Expect(k8sClient.Create(ctx, s)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, s))).To(Succeed()) })
+		sp := newSuitePlatform("prod")
+		rec := &fakeRecorder{}
+		r := &SuiteReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Fetch: testRegistry.fetch, Recorder: rec}
+		for _, t := range []string{lasuitev1alpha1.ConditionInfrastructureReady, lasuitev1alpha1.ConditionIdentityReady} {
+			meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{Type: t, Status: metav1.ConditionTrue,
+				Reason: lasuitev1alpha1.ReasonReconciled})
+		}
+		s.Status.Version = a9
+		step := func() {
+			GinkgoHelper()
+			before := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionReleaseResolved).DeepCopy()
+			_, err := r.gateVersion(ctx, s, sp)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = r.appsStep(ctx, s, sp)
+			Expect(err).NotTo(HaveOccurred())
+			r.announceGate(s, before)
+		}
+		step()
+		markAppsAvailable(ctx)
+		s.Spec.Version = a10
+		step()
+		step()
+		c := releaseResolved2(s)
+		Expect(c.Status).To(Equal(metav1.ConditionTrue))
+		Expect(c.Reason).To(Equal(lasuitev1alpha1.ReasonUpgradeWithoutBackup))
+		Expect(c.Message).To(ContainSubstring("without a backup of the databases: the PostgreSQL of the Suite has no backup settings"))
+		Expect(rec.events).To(HaveLen(1))
+		d := &lasuitev1alpha1.Drive{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "drive"}, d)).To(Succeed())
+		Expect(d.Spec.Version).To(Equal(a10))
+	})
+})

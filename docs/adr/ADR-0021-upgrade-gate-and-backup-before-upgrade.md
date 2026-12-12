@@ -1,7 +1,7 @@
 # ADR-0021: Upgrade gate and backup before an upgrade
 
-- Status: accepted (2026-12-12, lsn-main, for `v0.10`); the gate, the ordered upgrades and the
-  backup objects are implemented, the backup before an upgrade is being implemented
+- Status: accepted (2026-12-12, lsn-main, for `v0.10`); the gate, the ordered upgrades, the backup
+  objects and the backup before an upgrade are implemented
 - Date: 2026-12-12
 - Deciders: STARTX La Suite numérique team, lsn-main
 - Related: [ADR-0006](ADR-0006-charts-suite-releases-render-and-apply.md) (Upgrade, which this
@@ -87,11 +87,15 @@ failed app stops the sequence. An app that waits for its turn gets no other spec
 - With backups set, the operator renders an `ObjectStore` and the plugin on the CNPG `Cluster`.
   The Keycloak database of the platform gets the same objects from its existing `backup` field,
   with no backup before an upgrade (the platform has no suite release).
-- Before an upgrade, the `Suite` creates a CNPG `Backup` (method `plugin`) and waits for it. A
-  failed backup, or one that does not end in 30 minutes, stops the upgrade: `ReleaseResolved`
-  False, `UpgradeBackupFailed`, the running release kept. The user retries by deleting the failed
-  `Backup`. Without backups set, the upgrade goes on, with a Warning event and a message in the
-  condition. There is no `requireBackup` flag now.
+- Before an upgrade the gate allows, the `Suite` creates a CNPG `Backup` (method `plugin`, named
+  `<suite>-pre-<release>`, owned by the `Suite`) and waits for it, once the cluster is Ready and
+  uses the plugin: `UpgradeBackupPending` while it runs. A failed backup, or one that does not end
+  in 30 minutes, stops the upgrade: `ReleaseResolved` False, `UpgradeBackupFailed` with the
+  command to delete it, and the apps keep their release (the freeze above). The user retries by
+  deleting the failed `Backup`. Once an app runs the new release, the upgrade is under way and a
+  deleted backup holds nothing. Without backup settings, or with a PostgreSQL that the operator
+  does not manage, the upgrade goes on: `ReleaseResolved` True with the reason
+  `UpgradeWithoutBackup` and a Warning event. There is no `requireBackup` flag now.
 
 ## Consequences
 

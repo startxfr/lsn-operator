@@ -150,7 +150,7 @@ func TestGateVersion(t *testing.T) {
 	}{
 		{"a new Suite takes the release", a10, "", nil, true, lasuitev1alpha1.ReasonResolved, false, ""},
 		{"the release it runs", a10, a10, allAt(a10), true, lasuitev1alpha1.ReasonResolved, false, ""},
-		{"an upgrade along the path", a11, a9, allAt(a9), true, lasuitev1alpha1.ReasonResolved, false, ""},
+		{"an upgrade along the path", a11, a9, allAt(a9), true, lasuitev1alpha1.ReasonUpgradeWithoutBackup, false, "without a backup of the databases"},
 		{"a downgrade", a10, a11, allAt(a11), false, lasuitev1alpha1.ReasonDowngradeRefused, true,
 			"set spec.version to " + a11 + " or to a later release"},
 		{"a downgrade to a release that lists it", "2027.1.0-alpha.9", "2027.1.0", allAt("2027.1.0"), false,
@@ -169,13 +169,13 @@ func TestGateVersion(t *testing.T) {
 		// An upgrade from a9 to a10 under way: FileScanner and Drive moved, Docs and Messages not.
 		{"the upgrade under way goes on", a10, a9,
 			map[string]appState{"filescanner": {a10, true}, "drive": {a10, false}, "docs": {a9, true}, "messages": {a9, true}},
-			true, lasuitev1alpha1.ReasonResolved, false, ""},
+			true, lasuitev1alpha1.ReasonUpgradeWithoutBackup, false, ""},
 		{"back to the old release in the middle", a9, a9,
 			map[string]appState{"filescanner": {a10, true}, "drive": {a10, false}, "docs": {a9, true}, "messages": {a9, true}},
 			false, lasuitev1alpha1.ReasonDowngradeRefused, true, "the release of Drive and FileScanner"},
 		{"a new target that lists both releases in use", a11, a9,
 			map[string]appState{"filescanner": {a10, true}, "drive": {a10, true}, "docs": {a9, true}, "messages": {a9, true}},
-			true, lasuitev1alpha1.ReasonResolved, false, ""},
+			true, lasuitev1alpha1.ReasonUpgradeWithoutBackup, false, ""},
 		{"a new target that lists only one of them", "2027.1.1", a9,
 			map[string]appState{"filescanner": {a10, true}, "drive": {a10, true}, "docs": {a9, true}, "messages": {a9, true}},
 			false, lasuitev1alpha1.ReasonUpgradePathMissing, true, "does not list " + a9},
@@ -185,7 +185,7 @@ func TestGateVersion(t *testing.T) {
 	} {
 		r, s := suiteFixture(t, tc.want, tc.running, tc.apps)
 		r.Fetch = testRegistry.fetch
-		if err := r.gateVersion(context.Background(), s, &lasuitev1alpha1.SuitePlatform{}); err != nil {
+		if _, err := r.gateVersion(context.Background(), s, &lasuitev1alpha1.SuitePlatform{}); err != nil {
 			t.Fatal(err)
 		}
 		c := releaseResolved(t, s)
@@ -234,7 +234,7 @@ func TestFrozenKeepsEveryApp(t *testing.T) {
 // fetch while every app runs the release that the Suite asks for.
 func TestGateNeedsAFetcher(t *testing.T) {
 	r, s := suiteFixture(t, a9, a11, allAt(a11))
-	if err := r.gateVersion(context.Background(), s, &lasuitev1alpha1.SuitePlatform{}); err != nil || len(s.Status.Conditions) != 0 || frozen(s) {
+	if _, err := r.gateVersion(context.Background(), s, &lasuitev1alpha1.SuitePlatform{}); err != nil || len(s.Status.Conditions) != 0 || frozen(s) {
 		t.Errorf("a Suite reconciler without a fetcher gates: %v", s.Status.Conditions)
 	}
 	r, s = suiteFixture(t, a11, a11, allAt(a11))
@@ -243,7 +243,7 @@ func TestGateNeedsAFetcher(t *testing.T) {
 		fetched = true
 		return nil, fmt.Errorf("registry down")
 	}
-	if err := r.gateVersion(context.Background(), s, &lasuitev1alpha1.SuitePlatform{}); err != nil {
+	if _, err := r.gateVersion(context.Background(), s, &lasuitev1alpha1.SuitePlatform{}); err != nil {
 		t.Fatal(err)
 	}
 	if fetched || frozen(s) {

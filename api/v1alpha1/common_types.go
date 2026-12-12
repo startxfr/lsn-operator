@@ -105,6 +105,15 @@ const (
 	// ReasonUpgradePathMissing: the suite release does not list the running one in its
 	// upgradeFrom.
 	ReasonUpgradePathMissing = "UpgradePathMissing"
+	// ReasonUpgradeBackupPending: the Suite waits for the backup of its databases before it
+	// upgrades its apps.
+	ReasonUpgradeBackupPending = "UpgradeBackupPending"
+	// ReasonUpgradeBackupFailed: the backup before an upgrade failed or did not end in time:
+	// the Suite keeps the release it runs.
+	ReasonUpgradeBackupFailed = "UpgradeBackupFailed"
+	// ReasonUpgradeWithoutBackup: the upgrade goes on without a backup of the databases, which
+	// have no backup settings.
+	ReasonUpgradeWithoutBackup = "UpgradeWithoutBackup"
 	// ReasonOperatorTooOld: the suite release needs a later operator than the running one.
 	ReasonOperatorTooOld = "OperatorTooOld"
 	// ReasonSupported: the app runs a combination the operator supports.

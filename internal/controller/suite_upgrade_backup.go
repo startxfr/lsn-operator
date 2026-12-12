@@ -1,0 +1,181 @@
+/*
+Copyright 2026 STARTX.
+
+SPDX-License-Identifier: MIT
+*/
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/infra"
+)
+
+const (
+	// backupTimeout is how long a backup before an upgrade may take: past it, the upgrade
+	// stops (ADR-0021).
+	backupTimeout = 30 * time.Minute
+	// backupPoll is how often a running backup is looked at.
+	backupPoll = 15 * time.Second
+	// labelUpgradeTo marks the backup taken before an upgrade with the release it protects.
+	labelUpgradeTo = "lasuite.startx.fr/upgrade-to"
+)
+
+var nameUnsafe = regexp.MustCompile(`[^a-z0-9-]+`)
+
+// preUpgradeBackupName is the CloudNativePG Backup that protects the upgrade to a release.
+func preUpgradeBackupName(suite, target string) string {
+	return infra.ShortName(suite, "pre-"+strings.Trim(nameUnsafe.ReplaceAllString(strings.ToLower(target), "-"), "-"), 63)
+}
+
+// backupBeforeUpgrade is the last step of the gate for an upgrade that the release allows
+// (ADR-0021): when the PostgreSQL of the Suite is managed with backup settings, the apps move
+// only after a backup of it has completed. While it runs, or when it failed, the Suite keeps
+// the release it runs: ReleaseResolved says which, with UpgradeBackupPending or
+// UpgradeBackupFailed. A failed backup, or one that does not end in 30 minutes, stops the
+// upgrade until the user deletes it, which makes the Suite take another one. Without backup
+// settings, the upgrade goes on with a warning. It returns when to look again.
+func (r *SuiteReconciler) backupBeforeUpgrade(ctx context.Context, s *lasuitev1alpha1.Suite,
+	sp *lasuitev1alpha1.SuitePlatform, from []string) time.Duration {
+	target := s.Spec.Version
+	running := strings.Join(from, ", ")
+	proceed := func(note string) time.Duration {
+		r.setRelease(s, true, lasuitev1alpha1.ReasonResolved,
+			fmt.Sprintf("suite release %s, upgrading from %s%s", target, running, note))
+		return 0
+	}
+	hold := func(reason, message string, poll time.Duration) time.Duration {
+		r.setRelease(s, false, reason, message)
+		return poll
+	}
+
+	comp, needed := infra.Effective(sp.Spec.Components, s.Spec.Components)[lasuitev1alpha1.ComponentPostgreSQL],
+		len(infra.Databases(s.Spec.Apps, nil)) > 0
+	if !needed || !comp.Managed || comp.Backup == nil {
+		if !needed {
+			return proceed("")
+		}
+		why := "the PostgreSQL of the Suite has no backup settings"
+		if !comp.Managed {
+			why = "the PostgreSQL is not managed by the operator"
+		}
+		r.setRelease(s, true, lasuitev1alpha1.ReasonUpgradeWithoutBackup, fmt.Sprintf(
+			"suite release %s, upgrading from %s without a backup of the databases: %s", target, running, why))
+		return 0
+	}
+	started, err := r.upgradeStarted(ctx, s, target)
+	if err != nil {
+		return hold(lasuitev1alpha1.ReasonUpgradeBackupPending, "cannot look at the apps: "+err.Error(), backupPoll)
+	}
+	if started {
+		// The apps already run the new release: the backup was taken, and a deleted one
+		// must not hold an upgrade that is under way.
+		return proceed("")
+	}
+
+	cluster := &unstructured.Unstructured{}
+	cluster.SetGroupVersionKind(infra.CNPGCluster)
+	err = r.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: infra.ClusterName(s.Name)}, cluster)
+	switch {
+	case apierrors.IsNotFound(err):
+		return hold(lasuitev1alpha1.ReasonUpgradeBackupPending, "waiting for the PostgreSQL cluster before the backup", backupPoll)
+	case err != nil:
+		return hold(lasuitev1alpha1.ReasonUpgradeBackupPending, "cannot read the PostgreSQL cluster: "+err.Error(), backupPoll)
+	}
+	if !archivesWAL(cluster) {
+		return hold(lasuitev1alpha1.ReasonUpgradeBackupPending,
+			"waiting for the PostgreSQL cluster to use the backup plugin before the backup", backupPoll)
+	}
+	if ok, why := infra.ClusterReady(cluster, nil); !ok {
+		return hold(lasuitev1alpha1.ReasonUpgradeBackupPending, "waiting for the PostgreSQL cluster before the backup: "+why, backupPoll)
+	}
+
+	name := preUpgradeBackupName(s.Name, target)
+	backup := &unstructured.Unstructured{}
+	backup.SetGroupVersionKind(infra.CNPGBackup)
+	err = r.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: name}, backup)
+	if apierrors.IsNotFound(err) {
+		labels := infra.Labels(s.Name)
+		labels[labelUpgradeTo] = nameUnsafe.ReplaceAllString(strings.ToLower(target), "-")
+		backup = infra.PreUpgradeBackup(s.Namespace, name, infra.ClusterName(s.Name), labels)
+		if err := r.applyOwned(ctx, s, backup); err != nil {
+			return hold(lasuitev1alpha1.ReasonUpgradeBackupPending, "cannot start the backup: "+err.Error(), backupPoll)
+		}
+		return hold(lasuitev1alpha1.ReasonUpgradeBackupPending, fmt.Sprintf(
+			"backing up the databases before upgrading to %s (Backup %s)", target, name), backupPoll)
+	}
+	if err != nil {
+		return hold(lasuitev1alpha1.ReasonUpgradeBackupPending, "cannot read the backup: "+err.Error(), backupPoll)
+	}
+
+	phase, _, _ := unstructured.NestedString(backup.Object, "status", "phase")
+	switch {
+	case phase == "completed":
+		return proceed(", after the backup " + name)
+	case phase == "failed":
+		why, _, _ := unstructured.NestedString(backup.Object, "status", "error")
+		return hold(lasuitev1alpha1.ReasonUpgradeBackupFailed, r.backupFailure(s, name, "failed: "+why), time.Minute)
+	case r.clock().Sub(backup.GetCreationTimestamp().Time) > backupTimeout:
+		return hold(lasuitev1alpha1.ReasonUpgradeBackupFailed, r.backupFailure(s, name,
+			fmt.Sprintf("did not end in %d minutes (phase %q)", int(backupTimeout.Minutes()), phase)), time.Minute)
+	}
+	return hold(lasuitev1alpha1.ReasonUpgradeBackupPending, fmt.Sprintf(
+		"backing up the databases before upgrading to %s (Backup %s, phase %q)", target, name, phase), backupPoll)
+}
+
+// backupFailure says what to do about a backup that stopped the upgrade.
+func (r *SuiteReconciler) backupFailure(s *lasuitev1alpha1.Suite, name, what string) string {
+	return fmt.Sprintf("the backup %s before the upgrade to %s %s; the Suite keeps %s. Fix the cause, then delete it "+
+		"to take another one: kubectl -n %s delete backups.postgresql.cnpg.io %s",
+		name, s.Spec.Version, what, s.Status.Version, s.Namespace, name)
+}
+
+// archivesWAL tells whether a cluster uses the Barman Cloud plugin.
+func archivesWAL(cluster *unstructured.Unstructured) bool {
+	plugins, _, _ := unstructured.NestedSlice(cluster.Object, "spec", "plugins")
+	for _, p := range plugins {
+		if m, ok := p.(map[string]any); ok && m["name"] == infra.BarmanPlugin {
+			return true
+		}
+	}
+	return false
+}
+
+// upgradeStarted tells whether an app of the Suite already runs the release being upgraded to.
+func (r *SuiteReconciler) upgradeStarted(ctx context.Context, s *lasuitev1alpha1.Suite, target string) (bool, error) {
+	for _, app := range suiteApps {
+		if app.settings(s.Spec.Apps) == nil {
+			continue
+		}
+		current := app.kind.newObject()
+		err := r.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: app.name}, current)
+		switch {
+		case apierrors.IsNotFound(err):
+			continue
+		case err != nil:
+			return false, err
+		}
+		if current.GetAppSpec().Version == target {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// clock is the time of the reconciler, replaced in tests.
+func (r *SuiteReconciler) clock() time.Time {
+	if r.now != nil {
+		return r.now()
+	}
+	return time.Now()
+}
