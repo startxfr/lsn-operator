@@ -83,7 +83,7 @@ fixed in `v0.10.0` are fixed or decided, with an ADR for the operator RBAC.
 - [ ] Cache of the manager (C2): `cache.ByObject` for Secrets with the managed-by label selector,
       user-named Secrets read through the API reader, metadata only for the connections watch.
   - Tracked here; WP-0013 schedules it for `v0.11` (task A3).
-- [ ] Release by digest (C5): resolve the tag once, record the digest in the `Suite` status, pass
+- [x] Release by digest (C5): resolve the tag once, record the digest in the `Suite` status, pass
       it to the apps and fetch by digest, so that what the gate checked is what the apps apply.
       Verify the cosign signature with the identity pinned to `suite-releases.yml@refs/heads/main`.
   - Also accept `version@sha256:<digest>` in `Suite.spec.version` and in the release setting of the
@@ -95,6 +95,16 @@ fixed in `v0.10.0` are fixed or decided, with an ADR for the operator RBAC.
     release, and a pinned identity is worth little until publishing is from `main` only
     (lsn-startx-context ADR-0027, rule 5).
   - Tracked here; WP-0013 schedules it for `v0.11` (task F1).
+  - **Done in `devel` on 2026-12-13.** Step 1, the digest pin: `b1a6405`, `809e0c2`, then the fixes of the reviews `52762cf`,
+    `ed44882`, `9b052eb` and `8dc83b7`. Step 2, the signature: `58f4d06`, `48a23c3`, `849f4ea`, `0668d71` (`make
+    verify-release`), `b1199ca`, `2b0e52c` (30 s time bound); the e2e against the real registry, `c8fde7f` and `0eddd10`.
+    `2027.1.0-alpha.12` was published from `main` (run 49067376663, manifest `sha256:84228c2836cc…249fff8`) and verified by
+    lsn-security and by `make verify-release`. CI is green on `0eddd10`, and both specs of the signature e2e passed on kind
+    against quay.io: alpha.11 refused with `SignatureInvalid`, alpha.12 accepted.
+  - **Left before `v0.11.0` is tagged:** the order with the chart `cluster-lasuite` (below, the chart's to keep); in the
+    release prep, `make refresh-trusted-root`, and the notes of `v0.11.0` that tell users to move every `Suite` to
+    `2027.1.0-alpha.12` before they upgrade the operator (the upgrade guide has it). The GitHub and Quay steps of ADR-0026
+    (dedicated robot, environments, tag ruleset) are the user's and do not block this item.
   - Design: [ADR-0027](../adr/ADR-0027-suite-releases-pinned-by-digest-and-verified.md) (accepted by the user, 2026-12-12): the digest pin first, then
     the signature check with `sigstore-go`; `2027.1.0-alpha.12` (alpha.11 published again from `main`) is in `devel`.
   - Before `v0.11.0` is tagged (conditions of lsn-security on step 2, release prep and gate): (1) an e2e on kind against the
