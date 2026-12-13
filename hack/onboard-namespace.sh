@@ -114,7 +114,7 @@ for entry in "${plan[@]}"; do
   read -r ns plat <<<"$entry"
   if ((apply)); then
     kubectl get namespace "$ns" >/dev/null 2>&1 || kubectl create namespace "$ns"
-    if [[ "$plat" != "-" ]]; then
+    if [[ "$plat" != "-" && "$(enrolled "$ns")" != "$plat" ]]; then
       overwrite=()
       ((reassign)) && overwrite=(--overwrite)
       kubectl label namespace "$ns" "${overwrite[@]}" "$label=$plat"

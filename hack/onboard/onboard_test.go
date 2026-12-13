@@ -171,3 +171,17 @@ func TestAllShowsThePairsAndRefusesTwoPlatforms(t *testing.T) {
 		t.Fatalf("two platforms in one namespace: exit %d, output %q", r.code, r.out)
 	}
 }
+
+func TestASecondApplyLeavesTheLabelAlone(t *testing.T) {
+	r := run(t, map[string]string{"namespaces": "team-a main\n"},
+		"--apply", "--operator-namespace", "ops", "--platform", "main", "team-a")
+	if r.code != 0 {
+		t.Fatalf("exit %d: %s", r.code, r.out)
+	}
+	if strings.Contains(r.calls, "label namespace") {
+		t.Errorf("a namespace that is enrolled for the platform was labelled again:\n%s", r.calls)
+	}
+	if !strings.Contains(r.calls, "apply --server-side") {
+		t.Errorf("the RoleBinding was not applied:\n%s", r.calls)
+	}
+}
