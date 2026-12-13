@@ -350,9 +350,10 @@ func (r *SuiteReconciler) externalOpenSearch(ctx context.Context, s *lasuitev1al
 	if ping == nil {
 		ping = infra.OpenSearchPing
 	}
-	outcome, text := st.externalCheck(ctx, s.Namespace, "opensearch", func(pctx context.Context) error {
-		return ping(pctx, c.External.Endpoint, string(user), string(password))
-	})
+	outcome, text := st.externalCheck(ctx, s.Namespace, "opensearch", infra.EndpointLabel(c.External.Endpoint)+"/"+string(user),
+		ns == s.Namespace, func(pctx context.Context) error {
+			return ping(pctx, c.External.Endpoint, string(user), string(password))
+		})
 	switch outcome {
 	case outcomeFailed:
 		st.checkFailed = append(st.checkFailed, "opensearch: "+text)

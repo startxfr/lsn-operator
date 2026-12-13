@@ -107,10 +107,10 @@ func TestWhereTheBackupsGo(t *testing.T) {
 			version: "7", answer: reachOK,
 			objects: []client.Object{store("acme-ns", storeName, "s3://shared/lab/acme-ns/acme", nil)}, want: placeWant{refusal: "has a path"}},
 		{name: "a record that says own bucket does not make a prefixed settings legacy", backup: settings("s3://shared/lab", ""),
-			version: "7", answer: reachOK, record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", RetentionPolicy: "30d"},
+			version: "7", answer: reachOK, record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", ClusterUID: "uid-1", RetentionPolicy: "30d"},
 			want: placeWant{refusal: "has a path"}},
 		{name: "a record that says own bucket is believed over the path of an object store", backup: settings("s3://shared/lab", ""),
-			version: "7", answer: reachOK, record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared/lab/acme-ns/acme", SecretVersion: "7", CredentialsSecretName: "opened-secret", RetentionPolicy: "30d"},
+			version: "7", answer: reachOK, record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared/lab/acme-ns/acme", SecretVersion: "7", CredentialsSecretName: "opened-secret", ClusterUID: "uid-1", RetentionPolicy: "30d"},
 			want: placeWant{refusal: "has a path"}},
 		{name: "a legacy database whose destination is edited is a new destination, asked and not a prefix",
 			backup: settings("s3://elsewhere", ""), version: "7", answer: reachOK,
@@ -125,53 +125,53 @@ func TestWhereTheBackupsGo(t *testing.T) {
 			objects: []client.Object{store("acme-ns", storeName, "s3://shared/acme-ns/acme", mine)}, want: placeWant{keep: true, legacy: true, ignored: true}},
 		{name: "settings that do not parse leave a recorded database as it is, and its lost object store is made again from the record",
 			backup: settings("shared", ""), objects: []client.Object{cluster(mine)},
-			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", RetentionPolicy: "30d"},
+			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", ClusterUID: "uid-1", RetentionPolicy: "30d"},
 			want:   placeWant{keep: true, ignored: true, restore: "s3://shared", running: true}},
 		{name: "settings that do not parse are refused for a new database", backup: settings("shared", ""),
 			want: placeWant{refusal: "does not start with s3://"}},
 
 		{name: "a bucket that was opened by this key is not asked again, though the service would refuse now",
 			backup: settings("s3://shared", ""), version: "7", answer: reachNo, objects: []client.Object{cluster(mine)},
-			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", RetentionPolicy: "30d"},
+			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", ClusterUID: "uid-1", RetentionPolicy: "30d"},
 			want:   placeWant{record: "s3://shared"}},
 		{name: "an edit of the Secret asks again", backup: settings("s3://shared", ""), version: "8", answer: reachOK,
-			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", RetentionPolicy: "30d"},
+			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", ClusterUID: "uid-1", RetentionPolicy: "30d"},
 			want:   placeWant{asks: 1, record: "s3://shared"}},
 		{name: "another endpoint asks again", backup: settings("s3://shared", "https://s3.example.com"), version: "7", answer: reachOK,
-			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", RetentionPolicy: "30d"},
+			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", ClusterUID: "uid-1", RetentionPolicy: "30d"},
 			want:   placeWant{asks: 1, record: "s3://shared"}},
 		{name: "another bucket asks again", backup: settings("s3://other", ""), version: "7", answer: reachOK,
-			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", RetentionPolicy: "30d"},
+			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", ClusterUID: "uid-1", RetentionPolicy: "30d"},
 			want:   placeWant{asks: 1, record: "s3://other"}},
 
 		// A database that runs is never stopped by a check that is only advisory (S2).
 		{name: "a running database whose Secret was rotated to a key that does not open the bucket keeps its object store (S2), made again from the record if it is lost (SF2)",
 			backup: settings("s3://shared", ""), version: "8", answer: reachNo, objects: []client.Object{cluster(mine)},
-			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", RetentionPolicy: "30d"},
+			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", ClusterUID: "uid-1", RetentionPolicy: "30d"},
 			want:   placeWant{asks: 1, keep: true, warning: warnKey, retry: unverifiedRecheck, noVersion: true, restore: "s3://shared", running: true}},
 		{name: "a running database whose key was asked a moment ago keeps its object store, and asks again after the floor (S1)",
 			backup: settings("s3://shared", ""), version: "8", answer: reachLater, wait: 20 * time.Second,
 			objects: []client.Object{cluster(mine)},
-			record:  &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", RetentionPolicy: "30d"},
+			record:  &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", ClusterUID: "uid-1", RetentionPolicy: "30d"},
 			want:    placeWant{asks: 1, keep: true, warning: warnKey, retry: 21 * time.Second, noVersion: true, restore: "s3://shared", running: true}},
 		{name: "a new database whose key was asked a moment ago with another version waits, with its own text, and asks again (SF4)",
 			backup: settings("s3://shared", ""), version: "8", answer: reachLater, wait: 20 * time.Second,
 			want: placeWant{asks: 1, waiting: true, retry: 21 * time.Second, noVersion: true}},
 		{name: "a running database moved to a bucket that its key does not open is refused: only the same destination is kept, and a lost store comes back",
 			backup: settings("s3://elsewhere", ""), version: "8", answer: reachNo, objects: []client.Object{cluster(mine)},
-			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", RetentionPolicy: "30d"},
+			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", ClusterUID: "uid-1", RetentionPolicy: "30d"},
 			want:   placeWant{asks: 1, refusal: "cannot be reached", unreachable: true, restore: "s3://shared", running: true}},
 		{name: "a running database moved to another endpoint that its key does not open is refused",
 			backup: settings("s3://shared", "https://s3.example.com"), version: "8", answer: reachNo,
 			objects: []client.Object{cluster(mine)},
-			record:  &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", RetentionPolicy: "30d"},
+			record:  &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", ClusterUID: "uid-1", RetentionPolicy: "30d"},
 			want:    placeWant{asks: 1, refusal: "cannot be reached", unreachable: true, restore: "s3://shared", running: true}},
 		{name: "settings that cannot be read leave the database as it is, and say that the edit was not applied (S3)",
 			backup: settings("shared", ""), objects: []client.Object{cluster(mine)},
-			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", RetentionPolicy: "30d"},
+			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", ClusterUID: "uid-1", RetentionPolicy: "30d"},
 			want:   placeWant{keep: true, ignored: true, restore: "s3://shared", running: true}},
 		{name: "an endpoint that is not a URL on a running database is not applied either (S3)", backup: settings("s3://shared", "not a url"),
-			objects: []client.Object{cluster(mine)}, record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", RetentionPolicy: "30d"},
+			objects: []client.Object{cluster(mine)}, record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", ClusterUID: "uid-1", RetentionPolicy: "30d"},
 			want: placeWant{keep: true, ignored: true, restore: "s3://shared", running: true}},
 
 		// What is already applied is read as it was applied, whatever the name of its bucket (SF1, B).
@@ -181,25 +181,25 @@ func TestWhereTheBackupsGo(t *testing.T) {
 		{name: "a record on a bucket of 200 characters is kept as it is when the key is the same",
 			backup: settings("s3://"+strings.Repeat("b", 200), ""), version: "7", answer: reachNo,
 			objects: []client.Object{cluster(mine)},
-			record:  &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://" + strings.Repeat("b", 200), SecretVersion: "7", CredentialsSecretName: "opened-secret", RetentionPolicy: "30d"},
+			record:  &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://" + strings.Repeat("b", 200), SecretVersion: "7", CredentialsSecretName: "opened-secret", ClusterUID: "uid-1", RetentionPolicy: "30d"},
 			want:    placeWant{record: "s3://" + strings.Repeat("b", 200)}},
 		{name: "a record on a bucket that the rule of the name refuses is kept when its Secret is rotated, with the warning of the key",
 			backup: settings("s3://acme_backups", ""), version: "8", answer: reachNo,
 			objects: []client.Object{cluster(mine)},
-			record:  &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://acme_backups", SecretVersion: "7", CredentialsSecretName: "opened-secret", RetentionPolicy: "30d"},
+			record:  &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://acme_backups", SecretVersion: "7", CredentialsSecretName: "opened-secret", ClusterUID: "uid-1", RetentionPolicy: "30d"},
 			want:    placeWant{asks: 1, keep: true, warning: warnKey, retry: unverifiedRecheck, noVersion: true, restore: "s3://acme_backups", running: true}},
 		{name: "a bucket that the rule refuses is refused to a new database, though its name is near that of a running one",
 			backup: settings("s3://acme_other", ""), version: "8", answer: reachOK,
 			objects: []client.Object{cluster(mine)},
-			record:  &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://acme_backups", SecretVersion: "7", CredentialsSecretName: "opened-secret", RetentionPolicy: "30d"},
+			record:  &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://acme_backups", SecretVersion: "7", CredentialsSecretName: "opened-secret", ClusterUID: "uid-1", RetentionPolicy: "30d"},
 			want:    placeWant{keep: true, ignored: true, restore: "s3://acme_backups", running: true}},
 
 		// The record is no proof that a database runs, nor is its absence a proof that it does not (SF1 of lsn-security).
 		{name: "a record whose cluster is gone is a new database: it is asked", backup: settings("s3://shared", ""), version: "7", answer: reachOK,
-			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", RetentionPolicy: "30d"}, want: placeWant{asks: 1, record: "s3://shared"}},
+			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", ClusterUID: "uid-1", RetentionPolicy: "30d"}, want: placeWant{asks: 1, record: "s3://shared"}},
 		{name: "a record whose cluster is gone is a new database: a key that does not open the bucket is refused, not kept",
 			backup: settings("s3://shared", ""), version: "7", answer: reachNo,
-			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", RetentionPolicy: "30d"},
+			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", ClusterUID: "uid-1", RetentionPolicy: "30d"},
 			want:   placeWant{asks: 1, refusal: "cannot be reached", unreachable: true}},
 		{name: "a status that was lost: the object store and the cluster say that it runs, and a key that does not open the bucket is kept",
 			backup: settings("s3://shared", ""), version: "8", answer: reachNo,
@@ -209,18 +209,18 @@ func TestWhereTheBackupsGo(t *testing.T) {
 		// The platform lists the S3 services of its Suites (decided by the user, 2026-12-13).
 		{name: "a running database whose service is no longer listed is kept, with its own reason, and not asked", backup: settings("s3://shared", ""),
 			version: "7", answer: reachNo, deny: true, objects: []client.Object{cluster(mine)},
-			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", RetentionPolicy: "30d"},
+			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", ClusterUID: "uid-1", RetentionPolicy: "30d"},
 			want:   placeWant{keep: true, warning: warnEndpoint, retry: unverifiedRecheck, restore: "s3://shared", running: true}},
 		{name: "a new database whose service is not listed is refused with the same words, and not asked", backup: settings("s3://shared", ""),
 			version: "7", answer: reachOK, deny: true, want: placeWant{refusal: "cannot be reached with the key", unreachable: true}},
 		{name: "a record that moves from one region of AWS to another is asked, and refused when the key does not open it (SF3 of lsn-security)",
 			backup: settings("s3://shared", "https://s3.us-west-2.amazonaws.com"), version: "7", answer: reachNo,
 			objects: []client.Object{cluster(mine)},
-			record:  &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", EndpointURL: "https://s3.eu-west-3.amazonaws.com", SecretVersion: "7", CredentialsSecretName: "opened-secret", RetentionPolicy: "30d"},
+			record:  &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", EndpointURL: "https://s3.eu-west-3.amazonaws.com", SecretVersion: "7", CredentialsSecretName: "opened-secret", ClusterUID: "uid-1", RetentionPolicy: "30d"},
 			want:    placeWant{asks: 1, refusal: "cannot be reached", unreachable: true, restore: "s3://shared", running: true}},
 		{name: "the same region of AWS, written another way, is not asked again", backup: settings("s3://shared", "https://S3.EU-West-3.amazonaws.com/"),
 			version: "7", answer: reachNo, objects: []client.Object{cluster(mine)},
-			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", EndpointURL: "https://s3.eu-west-3.amazonaws.com", SecretVersion: "7", CredentialsSecretName: "opened-secret", RetentionPolicy: "30d"},
+			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", EndpointURL: "https://s3.eu-west-3.amazonaws.com", SecretVersion: "7", CredentialsSecretName: "opened-secret", ClusterUID: "uid-1", RetentionPolicy: "30d"},
 			want:   placeWant{record: "s3://shared"}},
 
 		// A lost object store of a running database is made again from the record, with the Secret that was checked (B3, I2, I3 of lsn-security).
@@ -234,39 +234,39 @@ func TestWhereTheBackupsGo(t *testing.T) {
 			want:   placeWant{asks: 1, keep: true, warning: warnKey, retry: unverifiedRecheck, noVersion: true, blocked: true, running: true}},
 		{name: "a running database moved to a bucket that its key does not open is refused, and its lost object store is made again from the record",
 			backup: settings("s3://elsewhere", ""), version: "8", answer: reachNo, objects: []client.Object{cluster(mine)},
-			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", RetentionPolicy: "30d"},
+			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", ClusterUID: "uid-1", RetentionPolicy: "30d"},
 			want:   placeWant{asks: 1, refusal: "cannot be reached", unreachable: true, restore: "s3://shared", running: true}},
 		{name: "a running database whose new bucket waits for its floor has its lost object store made again from the record",
 			backup: settings("s3://elsewhere", ""), version: "8", answer: reachLater, wait: 20 * time.Second, objects: []client.Object{cluster(mine)},
-			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", RetentionPolicy: "30d"},
+			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", ClusterUID: "uid-1", RetentionPolicy: "30d"},
 			want:   placeWant{asks: 1, waiting: true, retry: 21 * time.Second, noVersion: true, restore: "s3://shared", running: true}},
 		{name: "settings that cannot be read do not make a lost object store again for a cluster that is gone (I3)", backup: settings("shared", ""),
-			deny: true, record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret"},
+			deny: true, record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", ClusterUID: "uid-1"},
 			want: placeWant{keep: true, ignored: true}},
 		{name: "settings that cannot be read, on an endpoint that is no longer listed, say so (I3)", backup: settings("shared", ""), deny: true,
 			objects: []client.Object{cluster(mine)},
-			record:  &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", RetentionPolicy: "30d"},
+			record:  &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", ClusterUID: "uid-1", RetentionPolicy: "30d"},
 			want:    placeWant{keep: true, ignored: true, warning: warnEndpoint, restore: "s3://shared", running: true}},
 		{name: "a lost object store comes back at the endpoint of the record, not the one that is written now (I4)",
 			backup: settings("s3://shared", "https://s3.example.test"), version: "8", answer: reachNo, objects: []client.Object{cluster(mine)},
 			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", EndpointURL: "https://s3.eu-west-3.amazonaws.com", SecretVersion: "7",
-				CredentialsSecretName: "opened-secret", RetentionPolicy: "30d"},
+				CredentialsSecretName: "opened-secret", ClusterUID: "uid-1", RetentionPolicy: "30d"},
 			want: placeWant{asks: 1, refusal: "cannot be reached", unreachable: true, restore: "s3://shared", running: true}},
 		// A team can write clusters (the roles of CloudNativePG are in admin and edit): one that it made is no proof that a database runs.
 		{name: "a cluster that a team made under the name of the database is not a database that runs: the new bucket is asked and refused",
 			backup: settings("s3://elsewhere", ""), version: "8", answer: reachNo, objects: []client.Object{cluster(nil)},
-			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret"},
+			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", ClusterUID: "uid-1"},
 			want:   placeWant{asks: 1, refusal: "cannot be reached", unreachable: true}},
 		{name: "a cluster that a team made does not keep the key of another version: the key is refused, not kept",
 			backup: settings("s3://shared", ""), version: "8", answer: reachNo, objects: []client.Object{cluster(nil)},
-			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret"},
+			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", ClusterUID: "uid-1"},
 			want:   placeWant{asks: 1, refusal: "cannot be reached", unreachable: true}},
 
 		// B7, I8, I10 and the survivors of lsn-security: the identity of the cluster, the refusal of a path, the bucket that is written another way.
 		{name: "a cluster that has the identity that was recorded is the database that runs: a key that does not open the bucket is kept",
 			backup: settings("s3://shared", ""), version: "8", answer: reachNo, objects: []client.Object{clusterWithUID(mine, "uid-1")},
-			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret",
-				RetentionPolicy: "30d", ClusterUID: "uid-1"},
+			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", ClusterUID: "uid-1",
+				RetentionPolicy: "30d"},
 			want: placeWant{asks: 1, keep: true, warning: warnKey, retry: unverifiedRecheck, noVersion: true, restore: "s3://shared", running: true}},
 		{name: "a cluster that says that the Suite controls it, and has another identity, is not the database that was recorded: it is a new one",
 			backup: settings("s3://shared", ""), version: "8", answer: reachNo, objects: []client.Object{clusterWithUID(mine, "uid-2")},
@@ -280,32 +280,36 @@ func TestWhereTheBackupsGo(t *testing.T) {
 			want: placeWant{refusal: "cannot be reached", unreachable: true}},
 		{name: "a destination with a path is refused for a running database, and its lost object store comes back (I8)",
 			backup: settings("s3://shared/acme", ""), version: "8", answer: reachOK, objects: []client.Object{cluster(mine)},
-			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret",
+			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", ClusterUID: "uid-1",
 				RetentionPolicy: "30d"},
 			want: placeWant{refusal: "has a path", restore: "s3://shared", running: true}},
 		{name: "a bucket that is written with an upper-case letter is refused though the applied one is the same bucket in lower case (I10)",
 			backup: settings("s3://Acme-Backups", ""), version: "7", answer: reachOK, objects: []client.Object{cluster(mine)},
-			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://acme-backups", SecretVersion: "7", CredentialsSecretName: "opened-secret",
+			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://acme-backups", SecretVersion: "7", CredentialsSecretName: "opened-secret", ClusterUID: "uid-1",
 				RetentionPolicy: "30d"},
 			want: placeWant{ignored: true, keep: true, restore: "s3://acme-backups", running: true}},
 		{name: "a bucket that was applied with an upper-case letter, written as it was, is still read as it is (I10)",
 			backup: settings("s3://Acme-Backups", ""), version: "7", answer: reachNo, objects: []client.Object{cluster(mine)},
-			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://Acme-Backups", SecretVersion: "7", CredentialsSecretName: "opened-secret"},
+			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://Acme-Backups", SecretVersion: "7", CredentialsSecretName: "opened-secret", ClusterUID: "uid-1"},
 			want:   placeWant{record: "s3://Acme-Backups"}},
 		{name: "an object store that is there is not made again, whatever is decided about new settings",
 			backup: settings("s3://elsewhere", ""), version: "8", answer: reachNo, objects: []client.Object{cluster(mine), store("acme-ns", storeName, "s3://shared", mine)},
-			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret"},
+			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", ClusterUID: "uid-1"},
 			want:   placeWant{asks: 1, refusal: "cannot be reached", unreachable: true, running: true}},
 		{name: "a key that is not there yet decides nothing for a running database, and its lost object store comes back",
 			backup: settings("s3://shared", ""), objects: []client.Object{cluster(mine)},
-			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret",
+			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", ClusterUID: "uid-1",
 				RetentionPolicy: "30d"},
 			want: placeWant{pending: true, restore: "s3://shared", running: true}},
 		{name: "a service that is no longer listed refuses the move of a running database, and its lost object store comes back",
 			backup: settings("s3://elsewhere", ""), version: "8", answer: reachOK, deny: true, objects: []client.Object{cluster(mine)},
-			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret",
+			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", ClusterUID: "uid-1",
 				RetentionPolicy: "30d"},
 			want: placeWant{refusal: "cannot be reached", unreachable: true, restore: "s3://shared", running: true}},
+		{name: "a record that holds no identity of its cluster restores nothing, and says so (B10)", backup: settings("s3://shared", ""), version: "8",
+			answer: reachNo, objects: []client.Object{cluster(mine)},
+			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", RetentionPolicy: "30d"},
+			want:   placeWant{asks: 1, keep: true, warning: warnKey, retry: unverifiedRecheck, noVersion: true, blocked: true, running: true}},
 		{name: "settings that cannot be read, for a record that does not name its Secret, say that the lost object store is not made again",
 			backup: settings("shared", ""), version: "8", objects: []client.Object{cluster(mine)},
 			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7"},
@@ -423,6 +427,7 @@ func cluster(owner *lasuitev1alpha1.Suite) *unstructured.Unstructured {
 	u.SetGroupVersionKind(infra.CNPGCluster)
 	u.SetNamespace("acme-ns")
 	u.SetName("acme-postgresql")
+	u.SetUID("uid-1")
 	if owner != nil {
 		yes := true
 		u.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "Suite",
@@ -969,6 +974,7 @@ func TestARunningKeycloakDatabaseIsNotStoppedByItsKey(t *testing.T) {
 	running.SetGroupVersionKind(infra.CNPGCluster)
 	running.SetNamespace("lasuite-dev")
 	running.SetName(identity.DatabaseClusterName("dev"))
+	running.SetUID("cluster-uid")
 	yes := true
 	running.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "SuitePlatform", Name: "dev",
 		UID: "dev-uid", Controller: &yes}})
@@ -1005,6 +1011,9 @@ func TestARunningKeycloakDatabaseIsNotStoppedByItsKey(t *testing.T) {
 	}
 	if ready := meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady); ready != nil {
 		t.Errorf("IdentityReady was set: %+v", ready)
+	}
+	if sp.Status.KeycloakBackup.ClusterUID != "cluster-uid" {
+		t.Errorf("the record that predates the identity of the cluster was not stamped, whatever the decision about the key: %q", sp.Status.KeycloakBackup.ClusterUID)
 	}
 	if sp.Status.KeycloakBackup.SecretVersion != "4" {
 		t.Errorf("the record keeps the version %q that was opened, not the one that was not", sp.Status.KeycloakBackup.SecretVersion)
@@ -1326,44 +1335,67 @@ func TestTheIdentityOfTheClusterIsRecorded(t *testing.T) {
 	}
 }
 
-// A check that failed is not asked again for a minute, then two, four, eight, and fifteen at most; a success starts it again, a key is
-// a namespace and a component, and the memory is bounded (lsn-security I6c).
+// A check that failed is not asked again for a minute, then two, four, eight, and fifteen at most, per namespace, component and target; only
+// a success of the same target starts it again; and a namespace has a budget of failures for an hour that no success gives back
+// (lsn-security I6c, B9).
 func TestAFailedCheckWaitsLongerAtEachFailure(t *testing.T) {
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
-	b := &failureBackoff{entries: map[string]*backoffEntry{}, now: func() time.Time { return now }}
+	b := newFailureBackoff()
+	b.now = func() time.Time { return now }
 	waits := make([]time.Duration, 0, 7)
 	for range 7 {
-		waits = append(waits, b.failed("ns/postgresql"))
-		now = now.Add(b.remaining("ns/postgresql"))
+		waits = append(waits, b.failed("k", "ns"))
+		now = now.Add(b.remaining("k", "ns"))
+		if len(b.recent("ns", now)) >= namespaceFailures {
+			break
+		}
 	}
 	want := []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 15 * time.Minute, 15 * time.Minute, 15 * time.Minute}
-	for i := range want {
+	for i := range waits {
 		if waits[i] != want[i] {
 			t.Errorf("failure %d: wait %v, want %v", i+1, waits[i], want[i])
 		}
 	}
-	b.failed("ns/postgresql")
-	if b.remaining("other/postgresql") != 0 || b.remaining("ns/valkey") != 0 {
-		t.Error("the wait of one namespace or component is the wait of another")
+	b.failed("k", "ns")
+	if b.remaining("other", "ns2") != 0 || b.remaining("k2", "ns2") != 0 {
+		t.Error("the wait of one key is the wait of another")
 	}
-	if b.remaining("ns/postgresql") <= 0 {
+	if b.remaining("k", "ns") <= 0 {
 		t.Error("a failure does not start the wait")
 	}
-	b.reset("ns/postgresql")
-	if b.remaining("ns/postgresql") != 0 || b.failed("ns/postgresql") != time.Minute {
+	b.reset("k")
+	if b.remaining("k", "elsewhere") != 0 || b.failed("k", "elsewhere") != time.Minute {
 		t.Error("a success does not start it again")
 	}
 	for i := range 2 * backoffEntries {
 		now = now.Add(time.Millisecond)
-		b.failed(fmt.Sprintf("ns-%d/postgresql", i))
+		b.failed(fmt.Sprintf("k-%d", i), fmt.Sprintf("ns-%d", i))
 	}
-	if len(b.entries) > backoffEntries {
-		t.Errorf("%d keys, at most %d", len(b.entries), backoffEntries)
+	if len(b.entries) > backoffEntries || len(b.namespaces) > backoffEntries {
+		t.Errorf("%d keys and %d namespaces, at most %d", len(b.entries), len(b.namespaces), backoffEntries)
 	}
 }
 
-// A success of the check starts the wait again, and a failure is not asked again before its time (lsn-security I6c).
-func TestACheckThatAnswersStartsTheWaitAgain(t *testing.T) {
+// The oldest key goes first when there are too many (the eviction is by age, not by chance).
+func TestTheOldestFailureIsForgottenFirst(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	b := newFailureBackoff()
+	b.now = func() time.Time { return now }
+	for i := range backoffEntries + 1 {
+		now = now.Add(time.Second)
+		b.failed(fmt.Sprintf("k-%d", i), "ns")
+	}
+	if _, found := b.entries["k-0"]; found {
+		t.Error("the oldest key was kept")
+	}
+	if _, found := b.entries[fmt.Sprintf("k-%d", backoffEntries)]; !found {
+		t.Error("the newest key was forgotten")
+	}
+}
+
+// The success of one target does not start the wait of another, and the failures of a namespace stay when a target answers: a team that
+// puts its own server first, and the victim second, is not asked faster (lsn-security B9).
+func TestTheSuccessOfAnotherTargetDoesNotStartTheWaitAgain(t *testing.T) {
 	externalBackoff.forget()
 	defer externalBackoff.forget()
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
@@ -1371,36 +1403,243 @@ func TestACheckThatAnswersStartsTheWaitAgain(t *testing.T) {
 	externalBackoff.now = func() time.Time { return now }
 	defer func() { externalBackoff.now = previous }()
 	ctx := context.Background()
-	asked := 0
-	var text string
-	check := func(err error) (externalOutcome, *infraStatus) {
-		st := &infraStatus{}
-		out, t := st.externalCheck(ctx, "ns", "valkey", func(context.Context) error { asked++; return err })
-		text = t
-		return out, st
-	}
 	boom := errors.New("refused")
-	if out, st := check(boom); out != outcomeFailed || st.retry != time.Minute {
-		t.Fatalf("the first failure: %v, retry %v", out, st.retry)
+	waits := make([]time.Duration, 0, 5)
+	for range 5 {
+		st := &infraStatus{}
+		if out, _ := st.externalCheck(ctx, "ns", "valkey", "own-server:6379/u", true, func(context.Context) error { return nil }); out != outcomeOK {
+			t.Fatal("the team's own server answers")
+		}
+		st = &infraStatus{}
+		out, text := st.externalCheck(ctx, "ns", "valkey", "victim:6379/u", true, func(context.Context) error { return boom })
+		if out != outcomeFailed || text == "" {
+			t.Fatalf("the victim: %v %q", out, text)
+		}
+		waits = append(waits, st.retry)
+		now = now.Add(st.retry + time.Second)
 	}
-	if text != externalFailure+"; next check at 12:01 UTC" {
-		t.Errorf("the text of the failure: %q", text)
+	want := []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 15 * time.Minute}
+	for i := range want {
+		if waits[i] != want[i] {
+			t.Errorf("guess %d: wait %v, want %v: the success of the other target gave the wait back", i+1, waits[i], want[i])
+		}
 	}
-	if out, st := check(nil); out != outcomeFailed || asked != 1 || st.retry <= 0 {
-		t.Errorf("asked again before the end of the wait: %v, asked %d", out, asked)
+}
+
+// Another Suite of the namespace that names another target is not put off by the failures of the first (the key is the target), and a
+// platform default that the admin wrote is neither put off nor read as the name of a team (lsn-security B9, I13).
+func TestAnotherTargetAndAPlatformDefaultAreNotPutOff(t *testing.T) {
+	externalBackoff.forget()
+	defer externalBackoff.forget()
+	ctx := context.Background()
+	boom := errors.New("refused")
+	st := &infraStatus{}
+	st.externalCheck(ctx, "ns", "postgresql", "a:5432/u", true, func(context.Context) error { return boom })
+	asked := 0
+	st = &infraStatus{}
+	if out, _ := st.externalCheck(ctx, "ns", "postgresql", "b:5432/u", true, func(context.Context) error { asked++; return nil }); out != outcomeOK || asked != 1 {
+		t.Errorf("another target of the namespace was not asked: %v, asked %d", out, asked)
 	}
-	if text != externalFailure+"; next check at 12:01 UTC" {
-		t.Errorf("the text of a check that is not asked: %q", text)
+	var team bool
+	check := func(c context.Context) error {
+		_, team = infra.TeamNamespace(c)
+		return boom
 	}
+	for range 3 {
+		st = &infraStatus{}
+		if out, _ := st.externalCheck(ctx, "ns", "postgresql", "a:5432/u", false, check); out != outcomeFailed {
+			t.Fatal("a failed default is a failure")
+		}
+	}
+	if team {
+		t.Error("a default of the platform is checked under the rules of the names of a team")
+	}
+	st = &infraStatus{}
+	if st.externalCheck(ctx, "ns", "postgresql", "a:5432/u", false, func(context.Context) error { asked++; return nil }); asked != 2 {
+		t.Error("a default of the platform was put off after its failures")
+	}
+}
+
+// A namespace that has used its failures waits for the window, whatever its other targets and its successes do (lsn-main B9).
+func TestANamespaceHasABudgetOfFailures(t *testing.T) {
+	externalBackoff.forget()
+	defer externalBackoff.forget()
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	previous := externalBackoff.now
+	externalBackoff.now = func() time.Time { return now }
+	defer func() { externalBackoff.now = previous }()
+	ctx := context.Background()
+	boom := errors.New("refused")
+	for i := range namespaceFailures {
+		st := &infraStatus{}
+		st.externalCheck(ctx, "ns", "valkey", fmt.Sprintf("victim-%d:6379/u", i), true, func(context.Context) error { return boom })
+		now = now.Add(time.Second)
+	}
+	asked := 0
+	st := &infraStatus{}
+	out, text := st.externalCheck(ctx, "ns", "valkey", "another-name-for-the-victim:6379/u", true, func(context.Context) error { asked++; return nil })
+	if out != outcomeFailed || asked != 0 || !strings.Contains(text, "next check at") || st.retry < 30*time.Minute {
+		t.Errorf("a namespace over its failures: %v, asked %d, %q, retry %v", out, asked, text, st.retry)
+	}
+	if out, _ := (&infraStatus{}).externalCheck(ctx, "other", "valkey", "x:6379/u", true, func(context.Context) error { return nil }); out != outcomeOK {
+		t.Error("the budget of a namespace is the budget of another")
+	}
+	now = now.Add(time.Hour)
+	if out, _ := (&infraStatus{}).externalCheck(ctx, "ns", "valkey", "another-name-for-the-victim:6379/u", true, func(context.Context) error { return nil }); out != outcomeOK {
+		t.Error("the window does not give the failures back")
+	}
+}
+
+// A check that the deadline of the pass cut says that it ran out of time and starts no wait; one whose reconcile was stopped says
+// nothing and starts none (lsn-security I16).
+func TestACutCheckIsNoFailure(t *testing.T) {
+	externalBackoff.forget()
+	defer externalBackoff.forget()
+	ctx := withProbeBudget(context.Background(), 20*time.Millisecond)
+	st := &infraStatus{}
+	out, _ := st.externalCheck(ctx, "ns", "valkey", "h:6379/u", true, func(c context.Context) error {
+		select {
+		case <-c.Done():
+			return c.Err()
+		case <-time.After(3 * time.Second):
+			t.Error("the pass deadline did not cut the call")
+			return nil
+		}
+	})
+	if out != outcomeCut || len(st.notReady) != 1 || !strings.Contains(st.notReady[0], "ran out of time") || len(externalBackoff.entries) != 0 {
+		t.Errorf("a check cut by the deadline: %v, %v, %d waits", out, st.notReady, len(externalBackoff.entries))
+	}
+	stopped, cancel := context.WithCancel(context.Background())
+	st = &infraStatus{}
+	out, _ = st.externalCheck(stopped, "ns", "valkey", "h:6379/u", true, func(c context.Context) error { cancel(); return errors.New("canceled") })
+	if out != outcomeCut || len(st.notReady) != 0 || len(externalBackoff.entries) != 0 {
+		t.Errorf("a check of a reconcile that was stopped: %v, %v, %d waits", out, st.notReady, len(externalBackoff.entries))
+	}
+}
+
+// A recorded identity of the cluster is never replaced by none, a record without one is given the identity of the cluster that the owner
+// controls and of no other, and nothing is made again from a record that has none (lsn-security B10).
+func TestTheIdentityOfTheClusterIsNeverLost(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := lasuitev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	mine := &lasuitev1alpha1.Suite{ObjectMeta: metav1.ObjectMeta{Name: "acme", Namespace: "acme-ns", UID: "acme-uid"}}
+	in := func(record *lasuitev1alpha1.BackupRecord) placeInput {
+		return placeInput{Owner: mine, StoreNamespace: "acme-ns", StoreName: "s", ClusterName: "acme-postgresql", Record: record,
+			Backup:        lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://shared", CredentialsSecretRef: corev1.LocalObjectReference{Name: "k"}},
+			SecretVersion: "8", Reach: func(context.Context, infra.BackupLocation) (reach, time.Duration, error) { return reachOK, 0, nil }}
+	}
+	// No cluster: the record that is written keeps the identity that it had.
+	c := fake.NewClientBuilder().WithScheme(scheme).Build()
+	got, err := placeBackup(context.Background(), c, in(&lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7",
+		CredentialsSecretName: "k", ClusterUID: "uid-1"}))
+	if err != nil || got.record.ClusterUID != "uid-1" {
+		t.Errorf("no cluster: recorded %q (err %v), want the identity that was recorded", got.record.ClusterUID, err)
+	}
+	// Stamping.
+	forged := cluster(nil) // a cluster that a team made: no controller reference
+	c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(forged).Build()
+	record := &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared"}
+	if err := stampClusterUID(context.Background(), c, mine, "acme-ns", "acme-postgresql", record); err != nil || record.ClusterUID != "" {
+		t.Errorf("the identity of a cluster that the owner does not control was recorded: %q (err %v)", record.ClusterUID, err)
+	}
+	c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(clusterWithUID(mine, "uid-5")).Build()
+	if err := stampClusterUID(context.Background(), c, mine, "acme-ns", "acme-postgresql", record); err != nil || record.ClusterUID != "uid-5" {
+		t.Errorf("the identity of the cluster of the owner was not recorded: %q (err %v)", record.ClusterUID, err)
+	}
+	record.ClusterUID = "uid-1"
+	if err := stampClusterUID(context.Background(), c, mine, "acme-ns", "acme-postgresql", record); err != nil || record.ClusterUID != "uid-1" {
+		t.Errorf("a recorded identity was replaced: %q (err %v)", record.ClusterUID, err)
+	}
+}
+
+// An object store that cannot be made again is said in a condition of its own, which the Suite does not stop for, and the key warning
+// stays beside it (lsn-security I14).
+func TestALostStoreThatCannotBeRestoredIsSaid(t *testing.T) {
+	var conditions []metav1.Condition
+	setBackupConditions(&conditions, 1, backupPlace{keep: true, warning: warnKey, running: true, restoreBlocked: "no key"})
+	lost := meta.FindStatusCondition(conditions, lasuitev1alpha1.ConditionBackupStoreLost)
+	if lost == nil || lost.Status != metav1.ConditionTrue || !strings.Contains(lost.Message, "no key") {
+		t.Errorf("the lost store: %+v", lost)
+	}
+	if meta.FindStatusCondition(conditions, lasuitev1alpha1.ConditionBackupKeyUnverified) == nil {
+		t.Error("the warning about the key is hidden by the lost store")
+	}
+	setBackupConditions(&conditions, 2, backupPlace{})
+	if meta.FindStatusCondition(conditions, lasuitev1alpha1.ConditionBackupStoreLost) != nil {
+		t.Error("the condition stays after the store is back")
+	}
+}
+
+// A lost object store that cannot be made again is said, and the reconcile of the Keycloak database goes on: one store must not freeze the
+// identity of every Suite of the platform (lsn-security I14, I16).
+func TestALostStoreOfTheKeycloakDatabaseDoesNotStopTheReconcile(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := lasuitev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	sp := &lasuitev1alpha1.SuitePlatform{ObjectMeta: metav1.ObjectMeta{Name: "dev", UID: "dev-uid"},
+		Spec: lasuitev1alpha1.SuitePlatformSpec{Namespace: "lasuite-dev", Identity: lasuitev1alpha1.PlatformIdentity{
+			Keycloak: lasuitev1alpha1.KeycloakSpec{Managed: true, Database: &lasuitev1alpha1.KeycloakDatabase{Managed: true,
+				Backup: &lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://shared",
+					CredentialsSecretRef: corev1.LocalObjectReference{Name: "kc-s3"}}}}}},
+		// A record of an earlier candidate: it holds no name of the Secret, and the Secret has changed since.
+		Status: lasuitev1alpha1.SuitePlatformStatus{KeycloakBackup: &lasuitev1alpha1.BackupRecord{
+			DestinationPath: "s3://shared", SecretVersion: "4", ClusterUID: "cluster-uid"}}}
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "lasuite-dev", Name: "kc-s3", ResourceVersion: "5"},
+		Data: map[string][]byte{infra.KeyAccessKeyID: []byte("AKIA"), infra.KeySecretAccessKey: []byte("rotated")}}
+	running := &unstructured.Unstructured{}
+	running.SetGroupVersionKind(infra.CNPGCluster)
+	running.SetNamespace("lasuite-dev")
+	running.SetName(identity.DatabaseClusterName("dev"))
+	running.SetUID("cluster-uid")
+	yes := true
+	running.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "SuitePlatform", Name: "dev",
+		UID: "dev-uid", Controller: &yes}})
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret, running).Build()
+	r := &SuitePlatformReconciler{Client: c, Scheme: scheme, Providers: platform.StaticProviders{infra.ProviderBarmanCloud: true,
+		infra.ProviderCNPG: true}, S3Inspect: func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
+		return infra.S3Bucket{}, nil
+	}}
+	resetBucketChecks()
+	msg, retry, _, err := r.reconcileDatabaseBackup(context.Background(), sp)
+	if err != nil || msg != "" || retry != 0 {
+		t.Fatalf("a lost store that is not made again stops the reconcile: msg %q, retry %v, err %v", msg, retry, err)
+	}
+	if lost := meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionBackupStoreLost); lost == nil {
+		t.Errorf("the lost store is not said: %+v", sp.Status.Conditions)
+	}
+	if ready := meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady); ready != nil {
+		t.Errorf("IdentityReady was set by it: %+v", ready)
+	}
+}
+
+// Only the success of the same target starts the wait again (lsn-security B9).
+func TestACheckThatAnswersStartsItsWaitAgain(t *testing.T) {
+	externalBackoff.forget()
+	defer externalBackoff.forget()
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	previous := externalBackoff.now
+	externalBackoff.now = func() time.Time { return now }
+	defer func() { externalBackoff.now = previous }()
+	ctx := context.Background()
+	boom := errors.New("refused")
+	st := &infraStatus{}
+	st.externalCheck(ctx, "ns", "valkey", "h:6379/u", true, func(context.Context) error { return boom })
 	now = now.Add(time.Minute + time.Second)
-	if out, _ := check(boom); out != outcomeFailed { // the second failure: two minutes
-		t.Fatal("the second failure")
-	}
+	st = &infraStatus{}
+	st.externalCheck(ctx, "ns", "valkey", "h:6379/u", true, func(context.Context) error { return boom }) // two minutes
 	now = now.Add(2*time.Minute + time.Second)
-	if out, _ := check(nil); out != outcomeOK {
-		t.Fatal("a check that is asked again and answers is ok")
+	if out, _ := (&infraStatus{}).externalCheck(ctx, "ns", "valkey", "h:6379/u", true, func(context.Context) error { return nil }); out != outcomeOK {
+		t.Fatal("a check that is asked again after its wait, and answers, is ok")
 	}
-	if out, st := check(boom); out != outcomeFailed || st.retry != time.Minute {
-		t.Errorf("after a success the wait starts from a minute again: %v, retry %v", out, st.retry)
+	st = &infraStatus{}
+	st.externalCheck(ctx, "ns", "valkey", "h:6379/u", true, func(context.Context) error { return boom })
+	if st.retry != time.Minute {
+		t.Errorf("after a success the wait starts from a minute again: %v", st.retry)
 	}
 }

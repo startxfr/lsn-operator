@@ -411,6 +411,9 @@ func (r *SuitePlatformReconciler) reconcileDatabaseBackup(ctx context.Context,
 	if keys {
 		version = secret.ResourceVersion
 	}
+	if err := stampClusterUID(ctx, r.reader(), sp, sp.Spec.Namespace, cluster, sp.Status.KeycloakBackup); err != nil {
+		return "", 0, 0, err
+	}
 	// A bucket of its own (D5); the old path has the platform name, for a platform that already backs up under a prefix. This comes
 	// before the checks of the plugin and of the credentials, so that the condition is right whatever else is missing.
 	place, err := placeBackup(ctx, r.reader(), placeInput{Owner: sp, StoreNamespace: sp.Spec.Namespace,
@@ -447,10 +450,6 @@ func (r *SuitePlatformReconciler) reconcileDatabaseBackup(ctx context.Context,
 			"waiting for the backup credentials of the Keycloak database (Secret %s/%s with %s and %s)",
 			sp.Spec.Namespace, backup.CredentialsSecretRef.Name, infra.KeyAccessKeyID, infra.KeySecretAccessKey))
 		return "", keycloakPoll, 0, nil
-	}
-	if place.keep && place.restoreBlocked != "" {
-		setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady, "the backups of the Keycloak database: "+place.restoreBlocked)
-		return "", sooner(keycloakPoll, place.retry), 0, nil
 	}
 	if place.keep {
 		return "", 0, place.retry, nil

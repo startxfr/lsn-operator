@@ -167,7 +167,10 @@ func placeOwnBucket(ctx context.Context, rd client.Reader, in placeInput, o ownB
 	if err != nil {
 		return backupPlace{}, err
 	}
-	record.ClusterUID = uid
+	// An identity that was recorded is never replaced by none: a pass that finds no cluster does not make the next one believe any.
+	if record.ClusterUID = uid; uid == "" && in.Record != nil {
+		record.ClusterUID = in.Record.ClusterUID
+	}
 	unchanged := effective != nil && sameSettings(effective, want, in.Backup.EndpointURL)
 	// A database that runs gets its object store back from its record, whatever is decided about the settings that are written now,
 	// and a refusal of the new settings leaves what was said about its key.
@@ -310,6 +313,27 @@ func runningCluster(ctx context.Context, rd client.Reader, in placeInput, mine *
 	return record, uid, nil
 }
 
+// stampClusterUID gives the record that has no identity of its cluster the one of the cluster that the owner controls, at once, whatever is
+// decided about the backups: a record that predates the identity (a database of an earlier candidate of v0.11) cannot stay open for a team
+// to forge a cluster in. It does nothing for a record that has one, and for a cluster that is not there or not the owner's.
+func stampClusterUID(ctx context.Context, rd client.Reader, owner client.Object, namespace, name string, record *lasuitev1alpha1.BackupRecord) error {
+	if record == nil || record.ClusterUID != "" {
+		return nil
+	}
+	cluster := &unstructured.Unstructured{}
+	cluster.SetGroupVersionKind(infra.CNPGCluster)
+	switch err := rd.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, cluster); {
+	case apierrors.IsNotFound(err) || meta.IsNoMatchError(err):
+		return nil
+	case err != nil:
+		return fmt.Errorf("read the cluster of the database: %w", err)
+	case !metav1.IsControlledBy(cluster, owner):
+		return nil
+	}
+	record.ClusterUID = string(cluster.GetUID())
+	return nil
+}
+
 // sameSettings tells whether a record is the destination and the endpoint that the settings give: the bucket and the endpoint, as the
 // service sees them, and the endpoint as it is written, since two regions of AWS are one place for the names of the buckets and two
 // places for a request.
@@ -326,6 +350,12 @@ func restoreSettings(in placeInput, mine *unstructured.Unstructured, running *la
 		return nil, ""
 	}
 	rec := in.Record
+	if rec.ClusterUID == "" {
+		// The record does not hold the identity of the cluster yet (the operator writes it at the first pass after an upgrade): nothing
+		// is made again from a record that cannot tell the cluster that it was made for from one that a team made.
+		return nil, "the operator has not recorded the identity of the cluster of the database yet: it does so at the next pass, and " +
+			"the object store is made again then"
+	}
 	b := in.Backup
 	b.DestinationPath, b.EndpointURL = rec.DestinationPath, rec.EndpointURL
 	switch {
@@ -416,6 +446,8 @@ func setBackupConditions(conditions *[]metav1.Condition, generation int64, p bac
 				backupEndpointNotAllowedMessage, true)
 		}
 	}
+	warn(lasuitev1alpha1.ConditionBackupStoreLost, lasuitev1alpha1.ReasonBackupStoreNotRestored, "the object store of the backups is gone: "+
+		p.restoreBlocked, p.restoreBlocked != "")
 	warn(lasuitev1alpha1.ConditionBackupSettingsKept, lasuitev1alpha1.ReasonBackupSettingsKept,
 		"the backup settings were not applied, and the last ones are kept: "+p.ignored, p.ignored != "")
 }

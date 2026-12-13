@@ -581,6 +581,10 @@ var _ = Describe("Suite infrastructure", func() {
 		Expect(warn.Status).To(Equal(metav1.ConditionTrue))
 		Expect(warn.Reason).To(Equal(lasuitev1alpha1.ReasonBackupKeyUnverified))
 		Expect(s.Status.Backup.SecretVersion).To(Equal(opened), "the version that was opened stays recorded, so that the key is asked again")
+		live := &unstructured.Unstructured{}
+		live.SetGroupVersionKind(infra.CNPGCluster)
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "inf-bkr-postgresql"}, live)).To(Succeed())
+		Expect(s.Status.Backup.ClusterUID).To(Equal(string(live.GetUID())), "the identity of the cluster is recorded, whatever the decision about the key")
 		Expect(destination()).To(Equal("s3://run-bkr"))
 
 		By("a key that opens the bucket again clears the warning and records its version")
@@ -823,7 +827,8 @@ var _ = Describe("Suite infrastructure", func() {
 		Expect(c.Status).To(Equal(metav1.ConditionFalse))
 		Expect(c.Message).To(ContainSubstring("valkey: the checks of this pass ran out of time"), "a call that the deadline cut is not a failure of the service")
 		Expect(c.Message).NotTo(ContainSubstring("cannot connect"))
-		Expect(externalBackoff.remaining(testNamespace+"/valkey")).To(BeZero(), "and it does not start the wait")
+		Expect(externalBackoff.remaining(bucketKey(testNamespace, "valkey", "cache.example.com:6379/app"), testNamespace)).To(BeZero(),
+			"and it does not start the wait")
 	})
 
 	It("checks an external Valkey, with a durable endpoint of its own", func() {

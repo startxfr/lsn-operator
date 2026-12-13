@@ -242,7 +242,8 @@ var _ = Describe("OpenSearch", func() {
 		By("not asking again right after a failure, whatever the team edits: the answer of the service cannot be guessed at")
 		Expect(infraMessage(run(r, key))).To(HavePrefix("opensearch: cannot connect to the external service (the detail is in the operator log); next check at "))
 		Expect(asked).To(BeZero())
-		Expect(externalBackoff.remaining(testNamespace + "/opensearch")).To(BeNumerically(">", 50*time.Second))
+		Expect(externalBackoff.remaining(bucketKey(testNamespace, "opensearch", "https://search.example.com:9200/messages"), testNamespace)).To(
+			BeNumerically(">", 50*time.Second))
 		By("asking again once the wait is over")
 		externalBackoff.forget()
 		run(r, key)

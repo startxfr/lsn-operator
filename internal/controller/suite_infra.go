@@ -301,10 +301,11 @@ func (r *SuiteReconciler) externalPostgreSQL(ctx context.Context, s *lasuitev1al
 	}
 	// The logins of the pass are under the deadline of the pass: a server that answers slowly to each of them does not hold the worker.
 	for _, db := range infra.Databases(s.Spec.Apps, c.External.Settings) {
-		outcome, text := st.externalCheck(ctx, s.Namespace, "postgresql", func(c context.Context) error {
-			return login(c, infra.PostgreSQLTarget{Host: endpoint.Host, Port: endpoint.Port, Database: db.Database,
-				User: user, Password: password, TLS: tlsCfg})
-		})
+		outcome, text := st.externalCheck(ctx, s.Namespace, "postgresql", fmt.Sprintf("%s:%d/%s", endpoint.Host, endpoint.Port, user),
+			ns == s.Namespace, func(c context.Context) error {
+				return login(c, infra.PostgreSQLTarget{Host: endpoint.Host, Port: endpoint.Port, Database: db.Database,
+					User: user, Password: password, TLS: tlsCfg})
+			})
 		switch outcome {
 		case outcomeFailed:
 			return fail("%s", text)
@@ -484,9 +485,10 @@ func (r *SuiteReconciler) externalValkey(ctx context.Context, s *lasuitev1alpha1
 			continue
 		}
 		checked[e] = true
-		outcome, text := st.externalCheck(ctx, s.Namespace, "valkey", func(c context.Context) error {
-			return ping(c, infra.ValkeyTarget{Host: e.Host, Port: e.Port, Username: user, Password: password})
-		})
+		outcome, text := st.externalCheck(ctx, s.Namespace, "valkey", fmt.Sprintf("%s:%d/%s", e.Host, e.Port, user), ns == s.Namespace,
+			func(c context.Context) error {
+				return ping(c, infra.ValkeyTarget{Host: e.Host, Port: e.Port, Username: user, Password: password})
+			})
 		switch outcome {
 		case outcomeFailed:
 			return fail("%s", text)
@@ -786,6 +788,9 @@ func (r *SuiteReconciler) reconcileBackupStore(ctx context.Context, s *lasuitev1
 	if missingKey == "" {
 		version = creds.ResourceVersion
 	}
+	if err := stampClusterUID(ctx, r.reader(), s, s.Namespace, cluster, s.Status.Backup); err != nil {
+		return false, err
+	}
 	// A bucket of its own (D5); the old path has the namespace too, for a Suite that already backs up under a prefix. This comes
 	// before the check of the credentials, so that the condition is right whatever else is missing.
 	place, err := placeBackup(ctx, r.reader(), placeInput{Owner: s, StoreNamespace: s.Namespace, StoreName: infra.BackupStoreName(cluster),
@@ -817,10 +822,6 @@ func (r *SuiteReconciler) reconcileBackupStore(ctx context.Context, s *lasuitev1
 	case missingKey != "":
 		st.checkFailed = append(st.checkFailed, fmt.Sprintf(
 			"postgresql: the backup credentials Secret %s of the namespace %s has no key %s", name, s.Namespace, missingKey))
-		return false, nil
-	case place.keep && place.restoreBlocked != "":
-		// The object store is lost and cannot be made again from the record: the backups are not healthy, whatever the key says.
-		st.notReady = append(st.notReady, "postgresql: "+place.restoreBlocked)
 		return false, nil
 	case place.keep:
 		return true, nil

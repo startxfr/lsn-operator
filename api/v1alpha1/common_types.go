@@ -76,6 +76,11 @@ const (
 	// a destination that does not start with s3://. The database keeps backing up with its last settings, which the edit did not
 	// change. Absent otherwise.
 	ConditionBackupSettingsKept = "BackupSettingsKept"
+	// ConditionBackupStoreLost: True (a warning) when the object store of the backups of a database that runs is gone and the operator
+	// cannot make it again from what it recorded, for instance because the record does not name the credentials that opened the
+	// bucket. The database keeps running and its cluster is reconciled; the backups of the cluster need the object store. Giving
+	// credentialsSecretRef a key that opens the bucket makes it again. Absent otherwise.
+	ConditionBackupStoreLost = "BackupStoreLost"
 )
 
 // Condition reasons. They are part of the API: users and tools match on them.
@@ -92,6 +97,8 @@ const (
 	ReasonBackupEndpointNotAllowed = "BackupEndpointNotAllowed"
 	// ReasonBackupSettingsKept: the backup settings of a database that runs cannot be read, and the last ones are kept.
 	ReasonBackupSettingsKept = "BackupSettingsKept"
+	// ReasonBackupStoreNotRestored: the object store of the backups is gone and is not made again until a key opens the bucket.
+	ReasonBackupStoreNotRestored = "BackupStoreNotRestored"
 	// ReasonNoAllowedS3Endpoints: a SuitePlatform lists no S3 service while a Suite of it uses an external one.
 	ReasonNoAllowedS3Endpoints = "NoAllowedS3Endpoints"
 	// ReasonAdminEgressPolicy: an egress NetworkPolicy that the operator does not own is in the namespace.
