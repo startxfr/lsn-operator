@@ -8,10 +8,13 @@ package render
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+
+	"github.com/startxfr/lsn-operator/internal/access"
 )
 
 // podSpecPath is where the pod spec is, for each kind that runs pods.
@@ -106,4 +109,97 @@ func isZero(v any) bool {
 		return n == 0
 	}
 	return false
+}
+
+// allowedClusterRoles are the ClusterRoles that a rendered RoleBinding may name. None by default: a chart binds Roles that
+// it renders in the namespace, never a role of the cluster (lsn-security S6).
+var allowedClusterRoles = map[string]bool{}
+
+// roleBindingRefusal says why a rendered RoleBinding is refused, or "".
+func roleBindingRefusal(u *unstructured.Unstructured) string {
+	kind, _, _ := unstructured.NestedString(u.Object, "roleRef", "kind")
+	name, _, _ := unstructured.NestedString(u.Object, "roleRef", "name")
+	switch {
+	case u.GetName() == access.TenantRole:
+		return "a RoleBinding named like the tenant role " + access.TenantRole + " is not allowed"
+	case kind == "ClusterRole" && !allowedClusterRoles[name]:
+		return "a RoleBinding to the ClusterRole " + name + " is not allowed: a chart binds the Roles it renders"
+	}
+	return ""
+}
+
+const (
+	verbGet    = "get"
+	verbCreate = "create"
+)
+
+// roleRule is what a rendered Role may grant: the verbs, by resource, in the core group and the groups that charts use
+// for their leader election and their events.
+var roleRules = map[string][]string{
+	"/configmaps":                readVerbs,
+	"/secrets":                   readVerbs,
+	"/pods":                      readVerbs,
+	"/services":                  readVerbs,
+	"/endpoints":                 readVerbs,
+	"coordination.k8s.io/leases": append(slices.Clone(readVerbs), verbCreate, "update", "patch"),
+	"/events":                    {verbCreate, "patch"},
+	"events.k8s.io/events":       {verbCreate, "patch"},
+}
+
+// readVerbs are the verbs that read.
+var readVerbs = []string{verbGet, "list", "watch"}
+
+// roleRefusal says why a rendered Role is refused, or "": a rule that grants more than roleRules, in particular
+// namespaces, anything of rbac.authorization.k8s.io, a wildcard, or the verbs escalate, bind and impersonate
+// (lsn-security S5): a Role that a chart brings is bound by the chart, and must not reach beyond its own app.
+func roleRefusal(u *unstructured.Unstructured) string {
+	rules, _, _ := unstructured.NestedSlice(u.Object, "rules")
+	// The Docs chart makes its JWT keys with a Job that creates one Secret, and reads it back by name: that Role, and no
+	// other, may create Secrets (docs-jwt-keys, ADR-0022). A create cannot be limited to a name.
+	creatingSecrets := strings.HasSuffix(u.GetName(), "-jwt-keys")
+	for i, r := range rules {
+		rule, _ := r.(map[string]any)
+		groups, resources, verbs := stringList(rule["apiGroups"]), stringList(rule["resources"]), stringList(rule["verbs"])
+		for _, list := range [][]string{groups, resources, verbs} {
+			if slices.Contains(list, "*") {
+				return fmt.Sprintf("rule %d of the Role grants a wildcard", i)
+			}
+		}
+		for _, v := range verbs {
+			if slices.Contains([]string{"escalate", "bind", "impersonate"}, v) {
+				return fmt.Sprintf("rule %d of the Role grants the verb %s", i, v)
+			}
+		}
+		for _, g := range groups {
+			for _, res := range resources {
+				if res == "namespaces" || g == "rbac.authorization.k8s.io" {
+					return fmt.Sprintf("rule %d of the Role grants %s/%s", i, g, res)
+				}
+				allowed, ok := roleRules[g+"/"+strings.SplitN(res, "/", 2)[0]]
+				if creatingSecrets && g == "" && res == "secrets" {
+					allowed = append(slices.Clone(allowed), verbCreate)
+				}
+				if !ok || strings.Contains(res, "/") {
+					return fmt.Sprintf("rule %d of the Role grants %s/%s, which is not on the list of the operator", i, g, res)
+				}
+				for _, v := range verbs {
+					if !slices.Contains(allowed, v) {
+						return fmt.Sprintf("rule %d of the Role grants %s on %s/%s, which is not on the list of the operator", i, v, g, res)
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func stringList(v any) []string {
+	list, _ := v.([]any)
+	out := make([]string, 0, len(list))
+	for _, e := range list {
+		if s, ok := e.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
 }

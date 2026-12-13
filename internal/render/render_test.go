@@ -113,11 +113,11 @@ func TestRenderPhasesAndChecks(t *testing.T) {
 	}
 	wantRefused := []string{
 		"CustomResourceDefinition.apiextensions.k8s.io x.example.com from templates/crd.yaml: kind not supported",
-		"RoleBinding.rbac.authorization.k8s.io manage from templates/manager.yaml: a RoleBinding named like the tenant role lsn-operator-tenant or bound to a role of the operator (lsn-operator-*) is not allowed",
+		"RoleBinding.rbac.authorization.k8s.io manage from templates/manager.yaml: a RoleBinding to the ClusterRole lsn-operator-manager-role is not allowed: a chart binds the Roles it renders",
 		"NetworkPolicy.networking.k8s.io open-egress from templates/netpol.yaml: kind not supported",
 		"ConfigMap elsewhere from templates/other.yaml: namespace kube-system is not the app namespace",
-		"RoleBinding.rbac.authorization.k8s.io helper from templates/sneaky.yaml: a RoleBinding named like the tenant role lsn-operator-tenant or bound to a role of the operator (lsn-operator-*) is not allowed",
-		"RoleBinding.rbac.authorization.k8s.io lsn-operator-tenant from templates/tenant.yaml: a RoleBinding named like the tenant role lsn-operator-tenant or bound to a role of the operator (lsn-operator-*) is not allowed",
+		"RoleBinding.rbac.authorization.k8s.io helper from templates/sneaky.yaml: a RoleBinding to the ClusterRole lsn-operator-tenant is not allowed: a chart binds the Roles it renders",
+		"RoleBinding.rbac.authorization.k8s.io lsn-operator-tenant from templates/tenant.yaml: a RoleBinding named like the tenant role lsn-operator-tenant is not allowed",
 		"Secret stolen from templates/token.yaml: Secret of type kubernetes.io/service-account-token is not allowed",
 	}
 	if !reflect.DeepEqual(refused, wantRefused) {

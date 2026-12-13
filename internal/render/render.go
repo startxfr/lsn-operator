@@ -29,7 +29,6 @@ import (
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
-	"github.com/startxfr/lsn-operator/internal/access"
 	"github.com/startxfr/lsn-operator/internal/release"
 )
 
@@ -79,7 +78,7 @@ var supported = map[schema.GroupKind]bool{
 	{Group: "", Kind: kindSecret}:                            true,
 	{Group: "", Kind: "ServiceAccount"}:                      true,
 	{Group: "policy", Kind: "PodDisruptionBudget"}:           true,
-	{Group: rbacGroup, Kind: "Role"}:                         true,
+	{Group: rbacGroup, Kind: kindRole}:                       true,
 	{Group: rbacGroup, Kind: kindRoleBinding}:                true,
 	{Group: "monitoring.coreos.com", Kind: "ServiceMonitor"}: true,
 	{Group: "monitoring.coreos.com", Kind: "PodMonitor"}:     true,
@@ -87,9 +86,8 @@ var supported = map[schema.GroupKind]bool{
 
 const (
 	rbacGroup       = "rbac.authorization.k8s.io"
+	kindRole        = "Role"
 	kindRoleBinding = "RoleBinding"
-	// operatorRolePrefix starts the name of every ClusterRole of the operator in the bundle.
-	operatorRolePrefix = "lsn-operator-"
 )
 
 // kindOrder applies, within a phase and a weight, the objects that others depend on first.
@@ -244,13 +242,17 @@ func (res *Result) add(in Input, template string, u *unstructured.Unstructured) 
 	}
 	if gvk.Group == rbacGroup && gvk.Kind == kindRoleBinding {
 		// The RoleBinding that gives the operator its right to write in a namespace is the cluster admin's: no chart, no
-		// value and no release can replace it, bind the tenant role to another subject, or take it over (ADR-0028).
-		// The same goes for every role of the operator (the bundle prefixes them with lsn-operator-): the manager role
-		// patches the status of the Suites, which holds the records of the upgrade gate.
-		if roleRef, _, _ := unstructured.NestedString(u.Object, "roleRef", "name"); u.GetName() == access.TenantRole ||
-			strings.HasPrefix(roleRef, operatorRolePrefix) {
-			refuse("a RoleBinding named like the tenant role " + access.TenantRole + " or bound to a role of the operator (" +
-				operatorRolePrefix + "*) is not allowed")
+		// value and no release can replace it or take it over (ADR-0028). A RoleBinding to a ClusterRole is refused
+		// unless the operator was told to accept that role (none by default): the roles of the operator, under OLM,
+		// carry a generated name, so a name test would not do.
+		if reason := roleBindingRefusal(u); reason != "" {
+			refuse(reason)
+			return
+		}
+	}
+	if gvk.Group == rbacGroup && gvk.Kind == kindRole {
+		if reason := roleRefusal(u); reason != "" {
+			refuse(reason)
 			return
 		}
 	}
