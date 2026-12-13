@@ -114,8 +114,16 @@ provider.
 ## 3. Declare the platform
 
 A `SuitePlatform` is one environment. It owns a namespace and what its `Suite`s share,
-first of all the Keycloak. Take path A if you already run a Keycloak, path B to let the
-operator run one.
+first of all the Keycloak. The operator writes only in the namespaces that the cluster admin
+enrolled, and it does not create the namespace of a platform: create and enrol it first
+(`<operator-namespace>` is the namespace where the operator runs; with OLM, the namespace of
+its Subscription, here `lasuite-operator`; see [Onboard a team](onboarding.md)):
+
+```sh
+hack/onboard-namespace.sh --operator-namespace <operator-namespace> --apply --platform-namespace lasuite-dev
+```
+
+Take path A if you already run a Keycloak, path B to let the operator run one.
 
 **Path A: your Keycloak.** Declare it as external, connection only: you create the realm
 and the clients, and give their Secrets to the `Suite` (step 4).
@@ -142,7 +150,7 @@ kubectl get suiteplatform dev -o jsonpath='{range .status.conditions[*]}{.type}=
 
 **Path B: a managed Keycloak.** Install a Keycloak operator that watches the platform
 namespace first: on OpenShift, a Subscription to `rhbk-operator` with an OperatorGroup that
-targets `lasuite-dev` (create the namespace, the operator adopts it); on Kubernetes, the
+targets `lasuite-dev` (the namespace you enrolled above); on Kubernetes, the
 community Keycloak operator. Without it, the platform reports `IdentityReady=False`, reason
 `ProviderMissing`, naming the Subscription to create. Then:
 
@@ -176,10 +184,11 @@ admin client works, which takes a few minutes. The other Keycloak setups are in 
 ## 4. Write the Secrets you bring
 
 The `Suite` namespace holds the Secrets that you write: the S3 credentials and, on
-path A, the OIDC client of Docs. Create the namespace first:
+path A, the OIDC client of Docs. Create and enrol the namespace first, for the platform
+`dev` (the cluster admin does this; the operator writes nowhere else):
 
 ```sh
-kubectl create namespace acme
+hack/onboard-namespace.sh --operator-namespace <operator-namespace> --apply --platform dev acme
 ```
 
 The S3 credentials, for the bucket you created:

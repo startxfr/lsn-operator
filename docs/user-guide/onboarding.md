@@ -38,14 +38,26 @@ operator.
 
 ```sh
 # A platform namespace (the cluster admin's: no team gets a role there)
-hack/onboard-namespace.sh --operator-namespace lsn-operator-system --apply --platform-namespace lasuite-platform
+hack/onboard-namespace.sh --operator-namespace <operator-namespace> --apply --platform-namespace lasuite-platform
 # The namespace of a team, for the platform "main"
-hack/onboard-namespace.sh --operator-namespace lsn-operator-system --apply --platform main team-a
+hack/onboard-namespace.sh --operator-namespace <operator-namespace> --apply --platform main team-a
 ```
+
+```sh
+# A namespace where the operator writes but that names no platform: an app without a Suite, or the namespace of the
+# CloudNativePG cluster that a platform references (spec.identity.keycloak.database.cnpgClusterRef.namespace)
+hack/onboard-namespace.sh --operator-namespace <operator-namespace> --apply --bind-only customer-db
+```
+
+The operator also writes in the namespace of a referenced CloudNativePG cluster (the role password Secret, the roles of the
+Cluster, the Database), so that namespace needs the RoleBinding too: without it the platform shows `IdentityReady=False`,
+reason `NamespaceNotManaged`, and writes nothing there. A namespace of the cluster (`kube-*`, `openshift-*`, `default`) is
+refused for that, too.
 
 With `--apply` it creates a missing namespace, adds the label alone and applies the RoleBinding server-side, so the
 other labels of an existing namespace stay. It refuses to move a namespace from one platform to another unless you
-give `--reassign`, and it refuses the namespaces of the cluster and the namespace of the operator.
+give `--reassign`, and it refuses the namespaces of the cluster, the namespace of the operator, a namespace of Suites that is
+the namespace of a platform, and a platform namespace that holds Suites.
 
 It never binds a role to a person.
 
@@ -57,7 +69,11 @@ A `SuitePlatform` can restrict who may use it (in addition to the enrolment):
 |---|---|
 | `spec.allowedNamespaces` | exact names of the namespaces a `Suite` may use |
 | `spec.namespaceSelector` | labels that the namespace of a `Suite` must carry |
-| `spec.allowedDomains` | the `domain` of a `Suite`: `example.com` (that name only) or `*.example.com` (its subdomains) |
+| `spec.allowedDomains` | every host that a `Suite` names: its `domain` and the `hostname` of each of its apps, and the `hostname` of an app without a `Suite` in a namespace enrolled for the platform. `example.com` (that name only) or `*.example.com` (its subdomains) |
+
+The hosts of the platform itself (the Keycloak) are not checked; B2 of `v0.12` extends the check to every host the operator
+creates. An app without a `Suite` in a namespace that has the RoleBinding but no label has no platform to ask: its hostname is
+accepted, and the app shows the condition `DomainGuarded=False`, reason `DomainNotGuarded`.
 
 With none of them, the platform is open to every enrolled namespace and the `PlatformOpen` condition
 warns about it: set at least `allowedDomains` on a platform that serves several teams.
@@ -105,12 +121,17 @@ there, so **check each namespace-to-platform pair that it prints before `--apply
 `Suite`s name two platforms:
 
 ```sh
-hack/onboard-namespace.sh --operator-namespace lsn-operator-system --all           # review the manifests
-hack/onboard-namespace.sh --operator-namespace lsn-operator-system --all --apply
+hack/onboard-namespace.sh --operator-namespace <operator-namespace> --all           # review the manifests: Suites,
+                                                                                    # platforms, referenced CNPG clusters,
+                                                                                    # apps without a Suite
+hack/onboard-namespace.sh --operator-namespace <operator-namespace> --all --apply
 ```
 
 Also:
 
+- a `Suite` that is deleted while the operator has no right in its namespace (the RoleBinding is gone) stays in deletion until
+  you bind the role again: the operator cannot remove its own finalizer without the right, and it never touches what the `Suite` made on the platform side
+  (its realm, its OpenSearch user) in the meantime. Enrol before you delete;
 - the roles that `operator-sdk` generated for each kind (`<kind>-admin`, `-editor`, `-viewer`) are
   gone. A binding to one of them stops working: bind a role of the table above;
 - the operator reads Secrets and ConfigMaps in every namespace (it needs them to check the

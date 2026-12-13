@@ -65,8 +65,11 @@ as the second line.
   OpenShift). It answers only about the namespace where the RoleBinding is, so the operator cannot ask about another one.
   **No write verb on any other kind, and no `create` of Namespaces.**
 - **`lsn-operator-tenant`** (shipped in the bundle as a ClusterRole that nothing binds): every write that the operator
-  makes in a namespace, `create`, `update`, `patch` and `delete` on the kinds above, plus `get` and `patch` on
-  `namespaces`. A **RoleBinding named `lsn-operator-tenant`**, made by the cluster admin in each enrolled namespace, binds
+  makes in a namespace, `create`, `update`, `patch` and `delete` on the kinds above, plus `patch` on `namespaces` (the
+  reads, `get` included, are the manager role's). On the own API it holds the writes on the app resources and `update` and
+  `patch` on the `Suite` (its finalizer); nobody creates or deletes a `Suite` or a `SuitePlatform` but their users, so no role
+  of the operator has those verbs (lsn-main S3). The manager role keeps the reads, the status and the finalizers of every
+  kind, and `update` and `patch` on the cluster-scoped `SuitePlatform`. A **RoleBinding named `lsn-operator-tenant`**, made by the cluster admin in each enrolled namespace, binds
   it to the ServiceAccount of the operator. It was checked on kind (2026-12-13) that this grants `patch` on the
   Namespace object of that namespace only, so the operator can still write the Pod Security labels of the namespace of a
   `Suite`, and no other namespace.
@@ -171,6 +174,36 @@ When a `Suite` is deleted and the operator no longer has the right in the platfo
 the binding away, or the namespace is gone), the OpenSearch user and credentials Secret of that `Suite` in the platform
 namespace cannot be deleted. The `Suite` does not stay in deletion for them: the operator emits a Warning Event
 `OpenSearchAccessLeft` on the `SuitePlatform` that names each leftover object, and the cluster admin removes them.
+
+### 7. Points of the reviews of 2026-12-13 that change the model
+
+- **A Suite cannot always be released.** The finalizer of a `Suite` is removed by a `patch`, which the tenant role holds
+  only in an enrolled namespace. A `Suite` deleted while the RoleBinding is gone stays in deletion until the cluster admin
+  binds the role again. On deletion the operator deletes outside the namespace (the realm, the OpenSearch user and Secret)
+  only while the namespace is enrolled for the platform that the `Suite` names, and only objects that carry the labels of
+  this `Suite`, so a `Suite` that names another platform, with a realm of the same name, leaves it alone (S1). The
+  finalizer is added only after the enrolment and the guardrails pass.
+- **Hosts.** `allowedDomains` applies to every host that a `Suite` names (its domain and the hostname of each app) and to the
+  hostname of an app without a `Suite` in a namespace enrolled for the platform, by the label. The hosts of the platform
+  (Keycloak) and the ones that the operator derives (B2, `v0.12`) are not checked yet. An app without a `Suite` in a
+  namespace that has the RoleBinding and no label has no platform: it is accepted and the condition `DomainGuarded=False`
+  (`DomainNotGuarded`) says so.
+- **The namespace of a referenced CloudNativePG cluster** is a namespace where the operator writes: it needs the RoleBinding,
+  and the platform reports `IdentityReady=False` without it; a namespace of the cluster is refused (M1).
+- **A platform namespace never holds Suites, and a Suite namespace is never a platform namespace.** A namespace with the label
+  of a platform is refused for a `Suite`, one with `tenant-of` is refused for a platform, and a `Suite` in the `spec.namespace`
+  of any platform is refused (S8).
+- **Rendered RBAC.** A rendered RoleBinding to a ClusterRole is refused unless the operator was told to accept that role
+  (none; under OLM the manager role is named `lsn-operator.v0.11.0-<hash>`, so no name test could do), and a rendered Role may
+  grant only reads of configmaps, secrets, pods, services and endpoints, leader election leases, and events, never namespaces,
+  `rbac.authorization.k8s.io`, a wildcard, or `escalate`, `bind` and `impersonate` (S5, S6).
+- **The model assumes that the owners of a namespace cannot patch the Namespace object.** It holds on Kubernetes and OpenShift
+  with their default roles (the `admin` role does not hold `patch namespaces`). It does not hold where a layer such as
+  Rancher projects or Capsule lets tenant owners change namespace labels: there, `tenant-of` could be set by the team, and
+  the cluster admin must forbid it by policy (B3 of `v0.12`, an admission policy). On OpenShift, the validation of `Project`
+  objects must be checked on the lab: a project admin must not be able to set `tenant-of` (S9).
+- **Negative cache.** A refused access review is kept for 10 seconds, a positive one for 5 minutes (N3).
+- **Release prep.** The bundle is regenerated from scratch at release prep (N5).
 
 ## Consequences
 

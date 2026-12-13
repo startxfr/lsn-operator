@@ -8,6 +8,24 @@ describes operator `v0.10`; the gate does not exist before it.
 > `devel` for `v0.10`
 > ([ADR-0021](../adr/ADR-0021-upgrade-gate-and-backup-before-upgrade.md)).
 
+## Before `v0.11`: enrol the namespaces
+
+From `v0.11` the operator writes only in the namespaces that the cluster admin enrolled
+([Onboard a team](onboarding.md)). Enrol every namespace that holds a `Suite`, an app without a
+`Suite`, a platform, or a CloudNativePG cluster that a platform references, **before** you
+upgrade the operator:
+
+```sh
+hack/onboard-namespace.sh --operator-namespace <operator-namespace> --all            # review the pairs it prints
+hack/onboard-namespace.sh --operator-namespace <operator-namespace> --all --apply
+```
+
+Otherwise every `Suite` reports `NamespaceNotEnrolled` or `NamespaceNotManaged` and nothing is
+applied; what runs keeps running. A `Suite` that is **deleted** while the operator has no right in its namespace
+(no RoleBinding) stays in deletion until the cluster admin binds the role again: the operator cannot remove
+its own finalizer without the right, and it never touches what the `Suite` made on the platform
+side meanwhile.
+
 ## Change the release
 
 Set `spec.version` of the `Suite` to the next suite release:
