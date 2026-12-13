@@ -64,7 +64,9 @@ Chosen option 2, and sub-option a.
    - `proxy-headers` is `xforwarded` only;
    - `proxy-trusted-addresses` is the list read from the cluster (the cluster network and the nodes), exactly, never
      `0.0.0.0/0`, with the field `identity.keycloak.trustedProxies` to override it.
-5. **The operator.** `AdminURL` is `https://<platform>-keycloak-tls.<ns>.svc:8443`, and `keycloak.Config.CA` is the service CA
+5. **The operator and the issuer.** The token issuer stays the public URL: the hostname is fixed (point 4), so a token issued
+   before the switch and one issued after verify alike, and the apps keep the same `issuer`. Only the back-channel, the calls that
+   the operator and the apps make to Keycloak itself, uses the `.svc` URL. `AdminURL` is `https://<platform>-keycloak-tls.<ns>.svc:8443`, and `keycloak.Config.CA` is the service CA
    (the field exists). The internal issuer of the apps is built on the same URL.
 6. **The apps.** The operator writes one CA bundle ConfigMap per `Suite` namespace (only public certificates: a ConfigMap is
    enough), reconciled so that an edit is overwritten: the trusted CA bundle that OpenShift injects in a ConfigMap labelled
@@ -75,6 +77,13 @@ Chosen option 2, and sub-option a.
    - The service CA validates only names under `.svc`: adding it to the trust of the apps widens nothing beyond the Services of
      the cluster itself, and the verification of the host name stays on.
    - The operator itself trusts only the service CA (`keycloak.Config.CA`), not the system roots, to reach Keycloak.
+   - The variables `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE`, and the mount of the bundle, are written by the operator in the
+     values that it owns, never in the values that a user or a team may set (`suiteValues`): the allowlist of ADR-0029 cannot drop
+     them (the lesson of the Drive SDK values). A test renders a release that restricts the values, and the bundle is still
+     mounted.
+   - The reads of the operator that this needs are added to its manager role, and to nothing else: `get` on
+     `networks.config.openshift.io`, and `get`, `list` and `watch` on `nodes`, for the trusted addresses of point 4. They are
+     listed in [ADR-0028](ADR-0028-access-model-rbac-enrolment-and-delegation.md). The tenant role gains nothing.
 7. **Switch in two steps, and no way back.** The URLs of the operator and of the apps move to HTTPS only when Keycloak answers
    over HTTPS (`IdentityReady` knows it from a successful login on the new URL), never before: during the upgrade of an existing
    installation Keycloak restarts, and the apps keep working on the old URL until then. The platform records the transport
@@ -113,8 +122,14 @@ Chosen option 2, and sub-option a.
 - Bad: the apps get a CA bundle that the operator assembles, and the pods restart when it changes.
 - Bad: the existing installations see Keycloak restart once at the upgrade (a short outage of the logins, the apps keep
   their sessions).
-- Bad: it cannot be tested on kind. The gate is a run on an OpenShift cluster (the SNO of the lab): upgrade of an
-  installation, new installation, rotation of the leaf certificate and of the service CA itself (the `destinationCACertificate`
-  of the Route and the bundle of the apps both follow), the router in both modes, and the probes of plain HTTP.
+- Bad: it cannot be tested on kind. The gate is a run on an OpenShift cluster, split in two (lsn-main, 2026-12-13):
+  - **On the shared SNO of the lab:** the upgrade of an installation, a new installation, the rotation of the leaf certificate
+    (delete the Secret `<platform>-keycloak-tls`: Keycloak restarts through the hash, the Route and the apps follow), the router
+    in the mode that the SNO has (host network, it is believed) and in the other if the cluster offers it, and the probes of plain
+    HTTP on 8080 and on the management port.
+  - **Not on the SNO:** the rotation of the service CA itself. On OpenShift it rotates the signing key of **every**
+    service-serving certificate of the cluster and disturbs the platform for a while (the `destinationCACertificate` of the Route
+    and the bundle of the apps must both follow it). It is tested on a throwaway cluster (the next one of lsn-socle), with the
+    go of the user.
 - Follow-up: the code (a task of WP-0013 D1-os), D1-k8s in `v0.12`, an entry in the user guide (`identity.md`) and in the
   upgrade notes, and the release gate on the SNO.

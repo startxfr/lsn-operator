@@ -52,7 +52,8 @@ as the second line.
   and `watch` on every kind that it reads or watches (the core kinds, Secrets and ConfigMaps included, Namespaces, the
   workloads, RBAC objects, networking, the Routes, the monitors, and the kinds of CloudNativePG, Keycloak,
   OpenSearch, cert-manager and OLM that it uses); every verb on its own CRDs, their `status` and `finalizers`;
-  `create` and `patch` on events; `get` on `infrastructures.config.openshift.io`. **No `create` on
+  `create` and `patch` on events; `get` on `infrastructures.config.openshift.io` and, from `v0.11` (ADR-0030), on
+  `networks.config.openshift.io` and `get`, `list` and `watch` on `nodes`, which give the addresses that Keycloak trusts as the router. **No `create` on
   SubjectAccessReviews**: it would let a compromise ask what any user may do (an RBAC disclosure); the checks below use
   SelfSubjectAccessReviews, which need no grant. **A residual, said plainly:** the role that authorizes the scrapers of the
   metrics endpoint (`metrics_auth_role`, controller-runtime's authentication and authorization of the endpoint) is bound
