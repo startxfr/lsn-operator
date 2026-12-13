@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -31,6 +32,16 @@ type backupPlace struct {
 	// keep is true when the object store that runs is left exactly as it is: the settings cannot be read, and a database that runs is
 	// never moved or broken by that.
 	keep bool
+	// ignored is set with keep when the settings cannot be read: it says why, for the condition BackupSettingsKept, since an edit
+	// that is not applied must not pass for one that is.
+	ignored string
+	// unverified is true with keep when the key of a database that runs, and whose destination did not change, does not open the
+	// bucket now (or was not asked yet): the object store is left as it is and the condition BackupKeyUnverified says so, since
+	// an advisory check must not stop a database that backs up.
+	unverified bool
+	// retry is when to look again, when something waits for it: the rest of the floor of the questions to the service, or the time
+	// before a key that did not open its bucket is asked again.
+	retry time.Duration
 	// refusal says why the settings cannot be used.
 	refusal string
 	// unreachable is true when the refusal is that the key does not open the bucket (reason BackupBucketUnreachable).
@@ -75,7 +86,8 @@ func placeBackup(ctx context.Context, rd client.Reader, in placeInput) (backupPl
 	applied := appliedLocation(in.Record, mine)
 	if parseErr != nil {
 		if applied != nil {
-			return backupPlace{keep: true, legacy: applied.Path != "" && in.LegacySuffix != "" && strings.HasSuffix(applied.Path, in.LegacySuffix)}, nil
+			return backupPlace{keep: true, ignored: fmt.Sprintf("backup: %v", parseErr),
+				legacy: applied.Path != "" && in.LegacySuffix != "" && strings.HasSuffix(applied.Path, in.LegacySuffix)}, nil
 		}
 		return backupPlace{refusal: fmt.Sprintf("backup: %v", parseErr)}, nil
 	}
@@ -100,15 +112,34 @@ func placeBackup(ctx context.Context, rd client.Reader, in placeInput) (backupPl
 	if in.SecretVersion == "" {
 		return backupPlace{pending: true}, nil
 	}
-	switch got, err := in.Reach(ctx, want); {
+	got, wait, err := in.Reach(ctx, want)
+	switch {
 	case err != nil:
 		return backupPlace{}, err
-	case got == reachNo:
-		return backupPlace{unreachable: true, refusal: "backup: the bucket cannot be reached with the key of credentialsSecretRef: " +
-			"make the bucket and a key that lists it first, on a service that the platform allows (allowedS3Endpoints)"}, nil
+	case got == reachOK:
+		return backupPlace{record: record}, nil
 	}
-	return backupPlace{record: record}, nil
+	// A database that runs, whose destination and endpoint are the ones that its key opened, is never stopped by a key that does not
+	// open it now (the Secret was rotated, or written to): the object store is left as it is, the record keeps the version that was
+	// opened so that the question is asked again, and the condition says it.
+	retry := time.Duration(0)
+	if got == reachLater {
+		retry = wait + time.Second
+	}
+	if r := in.Record; r != nil && !r.Prefixed && r.SecretVersion != "" {
+		if was, err := infra.ParseBackupLocation(r.DestinationPath, r.EndpointURL); err == nil && was == want {
+			if retry == 0 {
+				retry = unverifiedRecheck
+			}
+			return backupPlace{keep: true, unverified: true, retry: retry}, nil
+		}
+	}
+	return backupPlace{unreachable: true, retry: retry, refusal: "backup: the bucket cannot be reached with the key of credentialsSecretRef: " +
+		"make the bucket and a key that lists it first, on a service that the platform allows (allowedS3Endpoints)"}, nil
 }
+
+// unverifiedRecheck is when a key that does not open the bucket of a database that runs is asked again at the latest.
+const unverifiedRecheck = 5 * time.Minute
 
 // appliedLocation is where the backups of the database go now: what the operator recorded when it made the object store or, for a
 // database that predates the record, the object store that it made.
@@ -152,3 +183,29 @@ func storeLocation(store *unstructured.Unstructured) (infra.BackupLocation, erro
 // backupPrefixMessage is the message of the condition BackupBucketShared.
 const backupPrefixMessage = "the backups of the database are under a prefix of a bucket, and the key of the database can list every " +
 	"object name in the bucket: move them to a bucket of their own (the migration is in the user guide, upgrading, backups of the databases)"
+
+// backupKeyUnverifiedMessage is the message of the condition BackupKeyUnverified.
+const backupKeyUnverifiedMessage = "the key of credentialsSecretRef does not open the bucket of the backups (or was not asked yet): the " +
+	"database keeps backing up as it did, and the key is asked again; give it a key that lists the bucket"
+
+// setBackupConditions says, in Warning conditions that change neither Available nor Ready, how the backups of a database are placed:
+// under a prefix, with a key that does not open the bucket, or with settings that were not applied. They go when they are not true.
+func setBackupConditions(conditions *[]metav1.Condition, generation int64, p backupPlace) {
+	warn := func(conditionType, reason, message string, on bool) {
+		if !on {
+			meta.RemoveStatusCondition(conditions, conditionType)
+			return
+		}
+		meta.SetStatusCondition(conditions, metav1.Condition{Type: conditionType, Status: metav1.ConditionTrue, Reason: reason,
+			ObservedGeneration: generation, Message: message})
+	}
+	warn(lasuitev1alpha1.ConditionBackupBucketShared, lasuitev1alpha1.ReasonBackupPrefix, backupPrefixMessage, p.legacy)
+	warn(lasuitev1alpha1.ConditionBackupKeyUnverified, lasuitev1alpha1.ReasonBackupKeyUnverified, backupKeyUnverifiedMessage, p.unverified)
+	warn(lasuitev1alpha1.ConditionBackupSettingsKept, lasuitev1alpha1.ReasonBackupSettingsKept,
+		"the backup settings were not applied, and the last ones are kept: "+p.ignored, p.ignored != "")
+}
+
+// removeBackupConditions removes the warnings of setBackupConditions: the operator makes no backup of this database.
+func removeBackupConditions(conditions *[]metav1.Condition) {
+	setBackupConditions(conditions, 0, backupPlace{})
+}

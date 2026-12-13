@@ -24,6 +24,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/identity"
 	"github.com/startxfr/lsn-operator/internal/infra"
 	"github.com/startxfr/lsn-operator/internal/platform"
 )
@@ -60,16 +61,20 @@ func TestWhereTheBackupsGo(t *testing.T) {
 		suffix               string
 		legacy, keep         bool
 		pending, unreachable bool
-		asks                 int    // how many times the service is asked for the bucket
-		record               string // the destination that is recorded
+		unverified, ignored  bool          // the key does not open the bucket of a database that runs; the settings were not applied
+		retry                time.Duration // when to look again
+		asks                 int           // how many times the service is asked for the bucket
+		record               string        // the destination that is recorded
+		noVersion            bool          // the record is not given the version of the Secret that was not verified
 	}
 	for _, tc := range []struct {
 		name    string
 		backup  lasuitev1alpha1.DatabaseBackup
 		objects []client.Object
 		record  *lasuitev1alpha1.BackupRecord
-		version string // the version of the Secret of the key; "" while it is not there
-		answer  reach  // what the service says
+		version string        // the version of the Secret of the key; "" while it is not there
+		answer  reach         // what the service says
+		wait    time.Duration // for reachLater, what is left of the floor
 		want    want
 	}{
 		{name: "a new bucket is opened with the key, and recorded", backup: settings("s3://acme-backups", ""), version: "7", answer: reachOK,
@@ -122,9 +127,9 @@ func TestWhereTheBackupsGo(t *testing.T) {
 			want:    want{asks: 1, refusal: "cannot be reached", unreachable: true}},
 
 		{name: "settings that do not parse leave the object store that runs as it is (S2)", backup: settings("shared", ""),
-			objects: []client.Object{store("acme-ns", storeName, "s3://shared/acme-ns/acme", mine)}, want: want{keep: true, legacy: true}},
+			objects: []client.Object{store("acme-ns", storeName, "s3://shared/acme-ns/acme", mine)}, want: want{keep: true, legacy: true, ignored: true}},
 		{name: "settings that do not parse leave a recorded database as it is", backup: settings("shared", ""),
-			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7"}, want: want{keep: true}},
+			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7"}, want: want{keep: true, ignored: true}},
 		{name: "settings that do not parse are refused for a new database", backup: settings("shared", ""),
 			want: want{refusal: "does not start with s3://"}},
 
@@ -141,13 +146,50 @@ func TestWhereTheBackupsGo(t *testing.T) {
 		{name: "another bucket asks again", backup: settings("s3://other", ""), version: "7", answer: reachOK,
 			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7"},
 			want:   want{asks: 1, record: "s3://other"}},
+
+		// A database that runs is never stopped by a check that is only advisory (S2).
+		{name: "a running database whose Secret was rotated to a key that does not open the bucket keeps its object store (S2)",
+			backup: settings("s3://shared", ""), version: "8", answer: reachNo,
+			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7"},
+			want:   want{asks: 1, keep: true, unverified: true, retry: unverifiedRecheck, noVersion: true}},
+		{name: "a running database whose key was asked a moment ago keeps its object store, and asks again after the floor (S1)",
+			backup: settings("s3://shared", ""), version: "8", answer: reachLater, wait: 20 * time.Second,
+			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7"},
+			want:   want{asks: 1, keep: true, unverified: true, retry: 21 * time.Second, noVersion: true}},
+		{name: "a new database whose key was asked a moment ago with another version is refused with the same words, and asks again (S1)",
+			backup: settings("s3://shared", ""), version: "8", answer: reachLater, wait: 20 * time.Second,
+			want: want{asks: 1, refusal: "cannot be reached with the key", unreachable: true, retry: 21 * time.Second, noVersion: true}},
+		{name: "a running database moved to a bucket that its key does not open is refused: only the same destination is kept",
+			backup: settings("s3://elsewhere", ""), version: "8", answer: reachNo,
+			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7"},
+			want:   want{asks: 1, refusal: "cannot be reached", unreachable: true}},
+		{name: "a running database moved to another endpoint that its key does not open is refused",
+			backup: settings("s3://shared", "https://s3.example.com"), version: "8", answer: reachNo,
+			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7"},
+			want:   want{asks: 1, refusal: "cannot be reached", unreachable: true}},
+		{name: "settings that cannot be read leave the database as it is, and say that the edit was not applied (S3)",
+			backup: settings("shared", ""), record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7"},
+			want: want{keep: true, ignored: true}},
+		{name: "an endpoint that is not a URL on a running database is not applied either (S3)", backup: settings("s3://shared", "not a url"),
+			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7"}, want: want{keep: true, ignored: true}},
+
+		// What a team writes is bounded before any request (M1 of the review).
+		{name: "a name of a megabyte is refused before any question", backup: settings("s3://"+strings.Repeat("a", 1<<20), ""), version: "7",
+			answer: reachOK, want: want{refusal: "too long"}},
+		{name: "a name of 64 characters is refused before any question", backup: settings("s3://"+strings.Repeat("a", 64), ""), version: "7",
+			answer: reachOK, want: want{refusal: "does not name a bucket of S3"}},
+		{name: "a name with a character that no bucket has is refused before any question", backup: settings("s3://my_bucket", ""),
+			version: "7", answer: reachOK, want: want{refusal: "does not name a bucket of S3"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(tc.objects...).Build()
 			asks := 0
 			got, err := placeBackup(context.Background(), c, placeInput{Owner: mine, StoreNamespace: "acme-ns", StoreName: storeName,
 				Record: tc.record, Backup: tc.backup, LegacySuffix: prefixed, SecretVersion: tc.version,
-				Reach: func(context.Context, infra.BackupLocation) (reach, error) { asks++; return tc.answer, nil }})
+				Reach: func(context.Context, infra.BackupLocation) (reach, time.Duration, error) {
+					asks++
+					return tc.answer, tc.wait, nil
+				}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -158,8 +200,12 @@ func TestWhereTheBackupsGo(t *testing.T) {
 				t.Errorf("the refusal speaks of who uses a bucket: %q", got.refusal)
 			}
 			if got.legacy != tc.want.legacy || got.suffix != tc.want.suffix || got.keep != tc.want.keep || got.pending != tc.want.pending ||
-				got.unreachable != tc.want.unreachable {
+				got.unreachable != tc.want.unreachable || got.unverified != tc.want.unverified || (got.ignored != "") != tc.want.ignored ||
+				got.retry != tc.want.retry {
 				t.Errorf("got %+v, want %+v", got, tc.want)
+			}
+			if tc.want.noVersion && got.record.SecretVersion != "" {
+				t.Errorf("recorded the version %q of a key that did not open the bucket", got.record.SecretVersion)
 			}
 			if asks != tc.want.asks {
 				t.Errorf("the service was asked %d times, want %d", asks, tc.want.asks)
@@ -222,7 +268,7 @@ func TestTheBackupsOfTheKeycloakDatabase(t *testing.T) {
 				asks++
 				return infra.S3Bucket{Exists: answer}, nil
 			}}
-		msg, retry, err := r.reconcileDatabaseBackup(context.Background(), sp)
+		msg, retry, _, err := r.reconcileDatabaseBackup(context.Background(), sp)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -301,10 +347,9 @@ func TestTheBackupsOfTheKeycloakDatabase(t *testing.T) {
 }
 
 // TestAnUnreachableBucketHasItsOwnReason checks that a refusal because the key does not open the bucket is the reason of the
-// condition, over the generic one of a failed check.
+// condition, over the generic one of a failed check, when nothing else failed (N6).
 func TestAnUnreachableBucketHasItsOwnReason(t *testing.T) {
-	st := &infraStatus{checkFailed: []string{"postgresql: backup: the bucket cannot be reached"},
-		checkReason: lasuitev1alpha1.ReasonBackupBucketUnreachable}
+	st := &infraStatus{checkFailed: []string{"postgresql: backup: the bucket cannot be reached"}, backupUnreachable: true}
 	if c := st.condition(1); c.Reason != lasuitev1alpha1.ReasonBackupBucketUnreachable {
 		t.Errorf("reason %q", c.Reason)
 	}
@@ -312,9 +357,17 @@ func TestAnUnreachableBucketHasItsOwnReason(t *testing.T) {
 	if c := st.condition(1); c.Reason != lasuitev1alpha1.ReasonComponentCheckFailed {
 		t.Errorf("reason %q", c.Reason)
 	}
+	// Another failure, before or after, is not the backups: the reason is the generic one.
+	for _, failed := range [][]string{{"x", "postgresql: backup: the bucket cannot be reached"},
+		{"postgresql: backup: the bucket cannot be reached", "objectStorage: bucket b does not exist"}} {
+		st = &infraStatus{checkFailed: failed, backupUnreachable: true}
+		if c := st.condition(1); c.Reason != lasuitev1alpha1.ReasonComponentCheckFailed {
+			t.Errorf("%v: reason %q, want the generic one", failed, c.Reason)
+		}
+	}
 	// A missing provider still comes first.
 	st = &infraStatus{providerMissing: []string{"postgresql: CloudNativePG is not installed"},
-		checkFailed: []string{"x"}, checkReason: lasuitev1alpha1.ReasonBackupBucketUnreachable}
+		checkFailed: []string{"x"}, backupUnreachable: true}
 	if c := st.condition(1); c.Reason != lasuitev1alpha1.ReasonProviderMissing {
 		t.Errorf("reason %q", c.Reason)
 	}
@@ -328,8 +381,8 @@ func TestEveryFailureIsTheSameAnswer(t *testing.T) {
 		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "s3"}, Data: map[string][]byte{
 			infra.KeyAccessKeyID: []byte("AKIA"), infra.KeySecretAccessKey: []byte("sk"), "AWS_REGION": []byte("eu-west-3")}}
 	}
-	backup := lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://b", CredentialsSecretRef: corev1.LocalObjectReference{Name: "s3"}}
-	want := infra.BackupLocation{Bucket: "b"}
+	backup := lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://bkt", CredentialsSecretRef: corev1.LocalObjectReference{Name: "s3"}}
+	want := infra.BackupLocation{Bucket: "bkt"}
 	var calls []infra.S3Target
 	for name, answer := range map[string]func() (infra.S3Bucket, error){
 		"a timeout":        func() (infra.S3Bucket, error) { return infra.S3Bucket{}, context.DeadlineExceeded },
@@ -341,7 +394,7 @@ func TestEveryFailureIsTheSameAnswer(t *testing.T) {
 			calls = append(calls, target)
 			return answer()
 		}
-		got, err := bucketReach(inspect, secret("ns"), backup, nil)(context.Background(), want)
+		got, _, err := bucketReach(inspect, secret("ns"), backup, nil)(context.Background(), want)
 		if err != nil || got != reachNo {
 			t.Errorf("%s: %v %v", name, got, err)
 		}
@@ -357,7 +410,7 @@ func TestEveryFailureIsTheSameAnswer(t *testing.T) {
 		inspect := func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
 			return infra.S3Bucket{Exists: opened[ns]}, nil
 		}
-		got, _ := bucketReach(inspect, secret(ns), backup, nil)(context.Background(), want)
+		got, _, _ := bucketReach(inspect, secret(ns), backup, nil)(context.Background(), want)
 		if (got == reachOK) != opened[ns] {
 			t.Errorf("%s: %v, the verdict of the other namespace was used", ns, got)
 		}
@@ -386,6 +439,14 @@ func TestTheEndpointsOfThePlatformAreTheOnesCalled(t *testing.T) {
 		"a service of the cluster":  {"http://kubernetes.default.svc:443", reachNo, 0},
 		"a load balancer of AWS":    {"https://evil.eu-west-3.elb.amazonaws.com", reachNo, 0},
 		"GovCloud":                  {"https://s3.us-gov-west-1.amazonaws.com", reachNo, 0},
+		// A listed host is not a prefix of another: not a longer host, another port, a path, an out-of-range port (S5).
+		"a longer host":                    {"https://s3.example.com.evil.com", reachNo, 0},
+		"a host that ends with the listed": {"https://evil.s3.example.com", reachNo, 0},
+		"another port":                     {"https://s3.example.com:8443", reachNo, 0},
+		"a path":                           {"https://s3.example.com/x", reachNo, 0},
+		"a port that is not one":           {"http://minio.storage.svc:90001", reachNo, 0},
+		"a shorter port":                   {"http://minio.storage.svc:900", reachNo, 0},
+		"credentials in the URL":           {"https://s3.example.com@evil.com", reachNo, 0},
 	} {
 		resetBucketChecks()
 		calls := 0
@@ -393,14 +454,14 @@ func TestTheEndpointsOfThePlatformAreTheOnesCalled(t *testing.T) {
 			calls++
 			return infra.S3Bucket{Exists: true}, nil
 		}
-		backup := lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://b", EndpointURL: tc.endpoint,
+		backup := lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://bkt", EndpointURL: tc.endpoint,
 			CredentialsSecretRef: corev1.LocalObjectReference{Name: "s3"}}
 		want, err := infra.BackupSettingsLocation(backup)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		reached := bucketReach(inspect, secret, backup, func(l infra.BackupLocation) bool { return infra.BackupEndpointAllowed(l, allowed) })
-		got, err := reached(context.Background(), want)
+		got, _, err := reached(context.Background(), want)
 		if err != nil || got != tc.want || calls != tc.calls {
 			t.Errorf("%s: %v %v, %d calls; want %v and %d calls", name, got, err, calls, tc.want, tc.calls)
 		}
@@ -408,27 +469,53 @@ func TestTheEndpointsOfThePlatformAreTheOnesCalled(t *testing.T) {
 }
 
 // TestTheMemoryOfTheAnswers checks the cache of the answers: a floor of a minute for a key, one call at a time for a key, a limit on
-// the number of answers and on their age.
+// the number of answers and on their age, a key of a fixed size, and an answer that is never taken for the one of another version of
+// the Secret.
 func TestTheMemoryOfTheAnswers(t *testing.T) {
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
-	c := newBucketChecks()
-	c.now = func() time.Time { return now }
+	newCache := func() *answers[bool] {
+		c := newAnswers[bool]()
+		c.now = func() time.Time { return now }
+		return c
+	}
+	c := newCache()
 
 	// The floor: the same key is not asked twice within a minute, whatever the answer, and is asked again after.
 	calls := 0
 	probe := func(ok bool) func() bool { return func() bool { calls++; return ok } }
-	if c.check("a", probe(false)) || c.check("a", probe(true)) || calls != 1 {
+	first, _ := c.check("a", "1", probe(false))
+	second, _ := c.check("a", "1", probe(true))
+	if first || second || calls != 1 {
 		t.Errorf("within the minute: %d calls", calls)
 	}
 	now = now.Add(2 * time.Minute)
-	if !c.check("a", probe(true)) || calls != 2 {
+	if again, _ := c.check("a", "1", probe(true)); !again || calls != 2 {
 		t.Errorf("after the minute: %d calls", calls)
 	}
 
+	// The answer of a version is not the answer of another (S1): within the floor the question is not asked, and the answer is
+	// "not yet" with what is left of the floor, never the answer of the other version.
+	c = newCache()
+	calls = 0
+	if ok, wait := c.check("k", "7", probe(true)); !ok || wait != 0 {
+		t.Fatalf("the good key: %v %v", ok, wait)
+	}
+	now = now.Add(20 * time.Second)
+	ok, wait := c.check("k", "8", probe(false))
+	if ok || wait != 40*time.Second || calls != 1 {
+		t.Errorf("another version within the floor: ok=%v wait=%v calls=%d, want not yet, 40s and no call", ok, wait, calls)
+	}
+	if ok, wait := c.check("k", "7", probe(false)); !ok || wait != 0 || calls != 1 {
+		t.Errorf("the same version within the floor: ok=%v wait=%v calls=%d", ok, wait, calls)
+	}
+	now = now.Add(41 * time.Second)
+	if ok, wait := c.check("k", "8", probe(false)); ok || wait != 0 || calls != 2 {
+		t.Errorf("another version after the floor: ok=%v wait=%v calls=%d, want asked and refused", ok, wait, calls)
+	}
+
 	// One call at a time for a key: the callers that arrive while it is under way wait for its answer.
-	c = newBucketChecks()
-	c.now = func() time.Time { return now }
-	var inside, max atomic.Int32
+	c = newCache()
+	var inside, most atomic.Int32
 	release := make(chan struct{})
 	var group sync.WaitGroup
 	results := make([]bool, 8)
@@ -436,9 +523,9 @@ func TestTheMemoryOfTheAnswers(t *testing.T) {
 		group.Add(1)
 		go func() {
 			defer group.Done()
-			results[i] = c.check("k", func() bool {
-				if n := inside.Add(1); n > max.Load() {
-					max.Store(n)
+			results[i], _ = c.check("k", "1", func() bool {
+				if n := inside.Add(1); n > most.Load() {
+					most.Store(n)
 				}
 				<-release
 				inside.Add(-1)
@@ -449,8 +536,8 @@ func TestTheMemoryOfTheAnswers(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	close(release)
 	group.Wait()
-	if max.Load() != 1 {
-		t.Errorf("%d calls at the same time for one key", max.Load())
+	if most.Load() != 1 {
+		t.Errorf("%d calls at the same time for one key", most.Load())
 	}
 	for i, ok := range results {
 		if !ok {
@@ -458,19 +545,155 @@ func TestTheMemoryOfTheAnswers(t *testing.T) {
 		}
 	}
 
+	// A caller that waits for a call made with another version of the Secret does not get its answer (S1).
+	c = newCache()
+	release = make(chan struct{})
+	started := make(chan struct{})
+	go func() {
+		c.check("k", "7", func() bool { close(started); <-release; return true })
+	}()
+	<-started
+	var late bool
+	var lateWait time.Duration
+	group.Add(1)
+	go func() {
+		defer group.Done()
+		late, lateWait = c.check("k", "8", func() bool { return true })
+	}()
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+	group.Wait()
+	if late || lateWait == 0 {
+		t.Errorf("a caller of another version got the answer of the call under way: %v %v", late, lateWait)
+	}
+
 	// The number of answers and their age are bounded: a team that cycles bucket names cannot grow the memory.
-	c = newBucketChecks()
-	c.now = func() time.Time { return now }
+	c = newCache()
 	for i := range bucketCheckMax + 50 {
 		now = now.Add(time.Millisecond)
-		c.check(strings.Repeat("k", i+1), func() bool { return true })
+		c.check(strings.Repeat("k", i+1), "1", func() bool { return true })
 	}
 	if len(c.byKey) != bucketCheckMax || c.order.Len() != bucketCheckMax {
 		t.Errorf("%d answers kept, want %d", len(c.byKey), bucketCheckMax)
 	}
 	now = now.Add(bucketCheckKeep + time.Second)
-	c.check("fresh", func() bool { return true })
+	c.check("fresh", "1", func() bool { return true })
 	if len(c.byKey) != 1 {
 		t.Errorf("%d answers after the keeping time is over, want only the new one", len(c.byKey))
+	}
+}
+
+// TestTheKeyOfAnAnswerHasAFixedSize checks that what a team writes, however long, is a key of 64 characters, and that two different
+// questions are two keys (the hash is of every field, which are told apart).
+func TestTheKeyOfAnAnswerHasAFixedSize(t *testing.T) {
+	big := strings.Repeat("a", 1<<20)
+	if k := bucketKey("ns", big, big, big); len(k) != 64 {
+		t.Errorf("a key of %d characters", len(k))
+	}
+	seen := map[string]string{}
+	for name, k := range map[string]string{
+		"base":         bucketKey("ns", "s3", "https://s3.example.com", "bkt"),
+		"namespace":    bucketKey("ns2", "s3", "https://s3.example.com", "bkt"),
+		"secret":       bucketKey("ns", "s32", "https://s3.example.com", "bkt"),
+		"endpoint":     bucketKey("ns", "s3", "https://s3.example.org", "bkt"),
+		"bucket":       bucketKey("ns", "s3", "https://s3.example.com", "bkt2"),
+		"moved border": bucketKey("n", "ss3", "https://s3.example.com", "bkt"),
+	} {
+		if other, found := seen[k]; found {
+			t.Errorf("%s and %s are the same key", name, other)
+		}
+		seen[k] = name
+	}
+}
+
+// TestARunningKeycloakDatabaseIsNotStoppedByItsKey checks S2 and S3 of the review for the platform: a Secret that was rotated, or
+// written to, so that its key does not open the bucket (or that was asked a moment ago with another version) does not stop the
+// reconcile of the database. The object store is left as it is, the record keeps the version that was opened, the warning is set, the
+// key is asked again, and IdentityReady is not made False by it; the warning goes when the key opens the bucket.
+func TestARunningKeycloakDatabaseIsNotStoppedByItsKey(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := lasuitev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	sp := &lasuitev1alpha1.SuitePlatform{ObjectMeta: metav1.ObjectMeta{Name: "dev", UID: "dev-uid"},
+		Spec: lasuitev1alpha1.SuitePlatformSpec{Namespace: "lasuite-dev", Identity: lasuitev1alpha1.PlatformIdentity{
+			Keycloak: lasuitev1alpha1.KeycloakSpec{Managed: true, Database: &lasuitev1alpha1.KeycloakDatabase{Managed: true,
+				Backup: &lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://shared",
+					CredentialsSecretRef: corev1.LocalObjectReference{Name: "kc-s3"}}}}}},
+		Status: lasuitev1alpha1.SuitePlatformStatus{KeycloakBackup: &lasuitev1alpha1.BackupRecord{
+			DestinationPath: "s3://shared", SecretVersion: "4"}}}
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "lasuite-dev", Name: "kc-s3", ResourceVersion: "5"},
+		Data: map[string][]byte{infra.KeyAccessKeyID: []byte("AKIA"), infra.KeySecretAccessKey: []byte("rotated")}}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret).Build()
+	opens := false
+	r := &SuitePlatformReconciler{Client: c, Scheme: scheme, Providers: platform.StaticProviders{infra.ProviderBarmanCloud: true,
+		infra.ProviderCNPG: true}, S3Inspect: func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
+		return infra.S3Bucket{Exists: opens}, nil
+	}}
+	resetBucketChecks()
+	warning := func() *metav1.Condition {
+		return meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionBackupKeyUnverified)
+	}
+
+	msg, retry, recheck, err := r.reconcileDatabaseBackup(context.Background(), sp)
+	if err != nil || msg != "" || retry != 0 {
+		t.Fatalf("the key does not open the bucket: msg %q, retry %v, err %v: the reconcile must go on", msg, retry, err)
+	}
+	if recheck != unverifiedRecheck {
+		t.Errorf("recheck %v, want %v", recheck, unverifiedRecheck)
+	}
+	if w := warning(); w == nil || w.Status != metav1.ConditionTrue || w.Reason != lasuitev1alpha1.ReasonBackupKeyUnverified {
+		t.Errorf("the warning: %+v", w)
+	}
+	if ready := meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady); ready != nil {
+		t.Errorf("IdentityReady was set: %+v", ready)
+	}
+	if sp.Status.KeycloakBackup.SecretVersion != "4" {
+		t.Errorf("the record keeps the version %q that was opened, not the one that was not", sp.Status.KeycloakBackup.SecretVersion)
+	}
+	store := &unstructured.Unstructured{}
+	store.SetGroupVersionKind(infra.BarmanObjectStore)
+	if err := c.Get(context.Background(), client.ObjectKey{Namespace: "lasuite-dev", Name: infra.BackupStoreName(
+		identity.DatabaseClusterName("dev"))}, store); err == nil {
+		t.Error("an object store was applied while the key was not verified")
+	}
+
+	// The key opens the bucket at last: the record takes the version, the object store is applied, and the warning goes.
+	opens = true
+	resetBucketChecks()
+	if msg, retry, recheck, err = r.reconcileDatabaseBackup(context.Background(), sp); err != nil || msg != "" || retry != 0 || recheck != 0 {
+		t.Fatalf("the key opens the bucket: msg %q, retry %v, recheck %v, err %v", msg, retry, recheck, err)
+	}
+	if warning() != nil || sp.Status.KeycloakBackup.SecretVersion != "5" {
+		t.Errorf("warning %+v, record %+v", warning(), sp.Status.KeycloakBackup)
+	}
+}
+
+// TestSettingsThatAreNotAppliedAreSaid checks S3 of the review: a settings that cannot be read on a database that runs leaves the
+// object store as it is and sets a warning that says the edit was not applied, and the warning goes when the settings can be read.
+func TestSettingsThatAreNotAppliedAreSaid(t *testing.T) {
+	var conditions []metav1.Condition
+	setBackupConditions(&conditions, 3, backupPlace{keep: true, ignored: "backup: the endpoint \"x\" is not a URL"})
+	w := meta.FindStatusCondition(conditions, lasuitev1alpha1.ConditionBackupSettingsKept)
+	if w == nil || w.Status != metav1.ConditionTrue || w.Reason != lasuitev1alpha1.ReasonBackupSettingsKept || w.ObservedGeneration != 3 ||
+		!strings.Contains(w.Message, "not applied") || !strings.Contains(w.Message, "is not a URL") {
+		t.Errorf("the warning: %+v", w)
+	}
+	setBackupConditions(&conditions, 3, backupPlace{unverified: true})
+	if meta.FindStatusCondition(conditions, lasuitev1alpha1.ConditionBackupSettingsKept) != nil ||
+		meta.FindStatusCondition(conditions, lasuitev1alpha1.ConditionBackupKeyUnverified) == nil {
+		t.Errorf("the warnings: %+v", conditions)
+	}
+	setBackupConditions(&conditions, 3, backupPlace{legacy: true})
+	if meta.FindStatusCondition(conditions, lasuitev1alpha1.ConditionBackupKeyUnverified) != nil ||
+		meta.FindStatusCondition(conditions, lasuitev1alpha1.ConditionBackupBucketShared) == nil {
+		t.Errorf("the warnings: %+v", conditions)
+	}
+	removeBackupConditions(&conditions)
+	if len(conditions) != 0 {
+		t.Errorf("the warnings stayed: %+v", conditions)
 	}
 }

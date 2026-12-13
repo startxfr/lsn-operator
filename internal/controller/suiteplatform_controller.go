@@ -120,10 +120,14 @@ func (r *SuitePlatformReconciler) reconcile(ctx context.Context, req ctrl.Reques
 
 	r.reconcilePolicyConditions(sp)
 	setPlatformOpen(sp)
+	// The warning is advisory: a list of the Suites that fails is logged and asked again, and the namespace is checked all the same.
+	var s3Retry time.Duration
 	if err := r.setS3EndpointsOpen(ctx, sp); err != nil {
-		return ctrl.Result{}, r.updateStatus(ctx, sp, statusBefore, err)
+		logf.FromContext(ctx).Error(err, "cannot list the Suites to say whether the S3 services are open")
+		s3Retry = s3OpenRetry
 	}
 	result, refused, err := r.ensureNamespace(ctx, sp)
+	result.RequeueAfter = sooner(result.RequeueAfter, s3Retry)
 	if refused {
 		return result, r.updateStatus(ctx, sp, statusBefore, err)
 	}
@@ -168,7 +172,7 @@ func (r *SuitePlatformReconciler) checkIdentity(ctx context.Context, sp *lasuite
 	}
 	if r.Identity == nil || !sp.Spec.Identity.Keycloak.Managed {
 		meta.RemoveStatusCondition(&sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady)
-		meta.RemoveStatusCondition(&sp.Status.Conditions, lasuitev1alpha1.ConditionBackupBucketShared)
+		removeBackupConditions(&sp.Status.Conditions)
 		sp.Status.KeycloakBackup = nil
 		return "", 0, nil
 	}
@@ -202,6 +206,9 @@ func setPlatformOpen(sp *lasuitev1alpha1.SuitePlatform) {
 			"team (example.com, *.example.com)"})
 }
 
+// s3OpenRetry is when the Suites are listed again after a list that failed.
+const s3OpenRetry = time.Minute
+
 // setS3EndpointsOpen says, in a Warning condition that does not change Available, that the platform lists no S3 service while a Suite
 // of it uses an external one: the operator calls that service, which a team named, to check its buckets. Set spec.allowedS3Endpoints.
 func (r *SuitePlatformReconciler) setS3EndpointsOpen(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) error {
@@ -219,9 +226,11 @@ func (r *SuitePlatformReconciler) setS3EndpointsOpen(ctx context.Context, sp *la
 			continue
 		}
 		for _, c := range infra.Effective(sp.Spec.Components, s.Spec.Components) {
-			if c.Kind == lasuitev1alpha1.ComponentObjectStorage && !c.Managed && c.External != nil {
+			// AWS is always allowed, so it does not make the list a matter.
+			if c.Kind == lasuitev1alpha1.ComponentObjectStorage && !c.Managed && c.External != nil &&
+				!infra.IsAWSEndpoint(c.External.Endpoint) {
 				meta.SetStatusCondition(&sp.Status.Conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionS3EndpointsOpen,
-					Status: metav1.ConditionTrue, ObservedGeneration: sp.Generation, Reason: "NoAllowedS3Endpoints",
+					Status: metav1.ConditionTrue, ObservedGeneration: sp.Generation, Reason: lasuitev1alpha1.ReasonNoAllowedS3Endpoints,
 					Message: "spec.allowedS3Endpoints is empty while a Suite uses an external S3 service: the operator calls the service " +
 						"that a team names to check its buckets; list the services that the Suites may use"})
 				return nil

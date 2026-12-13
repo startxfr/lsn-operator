@@ -25,6 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	"github.com/startxfr/lsn-operator/internal/apply"
@@ -44,15 +45,18 @@ const (
 // component that is not ready yet.
 type infraStatus struct {
 	providerMissing, checkFailed, notReady []string
-	// checkReason, when set, is the reason of the condition for a failed check, in place of ComponentCheckFailed.
-	checkReason string
-	// backupPrefix is true when the backups of the PostgreSQL are under a prefix of a bucket, as before v0.11: the Suite keeps
-	// running, and the condition BackupBucketShared says that its backups are to be moved to a bucket of its own.
-	backupPrefix bool
-	// backupChecked is true once the placement of the backups was decided this pass: the condition BackupBucketShared is set or
-	// removed only then, so that an early return (a missing Secret, a provider that is missing, a refusal) does not make it
-	// flap while the old store keeps archiving under the prefix.
+	// backupUnreachable is true when the failed check is that the key of the backups does not open its bucket, and nothing else
+	// failed: the reason of the condition is then BackupBucketUnreachable, in place of ComponentCheckFailed.
+	backupUnreachable bool
+	// backup is how the backups of the PostgreSQL are placed, once it was decided this pass: the warnings about them (a prefix, a key
+	// that does not open the bucket, settings that were not applied) are set or removed only then, so that an early return (a
+	// missing Secret, a provider that is missing, a refusal) does not make them flap while the old store keeps archiving.
+	backup *backupPlace
+	// backupChecked is true when the operator makes no backup of the database this pass: the warnings are removed.
 	backupChecked bool
+	// retry is when to look again, sooner than the usual delay, when a question to the service waits for its floor or a key that
+	// does not open its bucket is to be asked again.
+	retry time.Duration
 }
 
 func (st *infraStatus) ready() bool {
@@ -75,8 +79,8 @@ func (st *infraStatus) conditionOf(t string, generation int64, ok string) metav1
 		c.Reason = lasuitev1alpha1.ReasonProviderMissing
 	case len(st.checkFailed) > 0:
 		c.Reason = lasuitev1alpha1.ReasonComponentCheckFailed
-		if st.checkReason != "" {
-			c.Reason = st.checkReason
+		if st.backupUnreachable && len(st.checkFailed) == 1 {
+			c.Reason = lasuitev1alpha1.ReasonBackupBucketUnreachable
 		}
 	case len(st.notReady) > 0:
 		c.Reason = lasuitev1alpha1.ReasonComponentNotReady
@@ -122,14 +126,16 @@ func (r *SuiteReconciler) reconcileInfra(ctx context.Context, s *lasuitev1alpha1
 			return 0, err
 		}
 	}
+	if !slices.Contains(infra.Needed(s.Spec.Apps), lasuitev1alpha1.ComponentPostgreSQL) {
+		// No app needs the database: nothing is backed up, and nothing is recorded about it.
+		s.Status.Backup, st.backupChecked = nil, true
+	}
 	meta.SetStatusCondition(&s.Status.Conditions, st.condition(s.Generation))
 	switch {
-	case st.backupPrefix:
-		meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionBackupBucketShared,
-			Status: metav1.ConditionTrue, Reason: lasuitev1alpha1.ReasonBackupPrefix, ObservedGeneration: s.Generation,
-			Message: backupPrefixMessage})
+	case st.backup != nil:
+		setBackupConditions(&s.Status.Conditions, s.Generation, *st.backup)
 	case st.backupChecked:
-		meta.RemoveStatusCondition(&s.Status.Conditions, lasuitev1alpha1.ConditionBackupBucketShared)
+		removeBackupConditions(&s.Status.Conditions)
 	}
 	if messagesEnabled(s) {
 		meta.SetStatusCondition(&s.Status.Conditions, search.conditionOf(lasuitev1alpha1.ConditionSearchReady,
@@ -138,9 +144,9 @@ func (r *SuiteReconciler) reconcileInfra(ctx context.Context, s *lasuitev1alpha1
 		meta.RemoveStatusCondition(&s.Status.Conditions, lasuitev1alpha1.ConditionSearchReady)
 	}
 	if st.ready() && search.ready() {
-		return infraResyncDelay, nil
+		return sooner(infraResyncDelay, st.retry), nil
 	}
-	return infraWaitDelay, nil
+	return sooner(infraWaitDelay, st.retry), nil
 }
 
 // reconcilePostgreSQL provides the databases of the enabled apps: a CloudNativePG cluster
@@ -148,7 +154,8 @@ func (r *SuiteReconciler) reconcileInfra(ctx context.Context, s *lasuitev1alpha1
 func (r *SuiteReconciler) reconcilePostgreSQL(ctx context.Context, s *lasuitev1alpha1.Suite,
 	sp *lasuitev1alpha1.SuitePlatform, c lasuitev1alpha1.Component, st *infraStatus) error {
 	if !c.Managed {
-		st.backupChecked = true // no backup of the operator: no prefix to say
+		st.backupChecked = true // no backup of the operator: nothing to say about it, and no record
+		s.Status.Backup = nil
 		return r.externalPostgreSQL(ctx, s, sp, c, st)
 	}
 	dbs := infra.Databases(s.Spec.Apps, nil)
@@ -497,8 +504,9 @@ func (r *SuiteReconciler) reconcileObjectStorage(ctx context.Context, s *lasuite
 	// The endpoint is written by a team and the operator calls it: when the platform lists the S3 services that its Suites may use,
 	// another one gets no request. Unset, the list limits nothing here, as before; the addresses that are never called stay
 	// refused in either case.
-	if len(sp.Spec.AllowedS3Endpoints) > 0 && !infra.EndpointListed(target.Endpoint, sp.Spec.AllowedS3Endpoints) {
-		fail("the endpoint %s is not one that the platform allows (allowedS3Endpoints)", target.Endpoint)
+	if len(sp.Spec.AllowedS3Endpoints) > 0 && !infra.IsAWSEndpoint(target.Endpoint) &&
+		!infra.EndpointListed(target.Endpoint, sp.Spec.AllowedS3Endpoints) {
+		fail("the endpoint of the external object storage is not one that the platform allows (allowedS3Endpoints)")
 		return nil
 	}
 	inspect := r.S3Inspect
@@ -512,20 +520,40 @@ func (r *SuiteReconciler) reconcileObjectStorage(ctx context.Context, s *lasuite
 			continue
 		}
 		browser := slices.Contains(infra.BrowserUploadApps, app)
-		b, err := inspect(ctx, target, bucket, browser)
+		// What the service answers is asked once in a while, whatever the edits of the Suite: the answer for a team is a fixed text,
+		// and the error itself goes to the log (the endpoint is written by a team, and must not be a way to map the network).
+		got, wait := checkedStorage.check(bucketKey(ns, creds.Name, infra.NormalizedEndpoint(target.Endpoint),
+			fmt.Sprintf("%s|%v|%s", bucket, browser, target.Region)),
+			creds.ResourceVersion, func() storedBucket {
+				b, err := inspect(ctx, target, bucket, browser)
+				if err != nil {
+					logf.FromContext(ctx).Info("cannot read a bucket of the external object storage", "bucket", bucket,
+						"endpoint", target.Endpoint, "error", err.Error())
+					return storedBucket{failure: infra.S3FailureClass(err)}
+				}
+				if b.CORSError != nil {
+					logf.FromContext(ctx).Info("cannot read the CORS rules of a bucket", "bucket", bucket, "error", b.CORSError.Error())
+				}
+				return storedBucket{bucket: b}
+			})
+		b := got.bucket
 		switch {
-		case err != nil:
-			fail("cannot read bucket %s on %s: %v", bucket, target.Endpoint, err)
+		case wait > 0:
+			st.notReady = append(st.notReady, fmt.Sprintf("objectStorage: bucket %s was read a moment ago with another version of the "+
+				"credentials Secret: it is read again in %s", bucket, wait.Round(time.Second)))
+			st.retry = sooner(st.retry, wait+time.Second)
+			continue
+		case got.failure != "":
+			fail("cannot read bucket %s: %s", bucket, got.failure)
 			continue
 		case !b.Exists:
-			fail("bucket %s does not exist on %s", bucket, target.Endpoint)
+			fail("bucket %s does not exist", bucket)
 			continue
 		}
 		if browser {
 			origin := "https://" + appHostname(s, app)
 			if b.CORSError != nil {
-				fail("cannot read the CORS rules of bucket %s (the credentials need s3:GetBucketCORS): %v",
-					bucket, b.CORSError)
+				fail("cannot read the CORS rules of bucket %s (the credentials need s3:GetBucketCORS)", bucket)
 			} else if !infra.CORSAllows(b.CORS, origin, "PUT") {
 				fail("bucket %s has no CORS rule allowing PUT from %s; expected rule: %s",
 					bucket, origin, infra.ExpectedCORS(origin))
@@ -538,6 +566,15 @@ func (r *SuiteReconciler) reconcileObjectStorage(ctx context.Context, s *lasuite
 	}
 	return nil
 }
+
+// storedBucket is what a service said about a bucket of the external object storage: the bucket, or why it could not be read.
+type storedBucket struct {
+	bucket  infra.S3Bucket
+	failure string
+}
+
+// checkedStorage is what the services of the external object storage said, at most once in a while for a bucket and a Secret.
+var checkedStorage = newAnswers[storedBucket]()
 
 // appHostname is the hostname of an app of a Suite: its own, or <app>.<domain>.
 func appHostname(s *lasuitev1alpha1.Suite, app string) string {
@@ -731,11 +768,9 @@ func (r *SuiteReconciler) reconcileBackupStore(ctx context.Context, s *lasuitev1
 	if err != nil {
 		return false, err
 	}
-	st.backupChecked, st.backupPrefix = true, place.legacy
+	st.backup, st.retry = &place, sooner(st.retry, place.retry)
 	if place.refusal != "" {
-		if place.unreachable && len(st.checkFailed) == 0 {
-			st.checkReason = lasuitev1alpha1.ReasonBackupBucketUnreachable
-		}
+		st.backupUnreachable = place.unreachable
 		st.checkFailed = append(st.checkFailed, "postgresql: "+place.refusal)
 		return false, nil
 	}

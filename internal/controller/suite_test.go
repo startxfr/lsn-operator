@@ -43,6 +43,9 @@ func TestControllers(t *testing.T) {
 	RunSpecs(t, "Controller Suite")
 }
 
+// The answers of the services that a spec names are remembered by the operator for a minute, which no spec may depend on.
+var _ = BeforeEach(resetBucketChecks)
+
 var _ = BeforeSuite(func() {
 	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
 

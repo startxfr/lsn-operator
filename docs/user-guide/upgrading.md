@@ -230,7 +230,18 @@ its destination, its endpoint or the Secret of its key changes, and never otherw
 (no such bucket, a refused key, another region, a timeout, a service that the platform does not list), the Suite says the same thing,
 reason `BackupBucketUnreachable`: *the bucket cannot be reached with the key of credentialsSecretRef*; the answer of the service goes to
 the log of the operator only. For AWS the region is found by the operator; if your key may not read it, add `AWS_REGION` to the Secret
-(Barman ignores the key). The same bucket is not asked twice within a minute, whatever the edits of the Secret.
+(Barman ignores the key). The same bucket is not asked twice within a minute, whatever the edits of the Secret. A bucket name must be
+one that S3 accepts (3 to 63 characters: lower-case letters, digits, dots and dashes), and `destinationPath` and `endpointURL` are
+limited to 1024 and 2048 characters; anything else is refused before any request.
+
+**A database that runs is never stopped for its key.** When the Secret of a database that already backs up to its bucket is changed
+(a key that was rotated, or any other write to the Secret) and the new key does not open the bucket, or the bucket was asked a
+moment ago with another version of the Secret, the operator leaves the `ObjectStore` as it is, goes on with the cluster, records
+nothing new, and sets the condition `BackupKeyUnverified` (`True`, a warning) on the `Suite` or the `SuitePlatform`. It asks again
+(after the minute that is left, or within five minutes) and the condition goes when the key opens the bucket. In the same way, backup
+settings that cannot be read (a name that is not a bucket, say) on a database that runs leave its `ObjectStore` as it is, and the
+condition `BackupSettingsKept` says that the edit was not applied. A new database, or a destination or an endpoint that changes, is
+still refused until the key opens the bucket.
 
 **Where the operator may call.** The operator itself calls the service to open the bucket, and the endpoint is written by a team. AWS S3
 (the global and the regional endpoints, not a load balancer or a virtual host) is always allowed for the backups. Any other service
@@ -239,9 +250,19 @@ must be listed by the cluster admin in `spec.allowedS3Endpoints` of the `SuitePl
 same words, and the operator makes no request. The same list limits the external `objectStorage` of the Suites when it is set. Unset, the external
 object storage is not limited, as before, so that this upgrade changes nothing for a running Suite, and the `SuitePlatform` shows the
 condition `S3EndpointsOpen` while a Suite uses an external S3 service: **set the list**, with the services that your Suites use, and
-the condition goes. The operator never calls the loopback, the link-local addresses (the metadata
-service of the cloud), the multicast addresses, whatever name resolves to them, and also behind a proxy. The Keycloak database of the
-platform is written by the cluster admin and is not concerned by the list.
+the condition goes. **Platform admins: set `allowedS3Endpoints`.** Without it, a team can aim the operator at any host that it
+names; the operator then tells it only one of four fixed texts (*the service did not answer in time*, *the certificate of the service
+is not accepted*, *the service refused the credentials or the request*, *the service cannot be reached*), never a host, an address or a
+port, and asks a service at most once a minute for a bucket and a Secret; the network said stays in the log of the operator. AWS S3
+is always allowed, for the backups and for the external object storage. The operator never calls the loopback, the link-local
+addresses (the metadata service of the cloud), the multicast addresses, nor an IPv6 address that carries one of them (NAT64
+`64:ff9b::/96`, `::a.b.c.d`, `::ffff:0:a.b.c.d`), whatever name resolves to them. **Behind a cluster-wide egress proxy** (`HTTPS_PROXY`
+in the Deployment of the operator, which OLM sets from the cluster `Proxy`), the operator checks the name that a team wrote before it
+sends the request, but the proxy then makes the connection: **the proxy must refuse the same addresses** (`169.254.0.0/16`, the
+loopback, the pod network and the service network of the cluster) for the services of `NO_PROXY` and for the others. The address of
+the proxy is the only one that the operator dials without checking it, and it comes from the environment of the operator, never from a
+`Suite`, a `SuitePlatform` or a Secret. The Keycloak database of the platform is written by the cluster admin and is not concerned by
+the list.
 
 The customer creates the bucket and its key, one per database; the operator does not create buckets in `v0.11` (creation by the
 operator, with a driver per provider, is planned for `v0.12`). Providers differ in what they offer:

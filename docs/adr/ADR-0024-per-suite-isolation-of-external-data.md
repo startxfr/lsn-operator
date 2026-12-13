@@ -95,4 +95,18 @@ before v0.11 keeps it, recorded in the status, with a Warning until its backups 
 owner, which only the operator writes; an object store that a team makes can only make its own database legacy, and a legacy database
 is never called by the operator (no HEAD), so a forged one gains nothing: the backups still go where the key of that team lets them.
 The services that the operator calls are listed by the platform (`allowedS3Endpoints`, AWS over HTTPS always allowed for the backups);
-the operator never calls the loopback, link-local, multicast or metadata addresses.
+the operator never calls the loopback, link-local, multicast or metadata addresses. Fixes after the independent review of `d5-v2` (lsn-main and lsn-security, 2026-12-13):
+- What a team writes is bounded before it is read: `destinationPath` is at most 1024 characters, `endpointURL` 2048, a bucket name is
+  one of S3 (3 to 63 characters, `[a-z0-9.-]`), and the answers that the operator remembers are keyed by a hash of the namespace, the
+  Secret, the endpoint and the bucket, so that no edit of a team grows the memory of the operator.
+- The answer of a key is the answer of that version of its Secret: within the floor of a minute, another version is "not yet" and the
+  operator asks again after what is left of it. A version is never recorded from an answer that another version made.
+- A database that runs, whose destination and endpoint are those that its key opened, is never stopped by an advisory check that fails
+  after a change of its Secret, or by settings that cannot be read: its object store is left as it is, nothing new is recorded, and a
+  Warning (`BackupKeyUnverified`, `BackupSettingsKept`) says so; the key is asked again.
+- The external object storage and the backups answer a team with one of four fixed texts, and never with what the network said; the
+  same service is asked at most once a minute.
+- The proxy of the environment of the operator (`HTTPS_PROXY`, set by OLM from the cluster `Proxy`) is the only address that the dial
+  lets through unchecked; behind it the dial sees nothing else, so the name of a team is checked before the request, and the proxy
+  must enforce the same denylist (`169.254.0.0/16`, the loopback, the pod network, the service network), for `NO_PROXY` hosts too.
+  An IPv6 address that carries a forbidden IPv4 one (NAT64, IPv4-compatible, IPv4-translated) is as forbidden as that IPv4 address.

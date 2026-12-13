@@ -177,6 +177,12 @@ Identity and secrets ([ADR-0024](../adr/ADR-0024-per-suite-isolation-of-external
     status is lost and whose cluster predates `v0.11` is found again from its `ObjectStore`, and one with neither is a new database.
   - Slice 2, `v0.12`, with an ADR of its own: the operator creates the bucket and a key limited to it, with admin
     credentials in the platform namespace and a driver per provider (MinIO first, since kind runs it; AWS IAM).
+  - Left for `v0.12` by the independent review of slice 1 (lsn-main, 2026-12-13), with slice 2: a token bucket of the questions to the
+    services, per namespace (a refused database is asked again every minute); and the listing of the Suites of `S3EndpointsOpen`
+    (O(N) Suites per platform pass, and N platforms): an index or a cache.
+  - Done in `v0.11` after that review: the bounds on what a team writes (M1), the version of the Secret in the answer (S1), a database
+    that runs is never stopped by its key (S2) and the warnings of a kept store (S3), the proxy of the operator (S4), the NAT64
+    forms, and the fixed answers of the external object storage with a floor (N8).
 
 Supply chain (with WP-0012):
 - [x] F1: scheduled here for `v0.11`, tracked in WP-0012: O6, then the digest pin, then the signature

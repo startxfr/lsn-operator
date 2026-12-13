@@ -468,6 +468,93 @@ var _ = Describe("Suite infrastructure", func() {
 		Expect(meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionBackupBucketShared)).NotTo(BeNil())
 	})
 
+	It("never stops a database that runs for its key or its settings, says it, and forgets the record when the database is external", func() {
+		withPlugin := platform.StaticProviders{"cnpg": true, "opensearch-operator": true, infra.ProviderBarmanCloud: true}
+		creds := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "inf-bkr-creds"},
+			StringData: map[string]string{"AWS_ACCESS_KEY_ID": "AKIA", "AWS_SECRET_ACCESS_KEY": "backup-secret"}}
+		Expect(k8sClient.Create(ctx, creds)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, creds) })
+		pg := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "inf-bkr-pg"},
+			StringData: map[string]string{"username": "app", "password": "s3cret-value"}}
+		Expect(k8sClient.Create(ctx, pg)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, pg) })
+		key := setup("inf-bkr", func(s *lasuitev1alpha1.Suite) {
+			s.Spec.Components = []lasuitev1alpha1.Component{{Kind: lasuitev1alpha1.ComponentPostgreSQL, Managed: true, Provider: "cnpg",
+				Backup: &lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://run-bkr",
+					CredentialsSecretRef: corev1.LocalObjectReference{Name: "inf-bkr-creds"}}}}
+		})
+		opens := true
+		r := suiteReconciler(withPlugin)
+		r.S3Inspect = func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
+			return infra.S3Bucket{Exists: opens}, nil
+		}
+		r.PostgreSQLLogin = func(context.Context, infra.PostgreSQLTarget) error { return nil }
+		condition := func(s *lasuitev1alpha1.Suite, t string) *metav1.Condition {
+			return meta.FindStatusCondition(s.Status.Conditions, t)
+		}
+		destination := func() string {
+			u := &unstructured.Unstructured{}
+			u.SetGroupVersionKind(infra.BarmanObjectStore)
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "inf-bkr-postgresql-backup"}, u)).To(Succeed())
+			d, _, _ := unstructured.NestedString(u.Object, "spec", "configuration", "destinationPath")
+			return d
+		}
+
+		s := run(r, key)
+		Expect(s.Status.Backup).NotTo(BeNil())
+		opened := s.Status.Backup.SecretVersion
+		Expect(opened).NotTo(BeEmpty())
+		Expect(destination()).To(Equal("s3://run-bkr"))
+
+		By("rotating the Secret to a key that does not open the bucket: nothing stops, the warning says it, the record stays")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(creds), creds)).To(Succeed())
+		creds.Data["AWS_SECRET_ACCESS_KEY"] = []byte("rotated")
+		Expect(k8sClient.Update(ctx, creds)).To(Succeed())
+		opens = false
+		resetBucketChecks()
+		s = run(r, key)
+		ready := condition(s, lasuitev1alpha1.ConditionInfrastructureReady)
+		Expect(ready).NotTo(BeNil())
+		Expect(ready.Message).NotTo(ContainSubstring("cannot be reached"), "an advisory check does not stop the database")
+		Expect(ready.Reason).NotTo(Equal(lasuitev1alpha1.ReasonBackupBucketUnreachable))
+		warn := condition(s, lasuitev1alpha1.ConditionBackupKeyUnverified)
+		Expect(warn).NotTo(BeNil())
+		Expect(warn.Status).To(Equal(metav1.ConditionTrue))
+		Expect(warn.Reason).To(Equal(lasuitev1alpha1.ReasonBackupKeyUnverified))
+		Expect(s.Status.Backup.SecretVersion).To(Equal(opened), "the version that was opened stays recorded, so that the key is asked again")
+		Expect(destination()).To(Equal("s3://run-bkr"))
+
+		By("a key that opens the bucket again clears the warning and records its version")
+		opens = true
+		resetBucketChecks()
+		s = run(r, key)
+		Expect(condition(s, lasuitev1alpha1.ConditionBackupKeyUnverified)).To(BeNil())
+		Expect(s.Status.Backup.SecretVersion).NotTo(Equal(opened))
+
+		By("settings that cannot be read: the object store stays, and the warning says that the edit was not applied")
+		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+		s.Spec.Components[0].Backup.DestinationPath = "s3://Run_Bkr"
+		Expect(k8sClient.Update(ctx, s)).To(Succeed())
+		s = run(r, key)
+		kept := condition(s, lasuitev1alpha1.ConditionBackupSettingsKept)
+		Expect(kept).NotTo(BeNil())
+		Expect(kept.Message).To(ContainSubstring("not applied"))
+		Expect(destination()).To(Equal("s3://run-bkr"))
+		Expect(s.Status.Backup.DestinationPath).To(Equal("s3://run-bkr"))
+		Expect(condition(s, lasuitev1alpha1.ConditionInfrastructureReady).Message).NotTo(ContainSubstring("Run_Bkr"))
+
+		By("the PostgreSQL becomes external: no record, no warning")
+		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+		s.Spec.Components[0] = lasuitev1alpha1.Component{Kind: lasuitev1alpha1.ComponentPostgreSQL, External: &lasuitev1alpha1.ExternalComponent{
+			Endpoint: "pg.example.com:5433", CredentialsSecretRef: corev1.LocalObjectReference{Name: "inf-bkr-pg"},
+			SSLMode: lasuitev1alpha1.PostgreSQLSSLMode("disable")}}
+		Expect(k8sClient.Update(ctx, s)).To(Succeed())
+		s = run(r, key)
+		Expect(s.Status.Backup).To(BeNil())
+		Expect(condition(s, lasuitev1alpha1.ConditionBackupSettingsKept)).To(BeNil())
+		Expect(condition(s, lasuitev1alpha1.ConditionBackupKeyUnverified)).To(BeNil())
+	})
+
 	It("checks an external PostgreSQL and copies its credentials into the connection Secrets", func() {
 		creds := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "inf-ext-pg"},
 			StringData: map[string]string{"username": "app", "password": "s3cret-value"}}
@@ -667,7 +754,8 @@ var _ = Describe("Suite infrastructure", func() {
 		Expect(c.Message).To(ContainSubstring(`objectStorage: bucket acme-drive has no CORS rule allowing PUT from ` +
 			`https://files.acme.example.com; expected rule: [{"AllowedOrigins":["https://files.acme.example.com"],` +
 			`"AllowedMethods":["PUT"],"AllowedHeaders":["*"],"ExposeHeaders":["ETag"]}]`))
-		Expect(c.Message).To(ContainSubstring("objectStorage: bucket acme-messages does not exist on https://s3.example.com"))
+		Expect(c.Message).To(ContainSubstring("objectStorage: bucket acme-messages does not exist"))
+		Expect(c.Message).NotTo(ContainSubstring("s3.example.com"), "the condition does not say which host was called")
 		Expect(c.Message).NotTo(ContainSubstring("s3-secret-key"))
 
 		docs := secret("inf-s3-docs-object-storage")
@@ -690,7 +778,8 @@ var _ = Describe("Suite infrastructure", func() {
 		c = expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady,
 			metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentCheckFailed)
 		Expect(c.Message).To(ContainSubstring("objectStorage: cannot read the CORS rules of bucket acme-denied " +
-			"(the credentials need s3:GetBucketCORS): Access Denied."))
+			"(the credentials need s3:GetBucketCORS)"))
+		Expect(c.Message).NotTo(ContainSubstring("Access Denied"), "what the service said goes to the log only")
 		Expect(string(secret("inf-s3-messages-object-storage").Data["bucket"])).To(Equal("acme-denied"))
 
 		By("calling only the services that the platform lists: another endpoint gets no request and is refused")
@@ -701,13 +790,37 @@ var _ = Describe("Suite infrastructure", func() {
 		s = run(r, key)
 		c = expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady,
 			metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentCheckFailed)
-		Expect(c.Message).To(ContainSubstring("objectStorage: the endpoint https://s3.other.example.com is not one that the platform allows"))
+		Expect(c.Message).To(ContainSubstring("objectStorage: the endpoint of the external object storage is not one that the platform allows"))
 		Expect(reads).To(HaveLen(before), "the operator did not call a service that the platform does not list")
 		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
 		s.Spec.Components[0].External.Endpoint = "https://S3.example.com/"
 		Expect(k8sClient.Update(ctx, s)).To(Succeed())
+		resetBucketChecks()
 		run(r, key)
 		Expect(len(reads)).To(BeNumerically(">", before), "a listed service is called again, whatever the case and the slash")
+		after := len(reads)
+		run(r, key)
+		Expect(reads).To(HaveLen(after), "and not again within the floor")
+
+		By("telling a team only a fixed class of failure, never what the network said about a host, an address or a port (N8)")
+		resetBucketChecks()
+		probe := suiteReconciler(allProviders)
+		calls := 0
+		probe.S3Inspect = func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
+			calls++
+			return infra.S3Bucket{}, errors.New("Head \"https://s3.example.com/acme-docs\": dial tcp 10.1.2.3:6379: connect: connection refused")
+		}
+		s = run(probe, key)
+		c = expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady,
+			metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentCheckFailed)
+		Expect(c.Message).To(ContainSubstring("objectStorage: cannot read bucket acme-docs: " + infra.S3FailureUnreachable))
+		for _, leak := range []string{"10.1.2.3", "6379", "dial tcp", "connection refused", "s3.example.com"} {
+			Expect(c.Message).NotTo(ContainSubstring(leak))
+		}
+		asked := calls
+		Expect(asked).To(BeNumerically(">", 0))
+		run(probe, key)
+		Expect(calls).To(Equal(asked), "a service that failed is not asked again on every pass: there is a floor")
 	})
 
 	DescribeTable("keeps or leaves the infrastructure on deletion",
