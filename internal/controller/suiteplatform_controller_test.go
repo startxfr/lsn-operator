@@ -159,39 +159,106 @@ var _ = Describe("SuitePlatform controller", func() {
 		Expect(meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionCloudNativePGNamespaceNotSet)).To(BeNil())
 	})
 
-	It("goes on when the egress policy is refused, says the block is not in force, and leaves a policy it does not control", func() {
+	It("goes on when the egress policy is refused, says which block is in force, and does not touch a policy it does not control", func() {
 		create(newSuitePlatform("ctl-npf"))
 		sp := reconcileAndGet("ctl-npf")
 		name := "ctl-npf-platform-egress-no-metadata"
-		get := func() error {
-			return k8sClient.Get(ctx, client.ObjectKey{Namespace: "lasuite-ctl-npf", Name: name}, &networkingv1.NetworkPolicy{})
-		}
+		key := client.ObjectKey{Namespace: "lasuite-ctl-npf", Name: name}
+		get := func() error { return k8sClient.Get(ctx, key, &networkingv1.NetworkPolicy{}) }
 		Expect(get()).To(Succeed())
+		events := &recordedEvents{}
+		refusing := &SuitePlatformReconciler{Client: refusingApply{Client: k8sClient, name: name}, Scheme: k8sClient.Scheme(),
+			Recorder: events}
 
-		By("an admission policy that refuses the egress policy: the step does not fail and the condition says it")
-		refusing := &SuitePlatformReconciler{Client: refusingApply{Client: k8sClient, name: name}, Scheme: k8sClient.Scheme()}
+		By("an admission policy refuses the update: the earlier version is still enforced, and the condition says so")
 		Expect(refusing.reconcileEgress(ctx, sp)).To(BeTrue(), "it reports the failure, for the retry")
 		c := expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied, metav1.ConditionFalse,
 			lasuitev1alpha1.ReasonApplyFailed)
-		Expect(c.Message).To(ContainSubstring("NOT in force"))
+		Expect(c.Message).To(ContainSubstring("still enforced (stale)"))
+		Expect(c.Message).NotTo(ContainSubstring("NOT in force"))
 		Expect(get()).To(Succeed(), "the policy that is there stays")
+
+		By("a lasting refusal changes nothing: the same condition, the same transition time, one event")
+		first := c.DeepCopy()
+		time.Sleep(1100 * time.Millisecond)
 		Expect(refusing.reconcileEgress(ctx, sp)).To(BeTrue())
+		Expect(refusing.reconcileEgress(ctx, sp)).To(BeTrue())
+		again := meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied)
+		Expect(again).To(Equal(first), "a pass must not stamp a new LastTransitionTime")
+		Expect(events.notes).To(HaveLen(1), "one event for the transition into the failure, not one per pass")
+
+		By("with no earlier version the block is NOT in force, and the message says so")
+		Expect(k8sClient.Delete(ctx, &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: name}})).To(Succeed())
+		Expect(refusing.reconcileEgress(ctx, sp)).To(BeTrue())
+		Expect(meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied).Message).
+			To(ContainSubstring("NOT in force"))
 
 		By("it is cleared when the policy goes through again")
 		Expect(reconciler().reconcileEgress(ctx, sp)).To(BeFalse())
 		Expect(meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied)).To(BeNil())
 
-		By("a policy of the same name that the platform does not control is left alone")
-		Expect(k8sClient.Delete(ctx, &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: "lasuite-ctl-npf", Name: name}})).To(Succeed())
+		By("a policy of the same name that no object of ours controls is not applied over, and the condition says NameTaken")
+		Expect(k8sClient.Delete(ctx, &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: name}})).To(Succeed())
 		foreign := &networkingv1.NetworkPolicy{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "lasuite-ctl-npf", Name: name},
-			Spec:       networkingv1.NetworkPolicySpec{PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}},
+			ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: name},
+			Spec: networkingv1.NetworkPolicySpec{PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{"a": "b"}},
+				PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}},
 		}
 		Expect(k8sClient.Create(ctx, foreign)).To(Succeed())
+		Expect(reconciler().reconcileEgress(ctx, sp)).To(BeTrue())
+		expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied, metav1.ConditionFalse, lasuitev1alpha1.ReasonNameTaken)
+		got := &networkingv1.NetworkPolicy{}
+		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
+		Expect(got.Spec.PodSelector.MatchLabels).To(HaveKeyWithValue("a", "b"), "it is left as it was")
+
+		By("with the switch off it is not deleted either")
 		off := false
 		sp.Spec.Network.Policies.EgressNoMetadata = &off
 		Expect(reconciler().reconcileEgress(ctx, sp)).To(BeFalse())
 		Expect(get()).To(Succeed())
+		Expect(meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied)).To(BeNil())
+	})
+
+	It("keeps the existing policy and goes on when the NetworkPolicies cannot be listed", func() {
+		create(newSuitePlatform("ctl-npl"))
+		sp := reconcileAndGet("ctl-npl")
+		key := client.ObjectKey{Namespace: "lasuite-ctl-npl", Name: "ctl-npl-platform-egress-no-metadata"}
+		Expect(k8sClient.Get(ctx, key, &networkingv1.NetworkPolicy{})).To(Succeed())
+		failing := &SuitePlatformReconciler{Client: listFailing{Client: k8sClient}, Scheme: k8sClient.Scheme()}
+		Expect(failing.reconcileEgress(ctx, sp)).To(BeTrue())
+		expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied, metav1.ConditionFalse, lasuitev1alpha1.ReasonApplyFailed)
+		Expect(k8sClient.Get(ctx, key, &networkingv1.NetworkPolicy{})).To(Succeed())
+	})
+
+	It("writes the status of the platform only when it changed, and retries a refused egress policy within a minute", func() {
+		create(newSuitePlatform("ctl-nps"))
+		sp := reconcileAndGet("ctl-nps")
+		name := "ctl-nps-platform-egress-no-metadata"
+		refusing := func() *SuitePlatformReconciler {
+			return &SuitePlatformReconciler{Client: refusingApply{Client: k8sClient, name: name}, Scheme: k8sClient.Scheme(),
+				Detector: platform.Static(lasuitev1alpha1.PlatformKubernetes), Providers: allProviders}
+		}
+		Expect(k8sClient.Delete(ctx, &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: "lasuite-ctl-nps", Name: name}})).To(Succeed())
+		res, err := refusing().Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: "ctl-nps"}})
+		Expect(err).NotTo(HaveOccurred(), "a refused egress policy must not fail the reconcile")
+		Expect(res.RequeueAfter).To(BeNumerically(">", 0))
+		Expect(res.RequeueAfter).To(BeNumerically("<=", time.Minute))
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "ctl-nps"}, sp)).To(Succeed())
+		expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied, metav1.ConditionFalse, lasuitev1alpha1.ReasonApplyFailed)
+		expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionAvailable, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled)
+		// what comes after the egress step still ran: the providers are reported
+		Expect(meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionProviderAvailable)).NotTo(BeNil())
+
+		By("two more passes under the same refusal write nothing")
+		version, transition := sp.ResourceVersion, meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied).LastTransitionTime
+		time.Sleep(1100 * time.Millisecond)
+		for range 2 {
+			_, err = refusing().Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: "ctl-nps"}})
+			Expect(err).NotTo(HaveOccurred())
+		}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "ctl-nps"}, sp)).To(Succeed())
+		Expect(sp.ResourceVersion).To(Equal(version), "the status must not be written when nothing changed")
+		Expect(meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied).LastTransitionTime).To(Equal(transition))
 	})
 
 	It("maps a NetworkPolicy of the namespace to the platform whose namespace it is", func() {

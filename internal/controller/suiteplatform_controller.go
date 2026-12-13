@@ -16,10 +16,12 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -57,6 +59,9 @@ type SuitePlatformReconciler struct {
 	// infra.PostgreSQLLogin when nil.
 	PostgreSQLLogin infra.PostgreSQLLoginFunc
 
+	// Recorder says in an event that the egress policy of the platform namespace is not in force.
+	Recorder events.EventRecorder
+
 	// roleReadds records when the Keycloak role was last put back in an existing
 	// CloudNativePG cluster, by platform UID.
 	roleReadds sync.Map
@@ -92,6 +97,7 @@ func (r *SuitePlatformReconciler) reconcile(ctx context.Context, req ctrl.Reques
 	if !sp.DeletionTimestamp.IsZero() {
 		return r.reconcileDelete(ctx, sp)
 	}
+	statusBefore := sp.Status.DeepCopy()
 
 	if !controllerutil.ContainsFinalizer(sp, lasuitev1alpha1.Finalizer) {
 		if err := patchFinalizer(ctx, r.Client, sp, true); err != nil {
@@ -103,7 +109,7 @@ func (r *SuitePlatformReconciler) reconcile(ctx context.Context, req ctrl.Reques
 	if err != nil {
 		setState(&sp.Status.Conditions, sp.Generation, stateDegraded,
 			lasuitev1alpha1.ReasonDetectionFailed, err.Error())
-		return ctrl.Result{}, r.updateStatus(ctx, sp, err)
+		return ctrl.Result{}, r.updateStatus(ctx, sp, statusBefore, err)
 	}
 	sp.Status.DetectedPlatform = detected
 
@@ -137,7 +143,7 @@ func (r *SuitePlatformReconciler) reconcile(ctx context.Context, req ctrl.Reques
 		}
 		result.RequeueAfter = sooner(sooner(sooner(result.RequeueAfter, retry), identityRetry), searchRetry)
 	}
-	return result, r.updateStatus(ctx, sp, err)
+	return result, r.updateStatus(ctx, sp, statusBefore, err)
 }
 
 // checkIdentity checks the provider of a managed Keycloak, and sets IdentityReady to
@@ -225,6 +231,7 @@ func (r *SuitePlatformReconciler) reconcileDelete(ctx context.Context, sp *lasui
 	if !controllerutil.ContainsFinalizer(sp, lasuitev1alpha1.Finalizer) {
 		return ctrl.Result{}, nil
 	}
+	statusBefore := sp.Status.DeepCopy()
 	suites, err := suitesOf(ctx, r.Client, sp.Name)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -232,16 +239,20 @@ func (r *SuitePlatformReconciler) reconcileDelete(ctx context.Context, sp *lasui
 	if len(suites) > 0 {
 		setState(&sp.Status.Conditions, sp.Generation, stateDegraded, lasuitev1alpha1.ReasonInUse,
 			"deletion waits for the Suites that reference this platform: "+strings.Join(suites, ", "))
-		return ctrl.Result{}, r.updateStatus(ctx, sp, nil)
+		return ctrl.Result{}, r.updateStatus(ctx, sp, statusBefore, nil)
 	}
 	return ctrl.Result{}, patchFinalizer(ctx, r.Client, sp, false)
 }
 
-// updateStatus writes the status and returns reconcileErr, or the update error.
-func (r *SuitePlatformReconciler) updateStatus(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform, reconcileErr error) error {
+// updateStatus writes the status when it differs from before, and returns reconcileErr, or the
+// update error. A pass that finds nothing new writes nothing and does not wake the watch of its own object.
+func (r *SuitePlatformReconciler) updateStatus(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform,
+	before *lasuitev1alpha1.SuitePlatformStatus, reconcileErr error) error {
 	sp.Status.ObservedGeneration = sp.Generation
-	if err := r.Status().Update(ctx, sp); err != nil {
-		return err
+	if !apiequality.Semantic.DeepEqual(before, &sp.Status) {
+		if err := r.Status().Update(ctx, sp); err != nil {
+			return err
+		}
 	}
 	return reconcileErr
 }

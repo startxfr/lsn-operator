@@ -9,6 +9,8 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
+	networkingv1 "k8s.io/api/networking/v1"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -32,3 +34,20 @@ func (c refusingApply) Apply(ctx context.Context, obj runtime.ApplyConfiguration
 }
 
 var errAdmissionDenied = errors.New("admission webhook denied the request: ipBlock 0.0.0.0/0 is not allowed")
+
+// listFailing is a client that cannot list NetworkPolicies.
+type listFailing struct{ client.Client }
+
+func (c listFailing) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, ok := list.(*networkingv1.NetworkPolicyList); ok {
+		return errors.New("the API server is not answering")
+	}
+	return c.Client.List(ctx, list, opts...)
+}
+
+// recordedEvents is an event recorder that keeps the notes.
+type recordedEvents struct{ notes []string }
+
+func (e *recordedEvents) Eventf(_, _ runtime.Object, _, _, _, note string, args ...any) {
+	e.notes = append(e.notes, fmt.Sprintf(note, args...))
+}

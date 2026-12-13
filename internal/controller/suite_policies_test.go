@@ -8,6 +8,7 @@ package controller
 
 import (
 	"context"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -300,6 +301,70 @@ var _ = Describe("Suite NetworkPolicies", func() {
 			By("a later refusal keeps the policy that is there")
 			Expect(refusing.reconcilePolicies(ctx, s, sp)).To(Succeed())
 			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "ref-egress-no-metadata"},
+				&networkingv1.NetworkPolicy{})).To(Succeed())
+		})
+	})
+
+	Context("a lasting refusal, a clash of names, a failing list", func() {
+		var s *lasuitev1alpha1.Suite
+		sp := newSuitePlatform("prod")
+		BeforeEach(func() {
+			s = newSuite("las")
+			Expect(k8sClient.Create(ctx, s)).To(Succeed())
+			DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, s))).To(Succeed()) })
+			DeferCleanup(func() {
+				Expect(k8sClient.DeleteAllOf(ctx, &networkingv1.NetworkPolicy{}, client.InNamespace(testNamespace),
+					client.MatchingLabels(infra.PolicyLabels("las")))).To(Succeed())
+				_ = k8sClient.Delete(ctx, &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "las-egress-no-metadata"}})
+			})
+		})
+
+		It("keeps the same condition and one event while the refusal lasts, and says a stale version is in force", func() {
+			events := &recordedEvents{}
+			ok := &SuiteReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			Expect(ok.reconcilePolicies(ctx, s, sp)).To(Succeed())
+			refusing := &SuiteReconciler{Client: refusingApply{Client: k8sClient, name: "las-egress-no-metadata"},
+				Scheme: k8sClient.Scheme(), Recorder: events}
+			Expect(refusing.reconcilePolicies(ctx, s, sp)).To(Succeed())
+			first := apimeta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied).DeepCopy()
+			Expect(first.Message).To(ContainSubstring("still enforced (stale)"))
+			time.Sleep(1100 * time.Millisecond)
+			for range 3 {
+				Expect(refusing.reconcilePolicies(ctx, s, sp)).To(Succeed())
+			}
+			Expect(apimeta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied)).To(Equal(first))
+			Expect(events.notes).To(HaveLen(1))
+		})
+
+		It("does not apply over a policy of its name that another object controls", func() {
+			controller := true
+			other := &networkingv1.NetworkPolicy{
+				ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "las-egress-no-metadata",
+					OwnerReferences: []metav1.OwnerReference{{APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "SuitePlatform",
+						Name: "las", UID: "uid-of-another", Controller: &controller}}},
+				Spec: networkingv1.NetworkPolicySpec{PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{"a": "b"}}},
+			}
+			Expect(k8sClient.Create(ctx, other)).To(Succeed())
+			r := &SuiteReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			Expect(r.reconcilePolicies(ctx, s, sp)).To(Succeed())
+			c := apimeta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied)
+			Expect(c).NotTo(BeNil())
+			Expect(c.Reason).To(Equal(lasuitev1alpha1.ReasonNameTaken))
+			got := &networkingv1.NetworkPolicy{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(other), got)).To(Succeed())
+			Expect(got.Spec.PodSelector.MatchLabels).To(HaveKeyWithValue("a", "b"))
+			Expect(metav1.GetControllerOf(got).UID).To(BeEquivalentTo("uid-of-another"))
+		})
+
+		It("keeps the egress policy and goes on when the NetworkPolicies cannot be listed", func() {
+			r := &SuiteReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			Expect(r.reconcilePolicies(ctx, s, sp)).To(Succeed())
+			failing := &SuiteReconciler{Client: listFailing{Client: k8sClient}, Scheme: k8sClient.Scheme()}
+			Expect(failing.reconcilePolicies(ctx, s, sp)).To(Succeed(), "no error: the rest of the Suite does not wait")
+			c := apimeta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied)
+			Expect(c).NotTo(BeNil())
+			Expect(c.Reason).To(Equal(lasuitev1alpha1.ReasonApplyFailed))
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "las-egress-no-metadata"},
 				&networkingv1.NetworkPolicy{})).To(Succeed())
 		})
 	})

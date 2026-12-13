@@ -15,6 +15,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -122,6 +123,7 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		}
 	}
 
+	statusBefore := s.Status.DeepCopy()
 	sp, err := r.followPlatform(ctx, s)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -130,6 +132,7 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	var stepErr error
 	var gateRetry time.Duration
 	var gateBefore *metav1.Condition
+	policiesRan := false
 	if sp != nil && sp.DeletionTimestamp.IsZero() {
 		gateBefore = meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionReleaseResolved).DeepCopy()
 		gateRetry, stepErr = r.gateVersion(ctx, s, sp)
@@ -140,6 +143,7 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		}
 		if stepErr == nil {
 			stepErr = r.reconcilePolicies(ctx, s, sp)
+			policiesRan = stepErr == nil
 		}
 		comps := infra.Effective(sp.Spec.Components, s.Spec.Components)
 		var missing map[lasuitev1alpha1.ComponentKind]string
@@ -165,14 +169,19 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 			result.RequeueAfter = sooner(result.RequeueAfter, appsRetry)
 		}
 	}
-	if meta.IsStatusConditionFalse(s.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied) {
+	// Only when the policies were reconciled in this pass: a condition left by an earlier pass does not ask for a retry.
+	if policiesRan && meta.IsStatusConditionFalse(s.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied) {
 		result.RequeueAfter = sooner(result.RequeueAfter, egressRetry)
 	}
 	result.RequeueAfter = sooner(result.RequeueAfter, gateRetry)
 	s.Status.ObservedGeneration = s.Generation
 	pruneDigests(s)
-	if err := r.Status().Update(ctx, s); err != nil {
-		return ctrl.Result{}, err
+	// The status is written only when it changed: a pass that finds nothing new, such as one that meets
+	// the same lasting refusal, changes nothing and does not wake the watch of its own object.
+	if !apiequality.Semantic.DeepEqual(statusBefore, &s.Status) {
+		if err := r.Status().Update(ctx, s); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 	r.announceGate(s, gateBefore)
 	return result, stepErr

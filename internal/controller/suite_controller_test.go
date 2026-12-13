@@ -8,10 +8,13 @@ package controller
 
 import (
 	"context"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -98,6 +101,52 @@ var _ = Describe("Suite controller", func() {
 		Expect(s.Status.ObservedGeneration).To(Equal(s.Generation))
 		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionDegraded, metav1.ConditionTrue, lasuitev1alpha1.ReasonPlatformNotFound)
 		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionAvailable, metav1.ConditionFalse, lasuitev1alpha1.ReasonPlatformNotFound)
+	})
+
+	It("goes on when the egress policy is refused for good: no error, a retry within a minute, nothing written when nothing changed", func() {
+		createPlatform("ctl-egr")
+		reconcilePlatform("ctl-egr")
+		createSuite("ctl-egs", "ctl-egr")
+		DeferCleanup(func() {
+			Expect(k8sClient.DeleteAllOf(ctx, &networkingv1.NetworkPolicy{}, client.InNamespace(testNamespace),
+				client.MatchingLabels(infra.PolicyLabels("ctl-egs")))).To(Succeed())
+		})
+		key := client.ObjectKey{Namespace: testNamespace, Name: "ctl-egs"}
+		refusing := func() *SuiteReconciler {
+			r := suiteReconciler(allProviders)
+			r.Client = refusingApply{Client: k8sClient, name: "ctl-egs-egress-no-metadata"}
+			return r
+		}
+		res, err := refusing().Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred(), "a refused egress policy must not fail the reconcile")
+		Expect(res.RequeueAfter).To(BeNumerically(">", 0))
+		Expect(res.RequeueAfter).To(BeNumerically("<=", time.Minute))
+		s := &lasuitev1alpha1.Suite{}
+		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied, metav1.ConditionFalse, lasuitev1alpha1.ReasonApplyFailed)
+		// the steps after the policies ran: the providers and the infrastructure are reported
+		Expect(apimeta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionProviderAvailable)).NotTo(BeNil())
+		Expect(apimeta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady)).NotTo(BeNil())
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "ctl-egs-deny-ingress"},
+			&networkingv1.NetworkPolicy{})).To(Succeed())
+
+		By("more passes under the same refusal: the same transition time of the egress condition")
+		// the first passes may still be settling (generated objects), so look at two consecutive passes
+		_, err = refusing().Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+		transition := apimeta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied).LastTransitionTime
+		time.Sleep(1100 * time.Millisecond)
+		for range 3 {
+			_, err = refusing().Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+		}
+		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+		Expect(apimeta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied).LastTransitionTime).To(Equal(transition),
+			"a pass must not stamp a new LastTransitionTime")
+		// The resource version is not compared: while the Suite waits for its infrastructure, the Available and
+		// Degraded conditions flip inside a pass (followPlatform, then followInfrastructure) and move their
+		// transition time, which is not new and not about the egress policy. The platform spec does compare it.
 	})
 
 	It("is Progressing until its SuitePlatform is Available, then Available", func() {

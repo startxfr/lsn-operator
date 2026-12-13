@@ -8,17 +8,21 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
@@ -81,44 +85,131 @@ func foreignEgressPolicy(ctx context.Context, c client.Reader, namespace string)
 	return strings.Join(names, ", "), nil
 }
 
-// egressDecision says whether the operator applies its egress policy in a namespace, and sets or
-// removes the condition EgressPolicyByAdmin. The switch of the platform off, or an egress policy
-// of the administrator, means no.
-func egressDecision(ctx context.Context, c client.Reader, settings lasuitev1alpha1.NetworkPolicies, namespace string,
-	conditions *[]metav1.Condition, generation int64) (bool, error) {
+// egressFailure is why the operator could not do what it wants with its egress policy.
+type egressFailure struct {
+	// reason is the reason of the condition EgressPolicyApplied.
+	reason string
+	err    error
+	// stale: a version of the policy that the operator applied earlier is still enforced.
+	stale bool
+}
+
+// egressState is what a reconcile found about the egress policy of a namespace. It is computed
+// first and written once, by setEgress: the conditions are only set or removed from it, never
+// removed and set again, so that a failure that lasts does not change the status at every pass.
+type egressState struct {
+	// byAdmin lists the egress policies that the operator does not own, which make it step aside.
+	byAdmin string
+	// failure is not nil when the operator wanted to act and could not.
+	failure *egressFailure
+}
+
+// reconcileEgressPolicy decides, then applies or deletes the egress policy of one namespace, for
+// an owner (a Suite or a SuitePlatform). It touches no condition and returns no error: a failure
+// is part of the state, so that the rest of the reconcile goes on. apply writes the policy.
+func reconcileEgressPolicy(ctx context.Context, c client.Client, owner client.Object, settings lasuitev1alpha1.NetworkPolicies,
+	namespace, name string, build func() *networkingv1.NetworkPolicy, apply func(*networkingv1.NetworkPolicy) error) egressState {
+	key := client.ObjectKey{Namespace: namespace, Name: name}
+	existing := &networkingv1.NetworkPolicy{}
+	getErr := c.Get(ctx, key, existing)
+	if getErr != nil && !apierrors.IsNotFound(getErr) {
+		return egressState{failure: &egressFailure{reason: lasuitev1alpha1.ReasonApplyFailed,
+			err: fmt.Errorf("read the egress NetworkPolicy %s: %w", name, getErr)}}
+	}
+	exists := getErr == nil
+	mine := exists && metav1.IsControlledBy(existing, owner)
+
+	remove := func(st egressState) egressState {
+		if mine {
+			if err := c.Delete(ctx, existing); client.IgnoreNotFound(err) != nil {
+				st.failure = &egressFailure{reason: lasuitev1alpha1.ReasonDeleteFailed, stale: true,
+					err: fmt.Errorf("delete the egress NetworkPolicy %s: %w", name, err)}
+			}
+		}
+		return st
+	}
 	if !settings.EgressNoMetadataEnabled() {
-		meta.RemoveStatusCondition(conditions, lasuitev1alpha1.ConditionEgressPolicyByAdmin)
-		return false, nil
+		return remove(egressState{})
 	}
 	by, err := foreignEgressPolicy(ctx, c, namespace)
 	if err != nil {
-		return false, err
+		// Whether the policy is wanted is not known: what is there stays.
+		return egressState{failure: &egressFailure{reason: lasuitev1alpha1.ReasonApplyFailed, stale: mine, err: err}}
 	}
-	if by == "" {
-		meta.RemoveStatusCondition(conditions, lasuitev1alpha1.ConditionEgressPolicyByAdmin)
-		return true, nil
+	if by != "" {
+		return remove(egressState{byAdmin: by})
 	}
-	meta.SetStatusCondition(conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionEgressPolicyByAdmin,
-		Status: metav1.ConditionTrue, ObservedGeneration: generation, Reason: lasuitev1alpha1.ReasonAdminEgressPolicy,
-		Message: fmt.Sprintf("the namespace %s has egress NetworkPolicies that the operator does not own (%s), so the "+
-			"operator does not apply its own egress policy, which would allow again what they forbid: the block of the "+
-			"cloud metadata address relies on your egress policies or on an AdminNetworkPolicy; a pod that they do not "+
-			"select is not blocked", namespace, by)})
-	return false, nil
+	if exists && !mine {
+		return egressState{failure: &egressFailure{reason: lasuitev1alpha1.ReasonNameTaken,
+			err: fmt.Errorf("a NetworkPolicy named %s is controlled by another object, or by none", name)}}
+	}
+	if err := apply(build()); err != nil {
+		return egressState{failure: &egressFailure{reason: lasuitev1alpha1.ReasonApplyFailed, stale: mine,
+			err: fmt.Errorf("apply the egress NetworkPolicy %s: %w", name, err)}}
+	}
+	return egressState{}
 }
 
-// egressNotApplied sets the condition EgressPolicyApplied to False: the operator wants its egress
-// policy in the namespace and could not apply it (or could not decide whether to), so the block of
-// the cloud metadata address is not in force there. The condition says so plainly: it is not an
-// ordinary degradation of the Suite, which keeps working.
-func egressNotApplied(conditions *[]metav1.Condition, generation int64, namespace string, err error) {
-	meta.SetStatusCondition(conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionEgressPolicyApplied,
-		Status: metav1.ConditionFalse, ObservedGeneration: generation, Reason: lasuitev1alpha1.ReasonApplyFailed,
-		Message: fmt.Sprintf("the egress NetworkPolicy of the operator is NOT applied in namespace %s, so the block of the "+
-			"cloud metadata address is NOT in force there: %v. The rest of the reconcile goes on and the operator tries "+
-			"again in a minute. If an admission policy refuses an ipBlock of 0.0.0.0/0, allow it, or set "+
+// setEgress writes the state in the two conditions EgressPolicyByAdmin and EgressPolicyApplied: each
+// is set (SetStatusCondition keeps its transition time while its status does not change) or
+// removed, once. It returns the message of the failure when the failure is new, for an event and a
+// log line: one per transition into the failure, not one per pass.
+func setEgress(conditions *[]metav1.Condition, generation int64, namespace string, st egressState) (announce string) {
+	if st.byAdmin == "" {
+		meta.RemoveStatusCondition(conditions, lasuitev1alpha1.ConditionEgressPolicyByAdmin)
+	} else {
+		meta.SetStatusCondition(conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionEgressPolicyByAdmin,
+			Status: metav1.ConditionTrue, ObservedGeneration: generation, Reason: lasuitev1alpha1.ReasonAdminEgressPolicy,
+			Message: fmt.Sprintf("the namespace %s has egress NetworkPolicies that the operator does not own (%s), so the "+
+				"operator does not apply its own egress policy, which would allow again what they forbid: the block of the "+
+				"cloud metadata address relies on your egress policies or on an AdminNetworkPolicy; a pod that they do not "+
+				"select is not blocked", namespace, st.byAdmin)})
+	}
+	if st.failure == nil {
+		meta.RemoveStatusCondition(conditions, lasuitev1alpha1.ConditionEgressPolicyApplied)
+		return ""
+	}
+	f := st.failure
+	var msg string
+	switch {
+	case f.reason == lasuitev1alpha1.ReasonNameTaken:
+		msg = fmt.Sprintf("the operator does not apply its egress NetworkPolicy in namespace %s: %v. The block of the cloud "+
+			"metadata address is NOT in force there unless that policy blocks it", namespace, f.err)
+	case f.reason == lasuitev1alpha1.ReasonDeleteFailed:
+		msg = fmt.Sprintf("the egress NetworkPolicy of the operator in namespace %s could not be removed: %v. It stays in force "+
+			"although spec.network.policies, or an egress policy of the administrator, asks for it to go. The operator tries "+
+			"again in a minute", namespace, f.err)
+	case f.stale:
+		msg = fmt.Sprintf("the egress NetworkPolicy of the operator in namespace %s could not be brought up to date: %v. A previous "+
+			"version of the policy is still enforced (stale) and may differ from spec.network.policies. The operator tries "+
+			"again in a minute", namespace, f.err)
+	default:
+		msg = fmt.Sprintf("the egress NetworkPolicy of the operator is NOT applied in namespace %s, so the block of the cloud "+
+			"metadata address is NOT in force there: %v. The rest of the reconcile goes on and the operator tries again in "+
+			"a minute. If an admission policy refuses an ipBlock of 0.0.0.0/0, allow it, or set "+
 			"spec.network.policies.egressNoMetadata to false and block the address at the cluster (IMDS hop limit of 1, "+
-			"AdminNetworkPolicy)", namespace, err)})
+			"AdminNetworkPolicy)", namespace, f.err)
+	}
+	if prev := meta.FindStatusCondition(*conditions, lasuitev1alpha1.ConditionEgressPolicyApplied); prev == nil ||
+		prev.Status != metav1.ConditionFalse {
+		announce = msg
+	}
+	meta.SetStatusCondition(conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionEgressPolicyApplied,
+		Status: metav1.ConditionFalse, ObservedGeneration: generation, Reason: f.reason, Message: msg})
+	return announce
+}
+
+// announceEgress says a new failure of the egress policy in a Warning event and an error log line,
+// once, when the condition turns False: a failure that lasts is otherwise only in the status.
+func announceEgress(ctx context.Context, recorder events.EventRecorder, obj, related client.Object, msg string) {
+	if msg == "" {
+		return
+	}
+	logf.FromContext(ctx).Error(errors.New(msg), "the egress NetworkPolicy of the operator is not in force",
+		"object", obj.GetName())
+	if recorder != nil {
+		recorder.Eventf(obj, related, corev1.EventTypeWarning, lasuitev1alpha1.ReasonEgressPolicyNotApplied, "Reconcile", "%s", msg)
+	}
 }
 
 // egressPolicyChanged maps a NetworkPolicy that restricts egress and is not the operator's to the
@@ -160,40 +251,16 @@ func (r *SuitePlatformReconciler) forgetEgressConditions(sp *lasuitev1alpha1.Sui
 }
 
 // reconcileEgress applies the egress policy of the platform namespace, where the Keycloak that
-// faces the internet runs (N2-min of WP-0013), by the same rule as in a Suite namespace, and deletes
-// it when it is not wanted. A failure is not fatal: the rest of the reconcile goes on, and the
-// condition EgressPolicyApplied says that the block is not in force. It returns whether it failed.
+// faces the internet runs (N2-min of WP-0013), by the same rule as in a Suite namespace, and writes
+// the conditions. It never fails: the failure is in the condition EgressPolicyApplied. It returns
+// whether it failed, for the retry.
 func (r *SuitePlatformReconciler) reconcileEgress(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) bool {
-	meta.RemoveStatusCondition(&sp.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied)
-	apply, err := egressDecision(ctx, r.Client, sp.Spec.Network.Policies, sp.Spec.Namespace, &sp.Status.Conditions, sp.Generation)
-	if err != nil {
-		// Whether the policy is wanted is not known: leave what is there.
-		egressNotApplied(&sp.Status.Conditions, sp.Generation, sp.Spec.Namespace, err)
-		return true
-	}
 	name := infra.ShortName(sp.Name, infra.EgressNoMetadataPlatformSuffix, 63)
-	if apply {
-		np := infra.EgressNoMetadata(sp.Spec.Namespace, name, identity.Labels(sp.Name))
-		if err := r.applyOwned(ctx, sp, toUnstructured(np)); err != nil {
-			egressNotApplied(&sp.Status.Conditions, sp.Generation, sp.Spec.Namespace, err)
-			return true
-		}
-		return false
-	}
-	existing := &networkingv1.NetworkPolicy{}
-	err = r.Get(ctx, client.ObjectKey{Namespace: sp.Spec.Namespace, Name: name}, existing)
-	if apierrors.IsNotFound(err) || err == nil && !metav1.IsControlledBy(existing, sp) {
-		return false
-	}
-	if err == nil {
-		err = client.IgnoreNotFound(r.Delete(ctx, existing))
-	}
-	if err != nil {
-		// The policy stays, and with it the block: say that it could not be removed as wanted.
-		meta.SetStatusCondition(&sp.Status.Conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionEgressPolicyApplied,
-			Status: metav1.ConditionFalse, ObservedGeneration: sp.Generation, Reason: lasuitev1alpha1.ReasonApplyFailed,
-			Message: fmt.Sprintf("the egress NetworkPolicy %s of the platform namespace could not be removed: %v", name, err)})
-		return true
-	}
-	return false
+	st := reconcileEgressPolicy(ctx, r.Client, sp, sp.Spec.Network.Policies, sp.Spec.Namespace, name,
+		func() *networkingv1.NetworkPolicy {
+			return infra.EgressNoMetadata(sp.Spec.Namespace, name, identity.Labels(sp.Name))
+		},
+		func(np *networkingv1.NetworkPolicy) error { return r.applyOwned(ctx, sp, toUnstructured(np)) })
+	announceEgress(ctx, r.Recorder, sp, nil, setEgress(&sp.Status.Conditions, sp.Generation, sp.Spec.Namespace, st))
+	return st.failure != nil
 }

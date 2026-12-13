@@ -23,6 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	"github.com/startxfr/lsn-operator/internal/infra"
@@ -40,13 +41,8 @@ var routeList = schema.GroupVersionKind{Group: "route.openshift.io", Version: "v
 func (r *SuiteReconciler) reconcilePolicies(ctx context.Context, s *lasuitev1alpha1.Suite,
 	sp *lasuitev1alpha1.SuitePlatform) error {
 	var want []*networkingv1.NetworkPolicy
-	egressName := infra.ShortName(s.Name, infra.EgressNoMetadataSuffix, 63)
-	keepEgress := false
 	settings := sp.Spec.Network.Policies
-	if !settings.PoliciesEnabled() {
-		apimeta.RemoveStatusCondition(&s.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyByAdmin)
-		apimeta.RemoveStatusCondition(&s.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied)
-	} else {
+	if settings.PoliciesEnabled() {
 		openshift := sp.Status.DetectedPlatform == lasuitev1alpha1.PlatformOpenShift
 		exposed, err := r.exposedPods(ctx, s.Namespace, openshift)
 		if err != nil {
@@ -63,15 +59,7 @@ func (r *SuiteReconciler) reconcilePolicies(ctx context.Context, s *lasuitev1alp
 		if err != nil {
 			return err
 		}
-		apimeta.RemoveStatusCondition(&s.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied)
-		egress, err := egressDecision(ctx, r.Client, settings, s.Namespace, &s.Status.Conditions, s.Generation)
-		if err != nil {
-			// Whether the egress policy is wanted is not known: it is not applied, the one that is there stays,
-			// and the rest of the policies go on.
-			egressNotApplied(&s.Status.Conditions, s.Generation, s.Namespace, err)
-			egress = false
-			keepEgress = true
-		}
+		// The egress policy has a life of its own, below: a failure there must not stop the others.
 		want = infra.SuitePolicies(infra.SuitePolicyParams{
 			Namespace: s.Namespace, Suite: s.Name, OpenShift: openshift,
 			IngressNamespaceLabels:      settings.IngressNamespaceLabels,
@@ -79,23 +67,16 @@ func (r *SuiteReconciler) reconcilePolicies(ctx context.Context, s *lasuitev1alp
 			OperatorNamespace:           os.Getenv(EnvOperatorNamespace),
 			CloudNativePGNamespace:      settings.CloudNativePGNamespace,
 			OpenSearchOperatorNamespace: settings.OpenSearchOperatorNamespace,
-			EgressNoMetadata:            egress,
 			Exposed:                     exposed,
 			Docs:                        docs,
 			LoadBalanced:                balanced,
 			Messages:                    msgs,
 		})
 	}
-	keep := map[string]bool{egressName: keepEgress}
+	egressName := infra.ShortName(s.Name, infra.EgressNoMetadataSuffix, 63)
+	keep := map[string]bool{egressName: true}
 	for _, np := range want {
 		if err := r.applyOwned(ctx, s, np); err != nil {
-			if np.Name == egressName {
-				// An admission policy may refuse the egress policy: say that the block is not in force and
-				// go on, the other policies and the rest of the Suite do not depend on it.
-				egressNotApplied(&s.Status.Conditions, s.Generation, s.Namespace, err)
-				keep[np.Name] = true
-				continue
-			}
 			return fmt.Errorf("apply NetworkPolicy %s: %w", np.Name, err)
 		}
 		keep[np.Name] = true
@@ -103,7 +84,9 @@ func (r *SuiteReconciler) reconcilePolicies(ctx context.Context, s *lasuitev1alp
 	existing := &networkingv1.NetworkPolicyList{}
 	if err := r.List(ctx, existing, client.InNamespace(s.Namespace),
 		client.MatchingLabels(infra.PolicyLabels(s.Name))); err != nil {
-		return err
+		// The policies that are no longer wanted stay until the next pass; the rest does not wait for them.
+		logf.FromContext(ctx).Error(err, "cannot list the NetworkPolicies of the Suite to remove the ones it no longer wants")
+		existing = &networkingv1.NetworkPolicyList{}
 	}
 	for i := range existing.Items {
 		np := &existing.Items[i]
@@ -114,6 +97,14 @@ func (r *SuiteReconciler) reconcilePolicies(ctx context.Context, s *lasuitev1alp
 			return fmt.Errorf("delete NetworkPolicy %s: %w", np.Name, err)
 		}
 	}
+
+	// The egress policy: decided, applied or deleted, and written in the conditions once. It never fails the step.
+	st := reconcileEgressPolicy(ctx, r.Client, s, settings, s.Namespace, egressName,
+		func() *networkingv1.NetworkPolicy {
+			return infra.EgressNoMetadata(s.Namespace, egressName, infra.PolicyLabels(s.Name))
+		},
+		func(np *networkingv1.NetworkPolicy) error { return r.applyOwned(ctx, s, np) })
+	announceEgress(ctx, r.Recorder, s, sp, setEgress(&s.Status.Conditions, s.Generation, s.Namespace, st))
 	return nil
 }
 

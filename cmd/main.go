@@ -260,6 +260,7 @@ func main() {
 		Scheme:    mgr.GetScheme(),
 		Detector:  platform.DiscoveryDetector{Discovery: discoveryClient},
 		Providers: providers,
+		Recorder:  mgr.GetEventRecorder("lsn-operator"),
 		Identity:  providers,
 		APIReader: mgr.GetAPIReader(),
 	}).SetupWithManager(mgr); err != nil {

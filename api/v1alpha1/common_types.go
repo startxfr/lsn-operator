@@ -55,6 +55,12 @@ const (
 	ReasonAdminEgressPolicy = "AdminEgressPolicy"
 	// ReasonFieldEmpty: a setting that restricts a policy is not set, so the policy stays open.
 	ReasonFieldEmpty = "FieldEmpty"
+	// ReasonNameTaken: a NetworkPolicy of the name that the operator wants is controlled by another object.
+	ReasonNameTaken = "NameTaken"
+	// ReasonDeleteFailed: an object that the operator no longer wants could not be deleted.
+	ReasonDeleteFailed = "DeleteFailed"
+	// ReasonEgressPolicyNotApplied is the reason of the Warning event for the condition EgressPolicyApplied.
+	ReasonEgressPolicyNotApplied = "EgressPolicyNotApplied"
 	// ReasonReconciled: the object is in its desired state.
 	ReasonReconciled = "Reconciled"
 	// ReasonReconciling: the operator is working towards the desired state.
