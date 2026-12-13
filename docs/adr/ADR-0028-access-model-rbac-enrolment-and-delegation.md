@@ -133,7 +133,8 @@ nor `hack/onboard-namespace.sh` binds `lsn-suite-admin` or the `admin` role in a
 
 ### 4. Delegation roles
 
-ClusterRoles in the bundle, meant to be bound by a RoleBinding and never by a ClusterRoleBinding: `lsn-suite-admin` (the
+ClusterRoles in the bundle (which prefixes every name with `lsn-operator-`: `lsn-operator-suite-admin` and so on; the short
+names are used below), meant to be bound by a RoleBinding and never by a ClusterRoleBinding: `lsn-suite-admin` (the
 `Suite` and the app kinds of the namespace: `get`, `list`, `watch`, `create`, `update`, `patch`, `delete`),
 `lsn-docs-admin`, `lsn-drive-admin`, `lsn-messages-admin`, `lsn-filescanner-admin` (the same on one kind),
 `lsn-viewer` (`get`, `list`, `watch` on the kinds of the group). **None grants a verb on `status`, on `finalizers`, on

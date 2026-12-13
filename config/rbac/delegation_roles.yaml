@@ -1,0 +1,140 @@
+# The roles that a cluster admin or a La Suite admin binds to people, by RoleBinding in a namespace and never by a
+# ClusterRoleBinding (ADR-0028). None grants a verb on a status or on finalizers (the records of the upgrade gate, ADR-0021, are
+# the operator's alone), and none grants Secrets, pods or logs: Kubernetes RBAC cannot limit those to one app of a namespace.
+# They replace the roles that operator-sdk generates for each kind. The bundle prefixes the names with lsn-operator-.
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: suite-admin
+  labels:
+    app.kubernetes.io/name: lsn-operator
+  annotations:
+    description: "The Suite and the app resources of a namespace: for the La Suite admin of a team (ADR-0028)."
+rules:
+- apiGroups:
+  - lasuite.startx.fr
+  resources:
+  - suites
+  - docs
+  - drives
+  - messages
+  - filescanners
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: docs-admin
+  labels:
+    app.kubernetes.io/name: lsn-operator
+  annotations:
+    description: "The Docs of a namespace: for the admin of that app."
+rules:
+- apiGroups:
+  - lasuite.startx.fr
+  resources:
+  - docs
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: drive-admin
+  labels:
+    app.kubernetes.io/name: lsn-operator
+  annotations:
+    description: "The Drive of a namespace: for the admin of that app."
+rules:
+- apiGroups:
+  - lasuite.startx.fr
+  resources:
+  - drives
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: messages-admin
+  labels:
+    app.kubernetes.io/name: lsn-operator
+  annotations:
+    description: "The Messages of a namespace: for the admin of that app."
+rules:
+- apiGroups:
+  - lasuite.startx.fr
+  resources:
+  - messages
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: filescanner-admin
+  labels:
+    app.kubernetes.io/name: lsn-operator
+  annotations:
+    description: "The FileScanner of a namespace: for the admin of that app."
+rules:
+- apiGroups:
+  - lasuite.startx.fr
+  resources:
+  - filescanners
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: viewer
+  labels:
+    app.kubernetes.io/name: lsn-operator
+  annotations:
+    description: "Read access to the resources of the operator in a namespace."
+rules:
+- apiGroups:
+  - lasuite.startx.fr
+  resources:
+  - suites
+  - docs
+  - drives
+  - messages
+  - filescanners
+  verbs:
+  - get
+  - list
+  - watch
