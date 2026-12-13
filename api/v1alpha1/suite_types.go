@@ -268,6 +268,12 @@ type SuiteStatus struct {
 	// what the operator does on the next pass.
 	// +optional
 	Backup *BackupRecord `json:"backup,omitempty"`
+	// IdentityTransport is the transport to the Keycloak of the platform that the oidc Secrets of the apps of this Suite hold: http, or
+	// https once they carry its URL and its CA. The platform closes the HTTP port of its Keycloak only when every Suite that uses it
+	// says https.
+	// +kubebuilder:validation:Enum=http;https
+	// +optional
+	IdentityTransport string `json:"identityTransport,omitempty"`
 	// +optional
 	// +listType=map
 	// +listMapKey=name

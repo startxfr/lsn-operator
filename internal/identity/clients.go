@@ -213,17 +213,21 @@ func oidcData(sp *lasuitev1alpha1.SuitePlatform, realm, clientID, secret string)
 
 // IdentitySyncSecret is the identitySync connection Secret of Messages, in the Suite
 // namespace: the Keycloak URL as the pods reach it, the realm and the service account.
-func IdentitySyncSecret(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform, realm, secret string) *corev1.Secret {
+func IdentitySyncSecret(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform, realm, secret string, ca []byte) *corev1.Secret {
+	data := map[string][]byte{
+		keyURL:         []byte(AdminEndpoint(sp)),
+		"realm":        []byte(realm),
+		"clientId":     []byte(IdentitySyncClientID),
+		"clientSecret": []byte(secret),
+	}
+	if len(ca) > 0 {
+		data[infra.KeyCACert] = ca
+	}
 	return &corev1.Secret{
 		TypeMeta: secretType,
 		ObjectMeta: metav1.ObjectMeta{Namespace: s.Namespace, Name: infra.SecretName(s.Name, "messages", ConnectionIdentitySync),
 			Labels: infra.Labels(s.Name)},
 		Type: corev1.SecretTypeOpaque,
-		Data: map[string][]byte{
-			keyURL:         []byte(AdminEndpoint(sp)),
-			"realm":        []byte(realm),
-			"clientId":     []byte(IdentitySyncClientID),
-			"clientSecret": []byte(secret),
-		},
+		Data: data,
 	}
 }

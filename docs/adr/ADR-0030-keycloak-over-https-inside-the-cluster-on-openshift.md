@@ -63,8 +63,10 @@ Chosen option 2, and sub-option a.
      `backchannelDynamic` for the internal calls, so that a forwarded `Host` or `Proto` never changes the issuer or the URLs.
      The trusted list then only decides the client address, which feeds the brute-force detection and the audit logs;
    - `proxy-headers` is `xforwarded` only;
-   - `proxy-trusted-addresses` is the list read from the cluster (the cluster network and the nodes), exactly, never
-     `0.0.0.0/0`, with the field `identity.keycloak.trustedProxies` to override it.
+   - `proxy-trusted-addresses` is the list read from the cluster: the cluster network, and the machine network of the installation
+     (the `install-config` of `kube-system`) or else the subnets of the nodes (a /24 or a /64 each), so that a node that comes or goes
+     changes nothing and does not restart Keycloak. Never a range of fewer than 8 bits, never more than 32 ranges (the admin then
+     names them), with the field `identity.keycloak.trustedProxies` to override it.
 5. **The operator and the issuer.** The token issuer stays the public URL: the hostname is fixed (point 4), so a token issued
    before the switch and one issued after verify alike, and the apps keep the same `issuer`. Only the back-channel, the calls that
    the operator and the apps make to Keycloak itself, uses the `.svc` URL. `AdminURL` is `https://<platform>-keycloak-serving.<ns>.svc:8443`, and `keycloak.Config.CA` is the service CA
@@ -77,7 +79,9 @@ Chosen option 2, and sub-option a.
    HTTPS endpoints still verify.
    - The service CA validates only names under `.svc`: adding it to the trust of the apps widens nothing beyond the Services of
      the cluster itself, and the verification of the host name stays on.
-   - The operator itself trusts only the service CA (`keycloak.Config.CA`), not the system roots, to reach Keycloak.
+   - The operator itself trusts only the service CA (`keycloak.Config` with `OnlyCA`), not the system roots, to reach Keycloak.
+   - The service CA of the apps is read in the namespace of the platform, which the cluster admin owns, never in the namespace of the
+     Suite; the bundle that OpenShift injects is in the Suite namespace and its trust is that of whoever edits ConfigMaps there.
    - The variables `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE`, and the mount of the bundle, are written by the operator in the
      values that it owns, never in the values that a user or a team may set (`suiteValues`): the allowlist of ADR-0029 cannot drop
      them (the lesson of the Drive SDK values). A test renders a release that restricts the values, and the bundle is still
@@ -92,6 +96,12 @@ Chosen option 2, and sub-option a.
    - **No downgrade, ever** (lsn-security). Once `https` is recorded, a TLS failure is an error that is reported, never a
      fallback to HTTP. The transport moves from `http` to `https` only, unless a person changes the field by hand.
    - Test: the certificate is broken after the switch. The operator reports it, keeps HTTPS and never uses HTTP.
+   - **Order (independent review):** HTTPS is recorded only when the router has admitted the Route, and the HTTP port is closed
+     only when every Suite that signs in through this Keycloak says in its status (`status.identityTransport`) that its oidc
+     Secrets hold the URL and the CA of HTTPS: until then the apps keep working on HTTP, and a Suite that waits for OpenShift to
+     inject the CA bundle looks again in 10 seconds. The record cannot go back: a CEL rule forbids it, a platform that is not
+     detected as OpenShift any more is not put back behind a router that ends TLS, and a status that was lost is found again from
+     a Keycloak resource that already has `httpEnabled: false`.
 8. **ProConnect needs a Keycloak that is reached over HTTPS** (the rule of the user, 2026-12-13): the real ProConnect
    identity provider is not added to the realm of a managed Keycloak whose transport is `http` or not known. The condition says
    why. The fake identity provider of the e2e tests is not concerned. An external Keycloak is the customer's.

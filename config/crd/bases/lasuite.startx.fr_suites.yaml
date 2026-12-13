@@ -2527,6 +2527,15 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              identityTransport:
+                description: |-
+                  IdentityTransport is the transport to the Keycloak of the platform that the oidc Secrets of the apps of this Suite hold: http, or
+                  https once they carry its URL and its CA. The platform closes the HTTP port of its Keycloak only when every Suite that uses it
+                  says https.
+                enum:
+                - http
+                - https
+                type: string
               observedGeneration:
                 format: int64
                 type: integer

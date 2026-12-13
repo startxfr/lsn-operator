@@ -168,8 +168,8 @@ the next check. When the Suite is deleted, `deletionPolicy: Delete` deletes its 
 
 On OpenShift the operator and the apps reach a managed Keycloak over HTTPS, inside the cluster too
 ([ADR-0030](../adr/ADR-0030-keycloak-over-https-inside-the-cluster-on-openshift.md)). On Kubernetes this is planned for `v0.12`: until
-then the `SuitePlatform` shows the condition `KeycloakOverHTTP`, and the real ProConnect provider is not connected to a Keycloak that
-is reached over HTTP.
+then the `SuitePlatform` shows the condition `KeycloakOverHTTP`. The real ProConnect provider will be refused for a Keycloak that is
+reached over HTTP (the rule is for the ProConnect work, [WP-0008](../adr/../wp/WP-0008-proconnect.md): nothing connects it today).
 
 What the operator makes, with no setting from you:
 
@@ -178,8 +178,10 @@ What the operator makes, with no setting from you:
 - The Keycloak resource with that certificate and the hostname fixed to the public URL (`hostname-strict`), so that a forwarded
   `Host` or protocol never changes the issuer of the tokens. The Route re-encrypts to the Service, verified with the CA of the
   service certificates, and replaces the `X-Forwarded-For` header of the client.
-- It tries HTTPS first, keeping HTTP open. When the operator's client works over HTTPS, the platform records it in
-  `status.identityTransport: https`, closes the HTTP port at the next pass, and gives the apps the new URL. The recorded transport
+- It tries HTTPS first, keeping HTTP open. When the router has admitted the Route and the operator's client works over HTTPS, the
+  platform records it in `status.identityTransport: https` and gives the Suites the new URL and the CA bundle. It closes the HTTP port
+  only when every Suite that signs in through this Keycloak has them (`status.identityTransport` of the Suite), so the apps are never left
+  on a URL that no longer answers. The recorded transport
   never goes back: if the certificate fails, the platform says so in `IdentityReady` and waits, it does not use HTTP again. The
   issuer of the tokens, the URL that users and apps see, does not change.
 - The oidc Secret of each app gets a CA bundle (`ca.crt`): the trusted bundle that OpenShift injects (the system roots), the CA of the

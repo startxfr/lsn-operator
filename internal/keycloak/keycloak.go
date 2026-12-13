@@ -162,6 +162,9 @@ type Config struct {
 	URL string
 	// CA is a PEM bundle trusted in addition to the system roots, from caSecretRef.
 	CA []byte
+	// OnlyCA trusts CA alone, not the system roots: the operator reaches a Keycloak that it runs, over the CA of the service
+	// certificates of its cluster, and no public CA is a reason to trust another certificate for it.
+	OnlyCA bool
 	// Timeout bounds each call; 30 s when zero.
 	Timeout time.Duration
 }
@@ -178,6 +181,20 @@ type client struct {
 	now     func() time.Time
 }
 
+// rootPool is the CAs that the client trusts: the system roots and cfg.CA, or cfg.CA alone when cfg.OnlyCA is set.
+func rootPool(cfg Config) (*x509.CertPool, error) {
+	pool := x509.NewCertPool()
+	if !cfg.OnlyCA {
+		if system, err := x509.SystemCertPool(); err == nil {
+			pool = system
+		}
+	}
+	if !pool.AppendCertsFromPEM(cfg.CA) {
+		return nil, errors.New("the Keycloak CA holds no PEM certificate")
+	}
+	return pool, nil
+}
+
 // New returns an Admin client for cfg that logs in with creds. It does not call Keycloak.
 func New(cfg Config, creds Credentials) (Admin, error) {
 	u, err := url.Parse(cfg.URL)
@@ -191,12 +208,9 @@ func New(cfg Config, creds Credentials) (Admin, error) {
 	}
 	rc := gc.RestyClient().SetTimeout(timeout)
 	if len(cfg.CA) > 0 {
-		pool, err := x509.SystemCertPool()
+		pool, err := rootPool(cfg)
 		if err != nil {
-			pool = x509.NewCertPool()
-		}
-		if !pool.AppendCertsFromPEM(cfg.CA) {
-			return nil, errors.New("the Keycloak CA holds no PEM certificate")
+			return nil, err
 		}
 		rc.SetTLSClientConfig(&tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12})
 	}

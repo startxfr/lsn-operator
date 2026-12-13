@@ -9,6 +9,9 @@ package controller
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
+	"encoding/pem"
+	"errors"
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
@@ -62,13 +65,15 @@ func (r *SuiteReconciler) oidcTrust(ctx context.Context, s *lasuitev1alpha1.Suit
 		return nil, fmt.Sprintf("waiting for OpenShift to inject the trusted CA bundle into the ConfigMap %s/%s",
 			s.Namespace, injectedCAConfigMap), nil
 	}
-	service, err := read(identity.ServiceCAConfigMap)
-	if err != nil {
-		return nil, "", err
-	}
-	if service == nil || service.Data[identity.ServiceCAKey] == "" {
+	// The CA of the service certificates is read in the namespace of the platform, which the cluster admin owns, never in the one of the
+	// Suite, where a person who can edit ConfigMaps could change what the apps trust for the moment before OpenShift puts it back.
+	service := &corev1.ConfigMap{}
+	switch err := r.reader().Get(ctx, client.ObjectKey{Namespace: sp.Spec.Namespace, Name: identity.ServiceCAConfigMap}, service); {
+	case apierrors.IsNotFound(err) || err == nil && service.Data[identity.ServiceCAKey] == "":
 		return nil, fmt.Sprintf("waiting for OpenShift to write the CA of its service certificates (ConfigMap %s/%s, key %s)",
-			s.Namespace, identity.ServiceCAConfigMap, identity.ServiceCAKey), nil
+			sp.Spec.Namespace, identity.ServiceCAConfigMap, identity.ServiceCAKey), nil
+	case err != nil:
+		return nil, "", err
 	}
 	var bundle bytes.Buffer
 	parts := [][]byte{[]byte(trusted.Data[injectedCAKey]), []byte(service.Data[identity.ServiceCAKey])}
@@ -84,12 +89,44 @@ func (r *SuiteReconciler) oidcTrust(ctx context.Context, s *lasuitev1alpha1.Suit
 		}
 		parts = append(parts, secret.Data[infra.KeyCACert])
 	}
-	for _, p := range parts {
+	for i, p := range parts {
 		certs, err := infra.CertificatesOnly(p)
+		if i == 0 {
+			// The bundle that OpenShift injects holds the system roots: one that Go no longer parses (an old root with a negative
+			// serial number) must not stop the apps from reaching Keycloak, so the certificates that parse are kept.
+			certs, err = parsableCertificates(p)
+		}
 		if err != nil {
 			return nil, fmt.Sprintf("a CA that the apps of the Suite would trust is refused: %v", err), nil
 		}
 		bundle.Write(certs)
 	}
 	return bundle.Bytes(), "", nil
+}
+
+// parsableCertificates returns the certificates of a bundle that Go parses, and refuses a bundle that holds anything but certificates
+// or none that parses.
+func parsableCertificates(bundle []byte) ([]byte, error) {
+	var out []byte
+	rest := bundle
+	for {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		if block.Type != "CERTIFICATE" {
+			return nil, fmt.Errorf("the bundle holds a %s, not only certificates", block.Type)
+		}
+		if _, err := x509.ParseCertificate(block.Bytes); err == nil {
+			out = append(out, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: block.Bytes})...)
+		}
+	}
+	if len(bytes.TrimSpace(rest)) > 0 {
+		return nil, errors.New("the bundle holds data that is not PEM")
+	}
+	if len(out) == 0 {
+		return nil, errors.New("the bundle holds no certificate that parses")
+	}
+	return out, nil
 }

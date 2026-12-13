@@ -693,7 +693,7 @@ _Appears in:_
 | `instances` _integer_ |  | 1 | Minimum: 1 <br />Optional: \{\} <br /> |
 | `database` _[KeycloakDatabase](#keycloakdatabase)_ | Database of the managed Keycloak. Defaults to a CNPG cluster that the operator<br />creates in the platform namespace. |  | Optional: \{\} <br /> |
 | `external` _[ExternalKeycloak](#externalkeycloak)_ |  |  | Optional: \{\} <br /> |
-| `trustedProxies` _string array_ | Addresses that the managed Keycloak trusts to send the X-Forwarded-For header, as CIDRs: the routers of the<br />cluster. Without it, the operator reads the cluster network and the addresses of the nodes of an OpenShift cluster.<br />The public address of the Keycloak and its URLs do not depend on it: it only decides which client address is<br />recorded in the brute-force detection and the logs. Never 0.0.0.0/0. |  | MaxItems: 32 <br />items:Pattern: `^[0-9a-fA-F:.]+/[0-9]\{1,3\}$` <br />items:XValidation: \{self != '0.0.0.0/0' && self != '::/0' trusting every address is not allowed    \<nil>\} <br />Optional: \{\} <br /> |
+| `trustedProxies` _string array_ | Addresses that the managed Keycloak trusts to send the X-Forwarded-For header, as CIDRs: the routers of the<br />cluster. Without it, the operator reads the cluster network and the addresses of the nodes of an OpenShift cluster.<br />The public address of the Keycloak and its URLs do not depend on it: it only decides which client address is<br />recorded in the brute-force detection and the logs. A range of fewer than 8 bits is refused. |  | MaxItems: 32 <br />items:MaxLength: 64 <br />items:Pattern: `^(([0-9]\{1,3\}\.)\{3\}[0-9]\{1,3\}/([89]\|[12][0-9]\|3[0-2])\|[0-9a-fA-F:]+:[0-9a-fA-F:]*/([89]\|[1-9][0-9]\|1[01][0-9]\|12[0-8]))$` <br />Optional: \{\} <br /> |
 
 
 #### LoadBalancerSettings
@@ -1367,6 +1367,7 @@ _Appears in:_
 | `upgrade` _[SuiteUpgradeStatus](#suiteupgradestatus)_ | Upgrade is the upgrade under way once the gate let it start: the release the apps move<br />to, and the backup taken before. It is cleared when the upgrade is done, or when<br />spec.version changes. The operator decides from it, not from the apps, whether the gate<br />was passed: an app edited to a release does not pass it. |  | Optional: \{\} <br /> |
 | `realm` _string_ | Realm in use. |  | Optional: \{\} <br /> |
 | `backup` _[BackupRecord](#backuprecord)_ | Backup is where the operator made the object store of the backups of the PostgreSQL of the Suite write. It is the record of<br />the operator, in the status that a team cannot write: what it says about a prefix and about a key that was checked decides<br />what the operator does on the next pass. |  | Optional: \{\} <br /> |
+| `identityTransport` _string_ | IdentityTransport is the transport to the Keycloak of the platform that the oidc Secrets of the apps of this Suite hold: http, or<br />https once they carry its URL and its CA. The platform closes the HTTP port of its Keycloak only when every Suite that uses it<br />says https. |  | Enum: [http https] <br />Optional: \{\} <br /> |
 | `apps` _[SuiteAppStatus](#suiteappstatus) array_ |  |  | Optional: \{\} <br /> |
 
 

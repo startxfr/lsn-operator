@@ -36,6 +36,10 @@ var _ = Describe("The CA that the apps trust to reach Keycloak over HTTPS", func
 		Expect(k8sClient.Create(ctx, suite)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, suite) })
 		sp := newSuitePlatform("trust-sp")
+		// The platform namespace is the cluster admin's: the CA of the service certificates is read there, not in the Suite namespace.
+		sp.Spec.Namespace = "trust-platform-ns"
+		platformNS := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: sp.Spec.Namespace}}
+		Expect(k8sClient.Create(ctx, platformNS)).To(Succeed())
 		r := suiteReconciler(allProviders)
 
 		By("nothing before HTTPS is recorded, and nothing for a Keycloak that is not the operator's")
@@ -65,8 +69,17 @@ var _ = Describe("The CA that the apps trust to reach Keycloak over HTTPS", func
 		_, wait, _ = r.oidcTrust(ctx, suite, sp)
 		Expect(wait).To(ContainSubstring("waiting for OpenShift to write the CA of its service certificates"))
 
+		By("not reading the CA of the service certificates in the namespace of the Suite, which a person who edits ConfigMaps can change")
+		forged := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "openshift-service-ca.crt"},
+			Data: map[string]string{"service-ca.crt": selfSignedPEM()}}
+		Expect(k8sClient.Create(ctx, forged)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, forged) })
+		_, wait, _ = r.oidcTrust(ctx, suite, sp)
+		Expect(wait).To(ContainSubstring("waiting for OpenShift to write the CA of its service certificates"))
+		Expect(wait).To(ContainSubstring("trust-platform-ns"))
+
 		By("joining the roots and the service CA, certificates only")
-		service := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "openshift-service-ca.crt"},
+		service := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: sp.Spec.Namespace, Name: "openshift-service-ca.crt"},
 			Data: map[string]string{"service-ca.crt": certPEM + "-----BEGIN PRIVATE KEY-----\nSECRET\n-----END PRIVATE KEY-----\n"}}
 		Expect(k8sClient.Create(ctx, service)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, service) })

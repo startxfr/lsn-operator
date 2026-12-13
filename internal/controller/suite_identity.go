@@ -39,6 +39,10 @@ import (
 // the Suite changes).
 const identityRecheck = 3 * time.Minute
 
+// trustWait is when a Suite looks again while OpenShift has not yet filled the ConfigMaps of the CA that its apps need to reach
+// Keycloak over HTTPS: the platform keeps HTTP open until the Suites have them, so the wait should be short.
+const trustWait = 10 * time.Second
+
 // adminCache keeps one Admin API client per Keycloak, so that its token is reused across
 // reconciles; a client for other credentials or another CA replaces it.
 type adminCache struct {
@@ -194,7 +198,7 @@ func (r *SuiteReconciler) reconcileClients(ctx context.Context, admin keycloak.A
 	if err != nil || wait != "" {
 		if wait != "" {
 			setSuiteIdentity(s, metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady, wait)
-			return identityRecheck, nil
+			return trustWait, nil // nothing wakes the Suite when OpenShift fills the ConfigMap: look again soon, HTTP waits for this
 		}
 		return 0, err
 	}
@@ -205,6 +209,11 @@ func (r *SuiteReconciler) reconcileClients(ctx context.Context, admin keycloak.A
 	case why != "":
 		setSuiteIdentity(s, metav1.ConditionFalse, reason, why)
 		return identityRecheck, nil
+	}
+	// The oidc Secrets hold the transport of the platform now: the platform may close HTTP once every Suite says it.
+	s.Status.IdentityTransport = identity.TransportHTTP
+	if sp.Status.IdentityTransport == identity.TransportHTTPS && len(ca) > 0 {
+		s.Status.IdentityTransport = identity.TransportHTTPS
 	}
 	if drift != "" {
 		setSuiteIdentity(s, metav1.ConditionTrue, lasuitev1alpha1.ReasonRealmDrift,
@@ -381,7 +390,7 @@ func (r *SuiteReconciler) writeClientSecret(ctx context.Context, admin keycloak.
 	sp *lasuitev1alpha1.SuitePlatform, realm string, d desiredClient, id string, refresh bool, ca []byte) error {
 	desired := func(secret string) *corev1.Secret {
 		if d.serviceAccount {
-			return identity.IdentitySyncSecret(s, sp, realm, secret)
+			return identity.IdentitySyncSecret(s, sp, realm, secret, ca)
 		}
 		return identity.OIDCSecret(s, sp, d.app, realm, d.client.ClientID, secret, ca)
 	}

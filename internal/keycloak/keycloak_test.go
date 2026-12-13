@@ -8,6 +8,7 @@ package keycloak
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -467,5 +468,34 @@ func TestADisabledAccountIsRefused(t *testing.T) {
 				t.Errorf("the message mixes two statuses: %v", err)
 			}
 		})
+	}
+}
+
+// TestOnlyTheServiceCAIsTrusted checks the pool of a client: the system roots and the CA by default, the CA alone when the operator
+// reaches a Keycloak that it runs.
+func TestOnlyTheServiceCAIsTrusted(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer srv.Close()
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	only, err := rootPool(Config{CA: ca, OnlyCA: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	system, err := x509.SystemCertPool()
+	if err != nil {
+		t.Skip("no system pool")
+	}
+	if len(only.Subjects()) != 1 { //nolint:staticcheck // the count of the roots is the point
+		t.Errorf("the pool of OnlyCA has %d certificates, want 1", len(only.Subjects())) //nolint:staticcheck
+	}
+	both, err := rootPool(Config{CA: ca})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(both.Subjects()) != len(system.Subjects())+1 && len(system.Subjects()) > 0 { //nolint:staticcheck
+		t.Errorf("the default pool has %d certificates, want the roots and one", len(both.Subjects())) //nolint:staticcheck
+	}
+	if _, err := rootPool(Config{CA: []byte("not pem"), OnlyCA: true}); err == nil {
+		t.Error("a CA that holds no certificate was accepted")
 	}
 }

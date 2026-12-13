@@ -81,7 +81,7 @@ func externalAdminConfig(ctx context.Context, c client.Reader, sp *lasuitev1alph
 		case err != nil:
 			return cfg, "", err
 		}
-		cfg.CA = []byte(ca.Data[identity.ServiceCAKey])
+		cfg.CA, cfg.OnlyCA = []byte(ca.Data[identity.ServiceCAKey]), true
 		return cfg, "", nil
 	}
 	if kc.Managed || kc.External == nil || kc.External.CASecretRef == nil {
