@@ -170,7 +170,9 @@ The Keycloak that the operator runs starts with a temporary admin of the master 
 The operator uses it once, to make its own client, then **disables it** as soon as that client works
 ([ADR-0025](../adr/ADR-0025-transport-security-and-identity-hardening.md), D3). It never disables the admin of a Keycloak that
 you run (external Keycloak, cases 4 and 5). From `v0.11` an installation that was bootstrapped earlier gets its initial admin
-disabled at the first pass.
+disabled at the first pass. An initial admin that Keycloak already refuses (its password was changed: that is your own change)
+counts as retired, and when its Secret is gone the operator cannot check anything: it says so in an event
+`InitialAdminNotVerified`, once, and you check the master realm.
 
 - **The console.** This is strict on purpose (user decision of 2026-12-13): there is no opt-out and no grace period, and the
   initial admin does not stay available for the console: make a permanent admin with the Keycloak command

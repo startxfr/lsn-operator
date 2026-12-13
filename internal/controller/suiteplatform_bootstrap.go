@@ -193,6 +193,13 @@ func (r *SuitePlatformReconciler) retireInitialAdmin(ctx context.Context, sp *la
 	initial := &corev1.Secret{}
 	switch err := r.reader().Get(ctx, client.ObjectKey{Namespace: sp.Spec.Namespace, Name: t.adminSecret}, initial); {
 	case apierrors.IsNotFound(err):
+		// Nothing can be checked: the admin may still be enabled, with a password that someone kept. Say so, and do not look
+		// again at every pass.
+		if r.Recorder != nil {
+			r.Recorder.Eventf(sp, nil, corev1.EventTypeWarning, "InitialAdminNotVerified", "Reconcile",
+				"the Secret %s of the initial admin of Keycloak is gone, so the operator cannot check that the initial admin "+
+					"is disabled: the cluster admin checks it in the master realm", t.adminSecret)
+		}
 		return "", r.markRetired(ctx, creds, t.marker)
 	case err != nil:
 		return "", err
