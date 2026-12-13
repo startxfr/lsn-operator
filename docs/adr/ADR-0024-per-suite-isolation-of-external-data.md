@@ -60,3 +60,22 @@ The upgrade guide gives the steps.
 - Bad: a migration for the existing `Suite`s that use a platform default.
 - Follow-up: [WP-0013](../wp/WP-0013-security-audit-hardening-plan.md) (task D5). The idea of an S3
   Secret per app ([WP-0012](../wp/WP-0012-security-review-follow-ups.md)) is part of this decision.
+
+## Amendment (2026-12-13): one bucket per `Suite` for the backups of the databases
+
+The lab showed that the Barman Cloud plugin checks its bucket with `HeadBucket`, which needs
+`s3:ListBucket` on the whole bucket, and that an IAM policy cannot narrow that right to a prefix. With a prefix for
+each `Suite` in a bucket that the `Suite`s share, the key of every `Suite` can therefore list the names of the objects
+of every other `Suite`: their contents stay out of reach, since the object rights are limited to the prefix, but
+their names, sizes and dates are not.
+
+**Decision:** for the CloudNativePG backups, each `Suite` gets a bucket of its own, with a key limited to it. In the
+table above, "a bucket, or a prefix" reads "a bucket" for the backups of the databases; a prefix is no longer
+offered for them, whatever the provider. The platform must therefore let the operator create buckets (admin
+credentials, or a provider with a bucket per tenant), and a platform that cannot gets the refusal described above rather
+than a shared bucket. A `Suite` that backs up to a shared bucket today keeps running; its migration (D5) moves its
+backups to a bucket of its own.
+
+Consequences: more buckets for the provider to hold (a quota to check in the compatibility guide), and a cost for
+the `Suite`s that use a prefix today. Follow-up: [WP-0013](../wp/WP-0013-security-audit-hardening-plan.md) D5, whose
+text lsn-security keeps.
