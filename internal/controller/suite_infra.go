@@ -177,6 +177,9 @@ func (r *SuiteReconciler) reconcilePostgreSQL(ctx context.Context, s *lasuitev1a
 		s.Status.Backup = nil
 		return r.externalPostgreSQL(ctx, s, sp, c, st)
 	}
+	// A Suite that has never been reconciled (no record and no condition at the start of the pass: the record is written below) has
+	// nothing of its own in the namespace yet.
+	fresh := s.Status.Backup == nil && meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady) == nil
 	dbs := infra.Databases(s.Spec.Apps, nil)
 	host := infra.ClusterHost(s.Namespace, s.Name)
 
@@ -224,7 +227,7 @@ func (r *SuiteReconciler) reconcilePostgreSQL(ctx context.Context, s *lasuitev1a
 	}
 	// A cluster of that name that a team made is not taken over: it could carry what the team put in it, and its identity would be the
 	// one that the record trusts. The operator makes the cluster, or leaves it alone.
-	if foreign, err := foreignCluster(ctx, r.reader(), s, cluster); err != nil {
+	if foreign, err := foreignCluster(ctx, r.reader(), s, cluster, fresh); err != nil {
 		return err
 	} else if foreign {
 		st.checkFailed = append(st.checkFailed, "postgresql: a CloudNativePG cluster of the name "+cluster.GetName()+" is in the namespace and "+

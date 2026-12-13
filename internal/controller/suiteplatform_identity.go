@@ -70,12 +70,14 @@ func (r *SuitePlatformReconciler) reconcileIdentity(ctx context.Context, sp *las
 		return r.reconcileRefDatabase(ctx, sp)
 	}
 
+	// A platform that has never been reconciled (no record and no condition at the start of the pass) has nothing of its own yet.
+	fresh := sp.Status.KeycloakBackup == nil && meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady) == nil
 	msg, retry, recheck, err := r.reconcileDatabaseBackup(ctx, sp)
 	if msg != "" || err != nil || retry > 0 {
 		return msg, retry, err
 	}
 	cluster := identity.DatabaseCluster(sp, infra.Image(infra.EnvPostgreSQLImage, infra.PostgreSQLImage))
-	if foreign, err := foreignCluster(ctx, r.reader(), sp, cluster); err != nil {
+	if foreign, err := foreignCluster(ctx, r.reader(), sp, cluster, fresh); err != nil {
 		return "", 0, err
 	} else if foreign {
 		setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonDatabaseUnavailable, "a CloudNativePG cluster of the name "+

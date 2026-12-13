@@ -805,6 +805,38 @@ var _ = Describe("Suite infrastructure", func() {
 		Expect(s.Status.Backup.ClusterUID).To(Equal(string(live.GetUID())))
 	})
 
+	It("takes over no cluster of its name on its first pass, even one that says that the Suite controls it (a team reads the identity of its Suite)", func() {
+		creds := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "inf-fg-creds"},
+			StringData: map[string]string{"AWS_ACCESS_KEY_ID": "AKIA", "AWS_SECRET_ACCESS_KEY": "backup-secret"}}
+		Expect(k8sClient.Create(ctx, creds)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, creds) })
+		key := setup("inf-fg", func(s *lasuitev1alpha1.Suite) {
+			s.Spec.Components = []lasuitev1alpha1.Component{{Kind: lasuitev1alpha1.ComponentPostgreSQL, Managed: true, Provider: "cnpg",
+				Backup: &lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://fg-bucket",
+					CredentialsSecretRef: corev1.LocalObjectReference{Name: "inf-fg-creds"}}}}
+		})
+		suite := &lasuitev1alpha1.Suite{}
+		Expect(k8sClient.Get(ctx, key, suite)).To(Succeed())
+		forged := &unstructured.Unstructured{}
+		forged.SetGroupVersionKind(infra.CNPGCluster)
+		forged.SetNamespace(testNamespace)
+		forged.SetName("inf-fg-postgresql")
+		yes := true
+		forged.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "Suite", Name: suite.Name,
+			UID: suite.UID, Controller: &yes}})
+		forged.Object["spec"] = map[string]any{"instances": int64(1)}
+		Expect(k8sClient.Create(ctx, forged)).To(Succeed())
+		r := suiteReconciler(platform.StaticProviders{"cnpg": true, "opensearch-operator": true, infra.ProviderBarmanCloud: true})
+		r.S3Inspect = func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
+			return infra.S3Bucket{Exists: true}, nil
+		}
+		s := run(r, key)
+		Expect(meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady).Message).To(
+			ContainSubstring("the operator does not take over a cluster that it did not make"))
+		Expect(s.Status.Backup).NotTo(BeNil())
+		Expect(s.Status.Backup.ClusterUID).To(BeEmpty(), "the identity of a cluster that the operator did not make is not recorded")
+	})
+
 	It("reads the defaults that the platform writes as the admin wrote them: no rule on the names of a team, no wait (a Suite does not name them)", func() {
 		key := setup("inf-pd", func(s *lasuitev1alpha1.Suite) { s.Spec.Components = nil })
 		ns := "lasuite-inf-pd"

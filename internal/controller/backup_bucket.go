@@ -347,9 +347,12 @@ func recordedUID(record *lasuitev1alpha1.BackupRecord) string {
 	return record.ClusterUID
 }
 
-// foreignCluster tells whether a cluster of the name of want is there and the owner does not control it: a team can write clusters, and a
-// cluster that it made first would be taken over by the apply, with what the team put in it.
-func foreignCluster(ctx context.Context, rd client.Reader, owner client.Object, want *unstructured.Unstructured) (bool, error) {
+// foreignCluster tells whether a cluster of the name of want is there that the operator must not take over: one that the owner does not
+// control, and, when fresh (the owner has never been reconciled: no record and no condition yet, so that nothing of it was ever made), any
+// cluster at all. A team can write clusters, and a team that creates a Suite can read its identity and give a cluster of its own a
+// controller reference to it before the first pass: for an owner that is new the operator only creates, it never adopts. An owner that
+// upgrades keeps its status, and its cluster is the one that the operator made under v0.10: the reference is trusted once, there.
+func foreignCluster(ctx context.Context, rd client.Reader, owner client.Object, want *unstructured.Unstructured, fresh bool) (bool, error) {
 	have := &unstructured.Unstructured{}
 	have.SetGroupVersionKind(want.GroupVersionKind())
 	switch err := rd.Get(ctx, client.ObjectKeyFromObject(want), have); {
@@ -358,7 +361,7 @@ func foreignCluster(ctx context.Context, rd client.Reader, owner client.Object, 
 	case err != nil:
 		return false, fmt.Errorf("read the cluster of the database: %w", err)
 	}
-	return !metav1.IsControlledBy(have, owner), nil
+	return fresh || !metav1.IsControlledBy(have, owner), nil
 }
 
 // sameSettings tells whether a record is the destination and the endpoint that the settings give: the bucket and the endpoint, as the

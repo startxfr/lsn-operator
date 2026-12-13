@@ -1451,3 +1451,52 @@ func TestTheRecordOfAPrefixedDatabaseKeepsTheIdentityOfItsCluster(t *testing.T) 
 		t.Errorf("legacy %v, identity %q (err %v): the identity is dropped at each pass", got.legacy, got.record.ClusterUID, err)
 	}
 }
+
+// A platform that is new takes over no cluster of its name, even one that says that the platform controls it: a team that reads the
+// identity of the platform can forge the reference. A platform that upgrades keeps its status and trusts the reference once
+// (lsn-main, lsn-security).
+func TestANewPlatformTakesOverNoClusterOfItsName(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := lasuitev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	newPlatform := func() *lasuitev1alpha1.SuitePlatform {
+		return &lasuitev1alpha1.SuitePlatform{ObjectMeta: metav1.ObjectMeta{Name: "dev", UID: "dev-uid"},
+			Spec: lasuitev1alpha1.SuitePlatformSpec{Namespace: "lasuite-dev", Identity: lasuitev1alpha1.PlatformIdentity{
+				Keycloak: lasuitev1alpha1.KeycloakSpec{Managed: true}}}}
+	}
+	forged := &unstructured.Unstructured{}
+	forged.SetGroupVersionKind(infra.CNPGCluster)
+	forged.SetNamespace("lasuite-dev")
+	forged.SetName(identity.DatabaseClusterName("dev"))
+	forged.SetUID("forged-uid")
+	yes := true
+	forged.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "SuitePlatform", Name: "dev",
+		UID: "dev-uid", Controller: &yes}})
+	reconciler := func() *SuitePlatformReconciler {
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(forged.DeepCopy()).Build()
+		return &SuitePlatformReconciler{Client: c, Scheme: scheme, Providers: platform.StaticProviders{infra.ProviderCNPG: true}}
+	}
+	sp := newPlatform()
+	if _, _, err := reconciler().reconcileIdentity(context.Background(), sp); err != nil {
+		t.Fatal(err)
+	}
+	ready := meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady)
+	if ready == nil || ready.Reason != lasuitev1alpha1.ReasonDatabaseUnavailable || !strings.Contains(ready.Message, "does not take over a cluster") {
+		t.Errorf("a new platform and a cluster that says that it controls it: %+v", ready)
+	}
+	// An upgrade: the platform has been reconciled before (IdentityReady is there), and the cluster that has its reference is its own.
+	upgraded := newPlatform()
+	meta.SetStatusCondition(&upgraded.Status.Conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionIdentityReady,
+		Status: metav1.ConditionFalse, Reason: lasuitev1alpha1.ReasonComponentNotReady, Message: "the Keycloak database is not ready"})
+	if _, _, err := reconciler().reconcileIdentity(context.Background(), upgraded); err != nil {
+		t.Fatal(err)
+	}
+	if ready := meta.FindStatusCondition(upgraded.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady); ready != nil &&
+		strings.Contains(ready.Message, "does not take over a cluster") {
+		t.Errorf("a platform that was reconciled before refuses its own cluster: %+v", ready)
+	}
+}
