@@ -312,6 +312,19 @@ spec:
 `Retain` (default) keeps the CloudNativePG cluster, the volumes and the password Secrets;
 `Delete` removes them with the `Suite`.
 
+**What a deleted `Suite` leaves behind**, even with `Delete`:
+
+- the Secrets you made yourself (the S3 credentials of the components, the backup credentials): the operator only
+  refers to them, it never created them;
+- the S3 buckets, which the operator never touches;
+- **`docs-jwt-keys`**, the Secret that holds the signing key pair of Docs. It is not made by the operator: a Job of the
+  Docs chart (the `jwt-keys` Job, in the `pre` phase) generates the pair and creates the Secret itself, so the Secret is in
+  no inventory of the operator and has no owner, and it stays when the `Docs` goes. It is not data: delete it by hand with
+  `kubectl -n <namespace> delete secret docs-jwt-keys` once the `Suite` is gone. If you deploy Docs again in that
+  namespace, the Job leaves an existing Secret alone and the same keys serve; delete it first to start with new ones (the
+  tokens signed with the old pair no longer verify). The charts of Drive, Messages and the file scanner create no Secret
+  at run time (checked on `2027.1.0-alpha.12`).
+
 > Warning: do not uninstall CloudNativePG with its CRDs while a `Suite` has a managed
 > PostgreSQL. Deleting the `clusters.postgresql.cnpg.io` CRD deletes every CloudNativePG
 > `Cluster` in the cluster, then their pods and volume claims, which the `Cluster` owns,

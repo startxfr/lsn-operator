@@ -36,6 +36,12 @@ fixed in `v0.10.0` are fixed or decided, with an ADR for the operator RBAC.
 
 ## Tasks
 
+- [ ] Candidate for `v0.12` (lsn-main, 2026-12-13): a `Suite` with `deletionPolicy: Delete` leaves the Secret `docs-jwt-keys`, which
+      the Job of the Docs chart makes at run time, so it has no owner and is in no inventory. The user guide says so. To make
+      `Delete` exact, the operator would label the Secret it finds after the `pre` phase and delete it with the `Docs` under
+      `Delete` (and keep it under `Retain`): a rule where the operator deletes a Secret it did not create, so it needs a
+      decision. Only Docs does this today (the charts of Drive, Messages and the file scanner create no Secret at run time).
+
 - [x] First, O6 (decided by lsn-main, 2026-12-12; [ADR-0026](../adr/ADR-0026-suite-releases-published-from-main-only.md)): suite releases are published from `main` only, with the
       signing identity `refs/heads/main`; `devel` may publish only to a separate development repository
       that the operator does not trust by default. It comes before the digest pin and the signature
