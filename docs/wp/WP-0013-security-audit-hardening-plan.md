@@ -162,6 +162,19 @@ Supply chain (with WP-0012):
     signature check enforced by default (ADR-0027); the e2e on kind refuses `2027.1.0-alpha.11` and accepts
     `2027.1.0-alpha.12` against the real registry (CI of `0eddd10`). Left before the tag: the order with the chart
     `cluster-lasuite` (alpha.12 as the default `Suite` before the `v0.11` catalog).
+  - The GitHub and Quay settings of ADR-0026/0027 were applied by the user on 2026-12-13 and read back by
+    lsn-security:
+    - The environment `suite-releases` allows the branch `main` only. The environment `release` allows
+      tags `v*` only, with the user as required reviewer and no admin bypass. Each environment holds its
+      own `QUAY_PASSWORD` and `QUAY_USERNAME`, and the repository keeps no Quay secret.
+    - The rulesets are active. `v*` tags: an admin may create one, and nobody may move or delete it.
+      `main` and `devel`: no deletion, no force push, signed commits, with no bypass.
+    - Quay (confirmed by the user in the web UI): the robot `suite_releases` writes `releases/suite`
+      only. The robot `operator_release` writes the operator, bundle and catalog repositories only. The
+      old robot `startx_lsn+github` writes none of these four.
+    - Proven so far: the login of `suite_releases` (dispatch of `suite-releases` on `main`, run
+      49093488063). Still to prove: the write of `suite_releases` at the first new suite release, and
+      the robot `operator_release` with the required review at `v0.11.0`.
 
 ### `v0.12`
 
