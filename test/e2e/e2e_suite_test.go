@@ -136,27 +136,24 @@ func refusalsInObjects() []string {
 			}
 		}
 	}
-	out, err = utils.Run(exec.Command("kubectl", "get", "events", "--all-namespaces", "-o", "json"))
+	out, err = utils.Run(exec.Command("kubectl", "get", "events.events.k8s.io", "--all-namespaces", "-o", "json"))
 	if err != nil {
 		return append(problems, "the events cannot be read: "+err.Error())
 	}
+	// The operator emits events.k8s.io/v1 events: the controller is reportingController and the text is note. (A core/v1
+	// event has reportingComponent and message, which the operator does not use.)
 	var events struct {
 		Items []struct {
-			Message             string `json:"message"`
 			Note                string `json:"note"`
 			ReportingController string `json:"reportingController"`
-			Source              struct{ Component string }
 		}
 	}
 	if err := json.Unmarshal([]byte(out), &events); err != nil {
 		return append(problems, "the events cannot be decoded: "+err.Error())
 	}
 	for _, e := range events.Items {
-		fromOperator := strings.Contains(e.ReportingController, "lsn-operator") ||
-			strings.Contains(e.Source.Component, "lsn-operator")
-		if fromOperator &&
-			(strings.Contains(e.Message, forbidden) || strings.Contains(e.Note, forbidden)) {
-			problems = append(problems, "event: "+e.Message+e.Note)
+		if strings.Contains(e.ReportingController, "lsn-operator") && strings.Contains(e.Note, forbidden) {
+			problems = append(problems, "event: "+e.Note)
 		}
 	}
 	return problems
