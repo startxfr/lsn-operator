@@ -73,26 +73,28 @@ func TestTheChecksOfTheExternalServicesDialThroughTheGuard(t *testing.T) {
 	}
 }
 
-// A redirect to an address that the operator does not call is not followed, and the proxy of the environment is the only address that
-// the dial lets through unchecked.
-func TestAnOpenSearchCannotSendTheCheckToAForbiddenAddress(t *testing.T) {
-	withTheGuardOn(t)
-	var seen atomic.Int32
-	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		seen.Add(1)
-		http.Redirect(w, r, "http://169.254.169.254/latest/meta-data/", http.StatusFound)
+// A redirect is never followed, whatever it points at (lsn-security B8): a server of a team that answered 302 to a URL with a path of
+// its own, over plain HTTP, would otherwise get the Basic header there and undo the rule on the endpoint. The proxy of the environment is
+// the only address that the dial lets through unchecked.
+func TestAnOpenSearchRedirectIsNeverFollowed(t *testing.T) {
+	var elsewhere atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		elsewhere.Add(1)
+		t.Errorf("a request reached the place of the redirect: %s %s, authorization %q", r.Method, r.URL, r.Header.Get("Authorization"))
 	}))
-	defer proxy.Close()
-	previous := proxyFromEnvironment
-	proxyFromEnvironment = func(*http.Request) (*url.URL, error) { return url.Parse(proxy.URL) }
-	defer func() { proxyFromEnvironment = previous }()
-	// 198.51.100.7 is in the range of documentation: it is not forbidden, and the proxy answers for it.
-	err := OpenSearchPing(context.Background(), "http://198.51.100.7:9200", "u", "p")
-	if err == nil || !strings.Contains(err.Error(), errForbiddenAddress.Error()) {
-		t.Fatalf("the redirect must be refused by the guard, got %v", err)
+	defer other.Close()
+	var asked atomic.Int32
+	team := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		http.Redirect(w, r, other.URL+"/admin/do?action=delete&id=7", http.StatusFound)
+	}))
+	defer team.Close()
+	err := OpenSearchPing(context.Background(), team.URL, "u", "p")
+	if err == nil || !strings.Contains(err.Error(), "redirect is not followed") {
+		t.Errorf("a redirect must be a failure of the check, got %v", err)
 	}
-	if seen.Load() != 1 {
-		t.Errorf("the proxy received %d requests, want 1: the redirect is not followed", seen.Load())
+	if asked.Load() != 1 || elsewhere.Load() != 0 {
+		t.Errorf("the server of the team received %d requests and the place of the redirect %d, want 1 and 0", asked.Load(), elsewhere.Load())
 	}
 }
 

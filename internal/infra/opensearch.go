@@ -322,9 +322,6 @@ func checkOpenSearchEndpoint(u *url.URL) error {
 	return nil
 }
 
-// maxRedirects is what a check of an OpenSearch follows, as the client of the standard library does.
-const maxRedirects = 10
-
 // OpenSearchPingFunc reads the root of an OpenSearch with a user, and returns why it
 // failed. The error never contains the password.
 type OpenSearchPingFunc func(ctx context.Context, endpoint, username, password string) error
@@ -343,7 +340,7 @@ func OpenSearchPing(ctx context.Context, endpoint, username, password string) er
 	}
 	shown := withoutUserInfo(req.URL)
 	req.SetBasicAuth(username, password)
-	// The host is written by a team: it is checked before the request and again at each redirect, and the address is checked when it
+	// The host is written by a team: it is checked before the request, and the address is checked when it
 	// is dialled (ADR-0024), the proxy of the environment of the operator being the only one dialled as it is.
 	name, err := resolveName(ctx, req.URL.Hostname())
 	if err != nil {
@@ -355,21 +352,17 @@ func OpenSearchPing(ctx context.Context, endpoint, username, password string) er
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = proxyFromEnvironment
 	transport.MaxResponseHeaderBytes = maxResponseHeaders
-	// This dial is redundant with CheckHost above and with the one of each redirect, except for a DNS rebinding: a name that resolves to
+	// This dial is redundant with CheckHost above, except for a DNS rebinding: a name that resolves to
 	// an address that is allowed when CheckHost asks, and to a forbidden one when this dial asks. No test can make a resolver answer
 	// twice differently, so this line is kept by review, not by a test (accepted by lsn-main, 2026-12-13).
 	proxy := proxyAddress(transport, req.URL)
 	transport.DialContext = teamDial(ctx, guardedDialContext(allowLocalDial, proxy), proxy)
 	defer transport.CloseIdleConnections()
-	httpClient := &http.Client{Transport: transport, CheckRedirect: func(next *http.Request, via []*http.Request) error {
-		if len(via) >= maxRedirects {
-			return errors.New("too many redirects")
-		}
-		name, err := resolveName(ctx, next.URL.Hostname())
-		if err != nil {
-			return err
-		}
-		return CheckHost(ctx, name, allowLocalDial)
+	// A redirect is never followed: the request is the one that the operator chose, to the address that a team named, and a server of a
+	// team that sent the check elsewhere (to a plain-HTTP URL with a path of its own, the Basic header with it) would undo the rule on
+	// the endpoint. A redirect is a failure of the check.
+	httpClient := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
 	}}
 	resp, err := httpClient.Do(req)
 	if err != nil {
@@ -383,8 +376,8 @@ func OpenSearchPing(ctx context.Context, endpoint, username, password string) er
 	switch {
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
 		return fmt.Errorf("%s refuses the user %s (HTTP %d)", shown, username, resp.StatusCode)
-	case resp.StatusCode >= http.StatusBadRequest:
-		return fmt.Errorf("%s answers HTTP %d", shown, resp.StatusCode)
+	case resp.StatusCode >= http.StatusMultipleChoices:
+		return fmt.Errorf("%s answers HTTP %d, and a redirect is not followed", shown, resp.StatusCode)
 	}
 	return nil
 }

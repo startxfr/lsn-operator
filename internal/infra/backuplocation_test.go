@@ -321,7 +321,8 @@ func TestTeamHost(t *testing.T) {
 		{"pg.other.svc", "acme", "", true},
 		{"pg.other.svc.cluster.local.", "acme", "", true},
 		{"pg-0.pg.other.pod.cluster.local", "acme", "", true},
-		{"a.acme.svc.other.svc", "acme", "a.acme.svc.other.svc", false},
+		{"a.acme.svc.other.svc", "acme", "", true},
+		{"a.other.svc.acme.svc", "acme", "a.other.svc.acme.svc", false},
 		{"postgres", "acme", "", true},
 		{"pg.other", "acme", "pg.other.", false},
 	} {

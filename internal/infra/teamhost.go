@@ -50,8 +50,9 @@ func TeamHost(host, namespace string) (string, error) {
 	if len(labels) < 2 {
 		return "", errTeamHost
 	}
-	for i, label := range labels {
-		if (label == "svc" || label == "pod") && i >= 1 {
+	// The last label svc or pod is the one that the resolver of the cluster reads: the namespace is the label before it.
+	for i := len(labels) - 1; i >= 1; i-- {
+		if labels[i] == "svc" || labels[i] == "pod" {
 			if labels[i-1] != namespace {
 				return "", errTeamHost
 			}
