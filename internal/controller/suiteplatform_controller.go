@@ -104,11 +104,15 @@ func (r *SuitePlatformReconciler) reconcile(ctx context.Context, req ctrl.Reques
 		return r.reconcileDelete(ctx, sp)
 	}
 	statusBefore := sp.Status.DeepCopy()
+	markNewOwner(&sp.Status.DatabaseCluster, sp.Status.Conditions)
 
 	if !controllerutil.ContainsFinalizer(sp, lasuitev1alpha1.Finalizer) {
+		// The patch returns the object as the server has it: the record of a new owner is kept across it.
+		record := sp.Status.DatabaseCluster
 		if err := patchFinalizer(ctx, r.Client, sp, true); err != nil {
 			return ctrl.Result{}, err
 		}
+		sp.Status.DatabaseCluster = record
 	}
 
 	detected, err := platform.Resolve(ctx, r.Detector, sp.Spec.Platform)

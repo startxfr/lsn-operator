@@ -787,8 +787,8 @@ var _ = Describe("Suite infrastructure", func() {
 			return infra.S3Bucket{Exists: true}, nil
 		}
 		s := run(r, key)
-		Expect(s.Status.Backup).NotTo(BeNil())
-		Expect(s.Status.Backup.ClusterUID).To(BeEmpty(), "the identity of a cluster that the operator did not make is not recorded")
+		Expect(s.Status.DatabaseCluster).NotTo(BeNil(), "a Suite that is new is known to hold no cluster of the operator's")
+		Expect(s.Status.DatabaseCluster.UID).To(BeEmpty(), "the identity of a cluster that the operator did not make is not recorded")
 		Expect(meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady).Message).To(
 			ContainSubstring("the operator does not take over a cluster that it did not make"))
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(teams), teams)).To(Succeed())
@@ -830,11 +830,17 @@ var _ = Describe("Suite infrastructure", func() {
 		r.S3Inspect = func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
 			return infra.S3Bucket{Exists: true}, nil
 		}
-		s := run(r, key)
-		Expect(meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady).Message).To(
-			ContainSubstring("the operator does not take over a cluster that it did not make"))
-		Expect(s.Status.Backup).NotTo(BeNil())
-		Expect(s.Status.Backup.ClusterUID).To(BeEmpty(), "the identity of a cluster that the operator did not make is not recorded")
+		// The refusal writes a condition: from the second pass the Suite has one, and must not be taken for an upgrade.
+		for pass := 1; pass <= 3; pass++ {
+			s := run(r, key)
+			Expect(meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady).Message).To(
+				ContainSubstring("the operator does not take over a cluster that it did not make"), "pass %d", pass)
+			Expect(s.Status.DatabaseCluster).NotTo(BeNil())
+			Expect(s.Status.DatabaseCluster.UID).To(BeEmpty(), "pass %d: the identity of a cluster that the operator did not make is not recorded", pass)
+			if s.Status.Backup != nil {
+				Expect(s.Status.Backup.ClusterUID).To(BeEmpty())
+			}
+		}
 	})
 
 	It("reads the defaults that the platform writes as the admin wrote them: no rule on the names of a team, no wait (a Suite does not name them)", func() {

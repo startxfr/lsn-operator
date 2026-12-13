@@ -177,9 +177,6 @@ func (r *SuiteReconciler) reconcilePostgreSQL(ctx context.Context, s *lasuitev1a
 		s.Status.Backup = nil
 		return r.externalPostgreSQL(ctx, s, sp, c, st)
 	}
-	// A Suite that has never been reconciled (no record and no condition at the start of the pass: the record is written below) has
-	// nothing of its own in the namespace yet.
-	fresh := s.Status.Backup == nil && meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady) == nil
 	dbs := infra.Databases(s.Spec.Apps, nil)
 	host := infra.ClusterHost(s.Namespace, s.Name)
 
@@ -216,23 +213,26 @@ func (r *SuiteReconciler) reconcilePostgreSQL(ctx context.Context, s *lasuitev1a
 		}
 	}
 
-	if ok, err := r.reconcileBackupStore(ctx, s, sp, c, st); err != nil || !ok {
-		return err
-	}
 	cluster, err := infra.PostgreSQLCluster(s.Namespace, s.Name,
 		infra.Image(infra.EnvPostgreSQLImage, infra.PostgreSQLImage), c, dbs,
 		infra.MergePlacement(sp.Spec.Placement, s.Spec.Placement))
 	if err != nil {
 		return err
 	}
-	// A cluster of that name that a team made is not taken over: it could carry what the team put in it, and its identity would be the
-	// one that the record trusts. The operator makes the cluster, or leaves it alone.
-	if foreign, err := foreignCluster(ctx, r.reader(), s, cluster, fresh); err != nil {
+	// A cluster of that name that a team made is not taken over: it could carry what the team put in it, and a reference to the Suite
+	// proves nothing, since a team can read the identity of its Suite. The operator makes the cluster, records its identity, or leaves it
+	// alone (an upgrade from v0.10 trusts the reference once). This comes before the backups, which keep the identity in their record.
+	state, err := databaseClusterStep(ctx, r.reader(), r.Client, s, cluster, &s.Status.DatabaseCluster)
+	if err != nil {
 		return err
-	} else if foreign {
+	}
+	if state == clusterForeign {
 		st.checkFailed = append(st.checkFailed, "postgresql: a CloudNativePG cluster of the name "+cluster.GetName()+" is in the namespace and "+
 			"this Suite did not make it: the operator does not take over a cluster that it did not make; remove it, or rename the Suite")
 		return nil
+	}
+	if ok, err := r.reconcileBackupStore(ctx, s, sp, c, st); err != nil || !ok {
+		return err
 	}
 	if err := r.applyOwned(ctx, s, cluster); err != nil {
 		return fmt.Errorf("apply the PostgreSQL cluster: %w", err)
@@ -248,10 +248,13 @@ func (r *SuiteReconciler) reconcilePostgreSQL(ctx context.Context, s *lasuitev1a
 	if err := r.Get(ctx, client.ObjectKeyFromObject(cluster), observed); err != nil {
 		return err
 	}
-	// The cluster that the operator made and just applied is the one whose identity the record keeps, from the pass that records it.
-	if s.Status.Backup != nil && s.Status.Backup.ClusterUID == "" && metav1.IsControlledBy(observed, s) {
-		s.Status.Backup.ClusterUID = string(observed.GetUID())
+	// The cluster that the operator has just made: its identity is recorded at once, and the backups keep it.
+	if state == clusterNew {
+		if err := recordNewCluster(ctx, r.Client, s, &s.Status.DatabaseCluster, observed); err != nil {
+			return err
+		}
 	}
+	stampClusterUID(s.Status.Backup, s.Status.DatabaseCluster)
 	if ok, msg := infra.ClusterReady(observed, infra.Roles(dbs)); !ok {
 		st.notReady = append(st.notReady, "postgresql: "+msg)
 		return nil
@@ -804,9 +807,8 @@ func (r *SuiteReconciler) reconcileBackupStore(ctx context.Context, s *lasuitev1
 	if missingKey == "" {
 		version = creds.ResourceVersion
 	}
-	if err := stampClusterUID(ctx, r.reader(), s, s.Namespace, cluster, s.Status.Backup); err != nil {
-		return false, err
-	}
+	// The record keeps the identity of the cluster, from the first pass that has one, whatever this pass decides about the backups.
+	stampClusterUID(s.Status.Backup, s.Status.DatabaseCluster)
 	// A bucket of its own (D5); the old path has the namespace too, for a Suite that already backs up under a prefix. This comes
 	// before the check of the credentials, so that the condition is right whatever else is missing.
 	place, err := placeBackup(ctx, r.reader(), placeInput{Owner: s, StoreNamespace: s.Namespace, StoreName: infra.BackupStoreName(cluster),

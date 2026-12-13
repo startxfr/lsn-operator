@@ -578,6 +578,16 @@ const (
 	DeletionPolicyDelete DeletionPolicy = "Delete"
 )
 
+// DatabaseClusterRecord is what the operator knows of the CloudNativePG cluster that it made for an owner. It exists from the first pass
+// over an owner that is new: the owner is then known to hold no cluster of the operator's before it has made one.
+type DatabaseClusterRecord struct {
+	// UID is the identity of the cluster that the operator made, empty until it has made one: a cluster of the same name with another
+	// identity, whatever it says of its owner, is not the one that the operator made, and is not taken over.
+	// +kubebuilder:validation:MaxLength=64
+	// +optional
+	UID string `json:"uid,omitempty"`
+}
+
 // BackupRecord is where the operator made the object store of the backups of a database write, and what it checked first.
 type BackupRecord struct {
 	// DestinationPath is the destination of the object store as the operator applied it: for a database that backed up under a

@@ -268,6 +268,10 @@ type SuiteStatus struct {
 	// what the operator does on the next pass.
 	// +optional
 	Backup *BackupRecord `json:"backup,omitempty"`
+	// DatabaseCluster is the record of the cluster of the PostgreSQL that the operator made for the Suite, in the status that a team
+	// cannot write. It is there from the first pass over a Suite that is new.
+	// +optional
+	DatabaseCluster *DatabaseClusterRecord `json:"databaseCluster,omitempty"`
 	// +optional
 	// +listType=map
 	// +listMapKey=name

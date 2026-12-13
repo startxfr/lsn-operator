@@ -999,6 +999,7 @@ func TestARunningKeycloakDatabaseIsNotStoppedByItsKey(t *testing.T) {
 		return d, true
 	}
 
+	sp.Status.DatabaseCluster = &lasuitev1alpha1.DatabaseClusterRecord{UID: "cluster-uid"} // recorded by the pass before the backups are decided
 	msg, retry, recheck, err := r.reconcileDatabaseBackup(context.Background(), sp)
 	if err != nil || msg != "" || retry != 0 {
 		t.Fatalf("the key does not open the bucket: msg %q, retry %v, err %v: the reconcile must go on", msg, retry, err)
@@ -1355,20 +1356,20 @@ func TestTheIdentityOfTheClusterIsNeverLost(t *testing.T) {
 	if err != nil || got.record.ClusterUID != "uid-1" {
 		t.Errorf("no cluster: recorded %q (err %v), want the identity that was recorded", got.record.ClusterUID, err)
 	}
-	// Stamping.
-	forged := cluster(nil) // a cluster that a team made: no controller reference
-	c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(forged).Build()
+	// Stamping: the record takes the identity that the operator recorded for the database, and keeps the one that it has.
 	record := &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared"}
-	if err := stampClusterUID(context.Background(), c, mine, "acme-ns", "acme-postgresql", record); err != nil || record.ClusterUID != "" {
-		t.Errorf("the identity of a cluster that the owner does not control was recorded: %q (err %v)", record.ClusterUID, err)
+	stampClusterUID(record, nil)
+	stampClusterUID(record, &lasuitev1alpha1.DatabaseClusterRecord{})
+	if record.ClusterUID != "" {
+		t.Errorf("an identity that is not recorded was stamped: %q", record.ClusterUID)
 	}
-	c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(clusterWithUID(mine, "uid-5")).Build()
-	if err := stampClusterUID(context.Background(), c, mine, "acme-ns", "acme-postgresql", record); err != nil || record.ClusterUID != "uid-5" {
-		t.Errorf("the identity of the cluster of the owner was not recorded: %q (err %v)", record.ClusterUID, err)
+	stampClusterUID(record, &lasuitev1alpha1.DatabaseClusterRecord{UID: "uid-5"})
+	if record.ClusterUID != "uid-5" {
+		t.Errorf("the identity of the database was not stamped: %q", record.ClusterUID)
 	}
-	record.ClusterUID = "uid-1"
-	if err := stampClusterUID(context.Background(), c, mine, "acme-ns", "acme-postgresql", record); err != nil || record.ClusterUID != "uid-1" {
-		t.Errorf("a recorded identity was replaced: %q (err %v)", record.ClusterUID, err)
+	stampClusterUID(record, &lasuitev1alpha1.DatabaseClusterRecord{UID: "uid-6"})
+	if record.ClusterUID != "uid-5" {
+		t.Errorf("a recorded identity was replaced: %q", record.ClusterUID)
 	}
 }
 
@@ -1476,13 +1477,24 @@ func TestANewPlatformTakesOverNoClusterOfItsName(t *testing.T) {
 	yes := true
 	forged.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "SuitePlatform", Name: "dev",
 		UID: "dev-uid", Controller: &yes}})
-	reconciler := func() *SuitePlatformReconciler {
-		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(forged.DeepCopy()).Build()
+	reconciler := func(extra ...client.Object) *SuitePlatformReconciler {
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(append(extra, forged.DeepCopy())...).
+			WithStatusSubresource(&lasuitev1alpha1.SuitePlatform{}).Build()
 		return &SuitePlatformReconciler{Client: c, Scheme: scheme, Providers: platform.StaticProviders{infra.ProviderCNPG: true}}
 	}
 	sp := newPlatform()
-	if _, _, err := reconciler().reconcileIdentity(context.Background(), sp); err != nil {
-		t.Fatal(err)
+	markNewOwner(&sp.Status.DatabaseCluster, sp.Status.Conditions) // what Reconcile does at the start of a pass
+	for pass := 1; pass <= 3; pass++ {                             // the refusal writes a condition: the next pass is not new, and the cluster is still foreign
+		if _, _, err := reconciler().reconcileIdentity(context.Background(), sp); err != nil {
+			t.Fatal(err)
+		}
+		if sp.Status.DatabaseCluster == nil || sp.Status.DatabaseCluster.UID != "" {
+			t.Fatalf("pass %d: the identity of a cluster that the operator did not make was recorded: %+v", pass, sp.Status.DatabaseCluster)
+		}
+		if ready := meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady); ready == nil ||
+			!strings.Contains(ready.Message, "does not take over a cluster") {
+			t.Fatalf("pass %d: a new platform and a cluster that says that it controls it: %+v", pass, ready)
+		}
 	}
 	ready := meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady)
 	if ready == nil || ready.Reason != lasuitev1alpha1.ReasonDatabaseUnavailable || !strings.Contains(ready.Message, "does not take over a cluster") {
@@ -1492,11 +1504,53 @@ func TestANewPlatformTakesOverNoClusterOfItsName(t *testing.T) {
 	upgraded := newPlatform()
 	meta.SetStatusCondition(&upgraded.Status.Conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionIdentityReady,
 		Status: metav1.ConditionFalse, Reason: lasuitev1alpha1.ReasonComponentNotReady, Message: "the Keycloak database is not ready"})
-	if _, _, err := reconciler().reconcileIdentity(context.Background(), upgraded); err != nil {
+	if _, _, err := reconciler(upgraded.DeepCopy()).reconcileIdentity(context.Background(), upgraded); err != nil {
 		t.Fatal(err)
 	}
 	if ready := meta.FindStatusCondition(upgraded.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady); ready != nil &&
 		strings.Contains(ready.Message, "does not take over a cluster") {
 		t.Errorf("a platform that was reconciled before refuses its own cluster: %+v", ready)
+	}
+	if upgraded.Status.DatabaseCluster == nil || upgraded.Status.DatabaseCluster.UID != "forged-uid" {
+		t.Errorf("an owner that upgrades records the identity of the cluster that it trusts once: %+v", upgraded.Status.DatabaseCluster)
+	}
+}
+
+// What the operator may do with a cluster of its name: make it, keep it when it has the identity that it recorded, take it for its own
+// once when an owner upgrades, and never take over one that it did not make, whatever it says of its owner (lsn-security B10, lsn-main).
+func TestWhatTheOperatorMayDoWithAClusterOfItsName(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := lasuitev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	owner := &lasuitev1alpha1.Suite{ObjectMeta: metav1.ObjectMeta{Name: "acme", Namespace: "acme-ns", UID: "acme-uid"}}
+	for _, tc := range []struct {
+		name    string
+		cluster *unstructured.Unstructured
+		record  *lasuitev1alpha1.DatabaseClusterRecord
+		want    clusterState
+	}{
+		{"none", nil, &lasuitev1alpha1.DatabaseClusterRecord{}, clusterNew},
+		{"none, owner that upgrades", nil, nil, clusterNew},
+		{"the one that was recorded", clusterWithUID(owner, "uid-1"), &lasuitev1alpha1.DatabaseClusterRecord{UID: "uid-1"}, clusterOurs},
+		{"made again, with a reference to the owner", clusterWithUID(owner, "uid-2"), &lasuitev1alpha1.DatabaseClusterRecord{UID: "uid-1"}, clusterForeign},
+		{"an owner that was new sees a cluster that says that it controls it", clusterWithUID(owner, "uid-2"), &lasuitev1alpha1.DatabaseClusterRecord{}, clusterForeign},
+		{"an owner that was new sees a cluster of a team", clusterWithUID(nil, "uid-2"), &lasuitev1alpha1.DatabaseClusterRecord{}, clusterForeign},
+		{"an owner that upgrades, with its cluster", clusterWithUID(owner, "uid-3"), nil, clusterTrustedOnce},
+		{"an owner that upgrades, with a cluster of a team", clusterWithUID(nil, "uid-3"), nil, clusterForeign},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := fake.NewClientBuilder().WithScheme(scheme)
+			if tc.cluster != nil {
+				b = b.WithObjects(tc.cluster)
+			}
+			got, uid, err := clusterVerdict(context.Background(), b.Build(), owner, cluster(nil), tc.record)
+			if err != nil || got != tc.want {
+				t.Errorf("verdict %v (err %v), want %v", got, err, tc.want)
+			}
+			if got == clusterForeign && uid != "" {
+				t.Errorf("a foreign cluster gave the identity %q", uid)
+			}
+		})
 	}
 }

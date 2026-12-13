@@ -2533,6 +2533,18 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              databaseCluster:
+                description: |-
+                  DatabaseCluster is the record of the cluster of the PostgreSQL that the operator made for the Suite, in the status that a team
+                  cannot write. It is there from the first pass over a Suite that is new.
+                properties:
+                  uid:
+                    description: |-
+                      UID is the identity of the cluster that the operator made, empty until it has made one: a cluster of the same name with another
+                      identity, whatever it says of its owner, is not the one that the operator made, and is not taken over.
+                    maxLength: 64
+                    type: string
+                type: object
               observedGeneration:
                 format: int64
                 type: integer

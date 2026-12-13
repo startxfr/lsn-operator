@@ -322,6 +322,24 @@ _Appears in:_
 | `retentionPolicy` _string_ | How long backups are kept, such as 30d. Defaults to 30d. |  | MaxLength: 16 <br />Pattern: `^[1-9][0-9]*[dwm]$` <br />Optional: \{\} <br /> |
 
 
+#### DatabaseClusterRecord
+
+
+
+DatabaseClusterRecord is what the operator knows of the CloudNativePG cluster that it made for an owner. It exists from the first pass
+over an owner that is new: the owner is then known to hold no cluster of the operator's before it has made one.
+
+
+
+_Appears in:_
+- [SuitePlatformStatus](#suiteplatformstatus)
+- [SuiteStatus](#suitestatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `uid` _string_ | UID is the identity of the cluster that the operator made, empty until it has made one: a cluster of the same name with another<br />identity, whatever it says of its owner, is not the one that the operator made, and is not taken over. |  | MaxLength: 64 <br />Optional: \{\} <br /> |
+
+
 #### DatabaseStorage
 
 
@@ -1321,6 +1339,7 @@ _Appears in:_
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#condition-v1-meta) array_ |  |  | Optional: \{\} <br /> |
 | `detectedPlatform` _[PlatformType](#platformtype)_ | Detected platform, openshift or kubernetes. |  | Enum: [auto openshift kubernetes] <br />Optional: \{\} <br /> |
 | `keycloakBackup` _[BackupRecord](#backuprecord)_ | KeycloakBackup is where the operator made the object store of the backups of the Keycloak database write. It is the record<br />of the operator, which a team cannot write. |  | Optional: \{\} <br /> |
+| `databaseCluster` _[DatabaseClusterRecord](#databaseclusterrecord)_ | DatabaseCluster is the record of the cluster of the Keycloak database that the operator made, in the status that a team cannot<br />write. It is there from the first pass over a platform that is new. |  | Optional: \{\} <br /> |
 
 
 #### SuiteSpec
@@ -1366,6 +1385,7 @@ _Appears in:_
 | `upgrade` _[SuiteUpgradeStatus](#suiteupgradestatus)_ | Upgrade is the upgrade under way once the gate let it start: the release the apps move<br />to, and the backup taken before. It is cleared when the upgrade is done, or when<br />spec.version changes. The operator decides from it, not from the apps, whether the gate<br />was passed: an app edited to a release does not pass it. |  | Optional: \{\} <br /> |
 | `realm` _string_ | Realm in use. |  | Optional: \{\} <br /> |
 | `backup` _[BackupRecord](#backuprecord)_ | Backup is where the operator made the object store of the backups of the PostgreSQL of the Suite write. It is the record of<br />the operator, in the status that a team cannot write: what it says about a prefix and about a key that was checked decides<br />what the operator does on the next pass. |  | Optional: \{\} <br /> |
+| `databaseCluster` _[DatabaseClusterRecord](#databaseclusterrecord)_ | DatabaseCluster is the record of the cluster of the PostgreSQL that the operator made for the Suite, in the status that a team<br />cannot write. It is there from the first pass over a Suite that is new. |  | Optional: \{\} <br /> |
 | `apps` _[SuiteAppStatus](#suiteappstatus) array_ |  |  | Optional: \{\} <br /> |
 
 
