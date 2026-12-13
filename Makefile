@@ -416,8 +416,9 @@ bundle: manifests kustomize operator-sdk ## Generate bundle manifests and metada
 API_TEXT_PATHS ?= config/crd/bases config/manifests/bases $(wildcard bundle/manifests)
 
 .PHONY: check-e2e-fixtures
-check-e2e-fixtures: ## Fail when a docker.io image comes back in the tests or the workflows, or a mirror reference lacks its digest.
+check-e2e-fixtures: ## Fail when a Docker Hub image comes back in the tests, the workflows or hack/, or a mirror reference is not the one of the list (tag and digest).
 	hack/check-e2e-fixtures.sh
+	hack/check-e2e-fixtures-test.sh
 
 .PHONY: check-api-text
 check-api-text: ## Fail when a CRD or the CSV cites an ADR.
