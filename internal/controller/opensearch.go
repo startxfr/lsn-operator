@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -372,18 +373,27 @@ func (r *SuiteReconciler) deleteOpenSearchAccess(ctx context.Context, s *lasuite
 	secret.SetKind("Secret")
 	secret.SetNamespace(ns)
 	secret.SetName(infra.OpenSearchUserSecretName(s.Namespace, s.Name))
+	var left []string
 	for _, obj := range append(objs, secret) {
 		err := r.Delete(ctx, obj)
 		if apierrors.IsForbidden(err) {
 			// The operator writes in the platform namespace only while the cluster admin keeps it enrolled
-			// (ADR-0028). Without the right, it cannot have made these objects since, and a Suite must not stay
-			// stuck in deletion for them: the cluster admin removes what is left.
-			logf.FromContext(ctx).Info("the operator has no right to delete the OpenSearch objects of the Suite; "+
-				"the cluster admin removes them", "namespace", ns, "name", obj.GetName(), "kind", obj.GetKind())
+			// (ADR-0028). Without the right, a Suite must not stay stuck in deletion for these objects: the cluster
+			// admin removes what is left, and an event names it.
+			left = append(left, obj.GetKind()+" "+obj.GetName())
 			continue
 		}
 		if err != nil && !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) {
 			return err
+		}
+	}
+	if len(left) > 0 {
+		logf.FromContext(ctx).Info("the operator has no right to delete the OpenSearch objects of the Suite",
+			"namespace", ns, "objects", left)
+		if r.Recorder != nil {
+			r.Recorder.Eventf(sp, s, corev1.EventTypeWarning, "OpenSearchAccessLeft", "Delete",
+				"the Suite %s/%s is gone but the operator has no right in the namespace %s: the cluster admin removes %s",
+				s.Namespace, s.Name, ns, strings.Join(left, ", "))
 		}
 	}
 	return nil
