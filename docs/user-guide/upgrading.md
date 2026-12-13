@@ -137,8 +137,17 @@ the apps move only after a backup of it has completed. The `Suite` takes a Cloud
 | `False`, `UpgradeBackupFailed` | the backup failed, or did not end in 30 minutes: the upgrade stops, and the apps keep the release they run |
 | `True`, `UpgradeWithoutBackup` | no backup settings, or a PostgreSQL that the operator does not manage: the upgrade goes on, with a Warning event |
 
-After `UpgradeBackupFailed`, fix the cause (the message has the error of the backup), then delete the failed
-backup; the `Suite` takes another one:
+After `UpgradeBackupFailed`, fix the cause, then delete the failed backup; the `Suite` takes another one. The error that
+the `Backup` reports is short (`rpc error: ... exit status 1`): the cause, such as an S3 key that is refused
+(`InvalidAccessKeyId`) or a bucket that is missing, is in the log of the container `plugin-barman-cloud` of the
+pods of the PostgreSQL cluster, and the message of the `Suite` gives the command:
+
+```sh
+kubectl -n <namespace> logs -l cnpg.io/cluster=<suite>-postgresql -c plugin-barman-cloud --tail=50
+```
+
+While the object storage refuses the plugin, the `Cluster` also raises a Warning `RetentionPolicyFailed` about every five
+minutes: it is the same cause, not another one.
 
 ```sh
 kubectl -n <namespace> delete backups.postgresql.cnpg.io <suite>-pre-<release>

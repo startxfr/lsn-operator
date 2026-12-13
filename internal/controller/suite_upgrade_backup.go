@@ -168,10 +168,20 @@ func (r *SuiteReconciler) backupBeforeUpgrade(ctx context.Context, s *lasuitev1a
 
 // backupFailure says what to do about a backup that stopped the upgrade.
 func (r *SuiteReconciler) backupFailure(s *lasuitev1alpha1.Suite, name, what string) string {
-	return fmt.Sprintf("the backup %s before the upgrade to %s %s; the Suite keeps %s. Fix the cause, then delete it "+
+	return fmt.Sprintf("the backup %s before the upgrade to %s %s; the Suite keeps %s. The cause is usually only in the "+
+		"log of the Barman Cloud plugin: kubectl -n %s logs -l %s=%s -c %s --tail=50. Fix it, then delete the backup "+
 		"to take another one: kubectl -n %s delete backups.postgresql.cnpg.io %s",
-		name, suiteVersion(s), what, s.Status.Version, s.Namespace, name)
+		name, suiteVersion(s), what, s.Status.Version, s.Namespace, cnpgClusterLabel, infra.ClusterName(s.Name),
+		barmanSidecar, s.Namespace, name)
 }
+
+const (
+	// cnpgClusterLabel is the label that CloudNativePG puts on the pods of a cluster.
+	cnpgClusterLabel = "cnpg.io/cluster"
+	// barmanSidecar is the container of the Barman Cloud plugin in each pod of the cluster: the error of a
+	// backup that the Backup object reports ("exit status 1") has its cause in its log.
+	barmanSidecar = "plugin-barman-cloud"
+)
 
 // archivesWAL tells whether a cluster uses the Barman Cloud plugin.
 func archivesWAL(cluster *unstructured.Unstructured) bool {
