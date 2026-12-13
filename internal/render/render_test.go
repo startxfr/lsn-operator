@@ -60,6 +60,10 @@ func TestRenderPhasesAndChecks(t *testing.T) {
 			"roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: view}\n",
 		"sneaky.yaml": "apiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata: {name: helper}\n" +
 			"roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: lsn-operator-tenant}\n",
+		// A NetworkPolicy of a chart: an egress rule that allows every destination, the metadata address included, would
+		// undo the policy of the operator, since policies add up. The kind is not supported, so no chart can render one.
+		"netpol.yaml": "apiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata: {name: open-egress}\n" +
+			"spec:\n  podSelector: {}\n  policyTypes: [Egress]\n  egress:\n  - {}\n",
 		"manager.yaml": "apiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata: {name: manage}\n" +
 			"roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: lsn-operator-manager-role}\n",
 		"token.yaml": "apiVersion: v1\nkind: Secret\ntype: kubernetes.io/service-account-token\n" +
@@ -110,6 +114,7 @@ func TestRenderPhasesAndChecks(t *testing.T) {
 	wantRefused := []string{
 		"CustomResourceDefinition.apiextensions.k8s.io x.example.com from templates/crd.yaml: kind not supported",
 		"RoleBinding.rbac.authorization.k8s.io manage from templates/manager.yaml: a RoleBinding named like the tenant role lsn-operator-tenant or bound to a role of the operator (lsn-operator-*) is not allowed",
+		"NetworkPolicy.networking.k8s.io open-egress from templates/netpol.yaml: kind not supported",
 		"ConfigMap elsewhere from templates/other.yaml: namespace kube-system is not the app namespace",
 		"RoleBinding.rbac.authorization.k8s.io helper from templates/sneaky.yaml: a RoleBinding named like the tenant role lsn-operator-tenant or bound to a role of the operator (lsn-operator-*) is not allowed",
 		"RoleBinding.rbac.authorization.k8s.io lsn-operator-tenant from templates/tenant.yaml: a RoleBinding named like the tenant role lsn-operator-tenant or bound to a role of the operator (lsn-operator-*) is not allowed",
