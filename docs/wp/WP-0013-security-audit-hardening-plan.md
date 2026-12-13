@@ -168,6 +168,10 @@ Identity and secrets ([ADR-0024](../adr/ADR-0024-per-suite-isolation-of-external
       `v0.12`).
 - [ ] D5: isolation per `Suite` of the external data components, with the migration of existing
       `Suite`s and a provider table in the compatibility guide.
+  - For the CloudNativePG backups, one bucket per `Suite` and never a prefix (ADR-0024, amendment of
+    2026-12-13): Barman's `HeadBucket` needs `s3:ListBucket` on the whole bucket, which IAM cannot narrow
+    to a prefix. The provider table says whether a provider can create buckets for the operator, and the
+    migration moves the backups of a `Suite` that uses a prefix to a bucket of its own.
 
 Supply chain (with WP-0012):
 - [ ] F1: scheduled here for `v0.11`, tracked in WP-0012: O6, then the digest pin, then the signature
