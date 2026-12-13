@@ -15,6 +15,8 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
+const authz = "authorization.k8s.io"
+
 func rule(group, resource string, verbs ...string) rbacv1.PolicyRule {
 	return rbacv1.PolicyRule{APIGroups: []string{group}, Resources: []string{resource}, Verbs: verbs}
 }
@@ -27,7 +29,7 @@ func TestSplit(t *testing.T) {
 		rule("lasuite.startx.fr", "suites/status", "get", "patch", "update"),
 		rule("events.k8s.io", "events", "create", "patch"),
 		rule("config.openshift.io", "infrastructures", "get"),
-		rule("authorization.k8s.io", "localsubjectaccessreviews", "create"),
+		rule(authz, "localsubjectaccessreviews", "create"),
 	})
 	has := func(rules []rbacv1.PolicyRule, group, resource string, verbs ...string) bool {
 		for _, r := range rules {
@@ -37,28 +39,33 @@ func TestSplit(t *testing.T) {
 		}
 		return false
 	}
-	for name, ok := range map[string]bool{
-		"deployments are read in the manager role":       has(manager, "apps", "deployments", "get", "list", "watch"),
-		"deployments are written in the tenant role":     has(tenant, "apps", "deployments", "create", "update", "patch", "delete"),
-		"a namespace is read in the manager role":        has(manager, "", "namespaces", "get", "list", "watch"),
-		"a namespace is patched in the tenant role":      has(tenant, "", "namespaces", "patch"),
-		"the own API keeps every verb in the manager":    has(manager, "lasuite.startx.fr", "suites", "get", "list", "watch", "create", "update", "patch", "delete"),
-		"the own status stays in the manager":            has(manager, "lasuite.startx.fr", "suites/status", "get", "patch", "update"),
-		"events stay in the manager":                     has(manager, "events.k8s.io", "events", "create", "patch"),
-		"a read-only rule has no tenant part":            !has(tenant, "config.openshift.io", "infrastructures", "get"),
-		"a write-only rule has no manager part":          !has(manager, "authorization.k8s.io", "localsubjectaccessreviews", "create"),
-		"a write-only rule goes to the tenant role":      has(tenant, "authorization.k8s.io", "localsubjectaccessreviews", "create"),
-		"nothing of the own API goes to the tenant role": !has(tenant, "lasuite.startx.fr", "suites", "create"),
+	const own, crud = "lasuite.startx.fr", "create update patch delete"
+	all := []string{"get", "list", "watch", "create", "update", "patch", "delete"}
+	for _, c := range []struct {
+		name string
+		ok   bool
+	}{
+		{"deployments are read in the manager", has(manager, "apps", "deployments", "get", "list", "watch")},
+		{"deployments are written in the tenant", has(tenant, "apps", "deployments", "create", "update", "patch", "delete")},
+		{"a namespace is read in the manager", has(manager, "", "namespaces", "get", "list", "watch")},
+		{"a namespace is patched in the tenant role", has(tenant, "", "namespaces", "patch")},
+		{"the own API keeps every verb in the manager", has(manager, own, "suites", all...)},
+		{"the own status stays in the manager", has(manager, own, "suites/status", "get", "patch", "update")},
+		{"events stay in the manager", has(manager, "events.k8s.io", "events", "create", "patch")},
+		{"a read-only rule has no tenant part", !has(tenant, "config.openshift.io", "infrastructures", "get")},
+		{"a write-only rule has no manager part", !has(manager, authz, "localsubjectaccessreviews", "create")},
+		{"a write-only rule goes to the tenant role", has(tenant, authz, "localsubjectaccessreviews", "create")},
+		{"nothing of the own API goes to the tenant role", !has(tenant, own, "suites", "create")},
 	} {
-		if !ok {
-			t.Errorf("%s: manager %v, tenant %v", name, manager, tenant)
+		if !c.ok {
+			t.Errorf("%s: manager %v, tenant %v (%s)", c.name, manager, tenant, crud)
 		}
 	}
 }
 
-// TestGeneratedRoles reads the roles that `make manifests` wrote and checks the rule of ADR-0028: the manager role holds no
-// write verb except on the API of the operator and on events, and the tenant role holds no read verb and no right on the
-// API of the operator.
+// TestGeneratedRoles reads the roles that `make manifests` wrote and checks the rule of ADR-0028: the manager role
+// holds no write verb except on the API of the operator and on events, and the tenant role holds no read verb and no
+// right on the API of the operator.
 func TestGeneratedRoles(t *testing.T) {
 	read := func(path string) rbacv1.ClusterRole {
 		raw, err := os.ReadFile(path)
@@ -78,7 +85,8 @@ func TestGeneratedRoles(t *testing.T) {
 		}
 		for _, v := range r.Verbs {
 			if !slices.Contains(readVerbs, v) {
-				t.Errorf("the manager role can %s %v %v: only the own API and events are written everywhere", v, r.APIGroups, r.Resources)
+				t.Errorf("the manager role can %s %v %v: only its own API and events are written everywhere",
+					v, r.APIGroups, r.Resources)
 			}
 		}
 	}

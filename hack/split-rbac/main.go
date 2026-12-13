@@ -82,7 +82,8 @@ func Split(rules []rbacv1.PolicyRule) (manager, tenant []rbacv1.PolicyRule) {
 func inOwnAPI(r rbacv1.PolicyRule) bool { return slices.Equal(r.APIGroups, []string{ownGroup}) }
 
 func isEvents(r rbacv1.PolicyRule) bool {
-	return slices.Equal(r.Resources, []string{"events"}) && (slices.Contains(r.APIGroups, "") || slices.Contains(r.APIGroups, "events.k8s.io"))
+	inEventsGroup := slices.Contains(r.APIGroups, "") || slices.Contains(r.APIGroups, "events.k8s.io")
+	return slices.Equal(r.Resources, []string{"events"}) && inEventsGroup
 }
 
 func withVerbs(r rbacv1.PolicyRule, verbs []string) rbacv1.PolicyRule {
