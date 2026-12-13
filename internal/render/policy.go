@@ -115,8 +115,11 @@ func isZero(v any) bool {
 // it renders in the namespace, never a role of the cluster (lsn-security S6).
 var allowedClusterRoles = map[string]bool{}
 
-// roleBindingRefusal says why a rendered RoleBinding is refused, or "".
-func roleBindingRefusal(u *unstructured.Unstructured) string {
+// roleBindingRefusal says why a rendered RoleBinding is refused, or "": it is named like the tenant binding, it binds a
+// ClusterRole that the operator does not accept (none by default), or it has a subject that is not a ServiceAccount of the
+// namespace of the app (a User, a Group, a ServiceAccount of another namespace: system:authenticated would give the Role
+// to everyone).
+func roleBindingRefusal(u *unstructured.Unstructured, namespace string) string {
 	kind, _, _ := unstructured.NestedString(u.Object, "roleRef", "kind")
 	name, _, _ := unstructured.NestedString(u.Object, "roleRef", "name")
 	switch {
@@ -124,26 +127,46 @@ func roleBindingRefusal(u *unstructured.Unstructured) string {
 		return "a RoleBinding named like the tenant role " + access.TenantRole + " is not allowed"
 	case kind == "ClusterRole" && !allowedClusterRoles[name]:
 		return "a RoleBinding to the ClusterRole " + name + " is not allowed: a chart binds the Roles it renders"
+	case kind != "ClusterRole" && kind != kindRole:
+		return "a RoleBinding to a " + kind + " is not allowed: a chart binds the Roles it renders"
+	}
+	subjects, _, _ := unstructured.NestedSlice(u.Object, "subjects")
+	for i, sub := range subjects {
+		subject, _ := sub.(map[string]any)
+		subjectKind, _ := subject["kind"].(string)
+		subjectNamespace, _ := subject["namespace"].(string)
+		if subjectKind != kindServiceAccount || subjectNamespace != "" && subjectNamespace != namespace {
+			return fmt.Sprintf("subject %d of the RoleBinding is a %s %q of the namespace %q: only the ServiceAccounts of %s are "+
+				"allowed", i, subjectKind, subject["name"], subjectNamespace, namespace)
+		}
+	}
+	return ""
+}
+
+// jwtKeysRole is the name of the one Role that may create Secrets: the Docs chart makes its JWT keys with a Job that creates
+// one Secret and reads it back by name (docs-jwt-keys, ADR-0022). It is the Role of the Docs app of this render, named
+// after the app, and nothing else; "" for any other app.
+func jwtKeysRole(appLabel, name string) string {
+	if strings.HasPrefix(appLabel, "Docs.") {
+		return name + "-jwt-keys"
 	}
 	return ""
 }
 
 const (
-	verbGet    = "get"
-	verbCreate = "create"
+	kindServiceAccount = "ServiceAccount"
+	verbGet            = "get"
+	verbCreate         = "create"
 )
 
-// roleRule is what a rendered Role may grant: the verbs, by resource, in the core group and the groups that charts use
-// for their leader election and their events.
+// roleRules is what a rendered Role may grant, by group and resource: no more than the operator holds itself in the namespace
+// (it cannot grant what it does not have, and a Role that asks more would only fail at the apply). The reads of configmaps,
+// secrets and services, and the events of events.k8s.io.
 var roleRules = map[string][]string{
-	"/configmaps":                readVerbs,
-	"/secrets":                   readVerbs,
-	"/pods":                      readVerbs,
-	"/services":                  readVerbs,
-	"/endpoints":                 readVerbs,
-	"coordination.k8s.io/leases": append(slices.Clone(readVerbs), verbCreate, "update", "patch"),
-	"/events":                    {verbCreate, "patch"},
-	"events.k8s.io/events":       {verbCreate, "patch"},
+	"/configmaps":          readVerbs,
+	"/secrets":             readVerbs,
+	"/services":            readVerbs,
+	"events.k8s.io/events": {verbCreate, "patch"},
 }
 
 // readVerbs are the verbs that read.
@@ -152,11 +175,13 @@ var readVerbs = []string{verbGet, "list", "watch"}
 // roleRefusal says why a rendered Role is refused, or "": a rule that grants more than roleRules, in particular
 // namespaces, anything of rbac.authorization.k8s.io, a wildcard, or the verbs escalate, bind and impersonate
 // (lsn-security S5): a Role that a chart brings is bound by the chart, and must not reach beyond its own app.
-func roleRefusal(u *unstructured.Unstructured) string {
+func roleRefusal(u *unstructured.Unstructured, jwtRole string) string {
 	rules, _, _ := unstructured.NestedSlice(u.Object, "rules")
-	// The Docs chart makes its JWT keys with a Job that creates one Secret, and reads it back by name: that Role, and no
-	// other, may create Secrets (docs-jwt-keys, ADR-0022). A create cannot be limited to a name.
-	creatingSecrets := strings.HasSuffix(u.GetName(), "-jwt-keys")
+	// The Role of the JWT keys of Docs, in the shape of its chart and no other: one rule that creates Secrets and nothing
+	// else, one that reads the one Secret by its name.
+	if jwtRole != "" && u.GetName() == jwtRole && isJWTKeysRole(rules, jwtRole) {
+		return ""
+	}
 	for i, r := range rules {
 		rule, _ := r.(map[string]any)
 		groups, resources, verbs := stringList(rule["apiGroups"]), stringList(rule["resources"]), stringList(rule["verbs"])
@@ -176,9 +201,6 @@ func roleRefusal(u *unstructured.Unstructured) string {
 					return fmt.Sprintf("rule %d of the Role grants %s/%s", i, g, res)
 				}
 				allowed, ok := roleRules[g+"/"+strings.SplitN(res, "/", 2)[0]]
-				if creatingSecrets && g == "" && res == "secrets" {
-					allowed = append(slices.Clone(allowed), verbCreate)
-				}
 				if !ok || strings.Contains(res, "/") {
 					return fmt.Sprintf("rule %d of the Role grants %s/%s, which is not on the list of the operator", i, g, res)
 				}
@@ -202,4 +224,30 @@ func stringList(v any) []string {
 		}
 	}
 	return out
+}
+
+// isJWTKeysRole tells whether the rules of a Role are exactly those of the Role of the JWT keys: create on secrets, with no
+// name, and get on the one Secret named jwtRole, with no list and no watch.
+func isJWTKeysRole(rules []any, jwtRole string) bool {
+	if len(rules) != 2 {
+		return false
+	}
+	var creates, reads bool
+	for _, r := range rules {
+		rule, _ := r.(map[string]any)
+		groups, resources := stringList(rule["apiGroups"]), stringList(rule["resources"])
+		verbs, names := stringList(rule["verbs"]), stringList(rule["resourceNames"])
+		if !slices.Equal(groups, []string{""}) || !slices.Equal(resources, []string{"secrets"}) {
+			return false
+		}
+		switch {
+		case slices.Equal(verbs, []string{verbCreate}) && len(names) == 0:
+			creates = true
+		case slices.Equal(verbs, []string{verbGet}) && slices.Equal(names, []string{jwtRole}):
+			reads = true
+		default:
+			return false
+		}
+	}
+	return creates && reads
 }

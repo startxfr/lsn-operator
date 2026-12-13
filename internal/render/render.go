@@ -76,7 +76,7 @@ var supported = map[schema.GroupKind]bool{
 	{Group: batchGroup, Kind: kindCronJob}:                   true,
 	{Group: "", Kind: "ConfigMap"}:                           true,
 	{Group: "", Kind: kindSecret}:                            true,
-	{Group: "", Kind: "ServiceAccount"}:                      true,
+	{Group: "", Kind: kindServiceAccount}:                    true,
 	{Group: "policy", Kind: "PodDisruptionBudget"}:           true,
 	{Group: rbacGroup, Kind: kindRole}:                       true,
 	{Group: rbacGroup, Kind: kindRoleBinding}:                true,
@@ -219,6 +219,7 @@ func Render(ctx context.Context, in Input) (*Result, error) {
 			res.add(in, template, u)
 		}
 	}
+	res.dropBindingsToMissingRoles()
 	slices.SortStableFunc(res.Objects, compareObjects)
 	return res, nil
 }
@@ -245,13 +246,13 @@ func (res *Result) add(in Input, template string, u *unstructured.Unstructured) 
 		// value and no release can replace it or take it over (ADR-0028). A RoleBinding to a ClusterRole is refused
 		// unless the operator was told to accept that role (none by default): the roles of the operator, under OLM,
 		// carry a generated name, so a name test would not do.
-		if reason := roleBindingRefusal(u); reason != "" {
+		if reason := roleBindingRefusal(u, in.Namespace); reason != "" {
 			refuse(reason)
 			return
 		}
 	}
 	if gvk.Group == rbacGroup && gvk.Kind == kindRole {
-		if reason := roleRefusal(u); reason != "" {
+		if reason := roleRefusal(u, jwtKeysRole(in.AppLabel, in.Name)); reason != "" {
 			refuse(reason)
 			return
 		}
@@ -421,4 +422,29 @@ func slicesSortedKeys(m map[string]string) []string {
 	}
 	slices.Sort(keys)
 	return keys
+}
+
+// dropBindingsToMissingRoles refuses a RoleBinding whose Role is not one that the same render made: it would bind a Role of
+// the namespace that the user or the cluster admin made, which the chart does not own.
+func (res *Result) dropBindingsToMissingRoles() {
+	roles := map[string]bool{}
+	for _, o := range res.Objects {
+		if o.GetKind() == kindRole && o.GroupVersionKind().Group == rbacGroup {
+			roles[o.GetName()] = true
+		}
+	}
+	kept := res.Objects[:0]
+	for _, o := range res.Objects {
+		if o.GetKind() == kindRoleBinding && o.GroupVersionKind().Group == rbacGroup {
+			kind, _, _ := unstructured.NestedString(o.Object, "roleRef", "kind")
+			name, _, _ := unstructured.NestedString(o.Object, "roleRef", "name")
+			if kind == kindRole && !roles[name] {
+				res.Refused = append(res.Refused, Refusal{Template: o.Template, Kind: o.GroupVersionKind(), Name: o.GetName(),
+					Reason: "a RoleBinding to the Role " + name + ", which this chart does not render, is not allowed"})
+				continue
+			}
+		}
+		kept = append(kept, o)
+	}
+	res.Objects = kept
 }

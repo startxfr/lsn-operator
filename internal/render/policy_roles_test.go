@@ -7,6 +7,8 @@ SPDX-License-Identifier: MIT
 package render
 
 import (
+	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -32,8 +34,10 @@ func TestRoleRefusals(t *testing.T) {
 	for name, tc := range map[string]struct{ rule, want string }{
 		"configmaps read":       {"{apiGroups: [''], resources: [configmaps], verbs: [get, list, watch]}", ""},
 		"secrets read":          {"{apiGroups: [''], resources: [secrets], verbs: [get]}", ""},
-		"leader election":       {"{apiGroups: [coordination.k8s.io], resources: [leases], verbs: [get, create, update]}", ""},
-		"events":                {"{apiGroups: [''], resources: [events], verbs: [create, patch]}", ""},
+		"leader election":       {"{apiGroups: [coordination.k8s.io], resources: [leases], verbs: [get, create, update]}", "not on the list"},
+		"events":                {"{apiGroups: [events.k8s.io], resources: [events], verbs: [create, patch]}", ""},
+		"core events":           {"{apiGroups: [''], resources: [events], verbs: [create]}", "not on the list"},
+		"pods read":             {"{apiGroups: [''], resources: [pods], verbs: [get]}", "not on the list"},
 		"a wildcard verb":       {"{apiGroups: [''], resources: [pods], verbs: ['*']}", "a wildcard"},
 		"a wildcard resource":   {"{apiGroups: [''], resources: ['*'], verbs: [get]}", "a wildcard"},
 		"a wildcard group":      {"{apiGroups: ['*'], resources: [pods], verbs: [get]}", "a wildcard"},
@@ -46,31 +50,46 @@ func TestRoleRefusals(t *testing.T) {
 		"a resource not listed": {"{apiGroups: [apps], resources: [deployments], verbs: [get]}", "not on the list"},
 		"a subresource":         {"{apiGroups: [''], resources: [pods/exec], verbs: [create]}", "not on the list"},
 	} {
-		got := roleRefusal(role(tc.rule))
+		got := roleRefusal(role(tc.rule), "")
 		if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
 			t.Errorf("%s: refusal %q, want %q", name, got, tc.want)
 		}
 	}
 }
 
-// TestTheJWTKeysRoleMayCreateSecrets checks the one exception: the Role of the Job that makes the JWT keys of Docs.
+// TestTheJWTKeysRoleMayCreateSecrets checks the one exception (lsn-main R3): the Role of the JWT keys of the Docs app of
+// this render, named after it, in the shape of its chart and no other.
 func TestTheJWTKeysRoleMayCreateSecrets(t *testing.T) {
-	role := func(name string) *unstructured.Unstructured {
-		return object(t, "apiVersion: rbac.authorization.k8s.io/v1\nkind: Role\nmetadata: {name: "+name+"}\nrules:\n"+
-			"- {apiGroups: [''], resources: [secrets], verbs: [create]}\n"+
-			"- {apiGroups: [''], resourceNames: [docs-jwt-keys], resources: [secrets], verbs: [get]}\n")
+	const jwt = "docs-jwt-keys"
+	role := func(name, rules string) *unstructured.Unstructured {
+		return object(t, "apiVersion: rbac.authorization.k8s.io/v1\nkind: Role\nmetadata: {name: "+name+"}\nrules:\n"+rules)
 	}
-	if got := roleRefusal(role("docs-jwt-keys")); got != "" {
+	chart := "- {apiGroups: [''], resources: [secrets], verbs: [create]}\n" +
+		"- {apiGroups: [''], resourceNames: [docs-jwt-keys], resources: [secrets], verbs: [get]}\n"
+	if got := roleRefusal(role(jwt, chart), jwt); got != "" {
 		t.Errorf("the Role of the JWT keys was refused: %q", got)
 	}
-	if got := roleRefusal(role("docs-backend")); got == "" {
-		t.Error("another Role may create Secrets")
+	for name, tc := range map[string]struct {
+		role *unstructured.Unstructured
+		jwt  string
+	}{
+		"another app (no exception)": {role(jwt, chart), ""},
+		"another name":               {role("docs-backend", chart), jwt},
+		"another app's name":         {role("drive-jwt-keys", chart), jwt},
+		"a read that is not by name": {role(jwt, "- {apiGroups: [''], resources: [secrets], verbs: [create]}\n- {apiGroups: [''], resources: [secrets], verbs: [get]}\n"), jwt},
+		"a read of another Secret":   {role(jwt, "- {apiGroups: [''], resources: [secrets], verbs: [create]}\n- {apiGroups: [''], resourceNames: [other], resources: [secrets], verbs: [get]}\n"), jwt},
+		"a list of Secrets":          {role(jwt, "- {apiGroups: [''], resources: [secrets], verbs: [create]}\n- {apiGroups: [''], resourceNames: [docs-jwt-keys], resources: [secrets], verbs: [get, list, watch]}\n"), jwt},
+		"a create that also deletes": {role(jwt, "- {apiGroups: [''], resources: [secrets], verbs: [create, delete]}\n- {apiGroups: [''], resourceNames: [docs-jwt-keys], resources: [secrets], verbs: [get]}\n"), jwt},
+		"a third rule":               {role(jwt, chart+"- {apiGroups: [''], resources: [configmaps], verbs: [get]}\n"), jwt},
+		"a create with a name":       {role(jwt, "- {apiGroups: [''], resourceNames: [x], resources: [secrets], verbs: [create]}\n- {apiGroups: [''], resourceNames: [docs-jwt-keys], resources: [secrets], verbs: [get]}\n"), jwt},
+	} {
+		if got := roleRefusal(tc.role, tc.jwt); got == "" {
+			t.Errorf("%s: the Role was accepted", name)
+		}
 	}
-	// The exception does not extend to a verb or a resource beyond it.
-	wide := object(t, "apiVersion: rbac.authorization.k8s.io/v1\nkind: Role\nmetadata: {name: docs-jwt-keys}\nrules:\n"+
-		"- {apiGroups: [''], resources: [secrets], verbs: [create, delete]}\n")
-	if got := roleRefusal(wide); got == "" {
-		t.Error("the JWT keys Role may delete Secrets")
+	if jwtKeysRole("Docs.acme.docs", "docs") != jwt || jwtKeysRole("Drive.acme.drive", "drive") != "" ||
+		jwtKeysRole("Messages.acme.docs", "docs") != "" {
+		t.Error("only the Docs app has the exception, named after the app")
 	}
 }
 
@@ -88,7 +107,7 @@ func TestRoleBindingRefusals(t *testing.T) {
 		"the tenant role under another name":        {binding("helper", "ClusterRole", "lsn-operator-tenant"), "ClusterRole lsn-operator-tenant"},
 		"the name of the tenant binding, on a Role": {binding("lsn-operator-tenant", "Role", "app"), "named like the tenant role"},
 	} {
-		got := roleBindingRefusal(tc.u)
+		got := roleBindingRefusal(tc.u, "acme")
 		if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
 			t.Errorf("%s: refusal %q, want %q", name, got, tc.want)
 		}
@@ -96,7 +115,53 @@ func TestRoleBindingRefusals(t *testing.T) {
 	// A ClusterRole that the operator was told to accept passes: the list is empty by default.
 	allowedClusterRoles["view"] = true
 	defer delete(allowedClusterRoles, "view")
-	if got := roleBindingRefusal(binding("b", "ClusterRole", "view")); got != "" {
+	if got := roleBindingRefusal(binding("b", "ClusterRole", "view"), "acme"); got != "" {
 		t.Errorf("an allowed ClusterRole was refused: %q", got)
+	}
+}
+
+func TestRoleBindingSubjects(t *testing.T) {
+	binding := func(subjects string) *unstructured.Unstructured {
+		return object(t, "apiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata: {name: b}\n"+
+			"roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: app}\nsubjects: "+subjects+"\n")
+	}
+	for name, tc := range map[string]struct{ subjects, want string }{
+		"a ServiceAccount, no namespace":    {"[{kind: ServiceAccount, name: app}]", ""},
+		"a ServiceAccount of the namespace": {"[{kind: ServiceAccount, name: app, namespace: acme}]", ""},
+		"a ServiceAccount of another":       {"[{kind: ServiceAccount, name: app, namespace: kube-system}]", "kube-system"},
+		"a User":                            {"[{kind: User, name: alice, apiGroup: rbac.authorization.k8s.io}]", "User"},
+		"a Group (everyone)":                {"[{kind: Group, name: 'system:authenticated', apiGroup: rbac.authorization.k8s.io}]", "Group"},
+		"one good and one bad":              {"[{kind: ServiceAccount, name: app}, {kind: Group, name: 'system:unauthenticated'}]", "Group"},
+	} {
+		got := roleBindingRefusal(binding(tc.subjects), "acme")
+		if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
+			t.Errorf("%s: refusal %q, want %q", name, got, tc.want)
+		}
+	}
+}
+
+// TestARoleBindingNeedsARoleOfTheSameRender checks that a chart binds only the Roles it renders itself (lsn-main R6).
+func TestARoleBindingNeedsARoleOfTheSameRender(t *testing.T) {
+	c := testChart(map[string]string{
+		"role.yaml": "apiVersion: rbac.authorization.k8s.io/v1\nkind: Role\nmetadata: {name: own}\nrules: []\n",
+		"good.yaml": "apiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata: {name: good}\n" +
+			"roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: own}\nsubjects: [{kind: ServiceAccount, name: app}]\n",
+		"bad.yaml": "apiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata: {name: bad}\n" +
+			"roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: from-the-namespace}\nsubjects: [{kind: ServiceAccount, name: app}]\n",
+	})
+	res, err := Render(context.Background(), Input{Chart: c, Name: "demo", Namespace: "ns"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, 0, len(res.Objects))
+	for _, o := range res.Objects {
+		names = append(names, o.GetKind()+"/"+o.GetName())
+	}
+	slices.Sort(names)
+	if !slices.Equal(names, []string{"Role/own", "RoleBinding/good"}) {
+		t.Errorf("objects = %v", names)
+	}
+	if len(res.Refused) != 1 || !strings.Contains(res.Refused[0].String(), "from-the-namespace") {
+		t.Errorf("refused = %v", res.Refused)
 	}
 }
