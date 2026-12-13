@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	godigest "github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -42,6 +43,10 @@ type Resolved struct {
 	Unverified string
 }
 
+// FetchTimeout bounds the reading of one release, the signature included: a registry that hangs holds a
+// reconcile for that long and no more. A variable so that a test can shorten it.
+var FetchTimeout = 30 * time.Second
+
 // newRepository opens the registry of a release source.
 func newRepository(src Source) (*remote.Repository, error) {
 	name, ok := strings.CutPrefix(src.Repository, "oci://")
@@ -61,6 +66,8 @@ func newRepository(src Source) (*remote.Repository, error) {
 // Fetch pulls the release named by reference, a version or a version with a digest, from src
 // anonymously and checks it. It does not look at a signature: see Fetcher.
 func Fetch(ctx context.Context, src Source, reference string) (*Resolved, error) {
+	ctx, cancel := context.WithTimeout(ctx, FetchTimeout)
+	defer cancel()
 	repo, err := newRepository(src)
 	if err != nil {
 		return nil, err
@@ -79,6 +86,8 @@ type Fetcher struct {
 // Fetch is Fetch, then the verification of the signature of the manifest that was read. In enforce
 // mode a release that cannot be verified is not returned; in warn mode it is, with Unverified set to why.
 func (f *Fetcher) Fetch(ctx context.Context, src Source, reference string) (*Resolved, error) {
+	ctx, cancel := context.WithTimeout(ctx, FetchTimeout)
+	defer cancel()
 	repo, err := newRepository(src)
 	if err != nil {
 		return nil, err
