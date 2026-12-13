@@ -192,6 +192,17 @@ Moved from `v0.11` by the user's decision of 2026-12-13:
   - Hosts are under `allowedDomains`.
   - HSTS is set.
   - Annotations come from an allowlist.
+- [ ] B4: placement under a platform guardrail (next to B2).
+  - Today `spec.components.<c>.placement` lets the admin of a team set any toleration and any node
+    selector, so its pods can land on tainted nodes (control plane, infra) or on nodes kept for
+    another team. This was there before v0.11; the v0.11 release notes state it as a known residual.
+  - The `SuitePlatform` gets `allowedTolerations` (key, operator, effect) and
+    `allowedNodeSelectorKeys`: unset, they keep today's behaviour with a Warning condition, as
+    `PlatformOpen` does; an empty list allows none. A placement outside them is refused with a
+    condition, and nothing is applied for that component, as for the other guardrails of ADR-0028.
+  - A toleration of the `node-role.kubernetes.io/control-plane` and `master` taints, or one with an
+    empty key and `Exists` (it tolerates every taint), is refused whatever the platform allows.
+  - Tests: the refusal of each case, the unset fields with their Warning, and the empty lists.
 - [ ] B3 (after A1 and A2): the ValidatingAdmissionPolicies shipped in the bundle: the pod rules on objects with
       `managed-by=lsn-operator`; and `spec.suiteValues` and `spec.openshift` writable by the
       operator's ServiceAccount only.
