@@ -120,6 +120,23 @@ func TestAllowedValues(t *testing.T) {
 			}
 		})
 	}
+	// A path with a segment that a release may never allow, wherever it stands.
+	for _, forbidden := range []string{"backend.image.tag", "backend.extraEnv", "clamav.image", "backend.resources.limits.Command",
+		"app.podAnnotations", "backend.serviceAccount.create", "worker.securityContext.runAsUser", "ingress.enabled",
+		"backend.volumes", "oidc.clientSecret", "pymta.tls.enabled", "config.hostnames", "backend.nodeSelector",
+		"backend.existingSecretName", "x.domainName", "y.sidecars", "a.hostPID", "b.networkPolicy.enabled"} {
+		with := strings.Replace(valid, "  docs:\n", "  docs:\n    allowedValues: ["+forbidden+"]\n", 1)
+		if _, err := Parse([]byte(with)); err == nil || !strings.Contains(err.Error(), "which a user may never set") {
+			t.Errorf("%s: Parse() error = %v", forbidden, err)
+		}
+	}
+	for _, fine := range []string{"backend.replicas", "clamav.extraConf.AlertEncrypted", "app.podDisruptionBudget.enabled",
+		"oidc.silentLogin", "backend.resources.limits.memory", "yProvider.replicas"} {
+		with := strings.Replace(valid, "  docs:\n", "  docs:\n    allowedValues: ["+fine+"]\n", 1)
+		if _, err := Parse([]byte(with)); err != nil {
+			t.Errorf("%s: Parse() error = %v", fine, err)
+		}
+	}
 	bad := strings.Replace(valid, "  docs:\n", "  docs:\n    allowedValues: [backend..replicas, \"*\"]\n", 1)
 	if _, err := Parse([]byte(bad)); err == nil || !strings.Contains(err.Error(), "allowedValues[0]") ||
 		!strings.Contains(err.Error(), "allowedValues[1]") {

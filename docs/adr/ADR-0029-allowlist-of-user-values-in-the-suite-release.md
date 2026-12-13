@@ -31,6 +31,22 @@ after rendering (ADR-0023) catches a pod that is root on the node, not a value t
   and the values of the app (`spec.values`) are the user's: both go through the list. The values of the release, the
   operator defaults and the operator-owned values are not the user's and are not checked. The operator-owned values still win
   over a user value (`ValuesConflict`).
+- **Keys, not strings.** A path is compared and removed key by key: a key that holds a dot, such as the annotation
+  `haproxy.router.openshift.io/ip_whitelist`, is one key, and a top-level key named `backend.replicas` is not the path
+  `backend.replicas`. A dropped path with such a key is reported quoted: `backend.podAnnotations["a.b/c"]`. (The first
+  version of the filter compared dotted strings, and a dotted key was reported but kept; lsn-security found it.)
+- **What a release may never allow.** The release is refused at parse time if an `allowedValues` path has, anywhere, a
+  segment that names what runs (`image`, `repository`, `tag`, `digest`, `registry`, `command`, `args`, `env*`,
+  `extraEnv*`, `volumes`, `volumeMounts`, `extraVolume*`, containers and sidecars, security contexts, host namespaces),
+  who it runs as (`serviceAccount*`, `rbac`), who reaches it (`ingress`, `route`, `networkPolicy`, `tls`, `hostname*`,
+  `domain*`, any `*annotations*`, `oidc.client*`), the Secrets it reads (`existingSecret*`), or where it runs
+  (`tolerations`, `nodeSelector`, `affinity`: placement belongs to `spec.components`). The list is in
+  `internal/release` with its test, and `TestPublishedReleases` applies it to every release file.
+- **Each list is reviewed** against the `values.yaml` of the exact chart version that the release pins, and again when the
+  chart version changes, because a key can change meaning. The keys that a team owns and that touch a security
+  control (the `AlertEncrypted*` keys, by exact name, user decision G7) are marked as such in the README of the releases.
+- **Where it applies.** B1 is in force only for the apps whose release carries the list: not for the `Suite`s that stay
+  on `2027.1.0-alpha.12` or older.
 - **Compatibility.** A release with the list needs an operator that knows the field: the release file is read strictly, so an
   operator before this one refuses it as unknown. The release sets `minOperatorVersion` to the operator that brings
   the field. The first release with lists comes after review of the paths (the next suite release after

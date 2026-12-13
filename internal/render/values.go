@@ -38,32 +38,65 @@ func MergeValues(releaseValues, userValues, operatorValues map[string]any,
 		merged = map[string]any{}
 	}
 	// An empty map sets nothing, on either side: it owns nothing and conflicts with nothing.
-	owned := append(leafPathsOf(operatorValues, "", true), atomic...)
+	owned := leaves(operatorValues, nil, true)
+	for _, a := range atomic {
+		owned = append(owned, splitPath(a))
+	}
 	user := deepCopy(userValues)
 	// A `worker: {}` left by an edit must not be reported against worker.podAnnotations.
-	for _, p := range leafPathsOf(userValues, "", true) {
+	for _, p := range leaves(userValues, nil, true) {
 		if collides(p, owned) {
-			conflicts = append(conflicts, p)
+			conflicts = append(conflicts, p.String())
 			deletePath(user, p)
 		}
 	}
 	mergeInto(merged, user)
-	for _, p := range atomic {
-		deletePath(merged, p)
+	for _, a := range atomic {
+		deletePath(merged, splitPath(a))
 	}
 	mergeInto(merged, deepCopy(operatorValues))
 	slices.Sort(conflicts)
 	return merged, conflicts
 }
 
+// keyPath is the keys from the root of the values to a value. A key may hold a dot, such as an annotation
+// "haproxy.router.openshift.io/ip_whitelist": paths are compared and deleted by key, never as dotted strings.
+type keyPath []string
+
+// String shows a path as dotted keys; a key that holds a dot is quoted: backend.podAnnotations["a.b/c"].
+func (p keyPath) String() string {
+	var b strings.Builder
+	for i, k := range p {
+		switch {
+		case strings.ContainsAny(k, ".[]\""):
+			fmt.Fprintf(&b, "[%q]", k)
+		case i == 0:
+			b.WriteString(k)
+		default:
+			b.WriteString("." + k)
+		}
+	}
+	return b.String()
+}
+
+// splitPath reads a dotted path of the operator or of a release, whose keys hold no dot.
+func splitPath(dotted string) keyPath { return strings.Split(dotted, ".") }
+
+// within tells whether p is q or lies under q.
+func (p keyPath) within(q keyPath) bool { return len(p) >= len(q) && slices.Equal(p[:len(q)], q) }
+
 // DropNotAllowed removes from the user values every leaf whose path is not allowed, and returns those paths, sorted. A
-// path in allowed allows itself and every path under it. A leaf above an allowed path, such as a whole map set as a
-// string, is not allowed: the user names the keys the release names. Empty maps set nothing and are left.
+// path in allowed allows itself and every path under it, key by key. A leaf above an allowed path, such as a whole map set
+// as a string, is not allowed: the user names the keys the release names. Empty maps set nothing and are left.
 func DropNotAllowed(user map[string]any, allowed []string) []string {
+	ok := make([]keyPath, 0, len(allowed))
+	for _, a := range allowed {
+		ok = append(ok, splitPath(a))
+	}
 	var dropped []string
-	for _, p := range leafPathsOf(user, "", true) {
-		if !slices.ContainsFunc(allowed, func(a string) bool { return p == a || strings.HasPrefix(p, a+".") }) {
-			dropped = append(dropped, p)
+	for _, p := range leaves(user, nil, true) {
+		if !slices.ContainsFunc(ok, p.within) {
+			dropped = append(dropped, p.String())
 			deletePath(user, p)
 		}
 	}
@@ -72,7 +105,7 @@ func DropNotAllowed(user map[string]any, allowed []string) []string {
 }
 
 // UserValuePaths lists, sorted, the leaf paths of user values, empty maps left out.
-func UserValuePaths(user map[string]any) []string { return leafPathsOf(user, "", true) }
+func UserValuePaths(user map[string]any) []string { return pathStrings(leaves(user, nil, true)) }
 
 // OverriddenPaths lists, sorted, the leaf paths of upper that replace a value of lower:
 // the same path, a path under a leaf of lower, or a path above one of its leaves.
@@ -80,57 +113,56 @@ func OverriddenPaths(lower, upper map[string]any) []string {
 	if len(lower) == 0 || len(upper) == 0 {
 		return nil
 	}
-	lowerLeaves := leafPaths(lower, "")
-	var out []string
-	for _, p := range leafPaths(upper, "") {
+	lowerLeaves := leaves(lower, nil, false)
+	var out []keyPath
+	for _, p := range leaves(upper, nil, false) {
 		if collides(p, lowerLeaves) {
 			out = append(out, p)
 		}
+	}
+	return pathStrings(out)
+}
+
+func pathStrings(paths []keyPath) []string {
+	out := make([]string, 0, len(paths))
+	for _, p := range paths {
+		out = append(out, p.String())
 	}
 	slices.Sort(out)
 	return out
 }
 
-// deletePath removes the value at a dotted path, if any.
-func deletePath(values map[string]any, path string) {
-	keys := strings.Split(path, ".")
+// deletePath removes the value at a path, if any.
+func deletePath(values map[string]any, p keyPath) {
 	cur := values
-	for _, k := range keys[:len(keys)-1] {
+	for _, k := range p[:len(p)-1] {
 		next, ok := cur[k].(map[string]any)
 		if !ok {
 			return
 		}
 		cur = next
 	}
-	delete(cur, keys[len(keys)-1])
+	delete(cur, p[len(p)-1])
 }
 
 // collides tells whether a user path is, contains, or lies under an operator-owned path.
-func collides(p string, owned []string) bool {
+func collides(p keyPath, owned []keyPath) bool {
 	for _, o := range owned {
-		if p == o || strings.HasPrefix(p, o+".") || strings.HasPrefix(o, p+".") {
+		if p.within(o) || o.within(p) {
 			return true
 		}
 	}
 	return false
 }
 
-// leafPaths lists the dotted paths of the values that are not maps. An empty map is a
-// leaf: it sets the path to an empty map.
-func leafPaths(values map[string]any, prefix string) []string {
-	return leafPathsOf(values, prefix, false)
-}
-
-// leafPathsOf is leafPaths, leaving out the empty maps when skipEmpty is set.
-func leafPathsOf(values map[string]any, prefix string, skipEmpty bool) []string {
-	var paths []string
+// leaves lists the paths of the values that are not maps, in key order. An empty map is a leaf: it sets the path to an
+// empty map; skipEmpty leaves those out.
+func leaves(values map[string]any, prefix keyPath, skipEmpty bool) []keyPath {
+	var paths []keyPath
 	for _, k := range slices.Sorted(maps.Keys(values)) {
-		p := k
-		if prefix != "" {
-			p = prefix + "." + k
-		}
+		p := append(slices.Clone(prefix), k)
 		if sub, ok := values[k].(map[string]any); ok && len(sub) > 0 {
-			paths = append(paths, leafPathsOf(sub, p, skipEmpty)...)
+			paths = append(paths, leaves(sub, p, skipEmpty)...)
 		} else if ok && skipEmpty {
 			continue
 		} else {

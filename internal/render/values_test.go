@@ -7,7 +7,10 @@ SPDX-License-Identifier: MIT
 package render
 
 import (
+	"context"
+	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -126,7 +129,7 @@ func TestMergeValuesEmptyAndSiblingKeys(t *testing.T) {
 		{"a sibling key next to an empty object", map[string]any{"worker": map[string]any{"replicaCount": 0,
 			"podAnnotations": map[string]any{}}}, nil, 0},
 		{"the same path as an owned leaf", map[string]any{"worker": map[string]any{"podAnnotations": map[string]any{
-			"lasuite.startx.fr/connections-hash": "mine"}}}, []string{"worker.podAnnotations.lasuite.startx.fr/connections-hash"}, nil},
+			"lasuite.startx.fr/connections-hash": "mine"}}}, []string{`worker.podAnnotations["lasuite.startx.fr/connections-hash"]`}, nil},
 		{"a scalar where the operator has a map", map[string]any{"worker": "off"}, []string{"worker"}, nil},
 		{"a key under an owned empty object is the user's", map[string]any{"app": map[string]any{"replicaCount": 1}}, nil, nil},
 	} {
@@ -177,5 +180,64 @@ func TestDropNotAllowed(t *testing.T) {
 	// A path above the key does not allow the key above it.
 	if got := DropNotAllowed(map[string]any{"clamav": "x"}, allowed); !reflect.DeepEqual(got, []string{"clamav"}) {
 		t.Errorf("a leaf above an allowed path dropped %v", got)
+	}
+}
+
+// TestDotsInKeys checks that a key that holds a dot, such as an annotation, is one key and not a path (lsn-security B1):
+// the value is removed when it is dropped, and a top-level key named like an allowed path is not that path.
+func TestDotsInKeys(t *testing.T) {
+	user := func() map[string]any {
+		return map[string]any{
+			"backend": map[string]any{
+				"replicas": 2,
+				"podAnnotations": map[string]any{
+					"haproxy.router.openshift.io/ip_whitelist":          "0.0.0.0/0",
+					"nginx.ingress.kubernetes.io/configuration-snippet": "x",
+				},
+			},
+			// A key that reads as the allowed path, at the top level.
+			"backend.replicas": 9,
+		}
+	}
+	u := user()
+	dropped := DropNotAllowed(u, []string{"backend.replicas"})
+	want := []string{`["backend.replicas"]`, `backend.podAnnotations["haproxy.router.openshift.io/ip_whitelist"]`,
+		`backend.podAnnotations["nginx.ingress.kubernetes.io/configuration-snippet"]`}
+	if !reflect.DeepEqual(dropped, want) {
+		t.Errorf("dropped %v, want %v", dropped, want)
+	}
+	if got := UserValuePaths(u); !reflect.DeepEqual(got, []string{"backend.replicas"}) {
+		t.Errorf("kept %v: a dotted key must be removed, not only reported", got)
+	}
+	if _, ok := u["backend.replicas"]; ok {
+		t.Error("the top-level key named backend.replicas was kept")
+	}
+	if ann := u["backend"].(map[string]any)["podAnnotations"].(map[string]any); len(ann) != 0 {
+		t.Errorf("annotations kept: %v", ann)
+	}
+	// Through Render, the chart never sees it.
+	c := testChart(map[string]string{"cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: demo}\n"})
+	res, err := Render(context.Background(), Input{Chart: c, App: release.App{AllowedValues: []string{"backend.replicas"}},
+		Name: "demo", Namespace: "ns", UserValues: user()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(fmt.Sprint(res.NotAllowed), "ip_whitelist") ||
+		strings.Contains(fmt.Sprint(res.Values), "ip_whitelist") || strings.Contains(fmt.Sprint(res.Values), "configuration-snippet") {
+		t.Errorf("NotAllowed %v, values %v", res.NotAllowed, res.Values)
+	}
+	// The same for the keys that the operator owns: a user annotation under an owned map is a conflict, and removed.
+	owned := map[string]any{"podAnnotations": map[string]any{"a.b/hash": "x"}}
+	merged, conflicts := MergeValues(nil, map[string]any{"podAnnotations": map[string]any{"a.b/hash": "mine", "c.d/e": "ok"}}, owned)
+	if !reflect.DeepEqual(conflicts, []string{`podAnnotations["a.b/hash"]`}) ||
+		merged["podAnnotations"].(map[string]any)["a.b/hash"] != "x" || merged["podAnnotations"].(map[string]any)["c.d/e"] != "ok" {
+		t.Errorf("conflicts %v, merged %v", conflicts, merged)
+	}
+	// A key with a dot is not the path of the same letters.
+	if got := OverriddenPaths(map[string]any{"a.b": 1}, map[string]any{"a": map[string]any{"b": 2}}); len(got) != 0 {
+		t.Errorf("a.b the key is not a then b: %v", got)
+	}
+	if got := OverriddenPaths(map[string]any{"a": map[string]any{"b": 1}}, map[string]any{"a": map[string]any{"b": 2}}); !reflect.DeepEqual(got, []string{"a.b"}) {
+		t.Errorf("overridden %v", got)
 	}
 }
