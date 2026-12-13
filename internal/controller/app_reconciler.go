@@ -279,6 +279,7 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 		notApplied = append(slices.Clone(notApplied), "spec.release (the Suite sets the release source of its apps)")
 	}
 	reason, unsupported := unsupportedSpec(spec, res, notApplied)
+	r.valuesRestricted(a, app, suite, user, setCond)
 	if stop := refusedStep(res, setCond); stop != nil {
 		return *stop
 	}
@@ -286,7 +287,6 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 		return step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, err.Error(), 0}
 	}
 	setCond(lasuitev1alpha1.ConditionSupported, len(unsupported) == 0, reason, strings.Join(unsupported, "; "))
-	r.valuesRestricted(a, app, suite, user, setCond)
 	for _, j := range res.UnlistedJobs {
 		r.event(a, corev1.EventTypeWarning, "UnlistedJob", "Job from %s is in no phase of the suite release; it runs with the main phase", j)
 	}
@@ -297,9 +297,8 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 		return step{stateDegraded, lasuitev1alpha1.ReasonApplyFailed, err.Error(), retryDelay}
 	}
 	st.ValuesSecret = valuesSecretName(a.GetName())
-	if changed && len(res.Overridden) > 0 {
-		r.event(a, corev1.EventTypeNormal, "ValuesOverridden",
-			"spec.values overrides the values of the Suite at %s", strings.Join(res.Overridden, ", "))
+	if changed {
+		r.announceValues(a, res)
 	}
 
 	// Apply.
@@ -1092,4 +1091,17 @@ func (r *appReconciler) valuesRestricted(a appObject, app release.App, suite, us
 	setCond(lasuitev1alpha1.ConditionValuesRestricted, false, lasuitev1alpha1.ReasonNoValueAllowlist,
 		"this suite release does not limit the values that a user may set: all of them are accepted; a later "+
 			"release carries the list")
+}
+
+// announceValues says in events what the render did with the values of the user when they changed: the ones it ignores
+// because the suite release does not allow them, and the ones of the Suite that the app overrides.
+func (r *appReconciler) announceValues(a appObject, res *render.Result) {
+	if len(res.NotAllowed) > 0 {
+		r.event(a, corev1.EventTypeWarning, "ValueNotAllowed",
+			"the suite release does not allow these values, they are ignored: %s", strings.Join(res.NotAllowed, ", "))
+	}
+	if len(res.Overridden) > 0 {
+		r.event(a, corev1.EventTypeNormal, "ValuesOverridden",
+			"spec.values overrides the values of the Suite at %s", strings.Join(res.Overridden, ", "))
+	}
 }

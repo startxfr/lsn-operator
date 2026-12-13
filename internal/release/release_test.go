@@ -120,18 +120,27 @@ func TestAllowedValues(t *testing.T) {
 			}
 		})
 	}
-	// A path with a segment that a release may never allow, wherever it stands.
+	// A path that a release may never allow (internal/valuepolicy): a forbidden key wherever it stands, a path of one key,
+	// a path under global, and an exception that is extended or widened.
 	for _, forbidden := range []string{"backend.image.tag", "backend.extraEnv", "clamav.image", "backend.resources.limits.Command",
 		"app.podAnnotations", "backend.serviceAccount.create", "worker.securityContext.runAsUser", "ingress.enabled",
 		"backend.volumes", "oidc.clientSecret", "pymta.tls.enabled", "config.hostnames", "backend.nodeSelector",
-		"backend.existingSecretName", "x.domainName", "y.sidecars", "a.hostPID", "b.networkPolicy.enabled"} {
+		"backend.existingSecretName", "x.domainName", "y.sidecars", "a.hostPID", "b.networkPolicy.enabled",
+		"backend.envVars.X", "backend.containerSecurityContext.privileged", "backend.extraInitContainers", "backend.extraArgs",
+		"backend.imageTag", "smtp.tlsSecurityLevel", "backend.podLabels", "backend.nodeName", "backend.topologySpreadConstraints",
+		"backend.priorityClassName", "backend.automountServiceAccountToken", "backend.hostAliases", "backend.dnsConfig",
+		"backend.lifecycle", "backend.livenessProbe", "backend.capabilities", "backend.service.type", "x.extraObjects",
+		"x.egress", "x.persistence.existingClaim", "backend", "global.replicas",
+		// The exceptions are exact leaves: not a subtree, not another key of the same map.
+		"clamav.extraConf", "clamav.extraConf.ScanArchive", "clamav.extraConf.AlertEncrypted.x", "clamav.extraConf.MaxFileSize"} {
 		with := strings.Replace(valid, "  docs:\n", "  docs:\n    allowedValues: ["+forbidden+"]\n", 1)
-		if _, err := Parse([]byte(with)); err == nil || !strings.Contains(err.Error(), "which a user may never set") {
+		if _, err := Parse([]byte(with)); err == nil || !strings.Contains(err.Error(), "allowedValues[0]") {
 			t.Errorf("%s: Parse() error = %v", forbidden, err)
 		}
 	}
-	for _, fine := range []string{"backend.replicas", "clamav.extraConf.AlertEncrypted", "app.podDisruptionBudget.enabled",
-		"oidc.silentLogin", "backend.resources.limits.memory", "yProvider.replicas"} {
+	for _, fine := range []string{"backend.replicas", "app.podDisruptionBudget.enabled", "oidc.silentLogin",
+		"backend.resources.limits.memory", "yProvider.replicas", "clamav.extraConf.AlertEncrypted",
+		"clamav.extraConf.AlertEncryptedArchive", "clamav.extraConf.AlertEncryptedDoc"} {
 		with := strings.Replace(valid, "  docs:\n", "  docs:\n    allowedValues: ["+fine+"]\n", 1)
 		if _, err := Parse([]byte(with)); err != nil {
 			t.Errorf("%s: Parse() error = %v", fine, err)

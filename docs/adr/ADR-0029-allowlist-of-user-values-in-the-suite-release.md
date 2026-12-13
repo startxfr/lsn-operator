@@ -35,13 +35,25 @@ after rendering (ADR-0023) catches a pod that is root on the node, not a value t
   `haproxy.router.openshift.io/ip_whitelist`, is one key, and a top-level key named `backend.replicas` is not the path
   `backend.replicas`. A dropped path with such a key is reported quoted: `backend.podAnnotations["a.b/c"]`. (The first
   version of the filter compared dotted strings, and a dotted key was reported but kept; lsn-security found it.)
-- **What a release may never allow.** The release is refused at parse time if an `allowedValues` path has, anywhere, a
-  segment that names what runs (`image`, `repository`, `tag`, `digest`, `registry`, `command`, `args`, `env*`,
-  `extraEnv*`, `volumes`, `volumeMounts`, `extraVolume*`, containers and sidecars, security contexts, host namespaces),
-  who it runs as (`serviceAccount*`, `rbac`), who reaches it (`ingress`, `route`, `networkPolicy`, `tls`, `hostname*`,
-  `domain*`, any `*annotations*`, `oidc.client*`), the Secrets it reads (`existingSecret*`), or where it runs
-  (`tolerations`, `nodeSelector`, `affinity`: placement belongs to `spec.components`). The list is in
-  `internal/release` with its test, and `TestPublishedReleases` applies it to every release file.
+- **What nobody may set, listed or not.** `internal/valuepolicy` lists the parts of a key that a user may never set: a key
+  that contains one of them, in any case, wherever it stands in the path, is forbidden. The parts name what runs (`image`,
+  `env`, `container`, `sidecar`, `command`, `args`, `volume`, `mount`, `probe`, `lifecycle`, `extra`, `object`), who it runs
+  as (`securityContext`, `privileged`, `capabilit`, `runAs`, `serviceAccount`, `rbac`), what it reaches and who reaches it
+  (`host`, `domain`, `ingress`, `egress`, `route`, `service`, `tls`, `dns`, `networkPolic`, `annotation`, `label`,
+  `oidc.client*`), the Secrets it reads (`secret`, `existing`) and where it runs (`toleration`, `nodeSelector`, `nodeName`,
+  `affinity`, `topologySpread`, `priorityClass`, `runtimeClass`: placement belongs to `spec.components`). It applies twice: at
+  Parse, where a release that allows such a path is refused (so `TestPublishedReleases` applies it to every release file;
+  a path of one key and a path under `global` are refused too), and at run time, to every leaf that a user sets, even under a
+  path that the release allows, so that a list approved once cannot open a key that a chart later gives a new meaning.
+- **One exception, in the code.** The three leaves `clamav.extraConf.AlertEncrypted`, `AlertEncryptedArchive` and
+  `AlertEncryptedDoc` (user decision G7 of 2026-12-12: the team sets them per `Suite`) are allowed with a scalar value, and
+  only those leaves: not `clamav.extraConf` as a whole, not another key of that map (`ScanArchive`, `MaxFileSize`), not a
+  map or a list under them. A release cannot extend the list of exceptions.
+- **Kinds and empty values.** Under an allowed path a value keeps the kind of the value it replaces in the release or in the
+  chart (a string where the chart has a map is dropped). An empty map and a null are values like any other: they replace the
+  value of the release or of the chart, so they go through the list, and the parents that a drop leaves empty go with it.
+- **Each drop is said.** `Supported=False`, reason `ValueNotAllowed`, lists the paths, and a Warning event `ValueNotAllowed`
+  does the same when the values change.
 - **Each list is reviewed** against the `values.yaml` of the exact chart version that the release pins, and again when the
   chart version changes, because a key can change meaning. The keys that a team owns and that touch a security
   control (the `AlertEncrypted*` keys, by exact name, user decision G7) are marked as such in the README of the releases.

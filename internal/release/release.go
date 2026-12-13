@@ -18,6 +18,7 @@ import (
 
 	"sigs.k8s.io/yaml"
 
+	"github.com/startxfr/lsn-operator/internal/valuepolicy"
 	"github.com/startxfr/lsn-operator/internal/version"
 )
 
@@ -79,7 +80,7 @@ type App struct {
 	// itself and every path under it. Name each key that is meant, never a whole subtree that holds a security control
 	// (ADR-0029). Absent (nil), the release limits nothing, as the releases before this field; present and empty, it
 	// allows no user value. A user value elsewhere is dropped and reported (reason ValueNotAllowed).
-	AllowedValues []string `json:"allowedValues,omitempty"`
+	AllowedValues []string `json:"allowedValues"`
 	// Components of the chart, keyed by the name that app resources use in
 	// spec.components.
 	Components map[string]Component `json:"components,omitempty"`
@@ -239,9 +240,8 @@ func (a *App) validate(at string) []error {
 	for i, p := range a.AllowedValues {
 		if !valuePath.MatchString(p) {
 			errs = append(errs, fmt.Errorf("%s.allowedValues[%d] %q is not a dotted values path", at, i, p))
-		} else if seg := forbiddenValueSegment(p); seg != "" {
-			errs = append(errs, fmt.Errorf("%s.allowedValues[%d] %q has the segment %q, which a user may never set "+
-				"(ADR-0029)", at, i, p, seg))
+		} else if err := valuepolicy.CheckAllowed(p); err != nil {
+			errs = append(errs, fmt.Errorf("%s.allowedValues[%d]: %w (ADR-0029)", at, i, err))
 		}
 	}
 	for i, c := range a.Capabilities {
@@ -274,45 +274,4 @@ func (a *App) JobPhase(template string) (Phase, bool) {
 		}
 	}
 	return "", false
-}
-
-// Segments of a value path that a release may never allow a user to set, anywhere in the path (ADR-0029, lsn-security):
-// what runs (images, commands, environment, volumes, containers, security contexts, host namespaces), who it runs as
-// (service accounts, RBAC), where it listens and who reaches it (ingress, routes, hosts, domains, TLS, network
-// policies, annotations), the Secrets it reads, and where it runs (placement belongs to spec.components). A name ending
-// in * is a prefix. The match ignores case.
-var (
-	forbiddenSegments = []string{"image", "repository", "tag", "digest", "registry", "command", "args", "env", "envfrom",
-		"volumes", "volumemounts", "initcontainers", "sidecars", "extracontainers", "securitycontext",
-		"podsecuritycontext", "hostnetwork", "hostpid", "hostipc", "rbac", "ingress", "route", "networkpolicy", "tls",
-		"tolerations", "nodeselector", "affinity"}
-	forbiddenSegmentPrefixes = []string{"extraenv", "extravolume", "serviceaccount", "existingsecret", "hostname", "domain"}
-	// forbiddenSegmentParts are forbidden anywhere in a segment: podAnnotations, serviceAnnotations.
-	forbiddenSegmentParts = []string{"annotations"}
-)
-
-// forbiddenValueSegment returns the first segment of a dotted value path that a release may not allow, or "".
-func forbiddenValueSegment(path string) string {
-	segments := strings.Split(path, ".")
-	for i, seg := range segments {
-		l := strings.ToLower(seg)
-		if slices.Contains(forbiddenSegments, l) {
-			return seg
-		}
-		for _, p := range forbiddenSegmentPrefixes {
-			if strings.HasPrefix(l, p) {
-				return seg
-			}
-		}
-		for _, p := range forbiddenSegmentParts {
-			if strings.Contains(l, p) {
-				return seg
-			}
-		}
-		// The client of an identity provider: its id and secret.
-		if l == "oidc" && i+1 < len(segments) && strings.HasPrefix(strings.ToLower(segments[i+1]), "client") {
-			return segments[i+1]
-		}
-	}
-	return ""
 }

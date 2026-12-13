@@ -10,11 +10,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	"github.com/startxfr/lsn-operator/internal/release"
+	"github.com/startxfr/lsn-operator/internal/valuepolicy"
 )
 
 // MergeValues merges the values of one app in the ADR-0006 order, highest priority last:
@@ -63,12 +65,15 @@ func MergeValues(releaseValues, userValues, operatorValues map[string]any,
 // "haproxy.router.openshift.io/ip_whitelist": paths are compared and deleted by key, never as dotted strings.
 type keyPath []string
 
-// String shows a path as dotted keys; a key that holds a dot is quoted: backend.podAnnotations["a.b/c"].
+// plainKey is a key that is shown as it is.
+var plainKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// String shows a path as dotted keys; a key that is not a plain name is quoted: backend.podAnnotations["a.b/c"].
 func (p keyPath) String() string {
 	var b strings.Builder
 	for i, k := range p {
 		switch {
-		case strings.ContainsAny(k, ".[]\""):
+		case !plainKey.MatchString(k):
 			fmt.Fprintf(&b, "[%q]", k)
 		case i == 0:
 			b.WriteString(k)
@@ -85,27 +90,98 @@ func splitPath(dotted string) keyPath { return strings.Split(dotted, ".") }
 // within tells whether p is q or lies under q.
 func (p keyPath) within(q keyPath) bool { return len(p) >= len(q) && slices.Equal(p[:len(q)], q) }
 
-// DropNotAllowed removes from the user values every leaf whose path is not allowed, and returns those paths, sorted. A
-// path in allowed allows itself and every path under it, key by key. A leaf above an allowed path, such as a whole map set
-// as a string, is not allowed: the user names the keys the release names. Empty maps set nothing and are left.
-func DropNotAllowed(user map[string]any, allowed []string) []string {
+// DropNotAllowed removes from the user values every leaf that the release does not let a user set, and returns those
+// paths, sorted. Paths are compared key by key. A leaf is dropped when:
+//   - its path is not in allowed, which allows itself and every path under it. A leaf above an allowed path, such as a
+//     whole map set as a string, is not allowed: the user names the keys the release names. An empty map is a leaf, and
+//     null too (Helm deletes the chart default with it);
+//   - it holds a key that a user may never set, listed or not (internal/valuepolicy, except its exact leaves);
+//   - it does not keep the kind of the value it replaces in existing (the values of the release and the chart): a
+//     string where the chart has a map, a map where it has a boolean. The exact leaves of the exception list take a
+//     scalar only.
+//
+// The parents that this empties are removed with them, so that nothing is left of a dropped value.
+func DropNotAllowed(user map[string]any, allowed []string, existing map[string]any) []string {
 	ok := make([]keyPath, 0, len(allowed))
 	for _, a := range allowed {
 		ok = append(ok, splitPath(a))
 	}
-	var dropped []string
-	for _, p := range leaves(user, nil, true) {
-		if !slices.ContainsFunc(ok, p.within) {
-			dropped = append(dropped, p.String())
-			deletePath(user, p)
+	all := leaves(user, nil, false)
+	dropped := make([]string, 0, len(all))
+	for _, p := range all {
+		v, _ := valueAt(user, p)
+		old, found := valueAt(existing, p)
+		switch {
+		case !slices.ContainsFunc(ok, p.within):
+		case v == nil:
+		case valuepolicy.Forbidden(p) != "":
+		case valuepolicy.IsException(p) && !isScalar(v):
+		case found && old != nil && kindOf(old) != kindOf(v):
+		default:
+			continue
 		}
+		dropped = append(dropped, p.String())
+		deletePath(user, p)
+		pruneEmptyParents(user, p)
 	}
 	slices.Sort(dropped)
 	return dropped
 }
 
-// UserValuePaths lists, sorted, the leaf paths of user values, empty maps left out.
-func UserValuePaths(user map[string]any) []string { return pathStrings(leaves(user, nil, true)) }
+// kindOf classifies a value for the comparison of kinds: map, list, string, bool, number, or null.
+func kindOf(v any) string {
+	switch v.(type) {
+	case nil:
+		return "null"
+	case map[string]any:
+		return "map"
+	case []any:
+		return "list"
+	case string:
+		return "string"
+	case bool:
+		return "bool"
+	default:
+		return "number"
+	}
+}
+
+func isScalar(v any) bool {
+	switch kindOf(v) {
+	case "string", "bool", "number":
+		return true
+	}
+	return false
+}
+
+// valueAt reads the value at a path.
+func valueAt(values map[string]any, p keyPath) (any, bool) {
+	var cur any = values
+	for _, k := range p {
+		m, ok := cur.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		if cur, ok = m[k]; !ok {
+			return nil, false
+		}
+	}
+	return cur, true
+}
+
+// pruneEmptyParents removes the maps that deleting the value at p left empty, from the closest to the root.
+func pruneEmptyParents(values map[string]any, p keyPath) {
+	for n := len(p) - 1; n > 0; n-- {
+		parent, ok := valueAt(values, p[:n])
+		if m, isMap := parent.(map[string]any); !ok || !isMap || len(m) > 0 {
+			return
+		}
+		deletePath(values, p[:n])
+	}
+}
+
+// UserValuePaths lists, sorted, the leaf paths of user values; an empty map is a leaf.
+func UserValuePaths(user map[string]any) []string { return pathStrings(leaves(user, nil, false)) }
 
 // OverriddenPaths lists, sorted, the leaf paths of upper that replace a value of lower:
 // the same path, a path under a leaf of lower, or a path above one of its leaves.

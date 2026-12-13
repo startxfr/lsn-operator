@@ -44,7 +44,9 @@ func TestValuesRestrictedCondition(t *testing.T) {
 		wantNoReport bool
 	}{
 		{"no user value, no list", release.App{}, nil, nil, "", "", true},
-		{"no user value, a list", release.App{AllowedValues: []string{}}, nil, map[string]any{"worker": map[string]any{}}, "", "", true},
+		{"no user value, a list", release.App{AllowedValues: []string{}}, nil, nil, "", "", true},
+		{"an empty map is a value", release.App{AllowedValues: []string{}}, nil, map[string]any{"worker": map[string]any{}},
+			metav1.ConditionTrue, lasuitev1alpha1.ReasonValueAllowlist, false},
 		{"user values, no list", release.App{}, values, nil, metav1.ConditionFalse, lasuitev1alpha1.ReasonNoValueAllowlist, false},
 		{"values of the app, no list", release.App{}, nil, values, metav1.ConditionFalse, lasuitev1alpha1.ReasonNoValueAllowlist, false},
 		{"user values, a list", release.App{AllowedValues: []string{"backend.replicas"}}, values, nil, metav1.ConditionTrue,

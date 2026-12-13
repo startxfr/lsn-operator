@@ -192,16 +192,27 @@ func Render(ctx context.Context, in Input) (*Result, error) {
 	}
 	mergeInto(base, deepCopy(in.App.Values))
 	// The values of the Suite and of the app resource are both the user's: the app ones
-	// win, and the operator-owned values win over both.
-	user := deepCopy(in.SuiteValues)
+	// win, and the operator-owned values win over both. When the release lists the values
+	// that a user may set, each of the two goes through the list, against the values that
+	// they replace, before they are merged (ADR-0029).
+	suiteValues, userValues := deepCopy(in.SuiteValues), deepCopy(in.UserValues)
+	var notAllowed []string
+	if in.App.Restricts() {
+		existing := deepCopy(in.Chart.Values)
+		if existing == nil {
+			existing = map[string]any{}
+		}
+		mergeInto(existing, deepCopy(base))
+		notAllowed = append(DropNotAllowed(suiteValues, in.App.AllowedValues, existing),
+			DropNotAllowed(userValues, in.App.AllowedValues, existing)...)
+		slices.Sort(notAllowed)
+		notAllowed = slices.Compact(notAllowed)
+	}
+	user := deepCopy(suiteValues)
 	if user == nil {
 		user = map[string]any{}
 	}
-	mergeInto(user, deepCopy(in.UserValues))
-	var notAllowed []string
-	if in.App.Restricts() {
-		notAllowed = DropNotAllowed(user, in.App.AllowedValues)
-	}
+	mergeInto(user, userValues)
 	values, conflicts := MergeValues(base, user, operator, atomic...)
 
 	top, err := util.ToRenderValues(in.Chart, values, common.ReleaseOptions{
@@ -216,7 +227,7 @@ func Render(ctx context.Context, in Input) (*Result, error) {
 		return nil, fmt.Errorf("render chart %s: %w", in.Chart.Name(), err)
 	}
 
-	res := &Result{Conflicts: conflicts, NotAllowed: notAllowed, Overridden: OverriddenPaths(in.SuiteValues, in.UserValues), Values: values}
+	res := &Result{Conflicts: conflicts, NotAllowed: notAllowed, Overridden: OverriddenPaths(suiteValues, userValues), Values: values}
 	for _, name := range slicesSortedKeys(files) {
 		template, ok := templatePath(name)
 		if !ok {

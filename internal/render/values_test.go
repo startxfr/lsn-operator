@@ -162,9 +162,9 @@ func TestDropNotAllowed(t *testing.T) {
 		// An empty map sets nothing.
 		"worker": map[string]any{},
 	}
-	dropped := DropNotAllowed(user, allowed)
+	dropped := DropNotAllowed(user, allowed, nil)
 	want := []string{"backend.securityContext.runAsUser", "backendX.replicas", "clamav.extraConf.MaxFileSize",
-		"clamav.extraConf.ScanArchive", "images"}
+		"clamav.extraConf.ScanArchive", "images", "worker"}
 	if !reflect.DeepEqual(dropped, want) {
 		t.Errorf("dropped %v, want %v", dropped, want)
 	}
@@ -174,11 +174,11 @@ func TestDropNotAllowed(t *testing.T) {
 		t.Errorf("kept %v, want %v", got, wantKept)
 	}
 	// An allowlist that is empty allows nothing.
-	if got := DropNotAllowed(map[string]any{"a": 1}, []string{}); !reflect.DeepEqual(got, []string{"a"}) {
+	if got := DropNotAllowed(map[string]any{"a": 1}, []string{}, nil); !reflect.DeepEqual(got, []string{"a"}) {
 		t.Errorf("empty list dropped %v", got)
 	}
 	// A path above the key does not allow the key above it.
-	if got := DropNotAllowed(map[string]any{"clamav": "x"}, allowed); !reflect.DeepEqual(got, []string{"clamav"}) {
+	if got := DropNotAllowed(map[string]any{"clamav": "x"}, allowed, nil); !reflect.DeepEqual(got, []string{"clamav"}) {
 		t.Errorf("a leaf above an allowed path dropped %v", got)
 	}
 }
@@ -200,7 +200,7 @@ func TestDotsInKeys(t *testing.T) {
 		}
 	}
 	u := user()
-	dropped := DropNotAllowed(u, []string{"backend.replicas"})
+	dropped := DropNotAllowed(u, []string{"backend.replicas"}, nil)
 	want := []string{`["backend.replicas"]`, `backend.podAnnotations["haproxy.router.openshift.io/ip_whitelist"]`,
 		`backend.podAnnotations["nginx.ingress.kubernetes.io/configuration-snippet"]`}
 	if !reflect.DeepEqual(dropped, want) {
@@ -212,8 +212,8 @@ func TestDotsInKeys(t *testing.T) {
 	if _, ok := u["backend.replicas"]; ok {
 		t.Error("the top-level key named backend.replicas was kept")
 	}
-	if ann := u["backend"].(map[string]any)["podAnnotations"].(map[string]any); len(ann) != 0 {
-		t.Errorf("annotations kept: %v", ann)
+	if backend, _ := u["backend"].(map[string]any); backend["podAnnotations"] != nil {
+		t.Errorf("annotations kept: %v", backend["podAnnotations"])
 	}
 	// Through Render, the chart never sees it.
 	c := testChart(map[string]string{"cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: demo}\n"})

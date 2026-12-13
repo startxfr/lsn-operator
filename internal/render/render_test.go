@@ -306,10 +306,102 @@ func TestRenderDropsTheValuesThatTheReleaseDoesNotAllow(t *testing.T) {
 			if !reflect.DeepEqual(res.NotAllowed, tc.want) {
 				t.Errorf("NotAllowed = %v, want %v", res.NotAllowed, tc.want)
 			}
-			_, has := res.Values["backend"].(map[string]any)["replicas"]
+			got, has := valueAt(res.Values, keyPath{"backend", "replicas"})
 			if has != tc.kept {
-				t.Errorf("replicas kept = %v, want %v (values %v)", has, tc.kept, res.Values)
+				t.Errorf("replicas kept = %v (%v), want %v (values %v)", has, got, tc.kept, res.Values)
 			}
 		})
+	}
+}
+
+// TestEmptyMapsAndKindsCannotBypassTheList checks the values that are not a scalar under a key (lsn-main B1): an empty map
+// or a null at a path that the list does not allow replaces the value of the release or of the chart, so it is dropped
+// like any other, with the parents that it leaves empty; and under an allowed path a value keeps the kind of the value that
+// it replaces.
+func TestEmptyMapsAndKindsCannotBypassTheList(t *testing.T) {
+	c := testChart(map[string]string{"cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: demo}\n"})
+	c.Values = map[string]any{"clamav": map[string]any{"enabled": true}, "backend": map[string]any{"replicas": 1}}
+	app := release.App{
+		AllowedValues: []string{"backend.replicas", "worker.replicas"},
+		Values: map[string]any{"smtp": map[string]any{"tlsSecurityLevel": "secure"},
+			"backend": map[string]any{"command": []any{"run"}}},
+	}
+	user := map[string]any{
+		"clamav":  map[string]any{"enabled": map[string]any{}},
+		"smtp":    map[string]any{"tlsSecurityLevel": map[string]any{}},
+		"backend": map[string]any{"command": map[string]any{}, "replicas": "many"},
+		"worker":  map[string]any{"replicas": nil},
+		"ghost":   map[string]any{},
+	}
+	res, err := Render(context.Background(), Input{Chart: c, App: app, Name: "demo", Namespace: "ns", UserValues: user})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"backend.command", "backend.replicas", "clamav.enabled", "ghost", "smtp.tlsSecurityLevel", "worker.replicas"}
+	if !reflect.DeepEqual(res.NotAllowed, want) {
+		t.Errorf("NotAllowed = %v, want %v", res.NotAllowed, want)
+	}
+	// The release value stays, the chart default is not touched, and nothing of a dropped parent is left.
+	if got, _ := valueAt(res.Values, keyPath{"smtp", "tlsSecurityLevel"}); got != "secure" {
+		t.Errorf("tlsSecurityLevel = %v: an empty map replaced the value of the release", got)
+	}
+	if got, _ := valueAt(res.Values, keyPath{"backend", "command"}); !reflect.DeepEqual(got, []any{"run"}) {
+		t.Errorf("command = %v: an empty map replaced the value of the release", got)
+	}
+	for _, gone := range []string{"clamav", "ghost", "worker"} {
+		if _, has := res.Values[gone]; has {
+			t.Errorf("%s was left in the values: %v", gone, res.Values)
+		}
+	}
+	// A value that keeps its kind passes.
+	user = map[string]any{"backend": map[string]any{"replicas": 3}}
+	res, err = Render(context.Background(), Input{Chart: c, App: app, Name: "demo", Namespace: "ns", UserValues: user})
+	if err != nil || len(res.NotAllowed) != 0 {
+		t.Fatalf("err %v, NotAllowed %v", err, res.NotAllowed)
+	}
+	if got, _ := valueAt(res.Values, keyPath{"backend", "replicas"}); got != 3 {
+		t.Errorf("replicas = %v", got)
+	}
+}
+
+// TestTheKeysThatAreNeverAllowedAreDroppedAtRunTime checks that a user value is checked against the keys that nobody may set,
+// even under a path that the release allows (lsn-main B1): the list was approved once, and a chart can change meaning.
+func TestTheKeysThatAreNeverAllowedAreDroppedAtRunTime(t *testing.T) {
+	c := testChart(map[string]string{"cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: demo}\n"})
+	app := release.App{AllowedValues: []string{"backend.replicas", "clamav.extraConf.AlertEncrypted",
+		"clamav.extraConf.AlertEncryptedArchive", "clamav.extraConf.AlertEncryptedDoc"}}
+	user := map[string]any{
+		"backend": map[string]any{"replicas": map[string]any{"image": "evil"}},
+		"clamav": map[string]any{"extraConf": map[string]any{
+			"AlertEncrypted": "yes", "AlertEncryptedArchive": "yes", "AlertEncryptedDoc": "yes",
+			// not on the list, and the exception is a leaf: no subtree, no other key
+			"ScanArchive": "no", "MaxFileSize": "4G"}},
+	}
+	res, err := Render(context.Background(), Input{Chart: c, App: app, Name: "demo", Namespace: "ns", UserValues: user})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"backend.replicas.image", "clamav.extraConf.MaxFileSize", "clamav.extraConf.ScanArchive"}
+	if !reflect.DeepEqual(res.NotAllowed, want) {
+		t.Errorf("NotAllowed = %v, want %v", res.NotAllowed, want)
+	}
+	for _, key := range []string{"AlertEncrypted", "AlertEncryptedArchive", "AlertEncryptedDoc"} {
+		if got, _ := valueAt(res.Values, keyPath{"clamav", "extraConf", key}); got != "yes" {
+			t.Errorf("%s = %v: the exception was not kept", key, got)
+		}
+	}
+	// The exception is a scalar: a map under it is not the same leaf, and is dropped.
+	user = map[string]any{"clamav": map[string]any{"extraConf": map[string]any{"AlertEncrypted": map[string]any{"x": "y"}}}}
+	res, err = Render(context.Background(), Input{Chart: c, App: app, Name: "demo", Namespace: "ns", UserValues: user})
+	if err != nil || !reflect.DeepEqual(res.NotAllowed, []string{"clamav.extraConf.AlertEncrypted.x"}) {
+		t.Errorf("err %v, NotAllowed %v", err, res.NotAllowed)
+	}
+	// An empty map or a list at the leaf of the exception is not a scalar either.
+	for name, value := range map[string]any{"an empty map": map[string]any{}, "a list": []any{"yes"}} {
+		user = map[string]any{"clamav": map[string]any{"extraConf": map[string]any{"AlertEncrypted": value}}}
+		res, err = Render(context.Background(), Input{Chart: c, App: app, Name: "demo", Namespace: "ns", UserValues: user})
+		if err != nil || !reflect.DeepEqual(res.NotAllowed, []string{"clamav.extraConf.AlertEncrypted"}) {
+			t.Errorf("%s: err %v, NotAllowed %v", name, err, res.NotAllowed)
+		}
 	}
 }
