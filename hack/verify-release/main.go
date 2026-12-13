@@ -44,7 +44,8 @@ func main() {
 	if err != nil {
 		fail(err)
 	}
-	fmt.Printf("verified: suite release %s, manifest %s, signed by %s\n", resolved.Release.Version, resolved.Digest, *identity)
+	fmt.Printf("verified: suite release %s, manifest %s, signed by %s\n",
+		resolved.Release.Version, resolved.Digest, *identity)
 }
 
 func fail(err error) {

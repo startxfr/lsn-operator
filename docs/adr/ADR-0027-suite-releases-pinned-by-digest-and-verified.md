@@ -76,9 +76,11 @@ Chosen option: "digest, then signature", in two steps that can ship apart (the f
   equals the manifest digest that is fetched (the artifact digest policy of `sigstore-go`). Anyone who can write to
   the repository can attach a referrer, so "a valid bundle among the referrers" proves nothing: a test attaches
   a valid bundle of another release to this one and checks that it is refused.
-- **Finding the bundle.** The referrers API of the registry, and for a registry without it the fallback tag
-  `sha256-<digest>`. Several bundles may exist; one that is valid for the policy is enough, and an invalid extra
-  one does not fail the check.
+- **Finding the bundle.** The referrers API of the registry, and for a registry without it the referrers tag schema of
+  OCI 1.1 (an index under the tag `sha256-<hex of the digest>`), which `oras` follows by itself; not the legacy
+  `.sig` and `.att` tags of cosign v2, which are not read. The listing is cut short after 256 referrers or eight
+  candidates, so that a registry that lists without end is not followed. Several bundles may exist; one that is valid
+  for the policy is enough, and an invalid extra one does not fail the check.
 - **The library.** `sigstore-go` v1.3.0 (the verifier of the Sigstore project), not the `cosign` command and not a
   copy of its code. It is the version that fits the Go of the operator, and the spike below measured its cost.
 - **The trust root.** The public-good Sigstore root, embedded in the operator image, and no fetch of the TUF

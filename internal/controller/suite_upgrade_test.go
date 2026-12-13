@@ -896,3 +896,35 @@ func TestUnverifiedReleaseHoldsTheApps(t *testing.T) {
 		}
 	}
 }
+
+// TestSteadyStateUnverifiedReleaseHolds checks that a Suite which runs the release it asks for, with its digest
+// recorded, is held when that release no longer verifies (the operator was upgraded to a version that
+// enforces the signature): ReleaseResolved says so, the Suite is frozen, and a Warning event can speak. The
+// apps would fail on their own, but the guide promises the condition.
+func TestSteadyStateUnverifiedReleaseHolds(t *testing.T) {
+	defer func(v string) { version.Version = v }(version.Version)
+	version.Version = "0.11.0"
+	for name, err := range map[string]error{
+		"nothing attached": &release.SignatureError{Release: a11, Missing: true, Detail: "none"},
+		"another signer":   &release.SignatureError{Release: a11, Detail: "wrong identity"},
+	} {
+		r, s := suiteFixture(t, a11, a11, allAt(a11))
+		r.Fetch = func(context.Context, release.Source, string) (*release.Resolved, error) { return nil, err }
+		retry, gateErr := r.gateVersion(context.Background(), s, &lasuitev1alpha1.SuitePlatform{})
+		if gateErr != nil {
+			t.Fatal(gateErr)
+		}
+		c := releaseResolved(t, s)
+		want := lasuitev1alpha1.ReasonSignatureInvalid
+		if name == "nothing attached" {
+			want = lasuitev1alpha1.ReasonSignatureMissing
+		}
+		if c.Status != metav1.ConditionFalse || c.Reason != want || !frozen(s) || retry != retryDelay {
+			t.Errorf("%s: %s %s frozen=%v retry=%v, want False %s, frozen, retry %v", name, c.Status, c.Reason, frozen(s), retry, want, retryDelay)
+		}
+		// The digest that was recorded stays: nothing is dropped for a signature that does not verify.
+		if s.Status.ReleaseDigests[a11] != fakeDigest(a11) {
+			t.Errorf("%s: the recorded digest became %q", name, s.Status.ReleaseDigests[a11])
+		}
+	}
+}

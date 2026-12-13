@@ -418,8 +418,9 @@ func (r *SuiteReconciler) pinInUse(ctx context.Context, s *lasuitev1alpha1.Suite
 		var mismatch *digestMismatchError
 		var gone *digestGoneError
 		var invalid *recordedDigestError
+		var signature *release.SignatureError
 		if had && s.Status.ReleaseDigests[v] != "" && !errors.As(err, &mismatch) && !errors.As(err, &gone) &&
-			!errors.As(err, &invalid) {
+			!errors.As(err, &invalid) && !errors.As(err, &signature) {
 			// A registry that cannot be reached does not hold a Suite whose release is recorded: the record
 			// is kept, and checked when the registry answers.
 			continue

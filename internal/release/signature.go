@@ -35,8 +35,10 @@ const (
 	predicateAnnotation = "dev.sigstore.bundle.predicateType"
 	// MaxBundleSize bounds what is read for a signature: a referrer manifest, and the bundle in its layer.
 	MaxBundleSize = 64 << 10
-	// maxCandidates bounds the bundles tried for one release.
+	// maxCandidates bounds the bundles tried for one release, and maxReferrers the referrers that are listed
+	// before the listing is cut short.
 	maxCandidates = 8
+	maxReferrers  = 256
 )
 
 // DefaultSignerIdentity and DefaultSignerIssuer are the identity that signs the suite releases: the
@@ -67,6 +69,9 @@ func ParseSignatureMode(s string) (SignatureMode, error) {
 	}
 	return "", fmt.Errorf("--release-signature must be enforce, warn or off, got %q", s)
 }
+
+// errEnoughReferrers stops the listing of referrers once enough has been read.
+var errEnoughReferrers = errors.New("enough referrers read")
 
 // SignatureError says that a release has no signature that the operator accepts. Missing is true when
 // the release has no bundle at all, which is the case of a release published before suite releases
@@ -138,22 +143,37 @@ func (v *SignatureVerifier) Identity() string {
 // registry is an error that is not a SignatureError: it may pass.
 func (v *SignatureVerifier) Verify(ctx context.Context, src bundleSource, release string, subject ocispec.Descriptor) error {
 	var candidates []ocispec.Descriptor
+	scanned, skipped := 0, 0
 	err := src.Referrers(ctx, subject, BundleArtifactType, func(page []ocispec.Descriptor) error {
 		for _, d := range page {
-			// The annotation is a filter, the size is bounded before anything is fetched.
-			if d.ArtifactType == BundleArtifactType && d.Size <= MaxBundleSize &&
-				d.Annotations[predicateAnnotation] == SignaturePredicate && len(candidates) < maxCandidates {
+			scanned++
+			// The annotation is a filter, the size is bounded before anything is fetched, and so is the
+			// number of bundles that are tried.
+			switch {
+			case d.ArtifactType != BundleArtifactType || d.Annotations[predicateAnnotation] != SignaturePredicate:
+				// Not a signature: an attestation, or something else attached to the release.
+			case d.Size > MaxBundleSize || len(candidates) >= maxCandidates:
+				skipped++
+			default:
 				candidates = append(candidates, d)
 			}
 		}
+		// A registry that lists referrers without end is not followed: enough has been read.
+		if len(candidates) >= maxCandidates || scanned >= maxReferrers {
+			return errEnoughReferrers
+		}
 		return nil
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, errEnoughReferrers) {
 		return fmt.Errorf("list the signatures of suite release %s: %w", release, err)
 	}
 	if len(candidates) == 0 {
-		return &SignatureError{Release: release, Missing: true,
-			Detail: "no signature bundle is attached to the release, which must be signed by " + v.Identity()}
+		detail := "no signature bundle is attached to the release, which must be signed by " + v.Identity()
+		if skipped > 0 {
+			detail = fmt.Sprintf("%d signature bundles are attached and none was read: each is larger than %d bytes "+
+				"or beyond the %d that are tried; the release must be signed by %s", skipped, MaxBundleSize, maxCandidates, v.Identity())
+		}
+		return &SignatureError{Release: release, Missing: skipped == 0, Detail: detail}
 	}
 	var problems []string
 	for _, d := range candidates {

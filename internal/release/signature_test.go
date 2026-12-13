@@ -338,3 +338,54 @@ func TestFetcherModes(t *testing.T) {
 		t.Error("enforce without a verifier accepted a release")
 	}
 }
+
+// TestReferrerLimits checks that a listing that does not end is cut short, and that bundles which the limits
+// skipped are not reported as an absent signature.
+func TestReferrerLimits(t *testing.T) {
+	v := embeddedVerifier(t, opIdentity)
+	bogus := func(n int, size int64) ocispec.Descriptor {
+		return ocispec.Descriptor{ArtifactType: BundleArtifactType, Size: size,
+			Digest:      godigest.Digest(fmt.Sprintf("sha256:%064x", n)),
+			Annotations: map[string]string{predicateAnnotation: SignaturePredicate}}
+	}
+	// A registry that lists referrers for ever: the callback is not called again once enough has been read.
+	pages := 0
+	endless := &pagedSource{pages: func(fn func([]ocispec.Descriptor) error) error {
+		for {
+			pages++
+			page := make([]ocispec.Descriptor, 100)
+			for i := range page {
+				page[i] = bogus(pages*1000+i, 1000)
+			}
+			if err := fn(page); err != nil {
+				return err
+			}
+			if pages > 1000 {
+				return errors.New("the listing was followed without end")
+			}
+		}
+	}}
+	var se *SignatureError
+	if err := v.Verify(context.Background(), endless, "r", subject(opSubject)); !errors.As(err, &se) || pages > 3 {
+		t.Errorf("an endless listing: %v after %d pages", err, pages)
+	}
+	// Only bundles that are too large: they are not read, and the message says it.
+	big := &memSource{referrers: []ocispec.Descriptor{bogus(1, MaxBundleSize+1), bogus(2, 10<<20)}}
+	err := v.Verify(context.Background(), big, "r", subject(opSubject))
+	if !errors.As(err, &se) || se.Missing || !strings.Contains(err.Error(), "none was read") {
+		t.Errorf("bundles beyond the size limit: %v", err)
+	}
+	if len(big.fetched) != 0 {
+		t.Errorf("fetched %v: a bundle over the limit must not be read", big.fetched)
+	}
+}
+
+// pagedSource lists referrers from a function, so that a listing can be made to go on.
+type pagedSource struct {
+	memSource
+	pages func(fn func([]ocispec.Descriptor) error) error
+}
+
+func (p *pagedSource) Referrers(_ context.Context, _ ocispec.Descriptor, _ string, fn func([]ocispec.Descriptor) error) error {
+	return p.pages(fn)
+}
