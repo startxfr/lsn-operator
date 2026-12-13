@@ -313,7 +313,7 @@ Moved to other WPs on 2026-12-10 (pointers kept here):
 
 - S3, managed mode (an ObjectBucketClaim per app, tested on the compact cluster with ODF,
   the S3 exposure for browsers), with the decisions on the credentials layout:
-  [WP-0009](WP-0009-managed-object-storage.md), `v0.12`.
+  [WP-0009](WP-0009-managed-object-storage.md), `v1.1` (moved after `v1.0` on 2026-12-13: no ODF on the `v0.12` compact cluster).
 - Follow a rotation of the CloudNativePG CA (the copies of `ca.crt` in the connection
   Secrets and the Docs ConfigMap `<docs>-database-ca`):
   [WP-0010](WP-0010-hardening-before-v1.md), `v0.12`.

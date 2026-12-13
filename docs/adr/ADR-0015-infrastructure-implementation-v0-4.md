@@ -81,7 +81,7 @@ Options 1a, 2a, 3a, 4a, 5a, 6a, 7b, 8a, 9a and 10a (user decisions of 2026-12-09
   field by field.
 - **Object storage**: external S3 only in `v0.4`; the `obc` provider stays in the API but
   reports `ProviderMissing` with a message saying it is not implemented yet. OBC moves to
-  a later release, tested on the compact cluster with ODF.
+  a later release, tested on a cluster with ODF: `v1.1`, after `v1.0.0` (user decision of 2026-12-13, WP-0009).
   - The customer creates one bucket per app and its CORS rules. The operator checks them
     with the credentials of the `Suite` (`HeadBucket`, `GetBucketCors`), reports a missing
     bucket or missing CORS rules in the status, and shows the expected rules. It needs no

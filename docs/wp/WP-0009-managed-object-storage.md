@@ -2,11 +2,11 @@
 
 - Status: draft
 - Owner: Christophe Larue
-- Created: 2026-12-10 · Updated: 2026-12-10
-- Target: `v0.12` (2027-03-05), with the compact cluster with ODF and OKD
-  (lsn-startx-context WP-0012 and
-  [ADR-0023](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0023-release-cadence-from-v0-7.md)),
-  before `v1.0.0-rc.1` (2027-03-19)
+- Created: 2026-12-10 · Updated: 2026-12-13
+- Target: `v1.1`, after `v1.0.0` (user decision of 2026-12-13: there is no ODF on the `v0.12` compact cluster, so managed
+  object storage cannot be tested before `v1.0`). First planned for `v0.4`, then `v0.12` (lsn-startx-context WP-0012 and
+  [ADR-0023](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0023-release-cadence-from-v0-7.md)).
+  Until then an S3 service is external (`managed: false`).
 - Related: [WP-0003](WP-0003-infrastructure-components.md) (infrastructure, done in
   `v0.6.0`; this task comes from it), [ADR-0005](../adr/ADR-0005-infrastructure-components.md),
   [ADR-0015](../adr/ADR-0015-infrastructure-implementation-v0-4.md),
