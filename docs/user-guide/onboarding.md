@@ -84,6 +84,10 @@ kubectl -n team-a create rolebinding suite-admins --clusterrole=lsn-operator-sui
 Do not bind these roles in a platform namespace: it holds the admin credentials of the external
 components.
 
+If you take the binding away from a platform namespace, or delete it, before a `Suite` is deleted, the OpenSearch
+user and Secret of that `Suite` stay there: the operator emits a Warning Event `OpenSearchAccessLeft` on the
+`SuitePlatform` that names them, and you remove them.
+
 ## Apps without a Suite
 
 An app that no `Suite` owns (a `Docs` created alone) has no platform to say where its release comes

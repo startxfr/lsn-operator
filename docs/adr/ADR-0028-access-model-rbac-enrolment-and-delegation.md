@@ -83,8 +83,16 @@ cluster admin, and (b) it holds the RoleBinding `lsn-operator-tenant`. The platf
   creates nothing: the operator no longer creates the platform namespace;
 - a `Suite` whose namespace lacks the label for its `platformRef` reports `NamespaceNotEnrolled`; one that has the label
   and lacks the RoleBinding reports `NamespaceNotManaged`. In both cases it applies nothing, and what runs keeps
-  running. The check of the right is a SelfSubjectAccessReview of the operator in the namespace (not the name of a
-  RoleBinding, which anyone could copy), made once and kept a few minutes;
+  running. The check of the right is a SelfSubjectAccessReview of the operator for `patch` on the Namespace object of that
+  namespace (not the name of a RoleBinding, which anyone could copy), made once and kept a few minutes. It asks
+  about that right and not about a write such as creating Secrets, because the admin of a namespace can give the
+  operator every right they hold themselves, so a review about a write would say yes for a namespace that nobody
+  enrolled; they do not hold `patch namespaces` and cannot bind a role that holds it (lsn-security review of the
+  branch, F2). A binding of the `admin` role that they make themselves therefore enrols nothing, and an e2e spec
+  checks it;
+- the apps of a `Suite` are checked as the `Suite` is, for its platform: when the cluster admin takes the label away,
+  the `Suite` and its apps stop (F6). An app without a `Suite` needs the right alone;
+- the namespace where the operator runs is refused too, whatever its labels say;
 - `kube-system`, `kube-public`, `kube-node-lease`, `default` and every namespace that starts with `kube-` or
   `openshift-` are refused for a `Suite` and as a platform namespace, whatever the labels say.
 
@@ -149,8 +157,20 @@ team and delegate an app", gives the steps.
 A `v0.11` operator that finds namespaces without the label or the RoleBinding cannot write there. This fails
 closed: the `Suite`s and platforms report `NamespaceNotEnrolled` or `NamespaceNotManaged`, and nothing that runs is
 touched. The upgrade guide asks the cluster admin to enrol first: `hack/onboard-namespace.sh --all` lists the
-namespaces of the `Suite`s and platforms of the cluster and prints (or applies, with `--apply`) the objects. A
+namespaces of the `Suite`s and platforms of the cluster and prints (or applies, with `--apply`) the objects. The script
+needs `--operator-namespace` and never looks for the operator (a Deployment of the same name in another namespace
+would get the tenant role in every namespace it enrols, F1). `--all` takes the platform from the `Suite`s that the teams
+wrote, so it prints each pair for the cluster admin to check, and refuses a namespace whose `Suite`s name two platforms
+(F4). With `--apply` it adds the label alone and applies the RoleBinding server-side, so no label of an existing
+namespace is removed (F3), and it moves a namespace to another platform only with `--reassign`. A
 chart that creates platforms and namespaces (`cluster-lasuite`) adds the label and the RoleBinding to what it creates.
+
+### 6. A `Suite` deleted without the right
+
+When a `Suite` is deleted and the operator no longer has the right in the platform namespace (the cluster admin took
+the binding away, or the namespace is gone), the OpenSearch user and credentials Secret of that `Suite` in the platform
+namespace cannot be deleted. The `Suite` does not stay in deletion for them: the operator emits a Warning Event
+`OpenSearchAccessLeft` on the `SuitePlatform` that names each leftover object, and the cluster admin removes them.
 
 ## Consequences
 
@@ -167,6 +187,11 @@ chart that creates platforms and namespaces (`cluster-lasuite`) adds the label a
 - Not covered: who may create a `SuitePlatform` or label a namespace: the cluster admin.
 - Follow-up: WP-0013 A1, A2, A4, B6 and WP-0012 W1; WP-0012 C2 (the cache of Secrets by label, A3); a lab check of the
   upgrade from `v0.10.0` on the SNO.
+
+## For the release
+
+At release prep, check that `bundle/` holds the tenant role and the six delegation roles as plain manifests, and that
+the 15 generated roles are gone (the bundle is generated at release, not on the working branch).
 
 ## For `v0.12`
 
@@ -186,3 +211,13 @@ on whatever the Roles of the apps grant, or the creation of those Roles will fai
 4. The platform namespace is the cluster admin's, created by `cluster-lasuite` and the guides, with the rule above.
 
 Implementation order: A1 first, the diff of the permissions of the CSV as its own commit, then A4, A2, B6.
+
+## Review of the branch by lsn-security (2026-12-13)
+
+The code review of the `access-model` branch found six points, taken in the text above and in the code. F1: the onboard
+script took the operator from the first Deployment of its name; it now requires `--operator-namespace`. F2 (the one that
+matters most): the access review asked about creating Secrets, which a namespace admin can give the operator
+themselves; it asks about patching the Namespace object. F3: `--apply` could delete labels; it labels alone and applies
+server-side. F4: `--all` shows the pairs it takes from the `Suite`s of the teams. F5: leftovers of a `Suite` deleted
+without the right are named in an event. F6: the apps of a `Suite` are checked as the `Suite` is. Two nits are done:
+the render refuses a RoleBinding to any `lsn-operator-*` role, and the namespace of the operator is refused.
