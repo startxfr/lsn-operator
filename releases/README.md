@@ -68,6 +68,11 @@ cosign verify \
   "$repo@$digest"
 ```
 
+With the code of the operator, which is what a `Suite` applies (the embedded Sigstore root, the identity of the workflow on
+`main`): `make verify-release VERSION_REF=2027.1.0-alpha.12`. It prints the digest of the manifest and the signer, or why
+the release is not accepted. `VERIFY_FLAGS=-identity=...` checks another signer (the releases up to `2027.1.0-alpha.11`
+verify with the identity `...suite-releases.yml@refs/heads/devel`).
+
 The releases published before ADR-0026 (up to `2027.1.0-alpha.11`) were signed from `devel`: the command
 above fails for them, and they carry the identity `...suite-releases.yml@refs/heads/devel`. The operator
 does not verify the signature yet. Before it does (WP-0012 C5, `v0.11`), the releases in use are published

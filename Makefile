@@ -442,6 +442,14 @@ check-bundle-digests: ## Fail when the CSV names an image by a tag (the Deployme
 refresh-trusted-root: ## Download the Sigstore trusted root that the operator embeds.
 	$(GO) run ./hack/refresh-trusted-root internal/release/trustedroot
 
+# Reads a suite release from the registry and verifies its signature, with the code of the operator.
+# make verify-release VERSION_REF=2027.1.0-alpha.12   (VERIFY_FLAGS=-identity=... for another signer)
+VERSION_REF ?=
+.PHONY: verify-release
+verify-release: ## Verify the signature of a published suite release (VERSION_REF=2027.1.0-alpha.12).
+	@test -n "$(VERSION_REF)" || { echo "set VERSION_REF to a release, such as 2027.1.0-alpha.12"; exit 1; }
+	$(GO) run ./hack/verify-release $(VERIFY_FLAGS) $(VERSION_REF)
+
 .PHONY: bundle-build
 bundle-build: ## Build the bundle image.
 	$(CONTAINER_TOOL) build -f bundle.Dockerfile -t $(BUNDLE_IMG) .
