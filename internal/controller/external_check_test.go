@@ -328,3 +328,29 @@ func TestTheTextOfAFailureSaysWhen(t *testing.T) {
 		t.Errorf("the text of a check that is not asked: %q", text)
 	}
 }
+
+// A PostgreSQL that works stays checked, and green, while OpenSearch targets of the same namespace keep failing past the budget of the
+// namespace (lsn-main, S1).
+func TestAHealthyPostgreSQLStaysGreenWhileAnOpenSearchKeepsFailing(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	useClock(t, &now)
+	ctx := context.Background()
+	failing, healthy := 0, 0
+	for range 8 { // two hours of passes, a quarter of an hour apart, each with twelve names for the OpenSearch that fails
+		st := &infraStatus{}
+		if out, _ := st.externalCheck(ctx, "ns", "postgresql", "pg:5432/u/d", true, func(context.Context) error { healthy++; return nil }); out != outcomeOK {
+			t.Fatalf("the PostgreSQL that works was %v after %d failures of the OpenSearch", out, failing)
+		}
+		for i := range 12 {
+			(&infraStatus{}).externalCheck(ctx, "ns", "opensearch", fmt.Sprintf("https://search-%d:9200/u", i), true,
+				func(context.Context) error { failing++; return errTargetRefused })
+		}
+		now = now.Add(15 * time.Minute)
+	}
+	if healthy != 8 {
+		t.Errorf("the PostgreSQL was asked %d times in 8 passes", healthy)
+	}
+	if failing < namespaceFailures || failing > 2*namespaceFailures+2 {
+		t.Errorf("the OpenSearch was asked %d times in two hours: the budget of the namespace is %d an hour", failing, namespaceFailures)
+	}
+}

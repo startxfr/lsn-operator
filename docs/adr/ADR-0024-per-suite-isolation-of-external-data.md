@@ -107,7 +107,10 @@ the `Cluster` that the operator created, read after its own apply in the same pa
 the `Cluster` that the owner controls at the first pass after the upgrade, whatever that pass decides about the backups (the operator
 stamps the record before it places them, and a pass that keeps, refuses or waits does too), and so does a Suite that turns the backups on
 over a `Cluster` that already runs. A recorded identity is never replaced by none. Until a record has one it is believed for nothing but to
-leave a database as it is: nothing is made again from it, and the condition `BackupStoreLost` says so. The residual is exact: **a team that
+leave a database as it is: nothing is made again from it, and the condition `BackupStoreLost` says so. The first pass cannot tell a `Cluster` that the operator made under v0.10 (no identity is recorded yet) from one that a team
+made before the upgrade and gave a forged controller reference: both carry a reference to the owner, and a reference is all that v0.10 left
+to go by. So the first pass of v0.11 **trusts the reference once**, and records the identity that it finds; that is the accepted upgrade
+residual, and it closes with that pass. The residual is exact: **a team that
 forged a `Cluster` (one that says that the owner controls it) before the first pass after the upgrade, or before it turned the backups on
 over a running `Cluster`, gets its identity recorded** (the managed fields can be forged too, so they are not read). A lost object store that is not made again is said in `BackupStoreLost`, a Warning that stops neither the reconcile of the
 cluster nor the identity of the platform. A team that edits the `Cluster` of the

@@ -314,6 +314,10 @@ func runningCluster(ctx context.Context, rd client.Reader, in placeInput, mine *
 	return record, uid, nil
 }
 
+// The first pass of v0.11 cannot tell a cluster that the operator made under v0.10 (no identity is recorded yet) from one that a team made
+// first and gave a forged controller reference: a reference to the owner is all that there is to go by. It is trusted once, here, and the
+// identity that it has is recorded, so that no later pass trusts the reference again. That is the accepted residual of the upgrade.
+//
 // stampClusterUID gives the record that has no identity of its cluster the one of the cluster that the owner controls, at once, whatever is
 // decided about the backups: a record that predates the identity (a database of an earlier candidate of v0.11) cannot stay open for a team
 // to forge a cluster in. It does nothing for a record that has one, and for a cluster that is not there or not the owner's.
