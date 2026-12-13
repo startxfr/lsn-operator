@@ -204,6 +204,9 @@ const (
 	ReasonNoValueAllowlist = "NoValueAllowlist"
 	// ReasonValueAllowlist: the user values were checked against the list of the suite release.
 	ReasonValueAllowlist = "ValueAllowlist"
+	// ReasonSuiteUnreadable: the Suite that owns an app cannot be read, so what the app takes from it (the defaults that Drive
+	// gets for Messages) is not known; the reconcile tries again.
+	ReasonSuiteUnreadable = "SuiteUnreadable"
 	// ReasonNotApplied: the spec sets a field that the operator does not apply yet, such
 	// as a LoadBalancer class that the chart has no value for.
 	ReasonNotApplied = "NotApplied"

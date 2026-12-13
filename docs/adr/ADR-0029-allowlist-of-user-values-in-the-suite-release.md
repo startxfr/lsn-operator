@@ -62,9 +62,9 @@ after rendering (ADR-0023) catches a pod that is root on the node, not a value t
 - **A null is refused.** A bare `allowedValues:` reads as neither "no limit" (absent) nor "no value" (`[]`), so a release with
   it is refused at Parse.
 - **Messages is not restricted yet.** The labs set `messages.values.config.technicalDomain` (a host, so forbidden), and the
-  pymta certificate (`pymta.tls.*`) is read from the raw values, not after the filter. A test refuses a release that lists
-  the values of Messages until the technical domain comes from a field that the operator owns, and the certificate is read
-  after the filter; under a list the pymta TLS settings would be unavailable.
+  pymta certificate (`pymta.tls.*`) is read from the raw values, not after the filter. Parse refuses a release that lists
+  the values of Messages, whoever serves it, until the technical domain comes from a field that the operator owns, and the
+  certificate is read after the filter; under a list the pymta TLS settings would be unavailable.
 - **Each drop is said.** `Supported=False`, reason `ValueNotAllowed`, lists the paths, and a Warning event `ValueNotAllowed`
   does the same when the set of ignored paths changes.
 - **Each list is reviewed** against the `values.yaml` of the exact chart version that the release pins, and again when the

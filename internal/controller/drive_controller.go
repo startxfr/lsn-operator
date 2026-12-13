@@ -143,7 +143,7 @@ func (k driveApp) values(ctx context.Context, r *appReconciler, a appObject, gen
 	defaults := drive.Defaults()
 	suite, err := r.owningSuite(ctx, a)
 	if err != nil {
-		return appValues{}, &step{stateDegraded, lasuitev1alpha1.ReasonApplyFailed, err.Error(), retryDelay}
+		return appValues{}, &step{stateDegraded, lasuitev1alpha1.ReasonSuiteUnreadable, err.Error(), retryDelay}
 	}
 	if suite != nil {
 		if sdk := driveSDKDefaults(suite); sdk != nil {
