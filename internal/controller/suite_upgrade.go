@@ -8,6 +8,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -85,6 +86,20 @@ func (r *SuiteReconciler) suiteRelease(ctx context.Context, sp *lasuitev1alpha1.
 func (r *SuiteReconciler) pinRelease(ctx context.Context, s *lasuitev1alpha1.Suite,
 	sp *lasuitev1alpha1.SuitePlatform, version string) (*release.Resolved, error) {
 	have := s.Status.ReleaseDigests[version]
+	if have != "" {
+		// A digest in the status is not trusted because it is there: it is fetched, and the release that
+		// comes back must declare this version, once for each start of the operator (the release is then
+		// in memory). An entry that is not that release (written by hand, or by an older operator
+		// against a registry that has changed) is dropped, and the release is resolved again; a registry
+		// that cannot be reached leaves it as it is.
+		if _, err := r.suiteRelease(ctx, sp, release.Ref{Version: version, Digest: have}.String()); err != nil {
+			if !release.WrongContent(err) {
+				return nil, err
+			}
+			delete(s.Status.ReleaseDigests, version)
+			have = ""
+		}
+	}
 	want := ""
 	if version == suiteVersion(s) {
 		want = release.DigestOf(s.Spec.Version)
@@ -356,17 +371,22 @@ func (r *SuiteReconciler) pinInUse(ctx context.Context, s *lasuitev1alpha1.Suite
 		versions[v] = true
 	}
 	for _, v := range slices.Sorted(maps.Keys(versions)) {
-		pinned := v == suiteVersion(s) && release.DigestOf(s.Spec.Version) != ""
-		recorded := s.Status.ReleaseDigests[v] != ""
-		if recorded && (!pinned || release.DigestOf(s.Spec.Version) == s.Status.ReleaseDigests[v]) {
+		// A recorded digest is checked too, by reading the release (from memory after the first time).
+		had := s.Status.ReleaseDigests[v] != ""
+		_, err := r.pinRelease(ctx, s, sp, v)
+		if err == nil || v != suiteVersion(s) {
+			// Only a failure on the release the Suite asks for holds the gate. A release that is in use and
+			// cannot be read (it left the registry, the repository moved) records nothing, and the apps that
+			// run it wait for a digest; the Suite can still move to a release that can be read.
 			continue
 		}
-		// Only the release the Suite asks for holds the gate. A release that is in use and cannot be read
-		// (it left the registry, the repository moved) has no digest recorded, and the apps that run it
-		// wait for one; the Suite can still move to a release that can be read.
-		if _, err := r.pinRelease(ctx, s, sp, v); err != nil && v == suiteVersion(s) {
-			return err
+		var mismatch *digestMismatchError
+		if had && s.Status.ReleaseDigests[v] != "" && !errors.As(err, &mismatch) {
+			// A registry that cannot be reached does not hold a Suite whose release is recorded: the record
+			// is kept, and checked when the registry answers.
+			continue
 		}
+		return err
 	}
 	return nil
 }

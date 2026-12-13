@@ -9,6 +9,7 @@ package controller
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -20,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"oras.land/oras-go/v2/errdef"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -45,7 +47,7 @@ func (f fakeReleases) fetch(_ context.Context, _ release.Source, reference strin
 	v := release.VersionOf(reference)
 	from, ok := f.upgradeFrom[v]
 	if !ok || (release.DigestOf(reference) != "" && release.DigestOf(reference) != fakeDigest(v)) {
-		return nil, fmt.Errorf("fetch release %s: not found", reference)
+		return nil, fmt.Errorf("fetch release %s: %w", reference, errdef.ErrNotFound)
 	}
 	if min := f.needs[v]; min != "" {
 		have, okHave := version.Current()
@@ -290,24 +292,22 @@ func TestFrozenKeepsEveryApp(t *testing.T) {
 	}
 }
 
-// TestGateNeedsAFetcher checks that the gate does nothing without a fetcher, and does not
-// fetch while every app runs the release that the Suite asks for.
+// TestGateNeedsAFetcher checks that the gate does nothing without a fetcher, and that a registry that is
+// down does not hold a Suite whose release is recorded and that every app runs.
 func TestGateNeedsAFetcher(t *testing.T) {
 	r, s := suiteFixture(t, a9, a11, allAt(a11))
 	if _, err := r.gateVersion(context.Background(), s, &lasuitev1alpha1.SuitePlatform{}); err != nil || len(s.Status.Conditions) != 0 || frozen(s) {
 		t.Errorf("a Suite reconciler without a fetcher gates: %v", s.Status.Conditions)
 	}
 	r, s = suiteFixture(t, a11, a11, allAt(a11))
-	fetched := false
 	r.Fetch = func(context.Context, release.Source, string) (*release.Resolved, error) {
-		fetched = true
 		return nil, fmt.Errorf("registry down")
 	}
 	if _, err := r.gateVersion(context.Background(), s, &lasuitev1alpha1.SuitePlatform{}); err != nil {
 		t.Fatal(err)
 	}
-	if fetched || frozen(s) {
-		t.Errorf("the release that the Suite runs is fetched again at every reconcile (fetched %v, frozen %v)", fetched, frozen(s))
+	if frozen(s) || s.Status.ReleaseDigests[a11] != fakeDigest(a11) {
+		t.Errorf("a registry that is down holds a Suite whose release is recorded (frozen %v, digests %v)", frozen(s), s.Status.ReleaseDigests)
 	}
 }
 
@@ -517,7 +517,8 @@ func TestGatePinsReleases(t *testing.T) {
 	r, s = suiteFixture(t, a11, a10, allAt(a10))
 	asked = nil
 	gate(r, s)
-	if len(asked) != 1 || asked[0] != a11 || s.Status.ReleaseDigests[a11] != fakeDigest(a11) {
+	// The digest recorded for the release it runs is read once, then the target is resolved as a tag.
+	if !slices.Equal(asked, []string{a10 + "@" + fakeDigest(a10), a11}) || s.Status.ReleaseDigests[a11] != fakeDigest(a11) {
 		t.Errorf("the target is resolved once as a tag: fetches %v, digests %v", asked, s.Status.ReleaseDigests)
 	}
 	asked = nil
@@ -528,8 +529,8 @@ func TestGatePinsReleases(t *testing.T) {
 	// After a restart nothing is in memory: the release is fetched by digest, never by tag.
 	r.releases = sync.Map{}
 	gate(r, s)
-	if len(asked) != 1 || asked[0] != a11+"@"+fakeDigest(a11) {
-		t.Errorf("after a restart the recorded digest is fetched: %v", asked)
+	if !slices.Equal(asked, []string{a10 + "@" + fakeDigest(a10), a11 + "@" + fakeDigest(a11)}) {
+		t.Errorf("after a restart the recorded digests are fetched, never the tags: %v", asked)
 	}
 
 	// spec.version pins the digest of its release.
@@ -539,7 +540,7 @@ func TestGatePinsReleases(t *testing.T) {
 	if c := releaseResolved(t, s); c.Status != metav1.ConditionTrue && c.Reason != lasuitev1alpha1.ReasonUpgradeWithoutBackup {
 		t.Errorf("a pinned release: %s %s (%s)", c.Status, c.Reason, c.Message)
 	}
-	if len(asked) != 1 || asked[0] != a11+"@"+fakeDigest(a11) || s.Status.ReleaseDigests[a11] != fakeDigest(a11) {
+	if !slices.Equal(asked, []string{a10 + "@" + fakeDigest(a10), a11 + "@" + fakeDigest(a11)}) || s.Status.ReleaseDigests[a11] != fakeDigest(a11) {
 		t.Errorf("a pinned release is fetched by its digest and never by tag: %v", asked)
 	}
 
@@ -738,5 +739,54 @@ func TestDigestMismatchHoldsAndClears(t *testing.T) {
 	}
 	if c := releaseResolved(t, s); c.Status != metav1.ConditionTrue || frozen(s) {
 		t.Errorf("after the pin is fixed: %s %s frozen=%v", c.Status, c.Reason, frozen(s))
+	}
+}
+
+// TestHandWrittenDigestIsChecked checks that a digest in status.releaseDigests is not trusted because it is
+// there: the release is fetched by it and must be the release of that version. An entry that is not (written
+// by hand, or kept from a registry that has changed) is dropped and the release is resolved again, and
+// a registry that cannot be reached leaves the entry as it is.
+func TestHandWrittenDigestIsChecked(t *testing.T) {
+	defer func(v string) { version.Version = v }(version.Version)
+	version.Version = "0.11.0"
+	wrong := "sha256:" + strings.Repeat("e", 64)
+	for name, tc := range map[string]struct {
+		version string // the release the entry is for
+		digest  string // what was written
+	}{
+		"a digest that the registry does not hold":               {a10, wrong},
+		"the digest of the release of another version":           {a10, fakeDigest(a9)},
+		"the same for a release that only an app runs (a9, a10)": {a9, wrong},
+	} {
+		apps := allAt(a10)
+		apps["docs"] = appState{a9, true}
+		r, s := suiteFixture(t, a10, a10, apps)
+		s.Status.ReleaseDigests[tc.version] = tc.digest
+		var asked []string
+		r.Fetch = func(ctx context.Context, src release.Source, ref string) (*release.Resolved, error) {
+			asked = append(asked, ref)
+			return testRegistry.fetch(ctx, src, ref)
+		}
+		if _, err := r.gateVersion(context.Background(), s, &lasuitev1alpha1.SuitePlatform{}); err != nil {
+			t.Fatal(err)
+		}
+		if got := s.Status.ReleaseDigests[tc.version]; got != fakeDigest(tc.version) {
+			t.Errorf("%s: digest of %s = %q after the gate, want %q (fetches %v)", name, tc.version, got, fakeDigest(tc.version), asked)
+		}
+		if !slices.Contains(asked, tc.version+"@"+tc.digest) {
+			t.Errorf("%s: the entry was not fetched to be checked: %v", name, asked)
+		}
+	}
+
+	// A registry that cannot be reached is not a reason to drop an entry.
+	r, s := suiteFixture(t, a10, a10, allAt(a10))
+	r.Fetch = func(context.Context, release.Source, string) (*release.Resolved, error) {
+		return nil, errors.New("registry down")
+	}
+	if _, err := r.gateVersion(context.Background(), s, &lasuitev1alpha1.SuitePlatform{}); err != nil {
+		t.Fatal(err)
+	}
+	if s.Status.ReleaseDigests[a10] != fakeDigest(a10) || frozen(s) {
+		t.Errorf("an entry dropped, or the Suite held, because the registry is down: %v frozen=%v", s.Status.ReleaseDigests, frozen(s))
 	}
 }

@@ -7,9 +7,12 @@ SPDX-License-Identifier: MIT
 package release
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
+
+	"oras.land/oras-go/v2/errdef"
 )
 
 // digestRE is the digest of an OCI manifest, as the registries and ADR-0027 write it.
@@ -58,3 +61,17 @@ func DigestOf(s string) string {
 
 // ValidDigest tells whether s is the digest of an OCI manifest.
 func ValidDigest(s string) bool { return digestRE.MatchString(s) }
+
+// MismatchError says that what a registry returned is not the release that was asked for: another
+// manifest than the digest named, or a release that declares another version than the reference.
+type MismatchError struct{ Detail string }
+
+func (e *MismatchError) Error() string { return e.Detail }
+
+// WrongContent tells whether a failed fetch of a release says that what the reference names is not
+// there or is not that release (a digest the registry does not hold, a release of another version), as
+// opposed to a registry that cannot be reached, which may pass.
+func WrongContent(err error) bool {
+	var mismatch *MismatchError
+	return errors.Is(err, errdef.ErrNotFound) || errors.As(err, &mismatch)
+}

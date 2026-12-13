@@ -92,7 +92,7 @@ func FetchFrom(ctx context.Context, target oras.ReadOnlyTarget, reference string
 		return nil, fmt.Errorf("fetch release %s: %w", ref, err)
 	}
 	if ref.Digest != "" && desc.Digest.String() != ref.Digest {
-		return nil, fmt.Errorf("release %s: the registry returned the manifest %s", ref, desc.Digest)
+		return nil, &MismatchError{fmt.Sprintf("release %s: the registry returned the manifest %s", ref, desc.Digest)}
 	}
 	if desc.MediaType != ocispec.MediaTypeImageManifest {
 		return nil, fmt.Errorf("release %s: unexpected media type %q", ref, desc.MediaType)
@@ -117,7 +117,7 @@ func FetchFrom(ctx context.Context, target oras.ReadOnlyTarget, reference string
 		return nil, fmt.Errorf("release %s: %w", ref, err)
 	}
 	if r.Version != version {
-		return nil, fmt.Errorf("release %s: manifest declares version %s", ref, r.Version)
+		return nil, &MismatchError{fmt.Sprintf("release %s: manifest declares version %s", ref, r.Version)}
 	}
 	return &Resolved{Release: r, Digest: desc.Digest.String()}, nil
 }
