@@ -105,6 +105,10 @@ Access model ([ADR-0022](../adr/ADR-0022-threat-model-and-delegation.md)):
 Rendering ([ADR-0023](../adr/ADR-0023-policy-for-rendered-workloads.md)):
 - [ ] B1: the allowlist of user value paths, per app, in the suite release (`ValueNotAllowed`), and
       the rest of the check after rendering:
+  - The allowlist (ADR-0029) is in force only for an app whose suite release carries `allowedValues`:
+    a `Suite` that stays on `2027.1.0-alpha.12` or an earlier release limits nothing, and its apps
+    show `ValuesRestricted=False` (`NoValueAllowlist`). The first release with lists is the next one
+    after `alpha.12`, once lsn-security has reviewed its paths.
   - ServiceAccounts that the chart creates;
   - images named by the release;
   - Role rules from the allowlist of the release;
