@@ -6,6 +6,8 @@ resources:
 # subjects if changing service account names.
 - service_account.yaml
 - role.yaml
+# The writes of the operator, bound by a RoleBinding in each enrolled namespace (ADR-0028). Nothing binds it here.
+- tenant_role.yaml
 - role_binding.yaml
 - leader_election_role.yaml
 - leader_election_role_binding.yaml

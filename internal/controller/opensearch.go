@@ -32,7 +32,7 @@ import (
 // +kubebuilder:rbac:groups=opensearch.org,resources=opensearchclusters;opensearchusers;opensearchroles;opensearchuserrolebindings,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=authorization.k8s.io,resources=subjectaccessreviews,verbs=create
+// +kubebuilder:rbac:groups=authorization.k8s.io,resources=localsubjectaccessreviews,verbs=create
 
 // openSearchAdminUser is the admin of a managed OpenSearch cluster.
 const openSearchAdminUser = "admin"

@@ -71,7 +71,7 @@ type SuitePlatformReconciler struct {
 // +kubebuilder:rbac:groups=lasuite.startx.fr,resources=suiteplatforms/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=lasuite.startx.fr,resources=suiteplatforms/finalizers,verbs=update
 // +kubebuilder:rbac:groups=lasuite.startx.fr,resources=suites,verbs=get;list;watch
-// +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch;create;patch
+// +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch;patch
 // +kubebuilder:rbac:groups=apiextensions.k8s.io,resources=customresourcedefinitions,verbs=get;list;watch
 // +kubebuilder:rbac:groups=operators.coreos.com,resources=clusterserviceversions;subscriptions;operatorgroups,verbs=get;list
 // +kubebuilder:rbac:groups=operators.coreos.com,resources=olmconfigs,verbs=get

@@ -13,6 +13,7 @@ import (
 	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/startxfr/lsn-operator/internal/infra"
@@ -34,14 +35,16 @@ func OpenSearchAccessMissing(ctx context.Context, c client.Client, namespace str
 		return "", err
 	}
 	user := "system:serviceaccount:" + namespace + ":" + infra.OpenSearchServiceAccount
-	review := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
-		User:   user,
-		Groups: []string{"system:serviceaccounts", "system:serviceaccounts:" + namespace, "system:authenticated"},
-		ResourceAttributes: &authorizationv1.ResourceAttributes{
-			Namespace: namespace, Verb: "use", Group: "security.openshift.io",
-			Resource: "securitycontextconstraints", Name: infra.OpenSearchSCC,
-		},
-	}}
+	// A LocalSubjectAccessReview: the operator may ask only about the namespace it is enrolled in (ADR-0028).
+	review := &authorizationv1.LocalSubjectAccessReview{ObjectMeta: metav1.ObjectMeta{Namespace: namespace},
+		Spec: authorizationv1.SubjectAccessReviewSpec{
+			User:   user,
+			Groups: []string{"system:serviceaccounts", "system:serviceaccounts:" + namespace, "system:authenticated"},
+			ResourceAttributes: &authorizationv1.ResourceAttributes{
+				Namespace: namespace, Verb: "use", Group: "security.openshift.io",
+				Resource: "securitycontextconstraints", Name: infra.OpenSearchSCC,
+			},
+		}}
 	if err := c.Create(ctx, review); err != nil {
 		return "", fmt.Errorf("ask whether %s may use the SCC %s: %w", user, infra.OpenSearchSCC, err)
 	}
