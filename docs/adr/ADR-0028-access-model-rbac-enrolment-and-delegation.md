@@ -1,8 +1,8 @@
 # ADR-0028: The access model: operator RBAC, enrolment of namespaces, delegation roles
 
-- Status: proposed
+- Status: accepted (the user, 2026-12-13)
 - Date: 2026-12-13
-- Deciders: lsn-security (review), lsn-main; the user accepts
+- Deciders: the user (2026-12-13, no grace period), lsn-security (review), lsn-main
 - Related: [ADR-0022](ADR-0022-threat-model-and-delegation.md) (decided the model, this ADR decides how it is built),
   [ADR-0004](ADR-0004-api-platform-suite-and-app-resources.md), [ADR-0009](ADR-0009-olm-distribution-and-capability-roadmap.md),
   [ADR-0021](ADR-0021-upgrade-gate-and-backup-before-upgrade.md), [ADR-0024](ADR-0024-per-suite-isolation-of-external-data.md),
