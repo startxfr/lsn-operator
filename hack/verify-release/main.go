@@ -6,7 +6,7 @@ SPDX-License-Identifier: MIT
 
 // Command verify-release reads a suite release from a registry the way the operator does, and verifies its
 // signature with the same code, the embedded Sigstore root and, by default, the identity of the release
-// workflow on main (ADR-0027). It tells what a Suite would see: `make verify-release VERSION=2027.1.0-alpha.12`.
+// workflow on main (ADR-0027). It tells what a Suite would see: `make verify-release VERSION_REF=2027.1.0-alpha.12`.
 package main
 
 import (
