@@ -113,7 +113,7 @@ func placeBackup(ctx context.Context, rd client.Reader, in placeInput) (backupPl
 		return backupPlace{}, err
 	}
 	applied := appliedLocation(in.Record, mine)
-	want, parseErr := settingsLocation(in.Backup, applied)
+	want, parseErr := settingsLocation(in.Backup, applied, appliedDestination(in.Record, mine))
 	legacyApplied := applied != nil && in.LegacySuffix != "" && applied.Path != "" && strings.HasSuffix(applied.Path, in.LegacySuffix) &&
 		(in.Record == nil || in.Record.Prefixed)
 	if parseErr != nil {
@@ -126,9 +126,6 @@ func placeBackup(ctx context.Context, rd client.Reader, in placeInput) (backupPl
 			}
 			p := backupPlace{keep: true, ignored: fmt.Sprintf("backup: %v", parseErr), legacy: legacyApplied}
 			p.restore, p.restoreBlocked = restoreSettings(in, mine, running)
-			if p.restoreBlocked != "" {
-				p.ignored += "; " + p.restoreBlocked
-			}
 			p.running = running != nil
 			if running != nil && in.Allowed != nil && !in.Allowed(*applied) {
 				p.warning = warnEndpoint
@@ -143,10 +140,6 @@ func placeBackup(ctx context.Context, rd client.Reader, in placeInput) (backupPl
 		return backupPlace{suffix: in.LegacySuffix, legacy: true, record: lasuitev1alpha1.BackupRecord{
 			DestinationPath: infra.BackupDestination(in.Backup, in.LegacySuffix), EndpointURL: in.Backup.EndpointURL, Prefixed: true,
 			CredentialsSecretName: in.Backup.CredentialsSecretRef.Name, RetentionPolicy: in.Backup.RetentionPolicy}}, nil
-	}
-	if want.Path != "" {
-		return backupPlace{legacy: legacyApplied, refusal: fmt.Sprintf("backup: destinationPath %q has a path: the backups of a database "+
-			"go to a bucket of their own, name only the bucket (s3://%s)", infra.Shorten(in.Backup.DestinationPath, 128), want.Bucket)}, nil
 	}
 	return placeOwnBucket(ctx, rd, in, ownBucket{mine: mine, want: want, legacyApplied: legacyApplied})
 }
@@ -170,20 +163,23 @@ func placeOwnBucket(ctx context.Context, rd client.Reader, in placeInput, o ownB
 
 	// The database runs, with the destination and the endpoint that are applied, when it has a record or an object store of its own and
 	// a cluster: the record alone is no proof (the cluster may be gone), and an object store alone is (a status that was lost).
-	effective, err := runningRecord(ctx, rd, in, o.mine, legacyApplied)
+	effective, uid, err := runningCluster(ctx, rd, in, o.mine, legacyApplied)
 	if err != nil {
 		return backupPlace{}, err
 	}
+	record.ClusterUID = uid
 	unchanged := effective != nil && sameSettings(effective, want, in.Backup.EndpointURL)
 	// A database that runs gets its object store back from its record, whatever is decided about the settings that are written now,
 	// and a refusal of the new settings leaves what was said about its key.
 	restore, blocked := restoreSettings(in, o.mine, effective)
 	running := func(p backupPlace) backupPlace {
 		p.restore, p.restoreBlocked, p.running = restore, blocked, effective != nil
-		if blocked != "" && p.ignored == "" {
-			p.ignored = blocked
-		}
 		return p
+	}
+
+	if want.Path != "" {
+		return running(backupPlace{legacy: legacyApplied, refusal: fmt.Sprintf("backup: destinationPath %q has a path: the backups of a "+
+			"database go to a bucket of their own, name only the bucket (s3://%s)", infra.Shorten(in.Backup.DestinationPath, 128), want.Bucket)}), nil
 	}
 
 	if in.Allowed != nil && !in.Allowed(want) {
@@ -236,9 +232,14 @@ const unreachableRefusal = "backup: the bucket cannot be reached with the key of
 
 // settingsLocation reads the settings of a team. What a team writes now is held to the rules of the name of a bucket, except a
 // bucket that is the one that is applied already.
-func settingsLocation(b lasuitev1alpha1.DatabaseBackup, applied *infra.BackupLocation) (infra.BackupLocation, error) {
+func settingsLocation(b lasuitev1alpha1.DatabaseBackup, applied *infra.BackupLocation, appliedRaw string) (infra.BackupLocation, error) {
 	want, err := infra.BackupSettingsLocation(b)
 	if err == nil || applied == nil {
+		return want, err
+	}
+	// The bucket that is applied is read as it was written, and nothing else is: the name of a bucket that is written another way (an
+	// upper-case letter) is two names for the service and the plugin, and the rule that refuses it holds.
+	if rawBucket(b.DestinationPath) != rawBucket(appliedRaw) {
 		return want, err
 	}
 	if loose, looseErr := infra.ParseAppliedLocation(b.DestinationPath, b.EndpointURL); looseErr == nil && applied.SameBucket(loose) {
@@ -247,11 +248,40 @@ func settingsLocation(b lasuitev1alpha1.DatabaseBackup, applied *infra.BackupLoc
 	return want, err
 }
 
+// rawBucket is the bucket of a destination as it is written.
+func rawBucket(destination string) string {
+	rest, _ := strings.CutPrefix(strings.TrimSpace(destination), "s3://")
+	bucket, _, _ := strings.Cut(rest, "/")
+	return strings.TrimSpace(bucket)
+}
+
+// appliedDestination is the destination that is applied, as it is written: the record, or the object store.
+func appliedDestination(record *lasuitev1alpha1.BackupRecord, mine *unstructured.Unstructured) string {
+	if record != nil {
+		return record.DestinationPath
+	}
+	if mine != nil {
+		dest, _, _ := unstructured.NestedString(mine.Object, "spec", "configuration", "destinationPath")
+		return dest
+	}
+	return ""
+}
+
 // runningRecord is what the operator knows of the object store that is applied, for a database that runs: its record, or, when the
 // status was lost, what its object store says. It is nil for a database that is new, or whose cluster is not there, or that backs up
 // under a prefix.
 func runningRecord(ctx context.Context, rd client.Reader, in placeInput, mine *unstructured.Unstructured,
 	legacyApplied bool) (*lasuitev1alpha1.BackupRecord, error) {
+	record, _, err := runningCluster(ctx, rd, in, mine, legacyApplied)
+	return record, err
+}
+
+// runningCluster is runningRecord with the identity of the cluster of ours that is there, which is empty when there is none (or when
+// it is not ours): a pass that finds the database new or changed records it. A record that holds an identity is the proof that the
+// cluster is the one that the operator made: Kubernetes does not authorize the references to an owner, so a team that can write
+// clusters can make one that says that the Suite controls it, and cannot make one that has the identity that was recorded.
+func runningCluster(ctx context.Context, rd client.Reader, in placeInput, mine *unstructured.Unstructured,
+	legacyApplied bool) (*lasuitev1alpha1.BackupRecord, string, error) {
 	record := in.Record
 	if record == nil && mine != nil && !legacyApplied {
 		dest, _, _ := unstructured.NestedString(mine.Object, "spec", "configuration", "destinationPath")
@@ -259,20 +289,25 @@ func runningRecord(ctx context.Context, rd client.Reader, in placeInput, mine *u
 		record = &lasuitev1alpha1.BackupRecord{DestinationPath: dest, EndpointURL: endpoint}
 	}
 	if record == nil || record.Prefixed || in.ClusterName == "" {
-		return nil, nil
+		return nil, "", nil
 	}
 	cluster := &unstructured.Unstructured{}
 	cluster.SetGroupVersionKind(infra.CNPGCluster)
 	switch err := rd.Get(ctx, client.ObjectKey{Namespace: in.StoreNamespace, Name: in.ClusterName}, cluster); {
 	case apierrors.IsNotFound(err) || meta.IsNoMatchError(err):
-		return nil, nil
+		return nil, "", nil
 	case err != nil:
-		return nil, fmt.Errorf("read the cluster of the database: %w", err)
+		return nil, "", fmt.Errorf("read the cluster of the database: %w", err)
 	case in.Owner != nil && !metav1.IsControlledBy(cluster, in.Owner):
 		// A cluster of that name that a team made (it can write them) is not the database that the operator made: it proves nothing.
-		return nil, nil
+		return nil, "", nil
 	}
-	return record, nil
+	uid := string(cluster.GetUID())
+	if record.ClusterUID != "" && record.ClusterUID != uid {
+		// Made again, by a team or by anyone: not the database that the operator made. It is a new database, asked as such.
+		return nil, uid, nil
+	}
+	return record, uid, nil
 }
 
 // sameSettings tells whether a record is the destination and the endpoint that the settings give: the bucket and the endpoint, as the
@@ -299,8 +334,8 @@ func restoreSettings(in placeInput, mine *unstructured.Unstructured, running *la
 	case in.SecretVersion != "" && in.SecretVersion == rec.SecretVersion:
 		// The Secret of the settings is the one that opened the bucket, unchanged.
 	default:
-		return nil, "the object store of the backups was lost, and it is not made again until the Secret of credentialsSecretRef is " +
-			"the one that opened the bucket: give it back, or a key that opens the bucket"
+		return nil, "the object store of the backups was lost and cannot be made again from the record, which does not name the Secret " +
+			"that opened the bucket: give credentialsSecretRef a key that opens the bucket, and the object store is made again"
 	}
 	return &b, ""
 }

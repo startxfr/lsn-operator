@@ -592,6 +592,11 @@ type BackupRecord struct {
 	// +kubebuilder:validation:MaxLength=253
 	// +optional
 	CredentialsSecretName string `json:"credentialsSecretName,omitempty"`
+	// ClusterUID is the identity of the database cluster that the operator made, for which the record holds: a cluster with another
+	// identity, whatever it says of its owner, is not the database that runs.
+	// +kubebuilder:validation:MaxLength=64
+	// +optional
+	ClusterUID string `json:"clusterUID,omitempty"`
 	// RetentionPolicy is how long the backups were kept, as the object store was made.
 	// +kubebuilder:validation:MaxLength=16
 	// +optional

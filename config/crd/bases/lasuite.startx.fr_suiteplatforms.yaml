@@ -2009,6 +2009,12 @@ spec:
                   KeycloakBackup is where the operator made the object store of the backups of the Keycloak database write. It is the record
                   of the operator, which a team cannot write.
                 properties:
+                  clusterUID:
+                    description: |-
+                      ClusterUID is the identity of the database cluster that the operator made, for which the record holds: a cluster with another
+                      identity, whatever it says of its owner, is not the database that runs.
+                    maxLength: 64
+                    type: string
                   credentialsSecretName:
                     description: |-
                       CredentialsSecretName is the Secret of the key with which the bucket was opened: an object store that is lost is made again

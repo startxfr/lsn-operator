@@ -806,8 +806,13 @@ var _ = Describe("Suite infrastructure", func() {
 		// A service that never answers: it holds the call until the context says stop, as the real ones do.
 		r.ValkeyPing = func(ctx context.Context, _ infra.ValkeyTarget) error {
 			pings.Add(1)
-			<-ctx.Done()
-			return ctx.Err()
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(4 * time.Second): // a pass that has no deadline fails here in seconds, and does not hold the package
+				Fail("the pass deadline did not cut the call")
+				return nil
+			}
 		}
 		started := time.Now()
 		s := run(r, key)

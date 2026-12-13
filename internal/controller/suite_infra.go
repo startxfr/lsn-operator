@@ -811,6 +811,10 @@ func (r *SuiteReconciler) reconcileBackupStore(ctx context.Context, s *lasuitev1
 		st.checkFailed = append(st.checkFailed, fmt.Sprintf(
 			"postgresql: the backup credentials Secret %s of the namespace %s has no key %s", name, s.Namespace, missingKey))
 		return false, nil
+	case place.keep && place.restoreBlocked != "":
+		// The object store is lost and cannot be made again from the record: the backups are not healthy, whatever the key says.
+		st.notReady = append(st.notReady, "postgresql: "+place.restoreBlocked)
+		return false, nil
 	case place.keep:
 		return true, nil
 	}

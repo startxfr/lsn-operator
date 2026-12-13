@@ -448,6 +448,10 @@ func (r *SuitePlatformReconciler) reconcileDatabaseBackup(ctx context.Context,
 			sp.Spec.Namespace, backup.CredentialsSecretRef.Name, infra.KeyAccessKeyID, infra.KeySecretAccessKey))
 		return "", keycloakPoll, 0, nil
 	}
+	if place.keep && place.restoreBlocked != "" {
+		setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady, "the backups of the Keycloak database: "+place.restoreBlocked)
+		return "", sooner(keycloakPoll, place.retry), 0, nil
+	}
 	if place.keep {
 		return "", 0, place.retry, nil
 	}

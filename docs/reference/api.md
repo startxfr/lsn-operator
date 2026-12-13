@@ -206,6 +206,7 @@ _Appears in:_
 | `prefixed` _boolean_ | Prefixed is true when the database backs up under a prefix of a bucket, as it did before v0.11. The backups keep working; they<br />should move to a bucket of their own. |  | Optional: \{\} <br /> |
 | `secretVersion` _string_ | SecretVersion is the version of the Secret of the key with which the bucket was opened, for a database that has a bucket of its<br />own. The bucket is asked again when the destination, the endpoint or this version changes, and never otherwise. |  | Optional: \{\} <br /> |
 | `credentialsSecretName` _string_ | CredentialsSecretName is the Secret of the key with which the bucket was opened: an object store that is lost is made again<br />with it, and not with a Secret that was written to the settings since and was not checked. |  | MaxLength: 253 <br />Optional: \{\} <br /> |
+| `clusterUID` _string_ | ClusterUID is the identity of the database cluster that the operator made, for which the record holds: a cluster with another<br />identity, whatever it says of its owner, is not the database that runs. |  | MaxLength: 64 <br />Optional: \{\} <br /> |
 | `retentionPolicy` _string_ | RetentionPolicy is how long the backups were kept, as the object store was made. |  | MaxLength: 16 <br />Optional: \{\} <br /> |
 
 

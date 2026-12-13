@@ -2435,6 +2435,12 @@ spec:
                   the operator, in the status that a team cannot write: what it says about a prefix and about a key that was checked decides
                   what the operator does on the next pass.
                 properties:
+                  clusterUID:
+                    description: |-
+                      ClusterUID is the identity of the database cluster that the operator made, for which the record holds: a cluster with another
+                      identity, whatever it says of its owner, is not the database that runs.
+                    maxLength: 64
+                    type: string
                   credentialsSecretName:
                     description: |-
                       CredentialsSecretName is the Secret of the key with which the bucket was opened: an object store that is lost is made again
