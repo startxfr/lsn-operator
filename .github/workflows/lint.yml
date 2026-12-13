@@ -25,12 +25,12 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Check the fixture images of the e2e tests
-        run: |
-          hack/check-e2e-fixtures.sh
-          hack/check-e2e-fixtures-test.sh
-
       - name: Run linter
         uses: golangci/golangci-lint-action@v8
         with:
           version: v2.15.0
+
+      - name: Check the fixture images of the e2e tests
+        run: |
+          hack/check-e2e-fixtures.sh
+          hack/check-e2e-fixtures-test.sh
