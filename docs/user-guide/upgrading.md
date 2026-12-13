@@ -244,7 +244,12 @@ minute that is left, or within five minutes) and the condition goes when the key
 cannot be read (a name that is not a bucket, say) on a database that runs leave its `ObjectStore` as it is, and the condition
 `BackupSettingsKept` says that the edit was not applied. **If the `ObjectStore` is lost** while the database is left as it is, the operator
 makes it again from its record, never from the settings of the team, so that the cluster does not archive to an object store that is not
-there. A new database, or a destination or an endpoint that changes (another region of AWS included), is still refused until the key
+there. If it cannot (the record does not name the Secret that opened the bucket, or does not hold the identity of the cluster yet), the
+operator says so in the condition `BackupStoreLost` (`True`, a warning; reason `BackupStoreNotRestored`) on the `Suite` or the
+`SuitePlatform` and goes on with the cluster. **`Ready` and `IdentityReady` do not change, so alert on `BackupStoreLost`.** It goes when
+the object store is back: the cluster admin can create it again (a team cannot write an `ObjectStore`; the destination and the credentials
+that were in use are in `status.backup`, or `status.keycloakBackup`), or `credentialsSecretRef` can be given a key that opens the
+bucket, and the operator makes it again. A new database, or a destination or an endpoint that changes (another region of AWS included), is still refused until the key
 opens the bucket. What is already applied is read as it was applied: a database that backs up to a bucket that an older service accepted
 (an underscore in its name, more than 63 characters) keeps working, and only a name that a team writes now must be one that S3 accepts.
 
@@ -284,12 +289,15 @@ stops being ready; give it an address of the network). Their TLS and their crede
 - The name of an external PostgreSQL, Valkey or OpenSearch must have a domain, and a name of the cluster (`service.namespace.svc`,
   `service.namespace`) must be in the namespace of the Suite. A short name such as `pg` did resolve in `v0.10` (in the namespace of the
   operator, which is not where your service is): write `pg.<namespace of the Suite>.svc` (or its address) instead.
+- This applies to what a Suite writes. The defaults that the platform writes keep the name resolution of `v0.10`, and are not put off.
+- An OpenSearch that answers with a redirect (a 3xx) fails the check: the redirect is not followed. An external OpenSearch takes the port
+  of its endpoint, and a PostgreSQL or a Valkey the port that the team writes.
 - A check that failed is asked again after a minute, then two, four, eight and fifteen at most, per target (host, port and user), whatever
   you edit: after a fix, the Suite keeps saying *cannot connect to the external service* until then, and the condition says when: *next
   check at 14:32 UTC*. A namespace has ten failed checks an hour, all targets together; past them every check of the namespace waits. The
   wait is in the memory of the operator and starts again with its restart. What the platform writes as a default is not put off.
 - The retention of the backups (`retentionPolicy`) is at most 16 characters in the spec, as the record of the status has always been: a
-  longer one that was accepted before is refused on its next write.
+  longer one that was accepted before is refused when it is next changed.
 - In new backup settings the bucket is written in **lower case** (`s3://Acme-Backups` is refused): S3 names have no upper-case letter,
   and the service and the plugin of the backups would read two names. A database that backs up to such a name keeps it.
 - **Known residual of `v0.11`**: the S3 list does not cover these checks, and `allow-operator` admits the operator to the pods of every

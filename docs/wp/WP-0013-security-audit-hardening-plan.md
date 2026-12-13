@@ -183,8 +183,8 @@ Identity and secrets ([ADR-0024](../adr/ADR-0024-per-suite-isolation-of-external
     64:ff9b:1::/48 embedded address read instead of refused.
   - Done in `v0.11` (N7, lsn-main and lsn-security, 2026-12-13): the conditions of the checks of the external PostgreSQL, Valkey and
     OpenSearch, and of the Keycloak database, carry one fixed text and no host, port, user or error (the raw error is in the log, cut at
-    512 characters), and the three checks dial through the guard (the dial for PostgreSQL and Valkey, the host check, the dial and the
-    redirects for OpenSearch). Their TLS and credentials are untouched.
+    512 characters), and the three checks dial through the guard (the dial for PostgreSQL and Valkey, the host check and the dial for
+    OpenSearch, which follows no redirect). Their TLS and credentials are untouched.
   - Left for `v0.12` by the third round of review (lsn-security, 2026-12-13; decided by the user): limit the NetworkPolicy
     `allow-operator` to the ports that the operator really uses (to establish by tracing its dials into the namespaces of the Suites: the
     dials found by reading the code, the starting point of v0.12: into the namespaces of the teams, the hosts that a team names,
