@@ -1,0 +1,100 @@
+# ADR-0030: Keycloak over HTTPS inside the cluster on OpenShift
+
+- Status: proposed (design for review by lsn-security; the points marked "open" need the lab)
+- Date: 2026-12-13
+- Deciders: lsn-security (review), lsn-main, the user (the rule on ProConnect, 2026-12-13)
+- Related: [ADR-0025](ADR-0025-transport-security-and-identity-hardening.md) (point 1),
+  [ADR-0019](ADR-0019-networkpolicies-of-a-suite.md),
+  [WP-0013](../wp/WP-0013-security-audit-hardening-plan.md) (D1-os, D1-k8s),
+  [WP-0008](../wp/WP-0008-proconnect.md)
+
+## Context and problem
+
+ADR-0025 decided that Keycloak is reached over HTTPS inside the cluster. Today it is not: the Keycloak resource has
+`httpEnabled: true`, the Route terminates TLS at the router (`edge`), and the operator and the apps reach the Service on
+`http://<platform>-keycloak-service.<ns>.svc:8080`. Tokens, client secrets and the passwords of the Admin API cross the
+cluster network in clear text, and any pod that can reach the Service can send forged `X-Forwarded-*` headers, because
+Keycloak trusts them from every address.
+
+This ADR is the OpenShift half (user decision of 2026-12-13: it stays in `v0.11`). The Kubernetes half (a certificate from
+the platform issuer) is in `v0.12`, and uses the same settings.
+
+## Considered options
+
+1. **Keep HTTP, rely on the encrypted cluster network (IPsec).** Not enough alone: it does not stop a pod from talking to
+   Keycloak, and it cannot be checked by the operator.
+2. **HTTPS with the OpenShift service-serving certificate on a Service that the operator owns.** The router re-encrypts to it,
+   the operator and the apps trust the service CA.
+3. **HTTPS with a certificate from cert-manager on OpenShift too.** One mechanism on both platforms, but it adds a dependency
+   that OpenShift does not need, and a CA that the operator would have to distribute.
+
+For how the apps trust the CA, three sub-options:
+
+- **a.** Replace the CA bundle of the apps (`SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`) by a bundle that holds the system roots
+  and the service CA, assembled by the operator.
+- **b.** Give a path to `OIDC_VERIFY_SSL`. Rejected: Docs and Drive declare it as a boolean, and the
+  setting of the library (`django-lasuite`) passes it to `requests`, but the apps parse it before.
+- **c.** Let the apps reach the public URL for their server-side calls, through the router. No new CA, but it is a hairpin
+  through the router and it needs the router CA in the apps, which is the same problem.
+
+## Decision
+
+Chosen option 2, and sub-option a.
+
+1. **A Service of our own for the certificate.** The operator creates `<platform>-keycloak-tls`, selecting the pods of the
+   Keycloak resource, with the annotation `service.beta.openshift.io/serving-cert-secret-name: <platform>-keycloak-tls`
+   and the port `https` 8443. The Service that the Keycloak operator writes (`<platform>-keycloak-service`) is left as it
+   is: the annotation is on an object that we own, so that no behaviour of the Keycloak operator is relied on. The certificate
+   is valid for `<platform>-keycloak-tls.<ns>.svc` and `.svc.cluster.local`, which is what the clients use.
+2. **Keycloak.** `http.tlsSecret` is the Secret of the certificate and `httpEnabled` is off. The resource is applied only
+   once the Secret exists (the operator reports `waiting for the certificate of the Service` until then). A hash of the
+   certificate goes in the environment of the resource (`LSN_TLS_HASH`, the pattern of `LSN_DATABASE_HASH`), because Keycloak
+   reads it at start and the service CA rotates its certificates.
+3. **The router.** The Route is `reencrypt` to the Service `<platform>-keycloak-tls`, port `https`, with
+   `destinationCACertificate` taken from the key `service-ca.crt` of the ConfigMap `openshift-service-ca.crt`, which
+   OpenShift writes in every namespace. A change of that CA re-applies the Route.
+4. **`proxy-trusted-addresses`.** Keycloak trusts `X-Forwarded-*` only from the router (open: the addresses; see below).
+5. **The operator.** `AdminURL` is `https://<platform>-keycloak-tls.<ns>.svc:8443`, and `keycloak.Config.CA` is the service CA
+   (the field exists). The internal issuer of the apps is built on the same URL.
+6. **The apps.** The operator writes one CA bundle Secret per `Suite` namespace: the trusted CA bundle that OpenShift injects
+   in a ConfigMap labelled `config.openshift.io/inject-trusted-cabundle=true` (the system roots and the cluster
+   proxy CA), the service CA, and the ca.crt of `network.tls.trustedCASecretRef`. It is mounted in the app pods with
+   `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE`, through the extra volumes and environment of the chart components. The roots
+   stay in the bundle so that S3 and the other HTTPS endpoints still verify.
+7. **Switch in two steps.** The URLs of the operator and of the apps move to HTTPS only when Keycloak answers over HTTPS
+   (`IdentityReady` knows it from a successful login on the new URL), never before: during the upgrade of an existing
+   installation Keycloak restarts, and the apps keep working on the old URL until then. The platform records the transport
+   it uses in its status (a field of the status of the `SuitePlatform`, `http` or `https`, to be named in the code).
+8. **ProConnect refuses a Keycloak that is reached over HTTP** (the rule of the user, 2026-12-13): the real ProConnect
+   identity provider is not added to the realm of a managed Keycloak whose transport is `http`. The condition says why. The fake
+   identity provider of the e2e tests is not concerned. An external Keycloak is the customer's.
+9. **Off OpenShift.** Nothing changes in `v0.11`: the Kubernetes path keeps HTTP behind the ingress, and says so (a Warning
+   condition `KeycloakOverHTTP`, whose text names D1-k8s). D1-k8s uses the same Service and settings, with a cert-manager
+   `Certificate` for the Service instead of the annotation.
+
+### Open points
+
+- **The trusted addresses.** The router can run on the host network of the nodes (then it comes from node IPs) or in pods
+  (the cluster network). The operator can read `network.config.openshift.io/cluster` (cluster and service networks) and the
+  node addresses, but a wrong list makes Keycloak ignore the headers and build `http://` URLs. Proposal: the CIDRs of the
+  cluster network and of the nodes, read by the operator, with a field `identity.keycloak.trustedProxies` to override. To be
+  checked on the lab, with both router modes.
+- **The injected bundle.** It exists only when the Cluster Network Operator is present, which is always the case on
+  OpenShift, but it must be checked that it holds the system roots on a cluster with a proxy.
+- **NetworkPolicy.** The ingress policy of ADR-0019 opens the HTTP port of Keycloak: it must open 8443 and the management
+  port, and the router namespace must still be allowed. Checked with the policy that the Keycloak operator writes.
+- **Probes.** With `httpEnabled` off the Keycloak operator probes the management port over HTTPS; this is its default, to
+  be seen in the lab.
+
+## Consequences
+
+- Good: tokens and the client secret of the Admin API are encrypted inside the cluster; only the router can set the
+  forwarded headers; ProConnect cannot be connected on a clear-text Keycloak.
+- Good: no new dependency on OpenShift; the certificate rotates by itself.
+- Bad: the apps get a CA bundle that the operator assembles, and the pods restart when it changes.
+- Bad: the existing installations see Keycloak restart once at the upgrade (a short outage of the logins, the apps keep
+  their sessions).
+- Bad: it cannot be tested on kind. The gate is a run on an OpenShift cluster (the SNO of the lab): upgrade of an
+  installation, new installation, rotation of the service CA, and the router in both modes.
+- Follow-up: the code (a task of WP-0013 D1-os), D1-k8s in `v0.12`, an entry in the user guide (`identity.md`) and in the
+  upgrade notes, and the release gate on the SNO.
