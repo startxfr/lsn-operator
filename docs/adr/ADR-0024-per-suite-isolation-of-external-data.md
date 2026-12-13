@@ -107,15 +107,18 @@ the `Cluster` that the operator created, read after its own apply in the same pa
 the `Cluster` that the owner controls at the first pass after the upgrade, whatever that pass decides about the backups (the operator
 stamps the record before it places them, and a pass that keeps, refuses or waits does too), and so does a Suite that turns the backups on
 over a `Cluster` that already runs. A recorded identity is never replaced by none. Until a record has one it is believed for nothing but to
-leave a database as it is: nothing is made again from it, and the condition `BackupStoreLost` says so. For an owner that is **new** (no record and no condition at the start of the pass: nothing of it was ever
-made), any `Cluster` of its name is foreign, even one that says that the owner controls it, since a team that creates a Suite can read its
-identity and forge the reference before the first pass: the operator only creates, it never takes over. For an owner that **upgrades** the
-first pass cannot tell a `Cluster` that the operator made under v0.10 (no identity is recorded yet) from one that a team made before the
+leave a database as it is: nothing is made again from it, and the condition `BackupStoreLost` says so. The first pass over an owner that is **new** (no condition yet) writes `status.databaseCluster`, empty,
+which a team cannot write; from then on, whatever the passes write, a `Cluster` of its name whose identity is not the one in that record is
+foreign, even one that says that the owner controls it, since a team that creates a Suite can read its identity and forge the reference
+before the first pass: the operator only creates, records the identity of the `Cluster` that it created (a merge patch of that field,
+which a conflict cannot lose), and never takes over. The record, and not the conditions, says that the owner is new: a refusal writes a
+condition, and the next pass must not take that for an upgrade. For an owner that **upgrades** (conditions and no record) the first pass
+cannot tell a `Cluster` that the operator made under v0.10 (no identity is recorded yet) from one that a team made before the
 upgrade and gave a forged controller reference: both carry a reference to the owner, and a reference is all that v0.10 left to go by. So the
 first pass of v0.11 **trusts the reference once**, and records the identity that it finds; that is the accepted upgrade residual (low,
-decided with lsn-security), and it closes with that pass. If the first pass of a new owner cannot write its status, the next one meets the
-cluster that it made without a condition to show for it and says that it does not take it over; that pass writes the condition, and the
-one after goes on. The residual is exact: **a team that
+decided with lsn-security), and it closes with that pass. If the operator makes the `Cluster` and cannot write the identity (the patch fails after the
+apply), the next pass finds a `Cluster` that it cannot match, says that it does not take it over, and the Suite stays so until the
+`Cluster`, in which nothing is yet, is removed: it fails closed. The residual is exact: **a team that
 forged a `Cluster` (one that says that the owner controls it) before the first pass after the upgrade, or before it turned the backups on
 over a running `Cluster`, gets its identity recorded** (the managed fields can be forged too, so they are not read). A lost object store that is not made again is said in `BackupStoreLost`, a Warning that stops neither the reconcile of the
 cluster nor the identity of the platform. A team that edits the `Cluster` of the
