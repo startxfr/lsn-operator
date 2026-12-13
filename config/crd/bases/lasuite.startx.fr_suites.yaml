@@ -752,8 +752,11 @@ spec:
                       description: |-
                         Backups of a managed PostgreSQL to S3-compatible object storage, with the Barman Cloud
                         plugin of CloudNativePG, which the cluster provides together with cert-manager. The
-                        operator adds the name of the Suite to the destination path, makes a backup before it
-                        upgrades the apps, and does not install the plugin. Only for a managed postgresql.
+                        destination names a bucket of the Suite alone, such as s3://bucket with no path: a path
+                        is refused, and so is a bucket that the backups of another database already use. A Suite
+                        that backed up under a prefix before v0.11 keeps it, and the condition BackupBucketShared
+                        says so. The operator makes a backup before it upgrades the apps, and does not install
+                        the plugin. Only for a managed postgresql.
                       properties:
                         credentialsSecretRef:
                           description: |-
@@ -773,7 +776,8 @@ spec:
                           type: object
                           x-kubernetes-map-type: atomic
                         destinationPath:
-                          description: Destination, such as s3://bucket/path.
+                          description: 'Destination: a bucket of its own, such as
+                            s3://bucket, with no path (see backup).'
                           pattern: ^s3://.+
                           type: string
                         endpointURL:
@@ -2421,6 +2425,34 @@ spec:
                 x-kubernetes-list-map-keys:
                 - name
                 x-kubernetes-list-type: map
+              backup:
+                description: |-
+                  Backup is where the operator made the object store of the backups of the PostgreSQL of the Suite write. It is the record of
+                  the operator, in the status that a team cannot write: what it says about a prefix and about a key that was checked decides
+                  what the operator does on the next pass.
+                properties:
+                  destinationPath:
+                    description: |-
+                      DestinationPath is the destination of the object store as the operator applied it: for a database that backed up under a
+                      prefix before v0.11 it keeps the namespace and the name that were added then.
+                    type: string
+                  endpointURL:
+                    description: EndpointURL is the endpoint of the object store,
+                      empty for AWS.
+                    type: string
+                  prefixed:
+                    description: |-
+                      Prefixed is true when the database backs up under a prefix of a bucket, as it did before v0.11. The backups keep working; they
+                      should move to a bucket of their own.
+                    type: boolean
+                  secretVersion:
+                    description: |-
+                      SecretVersion is the version of the Secret of the key with which the bucket was opened, for a database that has a bucket of its
+                      own. The bucket is asked again when the destination, the endpoint or this version changes, and never otherwise.
+                    type: string
+                required:
+                - destinationPath
+                type: object
               conditions:
                 items:
                   description: Condition contains details for one aspect of the current

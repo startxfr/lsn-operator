@@ -38,16 +38,22 @@ const (
 // BackupStoreName is the object store of a cluster.
 func BackupStoreName(cluster string) string { return cluster + "-backup" }
 
+// BackupDestination is the destination of an object store: the one of the settings, with path appended when it is not empty.
+func BackupDestination(b lasuitev1alpha1.DatabaseBackup, path string) string {
+	destination := strings.TrimRight(b.DestinationPath, "/")
+	if path != "" {
+		destination += "/" + path
+	}
+	return destination
+}
+
 // BackupObjectStore is the object store of the backups of a cluster. The destination path
 // of the settings gets path appended, such as the namespace and the name of the Suite, so
 // that several Suites share a bucket; the plugin adds the name of the cluster after it. The credentials are
 // read from the Secret that the settings name, which is in namespace.
 func BackupObjectStore(namespace, cluster string, labels map[string]string, b lasuitev1alpha1.DatabaseBackup,
 	path string) *unstructured.Unstructured {
-	destination := strings.TrimRight(b.DestinationPath, "/")
-	if path != "" {
-		destination += "/" + path
-	}
+	destination := BackupDestination(b, path)
 	configuration := map[string]any{
 		"destinationPath": destination,
 		"s3Credentials": map[string]any{

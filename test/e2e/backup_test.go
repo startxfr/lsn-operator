@@ -195,7 +195,7 @@ var _ = Describe("A Suite upgrade with a backup on kind", Ordered, func() {
 		By("archiving the WAL to the bucket through the plugin")
 		store := ns("objectstore.barmancloud.cnpg.io", "e2e-postgresql-backup")
 		Expect(jsonpath("{.spec.configuration.destinationPath}", store...)()).
-			To(Equal("s3://backups/lab/" + backupNamespace + "/e2e"))
+			To(Equal("s3://backups"), "a bucket of its own, with no prefix; the key opens it")
 		Expect(jsonpath("{.spec.plugins[0].name}", ns("cluster.postgresql.cnpg.io", "e2e-postgresql")...)()).
 			To(Equal("barman-cloud.cloudnative-pg.io"))
 		Eventually(jsonpath(`{.status.conditions[?(@.type=="ContinuousArchiving")].status}`,

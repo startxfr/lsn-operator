@@ -6,6 +6,8 @@ metadata:
   name: e2e-backup
 spec:
   namespace: lsn-e2e-backup-platform
+  # The test S3, where the Suite sends its backups: a service that the platform lists, or the operator never asks it for the bucket.
+  allowedS3Endpoints: [http://s3.lsn-e2e-backup.svc.cluster.local:9000]
   identity:
     keycloak:
       managed: false

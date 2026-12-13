@@ -65,7 +65,7 @@ func TestS3Inspect(t *testing.T) {
 	}))
 	defer srv.Close()
 	ctx := context.Background()
-	target := S3Target{Endpoint: srv.URL, Region: "eu-west-3", AccessKeyID: "AKIA", SecretAccessKey: "the-secret-key"}
+	target := S3Target{Endpoint: srv.URL, Region: "eu-west-3", AccessKeyID: "AKIA", SecretAccessKey: "the-secret-key", AllowLocal: true}
 
 	b, err := S3Inspect(ctx, target, "drive", true)
 	if err != nil || !b.Exists || !CORSAllows(b.CORS, "https://drive.acme.example.com", "PUT") {

@@ -18,7 +18,7 @@ spec:
         storage:
           size: 10Gi
         backup:
-          destinationPath: s3://lasuite-backups/keycloak
+          destinationPath: s3://lasuite-keycloak-backups
           credentialsSecretRef: {name: keycloak-backup-s3}
           retentionPolicy: 30d
 ---

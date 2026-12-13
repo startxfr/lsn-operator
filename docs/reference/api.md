@@ -187,6 +187,26 @@ _Appears in:_
 | `inventory` _[InventoryEntry](#inventoryentry) array_ | Objects applied by the last successful render. Prune compares the next render with<br />it. |  | Optional: \{\} <br /> |
 
 
+#### BackupRecord
+
+
+
+BackupRecord is where the operator made the object store of the backups of a database write, and what it checked first.
+
+
+
+_Appears in:_
+- [SuitePlatformStatus](#suiteplatformstatus)
+- [SuiteStatus](#suitestatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `destinationPath` _string_ | DestinationPath is the destination of the object store as the operator applied it: for a database that backed up under a<br />prefix before v0.11 it keeps the namespace and the name that were added then. |  |  |
+| `endpointURL` _string_ | EndpointURL is the endpoint of the object store, empty for AWS. |  | Optional: \{\} <br /> |
+| `prefixed` _boolean_ | Prefixed is true when the database backs up under a prefix of a bucket, as it did before v0.11. The backups keep working; they<br />should move to a bucket of their own. |  | Optional: \{\} <br /> |
+| `secretVersion` _string_ | SecretVersion is the version of the Secret of the key with which the bucket was opened, for a database that has a bucket of its<br />own. The bucket is asked again when the destination, the endpoint or this version changes, and never otherwise. |  | Optional: \{\} <br /> |
+
+
 #### CNPGClusterReference
 
 
@@ -255,7 +275,7 @@ _Appears in:_
 | `instances` _integer_ | Instances of a managed PostgreSQL cluster, or nodes of a managed OpenSearch cluster.<br />Default 1. OpenSearch needs 3 nodes at least to stay available when one fails (a<br />quorum of its cluster managers). |  | Maximum: 9 <br />Minimum: 1 <br />Optional: \{\} <br /> |
 | `storage` _[DatabaseStorage](#databasestorage)_ | Volume of each instance of a managed component: PostgreSQL (default 10Gi), OpenSearch<br />(default 20Gi) or the durable Valkey (default 1Gi). The Valkey cache keeps no data. |  | Optional: \{\} <br /> |
 | `resources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#resourcerequirements-v1-core)_ | Compute resources of each instance of a managed component. |  | Optional: \{\} <br /> |
-| `backup` _[DatabaseBackup](#databasebackup)_ | Backups of a managed PostgreSQL to S3-compatible object storage, with the Barman Cloud<br />plugin of CloudNativePG, which the cluster provides together with cert-manager. The<br />operator adds the name of the Suite to the destination path, makes a backup before it<br />upgrades the apps, and does not install the plugin. Only for a managed postgresql. |  | Optional: \{\} <br /> |
+| `backup` _[DatabaseBackup](#databasebackup)_ | Backups of a managed PostgreSQL to S3-compatible object storage, with the Barman Cloud<br />plugin of CloudNativePG, which the cluster provides together with cert-manager. The<br />destination names a bucket of the Suite alone, such as s3://bucket with no path: a path<br />is refused, and so is a bucket that the backups of another database already use. A Suite<br />that backed up under a prefix before v0.11 keeps it, and the condition BackupBucketShared<br />says so. The operator makes a backup before it upgrades the apps, and does not install<br />the plugin. Only for a managed postgresql. |  | Optional: \{\} <br /> |
 | `external` _[ExternalComponent](#externalcomponent)_ |  |  | Optional: \{\} <br /> |
 
 
@@ -293,7 +313,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `destinationPath` _string_ | Destination, such as s3://bucket/path. |  | Pattern: `^s3://.+` <br /> |
+| `destinationPath` _string_ | Destination: a bucket of its own, such as s3://bucket, with no path (see backup). |  | Pattern: `^s3://.+` <br /> |
 | `endpointURL` _string_ | Endpoint of an S3-compatible service other than AWS. |  | Pattern: `^https?://.+` <br />Optional: \{\} <br /> |
 | `credentialsSecretRef` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#localobjectreference-v1-core)_ | Secret with the keys AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, in the namespace of<br />the database: the platform namespace for the Keycloak database, the namespace of the<br />Suite for the PostgreSQL of a Suite. |  |  |
 | `retentionPolicy` _string_ | How long backups are kept, such as 30d. Defaults to 30d. |  | Pattern: `^[1-9][0-9]*[dwm]$` <br />Optional: \{\} <br /> |
@@ -1275,6 +1295,7 @@ _Appears in:_
 | `identity` _[PlatformIdentity](#platformidentity)_ |  |  | Optional: \{\} <br /> |
 | `components` _[Component](#component) array_ | Default component providers for every Suite of this platform. |  | Optional: \{\} <br /> |
 | `network` _[PlatformNetwork](#platformnetwork)_ |  |  | Optional: \{\} <br /> |
+| `allowedS3Endpoints` _string array_ | S3-compatible services, as URLs such as https://s3.example.com or http://minio.storage.svc:9000, that the Suites of this<br />platform may use for the backups of their databases and for their external object storage. AWS S3 is always allowed for the<br />backups. The operator calls these services itself, to check a bucket with the key of a Suite, so a team that names another<br />service is refused and no request is made to it. Unset, the backups go to AWS only, and the external object storage of a<br />Suite is not limited (as before): list the services to limit it. The addresses of the loopback, the link-local and the<br />multicast ranges are never called. The backups of the Keycloak database of the platform are written by the cluster admin and<br />are not concerned. |  | MaxItems: 32 <br />items:Pattern: `^https?://[^/\s]+/?$` <br />Optional: \{\} <br /> |
 | `allowedNamespaces` _string array_ | AllowedNamespaces and NamespaceSelector say which namespaces may hold the Suites of this platform, in addition to<br />the enrolment of the namespace by the cluster admin. A namespace is allowed when it is named, or when it carries<br />every label of the selector. With neither set, the enrolment is the only rule. |  | MaxItems: 64 <br />Optional: \{\} <br /> |
 | `namespaceSelector` _object (keys:string, values:string)_ |  |  | MaxProperties: 8 <br />Optional: \{\} <br /> |
 | `allowedDomains` _string array_ | AllowedDomains are the domains that the Suites of this platform may use: example.com, or *.example.com for a<br />subdomain of it. With none set, a Suite may use any domain and the platform reports PlatformOpen. |  | MaxItems: 64 <br />Optional: \{\} <br /> |
@@ -1296,6 +1317,7 @@ _Appears in:_
 | `observedGeneration` _integer_ |  |  | Optional: \{\} <br /> |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#condition-v1-meta) array_ |  |  | Optional: \{\} <br /> |
 | `detectedPlatform` _[PlatformType](#platformtype)_ | Detected platform, openshift or kubernetes. |  | Enum: [auto openshift kubernetes] <br />Optional: \{\} <br /> |
+| `keycloakBackup` _[BackupRecord](#backuprecord)_ | KeycloakBackup is where the operator made the object store of the backups of the Keycloak database write. It is the record<br />of the operator, which a team cannot write. |  | Optional: \{\} <br /> |
 
 
 #### SuiteSpec
@@ -1340,6 +1362,7 @@ _Appears in:_
 | `releaseDigests` _object (keys:string, values:string)_ | ReleaseDigests holds the digest of the manifest of each suite release that the Suite uses<br />(status.version, the release it moves to, the release it wrote on each app), by version. A<br />release named by its version is resolved to its digest once, and the apps of the Suite fetch<br />that digest, never the tag again: what the upgrade gate looked at is what the apps apply,<br />and a tag that moves later changes nothing. |  | Optional: \{\} <br /> |
 | `upgrade` _[SuiteUpgradeStatus](#suiteupgradestatus)_ | Upgrade is the upgrade under way once the gate let it start: the release the apps move<br />to, and the backup taken before. It is cleared when the upgrade is done, or when<br />spec.version changes. The operator decides from it, not from the apps, whether the gate<br />was passed: an app edited to a release does not pass it. |  | Optional: \{\} <br /> |
 | `realm` _string_ | Realm in use. |  | Optional: \{\} <br /> |
+| `backup` _[BackupRecord](#backuprecord)_ | Backup is where the operator made the object store of the backups of the PostgreSQL of the Suite write. It is the record of<br />the operator, in the status that a team cannot write: what it says about a prefix and about a key that was checked decides<br />what the operator does on the next pass. |  | Optional: \{\} <br /> |
 | `apps` _[SuiteAppStatus](#suiteappstatus) array_ |  |  | Optional: \{\} <br /> |
 
 

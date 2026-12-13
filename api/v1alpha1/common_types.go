@@ -58,10 +58,19 @@ const (
 	// all accepted, which a later release closes. It is True when the release has the list. It is absent while the
 	// user sets no value.
 	ConditionValuesRestricted = "ValuesRestricted"
+	// ConditionBackupBucketShared: True (a warning) when the backups of a database go under a prefix of a bucket, as they
+	// did before v0.11. The backups keep working; the bucket should be one of its own, since the key of the database can
+	// list the names of every object in it. Absent otherwise.
+	ConditionBackupBucketShared = "BackupBucketShared"
 )
 
 // Condition reasons. They are part of the API: users and tools match on them.
 const (
+	// ReasonBackupBucketUnreachable: the key of credentialsSecretRef does not open the bucket of the backups. It is the same text
+	// whatever the cause: the bucket does not exist, the key is refused, it is in another region.
+	ReasonBackupBucketUnreachable = "BackupBucketUnreachable"
+	// ReasonBackupPrefix: the backups of a database are under a prefix of a bucket.
+	ReasonBackupPrefix = "BackupPrefix"
 	// ReasonAdminEgressPolicy: an egress NetworkPolicy that the operator does not own is in the namespace.
 	ReasonAdminEgressPolicy = "AdminEgressPolicy"
 	// ReasonFieldEmpty: a setting that restricts a policy is not set, so the policy stays open.
@@ -340,8 +349,11 @@ type Component struct {
 
 	// Backups of a managed PostgreSQL to S3-compatible object storage, with the Barman Cloud
 	// plugin of CloudNativePG, which the cluster provides together with cert-manager. The
-	// operator adds the name of the Suite to the destination path, makes a backup before it
-	// upgrades the apps, and does not install the plugin. Only for a managed postgresql.
+	// destination names a bucket of the Suite alone, such as s3://bucket with no path: a path
+	// is refused, and so is a bucket that the backups of another database already use. A Suite
+	// that backed up under a prefix before v0.11 keeps it, and the condition BackupBucketShared
+	// says so. The operator makes a backup before it upgrades the apps, and does not install
+	// the plugin. Only for a managed postgresql.
 	// +optional
 	Backup *DatabaseBackup `json:"backup,omitempty"`
 
@@ -534,3 +546,21 @@ const (
 	DeletionPolicyRetain DeletionPolicy = "Retain"
 	DeletionPolicyDelete DeletionPolicy = "Delete"
 )
+
+// BackupRecord is where the operator made the object store of the backups of a database write, and what it checked first.
+type BackupRecord struct {
+	// DestinationPath is the destination of the object store as the operator applied it: for a database that backed up under a
+	// prefix before v0.11 it keeps the namespace and the name that were added then.
+	DestinationPath string `json:"destinationPath"`
+	// EndpointURL is the endpoint of the object store, empty for AWS.
+	// +optional
+	EndpointURL string `json:"endpointURL,omitempty"`
+	// Prefixed is true when the database backs up under a prefix of a bucket, as it did before v0.11. The backups keep working; they
+	// should move to a bucket of their own.
+	// +optional
+	Prefixed bool `json:"prefixed,omitempty"`
+	// SecretVersion is the version of the Secret of the key with which the bucket was opened, for a database that has a bucket of its
+	// own. The bucket is asked again when the destination, the endpoint or this version changes, and never otherwise.
+	// +optional
+	SecretVersion string `json:"secretVersion,omitempty"`
+}

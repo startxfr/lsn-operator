@@ -163,6 +163,20 @@ Identity and secrets ([ADR-0024](../adr/ADR-0024-per-suite-isolation-of-external
     2026-12-13): Barman's `HeadBucket` needs `s3:ListBucket` on the whole bucket, which IAM cannot narrow
     to a prefix. The provider table says whether a provider can create buckets for the operator, and the
     migration moves the backups of a `Suite` that uses a prefix to a bucket of its own.
+  - Slice 1, in `v0.11` (decided by lsn-main with lsn-security, 2026-12-13, after the independent review of a first design that
+    ruled on who uses a bucket): a new database names a bucket and no path, and the operator adds nothing to it; nothing is said or
+    decided about the other users of a bucket, because the key is the isolation (one key per bucket, made by the cluster admin);
+    the key must open the bucket (a HEAD with it) when the database is new and when its destination, endpoint or Secret changes, never
+    on a timer, with the same words for every failure (`BackupBucketUnreachable`). A database that backs up under a prefix keeps it,
+    is recorded in the status (`status.backup`, `status.keycloakBackup`: the operator's, which a team cannot write) and has the
+    condition `BackupBucketShared`; a database that runs is never moved or broken. The platform lists the S3 services that its
+    Suites may use (`allowedS3Endpoints`), AWS always for the backups, and the dial and the host check of the operator refuse the
+    loopback, link-local, multicast and metadata addresses. The user guide has the migration, the policy of a key limited to a bucket and
+    the provider table.
+  - Known limits of slice 1: a key that opens a bucket is not proved to be limited to it (the cluster admin's duty); a Suite whose
+    status is lost and whose cluster predates `v0.11` is found again from its `ObjectStore`, and one with neither is a new database.
+  - Slice 2, `v0.12`, with an ADR of its own: the operator creates the bucket and a key limited to it, with admin
+    credentials in the platform namespace and a driver per provider (MinIO first, since kind runs it; AWS IAM).
 
 Supply chain (with WP-0012):
 - [x] F1: scheduled here for `v0.11`, tracked in WP-0012: O6, then the digest pin, then the signature

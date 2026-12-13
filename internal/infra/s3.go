@@ -44,6 +44,9 @@ type S3Target struct {
 	AccessKeyID      string
 	SecretAccessKey  string
 	SignatureVersion string
+	// AllowLocal lets the check dial loopback and link-local addresses. Only the tests set it: a team writes the endpoint, and the
+	// operator must not call the metadata service, the API server on the loopback or a port of its own host for it.
+	AllowLocal bool
 }
 
 // S3Bucket is what the operator checks on a bucket.
@@ -76,12 +79,21 @@ func S3Inspect(ctx context.Context, t S3Target, bucket string, cors bool) (S3Buc
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return S3Bucket{}, fmt.Errorf("endpoint %q is not an http or https URL", t.Endpoint)
 	}
+	if err := CheckHost(ctx, u.Hostname(), t.AllowLocal); err != nil {
+		return S3Bucket{}, err
+	}
 	creds := credentials.NewStaticV4(t.AccessKeyID, t.SecretAccessKey, "")
 	if t.SignatureVersion == "s3v2" {
 		creds = credentials.NewStaticV2(t.AccessKeyID, t.SecretAccessKey, "")
 	}
+	transport, err := minio.DefaultTransport(u.Scheme == schemeHTTPS)
+	if err != nil {
+		return S3Bucket{}, err
+	}
+	// The address is checked when it is dialled, after the name is resolved (ADR-0024, review of lsn-security).
+	transport.DialContext = guardedDialContext(t.AllowLocal)
 	client, err := minio.New(u.Host, &minio.Options{
-		Creds: creds, Secure: u.Scheme == "https", Region: t.Region, BucketLookup: minio.BucketLookupPath,
+		Creds: creds, Secure: u.Scheme == schemeHTTPS, Region: t.Region, BucketLookup: minio.BucketLookupPath, Transport: transport,
 	})
 	if err != nil {
 		return S3Bucket{}, err

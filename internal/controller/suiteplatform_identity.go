@@ -55,6 +55,11 @@ const keycloakRecheck = 3 * time.Minute
 // problem, for ProviderAvailable, and when to look again.
 func (r *SuitePlatformReconciler) reconcileIdentity(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) (string, time.Duration, error) {
 	kc := sp.Spec.Identity.Keycloak
+	if !identity.ManagedDatabase(kc) {
+		// The operator makes no backup of a database that it does not manage: no prefix to say, and no record.
+		meta.RemoveStatusCondition(&sp.Status.Conditions, lasuitev1alpha1.ConditionBackupBucketShared)
+		sp.Status.KeycloakBackup = nil
+	}
 	if !identity.ManagedDatabase(kc) && kc.Database.External != nil {
 		return r.reconcileExternalDatabase(ctx, sp)
 	}
@@ -375,6 +380,8 @@ func (r *SuitePlatformReconciler) reconcileDatabaseBackup(ctx context.Context, s
 		backup = db.Backup
 	}
 	if backup == nil {
+		meta.RemoveStatusCondition(&sp.Status.Conditions, lasuitev1alpha1.ConditionBackupBucketShared)
+		sp.Status.KeycloakBackup = nil
 		// Only an object store that this platform made.
 		store := &unstructured.Unstructured{}
 		store.SetGroupVersionKind(infra.BarmanObjectStore)
@@ -390,23 +397,56 @@ func (r *SuitePlatformReconciler) reconcileDatabaseBackup(ctx context.Context, s
 		}
 		return "", 0, nil
 	}
+	// The key is read once: the bucket is opened with the very Secret whose version is recorded.
+	secret := &corev1.Secret{}
+	err := r.reader().Get(ctx, client.ObjectKey{Namespace: sp.Spec.Namespace, Name: backup.CredentialsSecretRef.Name}, secret)
+	if err != nil && !apierrors.IsNotFound(err) {
+		return "", 0, err
+	}
+	keys := err == nil && len(secret.Data[infra.KeyAccessKeyID]) > 0 && len(secret.Data[infra.KeySecretAccessKey]) > 0
+	version := ""
+	if keys {
+		version = secret.ResourceVersion
+	}
+	// A bucket of its own (D5); the old path has the platform name, for a platform that already backs up under a prefix. This comes
+	// before the checks of the plugin and of the credentials, so that the condition is right whatever else is missing.
+	place, err := placeBackup(ctx, r.reader(), placeInput{Owner: sp, StoreNamespace: sp.Spec.Namespace,
+		StoreName: infra.BackupStoreName(cluster), Record: sp.Status.KeycloakBackup, Backup: *backup, LegacySuffix: sp.Name,
+		SecretVersion: version, Reach: bucketReach(r.S3Inspect, secret, *backup, nil)})
+	if err != nil {
+		return "", 0, err
+	}
+	if place.legacy {
+		meta.SetStatusCondition(&sp.Status.Conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionBackupBucketShared,
+			Status: metav1.ConditionTrue, Reason: lasuitev1alpha1.ReasonBackupPrefix, ObservedGeneration: sp.Generation,
+			Message: backupPrefixMessage})
+	} else {
+		meta.RemoveStatusCondition(&sp.Status.Conditions, lasuitev1alpha1.ConditionBackupBucketShared)
+	}
+	if place.refusal != "" {
+		reason := lasuitev1alpha1.ReasonDatabaseUnavailable
+		if place.unreachable {
+			reason = lasuitev1alpha1.ReasonBackupBucketUnreachable
+		}
+		setIdentity(sp, metav1.ConditionFalse, reason, "the backups of the Keycloak database: "+place.refusal)
+		return "", keycloakPoll, nil
+	}
 	if msg, retry, err := r.databaseProviderMissing(ctx, sp, platform.KindBackup, infra.ProviderBarmanCloud); msg != "" || err != nil {
 		return msg, retry, err
 	}
-	secret := &corev1.Secret{}
-	err := r.reader().Get(ctx, client.ObjectKey{Namespace: sp.Spec.Namespace, Name: backup.CredentialsSecretRef.Name}, secret)
-	switch {
-	case err != nil && !apierrors.IsNotFound(err):
-		return "", 0, err
-	case err != nil || len(secret.Data[infra.KeyAccessKeyID]) == 0 || len(secret.Data[infra.KeySecretAccessKey]) == 0:
+	if !keys {
 		setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonDatabaseUnavailable, fmt.Sprintf(
 			"waiting for the backup credentials of the Keycloak database (Secret %s/%s with %s and %s)",
 			sp.Spec.Namespace, backup.CredentialsSecretRef.Name, infra.KeyAccessKeyID, infra.KeySecretAccessKey))
 		return "", keycloakPoll, nil
 	}
-	store := infra.BackupObjectStore(sp.Spec.Namespace, cluster, identity.Labels(sp.Name), *backup, sp.Name)
+	if place.keep {
+		return "", 0, nil
+	}
+	store := infra.BackupObjectStore(sp.Spec.Namespace, cluster, identity.Labels(sp.Name), *backup, place.suffix)
 	if err := r.applyOwned(ctx, sp, store); err != nil {
 		return "", 0, fmt.Errorf("apply the object store of the Keycloak database backups: %w", err)
 	}
+	sp.Status.KeycloakBackup = &place.record
 	return "", 0, nil
 }

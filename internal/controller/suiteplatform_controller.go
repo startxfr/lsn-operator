@@ -58,6 +58,8 @@ type SuitePlatformReconciler struct {
 	Access *access.Checker
 	// NewKeycloakAdmin makes the Admin API clients; keycloak.New when nil.
 	NewKeycloakAdmin NewKeycloakAdmin
+	// S3Inspect opens the bucket of the backups of the Keycloak database; infra.S3Inspect when nil.
+	S3Inspect infra.S3InspectFunc
 	// PostgreSQLLogin tests the connection to an external Keycloak database;
 	// infra.PostgreSQLLogin when nil.
 	PostgreSQLLogin infra.PostgreSQLLoginFunc
@@ -163,6 +165,8 @@ func (r *SuitePlatformReconciler) checkIdentity(ctx context.Context, sp *lasuite
 	}
 	if r.Identity == nil || !sp.Spec.Identity.Keycloak.Managed {
 		meta.RemoveStatusCondition(&sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady)
+		meta.RemoveStatusCondition(&sp.Status.Conditions, lasuitev1alpha1.ConditionBackupBucketShared)
+		sp.Status.KeycloakBackup = nil
 		return "", 0, nil
 	}
 	missing, retry, err := r.Identity.KeycloakMissing(ctx, sp.Spec.Namespace)

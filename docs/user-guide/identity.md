@@ -303,7 +303,7 @@ spec:
         storage:
           size: 10Gi
         backup:
-          destinationPath: s3://lasuite-backups/keycloak
+          destinationPath: s3://lasuite-keycloak-backups
           credentialsSecretRef: {name: keycloak-backup-s3}
           retentionPolicy: 30d
 ---
@@ -327,8 +327,9 @@ spec:
 **Backups of the Keycloak database** (`v0.10`). With `database.backup`, the operator archives the WAL of the
 managed cluster to the bucket through the Barman Cloud plugin of CloudNativePG, which the cluster must provide
 (with cert-manager); the operator never installs it. The Secret `credentialsSecretRef` is in the platform
-namespace, with the keys `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, and the operator adds the name of
-the platform to `destinationPath`. Without the plugin, `IdentityReady` says `ProviderMissing`; without the
+namespace, with the keys `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. `destinationPath` names a bucket of its own,
+with no path, that no other backup uses (from `v0.11`; a platform that backs up under a prefix keeps it, with the condition
+`BackupBucketShared`: see [Upgrading a Suite](upgrading.md#backups-of-the-databases)). Without the plugin, `IdentityReady` says `ProviderMissing`; without the
 Secret, it says `DatabaseUnavailable`; the database cluster is applied in neither case, so that it never runs
 without the backups you asked for. Taking `backup` away removes the object store and the plugin. The operator
 takes no backup of its own before an upgrade here, and does not restore. See

@@ -54,6 +54,18 @@ type SuitePlatformSpec struct {
 	// +optional
 	Network PlatformNetwork `json:"network,omitempty"`
 
+	// S3-compatible services, as URLs such as https://s3.example.com or http://minio.storage.svc:9000, that the Suites of this
+	// platform may use for the backups of their databases and for their external object storage. AWS S3 is always allowed for the
+	// backups. The operator calls these services itself, to check a bucket with the key of a Suite, so a team that names another
+	// service is refused and no request is made to it. Unset, the backups go to AWS only, and the external object storage of a
+	// Suite is not limited (as before): list the services to limit it. The addresses of the loopback, the link-local and the
+	// multicast ranges are never called. The backups of the Keycloak database of the platform are written by the cluster admin and
+	// are not concerned.
+	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:items:Pattern=`^https?://[^/\s]+/?$`
+	// +optional
+	AllowedS3Endpoints []string `json:"allowedS3Endpoints,omitempty"`
+
 	// AllowedNamespaces and NamespaceSelector say which namespaces may hold the Suites of this platform, in addition to
 	// the enrolment of the namespace by the cluster admin. A namespace is allowed when it is named, or when it carries
 	// every label of the selector. With neither set, the enrolment is the only rule.
@@ -166,7 +178,7 @@ type DatabaseStorage struct {
 
 // DatabaseBackup sends base backups and WAL archives to S3-compatible object storage.
 type DatabaseBackup struct {
-	// Destination, such as s3://bucket/path.
+	// Destination: a bucket of its own, such as s3://bucket, with no path (see backup).
 	// +kubebuilder:validation:Pattern=`^s3://.+`
 	DestinationPath string `json:"destinationPath"`
 	// Endpoint of an S3-compatible service other than AWS.
@@ -392,6 +404,10 @@ type SuitePlatformStatus struct {
 	// Detected platform, openshift or kubernetes.
 	// +optional
 	DetectedPlatform PlatformType `json:"detectedPlatform,omitempty"`
+	// KeycloakBackup is where the operator made the object store of the backups of the Keycloak database write. It is the record
+	// of the operator, which a team cannot write.
+	// +optional
+	KeycloakBackup *BackupRecord `json:"keycloakBackup,omitempty"`
 }
 
 // +kubebuilder:object:root=true

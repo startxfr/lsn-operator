@@ -263,6 +263,11 @@ type SuiteStatus struct {
 	// Realm in use.
 	// +optional
 	Realm string `json:"realm,omitempty"`
+	// Backup is where the operator made the object store of the backups of the PostgreSQL of the Suite write. It is the record of
+	// the operator, in the status that a team cannot write: what it says about a prefix and about a key that was checked decides
+	// what the operator does on the next pass.
+	// +optional
+	Backup *BackupRecord `json:"backup,omitempty"`
 	// +optional
 	// +listType=map
 	// +listMapKey=name

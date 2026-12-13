@@ -191,7 +191,7 @@ spec:
     - kind: postgresql
       managed: true
       backup:
-        destinationPath: s3://my-bucket/backups      # the operator adds the namespace and the name of the Suite
+        destinationPath: s3://acme-backups           # a bucket of this Suite alone: no path (v0.11)
         endpointURL: https://s3.eu-west-3.amazonaws.com   # omit it for AWS
         credentialsSecretRef: {name: pg-backup-s3}  # in the namespace of the Suite
         retentionPolicy: 30d                         # the default
@@ -204,6 +204,75 @@ CloudNativePG operator, with cert-manager): the operator checks it and never ins
 CloudNativePG is not installed*, and the PostgreSQL cluster is not created or changed, so that it never
 runs without the backups you asked for. A missing credentials Secret, or one without a key, stops it the
 same way, and the message names the Secret.
+
+**A bucket of its own** (`v0.11`). The destination of a new database names a bucket and nothing else (`s3://acme-backups`), and the
+operator adds nothing to it: the bucket belongs to that database. A destination with a path is refused (`s3://bucket/lab` says so, and
+gives the bucket to name), with the reason in `InfrastructureReady` (`IdentityReady` for Keycloak) and no PostgreSQL cluster
+applied. This is for two reasons. The key of a database can list the names, sizes and dates of every object of its bucket, since
+Barman checks the bucket with `HeadBucket`, which carries no prefix and so needs `s3:ListBucket` on the whole bucket, which a policy
+limited to a prefix does not give. And Barman refuses to archive into a path that already holds the archive of another server name
+(*Expected empty archive*): two databases at the root of one bucket stop each other.
+
+**What keeps a team out of the bucket of another is its key, not a rule of the operator.** The operator does not look at who else
+uses a bucket and says nothing about it. It checks one thing: that the key of `credentialsSecretRef` opens the bucket (an S3 HEAD
+request, as Barman does). That proves that the key opens it, not that the key is limited to it: limiting it is the cluster admin's
+work, with one key per database. For AWS, a policy of a key limited to the bucket `acme-backups`:
+
+```json
+{"Version": "2012-10-17", "Statement": [
+  {"Effect": "Allow", "Action": "s3:ListBucket", "Resource": "arn:aws:s3:::acme-backups"},
+  {"Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"], "Resource": "arn:aws:s3:::acme-backups/*"}]}
+```
+
+Nothing else: no other bucket, no `s3:ListAllMyBuckets`. The operator asks about the bucket when the database is new, and again when
+its destination, its endpoint or the Secret of its key changes, and never otherwise: the answer is kept in the status of the `Suite`
+(`status.backup`) or of the `SuitePlatform` (`status.keycloakBackup`), where a team cannot write. Whatever the answer other than success
+(no such bucket, a refused key, another region, a timeout, a service that the platform does not list), the Suite says the same thing,
+reason `BackupBucketUnreachable`: *the bucket cannot be reached with the key of credentialsSecretRef*; the answer of the service goes to
+the log of the operator only. For AWS the region is found by the operator; if your key may not read it, add `AWS_REGION` to the Secret
+(Barman ignores the key). The same bucket is not asked twice within a minute, whatever the edits of the Secret.
+
+**Where the operator may call.** The operator itself calls the service to open the bucket, and the endpoint is written by a team. AWS S3
+(the global and the regional endpoints, not a load balancer or a virtual host) is always allowed for the backups. Any other service
+must be listed by the cluster admin in `spec.allowedS3Endpoints` of the `SuitePlatform` (`https://s3.example.com`, or
+`http://minio.storage.svc:9000` for a service of the cluster that speaks plain HTTP); a Suite that names another is refused, with the
+same words, and the operator makes no request. The same list limits the external `objectStorage` of the Suites when it is set (unset,
+the external object storage is not limited, as before). The operator never calls the loopback, the link-local addresses (the metadata
+service of the cloud), the multicast addresses, whatever name resolves to them, and also behind a proxy. The Keycloak database of the
+platform is written by the cluster admin and is not concerned by the list.
+
+The customer creates the bucket and its key, one per database; the operator does not create buckets in `v0.11` (creation by the
+operator, with a driver per provider, is planned for `v0.12`). Providers differ in what they offer:
+
+| Provider | A key limited to one bucket | Notes |
+|---|---|---|
+| AWS S3 | an IAM user and the policy above | the quota of buckets per account is 100 by default |
+| MinIO | a user and a policy per bucket (`mc admin`) | |
+| Ceph RGW, ODF (NooBaa) | a user, or a bucket claim, per bucket | with ODF an `ObjectBucketClaim` gives both |
+| Scaleway, OVH and other S3 services | per service: check that a key can be limited to a bucket | a key for the whole project defeats the point |
+
+**A database that backs up under a prefix today** (a destination with a path, which the operator completed with `<namespace>/<name>`
+for a Suite, or with the name of the platform for the Keycloak database, before `v0.11`) keeps running and keeps writing there, and is
+never moved or refused by this upgrade, as long as its settings give the same destination. The operator finds it from the `ObjectStore`
+that it made, and records it in the status. Its `Suite` (or `SuitePlatform`) has the condition `BackupBucketShared`, `True`, reason
+`BackupPrefix`, until its backups are moved. If its `ObjectStore` is deleted while it runs, the operator makes it again at the old path
+from that record. Settings that the operator cannot read leave the `ObjectStore` that runs as it is. Moving the backups:
+
+1. create a bucket and a key limited to it, and the Secret of that key in the namespace of the Suite (the platform namespace
+   for Keycloak);
+2. copy the tree of the old prefix to the new bucket, with the tool of your service (`aws s3 sync`, `mc mirror`), under the same
+   keys. For a Suite, `s3://old-bucket/<prefix>/<namespace>/<name>/` goes to `s3://new-bucket/`, so that the folder of the
+   cluster is at `s3://new-bucket/<name>-postgresql/`. For the Keycloak database, `s3://old-bucket/<prefix>/<platform>/` goes
+   to `s3://new-bucket/`, and the folder is `<platform>-keycloak-db/`. Check that both trees list the same objects;
+3. change `destinationPath` to `s3://new-bucket` and `credentialsSecretRef` to the new Secret. The operator opens the bucket with the new
+   key, then updates the same `ObjectStore`, and the WAL archive goes to the new bucket from there;
+4. run the copy of step 2 again: the WAL that was archived to the old tree between the first copy and step 3 is only there, and a
+   restore cannot replay past a gap;
+5. take a backup (`kubectl cnpg backup <suite>-postgresql --method plugin --plugin-name barman-cloud.cloudnative-pg.io`, or a
+   `Backup` object with `method: plugin`) and wait until it completes: a restore needs a base backup in the bucket that it reads;
+6. when that backup has completed and a restore from the new bucket is tested, delete the old tree and the old key. A bucket that nobody
+   uses any more is not one that is empty: the operator cannot see what is left in it, so delete the tree before another database gets
+   a key to that bucket.
 
 With the settings, the operator creates an `ObjectStore` named `<suite>-postgresql-backup` in the
 namespace of the `Suite` and the plugin on the cluster: the WAL is archived to the bucket. Taking the

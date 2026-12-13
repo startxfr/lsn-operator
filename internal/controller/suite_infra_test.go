@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -42,6 +43,8 @@ var _ = Describe("Suite infrastructure", func() {
 			Expect(apierrors.IsAlreadyExists(err)).To(BeTrue(), "%v", err)
 		}
 		sp := newSuitePlatform(name)
+		// The backup of the Suites of these specs goes to this service, which the platform allows.
+		sp.Spec.AllowedS3Endpoints = []string{"https://s3.example.com"}
 		// These tests are about the infrastructure: an external Keycloak in connection-only
 		// mode keeps the realm of the Suite out of them.
 		sp.Spec.Identity.Keycloak = lasuitev1alpha1.KeycloakSpec{Managed: false, External: &lasuitev1alpha1.ExternalKeycloak{
@@ -252,7 +255,7 @@ var _ = Describe("Suite infrastructure", func() {
 	})
 
 	It("backs up its PostgreSQL through the Barman Cloud plugin, and stops when it is not there", func() {
-		backup := &lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://backups/lab/", EndpointURL: "https://s3.example.com",
+		backup := &lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://inf-bk-backups", EndpointURL: "https://s3.example.com",
 			CredentialsSecretRef: corev1.LocalObjectReference{Name: "inf-bk-creds"}}
 		key := setup("inf-bk", func(s *lasuitev1alpha1.Suite) {
 			s.Spec.Components = []lasuitev1alpha1.Component{{Kind: lasuitev1alpha1.ComponentPostgreSQL, Managed: true,
@@ -295,7 +298,7 @@ var _ = Describe("Suite infrastructure", func() {
 		Expect(c.Message).To(ContainSubstring("the backup credentials Secret inf-bk-creds of the namespace default has no key AWS_ACCESS_KEY_ID"))
 		Expect(cluster()).To(BeNil())
 
-		By("rendering the object store, with the Suite in the destination, and the plugin on the cluster")
+		By("rendering the object store, with the bucket of the settings as it is, and the plugin on the cluster")
 		creds := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "inf-bk-creds"},
 			StringData: map[string]string{"AWS_ACCESS_KEY_ID": "AKIA", "AWS_SECRET_ACCESS_KEY": "backup-secret"}}
 		Expect(k8sClient.Create(ctx, creds)).To(Succeed())
@@ -305,7 +308,7 @@ var _ = Describe("Suite infrastructure", func() {
 		Expect(os).NotTo(BeNil())
 		Expect(os.GetOwnerReferences()).To(HaveLen(1))
 		dest, _, _ := unstructured.NestedString(os.Object, "spec", "configuration", "destinationPath")
-		Expect(dest).To(Equal("s3://backups/lab/default/inf-bk"))
+		Expect(dest).To(Equal("s3://inf-bk-backups"), "a bucket of its own: no prefix")
 		endpoint, _, _ := unstructured.NestedString(os.Object, "spec", "configuration", "endpointURL")
 		Expect(endpoint).To(Equal("https://s3.example.com"))
 		ref, _, _ := unstructured.NestedStringMap(os.Object, "spec", "configuration", "s3Credentials", "secretAccessKey")
@@ -328,6 +331,141 @@ var _ = Describe("Suite infrastructure", func() {
 		Expect(store()).To(BeNil())
 		_, found, _ := unstructured.NestedSlice(cluster().Object, "spec", "plugins")
 		Expect(found).To(BeFalse())
+	})
+
+	It("backs up to a bucket of its own: a path or a key that does not open it is refused, an old prefix is kept, recorded and said", func() {
+		withPlugin := platform.StaticProviders{"cnpg": true, "opensearch-operator": true, infra.ProviderBarmanCloud: true}
+		resetBucketChecks()
+		creds := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "inf-bkb-creds"},
+			StringData: map[string]string{"AWS_ACCESS_KEY_ID": "AKIA", "AWS_SECRET_ACCESS_KEY": "backup-secret"}}
+		Expect(k8sClient.Create(ctx, creds)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, creds) })
+		withBackup := func(dest string) func(s *lasuitev1alpha1.Suite) {
+			return func(s *lasuitev1alpha1.Suite) {
+				s.Spec.Components = []lasuitev1alpha1.Component{{Kind: lasuitev1alpha1.ComponentPostgreSQL, Managed: true,
+					Provider: "cnpg", Backup: &lasuitev1alpha1.DatabaseBackup{DestinationPath: dest,
+						CredentialsSecretRef: corev1.LocalObjectReference{Name: "inf-bkb-creds"}}}}
+			}
+		}
+		cluster := func(name string) *unstructured.Unstructured {
+			u := &unstructured.Unstructured{}
+			u.SetGroupVersionKind(infra.CNPGCluster)
+			if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: name}, u); err != nil {
+				Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
+				return nil
+			}
+			return u
+		}
+		storeOf := func(name string) *unstructured.Unstructured {
+			u := &unstructured.Unstructured{}
+			u.SetGroupVersionKind(infra.BarmanObjectStore)
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: name + "-postgresql-backup"}, u)).To(Succeed())
+			return u
+		}
+		destination := func(u *unstructured.Unstructured) string {
+			d, _, _ := unstructured.NestedString(u.Object, "spec", "configuration", "destinationPath")
+			return d
+		}
+
+		By("refusing a destination with a path, and creating no cluster")
+		key := setup("inf-bkb-path", withBackup("s3://shared-bkb/lab"))
+		s := run(suiteReconciler(withPlugin), key)
+		c := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady,
+			metav1.ConditionFalse, lasuitev1alpha1.ReasonProviderMissing)
+		Expect(c.Message).To(ContainSubstring(`destinationPath "s3://shared-bkb/lab" has a path`))
+		Expect(cluster("inf-bkb-path-postgresql")).To(BeNil())
+
+		By("accepting a bucket that the key opens, writing it in the status, and not asking the service on a quiet pass")
+		asks := 0
+		counting := suiteReconciler(withPlugin)
+		counting.S3Inspect = func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
+			asks++
+			return infra.S3Bucket{Exists: true}, nil
+		}
+		first := setup("inf-bkb-one", withBackup("s3://Shared-Bkb/"))
+		s = run(counting, first)
+		Expect(meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionBackupBucketShared)).To(BeNil())
+		Expect(cluster("inf-bkb-one-postgresql")).NotTo(BeNil())
+		Expect(s.Status.Backup).NotTo(BeNil())
+		Expect(s.Status.Backup.DestinationPath).To(Equal("s3://Shared-Bkb"))
+		Expect(s.Status.Backup.Prefixed).To(BeFalse())
+		Expect(s.Status.Backup.SecretVersion).NotTo(BeEmpty())
+		Expect(destination(storeOf("inf-bkb-one"))).To(Equal("s3://Shared-Bkb"), "nothing is added to the destination")
+		Expect(asks).To(Equal(1))
+		run(counting, first)
+		run(counting, first)
+		Expect(asks).To(Equal(1), "the bucket is asked for once: the destination, the endpoint and the key did not change")
+
+		By("saying nothing about who else uses a bucket: the key is what keeps a team out of another's")
+		second := setup("inf-bkb-two", withBackup("s3://shared-bkb"))
+		s = run(counting, second)
+		Expect(cluster("inf-bkb-two-postgresql")).NotTo(BeNil())
+		Expect(meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady).Message).NotTo(ContainSubstring("used"))
+
+		By("refusing, with the same words, a bucket that the key does not open")
+		resetBucketChecks()
+		closed := suiteReconciler(withPlugin)
+		closed.S3Inspect = func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
+			return infra.S3Bucket{}, errors.New("AccessDenied: the key is not for this bucket (eu-west-1)")
+		}
+		messages := map[string]string{}
+		for name, dest := range map[string]string{"inf-bkb-nope": "s3://nobody-bkb", "inf-bkb-nope2": "s3://somebody-bkb"} {
+			s = run(closed, setup(name, withBackup(dest)))
+			// The reason is the one of the most serious problem of the Suite, which is a missing provider in this fixture: the
+			// reason BackupBucketUnreachable is tested on its own (TestAnUnreachableBucketHasItsOwnReason).
+			c = meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady)
+			Expect(c).NotTo(BeNil())
+			Expect(c.Message).To(ContainSubstring("the bucket cannot be reached with the key of credentialsSecretRef"))
+			Expect(c.Message).NotTo(ContainSubstring("AccessDenied"), "the answer of S3 goes to the log only")
+			Expect(c.Message).NotTo(ContainSubstring("eu-west-1"))
+			Expect(cluster(name + "-postgresql")).To(BeNil())
+			Expect(s.Status.Backup).To(BeNil())
+			messages[name] = strings.NewReplacer("nobody-bkb", "B", "somebody-bkb", "B", "inf-bkb-nope2", "N", "inf-bkb-nope", "N").Replace(c.Message)
+		}
+		Expect(messages["inf-bkb-nope"]).To(Equal(messages["inf-bkb-nope2"]))
+
+		By("keeping the prefix of a Suite that already backs up under one, recording it, and saying so")
+		old := setup("inf-bkb-old", withBackup("s3://old-bkb/lab"))
+		suite := &lasuitev1alpha1.Suite{}
+		Expect(k8sClient.Get(ctx, old, suite)).To(Succeed())
+		legacy := infra.BackupObjectStore(testNamespace, "inf-bkb-old-postgresql", infra.Labels("inf-bkb-old"),
+			lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://old-bkb/lab", CredentialsSecretRef: corev1.LocalObjectReference{
+				Name: "inf-bkb-creds"}}, testNamespace+"/inf-bkb-old")
+		Expect(controllerutil.SetControllerReference(suite, legacy, k8sClient.Scheme())).To(Succeed())
+		Expect(k8sClient.Create(ctx, legacy)).To(Succeed())
+		asks = 0
+		s = run(counting, old)
+		Expect(cluster("inf-bkb-old-postgresql")).NotTo(BeNil(), "an existing Suite keeps running")
+		warn := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionBackupBucketShared)
+		Expect(warn).NotTo(BeNil())
+		Expect(warn.Status).To(Equal(metav1.ConditionTrue))
+		Expect(warn.Reason).To(Equal(lasuitev1alpha1.ReasonBackupPrefix))
+		Expect(s.Status.Backup).NotTo(BeNil())
+		Expect(s.Status.Backup.Prefixed).To(BeTrue())
+		Expect(s.Status.Backup.DestinationPath).To(Equal("s3://old-bkb/lab/" + testNamespace + "/inf-bkb-old"))
+		Expect(destination(storeOf("inf-bkb-old"))).To(Equal("s3://old-bkb/lab/"+testNamespace+"/inf-bkb-old"), "the object store was not moved")
+		Expect(asks).To(BeZero(), "a database that runs is not asked for its bucket")
+
+		By("a bare bucket that v0.10 completed keeps its completed path")
+		bare := setup("inf-bkb-bare", withBackup("s3://bare-bkb"))
+		suite = &lasuitev1alpha1.Suite{}
+		Expect(k8sClient.Get(ctx, bare, suite)).To(Succeed())
+		legacy = infra.BackupObjectStore(testNamespace, "inf-bkb-bare-postgresql", infra.Labels("inf-bkb-bare"),
+			lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://bare-bkb", CredentialsSecretRef: corev1.LocalObjectReference{
+				Name: "inf-bkb-creds"}}, testNamespace+"/inf-bkb-bare")
+		Expect(controllerutil.SetControllerReference(suite, legacy, k8sClient.Scheme())).To(Succeed())
+		Expect(k8sClient.Create(ctx, legacy)).To(Succeed())
+		run(counting, bare)
+		Expect(destination(storeOf("inf-bkb-bare"))).To(Equal("s3://bare-bkb/"+testNamespace+"/inf-bkb-bare"), "S1: not moved to the bucket root")
+
+		By("keeping the condition while the credentials are missing: the old store still archives under the prefix")
+		Expect(k8sClient.Delete(ctx, creds)).To(Succeed())
+		s = run(suiteReconciler(withPlugin), old)
+		Expect(meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionBackupBucketShared)).NotTo(BeNil())
+
+		By("keeping it while the plugin is missing: the pass does not reach the PostgreSQL, and says nothing about the backups")
+		s = run(suiteReconciler(allProviders), old)
+		Expect(meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionBackupBucketShared)).NotTo(BeNil())
 	})
 
 	It("checks an external PostgreSQL and copies its credentials into the connection Secrets", func() {

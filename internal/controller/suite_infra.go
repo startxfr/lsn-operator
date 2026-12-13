@@ -44,6 +44,15 @@ const (
 // component that is not ready yet.
 type infraStatus struct {
 	providerMissing, checkFailed, notReady []string
+	// checkReason, when set, is the reason of the condition for a failed check, in place of ComponentCheckFailed.
+	checkReason string
+	// backupPrefix is true when the backups of the PostgreSQL are under a prefix of a bucket, as before v0.11: the Suite keeps
+	// running, and the condition BackupBucketShared says that its backups are to be moved to a bucket of its own.
+	backupPrefix bool
+	// backupChecked is true once the placement of the backups was decided this pass: the condition BackupBucketShared is set or
+	// removed only then, so that an early return (a missing Secret, a provider that is missing, a refusal) does not make it
+	// flap while the old store keeps archiving under the prefix.
+	backupChecked bool
 }
 
 func (st *infraStatus) ready() bool {
@@ -66,6 +75,9 @@ func (st *infraStatus) conditionOf(t string, generation int64, ok string) metav1
 		c.Reason = lasuitev1alpha1.ReasonProviderMissing
 	case len(st.checkFailed) > 0:
 		c.Reason = lasuitev1alpha1.ReasonComponentCheckFailed
+		if st.checkReason != "" {
+			c.Reason = st.checkReason
+		}
 	case len(st.notReady) > 0:
 		c.Reason = lasuitev1alpha1.ReasonComponentNotReady
 	default:
@@ -111,6 +123,14 @@ func (r *SuiteReconciler) reconcileInfra(ctx context.Context, s *lasuitev1alpha1
 		}
 	}
 	meta.SetStatusCondition(&s.Status.Conditions, st.condition(s.Generation))
+	switch {
+	case st.backupPrefix:
+		meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionBackupBucketShared,
+			Status: metav1.ConditionTrue, Reason: lasuitev1alpha1.ReasonBackupPrefix, ObservedGeneration: s.Generation,
+			Message: backupPrefixMessage})
+	case st.backupChecked:
+		meta.RemoveStatusCondition(&s.Status.Conditions, lasuitev1alpha1.ConditionBackupBucketShared)
+	}
 	if messagesEnabled(s) {
 		meta.SetStatusCondition(&s.Status.Conditions, search.conditionOf(lasuitev1alpha1.ConditionSearchReady,
 			s.Generation, "OpenSearch is ready and the search connection Secret is written"))
@@ -128,6 +148,7 @@ func (r *SuiteReconciler) reconcileInfra(ctx context.Context, s *lasuitev1alpha1
 func (r *SuiteReconciler) reconcilePostgreSQL(ctx context.Context, s *lasuitev1alpha1.Suite,
 	sp *lasuitev1alpha1.SuitePlatform, c lasuitev1alpha1.Component, st *infraStatus) error {
 	if !c.Managed {
+		st.backupChecked = true // no backup of the operator: no prefix to say
 		return r.externalPostgreSQL(ctx, s, sp, c, st)
 	}
 	dbs := infra.Databases(s.Spec.Apps, nil)
@@ -166,7 +187,7 @@ func (r *SuiteReconciler) reconcilePostgreSQL(ctx context.Context, s *lasuitev1a
 		}
 	}
 
-	if ok, err := r.reconcileBackupStore(ctx, s, c, st); err != nil || !ok {
+	if ok, err := r.reconcileBackupStore(ctx, s, sp, c, st); err != nil || !ok {
 		return err
 	}
 	cluster, err := infra.PostgreSQLCluster(s.Namespace, s.Name,
@@ -473,6 +494,13 @@ func (r *SuiteReconciler) reconcileObjectStorage(ctx context.Context, s *lasuite
 		fail("credentials Secret %s needs the keys %s and %s", key, infra.KeyAccessKeyID, infra.KeySecretAccessKey)
 		return nil
 	}
+	// The endpoint is written by a team and the operator calls it: when the platform lists the S3 services that its Suites may use,
+	// another one gets no request. Unset, the list limits nothing here, as before; the addresses that are never called stay
+	// refused in either case.
+	if len(sp.Spec.AllowedS3Endpoints) > 0 && !infra.EndpointListed(target.Endpoint, sp.Spec.AllowedS3Endpoints) {
+		fail("the endpoint %s is not one that the platform allows (allowedS3Endpoints)", target.Endpoint)
+		return nil
+	}
 	inspect := r.S3Inspect
 	if inspect == nil {
 		inspect = infra.S3Inspect
@@ -651,10 +679,12 @@ func (r *SuiteReconciler) releaseInfra(ctx context.Context, s *lasuitev1alpha1.S
 // false, with the reason in st, when the cluster must not be applied yet: the credentials
 // Secret of the settings is missing or lacks a key, and a cluster applied without its
 // backups would stop archiving its WAL.
-func (r *SuiteReconciler) reconcileBackupStore(ctx context.Context, s *lasuitev1alpha1.Suite,
+func (r *SuiteReconciler) reconcileBackupStore(ctx context.Context, s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform,
 	c lasuitev1alpha1.Component, st *infraStatus) (bool, error) {
 	cluster := infra.ClusterName(s.Name)
 	if c.Backup == nil {
+		st.backupChecked = true
+		s.Status.Backup = nil
 		// Only an object store that this Suite made: one that the user made by hand under the
 		// same name is not ours to delete.
 		store := &unstructured.Unstructured{}
@@ -673,22 +703,55 @@ func (r *SuiteReconciler) reconcileBackupStore(ctx context.Context, s *lasuitev1
 		}
 		return true, nil
 	}
+	// The key is read once: the bucket is opened with the very Secret whose version is recorded.
 	name := c.Backup.CredentialsSecretRef.Name
+	creds := &corev1.Secret{}
+	credsErr := r.reader().Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: name}, creds)
+	if credsErr != nil && !apierrors.IsNotFound(credsErr) {
+		return false, credsErr
+	}
+	missingKey := ""
 	for _, key := range []string{infra.KeyAccessKeyID, infra.KeySecretAccessKey} {
-		v, err := r.secretKey(ctx, s.Namespace, name, key)
-		if err != nil {
-			return false, err
-		}
-		if len(v) == 0 {
-			st.checkFailed = append(st.checkFailed, fmt.Sprintf(
-				"postgresql: the backup credentials Secret %s of the namespace %s has no key %s", name, s.Namespace, key))
-			return false, nil
+		if credsErr != nil || len(creds.Data[key]) == 0 {
+			missingKey = key
+			break
 		}
 	}
-	// The path has the namespace too: two Suites of the same name in two namespaces share a bucket.
-	store := infra.BackupObjectStore(s.Namespace, cluster, infra.Labels(s.Name), *c.Backup, s.Namespace+"/"+s.Name)
+	version := ""
+	if missingKey == "" {
+		version = creds.ResourceVersion
+	}
+	// A bucket of its own (D5); the old path has the namespace too, for a Suite that already backs up under a prefix. This comes
+	// before the check of the credentials, so that the condition is right whatever else is missing.
+	place, err := placeBackup(ctx, r.reader(), placeInput{Owner: s, StoreNamespace: s.Namespace, StoreName: infra.BackupStoreName(cluster),
+		Record: s.Status.Backup, Backup: *c.Backup, LegacySuffix: s.Namespace + "/" + s.Name, SecretVersion: version,
+		Reach: bucketReach(r.S3Inspect, creds, *c.Backup, func(want infra.BackupLocation) bool {
+			return infra.BackupEndpointAllowed(want, sp.Spec.AllowedS3Endpoints)
+		})})
+	if err != nil {
+		return false, err
+	}
+	st.backupChecked, st.backupPrefix = true, place.legacy
+	if place.refusal != "" {
+		if place.unreachable && len(st.checkFailed) == 0 {
+			st.checkReason = lasuitev1alpha1.ReasonBackupBucketUnreachable
+		}
+		st.checkFailed = append(st.checkFailed, "postgresql: "+place.refusal)
+		return false, nil
+	}
+	if missingKey != "" {
+		st.checkFailed = append(st.checkFailed, fmt.Sprintf(
+			"postgresql: the backup credentials Secret %s of the namespace %s has no key %s", name, s.Namespace, missingKey))
+		return false, nil
+	}
+	if place.keep {
+		return true, nil
+	}
+	store := infra.BackupObjectStore(s.Namespace, cluster, infra.Labels(s.Name), *c.Backup, place.suffix)
 	if err := r.applyOwned(ctx, s, store); err != nil {
 		return false, fmt.Errorf("apply the object store of the backups: %w", err)
 	}
+	// The record of the operator, in the status that a team cannot write: written once the object store is applied.
+	s.Status.Backup = &place.record
 	return true, nil
 }

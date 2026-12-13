@@ -14,7 +14,7 @@ spec:
       managed: true
       provider: cnpg
       backup:
-        destinationPath: s3://backups/lab
+        destinationPath: s3://backups
         endpointURL: http://s3.lsn-e2e-backup.svc.cluster.local:9000
         credentialsSecretRef: {name: e2e-s3}
     - kind: objectStorage

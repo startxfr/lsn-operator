@@ -653,7 +653,7 @@ var _ = Describe("SuitePlatform controller", func() {
 	It("backs up the Keycloak database through the Barman Cloud plugin, and waits for what it needs", func() {
 		sp := newSuitePlatform("ctl-sp-bk")
 		sp.Spec.Identity.Keycloak.Database = &lasuitev1alpha1.KeycloakDatabase{Managed: true,
-			Backup: &lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://backups/lab",
+			Backup: &lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://kc-backups",
 				CredentialsSecretRef: corev1.LocalObjectReference{Name: "kc-backup"}}}
 		create(sp)
 		key := client.ObjectKey{Name: "ctl-sp-bk"}
@@ -661,7 +661,7 @@ var _ = Describe("SuitePlatform controller", func() {
 		reconcileWith := func(providers platform.ProviderChecker) *lasuitev1alpha1.SuitePlatform {
 			GinkgoHelper()
 			r := reconciler()
-			r.Providers, r.Identity = providers, keycloakChecker{}
+			r.Providers, r.Identity, r.S3Inspect = providers, keycloakChecker{}, s3Allowing
 			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			Expect(err).NotTo(HaveOccurred())
 			got := &lasuitev1alpha1.SuitePlatform{}
@@ -710,7 +710,7 @@ var _ = Describe("SuitePlatform controller", func() {
 		Expect(os).NotTo(BeNil())
 		Expect(os.GetOwnerReferences()).To(HaveLen(1))
 		dest, _, _ := unstructured.NestedString(os.Object, "spec", "configuration", "destinationPath")
-		Expect(dest).To(Equal("s3://backups/lab/ctl-sp-bk"))
+		Expect(dest).To(Equal("s3://kc-backups"), "a bucket of its own: no prefix")
 		Expect(fmt.Sprint(os.Object)).NotTo(ContainSubstring("kc-backup-secret"))
 		plugins, _, _ := unstructured.NestedSlice(cluster().Object, "spec", "plugins")
 		Expect(plugins).To(HaveLen(1))
