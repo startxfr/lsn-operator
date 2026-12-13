@@ -60,6 +60,9 @@ SecNumCloud.
 4. **The initial master admin** is disabled once the operator's own client works. A new bootstrap
    needs a credential that a person gives, in a Secret that the operator deletes after use.
 
+   **User decision of 2026-12-13: strict.** The initial admin is disabled as soon as the client of the operator works, with no
+   opt-out and no grace period; a permanent admin for the console is made by the cluster admin.
+
    Done in `v0.11` (D3): the initial admin of a Keycloak that the operator runs is disabled by the pass that bootstraps its
    client, or by the first pass after an upgrade; an admin that a person gives in the Secret `<keycloak>-bootstrap-admin` is
    used first, deleted after use and never disabled; the admin of a Keycloak of the customer is never touched. The console is

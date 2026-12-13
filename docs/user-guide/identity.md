@@ -172,7 +172,8 @@ The operator uses it once, to make its own client, then **disables it** as soon 
 you run (external Keycloak, cases 4 and 5). From `v0.11` an installation that was bootstrapped earlier gets its initial admin
 disabled at the first pass.
 
-- **The console.** The initial admin does not stay available for it: make a permanent admin with the Keycloak command
+- **The console.** This is strict on purpose (user decision of 2026-12-13): there is no opt-out and no grace period, and the
+  initial admin does not stay available for the console: make a permanent admin with the Keycloak command
   `bootstrap-admin` in a pod of Keycloak, or use another way of your own, before you rely on the console.
 - **A new bootstrap.** If the client of the operator is deleted or changed in Keycloak (or the Keycloak has a new database), the
   operator cannot bootstrap it again with a disabled admin: the platform says so in `IdentityReady`. Give an admin of the master
