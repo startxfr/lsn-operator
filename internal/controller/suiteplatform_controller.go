@@ -82,11 +82,11 @@ type SuitePlatformReconciler struct {
 // Reconcile detects the platform and ensures the platform namespace (WP-0001, v0.2), and applies
 // the egress NetworkPolicy of that namespace (N2-min of WP-0013).
 //
-// The namespace is created when absent. A namespace that already exists, for example one
-// created by the OpenShift baseline with an OperatorGroup in it, is adopted: only the
-// lasuite.startx.fr/platform label is added. The operator never sets an ownerReference on
-// it, never deletes it and never touches the objects in it, but for the NetworkPolicy that it
-// owns. A finalizer keeps the SuitePlatform while Suites reference it.
+// The namespace is the cluster admin's: the operator does not create it (ADR-0028). It must exist, be enrolled (the
+// RoleBinding of the tenant role) and not be a namespace of the cluster. A namespace that exists, for example one created by
+// the OpenShift baseline with an OperatorGroup in it, gets only the lasuite.startx.fr/platform label. The operator never sets
+// an ownerReference on it, never deletes it and never touches the objects in it, but for the NetworkPolicy that it owns. A
+// finalizer keeps the SuitePlatform while Suites reference it.
 func (r *SuitePlatformReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	return retryOnConflict(r.reconcile(ctx, req))
 }

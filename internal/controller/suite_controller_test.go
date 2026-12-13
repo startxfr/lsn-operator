@@ -224,8 +224,13 @@ var _ = Describe("Suite controller", func() {
 		c := expectCondition(pass().Status.Conditions, lasuitev1alpha1.ConditionDegraded, metav1.ConditionTrue, lasuitev1alpha1.ReasonDomainNotAllowed)
 		Expect(c.Message).To(ContainSubstring("acme.example.com"))
 
-		By("a domain that is allowed")
+		By("the mail domain of Messages is a host too (lsn-main R5)")
 		setGuardrails(func(sp *lasuitev1alpha1.SuitePlatform) { sp.Spec.AllowedDomains = []string{"*.example.com"} })
+		c = expectCondition(pass().Status.Conditions, lasuitev1alpha1.ConditionDegraded, metav1.ConditionTrue, lasuitev1alpha1.ReasonDomainNotAllowed)
+		Expect(c.Message).To(ContainSubstring("acme.fr"))
+
+		By("a domain that is allowed")
+		setGuardrails(func(sp *lasuitev1alpha1.SuitePlatform) { sp.Spec.AllowedDomains = []string{"*.example.com", "acme.fr"} })
 		got := pass()
 		Expect(apimeta.FindStatusCondition(got.Status.Conditions, lasuitev1alpha1.ConditionDegraded).Reason).
 			NotTo(Or(Equal(lasuitev1alpha1.ReasonDomainNotAllowed), Equal(lasuitev1alpha1.ReasonNamespaceNotAllowed)))

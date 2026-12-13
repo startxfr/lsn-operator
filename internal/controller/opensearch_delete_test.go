@@ -16,6 +16,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/tools/events"
@@ -175,6 +176,75 @@ func TestDeleteOfASuiteThatIsNotEnrolled(t *testing.T) {
 		// The Suite is released in every case: the finalizer is gone, so the fake client deleted it.
 		if err := c.Get(context.Background(), client.ObjectKeyFromObject(suite), &lasuitev1alpha1.Suite{}); !apierrors.IsNotFound(err) {
 			t.Errorf("%s: the Suite was not released: %v", tc.name, err)
+		}
+	}
+}
+
+// TestDeletingATeamNamespaceDoesNotHoldTheSuite checks the deletion of a namespace (lsn-main R1): its RoleBinding goes with
+// it, the operator has no right left, and a Retain Suite is released all the same, with an event, instead of waiting for a
+// right that nobody can give back in a namespace that is going away.
+func TestDeletingATeamNamespaceDoesNotHoldTheSuite(t *testing.T) {
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{lasuitev1alpha1.AddToScheme, corev1.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := metav1.Now()
+	sp := &lasuitev1alpha1.SuitePlatform{ObjectMeta: metav1.ObjectMeta{Name: "p"}, Spec: lasuitev1alpha1.SuitePlatformSpec{Namespace: "platform-ns"}}
+	suite := &lasuitev1alpha1.Suite{ObjectMeta: metav1.ObjectMeta{Name: "s", Namespace: "acme", DeletionTimestamp: &now,
+		Finalizers: []string{lasuitev1alpha1.Finalizer}},
+		Spec: lasuitev1alpha1.SuiteSpec{PlatformRef: lasuitev1alpha1.PlatformReference{Name: "p"},
+			DeletionPolicy: lasuitev1alpha1.DeletionPolicyRetain}}
+	for _, tc := range []struct {
+		name      string
+		goingAway bool
+		wantEvent string
+	}{
+		{"the namespace is going away", true, "NamespaceGoing"},
+		{"the namespace stays, the right is gone", false, "ReleaseInfraForbidden"},
+	} {
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "acme", Labels: map[string]string{access.LabelTenantOf: "p"}}}
+		if tc.goingAway {
+			ns.DeletionTimestamp, ns.Finalizers = &now, []string{"kubernetes"}
+		}
+		forbidden := apierrors.NewForbidden(schema.GroupResource{Resource: "x"}, "x", errors.New("no right"))
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sp, suite.DeepCopy(), ns).WithInterceptorFuncs(interceptor.Funcs{
+			Patch: func(ctx context.Context, cl client.WithWatch, obj client.Object, p client.Patch, o ...client.PatchOption) error {
+				if _, isSuite := obj.(*lasuitev1alpha1.Suite); isSuite {
+					return cl.Patch(ctx, obj, p, o...)
+				}
+				return forbidden
+			},
+			List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, o ...client.ListOption) error {
+				if u, ok := list.(*unstructured.UnstructuredList); ok {
+					u.Items = []unstructured.Unstructured{{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap",
+						"metadata": map[string]any{"name": "kept", "namespace": "acme", "labels": map[string]any{infra.LabelSuite: "s"},
+							"ownerReferences": []any{map[string]any{"apiVersion": "lasuite.startx.fr/v1alpha1", "kind": "Suite",
+								"name": "s", "uid": ""}}}}}}
+					return nil
+				}
+				return cl.List(ctx, list, o...)
+			},
+		}).Build()
+		recorder := events.NewFakeRecorder(10)
+		r := &SuiteReconciler{Client: c, Recorder: recorder, Access: &access.Checker{Reader: c, OperatorNamespace: "ops",
+			ServiceAccount: "sa", TTL: time.Minute, Review: func(context.Context, string) (bool, error) { return false, nil }}}
+		current := &lasuitev1alpha1.Suite{}
+		if err := c.Get(context.Background(), client.ObjectKeyFromObject(suite), current); err != nil {
+			t.Fatal(err)
+		}
+		_, err := r.reconcileDelete(context.Background(), current)
+		var got []string
+		for len(recorder.Events) > 0 {
+			got = append(got, <-recorder.Events)
+		}
+		joined := strings.Join(got, "\n")
+		if !strings.Contains(joined, tc.wantEvent) {
+			t.Errorf("%s: events %q, want %s (error %v)", tc.name, joined, tc.wantEvent, err)
+		}
+		if tc.goingAway && (err != nil || strings.Contains(joined, "ReleaseInfraForbidden")) {
+			t.Errorf("%s: error %v, events %q: the Suite was held", tc.name, err, joined)
 		}
 	}
 }

@@ -108,7 +108,6 @@ rules:
   resources:
   - suites
   verbs:
-  - patch
   - update
 - apiGroups:
   - monitoring.coreos.com

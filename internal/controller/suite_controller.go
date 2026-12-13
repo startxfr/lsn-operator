@@ -32,6 +32,7 @@ import (
 	"github.com/startxfr/lsn-operator/internal/access"
 	"github.com/startxfr/lsn-operator/internal/infra"
 	"github.com/startxfr/lsn-operator/internal/platform"
+	"github.com/startxfr/lsn-operator/internal/release"
 )
 
 // SuiteReconciler reconciles a Suite object.
@@ -235,16 +236,27 @@ func (r *SuiteReconciler) guardrails(ctx context.Context, s *lasuitev1alpha1.Sui
 	return access.Guardrails(sp, s.Namespace, ns.Labels, suiteHosts(s)...), nil
 }
 
-// suiteHosts are the hosts that a Suite names: its domain, and the hostname of each app that sets one (M2).
+// suiteHosts are the hosts that a Suite names: its domain, the hostname of each enabled app (the one it sets, or the one
+// the Suite derives, <app>.<domain>; the file scanner has none) and the mail domains of Messages.
 func suiteHosts(s *lasuitev1alpha1.Suite) []string {
 	hosts := []string{s.Spec.Domain}
-	for _, app := range []*lasuitev1alpha1.SuiteApp{s.Spec.Apps.Docs, s.Spec.Apps.Drive, s.Spec.Apps.FileScanner} {
-		if app != nil {
-			hosts = append(hosts, app.Hostname)
+	host := func(app string, settings *lasuitev1alpha1.SuiteApp) {
+		if settings == nil || !settings.Enabled {
+			return
+		}
+		if settings.Hostname != "" {
+			hosts = append(hosts, settings.Hostname)
+		} else {
+			hosts = append(hosts, app+"."+s.Spec.Domain)
 		}
 	}
+	host(release.AppDocs, s.Spec.Apps.Docs)
+	host(release.AppDrive, s.Spec.Apps.Drive)
 	if m := s.Spec.Apps.Messages; m != nil {
-		hosts = append(hosts, m.Hostname)
+		host(release.AppMessages, &m.SuiteApp)
+		if m.Enabled {
+			hosts = append(hosts, m.MailDomains...)
+		}
 	}
 	return hosts
 }
@@ -297,7 +309,17 @@ func (r *SuiteReconciler) reconcileDelete(ctx context.Context, s *lasuitev1alpha
 			return ctrl.Result{}, fmt.Errorf("delete the OpenSearch user of the Suite: %w", err)
 		}
 	}
-	if s.Spec.DeletionPolicy != lasuitev1alpha1.DeletionPolicyDelete {
+	// A namespace that is going away keeps nothing, and its RoleBinding goes with it: the infrastructure of a Retain Suite
+	// cannot be kept there, and waiting for a right that nobody can give back would hold the Suite for ever (lsn-main R1).
+	going, err := r.namespaceIsGoing(ctx, s.Namespace)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if going && s.Spec.DeletionPolicy != lasuitev1alpha1.DeletionPolicyDelete {
+		r.warn(s, "NamespaceGoing", "the namespace %s is being deleted: nothing of the infrastructure of this Suite (deletionPolicy %s) "+
+			"can be kept in it, and the Suite is released", s.Namespace, s.Spec.DeletionPolicy)
+	}
+	if !going && s.Spec.DeletionPolicy != lasuitev1alpha1.DeletionPolicyDelete {
 		if err := r.releaseInfra(ctx, s); err != nil {
 			if apierrors.IsForbidden(err) {
 				// Fail-safe on purpose: the infrastructure of a Retain Suite stays owned by it while the operator cannot
@@ -315,6 +337,15 @@ func (r *SuiteReconciler) reconcileDelete(ctx context.Context, s *lasuitev1alpha
 		logf.FromContext(ctx).Info("kept the infrastructure of the Suite", "deletionPolicy", s.Spec.DeletionPolicy)
 	}
 	return ctrl.Result{}, patchFinalizer(ctx, r.Client, s, false)
+}
+
+// namespaceIsGoing tells whether a namespace is being deleted.
+func (r *SuiteReconciler) namespaceIsGoing(ctx context.Context, name string) (bool, error) {
+	ns := &corev1.Namespace{}
+	if err := r.Get(ctx, client.ObjectKey{Name: name}, ns); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	return !ns.DeletionTimestamp.IsZero(), nil
 }
 
 // warn emits a Warning event on a Suite, when the reconciler has a recorder.

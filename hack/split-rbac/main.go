@@ -60,7 +60,8 @@ func main() {
 // cluster admin enrolled.
 //
 // On its own API the operator keeps everywhere the reads, the status and the finalizers of every kind, and update and
-// patch on the SuitePlatform, which is cluster-scoped (its finalizer). The writes on the Suite and the app resources,
+// patch on the SuitePlatform, which is cluster-scoped (its finalizer), and patch on the Suite (its finalizer, also in a
+// namespace that is going away). The other writes on the Suite and the app resources,
 // which live in the namespaces of the teams, go to the tenant role. Nobody creates or deletes a Suite or a
 // SuitePlatform but their users: those verbs are in no role of the operator (lsn-main S3).
 func Split(rules []rbacv1.PolicyRule) (manager, tenant []rbacv1.PolicyRule) {
@@ -112,6 +113,13 @@ func splitOwnAPI(r rbacv1.PolicyRule) (manager, tenant []rbacv1.PolicyRule) {
 			}
 		default:
 			reads, writes := splitVerbs(verbs)
+			if res == "suites" && slices.Contains(writes, "patch") {
+				// The finalizer of a Suite is removed by a patch, also when its namespace is going away and the RoleBinding of
+				// the tenant role with it: a Suite must not stay in deletion for that (lsn-main R1). The code patches
+				// metadata.finalizers only, and nothing creates or deletes a Suite. Accepted as a residual in ADR-0028.
+				reads = append(reads, "patch")
+				writes = slices.DeleteFunc(slices.Clone(writes), func(v string) bool { return v == "patch" })
+			}
 			if len(reads) > 0 {
 				manager = append(manager, withVerbs(one, reads))
 			}

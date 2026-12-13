@@ -9,6 +9,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -356,6 +357,8 @@ func TestAppsFollowTheDomainsOfTheirPlatform(t *testing.T) {
 		{"standalone, enrolled, an allowed host", map[string]string{access.LabelTenantOf: "p"},
 			app("alone", "docs.example.com", false), "", false},
 		{"standalone, bind only: no platform, not guarded", nil, app("alone", "docs.evil.org", false), "", true},
+		{"standalone, the label names a platform that does not exist", map[string]string{access.LabelTenantOf: "gone"},
+			app("alone", "docs.evil.org", false), "", true},
 	} {
 		d := tc.app
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: d.Namespace, Labels: tc.labels}}
@@ -374,6 +377,51 @@ func TestAppsFollowTheDomainsOfTheirPlatform(t *testing.T) {
 		cond := meta.FindStatusCondition(d.Status.Conditions, lasuitev1alpha1.ConditionDomainGuarded)
 		if tc.notGuarded != (cond != nil && cond.Status == metav1.ConditionFalse && cond.Reason == lasuitev1alpha1.ReasonDomainNotGuarded) {
 			t.Errorf("%s: condition %+v, want not guarded = %v", tc.name, cond, tc.notGuarded)
+		}
+	}
+}
+
+// TestSuiteHosts checks every host that a Suite names (lsn-main R4, R5): its domain, the hostname that each enabled app has or
+// gets by default, and the mail domains of Messages; the file scanner has none.
+func TestSuiteHosts(t *testing.T) {
+	s := &lasuitev1alpha1.Suite{}
+	s.Spec.Domain = "acme.example.com"
+	s.Spec.Apps.Docs = &lasuitev1alpha1.SuiteApp{Enabled: true}
+	s.Spec.Apps.Drive = &lasuitev1alpha1.SuiteApp{Enabled: true, AppSettings: lasuitev1alpha1.AppSettings{Hostname: "files.other.org"}}
+	s.Spec.Apps.FileScanner = &lasuitev1alpha1.SuiteApp{Enabled: true}
+	s.Spec.Apps.Messages = &lasuitev1alpha1.SuiteMessagesApp{}
+	s.Spec.Apps.Messages.Enabled = true
+	s.Spec.Apps.Messages.MailDomains = []string{"mail.acme.example.com"}
+	want := []string{"acme.example.com", "docs.acme.example.com", "files.other.org", "messages.acme.example.com",
+		"mail.acme.example.com"}
+	if got := suiteHosts(s); !reflect.DeepEqual(got, want) {
+		t.Errorf("hosts = %v, want %v", got, want)
+	}
+	s.Spec.Apps.Docs.Enabled, s.Spec.Apps.Messages.Enabled = false, false
+	if got := suiteHosts(s); !reflect.DeepEqual(got, []string{"acme.example.com", "files.other.org"}) {
+		t.Errorf("a disabled app names no host: %v", got)
+	}
+}
+
+// TestASuiteInThePlatformNamespaceIsRefused checks S8 with the namespace that carries no label: the namespace is the
+// spec.namespace of a SuitePlatform, and that is enough (lsn-security).
+func TestASuiteInThePlatformNamespaceIsRefused(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := lasuitev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	sp := &lasuitev1alpha1.SuitePlatform{ObjectMeta: metav1.ObjectMeta{Name: "p"},
+		Spec: lasuitev1alpha1.SuitePlatformSpec{Namespace: "lasuite-prod"}}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sp).Build()
+	r := &SuiteReconciler{Client: c}
+	for namespace, refused := range map[string]bool{"lasuite-prod": true, "acme": false} {
+		s := &lasuitev1alpha1.Suite{ObjectMeta: metav1.ObjectMeta{Name: "s", Namespace: namespace}}
+		got, err := r.platformNamespaceRefusal(context.Background(), s)
+		if err != nil || (got != nil) != refused {
+			t.Errorf("%s: refusal %+v, error %v, want refused %v", namespace, got, err, refused)
+		}
+		if got != nil && got.Reason != lasuitev1alpha1.ReasonNamespaceRefused {
+			t.Errorf("%s: reason %s", namespace, got.Reason)
 		}
 	}
 }

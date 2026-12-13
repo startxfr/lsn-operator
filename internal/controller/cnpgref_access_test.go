@@ -76,3 +76,45 @@ func TestCNPGClusterRefNamespaceIsChecked(t *testing.T) {
 		}
 	}
 }
+
+// TestCNPGClusterRefIsNotInANamespaceOfTeams checks that the Keycloak database Secret never lands where the admins of a team
+// read Secrets (lsn-security): the namespace of the referenced cluster is refused when it is enrolled for a platform, or when
+// a Suite lives there.
+func TestCNPGClusterRefIsNotInANamespaceOfTeams(t *testing.T) {
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{lasuitev1alpha1.AddToScheme, corev1.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		labels  map[string]string
+		suites  []client.Object
+		refused bool
+	}{
+		{"a customer namespace of its own", nil, nil, false},
+		{"enrolled for a platform", map[string]string{access.LabelTenantOf: "main"}, nil, true},
+		{"a Suite lives there", nil, []client.Object{&lasuitev1alpha1.Suite{
+			ObjectMeta: metav1.ObjectMeta{Name: "s", Namespace: "customer-db"}}}, true},
+	} {
+		sp := &lasuitev1alpha1.SuitePlatform{ObjectMeta: metav1.ObjectMeta{Name: "p", UID: "u"},
+			Spec: lasuitev1alpha1.SuitePlatformSpec{Namespace: "platform-ns"}}
+		sp.Spec.Identity.Keycloak.Database = &lasuitev1alpha1.KeycloakDatabase{
+			CNPGClusterRef: &lasuitev1alpha1.CNPGClusterReference{Name: "pg", Namespace: "customer-db"}}
+		objs := append([]client.Object{sp, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "customer-db", Labels: tc.labels}}},
+			tc.suites...)
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()
+		r := &SuitePlatformReconciler{Client: c, Access: &access.Checker{Reader: c, OperatorNamespace: "ops", ServiceAccount: "sa",
+			TTL: time.Minute, Review: func(context.Context, string) (bool, error) { return true, nil }}}
+		_, _, err := r.reconcileRefDatabase(context.Background(), sp)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		cond := meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady)
+		got := cond != nil && cond.Reason == lasuitev1alpha1.ReasonNamespaceRefused
+		if got != tc.refused {
+			t.Errorf("%s: condition %+v, refused %v, want %v", tc.name, cond, got, tc.refused)
+		}
+	}
+}

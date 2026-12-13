@@ -516,10 +516,19 @@ func (r *appReconciler) guardApp(ctx context.Context, a appObject, owner *lasuit
 	meta.RemoveStatusCondition(&st.Conditions, lasuitev1alpha1.ConditionDomainGuarded)
 	sp := &lasuitev1alpha1.SuitePlatform{}
 	if err := r.Get(ctx, client.ObjectKey{Name: owning}, sp); err != nil {
-		// A missing platform has no guardrail; the Suite or the platform controller says so.
-		return nil, client.IgnoreNotFound(err)
+		if apierrors.IsNotFound(err) {
+			// A label that names a platform that does not exist guards nothing.
+			setCond(lasuitev1alpha1.ConditionDomainGuarded, false, lasuitev1alpha1.ReasonDomainNotGuarded,
+				"the SuitePlatform "+owning+" that the namespace is enrolled for does not exist, so the hostname is not checked")
+			return nil, nil
+		}
+		return nil, err
 	}
-	return access.Guardrails(sp, a.GetNamespace(), ns.Labels, a.GetAppSpec().Hostname), nil
+	hosts := []string{a.GetAppSpec().Hostname}
+	if m, ok := a.(*lasuitev1alpha1.Messages); ok {
+		hosts = append(hosts, m.Spec.MailDomains...)
+	}
+	return access.Guardrails(sp, a.GetNamespace(), ns.Labels, hosts...), nil
 }
 
 // resolveStep fetches the suite release of an app by its digest, and records it, or gives the step

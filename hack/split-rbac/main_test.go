@@ -53,11 +53,11 @@ func TestSplit(t *testing.T) {
 		{"deployments are written in the tenant", has(tenant, "apps", "deployments", "create", "update", "patch", "delete")},
 		{"a namespace is read in the manager", has(manager, "", "namespaces", "get", "list", "watch")},
 		{"a namespace is patched in the tenant role", has(tenant, "", "namespaces", "patch")},
-		{"the own API is read in the manager", has(manager, own, "suites", "get", "list", "watch")},
 		{"the apps of a team are written in the tenant role",
 			has(tenant, own, "docs", "create", "update", "patch", "delete")},
-		{"a Suite is updated and patched in the tenant role, never created or deleted",
-			has(tenant, own, "suites", "update", "patch") && !has(tenant, own, "suites", "create", "update", "patch", "delete")},
+		{"a Suite is patched in the manager role (its finalizer, R1), updated in the tenant role, never created or deleted",
+			has(manager, own, "suites", "get", "list", "watch", "patch") && has(tenant, own, "suites", "update") &&
+				!has(tenant, own, "suites", "create", "update", "patch", "delete")},
 		{"the cluster-scoped SuitePlatform keeps update and patch in the manager, no create or delete",
 			has(manager, own, "suiteplatforms", "get", "list", "watch", "update", "patch") &&
 				!has(manager, own, "suiteplatforms", all...)},
@@ -110,7 +110,7 @@ func checkManager(t *testing.T, manager rbacv1.ClusterRole) {
 			}
 			// The own API: status, finalizers, and update/patch of the SuitePlatform only (S3).
 			clusterWide := strings.Contains(r.Resources[0], "/") || slices.Equal(r.Resources, []string{"suiteplatforms"})
-			own := inOwnAPI(r) && clusterWide
+			own := inOwnAPI(r) && clusterWide || inOwnAPI(r) && slices.Equal(r.Resources, []string{"suites"}) && v == "patch"
 			if !own || v == "create" || v == "delete" {
 				t.Errorf("the manager role can %s %v %v: the status and finalizers of its own API and events only",
 					v, r.APIGroups, r.Resources)

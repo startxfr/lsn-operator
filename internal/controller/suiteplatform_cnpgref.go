@@ -24,6 +24,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/access"
 	"github.com/startxfr/lsn-operator/internal/apply"
 	"github.com/startxfr/lsn-operator/internal/identity"
 	"github.com/startxfr/lsn-operator/internal/infra"
@@ -56,6 +57,16 @@ func (r *SuitePlatformReconciler) reconcileRefDatabase(ctx context.Context, sp *
 		if refusal != nil {
 			setIdentity(sp, metav1.ConditionFalse, refusal.Reason, fmt.Sprintf(
 				"the CloudNativePG cluster %s/%s is in a namespace where the operator may not write: %s", ns, name, refusal.Message))
+			return "", keycloakPoll, nil
+		}
+		// The role password Secret of Keycloak must not land where the admins of a team read Secrets: not in a namespace of
+		// Suites, nor one that is enrolled for a platform.
+		if why, err := r.holdsSuites(ctx, ns); err != nil {
+			return "", 0, err
+		} else if why != "" {
+			setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonNamespaceRefused, fmt.Sprintf(
+				"the CloudNativePG cluster %s/%s is in %s: the database Secret of Keycloak would be read by the team there, "+
+					"and exposes every realm of the platform", ns, name, why))
 			return "", keycloakPoll, nil
 		}
 	}
@@ -205,4 +216,24 @@ func toUnstructured(obj client.Object) *unstructured.Unstructured {
 	dropEmpty(u.Object)
 	delete(u.Object, "status")
 	return u
+}
+
+// holdsSuites says why a namespace is a namespace of teams: it is enrolled for a platform, or a Suite lives there. "" when it
+// is neither.
+func (r *SuitePlatformReconciler) holdsSuites(ctx context.Context, namespace string) (string, error) {
+	n := &corev1.Namespace{}
+	if err := r.Get(ctx, client.ObjectKey{Name: namespace}, n); err != nil {
+		return "", client.IgnoreNotFound(err)
+	}
+	if platform, enrolled := n.Labels[access.LabelTenantOf]; enrolled {
+		return "a namespace enrolled for the platform " + platform + " (" + access.LabelTenantOf + ")", nil
+	}
+	suites := &lasuitev1alpha1.SuiteList{}
+	if err := r.List(ctx, suites, client.InNamespace(namespace)); err != nil {
+		return "", err
+	}
+	if len(suites.Items) > 0 {
+		return "a namespace with the Suite " + suites.Items[0].Name, nil
+	}
+	return "", nil
 }
