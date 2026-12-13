@@ -1,0 +1,173 @@
+/*
+Copyright 2026 STARTX.
+
+SPDX-License-Identifier: MIT
+*/
+
+// Package onboard tests hack/onboard-namespace.sh with a kubectl that reads canned answers and logs what it is asked.
+package onboard
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// fakeKubectl answers the reads of the script from files of the directory: namespaces (one "name label" per line, label
+// may be "-"), suites ("namespace platform name" per line), platforms (the namespaces of the SuitePlatforms).
+// Every call is appended to calls.log, with the standard input of "apply".
+const fakeKubectl = `#!/usr/bin/env bash
+d="$(dirname "$0")"
+echo "$*" >>"$d/calls.log"
+case "$1 $2" in
+  "get namespace")
+    line="$(grep -m1 "^$3 " "$d/namespaces" || true)"
+    [[ -n "$line" ]] || exit 1
+    label="${line#* }"; [[ "$label" == "-" ]] || printf '%s' "$label"
+    ;;
+  "get suites") cat "$d/suites" ;;
+  "get suiteplatforms") cat "$d/platforms" ;;
+  "apply --server-side") echo "--- applied:" >>"$d/calls.log"; cat >>"$d/calls.log" ;;
+esac
+`
+
+type result struct {
+	out, calls string
+	code       int
+}
+
+func run(t *testing.T, files map[string]string, args ...string) result {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte(fakeKubectl), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script, err := filepath.Abs("../onboard-namespace.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", append([]string{script}, args...)...)
+	cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"))
+	out, err := cmd.CombinedOutput()
+	code := 0
+	if ee, ok := err.(*exec.ExitError); ok {
+		code = ee.ExitCode()
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	calls, _ := os.ReadFile(filepath.Join(dir, "calls.log"))
+	return result{string(out), string(calls), code}
+}
+
+func TestOperatorNamespaceIsRequired(t *testing.T) {
+	// A second Deployment of the operator's name in another namespace must never be taken for the operator: the script
+	// does not look for one at all, and asks for the namespace.
+	r := run(t, map[string]string{"namespaces": "team-a -\n"}, "--platform", "main", "team-a")
+	if r.code != 2 || !strings.Contains(r.out, "--operator-namespace is required") {
+		t.Fatalf("exit %d, output %q", r.code, r.out)
+	}
+	if strings.Contains(r.calls, "deployments") {
+		t.Errorf("the script looked for the operator: %s", r.calls)
+	}
+}
+
+func TestPrintsTheSubjectAndTheManifests(t *testing.T) {
+	r := run(t, map[string]string{"namespaces": "team-a -\n"},
+		"--operator-namespace", "lsn-operator-system", "--platform", "main", "team-a")
+	if r.code != 0 {
+		t.Fatalf("exit %d: %s", r.code, r.out)
+	}
+	subject := "# The tenant role goes to the ServiceAccount lsn-operator-controller-manager of the namespace "
+	if !strings.HasPrefix(r.out, subject+"lsn-operator-system") {
+		t.Errorf("the subject is not the first line: %q", r.out)
+	}
+	for _, want := range []string{"lasuite.startx.fr/tenant-of: main", "name: lsn-operator-tenant", "namespace: team-a"} {
+		if !strings.Contains(r.out, want) {
+			t.Errorf("output lacks %q:\n%s", want, r.out)
+		}
+	}
+	if strings.Contains(r.calls, "apply") {
+		t.Errorf("nothing is applied without --apply: %s", r.calls)
+	}
+}
+
+func TestApplyKeepsTheLabelsOfAnExistingNamespace(t *testing.T) {
+	r := run(t, map[string]string{"namespaces": "team-a -\n"},
+		"--apply", "--operator-namespace", "ops", "--platform", "main", "team-a")
+	if r.code != 0 {
+		t.Fatalf("exit %d: %s", r.code, r.out)
+	}
+	// An existing namespace is not applied (a client-side apply deletes the labels that its last-applied annotation
+	// holds):
+	// the label is added alone, and the RoleBinding is applied server-side.
+	for _, want := range []string{"label namespace team-a lasuite.startx.fr/tenant-of=main",
+		"apply --server-side --field-manager=lsn-onboard -f -"} {
+		if !strings.Contains(r.calls, want) {
+			t.Errorf("calls lack %q:\n%s", want, r.calls)
+		}
+	}
+	if strings.Contains(r.calls, "create namespace") || strings.Contains(r.calls, "kind: Namespace") {
+		t.Errorf("an existing namespace was created or applied:\n%s", r.calls)
+	}
+	if strings.Contains(r.calls, "--overwrite") {
+		t.Errorf("--overwrite without --reassign:\n%s", r.calls)
+	}
+}
+
+func TestApplyCreatesAMissingNamespace(t *testing.T) {
+	r := run(t, map[string]string{"namespaces": ""}, "--apply", "--operator-namespace", "ops", "--platform", "main", "new")
+	if r.code != 0 || !strings.Contains(r.calls, "create namespace new") {
+		t.Fatalf("exit %d, calls %s, output %s", r.code, r.calls, r.out)
+	}
+}
+
+func TestRefusesToChangeThePlatformOfANamespace(t *testing.T) {
+	files := map[string]string{"namespaces": "team-a other\n"}
+	r := run(t, files, "--apply", "--operator-namespace", "ops", "--platform", "main", "team-a")
+	if r.code == 0 || !strings.Contains(r.out, "already enrolled for the platform other") {
+		t.Fatalf("exit %d, output %q", r.code, r.out)
+	}
+	if strings.Contains(r.calls, "label namespace") {
+		t.Errorf("a namespace was labelled despite the refusal:\n%s", r.calls)
+	}
+	r = run(t, files, "--apply", "--reassign", "--operator-namespace", "ops", "--platform", "main", "team-a")
+	if r.code != 0 || !strings.Contains(r.calls, "label namespace team-a --overwrite lasuite.startx.fr/tenant-of=main") {
+		t.Fatalf("--reassign: exit %d, calls %s, output %s", r.code, r.calls, r.out)
+	}
+}
+
+func TestRefusesTheNamespacesOfTheCluster(t *testing.T) {
+	for _, ns := range []string{"default", "kube-system", "openshift-config", "ops"} {
+		r := run(t, map[string]string{"namespaces": ""}, "--operator-namespace", "ops", "--platform", "main", ns)
+		if r.code == 0 {
+			t.Errorf("%s was accepted: %s", ns, r.out)
+		}
+	}
+}
+
+func TestAllShowsThePairsAndRefusesTwoPlatforms(t *testing.T) {
+	files := map[string]string{"namespaces": "", "platforms": "lasuite-platform\n",
+		"suites": "team-a main docs\nteam-b main drive\n"}
+	r := run(t, files, "--operator-namespace", "ops", "--all")
+	if r.code != 0 {
+		t.Fatalf("exit %d: %s", r.code, r.out)
+	}
+	for _, want := range []string{"# namespace team-a: Suite docs names the platform main",
+		"# namespace team-b: Suite drive names the platform main", "namespace: lasuite-platform"} {
+		if !strings.Contains(r.out, want) {
+			t.Errorf("output lacks %q:\n%s", want, r.out)
+		}
+	}
+	files["suites"] = "team-a main docs\nteam-a evil drive\n"
+	r = run(t, files, "--operator-namespace", "ops", "--all")
+	if r.code == 0 || !strings.Contains(r.out, "name two platforms") {
+		t.Fatalf("two platforms in one namespace: exit %d, output %q", r.code, r.out)
+	}
+}

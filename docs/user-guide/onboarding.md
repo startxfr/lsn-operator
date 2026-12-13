@@ -30,15 +30,22 @@ Nothing that runs is touched: a refused `Suite` applies nothing, and what runs k
 
 ## Enrol a namespace
 
-`hack/onboard-namespace.sh` prints the manifests (to review, or to keep in a GitOps repository) and
-applies them with `--apply`:
+`hack/onboard-namespace.sh` prints the manifests (to review, or to keep in a GitOps repository: apply them
+server-side) and applies them with `--apply`. **You name the namespace of the operator** with
+`--operator-namespace`, always: the RoleBinding gives the tenant role to the ServiceAccount of that namespace in
+every namespace you enrol, so the script never looks for it, and prints the subject first. Check that it is the
+operator.
 
 ```sh
 # A platform namespace (the cluster admin's: no team gets a role there)
-hack/onboard-namespace.sh --apply --platform-namespace lasuite-platform
+hack/onboard-namespace.sh --operator-namespace lsn-operator-system --apply --platform-namespace lasuite-platform
 # The namespace of a team, for the platform "main"
-hack/onboard-namespace.sh --apply --platform main team-a
+hack/onboard-namespace.sh --operator-namespace lsn-operator-system --apply --platform main team-a
 ```
+
+With `--apply` it creates a missing namespace, adds the label alone and applies the RoleBinding server-side, so the
+other labels of an existing namespace stay. It refuses to move a namespace from one platform to another unless you
+give `--reassign`, and it refuses the namespaces of the cluster and the namespace of the operator.
 
 It never binds a role to a person.
 
@@ -89,11 +96,13 @@ signature check. The app of a `Suite` always uses the repository of the platform
 ## Upgrading from `v0.10`
 
 Enrol before you upgrade the operator, or every `Suite` reports `NamespaceNotEnrolled`
-(nothing is changed or deleted):
+(nothing is changed or deleted). `--all` takes the platform of a namespace from the `Suite`s that the teams wrote
+there, so **check each namespace-to-platform pair that it prints before `--apply`**; it refuses a namespace whose
+`Suite`s name two platforms:
 
 ```sh
-hack/onboard-namespace.sh --all            # review the manifests
-hack/onboard-namespace.sh --all --apply
+hack/onboard-namespace.sh --operator-namespace lsn-operator-system --all           # review the manifests
+hack/onboard-namespace.sh --operator-namespace lsn-operator-system --all --apply
 ```
 
 Also:

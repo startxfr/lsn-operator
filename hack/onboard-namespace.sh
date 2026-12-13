@@ -5,77 +5,124 @@
 # same name to the ServiceAccount of the operator. Run it as a cluster admin: nobody else may do either.
 #
 # Usage:
-#   hack/onboard-namespace.sh [--apply] --platform <platform> <namespace>...   namespaces of Suites of that platform
-#   hack/onboard-namespace.sh [--apply] --platform-namespace <namespace>...    namespaces of SuitePlatforms
-#   hack/onboard-namespace.sh [--apply] --all                                  everything the cluster already uses
+#   hack/onboard-namespace.sh --operator-namespace <ns> [options] --platform <platform> <namespace>...
+#                                                    namespaces of Suites of that platform
+#   hack/onboard-namespace.sh --operator-namespace <ns> [options] --platform-namespace <namespace>...
+#                                                    namespaces of SuitePlatforms
+#   hack/onboard-namespace.sh --operator-namespace <ns> [options] --all
+#                                                    everything the cluster already uses (check the pairs first)
 #
-# Without --apply it prints the manifests, for review and for a GitOps repository; with --apply it applies them.
-# --operator-namespace and --service-account say where the operator runs (found from its Deployment when not given).
+# Options: --apply (otherwise the manifests are printed), --service-account <name> (default
+# lsn-operator-controller-manager), --reassign (change the platform of a namespace that is already enrolled for another).
 #
-# It never binds a role to a person: the delegation roles of the La Suite admins (lsn-operator-suite-admin, lsn-operator-<app>-admin,
-# lsn-operator-viewer) are bound by RoleBinding in the namespaces of the Suites by whoever manages that team, and never in a
-# platform namespace, which holds the admin credentials of the external components (ADR-0024).
+# --operator-namespace is required and is never guessed: the RoleBinding gives the tenant role to the ServiceAccount of
+# that namespace, in every namespace enrolled, and a Deployment of the same name in another namespace would be taken for
+# the operator. The subject is printed first: check it is the operator.
+#
+# Without --apply it prints the manifests, for review and for a GitOps repository (apply them server-side, so as to keep
+# the labels that other tools set). With --apply it creates a missing namespace, adds the label of enrolment alone
+# (kubectl label), and applies the RoleBinding server-side: no label of an existing namespace is removed.
+# --all reads the platform of each namespace from the Suites that the teams wrote: it prints them as comments, refuses a
+# namespace whose Suites name two platforms, and the pairs must be checked before --apply.
+#
+# It never binds a role to a person: the delegation roles of the La Suite admins (lsn-operator-suite-admin,
+# lsn-operator-<app>-admin, lsn-operator-viewer) are bound by RoleBinding in the namespaces of the Suites by whoever
+# manages that team, and never in a platform namespace, which holds the admin credentials of the external components
+# (ADR-0024).
 set -euo pipefail
 
-apply=0 all=0 mode=tenant platform="" operator_ns="" service_account="lsn-operator-controller-manager"
+label="lasuite.startx.fr/tenant-of"
+apply=0 all=0 reassign=0 mode=tenant platform="" operator_ns="" service_account="lsn-operator-controller-manager"
 namespaces=()
+usage() { sed -n '2,29p' "$0"; }
+die() { echo "onboard-namespace: $*" >&2; exit "${2:-1}"; }
+
 while (($#)); do
   case "$1" in
     --apply) apply=1 ;;
     --all) all=1 ;;
+    --reassign) reassign=1 ;;
     --platform) platform="${2:?--platform needs a SuitePlatform name}"; shift ;;
     --platform-namespace) mode=platform ;;
     --operator-namespace) operator_ns="${2:?--operator-namespace needs a namespace}"; shift ;;
     --service-account) service_account="${2:?--service-account needs a name}"; shift ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
-    -*) echo "onboard-namespace: unknown option $1" >&2; exit 2 ;;
+    -h|--help) usage; exit 0 ;;
+    -*) die "unknown option $1" 2 ;;
     *) namespaces+=("$1") ;;
   esac
   shift
 done
 
-if [[ -z "$operator_ns" ]]; then
-  operator_ns="$(kubectl get deployments --all-namespaces -o jsonpath='{range .items[?(@.metadata.name=="lsn-operator-controller-manager")]}{.metadata.namespace}{"\n"}{end}' | head -n 1)"
-  [[ -n "$operator_ns" ]] || { echo "onboard-namespace: cannot find the operator Deployment: give --operator-namespace" >&2; exit 1; }
+[[ -n "$operator_ns" ]] || die "--operator-namespace is required: it names where the operator runs, and is never guessed (a Deployment of the same name elsewhere would be taken for it)" 2
+
+system() { [[ "$1" == default || "$1" == openshift || "$1" == kube-* || "$1" == openshift-* || "$1" == "$operator_ns" ]]; }
+
+# enrolled <namespace>: the platform a namespace is enrolled for, empty when it is not.
+enrolled() { kubectl get namespace "$1" -o "jsonpath={.metadata.labels.lasuite\\.startx\\.fr/tenant-of}" 2>/dev/null || true; }
+
+# plan: lines "<namespace> <platform>" ("-" for a platform namespace), in the order of the arguments.
+plan=()
+comments=()
+add() {
+  local ns="$1" plat="$2"
+  system "$ns" && die "$ns belongs to the cluster or is the namespace of the operator: the operator never writes there"
+  if [[ "$plat" != "-" ]]; then
+    local have
+    have="$(enrolled "$ns")"
+    if [[ -n "$have" && "$have" != "$plat" && $reassign -eq 0 ]]; then
+      die "$ns is already enrolled for the platform $have, not $plat: give --reassign if that is meant"
+    fi
+  fi
+  plan+=("$ns $plat")
+}
+
+if ((all)); then
+  # The namespace of each Suite, for the platform that its Suites name, and the namespace of each platform.
+  declare -A seen=()
+  while read -r ns plat name; do
+    [[ -n "$ns" ]] || continue
+    comments+=("# namespace $ns: Suite $name names the platform $plat")
+    if [[ -n "${seen[$ns]:-}" && "${seen[$ns]}" != "$plat" ]]; then
+      die "the Suites of $ns name two platforms (${seen[$ns]} and $plat): decide which one it belongs to and enrol it by hand"
+    fi
+    seen[$ns]="$plat"
+  done < <(kubectl get suites --all-namespaces -o jsonpath='{range .items[*]}{.metadata.namespace} {.spec.platformRef.name} {.metadata.name}{"\n"}{end}' | sort)
+  for ns in "${!seen[@]}"; do add "$ns" "${seen[$ns]}"; done
+  while read -r ns; do
+    [[ -n "$ns" ]] && add "$ns" "-"
+  done < <(kubectl get suiteplatforms -o jsonpath='{range .items[*]}{.spec.namespace}{"\n"}{end}' | sort -u)
+else
+  [[ ${#namespaces[@]} -gt 0 ]] || die "give namespaces, or --all" 2
+  if [[ "$mode" == tenant && -z "$platform" ]]; then
+    die "--platform <name> is required for the namespace of a Suite" 2
+  fi
+  for ns in "${namespaces[@]}"; do
+    if [[ "$mode" == tenant ]]; then add "$ns" "$platform"; else add "$ns" "-"; fi
+  done
 fi
 
-system() { [[ "$1" == default || "$1" == openshift || "$1" == kube-* || "$1" == openshift-* ]]; }
+echo "# The tenant role goes to the ServiceAccount $service_account of the namespace $operator_ns: check that it is the operator."
+printf '%s\n' "${comments[@]}"
 
-# manifest <namespace> [<platform>]: the manifests that enrol a namespace; the label only for a Suite namespace.
-manifest() {
-  local ns="$1" plat="${2:-}"
-  system "$ns" && { echo "onboard-namespace: $ns belongs to the cluster, the operator never writes there" >&2; return 1; }
-  printf -- '---\napiVersion: v1\nkind: Namespace\nmetadata:\n  name: %s\n' "$ns"
-  [[ -z "$plat" ]] || printf '  labels:\n    lasuite.startx.fr/tenant-of: %s\n' "$plat"
-  printf -- '---\napiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata:\n  name: lsn-operator-tenant\n  namespace: %s\n' "$ns"
+rolebinding() {
+  printf -- '---\napiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata:\n  name: lsn-operator-tenant\n  namespace: %s\n' "$1"
   printf 'roleRef:\n  apiGroup: rbac.authorization.k8s.io\n  kind: ClusterRole\n  name: lsn-operator-tenant\n'
   printf 'subjects:\n- kind: ServiceAccount\n  name: %s\n  namespace: %s\n' "$service_account" "$operator_ns"
 }
 
-out="$(mktemp)"
-trap 'rm -f "$out"' EXIT
-if ((all)); then
-  # The namespace of each Suite, for its platform, and the namespace of each platform.
-  while read -r ns plat; do
-    [[ -n "$ns" ]] && manifest "$ns" "$plat" >>"$out"
-  done < <(kubectl get suites --all-namespaces -o jsonpath='{range .items[*]}{.metadata.namespace} {.spec.platformRef.name}{"\n"}{end}' | sort -u)
-  while read -r ns; do
-    [[ -n "$ns" ]] && manifest "$ns" >>"$out"
-  done < <(kubectl get suiteplatforms -o jsonpath='{range .items[*]}{.spec.namespace}{"\n"}{end}' | sort -u)
-else
-  [[ ${#namespaces[@]} -gt 0 ]] || { echo "onboard-namespace: give namespaces, or --all" >&2; exit 2; }
-  if [[ "$mode" == tenant && -z "$platform" ]]; then
-    echo "onboard-namespace: --platform <name> is required for the namespace of a Suite" >&2
-    exit 2
+for entry in "${plan[@]}"; do
+  read -r ns plat <<<"$entry"
+  if ((apply)); then
+    kubectl get namespace "$ns" >/dev/null 2>&1 || kubectl create namespace "$ns"
+    if [[ "$plat" != "-" ]]; then
+      overwrite=()
+      ((reassign)) && overwrite=(--overwrite)
+      kubectl label namespace "$ns" "${overwrite[@]}" "$label=$plat"
+    fi
+    rolebinding "$ns" | kubectl apply --server-side --field-manager=lsn-onboard -f -
+  else
+    printf -- '---\napiVersion: v1\nkind: Namespace\nmetadata:\n  name: %s\n' "$ns"
+    [[ "$plat" == "-" ]] || printf '  labels:\n    %s: %s\n' "$label" "$plat"
+    rolebinding "$ns"
   fi
-  for ns in "${namespaces[@]}"; do
-    if [[ "$mode" == tenant ]]; then manifest "$ns" "$platform" >>"$out"; else manifest "$ns" >>"$out"; fi
-  done
-fi
-
-if ((apply)); then
-  # A namespace that exists keeps its other labels: apply merges the label of enrolment into it.
-  kubectl apply -f "$out"
-else
-  cat "$out"
-fi
+done
