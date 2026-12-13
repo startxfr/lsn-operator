@@ -146,6 +146,13 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	if refusal, err := r.guardrails(ctx, s, sp); err != nil {
+		return ctrl.Result{}, err
+	} else if refusal != nil {
+		setState(&s.Status.Conditions, s.Generation, stateDegraded, refusal.Reason, refusal.Message)
+		s.Status.ObservedGeneration = s.Generation
+		return ctrl.Result{RequeueAfter: namespaceRetryDelay}, r.Status().Update(ctx, s)
+	}
 	var result ctrl.Result
 	var stepErr error
 	var gateRetry time.Duration
@@ -217,6 +224,20 @@ func (r *SuiteReconciler) suitesOfNamespace(ctx context.Context, namespace strin
 		requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
 	}
 	return requests
+}
+
+// guardrails checks the Suite against the namespaces and the domains that its platform allows (ADR-0028). A platform that
+// sets none allows everything.
+func (r *SuiteReconciler) guardrails(ctx context.Context, s *lasuitev1alpha1.Suite,
+	sp *lasuitev1alpha1.SuitePlatform) (*access.Refusal, error) {
+	if r.Access == nil || sp == nil {
+		return nil, nil
+	}
+	ns := &corev1.Namespace{}
+	if err := r.Get(ctx, client.ObjectKey{Name: s.Namespace}, ns); err != nil {
+		return nil, err
+	}
+	return access.Guardrails(sp, s.Namespace, ns.Labels, s.Spec.Domain), nil
 }
 
 // followPlatform sets the conditions of the Suite from its SuitePlatform, and returns the

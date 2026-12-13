@@ -18,8 +18,10 @@ const (
 	ConditionProgressing       = "Progressing"
 	ConditionDegraded          = "Degraded"
 	ConditionProviderAvailable = "ProviderAvailable"
-	ConditionReleaseResolved   = "ReleaseResolved"
-	ConditionIdentityReady     = "IdentityReady"
+	// ConditionPlatformOpen is True while a SuitePlatform sets no allowed domain: its Suites may use any domain.
+	ConditionPlatformOpen    = "PlatformOpen"
+	ConditionReleaseResolved = "ReleaseResolved"
+	ConditionIdentityReady   = "IdentityReady"
 	// ConditionInfrastructureReady: the components of a Suite are ready and their
 	// connection Secrets are written.
 	ConditionInfrastructureReady = "InfrastructureReady"
@@ -138,6 +140,13 @@ const (
 	// ReasonRecordedDigestInvalid: the digest that the Suite recorded for a suite release is the manifest
 	// of another release. The Suite keeps what it runs; the cluster admin removes the entry.
 	ReasonRecordedDigestInvalid = "RecordedDigestInvalid"
+	// ReasonReleaseRepositoryRefused: the release repository of an app that no Suite owns is not the default one, and the
+	// operator was not told to accept it (--allowed-release-repositories).
+	ReasonReleaseRepositoryRefused = "ReleaseRepositoryRefused"
+	// ReasonNamespaceNotAllowed: the namespace of a Suite is not among the namespaces that its SuitePlatform allows.
+	ReasonNamespaceNotAllowed = "NamespaceNotAllowed"
+	// ReasonDomainNotAllowed: the domain of a Suite is not among the domains that its SuitePlatform allows.
+	ReasonDomainNotAllowed = "DomainNotAllowed"
 	// ReasonNamespaceNotEnrolled: the namespace of a Suite does not carry the label that the cluster admin
 	// puts to give it to the SuitePlatform. Nothing is applied in it.
 	ReasonNamespaceNotEnrolled = "NamespaceNotEnrolled"

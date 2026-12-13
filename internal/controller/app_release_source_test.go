@@ -34,7 +34,8 @@ func TestReleaseSource(t *testing.T) {
 	suite := &lasuitev1alpha1.Suite{ObjectMeta: metav1.ObjectMeta{Name: "s", Namespace: "acme", UID: "u1"},
 		Spec: lasuitev1alpha1.SuiteSpec{PlatformRef: lasuitev1alpha1.PlatformReference{Name: "p"},
 			Apps: lasuitev1alpha1.SuiteApps{Docs: &lasuitev1alpha1.SuiteApp{Enabled: true}}}}
-	r := &appReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(sp, suite).Build(), app: docsApp{}}
+	r := &appReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(sp, suite).Build(), app: docsApp{},
+		allowedRepositories: []string{"oci://evil.example.com/suite"}}
 
 	evil := &lasuitev1alpha1.ReleaseSource{Repository: "oci://evil.example.com/suite", PlainHTTP: true}
 	owned := func(rel *lasuitev1alpha1.ReleaseSource, suiteName string) *lasuitev1alpha1.Docs {
@@ -67,7 +68,7 @@ func TestReleaseSource(t *testing.T) {
 		{name: "owned, a user changed it", app: owned(evil, "s"), repo: platformRepo, ignored: true},
 		{name: "owned, not written by the Suite yet", app: owned(nil, "s"), repo: platformRepo},
 		{name: "owned by a Suite that is gone", app: owned(nil, "gone"), errContains: "Suite gone"},
-		{name: "standalone keeps its own", app: standalone, repo: evil.Repository, plain: true},
+		{name: "standalone keeps its own when the operator allows it", app: standalone, repo: evil.Repository, plain: true},
 		// lsn-security F1: removing the owner reference in the patch that sets spec.release
 		// must not make the app the user's: nothing is fetched from the source of the user.
 		{name: "the Suite enables it and the owner reference was removed", app: orphan, errContains: "does not own this resource"},
@@ -89,6 +90,57 @@ func TestReleaseSource(t *testing.T) {
 				t.Errorf("source %+v ignored %v, want %s plain %v ignored %v", src, ignored, tc.repo, tc.plain, tc.ignored)
 			}
 		})
+	}
+}
+
+// TestStandaloneReleaseRepository checks that an app that no Suite owns names only the default release
+// repository or one that the cluster admin lists for the operator (ADR-0028, B6).
+func TestStandaloneReleaseRepository(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := lasuitev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	listed := "oci://registry.example.com/releases/suite"
+	r := &appReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).Build(), app: docsApp{},
+		allowedRepositories: []string{listed}}
+	for _, tc := range []struct {
+		name, repo, want string
+		refused          bool
+	}{
+		{"no repository: the default one", "", lasuitev1alpha1.DefaultReleaseRepository, false},
+		{"the default one, named", lasuitev1alpha1.DefaultReleaseRepository, lasuitev1alpha1.DefaultReleaseRepository, false},
+		{"one that the cluster admin lists", listed, listed, false},
+		{"one that nobody listed", "oci://evil.example.com/suite", "", true},
+		{"the listed one with another tag-like suffix", listed + "-copy", "", true},
+	} {
+		d := &lasuitev1alpha1.Docs{ObjectMeta: metav1.ObjectMeta{Name: "docs", Namespace: "other"}}
+		d.Spec.Release = &lasuitev1alpha1.ReleaseSource{Repository: tc.repo}
+		src, _, _, err := r.releaseSource(context.Background(), d)
+		var refused *repositoryRefusedError
+		if got := errors.As(err, &refused); got != tc.refused || (err != nil && !got) {
+			t.Errorf("%s: error %v, refused %v, want refused %v", tc.name, err, got, tc.refused)
+			continue
+		}
+		if !tc.refused && src.Repository != tc.want {
+			t.Errorf("%s: repository %q, want %q", tc.name, src.Repository, tc.want)
+		}
+		if tc.refused && !strings.Contains(err.Error(), "--allowed-release-repositories") {
+			t.Errorf("%s: message %q does not tell what the cluster admin can do", tc.name, err)
+		}
+	}
+	// The step says why: a refusal is not a registry that is down.
+	d := &lasuitev1alpha1.Docs{ObjectMeta: metav1.ObjectMeta{Name: "docs", Namespace: "other"}}
+	d.Spec.Hostname = "docs.example.com"
+	d.Spec.Release = &lasuitev1alpha1.ReleaseSource{Repository: "oci://evil.example.com/suite"}
+	r.Client = fake.NewClientBuilder().WithScheme(scheme).WithObjects(d).Build()
+	r.releases = &sync.Map{}
+	r.fetch = func(context.Context, release.Source, string) (*release.Resolved, error) {
+		t.Error("a refused repository was fetched")
+		return nil, errors.New("stop")
+	}
+	if got := r.run(context.Background(), d); got.state != stateDegraded ||
+		got.reason != lasuitev1alpha1.ReasonReleaseRepositoryRefused {
+		t.Errorf("step %+v, want Degraded %s", got, lasuitev1alpha1.ReasonReleaseRepositoryRefused)
 	}
 }
 

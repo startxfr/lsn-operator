@@ -145,6 +145,8 @@ type appReconciler struct {
 	recorder  events.EventRecorder
 	// access checks that the operator may write in the namespace of the app; nil checks nothing.
 	access *access.Checker
+	// allowedRepositories are the release repositories, besides the default one, that an app without a Suite may name.
+	allowedRepositories []string
 	// releases caches fetched releases: a published release never changes.
 	releases *sync.Map
 	app      appKind
@@ -365,6 +367,11 @@ func (r *appReconciler) releaseSource(ctx context.Context, a appObject) (src rel
 		src = release.Source{Repository: lasuitev1alpha1.DefaultReleaseRepository}
 		if rel := spec.Release; rel != nil {
 			if rel.Repository != "" {
+				// An app that no Suite owns has no platform to say where its release may come from (ADR-0028): the
+				// default repository, and those that the cluster admin lists for the operator.
+				if rel.Repository != src.Repository && !slices.Contains(r.allowedRepositories, rel.Repository) {
+					return src, false, nil, &repositoryRefusedError{repository: rel.Repository}
+				}
 				src.Repository = rel.Repository
 			}
 			src.PlainHTTP = rel.PlainHTTP
@@ -424,8 +431,13 @@ func (r *appReconciler) sourceStep(ctx context.Context, a appObject,
 	setCond func(t string, ok bool, reason, message string)) (release.Source, bool, *lasuitev1alpha1.Suite, *step) {
 	src, ignored, owner, err := r.releaseSource(ctx, a)
 	if err != nil {
-		setCond(lasuitev1alpha1.ConditionReleaseResolved, false, lasuitev1alpha1.ReasonReleaseUnavailable, err.Error())
-		return src, false, nil, &step{stateDegraded, lasuitev1alpha1.ReasonReleaseUnavailable, err.Error(), retryDelay}
+		reason := lasuitev1alpha1.ReasonReleaseUnavailable
+		var refused *repositoryRefusedError
+		if errors.As(err, &refused) {
+			reason = lasuitev1alpha1.ReasonReleaseRepositoryRefused
+		}
+		setCond(lasuitev1alpha1.ConditionReleaseResolved, false, reason, err.Error())
+		return src, false, nil, &step{stateDegraded, reason, err.Error(), retryDelay}
 	}
 	if version := a.GetAppSpec().Version; owner != nil && !acceptedRelease(owner, a.GetName(), version) {
 		msg := fmt.Sprintf("suite release %s is not one that the Suite %s gave this app (it runs %s, and wrote %s "+
@@ -975,4 +987,13 @@ func releaseFailure(err error) (string, time.Duration) {
 		return lasuitev1alpha1.ReasonRecordedDigestInvalid, retryDelay
 	}
 	return lasuitev1alpha1.ReasonReleaseUnavailable, retryDelay
+}
+
+// repositoryRefusedError says that an app that no Suite owns names a release repository that the operator does not allow.
+type repositoryRefusedError struct{ repository string }
+
+func (e *repositoryRefusedError) Error() string {
+	return fmt.Sprintf("the release repository %s is not allowed for an app without a Suite: the cluster admin lists it in the "+
+		"operator argument --allowed-release-repositories (or the variable LSN_ALLOWED_RELEASE_REPOSITORIES); the default "+
+		"repository %s is always allowed", e.repository, lasuitev1alpha1.DefaultReleaseRepository)
 }

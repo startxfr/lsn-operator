@@ -86,6 +86,10 @@ func main() {
 		"Allow a release source with plainHTTP, a registry without TLS. For a local test registry only: "+
 			"anyone on the path to such a registry can change the charts that the operator applies. "+
 			"The variable LSN_ALLOW_PLAIN_HTTP_REGISTRIES sets the default, for an operator that OLM runs.")
+	var allowedRepositories string
+	flag.StringVar(&allowedRepositories, "allowed-release-repositories", envOr("LSN_ALLOWED_RELEASE_REPOSITORIES", ""),
+		"Release repositories, comma separated, that an app without a Suite may name besides the default one. The release "+
+			"of such an app has no platform to say where it comes from; a Suite uses the repository of its platform.")
 	var signatureMode, signerIdentity, signerIssuer, trustedRootPath string
 	flag.StringVar(&signatureMode, "release-signature", envOr("LSN_RELEASE_SIGNATURE", string(release.SignatureEnforce)),
 		"What to do with a suite release whose signature cannot be verified: enforce (it is refused), warn (it is "+
@@ -257,6 +261,7 @@ func main() {
 	// The provider CRDs are read from the cache of the controllers' CRD watch.
 	// The OLM objects are read without cache: the operator does not watch them.
 	providers := platform.DiscoveryProviders{Discovery: cachedDiscovery, CRDs: mgr.GetClient(), OLM: mgr.GetAPIReader()}
+	allowed := splitList(allowedRepositories)
 	enrolment := access.New(mgr.GetClient(), operatorNamespace(),
 		envOr("POD_SERVICE_ACCOUNT", "lsn-operator-controller-manager"))
 	if err := (&controller.SuitePlatformReconciler{
@@ -273,57 +278,61 @@ func main() {
 		os.Exit(1)
 	}
 	if err := (&controller.DocsReconciler{
-		Access:    enrolment,
-		Client:    mgr.GetClient(),
-		APIReader: mgr.GetAPIReader(),
-		Scheme:    mgr.GetScheme(),
-		Discovery: cachedDiscovery,
-		Detector:  platform.DiscoveryDetector{Discovery: discoveryClient},
-		Fetch:     fetch,
-		Charts:    &chart.Puller{CacheDir: cacheDir},
-		Recorder:  mgr.GetEventRecorder("lsn-operator"),
+		Access:                     enrolment,
+		AllowedReleaseRepositories: allowed,
+		Client:                     mgr.GetClient(),
+		APIReader:                  mgr.GetAPIReader(),
+		Scheme:                     mgr.GetScheme(),
+		Discovery:                  cachedDiscovery,
+		Detector:                   platform.DiscoveryDetector{Discovery: discoveryClient},
+		Fetch:                      fetch,
+		Charts:                     &chart.Puller{CacheDir: cacheDir},
+		Recorder:                   mgr.GetEventRecorder("lsn-operator"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Docs")
 		os.Exit(1)
 	}
 	if err := (&controller.DriveReconciler{
-		Access:    enrolment,
-		Client:    mgr.GetClient(),
-		APIReader: mgr.GetAPIReader(),
-		Scheme:    mgr.GetScheme(),
-		Discovery: cachedDiscovery,
-		Detector:  platform.DiscoveryDetector{Discovery: discoveryClient},
-		Fetch:     fetch,
-		Charts:    &chart.Puller{CacheDir: cacheDir},
-		Recorder:  mgr.GetEventRecorder("lsn-operator"),
+		Access:                     enrolment,
+		AllowedReleaseRepositories: allowed,
+		Client:                     mgr.GetClient(),
+		APIReader:                  mgr.GetAPIReader(),
+		Scheme:                     mgr.GetScheme(),
+		Discovery:                  cachedDiscovery,
+		Detector:                   platform.DiscoveryDetector{Discovery: discoveryClient},
+		Fetch:                      fetch,
+		Charts:                     &chart.Puller{CacheDir: cacheDir},
+		Recorder:                   mgr.GetEventRecorder("lsn-operator"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Drive")
 		os.Exit(1)
 	}
 	if err := (&controller.MessagesReconciler{
-		Access:    enrolment,
-		Client:    mgr.GetClient(),
-		APIReader: mgr.GetAPIReader(),
-		Scheme:    mgr.GetScheme(),
-		Discovery: cachedDiscovery,
-		Detector:  platform.DiscoveryDetector{Discovery: discoveryClient},
-		Fetch:     fetch,
-		Charts:    &chart.Puller{CacheDir: cacheDir},
-		Recorder:  mgr.GetEventRecorder("lsn-operator"),
+		Access:                     enrolment,
+		AllowedReleaseRepositories: allowed,
+		Client:                     mgr.GetClient(),
+		APIReader:                  mgr.GetAPIReader(),
+		Scheme:                     mgr.GetScheme(),
+		Discovery:                  cachedDiscovery,
+		Detector:                   platform.DiscoveryDetector{Discovery: discoveryClient},
+		Fetch:                      fetch,
+		Charts:                     &chart.Puller{CacheDir: cacheDir},
+		Recorder:                   mgr.GetEventRecorder("lsn-operator"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Messages")
 		os.Exit(1)
 	}
 	if err := (&controller.FileScannerReconciler{
-		Access:    enrolment,
-		Client:    mgr.GetClient(),
-		APIReader: mgr.GetAPIReader(),
-		Scheme:    mgr.GetScheme(),
-		Discovery: cachedDiscovery,
-		Detector:  platform.DiscoveryDetector{Discovery: discoveryClient},
-		Fetch:     fetch,
-		Charts:    &chart.Puller{CacheDir: cacheDir},
-		Recorder:  mgr.GetEventRecorder("lsn-operator"),
+		Access:                     enrolment,
+		AllowedReleaseRepositories: allowed,
+		Client:                     mgr.GetClient(),
+		APIReader:                  mgr.GetAPIReader(),
+		Scheme:                     mgr.GetScheme(),
+		Discovery:                  cachedDiscovery,
+		Detector:                   platform.DiscoveryDetector{Discovery: discoveryClient},
+		Fetch:                      fetch,
+		Charts:                     &chart.Puller{CacheDir: cacheDir},
+		Recorder:                   mgr.GetEventRecorder("lsn-operator"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "FileScanner")
 		os.Exit(1)
@@ -433,4 +442,15 @@ func operatorNamespace() string {
 		return strings.TrimSpace(string(raw))
 	}
 	return "lsn-operator-system"
+}
+
+// splitList reads a comma separated list, without the empty items.
+func splitList(s string) []string {
+	var out []string
+	for _, item := range strings.Split(s, ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			out = append(out, item)
+		}
+	}
+	return out
 }

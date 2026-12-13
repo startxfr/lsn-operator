@@ -53,6 +53,24 @@ type SuitePlatformSpec struct {
 
 	// +optional
 	Network PlatformNetwork `json:"network,omitempty"`
+
+	// AllowedNamespaces and NamespaceSelector say which namespaces may hold the Suites of this platform, in addition to
+	// the enrolment of the namespace by the cluster admin. A namespace is allowed when it is named, or when it carries
+	// every label of the selector. With neither set, the enrolment is the only rule.
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=64
+	AllowedNamespaces []string `json:"allowedNamespaces,omitempty"`
+	// +optional
+	// +kubebuilder:validation:MaxProperties=8
+	NamespaceSelector map[string]string `json:"namespaceSelector,omitempty"`
+
+	// AllowedDomains are the domains that the Suites of this platform may use: example.com, or *.example.com for a
+	// subdomain of it. With none set, a Suite may use any domain and the platform reports PlatformOpen.
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=64
+	AllowedDomains []string `json:"allowedDomains,omitempty"`
 }
 
 // ReleaseSource is where suite releases are pulled from, for a SuitePlatform

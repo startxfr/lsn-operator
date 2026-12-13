@@ -117,6 +117,7 @@ func (r *SuitePlatformReconciler) reconcile(ctx context.Context, req ctrl.Reques
 	sp.Status.DetectedPlatform = detected
 
 	r.reconcilePolicyConditions(sp)
+	setPlatformOpen(sp)
 	result, refused, err := r.ensureNamespace(ctx, sp)
 	if refused {
 		return result, r.updateStatus(ctx, sp, statusBefore, err)
@@ -178,6 +179,20 @@ func (r *SuitePlatformReconciler) checkIdentity(ctx context.Context, sp *lasuite
 		missing, retry, err = r.reconcileIdentity(ctx, sp)
 	}
 	return missing, retry, err
+}
+
+// setPlatformOpen says, in a Warning condition that does not change Available, that the platform sets no allowed domain, so
+// that its Suites may use any: an installation that follows SecNumCloud sees it (ADR-0028). A platform that sets
+// them has no such condition.
+func setPlatformOpen(sp *lasuitev1alpha1.SuitePlatform) {
+	if len(sp.Spec.AllowedDomains) > 0 {
+		meta.RemoveStatusCondition(&sp.Status.Conditions, lasuitev1alpha1.ConditionPlatformOpen)
+		return
+	}
+	meta.SetStatusCondition(&sp.Status.Conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionPlatformOpen,
+		Status: metav1.ConditionTrue, ObservedGeneration: sp.Generation, Reason: "NoAllowedDomains",
+		Message: "spec.allowedDomains is empty: the Suites of this platform may use any domain; set it to the domains of the " +
+			"team (example.com, *.example.com)"})
 }
 
 // ensureNamespace checks the platform namespace and sets the conditions. The operator does not create it (ADR-0028): the

@@ -350,6 +350,21 @@ var _ = Describe("SuitePlatform controller", func() {
 		expectCondition(got.Status.Conditions, lasuitev1alpha1.ConditionAvailable, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled)
 	})
 
+	It("says in PlatformOpen that it sets no allowed domain, and stops saying it once it does", func() {
+		create(newSuitePlatform("ctl-open"))
+		sp := reconcileAndGet("ctl-open")
+		c := meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionPlatformOpen)
+		Expect(c).NotTo(BeNil())
+		Expect(c.Status).To(Equal(metav1.ConditionTrue))
+		Expect(c.Message).To(ContainSubstring("allowedDomains"))
+		expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionAvailable, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled)
+
+		sp.Spec.AllowedDomains = []string{"*.example.com"}
+		Expect(k8sClient.Update(ctx, sp)).To(Succeed())
+		sp = reconcileAndGet("ctl-open")
+		Expect(meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionPlatformOpen)).To(BeNil())
+	})
+
 	It("refuses a system namespace for a platform, whatever it holds", func() {
 		sp := newSuitePlatform("ctl-sys")
 		sp.Spec.Namespace = "kube-system"

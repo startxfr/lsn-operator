@@ -172,8 +172,9 @@ var _ = Describe("Drive and Messages controllers", func() {
 			return strings.Replace(m, "\n  drive:\n", "\n  drive:\n    capabilities: ["+rescan.Capability+"]\n", 1)
 		})
 		r := &DriveReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Discovery: discoveryClient(),
-			Detector: platform.Static(lasuitev1alpha1.PlatformKubernetes),
-			Fetch:    release.Fetch, Charts: &chart.Puller{CacheDir: GinkgoT().TempDir()}}
+			Detector:                   platform.Static(lasuitev1alpha1.PlatformKubernetes),
+			AllowedReleaseRepositories: []string{repo},
+			Fetch:                      release.Fetch, Charts: &chart.Puller{CacheDir: GinkgoT().TempDir()}}
 		// The name a Suite gives Drive (ADR-0017). The chart names its CronJobs
 		// <name>-backend-<job>, and the longest of them reaches the 52 characters a CronJob
 		// name may have with this name: a longer one fails at the apply.
@@ -266,8 +267,9 @@ var _ = Describe("Drive and Messages controllers", func() {
 	It("deploys Messages until it is Available, with search and without inbound mail", func() {
 		repo := serveApp(release.AppMessages, "messages-0.1.0-startx.11.tgz")
 		r := &MessagesReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Discovery: discoveryClient(),
-			Detector: platform.Static(lasuitev1alpha1.PlatformKubernetes),
-			Fetch:    release.Fetch, Charts: &chart.Puller{CacheDir: GinkgoT().TempDir()}}
+			Detector:                   platform.Static(lasuitev1alpha1.PlatformKubernetes),
+			AllowedReleaseRepositories: []string{repo},
+			Fetch:                      release.Fetch, Charts: &chart.Puller{CacheDir: GinkgoT().TempDir()}}
 		m := &lasuitev1alpha1.Messages{ObjectMeta: metav1.ObjectMeta{Name: "ctl-messages", Namespace: testNamespace},
 			Spec: lasuitev1alpha1.MessagesSpec{AppSpec: appSpec("ctl-messages", repo, connections("ctl-messages", true))}}
 		Expect(k8sClient.Create(ctx, m)).To(Succeed())
@@ -293,8 +295,9 @@ var _ = Describe("Drive and Messages controllers", func() {
 	It("receives mail through a LoadBalancer and sends it through the relay (WP-0011)", func() {
 		repo := serveApp(release.AppMessages, "messages-0.1.0-startx.11.tgz")
 		r := &MessagesReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Discovery: discoveryClient(),
-			Detector: platform.Static(lasuitev1alpha1.PlatformKubernetes),
-			Fetch:    release.Fetch, Charts: &chart.Puller{CacheDir: GinkgoT().TempDir()}}
+			Detector:                   platform.Static(lasuitev1alpha1.PlatformKubernetes),
+			AllowedReleaseRepositories: []string{repo},
+			Fetch:                      release.Fetch, Charts: &chart.Puller{CacheDir: GinkgoT().TempDir()}}
 		secret("ctl-inbound-relay", map[string]string{"username": "relay-user", "password": "relay-password"})
 		annotations := map[string]string{"example.com/lb-type": "nlb", "example.com/lb-ip": "eip-1"}
 		spec := appSpec("ctl-inbound", repo, connections("ctl-inbound", false))
@@ -406,8 +409,9 @@ var _ = Describe("Drive and Messages controllers", func() {
 	It("deploys the file scanner without a hostname until it is Available", func() {
 		repo := serveApp(release.AppFileScanner, "file-scanner-0.6.0-startx.4.tgz")
 		r := &FileScannerReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Discovery: discoveryClient(),
-			Detector: platform.Static(lasuitev1alpha1.PlatformKubernetes),
-			Fetch:    release.Fetch, Charts: &chart.Puller{CacheDir: GinkgoT().TempDir()}}
+			Detector:                   platform.Static(lasuitev1alpha1.PlatformKubernetes),
+			AllowedReleaseRepositories: []string{repo},
+			Fetch:                      release.Fetch, Charts: &chart.Puller{CacheDir: GinkgoT().TempDir()}}
 		secret("ctl-fs-durable", map[string]string{"url": "redis://valkey-durable:6379/3"})
 		secret("ctl-fs-apps", map[string]string{filescanner.KeySigningKey: "seed", filescanner.KeySigningKID: "k1",
 			filescanner.KeyAllowedURLHosts: "s3.example.com"})
@@ -476,8 +480,9 @@ var _ = Describe("Drive and Messages controllers", func() {
 
 			repo := serveApp(release.AppFileScanner, "file-scanner-0.6.0-startx.4.tgz")
 			r := &FileScannerReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Discovery: discoveryClient(),
-				Detector: platform.Static(lasuitev1alpha1.PlatformOpenShift),
-				Fetch:    release.Fetch, Charts: &chart.Puller{CacheDir: GinkgoT().TempDir()}}
+				Detector:                   platform.Static(lasuitev1alpha1.PlatformOpenShift),
+				AllowedReleaseRepositories: []string{repo},
+				Fetch:                      release.Fetch, Charts: &chart.Puller{CacheDir: GinkgoT().TempDir()}}
 			secret(name+"-durable", map[string]string{"url": "redis://valkey-durable:6379/3"})
 			secret(name+"-apps", map[string]string{filescanner.KeySigningKey: "seed", filescanner.KeySigningKID: "k1",
 				filescanner.KeyIssuerKeys: "drive:cHVi"})

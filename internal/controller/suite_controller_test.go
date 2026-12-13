@@ -174,6 +174,58 @@ var _ = Describe("Suite controller", func() {
 		Expect(ns.Labels).To(HaveKeyWithValue(access.LabelTenantOf, "ctl-enrol"))
 	})
 
+	It("applies nothing when the platform does not allow the namespace or the domain of the Suite", func() {
+		createPlatform("ctl-guard")
+		reconcilePlatform("ctl-guard")
+		const tenantNS = "lsn-guard-test"
+		Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+			Name: tenantNS, Labels: map[string]string{access.LabelTenantOf: "ctl-guard", "team": "a"}}}))).To(Succeed())
+		suite := newSuite("ctl-guard")
+		suite.Namespace, suite.Spec.PlatformRef.Name, suite.Spec.Domain = tenantNS, "ctl-guard", "acme.example.com"
+		Expect(k8sClient.Create(ctx, suite)).To(Succeed())
+		r := suiteReconciler(allProviders)
+		r.Access = access.Permissive(k8sClient)
+		key := client.ObjectKey{Namespace: tenantNS, Name: "ctl-guard"}
+		DeferCleanup(func() {
+			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, suite))).To(Succeed())
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+		})
+		pass := func() *lasuitev1alpha1.Suite {
+			GinkgoHelper()
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+			got := &lasuitev1alpha1.Suite{}
+			Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
+			return got
+		}
+		setGuardrails := func(mutate func(sp *lasuitev1alpha1.SuitePlatform)) {
+			GinkgoHelper()
+			sp := &lasuitev1alpha1.SuitePlatform{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "ctl-guard"}, sp)).To(Succeed())
+			mutate(sp)
+			Expect(k8sClient.Update(ctx, sp)).To(Succeed())
+		}
+
+		By("a platform that allows another namespace only")
+		setGuardrails(func(sp *lasuitev1alpha1.SuitePlatform) { sp.Spec.AllowedNamespaces = []string{"someone-else"} })
+		expectCondition(pass().Status.Conditions, lasuitev1alpha1.ConditionDegraded, metav1.ConditionTrue, lasuitev1alpha1.ReasonNamespaceNotAllowed)
+
+		By("the namespace allowed by a selector of its labels")
+		setGuardrails(func(sp *lasuitev1alpha1.SuitePlatform) {
+			sp.Spec.AllowedNamespaces, sp.Spec.NamespaceSelector = nil, map[string]string{"team": "a"}
+			sp.Spec.AllowedDomains = []string{"*.example.org"}
+		})
+		c := expectCondition(pass().Status.Conditions, lasuitev1alpha1.ConditionDegraded, metav1.ConditionTrue, lasuitev1alpha1.ReasonDomainNotAllowed)
+		Expect(c.Message).To(ContainSubstring("acme.example.com"))
+
+		By("a domain that is allowed")
+		setGuardrails(func(sp *lasuitev1alpha1.SuitePlatform) { sp.Spec.AllowedDomains = []string{"*.example.com"} })
+		got := pass()
+		Expect(apimeta.FindStatusCondition(got.Status.Conditions, lasuitev1alpha1.ConditionDegraded).Reason).
+			NotTo(Or(Equal(lasuitev1alpha1.ReasonDomainNotAllowed), Equal(lasuitev1alpha1.ReasonNamespaceNotAllowed)))
+	})
+
 	It("is Degraded while its SuitePlatform does not exist", func() {
 		createSuite("ctl-orphan", "ctl-missing")
 		s := reconcileSuite("ctl-orphan")

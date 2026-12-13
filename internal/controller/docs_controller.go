@@ -40,13 +40,15 @@ type DocsReconciler struct {
 	// twice; the client when nil.
 	APIReader client.Reader
 	// Access checks that the operator may write in the namespace of the app (ADR-0028); nil checks nothing.
-	Access    *access.Checker
-	Scheme    *runtime.Scheme
-	Discovery discovery.DiscoveryInterface
-	Detector  platform.Detector
-	Fetch     ReleaseFetcher
-	Charts    *chart.Puller
-	Recorder  events.EventRecorder
+	Access *access.Checker
+	// AllowedReleaseRepositories are the release repositories, besides the default one, that an app without a Suite may name.
+	AllowedReleaseRepositories []string
+	Scheme                     *runtime.Scheme
+	Discovery                  discovery.DiscoveryInterface
+	Detector                   platform.Detector
+	Fetch                      ReleaseFetcher
+	Charts                     *chart.Puller
+	Recorder                   events.EventRecorder
 
 	// releases caches fetched releases: a published release never changes.
 	releases sync.Map
@@ -79,7 +81,7 @@ func (r *DocsReconciler) SetupWithManager(mgr ctrl.Manager) error {
 // app is the generic app reconciler of Docs.
 func (r *DocsReconciler) app() *appReconciler {
 	return &appReconciler{Client: r.Client, apiReader: r.APIReader, scheme: r.Scheme, discovery: r.Discovery,
-		detector: r.Detector, fetch: r.Fetch, charts: r.Charts, recorder: r.Recorder, access: r.Access, releases: &r.releases,
+		detector: r.Detector, fetch: r.Fetch, charts: r.Charts, recorder: r.Recorder, access: r.Access, allowedRepositories: r.AllowedReleaseRepositories, releases: &r.releases,
 		app: docsApp{}}
 }
 

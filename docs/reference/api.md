@@ -1275,6 +1275,9 @@ _Appears in:_
 | `identity` _[PlatformIdentity](#platformidentity)_ |  |  | Optional: \{\} <br /> |
 | `components` _[Component](#component) array_ | Default component providers for every Suite of this platform. |  | Optional: \{\} <br /> |
 | `network` _[PlatformNetwork](#platformnetwork)_ |  |  | Optional: \{\} <br /> |
+| `allowedNamespaces` _string array_ | AllowedNamespaces and NamespaceSelector say which namespaces may hold the Suites of this platform, in addition to<br />the enrolment of the namespace by the cluster admin. A namespace is allowed when it is named, or when it carries<br />every label of the selector. With neither set, the enrolment is the only rule. |  | MaxItems: 64 <br />Optional: \{\} <br /> |
+| `namespaceSelector` _object (keys:string, values:string)_ |  |  | MaxProperties: 8 <br />Optional: \{\} <br /> |
+| `allowedDomains` _string array_ | AllowedDomains are the domains that the Suites of this platform may use: example.com, or *.example.com for a<br />subdomain of it. With none set, a Suite may use any domain and the platform reports PlatformOpen. |  | MaxItems: 64 <br />Optional: \{\} <br /> |
 
 
 #### SuitePlatformStatus
