@@ -36,3 +36,4 @@ format. Copy [template.md](template.md), use the next free number, file name
 | [ADR-0025](ADR-0025-transport-security-and-identity-hardening.md) | Transport security and identity hardening | accepted | 2026-12-12 |
 | [ADR-0026](ADR-0026-suite-releases-published-from-main-only.md) | Suite releases are published from `main` only | accepted | 2026-12-12 |
 | [ADR-0027](ADR-0027-suite-releases-pinned-by-digest-and-verified.md) | Suite releases are pinned by digest and their signature is verified | accepted | 2026-12-12 |
+| [ADR-0028](ADR-0028-access-model-rbac-enrolment-and-delegation.md) | The access model: operator RBAC, enrolment of namespaces, delegation roles | proposed | 2026-12-13 |
