@@ -256,8 +256,28 @@ namespace cannot be deleted. The `Suite` does not stay in deletion for them: the
 
 ## For the release
 
-At release prep, check that `bundle/` holds the tenant role and the six delegation roles as plain manifests, and that
-the 15 generated roles are gone (the bundle is generated at release, not on the working branch).
+Checklist of the release prep of `v0.11.0` for the access model (lsn-security checks 1 and 2 on the bundle):
+
+1. The tenant role `lsn-operator-tenant` ships as a plain ClusterRole manifest in `bundle/manifests/`, and **not** in the
+   `clusterPermissions` of the CSV: the CSV would bind it to the ServiceAccount of the operator in every namespace.
+2. No ClusterRoleBinding in the bundle gives the writes of the tenant role to the ServiceAccount of the operator. Only the
+   manager role (the reads, the status and the finalizers, `patch` on `suites`) is bound cluster-wide.
+3. The bundle is regenerated from scratch (`make bundle` on a clean `bundle/`), so that none of the 15 generated roles
+   (`<kind>-admin|editor|viewer`) is left, and the six delegation roles are there as plain manifests.
+4. A preflight gate for the chart `cluster-lasuite` (E2): before the catalog moves to `v0.11`, `lsn-operator-tenant` is absent or
+   carries the label `olm.managed=true` (OLM made it); after, its rules equal `config/rbac/tenant_role.yaml` of the tag, and no
+   ClusterRoleBinding gives those writes to the ServiceAccount of the operator.
+
+What OLM does with a ClusterRole of that name that already exists (read in its source, `catalog/step_ensurer.go`,
+`EnsureClusterRole`): it tries `Create`; on `AlreadyExists` it does **not** fail and does not check who made it: it
+**overwrites** it with `Update`, with the labels of the bundle, `olm.managed=true` and `olm.owner=<csv>`. So a role of that name
+that someone made before the install is replaced by the one of the bundle at the first install, and again at each upgrade (the
+bundle wins; nothing refuses). A `Create` carries only `olm.managed=true`. The bundle can carry its own labels (the role has
+`app.kubernetes.io/name: lsn-operator`), but a preflight cannot rely on a label that anyone who can make a ClusterRole can copy:
+the check that counts is the content of the role, and the absence of a ClusterRoleBinding of its writes to the ServiceAccount of
+the operator, before and after. Until the install, the role does not exist (or is somebody else's), and the ServiceAccount of
+the operator does not exist either: a RoleBinding that is shipped before the bundle binds nothing real, unless someone makes that
+ServiceAccount in the namespace of the operator first.
 
 ## For `v0.12`
 
