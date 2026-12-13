@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -90,6 +91,19 @@ var _ = AfterSuite(func() {
 	for _, kind := range lasuiteResources[:2] {
 		_, _ = utils.Run(exec.Command("kubectl", "delete", kind, "--all", "--all-namespaces",
 			"--ignore-not-found", "--timeout=2m"))
+	}
+	By("checking that the operator was never refused by the API server (ADR-0028: the tenant role is enough)")
+	logs, err := utils.Run(exec.Command("kubectl", "-n", operatorNamespace, "logs",
+		"deployment/lsn-operator-controller-manager", "--tail=-1"))
+	if err == nil {
+		var refused []string
+		for _, line := range strings.Split(logs, "\n") {
+			if strings.Contains(line, " is forbidden: ") {
+				refused = append(refused, line)
+			}
+		}
+		_, _ = fmt.Fprintf(GinkgoWriter, "%d lines of the operator log say forbidden\n", len(refused))
+		Expect(refused).To(BeEmpty(), "the operator lacks a right: add it to the markers of the controllers")
 	}
 	By("removing the operator and its CRDs")
 	_, _ = utils.Run(exec.Command("make", "undeploy", "ignore-not-found=true"))

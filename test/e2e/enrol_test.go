@@ -96,7 +96,9 @@ var _ = Describe("Enrolment of the namespaces on kind", Ordered, func() {
 		// kubectl auth can-i exits with 1 on "no": the answer is read from the output.
 		can := func(args ...string) string {
 			out, _ := kubectl(append([]string{"auth", "can-i", asOperator}, args...)...)
-			return strings.TrimSpace(out)
+			// For a resource that is not namespaced, kubectl warns first: the answer is the last line.
+			lines := strings.Split(strings.TrimSpace(out), "\n")
+			return strings.TrimSpace(lines[len(lines)-1])
 		}
 		Expect(can("create", "configmaps", "-n", enrolled)).To(Equal("yes"))
 		// kubectl auth can-i cannot ask about the Namespace object of a namespace: it does the patch itself.
@@ -123,7 +125,8 @@ var _ = Describe("Enrolment of the namespaces on kind", Ordered, func() {
 		}
 		Eventually(condition("Degraded", suiteIn(noBinding)...), timeout, interval).Should(Equal("True/NamespaceNotManaged"))
 		Eventually(condition("Degraded", suiteIn(noLabel)...), timeout, interval).Should(Equal("True/NamespaceNotEnrolled"))
-		Eventually(condition("Degraded", suiteIn(otherLabel)...), timeout, interval).Should(Equal("True/NamespaceNotEnrolled"))
+		Eventually(condition("Degraded", suiteIn(otherLabel)...), timeout, interval).
+			Should(Equal("True/NamespaceNotEnrolled"))
 		// The operator reads, so the lists are the same as the ones of an empty namespace: no ConfigMap of its own,
 		// no Secret, no workload, and no label other than the ones that the admin set.
 		for _, ns := range []string{noBinding, noLabel, otherLabel} {
