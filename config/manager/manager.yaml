@@ -82,12 +82,8 @@ spec:
         # Images the operator runs itself, pinned by digest; OLM lists RELATED_IMAGE_*
         # in the CSV relatedImages, for mirroring. Keep equal to internal/infra/objects.go.
         env:
-          # Where the operator runs, for the message that tells the cluster admin which ServiceAccount to bind to the
-          # tenant role in a namespace that it enrols (ADR-0028).
-          - name: POD_NAMESPACE
-            valueFrom:
-              fieldRef:
-                fieldPath: metadata.namespace
+          # The ServiceAccount of the operator, for the message that tells the cluster admin which subject to bind to
+          # the tenant role in a namespace that it enrols (ADR-0028); POD_NAMESPACE below says where it runs.
           - name: POD_SERVICE_ACCOUNT
             valueFrom:
               fieldRef:
@@ -97,7 +93,8 @@ spec:
           - name: RELATED_IMAGE_VALKEY
             value: docker.io/valkey/valkey:8.1.12-alpine@sha256:c3b7a10e8080c9de0c61791a78c791b293fa440e791d7b67bcd2be968f3446a7
           # The namespace of the operator, let in by the NetworkPolicies of the Suites:
-          # it checks the external components, which may run in a Suite namespace.
+          # it checks the external components, which may run in a Suite namespace. The same variable names the
+          # subject of the tenant RoleBinding (ADR-0028).
           - name: POD_NAMESPACE
             valueFrom:
               fieldRef:
