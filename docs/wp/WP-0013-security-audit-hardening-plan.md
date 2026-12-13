@@ -170,13 +170,17 @@ Identity and secrets ([ADR-0024](../adr/ADR-0024-per-suite-isolation-of-external
     on a timer, with the same words for every failure (`BackupBucketUnreachable`). A database that backs up under a prefix keeps it,
     is recorded in the status (`status.backup`, `status.keycloakBackup`: the operator's, which a team cannot write) and has the
     condition `BackupBucketShared`; a database that runs is never moved or broken. The platform lists the S3 services that its
-    Suites may use (`allowedS3Endpoints`), AWS always for the backups, and the dial and the host check of the operator refuse the
+    Suites may use (`allowedS3Endpoints`; AWS is allowed only when it is listed, once there is a list), and the dial and the host check of the operator refuse the
     loopback, link-local, multicast and metadata addresses. The user guide has the migration, the policy of a key limited to a bucket and
     the provider table.
   - Known limits of slice 1: a key that opens a bucket is not proved to be limited to it (the cluster admin's duty); a Suite whose
     status is lost and whose cluster predates `v0.11` is found again from its `ObjectStore`, and one with neither is a new database.
   - Slice 2, `v0.12`, with an ADR of its own: the operator creates the bucket and a key limited to it, with admin
     credentials in the platform namespace and a driver per provider (MinIO first, since kind runs it; AWS IAM).
+  - Left for `v0.12` by the second round of review (lsn-main, lsn-security, 2026-12-13): the probes asynchronous, off the reconcile
+    path (in `v0.11` they are bounded in time and run by four workers); the same fixed classes for the checks of the external
+    PostgreSQL, Valkey and OpenSearch, whose conditions still carry the host, the port and the raw error, as `v0.10` did; the 64:ff9b:1::/48
+    embedded address read instead of refused.
   - Left for `v0.12` by the independent review of slice 1 (lsn-main, 2026-12-13), with slice 2: a token bucket of the questions to the
     services, per namespace (a refused database is asked again every minute); and the listing of the Suites of `S3EndpointsOpen`
     (O(N) Suites per platform pass, and N platforms): an index or a cache.

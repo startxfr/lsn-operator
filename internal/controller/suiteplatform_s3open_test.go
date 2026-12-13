@@ -68,14 +68,11 @@ var _ = Describe("The warning about the S3 services of a platform", func() {
 		Expect(c).NotTo(BeNil())
 		Expect(c.Reason).To(Equal(lasuitev1alpha1.ReasonNoAllowedS3Endpoints))
 
-		By("saying nothing about AWS, which is always allowed")
+		By("saying it for AWS too: with no list, nothing limits where the operator is aimed, AWS or not")
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(suite), suite)).To(Succeed())
 		suite.Spec.Components[0].External.Endpoint = "https://s3.eu-west-3.amazonaws.com"
 		Expect(k8sClient.Update(ctx, suite)).To(Succeed())
-		Expect(warning()).To(BeNil(), "an external object storage on AWS needs no list")
-		suite.Spec.Components[0].External.Endpoint = "https://s3.eu-west-3.amazonaws.com.evil.example"
-		Expect(k8sClient.Update(ctx, suite)).To(Succeed())
-		Expect(warning()).NotTo(BeNil(), "a host that only looks like AWS is another service")
+		Expect(warning()).NotTo(BeNil())
 
 		Expect(k8sClient.Get(ctx, key, sp)).To(Succeed())
 		sp.Spec.AllowedS3Endpoints = []string{"https://s3.example.com"}

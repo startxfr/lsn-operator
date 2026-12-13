@@ -55,12 +55,13 @@ type SuitePlatformSpec struct {
 	Network PlatformNetwork `json:"network,omitempty"`
 
 	// S3-compatible services, as URLs such as https://s3.example.com or http://minio.storage.svc:9000, that the Suites of this
-	// platform may use for the backups of their databases and for their external object storage. AWS S3 is always allowed for the
-	// backups. The operator calls these services itself, to check a bucket with the key of a Suite, so a team that names another
-	// service is refused and no request is made to it. Unset, the backups go to AWS only, and the external object storage of a
-	// Suite is not limited (as before): list the services to limit it. The addresses of the loopback, the link-local and the
-	// multicast ranges are never called. The backups of the Keycloak database of the platform are written by the cluster admin and
-	// are not concerned.
+	// platform may use for the backups of their databases and for their external object storage. With the list, only these services
+	// are allowed, AWS S3 included: list https://s3.amazonaws.com, which covers its regional hosts. The operator calls these services
+	// itself, to check a bucket with the key of a Suite, so a team that names another service is refused and no request is made to
+	// it. Unset, the backups go to AWS only, and the external object storage of a Suite is not limited (as before): list the
+	// services to limit it. A team that names a service that the list does not cover reads one text for any failure, never a host or
+	// a port. The addresses of the loopback, the link-local and the multicast ranges are never called. The backups of the Keycloak
+	// database of the platform are written by the cluster admin and are not concerned.
 	// +kubebuilder:validation:MaxItems=32
 	// +kubebuilder:validation:items:Pattern=`^https?://[^/\s]+/?$`
 	// +optional

@@ -1,0 +1,375 @@
+/*
+Copyright 2026 STARTX.
+
+SPDX-License-Identifier: MIT
+*/
+
+package controller
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"reflect"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/infra"
+	"github.com/startxfr/lsn-operator/internal/platform"
+)
+
+// What a team can make the operator say, keep and ask when it points the external object storage at a server of its own.
+var _ = Describe("The external object storage of a Suite, against a server that a team writes", func() {
+	ctx := context.Background()
+
+	// logs collects what the operator logs, one line each.
+	var logBuffer lockedBuffer
+	withLog := func() context.Context {
+		logBuffer.Reset()
+		return logf.IntoContext(ctx, zap.New(zap.WriteTo(&logBuffer), zap.UseDevMode(false)))
+	}
+	logLines := func() []string { return strings.Split(strings.TrimSpace(logBuffer.String()), "\n") }
+
+	// setup is a platform that lists the given services, or none, and a Suite that uses an external object storage.
+	setup := func(name string, listed []string, edit func(*lasuitev1alpha1.Suite)) client.ObjectKey {
+		GinkgoHelper()
+		s3 := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "acme-s3"},
+			StringData: map[string]string{"AWS_ACCESS_KEY_ID": "AKIA", "AWS_SECRET_ACCESS_KEY": "s3-secret-key"}}
+		if err := k8sClient.Create(ctx, s3); err != nil {
+			Expect(apierrors.IsAlreadyExists(err)).To(BeTrue(), "%v", err)
+		}
+		sp := newSuitePlatform(name)
+		sp.Spec.AllowedS3Endpoints = listed
+		sp.Spec.Identity.Keycloak = lasuitev1alpha1.KeycloakSpec{Managed: false, External: &lasuitev1alpha1.ExternalKeycloak{
+			URL: "https://auth.example.com", RealmManagement: lasuitev1alpha1.RealmManagementNone}}
+		createPlatform(ctx, sp)
+		DeferCleanup(func() {
+			if controllerutil.RemoveFinalizer(sp, lasuitev1alpha1.Finalizer) {
+				_ = k8sClient.Update(ctx, sp)
+			}
+			_ = k8sClient.Delete(ctx, sp)
+		})
+		_, err := (&SuitePlatformReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(),
+			Detector: platform.Static(lasuitev1alpha1.PlatformKubernetes), Providers: allProviders}).
+			Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: name}})
+		Expect(err).NotTo(HaveOccurred())
+
+		s := newSuite(name)
+		s.Spec.PlatformRef.Name = name
+		s.Spec.Identity = lasuitev1alpha1.SuiteIdentity{Mode: lasuitev1alpha1.IdentityPrivate, Realm: "acme",
+			Clients: &lasuitev1alpha1.SuiteClients{Docs: &corev1.LocalObjectReference{Name: "acme-oidc"},
+				Drive: &corev1.LocalObjectReference{Name: "acme-oidc"}, Messages: &corev1.LocalObjectReference{Name: "acme-oidc"}}}
+		oidc := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "acme-oidc"},
+			StringData: map[string]string{"clientId": "acme", "clientSecret": "acme-secret"}}
+		if err := k8sClient.Create(ctx, oidc); err != nil {
+			Expect(apierrors.IsAlreadyExists(err)).To(BeTrue(), "%v", err)
+		}
+		if edit != nil {
+			edit(s)
+		}
+		Expect(k8sClient.Create(ctx, s)).To(Succeed())
+		DeferCleanup(func() {
+			_ = k8sClient.Get(ctx, client.ObjectKeyFromObject(s), s)
+			if controllerutil.RemoveFinalizer(s, lasuitev1alpha1.Finalizer) {
+				_ = k8sClient.Update(ctx, s)
+			}
+			_ = k8sClient.Delete(ctx, s)
+		})
+		return client.ObjectKeyFromObject(s)
+	}
+	run := func(c context.Context, r *SuiteReconciler, key client.ObjectKey) *lasuitev1alpha1.Suite {
+		GinkgoHelper()
+		_, err := r.Reconcile(c, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		s := &lasuitev1alpha1.Suite{}
+		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+		return s
+	}
+	infraMessage := func(s *lasuitev1alpha1.Suite) string {
+		c := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady)
+		Expect(c).NotTo(BeNil())
+		return c.Message
+	}
+	editSuite := func(key client.ObjectKey, edit func(*lasuitev1alpha1.Suite)) {
+		GinkgoHelper()
+		s := &lasuitev1alpha1.Suite{}
+		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+		edit(s)
+		Expect(k8sClient.Update(ctx, s)).To(Succeed())
+	}
+
+	It("gives a team one text when the platform lists no service, and the four classes when it does (N8, decision of the user)", func() {
+		key := setup("sto-open", nil, nil)
+		down := suiteReconciler(allProviders)
+		calls := 0
+		var answer error
+		missing := false
+		down.S3Inspect = func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
+			calls++
+			return infra.S3Bucket{Exists: !missing && answer == nil}, answer
+		}
+		for name, tc := range map[string]struct {
+			err     error
+			missing bool
+		}{
+			"a connection that is refused": {errors.New("Head \"https://s3.example.com/acme-docs\": dial tcp 10.1.2.3:6379: connect: connection refused"), false},
+			"a timeout":                    {context.DeadlineExceeded, false},
+			"a bucket that is not there":   {nil, true},
+		} {
+			resetBucketChecks()
+			answer, missing = tc.err, tc.missing
+			s := run(ctx, down, key)
+			msg := infraMessage(s)
+			Expect(msg).To(ContainSubstring("objectStorage: cannot read bucket acme-docs: "+infra.S3FailureOpen), name)
+			for _, leak := range []string{"10.1.2.3", "6379", "dial tcp", "refused", "s3.example.com", "does not exist", "time"} {
+				Expect(msg).NotTo(ContainSubstring(leak), name)
+			}
+		}
+
+		By("with a list, the endpoint that is listed gets the four classes")
+		sp := &lasuitev1alpha1.SuitePlatform{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "sto-open"}, sp)).To(Succeed())
+		sp.Spec.AllowedS3Endpoints = []string{"https://s3.example.com"}
+		Expect(k8sClient.Update(ctx, sp)).To(Succeed())
+		resetBucketChecks()
+		answer, missing = errors.New("dial tcp 10.1.2.3:6379: connect: connection refused"), false
+		msg := infraMessage(run(ctx, down, key))
+		Expect(msg).To(ContainSubstring("objectStorage: cannot read bucket acme-docs: " + infra.S3FailureUnreachable))
+		Expect(msg).NotTo(ContainSubstring("10.1.2.3"))
+		resetBucketChecks()
+		answer = context.DeadlineExceeded
+		Expect(infraMessage(run(ctx, down, key))).To(ContainSubstring(infra.S3FailureTimeout))
+		resetBucketChecks()
+		answer, missing = nil, true
+		Expect(infraMessage(run(ctx, down, key))).To(ContainSubstring("bucket acme-docs does not exist"))
+		Expect(calls).To(BeNumerically(">", 0))
+	})
+
+	It("refuses AWS when the platform lists services without it, and calls it once it is listed (decision of the user)", func() {
+		key := setup("sto-aws", []string{"https://s3.example.com"}, func(s *lasuitev1alpha1.Suite) {
+			s.Spec.Components[0].External.Endpoint = "https://s3.eu-west-3.amazonaws.com"
+		})
+		calls := 0
+		r := suiteReconciler(allProviders)
+		r.S3Inspect = func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
+			calls++
+			return infra.S3Bucket{Exists: true}, nil
+		}
+		Expect(infraMessage(run(ctx, r, key))).To(ContainSubstring("not one that the platform allows"))
+		Expect(calls).To(BeZero(), "AWS is not called when the list does not name it")
+		sp := &lasuitev1alpha1.SuitePlatform{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "sto-aws"}, sp)).To(Succeed())
+		sp.Spec.AllowedS3Endpoints = []string{"https://s3.example.com", "https://s3.amazonaws.com"}
+		Expect(k8sClient.Update(ctx, sp)).To(Succeed())
+		Expect(infraMessage(run(ctx, r, key))).NotTo(ContainSubstring("not one that the platform allows"))
+		Expect(calls).To(BeNumerically(">", 0), "listed with the global host, it covers the regional one")
+	})
+
+	It("never reads, asks or logs what a team writes when it is too long, or holds credentials (SF2, SF3 of lsn-security)", func() {
+		key := setup("sto-big", nil, nil)
+		calls := 0
+		r := suiteReconciler(allProviders)
+		r.S3Inspect = func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
+			calls++
+			return infra.S3Bucket{Exists: true}, nil
+		}
+		logged := withLog()
+		editSuite(key, func(s *lasuitev1alpha1.Suite) {
+			s.Spec.Components[0].External.Settings["bucket.docs"] = strings.Repeat("b", 40000)
+		})
+		s := run(logged, r, key)
+		msg := infraMessage(s)
+		Expect(len(msg)).To(BeNumerically("<", 1024), "a condition that holds a name of 40 000 characters would make every status update fail")
+		Expect(msg).To(ContainSubstring("bucket.docs is too long"))
+		callsBefore := calls
+
+		editSuite(key, func(s *lasuitev1alpha1.Suite) {
+			s.Spec.Components[0].External.Settings["bucket.docs"] = "acme-docs"
+			s.Spec.Components[0].External.Endpoint = "https://KEY:SECRETPASS@s3.example.com"
+		})
+		resetBucketChecks()
+		s = run(logged, r, key)
+		msg = infraMessage(s)
+		Expect(msg).To(ContainSubstring("must not hold a user name or a password"))
+		Expect(msg).NotTo(ContainSubstring("SECRETPASS"))
+		Expect(calls).To(Equal(callsBefore+0), "an endpoint with credentials is not called")
+		Expect(logBuffer.String()).NotTo(ContainSubstring("SECRETPASS"))
+
+		By("the API refuses an endpoint of more than 2048 characters")
+		s.Spec.Components[0].External.Endpoint = "https://" + strings.Repeat("a", 2048)
+		err := k8sClient.Update(ctx, s)
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "%v", err)
+	})
+
+	It("keeps a verdict of a fixed size whatever the server sends, and logs it cut short (the CORS cache, SF1 of lsn-security)", func() {
+		key := setup("sto-cors", nil, func(s *lasuitev1alpha1.Suite) { s.Spec.Apps.Drive.Hostname = "files.acme.example.com" })
+		huge := strings.Repeat("x", 1<<20)
+		rules := make([]infra.CORSRule, 0, 2000)
+		for range 2000 {
+			rules = append(rules, infra.CORSRule{AllowedOrigins: []string{strings.Repeat("o", 64)}, AllowedMethods: []string{"GET"}})
+		}
+		r := suiteReconciler(allProviders)
+		r.S3Inspect = func(_ context.Context, _ infra.S3Target, bucket string, cors bool) (infra.S3Bucket, error) {
+			switch {
+			case bucket == "acme-docs":
+				return infra.S3Bucket{}, errors.New(huge)
+			case cors && bucket == "acme-drive":
+				return infra.S3Bucket{Exists: true, CORS: rules}, nil
+			case cors:
+				return infra.S3Bucket{Exists: true, CORSError: errors.New(huge)}, nil
+			}
+			return infra.S3Bucket{Exists: true}, nil
+		}
+		logged := withLog()
+		s := run(logged, r, key)
+		Expect(len(infraMessage(s))).To(BeNumerically("<", 2048))
+		Expect(infraMessage(s)).To(And(ContainSubstring("acme-docs"), ContainSubstring("CORS")))
+
+		checkedStorage.mu.Lock()
+		defer checkedStorage.mu.Unlock()
+		Expect(checkedStorage.byKey).NotTo(BeEmpty())
+		for _, a := range checkedStorage.byKey {
+			Expect(len(fmt.Sprintf("%+v", a.value))).To(BeNumerically("<", 128), "an entry of the cache is a verdict, never an error or rules")
+		}
+		Expect(int(reflect.TypeOf(storedBucket{}).Size())).To(BeNumerically("<=", 8))
+		Expect(logLines()).NotTo(BeEmpty())
+		for _, line := range logLines() {
+			Expect(len(line)).To(BeNumerically("<", 4096), "what a server of a team wrote is cut short in the log")
+		}
+	})
+
+	It("keeps the condition of a Suite that works when its Secret is written to, and does not ask again (SF2 of lsn-security)", func() {
+		key := setup("sto-rewrite", []string{"https://s3.example.com"}, func(s *lasuitev1alpha1.Suite) {
+			s.Spec.Apps.Drive.Hostname = "files.acme.example.com"
+		})
+		calls := 0
+		r := suiteReconciler(allProviders)
+		r.S3Inspect = func(_ context.Context, _ infra.S3Target, _ string, cors bool) (infra.S3Bucket, error) {
+			calls++
+			if cors {
+				return infra.S3Bucket{Exists: true, CORS: []infra.CORSRule{{AllowedOrigins: []string{"https://files.acme.example.com",
+					"https://messages.acme.example.com"}, AllowedMethods: []string{"PUT"}}}}, nil
+			}
+			return infra.S3Bucket{Exists: true}, nil
+		}
+		// The rest of the infrastructure of the fixture is not ready: what is looked at is the object storage.
+		s := run(ctx, r, key)
+		Expect(infraMessage(s)).NotTo(ContainSubstring("objectStorage"))
+		asked := calls
+		Expect(asked).To(BeNumerically(">", 0))
+
+		secret := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "acme-s3"}, secret)).To(Succeed())
+		secret.Labels = map[string]string{"touched": "by-a-tool"}
+		Expect(k8sClient.Update(ctx, secret)).To(Succeed())
+		s = run(ctx, r, key)
+		msg := infraMessage(s)
+		Expect(msg).NotTo(ContainSubstring("objectStorage"), "a write to the Secret does not take a Suite that works out of Available: "+msg)
+		Expect(calls).To(Equal(asked), "the service is not asked again within the floor, whatever the Secret")
+	})
+
+	It("asks again when what the service says can differ: the browser upload, the origin, the signature, never one verdict for another (N2, N3 of the review)", func() {
+		key := setup("sto-key", nil, func(s *lasuitev1alpha1.Suite) {
+			s.Spec.Apps.Drive.Hostname = "files.acme.example.com"
+			// One bucket for an app that does not upload from the browser, and one that does.
+			s.Spec.Components[0].External.Settings["bucket.docs"] = "shared"
+			s.Spec.Components[0].External.Settings["bucket.drive"] = "shared"
+		})
+		type call struct {
+			bucket string
+			cors   bool
+			sig    string
+		}
+		var calls []call
+		allowed := "https://files.acme.example.com"
+		r := suiteReconciler(allProviders)
+		r.S3Inspect = func(_ context.Context, t infra.S3Target, bucket string, cors bool) (infra.S3Bucket, error) {
+			calls = append(calls, call{bucket, cors, t.SignatureVersion})
+			b := infra.S3Bucket{Exists: true}
+			if cors {
+				b.CORS = []infra.CORSRule{{AllowedOrigins: []string{allowed, "https://messages.acme.example.com"}, AllowedMethods: []string{"PUT"}}}
+			}
+			return b, nil
+		}
+		s := run(ctx, r, key)
+		Expect(calls).To(ContainElement(call{"shared", true, ""}), "the bucket of the browser upload is read for its CORS rules, though the same bucket was read without them")
+		Expect(calls).To(ContainElement(call{"shared", false, ""}))
+		Expect(infraMessage(s)).NotTo(ContainSubstring("CORS"))
+
+		By("the origin of the app is part of the question: another hostname is asked, not served the verdict of the first")
+		before := len(calls)
+		editSuite(key, func(s *lasuitev1alpha1.Suite) { s.Spec.Apps.Drive.Hostname = "other.acme.example.com" })
+		s = run(ctx, r, key)
+		Expect(len(calls)).To(BeNumerically(">", before))
+		Expect(infraMessage(s)).To(ContainSubstring("has no CORS rule allowing PUT from https://other.acme.example.com"))
+
+		By("the signature version is part of it too")
+		before = len(calls)
+		editSuite(key, func(s *lasuitev1alpha1.Suite) { s.Spec.Components[0].External.Settings["signatureVersion"] = "s3v2" })
+		run(ctx, r, key)
+		Expect(calls[before:]).To(ContainElement(call{"shared", false, "s3v2"}))
+	})
+
+	It("stops asking when the pass has used its time, and says that the rest is pending, never a failure (the tarpit, decision of lsn-main)", func() {
+		key := setup("sto-slow", nil, func(s *lasuitev1alpha1.Suite) { s.Spec.Apps.Drive.Hostname = "files.acme.example.com" })
+		previous := probePassBudget
+		probePassBudget = 50 * time.Millisecond
+		DeferCleanup(func() { probePassBudget = previous })
+		var calls atomic.Int32
+		r := suiteReconciler(allProviders)
+		r.S3Inspect = func(_ context.Context, _ infra.S3Target, _ string, _ bool) (infra.S3Bucket, error) {
+			calls.Add(1)
+			time.Sleep(80 * time.Millisecond)
+			return infra.S3Bucket{}, errors.New("i/o timeout")
+		}
+		s := run(ctx, r, key)
+		Expect(calls.Load()).To(BeNumerically("<", 3), "the pass stopped asking once it had used its time")
+		msg := infraMessage(s)
+		Expect(msg).To(ContainSubstring("is read again in a moment"), "what was not asked is pending")
+		Expect(msg).To(ContainSubstring("cannot read bucket"), "what was asked is said as it is")
+		first := calls.Load()
+		s = run(ctx, r, key)
+		Expect(calls.Load()).To(BeNumerically(">", first), "the next pass asks what was left")
+		_ = s
+	})
+})
+
+// lockedBuffer is a buffer that the workers of the operator can write to together.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func (b *lockedBuffer) Reset() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.buf.Reset()
+}

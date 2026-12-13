@@ -19,32 +19,40 @@ import (
 // team: the answer is the same for a refusal and for a failure, so that it tells nothing about the network.
 var errForbiddenAddress = errors.New("the address is not one that the operator calls")
 
+// embeddedIPv4 are the IPv6 prefixes that carry an IPv4 address and are routed to it: the NAT64 prefix (RFC 6052, the last 32 bits),
+// the IPv4-compatible addresses (::a.b.c.d, RFC 4291, deprecated) and the IPv4-translated ones (::ffff:0:a.b.c.d, RFC 2765), both in
+// the last 32 bits too, and 6to4 (2002::/16, RFC 3056, in bits 16 to 47). An address of these is as forbidden as the IPv4 address that
+// it carries.
+var embeddedIPv4 = []struct {
+	prefix netip.Prefix
+	at     int // the first byte of the IPv4 address
+}{
+	{netip.MustParsePrefix("64:ff9b::/96"), 12}, {netip.MustParsePrefix("::/96"), 12}, {netip.MustParsePrefix("::ffff:0:0:0/96"), 12},
+	{netip.MustParsePrefix("2002::/16"), 2},
+}
+
 // forbiddenPrefixes are the addresses that the checks of the operator never dial, whatever name resolved to them: the loopback
 // and the unspecified addresses, the link-local ranges (the metadata service of the clouds is 169.254.169.254 and fd00:ec2::254),
-// the multicast ranges, and the other addresses of the metadata services (Alibaba, Oracle).
+// the multicast ranges, the other addresses of the metadata services (Alibaba, Oracle, the WireServer of Azure), and the NAT64 prefix
+// of local use (RFC 8215), whose embedded address depends on the length that its network gives the prefix and is not read.
 var forbiddenPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("::1/128"),
 	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("::/128"),
 	netip.MustParsePrefix("169.254.0.0/16"), netip.MustParsePrefix("fe80::/10"),
 	netip.MustParsePrefix("224.0.0.0/4"), netip.MustParsePrefix("ff00::/8"),
 	netip.MustParsePrefix("fd00:ec2::/32"),
-	netip.MustParsePrefix("100.100.100.200/32"), netip.MustParsePrefix("192.0.0.192/32"),
-}
-
-// embeddedIPv4 are the IPv6 prefixes that carry an IPv4 address in their last 32 bits, and are routed to it: the NAT64 prefix
-// (RFC 6052), the IPv4-compatible addresses (::a.b.c.d, RFC 4291, deprecated) and the IPv4-translated ones (::ffff:0:a.b.c.d,
-// RFC 2765). An address of these is as forbidden as the IPv4 address that it carries.
-var embeddedIPv4 = []netip.Prefix{
-	netip.MustParsePrefix("64:ff9b::/96"), netip.MustParsePrefix("::/96"), netip.MustParsePrefix("::ffff:0:0:0/96"),
+	netip.MustParsePrefix("100.100.100.200/32"), netip.MustParsePrefix("192.0.0.192/32"), netip.MustParsePrefix("168.63.129.16/32"), // lsn-allow-ip: the metadata addresses of Alibaba, Oracle and Azure, which the operator never dials
+	netip.MustParsePrefix("64:ff9b:1::/48"),
 }
 
 // Forbidden tells whether the operator never dials the address.
 func Forbidden(ip netip.Addr) bool {
-	ip = ip.Unmap()
-	for _, p := range embeddedIPv4 {
-		if p.Contains(ip) {
+	// A zone ("fe80::1%eth0") makes an address match no prefix: it is not part of what is called.
+	ip = ip.WithZone("").Unmap()
+	for _, e := range embeddedIPv4 {
+		if e.prefix.Contains(ip) {
 			b := ip.As16()
-			if Forbidden(netip.AddrFrom4([4]byte(b[12:]))) {
+			if Forbidden(netip.AddrFrom4([4]byte(b[e.at : e.at+4]))) {
 				return true
 			}
 		}
@@ -64,7 +72,7 @@ func Forbidden(ip netip.Addr) bool {
 // a proxy on the loopback (a sidecar) work. Behind a proxy the dial sees nothing else: the host of the team is checked by CheckHost,
 // and the proxy must refuse the same addresses.
 func guardedDialContext(allowLocal bool, proxy string) func(ctx context.Context, network, address string) (net.Conn, error) {
-	dialer := &net.Dialer{Timeout: checkTimeout, KeepAlive: 30 * time.Second}
+	dialer := &net.Dialer{Timeout: probeStepTimeout, KeepAlive: 30 * time.Second}
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
 		if allowLocal || proxy != "" && address == proxy {
 			return dialer.DialContext(ctx, network, address)

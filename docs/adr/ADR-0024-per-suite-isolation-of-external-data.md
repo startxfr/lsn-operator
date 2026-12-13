@@ -94,7 +94,7 @@ limited to it.** Limiting the key to one bucket is the duty of the cluster admin
 before v0.11 keeps it, recorded in the status, with a Warning until its backups move. The record of a prefix is in the status of the
 owner, which only the operator writes; an object store that a team makes can only make its own database legacy, and a legacy database
 is never called by the operator (no HEAD), so a forged one gains nothing: the backups still go where the key of that team lets them.
-The services that the operator calls are listed by the platform (`allowedS3Endpoints`, AWS over HTTPS always allowed for the backups);
+The services that the operator calls are listed by the platform (`allowedS3Endpoints`; with no list, AWS over HTTPS alone for the backups, and with a list only what it names, AWS included);
 the operator never calls the loopback, link-local, multicast or metadata addresses. Fixes after the independent review of `d5-v2` (lsn-main and lsn-security, 2026-12-13):
 - What a team writes is bounded before it is read: `destinationPath` is at most 1024 characters, `endpointURL` 2048, a bucket name is
   one of S3 (3 to 63 characters, `[a-z0-9.-]`), and the answers that the operator remembers are keyed by a hash of the namespace, the
@@ -107,6 +107,23 @@ the operator never calls the loopback, link-local, multicast or metadata address
 - The external object storage and the backups answer a team with one of four fixed texts, and never with what the network said; the
   same service is asked at most once a minute.
 - The proxy of the environment of the operator (`HTTPS_PROXY`, set by OLM from the cluster `Proxy`) is the only address that the dial
-  lets through unchecked; behind it the dial sees nothing else, so the name of a team is checked before the request, and the proxy
-  must enforce the same denylist (`169.254.0.0/16`, the loopback, the pod network, the service network), for `NO_PROXY` hosts too.
-  An IPv6 address that carries a forbidden IPv4 one (NAT64, IPv4-compatible, IPv4-translated) is as forbidden as that IPv4 address.
+  lets through unchecked; behind it the dial sees nothing else, so the name of a team is checked before the request, and the proxy is
+  the only control after it (a name that rebinds with a zero TTL gets past the check, since the proxy resolves it again): it must refuse
+  the addresses that the cluster admin does not want a team to reach, for `NO_PROXY` hosts too, which stay under the dial guard. The
+  guard of the operator itself refuses the loopback, the link-local, multicast and metadata addresses (the WireServer of Azure
+  included), and the IPv6 forms that carry them (NAT64, the NAT64 prefix of local use, IPv4-compatible, IPv4-translated, 6to4); it does
+  not refuse the private ranges, the pod network or the service network, which `allowedS3Endpoints` keeps teams off.
+Second round of fixes (lsn-main, lsn-security, 2026-12-13):
+- With a list, AWS is allowed only when it is listed (`https://s3.amazonaws.com` covers its regional hosts), for the backups and for the
+  external object storage alike; with no list nothing changes (AWS only for the backups, no limit for the external storage, with the
+  condition `S3EndpointsOpen`). Decided by the user, on the advice of lsn-security.
+- With no list, a team reads one text for any failure of an endpoint that it wrote; the four classes are for the endpoints that the list names.
+- What the operator remembers of a service is a verdict of a fixed size (whether the bucket is there, a class of failure, what the CORS
+  rules say about the origin of the app), never an error, a body or rules: they can be a megabyte. The answers are kept per namespace at
+  most (64), so that a team evicts its own. A probe that panics gives the failure, is not kept and never leaves its key held; a caller that
+  waits gives up with its context.
+- A database that runs is one with a record (or an object store of its own) **and** a cluster. It is never stopped by a check that is
+  only advisory, its lost object store is made again from the record, and what is applied is read without the rule on the name of a
+  bucket.
+- A pass spends at most six seconds on probes, each probe at most five (two for each step), and the Suites are reconciled by four
+  workers and the platforms by two.

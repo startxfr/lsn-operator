@@ -234,35 +234,53 @@ the log of the operator only. For AWS the region is found by the operator; if yo
 one that S3 accepts (3 to 63 characters: lower-case letters, digits, dots and dashes), and `destinationPath` and `endpointURL` are
 limited to 1024 and 2048 characters; anything else is refused before any request.
 
-**A database that runs is never stopped for its key.** When the Secret of a database that already backs up to its bucket is changed
-(a key that was rotated, or any other write to the Secret) and the new key does not open the bucket, or the bucket was asked a
-moment ago with another version of the Secret, the operator leaves the `ObjectStore` as it is, goes on with the cluster, records
-nothing new, and sets the condition `BackupKeyUnverified` (`True`, a warning) on the `Suite` or the `SuitePlatform`. It asks again
-(after the minute that is left, or within five minutes) and the condition goes when the key opens the bucket. In the same way, backup
-settings that cannot be read (a name that is not a bucket, say) on a database that runs leave its `ObjectStore` as it is, and the
-condition `BackupSettingsKept` says that the edit was not applied. A new database, or a destination or an endpoint that changes, is
-still refused until the key opens the bucket.
+**A database that runs is never stopped for its key.** A database that runs is one that has a record (or an `ObjectStore` of its own, if
+its status was lost) and a CloudNativePG cluster. When the Secret of such a database is changed (a key that was rotated, or any other write
+to the Secret) and the new key does not open the bucket, or the bucket was asked a moment ago with another version of the Secret, or the
+platform no longer lists its endpoint, the operator leaves the `ObjectStore` as it is, goes on with the cluster, records nothing new, and
+sets the condition `BackupKeyUnverified` (`True`, a warning; reason `BackupKeyUnverified`, or `BackupEndpointNotAllowed` when the platform
+no longer lists the service) on the `Suite` or the `SuitePlatform`. `Ready` and `IdentityReady` do not change. It asks again (after the
+minute that is left, or within five minutes) and the condition goes when the key opens the bucket. In the same way, backup settings that
+cannot be read (a name that is not a bucket, say) on a database that runs leave its `ObjectStore` as it is, and the condition
+`BackupSettingsKept` says that the edit was not applied. **If the `ObjectStore` is lost** while the database is left as it is, the operator
+makes it again from its record, never from the settings of the team, so that the cluster does not archive to an object store that is not
+there. A new database, or a destination or an endpoint that changes (another region of AWS included), is still refused until the key
+opens the bucket. What is already applied is read as it was applied: a database that backs up to a bucket that an older service accepted
+(an underscore in its name, more than 63 characters) keeps working, and only a name that a team writes now must be one that S3 accepts.
 
-**Where the operator may call.** The operator itself calls the service to open the bucket, and the endpoint is written by a team. AWS S3
-(the global and the regional endpoints, not a load balancer or a virtual host) is always allowed for the backups. Any other service
-must be listed by the cluster admin in `spec.allowedS3Endpoints` of the `SuitePlatform` (`https://s3.example.com`, or
-`http://minio.storage.svc:9000` for a service of the cluster that speaks plain HTTP); a Suite that names another is refused, with the
-same words, and the operator makes no request. The same list limits the external `objectStorage` of the Suites when it is set. Unset, the external
-object storage is not limited, as before, so that this upgrade changes nothing for a running Suite, and the `SuitePlatform` shows the
-condition `S3EndpointsOpen` while a Suite uses an external S3 service: **set the list**, with the services that your Suites use, and
-the condition goes. **Platform admins: set `allowedS3Endpoints`.** Without it, a team can aim the operator at any host that it
-names; the operator then tells it only one of four fixed texts (*the service did not answer in time*, *the certificate of the service
-is not accepted*, *the service refused the credentials or the request*, *the service cannot be reached*), never a host, an address or a
-port, and asks a service at most once a minute for a bucket and a Secret; the network said stays in the log of the operator. AWS S3
-is always allowed, for the backups and for the external object storage. The operator never calls the loopback, the link-local
-addresses (the metadata service of the cloud), the multicast addresses, nor an IPv6 address that carries one of them (NAT64
-`64:ff9b::/96`, `::a.b.c.d`, `::ffff:0:a.b.c.d`), whatever name resolves to them. **Behind a cluster-wide egress proxy** (`HTTPS_PROXY`
-in the Deployment of the operator, which OLM sets from the cluster `Proxy`), the operator checks the name that a team wrote before it
-sends the request, but the proxy then makes the connection: **the proxy must refuse the same addresses** (`169.254.0.0/16`, the
-loopback, the pod network and the service network of the cluster) for the services of `NO_PROXY` and for the others. The address of
-the proxy is the only one that the operator dials without checking it, and it comes from the environment of the operator, never from a
-`Suite`, a `SuitePlatform` or a Secret. The Keycloak database of the platform is written by the cluster admin and is not concerned by
-the list.
+**Where the operator may call.** The operator itself calls the service to open the bucket, and the endpoint is written by a team. With no
+list, only AWS S3 (the global and the regional endpoints, not a load balancer or a virtual host) is allowed for the backups. **With a
+list, only what it names is allowed, AWS included**: a platform that sets `spec.allowedS3Endpoints` and whose Suites use AWS must add
+`https://s3.amazonaws.com`, which covers the regional hosts. The list is in `spec.allowedS3Endpoints` of the `SuitePlatform`
+(`https://s3.example.com`, or `http://minio.storage.svc:9000` for a service of the cluster that speaks plain HTTP); a Suite that names a
+service that is not listed is refused, with the same words, and the operator makes no request. The same list limits the external
+`objectStorage` of the Suites. Unset, the external object storage is not limited, as before, so that this upgrade changes nothing for a
+running Suite, and the `SuitePlatform` shows the condition `S3EndpointsOpen` while a Suite uses an external S3 service (AWS included):
+**platform admins, set the list**, with the services that your Suites use, and the condition goes.
+
+**What the operator tells a team, and what it asks.** An endpoint that is not covered by a list is a host that a team wrote: whatever the
+network or the service answered (a refused connection, a certificate, an HTTP status, a missing bucket), the team reads one text, *the
+service cannot be reached, or the bucket is not there*. For an endpoint that the list names, the text is one of four classes (*the service
+did not answer in time*, *the certificate of the service is not accepted*, *the service refused the credentials or the request*, *the
+service cannot be reached*), and a missing bucket is said. Never a host, an address, a port or a raw error: they go to the log of the
+operator, cut short. The operator asks a service at most once a minute for a bucket and a Secret, remembers at most 64 answers per
+namespace (a team that varies the names evicts its own answers, never another team's), spends at most six seconds of a pass on probes (what
+is not asked is pending, not a failure), gives up on a probe after five seconds, with two seconds for each step of the connection, and a
+write to a Secret within the minute shows the last answer, without making the condition of a Suite that works go away.
+Limits on what a team writes: a bucket of the backups has the name of an S3 bucket, a bucket of the external object storage has at most 255
+characters, `destinationPath` is at most 1024 characters, an endpoint at most 2048, and an endpoint holds no user name or password.
+
+**What the operator never calls.** The loopback, the link-local addresses (the metadata service of the cloud, the WireServer of Azure),
+the multicast addresses, and an IPv6 address that carries one of them (NAT64 `64:ff9b::/96`, the NAT64 prefix of local use
+`64:ff9b:1::/48`, `::a.b.c.d`, `::ffff:0:a.b.c.d`, 6to4 `2002::/16`), whatever name resolves to them. **It does not call by itself the pod
+network, the service network, or the other private addresses**: a team can aim it at a service of the cluster; set `allowedS3Endpoints` to
+keep teams off them. **Behind a cluster-wide egress proxy** (`HTTPS_PROXY` in the Deployment of the operator, which OLM sets from the
+cluster `Proxy`) the operator checks the name that a team wrote before it sends the request, but the proxy then makes the connection, and a
+name that changes its address between the two (a DNS rebinding with a zero TTL) is only stopped by the proxy: **the proxy must refuse the
+addresses that you do not want a team to reach**, for the services of `NO_PROXY` too, which the operator dials itself under its own guard.
+The address of the proxy is the only one that the operator dials without checking it, and it comes from the environment of the operator,
+never from a `Suite`, a `SuitePlatform` or a Secret. The Keycloak database of the platform is written by the cluster admin and is not
+concerned by the list.
 
 The customer creates the bucket and its key, one per database; the operator does not create buckets in `v0.11` (creation by the
 operator, with a driver per provider, is planned for `v0.12`). Providers differ in what they offer:

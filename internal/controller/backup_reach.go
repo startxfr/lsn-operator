@@ -11,6 +11,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"sync"
 	"time"
 
@@ -30,38 +31,68 @@ const (
 	// reachNo: anything else, whatever the cause: no such bucket, a key that is refused, a redirect to another region, a timeout, a
 	// service that the platform does not allow.
 	reachNo
-	// reachLater: the service was asked a moment ago with another version of the Secret, and is not asked again before the floor is
-	// over: nothing is known about this key yet.
+	// reachLater: nothing is known about this key yet, and the service is not asked now: it was asked a moment ago with another
+	// version of the Secret and the floor is not over, or the pass of the reconcile has no time left for it.
 	reachLater
 )
 
-// bucketCheckFloor is the least time between two calls to the same service for the same bucket and the same Secret, whatever the
-// edits of the Secret, so that editing it in a loop cannot make the operator a request pump. The answers are remembered for
-// bucketCheckKeep, and at most bucketCheckMax of them: the first that was remembered goes first (a FIFO, not an LRU: the age only
-// decides which answers are too old to be kept, not which are used most). Their keys are hashes, so that what a team writes, however
-// long, takes a fixed size.
+// The answers of the services that a team names are remembered, so that no edit of a team makes the operator a request pump or grows
+// its memory. bucketCheckFloor is the least time between two calls to the same service for the same bucket and the same Secret,
+// whatever the edits of the Secret. An answer is kept for bucketCheckKeep, which only bounds the memory: none that is older than the
+// floor is ever served. There are at most bucketCheckMax of them, and bucketCheckPerNamespace for one namespace, so that a team that
+// cycles through names evicts its own answers, never those of another team: the one that was remembered first goes first (a FIFO,
+// not an LRU). Their keys are hashes, so that what a team writes, however long, takes a fixed size.
 const (
-	bucketCheckFloor = time.Minute
-	bucketCheckKeep  = 10 * time.Minute
-	bucketCheckMax   = 1024
+	bucketCheckFloor        = time.Minute
+	bucketCheckKeep         = 10 * time.Minute
+	bucketCheckMax          = 1024
+	bucketCheckPerNamespace = 64
+)
+
+// probeStatus is what a probe says about its own answer.
+type probeStatus int
+
+const (
+	// probeDone: an answer, which is kept.
+	probeDone probeStatus = iota + 1
+	// probeUncached: an answer for this call alone, which is not kept: a probe that panicked.
+	probeUncached
+	// probeDeferred: no answer, since no time was left for the question.
+	probeDeferred
+)
+
+// answerState is what check knows about a key.
+type answerState int
+
+const (
+	// answerFresh: an answer for this key and this version of the Secret, asked now or kept within the floor.
+	answerFresh answerState = iota + 1
+	// answerStale: the answer of another version of the Secret, kept within the floor, which is not asked again before the floor is
+	// over. The value is that answer. A trust decision never takes it for the answer of this version; a condition may show it.
+	answerStale
+	// answerNone: no answer, and none asked: the pass had no time, or the call under way was made with another version.
+	answerNone
 )
 
 // answer is the last answer of a service for a key: the version of the Secret that was asked with is part of it, so that the answer
 // for a key is never taken for the answer of the key of another version.
 type answer[T any] struct {
-	key     string
-	version string
-	value   T
-	at      time.Time
+	key, namespace, version string
+	value                   T
+	at                      time.Time
+	global, local           *list.Element
 }
 
 // answers remembers the answers of the services that a team names, by a key, and lets one call at a time go to the service for a key.
 type answers[T any] struct {
 	mu       sync.Mutex
 	order    *list.List // of *answer[T], the newest first
-	byKey    map[string]*list.Element
+	byNS     map[string]*list.List
+	byKey    map[string]*answer[T]
 	inflight map[string]*flight[T]
 	now      func() time.Time
+	// failure is the answer of a probe that panicked.
+	failure T
 }
 
 // flight is a call to a service that is under way: the callers of the same key wait for its answer, which is for the version of the
@@ -70,73 +101,138 @@ type flight[T any] struct {
 	done    chan struct{}
 	version string
 	value   T
+	status  probeStatus
 }
 
-func newAnswers[T any]() *answers[T] {
-	return &answers[T]{order: list.New(), byKey: map[string]*list.Element{}, inflight: map[string]*flight[T]{}, now: time.Now}
+func newAnswers[T any](failure T) *answers[T] {
+	return &answers[T]{order: list.New(), byNS: map[string]*list.List{}, byKey: map[string]*answer[T]{},
+		inflight: map[string]*flight[T]{}, now: time.Now, failure: failure}
 }
 
 // checkedBuckets is what the keys of the backups say about their buckets, shared by the reconcilers of the Suites and of the
 // platforms.
-var checkedBuckets = newAnswers[bool]()
+var checkedBuckets = newAnswers(false)
 
-// bucketKey is the key of an answer: a hash of the namespace of the Secret, its name, the endpoint and the bucket, which are what a
-// team writes (a name of a megabyte is a key of 64 characters). The fields are separated by a byte that none of them holds.
-func bucketKey(namespace, secret, endpoint, bucket string) string {
-	sum := sha256.Sum256([]byte(namespace + "\x00" + secret + "\x00" + endpoint + "\x00" + bucket))
-	return hex.EncodeToString(sum[:])
+// bucketKey is the key of an answer: a hash of the fields that a team writes, which are separated by a byte that none of them holds
+// (a name of a megabyte is a key of 64 characters).
+func bucketKey(fields ...string) string {
+	h := sha256.New()
+	for _, f := range fields {
+		h.Write([]byte(f))
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
-// check returns the answer for key and the version of the Secret, asking probe when no answer younger than the floor is known, and
-// never twice at the same time. An answer that was given for another version of the Secret, within the floor, is not the answer for
-// this one: check says not yet (wait is what is left of the floor) and does not ask. The answer is never one that another version
-// of the Secret made.
-func (c *answers[T]) check(key, version string, probe func() T) (value T, wait time.Duration) {
+// retryWait is how long to wait before asking again when a probe was not made.
+const retryWait = 5 * time.Second
+
+// check returns the answer for key and the version of the Secret of namespace, asking probe when no answer younger than the floor is
+// known, and never twice at the same time.
+//
+// An answer that was given for another version of the Secret, within the floor, is not the answer for this one: check does not ask,
+// says answerStale with that answer, and wait is what is left of the floor, never less than a nanosecond. A probe that panics gives
+// the failure of the cache for the callers of that call and is not kept, and never leaves the key held; a caller that waits for a
+// call under way gives up when its context is done. A probe that has no time left gives answerNone and is not kept.
+func (c *answers[T]) check(ctx context.Context, namespace, key, version string, probe func(context.Context) (T, probeStatus)) (
+	value T, state answerState, wait time.Duration) {
 	c.mu.Lock()
-	if e, found := c.byKey[key]; found {
-		if v := e.Value.(*answer[T]); c.now().Sub(v.at) < bucketCheckFloor {
+	if a, found := c.byKey[key]; found {
+		if age := c.now().Sub(a.at); age < bucketCheckFloor {
 			c.mu.Unlock()
-			if v.version != version {
-				return value, bucketCheckFloor - c.now().Sub(v.at)
+			if a.version != version {
+				return a.value, answerStale, max(bucketCheckFloor-age, time.Nanosecond)
 			}
-			return v.value, 0
+			return a.value, answerFresh, 0
 		}
 	}
 	if f, found := c.inflight[key]; found {
 		c.mu.Unlock()
-		<-f.done
-		if f.version != version {
-			return value, bucketCheckFloor
+		select {
+		case <-f.done:
+		case <-ctx.Done():
+			return value, answerNone, retryWait
 		}
-		return f.value, 0
+		switch {
+		case f.version != version || f.status == probeDeferred:
+			return value, answerNone, retryWait
+		}
+		return f.value, answerFresh, 0
 	}
 	f := &flight[T]{done: make(chan struct{}), version: version}
 	c.inflight[key] = f
 	c.mu.Unlock()
 
-	f.value = probe()
+	// Whatever the probe does, the key is released and the callers that wait are woken.
+	defer func() {
+		c.mu.Lock()
+		delete(c.inflight, key)
+		if f.status == probeDone {
+			c.store(namespace, key, version, f.value)
+		}
+		c.mu.Unlock()
+		close(f.done)
+	}()
+	f.value, f.status = c.run(ctx, probe)
+	if f.status == probeDeferred {
+		return value, answerNone, retryWait
+	}
+	return f.value, answerFresh, 0
+}
 
-	c.mu.Lock()
-	delete(c.inflight, key)
+// run calls the probe, and turns a panic into the failure of the cache, which is not kept: the probe talks to a server that a team
+// writes, and a bug in what it reads must not take the worker of the reconcile with it, nor leave the key held.
+func (c *answers[T]) run(ctx context.Context, probe func(context.Context) (T, probeStatus)) (value T, status probeStatus) {
+	defer func() {
+		if r := recover(); r != nil {
+			logf.FromContext(ctx).Info("the probe of a service panicked", "panic", infra.Shorten(fmt.Sprint(r), 256))
+			value, status = c.failure, probeUncached
+		}
+	}()
+	return probe(ctx)
+}
+
+// store keeps an answer, the caller holding the lock: at most bucketCheckPerNamespace for a namespace, bucketCheckMax in all, and none
+// older than bucketCheckKeep. What goes first is the oldest of the namespace, then the oldest of all.
+func (c *answers[T]) store(namespace, key, version string, value T) {
 	now := c.now()
-	if e, found := c.byKey[key]; found {
-		c.order.Remove(e)
+	if old, found := c.byKey[key]; found {
+		c.drop(old)
 	}
-	c.byKey[key] = c.order.PushFront(&answer[T]{key: key, version: version, value: f.value, at: now})
+	a := &answer[T]{key: key, namespace: namespace, version: version, value: value, at: now}
+	a.global = c.order.PushFront(a)
+	local := c.byNS[namespace]
+	if local == nil {
+		local = list.New()
+		c.byNS[namespace] = local
+	}
+	a.local = local.PushFront(a)
+	c.byKey[key] = a
+	for local.Len() > bucketCheckPerNamespace {
+		c.drop(local.Back().Value.(*answer[T]))
+	}
 	for e := c.order.Back(); e != nil && (c.order.Len() > bucketCheckMax || now.Sub(e.Value.(*answer[T]).at) >= bucketCheckKeep); e = c.order.Back() {
-		delete(c.byKey, e.Value.(*answer[T]).key)
-		c.order.Remove(e)
+		c.drop(e.Value.(*answer[T]))
 	}
-	c.mu.Unlock()
-	close(f.done)
-	return f.value, 0
+}
+
+// drop forgets an answer, the caller holding the lock.
+func (c *answers[T]) drop(a *answer[T]) {
+	c.order.Remove(a.global)
+	if local := c.byNS[a.namespace]; local != nil {
+		local.Remove(a.local)
+		if local.Len() == 0 {
+			delete(c.byNS, a.namespace)
+		}
+	}
+	delete(c.byKey, a.key)
 }
 
 // forget drops every answer, for the tests.
 func (c *answers[T]) forget() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.order, c.byKey = list.New(), map[string]*list.Element{}
+	c.order, c.byNS, c.byKey = list.New(), map[string]*list.List{}, map[string]*answer[T]{}
 }
 
 // reachFunc tells whether the key of a database opens the bucket that its settings name, and, for reachLater, how long to wait
@@ -145,19 +241,13 @@ type reachFunc func(ctx context.Context, want infra.BackupLocation) (reach, time
 
 // bucketReach is the reachFunc of a database whose key is in secret, in namespace. The check is an S3 HEAD of the bucket with that
 // key: the bucket must exist and the key must open it, and the answer is the same for every other case. What S3 answers is never in
-// the result: it goes to the log of the operator. allowed, when it is not nil, says which endpoints the platform lets a team use: the
-// others get no request at all. A positive answer proves that the key opens the bucket, not that it is limited to it: that is the
-// work of the cluster admin, who makes one key per bucket.
-func bucketReach(inspect infra.S3InspectFunc, secret *corev1.Secret, b lasuitev1alpha1.DatabaseBackup,
-	allowed func(infra.BackupLocation) bool) reachFunc {
+// the result: it goes to the log of the operator, cut short. A positive answer proves that the key opens the bucket, not that it is
+// limited to it: that is the work of the cluster admin, who makes one key per bucket.
+func bucketReach(inspect infra.S3InspectFunc, secret *corev1.Secret, b lasuitev1alpha1.DatabaseBackup) reachFunc {
 	if inspect == nil {
 		inspect = infra.S3Inspect
 	}
 	return func(ctx context.Context, want infra.BackupLocation) (reach, time.Duration, error) {
-		if allowed != nil && !allowed(want) {
-			logf.FromContext(ctx).Info("the endpoint of the backups is not one that the platform allows", "endpoint", want.Endpoint)
-			return reachNo, 0, nil
-		}
 		target := infra.S3Target{Endpoint: b.EndpointURL, AccessKeyID: string(secret.Data[infra.KeyAccessKeyID]),
 			SecretAccessKey: string(secret.Data[infra.KeySecretAccessKey])}
 		if target.Endpoint == "" {
@@ -169,33 +259,43 @@ func bucketReach(inspect infra.S3InspectFunc, secret *corev1.Secret, b lasuitev1
 			}
 		}
 		name := secret.Namespace + "/" + secret.Name
-		key := bucketKey(secret.Namespace, secret.Name, want.Endpoint, want.Bucket)
-		opened, wait := checkedBuckets.check(key, secret.ResourceVersion, func() bool {
-			got, err := inspect(ctx, target, want.Bucket, false)
-			if err != nil || !got.Exists {
-				logf.FromContext(ctx).Info("the key of the backups does not open the bucket", "bucket", want.Bucket, "secret", name,
-					"error", errText(err))
-				return false
-			}
-			return true
-		})
+		// The endpoint as it is written, with only its case, its slash and its default port set aside: two regions of AWS are two
+		// places for a request, whatever they are for the name of a bucket.
+		key := bucketKey(secret.Namespace, secret.Name, infra.EndpointKey(b.EndpointURL), want.Bucket)
+		opened, state, wait := checkedBuckets.check(ctx, secret.Namespace, key, secret.ResourceVersion,
+			func(ctx context.Context) (bool, probeStatus) {
+				if !budgetLeft(ctx) {
+					return false, probeDeferred
+				}
+				defer spendBudget(ctx, time.Now())
+				got, err := inspect(ctx, target, want.Bucket, false)
+				if err != nil || !got.Exists {
+					logf.FromContext(ctx).Info("the key of the backups does not open the bucket", "bucket", infra.Shorten(want.Bucket, 64),
+						"secret", name, "endpoint", infra.EndpointKey(b.EndpointURL), "error", errText(err))
+					return false, probeDone
+				}
+				return true, probeDone
+			})
 		switch {
-		case wait > 0:
-			return reachLater, wait, nil
-		case opened:
+		case state == answerFresh && opened:
 			return reachOK, 0, nil
+		case state == answerFresh:
+			return reachNo, 0, nil
 		}
-		return reachNo, 0, nil
+		return reachLater, wait, nil
 	}
 }
 
-// errText is the text of an error that may be nil.
+// errText is the text of an error that may be nil, cut short: a server that a team writes can answer with a megabyte.
 func errText(err error) string {
 	if err == nil {
 		return "the bucket does not exist"
 	}
-	return err.Error()
+	return infra.Shorten(err.Error(), logTextMax)
 }
+
+// logTextMax is the longest text that comes from a server that a team writes, in the log of the operator.
+const logTextMax = 512
 
 // resetBucketChecks forgets the answers, for the tests.
 func resetBucketChecks() {

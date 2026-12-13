@@ -23,6 +23,7 @@ import (
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -455,9 +456,18 @@ func (r *SuiteReconciler) SetupWithManager(mgr ctrl.Manager) error {
 				return requests
 			})).
 		Watches(&networkingv1.NetworkPolicy{}, handler.EnqueueRequestsFromMapFunc(egressPolicyChanged(r.suitesOfNamespace))).
+		WithOptions(controller.Options{MaxConcurrentReconciles: suiteWorkers}).
 		Named("suite").
 		Complete(r)
 }
+
+// suiteWorkers is how many Suites are reconciled at the same time, and platformWorkers how many platforms. The queue never gives the
+// same key to two workers. With one worker, a server that a team writes and that never answers holds every other team for as long as
+// its probes take; the probes of a pass are bounded as well (probePassBudget).
+const (
+	suiteWorkers    = 4
+	platformWorkers = 2
+)
 
 // writeStatus writes the status of a Suite when it differs from the one that was read, and keeps the transition time of the
 // conditions whose status did not change: a Suite that waits goes through Available and Progressing in one pass, and

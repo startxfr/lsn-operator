@@ -43,8 +43,9 @@ var _ = Describe("Suite infrastructure", func() {
 			Expect(apierrors.IsAlreadyExists(err)).To(BeTrue(), "%v", err)
 		}
 		sp := newSuitePlatform(name)
-		// The backup of the Suites of these specs goes to this service, which the platform allows.
-		sp.Spec.AllowedS3Endpoints = []string{"https://s3.example.com"}
+		// The backup of the Suites of these specs goes to AWS, and their external object storage to this service, which the platform
+		// lists: with a list, AWS is allowed only when it is listed.
+		sp.Spec.AllowedS3Endpoints = []string{"https://s3.example.com", "https://s3.amazonaws.com"}
 		// These tests are about the infrastructure: an external Keycloak in connection-only
 		// mode keeps the realm of the Suite out of them.
 		sp.Spec.Identity.Keycloak = lasuitev1alpha1.KeycloakSpec{Managed: false, External: &lasuitev1alpha1.ExternalKeycloak{

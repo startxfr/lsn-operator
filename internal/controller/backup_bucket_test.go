@@ -9,6 +9,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -61,7 +62,9 @@ func TestWhereTheBackupsGo(t *testing.T) {
 		suffix               string
 		legacy, keep         bool
 		pending, unreachable bool
-		unverified, ignored  bool          // the key does not open the bucket of a database that runs; the settings were not applied
+		warning              backupWarning // why a database that runs is left as it is
+		ignored, waiting     bool          // the settings were not applied; nothing is decided yet
+		restore              string        // the destination that a lost object store is made again at, from the record
 		retry                time.Duration // when to look again
 		asks                 int           // how many times the service is asked for the bucket
 		record               string        // the destination that is recorded
@@ -75,6 +78,7 @@ func TestWhereTheBackupsGo(t *testing.T) {
 		version string        // the version of the Secret of the key; "" while it is not there
 		answer  reach         // what the service says
 		wait    time.Duration // for reachLater, what is left of the floor
+		deny    bool          // the platform does not list the service
 		want    want
 	}{
 		{name: "a new bucket is opened with the key, and recorded", backup: settings("s3://acme-backups", ""), version: "7", answer: reachOK,
@@ -84,7 +88,7 @@ func TestWhereTheBackupsGo(t *testing.T) {
 		{name: "a path is refused for a new database", backup: settings("s3://shared/acme", ""), version: "7", answer: reachOK,
 			want: want{refusal: `destinationPath "s3://shared/acme" has a path`}},
 		{name: "a cluster that has no record and no object store is a new database: a path is refused (nobody holds a bucket by it)",
-			backup: settings("s3://victim/x", ""), version: "7", answer: reachOK, objects: []client.Object{cluster("acme-ns", "acme-postgresql", mine)},
+			backup: settings("s3://victim/x", ""), version: "7", answer: reachOK, objects: []client.Object{cluster(mine)},
 			want: want{refusal: "has a path"}},
 		{name: "a destination that is not S3 is refused", backup: settings("gs://x", ""), version: "7", answer: reachOK,
 			want: want{refusal: "does not start with s3://"}},
@@ -107,7 +111,7 @@ func TestWhereTheBackupsGo(t *testing.T) {
 			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared/lab/acme-ns/acme", Prefixed: true},
 			want:   want{suffix: prefixed, legacy: true, record: "s3://shared/lab/acme-ns/acme"}},
 		{name: "a cluster alone does not make a database legacy (M1)", backup: settings("s3://victim/x", ""), version: "7", answer: reachOK,
-			objects: []client.Object{cluster("acme-ns", "acme-postgresql", mine)}, want: want{refusal: "has a path"}},
+			objects: []client.Object{cluster(mine)}, want: want{refusal: "has a path"}},
 		{name: "an object store that the Suite does not control is not the record of the Suite", backup: settings("s3://shared/lab", ""),
 			version: "7", answer: reachOK,
 			objects: []client.Object{store("acme-ns", storeName, "s3://shared/lab/acme-ns/acme", nil)}, want: want{refusal: "has a path"}},
@@ -124,17 +128,18 @@ func TestWhereTheBackupsGo(t *testing.T) {
 		{name: "a legacy database moved to a bucket that its key does not open is refused, and nothing is applied",
 			backup: settings("s3://elsewhere", ""), version: "7", answer: reachNo,
 			objects: []client.Object{store("acme-ns", storeName, "s3://shared/lab/acme-ns/acme", mine)},
-			want:    want{asks: 1, refusal: "cannot be reached", unreachable: true}},
+			want:    want{asks: 1, refusal: "cannot be reached", unreachable: true, legacy: true}},
 
 		{name: "settings that do not parse leave the object store that runs as it is (S2)", backup: settings("shared", ""),
 			objects: []client.Object{store("acme-ns", storeName, "s3://shared/acme-ns/acme", mine)}, want: want{keep: true, legacy: true, ignored: true}},
-		{name: "settings that do not parse leave a recorded database as it is", backup: settings("shared", ""),
-			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7"}, want: want{keep: true, ignored: true}},
+		{name: "settings that do not parse leave a recorded database as it is, and its lost object store is made again from the record",
+			backup: settings("shared", ""), record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7"},
+			want: want{keep: true, ignored: true, restore: "s3://shared"}},
 		{name: "settings that do not parse are refused for a new database", backup: settings("shared", ""),
 			want: want{refusal: "does not start with s3://"}},
 
 		{name: "a bucket that was opened by this key is not asked again, though the service would refuse now",
-			backup: settings("s3://shared", ""), version: "7", answer: reachNo,
+			backup: settings("s3://shared", ""), version: "7", answer: reachNo, objects: []client.Object{cluster(mine)},
 			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7"},
 			want:   want{record: "s3://shared"}},
 		{name: "an edit of the Secret asks again", backup: settings("s3://shared", ""), version: "8", answer: reachOK,
@@ -148,30 +153,82 @@ func TestWhereTheBackupsGo(t *testing.T) {
 			want:   want{asks: 1, record: "s3://other"}},
 
 		// A database that runs is never stopped by a check that is only advisory (S2).
-		{name: "a running database whose Secret was rotated to a key that does not open the bucket keeps its object store (S2)",
-			backup: settings("s3://shared", ""), version: "8", answer: reachNo,
+		{name: "a running database whose Secret was rotated to a key that does not open the bucket keeps its object store (S2), made again from the record if it is lost (SF2)",
+			backup: settings("s3://shared", ""), version: "8", answer: reachNo, objects: []client.Object{cluster(mine)},
 			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7"},
-			want:   want{asks: 1, keep: true, unverified: true, retry: unverifiedRecheck, noVersion: true}},
+			want:   want{asks: 1, keep: true, warning: warnKey, retry: unverifiedRecheck, noVersion: true, restore: "s3://shared"}},
 		{name: "a running database whose key was asked a moment ago keeps its object store, and asks again after the floor (S1)",
 			backup: settings("s3://shared", ""), version: "8", answer: reachLater, wait: 20 * time.Second,
-			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7"},
-			want:   want{asks: 1, keep: true, unverified: true, retry: 21 * time.Second, noVersion: true}},
-		{name: "a new database whose key was asked a moment ago with another version is refused with the same words, and asks again (S1)",
+			objects: []client.Object{cluster(mine)},
+			record:  &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7"},
+			want:    want{asks: 1, keep: true, warning: warnKey, retry: 21 * time.Second, noVersion: true, restore: "s3://shared"}},
+		{name: "a new database whose key was asked a moment ago with another version waits, with its own text, and asks again (SF4)",
 			backup: settings("s3://shared", ""), version: "8", answer: reachLater, wait: 20 * time.Second,
-			want: want{asks: 1, refusal: "cannot be reached with the key", unreachable: true, retry: 21 * time.Second, noVersion: true}},
+			want: want{asks: 1, waiting: true, retry: 21 * time.Second, noVersion: true}},
 		{name: "a running database moved to a bucket that its key does not open is refused: only the same destination is kept",
-			backup: settings("s3://elsewhere", ""), version: "8", answer: reachNo,
+			backup: settings("s3://elsewhere", ""), version: "8", answer: reachNo, objects: []client.Object{cluster(mine)},
 			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7"},
 			want:   want{asks: 1, refusal: "cannot be reached", unreachable: true}},
 		{name: "a running database moved to another endpoint that its key does not open is refused",
 			backup: settings("s3://shared", "https://s3.example.com"), version: "8", answer: reachNo,
-			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7"},
-			want:   want{asks: 1, refusal: "cannot be reached", unreachable: true}},
+			objects: []client.Object{cluster(mine)},
+			record:  &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7"},
+			want:    want{asks: 1, refusal: "cannot be reached", unreachable: true}},
 		{name: "settings that cannot be read leave the database as it is, and say that the edit was not applied (S3)",
 			backup: settings("shared", ""), record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7"},
-			want: want{keep: true, ignored: true}},
+			want: want{keep: true, ignored: true, restore: "s3://shared"}},
 		{name: "an endpoint that is not a URL on a running database is not applied either (S3)", backup: settings("s3://shared", "not a url"),
-			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7"}, want: want{keep: true, ignored: true}},
+			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7"},
+			want:   want{keep: true, ignored: true, restore: "s3://shared"}},
+
+		// What is already applied is read as it was applied, whatever the name of its bucket (SF1, B).
+		{name: "a v0.10 prefix on a bucket with an underscore is kept, with no warning", backup: settings("s3://legacy_bucket/lab", ""),
+			objects: []client.Object{store("acme-ns", storeName, "s3://legacy_bucket/lab/acme-ns/acme", mine)},
+			want:    want{suffix: prefixed, legacy: true, record: "s3://legacy_bucket/lab/acme-ns/acme"}},
+		{name: "a record on a bucket of 200 characters is kept as it is when the key is the same",
+			backup: settings("s3://"+strings.Repeat("b", 200), ""), version: "7", answer: reachNo,
+			objects: []client.Object{cluster(mine)},
+			record:  &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://" + strings.Repeat("b", 200), SecretVersion: "7"},
+			want:    want{record: "s3://" + strings.Repeat("b", 200)}},
+		{name: "a record on a bucket that the rule of the name refuses is kept when its Secret is rotated, with the warning of the key",
+			backup: settings("s3://acme_backups", ""), version: "8", answer: reachNo,
+			objects: []client.Object{cluster(mine)},
+			record:  &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://acme_backups", SecretVersion: "7"},
+			want:    want{asks: 1, keep: true, warning: warnKey, retry: unverifiedRecheck, noVersion: true, restore: "s3://acme_backups"}},
+		{name: "a bucket that the rule refuses is refused to a new database, though its name is near that of a running one",
+			backup: settings("s3://acme_other", ""), version: "8", answer: reachOK,
+			objects: []client.Object{cluster(mine)},
+			record:  &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://acme_backups", SecretVersion: "7"},
+			want:    want{keep: true, ignored: true, restore: "s3://acme_backups"}},
+
+		// The record is no proof that a database runs, nor is its absence a proof that it does not (SF1 of lsn-security).
+		{name: "a record whose cluster is gone is a new database: it is asked", backup: settings("s3://shared", ""), version: "7", answer: reachOK,
+			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7"}, want: want{asks: 1, record: "s3://shared"}},
+		{name: "a record whose cluster is gone is a new database: a key that does not open the bucket is refused, not kept",
+			backup: settings("s3://shared", ""), version: "7", answer: reachNo,
+			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7"},
+			want:   want{asks: 1, refusal: "cannot be reached", unreachable: true}},
+		{name: "a status that was lost: the object store and the cluster say that it runs, and a key that does not open the bucket is kept",
+			backup: settings("s3://shared", ""), version: "8", answer: reachNo,
+			objects: []client.Object{cluster(mine), store("acme-ns", storeName, "s3://shared", mine)},
+			want:    want{asks: 1, keep: true, warning: warnKey, retry: unverifiedRecheck, noVersion: true}},
+
+		// The platform lists the S3 services of its Suites (decided by the user, 2026-12-13).
+		{name: "a running database whose service is no longer listed is kept, with its own reason, and not asked", backup: settings("s3://shared", ""),
+			version: "7", answer: reachNo, deny: true, objects: []client.Object{cluster(mine)},
+			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7"},
+			want:   want{keep: true, warning: warnEndpoint, retry: unverifiedRecheck, restore: "s3://shared"}},
+		{name: "a new database whose service is not listed is refused with the same words, and not asked", backup: settings("s3://shared", ""),
+			version: "7", answer: reachOK, deny: true, want: want{refusal: "cannot be reached with the key", unreachable: true}},
+		{name: "a record that moves from one region of AWS to another is asked, and refused when the key does not open it (SF3 of lsn-security)",
+			backup: settings("s3://shared", "https://s3.us-west-2.amazonaws.com"), version: "7", answer: reachNo,
+			objects: []client.Object{cluster(mine)},
+			record:  &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", EndpointURL: "https://s3.eu-west-3.amazonaws.com", SecretVersion: "7"},
+			want:    want{asks: 1, refusal: "cannot be reached", unreachable: true}},
+		{name: "the same region of AWS, written another way, is not asked again", backup: settings("s3://shared", "https://S3.EU-West-3.amazonaws.com/"),
+			version: "7", answer: reachNo, objects: []client.Object{cluster(mine)},
+			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", EndpointURL: "https://s3.eu-west-3.amazonaws.com", SecretVersion: "7"},
+			want:   want{record: "s3://shared"}},
 
 		// What a team writes is bounded before any request (M1 of the review).
 		{name: "a name of a megabyte is refused before any question", backup: settings("s3://"+strings.Repeat("a", 1<<20), ""), version: "7",
@@ -185,7 +242,8 @@ func TestWhereTheBackupsGo(t *testing.T) {
 			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(tc.objects...).Build()
 			asks := 0
 			got, err := placeBackup(context.Background(), c, placeInput{Owner: mine, StoreNamespace: "acme-ns", StoreName: storeName,
-				Record: tc.record, Backup: tc.backup, LegacySuffix: prefixed, SecretVersion: tc.version,
+				ClusterName: "acme-postgresql", Record: tc.record, Backup: tc.backup, LegacySuffix: prefixed, SecretVersion: tc.version,
+				Allowed: func(infra.BackupLocation) bool { return !tc.deny },
 				Reach: func(context.Context, infra.BackupLocation) (reach, time.Duration, error) {
 					asks++
 					return tc.answer, tc.wait, nil
@@ -200,9 +258,17 @@ func TestWhereTheBackupsGo(t *testing.T) {
 				t.Errorf("the refusal speaks of who uses a bucket: %q", got.refusal)
 			}
 			if got.legacy != tc.want.legacy || got.suffix != tc.want.suffix || got.keep != tc.want.keep || got.pending != tc.want.pending ||
-				got.unreachable != tc.want.unreachable || got.unverified != tc.want.unverified || (got.ignored != "") != tc.want.ignored ||
-				got.retry != tc.want.retry {
+				got.unreachable != tc.want.unreachable || got.warning != tc.want.warning || (got.ignored != "") != tc.want.ignored ||
+				(got.waiting != "") != tc.want.waiting || got.retry != tc.want.retry {
 				t.Errorf("got %+v, want %+v", got, tc.want)
+			}
+			if gotRestore := ""; got.restore != nil || tc.want.restore != "" {
+				if got.restore != nil {
+					gotRestore = got.restore.DestinationPath
+				}
+				if gotRestore != tc.want.restore {
+					t.Errorf("the object store is made again at %q, want %q", gotRestore, tc.want.restore)
+				}
 			}
 			if tc.want.noVersion && got.record.SecretVersion != "" {
 				t.Errorf("recorded the version %q of a key that did not open the bucket", got.record.SecretVersion)
@@ -221,11 +287,11 @@ func TestWhereTheBackupsGo(t *testing.T) {
 }
 
 // cluster is the CloudNativePG cluster of a database, controlled by owner when it is given.
-func cluster(namespace, name string, owner *lasuitev1alpha1.Suite) *unstructured.Unstructured {
+func cluster(owner *lasuitev1alpha1.Suite) *unstructured.Unstructured {
 	u := &unstructured.Unstructured{}
 	u.SetGroupVersionKind(infra.CNPGCluster)
-	u.SetNamespace(namespace)
-	u.SetName(name)
+	u.SetNamespace("acme-ns")
+	u.SetName("acme-postgresql")
 	if owner != nil {
 		yes := true
 		u.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "Suite",
@@ -373,9 +439,8 @@ func TestAnUnreachableBucketHasItsOwnReason(t *testing.T) {
 	}
 }
 
-// TestEveryFailureIsTheSameAnswer checks bucketReach: the key and the region of the Secret go to the service, a timeout, a refused key,
-// a missing bucket and a service that the platform does not list are the same answer, and two namespaces that name their Secret the
-// same get separate answers.
+// TestEveryFailureIsTheSameAnswer checks bucketReach: the key and the region of the Secret go to the service, a timeout, a refused key
+// and a missing bucket are the same answer, and two namespaces that name their Secret the same get separate answers.
 func TestEveryFailureIsTheSameAnswer(t *testing.T) {
 	secret := func(namespace string) *corev1.Secret {
 		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "s3"}, Data: map[string][]byte{
@@ -394,7 +459,7 @@ func TestEveryFailureIsTheSameAnswer(t *testing.T) {
 			calls = append(calls, target)
 			return answer()
 		}
-		got, _, err := bucketReach(inspect, secret("ns"), backup, nil)(context.Background(), want)
+		got, _, err := bucketReach(inspect, secret("ns"), backup)(context.Background(), want)
 		if err != nil || got != reachNo {
 			t.Errorf("%s: %v %v", name, got, err)
 		}
@@ -410,43 +475,70 @@ func TestEveryFailureIsTheSameAnswer(t *testing.T) {
 		inspect := func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
 			return infra.S3Bucket{Exists: opened[ns]}, nil
 		}
-		got, _, _ := bucketReach(inspect, secret(ns), backup, nil)(context.Background(), want)
+		got, _, _ := bucketReach(inspect, secret(ns), backup)(context.Background(), want)
 		if (got == reachOK) != opened[ns] {
 			t.Errorf("%s: %v, the verdict of the other namespace was used", ns, got)
 		}
 	}
+
+	// Two regions of AWS are two places for a request: the answer for one is not served for the other (SF3 of lsn-security).
+	resetBucketChecks()
+	asked := 0
+	count := func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
+		asked++
+		return infra.S3Bucket{Exists: true}, nil
+	}
+	for _, endpoint := range []string{"https://s3.eu-west-3.amazonaws.com", "https://s3.us-west-2.amazonaws.com", "https://S3.US-WEST-2.amazonaws.com/"} {
+		b := backup
+		b.EndpointURL = endpoint
+		_, _, _ = bucketReach(count, secret("ns"), b)(context.Background(), want)
+	}
+	if asked != 2 {
+		t.Errorf("%d questions for two regions, one of them written two ways", asked)
+	}
 }
 
-// TestTheEndpointsOfThePlatformAreTheOnesCalled checks that a service that the platform does not list gets no request at all, and that
-// the answer is the one of any other failure; AWS is always allowed (the operator is not a way to call where a team points).
-func TestTheEndpointsOfThePlatformAreTheOnesCalled(t *testing.T) {
-	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "s3"},
+// TestWhatTheListLetsThrough checks that a service that the platform does not list gets no request at all, and that the answer is the
+// one of any other failure; with a list, AWS is allowed only when it is listed (decision of the user, 2026-12-13).
+func TestWhatTheListLetsThrough(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := lasuitev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	mine := &lasuitev1alpha1.Suite{ObjectMeta: metav1.ObjectMeta{Name: "acme", Namespace: "acme-ns", UID: "acme-uid"}}
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "acme-ns", Name: "s3", ResourceVersion: "7"},
 		Data: map[string][]byte{infra.KeyAccessKeyID: []byte("AKIA"), infra.KeySecretAccessKey: []byte("sk")}}
-	allowed := []string{"https://s3.example.com/", "http://minio.storage.svc:9000"}
+	list := []string{"https://s3.example.com/", "http://minio.storage.svc:9000"}
+	withAWS := append([]string{"https://s3.amazonaws.com"}, list...)
 	for name, tc := range map[string]struct {
 		endpoint string
-		want     reach
-		calls    int
+		list     []string
+		allowed  bool
 	}{
-		"AWS, with no endpoint":     {"", reachOK, 1},
-		"AWS, regional":             {"https://s3.eu-west-3.amazonaws.com", reachOK, 1},
-		"a service of the list":     {"https://S3.example.com", reachOK, 1},
-		"a plain-HTTP one, listed":  {"http://minio.storage.svc:9000", reachOK, 1},
-		"the same host, plain HTTP": {"http://s3.example.com", reachNo, 0},
-		"another service":           {"https://s3.other.example.com", reachNo, 0},
-		"the metadata service":      {"http://169.254.169.254", reachNo, 0},
-		"the loopback":              {"http://127.0.0.1:8080", reachNo, 0},
-		"a service of the cluster":  {"http://kubernetes.default.svc:443", reachNo, 0},
-		"a load balancer of AWS":    {"https://evil.eu-west-3.elb.amazonaws.com", reachNo, 0},
-		"GovCloud":                  {"https://s3.us-gov-west-1.amazonaws.com", reachNo, 0},
+		"AWS, no list":                 {"", nil, true},
+		"AWS regional, no list":        {"https://s3.eu-west-3.amazonaws.com", nil, true},
+		"another service, no list":     {"https://s3.example.com", nil, false},
+		"AWS, a list that lacks it":    {"", list, false},
+		"AWS regional, a list without": {"https://s3.eu-west-3.amazonaws.com", list, false},
+		"AWS, listed":                  {"", withAWS, true},
+		"AWS regional, global listed":  {"https://s3.eu-west-3.amazonaws.com", withAWS, true},
+		"a service of the list":        {"https://S3.example.com", list, true},
+		"a plain-HTTP one, listed":     {"http://minio.storage.svc:9000", list, true},
+		"the same host, plain HTTP":    {"http://s3.example.com", list, false},
+		"another service":              {"https://s3.other.example.com", withAWS, false},
+		"the metadata service":         {"http://169.254.169.254", withAWS, false},
+		"the loopback":                 {"http://127.0.0.1:8080", withAWS, false},
+		"a service of the cluster":     {"http://kubernetes.default.svc:443", withAWS, false},
+		"a load balancer of AWS":       {"https://evil.eu-west-3.elb.amazonaws.com", withAWS, false},
+		"GovCloud":                     {"https://s3.us-gov-west-1.amazonaws.com", withAWS, false},
 		// A listed host is not a prefix of another: not a longer host, another port, a path, an out-of-range port (S5).
-		"a longer host":                    {"https://s3.example.com.evil.com", reachNo, 0},
-		"a host that ends with the listed": {"https://evil.s3.example.com", reachNo, 0},
-		"another port":                     {"https://s3.example.com:8443", reachNo, 0},
-		"a path":                           {"https://s3.example.com/x", reachNo, 0},
-		"a port that is not one":           {"http://minio.storage.svc:90001", reachNo, 0},
-		"a shorter port":                   {"http://minio.storage.svc:900", reachNo, 0},
-		"credentials in the URL":           {"https://s3.example.com@evil.com", reachNo, 0},
+		"a longer host":                    {"https://s3.example.com.example.net", withAWS, false},
+		"a host that ends with the listed": {"https://evil.s3.example.com", withAWS, false},
+		"another port":                     {"https://s3.example.com:8443", withAWS, false},
+		"a path":                           {"https://s3.example.com/x", withAWS, false},
+		"a port that is not one":           {"http://minio.storage.svc:90001", withAWS, false},
+		"a shorter port":                   {"http://minio.storage.svc:900", withAWS, false},
+		"credentials in the URL":           {"https://s3.example.com@example.net", withAWS, false},
 	} {
 		resetBucketChecks()
 		calls := 0
@@ -456,65 +548,88 @@ func TestTheEndpointsOfThePlatformAreTheOnesCalled(t *testing.T) {
 		}
 		backup := lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://bkt", EndpointURL: tc.endpoint,
 			CredentialsSecretRef: corev1.LocalObjectReference{Name: "s3"}}
-		want, err := infra.BackupSettingsLocation(backup)
+		got, err := placeBackup(context.Background(), fake.NewClientBuilder().WithScheme(scheme).Build(), placeInput{Owner: mine,
+			StoreNamespace: "acme-ns", StoreName: "acme-postgresql-backup", ClusterName: "acme-postgresql", Backup: backup, SecretVersion: "7",
+			Allowed: func(l infra.BackupLocation) bool { return infra.BackupEndpointAllowed(l, tc.list) },
+			Reach:   bucketReach(inspect, secret, backup)})
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		reached := bucketReach(inspect, secret, backup, func(l infra.BackupLocation) bool { return infra.BackupEndpointAllowed(l, allowed) })
-		got, _, err := reached(context.Background(), want)
-		if err != nil || got != tc.want || calls != tc.calls {
-			t.Errorf("%s: %v %v, %d calls; want %v and %d calls", name, got, err, calls, tc.want, tc.calls)
+		if (got.refusal == "") != tc.allowed || (calls == 1) != tc.allowed || calls > 1 {
+			t.Errorf("%s: refusal %q, %d calls; want allowed %v", name, got.refusal, calls, tc.allowed)
 		}
 	}
 }
 
-// TestTheMemoryOfTheAnswers checks the cache of the answers: a floor of a minute for a key, one call at a time for a key, a limit on
-// the number of answers and on their age, a key of a fixed size, and an answer that is never taken for the one of another version of
-// the Secret.
-func TestTheMemoryOfTheAnswers(t *testing.T) {
+// answersWith is a cache of booleans whose clock the test sets.
+func answersWith(now *time.Time) *answers[bool] {
+	c := newAnswers(false)
+	c.now = func() time.Time { return *now }
+	return c
+}
+
+// TestTheFloorOfTheAnswers checks the floor of a minute for a key, and that an answer is never taken for the one of another version of
+// the Secret (S1), with a wait that is never zero at the boundary (N1).
+func TestTheFloorOfTheAnswers(t *testing.T) {
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
-	newCache := func() *answers[bool] {
-		c := newAnswers[bool]()
-		c.now = func() time.Time { return now }
-		return c
+	ctx := context.Background()
+	calls := 0
+	probe := func(ok bool) func(context.Context) (bool, probeStatus) {
+		return func(context.Context) (bool, probeStatus) { calls++; return ok, probeDone }
 	}
-	c := newCache()
 
 	// The floor: the same key is not asked twice within a minute, whatever the answer, and is asked again after.
-	calls := 0
-	probe := func(ok bool) func() bool { return func() bool { calls++; return ok } }
-	first, _ := c.check("a", "1", probe(false))
-	second, _ := c.check("a", "1", probe(true))
-	if first || second || calls != 1 {
+	c := answersWith(&now)
+	first, state, _ := c.check(ctx, "ns", "a", "1", probe(false))
+	second, _, _ := c.check(ctx, "ns", "a", "1", probe(true))
+	if first || second || state != answerFresh || calls != 1 {
 		t.Errorf("within the minute: %d calls", calls)
 	}
 	now = now.Add(2 * time.Minute)
-	if again, _ := c.check("a", "1", probe(true)); !again || calls != 2 {
+	if again, _, _ := c.check(ctx, "ns", "a", "1", probe(true)); !again || calls != 2 {
 		t.Errorf("after the minute: %d calls", calls)
 	}
 
 	// The answer of a version is not the answer of another (S1): within the floor the question is not asked, and the answer is
-	// "not yet" with what is left of the floor, never the answer of the other version.
-	c = newCache()
-	calls = 0
-	if ok, wait := c.check("k", "7", probe(true)); !ok || wait != 0 {
-		t.Fatalf("the good key: %v %v", ok, wait)
+	// "stale" with what is left of the floor, never the answer of the other version taken for this one.
+	c, calls = answersWith(&now), 0
+	if ok, state, wait := c.check(ctx, "ns", "k", "7", probe(true)); !ok || state != answerFresh || wait != 0 {
+		t.Fatalf("the good key: %v %v %v", ok, state, wait)
 	}
 	now = now.Add(20 * time.Second)
-	ok, wait := c.check("k", "8", probe(false))
-	if ok || wait != 40*time.Second || calls != 1 {
-		t.Errorf("another version within the floor: ok=%v wait=%v calls=%d, want not yet, 40s and no call", ok, wait, calls)
+	value, state, wait := c.check(ctx, "ns", "k", "8", probe(false))
+	if state != answerStale || wait != 40*time.Second || calls != 1 || !value {
+		t.Errorf("another version within the floor: state=%v wait=%v calls=%d value=%v, want stale, 40s, no call and the old answer", state, wait, calls, value)
 	}
-	if ok, wait := c.check("k", "7", probe(false)); !ok || wait != 0 || calls != 1 {
-		t.Errorf("the same version within the floor: ok=%v wait=%v calls=%d", ok, wait, calls)
+	if ok, state, _ := c.check(ctx, "ns", "k", "7", probe(false)); !ok || state != answerFresh || calls != 1 {
+		t.Errorf("the same version within the floor: ok=%v state=%v calls=%d", ok, state, calls)
 	}
 	now = now.Add(41 * time.Second)
-	if ok, wait := c.check("k", "8", probe(false)); ok || wait != 0 || calls != 2 {
-		t.Errorf("another version after the floor: ok=%v wait=%v calls=%d, want asked and refused", ok, wait, calls)
+	if ok, state, wait := c.check(ctx, "ns", "k", "8", probe(false)); ok || state != answerFresh || wait != 0 || calls != 2 {
+		t.Errorf("another version after the floor: ok=%v state=%v wait=%v calls=%d, want asked and refused", ok, state, wait, calls)
+	}
+
+	// At the boundary of the floor the wait is never zero: a wait of zero would read as a real answer (N1 of the review).
+	c = answersWith(&now)
+	c.check(ctx, "ns", "k", "7", probe(true))
+	now = now.Add(bucketCheckFloor - time.Nanosecond)
+	if _, state, wait := c.check(ctx, "ns", "k", "8", probe(true)); state != answerStale || wait < time.Nanosecond {
+		t.Errorf("at the boundary: state=%v wait=%v", state, wait)
+	}
+}
+
+// TestOneCallAtATimeForAKey checks that the callers that arrive while a call is under way wait for its answer, unless it was made with another
+// version of the Secret, or their context is done.
+func TestOneCallAtATimeForAKey(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	ctx := context.Background()
+	calls := 0
+	probe := func(ok bool) func(context.Context) (bool, probeStatus) {
+		return func(context.Context) (bool, probeStatus) { calls++; return ok, probeDone }
 	}
 
 	// One call at a time for a key: the callers that arrive while it is under way wait for its answer.
-	c = newCache()
+	c := answersWith(&now)
 	var inside, most atomic.Int32
 	release := make(chan struct{})
 	var group sync.WaitGroup
@@ -523,13 +638,13 @@ func TestTheMemoryOfTheAnswers(t *testing.T) {
 		group.Add(1)
 		go func() {
 			defer group.Done()
-			results[i], _ = c.check("k", "1", func() bool {
+			results[i], _, _ = c.check(ctx, "ns", "k", "1", func(context.Context) (bool, probeStatus) {
 				if n := inside.Add(1); n > most.Load() {
 					most.Store(n)
 				}
 				<-release
 				inside.Add(-1)
-				return true
+				return true, probeDone
 			})
 		}()
 	}
@@ -546,40 +661,130 @@ func TestTheMemoryOfTheAnswers(t *testing.T) {
 	}
 
 	// A caller that waits for a call made with another version of the Secret does not get its answer (S1).
-	c = newCache()
+	c = answersWith(&now)
 	release = make(chan struct{})
 	started := make(chan struct{})
 	go func() {
-		c.check("k", "7", func() bool { close(started); <-release; return true })
+		c.check(ctx, "ns", "k", "7", func(context.Context) (bool, probeStatus) { close(started); <-release; return true, probeDone })
 	}()
 	<-started
 	var late bool
-	var lateWait time.Duration
+	var lateState answerState
 	group.Add(1)
 	go func() {
 		defer group.Done()
-		late, lateWait = c.check("k", "8", func() bool { return true })
+		late, lateState, _ = c.check(ctx, "ns", "k", "8", func(context.Context) (bool, probeStatus) { return true, probeDone })
 	}()
 	time.Sleep(50 * time.Millisecond)
 	close(release)
 	group.Wait()
-	if late || lateWait == 0 {
-		t.Errorf("a caller of another version got the answer of the call under way: %v %v", late, lateWait)
+	if late || lateState != answerNone {
+		t.Errorf("a caller of another version got the answer of the call under way: %v %v", late, lateState)
+	}
+
+	// A caller that waits gives up when its context is done, at once, and the call that is under way is not disturbed.
+	c = answersWith(&now)
+	release = make(chan struct{})
+	started = make(chan struct{})
+	go func() {
+		c.check(ctx, "ns", "k", "1", func(context.Context) (bool, probeStatus) { close(started); <-release; return true, probeDone })
+	}()
+	<-started
+	waiter, cancel := context.WithCancel(ctx)
+	done := make(chan answerState, 1)
+	go func() { _, st, _ := c.check(waiter, "ns", "k", "1", probe(true)); done <- st }()
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+	select {
+	case st := <-done:
+		if st != answerNone {
+			t.Errorf("a cancelled waiter got %v", st)
+		}
+	case <-time.After(time.Second):
+		t.Error("a cancelled waiter is still waiting")
+	}
+	close(release)
+}
+
+// TestAProbeThatFailsLeavesNothingHeld checks that a probe that panics gives the failure, is not kept and does not leave its key held, and that a
+// probe that has no time left gives no answer and keeps nothing.
+func TestAProbeThatFailsLeavesNothingHeld(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	ctx := context.Background()
+	calls := 0
+	probe := func(ok bool) func(context.Context) (bool, probeStatus) {
+		return func(context.Context) (bool, probeStatus) { calls++; return ok, probeDone }
+	}
+
+	// A probe that panics gives the failure to its callers, is not kept, and does not leave the key held: the next call is made, and
+	// the cache goes on for every other key (the worker of the reconcile is one, and a wedge is for every team).
+	c := answersWith(&now)
+	if ok, state, _ := c.check(ctx, "ns", "k", "1", func(context.Context) (bool, probeStatus) { panic("a bug in what the server sent") }); ok || state != answerFresh {
+		t.Errorf("the panic: ok=%v state=%v, want the failure", ok, state)
+	}
+	finished := make(chan bool, 1)
+	go func() { ok, _, _ := c.check(ctx, "ns", "k", "1", probe(true)); finished <- ok }()
+	select {
+	case ok := <-finished:
+		if !ok || calls != 1 {
+			t.Errorf("after the panic: ok=%v calls=%d, want the key asked again", ok, calls)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("a second caller of the key that panicked is blocked forever")
+	}
+
+	// A probe that has no time left gives no answer and keeps nothing.
+	c, calls = answersWith(&now), 0
+	if _, state, wait := c.check(ctx, "ns", "k", "1", func(context.Context) (bool, probeStatus) { return false, probeDeferred }); state != answerNone || wait <= 0 {
+		t.Errorf("no time left: state=%v wait=%v", state, wait)
+	}
+	if ok, state, _ := c.check(ctx, "ns", "k", "1", probe(true)); !ok || state != answerFresh || calls != 1 {
+		t.Errorf("after the deferral: ok=%v state=%v calls=%d, want it asked", ok, state, calls)
+	}
+}
+
+// TestTheMemoryOfTheAnswersIsBounded checks the limits on the number of answers, on their age, and on those of a namespace.
+func TestTheMemoryOfTheAnswersIsBounded(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	ctx := context.Background()
+	calls := 0
+	probe := func(ok bool) func(context.Context) (bool, probeStatus) {
+		return func(context.Context) (bool, probeStatus) { calls++; return ok, probeDone }
 	}
 
 	// The number of answers and their age are bounded: a team that cycles bucket names cannot grow the memory.
-	c = newCache()
+	c := answersWith(&now)
 	for i := range bucketCheckMax + 50 {
 		now = now.Add(time.Millisecond)
-		c.check(strings.Repeat("k", i+1), "1", func() bool { return true })
+		c.check(ctx, fmt.Sprintf("ns-%d", i/bucketCheckPerNamespace), strings.Repeat("k", i+1), "1", probe(true))
 	}
 	if len(c.byKey) != bucketCheckMax || c.order.Len() != bucketCheckMax {
 		t.Errorf("%d answers kept, want %d", len(c.byKey), bucketCheckMax)
 	}
 	now = now.Add(bucketCheckKeep + time.Second)
-	c.check("fresh", "1", func() bool { return true })
-	if len(c.byKey) != 1 {
-		t.Errorf("%d answers after the keeping time is over, want only the new one", len(c.byKey))
+	c.check(ctx, "ns", "fresh", "1", probe(true))
+	if len(c.byKey) != 1 || len(c.byNS) != 1 {
+		t.Errorf("%d answers and %d namespaces after the keeping time is over, want only the new one", len(c.byKey), len(c.byNS))
+	}
+
+	// A namespace is held to its own share: it evicts its own oldest answer, never the answer of another namespace (the cap).
+	c = answersWith(&now)
+	c.check(ctx, "other", "kept", "1", probe(true))
+	for i := range 3 * bucketCheckPerNamespace {
+		now = now.Add(time.Millisecond)
+		c.check(ctx, "greedy", fmt.Sprintf("g-%d", i), "1", probe(true))
+	}
+	if n := c.byNS["greedy"].Len(); n != bucketCheckPerNamespace {
+		t.Errorf("a namespace holds %d answers, want %d", n, bucketCheckPerNamespace)
+	}
+	if _, found := c.byKey["kept"]; !found {
+		t.Error("a namespace that fills its share evicted the answer of another")
+	}
+	if _, found := c.byKey["g-0"]; found {
+		t.Error("the oldest answer of the greedy namespace is still there")
+	}
+	if _, found := c.byKey[fmt.Sprintf("g-%d", 3*bucketCheckPerNamespace-1)]; !found {
+		t.Error("the newest answer of the greedy namespace is gone")
 	}
 }
 
@@ -598,6 +803,7 @@ func TestTheKeyOfAnAnswerHasAFixedSize(t *testing.T) {
 		"endpoint":     bucketKey("ns", "s3", "https://s3.example.org", "bkt"),
 		"bucket":       bucketKey("ns", "s3", "https://s3.example.com", "bkt2"),
 		"moved border": bucketKey("n", "ss3", "https://s3.example.com", "bkt"),
+		"joined":       bucketKey("ns", "s3", "https://s3.example.com", "b", "kt"),
 	} {
 		if other, found := seen[k]; found {
 			t.Errorf("%s and %s are the same key", name, other)
@@ -608,8 +814,9 @@ func TestTheKeyOfAnAnswerHasAFixedSize(t *testing.T) {
 
 // TestARunningKeycloakDatabaseIsNotStoppedByItsKey checks S2 and S3 of the review for the platform: a Secret that was rotated, or
 // written to, so that its key does not open the bucket (or that was asked a moment ago with another version) does not stop the
-// reconcile of the database. The object store is left as it is, the record keeps the version that was opened, the warning is set, the
-// key is asked again, and IdentityReady is not made False by it; the warning goes when the key opens the bucket.
+// reconcile of the database. The object store is left as it is, and made again from the record if it was lost, the record keeps the
+// version that was opened, the warning is set, the key is asked again, and IdentityReady is not made False by it; the warning goes
+// when the key opens the bucket.
 func TestARunningKeycloakDatabaseIsNotStoppedByItsKey(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := lasuitev1alpha1.AddToScheme(scheme); err != nil {
@@ -627,7 +834,11 @@ func TestARunningKeycloakDatabaseIsNotStoppedByItsKey(t *testing.T) {
 			DestinationPath: "s3://shared", SecretVersion: "4"}}}
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "lasuite-dev", Name: "kc-s3", ResourceVersion: "5"},
 		Data: map[string][]byte{infra.KeyAccessKeyID: []byte("AKIA"), infra.KeySecretAccessKey: []byte("rotated")}}
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret).Build()
+	running := &unstructured.Unstructured{}
+	running.SetGroupVersionKind(infra.CNPGCluster)
+	running.SetNamespace("lasuite-dev")
+	running.SetName(identity.DatabaseClusterName("dev"))
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret, running).Build()
 	opens := false
 	r := &SuitePlatformReconciler{Client: c, Scheme: scheme, Providers: platform.StaticProviders{infra.ProviderBarmanCloud: true,
 		infra.ProviderCNPG: true}, S3Inspect: func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
@@ -636,6 +847,16 @@ func TestARunningKeycloakDatabaseIsNotStoppedByItsKey(t *testing.T) {
 	resetBucketChecks()
 	warning := func() *metav1.Condition {
 		return meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionBackupKeyUnverified)
+	}
+	storeKey := client.ObjectKey{Namespace: "lasuite-dev", Name: infra.BackupStoreName(identity.DatabaseClusterName("dev"))}
+	destination := func() (string, bool) {
+		store := &unstructured.Unstructured{}
+		store.SetGroupVersionKind(infra.BarmanObjectStore)
+		if err := c.Get(context.Background(), storeKey, store); err != nil {
+			return "", false
+		}
+		d, _, _ := unstructured.NestedString(store.Object, "spec", "configuration", "destinationPath")
+		return d, true
 	}
 
 	msg, retry, recheck, err := r.reconcileDatabaseBackup(context.Background(), sp)
@@ -654,12 +875,29 @@ func TestARunningKeycloakDatabaseIsNotStoppedByItsKey(t *testing.T) {
 	if sp.Status.KeycloakBackup.SecretVersion != "4" {
 		t.Errorf("the record keeps the version %q that was opened, not the one that was not", sp.Status.KeycloakBackup.SecretVersion)
 	}
-	store := &unstructured.Unstructured{}
-	store.SetGroupVersionKind(infra.BarmanObjectStore)
-	if err := c.Get(context.Background(), client.ObjectKey{Namespace: "lasuite-dev", Name: infra.BackupStoreName(
-		identity.DatabaseClusterName("dev"))}, store); err == nil {
-		t.Error("an object store was applied while the key was not verified")
+	// The object store is lost: it is made again from the record, so that the cluster does not archive to an object store that is not
+	// there (SF2).
+	if d, found := destination(); !found || d != "s3://shared" {
+		t.Errorf("the object store: %q, found %v: it is made again from the record", d, found)
 	}
+
+	// The settings are edited to something that is not a bucket while the store is lost: the store is made again from the record, never
+	// from the settings of the team.
+	if err := c.Delete(context.Background(), &unstructured.Unstructured{Object: map[string]any{"apiVersion": infra.BarmanObjectStore.GroupVersion().String(),
+		"kind": infra.BarmanObjectStore.Kind, "metadata": map[string]any{"namespace": storeKey.Namespace, "name": storeKey.Name}}}); err != nil {
+		t.Fatal(err)
+	}
+	sp.Spec.Identity.Keycloak.Database.Backup.DestinationPath = "s3://not_a_bucket/x"
+	if _, _, _, err := r.reconcileDatabaseBackup(context.Background(), sp); err != nil {
+		t.Fatal(err)
+	}
+	if d, found := destination(); !found || d != "s3://shared" {
+		t.Errorf("the object store: %q, found %v: it is made again from the record, not from what was written", d, found)
+	}
+	if meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionBackupSettingsKept) == nil || warning() == nil {
+		t.Errorf("a pass that leaves the settings alone says nothing about the key: both warnings stay, %+v", sp.Status.Conditions)
+	}
+	sp.Spec.Identity.Keycloak.Database.Backup.DestinationPath = "s3://shared"
 
 	// The key opens the bucket at last: the record takes the version, the object store is applied, and the warning goes.
 	opens = true
@@ -667,7 +905,8 @@ func TestARunningKeycloakDatabaseIsNotStoppedByItsKey(t *testing.T) {
 	if msg, retry, recheck, err = r.reconcileDatabaseBackup(context.Background(), sp); err != nil || msg != "" || retry != 0 || recheck != 0 {
 		t.Fatalf("the key opens the bucket: msg %q, retry %v, recheck %v, err %v", msg, retry, recheck, err)
 	}
-	if warning() != nil || sp.Status.KeycloakBackup.SecretVersion != "5" {
+	if warning() != nil || sp.Status.KeycloakBackup.SecretVersion != "5" ||
+		meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionBackupSettingsKept) != nil {
 		t.Errorf("warning %+v, record %+v", warning(), sp.Status.KeycloakBackup)
 	}
 }
@@ -676,16 +915,31 @@ func TestARunningKeycloakDatabaseIsNotStoppedByItsKey(t *testing.T) {
 // object store as it is and sets a warning that says the edit was not applied, and the warning goes when the settings can be read.
 func TestSettingsThatAreNotAppliedAreSaid(t *testing.T) {
 	var conditions []metav1.Condition
-	setBackupConditions(&conditions, 3, backupPlace{keep: true, ignored: "backup: the endpoint \"x\" is not a URL"})
+	setBackupConditions(&conditions, 3, backupPlace{keep: true, ignored: "backup: the endpoint of the backups is not a URL"})
 	w := meta.FindStatusCondition(conditions, lasuitev1alpha1.ConditionBackupSettingsKept)
 	if w == nil || w.Status != metav1.ConditionTrue || w.Reason != lasuitev1alpha1.ReasonBackupSettingsKept || w.ObservedGeneration != 3 ||
 		!strings.Contains(w.Message, "not applied") || !strings.Contains(w.Message, "is not a URL") {
 		t.Errorf("the warning: %+v", w)
 	}
-	setBackupConditions(&conditions, 3, backupPlace{unverified: true})
+	setBackupConditions(&conditions, 3, backupPlace{keep: true, warning: warnKey})
 	if meta.FindStatusCondition(conditions, lasuitev1alpha1.ConditionBackupSettingsKept) != nil ||
 		meta.FindStatusCondition(conditions, lasuitev1alpha1.ConditionBackupKeyUnverified) == nil {
 		t.Errorf("the warnings: %+v", conditions)
+	}
+	// The endpoint that the platform no longer lists has its own reason on the same condition.
+	setBackupConditions(&conditions, 3, backupPlace{keep: true, warning: warnEndpoint})
+	if c := meta.FindStatusCondition(conditions, lasuitev1alpha1.ConditionBackupKeyUnverified); c == nil ||
+		c.Reason != lasuitev1alpha1.ReasonBackupEndpointNotAllowed || !strings.Contains(c.Message, "no longer lists") {
+		t.Errorf("the warning for an endpoint that is not listed: %+v", c)
+	}
+	// A pass that decides nothing about the key (the settings cannot be read, the key is not there yet, no time was left) does not
+	// clear what the last pass said about it.
+	setBackupConditions(&conditions, 3, backupPlace{keep: true, warning: warnKey})
+	for name, p := range map[string]backupPlace{"settings": {keep: true, ignored: "x"}, "pending": {pending: true}, "waiting": {waiting: "x"}} {
+		setBackupConditions(&conditions, 3, p)
+		if meta.FindStatusCondition(conditions, lasuitev1alpha1.ConditionBackupKeyUnverified) == nil {
+			t.Errorf("%s: the warning about the key was cleared by a pass that did not ask", name)
+		}
 	}
 	setBackupConditions(&conditions, 3, backupPlace{legacy: true})
 	if meta.FindStatusCondition(conditions, lasuitev1alpha1.ConditionBackupKeyUnverified) != nil ||
@@ -695,5 +949,25 @@ func TestSettingsThatAreNotAppliedAreSaid(t *testing.T) {
 	removeBackupConditions(&conditions)
 	if len(conditions) != 0 {
 		t.Errorf("the warnings stayed: %+v", conditions)
+	}
+}
+
+// An endpoint that is too long, or that holds a user name, is refused without being echoed; 2048 characters still pass.
+func TestAnExternalEndpointIsBoundedAndHoldsNoCredentials(t *testing.T) {
+	host := "https://s3.example.test/"
+	atLimit := host + strings.Repeat("a", 2048-len(host))
+	if why := externalEndpointRefusal(atLimit); why != "" {
+		t.Fatalf("an endpoint of 2048 characters must be read, got %q", why)
+	}
+	tooLong := atLimit + "a"
+	if why := externalEndpointRefusal(tooLong); !strings.Contains(why, "too long") || strings.Contains(why, "example") {
+		t.Fatalf("an endpoint of 2049 characters must be refused without being echoed, got %q", why)
+	}
+	why := externalEndpointRefusal("https://user:secret@s3.example.test")
+	if !strings.Contains(why, "user name") || strings.Contains(why, "secret") || strings.Contains(why, "example") {
+		t.Fatalf("an endpoint with a user name must be refused without being echoed, got %q", why)
+	}
+	if why := externalEndpointRefusal("https://s3.example.test"); why != "" {
+		t.Fatalf("a plain endpoint must be read, got %q", why)
 	}
 }

@@ -117,11 +117,11 @@ func TestEndpointListed(t *testing.T) {
 	list := []string{"https://s3.example.com", "http://minio.storage.svc:9000/"}
 	for endpoint, want := range map[string]bool{
 		"https://s3.example.com": true, "https://S3.Example.com/": true, "https://s3.example.com:443": true,
-		"http://minio.storage.svc:9000":   true,
-		"https://s3.example.com.evil.com": false, "https://evil.s3.example.com": false, "https://s3.example.com:8443": false,
+		"http://minio.storage.svc:9000":           true,
+		"https://s3.example.com.evil.example.net": false, "https://evil.s3.example.com": false, "https://s3.example.com:8443": false,
 		"https://s3.example.com/x": false, "http://s3.example.com": false, "https://minio.storage.svc:9000": false,
 		"http://minio.storage.svc:90001": false, "http://minio.storage.svc": false, "http://minio.storage.svc:900": false,
-		"https://s3.example.co": false, "https://s3.example.com@evil.com": false, "": false, "not a url": false,
+		"https://s3.example.co": false, "https://s3.example.com@evil.example.net": false, "": false, "not a url": false,
 	} {
 		if got := EndpointListed(endpoint, list); got != want {
 			t.Errorf("EndpointListed(%q) = %v, want %v", endpoint, got, want)
@@ -132,29 +132,95 @@ func TestEndpointListed(t *testing.T) {
 	}
 }
 
-func TestIsAWSEndpoint(t *testing.T) {
-	for endpoint, want := range map[string]bool{
-		"https://s3.amazonaws.com": true, "https://s3.eu-west-3.amazonaws.com/": true, "": false, "  ": false,
-		"http://s3.eu-west-3.amazonaws.com": false, "https://s3.eu-west-3.amazonaws.com.evil.example": false,
-		"https://s3.example.com": false, "minio:9000": false, "https://s3.us-gov-west-1.amazonaws.com": false,
-	} {
-		if got := IsAWSEndpoint(endpoint); got != want {
-			t.Errorf("IsAWSEndpoint(%q) = %v, want %v", endpoint, got, want)
+// TestAnAppliedDestinationIsReadLeniently checks SF1: what is already applied keeps working whatever its bucket was called, and only
+// what a team writes now is held to the rules of the name of a bucket; both refuse what is too long and a destination that is not
+// S3, and neither echoes an endpoint.
+func TestAnAppliedDestinationIsReadLeniently(t *testing.T) {
+	for _, dest := range []string{"s3://acme_backups/acme-ns/acme", "s3://Acme.Backups.", "s3://ab", "s3://" + strings.Repeat("a", 255)} {
+		if _, err := ParseBackupLocation(dest, ""); err == nil {
+			t.Errorf("a team may not write %q now", dest)
 		}
+		if _, err := ParseAppliedLocation(dest, ""); err != nil {
+			t.Errorf("%q is applied and must be kept: %v", dest, err)
+		}
+	}
+	for _, dest := range []string{"gs://bucket", "s3://", "s3:///path", "s3://" + strings.Repeat("a", 2000)} {
+		if _, err := ParseAppliedLocation(dest, ""); err == nil {
+			t.Errorf("%q is read", dest)
+		}
+	}
+	got, err := ParseAppliedLocation("s3://Acme_Backups/x", "https://S3.example.com/")
+	if err != nil || got != (BackupLocation{Bucket: "acme_backups", Path: "x", Endpoint: "https://s3.example.com"}) {
+		t.Errorf("%+v %v", got, err)
 	}
 }
 
-// TestTheEndpointIsWrittenOneWay checks that the spellings of one endpoint are one key of the answers.
-func TestTheEndpointIsWrittenOneWay(t *testing.T) {
-	for _, same := range []string{"https://S3.Example.com/", "https://s3.example.com:443", "HTTPS://s3.example.com"} {
-		if NormalizedEndpoint(same) != NormalizedEndpoint("https://s3.example.com") {
-			t.Errorf("%q is not the same endpoint as https://s3.example.com", same)
+// TestAnEndpointNeverHoldsCredentials checks that a user name and a password in an endpoint are refused, and that no error and no key
+// echoes them.
+func TestAnEndpointNeverHoldsCredentials(t *testing.T) {
+	for _, endpoint := range []string{"https://KEY:SECRETPASS@s3.example.com", "https://user@s3.example.com", "http://u:p@minio:9000"} {
+		for name, parse := range map[string]func(string, string) (BackupLocation, error){"strict": ParseBackupLocation, "applied": ParseAppliedLocation} {
+			_, err := parse("s3://bucket", endpoint)
+			if err == nil {
+				t.Errorf("%s: %q is accepted", name, endpoint)
+			} else if strings.Contains(err.Error(), "SECRETPASS") || strings.Contains(err.Error(), "KEY") {
+				t.Errorf("%s: the error echoes the credentials: %v", name, err)
+			}
+		}
+		if EndpointListed(endpoint, []string{"https://s3.example.com"}) {
+			t.Errorf("%q is listed", endpoint)
 		}
 	}
-	if NormalizedEndpoint("https://s3.example.com") == NormalizedEndpoint("http://s3.example.com") {
-		t.Error("another scheme is the same endpoint")
+	if _, err := ParseBackupLocation("s3://bucket", "not a url"); err == nil || strings.Contains(err.Error(), "not a url") {
+		t.Errorf("the error echoes the endpoint: %v", err)
 	}
-	if NormalizedEndpoint("not a url") != "not a url" {
-		t.Error("what does not parse is returned as it is")
+}
+
+// TestTheEndpointIsOneKey checks EndpointKey: the spellings of one endpoint are one key, and two AWS regions are two.
+func TestTheEndpointIsOneKey(t *testing.T) {
+	same := EndpointKey("https://s3.example.com")
+	for _, e := range []string{"https://S3.Example.com/", "https://s3.example.com:443", "HTTPS://s3.example.com", " https://s3.example.com "} {
+		if EndpointKey(e) != same {
+			t.Errorf("%q is not %q", e, same)
+		}
+	}
+	for _, e := range []string{"http://s3.example.com", "https://s3.example.com:8443", "https://s3.example.com/x", "https://s3.example.org"} {
+		if EndpointKey(e) == same {
+			t.Errorf("%q is the same key", e)
+		}
+	}
+	if EndpointKey("https://s3.eu-west-3.amazonaws.com") == EndpointKey("https://s3.us-west-2.amazonaws.com") {
+		t.Error("two regions of AWS are one key: the answer for one would serve the other")
+	}
+	if got := EndpointKey("https://KEY:SECRETPASS@s3.example.com"); strings.Contains(got, "SECRETPASS") {
+		t.Errorf("a key with credentials: %q", got)
+	}
+}
+
+// TestWhatTheListAllows checks the decision of the user, 2026-12-13: with no list only AWS is allowed for the backups, with a list
+// only what it names, AWS included (https://s3.amazonaws.com covers the regional hosts).
+func TestWhatTheListAllows(t *testing.T) {
+	aws, _ := ParseBackupLocation("s3://bkt", "")
+	regional, _ := ParseBackupLocation("s3://bkt", "https://s3.eu-west-3.amazonaws.com")
+	other, _ := ParseBackupLocation("s3://bkt", "https://s3.example.com")
+	for name, tc := range map[string]struct {
+		loc  BackupLocation
+		list []string
+		want bool
+	}{
+		"AWS, no list":                      {aws, nil, true},
+		"another service, no list":          {other, nil, false},
+		"AWS, a list without it":            {aws, []string{"https://s3.example.com"}, false},
+		"AWS regional, a list without it":   {regional, []string{"https://s3.example.com"}, false},
+		"AWS, a list with it":               {aws, []string{"https://s3.amazonaws.com"}, true},
+		"AWS regional, the global listed":   {regional, []string{"https://s3.amazonaws.com"}, true},
+		"AWS global, a regional is listed":  {aws, []string{"https://s3.eu-west-3.amazonaws.com"}, true},
+		"another service, listed":           {other, []string{"https://s3.example.com/"}, true},
+		"another service, not listed":       {other, []string{"https://s3.amazonaws.com"}, false},
+		"AWS over plain HTTP is not listed": {aws, []string{"http://s3.amazonaws.com"}, false},
+	} {
+		if got := BackupEndpointAllowed(tc.loc, tc.list); got != tc.want {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
 	}
 }

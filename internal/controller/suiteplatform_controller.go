@@ -24,6 +24,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -226,9 +227,7 @@ func (r *SuitePlatformReconciler) setS3EndpointsOpen(ctx context.Context, sp *la
 			continue
 		}
 		for _, c := range infra.Effective(sp.Spec.Components, s.Spec.Components) {
-			// AWS is always allowed, so it does not make the list a matter.
-			if c.Kind == lasuitev1alpha1.ComponentObjectStorage && !c.Managed && c.External != nil &&
-				!infra.IsAWSEndpoint(c.External.Endpoint) {
+			if c.Kind == lasuitev1alpha1.ComponentObjectStorage && !c.Managed && c.External != nil {
 				meta.SetStatusCondition(&sp.Status.Conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionS3EndpointsOpen,
 					Status: metav1.ConditionTrue, ObservedGeneration: sp.Generation, Reason: lasuitev1alpha1.ReasonNoAllowedS3Endpoints,
 					Message: "spec.allowedS3Endpoints is empty while a Suite uses an external S3 service: the operator calls the service " +
@@ -386,6 +385,7 @@ func (r *SuitePlatformReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			}))).
 		Watches(&networkingv1.NetworkPolicy{}, handler.EnqueueRequestsFromMapFunc(egressPolicyChanged(r.platformsOfNamespace))).
 		Owns(&networkingv1.NetworkPolicy{}).
+		WithOptions(controller.Options{MaxConcurrentReconciles: platformWorkers}).
 		Named("suiteplatform").
 		Complete(r)
 }

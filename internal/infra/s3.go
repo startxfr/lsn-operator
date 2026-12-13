@@ -12,11 +12,11 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
@@ -81,8 +81,9 @@ func S3Inspect(ctx context.Context, t S3Target, bucket string, cors bool) (S3Buc
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
 	u, err := url.Parse(t.Endpoint)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return S3Bucket{}, fmt.Errorf("endpoint %q is not an http or https URL", t.Endpoint)
+	// The endpoint is written by a team and can hold credentials: nothing of it is echoed.
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+		return S3Bucket{}, errors.New("the endpoint is not an http or https URL without a user name")
 	}
 	if err := CheckHost(ctx, u.Hostname(), t.AllowLocal); err != nil {
 		return S3Bucket{}, err
@@ -95,8 +96,13 @@ func S3Inspect(ctx context.Context, t S3Target, bucket string, cors bool) (S3Buc
 	if err != nil {
 		return S3Bucket{}, err
 	}
+	// A server that does not answer holds the worker of the reconcile: each step is short, and the whole probe is bounded by
+	// checkTimeout. Nothing is kept open after it.
+	transport.TLSHandshakeTimeout, transport.ResponseHeaderTimeout = probeStepTimeout, probeStepTimeout
+	defer transport.CloseIdleConnections()
 	// The address is checked when it is dialled, after the name is resolved (ADR-0024, review of lsn-security). The proxy of the
-	// environment, if the request goes through one, is the only address that the dial lets through unchecked.
+	// environment of the operator, if the request goes through one, is the only address that the dial lets through unchecked.
+	transport.Proxy = proxyFromEnvironment
 	transport.DialContext = guardedDialContext(t.AllowLocal, proxyAddress(transport, u))
 	client, err := minio.New(u.Host, &minio.Options{
 		Creds: creds, Secure: u.Scheme == schemeHTTPS, Region: t.Region, BucketLookup: minio.BucketLookupPath, Transport: transport,
@@ -121,6 +127,21 @@ func S3Inspect(ctx context.Context, t S3Target, bucket string, cors bool) (S3Buc
 			AllowedHeaders: r.AllowedHeader, ExposeHeaders: r.ExposeHeader})
 	}
 	return b, nil
+}
+
+// probeStepTimeout bounds the connection, the TLS handshake and the wait for the headers of a probe of an S3 service.
+const probeStepTimeout = 2 * time.Second
+
+// proxyFromEnvironment finds the proxy of the environment of the operator (HTTPS_PROXY, which OLM sets from the cluster Proxy). It is a
+// variable so that a test can give one.
+var proxyFromEnvironment = http.ProxyFromEnvironment
+
+// Shorten cuts a text that a service sent, at n bytes, for a log: what a team's server answers has no limit.
+func Shorten(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return strings.ToValidUTF8(s[:n], "") + "..."
 }
 
 // proxyAddress is the host:port of the HTTP proxy that the transport uses for a request to u, empty when it uses none.
@@ -153,10 +174,41 @@ const (
 	S3FailureTLS         = "the certificate of the service is not accepted"
 	S3FailureRefused     = "the service refused the credentials or the request"
 	S3FailureUnreachable = "the service cannot be reached"
+	// S3FailureOpen is the one text that a team reads when the platform lists no S3 service and the endpoint is one that a team wrote:
+	// what the network or the service answered, down to the status of the HTTP answer, would map what the operator can reach.
+	S3FailureOpen = "the service cannot be reached, or the bucket is not there"
 )
 
-// S3FailureClass says in a fixed text why a call to an S3 service failed.
-func S3FailureClass(err error) string {
+// FailureClass is why a call to an S3 service failed, as one of a few fixed values: it is what a cache keeps and what a team is told,
+// never the error, which can hold a megabyte of what a server of a team wrote.
+type FailureClass uint8
+
+// The classes of failure.
+const (
+	FailureNone FailureClass = iota
+	FailureTimeout
+	FailureTLS
+	FailureRefused
+	FailureUnreachable
+)
+
+// String is the text that a team reads for a class.
+func (c FailureClass) String() string {
+	switch c {
+	case FailureTimeout:
+		return S3FailureTimeout
+	case FailureTLS:
+		return S3FailureTLS
+	case FailureRefused:
+		return S3FailureRefused
+	case FailureNone:
+		return ""
+	}
+	return S3FailureUnreachable
+}
+
+// ClassifyS3 says which class a failure of a call to an S3 service is of.
+func ClassifyS3(err error) FailureClass {
 	var (
 		timeout  net.Error
 		x509Host x509.HostnameError
@@ -166,16 +218,21 @@ func S3FailureClass(err error) string {
 		tlsHdr   tls.RecordHeaderError
 	)
 	switch {
+	case err == nil:
+		return FailureNone
 	case errors.Is(err, context.DeadlineExceeded) || errors.As(err, &timeout) && timeout.Timeout():
-		return S3FailureTimeout
+		return FailureTimeout
 	case errors.As(err, &x509Host) || errors.As(err, &x509CA) || errors.As(err, &x509Inv) || errors.As(err, &tlsVerif) ||
 		errors.As(err, &tlsHdr):
-		return S3FailureTLS
+		return FailureTLS
 	case minio.ToErrorResponse(err).Code != "":
-		return S3FailureRefused
+		return FailureRefused
 	}
-	return S3FailureUnreachable
+	return FailureUnreachable
 }
+
+// S3FailureClass says in a fixed text why a call to an S3 service failed.
+func S3FailureClass(err error) string { return ClassifyS3(err).String() }
 
 // CORSAllows tells whether one rule allows method from origin. An allowed origin may hold
 // one "*" wildcard, as in S3.

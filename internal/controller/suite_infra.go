@@ -25,7 +25,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	"github.com/startxfr/lsn-operator/internal/apply"
@@ -100,6 +99,9 @@ func (r *SuiteReconciler) reconcileInfra(ctx context.Context, s *lasuitev1alpha1
 	sp *lasuitev1alpha1.SuitePlatform, providerProblems map[lasuitev1alpha1.ComponentKind]string) (time.Duration, error) {
 	comps := infra.Effective(sp.Spec.Components, s.Spec.Components)
 	st, search := &infraStatus{}, &infraStatus{}
+	// The probes of the services that a team names, in this pass, share a budget of time: a service that does not answer never holds
+	// the worker for more than that.
+	ctx = withProbeBudget(ctx, probePassBudget)
 	for _, kind := range infra.Needed(s.Spec.Apps) {
 		if kind == lasuitev1alpha1.ComponentOpenSearch {
 			if msg := providerProblems[kind]; msg != "" {
@@ -501,11 +503,15 @@ func (r *SuiteReconciler) reconcileObjectStorage(ctx context.Context, s *lasuite
 		fail("credentials Secret %s needs the keys %s and %s", key, infra.KeyAccessKeyID, infra.KeySecretAccessKey)
 		return nil
 	}
+	if why := externalEndpointRefusal(target.Endpoint); why != "" {
+		fail("%s", why)
+		return nil
+	}
 	// The endpoint is written by a team and the operator calls it: when the platform lists the S3 services that its Suites may use,
-	// another one gets no request. Unset, the list limits nothing here, as before; the addresses that are never called stay
-	// refused in either case.
-	if len(sp.Spec.AllowedS3Endpoints) > 0 && !infra.IsAWSEndpoint(target.Endpoint) &&
-		!infra.EndpointListed(target.Endpoint, sp.Spec.AllowedS3Endpoints) {
+	// another one gets no request, AWS included unless it is listed. Unset, the list limits nothing here, as before; the addresses
+	// that are never called stay refused in either case.
+	listed := len(sp.Spec.AllowedS3Endpoints) > 0
+	if listed && !infra.EndpointListed(target.Endpoint, sp.Spec.AllowedS3Endpoints) {
 		fail("the endpoint of the external object storage is not one that the platform allows (allowedS3Endpoints)")
 		return nil
 	}
@@ -515,49 +521,50 @@ func (r *SuiteReconciler) reconcileObjectStorage(ctx context.Context, s *lasuite
 	}
 	for _, app := range infra.CacheApps(s.Spec.Apps) {
 		bucket := settings["bucket."+app]
-		if bucket == "" {
+		switch {
+		case bucket == "":
 			fail("settings has no bucket.%s", app)
 			continue
+		case len(bucket) > infra.MaxBucketName:
+			fail("settings bucket.%s is too long: a bucket has at most %d characters", app, infra.MaxBucketName)
+			continue
 		}
-		browser := slices.Contains(infra.BrowserUploadApps, app)
-		// What the service answers is asked once in a while, whatever the edits of the Suite: the answer for a team is a fixed text,
-		// and the error itself goes to the log (the endpoint is written by a team, and must not be a way to map the network).
-		got, wait := checkedStorage.check(bucketKey(ns, creds.Name, infra.NormalizedEndpoint(target.Endpoint),
-			fmt.Sprintf("%s|%v|%s", bucket, browser, target.Region)),
-			creds.ResourceVersion, func() storedBucket {
-				b, err := inspect(ctx, target, bucket, browser)
-				if err != nil {
-					logf.FromContext(ctx).Info("cannot read a bucket of the external object storage", "bucket", bucket,
-						"endpoint", target.Endpoint, "error", err.Error())
-					return storedBucket{failure: infra.S3FailureClass(err)}
-				}
-				if b.CORSError != nil {
-					logf.FromContext(ctx).Info("cannot read the CORS rules of a bucket", "bucket", bucket, "error", b.CORSError.Error())
-				}
-				return storedBucket{bucket: b}
-			})
-		b := got.bucket
-		switch {
-		case wait > 0:
-			st.notReady = append(st.notReady, fmt.Sprintf("objectStorage: bucket %s was read a moment ago with another version of the "+
-				"credentials Secret: it is read again in %s", bucket, wait.Round(time.Second)))
+		probe := storageProbe{inspect: inspect, target: target, bucket: bucket, browser: slices.Contains(infra.BrowserUploadApps, app),
+			origin: "https://" + appHostname(s, app)}
+		if !probe.browser {
+			probe.origin = ""
+		}
+		// What the service answers is asked once in a while, whatever the edits of the Suite. A verdict that another version of the
+		// Secret made is shown while it is waited for the floor: the condition of a Suite that works does not flap for a write to
+		// its Secret. What a team is told is a fixed text.
+		verdict, state, wait := checkedStorage.check(ctx, ns, storageKey(ns, creds.Name, probe), creds.ResourceVersion, probe.verdict)
+		if state != answerFresh {
 			st.retry = sooner(st.retry, wait+time.Second)
+		}
+		if state == answerNone {
+			st.notReady = append(st.notReady, fmt.Sprintf("objectStorage: bucket %s is read again in a moment", bucket))
 			continue
-		case got.failure != "":
-			fail("cannot read bucket %s: %s", bucket, got.failure)
+		}
+		switch {
+		case verdict.failure != infra.FailureNone && listed:
+			fail("cannot read bucket %s: %s", bucket, verdict.failure)
 			continue
-		case !b.Exists:
+		case verdict.failure != infra.FailureNone:
+			fail("cannot read bucket %s: %s", bucket, infra.S3FailureOpen)
+			continue
+		case !verdict.exists && listed:
 			fail("bucket %s does not exist", bucket)
 			continue
+		case !verdict.exists:
+			fail("cannot read bucket %s: %s", bucket, infra.S3FailureOpen)
+			continue
 		}
-		if browser {
-			origin := "https://" + appHostname(s, app)
-			if b.CORSError != nil {
-				fail("cannot read the CORS rules of bucket %s (the credentials need s3:GetBucketCORS)", bucket)
-			} else if !infra.CORSAllows(b.CORS, origin, "PUT") {
-				fail("bucket %s has no CORS rule allowing PUT from %s; expected rule: %s",
-					bucket, origin, infra.ExpectedCORS(origin))
-			}
+		switch verdict.cors {
+		case corsUnreadable:
+			fail("cannot read the CORS rules of bucket %s (the credentials need s3:GetBucketCORS)", bucket)
+		case corsMissing:
+			fail("bucket %s has no CORS rule allowing PUT from %s; expected rule: %s", bucket, probe.origin,
+				infra.ExpectedCORS(probe.origin))
 		}
 		name := infra.SecretName(s.Name, app, infra.ConnectionObjectStorage)
 		if err := r.applyOwned(ctx, s, infra.ObjectStorageSecret(s.Namespace, name, s.Name, bucket, target)); err != nil {
@@ -566,15 +573,6 @@ func (r *SuiteReconciler) reconcileObjectStorage(ctx context.Context, s *lasuite
 	}
 	return nil
 }
-
-// storedBucket is what a service said about a bucket of the external object storage: the bucket, or why it could not be read.
-type storedBucket struct {
-	bucket  infra.S3Bucket
-	failure string
-}
-
-// checkedStorage is what the services of the external object storage said, at most once in a while for a bucket and a Secret.
-var checkedStorage = newAnswers[storedBucket]()
 
 // appHostname is the hostname of an app of a Suite: its own, or <app>.<domain>.
 func appHostname(s *lasuitev1alpha1.Suite, app string) string {
@@ -761,25 +759,36 @@ func (r *SuiteReconciler) reconcileBackupStore(ctx context.Context, s *lasuitev1
 	// A bucket of its own (D5); the old path has the namespace too, for a Suite that already backs up under a prefix. This comes
 	// before the check of the credentials, so that the condition is right whatever else is missing.
 	place, err := placeBackup(ctx, r.reader(), placeInput{Owner: s, StoreNamespace: s.Namespace, StoreName: infra.BackupStoreName(cluster),
-		Record: s.Status.Backup, Backup: *c.Backup, LegacySuffix: s.Namespace + "/" + s.Name, SecretVersion: version,
-		Reach: bucketReach(r.S3Inspect, creds, *c.Backup, func(want infra.BackupLocation) bool {
+		ClusterName: cluster, Record: s.Status.Backup, Backup: *c.Backup, LegacySuffix: s.Namespace + "/" + s.Name, SecretVersion: version,
+		Allowed: func(want infra.BackupLocation) bool {
 			return infra.BackupEndpointAllowed(want, sp.Spec.AllowedS3Endpoints)
-		})})
+		},
+		Reach: bucketReach(r.S3Inspect, creds, *c.Backup)})
 	if err != nil {
 		return false, err
 	}
 	st.backup, st.retry = &place, sooner(st.retry, place.retry)
-	if place.refusal != "" {
+	switch {
+	case place.refusal != "":
 		st.backupUnreachable = place.unreachable
 		st.checkFailed = append(st.checkFailed, "postgresql: "+place.refusal)
 		return false, nil
-	}
-	if missingKey != "" {
+	case place.waiting != "":
+		st.notReady = append(st.notReady, "postgresql: "+place.waiting)
+		return false, nil
+	case missingKey != "":
 		st.checkFailed = append(st.checkFailed, fmt.Sprintf(
 			"postgresql: the backup credentials Secret %s of the namespace %s has no key %s", name, s.Namespace, missingKey))
 		return false, nil
-	}
-	if place.keep {
+	case place.keep:
+		// Left as it is, and made again from the record if it was lost: a cluster that archives to an object store that is not there
+		// fills its disk.
+		if place.restore != nil {
+			store := infra.BackupObjectStore(s.Namespace, cluster, infra.Labels(s.Name), *place.restore, "")
+			if err := r.applyOwned(ctx, s, store); err != nil {
+				return false, fmt.Errorf("apply the object store of the backups again: %w", err)
+			}
+		}
 		return true, nil
 	}
 	store := infra.BackupObjectStore(s.Namespace, cluster, infra.Labels(s.Name), *c.Backup, place.suffix)

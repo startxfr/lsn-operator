@@ -27,8 +27,12 @@ func TestForbidden(t *testing.T) {
 		// An IPv4 address carried by an IPv6 one that is routed to it.
 		"64:ff9b::a9fe:a9fe": true, "64:ff9b::7f00:1": true, "::169.254.169.254": true, "::127.0.0.1": true,
 		"::ffff:0:a9fe:a9fe": true, "::ffff:0:7f00:1": true,
-		"64:ff9b::808:808": false, "::8.8.8.8": false, "::ffff:0:808:808": false, // lsn-allow-ip: test vector of the dial guard, never dialled
-		"10.0.0.5": false, "172.16.4.1": false, "192.168.1.1": false, "8.8.8.8": false, "2001:db8::1": false, // lsn-allow-ip: test vector of the dial guard, never dialled
+		// 6to4 carries the address in bits 16 to 47, the NAT64 prefix of local use (RFC 8215) is refused whole, the WireServer of
+		// Azure is a metadata service, and a zone does not hide an address from the prefixes.
+		"2002:a9fe:a9fe::1": true, "2002:7f00:1::": true, "2002:c000:201::1": false, "64:ff9b:1::1": true, "64:ff9b:1:ffff::1": true,
+		"168.63.129.16": true, "168.63.129.17": false, "fe80::1%eth0": true, "::1%lo": true, "2001:db8::1%eth0": false, // lsn-allow-ip: the WireServer of Azure, a test vector of the dial guard
+		"64:ff9b::c000:201": false, "::192.0.2.1": false, "::ffff:0:c000:201": false,
+		"10.0.0.5": false, "172.16.4.1": false, "192.168.1.1": false, "192.0.2.8": false, "198.51.100.7": false, "2001:db8::1": false,
 		"169.253.0.1": false, // lsn-allow-ip: test vector outside link-local, never dialed
 	} {
 		if got := Forbidden(netip.MustParseAddr(addr)); got != want {
