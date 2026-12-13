@@ -183,6 +183,15 @@ namespace of the `Suite` and the plugin on the cluster: the WAL is archived to t
 settings away removes the `ObjectStore` and the plugin. Scheduled base backups and a restore are not
 managed by the operator in `v0.10`, except the backup before an upgrade.
 
+**Where to look for the backups.** With the Barman Cloud plugin, the CloudNativePG `Cluster` does not fill
+`status.firstRecoverabilityPoint` and `status.lastSuccessfulBackup`: they stay empty, as on the OpenShift lab with
+plugin `v0.16.0`, whatever the backups. Read the `ObjectStore` of the `Suite` instead, `kubectl -n <namespace> get
+objectstore <suite>-postgresql-backup -o yaml`, where `status.serverRecoveryWindow` has the first recoverability
+point and the last successful backup of each cluster, and the `Backup` objects (`kubectl -n <namespace> get
+backups.postgresql.cnpg.io`). The operator itself reads neither field of the `Cluster`: the backup before an
+upgrade is the `Backup` that it creates, judged by its `status.phase` and by its creation time (a completed one
+protects an upgrade that starts within 24 hours).
+
 ## Known behaviour
 
 - A `Suite` made before `v0.10` has no `status.version`: its first reconcile by `v0.10` takes its
