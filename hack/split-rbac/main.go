@@ -7,11 +7,13 @@ SPDX-License-Identifier: MIT
 // Command split-rbac turns the ClusterRole that controller-gen writes from the kubebuilder:rbac markers, which
 // lists everything the operator does, into the two ClusterRoles of the access model (ADR-0028):
 //
-//   - manager-role, bound to the operator cluster-wide: the reads, its own API, and the events;
+//   - manager-role, bound to the operator cluster-wide: the reads, the status and finalizers of its own API, and
+//     the events;
 //   - lsn-operator-tenant, bound by a RoleBinding in each namespace that the cluster admin enrols: the writes.
 //
 // The markers stay the one place where the rights of the operator are written. The rule of the split is here and is
-// tested: a write verb on anything but the operator's own API and events never goes into the manager role.
+// tested: a write verb on anything but the status and finalizers of the operator's own API (and the SuitePlatform)
+// and events never goes into the manager role.
 package main
 
 import (
@@ -19,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	rbacv1 "k8s.io/api/rbac/v1"
 	"sigs.k8s.io/yaml"
@@ -55,25 +58,66 @@ func main() {
 
 // Split divides the rules of the operator: what it may do everywhere, and what it may do only in a namespace that a
 // cluster admin enrolled.
+//
+// On its own API the operator keeps everywhere the reads, the status and the finalizers of every kind, and update and
+// patch on the SuitePlatform, which is cluster-scoped (its finalizer). The writes on the Suite and the app resources,
+// which live in the namespaces of the teams, go to the tenant role. Nobody creates or deletes a Suite or a
+// SuitePlatform but their users: those verbs are in no role of the operator (lsn-main S3).
 func Split(rules []rbacv1.PolicyRule) (manager, tenant []rbacv1.PolicyRule) {
 	for _, r := range rules {
-		if inOwnAPI(r) || isEvents(r) {
+		if inOwnAPI(r) {
+			m, t := splitOwnAPI(r)
+			manager, tenant = append(manager, m...), append(tenant, t...)
+			continue
+		}
+		if isEvents(r) {
 			manager = append(manager, r)
 			continue
 		}
-		var reads, writes []string
-		for _, v := range r.Verbs {
-			if slices.Contains(readVerbs, v) {
-				reads = append(reads, v)
-			} else {
-				writes = append(writes, v)
-			}
-		}
+		reads, writes := splitVerbs(r.Verbs)
 		if len(reads) > 0 {
 			manager = append(manager, withVerbs(r, reads))
 		}
 		if len(writes) > 0 {
 			tenant = append(tenant, withVerbs(r, writes))
+		}
+	}
+	return manager, tenant
+}
+
+func splitVerbs(verbs []string) (reads, writes []string) {
+	for _, v := range verbs {
+		if slices.Contains(readVerbs, v) {
+			reads = append(reads, v)
+		} else {
+			writes = append(writes, v)
+		}
+	}
+	return reads, writes
+}
+
+// splitOwnAPI splits a rule on the API of the operator, resource by resource.
+func splitOwnAPI(r rbacv1.PolicyRule) (manager, tenant []rbacv1.PolicyRule) {
+	for _, res := range r.Resources {
+		one := r
+		one.Resources = []string{res}
+		verbs := slices.DeleteFunc(slices.Clone(r.Verbs), func(v string) bool {
+			return (res == "suites" || res == "suiteplatforms") && (v == "create" || v == "delete")
+		})
+		switch {
+		case strings.Contains(res, "/") || res == "suiteplatforms":
+			// status, finalizers and the cluster-scoped SuitePlatform: no RoleBinding of a namespace can grant them.
+			if len(verbs) > 0 {
+				manager = append(manager, withVerbs(one, verbs))
+			}
+		default:
+			reads, writes := splitVerbs(verbs)
+			if len(reads) > 0 {
+				manager = append(manager, withVerbs(one, reads))
+			}
+			if len(writes) > 0 {
+				tenant = append(tenant, withVerbs(one, writes))
+			}
 		}
 	}
 	return manager, tenant

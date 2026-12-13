@@ -94,14 +94,123 @@ rules:
   - lasuite.startx.fr
   resources:
   - docs
-  - drives
-  - filescanners
-  - messages
-  - suiteplatforms
-  - suites
   verbs:
-  - create
-  - delete
+  - get
+  - list
+  - watch
+- apiGroups:
+  - lasuite.startx.fr
+  resources:
+  - drives
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - lasuite.startx.fr
+  resources:
+  - filescanners
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - lasuite.startx.fr
+  resources:
+  - messages
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - lasuite.startx.fr
+  resources:
+  - docs/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - lasuite.startx.fr
+  resources:
+  - drives/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - lasuite.startx.fr
+  resources:
+  - filescanners/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - lasuite.startx.fr
+  resources:
+  - messages/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - lasuite.startx.fr
+  resources:
+  - suiteplatforms/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - lasuite.startx.fr
+  resources:
+  - suites/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - lasuite.startx.fr
+  resources:
+  - docs/status
+  verbs:
+  - get
+  - patch
+  - update
+- apiGroups:
+  - lasuite.startx.fr
+  resources:
+  - drives/status
+  verbs:
+  - get
+  - patch
+  - update
+- apiGroups:
+  - lasuite.startx.fr
+  resources:
+  - filescanners/status
+  verbs:
+  - get
+  - patch
+  - update
+- apiGroups:
+  - lasuite.startx.fr
+  resources:
+  - messages/status
+  verbs:
+  - get
+  - patch
+  - update
+- apiGroups:
+  - lasuite.startx.fr
+  resources:
+  - suiteplatforms/status
+  verbs:
+  - get
+  - patch
+  - update
+- apiGroups:
+  - lasuite.startx.fr
+  resources:
+  - suites/status
+  verbs:
+  - get
+  - patch
+  - update
+- apiGroups:
+  - lasuite.startx.fr
+  resources:
+  - suiteplatforms
+  verbs:
   - get
   - list
   - patch
@@ -110,27 +219,11 @@ rules:
 - apiGroups:
   - lasuite.startx.fr
   resources:
-  - docs/finalizers
-  - drives/finalizers
-  - filescanners/finalizers
-  - messages/finalizers
-  - suiteplatforms/finalizers
-  - suites/finalizers
-  verbs:
-  - update
-- apiGroups:
-  - lasuite.startx.fr
-  resources:
-  - docs/status
-  - drives/status
-  - filescanners/status
-  - messages/status
-  - suiteplatforms/status
-  - suites/status
+  - suites
   verbs:
   - get
-  - patch
-  - update
+  - list
+  - watch
 - apiGroups:
   - monitoring.coreos.com
   resources:

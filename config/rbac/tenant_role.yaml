@@ -68,6 +68,49 @@ rules:
   - patch
   - update
 - apiGroups:
+  - lasuite.startx.fr
+  resources:
+  - docs
+  verbs:
+  - create
+  - delete
+  - patch
+  - update
+- apiGroups:
+  - lasuite.startx.fr
+  resources:
+  - drives
+  verbs:
+  - create
+  - delete
+  - patch
+  - update
+- apiGroups:
+  - lasuite.startx.fr
+  resources:
+  - filescanners
+  verbs:
+  - create
+  - delete
+  - patch
+  - update
+- apiGroups:
+  - lasuite.startx.fr
+  resources:
+  - messages
+  verbs:
+  - create
+  - delete
+  - patch
+  - update
+- apiGroups:
+  - lasuite.startx.fr
+  resources:
+  - suites
+  verbs:
+  - patch
+  - update
+- apiGroups:
   - monitoring.coreos.com
   resources:
   - podmonitors
