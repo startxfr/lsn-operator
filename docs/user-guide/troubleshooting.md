@@ -45,7 +45,7 @@ kubectl -n lasuite-operator logs deploy/lsn-operator-controller-manager   # lsn-
 | Reason | What it means | What to do |
 |---|---|---|
 | `NamespaceConflict` | The namespace of `spec.namespace` belongs to another `SuitePlatform`. | Choose another namespace, or delete the other platform. |
-| `NamespaceTerminating` | That namespace is being deleted. | Wait for the deletion to end: the operator creates it again once it is gone. |
+| `NamespaceTerminating` | That namespace is being deleted. | Wait for the deletion to end, then create and enrol the namespace again: the operator does not create it ([Onboard a team](onboarding.md)). |
 | `DetectionFailed` | The operator tells OpenShift from Kubernetes by asking the API server whether it serves `route.openshift.io/v1`, and that call failed (the API is unreachable or restarting). | It tries again. To skip the detection, set `spec.platform` to `openshift` or `kubernetes`. |
 | `InUse` | You deleted the platform, and Suites still refer to it. | Delete or move the `Suite`s first (`kubectl get suite -A`). The deletion goes on by itself afterwards. |
 

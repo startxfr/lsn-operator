@@ -28,6 +28,12 @@ refused whatever their labels say.
 
 Nothing that runs is touched: a refused `Suite` applies nothing, and what runs keeps running.
 
+A `Suite` is never in the namespace of a `SuitePlatform` (it holds the admin credentials of the external components), and a
+platform namespace is never one that holds `Suite`s. A `v0.10` installation that put a `Suite` in its platform namespace has to move it before the upgrade: the `Suite` stops with
+`NamespaceRefused` otherwise. The operator offers no automatic move: back up its databases (the backup of
+[Upgrading](upgrading.md#the-backup-before-an-upgrade)), create a namespace for the `Suite`, enrol it, and restore the
+Suite there.
+
 ## Enrol a namespace
 
 `hack/onboard-namespace.sh` prints the manifests (to review, or to keep in a GitOps repository: apply them

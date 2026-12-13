@@ -202,6 +202,23 @@ namespace cannot be deleted. The `Suite` does not stay in deletion for them: the
   Rancher projects or Capsule lets tenant owners change namespace labels: there, `tenant-of` could be set by the team, and
   the cluster admin must forbid it by policy (B3 of `v0.12`, an admission policy). On OpenShift, the validation of `Project`
   objects must be checked on the lab: a project admin must not be able to set `tenant-of` (S9).
+- **Deleting a team namespace must not hold its Suite (R1).** The finalizer of a `Suite` is removed by a `patch`, and
+  `kubectl delete namespace` removes the RoleBinding of the tenant role in the same pass, in a namespace where nobody can bind
+  it again. So the manager role holds `patch` on `suites`, cluster-wide: an accepted residual, next to the metrics one. The
+  code patches `metadata.finalizers` only and nothing creates or deletes a `Suite`. When the namespace is going away, the
+  operator skips the release of the infrastructure of a Retain `Suite` (nothing can be kept in a namespace that goes) and says
+  so in an event; what it made on the platform side stays for the cluster admin, as when the enrolment is lost. B3 of `v0.12`
+  adds a ValidatingAdmissionPolicy that lets the operator change only `metadata.finalizers` of a `Suite` outside enrolled
+  namespaces.
+- **The one rendered Role that may create Secrets (R3).** The exception applies to the Docs app only, to the Role named after
+  the app (`<app>-jwt-keys`), with exactly two rules: `create` on `secrets` with no name, and `get` on the one Secret of that
+  name, no `list` and no `watch`. Any other Role keeps the allowlist (reads of configmaps, secrets and services, events).
+- **Rendered RoleBindings (R6).** The subjects are ServiceAccounts of the namespace of the app (never a User, a Group or a
+  ServiceAccount of another namespace), and the role is a Role that the same render makes: a chart binds what it owns.
+- **The namespace of a referenced CloudNativePG cluster is never a namespace of teams.** It is refused when it is enrolled for
+  a platform or holds a `Suite`: the database Secret of Keycloak would be read by the team and exposes every realm.
+- **Hosts include the defaults.** The hosts that are checked are the domain, the hostname of each enabled app (the default
+  `<app>.<domain>` when it sets none; the file scanner has none) and the mail domains of Messages.
 - **Negative cache.** A refused access review is kept for 10 seconds, a positive one for 5 minutes (N3).
 - **Release prep.** The bundle is regenerated from scratch at release prep (N5).
 
