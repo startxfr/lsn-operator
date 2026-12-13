@@ -8,6 +8,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -362,6 +363,16 @@ func recordNewCluster(ctx context.Context, c client.Client, owner client.Object,
 		*record = &lasuitev1alpha1.DatabaseClusterRecord{}
 	}
 	return recordDatabaseCluster(ctx, c, owner, *record, string(observed.GetUID()))
+}
+
+// errUnmarked is what a write of the status says when it would persist the first conditions of an owner without the record of its database
+// cluster: an owner with conditions and no record is taken for one that upgrades from v0.10, whose cluster is trusted once, so a new owner
+// must never be left in that state by a write of the status. Every pass that sets a condition has set the record first, and the one write
+// of the status carries both; this refuses the write that would not.
+var errUnmarked = errors.New("internal error: the first conditions of an owner are never written without the record of its database cluster")
+
+func unmarked(before []metav1.Condition, after []metav1.Condition, record *lasuitev1alpha1.DatabaseClusterRecord) bool {
+	return len(before) == 0 && len(after) > 0 && record == nil
 }
 
 // markNewOwner records that the owner is new: it has no condition yet, so that nothing of it was ever made and the operator has seen no

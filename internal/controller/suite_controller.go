@@ -481,5 +481,8 @@ func (r *SuiteReconciler) writeStatus(ctx context.Context, s *lasuitev1alpha1.Su
 	if apiequality.Semantic.DeepEqual(before, &s.Status) {
 		return nil
 	}
+	if unmarked(before.Conditions, s.Status.Conditions, s.Status.DatabaseCluster) && s.DeletionTimestamp.IsZero() {
+		return errUnmarked
+	}
 	return r.Status().Update(ctx, s)
 }

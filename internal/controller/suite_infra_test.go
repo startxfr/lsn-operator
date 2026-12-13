@@ -843,6 +843,51 @@ var _ = Describe("Suite infrastructure", func() {
 		}
 	})
 
+	It("is still new after a first status write that failed: the marker and the first conditions are one write (a team reads the identity of its Suite)", func() {
+		key := setup("inf-fw", nil)
+		suite := &lasuitev1alpha1.Suite{}
+		Expect(k8sClient.Get(ctx, key, suite)).To(Succeed())
+		forged := &unstructured.Unstructured{}
+		forged.SetGroupVersionKind(infra.CNPGCluster)
+		forged.SetNamespace(testNamespace)
+		forged.SetName("inf-fw-postgresql")
+		yes := true
+		forged.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "Suite", Name: suite.Name,
+			UID: suite.UID, Controller: &yes}})
+		forged.Object["spec"] = map[string]any{"instances": int64(1)}
+		Expect(k8sClient.Create(ctx, forged)).To(Succeed())
+
+		By("a pass whose write of the status fails writes neither the marker nor a condition")
+		r := suiteReconciler(allProviders)
+		r.Client = statusWriteFails{k8sClient}
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).To(HaveOccurred())
+		Expect(k8sClient.Get(ctx, key, suite)).To(Succeed())
+		Expect(suite.Status.Conditions).To(BeEmpty(), "no condition was persisted")
+		Expect(suite.Status.DatabaseCluster).To(BeNil(), "and no marker either: the two are one write")
+
+		By("the next pass still takes the Suite for new, and does not take over the forged cluster, on this pass and the next")
+		good := suiteReconciler(allProviders)
+		for pass := 1; pass <= 3; pass++ {
+			s := run(good, key)
+			Expect(s.Status.DatabaseCluster).NotTo(BeNil(), "pass %d", pass)
+			Expect(s.Status.DatabaseCluster.UID).To(BeEmpty(), "pass %d", pass)
+			Expect(meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady).Message).To(
+				ContainSubstring("the operator does not take over a cluster that it did not make"), "pass %d", pass)
+		}
+	})
+
+	It("refuses to write the first conditions of an owner without its record, in a write that would leave an upgrade in its place", func() {
+		s := &lasuitev1alpha1.Suite{}
+		before := s.Status.DeepCopy()
+		meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{Type: "Available", Status: metav1.ConditionFalse, Reason: "Test", Message: "x"})
+		Expect((&SuiteReconciler{}).writeStatus(ctx, s, before)).To(MatchError(errUnmarked))
+		sp := &lasuitev1alpha1.SuitePlatform{}
+		spBefore := sp.Status.DeepCopy()
+		meta.SetStatusCondition(&sp.Status.Conditions, metav1.Condition{Type: "Available", Status: metav1.ConditionFalse, Reason: "Test", Message: "x"})
+		Expect((&SuitePlatformReconciler{}).updateStatus(ctx, sp, spBefore, nil)).To(MatchError(errUnmarked))
+	})
+
 	It("reads the defaults that the platform writes as the admin wrote them: no rule on the names of a team, no wait (a Suite does not name them)", func() {
 		key := setup("inf-pd", func(s *lasuitev1alpha1.Suite) { s.Spec.Components = nil })
 		ns := "lasuite-inf-pd"
@@ -1158,3 +1203,14 @@ var _ = Describe("Suite infrastructure", func() {
 		Entry("Delete", "inf-delete", lasuitev1alpha1.DeletionPolicyDelete, false),
 	)
 })
+
+// statusWriteFails is a client whose write of the status of a Suite fails, as a conflict or a lost connection does.
+type statusWriteFails struct{ client.Client }
+
+func (c statusWriteFails) Status() client.SubResourceWriter { return failingStatus{c.Client.Status()} }
+
+type failingStatus struct{ client.SubResourceWriter }
+
+func (failingStatus) Update(context.Context, client.Object, ...client.SubResourceUpdateOption) error {
+	return errors.New("injected: the status cannot be written")
+}

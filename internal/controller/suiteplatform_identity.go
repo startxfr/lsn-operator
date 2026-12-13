@@ -79,7 +79,8 @@ func (r *SuitePlatformReconciler) reconcileIdentity(ctx context.Context, sp *las
 	if state == clusterForeign {
 		setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonDatabaseUnavailable, "a CloudNativePG cluster of the name "+
 			cluster.GetName()+" is in the namespace of the platform and this platform did not make it: the operator does not take over a cluster "+
-			"that it did not make; remove it")
+			"that it did not make, and never deletes one; the cluster admin removes it, once it is known that nothing in it is wanted (kubectl -n "+sp.Spec.Namespace+
+			" delete clusters.postgresql.cnpg.io "+cluster.GetName()+")")
 		return "", keycloakPoll, nil
 	}
 	msg, retry, recheck, err := r.reconcileDatabaseBackup(ctx, sp)

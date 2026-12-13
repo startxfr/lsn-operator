@@ -228,7 +228,9 @@ func (r *SuiteReconciler) reconcilePostgreSQL(ctx context.Context, s *lasuitev1a
 	}
 	if state == clusterForeign {
 		st.checkFailed = append(st.checkFailed, "postgresql: a CloudNativePG cluster of the name "+cluster.GetName()+" is in the namespace and "+
-			"this Suite did not make it: the operator does not take over a cluster that it did not make; remove it, or rename the Suite")
+			"this Suite did not make it: the operator does not take over a cluster that it did not make, and never deletes one; whoever can delete "+
+			"clusters in the namespace removes it, once it is known that nothing in it is wanted (kubectl -n "+s.Namespace+" delete "+
+			"clusters.postgresql.cnpg.io "+cluster.GetName()+"), or the Suite is renamed")
 		return nil
 	}
 	if ok, err := r.reconcileBackupStore(ctx, s, sp, c, st); err != nil || !ok {

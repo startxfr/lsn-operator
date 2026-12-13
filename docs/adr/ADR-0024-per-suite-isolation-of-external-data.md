@@ -112,13 +112,23 @@ which a team cannot write; from then on, whatever the passes write, a `Cluster` 
 foreign, even one that says that the owner controls it, since a team that creates a Suite can read its identity and forge the reference
 before the first pass: the operator only creates, records the identity of the `Cluster` that it created (a merge patch of that field,
 which a conflict cannot lose), and never takes over. The record, and not the conditions, says that the owner is new: a refusal writes a
-condition, and the next pass must not take that for an upgrade. For an owner that **upgrades** (conditions and no record) the first pass
+condition, and the next pass must not take that for an upgrade. The invariant that holds this is that **the record and the first
+condition are one write of the status**: the record is set in memory at the start of the pass, after the patch of the finalizer (which
+returns the object as the server has it) and before any return, and the only writes that persist conditions (`writeStatus` of the Suite,
+`updateStatus` of the platform) write the whole status in one update; the other writes of the status (`persistStatus`, the merge patch of
+the identity) carry no condition. A write that would persist the first conditions of an owner without the record is refused
+(`errUnmarked`), and a test makes the first write of a pass fail and checks that the next pass still takes the owner for new and refuses the
+forged cluster. For an owner that **upgrades** (conditions and no record) the first pass
 cannot tell a `Cluster` that the operator made under v0.10 (no identity is recorded yet) from one that a team made before the
 upgrade and gave a forged controller reference: both carry a reference to the owner, and a reference is all that v0.10 left to go by. So the
 first pass of v0.11 **trusts the reference once**, and records the identity that it finds; that is the accepted upgrade residual (low,
 decided with lsn-security), and it closes with that pass. If the operator makes the `Cluster` and cannot write the identity (the patch fails after the
 apply), the next pass finds a `Cluster` that it cannot match, says that it does not take it over, and the Suite stays so until the
-`Cluster`, in which nothing is yet, is removed: it fails closed. The residual is exact: **a team that
+`Cluster` is removed: it fails closed. **The operator never deletes a `Cluster`.** Whoever can delete clusters in the namespace removes it
+(the cluster admin does, and so does a project admin, since the roles of CloudNativePG are in `admin` and `edit`), after checking that
+nothing in it is wanted (a `Cluster` that the operator half made holds nothing yet; one that a team made is the team's to decide):
+`kubectl -n <namespace> delete clusters.postgresql.cnpg.io <suite>-postgresql` (for the platform, `<platform>-keycloak-db`, in the
+namespace of the platform). The text of the condition gives the command. The residual is exact: **a team that
 forged a `Cluster` (one that says that the owner controls it) before the first pass after the upgrade, or before it turned the backups on
 over a running `Cluster`, gets its identity recorded** (the managed fields can be forged too, so they are not read). A lost object store that is not made again is said in `BackupStoreLost`, a Warning that stops neither the reconcile of the
 cluster nor the identity of the platform. A team that edits the `Cluster` of the

@@ -316,6 +316,9 @@ func (r *SuitePlatformReconciler) updateStatus(ctx context.Context, sp *lasuitev
 	sp.Status.ObservedGeneration = sp.Generation
 	sp.Status.Conditions = settleConditions(before.Conditions, sp.Status.Conditions)
 	if !apiequality.Semantic.DeepEqual(before, &sp.Status) {
+		if unmarked(before.Conditions, sp.Status.Conditions, sp.Status.DatabaseCluster) && sp.DeletionTimestamp.IsZero() {
+			return errUnmarked
+		}
 		if err := r.Status().Update(ctx, sp); err != nil {
 			return err
 		}
