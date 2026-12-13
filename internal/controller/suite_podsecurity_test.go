@@ -9,7 +9,9 @@ package controller
 import (
 	"context"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -100,6 +102,29 @@ func TestReconcilePodSecurity(t *testing.T) {
 		}
 		if _, marked := got.Annotations[annotationPodSecuritySetBy]; marked != tc.wantMarked {
 			t.Errorf("%s: marked %v, want %v", tc.name, marked, tc.wantMarked)
+		}
+	}
+}
+
+// TestPodSecurityWaitSaysSoAfterFiveMinutes checks that a platform whose detection stays empty is said, once
+// the Suite is older than five minutes, and that a young Suite waits in silence.
+func TestPodSecurityWaitSaysSoAfterFiveMinutes(t *testing.T) {
+	now := time.Now()
+	for name, tc := range map[string]struct {
+		age  time.Duration
+		want int
+	}{"a Suite that was just made": {time.Minute, 0}, "a Suite that has waited": {6 * time.Minute, 1}} {
+		rec := &fakeRecorder{}
+		r := &SuiteReconciler{Recorder: rec, now: func() time.Time { return now }}
+		s := &lasuitev1alpha1.Suite{}
+		s.CreationTimestamp = metav1.NewTime(now.Add(-tc.age))
+		sp := &lasuitev1alpha1.SuitePlatform{ObjectMeta: metav1.ObjectMeta{Name: "prod"}}
+		wait, err := r.reconcilePodSecurity(context.Background(), s, sp)
+		if err != nil || wait != podSecurityWait {
+			t.Fatalf("%s: wait %v, err %v", name, wait, err)
+		}
+		if len(rec.events) != tc.want || (tc.want == 1 && !strings.Contains(rec.events[0], "PodSecurityPending")) {
+			t.Errorf("%s: events %v, want %d", name, rec.events, tc.want)
 		}
 	}
 }

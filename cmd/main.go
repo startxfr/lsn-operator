@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
@@ -79,9 +80,10 @@ func main() {
 		"The directory that contains the metrics server certificate.")
 	flag.StringVar(&metricsCertName, "metrics-cert-name", "tls.crt", "The name of the metrics server certificate file.")
 	flag.StringVar(&metricsCertKey, "metrics-cert-key", "tls.key", "The name of the metrics server key file.")
-	flag.BoolVar(&allowPlainHTTP, "allow-plain-http-registries", false,
+	flag.BoolVar(&allowPlainHTTP, "allow-plain-http-registries", envBool("LSN_ALLOW_PLAIN_HTTP_REGISTRIES"),
 		"Allow a release source with plainHTTP, a registry without TLS. For a local test registry only: "+
-			"anyone on the path to such a registry can change the charts that the operator applies.")
+			"anyone on the path to such a registry can change the charts that the operator applies. "+
+			"The variable LSN_ALLOW_PLAIN_HTTP_REGISTRIES sets the default, for an operator that OLM runs.")
 	var signatureMode, signerIdentity, signerIssuer, trustedRootPath string
 	flag.StringVar(&signatureMode, "release-signature", envOr("LSN_RELEASE_SIGNATURE", string(release.SignatureEnforce)),
 		"What to do with a suite release whose signature cannot be verified: enforce (it is refused), warn (it is "+
@@ -364,6 +366,12 @@ func envOr(name, def string) string {
 		return v
 	}
 	return def
+}
+
+// envBool is the value of an environment variable read as a boolean: false when it is unset, empty or not a boolean.
+func envBool(name string) bool {
+	v, err := strconv.ParseBool(os.Getenv(name))
+	return err == nil && v
 }
 
 // newFetcher makes the fetcher of suite releases that checks their signature (ADR-0027).

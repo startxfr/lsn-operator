@@ -30,6 +30,8 @@ const (
 	// podSecurityWait is how long a Suite waits for the detection of its platform before it
 	// looks again.
 	podSecurityWait = 10 * time.Second
+	// podSecurityWarnAfter is how long a Suite may wait for that detection before it says so in an event.
+	podSecurityWarnAfter = 5 * time.Minute
 )
 
 // podSecurityLabels are the labels that the operator gives to the namespace of a Suite: the API
@@ -63,6 +65,14 @@ func (r *SuiteReconciler) reconcilePodSecurity(ctx context.Context, s *lasuitev1
 	sp *lasuitev1alpha1.SuitePlatform) (time.Duration, error) {
 	switch sp.Status.DetectedPlatform {
 	case "":
+		// A detection that stays empty leaves the namespace without its second line, and nothing else
+		// says it: after a while the Suite says it.
+		if r.Recorder != nil && r.clock().Sub(s.CreationTimestamp.Time) > podSecurityWarnAfter {
+			r.Recorder.Eventf(s, sp, corev1.EventTypeWarning, "PodSecurityPending", "Reconcile",
+				"the Pod Security labels of the namespace wait for the SuitePlatform %s to detect its platform, which "+
+					"it has not done in %d minutes: until then the namespace has no second line behind the check of the "+
+					"rendered workloads; look at the conditions of the platform", sp.Name, int(podSecurityWarnAfter.Minutes()))
+		}
 		return podSecurityWait, nil
 	case lasuitev1alpha1.PlatformOpenShift:
 		return 0, nil

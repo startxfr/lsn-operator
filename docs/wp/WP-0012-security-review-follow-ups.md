@@ -124,12 +124,14 @@ fixed in `v0.10.0` are fixed or decided, with an ADR for the operator RBAC.
       namespace selector on the platform); a `SuitePlatform` may adopt any namespace without the
       platform label, `kube-system` and `openshift-*` included (refuse system namespaces).
   - Covered by ADR-0022 and WP-0013 A4.
-- [ ] Candidate (lsn-main, 2026-12-12): read `--allow-plain-http-registries` also from an environment variable,
+- [x] Candidate (lsn-main, 2026-12-12): read `--allow-plain-http-registries` also from an environment variable,
       which a `Subscription` `config.env` can set, so that the flag can be set under OLM. Not needed for the lab.
-- [ ] Say it when the Pod Security label waits too long (lsn-security, on feec008): if the platform detection stays
+  - Done: `LSN_ALLOW_PLAIN_HTTP_REGISTRIES` sets the default of the flag.
+- [x] Say it when the Pod Security label waits too long (lsn-security, on feec008): if the platform detection stays
       empty for about 5 minutes, a condition or a Warning event on the `Suite` ("Pod Security label waiting for the
       platform detection"). Otherwise a broken detection on Kubernetes silently leaves the namespace without its
       second line.
+  - Done: a Warning event `PodSecurityPending` once the Suite is older than five minutes and the platform is still not detected.
 - [ ] The e2e fixtures that are pulled anonymously from docker.io (the S3 test service `pgsty/silo` and `pgsty/mc`, and
       others) hit the Docker Hub rate limit (a 429 failed the `identity` job on `ad7f671`, not our code), and will
       more as we push more. Mirror them by digest to `quay.io/startx_lsn` or another registry with no anonymous limit

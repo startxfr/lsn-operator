@@ -68,6 +68,8 @@ spec:
           # unless this flag is added: a SuitePlatform with releases.plainHTTP true stops
           # resolving its releases until then. For a local test registry only.
           # - --allow-plain-http-registries
+          # Under OLM, where the arguments cannot be changed, set the variable LSN_ALLOW_PLAIN_HTTP_REGISTRIES=true
+          # in the Subscription (spec.config.env). The same warning applies.
           # Since v0.11.0 the signature of every suite release is verified (--release-signature=enforce,
           # the default): the release must be signed by the release workflow on main. warn uses an
           # unverified release and says so, off checks nothing. The signer (--release-signer-identity,
