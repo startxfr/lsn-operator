@@ -37,7 +37,8 @@ var _ = Describe("NetworkPolicies of the operator: N1 and N2-min on kind", Order
 		suiteNS   = "lsn-e2e-np-suite"
 		cnpgNS    = "lsn-e2e-np-cnpg"
 		otherNS   = "lsn-e2e-np-other"
-		serveHTTP = `while true; do printf 'HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok' | nc -l -p %s; done`
+		serveHTTP = `while true; do printf 'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n` +
+			`Connection: close\r\n\r\nok' | nc -l -p %s; done`
 	)
 
 	params := infra.SuitePolicyParams{
@@ -47,9 +48,9 @@ var _ = Describe("NetworkPolicies of the operator: N1 and N2-min on kind", Order
 
 	// probe answers the HTTP status that curl gets, or "000" when the connection is refused or
 	// times out. kubectl adds "command terminated with exit code ..." after the code.
-	probe := func(ns, pod, url string) func() string {
+	probe := func(ns, url string) func() string {
 		return func() string {
-			out, _ := kubectl("-n", ns, "exec", pod, "--", "curl", "-s", "-k", "-o", "/dev/null", "-m", "3",
+			out, _ := kubectl("-n", ns, "exec", "cli", "--", "curl", "-s", "-k", "-o", "/dev/null", "-m", "3",
 				"-w", "%{http_code}", url)
 			out = strings.TrimSpace(out)
 			if len(out) > 3 {
@@ -60,7 +61,7 @@ var _ = Describe("NetworkPolicies of the operator: N1 and N2-min on kind", Order
 	}
 	applyPolicies := func(policies ...*networkingv1.NetworkPolicy) {
 		GinkgoHelper()
-		var docs []string
+		docs := make([]string, 0, len(policies))
 		for _, np := range policies {
 			raw, err := yaml.Marshal(np)
 			Expect(err).NotTo(HaveOccurred())
@@ -86,7 +87,8 @@ var _ = Describe("NetworkPolicies of the operator: N1 and N2-min on kind", Order
 	}
 	serve := func(ns, name, port string, labels ...string) {
 		GinkgoHelper()
-		args := []string{"-n", ns, "run", name, "--image=" + curlImage, "--command"}
+		args := make([]string, 0, 6+2*len(labels))
+		args = append(args, "-n", ns, "run", name, "--image="+curlImage, "--command")
 		for _, l := range labels {
 			args = append(args, "-l", l)
 		}
@@ -95,7 +97,8 @@ var _ = Describe("NetworkPolicies of the operator: N1 and N2-min on kind", Order
 	}
 	client := func(ns string, labels ...string) {
 		GinkgoHelper()
-		args := []string{"-n", ns, "run", "cli", "--image=" + curlImage, "--command"}
+		args := make([]string, 0, 6+2*len(labels))
+		args = append(args, "-n", ns, "run", "cli", "--image="+curlImage, "--command")
 		for _, l := range labels {
 			args = append(args, "-l", l)
 		}
@@ -134,17 +137,17 @@ var _ = Describe("NetworkPolicies of the operator: N1 and N2-min on kind", Order
 	It("reaches the PostgreSQL pod from anywhere before a policy", func() {
 		_, err := kubectl("-n", suiteNS, "expose", "pod", "pg", "--port=8000")
 		Expect(err).NotTo(HaveOccurred())
-		Eventually(probe(cnpgNS, "cli", pg)).WithTimeout(time.Minute).Should(Equal("200"))
-		Eventually(probe(otherNS, "cli", pg)).WithTimeout(time.Minute).Should(Equal("200"))
+		Eventually(probe(cnpgNS, pg)).WithTimeout(time.Minute).Should(Equal("200"))
+		Eventually(probe(otherNS, pg)).WithTimeout(time.Minute).Should(Equal("200"))
 	})
 
 	It("N1: lets in the CloudNativePG operator of its namespace, and not the same label elsewhere", func() {
 		applyPolicies(named("deny-ingress"), named("allow-cloudnative-pg"))
-		Eventually(probe(otherNS, "cli", pg)).WithTimeout(time.Minute).WithPolling(3 * time.Second).Should(Equal("000"))
-		Consistently(probe(cnpgNS, "cli", pg)).WithTimeout(10 * time.Second).WithPolling(3 * time.Second).Should(Equal("200"))
+		Eventually(probe(otherNS, pg)).WithTimeout(time.Minute).WithPolling(3 * time.Second).Should(Equal("000"))
+		Consistently(probe(cnpgNS, pg)).WithTimeout(10 * time.Second).WithPolling(3 * time.Second).Should(Equal("200"))
 	})
 
-	It("N2-min: the egress policy lets the cluster, DNS and the API server through and holds the metadata exceptions", func() {
+	It("N2-min: the egress policy keeps the cluster, DNS and the API server reachable and holds the exceptions", func() {
 		applyPolicies(named("egress-no-metadata"))
 		out, err := kubectl("-n", suiteNS, "get", "networkpolicy", "np-egress-no-metadata", "-o",
 			"jsonpath={.spec.policyTypes} {range .spec.egress[0].to[*]}{.ipBlock.cidr}={.ipBlock.except} {end}")
@@ -155,13 +158,13 @@ var _ = Describe("NetworkPolicies of the operator: N1 and N2-min on kind", Order
 		By("DNS and the pods of another namespace are still reached")
 		_, err = kubectl("-n", otherNS, "expose", "pod", "srv", "--port=8000")
 		Expect(err).NotTo(HaveOccurred())
-		Eventually(probe(suiteNS, "cli", "http://srv."+otherNS+".svc:8000/")).WithTimeout(time.Minute).
+		Eventually(probe(suiteNS, "http://srv."+otherNS+".svc:8000/")).WithTimeout(time.Minute).
 			WithPolling(3 * time.Second).Should(Equal("200"))
 		By("the API server is reached from a Suite pod: 200 or 401, 403 (an answer), never 000")
 		// This runs on kindnet, which does not police the traffic to the node: the probe only catches an egress
 		// policy that cuts everything. It does not catch the Cilium case (the pods lose the API server with the
 		// default policy-cidr-match-mode); that advice is documented and untested.
-		Expect(probe(suiteNS, "cli", "https://kubernetes.default.svc/livez")()).To(BeElementOf("200", "401", "403"),
+		Expect(probe(suiteNS, "https://kubernetes.default.svc/livez")()).To(BeElementOf("200", "401", "403"),
 			"the API server must answer a pod of the namespace with the egress policy")
 	})
 })

@@ -227,15 +227,15 @@ func eventNote(namespace, reason string, cause error) string {
 // buildEgressMessage says what failed, in which of the four cases, with errText as the cause.
 func buildEgressMessage(reason, namespace, errText string) string {
 	var msg string
-	switch {
-	case reason == lasuitev1alpha1.ReasonNameTaken:
+	switch reason {
+	case lasuitev1alpha1.ReasonNameTaken:
 		msg = fmt.Sprintf("the operator does not apply its egress NetworkPolicy in namespace %s: %v. The block of the cloud "+
 			"metadata address is NOT in force there unless that policy blocks it", namespace, errText)
-	case reason == lasuitev1alpha1.ReasonDeleteFailed:
+	case lasuitev1alpha1.ReasonDeleteFailed:
 		msg = fmt.Sprintf("the egress NetworkPolicy of the operator in namespace %s could not be removed: %v. It stays in force "+
 			"although spec.network.policies, or an egress policy of the administrator, asks for it to go. The operator tries "+
 			"again in a minute", namespace, errText)
-	case reason == lasuitev1alpha1.ReasonApplyFailedStale:
+	case lasuitev1alpha1.ReasonApplyFailedStale:
 		msg = fmt.Sprintf("the egress NetworkPolicy of the operator in namespace %s could not be brought up to date: %v. A previous "+
 			"version of the policy is still enforced (stale) and may differ from spec.network.policies. The operator tries "+
 			"again in a minute", namespace, errText)
