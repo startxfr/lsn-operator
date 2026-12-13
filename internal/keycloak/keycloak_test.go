@@ -101,7 +101,10 @@ func (k *fakeKeycloak) admin(w http.ResponseWriter, r *http.Request, rest string
 			http.NotFound(w, r)
 			return
 		}
-		k.users[parts[1]] = body
+		// A PUT of a user changes the fields that it sends.
+		for key, value := range body {
+			k.users[parts[1]][key] = value
+		}
 		w.WriteHeader(http.StatusNoContent)
 	case r.Method == http.MethodPost && len(parts) == 4 && parts[0] == "users" && parts[2] == "role-mappings":
 		var roles []map[string]any
@@ -173,7 +176,12 @@ func (k *fakeKeycloak) login(w http.ResponseWriter, r *http.Request) {
 		k.t.Error(err)
 	}
 	if k.tokenStatus != 0 {
+		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(k.tokenStatus)
+		if k.tokenStatus == http.StatusBadRequest {
+			_, _ = io.WriteString(w, `{"error":"invalid_grant","error_description":"Account disabled"}`)
+			return
+		}
 		_, _ = io.WriteString(w, `{"error":"invalid_client"}`)
 		return
 	}
@@ -413,11 +421,25 @@ func TestDisableUser(t *testing.T) {
 	if enabled, _ := k.users["user-admin"]["enabled"].(bool); enabled {
 		t.Errorf("the user is still enabled: %v", k.users["user-admin"])
 	}
+	// Only the switch is sent, not the whole record (the user profile of Keycloak 26 may refuse or strip it).
+	if len(k.lastBody) != 2 || k.lastBody["id"] != "user-admin" {
+		t.Errorf("the update is not minimal: %v", k.lastBody)
+	}
 	// Disabling it again is not an error.
 	if err := a.DisableUser(ctx, MasterRealm, "temp-admin"); err != nil {
 		t.Errorf("a second disable: %v", err)
 	}
 	if err := a.DisableUser(ctx, MasterRealm, "nobody"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("a user that does not exist: %v, want ErrNotFound", err)
+	}
+}
+
+// TestADisabledAccountIsRefused checks that a password grant answered 400 invalid_grant (a disabled account) is the same as a
+// refusal of the credentials (lsn-main).
+func TestADisabledAccountIsRefused(t *testing.T) {
+	k, a := start(t, AdminPassword{Username: "temp-admin", Password: "initial"})
+	k.tokenStatus = http.StatusBadRequest
+	if err := a.Login(context.Background()); !errors.Is(err, ErrUnauthorized) {
+		t.Errorf("Login of a disabled account: %v, want ErrUnauthorized", err)
 	}
 }

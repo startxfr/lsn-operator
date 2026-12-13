@@ -169,18 +169,34 @@ the next check. When the Suite is deleted, `deletionPolicy: Delete` deletes its 
 The Keycloak that the operator runs starts with a temporary admin of the master realm, in the Secret `<name>-keycloak-initial-admin`.
 The operator uses it once, to make its own client, then **disables it** as soon as that client works
 ([ADR-0025](../adr/ADR-0025-transport-security-and-identity-hardening.md), D3). It never disables the admin of a Keycloak that
-you run (external Keycloak, cases 4 and 5). From `v0.11` an installation that was bootstrapped earlier gets its initial admin
-disabled at the first pass. An initial admin that Keycloak already refuses (its password was changed: that is your own change)
-counts as retired, and when its Secret is gone the operator cannot check anything: it says so in an event
-`InitialAdminNotVerified`, once, and you check the master realm.
+you run (external Keycloak, cases 4 and 5).
+
+The order protects you from a lock-out: the operator records its client first, checks that the Admin API accepts it (a token is not
+enough), and only then disables the initial admin and records that. An error between two steps leaves a working client, and the
+next pass finishes the job. The initial admin is disabled when the first of these happens:
+
+- the pass that makes the client of the operator;
+- the first pass after an upgrade to `v0.11`, for a platform that was bootstrapped earlier;
+- the pass that moves a platform from the shared client of `v0.5` to its own (the old client is deleted first, while the admin
+  can still do it).
+
+Two cases are said in the message of `IdentityReady`, at every pass until you act, and nothing is recorded: the Secret of the
+initial admin is gone (the operator cannot check that it is disabled: check the master realm yourself), and the client of the
+operator is refused by the Admin API (the initial admin stays enabled until it works). An initial admin that Keycloak already
+refuses (disabled, or its password was changed: that is your own change) counts as retired. An initial admin that a person
+enables again later is not disabled again: the operator disables it once per Keycloak.
 
 - **The console.** This is strict on purpose (user decision of 2026-12-13): there is no opt-out and no grace period, and the
-  initial admin does not stay available for the console: make a permanent admin with the Keycloak command
-  `bootstrap-admin` in a pod of Keycloak, or use another way of your own, before you rely on the console.
+  initial admin does not stay available for the console. Make an admin of your own before you rely on the console, with the
+  Keycloak command `bootstrap-admin` in a pod of Keycloak (check its options on your Keycloak version, and use a user name that
+  is not the initial one); the user that it makes is temporary, so create a normal admin user in the console with it, then delete
+  the temporary one.
 - **A new bootstrap.** If the client of the operator is deleted or changed in Keycloak (or the Keycloak has a new database), the
-  operator cannot bootstrap it again with a disabled admin: the platform says so in `IdentityReady`. Give an admin of the master
-  realm in a Secret `<name>-keycloak-bootstrap-admin` of the platform namespace, with the keys `username` and `password`. The
-  operator uses it, then **deletes the Secret**, and never disables that admin: it is yours.
+  operator cannot bootstrap it again with a disabled admin: the platform says so in `IdentityReady`, naming the two Secrets that it
+  tried. Give an admin of the master realm in a Secret `<name>-keycloak-bootstrap-admin` of the platform namespace, with the keys
+  `username` and `password`; the temporary admin of `bootstrap-admin`, with another user name than the initial one, does the job.
+  The operator tries it first, then the initial admin if it is refused (a typo in the password does not hide the initial admin),
+  and **deletes the Secret** after use. It never disables that admin: it is yours, and if the delete fails the next pass deletes it.
 
 ## Clients for other apps
 

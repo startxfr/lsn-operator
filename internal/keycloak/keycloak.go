@@ -212,7 +212,14 @@ func (c *client) accessToken(ctx context.Context) (string, error) {
 	}
 	jwt, err := c.creds.login(ctx, c.gc)
 	if err != nil {
-		return "", wrap("log in to the master realm", err)
+		err = wrap("log in to the master realm", err)
+		// A disabled account answers a password grant with 400 invalid_grant ("Account disabled"), not with 401: for the
+		// credentials, both mean that Keycloak refuses them.
+		var e *Error
+		if errors.As(err, &e) && e.Status == http.StatusBadRequest && strings.Contains(e.Message, "invalid_grant") {
+			e.Status = http.StatusUnauthorized
+		}
+		return "", err
 	}
 	c.token = jwt.AccessToken
 	c.expires = c.now().Add(time.Duration(jwt.ExpiresIn)*time.Second - tokenMargin)
@@ -321,9 +328,10 @@ func (c *client) DisableUser(ctx context.Context, realm, username string) error 
 		}
 		for _, u := range users {
 			if u != nil && strings.EqualFold(gocloak.PString(u.Username), username) {
+				// Only the switch: the whole record would be sent back, and the user profile of Keycloak 26 may refuse it or
+				// drop the attributes that it does not manage.
 				disabled := false
-				u.Enabled = &disabled
-				return c.gc.UpdateUser(ctx, token, realm, *u)
+				return c.gc.UpdateUser(ctx, token, realm, gocloak.User{ID: u.ID, Enabled: &disabled})
 			}
 		}
 		return &Error{Op: op, Status: 404, Message: "no such user"}

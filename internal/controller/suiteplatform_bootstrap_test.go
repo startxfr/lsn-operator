@@ -21,7 +21,7 @@ func TestBootstrap(t *testing.T) {
 
 	// A new Keycloak: the client is created with its roles and scope.
 	f := keycloak.NewFake()
-	if why := bootstrap(ctx, f, own, "dev"); why != "" {
+	if why := bootstrap(ctx, f, own, "dev", "give an admin"); why != "" {
 		t.Fatal(why)
 	}
 	c := f.ClientByClientID(keycloak.MasterRealm, "lsn-operator-dev")
@@ -36,7 +36,7 @@ func TestBootstrap(t *testing.T) {
 	}
 
 	// Again, with a rotated secret: the client is realigned, not created twice.
-	if why := bootstrap(ctx, f, keycloak.ClientCredentials{ClientID: "lsn-operator-dev", Secret: "rotated"}, "dev"); why != "" {
+	if why := bootstrap(ctx, f, keycloak.ClientCredentials{ClientID: "lsn-operator-dev", Secret: "rotated"}, "dev", "give an admin"); why != "" {
 		t.Fatal(why)
 	}
 	if c2 := f.ClientByClientID(keycloak.MasterRealm, "lsn-operator-dev"); c2.ID != c.ID || c2.Secret != "rotated" {
@@ -48,7 +48,7 @@ func TestBootstrap(t *testing.T) {
 	if _, err := f.CreateClient(ctx, keycloak.MasterRealm, keycloak.OIDCClient{ClientID: "lsn-operator-dev", Secret: "theirs"}); err != nil {
 		t.Fatal(err)
 	}
-	why := bootstrap(ctx, f, own, "dev")
+	why := bootstrap(ctx, f, own, "dev", "give an admin")
 	if !strings.Contains(why, "that the operator did not create") {
 		t.Errorf("foreign client: %q", why)
 	}
@@ -62,7 +62,7 @@ func TestBootstrap(t *testing.T) {
 		Attributes: map[string]string{keycloak.ManagedAttribute: "other"}}); err != nil {
 		t.Fatal(err)
 	}
-	if why := bootstrap(ctx, f, own, "dev"); !strings.Contains(why, "belongs to other") {
+	if why := bootstrap(ctx, f, own, "dev", "give an admin"); !strings.Contains(why, "belongs to other") {
 		t.Errorf("client of another owner: %q", why)
 	}
 	if f.ClientByClientID(keycloak.MasterRealm, "lsn-operator-dev").Secret != "theirs" {
@@ -73,7 +73,7 @@ func TestBootstrap(t *testing.T) {
 	// ask for it: the bootstrap goes on without it.
 	f = keycloak.NewFake()
 	f.AddRealm(keycloak.MasterRealm, []string{"create-realm"}, nil)
-	if why := bootstrap(ctx, f, own, "dev"); why != "" {
+	if why := bootstrap(ctx, f, own, "dev", "give an admin"); why != "" {
 		t.Fatalf("without kc-admin-api: %q", why)
 	}
 	if why := adminAPIWorks(ctx, f); why != "" {
@@ -87,7 +87,7 @@ func TestBootstrap(t *testing.T) {
 	// The initial admin no longer works.
 	f = keycloak.NewFake()
 	f.Err = &keycloak.Error{Op: "log in to the master realm", Status: 401}
-	if why := bootstrap(ctx, f, own, "dev"); !strings.Contains(why, "the admin of the master realm cannot log in") {
+	if why := bootstrap(ctx, f, own, "dev", "give an admin"); !strings.Contains(why, "cannot log in: give an admin") {
 		t.Errorf("refused admin: %q", why)
 	}
 }

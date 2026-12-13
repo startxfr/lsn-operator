@@ -46,8 +46,7 @@ func (r *SuitePlatformReconciler) reconcileExternalKeycloak(ctx context.Context,
 		}
 		return 0, err
 	}
-	why, note, err := r.bootstrapOperatorClient(ctx, sp, bootstrapTarget{config: cfg,
-		adminSecret: e.AdminSecretRef.Name, adminName: "admin of the external Keycloak", marker: "url:" + cfg.URL})
+	why, note, err := r.bootstrapOperatorClient(ctx, sp, externalTarget(cfg, e.AdminSecretRef.Name))
 	switch {
 	case err != nil:
 		return 0, err

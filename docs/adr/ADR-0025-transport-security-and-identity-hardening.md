@@ -61,12 +61,17 @@ SecNumCloud.
    needs a credential that a person gives, in a Secret that the operator deletes after use.
 
    **User decision of 2026-12-13: strict.** The initial admin is disabled as soon as the client of the operator works, with no
-   opt-out and no grace period; a permanent admin for the console is made by the cluster admin.
+   opt-out and no grace period; an admin of its own for the console is made by the cluster admin.
 
    Done in `v0.11` (D3): the initial admin of a Keycloak that the operator runs is disabled by the pass that bootstraps its
    client, or by the first pass after an upgrade; an admin that a person gives in the Secret `<keycloak>-bootstrap-admin` is
    used first, deleted after use and never disabled; the admin of a Keycloak of the customer is never touched. The console is
-   left without an admin by this: a permanent admin is made with the `bootstrap-admin` command of Keycloak.
+   left without an admin by this: an admin of your own is made with the `bootstrap-admin` command of Keycloak (the user that it
+   makes is temporary: create a normal admin with it, then delete it).
+
+   The order avoids a lock-out: the client is recorded before the initial admin is disabled, the Admin API must accept the client,
+   the legacy client of `v0.5` is deleted while the initial admin still works, and the retirement is recorded last. An initial
+   admin that a person enables again is not disabled again.
 
    This takes up the decision that [WP-0010](../wp/WP-0010-hardening-before-v1.md) planned for
    `v0.12`, and moves it to `v0.11` (the user, 2026-12-12).
