@@ -52,7 +52,9 @@ as the second line.
   and `watch` on every kind that it reads or watches (the core kinds, Secrets and ConfigMaps included, Namespaces, the
   workloads, RBAC objects, networking, the Routes, the monitors, and the kinds of CloudNativePG, Keycloak,
   OpenSearch, cert-manager and OLM that it uses); every verb on its own CRDs, their `status` and `finalizers`;
-  `create` on SubjectAccessReviews; `create` and `patch` on events; `get` on `infrastructures.config.openshift.io`.
+  `create` and `patch` on events; `get` on `infrastructures.config.openshift.io`. **No `create` on
+  SubjectAccessReviews**: it would let a compromise ask what any user may do (an RBAC disclosure); the checks below use
+  SelfSubjectAccessReviews, which need no grant. (The authentication of the metrics endpoint has its own role.)
   **No write verb on any other kind, and no `create` of Namespaces.**
 - **`lsn-operator-tenant`** (shipped in the bundle as a ClusterRole that nothing binds): every write that the operator
   makes in a namespace, `create`, `update`, `patch` and `delete` on the kinds above, plus `get` and `patch` on
@@ -73,7 +75,7 @@ cluster admin, and (b) it holds the RoleBinding `lsn-operator-tenant`. The platf
   creates nothing: the operator no longer creates the platform namespace;
 - a `Suite` whose namespace lacks the label for its `platformRef` reports `NamespaceNotEnrolled`; one that has the label
   and lacks the RoleBinding reports `NamespaceNotManaged`. In both cases it applies nothing, and what runs keeps
-  running. The check of the right is a SubjectAccessReview of the operator in the namespace (not the name of a
+  running. The check of the right is a SelfSubjectAccessReview of the operator in the namespace (not the name of a
   RoleBinding, which anyone could copy), made once and kept a few minutes;
 - `kube-system`, `kube-public`, `kube-node-lease`, `default` and every namespace that starts with `kube-` or
   `openshift-` are refused for a `Suite` and as a platform namespace, whatever the labels say.
@@ -81,18 +83,45 @@ cluster admin, and (b) it holds the RoleBinding `lsn-operator-tenant`. The platf
 `hack/onboard-namespace.sh` (and the same lines in the guide) makes the three objects of an enrolment, for a team and a
 platform: the namespace with its label, the RoleBinding, and, if asked, the RoleBindings of the delegation roles below.
 
+**Who can edit what.** These facts make the double key sound:
+
+- The admin of a namespace (the `admin` ClusterRole, or an OpenShift project admin) cannot change the labels of the
+  Namespace object: the label stays an act of the cluster admin.
+- That admin can delete the RoleBinding `lsn-operator-tenant`, since they manage the RoleBindings of their namespace.
+  This un-enrols their own namespace and fails closed, which is acceptable.
+- They cannot create it: binding the tenant role needs `bind` or every right of the role, and they lack some of them (the
+  patch of the Namespace object, for instance).
+
+**The patch of the Namespace is narrow by construction.** The tenant role lets the operator patch the labels of its
+namespace, `lasuite.startx.fr/tenant-of`, the key of enrolment, included. So the operator patches only the Pod
+Security labels, its own annotation and the platform label of a platform namespace, with a merge patch that names
+those keys and never an update of the whole object. A test checks that no reconcile changes `tenant-of`. In `v0.12`, B3
+adds a ValidatingAdmissionPolicy that refuses a change of `tenant-of` by the ServiceAccount of the operator.
+
+**What the tenant role includes.** It includes Roles and RoleBindings (the operator creates some). The escalation check
+of Kubernetes lets it create a RoleBinding only to a Role whose rights it holds in that namespace, so in an enrolled
+namespace it could grant the tenant role to another subject. That stays inside the namespace. A test checks that the
+operator never updates or deletes the RoleBinding `lsn-operator-tenant`.
+
+**The platform namespace is the cluster admin's.** It holds the admin credentials of the external components
+(ADR-0024): no La Suite admin gets a role in it. Only the cluster admin and the operator act there, and neither the guide
+nor `hack/onboard-namespace.sh` binds `lsn-suite-admin` or the `admin` role in a platform namespace.
+
 ### 3. Guardrails of the `SuitePlatform`
 
 - `spec.allowedNamespaces` (exact names) and `spec.namespaceSelector` (a label selector): when either is set, a `Suite`
   must be in a namespace that is named or selected, in addition to the enrolment. Unset, the label of the enrolment is
   the only rule.
 - `spec.allowedDomains` (exact domains and `*.suffix` forms): the `domain` of a `Suite` and, in `v0.12` with B2, every
-  host of its apps, must match one. Unset, no restriction, and a condition says that the platform is open.
+  host of its apps, must match one. Unset, no restriction, and a Warning condition (`PlatformOpen`) says that the platform is open, so that an installation
+  that follows SecNumCloud sees it; `cluster-lasuite` should set it.
 - **Release repositories.** A `Suite` takes the repository of its platform (ADR-0026 and the work of C3: the user of a
   namespace cannot change it). A standalone app has no platform to ask, so the rule cannot be a field of the
   `SuitePlatform`: the operator accepts for a standalone app the default repository and those listed by the cluster
   admin in `--allowed-release-repositories` (or `LSN_ALLOWED_RELEASE_REPOSITORIES`), and refuses any other
-  `spec.release.repository` with `ReleaseRepositoryRefused`. This closes W1 of WP-0012 and B6.
+  `spec.release.repository` with `ReleaseRepositoryRefused`. A release from an extra repository still passes the signature
+  check (ADR-0027) with the one configured identity: the allowlist does not bypass it, and a second identity would be a new
+  ADR. This closes W1 of WP-0012 and B6.
 
 ### 4. Delegation roles
 
@@ -101,7 +130,10 @@ ClusterRoles in the bundle, meant to be bound by a RoleBinding and never by a Cl
 `lsn-docs-admin`, `lsn-drive-admin`, `lsn-messages-admin`, `lsn-filescanner-admin` (the same on one kind),
 `lsn-viewer` (`get`, `list`, `watch` on the kinds of the group). **None grants a verb on `status`, on `finalizers`, on
 Secrets, pods or logs.** They replace the roles that `operator-sdk` generates (`<kind>_admin|editor|viewer`), which are
-removed from the bundle. A user guide page, "Onboard a team and delegate an app", gives the three steps.
+removed from the bundle. A role cannot stop itself from being bound by a ClusterRoleBinding: "RoleBinding only" is a rule of the guide, and, in `v0.12`,
+B3 adds a policy that refuses a ClusterRoleBinding to a `lsn-*-admin` role. The bindings that exist to the removed
+`<kind>_admin|editor|viewer` roles stop working with `v0.11`, and the upgrade note says so. A user guide page, "Onboard a
+team and delegate an app", gives the steps.
 
 ### 5. Existing installations
 
@@ -118,19 +150,23 @@ chart that creates platforms and namespaces (`cluster-lasuite`) adds the label a
 - Good: the enrolment is a deliberate act of the cluster admin and is visible in the cluster (label, RoleBinding).
 - Bad: a manual step for each namespace, and one for each platform namespace, which the operator created before;
   existing installations must enrol before the upgrade. The error is explicit and nothing that runs stops.
-- Bad: the operator still reads Secrets and ConfigMaps in every namespace (option 1). Option 2 removes it; it is a
-  piece of controller-runtime to build, to size in `v0.12`.
+- Bad: the operator still reads Secrets and ConfigMaps in every namespace (option 1): **a compromise of the operator reads every
+  Secret of the cluster**, and the notes of `v0.11` say so plainly. Removing that right is a committed item of `v0.12`; before
+  building one cache per namespace, the cheaper path is looked at first: read Secrets with the uncached client through the
+  tenant role (a GET in enrolled namespaces only), and keep a watch only on the few Secrets that need one (the TLS Secret of
+  pymta).
 - Not covered: who may create a `SuitePlatform` or label a namespace: the cluster admin.
 - Follow-up: WP-0013 A1, A2, A4, B6 and WP-0012 W1; WP-0012 C2 (the cache of Secrets by label, A3); a lab check of the
   upgrade from `v0.10.0` on the SNO.
 
-## Questions for the review
+## Review of lsn-security (2026-12-13)
 
-1. Is the read of Secrets and ConfigMaps in every namespace (option 1) acceptable for `v0.11`, with option 2 as a `v0.12`
-   item?
-2. The enrolment label (`tenant-of`) is new and breaks every existing `Suite` until it is set. Accept, or keep a
-   transition in which a `Suite` in a namespace that already has the RoleBinding but no label is allowed with a
-   warning for one release?
-3. For standalone apps, a flag of the operator for the release repositories (section 3), or forbid `spec.release` on
-   them altogether?
-4. The platform namespace is no longer created by the operator. `cluster-lasuite` and the user guides then create it; OK?
+1. The read of Secrets and ConfigMaps in every namespace is accepted for `v0.11`, on two conditions: the notes say what it
+   means, and removing it is a committed `v0.12` item (the cheaper path first).
+2. No transition for the label: `v0.10` never bound the tenant role, a grace would be a path that nobody tests, nothing that
+   runs stops, the error is explicit, `hack/onboard-namespace.sh --all` is the way out, and the chart pins the catalog, so no
+   cluster gets `v0.11` without a chart change that can carry the enrolment.
+3. The flag for the release repositories of standalone apps is accepted, with the signature check unchanged.
+4. The platform namespace is the cluster admin's, created by `cluster-lasuite` and the guides, with the rule above.
+
+Implementation order: A1 first, the diff of the permissions of the CSV as its own commit, then A4, A2, B6.
