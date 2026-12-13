@@ -23,12 +23,18 @@ import (
 type refusingApply struct {
 	client.Client
 	name string
+	// varying makes the text of the refusal change at every call, as an admission webhook that adds a request id does
+	varying *int
 }
 
 func (c refusingApply) Apply(ctx context.Context, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
 	if named, ok := obj.(interface{ GetName() string }); ok && named.GetName() == c.name {
-		return apierrors.NewForbidden(schema.GroupResource{Group: "networking.k8s.io", Resource: "networkpolicies"}, c.name,
-			errAdmissionDenied)
+		cause := errAdmissionDenied
+		if c.varying != nil {
+			*c.varying++
+			cause = fmt.Errorf("%w (request %d)", errAdmissionDenied, *c.varying)
+		}
+		return apierrors.NewForbidden(schema.GroupResource{Group: "networking.k8s.io", Resource: "networkpolicies"}, c.name, cause)
 	}
 	return c.Client.Apply(ctx, obj, opts...)
 }

@@ -42,7 +42,7 @@ var _ = Describe("NetworkPolicies of the operator: N1 and N2-min on kind", Order
 
 	params := infra.SuitePolicyParams{
 		Namespace: suiteNS, Suite: "np",
-		CloudNativePGNamespace: cnpgNS, OpenSearchOperatorNamespace: "lsn-e2e-np-search", EgressNoMetadata: true,
+		CloudNativePGNamespace: cnpgNS, OpenSearchOperatorNamespace: "lsn-e2e-np-search",
 	}
 
 	// probe answers the HTTP status that curl gets, or "000" when the connection is refused or
@@ -73,6 +73,9 @@ var _ = Describe("NetworkPolicies of the operator: N1 and N2-min on kind", Order
 	}
 	named := func(suffix string) *networkingv1.NetworkPolicy {
 		GinkgoHelper()
+		if suffix == infra.EgressNoMetadataSuffix {
+			return infra.EgressNoMetadata(suiteNS, "np-"+suffix, infra.PolicyLabels("np"))
+		}
 		for _, np := range infra.SuitePolicies(params) {
 			if np.Name == "np-"+suffix {
 				return np

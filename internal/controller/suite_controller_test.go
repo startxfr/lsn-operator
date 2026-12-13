@@ -103,7 +103,7 @@ var _ = Describe("Suite controller", func() {
 		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionAvailable, metav1.ConditionFalse, lasuitev1alpha1.ReasonPlatformNotFound)
 	})
 
-	It("goes on when the egress policy is refused for good: no error, a retry within a minute, nothing written when nothing changed", func() {
+	It("goes on when the egress policy is refused for good: no error, a retry within a minute, the same transition time of its condition", func() {
 		createPlatform("ctl-egr")
 		reconcilePlatform("ctl-egr")
 		createSuite("ctl-egs", "ctl-egr")

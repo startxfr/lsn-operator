@@ -55,6 +55,8 @@ const (
 	ReasonAdminEgressPolicy = "AdminEgressPolicy"
 	// ReasonFieldEmpty: a setting that restricts a policy is not set, so the policy stays open.
 	ReasonFieldEmpty = "FieldEmpty"
+	// ReasonApplyFailedStale: the operator could not bring an object up to date and a previous version of it is still in force.
+	ReasonApplyFailedStale = "ApplyFailedStale"
 	// ReasonNameTaken: a NetworkPolicy of the name that the operator wants is controlled by another object.
 	ReasonNameTaken = "NameTaken"
 	// ReasonDeleteFailed: an object that the operator no longer wants could not be deleted.

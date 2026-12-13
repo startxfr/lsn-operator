@@ -224,8 +224,8 @@ Two changes of the NetworkPolicies of the operator, both on the `SuitePlatform` 
   `EgressPolicyApplied` `False`: read its message, the block may not be in force there. Set `egressNoMetadata: false`
   to turn it off. **On Cilium** (documented, not tested), with its default `policy-cidr-match-mode` the pods are
   expected to lose the API server (an `ipBlock` of `0.0.0.0/0` does not match it): set `policy-cidr-match-mode: nodes`
-  where the control plane runs on the cluster's nodes, or `egressNoMetadata: false`, which is the only proven way out
-  on a managed control plane, before the upgrade.
+  where the control plane runs on the cluster's nodes, or `egressNoMetadata: false`, which is the only way out that does
+  not depend on the CNI mode, before the upgrade.
 
 ## Known behaviour
 

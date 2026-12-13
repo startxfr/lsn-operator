@@ -8,7 +8,6 @@ package infra
 
 import (
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
@@ -40,7 +39,7 @@ func TestSuitePoliciesOpenShift(t *testing.T) {
 	policies := SuitePolicies(SuitePolicyParams{
 		Namespace: "acme", Suite: "acme", OpenShift: true, OperatorNamespace: "lsn-operator-system",
 		CloudNativePGNamespace: "openshift-operators", OpenSearchOperatorNamespace: "opensearch-operator",
-		EgressNoMetadata: true, Docs: "docs",
+		Docs: "docs",
 		Exposed: []ExposedPods{
 			{Service: "docs-media-proxy", Selector: map[string]string{"app.kubernetes.io/component": "media-proxy"},
 				Ports: []intstr.IntOrString{intstr.FromInt32(8080)}},
@@ -52,7 +51,6 @@ func TestSuitePoliciesOpenShift(t *testing.T) {
 		"acme-deny-ingress", "acme-allow-same-namespace", "acme-router-docs-frontend",
 		"acme-router-docs-media-proxy", "acme-allow-monitoring", "acme-allow-operator",
 		"acme-allow-cloudnative-pg", "acme-allow-opensearch-operator", "acme-docs-media-proxy-internal",
-		"acme-egress-no-metadata",
 	}
 	if got := policyNames(policies); !reflect.DeepEqual(got, want) {
 		t.Fatalf("policies = %v, want %v", got, want)
@@ -62,9 +60,6 @@ func TestSuitePoliciesOpenShift(t *testing.T) {
 			t.Errorf("%s: labels %v", p.Name, p.Labels)
 		}
 		want := []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}
-		if p.Name == "acme-egress-no-metadata" {
-			want = []networkingv1.PolicyType{networkingv1.PolicyTypeEgress}
-		}
 		if !reflect.DeepEqual(p.Spec.PolicyTypes, want) {
 			t.Errorf("%s: policy types %v, want %v", p.Name, p.Spec.PolicyTypes, want)
 		}
@@ -273,12 +268,15 @@ func TestSuitePoliciesOperatorPeersWithoutNamespace(t *testing.T) {
 // N2-min of WP-0013: one egress policy, on every pod, that lets out everything except the metadata
 // addresses.
 func TestSuitePoliciesEgressNoMetadata(t *testing.T) {
-	if got := SuitePolicies(SuitePolicyParams{Namespace: "acme", Suite: "acme"}); len(got) != 4 ||
-		slices.Contains(policyNames(got), "acme-egress-no-metadata") {
-		t.Errorf("without the switch there is no egress policy: %v", policyNames(got))
+	np := EgressNoMetadata("acme", ShortName("acme", EgressNoMetadataSuffix, 63), PolicyLabels("acme"))
+	if np.Name != "acme-egress-no-metadata" || np.Namespace != "acme" {
+		t.Errorf("name %s/%s", np.Namespace, np.Name)
 	}
-	policies := SuitePolicies(SuitePolicyParams{Namespace: "acme", Suite: "acme", EgressNoMetadata: true})
-	np := policyByName(t, policies, "acme-egress-no-metadata")
+	for _, p := range SuitePolicies(SuitePolicyParams{Namespace: "acme", Suite: "acme"}) {
+		if p.Name == np.Name {
+			t.Errorf("SuitePolicies must not render the egress policy: it has its own life cycle")
+		}
+	}
 	spec := np.Spec
 	if len(spec.PodSelector.MatchLabels)+len(spec.PodSelector.MatchExpressions) != 0 {
 		t.Errorf("pod selector %+v, want every pod", spec.PodSelector)

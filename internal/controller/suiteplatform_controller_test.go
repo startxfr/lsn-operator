@@ -173,7 +173,7 @@ var _ = Describe("SuitePlatform controller", func() {
 		By("an admission policy refuses the update: the earlier version is still enforced, and the condition says so")
 		Expect(refusing.reconcileEgress(ctx, sp)).To(BeTrue(), "it reports the failure, for the retry")
 		c := expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied, metav1.ConditionFalse,
-			lasuitev1alpha1.ReasonApplyFailed)
+			lasuitev1alpha1.ReasonApplyFailedStale)
 		Expect(c.Message).To(ContainSubstring("still enforced (stale)"))
 		Expect(c.Message).NotTo(ContainSubstring("NOT in force"))
 		Expect(get()).To(Succeed(), "the policy that is there stays")
@@ -187,11 +187,15 @@ var _ = Describe("SuitePlatform controller", func() {
 		Expect(again).To(Equal(first), "a pass must not stamp a new LastTransitionTime")
 		Expect(events.notes).To(HaveLen(1), "one event for the transition into the failure, not one per pass")
 
-		By("with no earlier version the block is NOT in force, and the message says so")
+		Expect(c.Reason).To(Equal(lasuitev1alpha1.ReasonApplyFailedStale))
+
+		By("with no earlier version the block is NOT in force: a worsening with the condition still False, announced again")
 		Expect(k8sClient.Delete(ctx, &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: name}})).To(Succeed())
 		Expect(refusing.reconcileEgress(ctx, sp)).To(BeTrue())
-		Expect(meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied).Message).
-			To(ContainSubstring("NOT in force"))
+		worse := meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied)
+		Expect(worse.Message).To(ContainSubstring("NOT in force"))
+		Expect(worse.Reason).To(Equal(lasuitev1alpha1.ReasonApplyFailed))
+		Expect(events.notes).To(HaveLen(2), "the change from stale to NOT in force is announced")
 
 		By("it is cleared when the policy goes through again")
 		Expect(reconciler().reconcileEgress(ctx, sp)).To(BeFalse())
@@ -219,6 +223,23 @@ var _ = Describe("SuitePlatform controller", func() {
 		Expect(meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied)).To(BeNil())
 	})
 
+	It("does not change the status when the text of a lasting refusal changes at every pass", func() {
+		create(newSuitePlatform("ctl-npv"))
+		sp := reconcileAndGet("ctl-npv")
+		name := "ctl-npv-platform-egress-no-metadata"
+		n := 0
+		varying := &SuitePlatformReconciler{Client: refusingApply{Client: k8sClient, name: name, varying: &n}, Scheme: k8sClient.Scheme()}
+		Expect(varying.reconcileEgress(ctx, sp)).To(BeTrue())
+		first := meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied).DeepCopy()
+		for range 3 {
+			Expect(varying.reconcileEgress(ctx, sp)).To(BeTrue())
+		}
+		Expect(n).To(Equal(4), "the refusal did vary")
+		Expect(meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied)).To(Equal(first),
+			"the status holds the reason and the code, not the text, which would write it at every pass")
+		Expect(first.Message).To(ContainSubstring("Forbidden"))
+	})
+
 	It("keeps the existing policy and goes on when the NetworkPolicies cannot be listed", func() {
 		create(newSuitePlatform("ctl-npl"))
 		sp := reconcileAndGet("ctl-npl")
@@ -226,7 +247,7 @@ var _ = Describe("SuitePlatform controller", func() {
 		Expect(k8sClient.Get(ctx, key, &networkingv1.NetworkPolicy{})).To(Succeed())
 		failing := &SuitePlatformReconciler{Client: listFailing{Client: k8sClient}, Scheme: k8sClient.Scheme()}
 		Expect(failing.reconcileEgress(ctx, sp)).To(BeTrue())
-		expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied, metav1.ConditionFalse, lasuitev1alpha1.ReasonApplyFailed)
+		expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied, metav1.ConditionFalse, lasuitev1alpha1.ReasonApplyFailedStale)
 		Expect(k8sClient.Get(ctx, key, &networkingv1.NetworkPolicy{})).To(Succeed())
 	})
 

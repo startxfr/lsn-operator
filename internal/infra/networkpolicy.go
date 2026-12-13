@@ -96,8 +96,6 @@ type SuitePolicyParams struct {
 	// of the operator is let in from any namespace, as before N1.
 	CloudNativePGNamespace      string
 	OpenSearchOperatorNamespace string
-	// EgressNoMetadata adds the egress policy that blocks the metadata addresses (N2-min).
-	EgressNoMetadata bool
 	// Exposed are the pods behind the Routes and Ingresses of the apps of the Suite.
 	Exposed []ExposedPods
 	// Docs is the name of the Docs resource of the Suite, empty without Docs.
@@ -208,9 +206,6 @@ func SuitePolicies(p SuitePolicyParams) []*networkingv1.NetworkPolicy {
 			}}},
 			Ports: policyPorts(intstr.FromInt32(docsMediaProxyInternalPort)),
 		})
-	}
-	if p.EgressNoMetadata {
-		out = append(out, EgressNoMetadata(p.Namespace, ShortName(p.Suite, EgressNoMetadataSuffix, 63), PolicyLabels(p.Suite)))
 	}
 	return out
 }

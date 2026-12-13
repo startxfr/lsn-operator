@@ -150,6 +150,18 @@ func reconcileEgressPolicy(ctx context.Context, c client.Client, owner client.Ob
 	return egressState{}
 }
 
+// stableError is what the condition says about an error: the reason and the code of an answer of the
+// API server (an admission webhook that refuses may put a request id or a time in its text, which would
+// change the status at every pass, and the write of the status wakes the watch). The full text goes in
+// the event and the log, not in the status. Another error is said as it is.
+func stableError(err error) string {
+	var st apierrors.APIStatus
+	if errors.As(err, &st) {
+		return fmt.Sprintf("the API server answered %s (HTTP %d)", apierrors.ReasonForError(err), st.Status().Code)
+	}
+	return err.Error()
+}
+
 // setEgress writes the state in the two conditions EgressPolicyByAdmin and EgressPolicyApplied: each
 // is set (SetStatusCondition keeps its transition time while its status does not change) or
 // removed, once. It returns the message of the failure when the failure is new, for an event and a
@@ -170,33 +182,49 @@ func setEgress(conditions *[]metav1.Condition, generation int64, namespace strin
 		return ""
 	}
 	f := st.failure
+	reason := f.reason
+	if f.stale && reason == lasuitev1alpha1.ReasonApplyFailed {
+		reason = lasuitev1alpha1.ReasonApplyFailedStale
+	}
+	// full has the text of the error, for the event and the log; msg has its stable form, for the status
+	var msg, full string
+	build := func(errText string) string {
+		return buildEgressMessage(reason, namespace, errText)
+	}
+	msg, full = build(stableError(f.err)), build(f.err.Error())
+	if prev := meta.FindStatusCondition(*conditions, lasuitev1alpha1.ConditionEgressPolicyApplied); prev == nil ||
+		prev.Status != metav1.ConditionFalse || prev.Reason != reason {
+		// a change of kind (stale to NOT in force is a worsening) is announced like a new failure
+		announce = full
+	}
+	meta.SetStatusCondition(conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionEgressPolicyApplied,
+		Status: metav1.ConditionFalse, ObservedGeneration: generation, Reason: reason, Message: msg})
+	return announce
+}
+
+// buildEgressMessage says what failed, in which of the four cases, with errText as the cause.
+func buildEgressMessage(reason, namespace, errText string) string {
 	var msg string
 	switch {
-	case f.reason == lasuitev1alpha1.ReasonNameTaken:
+	case reason == lasuitev1alpha1.ReasonNameTaken:
 		msg = fmt.Sprintf("the operator does not apply its egress NetworkPolicy in namespace %s: %v. The block of the cloud "+
-			"metadata address is NOT in force there unless that policy blocks it", namespace, f.err)
-	case f.reason == lasuitev1alpha1.ReasonDeleteFailed:
+			"metadata address is NOT in force there unless that policy blocks it", namespace, errText)
+	case reason == lasuitev1alpha1.ReasonDeleteFailed:
 		msg = fmt.Sprintf("the egress NetworkPolicy of the operator in namespace %s could not be removed: %v. It stays in force "+
 			"although spec.network.policies, or an egress policy of the administrator, asks for it to go. The operator tries "+
-			"again in a minute", namespace, f.err)
-	case f.stale:
+			"again in a minute", namespace, errText)
+	case reason == lasuitev1alpha1.ReasonApplyFailedStale:
 		msg = fmt.Sprintf("the egress NetworkPolicy of the operator in namespace %s could not be brought up to date: %v. A previous "+
 			"version of the policy is still enforced (stale) and may differ from spec.network.policies. The operator tries "+
-			"again in a minute", namespace, f.err)
+			"again in a minute", namespace, errText)
 	default:
 		msg = fmt.Sprintf("the egress NetworkPolicy of the operator is NOT applied in namespace %s, so the block of the cloud "+
 			"metadata address is NOT in force there: %v. The rest of the reconcile goes on and the operator tries again in "+
 			"a minute. If an admission policy refuses an ipBlock of 0.0.0.0/0, allow it, or set "+
 			"spec.network.policies.egressNoMetadata to false and block the address at the cluster (IMDS hop limit of 1, "+
-			"AdminNetworkPolicy)", namespace, f.err)
+			"AdminNetworkPolicy)", namespace, errText)
 	}
-	if prev := meta.FindStatusCondition(*conditions, lasuitev1alpha1.ConditionEgressPolicyApplied); prev == nil ||
-		prev.Status != metav1.ConditionFalse {
-		announce = msg
-	}
-	meta.SetStatusCondition(conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionEgressPolicyApplied,
-		Status: metav1.ConditionFalse, ObservedGeneration: generation, Reason: f.reason, Message: msg})
-	return announce
+	return msg
 }
 
 // announceEgress says a new failure of the egress policy in a Warning event and an error log line,

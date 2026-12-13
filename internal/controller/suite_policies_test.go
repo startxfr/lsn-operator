@@ -356,16 +356,25 @@ var _ = Describe("Suite NetworkPolicies", func() {
 			Expect(metav1.GetControllerOf(got).UID).To(BeEquivalentTo("uid-of-another"))
 		})
 
-		It("keeps the egress policy and goes on when the NetworkPolicies cannot be listed", func() {
+		It("keeps the egress policy and returns the error when the NetworkPolicies cannot be listed", func() {
 			r := &SuiteReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
 			Expect(r.reconcilePolicies(ctx, s, sp)).To(Succeed())
 			failing := &SuiteReconciler{Client: listFailing{Client: k8sClient}, Scheme: k8sClient.Scheme()}
-			Expect(failing.reconcilePolicies(ctx, s, sp)).To(Succeed(), "no error: the rest of the Suite does not wait")
+			Expect(failing.reconcilePolicies(ctx, s, sp)).NotTo(Succeed(),
+				"the prune of the policies that are no longer wanted must be tried again")
 			c := apimeta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied)
-			Expect(c).NotTo(BeNil())
-			Expect(c.Reason).To(Equal(lasuitev1alpha1.ReasonApplyFailed))
+			Expect(c).NotTo(BeNil(), "the egress step ran first and said what it could not do")
+			Expect(c.Reason).To(Equal(lasuitev1alpha1.ReasonApplyFailedStale))
 			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "las-egress-no-metadata"},
 				&networkingv1.NetworkPolicy{})).To(Succeed())
+		})
+
+		It("applies the egress policy first: a refusal of another policy cannot leave the block missing", func() {
+			r := &SuiteReconciler{Client: refusingApply{Client: k8sClient, name: "las-deny-ingress"}, Scheme: k8sClient.Scheme()}
+			Expect(r.reconcilePolicies(ctx, s, sp)).NotTo(Succeed())
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "las-egress-no-metadata"},
+				&networkingv1.NetworkPolicy{})).To(Succeed())
+			Expect(apimeta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied)).To(BeNil())
 		})
 	})
 
