@@ -1,0 +1,106 @@
+# Onboard a team and delegate an app
+
+How a cluster admin lets the operator work in a namespace, and how a team gets the right to manage
+its own `Suite` or app. It describes operator `v0.11`
+([ADR-0028](../adr/ADR-0028-access-model-rbac-enrolment-and-delegation.md)).
+
+## The rule
+
+The operator writes only in a namespace that the cluster admin **enrolled**. Two things enrol a
+namespace, and only a cluster admin can make both:
+
+1. the label `lasuite.startx.fr/tenant-of=<platform>` on the namespace of a `Suite` (the name of its
+   `SuitePlatform`);
+2. a RoleBinding named `lsn-operator-tenant` in the namespace, which binds the ClusterRole
+   `lsn-operator-tenant` to the ServiceAccount of the operator.
+
+The operator checks the right with a `SelfSubjectAccessReview`, not the name of the binding. It does
+not create the platform namespace any more: the cluster admin creates it, with the same binding and
+no label of enrolment. The namespaces of the cluster (`default`, `kube-*`, `openshift-*`) are
+refused whatever their labels say.
+
+| Condition reason | Meaning | What to do |
+|---|---|---|
+| `NamespaceNotEnrolled` | the namespace of a `Suite` lacks the label for its platform | label it, or run the script below |
+| `NamespaceNotManaged` | the label is there, the RoleBinding is not (or the platform namespace does not exist) | create the RoleBinding |
+| `NamespaceRefused` | a namespace of the cluster | use another namespace |
+| `NamespaceNotAllowed`, `DomainNotAllowed` | the platform guardrails below refuse it | change the namespace or the domain, or the guardrails |
+
+Nothing that runs is touched: a refused `Suite` applies nothing, and what runs keeps running.
+
+## Enrol a namespace
+
+`hack/onboard-namespace.sh` prints the manifests (to review, or to keep in a GitOps repository) and
+applies them with `--apply`:
+
+```sh
+# A platform namespace (the cluster admin's: no team gets a role there)
+hack/onboard-namespace.sh --apply --platform-namespace lasuite-platform
+# The namespace of a team, for the platform "main"
+hack/onboard-namespace.sh --apply --platform main team-a
+```
+
+It never binds a role to a person.
+
+## Limit what a platform accepts
+
+A `SuitePlatform` can restrict who may use it (in addition to the enrolment):
+
+| Field | Effect |
+|---|---|
+| `spec.allowedNamespaces` | exact names of the namespaces a `Suite` may use |
+| `spec.namespaceSelector` | labels that the namespace of a `Suite` must carry |
+| `spec.allowedDomains` | the `domain` of a `Suite`: `example.com` (that name only) or `*.example.com` (its subdomains) |
+
+With none of them, the platform is open to every enrolled namespace and the `PlatformOpen` condition
+warns about it: set at least `allowedDomains` on a platform that serves several teams.
+
+## Delegate to a team
+
+The bundle holds ClusterRoles to bind **by RoleBinding in the namespace of the team, never by a
+ClusterRoleBinding** (which would give the right in every namespace):
+
+| ClusterRole | Gives |
+|---|---|
+| `lsn-operator-suite-admin` | create, change and delete the `Suite` and the apps of the namespace |
+| `lsn-operator-docs-admin`, `-drive-admin`, `-messages-admin`, `-filescanner-admin` | the same on one app |
+| `lsn-operator-viewer` | read the `Suite` and the apps |
+
+None grants the `status` or the finalizers (they are the operator's records), nor Secrets, pods or
+logs. Give the team its own right on those with the Kubernetes `admin` or `view` role if you want
+it.
+
+```sh
+kubectl -n team-a create rolebinding suite-admins --clusterrole=lsn-operator-suite-admin --group=team-a-admins
+```
+
+Do not bind these roles in a platform namespace: it holds the admin credentials of the external
+components.
+
+## Apps without a Suite
+
+An app that no `Suite` owns (a `Docs` created alone) has no platform to say where its release comes
+from. It may name `spec.release.repository` only if that is the default repository or one that the
+cluster admin lists for the operator, with the argument `--allowed-release-repositories` (several,
+separated by commas) or the variable `LSN_ALLOWED_RELEASE_REPOSITORIES`. Otherwise the app is
+`Degraded` with `ReleaseRepositoryRefused`. A repository listed this way still has to pass the
+signature check. The app of a `Suite` always uses the repository of the platform.
+
+## Upgrading from `v0.10`
+
+Enrol before you upgrade the operator, or every `Suite` reports `NamespaceNotEnrolled`
+(nothing is changed or deleted):
+
+```sh
+hack/onboard-namespace.sh --all            # review the manifests
+hack/onboard-namespace.sh --all --apply
+```
+
+Also:
+
+- the roles that `operator-sdk` generated for each kind (`<kind>-admin`, `-editor`, `-viewer`) are
+  gone. A binding to one of them stops working: bind a role of the table above;
+- the operator reads Secrets and ConfigMaps in every namespace (it needs them to check the
+  connections) but writes only in the enrolled ones. This read right goes in `v0.12`
+  ([ADR-0028](../adr/ADR-0028-access-model-rbac-enrolment-and-delegation.md));
+- an external standalone app that names another release repository needs the argument above.

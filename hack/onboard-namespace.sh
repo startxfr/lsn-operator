@@ -12,8 +12,8 @@
 # Without --apply it prints the manifests, for review and for a GitOps repository; with --apply it applies them.
 # --operator-namespace and --service-account say where the operator runs (found from its Deployment when not given).
 #
-# It never binds a role to a person: the delegation roles of the La Suite admins (lsn-suite-admin, lsn-<app>-admin,
-# lsn-viewer) are bound by RoleBinding in the namespaces of the Suites by whoever manages that team, and never in a
+# It never binds a role to a person: the delegation roles of the La Suite admins (lsn-operator-suite-admin, lsn-operator-<app>-admin,
+# lsn-operator-viewer) are bound by RoleBinding in the namespaces of the Suites by whoever manages that team, and never in a
 # platform namespace, which holds the admin credentials of the external components (ADR-0024).
 set -euo pipefail
 

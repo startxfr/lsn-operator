@@ -9,6 +9,7 @@ each one says what comes in a later release.
 | [Deploying an app](deploying-apps.md) | Understand the app resource (`Docs`): fields, exposure, upgrades, tuning, status, and how to install Drive and Messages until the operator does. |
 | [Infrastructure components](infrastructure.md) | Choose managed or external PostgreSQL, Valkey and S3, size them, and know what the operator checks. |
 | [Connection Secrets](connections.md) | Write the Secrets of an app yourself, or know what a `Suite` writes for it. |
+| [Onboard a team and delegate an app](onboarding.md) | Enrol a namespace for the operator, limit what a platform accepts, bind the roles of a team, and enrol before upgrading from `v0.10` (`v0.11`). |
 | [Upgrading a Suite](upgrading.md) | Move a `Suite` to another suite release, and know why the operator refuses an older one, a missing path, or a release that needs a later operator (`v0.10`). |
 | [Identity](identity.md) | Choose one of the five ways to provide Keycloak or another OIDC provider. |
 | [Network policies](network-policies.md) | Know what the operator lets into a `Suite` namespace, set the router and monitoring labels on Kubernetes, and turn the policies off (`v0.8`). |
