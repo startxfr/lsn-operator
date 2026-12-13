@@ -143,3 +143,39 @@ func TestMergeValuesEmptyAndSiblingKeys(t *testing.T) {
 		}
 	}
 }
+
+func TestDropNotAllowed(t *testing.T) {
+	allowed := []string{"backend.replicas", "resources", "clamav.extraConf.AlertEncrypted", "clamav.extraConf.AlertEncryptedArchive"}
+	user := map[string]any{
+		"backend": map[string]any{"replicas": 2, "securityContext": map[string]any{"runAsUser": 0}},
+		// Under an allowed path, whatever the depth.
+		"resources": map[string]any{"limits": map[string]any{"memory": "1Gi"}},
+		"clamav": map[string]any{"extraConf": map[string]any{
+			"AlertEncrypted": "yes", "AlertEncryptedArchive": "yes", "ScanArchive": "no", "MaxFileSize": "4G"}},
+		// A name that only starts like an allowed one is another key.
+		"backendX": map[string]any{"replicas": 1},
+		// A key above an allowed path: the user names the keys, not a subtree.
+		"images": "x",
+		// An empty map sets nothing.
+		"worker": map[string]any{},
+	}
+	dropped := DropNotAllowed(user, allowed)
+	want := []string{"backend.securityContext.runAsUser", "backendX.replicas", "clamav.extraConf.MaxFileSize",
+		"clamav.extraConf.ScanArchive", "images"}
+	if !reflect.DeepEqual(dropped, want) {
+		t.Errorf("dropped %v, want %v", dropped, want)
+	}
+	wantKept := []string{"backend.replicas", "clamav.extraConf.AlertEncrypted", "clamav.extraConf.AlertEncryptedArchive",
+		"resources.limits.memory"}
+	if got := UserValuePaths(user); !reflect.DeepEqual(got, wantKept) {
+		t.Errorf("kept %v, want %v", got, wantKept)
+	}
+	// An allowlist that is empty allows nothing.
+	if got := DropNotAllowed(map[string]any{"a": 1}, []string{}); !reflect.DeepEqual(got, []string{"a"}) {
+		t.Errorf("empty list dropped %v", got)
+	}
+	// A path above the key does not allow the key above it.
+	if got := DropNotAllowed(map[string]any{"clamav": "x"}, allowed); !reflect.DeepEqual(got, []string{"clamav"}) {
+		t.Errorf("a leaf above an allowed path dropped %v", got)
+	}
+}

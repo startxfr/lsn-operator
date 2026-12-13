@@ -84,6 +84,7 @@ it is `Degraded`, with the reason of `InfrastructureReady`.
 | `UnsupportedKind` | The chart renders objects that the operator does not apply (`Supported=False`). | Use the chart of a tested suite release. |
 | `PolicyRefused` | The chart, with your `spec.values`, renders a pod that is root on the node: a privileged container, `hostNetwork`, `hostPID` or `hostIPC`, a `hostPath` volume, an added capability, privilege escalation, or the user 0 (`Supported=False`, ADR-0023). Nothing of the app is applied. | Remove what the message names from `spec.values` (a sidecar, `extraVolumes`, `securityContext`). |
 | `ValuesConflict` | Your `spec.values` set keys that the operator owns. They are ignored (`Supported=False`). | Remove those keys from `spec.values`; the message lists them. |
+| `ValueNotAllowed` | Your values set keys that the suite release does not allow (`Supported=False`). They are ignored and the app keeps running. | Remove those keys, or ask for a release that allows them; the message lists them. A release without a list allows every key (the condition `ValuesRestricted` is then `False`, `NoValueAllowlist`). |
 | `ChartOverride` | `spec.chart` is set. It is not applied yet; the chart of the release runs. | Remove it. |
 | `DetectionFailed` | Same as for the platform, when `spec.openshift` is not set. | Wait for the API server, or set `spec.openshift`. |
 

@@ -65,7 +65,10 @@ const (
 	argoSyncWave   = "argocd.argoproj.io/sync-wave"
 )
 
-// Supported kinds, the ones the operator's ClusterRole lets it apply (ADR-0013).
+// Supported kinds, the ones the operator's ClusterRole lets it apply (ADR-0013). NetworkPolicy is not one on purpose:
+// policies add up, so an egress rule that allows every destination, or the metadata address, would undo the policy of
+// the operator. If it ever becomes one, or a field of an API takes a CIDR or an egress peer, a check by CIDR containment
+// of the metadata addresses comes first (WP-0013 B1).
 var supported = map[schema.GroupKind]bool{
 	{Group: appsGroup, Kind: kindDeployment}:      true,
 	{Group: appsGroup, Kind: kindStatefulSet}:     true,
@@ -157,6 +160,8 @@ type Result struct {
 	Objects []Object
 	// Conflicts are the user value paths dropped because the operator owns them.
 	Conflicts []string
+	// NotAllowed are the user value paths dropped because the release does not allow them, sorted.
+	NotAllowed []string
 	// Overridden are the paths of SuiteValues that UserValues replace, sorted.
 	Overridden []string
 	// Values are the merged values given to the chart, without its own defaults.
@@ -193,6 +198,10 @@ func Render(ctx context.Context, in Input) (*Result, error) {
 		user = map[string]any{}
 	}
 	mergeInto(user, deepCopy(in.UserValues))
+	var notAllowed []string
+	if in.App.Restricts() {
+		notAllowed = DropNotAllowed(user, in.App.AllowedValues)
+	}
 	values, conflicts := MergeValues(base, user, operator, atomic...)
 
 	top, err := util.ToRenderValues(in.Chart, values, common.ReleaseOptions{
@@ -207,7 +216,7 @@ func Render(ctx context.Context, in Input) (*Result, error) {
 		return nil, fmt.Errorf("render chart %s: %w", in.Chart.Name(), err)
 	}
 
-	res := &Result{Conflicts: conflicts, Overridden: OverriddenPaths(in.SuiteValues, in.UserValues), Values: values}
+	res := &Result{Conflicts: conflicts, NotAllowed: notAllowed, Overridden: OverriddenPaths(in.SuiteValues, in.UserValues), Values: values}
 	for _, name := range slicesSortedKeys(files) {
 		template, ok := templatePath(name)
 		if !ok {

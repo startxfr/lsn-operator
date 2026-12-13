@@ -75,6 +75,11 @@ type App struct {
 	Images []string `json:"images,omitempty"`
 	// Values merged over the chart defaults, under the user and operator values.
 	Values map[string]any `json:"values,omitempty"`
+	// AllowedValues are the dotted value paths that a user may set, on the Suite or on the app resource: a path allows
+	// itself and every path under it. Name each key that is meant, never a whole subtree that holds a security control
+	// (ADR-0029). Absent (nil), the release limits nothing, as the releases before this field; present and empty, it
+	// allows no user value. A user value elsewhere is dropped and reported (reason ValueNotAllowed).
+	AllowedValues []string `json:"allowedValues,omitempty"`
 	// Components of the chart, keyed by the name that app resources use in
 	// spec.components.
 	Components map[string]Component `json:"components,omitempty"`
@@ -89,6 +94,9 @@ type App struct {
 // CapabilityOpenSearchIndexPrefix: Messages reads OPENSEARCH_INDEX_PREFIX and puts it
 // before the name of each of its indices, so that several Suites share one OpenSearch.
 const CapabilityOpenSearchIndexPrefix = "opensearch-index-prefix"
+
+// Restricts tells whether the release limits the values that a user may set.
+func (a *App) Restricts() bool { return a.AllowedValues != nil }
 
 // Has tells whether the app declares a capability.
 func (a *App) Has(capability string) bool { return slices.Contains(a.Capabilities, capability) }
@@ -226,6 +234,11 @@ func (a *App) validate(at string) []error {
 	for name, c := range a.Components {
 		if !valuePath.MatchString(c.Path) {
 			errs = append(errs, fmt.Errorf("%s.components.%s.path %q is not a dotted values path", at, name, c.Path))
+		}
+	}
+	for i, p := range a.AllowedValues {
+		if !valuePath.MatchString(p) {
+			errs = append(errs, fmt.Errorf("%s.allowedValues[%d] %q is not a dotted values path", at, i, p))
 		}
 	}
 	for i, c := range a.Capabilities {

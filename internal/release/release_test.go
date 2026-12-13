@@ -89,6 +89,44 @@ func TestCapabilities(t *testing.T) {
 	}
 }
 
+// TestAllowedValues checks that a release without the list limits nothing, and one with an empty list allows no value.
+func TestAllowedValues(t *testing.T) {
+	valid := string(readTestRelease(t))
+	r, err := Parse([]byte(valid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	docs := r.Apps[AppDocs]
+	if docs.Restricts() || docs.AllowedValues != nil {
+		t.Errorf("a release without allowedValues limits nothing, got %v", docs.AllowedValues)
+	}
+	for name, tc := range map[string]struct {
+		yaml  string
+		want  []string
+		empty bool
+	}{
+		"a list":       {"allowedValues: [backend.replicas, clamav.extraConf.AlertEncrypted]", []string{"backend.replicas", "clamav.extraConf.AlertEncrypted"}, false},
+		"an empty one": {"allowedValues: []", nil, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			with := strings.Replace(valid, "  docs:\n", "  docs:\n    "+tc.yaml+"\n", 1)
+			r, err := Parse([]byte(with))
+			if err != nil {
+				t.Fatal(err)
+			}
+			docs := r.Apps[AppDocs]
+			if !docs.Restricts() || len(docs.AllowedValues) != len(tc.want) {
+				t.Errorf("Restricts() = %v, AllowedValues = %v, want %v", docs.Restricts(), docs.AllowedValues, tc.want)
+			}
+		})
+	}
+	bad := strings.Replace(valid, "  docs:\n", "  docs:\n    allowedValues: [backend..replicas, \"*\"]\n", 1)
+	if _, err := Parse([]byte(bad)); err == nil || !strings.Contains(err.Error(), "allowedValues[0]") ||
+		!strings.Contains(err.Error(), "allowedValues[1]") {
+		t.Errorf("Parse() error = %v", err)
+	}
+}
+
 func TestParseRefusesInvalidReleases(t *testing.T) {
 	valid := string(readTestRelease(t))
 	cases := map[string]struct{ from, to, want string }{

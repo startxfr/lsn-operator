@@ -145,6 +145,8 @@ values of the `Suite`, the `spec.values` of the app, and the values that the ope
 operator owns is ignored, and the resource reports `Supported=False`, reason
 `ValuesConflict`, listing the keys. Typical use: replicas and resources.
 
+A suite release can also list the keys that a user may set (`allowedValues`, [ADR-0029](../adr/ADR-0029-allowlist-of-user-values-in-the-suite-release.md)). A key that it does not list is ignored, and the resource reports `Supported=False`, reason `ValueNotAllowed`, listing the keys. The condition `ValuesRestricted` says whether the release carries a list: `False`, `NoValueAllowlist` for a release that does not, in which case every key is accepted.
+
 The operator also sets defaults that your values and the suite release override. For Docs,
 from the suite release that pins a Docs chart with these values: `oidc.silentLogin: true`
 (a user signed in to another app of the Suite gets in without a click) and

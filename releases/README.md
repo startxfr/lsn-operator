@@ -37,6 +37,11 @@ The Go types and checks are in [internal/release](../internal/release/release.go
     ./internal/apps/rescan/` refuses an app whose command the operator does not know
     ([internal/apps/rescan](../internal/apps/rescan/rescan.go)). An older operator ignores
     it and runs no CronJob, so it needs no higher `minOperatorVersion`.
+  - `allowedValues`: the dotted value paths that a user may set on the app or its `Suite` (a path allows itself and
+    every path under it; name each key, never a subtree that holds a security control). Absent, the release limits
+    nothing; `[]` allows no user value. An operator before `v0.11` refuses a release that has it, so such a release
+    sets `minOperatorVersion` to `0.11.0` at least
+    ([ADR-0029](../docs/adr/ADR-0029-allowlist-of-user-values-in-the-suite-release.md)).
 
 Unknown fields are refused.
 

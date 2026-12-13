@@ -37,3 +37,4 @@ format. Copy [template.md](template.md), use the next free number, file name
 | [ADR-0026](ADR-0026-suite-releases-published-from-main-only.md) | Suite releases are published from `main` only | accepted | 2026-12-12 |
 | [ADR-0027](ADR-0027-suite-releases-pinned-by-digest-and-verified.md) | Suite releases are pinned by digest and their signature is verified | accepted | 2026-12-12 |
 | [ADR-0028](ADR-0028-access-model-rbac-enrolment-and-delegation.md) | The access model: operator RBAC, enrolment of namespaces, delegation roles | accepted | 2026-12-13 |
+| [ADR-0029](ADR-0029-allowlist-of-user-values-in-the-suite-release.md) | The suite release lists the values that a user may set | proposed | 2026-12-13 |

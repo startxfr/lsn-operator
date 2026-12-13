@@ -53,6 +53,11 @@ const (
 	// (ADR-0028). It is False, reason DomainNotGuarded, for an app in a namespace that has the tenant RoleBinding but
 	// no label of enrolment, so no platform to ask: the hostname is accepted as it is. It is absent otherwise.
 	ConditionDomainGuarded = "DomainGuarded"
+	// ConditionValuesRestricted: whether the suite release limits the values that a user may set (ADR-0029). It is
+	// False, reason NoValueAllowlist, when the release of the app carries no list and the user sets values: they are
+	// all accepted, which a later release closes. It is True when the release has the list. It is absent while the
+	// user sets no value.
+	ConditionValuesRestricted = "ValuesRestricted"
 )
 
 // Condition reasons. They are part of the API: users and tools match on them.
@@ -192,6 +197,13 @@ const (
 	ReasonChartOverride = "ChartOverride"
 	// ReasonValuesConflict: spec.values sets keys that the operator owns; they are ignored.
 	ReasonValuesConflict = "ValuesConflict"
+	// ReasonValueNotAllowed: the user values set keys that the suite release does not allow; they are ignored.
+	ReasonValueNotAllowed = "ValueNotAllowed"
+	// ReasonNoValueAllowlist: the suite release of the app carries no list of allowed values: every user value is
+	// accepted.
+	ReasonNoValueAllowlist = "NoValueAllowlist"
+	// ReasonValueAllowlist: the user values were checked against the list of the suite release.
+	ReasonValueAllowlist = "ValueAllowlist"
 	// ReasonNotApplied: the spec sets a field that the operator does not apply yet, such
 	// as a LoadBalancer class that the chart has no value for.
 	ReasonNotApplied = "NotApplied"

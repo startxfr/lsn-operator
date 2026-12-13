@@ -281,3 +281,35 @@ spec:
 		t.Errorf("CronJob: refused %v, objects %d", res.Refused, len(res.Objects))
 	}
 }
+
+func TestRenderDropsTheValuesThatTheReleaseDoesNotAllow(t *testing.T) {
+	c := testChart(map[string]string{"cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: demo}\n"})
+	user := func() map[string]any {
+		return map[string]any{"backend": map[string]any{"replicas": 2, "hostNetwork": true}}
+	}
+	suite := map[string]any{"clamav": map[string]any{"extraConf": map[string]any{"ScanArchive": "no"}}}
+	for name, tc := range map[string]struct {
+		allowed []string
+		want    []string
+		kept    bool
+	}{
+		"no list: nothing is limited":  {nil, nil, true},
+		"a list that names the key":    {[]string{"backend.replicas"}, []string{"backend.hostNetwork", "clamav.extraConf.ScanArchive"}, true},
+		"an empty list allows nothing": {[]string{}, []string{"backend.hostNetwork", "backend.replicas", "clamav.extraConf.ScanArchive"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, err := Render(context.Background(), Input{Chart: c, App: release.App{AllowedValues: tc.allowed}, Name: "demo",
+				Namespace: "ns", SuiteValues: suite, UserValues: user()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(res.NotAllowed, tc.want) {
+				t.Errorf("NotAllowed = %v, want %v", res.NotAllowed, tc.want)
+			}
+			_, has := res.Values["backend"].(map[string]any)["replicas"]
+			if has != tc.kept {
+				t.Errorf("replicas kept = %v, want %v (values %v)", has, tc.kept, res.Values)
+			}
+		})
+	}
+}

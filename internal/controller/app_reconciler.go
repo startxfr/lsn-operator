@@ -286,6 +286,7 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 		return step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, err.Error(), 0}
 	}
 	setCond(lasuitev1alpha1.ConditionSupported, len(unsupported) == 0, reason, strings.Join(unsupported, "; "))
+	r.valuesRestricted(a, app, suite, user, setCond)
 	for _, j := range res.UnlistedJobs {
 		r.event(a, corev1.EventTypeWarning, "UnlistedJob", "Job from %s is in no phase of the suite release; it runs with the main phase", j)
 	}
@@ -990,6 +991,11 @@ func unsupportedSpec(spec *lasuitev1alpha1.AppSpec, res *render.Result, notAppli
 		reason = lasuitev1alpha1.ReasonValuesConflict
 		unsupported = append(unsupported, "values owned by the operator are ignored: "+strings.Join(res.Conflicts, ", "))
 	}
+	if len(res.NotAllowed) > 0 {
+		reason = lasuitev1alpha1.ReasonValueNotAllowed
+		unsupported = append(unsupported, "values that the suite release does not allow are ignored: "+
+			strings.Join(res.NotAllowed, ", "))
+	}
 	return reason, unsupported
 }
 
@@ -1067,4 +1073,23 @@ func whose(owner *lasuitev1alpha1.Suite) string {
 		return "the Suite " + owner.Name + " names"
 	}
 	return "the namespace is enrolled for"
+}
+
+// valuesRestricted sets the condition that says whether the suite release limits the values of the user (ADR-0029).
+// It is absent while the user sets no value, so that an app without values shows nothing.
+func (r *appReconciler) valuesRestricted(a appObject, app release.App, suite, user map[string]any,
+	setCond func(t string, ok bool, reason, message string)) {
+	st := a.GetAppStatus()
+	if len(render.UserValuePaths(suite))+len(render.UserValuePaths(user)) == 0 {
+		meta.RemoveStatusCondition(&st.Conditions, lasuitev1alpha1.ConditionValuesRestricted)
+		return
+	}
+	if app.Restricts() {
+		setCond(lasuitev1alpha1.ConditionValuesRestricted, true, lasuitev1alpha1.ReasonValueAllowlist,
+			"the user values were checked against the list of the suite release")
+		return
+	}
+	setCond(lasuitev1alpha1.ConditionValuesRestricted, false, lasuitev1alpha1.ReasonNoValueAllowlist,
+		"this suite release does not limit the values that a user may set: all of them are accepted; a later "+
+			"release carries the list")
 }

@@ -56,6 +56,24 @@ func MergeValues(releaseValues, userValues, operatorValues map[string]any,
 	return merged, conflicts
 }
 
+// DropNotAllowed removes from the user values every leaf whose path is not allowed, and returns those paths, sorted. A
+// path in allowed allows itself and every path under it. A leaf above an allowed path, such as a whole map set as a
+// string, is not allowed: the user names the keys the release names. Empty maps set nothing and are left.
+func DropNotAllowed(user map[string]any, allowed []string) []string {
+	var dropped []string
+	for _, p := range leafPathsOf(user, "", true) {
+		if !slices.ContainsFunc(allowed, func(a string) bool { return p == a || strings.HasPrefix(p, a+".") }) {
+			dropped = append(dropped, p)
+			deletePath(user, p)
+		}
+	}
+	slices.Sort(dropped)
+	return dropped
+}
+
+// UserValuePaths lists, sorted, the leaf paths of user values, empty maps left out.
+func UserValuePaths(user map[string]any) []string { return leafPathsOf(user, "", true) }
+
 // OverriddenPaths lists, sorted, the leaf paths of upper that replace a value of lower:
 // the same path, a path under a leaf of lower, or a path above one of its leaves.
 func OverriddenPaths(lower, upper map[string]any) []string {
