@@ -58,6 +58,17 @@ type infraStatus struct {
 	retry time.Duration
 }
 
+// outOfTime says, when the checks of the pass have used the time of the pass, that the check of component is not made and is asked
+// again in a moment: a service that does not answer never makes the other checks of the Suite fail.
+func (st *infraStatus) outOfTime(ctx context.Context, component string) bool {
+	if budgetLeft(ctx) {
+		return false
+	}
+	st.notReady = append(st.notReady, component+": the checks of this pass ran out of time, they are asked again in a moment")
+	st.retry = sooner(st.retry, retryWait)
+	return true
+}
+
 func (st *infraStatus) ready() bool {
 	return len(st.providerMissing)+len(st.checkFailed)+len(st.notReady) == 0
 }
@@ -282,8 +293,14 @@ func (r *SuiteReconciler) externalPostgreSQL(ctx context.Context, s *lasuitev1al
 	if login == nil {
 		login = infra.PostgreSQLLogin
 	}
+	// The logins of the pass are under the deadline of the pass: a server that answers slowly to each of them does not hold the worker.
+	if st.outOfTime(ctx, "postgresql") {
+		return nil
+	}
+	bctx, cancel := withinBudget(ctx)
+	defer cancel()
 	for _, db := range infra.Databases(s.Spec.Apps, c.External.Settings) {
-		err := login(ctx, infra.PostgreSQLTarget{Host: endpoint.Host, Port: endpoint.Port, Database: db.Database,
+		err := login(bctx, infra.PostgreSQLTarget{Host: endpoint.Host, Port: endpoint.Port, Database: db.Database,
 			User: user, Password: password, TLS: tlsCfg})
 		if err != nil {
 			return fail("%s", externalUnreachable(ctx, "postgresql", err))
@@ -455,13 +472,18 @@ func (r *SuiteReconciler) externalValkey(ctx context.Context, s *lasuitev1alpha1
 		ping = infra.ValkeyPing
 	}
 	checked := map[infra.External]bool{}
+	if st.outOfTime(ctx, "valkey") {
+		return nil, false, nil
+	}
+	bctx, cancel := withinBudget(ctx)
+	defer cancel()
 	for _, instance := range instances {
 		e := endpoints[instance]
 		if checked[e] {
 			continue
 		}
 		checked[e] = true
-		if err := ping(ctx, infra.ValkeyTarget{Host: e.Host, Port: e.Port, Username: user, Password: password}); err != nil {
+		if err := ping(bctx, infra.ValkeyTarget{Host: e.Host, Port: e.Port, Username: user, Password: password}); err != nil {
 			return fail("%s", externalUnreachable(ctx, "valkey", err))
 		}
 	}
@@ -536,7 +558,9 @@ func (r *SuiteReconciler) reconcileObjectStorage(ctx context.Context, s *lasuite
 		// What the service answers is asked once in a while, whatever the edits of the Suite. A verdict that another version of the
 		// Secret made is shown while it is waited for the floor: the condition of a Suite that works does not flap for a write to
 		// its Secret. What a team is told is a fixed text.
-		verdict, state, wait := checkedStorage.check(ctx, ns, storageKey(ns, creds.Name, probe), creds.ResourceVersion, probe.verdict)
+		bctx, cancel := withinBudget(ctx)
+		verdict, state, wait := checkedStorage.check(bctx, ns, storageKey(ns, creds.Name, probe), creds.ResourceVersion, probe.verdict)
+		cancel()
 		if state != answerFresh {
 			st.retry = sooner(st.retry, wait+time.Second)
 		}

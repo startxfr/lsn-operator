@@ -12,42 +12,62 @@ import (
 	"time"
 )
 
-// probePassBudget is how much time the probes of the services that a team names may take in one pass of the reconcile of a Suite.
-// Each probe is bounded by itself, but a Suite has several buckets, and a server that never answers would hold the worker for the
-// sum of them, every minute, for as many Suites as point at it. Once the budget is used the pass asks no more: what was not asked
-// is pending, and the pass is asked again soon. The condition never depends on a slow server.
+// probePassBudget is how much time the checks of the services that a team names may take in one pass of the reconcile of a Suite:
+// the object storage, the backup buckets, PostgreSQL, Valkey and OpenSearch together. Each check is bounded by itself, but a Suite has
+// several, and a server that never answers would hold the worker for the sum of them, every pass, for as many Suites as point at it.
+// It is a deadline, not a count: a check that is running when it passes is cut, and a pass that waits for the check of another worker
+// (one call at a time for a key) is cut with it. What was not asked is pending, and the pass is asked again soon: the condition never
+// depends on a slow server.
 var probePassBudget = 6 * time.Second
 
-// probeBudget is the time that the probes of a pass have used.
-type probeBudget struct {
-	mu    sync.Mutex
-	used  time.Duration
-	limit time.Duration
+type probeDeadlineKey struct{}
+
+// probeDeadline is the deadline of the checks of a pass, which starts at the first check: what the pass does before it (reads of the
+// cluster) does not use it.
+type probeDeadline struct {
+	mu      sync.Mutex
+	limit   time.Duration
+	at      time.Time
+	started bool
 }
 
-type probeBudgetKey struct{}
+func (d *probeDeadline) start() time.Time {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.started {
+		d.started, d.at = true, time.Now().Add(d.limit)
+	}
+	return d.at
+}
 
-// withProbeBudget gives a pass a budget of limit.
+// over tells whether the deadline was started and has passed.
+func (d *probeDeadline) over() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.started && !time.Now().Before(d.at)
+}
+
+// withProbeBudget gives a pass a deadline for its checks. The context that it returns has no deadline of its own: what the pass writes
+// to the cluster is not cut. A check calls withinBudget to get the one that it runs under.
 func withProbeBudget(ctx context.Context, limit time.Duration) context.Context {
-	return context.WithValue(ctx, probeBudgetKey{}, &probeBudget{limit: limit})
+	return context.WithValue(ctx, probeDeadlineKey{}, &probeDeadline{limit: limit})
 }
 
-// budgetLeft tells whether the pass may still ask a service; a pass with no budget has no limit.
+// withinBudget is the context under which a check of a service that a team names runs: cut at the deadline of the pass, which this
+// call starts if no check did. A pass with no budget has no deadline.
+func withinBudget(ctx context.Context) (context.Context, context.CancelFunc) {
+	if d, ok := ctx.Value(probeDeadlineKey{}).(*probeDeadline); ok {
+		return context.WithDeadline(ctx, d.start())
+	}
+	return ctx, func() {}
+}
+
+// budgetLeft tells whether the pass may still ask a service.
 func budgetLeft(ctx context.Context) bool {
-	b, _ := ctx.Value(probeBudgetKey{}).(*probeBudget)
-	if b == nil {
-		return true
+	if d, ok := ctx.Value(probeDeadlineKey{}).(*probeDeadline); ok {
+		if d.over() {
+			return false
+		}
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.used < b.limit
-}
-
-// spendBudget adds the time since start to what the pass has used.
-func spendBudget(ctx context.Context, start time.Time) {
-	if b, _ := ctx.Value(probeBudgetKey{}).(*probeBudget); b != nil {
-		b.mu.Lock()
-		b.used += time.Since(start)
-		b.mu.Unlock()
-	}
+	return ctx.Err() == nil
 }

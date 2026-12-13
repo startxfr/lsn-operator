@@ -174,6 +174,11 @@ func (c *answers[T]) check(ctx context.Context, namespace, key, version string, 
 		close(f.done)
 	}()
 	f.value, f.status = c.run(ctx, probe)
+	// A call that was cut (the pass ran out of time, or its worker was told to stop) says nothing of the service: what it saw is the
+	// cut, not an answer, and it is not kept for the floor.
+	if f.status == probeDone && ctx.Err() != nil {
+		f.status = probeDeferred
+	}
 	if f.status == probeDeferred {
 		return value, answerNone, retryWait
 	}
@@ -262,12 +267,13 @@ func bucketReach(inspect infra.S3InspectFunc, secret *corev1.Secret, b lasuitev1
 		// The endpoint as it is written, with only its case, its slash and its default port set aside: two regions of AWS are two
 		// places for a request, whatever they are for the name of a bucket.
 		key := bucketKey(secret.Namespace, secret.Name, infra.EndpointKey(b.EndpointURL), want.Bucket)
-		opened, state, wait := checkedBuckets.check(ctx, secret.Namespace, key, secret.ResourceVersion,
+		bctx, cancel := withinBudget(ctx)
+		defer cancel()
+		opened, state, wait := checkedBuckets.check(bctx, secret.Namespace, key, secret.ResourceVersion,
 			func(ctx context.Context) (bool, probeStatus) {
 				if !budgetLeft(ctx) {
 					return false, probeDeferred
 				}
-				defer spendBudget(ctx, time.Now())
 				got, err := inspect(ctx, target, want.Bucket, false)
 				if err != nil || !got.Exists {
 					logf.FromContext(ctx).Info("the key of the backups does not open the bucket", "bucket", infra.Shorten(want.Bucket, 64),

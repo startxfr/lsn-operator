@@ -63,7 +63,9 @@ func (r *SuitePlatformReconciler) reconcileExternalDatabase(ctx context.Context,
 		if login == nil {
 			login = infra.PostgreSQLLogin
 		}
-		if err := login(ctx, target); err != nil {
+		bctx, cancel := context.WithTimeout(ctx, probePassBudget)
+		defer cancel()
+		if err := login(bctx, target); err != nil {
 			return unavailable("the Keycloak database: " + externalUnreachable(ctx, "keycloak database", err) +
 				"; the Keycloak resource is not created or changed until it can")
 		}

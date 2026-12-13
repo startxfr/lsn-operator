@@ -967,6 +967,11 @@ func TestAnExternalEndpointIsBoundedAndHoldsNoCredentials(t *testing.T) {
 	if !strings.Contains(why, "user name") || strings.Contains(why, "secret") || strings.Contains(why, "example") {
 		t.Fatalf("an endpoint with a user name must be refused without being echoed, got %q", why)
 	}
+	for _, raw := range []string{"KEY:SECRET@s3.example.test", "https://u:pa%zz@h.example.test", "ftp://s3.example.test", "s3.example.test", ""} {
+		if why := externalEndpointRefusal(raw); why == "" || strings.Contains(why, "SECRET") || strings.Contains(why, "example") {
+			t.Errorf("%q must be refused without being echoed, got %q", raw, why)
+		}
+	}
 	if why := externalEndpointRefusal("https://s3.example.test"); why != "" {
 		t.Fatalf("a plain endpoint must be read, got %q", why)
 	}
@@ -986,5 +991,69 @@ func TestAProbeThatPanicsGivesTheFailureOfTheCache(t *testing.T) {
 	if value, state, _ = c.check(context.Background(), "ns", "k", "1",
 		func(context.Context) (bool, probeStatus) { return false, probeDone }); value || state != answerFresh {
 		t.Errorf("after the panic: value=%v state=%v, want the probe asked again", value, state)
+	}
+}
+
+// A caller that waits for a call that had no time is told that nothing was asked, and not that the answer is the zero value of the
+// type (a refusal): lsn-security I4.
+func TestAWaiterOnACallThatHadNoTimeIsToldNothingWasAsked(t *testing.T) {
+	c := newAnswers(false)
+	ctx := context.Background()
+	release, started := make(chan struct{}), make(chan struct{})
+	go c.check(ctx, "ns", "k", "1", func(context.Context) (bool, probeStatus) {
+		close(started)
+		<-release
+		return false, probeDeferred
+	})
+	<-started
+	result := make(chan answerState, 1)
+	go func() {
+		_, state, _ := c.check(ctx, "ns", "k", "1", func(context.Context) (bool, probeStatus) { return true, probeDone })
+		result <- state
+	}()
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+	select {
+	case state := <-result:
+		if state != answerNone {
+			t.Errorf("the waiter was given state %v, want answerNone", state)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the waiter is not woken")
+	}
+}
+
+// A call that was cut (its context is done) is no answer, whatever the probe said: it is not kept for the floor.
+func TestACallThatWasCutIsNotKept(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	c := answersWith(&now)
+	cut, cancel := context.WithCancel(context.Background())
+	_, state, _ := c.check(cut, "ns", "k", "1", func(context.Context) (bool, probeStatus) { cancel(); return false, probeDone })
+	if state != answerNone {
+		t.Errorf("a cut call: state %v, want answerNone", state)
+	}
+	asked := 0
+	if ok, state, _ := c.check(context.Background(), "ns", "k", "1", func(context.Context) (bool, probeStatus) { asked++; return true, probeDone }); !ok || state != answerFresh || asked != 1 {
+		t.Errorf("after the cut call: ok=%v state=%v asked=%d, want the key asked again", ok, state, asked)
+	}
+}
+
+// The answer for another version of the Secret is never the proof that this key opens the bucket (lsn-security I4).
+func TestTheAnswerOfAnotherVersionIsNotAProof(t *testing.T) {
+	resetBucketChecks()
+	secret := func(version string) *corev1.Secret {
+		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "s3", ResourceVersion: version}, Data: map[string][]byte{
+			infra.KeyAccessKeyID: []byte("AKIA"), infra.KeySecretAccessKey: []byte("sk")}}
+	}
+	backup := lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://bkt", CredentialsSecretRef: corev1.LocalObjectReference{Name: "s3"}}
+	want := infra.BackupLocation{Bucket: "bkt"}
+	opens := func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
+		return infra.S3Bucket{Exists: true}, nil
+	}
+	if got, _, _ := bucketReach(opens, secret("1"), backup)(context.Background(), want); got != reachOK {
+		t.Fatalf("the first key: %v", got)
+	}
+	if got, wait, _ := bucketReach(opens, secret("2"), backup)(context.Background(), want); got != reachLater || wait <= 0 {
+		t.Errorf("the key of another version within the floor: %v after %v, want reachLater", got, wait)
 	}
 }

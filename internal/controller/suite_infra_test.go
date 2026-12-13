@@ -11,6 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -704,6 +706,41 @@ var _ = Describe("Suite infrastructure", func() {
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(durable), durable)).To(Succeed())
 		Expect(durable.Spec.VolumeClaimTemplates[0].Spec.Resources.Requests.Storage().String()).To(Equal("1Gi"))
 		Expect(string(secret("inf-vk-valkey-durable").Data["password"])).To(Equal(password), "the password is generated once")
+	})
+
+	It("holds the worker for the time of the pass at most, whatever the services of a team do (the tarpit)", func() {
+		creds := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "inf-slow-valkey"},
+			StringData: map[string]string{"username": "app", "password": "vk-secret"}}
+		Expect(k8sClient.Create(ctx, creds)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, creds) })
+		key := setup("inf-slow", func(s *lasuitev1alpha1.Suite) {
+			s.Spec.Components = append(s.Spec.Components, lasuitev1alpha1.Component{
+				Kind: lasuitev1alpha1.ComponentValkey,
+				External: &lasuitev1alpha1.ExternalComponent{
+					Endpoint:             "cache.example.com",
+					Settings:             map[string]string{"durableEndpoint": "durable.example.com:6380"},
+					CredentialsSecretRef: corev1.LocalObjectReference{Name: "inf-slow-valkey"},
+				},
+			})
+		})
+		previous := probePassBudget
+		probePassBudget = 300 * time.Millisecond
+		DeferCleanup(func() { probePassBudget = previous })
+		var pings atomic.Int32
+		r := suiteReconciler(allProviders)
+		// A service that never answers: it holds the call until the context says stop, as the real ones do.
+		r.ValkeyPing = func(ctx context.Context, _ infra.ValkeyTarget) error {
+			pings.Add(1)
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		started := time.Now()
+		s := run(r, key)
+		Expect(time.Since(started)).To(BeNumerically("<", 3*time.Second), "two services that never answer hold the pass for its time, not 2 x 5 s")
+		Expect(pings.Load()).To(BeNumerically(">=", 1))
+		c := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady,
+			metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentCheckFailed)
+		Expect(c.Message).To(ContainSubstring("valkey: cannot connect to the external service"))
 	})
 
 	It("checks an external Valkey, with a durable endpoint of its own", func() {

@@ -350,7 +350,12 @@ func (r *SuiteReconciler) externalOpenSearch(ctx context.Context, s *lasuitev1al
 	if ping == nil {
 		ping = infra.OpenSearchPing
 	}
-	if err := ping(ctx, c.External.Endpoint, string(user), string(password)); err != nil {
+	if st.outOfTime(ctx, "opensearch") {
+		return nil
+	}
+	bctx, cancel := withinBudget(ctx)
+	defer cancel()
+	if err := ping(bctx, c.External.Endpoint, string(user), string(password)); err != nil {
 		st.checkFailed = append(st.checkFailed, "opensearch: "+externalUnreachable(ctx, "opensearch", err))
 		return nil
 	}

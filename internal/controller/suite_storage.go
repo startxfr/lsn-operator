@@ -10,7 +10,6 @@ import (
 	"context"
 	"net/url"
 	"strconv"
-	"time"
 
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -60,7 +59,6 @@ func (p storageProbe) verdict(ctx context.Context) (storedBucket, probeStatus) {
 	if !budgetLeft(ctx) {
 		return storedBucket{}, probeDeferred
 	}
-	defer spendBudget(ctx, time.Now())
 	b, err := p.inspect(ctx, p.target, p.bucket, p.browser)
 	if err != nil {
 		logf.FromContext(ctx).Info("cannot read a bucket of the external object storage", "bucket", infra.Shorten(p.bucket, 64),
@@ -98,7 +96,12 @@ func externalEndpointRefusal(endpoint string) string {
 	if len(endpoint) > 2048 {
 		return "the endpoint of the external object storage is too long"
 	}
-	if u, err := url.Parse(endpoint); err == nil && u.User != nil {
+	u, err := url.Parse(endpoint)
+	switch {
+	case err != nil || u.Host == "" || u.Scheme != "http" && u.Scheme != "https":
+		// "KEY:SECRET@host" is read as a scheme and an opaque part, with no host and no user: it is refused here, whatever it holds.
+		return "the endpoint of the external object storage is not an http or https URL"
+	case u.User != nil:
 		return "the endpoint of the external object storage must not hold a user name or a password"
 	}
 	return ""

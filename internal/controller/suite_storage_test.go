@@ -342,7 +342,7 @@ var _ = Describe("The external object storage of a Suite, against a server that 
 		Expect(calls.Load()).To(BeNumerically("<", 3), "the pass stopped asking once it had used its time")
 		msg := infraMessage(s)
 		Expect(msg).To(ContainSubstring("is read again in a moment"), "what was not asked is pending")
-		Expect(msg).To(ContainSubstring("cannot read bucket"), "what was asked is said as it is")
+		Expect(msg).NotTo(ContainSubstring("cannot read bucket"), "a question that was cut by the time of the pass is no answer")
 		first := calls.Load()
 		s = run(ctx, r, key)
 		Expect(calls.Load()).To(BeNumerically(">", first), "the next pass asks what was left")
