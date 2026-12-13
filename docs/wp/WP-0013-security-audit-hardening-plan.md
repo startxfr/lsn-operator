@@ -239,7 +239,9 @@ The tasks planned for `v0.12` from the start:
   - The pod logs printed by the public CI.
 - [ ] E3: the bundle by digest (`USE_IMAGE_DIGESTS=true`), and the `disconnected` annotation.
 - [ ] E4: the metrics certificate: OpenShift service-ca, cert-manager elsewhere; no
-      `insecureSkipVerify` in the ServiceMonitor.
+      `insecureSkipVerify` in the ServiceMonitor. Also: the metrics scrapers are authorised without the
+      operator holding the cluster-wide `subjectaccessreviews` and `tokenreviews` rights that
+      `metrics_auth_role` gives it today, a residual stated in ADR-0028.
 - [ ] E5: the ConfigMaps rule of the leader election role removed.
 - [ ] E6: the cluster's trusted CA bundle injected (`inject-trusted-cabundle`); `proxy-aware` once
       tested.
