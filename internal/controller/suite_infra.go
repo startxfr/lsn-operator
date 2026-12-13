@@ -222,6 +222,15 @@ func (r *SuiteReconciler) reconcilePostgreSQL(ctx context.Context, s *lasuitev1a
 	if err != nil {
 		return err
 	}
+	// A cluster of that name that a team made is not taken over: it could carry what the team put in it, and its identity would be the
+	// one that the record trusts. The operator makes the cluster, or leaves it alone.
+	if foreign, err := foreignCluster(ctx, r.reader(), s, cluster); err != nil {
+		return err
+	} else if foreign {
+		st.checkFailed = append(st.checkFailed, "postgresql: a CloudNativePG cluster of the name "+cluster.GetName()+" is in the namespace and "+
+			"this Suite did not make it: the operator does not take over a cluster that it did not make; remove it, or rename the Suite")
+		return nil
+	}
 	if err := r.applyOwned(ctx, s, cluster); err != nil {
 		return fmt.Errorf("apply the PostgreSQL cluster: %w", err)
 	}
@@ -235,6 +244,10 @@ func (r *SuiteReconciler) reconcilePostgreSQL(ctx context.Context, s *lasuitev1a
 	observed.SetGroupVersionKind(infra.CNPGCluster)
 	if err := r.Get(ctx, client.ObjectKeyFromObject(cluster), observed); err != nil {
 		return err
+	}
+	// The cluster that the operator made and just applied is the one whose identity the record keeps, from the pass that records it.
+	if s.Status.Backup != nil && s.Status.Backup.ClusterUID == "" && metav1.IsControlledBy(observed, s) {
+		s.Status.Backup.ClusterUID = string(observed.GetUID())
 	}
 	if ok, msg := infra.ClusterReady(observed, infra.Roles(dbs)); !ok {
 		st.notReady = append(st.notReady, "postgresql: "+msg)
@@ -301,7 +314,7 @@ func (r *SuiteReconciler) externalPostgreSQL(ctx context.Context, s *lasuitev1al
 	}
 	// The logins of the pass are under the deadline of the pass: a server that answers slowly to each of them does not hold the worker.
 	for _, db := range infra.Databases(s.Spec.Apps, c.External.Settings) {
-		outcome, text := st.externalCheck(ctx, s.Namespace, "postgresql", fmt.Sprintf("%s:%d/%s", endpoint.Host, endpoint.Port, user),
+		outcome, text := st.externalCheck(ctx, s.Namespace, "postgresql", fmt.Sprintf("%s:%d/%s/%s", endpoint.Host, endpoint.Port, user, db.Database),
 			ns == s.Namespace, func(c context.Context) error {
 				return login(c, infra.PostgreSQLTarget{Host: endpoint.Host, Port: endpoint.Port, Database: db.Database,
 					User: user, Password: password, TLS: tlsCfg})

@@ -1,0 +1,330 @@
+/*
+Copyright 2026 STARTX.
+
+SPDX-License-Identifier: MIT
+*/
+
+package controller
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/startxfr/lsn-operator/internal/infra"
+)
+
+// backoffAt is a backoff and a clock that the test moves.
+func backoffAt(now *time.Time) *failureBackoff {
+	b := newFailureBackoff()
+	b.now = func() time.Time { return *now }
+	return b
+}
+
+// waitOf is how long a key waits, without asking it.
+func waitOf(b *failureBackoff, key string) time.Duration {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if e := b.entries[key]; e != nil {
+		return max(e.until.Sub(b.now()), 0)
+	}
+	return 0
+}
+
+// externalBackoffWait is waitOf for the backoff that the reconcilers share.
+func externalBackoffWait(key string) time.Duration { return waitOf(externalBackoff, key) }
+
+// useClock gives the shared backoff a clock that the test moves, and forgets it at the end.
+func useClock(t *testing.T, now *time.Time) {
+	t.Helper()
+	externalBackoff.forget()
+	previous := externalBackoff.now
+	externalBackoff.now = func() time.Time { return *now }
+	t.Cleanup(func() {
+		externalBackoff.now = previous
+		externalBackoff.forget()
+	})
+}
+
+var errTargetRefused = errors.New("refused")
+
+// A check that failed is not asked again for a minute, then two, four, eight, and fifteen at most, per namespace, component and target
+// (lsn-security I6c).
+func TestAFailedCheckWaitsLongerAtEachFailure(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	b := backoffAt(&now)
+	waits := make([]time.Duration, 0, 7)
+	for range 7 {
+		if wait, state := b.begin("k", "ns"); state != beginGo {
+			t.Fatalf("the key waits (%v) before its time", wait)
+		}
+		waits = append(waits, b.finish("k", "ns", callFailed))
+		now = now.Add(waits[len(waits)-1])
+	}
+	want := []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 15 * time.Minute, 15 * time.Minute, 15 * time.Minute}
+	for i := range want {
+		if waits[i] != want[i] {
+			t.Errorf("failure %d: wait %v, want %v", i+1, waits[i], want[i])
+		}
+	}
+	if wait, state := b.begin("k", "ns"); state != beginGo || wait != 0 {
+		t.Error("the key is not asked when its wait is over")
+	}
+	b.finish("k", "ns", callFailed)
+	if wait, state := b.begin("k", "ns"); state != beginWait || wait <= 0 {
+		t.Error("a failure does not start the wait")
+	}
+	if _, state := b.begin("other", "ns2"); state != beginGo {
+		t.Error("the wait of one key is the wait of another")
+	}
+}
+
+// The oldest key is forgotten first when there are too many, a key that is under way never.
+func TestTheOldestKeyIsForgottenFirst(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	b := backoffAt(&now)
+	b.begin("under-way", "ns")
+	for i := range backoffEntries {
+		now = now.Add(time.Second)
+		b.begin(fmt.Sprintf("k-%d", i), fmt.Sprintf("ns-%d", i))
+		b.finish(fmt.Sprintf("k-%d", i), fmt.Sprintf("ns-%d", i), callCut)
+	}
+	if len(b.entries) > backoffEntries || len(b.namespaces) > backoffEntries {
+		t.Errorf("%d keys and %d namespaces, at most %d", len(b.entries), len(b.namespaces), backoffEntries)
+	}
+	if _, found := b.entries["under-way"]; !found {
+		t.Error("a key that is under way was forgotten")
+	}
+	if _, found := b.entries["k-0"]; found {
+		t.Error("the oldest key was kept")
+	}
+	if _, found := b.entries[fmt.Sprintf("k-%d", backoffEntries-1)]; !found {
+		t.Error("the newest key was forgotten")
+	}
+}
+
+// A target that answers does not start the wait of another, and the failures of a namespace stay when a target answers: a team that puts
+// its own server first and the victim second is not asked faster (lsn-security B9).
+func TestTheSuccessOfAnotherTargetDoesNotStartTheWaitAgain(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	useClock(t, &now)
+	ctx := context.Background()
+	waits := make([]time.Duration, 0, 5)
+	for range 5 {
+		st := &infraStatus{}
+		if out, _ := st.externalCheck(ctx, "ns", "valkey", "own-server:6379/u", true, func(context.Context) error { return nil }); out != outcomeOK {
+			t.Fatal("the team's own server answers")
+		}
+		st = &infraStatus{}
+		if out, _ := st.externalCheck(ctx, "ns", "valkey", "victim:6379/u", true, func(context.Context) error { return errTargetRefused }); out != outcomeFailed {
+			t.Fatal("the victim does not answer")
+		}
+		waits = append(waits, st.retry)
+		now = now.Add(st.retry + time.Second)
+	}
+	want := []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 15 * time.Minute}
+	for i := range want {
+		if waits[i] != want[i] {
+			t.Errorf("guess %d: wait %v, want %v: the success of the other target gave the wait back", i+1, waits[i], want[i])
+		}
+	}
+}
+
+// Another target of the namespace is not put off by the failures of the first, and a platform default that the admin wrote is neither put
+// off nor read as the name of a team (lsn-security B9, I13).
+func TestAnotherTargetAndAPlatformDefaultAreNotPutOff(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	useClock(t, &now)
+	ctx := context.Background()
+	(&infraStatus{}).externalCheck(ctx, "ns", "postgresql", "a:5432/u/d", true, func(context.Context) error { return errTargetRefused })
+	asked := 0
+	if out, _ := (&infraStatus{}).externalCheck(ctx, "ns", "postgresql", "b:5432/u/d", true, func(context.Context) error { asked++; return nil }); out != outcomeOK || asked != 1 {
+		t.Errorf("another target of the namespace was not asked: %v, asked %d", out, asked)
+	}
+	var team bool
+	for range 3 {
+		if out, _ := (&infraStatus{}).externalCheck(ctx, "ns", "postgresql", "a:5432/u/d", false, func(c context.Context) error {
+			_, team = infra.TeamNamespace(c)
+			return errTargetRefused
+		}); out != outcomeFailed {
+			t.Fatal("a failed default is a failure")
+		}
+	}
+	if team {
+		t.Error("a default of the platform is checked under the rules of the names of a team")
+	}
+	if (&infraStatus{}).externalCheck(ctx, "ns", "postgresql", "a:5432/u/d", false, func(context.Context) error { asked++; return nil }); asked != 2 {
+		t.Error("a default of the platform was put off after its failures")
+	}
+}
+
+// A namespace that has used its failures stops the targets that did not answer within the window, new names for a victim included, and
+// does not stop the target that answered: a service that works stays checked while another of the namespace is misconfigured (lsn-security
+// S1, M3, M4).
+func TestANamespaceHasABudgetOfFailures(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	useClock(t, &now)
+	ctx := context.Background()
+	start := now
+	healthy := func() error { return nil }
+	if out, _ := (&infraStatus{}).externalCheck(ctx, "ns", "postgresql", "healthy:5432/u/d", true, func(context.Context) error { return healthy() }); out != outcomeOK {
+		t.Fatal("the healthy target answers")
+	}
+	var last string
+	for i := range namespaceFailures {
+		now = now.Add(time.Second)
+		st := &infraStatus{}
+		_, last = st.externalCheck(ctx, "ns", "valkey", fmt.Sprintf("victim-%d:6379/u", i), true, func(context.Context) error { return errTargetRefused })
+		now = now.Add(time.Minute) // each target waits its own minute, which is over before the next name
+	}
+	// The failure that used the budget says when the namespace is asked again, which is the hour, and not the minute of its own wait.
+	if want := failureText(start.Add(time.Second + namespaceWindow)); last != want {
+		t.Errorf("the failure that used the budget says %q: want the end of the window, %q", last, want)
+	}
+	asked := 0
+	st := &infraStatus{}
+	out, text := st.externalCheck(ctx, "ns", "valkey", "another-name-for-the-victim:6379/u", true, func(context.Context) error { asked++; return nil })
+	// The oldest failure leaves the window first: the wait is until then, not until the newest.
+	if out != outcomeFailed || asked != 0 || !strings.Contains(text, "next check at") {
+		t.Errorf("a new name past the budget: %v, asked %d, %q", out, asked, text)
+	}
+	if wantWait := start.Add(time.Second + namespaceWindow).Sub(now); st.retry != wantWait {
+		t.Errorf("the wait is %v, want %v (until the oldest failure leaves the window)", st.retry, wantWait)
+	}
+	if out, _ := (&infraStatus{}).externalCheck(ctx, "ns", "postgresql", "healthy:5432/u/d", true, func(context.Context) error { return healthy() }); out != outcomeOK {
+		t.Error("a target that answered within the window is stopped by the failures of the others")
+	}
+	if out, _ := (&infraStatus{}).externalCheck(ctx, "other", "valkey", "x:6379/u", true, func(context.Context) error { return nil }); out != outcomeOK {
+		t.Error("the budget of a namespace is the budget of another")
+	}
+	now = now.Add(namespaceWindow)
+	if out, _ := (&infraStatus{}).externalCheck(ctx, "ns", "valkey", "another-name-for-the-victim:6379/u", true, func(context.Context) error { return nil }); out != outcomeOK {
+		t.Error("the window does not give the failures back")
+	}
+}
+
+// Workers that run together never ask more than the budget, and never two at once for one target (lsn-security S2).
+func TestWorkersThatRunTogetherNeverExceedTheBudget(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	useClock(t, &now)
+	var calls atomic.Int32
+	start := make(chan struct{})
+	var group sync.WaitGroup
+	for i := range 40 {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			<-start
+			(&infraStatus{}).externalCheck(context.Background(), "ns", "valkey", fmt.Sprintf("alias-%d:6379/u", i), true, func(context.Context) error {
+				calls.Add(1)
+				time.Sleep(10 * time.Millisecond)
+				return errTargetRefused
+			})
+		}()
+	}
+	close(start)
+	group.Wait()
+	if n := calls.Load(); n > namespaceFailures {
+		t.Errorf("%d checks of one namespace ran at once, the budget is %d", n, namespaceFailures)
+	}
+
+	externalBackoff.forget()
+	calls.Store(0)
+	start = make(chan struct{})
+	for range 4 {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			<-start
+			(&infraStatus{}).externalCheck(context.Background(), "ns", "valkey", "one-victim:6379/u", true, func(context.Context) error {
+				calls.Add(1)
+				time.Sleep(10 * time.Millisecond)
+				return errTargetRefused
+			})
+		}()
+	}
+	close(start)
+	group.Wait()
+	if n := calls.Load(); n != 1 {
+		t.Errorf("%d workers asked one target at the same time, want 1", n)
+	}
+}
+
+// A check that the deadline of the pass cut says that it ran out of time and starts no wait; one whose reconcile was stopped says nothing
+// and starts none; and a server that answered, even at the deadline, is a failure (lsn-security I16, F4).
+func TestACutCheckIsNoFailure(t *testing.T) {
+	externalBackoff.forget()
+	defer externalBackoff.forget()
+	ctx := withProbeBudget(context.Background(), 20*time.Millisecond)
+	st := &infraStatus{}
+	out, _ := st.externalCheck(ctx, "ns", "valkey", "h:6379/u", true, func(c context.Context) error {
+		select {
+		case <-c.Done():
+			return c.Err()
+		case <-time.After(3 * time.Second):
+			t.Error("the pass deadline did not cut the call")
+			return nil
+		}
+	})
+	if out != outcomeCut || len(st.notReady) != 1 || !strings.Contains(st.notReady[0], "ran out of time") {
+		t.Errorf("a check cut by the deadline: %v, %v", out, st.notReady)
+	}
+	if waitOf(externalBackoff, bucketKey("ns", "valkey", "h:6379/u")) != 0 {
+		t.Error("a cut check started a wait")
+	}
+	stopped, cancel := context.WithCancel(context.Background())
+	st = &infraStatus{}
+	out, _ = st.externalCheck(stopped, "ns", "valkey", "h2:6379/u", true, func(c context.Context) error { cancel(); return errors.New("canceled") })
+	if out != outcomeCut || len(st.notReady) != 0 {
+		t.Errorf("a check of a reconcile that was stopped: %v, %v", out, st.notReady)
+	}
+	// An answer of the server read just after the deadline is the answer of the server.
+	ctx = withProbeBudget(context.Background(), 20*time.Millisecond)
+	st = &infraStatus{}
+	out, text := st.externalCheck(ctx, "ns", "valkey", "h3:6379/u", true, func(c context.Context) error {
+		<-c.Done()
+		return errors.New("401 the user is refused")
+	})
+	if out != outcomeFailed || !strings.Contains(text, "next check at") {
+		t.Errorf("a refusal that arrived at the deadline: %v %q, want a failure", out, text)
+	}
+}
+
+// Only the success of the same target starts its wait again (lsn-security B9).
+func TestACheckThatAnswersStartsItsWaitAgain(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	useClock(t, &now)
+	ctx := context.Background()
+	(&infraStatus{}).externalCheck(ctx, "ns", "valkey", "h:6379/u", true, func(context.Context) error { return errTargetRefused })
+	now = now.Add(time.Minute + time.Second)
+	(&infraStatus{}).externalCheck(ctx, "ns", "valkey", "h:6379/u", true, func(context.Context) error { return errTargetRefused }) // two minutes
+	now = now.Add(2*time.Minute + time.Second)
+	if out, _ := (&infraStatus{}).externalCheck(ctx, "ns", "valkey", "h:6379/u", true, func(context.Context) error { return nil }); out != outcomeOK {
+		t.Fatal("a check that is asked again after its wait, and answers, is ok")
+	}
+	st := &infraStatus{}
+	st.externalCheck(ctx, "ns", "valkey", "h:6379/u", true, func(context.Context) error { return errTargetRefused })
+	if st.retry != time.Minute {
+		t.Errorf("after a success the wait starts from a minute again: %v", st.retry)
+	}
+}
+
+// The text of a failure says when, to the minute, and the same words whatever the cause.
+func TestTheTextOfAFailureSaysWhen(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	useClock(t, &now)
+	st := &infraStatus{}
+	_, text := st.externalCheck(context.Background(), "ns", "valkey", "h:6379/u", true, func(context.Context) error { return errTargetRefused })
+	if text != externalFailure+"; next check at 12:01 UTC" {
+		t.Errorf("the text of the failure: %q", text)
+	}
+	_, text = (&infraStatus{}).externalCheck(context.Background(), "ns", "valkey", "h:6379/u", true, func(context.Context) error { return nil })
+	if text != externalFailure+"; next check at 12:01 UTC" {
+		t.Errorf("the text of a check that is not asked: %q", text)
+	}
+}

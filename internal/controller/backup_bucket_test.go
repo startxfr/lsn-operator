@@ -1335,188 +1335,6 @@ func TestTheIdentityOfTheClusterIsRecorded(t *testing.T) {
 	}
 }
 
-// A check that failed is not asked again for a minute, then two, four, eight, and fifteen at most, per namespace, component and target; only
-// a success of the same target starts it again; and a namespace has a budget of failures for an hour that no success gives back
-// (lsn-security I6c, B9).
-func TestAFailedCheckWaitsLongerAtEachFailure(t *testing.T) {
-	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
-	b := newFailureBackoff()
-	b.now = func() time.Time { return now }
-	waits := make([]time.Duration, 0, 7)
-	for range 7 {
-		waits = append(waits, b.failed("k", "ns"))
-		now = now.Add(b.remaining("k", "ns"))
-		if len(b.recent("ns", now)) >= namespaceFailures {
-			break
-		}
-	}
-	want := []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 15 * time.Minute, 15 * time.Minute, 15 * time.Minute}
-	for i := range waits {
-		if waits[i] != want[i] {
-			t.Errorf("failure %d: wait %v, want %v", i+1, waits[i], want[i])
-		}
-	}
-	b.failed("k", "ns")
-	if b.remaining("other", "ns2") != 0 || b.remaining("k2", "ns2") != 0 {
-		t.Error("the wait of one key is the wait of another")
-	}
-	if b.remaining("k", "ns") <= 0 {
-		t.Error("a failure does not start the wait")
-	}
-	b.reset("k")
-	if b.remaining("k", "elsewhere") != 0 || b.failed("k", "elsewhere") != time.Minute {
-		t.Error("a success does not start it again")
-	}
-	for i := range 2 * backoffEntries {
-		now = now.Add(time.Millisecond)
-		b.failed(fmt.Sprintf("k-%d", i), fmt.Sprintf("ns-%d", i))
-	}
-	if len(b.entries) > backoffEntries || len(b.namespaces) > backoffEntries {
-		t.Errorf("%d keys and %d namespaces, at most %d", len(b.entries), len(b.namespaces), backoffEntries)
-	}
-}
-
-// The oldest key goes first when there are too many (the eviction is by age, not by chance).
-func TestTheOldestFailureIsForgottenFirst(t *testing.T) {
-	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
-	b := newFailureBackoff()
-	b.now = func() time.Time { return now }
-	for i := range backoffEntries + 1 {
-		now = now.Add(time.Second)
-		b.failed(fmt.Sprintf("k-%d", i), "ns")
-	}
-	if _, found := b.entries["k-0"]; found {
-		t.Error("the oldest key was kept")
-	}
-	if _, found := b.entries[fmt.Sprintf("k-%d", backoffEntries)]; !found {
-		t.Error("the newest key was forgotten")
-	}
-}
-
-// The success of one target does not start the wait of another, and the failures of a namespace stay when a target answers: a team that
-// puts its own server first, and the victim second, is not asked faster (lsn-security B9).
-func TestTheSuccessOfAnotherTargetDoesNotStartTheWaitAgain(t *testing.T) {
-	externalBackoff.forget()
-	defer externalBackoff.forget()
-	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
-	previous := externalBackoff.now
-	externalBackoff.now = func() time.Time { return now }
-	defer func() { externalBackoff.now = previous }()
-	ctx := context.Background()
-	boom := errors.New("refused")
-	waits := make([]time.Duration, 0, 5)
-	for range 5 {
-		st := &infraStatus{}
-		if out, _ := st.externalCheck(ctx, "ns", "valkey", "own-server:6379/u", true, func(context.Context) error { return nil }); out != outcomeOK {
-			t.Fatal("the team's own server answers")
-		}
-		st = &infraStatus{}
-		out, text := st.externalCheck(ctx, "ns", "valkey", "victim:6379/u", true, func(context.Context) error { return boom })
-		if out != outcomeFailed || text == "" {
-			t.Fatalf("the victim: %v %q", out, text)
-		}
-		waits = append(waits, st.retry)
-		now = now.Add(st.retry + time.Second)
-	}
-	want := []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 15 * time.Minute}
-	for i := range want {
-		if waits[i] != want[i] {
-			t.Errorf("guess %d: wait %v, want %v: the success of the other target gave the wait back", i+1, waits[i], want[i])
-		}
-	}
-}
-
-// Another Suite of the namespace that names another target is not put off by the failures of the first (the key is the target), and a
-// platform default that the admin wrote is neither put off nor read as the name of a team (lsn-security B9, I13).
-func TestAnotherTargetAndAPlatformDefaultAreNotPutOff(t *testing.T) {
-	externalBackoff.forget()
-	defer externalBackoff.forget()
-	ctx := context.Background()
-	boom := errors.New("refused")
-	st := &infraStatus{}
-	st.externalCheck(ctx, "ns", "postgresql", "a:5432/u", true, func(context.Context) error { return boom })
-	asked := 0
-	st = &infraStatus{}
-	if out, _ := st.externalCheck(ctx, "ns", "postgresql", "b:5432/u", true, func(context.Context) error { asked++; return nil }); out != outcomeOK || asked != 1 {
-		t.Errorf("another target of the namespace was not asked: %v, asked %d", out, asked)
-	}
-	var team bool
-	check := func(c context.Context) error {
-		_, team = infra.TeamNamespace(c)
-		return boom
-	}
-	for range 3 {
-		st = &infraStatus{}
-		if out, _ := st.externalCheck(ctx, "ns", "postgresql", "a:5432/u", false, check); out != outcomeFailed {
-			t.Fatal("a failed default is a failure")
-		}
-	}
-	if team {
-		t.Error("a default of the platform is checked under the rules of the names of a team")
-	}
-	st = &infraStatus{}
-	if st.externalCheck(ctx, "ns", "postgresql", "a:5432/u", false, func(context.Context) error { asked++; return nil }); asked != 2 {
-		t.Error("a default of the platform was put off after its failures")
-	}
-}
-
-// A namespace that has used its failures waits for the window, whatever its other targets and its successes do (lsn-main B9).
-func TestANamespaceHasABudgetOfFailures(t *testing.T) {
-	externalBackoff.forget()
-	defer externalBackoff.forget()
-	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
-	previous := externalBackoff.now
-	externalBackoff.now = func() time.Time { return now }
-	defer func() { externalBackoff.now = previous }()
-	ctx := context.Background()
-	boom := errors.New("refused")
-	for i := range namespaceFailures {
-		st := &infraStatus{}
-		st.externalCheck(ctx, "ns", "valkey", fmt.Sprintf("victim-%d:6379/u", i), true, func(context.Context) error { return boom })
-		now = now.Add(time.Second)
-	}
-	asked := 0
-	st := &infraStatus{}
-	out, text := st.externalCheck(ctx, "ns", "valkey", "another-name-for-the-victim:6379/u", true, func(context.Context) error { asked++; return nil })
-	if out != outcomeFailed || asked != 0 || !strings.Contains(text, "next check at") || st.retry < 30*time.Minute {
-		t.Errorf("a namespace over its failures: %v, asked %d, %q, retry %v", out, asked, text, st.retry)
-	}
-	if out, _ := (&infraStatus{}).externalCheck(ctx, "other", "valkey", "x:6379/u", true, func(context.Context) error { return nil }); out != outcomeOK {
-		t.Error("the budget of a namespace is the budget of another")
-	}
-	now = now.Add(time.Hour)
-	if out, _ := (&infraStatus{}).externalCheck(ctx, "ns", "valkey", "another-name-for-the-victim:6379/u", true, func(context.Context) error { return nil }); out != outcomeOK {
-		t.Error("the window does not give the failures back")
-	}
-}
-
-// A check that the deadline of the pass cut says that it ran out of time and starts no wait; one whose reconcile was stopped says
-// nothing and starts none (lsn-security I16).
-func TestACutCheckIsNoFailure(t *testing.T) {
-	externalBackoff.forget()
-	defer externalBackoff.forget()
-	ctx := withProbeBudget(context.Background(), 20*time.Millisecond)
-	st := &infraStatus{}
-	out, _ := st.externalCheck(ctx, "ns", "valkey", "h:6379/u", true, func(c context.Context) error {
-		select {
-		case <-c.Done():
-			return c.Err()
-		case <-time.After(3 * time.Second):
-			t.Error("the pass deadline did not cut the call")
-			return nil
-		}
-	})
-	if out != outcomeCut || len(st.notReady) != 1 || !strings.Contains(st.notReady[0], "ran out of time") || len(externalBackoff.entries) != 0 {
-		t.Errorf("a check cut by the deadline: %v, %v, %d waits", out, st.notReady, len(externalBackoff.entries))
-	}
-	stopped, cancel := context.WithCancel(context.Background())
-	st = &infraStatus{}
-	out, _ = st.externalCheck(stopped, "ns", "valkey", "h:6379/u", true, func(c context.Context) error { cancel(); return errors.New("canceled") })
-	if out != outcomeCut || len(st.notReady) != 0 || len(externalBackoff.entries) != 0 {
-		t.Errorf("a check of a reconcile that was stopped: %v, %v, %d waits", out, st.notReady, len(externalBackoff.entries))
-	}
-}
-
 // A recorded identity of the cluster is never replaced by none, a record without one is given the identity of the cluster that the owner
 // controls and of no other, and nothing is made again from a record that has none (lsn-security B10).
 func TestTheIdentityOfTheClusterIsNeverLost(t *testing.T) {
@@ -1618,28 +1436,18 @@ func TestALostStoreOfTheKeycloakDatabaseDoesNotStopTheReconcile(t *testing.T) {
 	}
 }
 
-// Only the success of the same target starts the wait again (lsn-security B9).
-func TestACheckThatAnswersStartsItsWaitAgain(t *testing.T) {
-	externalBackoff.forget()
-	defer externalBackoff.forget()
-	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
-	previous := externalBackoff.now
-	externalBackoff.now = func() time.Time { return now }
-	defer func() { externalBackoff.now = previous }()
-	ctx := context.Background()
-	boom := errors.New("refused")
-	st := &infraStatus{}
-	st.externalCheck(ctx, "ns", "valkey", "h:6379/u", true, func(context.Context) error { return boom })
-	now = now.Add(time.Minute + time.Second)
-	st = &infraStatus{}
-	st.externalCheck(ctx, "ns", "valkey", "h:6379/u", true, func(context.Context) error { return boom }) // two minutes
-	now = now.Add(2*time.Minute + time.Second)
-	if out, _ := (&infraStatus{}).externalCheck(ctx, "ns", "valkey", "h:6379/u", true, func(context.Context) error { return nil }); out != outcomeOK {
-		t.Fatal("a check that is asked again after its wait, and answers, is ok")
+// The record of a database that backs up under a prefix keeps the identity of its cluster, pass after pass (lsn-security N2).
+func TestTheRecordOfAPrefixedDatabaseKeepsTheIdentityOfItsCluster(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := lasuitev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
 	}
-	st = &infraStatus{}
-	st.externalCheck(ctx, "ns", "valkey", "h:6379/u", true, func(context.Context) error { return boom })
-	if st.retry != time.Minute {
-		t.Errorf("after a success the wait starts from a minute again: %v", st.retry)
+	mine := &lasuitev1alpha1.Suite{ObjectMeta: metav1.ObjectMeta{Name: "acme", Namespace: "acme-ns", UID: "acme-uid"}}
+	c := fake.NewClientBuilder().WithScheme(scheme).Build()
+	got, err := placeBackup(context.Background(), c, placeInput{Owner: mine, StoreNamespace: "acme-ns", StoreName: "s", ClusterName: "acme-postgresql",
+		Record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared/lab/acme-ns/acme", Prefixed: true, ClusterUID: "uid-1"},
+		Backup: lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://shared/lab"}, LegacySuffix: "acme-ns/acme"})
+	if err != nil || !got.legacy || got.record.ClusterUID != "uid-1" {
+		t.Errorf("legacy %v, identity %q (err %v): the identity is dropped at each pass", got.legacy, got.record.ClusterUID, err)
 	}
 }

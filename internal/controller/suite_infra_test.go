@@ -625,12 +625,48 @@ var _ = Describe("Suite infrastructure", func() {
 		Expect(k8sClient.Get(ctx, storeKey, store)).To(Succeed())
 		Expect(k8sClient.Delete(ctx, store)).To(Succeed())
 		Eventually(func() bool { return apierrors.IsNotFound(k8sClient.Get(ctx, storeKey, gone)) }).Should(BeTrue())
+		// A record that predates the identity of its cluster: the refusal below returns before the cluster is applied, so only the
+		// stamp at the start of the pass can give it one.
+		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+		wantUID := s.Status.Backup.ClusterUID
+		Expect(wantUID).NotTo(BeEmpty())
+		s.Status.Backup.ClusterUID = ""
+		Expect(k8sClient.Status().Update(ctx, s)).To(Succeed())
 		s = run(r, key)
+		Expect(s.Status.Backup.ClusterUID).To(Equal(wantUID), "a pass that refuses still gives the record the identity of its cluster")
 		Expect(condition(s, lasuitev1alpha1.ConditionInfrastructureReady).Message).To(ContainSubstring("cannot be reached with the key"))
 		Expect(destination()).To(Equal("s3://run-bkr"), "the refusal of the new settings does not leave the database without its object store")
 		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
 		s.Spec.Components[0].Backup.DestinationPath = "s3://run-bkr"
 		Expect(k8sClient.Update(ctx, s)).To(Succeed())
+		opens = true
+		resetBucketChecks()
+		run(r, key)
+
+		By("a lost object store that cannot be made again is a Warning: the Suite goes on, and the warning of the key stays")
+		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+		credentials := s.Status.Backup.CredentialsSecretName
+		Expect(credentials).NotTo(BeEmpty())
+		s.Status.Backup.CredentialsSecretName = ""
+		Expect(k8sClient.Status().Update(ctx, s)).To(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(creds), creds)).To(Succeed())
+		creds.Data["AWS_SECRET_ACCESS_KEY"] = []byte("rotated-for-the-lost-store")
+		Expect(k8sClient.Update(ctx, creds)).To(Succeed())
+		opens = false
+		resetBucketChecks()
+		Expect(k8sClient.Get(ctx, storeKey, store)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, store)).To(Succeed())
+		Eventually(func() bool { return apierrors.IsNotFound(k8sClient.Get(ctx, storeKey, gone)) }).Should(BeTrue())
+		s = run(r, key)
+		lost := condition(s, lasuitev1alpha1.ConditionBackupStoreLost)
+		Expect(lost).NotTo(BeNil())
+		Expect(lost.Status).To(Equal(metav1.ConditionTrue))
+		Expect(condition(s, lasuitev1alpha1.ConditionBackupKeyUnverified)).NotTo(BeNil())
+		Expect(condition(s, lasuitev1alpha1.ConditionInfrastructureReady).Message).NotTo(ContainSubstring("cannot be made again"),
+			"a lost store does not stop the Suite: its cluster and its databases are reconciled")
+		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+		s.Status.Backup.CredentialsSecretName = credentials
+		Expect(k8sClient.Status().Update(ctx, s)).To(Succeed())
 		opens = true
 		resetBucketChecks()
 		run(r, key)
@@ -719,6 +755,8 @@ var _ = Describe("Suite infrastructure", func() {
 		for _, leaked := range []string{"s3cret", "pg.example.com", "5433", "password authentication", "docs", "app"} {
 			Expect(c.Message).NotTo(ContainSubstring(leaked))
 		}
+		Expect(externalBackoffWait(bucketKey(testNamespace, "postgresql", "pg.example.com:5433/app/docs"))).To(BeNumerically(">", 0),
+			"the wait is the one of this host, port, user and database")
 
 		By("reporting missing credentials")
 		Expect(k8sClient.Delete(ctx, creds)).To(Succeed())
@@ -726,6 +764,86 @@ var _ = Describe("Suite infrastructure", func() {
 		c = expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady,
 			metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentCheckFailed)
 		Expect(c.Message).To(Equal("postgresql: credentials Secret default/inf-ext-pg not found"))
+	})
+
+	It("does not take over a cluster that a team made first, and records the identity of the one it made (a team can write Clusters)", func() {
+		creds := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "inf-fc-creds"},
+			StringData: map[string]string{"AWS_ACCESS_KEY_ID": "AKIA", "AWS_SECRET_ACCESS_KEY": "backup-secret"}}
+		Expect(k8sClient.Create(ctx, creds)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, creds) })
+		key := setup("inf-fc", func(s *lasuitev1alpha1.Suite) {
+			s.Spec.Components = []lasuitev1alpha1.Component{{Kind: lasuitev1alpha1.ComponentPostgreSQL, Managed: true, Provider: "cnpg",
+				Backup: &lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://fc-bucket",
+					CredentialsSecretRef: corev1.LocalObjectReference{Name: "inf-fc-creds"}}}}
+		})
+		teams := &unstructured.Unstructured{}
+		teams.SetGroupVersionKind(infra.CNPGCluster)
+		teams.SetNamespace(testNamespace)
+		teams.SetName("inf-fc-postgresql")
+		teams.Object["spec"] = map[string]any{"instances": int64(1), "backup": map[string]any{"barmanObjectStore": map[string]any{"destinationPath": "s3://team"}}}
+		Expect(k8sClient.Create(ctx, teams)).To(Succeed())
+		r := suiteReconciler(platform.StaticProviders{"cnpg": true, "opensearch-operator": true, infra.ProviderBarmanCloud: true})
+		r.S3Inspect = func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
+			return infra.S3Bucket{Exists: true}, nil
+		}
+		s := run(r, key)
+		Expect(s.Status.Backup).NotTo(BeNil())
+		Expect(s.Status.Backup.ClusterUID).To(BeEmpty(), "the identity of a cluster that the operator did not make is not recorded")
+		Expect(meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady).Message).To(
+			ContainSubstring("the operator does not take over a cluster that it did not make"))
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(teams), teams)).To(Succeed())
+		Expect(teams.GetOwnerReferences()).To(BeEmpty(), "the cluster of the team is left as it is")
+
+		By("the team removes it: the operator makes its own, and records its identity in the pass that makes it")
+		Expect(k8sClient.Delete(ctx, teams)).To(Succeed())
+		Eventually(func() bool {
+			return apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(teams), &unstructured.Unstructured{
+				Object: map[string]any{"apiVersion": teams.GetAPIVersion(), "kind": teams.GetKind()}}))
+		}).Should(BeTrue())
+		s = run(r, key)
+		live := cnpg("Cluster", "inf-fc-postgresql")
+		Expect(s.Status.Backup.ClusterUID).To(Equal(string(live.GetUID())))
+	})
+
+	It("reads the defaults that the platform writes as the admin wrote them: no rule on the names of a team, no wait (a Suite does not name them)", func() {
+		key := setup("inf-pd", func(s *lasuitev1alpha1.Suite) { s.Spec.Components = nil })
+		ns := "lasuite-inf-pd"
+		for name, data := range map[string]map[string]string{
+			"pd-pg": {"username": "app", "password": "pd-secret"}, "pd-os": {"username": "messages", "password": "pd-os-secret"}} {
+			sec := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}, StringData: data}
+			Expect(k8sClient.Create(ctx, sec)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, sec) })
+		}
+		sp := &lasuitev1alpha1.SuitePlatform{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "inf-pd"}, sp)).To(Succeed())
+		sp.Spec.Components = []lasuitev1alpha1.Component{
+			{Kind: lasuitev1alpha1.ComponentPostgreSQL, External: &lasuitev1alpha1.ExternalComponent{Endpoint: "pg.shared-db.svc:5432", SSLMode: "disable",
+				CredentialsSecretRef: corev1.LocalObjectReference{Name: "pd-pg"}}},
+			{Kind: lasuitev1alpha1.ComponentValkey, Managed: true, Provider: "builtin"},
+			{Kind: lasuitev1alpha1.ComponentOpenSearch, External: &lasuitev1alpha1.ExternalComponent{Endpoint: "https://search.shared-db.svc:9200",
+				CredentialsSecretRef: corev1.LocalObjectReference{Name: "pd-os"}}},
+		}
+		Expect(k8sClient.Update(ctx, sp)).To(Succeed())
+		var teamLogin, teamPing []bool
+		r := suiteReconciler(allProviders)
+		r.PostgreSQLLogin = func(c context.Context, _ infra.PostgreSQLTarget) error {
+			_, team := infra.TeamNamespace(c)
+			teamLogin = append(teamLogin, team)
+			return errors.New("refused")
+		}
+		r.OpenSearchPing = func(c context.Context, _, _, _ string) error {
+			_, team := infra.TeamNamespace(c)
+			teamPing = append(teamPing, team)
+			return errors.New("refused")
+		}
+		run(r, key)
+		run(r, key)
+		Expect(teamLogin).NotTo(BeEmpty())
+		Expect(teamPing).NotTo(BeEmpty())
+		Expect(teamLogin).NotTo(ContainElement(true), "the PostgreSQL of the platform is not checked as the name of a team")
+		Expect(teamPing).NotTo(ContainElement(true), "the OpenSearch of the platform is not checked as the name of a team")
+		Expect(len(teamLogin)).To(BeNumerically(">=", 2), "and a failure of it does not put it off: it is asked at each pass")
+		Expect(len(teamPing)).To(BeNumerically(">=", 2))
 	})
 
 	It("reports a missing provider instead of creating the cluster", func() {
@@ -827,7 +945,7 @@ var _ = Describe("Suite infrastructure", func() {
 		Expect(c.Status).To(Equal(metav1.ConditionFalse))
 		Expect(c.Message).To(ContainSubstring("valkey: the checks of this pass ran out of time"), "a call that the deadline cut is not a failure of the service")
 		Expect(c.Message).NotTo(ContainSubstring("cannot connect"))
-		Expect(externalBackoff.remaining(bucketKey(testNamespace, "valkey", "cache.example.com:6379/app"), testNamespace)).To(BeZero(),
+		Expect(externalBackoffWait(bucketKey(testNamespace, "valkey", "cache.example.com:6379/app"))).To(BeZero(),
 			"and it does not start the wait")
 	})
 
@@ -872,6 +990,9 @@ var _ = Describe("Suite infrastructure", func() {
 		for _, leaked := range []string{"vk-secret", "cache.example.com", "6379", "WRONGPASS"} {
 			Expect(c.Message).NotTo(ContainSubstring(leaked))
 		}
+		Expect(externalBackoffWait(bucketKey(testNamespace, "valkey", "cache.example.com:6379/app"))).To(BeNumerically(">", 0),
+			"the wait is the one of the target that failed")
+		Expect(externalBackoffWait(bucketKey(testNamespace, "valkey", "durable.example.com:6380/app"))).To(BeZero(), "and not of the other")
 	})
 
 	It("checks the external buckets and the CORS rules of the browser uploads", func() {

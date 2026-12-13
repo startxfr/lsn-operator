@@ -75,6 +75,14 @@ func (r *SuitePlatformReconciler) reconcileIdentity(ctx context.Context, sp *las
 		return msg, retry, err
 	}
 	cluster := identity.DatabaseCluster(sp, infra.Image(infra.EnvPostgreSQLImage, infra.PostgreSQLImage))
+	if foreign, err := foreignCluster(ctx, r.reader(), sp, cluster); err != nil {
+		return "", 0, err
+	} else if foreign {
+		setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonDatabaseUnavailable, "a CloudNativePG cluster of the name "+
+			cluster.GetName()+" is in the namespace of the platform and this platform did not make it: the operator does not take over a cluster "+
+			"that it did not make; remove it")
+		return "", keycloakPoll, nil
+	}
 	if err := r.applyOwned(ctx, sp, cluster); err != nil {
 		return "", 0, fmt.Errorf("apply the Keycloak database cluster: %w", err)
 	}
@@ -82,6 +90,9 @@ func (r *SuitePlatformReconciler) reconcileIdentity(ctx context.Context, sp *las
 	observed.SetGroupVersionKind(infra.CNPGCluster)
 	if err := r.Get(ctx, client.ObjectKeyFromObject(cluster), observed); err != nil {
 		return "", 0, err
+	}
+	if sp.Status.KeycloakBackup != nil && sp.Status.KeycloakBackup.ClusterUID == "" && metav1.IsControlledBy(observed, sp) {
+		sp.Status.KeycloakBackup.ClusterUID = string(observed.GetUID())
 	}
 	if ok, why := infra.ClusterReady(observed, nil); !ok {
 		setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonDatabaseUnavailable,

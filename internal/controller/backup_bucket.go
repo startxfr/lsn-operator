@@ -139,7 +139,8 @@ func placeBackup(ctx context.Context, rd client.Reader, in placeInput) (backupPl
 		(in.Record == nil || in.Record.Prefixed) {
 		return backupPlace{suffix: in.LegacySuffix, legacy: true, record: lasuitev1alpha1.BackupRecord{
 			DestinationPath: infra.BackupDestination(in.Backup, in.LegacySuffix), EndpointURL: in.Backup.EndpointURL, Prefixed: true,
-			CredentialsSecretName: in.Backup.CredentialsSecretRef.Name, RetentionPolicy: in.Backup.RetentionPolicy}}, nil
+			CredentialsSecretName: in.Backup.CredentialsSecretRef.Name, RetentionPolicy: in.Backup.RetentionPolicy,
+			ClusterUID: recordedUID(in.Record)}}, nil
 	}
 	return placeOwnBucket(ctx, rd, in, ownBucket{mine: mine, want: want, legacyApplied: legacyApplied})
 }
@@ -334,6 +335,28 @@ func stampClusterUID(ctx context.Context, rd client.Reader, owner client.Object,
 	return nil
 }
 
+// recordedUID is the identity that a record holds, empty for none.
+func recordedUID(record *lasuitev1alpha1.BackupRecord) string {
+	if record == nil {
+		return ""
+	}
+	return record.ClusterUID
+}
+
+// foreignCluster tells whether a cluster of the name of want is there and the owner does not control it: a team can write clusters, and a
+// cluster that it made first would be taken over by the apply, with what the team put in it.
+func foreignCluster(ctx context.Context, rd client.Reader, owner client.Object, want *unstructured.Unstructured) (bool, error) {
+	have := &unstructured.Unstructured{}
+	have.SetGroupVersionKind(want.GroupVersionKind())
+	switch err := rd.Get(ctx, client.ObjectKeyFromObject(want), have); {
+	case apierrors.IsNotFound(err) || meta.IsNoMatchError(err):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("read the cluster of the database: %w", err)
+	}
+	return !metav1.IsControlledBy(have, owner), nil
+}
+
 // sameSettings tells whether a record is the destination and the endpoint that the settings give: the bucket and the endpoint, as the
 // service sees them, and the endpoint as it is written, since two regions of AWS are one place for the names of the buckets and two
 // places for a request.
@@ -353,8 +376,8 @@ func restoreSettings(in placeInput, mine *unstructured.Unstructured, running *la
 	if rec.ClusterUID == "" {
 		// The record does not hold the identity of the cluster yet (the operator writes it at the first pass after an upgrade): nothing
 		// is made again from a record that cannot tell the cluster that it was made for from one that a team made.
-		return nil, "the operator has not recorded the identity of the cluster of the database yet: it does so at the next pass, and " +
-			"the object store is made again then"
+		return nil, "the operator has not recorded the identity of the cluster of the database yet: it does so at the next pass, and the " +
+			"object store is made again then"
 	}
 	b := in.Backup
 	b.DestinationPath, b.EndpointURL = rec.DestinationPath, rec.EndpointURL
@@ -364,8 +387,7 @@ func restoreSettings(in placeInput, mine *unstructured.Unstructured, running *la
 	case in.SecretVersion != "" && in.SecretVersion == rec.SecretVersion:
 		// The Secret of the settings is the one that opened the bucket, unchanged.
 	default:
-		return nil, "the object store of the backups was lost and cannot be made again from the record, which does not name the Secret " +
-			"that opened the bucket: give credentialsSecretRef a key that opens the bucket, and the object store is made again"
+		return nil, "it cannot be made again from the record, which does not name the Secret that opened the bucket"
 	}
 	return &b, ""
 }
@@ -446,8 +468,9 @@ func setBackupConditions(conditions *[]metav1.Condition, generation int64, p bac
 				backupEndpointNotAllowedMessage, true)
 		}
 	}
-	warn(lasuitev1alpha1.ConditionBackupStoreLost, lasuitev1alpha1.ReasonBackupStoreNotRestored, "the object store of the backups is gone: "+
-		p.restoreBlocked, p.restoreBlocked != "")
+	warn(lasuitev1alpha1.ConditionBackupStoreLost, lasuitev1alpha1.ReasonBackupStoreNotRestored, "the object store of the backups is gone, and "+
+		p.restoreBlocked+": the cluster admin can create it again (the destination and the credentials that were in use are in the status of "+
+		"this resource), or credentialsSecretRef can be given a key that opens the bucket, and the operator makes it again", p.restoreBlocked != "")
 	warn(lasuitev1alpha1.ConditionBackupSettingsKept, lasuitev1alpha1.ReasonBackupSettingsKept,
 		"the backup settings were not applied, and the last ones are kept: "+p.ignored, p.ignored != "")
 }

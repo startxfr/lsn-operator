@@ -8,6 +8,8 @@ package controller
 
 import (
 	"context"
+	"errors"
+	"net"
 	"sync"
 	"time"
 
@@ -41,14 +43,17 @@ const (
 )
 
 // externalCheck runs the check of a service that is named by a Suite: a PostgreSQL, a Valkey, an OpenSearch. target says which one (the
-// host, the port and the user, never the password), and team whether a team wrote it in its Suite, as against a default of the
-// platform, which the cluster admin writes and which is neither read as a name of a team nor put off by its failures.
+// host, the port and the user, and the database for a PostgreSQL, never the password), and team whether a team wrote it in its Suite, as
+// against a default of the platform, which the cluster admin writes and which is neither read as a name of a team nor put off by its
+// failures.
 //
 // A check of a team runs under the deadline of the pass and under the names that a team may use (infra.ForTeam). It is not asked again
 // right after a failure: the time to wait doubles from a minute to a quarter of an hour at each failure of the same namespace,
-// component and target, whatever the team edits, and only a success of that same target starts it again. A namespace also has a budget
-// of failed checks for an hour, across all its targets and components, which no success gives back: several names for one victim, or
-// several Suites, do not add up to a faster guess. The status cannot be used to guess a password. A call that the deadline cut is no
+// component and target, whatever the team edits, and only a success of that same target starts it again. Only one worker asks a target
+// at a time. A namespace also has a budget of failed checks for an hour, across all its targets and components, which no success gives
+// back: several names for one victim, or several Suites, do not add up to a faster guess. The budget stops the targets that have not
+// answered in the hour, so that a service that works stays checked while another of the namespace is misconfigured. This is a brake on a
+// fast guess of a password (about ten tries an hour for a namespace, more for the namespaces of one tenant), not a proof against it. A call that the deadline cut is no
 // failure.
 //
 // For a failure it gives the text of the condition: the same words whatever the cause, and when the check is asked again, so that an
@@ -62,7 +67,13 @@ func (st *infraStatus) externalCheck(ctx context.Context, namespace, component, 
 		return st.runUnderTheDeadline(ctx, component, call)
 	}
 	key := bucketKey(namespace, component, target)
-	if wait := externalBackoff.remaining(key, namespace); wait > 0 {
+	wait, state := externalBackoff.begin(key, namespace)
+	switch state {
+	case beginBusy:
+		st.notReady = append(st.notReady, component+": the check is under way for another Suite, it is asked again in a moment")
+		st.retry = sooner(st.retry, retryWait)
+		return outcomeCut, ""
+	case beginWait:
 		st.retry = sooner(st.retry, wait)
 		return outcomeFailed, failureText(externalBackoff.now().Add(wait))
 	}
@@ -71,19 +82,32 @@ func (st *infraStatus) externalCheck(ctx context.Context, namespace, component, 
 	err := call(infra.ForTeam(bctx, namespace))
 	switch {
 	case err == nil:
-		externalBackoff.reset(key)
+		externalBackoff.finish(key, namespace, callOK)
 		return outcomeOK, ""
 	case ctx.Err() != nil:
-		return outcomeCut, "" // the reconcile itself was stopped: nothing is known of the service, and nothing is said
-	case bctx.Err() != nil:
+		externalBackoff.finish(key, namespace, callCut) // the reconcile itself was stopped: nothing is known, and nothing is said
+		return outcomeCut, ""
+	case cutByTheDeadline(bctx, err):
+		externalBackoff.finish(key, namespace, callCut)
 		st.cut(component)
 		return outcomeCut, ""
 	}
-	wait := externalBackoff.failed(key, namespace)
+	wait = externalBackoff.finish(key, namespace, callFailed)
 	st.retry = sooner(st.retry, wait)
 	logf.FromContext(ctx).Info("the check of an external service failed", "component", component, "error", errText(err),
 		"askedAgainIn", wait.String())
 	return outcomeFailed, failureText(externalBackoff.now().Add(wait))
+}
+
+// cutByTheDeadline tells whether a call failed because the time of the pass was gone: the deadline is over and the error is the one of
+// a deadline or a timeout. A server that answered, with whatever status, is a failure of the service even if the deadline passed a
+// moment later.
+func cutByTheDeadline(bctx context.Context, err error) bool {
+	if bctx.Err() == nil {
+		return false
+	}
+	var network net.Error
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || errors.As(err, &network) && network.Timeout()
 }
 
 // runUnderTheDeadline is the check of a service that the cluster admin wrote: the deadline of the pass, and no rule on the names, no
@@ -97,7 +121,7 @@ func (st *infraStatus) runUnderTheDeadline(ctx context.Context, component string
 		return outcomeOK, ""
 	case ctx.Err() != nil:
 		return outcomeCut, ""
-	case bctx.Err() != nil:
+	case cutByTheDeadline(bctx, err):
 		st.cut(component)
 		return outcomeCut, ""
 	}
@@ -109,124 +133,186 @@ func failureText(next time.Time) string {
 	return externalFailure + "; next check at " + next.UTC().Add(59*time.Second).Truncate(time.Minute).Format("15:04 MST")
 }
 
-// failureBackoff remembers, per key (a namespace, a component and a target), how many times in a row a check failed and when it may be
-// asked again, and, per namespace, the failures of the last hour.
+// failureBackoff remembers, per key (a namespace, a component and a target), how many times in a row a check failed, when it may be asked
+// again and when it last answered, and, per namespace, the failures of the last hour and the checks that are under way.
 type failureBackoff struct {
 	mu         sync.Mutex
 	entries    map[string]*backoffEntry
-	namespaces map[string][]time.Time
+	namespaces map[string]*namespaceBudget
 	now        func() time.Time
 }
 
 type backoffEntry struct {
 	failures int
 	until    time.Time
-	at       time.Time
+	at       time.Time // the last time that the key was asked: the oldest keys go first
+	okAt     time.Time // the last time that the key answered
+	inflight bool
+}
+
+type namespaceBudget struct {
+	failures []time.Time
+	pending  int // the checks of the namespace that are under way: each counts as a failure until it answers
 }
 
 const (
 	backoffFirst   = time.Minute
 	backoffMax     = 15 * time.Minute
 	backoffEntries = 4096
-	// namespaceFailures is how many checks of a namespace may fail in namespaceWindow: past it, every check of the namespace waits for the
-	// window to give one back. A success does not give it back.
+	// namespaceFailures is how many checks of a namespace may fail in namespaceWindow: past it, every target of the namespace that did not
+	// answer in the window waits for the window to give one back. A success does not give it back.
 	namespaceFailures = 10
 	namespaceWindow   = time.Hour
+)
+
+// beginState is what begin says of a key.
+type beginState int
+
+const (
+	// beginGo: the key is asked, and is reserved until finish.
+	beginGo beginState = iota
+	// beginWait: the key waits, for the wait that begin gives.
+	beginWait
+	// beginBusy: another worker is asking the key.
+	beginBusy
+)
+
+// callResult is how a call that begin allowed ended.
+type callResult int
+
+const (
+	callOK callResult = iota
+	callFailed
+	callCut
 )
 
 // externalBackoff is shared by the reconcilers of the Suites.
 var externalBackoff = newFailureBackoff()
 
 func newFailureBackoff() *failureBackoff {
-	return &failureBackoff{entries: map[string]*backoffEntry{}, namespaces: map[string][]time.Time{}, now: time.Now}
+	return &failureBackoff{entries: map[string]*backoffEntry{}, namespaces: map[string]*namespaceBudget{}, now: time.Now}
 }
 
-// remaining is how long the key must wait before it is asked again, zero if it may be asked: the longer of its own wait and, when the
-// namespace has used its failures, the time until the oldest of them leaves the window.
-func (b *failureBackoff) remaining(key, namespace string) time.Duration {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	now := b.now()
-	var wait time.Duration
-	if e := b.entries[key]; e != nil {
-		wait = e.until.Sub(now)
-	}
-	if recent := b.recent(namespace, now); len(recent) >= namespaceFailures {
-		wait = max(wait, recent[0].Add(namespaceWindow).Sub(now))
-	}
-	return max(wait, 0)
-}
-
-// recent is the failures of the namespace that are still in the window, the caller holding the lock.
-func (b *failureBackoff) recent(namespace string, now time.Time) []time.Time {
-	kept := b.namespaces[namespace][:0]
-	for _, at := range b.namespaces[namespace] {
-		if now.Sub(at) < namespaceWindow {
-			kept = append(kept, at)
-		}
-	}
-	if len(kept) == 0 {
-		delete(b.namespaces, namespace)
-		return nil
-	}
-	b.namespaces[namespace] = kept
-	return kept
-}
-
-// failed records a failure and returns how long to wait. There are at most backoffEntries keys, and as many namespaces: the oldest go
-// first.
-func (b *failureBackoff) failed(key, namespace string) time.Duration {
+// begin says whether the key may be asked now, and reserves it if it may: its own wait is over, no other worker asks it, and the
+// namespace has failures left (counting the checks that are under way), unless the key answered within the window, which the failures of
+// the others do not stop. The reservation is what keeps the workers that run together from asking more than the budget.
+func (b *failureBackoff) begin(key, namespace string) (time.Duration, beginState) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := b.now()
 	e := b.entries[key]
 	if e == nil {
-		if len(b.entries) >= backoffEntries {
-			var oldest string
-			for k, v := range b.entries {
-				if oldest == "" || v.at.Before(b.entries[oldest].at) {
-					oldest = k
-				}
-			}
-			delete(b.entries, oldest)
-		}
+		b.makeRoom()
 		e = &backoffEntry{}
 		b.entries[key] = e
+	}
+	if e.inflight {
+		return 0, beginBusy
+	}
+	wait := e.until.Sub(now)
+	budget := b.budget(namespace, now)
+	if answered := !e.okAt.IsZero() && now.Sub(e.okAt) < namespaceWindow; !answered && len(budget.failures)+budget.pending >= namespaceFailures {
+		until := now.Add(retryWait) // only checks that are under way: they say soon
+		if len(budget.failures) > 0 {
+			until = budget.failures[0].Add(namespaceWindow)
+		}
+		wait = max(wait, until.Sub(now))
+	}
+	if wait > 0 {
+		return wait, beginWait
+	}
+	e.inflight, e.at = true, now
+	budget.pending++
+	return 0, beginGo
+}
+
+// finish ends a call that begin allowed. A failure counts against the key and the namespace and gives the wait; an answer starts the wait
+// of the key again and keeps the failures of the namespace; a call that was cut counts for nothing.
+func (b *failureBackoff) finish(key, namespace string, result callResult) time.Duration {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now := b.now()
+	e := b.entries[key]
+	if e == nil { // forgotten while it ran (the tests)
+		return 0
+	}
+	e.inflight = false
+	budget := b.budget(namespace, now)
+	budget.pending = max(budget.pending-1, 0)
+	switch result {
+	case callOK:
+		e.failures, e.until, e.okAt = 0, time.Time{}, now
+		return 0
+	case callCut:
+		return 0
 	}
 	e.failures++
 	wait := backoffMax
 	if e.failures <= 5 { // 1, 2, 4, 8, 16 minutes: the last is cut to the maximum
 		wait = min(backoffFirst<<(e.failures-1), backoffMax)
 	}
-	e.until, e.at = now.Add(wait), now
-	if _, known := b.namespaces[namespace]; !known && len(b.namespaces) >= backoffEntries {
-		for ns := range b.namespaces {
-			b.recent(ns, now) // forgets the namespaces whose failures are out of the window
-		}
-		for ns := range b.namespaces { // still full: a flood of namespaces, any one goes
-			if len(b.namespaces) < backoffEntries {
-				break
-			}
-			delete(b.namespaces, ns)
-		}
+	budget.failures = append(budget.failures, now)
+	if answered := !e.okAt.IsZero() && now.Sub(e.okAt) < namespaceWindow; !answered && len(budget.failures) >= namespaceFailures {
+		wait = max(wait, budget.failures[0].Add(namespaceWindow).Sub(now))
 	}
-	b.namespaces[namespace] = append(b.recent(namespace, now), now)
-	if recent := b.namespaces[namespace]; len(recent) >= namespaceFailures {
-		wait = max(wait, recent[0].Add(namespaceWindow).Sub(now))
-	}
+	e.until = now.Add(wait)
 	return wait
 }
 
-// reset forgets the failures of a key: the service answered. The failures of its namespace stay.
-func (b *failureBackoff) reset(key string) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	delete(b.entries, key)
+// budget is the budget of a namespace with the failures that are still in the window, the caller holding the lock. There are at most
+// backoffEntries namespaces: one that holds nothing goes first.
+func (b *failureBackoff) budget(namespace string, now time.Time) *namespaceBudget {
+	n := b.namespaces[namespace]
+	if n == nil {
+		if len(b.namespaces) >= backoffEntries {
+			for ns, other := range b.namespaces {
+				other.failures = recent(other.failures, now)
+				if len(other.failures) == 0 && other.pending == 0 {
+					delete(b.namespaces, ns)
+				}
+			}
+			for ns := range b.namespaces { // still full: a flood of namespaces, any one goes
+				if len(b.namespaces) < backoffEntries {
+					break
+				}
+				delete(b.namespaces, ns)
+			}
+		}
+		n = &namespaceBudget{}
+		b.namespaces[namespace] = n
+	}
+	n.failures = recent(n.failures, now)
+	return n
+}
+
+// recent is the failures that are still in the window.
+func recent(failures []time.Time, now time.Time) []time.Time {
+	kept := failures[:0]
+	for _, at := range failures {
+		if now.Sub(at) < namespaceWindow {
+			kept = append(kept, at)
+		}
+	}
+	return kept
+}
+
+// makeRoom drops the oldest key when there are too many, the caller holding the lock. A key that is under way stays.
+func (b *failureBackoff) makeRoom() {
+	if len(b.entries) < backoffEntries {
+		return
+	}
+	var oldest string
+	for k, v := range b.entries {
+		if !v.inflight && (oldest == "" || v.at.Before(b.entries[oldest].at)) {
+			oldest = k
+		}
+	}
+	delete(b.entries, oldest)
 }
 
 // forget drops everything, for the tests.
 func (b *failureBackoff) forget() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.entries, b.namespaces = map[string]*backoffEntry{}, map[string][]time.Time{}
+	b.entries, b.namespaces = map[string]*backoffEntry{}, map[string]*namespaceBudget{}
 }
