@@ -276,7 +276,9 @@ bundle wins; nothing refuses). A `Create` carries only `olm.managed=true`. The b
 `app.kubernetes.io/name: lsn-operator`), but a preflight cannot rely on a label that anyone who can make a ClusterRole can copy:
 the check that counts is the content of the role, and the absence of a ClusterRoleBinding of its writes to the ServiceAccount of
 the operator, before and after. Until the install, the role does not exist (or is somebody else's), and the ServiceAccount of
-the operator does not exist either: a RoleBinding that is shipped before the bundle binds nothing real, unless someone makes that
+the operator does not exist either (on an installation that already runs `v0.10` it does exist, so a role of that name made before the
+chart's preflight would give that ServiceAccount extra rights in the enrolled namespaces until OLM overwrites it: the "before"
+half of the preflight matters): a RoleBinding that is shipped before the bundle binds nothing real, unless someone makes that
 ServiceAccount in the namespace of the operator first.
 
 ## For `v0.12`
