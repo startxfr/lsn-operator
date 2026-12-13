@@ -115,8 +115,10 @@ func DropNotAllowed(user map[string]any, allowed []string, existing map[string]a
 		case !slices.ContainsFunc(ok, p.within):
 		case v == nil:
 		case valuepolicy.Forbidden(p) != "":
+		case insideList(p, v):
 		case valuepolicy.IsException(p) && !isScalar(v):
 		case found && old != nil && kindOf(old) != kindOf(v):
+		case replacesAScalar(existing, p):
 		default:
 			continue
 		}
@@ -126,6 +128,47 @@ func DropNotAllowed(user map[string]any, allowed []string, existing map[string]a
 	}
 	slices.Sort(dropped)
 	return dropped
+}
+
+// replacesAScalar tells whether some proper prefix of a path holds, in the existing values, something that is not a map: a
+// map set under it would replace that value, though the leaf itself is not in the chart (backend.replicas.foo against
+// replicas: 1).
+func replacesAScalar(existing map[string]any, p keyPath) bool {
+	for n := 1; n < len(p); n++ {
+		if v, found := valueAt(existing, p[:n]); found && v != nil {
+			if _, isMap := v.(map[string]any); !isMap {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// insideList tells whether a list value holds, at any depth, a map with a key that a user may never set, or a list of
+// maps under a key that is itself forbidden: the maps of a list are not leaves, so their keys are checked here.
+func insideList(p keyPath, v any) bool {
+	list, ok := v.([]any)
+	if !ok {
+		return false
+	}
+	for _, item := range list {
+		switch t := item.(type) {
+		case map[string]any:
+			for _, leaf := range leaves(t, slices.Clone(p), false) {
+				if valuepolicy.Forbidden(leaf) != "" {
+					return true
+				}
+				if inner, _ := valueAt(t, leaf[len(p):]); insideList(leaf, inner) {
+					return true
+				}
+			}
+		case []any:
+			if insideList(p, t) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // kindOf classifies a value for the comparison of kinds: map, list, string, bool, number, or null.

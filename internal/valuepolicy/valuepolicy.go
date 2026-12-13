@@ -20,7 +20,9 @@ import (
 // (securityContext, privileged, capabilit, runAs, serviceAccount, rbac), what it may reach and who reaches it (host,
 // domain, ingress, egress, route, service, tls, dns, networkPolic, annotation, label), the Secrets it reads (secret,
 // existing), where it runs (toleration, nodeSelector, nodeName, affinity, topologySpread, priorityClass, runtimeClass).
-// Placement belongs to spec.components of the app, which the operator owns.
+// Placement belongs to spec.components of the app, which the operator owns. The match is by substring, on purpose, and
+// it over-refuses: amount (mount), extract (extra), ghost (host) are refused too. A key that a chart really needs is
+// added to the exceptions, one exact leaf at a time, with a decision.
 var forbiddenParts = []string{"image", "env", "container", "sidecar", "securitycontext", "volume", "host", "secret", "annotation",
 	"label", "extra", "probe", "command", "args", "object", "mount", "rbac", "tls", "route", "networkpolic", "serviceaccount",
 	"service", "toleration", "nodeselector", "nodename", "affinity", "topologyspread", "priorityclass", "runtimeclass", "dns",

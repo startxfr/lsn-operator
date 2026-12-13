@@ -279,6 +279,7 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 		notApplied = append(slices.Clone(notApplied), "spec.release (the Suite sets the release source of its apps)")
 	}
 	reason, unsupported := unsupportedSpec(spec, res, notApplied)
+	r.announceNotAllowed(a, res)
 	r.valuesRestricted(a, app, suite, user, setCond)
 	if stop := refusedStep(res, setCond); stop != nil {
 		return *stop
@@ -1093,15 +1094,59 @@ func (r *appReconciler) valuesRestricted(a appObject, app release.App, suite, us
 			"release carries the list")
 }
 
-// announceValues says in events what the render did with the values of the user when they changed: the ones it ignores
-// because the suite release does not allow them, and the ones of the Suite that the app overrides.
+// announceValues says in an event the values of the Suite that the app overrides, when the values changed.
 func (r *appReconciler) announceValues(a appObject, res *render.Result) {
-	if len(res.NotAllowed) > 0 {
-		r.event(a, corev1.EventTypeWarning, "ValueNotAllowed",
-			"the suite release does not allow these values, they are ignored: %s", strings.Join(res.NotAllowed, ", "))
-	}
 	if len(res.Overridden) > 0 {
 		r.event(a, corev1.EventTypeNormal, "ValuesOverridden",
 			"spec.values overrides the values of the Suite at %s", strings.Join(res.Overridden, ", "))
 	}
+}
+
+// owningSuite is the Suite that owns an app, or nil: the controller of the app, when it exists.
+func (r *appReconciler) owningSuite(ctx context.Context, a appObject) *lasuitev1alpha1.Suite {
+	c := metav1.GetControllerOf(a)
+	if c == nil || c.Kind != "Suite" || c.APIVersion != lasuitev1alpha1.GroupVersion.String() {
+		return nil
+	}
+	suite := &lasuitev1alpha1.Suite{}
+	if err := r.Get(ctx, client.ObjectKey{Namespace: a.GetNamespace(), Name: c.Name}, suite); err != nil || suite.UID != c.UID {
+		return nil
+	}
+	return suite
+}
+
+// mergeDefaults merges extra into base, key by key, and returns base; a nil base is made.
+func mergeDefaults(base, extra map[string]any) map[string]any {
+	if base == nil {
+		base = map[string]any{}
+	}
+	for k, v := range extra {
+		if sub, ok := v.(map[string]any); ok {
+			into, _ := base[k].(map[string]any)
+			base[k] = mergeDefaults(into, sub)
+			continue
+		}
+		base[k] = v
+	}
+	return base
+}
+
+// announceNotAllowed says in a Warning event that the render ignores values that the suite release does not allow, when
+// the set of ignored paths is not the one that the Supported condition already reports: a user who only adds a forbidden
+// key changes no Secret, and must still be told.
+func (r *appReconciler) announceNotAllowed(a appObject, res *render.Result) {
+	if len(res.NotAllowed) == 0 {
+		return
+	}
+	prev := meta.FindStatusCondition(a.GetAppStatus().Conditions, lasuitev1alpha1.ConditionSupported)
+	known := ""
+	if prev != nil && prev.Reason == lasuitev1alpha1.ReasonValueNotAllowed {
+		known = prev.Message
+	}
+	now := strings.Join(res.NotAllowed, ", ")
+	if strings.Contains(known, now) {
+		return
+	}
+	r.event(a, corev1.EventTypeWarning, "ValueNotAllowed",
+		"the suite release does not allow these values, they are ignored: %s", now)
 }

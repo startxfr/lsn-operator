@@ -183,7 +183,27 @@ func Parse(data []byte) (*SuiteRelease, error) {
 	if err := r.Validate(); err != nil {
 		return nil, err
 	}
+	if err := checkAllowedValuesNull(data); err != nil {
+		return nil, err
+	}
 	return &r, nil
+}
+
+// checkAllowedValuesNull refuses an allowedValues that is null (a bare "allowedValues:"): absent means "no limit" and an
+// empty list means "no value", and a null reads as neither, so it would fail open.
+func checkAllowedValuesNull(data []byte) error {
+	var raw struct {
+		Apps map[string]map[string]any `json:"apps"`
+	}
+	if err := yaml.Unmarshal(data, &raw); err != nil {
+		return nil // Validate and UnmarshalStrict have said it
+	}
+	for name, app := range raw.Apps {
+		if v, present := app["allowedValues"]; present && v == nil {
+			return fmt.Errorf("apps.%s.allowedValues is null: leave it out to limit nothing, or write [] to allow no value", name)
+		}
+	}
+	return nil
 }
 
 // Validate checks the manifest and returns every problem found.

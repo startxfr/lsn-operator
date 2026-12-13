@@ -140,5 +140,11 @@ func (k driveApp) values(ctx context.Context, r *appReconciler, a appObject, gen
 	if err != nil {
 		return appValues{}, &step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, err.Error(), 0}
 	}
-	return appValues{operator: operator, defaults: drive.Defaults(), fileScanner: p.FileScanner}, nil
+	defaults := drive.Defaults()
+	if suite := r.owningSuite(ctx, a); suite != nil {
+		if sdk := driveSDKDefaults(suite); sdk != nil {
+			defaults = mergeDefaults(defaults, sdk)
+		}
+	}
+	return appValues{operator: operator, defaults: defaults, fileScanner: p.FileScanner}, nil
 }

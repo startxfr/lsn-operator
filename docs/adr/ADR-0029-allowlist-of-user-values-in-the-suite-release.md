@@ -52,8 +52,19 @@ after rendering (ADR-0023) catches a pod that is root on the node, not a value t
 - **Kinds and empty values.** Under an allowed path a value keeps the kind of the value it replaces in the release or in the
   chart (a string where the chart has a map is dropped). An empty map and a null are values like any other: they replace the
   value of the release or of the chart, so they go through the list, and the parents that a drop leaves empty go with it.
+- **Lists, prefixes, defaults.** The maps inside a list are checked key by key too (a list of maps under an allowed path
+  cannot carry `image` or `command`). The kind of a value is checked against its prefixes as well: a map set under a key
+  that is a scalar in the chart (`replicas: {x: y}`) is dropped. The values that the operator sets as defaults, such as the
+  Drive SDK keys that let Messages open the picker, are operator defaults and not values of the user, so a list does not
+  take them away and a user cannot set them.
+- **A null is refused.** A bare `allowedValues:` reads as neither "no limit" (absent) nor "no value" (`[]`), so a release with
+  it is refused at Parse.
+- **Messages is not restricted yet.** The labs set `messages.values.config.technicalDomain` (a host, so forbidden), and the
+  pymta certificate (`pymta.tls.*`) is read from the raw values, not after the filter. A test refuses a release that lists
+  the values of Messages until the technical domain comes from a field that the operator owns, and the certificate is read
+  after the filter; under a list the pymta TLS settings would be unavailable.
 - **Each drop is said.** `Supported=False`, reason `ValueNotAllowed`, lists the paths, and a Warning event `ValueNotAllowed`
-  does the same when the values change.
+  does the same when the set of ignored paths changes.
 - **Each list is reviewed** against the `values.yaml` of the exact chart version that the release pins, and again when the
   chart version changes, because a key can change meaning. The keys that a team owns and that touch a security
   control (the `AlertEncrypted*` keys, by exact name, user decision G7) are marked as such in the README of the releases.

@@ -88,9 +88,9 @@ var _ = Describe("Suite composition", func() {
 		drive := &lasuitev1alpha1.Drive{}
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "drive"}, drive)).To(Succeed())
 		Expect(drive.Spec.Hostname).To(Equal("drive.acme.example.com"))
-		// Messages opens the Drive picker: Drive serves it, and answers its origin.
-		Expect(string(drive.Spec.SuiteValues.Raw)).To(MatchJSON(`{"backend":{"envVars":{"SDK_ENABLED":"true",` +
-			`"SDK_CORS_ALLOWED_ORIGINS":"https://messages.acme.example.com"}}}`))
+		// Messages opens the Drive picker: Drive serves it and answers its origin, with defaults that the Drive reconciler
+		// sets from its Suite (driveSDKDefaults), not with values of the user in its spec.
+		Expect(drive.Spec.SuiteValues).To(BeNil())
 		messages := &lasuitev1alpha1.Messages{}
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "messages"}, messages)).To(Succeed())
 		Expect(messages.Spec.MailDomains).To(Equal(s.Spec.Apps.Messages.MailDomains))

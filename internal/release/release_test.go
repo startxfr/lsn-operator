@@ -9,6 +9,7 @@ package release
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -146,6 +147,11 @@ func TestAllowedValues(t *testing.T) {
 			t.Errorf("%s: Parse() error = %v", fine, err)
 		}
 	}
+	// A bare allowedValues is null, which is neither "no limit" (absent) nor "no value" ([]): refused.
+	null := strings.Replace(valid, "  docs:\n", "  docs:\n    allowedValues:\n", 1)
+	if _, err := Parse([]byte(null)); err == nil || !strings.Contains(err.Error(), "allowedValues is null") {
+		t.Errorf("Parse() of a null allowedValues: error = %v", err)
+	}
 	bad := strings.Replace(valid, "  docs:\n", "  docs:\n    allowedValues: [backend..replicas, \"*\"]\n", 1)
 	if _, err := Parse([]byte(bad)); err == nil || !strings.Contains(err.Error(), "allowedValues[0]") ||
 		!strings.Contains(err.Error(), "allowedValues[1]") {
@@ -248,6 +254,59 @@ func TestOperatorTooOld(t *testing.T) {
 		}
 		if !tc.tooOld && tc.data == unknown && (err == nil || !strings.Contains(err.Error(), "unknown field")) {
 			t.Errorf("%s: an unknown field must still be refused, got %v", tc.name, err)
+		}
+	}
+}
+
+// TestMessagesAreNotRestrictedYet records that no suite release may list the values of Messages (lsn-main B1): the labs set
+// messages.values.config.technicalDomain, a key that "domain" forbids, and pymta.tls reads its Secret from the raw values.
+// Until the technical domain comes from a field that the operator owns, and the pymta certificate is read after the filter,
+// a list on Messages would break the Suites that run it.
+func TestMessagesAreNotRestrictedYet(t *testing.T) {
+	files, err := filepath.Glob("../../releases/*.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := Parse(data)
+		if err != nil {
+			t.Fatalf("%s: %v", f, err)
+		}
+		if m, ok := r.Apps[AppMessages]; ok && m.Restricts() {
+			t.Errorf("%s lists the values of Messages: not yet (config.technicalDomain, pymta.tls)", f)
+		}
+	}
+}
+
+// TestReleasesForV011ListTheValues requires, of every release that needs an operator from v0.11, a list of the values that a
+// user may set for each app (lsn-main B1 j), Messages excepted for now (TestMessagesAreNotRestrictedYet): such a release is
+// the first that can carry a list, and one without would leave the user values unlimited by mistake.
+func TestReleasesForV011ListTheValues(t *testing.T) {
+	files, err := filepath.Glob("../../releases/*.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := Parse(data)
+		if err != nil {
+			t.Fatalf("%s: %v", f, err)
+		}
+		var major, minor int
+		if _, err := fmt.Sscanf(r.MinOperatorVersion, "%d.%d", &major, &minor); err != nil || major == 0 && minor < 11 {
+			continue
+		}
+		for name, app := range r.Apps {
+			if name != AppMessages && !app.Restricts() {
+				t.Errorf("%s: the app %s of a release for operator %s has no allowedValues", f, name, r.MinOperatorVersion)
+			}
 		}
 	}
 }

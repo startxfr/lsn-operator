@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"k8s.io/client-go/tools/events"
+
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -70,5 +72,37 @@ func TestValuesRestrictedCondition(t *testing.T) {
 		case !tc.wantNoReport && (c == nil || c.Status != tc.wantStatus || c.Reason != tc.wantReason):
 			t.Errorf("%s: condition %+v, want %s/%s", tc.name, c, tc.wantStatus, tc.wantReason)
 		}
+	}
+}
+
+// TestNotAllowedValuesAreAnnouncedWhenTheSetChanges checks the Warning event on the paths that a suite release does not
+// allow (lsn-main B1 F4): one when they first appear and one when the set grows, none while it is the one that the Supported
+// condition already reports. A user who only adds a forbidden key changes no Secret and must still be told.
+func TestNotAllowedValuesAreAnnouncedWhenTheSetChanges(t *testing.T) {
+	recorder := events.NewFakeRecorder(10)
+	r := &appReconciler{recorder: recorder}
+	d := &lasuitev1alpha1.Docs{}
+	supported := func(paths ...string) {
+		reason, unsupported := unsupportedSpec(&lasuitev1alpha1.AppSpec{}, &render.Result{NotAllowed: paths}, nil)
+		meta.SetStatusCondition(&d.Status.Conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionSupported,
+			Status: metav1.ConditionFalse, Reason: reason, Message: strings.Join(unsupported, "; ")})
+	}
+	count := func() int { return len(recorder.Events) }
+	r.announceNotAllowed(d, &render.Result{NotAllowed: []string{"a.image"}})
+	if count() != 1 {
+		t.Fatalf("the first appearance was not announced: %d events", count())
+	}
+	supported("a.image")
+	r.announceNotAllowed(d, &render.Result{NotAllowed: []string{"a.image"}})
+	if count() != 1 {
+		t.Errorf("the same set was announced again: %d events", count())
+	}
+	r.announceNotAllowed(d, &render.Result{NotAllowed: []string{"a.image", "b.env"}})
+	if count() != 2 {
+		t.Errorf("a key that was added was not announced: %d events", count())
+	}
+	r.announceNotAllowed(d, &render.Result{})
+	if count() != 2 {
+		t.Errorf("nothing to announce: %d events", count())
 	}
 }

@@ -405,3 +405,78 @@ func TestTheKeysThatAreNeverAllowedAreDroppedAtRunTime(t *testing.T) {
 		}
 	}
 }
+
+// TestAMapCannotReplaceAScalarBelowTheLeaf checks that the kind of a value is checked against the prefixes of its path too
+// (lsn-main B1 F1): a leaf that is not in the chart, under a key that is a scalar there, would make a map replace it.
+func TestAMapCannotReplaceAScalarBelowTheLeaf(t *testing.T) {
+	c := testChart(map[string]string{"cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: demo}\n"})
+	c.Values = map[string]any{"clamav": map[string]any{"enabled": true}, "backend": map[string]any{"replicas": 1}}
+	app := release.App{AllowedValues: []string{"backend.replicas", "clamav.enabled"}}
+	user := map[string]any{
+		"backend": map[string]any{"replicas": map[string]any{"foo": "bar"}},
+		"clamav":  map[string]any{"enabled": map[string]any{"x": false}},
+	}
+	res, err := Render(context.Background(), Input{Chart: c, App: app, Name: "demo", Namespace: "ns", UserValues: user})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"backend.replicas.foo", "clamav.enabled.x"}
+	if !reflect.DeepEqual(res.NotAllowed, want) {
+		t.Errorf("NotAllowed = %v, want %v", res.NotAllowed, want)
+	}
+	if _, has := res.Values["backend"]; has {
+		t.Errorf("a map was left under backend: %v", res.Values)
+	}
+}
+
+// TestMapsInListsAreChecked checks that the denylist looks inside lists (lsn-main B1 F3): the maps of a list are not
+// leaves, so their keys would never be seen otherwise.
+func TestMapsInListsAreChecked(t *testing.T) {
+	c := testChart(map[string]string{"cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: demo}\n"})
+	app := release.App{AllowedValues: []string{"backend.pools", "backend.sizes"}}
+	for name, tc := range map[string]struct {
+		value   any
+		dropped bool
+	}{
+		"a list of numbers":                {[]any{1, 2}, false},
+		"a list of maps that are harmless": {[]any{map[string]any{"replicas": 2}}, false},
+		"a key that is never allowed":      {[]any{map[string]any{"image": "evil", "command": []any{"sh"}}}, true},
+		"deeper in the map":                {[]any{map[string]any{"a": map[string]any{"securityContext": map[string]any{"privileged": true}}}}, true},
+		"in a list in a list":              {[]any{[]any{map[string]any{"env": []any{}}}}, true},
+		"in a list in a map in a list":     {[]any{map[string]any{"a": []any{map[string]any{"volumes": 1}}}}, true},
+	} {
+		user := map[string]any{"backend": map[string]any{"pools": tc.value}}
+		res, err := Render(context.Background(), Input{Chart: c, App: app, Name: "demo", Namespace: "ns", UserValues: user})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := len(res.NotAllowed) > 0; got != tc.dropped {
+			t.Errorf("%s: NotAllowed %v, want dropped %v", name, res.NotAllowed, tc.dropped)
+		}
+	}
+}
+
+// TestTheDriveSDKDefaultsSurviveARestrictedRelease checks that values that the operator sets as defaults (the Drive SDK
+// keys, under backend.envVars, which a user may never set) are not taken for the values of the user (lsn-main B1 F2).
+func TestTheDriveSDKDefaultsSurviveARestrictedRelease(t *testing.T) {
+	c := testChart(map[string]string{"cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: demo}\n"})
+	defaults := map[string]any{"backend": map[string]any{"envVars": map[string]any{"SDK_ENABLED": "true"}}}
+	res, err := Render(context.Background(), Input{Chart: c, App: release.App{AllowedValues: []string{"backend.replicas"}},
+		Name: "demo", Namespace: "ns", OperatorDefaults: defaults, UserValues: map[string]any{"backend": map[string]any{"replicas": 2}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.NotAllowed) != 0 {
+		t.Errorf("NotAllowed = %v", res.NotAllowed)
+	}
+	if got, _ := valueAt(res.Values, keyPath{"backend", "envVars", "SDK_ENABLED"}); got != "true" {
+		t.Errorf("SDK_ENABLED = %v", got)
+	}
+	// A user who sets the same key under that release is refused: the default is the operator's.
+	res, _ = Render(context.Background(), Input{Chart: c, App: release.App{AllowedValues: []string{"backend.replicas"}},
+		Name: "demo", Namespace: "ns", OperatorDefaults: defaults,
+		UserValues: map[string]any{"backend": map[string]any{"envVars": map[string]any{"SDK_ENABLED": "false"}}}})
+	if len(res.NotAllowed) != 1 {
+		t.Errorf("NotAllowed = %v", res.NotAllowed)
+	}
+}

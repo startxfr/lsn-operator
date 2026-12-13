@@ -7,18 +7,15 @@ SPDX-License-Identifier: MIT
 package controller
 
 import (
-	"encoding/json"
 	"reflect"
 	"testing"
-
-	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 )
 
-// TestDriveSDKValues checks the values that let Messages open the Drive picker: set only
-// when the Suite runs Messages, with its public origin, and never over a key of the Suite.
-func TestDriveSDKValues(t *testing.T) {
+// TestDriveSDKDefaults checks the defaults that let Messages open the Drive picker: set only when the Suite runs Messages,
+// with its public origin. They are defaults of the operator and not values of the user (lsn-main B1 F2).
+func TestDriveSDKDefaults(t *testing.T) {
 	suite := func(messages *lasuitev1alpha1.SuiteMessagesApp) *lasuitev1alpha1.Suite {
 		s := &lasuitev1alpha1.Suite{}
 		s.Spec.Domain = "acme.example.com"
@@ -30,46 +27,32 @@ func TestDriveSDKValues(t *testing.T) {
 		m.Enabled, m.Hostname = true, hostname
 		return m
 	}
-	raw := func(s string) *apiextensionsv1.JSON { return &apiextensionsv1.JSON{Raw: []byte(s)} }
 	for _, tc := range []struct {
 		name   string
 		suite  *lasuitev1alpha1.Suite
-		values *apiextensionsv1.JSON
-		want   string // JSON; empty: the values come back unchanged
+		origin string // empty: no defaults
 	}{
-		{name: "no Messages", suite: suite(nil), values: raw(`{"backend":{"replicas":1}}`)},
-		{name: "Messages disabled", suite: suite(&lasuitev1alpha1.SuiteMessagesApp{}), values: nil},
-		{name: "Messages on the default host", suite: suite(on("")), values: nil,
-			want: `{"backend":{"envVars":{"SDK_ENABLED":"true",` +
-				`"SDK_CORS_ALLOWED_ORIGINS":"https://messages.acme.example.com"}}}`},
-		{name: "Messages on its hostname, other values kept", suite: suite(on("mail.example.com")),
-			values: raw(`{"backend":{"replicas":2,"envVars":{"LOGGING_LEVEL_LOGGERS_APP":"DEBUG"}}}`),
-			want: `{"backend":{"replicas":2,"envVars":{"LOGGING_LEVEL_LOGGERS_APP":"DEBUG","SDK_ENABLED":"true",` +
-				`"SDK_CORS_ALLOWED_ORIGINS":"https://mail.example.com"}}}`},
-		{name: "the keys of the Suite win", suite: suite(on("")),
-			values: raw(`{"backend":{"envVars":{"SDK_ENABLED":"false","SDK_CORS_ALLOWED_ORIGINS":"https://x.example.com"}}}`),
-			want:   `{"backend":{"envVars":{"SDK_ENABLED":"false","SDK_CORS_ALLOWED_ORIGINS":"https://x.example.com"}}}`},
-		{name: "a backend that is not an object", suite: suite(on("")), values: raw(`{"backend":"x"}`)},
-		{name: "values that are not an object", suite: suite(on("")), values: raw(`[1]`)},
+		{"no Messages", suite(nil), ""},
+		{"Messages disabled", suite(&lasuitev1alpha1.SuiteMessagesApp{}), ""},
+		{"Messages on the default host", suite(on("")), "https://messages.acme.example.com"},
+		{"Messages on its hostname", suite(on("mail.example.com")), "https://mail.example.com"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got := driveSDKValues(tc.suite, tc.values)
-			if tc.want == "" {
-				if got != tc.values {
-					t.Fatalf("values changed: %v", got)
-				}
-				return
+		got := driveSDKDefaults(tc.suite)
+		if tc.origin == "" {
+			if got != nil {
+				t.Errorf("%s: defaults %v, want none", tc.name, got)
 			}
-			var g, w any
-			if err := json.Unmarshal(got.Raw, &g); err != nil {
-				t.Fatal(err)
-			}
-			if err := json.Unmarshal([]byte(tc.want), &w); err != nil {
-				t.Fatal(err)
-			}
-			if !reflect.DeepEqual(g, w) {
-				t.Errorf("values = %s, want %s", got.Raw, tc.want)
-			}
-		})
+			continue
+		}
+		want := map[string]any{"backend": map[string]any{"envVars": map[string]any{
+			"SDK_ENABLED": "true", "SDK_CORS_ALLOWED_ORIGINS": tc.origin}}}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: defaults %v, want %v", tc.name, got, want)
+		}
+	}
+	// They merge into the defaults of Drive without losing them.
+	merged := mergeDefaults(map[string]any{"backend": map[string]any{"replicas": 2}}, driveSDKDefaults(suite(on(""))))
+	if backend := merged["backend"].(map[string]any); backend["replicas"] != 2 || backend["envVars"] == nil {
+		t.Errorf("merged = %v", merged)
 	}
 }
