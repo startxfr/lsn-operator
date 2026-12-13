@@ -47,7 +47,11 @@ within 63 characters).
 | `cloudNativePGNamespace` | `openshift-operators` on OpenShift (where OLM installs it), `cnpg-system` elsewhere |
 | `openSearchOperatorNamespace` | `opensearch-operator` |
 
+**OKD** runs CloudNativePG in `cnpg-system` (the STARTX catalog), and the default follows the platform: an OKD platform is detected as OpenShift, so it gets `openshift-operators`. Set `cloudNativePGNamespace: cnpg-system` on an OKD platform, or its PostgreSQL pods stay unreachable by the operator.
+
 Set the field when your operator runs elsewhere: with a wrong name the operator is refused, the PostgreSQL pods (or the OpenSearch nodes) cannot be reached by it, and the cluster stops reconciling.
+
+**What `egress-no-metadata` does not do.** NetworkPolicies add up: any other egress policy of the namespace that allows `0.0.0.0/0` (one that a chart brings, or that a namespace administrator creates) opens the metadata address again, because the policy of the operator only lists what is allowed and cannot forbid what another policy allows. It guards against a compromised pod in a namespace that you administer, not against its administrator. The answers that no namespace administrator can undo are at the cluster: IMDSv2 required with a hop limit of 1 on the nodes, so that a pod cannot reach the instance credentials whatever the policies say, and an `AdminNetworkPolicy` (supported by OVN-Kubernetes) that denies the metadata address to every non-system namespace (the infrastructure layer, `lsn-socle`).
 
 The media proxy of Docs is outside `allow-same-namespace`: its public port is reached through the router, and
 its internal port 8081 only by the two Docs components that need it.
