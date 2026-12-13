@@ -301,12 +301,13 @@ func (r *SuiteReconciler) externalPostgreSQL(ctx context.Context, s *lasuitev1al
 	}
 	// The logins of the pass are under the deadline of the pass: a server that answers slowly to each of them does not hold the worker.
 	for _, db := range infra.Databases(s.Spec.Apps, c.External.Settings) {
-		switch st.externalCheck(ctx, s.Namespace, "postgresql", func(c context.Context) error {
+		outcome, text := st.externalCheck(ctx, s.Namespace, "postgresql", func(c context.Context) error {
 			return login(c, infra.PostgreSQLTarget{Host: endpoint.Host, Port: endpoint.Port, Database: db.Database,
 				User: user, Password: password, TLS: tlsCfg})
-		}) {
+		})
+		switch outcome {
 		case outcomeFailed:
-			return fail("%s", externalFailure)
+			return fail("%s", text)
 		case outcomeCut:
 			return nil
 		}
@@ -483,11 +484,12 @@ func (r *SuiteReconciler) externalValkey(ctx context.Context, s *lasuitev1alpha1
 			continue
 		}
 		checked[e] = true
-		switch st.externalCheck(ctx, s.Namespace, "valkey", func(c context.Context) error {
+		outcome, text := st.externalCheck(ctx, s.Namespace, "valkey", func(c context.Context) error {
 			return ping(c, infra.ValkeyTarget{Host: e.Host, Port: e.Port, Username: user, Password: password})
-		}) {
+		})
+		switch outcome {
 		case outcomeFailed:
-			return fail("%s", externalFailure)
+			return fail("%s", text)
 		case outcomeCut:
 			return nil, false, nil
 		}

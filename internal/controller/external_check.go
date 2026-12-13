@@ -45,14 +45,18 @@ const (
 // time to wait doubles from a minute to a quarter of an hour at each failure of the same namespace and component, whatever the team
 // edits, so that the status cannot be used to guess a password, and a success starts it again. A call that the deadline cut is no
 // failure.
-func (st *infraStatus) externalCheck(ctx context.Context, namespace, component string, call func(context.Context) error) externalOutcome {
+//
+// For a failure it gives the text of the condition: the same words whatever the cause, and when the check is asked again, so that an
+// admin who fixed a password knows when the Suite notices.
+func (st *infraStatus) externalCheck(ctx context.Context, namespace, component string, call func(context.Context) error) (
+	externalOutcome, string) {
 	if st.outOfTime(ctx, component) {
-		return outcomeCut
+		return outcomeCut, ""
 	}
 	key := namespace + "/" + component
 	if wait := externalBackoff.remaining(key); wait > 0 {
 		st.retry = sooner(st.retry, wait)
-		return outcomeFailed
+		return outcomeFailed, failureText(externalBackoff.now().Add(wait))
 	}
 	bctx, cancel := withinBudget(ctx)
 	defer cancel()
@@ -60,16 +64,21 @@ func (st *infraStatus) externalCheck(ctx context.Context, namespace, component s
 	switch {
 	case err == nil:
 		externalBackoff.reset(key)
-		return outcomeOK
+		return outcomeOK, ""
 	case bctx.Err() != nil && ctx.Err() == nil:
 		st.cut(component)
-		return outcomeCut
+		return outcomeCut, ""
 	}
 	wait := externalBackoff.failed(key)
 	st.retry = sooner(st.retry, wait)
 	logf.FromContext(ctx).Info("the check of an external service failed", "component", component, "error", errText(err),
 		"askedAgainIn", wait.String())
-	return outcomeFailed
+	return outcomeFailed, failureText(externalBackoff.now().Add(wait))
+}
+
+// failureText is externalFailure with the time of the next check, to the minute, in UTC.
+func failureText(next time.Time) string {
+	return externalFailure + "; next check at " + next.UTC().Add(59*time.Second).Truncate(time.Minute).Format("15:04 MST")
 }
 
 // failureBackoff remembers, per namespace and component, how many times in a row a check failed and when it may be asked again.

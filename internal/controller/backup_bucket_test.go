@@ -1372,16 +1372,25 @@ func TestACheckThatAnswersStartsTheWaitAgain(t *testing.T) {
 	defer func() { externalBackoff.now = previous }()
 	ctx := context.Background()
 	asked := 0
+	var text string
 	check := func(err error) (externalOutcome, *infraStatus) {
 		st := &infraStatus{}
-		return st.externalCheck(ctx, "ns", "valkey", func(context.Context) error { asked++; return err }), st
+		out, t := st.externalCheck(ctx, "ns", "valkey", func(context.Context) error { asked++; return err })
+		text = t
+		return out, st
 	}
 	boom := errors.New("refused")
 	if out, st := check(boom); out != outcomeFailed || st.retry != time.Minute {
 		t.Fatalf("the first failure: %v, retry %v", out, st.retry)
 	}
+	if text != externalFailure+"; next check at 12:01 UTC" {
+		t.Errorf("the text of the failure: %q", text)
+	}
 	if out, st := check(nil); out != outcomeFailed || asked != 1 || st.retry <= 0 {
 		t.Errorf("asked again before the end of the wait: %v, asked %d", out, asked)
+	}
+	if text != externalFailure+"; next check at 12:01 UTC" {
+		t.Errorf("the text of a check that is not asked: %q", text)
 	}
 	now = now.Add(time.Minute + time.Second)
 	if out, _ := check(boom); out != outcomeFailed { // the second failure: two minutes

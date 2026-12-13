@@ -232,7 +232,7 @@ var _ = Describe("OpenSearch", func() {
 			return errors.New("https://search.example.com:9200 refuses the user messages (HTTP 401)")
 		}
 		msg := infraMessage(run(r, key))
-		Expect(msg).To(Equal("opensearch: cannot connect to the external service (the detail is in the operator log)"))
+		Expect(msg).To(HavePrefix("opensearch: cannot connect to the external service (the detail is in the operator log); next check at "))
 		for _, leaked := range []string{"p@ss", "search.example.com", "9200", "messages", "401"} {
 			Expect(msg).NotTo(ContainSubstring(leaked))
 		}
@@ -240,7 +240,7 @@ var _ = Describe("OpenSearch", func() {
 		var asked int
 		r.OpenSearchPing = func(context.Context, string, string, string) error { asked++; return nil }
 		By("not asking again right after a failure, whatever the team edits: the answer of the service cannot be guessed at")
-		Expect(infraMessage(run(r, key))).To(Equal("opensearch: cannot connect to the external service (the detail is in the operator log)"))
+		Expect(infraMessage(run(r, key))).To(HavePrefix("opensearch: cannot connect to the external service (the detail is in the operator log); next check at "))
 		Expect(asked).To(BeZero())
 		Expect(externalBackoff.remaining(testNamespace + "/opensearch")).To(BeNumerically(">", 50*time.Second))
 		By("asking again once the wait is over")

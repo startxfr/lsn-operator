@@ -282,9 +282,10 @@ stops being ready; give it an address of the network). Their TLS and their crede
   user name or password** (`v0.10` replaced them without saying; now the Suite stops being ready until they are removed: the credentials
   are the ones of `credentialsSecretRef`). A path prefix is no longer possible.
 - The name of an external PostgreSQL, Valkey or OpenSearch must have a domain, and a name of the cluster (`service.namespace.svc`,
-  `service.namespace`) must be in the namespace of the Suite: use the full name of the service in your own namespace, or its address.
+  `service.namespace`) must be in the namespace of the Suite. A short name such as `pg` did resolve in `v0.10` (in the namespace of the
+  operator, which is not where your service is): write `pg.<namespace of the Suite>.svc` (or its address) instead.
 - A check that failed is asked again after a minute, then two, four, eight and fifteen at most, whatever you edit: after a fix, the Suite
-  says that it cannot connect until that time is over.
+  keeps saying *cannot connect to the external service* until then, and the condition says when: *next check at 14:32 UTC*.
 - In new backup settings the bucket is written in **lower case** (`s3://Acme-Backups` is refused): S3 names have no upper-case letter,
   and the service and the plugin of the backups would read two names. A database that backs up to such a name keeps it.
 - **Known residual of `v0.11`**: the S3 list does not cover these checks, and `allow-operator` admits the operator to the pods of every
