@@ -173,11 +173,20 @@ func (r *appReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	}
 
 	st := a.GetAppStatus()
-	before := statusJSON(a)
+	before, err := statusJSON(a)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	beforeConditions := slices.Clone(st.Conditions)
 	s := r.run(ctx, a)
 	st.ObservedGeneration = a.GetGeneration()
 	setState(&st.Conditions, a.GetGeneration(), s.state, s.reason, s.message)
-	if statusJSON(a) != before {
+	st.Conditions = settleConditions(beforeConditions, st.Conditions)
+	after, err := statusJSON(a)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if after != before {
 		if err := r.Status().Update(ctx, a); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -941,13 +950,16 @@ func (r *appReconciler) writeValuesSecret(ctx context.Context, a appObject, valu
 
 // statusJSON is the whole status of an app resource, the fields of its kind included,
 // such as status.inbound of Messages.
-func statusJSON(a appObject) string {
+func statusJSON(a appObject) (string, error) {
 	u, err := runtime.DefaultUnstructuredConverter.ToUnstructured(a)
 	if err != nil {
-		return ""
+		return "", fmt.Errorf("read the status of %s: %w", a.GetName(), err)
 	}
-	out, _ := json.Marshal(u["status"])
-	return string(out)
+	out, err := json.Marshal(u["status"])
+	if err != nil {
+		return "", fmt.Errorf("read the status of %s: %w", a.GetName(), err)
+	}
+	return string(out), nil
 }
 
 func connectionSecrets(c lasuitev1alpha1.AppConnections) []string {

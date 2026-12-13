@@ -10,11 +10,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -237,10 +240,29 @@ func (r *SuiteReconciler) decideRelease(ctx context.Context, s *lasuitev1alpha1.
 	return version, false, nil
 }
 
-// persistStatus writes the status of a Suite now, and keeps the object as it is but for its
-// resource version, so that the write at the end of the reconcile still goes through.
+// persistStatus writes now the records that the apps read from the status of a Suite (the release it runs, the digests it
+// resolved, the upgrade, the release written on each app), on top of the status that is stored: the conditions of the pass
+// are not written, since they are only half settled in the middle of it and a watcher would see an Available that the end of
+// the pass takes back. The object keeps its in-memory status but for the resource version, so that the write at the end of
+// the reconcile still goes through.
 func (r *SuiteReconciler) persistStatus(ctx context.Context, s *lasuitev1alpha1.Suite) error {
-	written := s.DeepCopy()
+	written := &lasuitev1alpha1.Suite{}
+	if err := r.Get(ctx, client.ObjectKeyFromObject(s), written); err != nil {
+		return err
+	}
+	// The write is conditional on the version that this pass read: a pass that began from a stale cache must not put an older
+	// record over a newer one (status.version rolling back would make the gate accept a release the Suite no longer names).
+	// The conflict requeues the pass.
+	written.ResourceVersion = s.ResourceVersion
+	stored := written.Status.DeepCopy()
+	written.Status.Version = s.Status.Version
+	written.Status.ReleaseDigests = maps.Clone(s.Status.ReleaseDigests)
+	written.Status.Upgrade = s.Status.Upgrade.DeepCopy()
+	written.Status.Realm = s.Status.Realm
+	written.Status.Apps = slices.Clone(s.Status.Apps)
+	if equality.Semantic.DeepEqual(stored, &written.Status) {
+		return nil
+	}
 	if err := r.Status().Update(ctx, written); err != nil {
 		return err
 	}

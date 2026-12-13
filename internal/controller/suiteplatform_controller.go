@@ -265,6 +265,7 @@ func (r *SuitePlatformReconciler) reconcileDelete(ctx context.Context, sp *lasui
 func (r *SuitePlatformReconciler) updateStatus(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform,
 	before *lasuitev1alpha1.SuitePlatformStatus, reconcileErr error) error {
 	sp.Status.ObservedGeneration = sp.Generation
+	sp.Status.Conditions = settleConditions(before.Conditions, sp.Status.Conditions)
 	if !apiequality.Semantic.DeepEqual(before, &sp.Status) {
 		if err := r.Status().Update(ctx, sp); err != nil {
 			return err

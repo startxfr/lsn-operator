@@ -120,7 +120,7 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		if refusal != nil {
 			setState(&s.Status.Conditions, s.Generation, stateDegraded, refusal.Reason, refusal.Message)
 			s.Status.ObservedGeneration = s.Generation
-			return ctrl.Result{RequeueAfter: namespaceRetryDelay}, r.Status().Update(ctx, s)
+			return ctrl.Result{RequeueAfter: namespaceRetryDelay}, r.writeStatus(ctx, s, statusBefore)
 		}
 	}
 
@@ -138,7 +138,7 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	} else if refusal != nil {
 		setState(&s.Status.Conditions, s.Generation, stateDegraded, refusal.Reason, refusal.Message)
 		s.Status.ObservedGeneration = s.Generation
-		return ctrl.Result{RequeueAfter: namespaceRetryDelay}, r.Status().Update(ctx, s)
+		return ctrl.Result{RequeueAfter: namespaceRetryDelay}, r.writeStatus(ctx, s, statusBefore)
 	}
 	if !controllerutil.ContainsFinalizer(s, lasuitev1alpha1.Finalizer) {
 		if err := patchFinalizer(ctx, r.Client, s, true); err != nil {
@@ -199,10 +199,8 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	pruneDigests(s)
 	// The status is written only when it changed: a pass that finds nothing new, such as one that meets
 	// the same lasting refusal, changes nothing and does not wake the watch of its own object.
-	if !apiequality.Semantic.DeepEqual(statusBefore, &s.Status) {
-		if err := r.Status().Update(ctx, s); err != nil {
-			return ctrl.Result{}, err
-		}
+	if err := r.writeStatus(ctx, s, statusBefore); err != nil {
+		return ctrl.Result{}, err
 	}
 	r.announceGate(s, gateBefore)
 	return result, stepErr
@@ -283,6 +281,7 @@ func (r *SuiteReconciler) platformNamespaceRefusal(ctx context.Context, s *lasui
 // Suite names, and only what this Suite made (lsn-security S1): a Suite that names another platform, or that lost its
 // enrolment, leaves the other side alone and says so.
 func (r *SuiteReconciler) reconcileDelete(ctx context.Context, s *lasuitev1alpha1.Suite) (ctrl.Result, error) {
+	before := s.Status.DeepCopy()
 	if !controllerutil.ContainsFinalizer(s, lasuitev1alpha1.Finalizer) {
 		return ctrl.Result{}, nil
 	}
@@ -340,7 +339,7 @@ func (r *SuiteReconciler) reconcileDelete(ctx context.Context, s *lasuitev1alpha
 					"again, or the infrastructure is deleted with the Suite"
 				r.warn(s, "ReleaseInfraForbidden", "%s", msg)
 				setState(&s.Status.Conditions, s.Generation, stateDegraded, lasuitev1alpha1.ReasonNamespaceNotManaged, msg)
-				_ = r.Status().Update(ctx, s)
+				_ = r.writeStatus(ctx, s, before)
 			}
 			return ctrl.Result{}, err
 		}
@@ -458,4 +457,15 @@ func (r *SuiteReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&networkingv1.NetworkPolicy{}, handler.EnqueueRequestsFromMapFunc(egressPolicyChanged(r.suitesOfNamespace))).
 		Named("suite").
 		Complete(r)
+}
+
+// writeStatus writes the status of a Suite when it differs from the one that was read, and keeps the transition time of the
+// conditions whose status did not change: a Suite that waits goes through Available and Progressing in one pass, and
+// stamping the times again would write its status at every pass, each write starting the next pass.
+func (r *SuiteReconciler) writeStatus(ctx context.Context, s *lasuitev1alpha1.Suite, before *lasuitev1alpha1.SuiteStatus) error {
+	s.Status.Conditions = settleConditions(before.Conditions, s.Status.Conditions)
+	if apiequality.Semantic.DeepEqual(before, &s.Status) {
+		return nil
+	}
+	return r.Status().Update(ctx, s)
 }

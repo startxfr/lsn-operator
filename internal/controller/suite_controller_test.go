@@ -19,6 +19,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -317,6 +318,85 @@ var _ = Describe("Suite controller", func() {
 		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionAvailable, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled)
 		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionProgressing, metav1.ConditionFalse, lasuitev1alpha1.ReasonReconciled)
 		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionDegraded, metav1.ConditionFalse, lasuitev1alpha1.ReasonReconciled)
+	})
+
+	It("writes no status while it waits for its infrastructure, however many passes it makes", func() {
+		// A Suite that waits goes through Available and Progressing in the same pass: the status that it ends with is the one
+		// it read, and the times of its conditions are the times of the changes of status, so nothing is written.
+		s3 := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "acme-s3"},
+			StringData: map[string]string{"AWS_ACCESS_KEY_ID": "AKIA", "AWS_SECRET_ACCESS_KEY": "s3-secret-key"}}
+		Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, s3))).To(Succeed())
+		createPlatform("ctl-wait-quiet")
+		reconcilePlatform("ctl-wait-quiet")
+		createSuite("ctl-quiet", "ctl-wait-quiet")
+		key := client.ObjectKey{Namespace: testNamespace, Name: "ctl-quiet"}
+		for range 2 {
+			reconcileSuite("ctl-quiet")
+		}
+		// Stamp every condition with a time that no pass of the test can produce: a pass that stamps again moves it, whatever
+		// the second it runs in (the times have a precision of one second).
+		past := metav1.NewTime(time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC))
+		s := &lasuitev1alpha1.Suite{}
+		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+		for i := range s.Status.Conditions {
+			s.Status.Conditions[i].LastTransitionTime = past
+		}
+		Expect(k8sClient.Status().Update(ctx, s)).To(Succeed())
+		version := s.ResourceVersion
+		// It waits: Progressing, with Available going through the pass.
+		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionProgressing, metav1.ConditionTrue,
+			lasuitev1alpha1.ReasonComponentNotReady)
+
+		writes := 0
+		counting, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+		Expect(err).NotTo(HaveOccurred())
+		count := func() { writes++ }
+		counted := interceptor.NewClient(counting, interceptor.Funcs{
+			SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object,
+				opts ...client.SubResourceUpdateOption) error {
+				count()
+				return c.SubResource(sub).Update(ctx, obj, opts...)
+			},
+			SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch,
+				opts ...client.SubResourcePatchOption) error {
+				count()
+				return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+			},
+		})
+		quiet := &SuiteReconciler{Client: counted, Scheme: k8sClient.Scheme(), Providers: allProviders, S3Inspect: s3Allowing,
+			OpenSearchPing: func(context.Context, string, string, string) error { return nil }}
+		for pass := 3; pass <= 6; pass++ {
+			_, err := quiet.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+			got := &lasuitev1alpha1.Suite{}
+			Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
+			Expect(got.ResourceVersion).To(Equal(version), "pass %d wrote the status", pass)
+			for _, c := range got.Status.Conditions {
+				Expect(c.LastTransitionTime.Equal(&past)).To(BeTrue(), "%s moved at pass %d", c.Type, pass)
+			}
+		}
+		Expect(writes).To(BeZero(), "the status was written while the Suite waited")
+	})
+
+	It("does not roll the record of a release back when a pass began from a stale read", func() {
+		// persistStatus writes on top of the stored status, conditionally on the version that the pass read: a pass that began
+		// from a stale cache (version v1) must not overwrite what another pass stored (version v2).
+		createPlatform("ctl-stale")
+		reconcilePlatform("ctl-stale")
+		createSuite("ctl-stale", "ctl-stale")
+		key := client.ObjectKey{Namespace: testNamespace, Name: "ctl-stale"}
+		stale := reconcileSuite("ctl-stale")
+		stored := stale.DeepCopy()
+		stored.Status.Version = "2027.1.0-alpha.12"
+		Expect(k8sClient.Status().Update(ctx, stored)).To(Succeed())
+
+		behind := stale.DeepCopy()
+		behind.Status.Version = "2027.1.0-alpha.11"
+		err := suiteReconciler(allProviders).persistStatus(ctx, behind)
+		Expect(apierrors.IsConflict(err)).To(BeTrue(), "the stale pass wrote over a newer record: %v", err)
+		got := &lasuitev1alpha1.Suite{}
+		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
+		Expect(got.Status.Version).To(Equal("2027.1.0-alpha.12"))
 	})
 
 	It("is Degraded when its SuitePlatform is Degraded", func() {

@@ -155,3 +155,21 @@ func patchFinalizer(ctx context.Context, c client.Client, obj client.Object, add
 	}
 	return c.Patch(ctx, obj, client.MergeFromWithOptions(orig, client.MergeFromWithOptimisticLock{}))
 }
+
+// settleConditions gives each condition of now the transition time that it had in before when its status is the same: a
+// reconcile that goes through several states in one pass (Available, then Progressing) leaves the status that it read,
+// except for the times, and the status must then be left as it is. The time of a condition is the time its status last
+// changed, not the time of the last pass.
+func settleConditions(before, now []metav1.Condition) []metav1.Condition {
+	if now == nil {
+		return nil
+	}
+	out := make([]metav1.Condition, len(now))
+	for i, c := range now {
+		if old := meta.FindStatusCondition(before, c.Type); old != nil && old.Status == c.Status {
+			c.LastTransitionTime = old.LastTransitionTime
+		}
+		out[i] = c
+	}
+	return out
+}
