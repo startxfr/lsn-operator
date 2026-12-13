@@ -228,9 +228,24 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 
 	It("keeps HTTP open until every Suite that signs in through Keycloak holds the URL and the CA of HTTPS", func() {
 		e := newEnv("ctl-https-order")
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "ctl-https-order"}, e.sp)).To(Succeed())
+		e.sp.Spec.Identity.Keycloak.TrustedProxies = []string{"10.128.0.0/14", "192.168.10.0/24"}
+		Expect(k8sClient.Update(ctx, e.sp)).To(Succeed())
 		e.reconcileOnce()
 		certificate(e)
 		e.reconcileOnce()
+		// The fields of the resource are those of the real Keycloak CRD (RHBK 26.6.9, loaded in envtest): one that is misspelled is pruned
+		// and is not here to read back.
+		kc := e.keycloakResource()
+		options, _, _ := unstructured.NestedSlice(kc.Object, "spec", "additionalOptions")
+		Expect(options).To(ConsistOf(map[string]any{"name": "proxy-trusted-addresses", "value": "10.128.0.0/14,192.168.10.0/24"}))
+		hostname, _, _ := unstructured.NestedMap(kc.Object, "spec", "hostname")
+		Expect(hostname).To(HaveKeyWithValue("strict", true))
+		Expect(hostname).To(HaveKeyWithValue("backchannelDynamic", true))
+		headers, _, _ := unstructured.NestedString(kc.Object, "spec", "proxy", "headers")
+		Expect(headers).To(Equal("xforwarded"))
+		policy, _, _ := unstructured.NestedMap(kc.Object, "spec", "networkPolicy")
+		Expect(policy).To(And(HaveKey("http"), HaveKey("https"), HaveKey("management")))
 		ready(e, true)
 		suite := newSuite("order-suite")
 		suite.Spec.PlatformRef.Name = "ctl-https-order"
