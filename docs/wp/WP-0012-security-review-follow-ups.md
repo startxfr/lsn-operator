@@ -90,9 +90,12 @@ fixed in `v0.10.0` are fixed or decided, with an ADR for the operator RBAC.
   - Before `v0.11.0` is tagged (conditions of lsn-security on step 2, release prep and gate): (1) an e2e on kind against the
     real registry proves the enforcement: `2027.1.0-alpha.11` is refused with `SignatureMissing` or `SignatureInvalid`,
     `2027.1.0-alpha.12` is accepted (it runs once alpha.12 is published from `main`; `make verify-release` checks it
-    by hand); (2) the order with the chart `cluster-lasuite`, whose Subscription is on Automatic, so that `v0.11` reaches
-    the clusters by itself and every `Suite` still on alpha.11 freezes: alpha.12 is published, and the default `Suite` of
-    `cluster-lasuite` moves to alpha.12 in a chart version, before a catalog with `v0.11` goes into `cluster-lasuite`.
+    by hand); (2) the order with the chart `cluster-lasuite`. Its Subscription is on Automatic, but it pins the
+    CatalogSource image by digest (version 21.3.473: the catalog of `v0.10.0`), so a `v0.11` operator reaches a cluster only
+    when a new chart version changes that digest, and when the cluster takes it. The order is the chart's to keep (helm-hachley,
+    2026-12-13): alpha.12 published and verified; a chart version whose default `Suite` uses `2027.1.0-alpha.12`; later a
+    chart version with the `v0.11` catalog digest, whose README tells users to move their `Suite`s from alpha.11 to alpha.12
+    first.
   - A time bound around the reading of a release (lsn-security's nit on step 2): done, `release.FetchTimeout` (30 s) covers the
     manifest, the layer, the referrers and the bundles of one release, so that a registry that hangs cannot hold a reconcile worker.
   - Step 1 (the digest pin) is in `devel`: `spec.version` accepts `version@sha256:`, the `Suite` records `status.releaseDigests`,
