@@ -120,6 +120,9 @@ func (r *SuitePlatformReconciler) reconcile(ctx context.Context, req ctrl.Reques
 
 	r.reconcilePolicyConditions(sp)
 	setPlatformOpen(sp)
+	if err := r.setS3EndpointsOpen(ctx, sp); err != nil {
+		return ctrl.Result{}, r.updateStatus(ctx, sp, statusBefore, err)
+	}
 	result, refused, err := r.ensureNamespace(ctx, sp)
 	if refused {
 		return result, r.updateStatus(ctx, sp, statusBefore, err)
@@ -197,6 +200,36 @@ func setPlatformOpen(sp *lasuitev1alpha1.SuitePlatform) {
 		Status: metav1.ConditionTrue, ObservedGeneration: sp.Generation, Reason: "NoAllowedDomains",
 		Message: "spec.allowedDomains is empty: the Suites of this platform may use any domain; set it to the domains of the " +
 			"team (example.com, *.example.com)"})
+}
+
+// setS3EndpointsOpen says, in a Warning condition that does not change Available, that the platform lists no S3 service while a Suite
+// of it uses an external one: the operator calls that service, which a team named, to check its buckets. Set spec.allowedS3Endpoints.
+func (r *SuitePlatformReconciler) setS3EndpointsOpen(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) error {
+	if len(sp.Spec.AllowedS3Endpoints) > 0 {
+		meta.RemoveStatusCondition(&sp.Status.Conditions, lasuitev1alpha1.ConditionS3EndpointsOpen)
+		return nil
+	}
+	suites := &lasuitev1alpha1.SuiteList{}
+	if err := r.List(ctx, suites); err != nil {
+		return err
+	}
+	for i := range suites.Items {
+		s := &suites.Items[i]
+		if s.Spec.PlatformRef.Name != sp.Name {
+			continue
+		}
+		for _, c := range infra.Effective(sp.Spec.Components, s.Spec.Components) {
+			if c.Kind == lasuitev1alpha1.ComponentObjectStorage && !c.Managed && c.External != nil {
+				meta.SetStatusCondition(&sp.Status.Conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionS3EndpointsOpen,
+					Status: metav1.ConditionTrue, ObservedGeneration: sp.Generation, Reason: "NoAllowedS3Endpoints",
+					Message: "spec.allowedS3Endpoints is empty while a Suite uses an external S3 service: the operator calls the service " +
+						"that a team names to check its buckets; list the services that the Suites may use"})
+				return nil
+			}
+		}
+	}
+	meta.RemoveStatusCondition(&sp.Status.Conditions, lasuitev1alpha1.ConditionS3EndpointsOpen)
+	return nil
 }
 
 // ensureNamespace checks the platform namespace and sets the conditions. The operator does not create it (ADR-0028): the

@@ -62,6 +62,10 @@ const (
 	// did before v0.11. The backups keep working; the bucket should be one of its own, since the key of the database can
 	// list the names of every object in it. Absent otherwise.
 	ConditionBackupBucketShared = "BackupBucketShared"
+	// ConditionS3EndpointsOpen: True (a warning) on a SuitePlatform that lists no allowedS3Endpoints while a Suite of it uses an
+	// external S3 service: the operator calls that service to check its buckets, and nothing limits where a team may point it, except
+	// the addresses that are never called. Absent otherwise.
+	ConditionS3EndpointsOpen = "S3EndpointsOpen"
 )
 
 // Condition reasons. They are part of the API: users and tools match on them.

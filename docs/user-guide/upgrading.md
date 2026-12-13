@@ -236,8 +236,10 @@ the log of the operator only. For AWS the region is found by the operator; if yo
 (the global and the regional endpoints, not a load balancer or a virtual host) is always allowed for the backups. Any other service
 must be listed by the cluster admin in `spec.allowedS3Endpoints` of the `SuitePlatform` (`https://s3.example.com`, or
 `http://minio.storage.svc:9000` for a service of the cluster that speaks plain HTTP); a Suite that names another is refused, with the
-same words, and the operator makes no request. The same list limits the external `objectStorage` of the Suites when it is set (unset,
-the external object storage is not limited, as before). The operator never calls the loopback, the link-local addresses (the metadata
+same words, and the operator makes no request. The same list limits the external `objectStorage` of the Suites when it is set. Unset, the external
+object storage is not limited, as before, so that this upgrade changes nothing for a running Suite, and the `SuitePlatform` shows the
+condition `S3EndpointsOpen` while a Suite uses an external S3 service: **set the list**, with the services that your Suites use, and
+the condition goes. The operator never calls the loopback, the link-local addresses (the metadata
 service of the cloud), the multicast addresses, whatever name resolves to them, and also behind a proxy. The Keycloak database of the
 platform is written by the cluster admin and is not concerned by the list.
 
