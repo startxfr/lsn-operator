@@ -147,10 +147,14 @@ func docsParams(ctx context.Context, r *appReconciler, a appObject, hashKey []by
 		docs.KeyEndpoint: &p.ObjectStorage.Endpoint, docs.KeyBucket: &p.ObjectStorage.Bucket}); s != nil {
 		return p, s
 	}
+	// The CA bundle for Keycloak is there when the platform reaches it over HTTPS (ADR-0030).
+	var oidcCA string
 	if s := r.readKeys(ctx, a, c.OIDC, map[string]*string{
-		docs.KeyIssuer: &p.OIDC.Issuer, docs.KeyIntIssuer: &p.OIDC.InternalIssuer}, docs.KeyIntIssuer); s != nil {
+		docs.KeyIssuer: &p.OIDC.Issuer, docs.KeyIntIssuer: &p.OIDC.InternalIssuer, docs.KeyCACert: &oidcCA},
+		docs.KeyIntIssuer, docs.KeyCACert); s != nil {
 		return p, s
 	}
+	p.OIDC.CA = oidcCA != ""
 	// The TLS keys of the databases are optional: without them, libpq defaults apply.
 	var dbCA, collabCA string
 	if s := r.readKeys(ctx, a, c.Database, map[string]*string{

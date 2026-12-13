@@ -164,6 +164,37 @@ groups, your own flows and clients. A realm deleted in the console is created ag
 the next check. When the Suite is deleted, `deletionPolicy: Delete` deletes its realm, and
 `Retain`, the default, keeps it.
 
+## Keycloak over HTTPS inside the cluster (OpenShift)
+
+On OpenShift the operator and the apps reach a managed Keycloak over HTTPS, inside the cluster too
+([ADR-0030](../adr/ADR-0030-keycloak-over-https-inside-the-cluster-on-openshift.md)). On Kubernetes this is planned for `v0.12`: until
+then the `SuitePlatform` shows the condition `KeycloakOverHTTP`, and the real ProConnect provider is not connected to a Keycloak that
+is reached over HTTP.
+
+What the operator makes, with no setting from you:
+
+- A Service `<platform>-keycloak-serving` in the platform namespace, in front of the pods of Keycloak, whose annotation has OpenShift
+  make and rotate its certificate (the Secret of the same name). It selects only the pods of that Keycloak.
+- The Keycloak resource with that certificate and the hostname fixed to the public URL (`hostname-strict`), so that a forwarded
+  `Host` or protocol never changes the issuer of the tokens. The Route re-encrypts to the Service, verified with the CA of the
+  service certificates, and replaces the `X-Forwarded-For` header of the client.
+- It tries HTTPS first, keeping HTTP open. When the operator's client works over HTTPS, the platform records it in
+  `status.identityTransport: https`, closes the HTTP port at the next pass, and gives the apps the new URL. The recorded transport
+  never goes back: if the certificate fails, the platform says so in `IdentityReady` and waits, it does not use HTTP again. The
+  issuer of the tokens, the URL that users and apps see, does not change.
+- The oidc Secret of each app gets a CA bundle (`ca.crt`): the trusted bundle that OpenShift injects (the system roots), the CA of the
+  service certificates, and `network.tls.trustedCASecretRef`. Docs, Drive and Messages mount it and set `SSL_CERT_FILE` and
+  `REQUESTS_CA_BUNDLE` in the pods of their backend (backend, workers, Jobs); the pods restart once. The service CA validates only names
+  under `.svc`. The operator itself trusts only that CA to reach Keycloak.
+
+**Trusted addresses.** Keycloak trusts `X-Forwarded-For` only from the addresses in `spec.identity.keycloak.trustedProxies` (CIDRs,
+never `0.0.0.0/0`), which default to the cluster network and the addresses of the nodes, read from the cluster. They only decide the
+client address that Keycloak records for the brute-force detection and the logs. If the cluster does not give them, `IdentityReady`
+says so: set the field.
+
+**Upgrading an installation.** Keycloak restarts twice (once to serve HTTPS, once to close HTTP), so logins stop for a short time each
+time; sessions that are open stay. The apps restart once when their oidc Secret changes.
+
 ## The initial admin of a managed Keycloak
 
 The Keycloak that the operator runs starts with a temporary admin of the master realm, in the Secret `<name>-keycloak-initial-admin`.

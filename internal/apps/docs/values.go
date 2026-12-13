@@ -95,6 +95,8 @@ type ObjectStorage struct {
 type OIDC struct {
 	Issuer         string
 	InternalIssuer string
+	// CA is true when the Secret has a CA bundle for Keycloak (the key ca.crt): the pods that call it trust it.
+	CA bool
 }
 
 // DatabaseTLS holds the TLS keys read from a database connection Secret: its sslmode,
@@ -274,6 +276,10 @@ func Values(p Params) (map[string]any, error) {
 		backendEnv["PGSSLROOTCERT"] = databaseCADir + "/" + KeyCACert
 		mountCA(backend, CAConfigMapName(p.Name), KeyDatabaseCA)
 	}
+	if p.OIDC.CA {
+		// Keycloak over HTTPS inside the cluster: the backend (with its Celery workers and Jobs) calls it.
+		connection.TrustOIDC(backend, backendEnv, c.OIDC.Name)
+	}
 	yhub := map[string]any{envVars: yhubEnv}
 	if p.ConnectionsHash != "" {
 		yhub["podAnnotations"] = map[string]any{AnnotationConnectionsHash: p.ConnectionsHash}
@@ -338,14 +344,11 @@ func Values(p Params) (map[string]any, error) {
 // mountCA mounts one CA of the ConfigMap as databaseCADir/ca.crt, with the extra volumes
 // of a chart component.
 func mountCA(component map[string]any, configMap, key string) {
-	component["extraVolumes"] = []any{map[string]any{
+	connection.AddVolume(component, map[string]any{
 		keyName: "database-ca",
 		"configMap": map[string]any{keyName: configMap,
 			"items": []any{map[string]any{keyKey: key, "path": KeyCACert}}},
-	}}
-	component["extraVolumeMounts"] = []any{map[string]any{
-		keyName: "database-ca", "mountPath": databaseCADir, "readOnly": true,
-	}}
+	}, map[string]any{keyName: "database-ca", "mountPath": databaseCADir, "readOnly": true})
 }
 
 // CAConfigMap holds the database CAs of p, or is nil when no database has one.

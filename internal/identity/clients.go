@@ -7,6 +7,7 @@ SPDX-License-Identifier: MIT
 package identity
 
 import (
+	"bytes"
 	"net/url"
 	"slices"
 	"strings"
@@ -171,14 +172,31 @@ func InternalIssuer(sp *lasuitev1alpha1.SuitePlatform, realm string) string {
 	return AdminURL(sp) + "/realms/" + realm
 }
 
-// OIDCSecret is the oidc connection Secret of an app, in the Suite namespace.
-func OIDCSecret(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform, app, realm, clientID, secret string) *corev1.Secret {
+// OIDCSecret is the oidc connection Secret of an app, in the Suite namespace. ca, when it is not empty, is the CA bundle that the
+// app trusts to reach the Keycloak that the pods call over HTTPS (the key ca.crt); the apps mount it.
+func OIDCSecret(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform, app, realm, clientID, secret string,
+	ca []byte) *corev1.Secret {
+	data := oidcData(sp, realm, clientID, secret)
+	if len(ca) > 0 {
+		data[infra.KeyCACert] = ca
+	}
 	return &corev1.Secret{
 		TypeMeta:   secretType,
 		ObjectMeta: metav1.ObjectMeta{Namespace: s.Namespace, Name: infra.SecretName(s.Name, app, ConnectionOIDC), Labels: infra.Labels(s.Name)},
 		Type:       corev1.SecretTypeOpaque,
-		Data:       oidcData(sp, realm, clientID, secret),
+		Data:       data,
 	}
+}
+
+// WhereChanged tells whether a connection Secret says something else than the desired one about where Keycloak is and how to trust
+// it: the issuer, the internal issuer, the URL and the CA. A client secret is not compared: it is the one of Keycloak.
+func WhereChanged(have, desired map[string][]byte) bool {
+	for _, k := range []string{"issuer", "internalIssuer", keyURL, infra.KeyCACert} {
+		if !bytes.Equal(have[k], desired[k]) {
+			return true
+		}
+	}
+	return false
 }
 
 func oidcData(sp *lasuitev1alpha1.SuitePlatform, realm, clientID, secret string) map[string][]byte {
@@ -202,7 +220,7 @@ func IdentitySyncSecret(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatf
 			Labels: infra.Labels(s.Name)},
 		Type: corev1.SecretTypeOpaque,
 		Data: map[string][]byte{
-			"url":          []byte(AdminEndpoint(sp)),
+			keyURL:         []byte(AdminEndpoint(sp)),
 			"realm":        []byte(realm),
 			"clientId":     []byte(IdentitySyncClientID),
 			"clientSecret": []byte(secret),

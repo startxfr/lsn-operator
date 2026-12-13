@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -32,10 +33,23 @@ const (
 	keyHost = "host"
 	keyPort = "port"
 	keyHTTP = "http"
+	// keyValue, keyHostname and keyURL recur in the Keycloak resource and in the connection Secrets.
+	keyValue    = "value"
+	keyHostname = "hostname"
+	keyURL      = "url"
 )
 
-// keycloakHTTPPort is the HTTP port of the Service that the Keycloak operator creates.
-const keycloakHTTPPort = 8080
+// The ports of the Service that the Keycloak operator creates, and of the Service of our own that carries the certificate.
+const (
+	keycloakHTTPPort  = 8080
+	keycloakHTTPSPort = 8443
+)
+
+// Transports of a managed Keycloak inside the cluster (status.identityTransport).
+const (
+	TransportHTTP  = "http"
+	TransportHTTPS = "https"
+)
 
 // KeycloakName is the name of the Keycloak resource of a platform; its operator names the
 // Service <name>-service and the initial admin Secret <name>-initial-admin.
@@ -66,10 +80,55 @@ func OperatorClientID(platform string) string { return LegacyOperatorClientID + 
 // shared by every platform; a platform moves from it to its own OperatorClientID.
 const LegacyOperatorClientID = "lsn-operator"
 
-// AdminURL is the in-cluster URL of a managed Keycloak for the Admin API: its Service,
-// over HTTP inside the platform namespace's network.
+// AdminURL is the in-cluster URL of a managed Keycloak for the Admin API and for the apps: the Service of its certificate over
+// HTTPS once the platform has recorded that Keycloak answers over HTTPS (it never goes back), and its own Service over HTTP
+// before. The public URL of the issuer does not depend on it.
 func AdminURL(sp *lasuitev1alpha1.SuitePlatform) string {
+	if sp.Status.IdentityTransport == TransportHTTPS {
+		return TLSURL(sp)
+	}
 	return fmt.Sprintf("http://%s-service.%s.svc:%d", KeycloakName(sp.Name), sp.Spec.Namespace, keycloakHTTPPort)
+}
+
+// TLSURL is the URL of the Service that carries the certificate of a managed Keycloak, whatever the transport that is recorded.
+func TLSURL(sp *lasuitev1alpha1.SuitePlatform) string {
+	return fmt.Sprintf("https://%s.%s.svc:%d", TLSServiceName(sp.Name), sp.Spec.Namespace, keycloakHTTPSPort)
+}
+
+// TLSServiceName is the Service of our own, in front of the pods of Keycloak, whose certificate OpenShift makes and rotates; the
+// Secret of the certificate has the same name.
+func TLSServiceName(platform string) string { return KeycloakName(platform) + "-serving" }
+
+// ServiceCAConfigMap is the ConfigMap that OpenShift writes in every namespace with the CA of the service-serving certificates;
+// ServiceCAKey is its key.
+const (
+	ServiceCAConfigMap = "openshift-service-ca.crt"
+	ServiceCAKey       = "service-ca.crt"
+)
+
+// OverHTTPS tells whether the managed Keycloak of a platform is reached over HTTPS inside the cluster. A Keycloak that the
+// customer runs is not the operator's to say: it is true for it, as it does not apply. ProConnect needs it (the rule of the user,
+// 2026-12-13): the real provider is not connected while a managed Keycloak is reached over HTTP, or the transport is not known.
+func OverHTTPS(sp *lasuitev1alpha1.SuitePlatform) bool {
+	return !sp.Spec.Identity.Keycloak.Managed || sp.Status.IdentityTransport == TransportHTTPS
+}
+
+// TLSService is the Service of our own that carries the serving certificate of Keycloak. Its selector is the two labels that
+// the Keycloak operator puts on the pods of the resource, and nothing else, so that it never selects another pod.
+func TLSService(sp *lasuitev1alpha1.SuitePlatform) *unstructured.Unstructured {
+	u := &unstructured.Unstructured{Object: map[string]any{keySpec: map[string]any{
+		"selector": map[string]any{"app": "keycloak", "app.kubernetes.io/instance": KeycloakName(sp.Name)},
+		"ports": []any{map[string]any{keyName: "https", keyPort: int64(keycloakHTTPSPort), "targetPort": int64(keycloakHTTPSPort),
+			"protocol": "TCP"}},
+	}}}
+	u.SetAPIVersion("v1")
+	u.SetKind("Service")
+	u.SetNamespace(sp.Spec.Namespace)
+	u.SetName(TLSServiceName(sp.Name))
+	u.SetLabels(Labels(sp.Name))
+	// OpenShift makes the certificate in the Secret that has the name of the Service.
+	u.SetAnnotations(map[string]string{"service.beta.openshift.io/serving-cert-secret-name": TLSServiceName(sp.Name)})
+	return u
 }
 
 // DatabaseClusterName is the CNPG cluster of the managed Keycloak database (WP-0004 T7).
@@ -104,7 +163,20 @@ const ingressTruststore = "ingress"
 // OpenShift router CA and the CA of network.tls.trustedCASecretRef.
 func IngressTrustSecretName(platform string) string { return KeycloakName(platform) + "-ingress-trust" }
 
-func Keycloak(sp *lasuitev1alpha1.SuitePlatform, db DBConnection, trust IngressTrust) *unstructured.Unstructured {
+// KeycloakTLS is what a Keycloak resource needs to serve HTTPS with the certificate of its Service (ADR-0030). The zero value
+// is Keycloak behind a router that ends TLS, over HTTP.
+type KeycloakTLS struct {
+	// Secret is the Secret of the serving certificate, kubernetes.io/tls; empty for no TLS.
+	Secret string
+	// Hash changes when the certificate does, so that Keycloak, which reads it at start, restarts.
+	Hash string
+	// HTTPOff closes the HTTP port: the platform has recorded that Keycloak answers over HTTPS.
+	HTTPOff bool
+	// TrustedProxies are the CIDRs that may send the X-Forwarded-For header.
+	TrustedProxies []string
+}
+
+func Keycloak(sp *lasuitev1alpha1.SuitePlatform, db DBConnection, trust IngressTrust, tls KeycloakTLS) *unstructured.Unstructured {
 	kc := sp.Spec.Identity.Keycloak
 	instances := kc.Instances
 	if instances < 1 {
@@ -119,23 +191,37 @@ func Keycloak(sp *lasuitev1alpha1.SuitePlatform, db DBConnection, trust IngressT
 			"passwordSecret": map[string]any{keyName: db.CredentialsSecret, "key": "password"},
 		},
 		// TLS ends at the Route or the Ingress; Keycloak trusts its X-Forwarded headers.
-		keyHTTP:    map[string]any{"httpEnabled": true},
-		"proxy":    map[string]any{"headers": "xforwarded"},
-		"hostname": map[string]any{"hostname": "https://" + kc.Hostname, "backchannelDynamic": true},
-		"ingress":  map[string]any{"enabled": false},
+		keyHTTP:     map[string]any{"httpEnabled": true},
+		"proxy":     map[string]any{"headers": "xforwarded"},
+		keyHostname: map[string]any{keyHostname: "https://" + kc.Hostname, "backchannelDynamic": true},
+		"ingress":   map[string]any{"enabled": false},
 		"resources": map[string]any{
 			"requests": map[string]any{"cpu": "300m", "memory": "768Mi"},
 			"limits":   map[string]any{"memory": "1536Mi"},
 		},
 	}
+	if tls.Secret != "" {
+		// The certificate of the Service, and HTTP closed once HTTPS is recorded. The hostname is fixed to the public URL and
+		// strict, so that a forwarded Host or Proto never changes the issuer or the URLs; the trusted addresses then only decide
+		// the client address, which feeds the brute-force detection and the logs.
+		spec[keyHTTP] = map[string]any{"httpEnabled": !tls.HTTPOff, "tlsSecret": tls.Secret}
+		spec[keyHostname] = map[string]any{keyHostname: "https://" + kc.Hostname, "backchannelDynamic": true, "strict": true}
+		if len(tls.TrustedProxies) > 0 {
+			spec["additionalOptions"] = []any{map[string]any{keyName: "proxy-trusted-addresses",
+				keyValue: strings.Join(tls.TrustedProxies, ",")}}
+		}
+	}
 	var env []any
+	if tls.Hash != "" {
+		env = append(env, map[string]any{keyName: "LSN_TLS_HASH", keyValue: tls.Hash})
+	}
 	if db.Hash != "" {
 		// Keycloak reads its database credentials at start: a changed connection must
 		// restart it, which a change of its environment does, through its operator.
-		env = append(env, map[string]any{keyName: "LSN_DATABASE_HASH", "value": db.Hash})
+		env = append(env, map[string]any{keyName: "LSN_DATABASE_HASH", keyValue: db.Hash})
 	}
 	if trust.Hash != "" {
-		env = append(env, map[string]any{keyName: "LSN_INGRESS_TRUST_HASH", "value": trust.Hash})
+		env = append(env, map[string]any{keyName: "LSN_INGRESS_TRUST_HASH", keyValue: trust.Hash})
 	}
 	if len(env) > 0 {
 		spec["env"] = env
@@ -165,12 +251,18 @@ func Keycloak(sp *lasuitev1alpha1.SuitePlatform, db DBConnection, trust IngressT
 	return u
 }
 
-// SetNetworkPolicy restricts the HTTP port of a Keycloak resource to peers, through the
-// policy that the Keycloak operator writes (ADR-0019); the management port stays as the
-// Keycloak operator opens it. peers are NetworkPolicyPeer objects as unstructured maps.
-func SetNetworkPolicy(kc *unstructured.Unstructured, peers []any) {
+// SetNetworkPolicy restricts the ports of a Keycloak resource to peers, through the policy that the Keycloak operator writes
+// (ADR-0019). With TLS the HTTPS port gets the same peers as the HTTP port, and the management port is open to the monitoring of
+// the cluster only (the probes of the kubelet need no rule). peers are NetworkPolicyPeer objects as unstructured maps.
+func SetNetworkPolicy(kc *unstructured.Unstructured, peers []any, tls bool) {
 	spec, _ := kc.Object[keySpec].(map[string]any)
-	spec["networkPolicy"] = map[string]any{"enabled": true, keyHTTP: peers}
+	policy := map[string]any{"enabled": true, keyHTTP: peers}
+	if tls {
+		policy["https"] = peers
+		policy["management"] = []any{map[string]any{"namespaceSelector": map[string]any{
+			"matchLabels": map[string]any{"kubernetes.io/metadata.name": "openshift-monitoring"}}}}
+	}
+	spec["networkPolicy"] = policy
 }
 
 // scheduling turns a placement into the scheduling section of a Keycloak resource, which
@@ -219,20 +311,32 @@ func scheduling(p *lasuitev1alpha1.Placement) map[string]any {
 	return out
 }
 
-// Route exposes the Keycloak of a platform on OpenShift, with edge TLS and the router
-// certificate.
-func Route(sp *lasuitev1alpha1.SuitePlatform) *unstructured.Unstructured {
+// Route exposes the Keycloak of a platform on OpenShift. Without the CA of the service-serving certificates it ends TLS at the
+// router (edge) and reaches the Service over HTTP. With it, it re-encrypts to the Service of the certificate, which the router
+// verifies with that CA (ADR-0030), and replaces the X-Forwarded-For header, so that a client cannot send its own in first place.
+func Route(sp *lasuitev1alpha1.SuitePlatform, serviceCA string) *unstructured.Unstructured {
+	to := KeycloakName(sp.Name) + "-service"
+	target := "http"
+	tls := map[string]any{"termination": "edge", "insecureEdgeTerminationPolicy": "Redirect"}
+	if serviceCA != "" {
+		to, target = TLSServiceName(sp.Name), "https"
+		tls = map[string]any{"termination": "reencrypt", "insecureEdgeTerminationPolicy": "Redirect",
+			"destinationCACertificate": serviceCA}
+	}
 	u := &unstructured.Unstructured{Object: map[string]any{keySpec: map[string]any{
 		keyHost: sp.Spec.Identity.Keycloak.Hostname,
-		"to":    map[string]any{"kind": "Service", keyName: KeycloakName(sp.Name) + "-service"},
-		keyPort: map[string]any{"targetPort": "http"},
-		"tls":   map[string]any{"termination": "edge", "insecureEdgeTerminationPolicy": "Redirect"},
+		"to":    map[string]any{"kind": "Service", keyName: to},
+		keyPort: map[string]any{"targetPort": target},
+		"tls":   tls,
 	}}}
 	u.SetAPIVersion("route.openshift.io/v1")
 	u.SetKind("Route")
 	u.SetNamespace(sp.Spec.Namespace)
 	u.SetName(KeycloakName(sp.Name))
 	u.SetLabels(Labels(sp.Name))
+	if serviceCA != "" {
+		u.SetAnnotations(map[string]string{"haproxy.router.openshift.io/set-forwarded-headers": "replace"})
+	}
 	return u
 }
 

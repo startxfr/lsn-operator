@@ -438,3 +438,70 @@ func TestFileScanner(t *testing.T) {
 	}
 	t.Error("no Service docs-backend: the webhook URL names it")
 }
+
+// TestKeycloakOverHTTPSIsTrustedByTheBackendPods renders the chart with a CA bundle for Keycloak in the oidc Secret and checks that
+// every container of the backend image (backend, workers, Jobs) has the two variables and the mount, next to the CA of the
+// database that was there already, and that no other container points at a file that is not mounted (ADR-0030).
+func TestKeycloakOverHTTPSIsTrustedByTheBackendPods(t *testing.T) {
+	p := testParams(false)
+	p.DatabaseTLS = DatabaseTLS{Mode: "verify-full", CA: []byte("DB CA")}
+	p.OIDC.CA = true
+	res := renderDocsWith(t, p)
+
+	backends := 0
+	for _, o := range res.Objects {
+		podPath := []string{"spec", "template", "spec"}
+		if o.GetKind() == "CronJob" {
+			podPath = []string{"spec", "jobTemplate", "spec", "template", "spec"}
+		}
+		pod, found, _ := unstructured.NestedMap(o.Object, podPath...)
+		if !found {
+			continue
+		}
+		volumes := map[string]bool{}
+		vols, _ := pod["volumes"].([]any)
+		for _, v := range vols {
+			if s, ok := v.(map[string]any)["secret"].(map[string]any); ok && s["secretName"] == "docs-oidc" {
+				volumes[v.(map[string]any)["name"].(string)] = true
+			}
+		}
+		containers, _ := pod["containers"].([]any)
+		for _, c := range containers {
+			ctr := c.(map[string]any)
+			env := map[string]bool{}
+			envList, _ := ctr["env"].([]any)
+			for _, e := range envList {
+				env[e.(map[string]any)["name"].(string)] = true
+			}
+			mounted := false
+			dbCA := false
+			mountList, _ := ctr["volumeMounts"].([]any)
+			for _, mt := range mountList {
+				m := mt.(map[string]any)
+				mounted = mounted || m["mountPath"] == "/etc/lsn/oidc-ca" && volumes[m["name"].(string)]
+				dbCA = dbCA || m["mountPath"] == "/etc/lasuite/postgresql"
+			}
+			id := fmt.Sprintf("%s %s/%s", o.GetKind(), o.GetName(), ctr["name"])
+			trusts := env["SSL_CERT_FILE"] && env["REQUESTS_CA_BUNDLE"]
+			if trusts != mounted {
+				t.Errorf("%s: the variables are %v and the mount is %v", id, trusts, mounted)
+			}
+			if trusts {
+				backends++
+				if !dbCA {
+					t.Errorf("%s: the CA of the database is gone: the volumes replaced each other", id)
+				}
+			}
+		}
+	}
+	if backends < 3 {
+		t.Errorf("%d containers trust the CA, want the backend, the worker and the Jobs", backends)
+	}
+	// Without the CA nothing of this is there.
+	res = renderDocsWith(t, testParams(false))
+	for _, o := range res.Objects {
+		if strings.Contains(fmt.Sprint(o.Object), "oidc-ca") || strings.Contains(fmt.Sprint(o.Object), "REQUESTS_CA_BUNDLE") {
+			t.Errorf("%s %s has the CA for Keycloak without it being asked", o.GetKind(), o.GetName())
+		}
+	}
+}

@@ -118,10 +118,14 @@ func (k driveApp) values(ctx context.Context, r *appReconciler, a appObject, gen
 		c.KeyEndpoint: &p.ObjectStorage.Endpoint, c.KeyBucket: &p.ObjectStorage.Bucket}); s != nil {
 		return appValues{}, s
 	}
+	// The CA bundle for Keycloak is there when the platform reaches it over HTTPS (ADR-0030).
+	var oidcCA string
 	if s := r.readKeys(ctx, a, conn.OIDC, map[string]*string{
-		c.KeyIssuer: &p.OIDC.Issuer, c.KeyIntIssuer: &p.OIDC.InternalIssuer}, c.KeyIntIssuer); s != nil {
+		c.KeyIssuer: &p.OIDC.Issuer, c.KeyIntIssuer: &p.OIDC.InternalIssuer, c.KeyCACert: &oidcCA},
+		c.KeyIntIssuer, c.KeyCACert); s != nil {
 		return appValues{}, s
 	}
+	p.OIDC.CA = oidcCA != ""
 	// The TLS keys of the database are optional: without them, libpq defaults apply.
 	var ca string
 	if s := r.readKeys(ctx, a, conn.Database, map[string]*string{

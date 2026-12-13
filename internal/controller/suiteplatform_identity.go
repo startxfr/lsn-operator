@@ -29,6 +29,7 @@ import (
 	"github.com/startxfr/lsn-operator/internal/apply"
 	"github.com/startxfr/lsn-operator/internal/identity"
 	"github.com/startxfr/lsn-operator/internal/infra"
+	"github.com/startxfr/lsn-operator/internal/keycloak"
 	"github.com/startxfr/lsn-operator/internal/platform"
 )
 
@@ -215,20 +216,29 @@ func (r *SuitePlatformReconciler) reconcileKeycloak(ctx context.Context, sp *las
 		}
 		return 0, err
 	}
-	kc := identity.Keycloak(sp, db, trust)
+	// On OpenShift Keycloak serves HTTPS with the certificate of a Service of our own (ADR-0030).
+	tls, serviceCA, why, err := r.keycloakTLS(ctx, sp)
+	if err != nil || why != "" {
+		if why != "" {
+			setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady, why)
+			return keycloakPoll, nil
+		}
+		return 0, err
+	}
+	kc := identity.Keycloak(sp, db, trust, tls)
 	if sp.Spec.Network.Policies.PoliciesEnabled() {
 		peers, err := r.keycloakPeers(ctx, sp)
 		if err != nil {
 			return 0, err
 		}
-		identity.SetNetworkPolicy(kc, peers)
+		identity.SetNetworkPolicy(kc, peers, tls.Secret != "")
 	}
 	if err := r.applyOwned(ctx, sp, kc); err != nil {
 		return 0, fmt.Errorf("apply the Keycloak resource: %w", err)
 	}
 	exposure := identity.Ingress(sp)
 	if sp.Status.DetectedPlatform == lasuitev1alpha1.PlatformOpenShift {
-		exposure = identity.Route(sp)
+		exposure = identity.Route(sp, serviceCA)
 	}
 	if err := r.applyOwned(ctx, sp, exposure); err != nil {
 		return 0, fmt.Errorf("apply the Keycloak %s: %w", exposure.GetKind(), err)
@@ -240,11 +250,18 @@ func (r *SuitePlatformReconciler) reconcileKeycloak(ctx context.Context, sp *las
 		return 0, err
 	}
 	ready, msg := identity.KeycloakReady(observed)
+	setTransportCondition(sp)
 	if !ready {
 		setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady, msg)
 		return keycloakPoll, nil
 	}
-	why, note, err := r.bootstrapOperatorClient(ctx, sp, managedTarget(sp, observed))
+	target := managedTarget(sp, observed)
+	if tls.Secret != "" {
+		// Over HTTPS to the Service of the certificate, trusting only the CA of OpenShift for its Services. While the platform has
+		// not recorded HTTPS, this is the try: when the client works over HTTPS, the transport is recorded and never goes back.
+		target.config = keycloak.Config{URL: identity.TLSURL(sp), CA: []byte(serviceCA)}
+	}
+	why, note, err := r.bootstrapOperatorClient(ctx, sp, target)
 	switch {
 	case err != nil:
 		return 0, err
@@ -252,9 +269,20 @@ func (r *SuitePlatformReconciler) reconcileKeycloak(ctx context.Context, sp *las
 		setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady, why)
 		return keycloakPoll, nil
 	}
+	poll := keycloakRecheck
+	if tls.Secret != "" && sp.Status.IdentityTransport != identity.TransportHTTPS {
+		// Keycloak answers over HTTPS: record it. The next pass closes the HTTP port, and the URLs of the apps move.
+		sp.Status.IdentityTransport = identity.TransportHTTPS
+		poll = keycloakPoll
+	}
+	if tls.Secret != "" && len(tls.TrustedProxies) == 0 {
+		note = joinNotes(note, "the addresses of the routers could not be read from the cluster: Keycloak trusts the forwarded "+
+			"client address of every pod (the public URL does not depend on it); set identity.keycloak.trustedProxies")
+	}
+	setTransportCondition(sp)
 	setIdentity(sp, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled,
 		msg+"; the lsn-operator client works"+withNote(note))
-	return keycloakRecheck, nil
+	return poll, nil
 }
 
 // setIdentity sets the IdentityReady condition of a platform.
@@ -457,4 +485,19 @@ func (r *SuitePlatformReconciler) reconcileDatabaseBackup(ctx context.Context,
 	}
 	sp.Status.KeycloakBackup = &place.record
 	return "", 0, 0, nil
+}
+
+// setTransportCondition says, in a Warning condition that does not change Available, that the managed Keycloak is reached over HTTP
+// inside the cluster, which it is outside OpenShift until D1-k8s, and on OpenShift until HTTPS is recorded. It is removed once it
+// is HTTPS, and never set for a Keycloak that the customer runs.
+func setTransportCondition(sp *lasuitev1alpha1.SuitePlatform) {
+	if identity.OverHTTPS(sp) {
+		meta.RemoveStatusCondition(&sp.Status.Conditions, lasuitev1alpha1.ConditionKeycloakOverHTTP)
+		return
+	}
+	meta.SetStatusCondition(&sp.Status.Conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionKeycloakOverHTTP,
+		Status: metav1.ConditionTrue, Reason: lasuitev1alpha1.ReasonKeycloakPlainHTTP, ObservedGeneration: sp.Generation,
+		Message: "the operator and the apps reach the managed Keycloak over HTTP inside the cluster: tokens and client secrets " +
+			"cross the cluster network in clear text. On OpenShift it moves to HTTPS by itself; on Kubernetes it is planned for v0.12. " +
+			"The real ProConnect provider is not connected while this is so."})
 }

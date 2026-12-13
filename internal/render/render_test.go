@@ -480,3 +480,43 @@ func TestTheDriveSDKDefaultsSurviveARestrictedRelease(t *testing.T) {
 		t.Errorf("NotAllowed = %v", res.NotAllowed)
 	}
 }
+
+// TestTheCAForKeycloakSurvivesARestrictedRelease checks that what the operator writes to make the pods trust Keycloak over HTTPS
+// (the two variables and the volume, ADR-0030) is in its own values, which the list of allowed values never touches (lsn-main): it
+// stays with a release that restricts the values, and a user who sets the same keys is refused.
+func TestTheCAForKeycloakSurvivesARestrictedRelease(t *testing.T) {
+	c := testChart(map[string]string{"cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: demo}\n"})
+	operator := map[string]any{"backend": map[string]any{
+		"envVars":           map[string]any{"SSL_CERT_FILE": "/etc/lsn/oidc-ca/ca.crt", "REQUESTS_CA_BUNDLE": "/etc/lsn/oidc-ca/ca.crt"},
+		"extraVolumes":      []any{map[string]any{"name": "oidc-ca"}},
+		"extraVolumeMounts": []any{map[string]any{"name": "oidc-ca", "mountPath": "/etc/lsn/oidc-ca"}},
+	}}
+	app := release.App{AllowedValues: []string{"backend.replicas"}}
+	res, err := Render(context.Background(), Input{Chart: c, App: app, Name: "demo", Namespace: "ns", OperatorValues: operator,
+		UserValues: map[string]any{"backend": map[string]any{"replicas": 2}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.NotAllowed) != 0 {
+		t.Errorf("NotAllowed = %v", res.NotAllowed)
+	}
+	if got, _ := valueAt(res.Values, keyPath{"backend", "envVars", "REQUESTS_CA_BUNDLE"}); got != "/etc/lsn/oidc-ca/ca.crt" {
+		t.Errorf("REQUESTS_CA_BUNDLE = %v: the restricted release dropped it", got)
+	}
+	if vols, _ := valueAt(res.Values, keyPath{"backend", "extraVolumes"}); vols == nil {
+		t.Error("the volume of the CA is gone")
+	}
+	// A user who sets the volumes or the variables is refused: the release does not allow them, and the operator's stay.
+	res, err = Render(context.Background(), Input{Chart: c, App: app, Name: "demo", Namespace: "ns", OperatorValues: operator,
+		UserValues: map[string]any{"backend": map[string]any{
+			"envVars": map[string]any{"REQUESTS_CA_BUNDLE": "/tmp/mine"}, "extraVolumes": []any{map[string]any{"name": "mine"}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.NotAllowed) == 0 {
+		t.Error("a user value for the CA bundle was accepted")
+	}
+	if got, _ := valueAt(res.Values, keyPath{"backend", "envVars", "REQUESTS_CA_BUNDLE"}); got != "/etc/lsn/oidc-ca/ca.crt" {
+		t.Errorf("REQUESTS_CA_BUNDLE = %v: a user value replaced the operator's", got)
+	}
+}

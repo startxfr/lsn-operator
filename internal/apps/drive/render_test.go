@@ -322,3 +322,51 @@ func TestFileScanner(t *testing.T) {
 	}
 	t.Error("no Service drive-backend: the webhook URL names it")
 }
+
+// TestKeycloakOverHTTPSIsTrusted checks the values of the backend image when the oidc Secret has a CA bundle for Keycloak
+// (ADR-0030): the two variables, the mount, and the CA of the database still mounted next to it.
+func TestKeycloakOverHTTPSIsTrusted(t *testing.T) {
+	p := testParams(false)
+	p.OIDC.CA = true
+	values, err := Values(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, _ := values["envVars"].(map[string]any)
+	backend, _ := values["backend"].(map[string]any)
+	if env == nil {
+		backend2, _ := backend["envVars"].(map[string]any)
+		env = backend2
+	}
+	for _, k := range []string{"SSL_CERT_FILE", "REQUESTS_CA_BUNDLE"} {
+		if env[k] != "/etc/lsn/oidc-ca/ca.crt" {
+			t.Errorf("%s = %v", k, env[k])
+		}
+	}
+	mounts, _ := backend["extraVolumeMounts"].([]any)
+	paths := map[string]bool{}
+	for _, m := range mounts {
+		paths[m.(map[string]any)["mountPath"].(string)] = true
+	}
+	if !paths["/etc/lsn/oidc-ca"] || !paths["/etc/lasuite/postgresql"] {
+		t.Errorf("mounts %v: the CA for Keycloak and the CA of the database must both be there", paths)
+	}
+	volumes, _ := backend["extraVolumes"].([]any)
+	found := false
+	for _, v := range volumes {
+		if s, ok := v.(map[string]any)["secret"].(map[string]any); ok && s["secretName"] == "drive-oidc" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("volumes %v: the oidc Secret is not mounted", volumes)
+	}
+	// Without it, nothing.
+	plain, err := Values(testParams(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(fmt.Sprint(plain), "REQUESTS_CA_BUNDLE") || strings.Contains(fmt.Sprint(plain), "oidc-ca") {
+		t.Error("the CA for Keycloak is in the values without being asked")
+	}
+}

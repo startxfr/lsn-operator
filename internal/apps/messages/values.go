@@ -74,6 +74,8 @@ type ObjectStorage struct {
 type OIDC struct {
 	Issuer         string
 	InternalIssuer string
+	// CA is true when the Secret has a CA bundle for Keycloak (the key ca.crt): the pods that call it trust it.
+	CA bool
 }
 
 // Params is what the Messages values depend on.
@@ -240,6 +242,12 @@ func Values(p Params) (map[string]any, error) {
 	if p.Database.CA {
 		env["PGSSLROOTCERT"] = databaseCADir + "/" + c.KeyCACert
 		c.SecretVolume(backend, "database-ca", db, c.KeyCACert, databaseCADir)
+	}
+
+	if p.OIDC.CA {
+		// Keycloak over HTTPS inside the cluster: every pod of the backend image calls it, and the variables are in the
+		// environment of all of them, as the volume is.
+		c.TrustOIDC(backend, env, conn.OIDC.Name)
 	}
 
 	search := map[string]any{valueEnabled: false}

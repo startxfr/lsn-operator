@@ -81,6 +81,11 @@ const (
 	// bucket. The database keeps running and its cluster is reconciled; the backups of the cluster need the object store. Giving
 	// credentialsSecretRef a key that opens the bucket makes it again. Absent otherwise.
 	ConditionBackupStoreLost = "BackupStoreLost"
+	// ConditionKeycloakOverHTTP: True (a warning) on a SuitePlatform whose managed Keycloak is reached over HTTP inside the
+	// cluster: tokens, client secrets and Admin API passwords cross the cluster network in clear text. Absent when it is
+	// reached over HTTPS, and for a Keycloak that the customer runs. The real ProConnect provider is not connected while it
+	// is True.
+	ConditionKeycloakOverHTTP = "KeycloakOverHTTP"
 )
 
 // Condition reasons. They are part of the API: users and tools match on them.
@@ -101,6 +106,8 @@ const (
 	ReasonBackupStoreNotRestored = "BackupStoreNotRestored"
 	// ReasonNoAllowedS3Endpoints: a SuitePlatform lists no S3 service while a Suite of it uses an external one.
 	ReasonNoAllowedS3Endpoints = "NoAllowedS3Endpoints"
+	// ReasonKeycloakPlainHTTP: the managed Keycloak is reached over HTTP.
+	ReasonKeycloakPlainHTTP = "KeycloakPlainHTTP"
 	// ReasonAdminEgressPolicy: an egress NetworkPolicy that the operator does not own is in the namespace.
 	ReasonAdminEgressPolicy = "AdminEgressPolicy"
 	// ReasonFieldEmpty: a setting that restricts a policy is not set, so the policy stays open.

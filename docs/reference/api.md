@@ -693,6 +693,7 @@ _Appears in:_
 | `instances` _integer_ |  | 1 | Minimum: 1 <br />Optional: \{\} <br /> |
 | `database` _[KeycloakDatabase](#keycloakdatabase)_ | Database of the managed Keycloak. Defaults to a CNPG cluster that the operator<br />creates in the platform namespace. |  | Optional: \{\} <br /> |
 | `external` _[ExternalKeycloak](#externalkeycloak)_ |  |  | Optional: \{\} <br /> |
+| `trustedProxies` _string array_ | Addresses that the managed Keycloak trusts to send the X-Forwarded-For header, as CIDRs: the routers of the<br />cluster. Without it, the operator reads the cluster network and the addresses of the nodes of an OpenShift cluster.<br />The public address of the Keycloak and its URLs do not depend on it: it only decides which client address is<br />recorded in the brute-force detection and the logs. Never 0.0.0.0/0. |  | MaxItems: 32 <br />items:Pattern: `^[0-9a-fA-F:.]+/[0-9]\{1,3\}$` <br />items:XValidation: \{self != '0.0.0.0/0' && self != '::/0' trusting every address is not allowed    \<nil>\} <br />Optional: \{\} <br /> |
 
 
 #### LoadBalancerSettings
@@ -1320,6 +1321,7 @@ _Appears in:_
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#condition-v1-meta) array_ |  |  | Optional: \{\} <br /> |
 | `detectedPlatform` _[PlatformType](#platformtype)_ | Detected platform, openshift or kubernetes. |  | Enum: [auto openshift kubernetes] <br />Optional: \{\} <br /> |
 | `keycloakBackup` _[BackupRecord](#backuprecord)_ | KeycloakBackup is where the operator made the object store of the backups of the Keycloak database write. It is the record<br />of the operator, which a team cannot write. |  | Optional: \{\} <br /> |
+| `identityTransport` _string_ | Transport that the operator and the apps use to reach a managed Keycloak inside the cluster: http, or https once the<br />Keycloak answers over HTTPS with the certificate of its Service. It moves from http to https only, and never goes back:<br />a failure of the certificate is reported, and the operator does not fall back to HTTP. |  | Enum: [http https] <br />Optional: \{\} <br /> |
 
 
 #### SuiteSpec

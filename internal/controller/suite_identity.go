@@ -182,7 +182,23 @@ func (r *SuiteReconciler) reconcileIdentity(ctx context.Context, s *lasuitev1alp
 		}
 		drift = why
 	}
-	reason, why, err := r.syncClients(ctx, admin, s, sp, name, deep)
+	return r.reconcileClients(ctx, admin, s, sp, name, deep, drift)
+}
+
+// reconcileClients reconciles the clients of the realm of a Suite and the oidc Secrets that they feed, then sets IdentityReady from
+// what it found: the drift of the content of the realm that was reported before, or a realm and clients that are reconciled.
+func (r *SuiteReconciler) reconcileClients(ctx context.Context, admin keycloak.Admin, s *lasuitev1alpha1.Suite,
+	sp *lasuitev1alpha1.SuitePlatform, name string, deep bool, drift string) (time.Duration, error) {
+	// Over HTTPS the apps need the CA that validates Keycloak: it goes in their oidc connection Secrets.
+	ca, wait, err := r.oidcTrust(ctx, s, sp)
+	if err != nil || wait != "" {
+		if wait != "" {
+			setSuiteIdentity(s, metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady, wait)
+			return identityRecheck, nil
+		}
+		return 0, err
+	}
+	reason, why, err := r.syncClients(ctx, admin, s, sp, name, deep, ca)
 	switch {
 	case err != nil:
 		return r.realmProblem(s, "cannot reconcile the clients of realm "+name, err)
@@ -284,7 +300,7 @@ func (r *SuiteReconciler) deleteUnwantedClients(ctx context.Context, admin keycl
 // client of the operator v0.5 in the Suite's realm is tagged with the Suite. It returns a
 // reason and a message when the clients cannot be reconciled.
 func (r *SuiteReconciler) syncClients(ctx context.Context, admin keycloak.Admin, s *lasuitev1alpha1.Suite,
-	sp *lasuitev1alpha1.SuitePlatform, realm string, deep bool) (string, string, error) {
+	sp *lasuitev1alpha1.SuitePlatform, realm string, deep bool, ca []byte) (string, string, error) {
 	list, err := admin.ListClients(ctx, realm)
 	if err != nil {
 		return "", "", err
@@ -352,7 +368,7 @@ func (r *SuiteReconciler) syncClients(ctx context.Context, admin keycloak.Admin,
 				return "", "", err
 			}
 		}
-		if err := r.writeClientSecret(ctx, admin, s, sp, realm, d, got.ID, created || deep); err != nil {
+		if err := r.writeClientSecret(ctx, admin, s, sp, realm, d, got.ID, created || deep, ca); err != nil {
 			return "", "", err
 		}
 	}
@@ -362,26 +378,29 @@ func (r *SuiteReconciler) syncClients(ctx context.Context, admin keycloak.Admin,
 // writeClientSecret writes the connection Secret of a client, with its secret read from
 // Keycloak, when refresh is set or the Secret is missing.
 func (r *SuiteReconciler) writeClientSecret(ctx context.Context, admin keycloak.Admin, s *lasuitev1alpha1.Suite,
-	sp *lasuitev1alpha1.SuitePlatform, realm string, d desiredClient, id string, refresh bool) error {
-	name := identity.OIDCSecret(s, sp, d.app, realm, "", "").Name
-	if d.serviceAccount {
-		name = identity.IdentitySyncSecret(s, sp, realm, "").Name
+	sp *lasuitev1alpha1.SuitePlatform, realm string, d desiredClient, id string, refresh bool, ca []byte) error {
+	desired := func(secret string) *corev1.Secret {
+		if d.serviceAccount {
+			return identity.IdentitySyncSecret(s, sp, realm, secret)
+		}
+		return identity.OIDCSecret(s, sp, d.app, realm, d.client.ClientID, secret, ca)
 	}
 	if !refresh {
-		err := r.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: name}, &corev1.Secret{})
+		// A Secret that exists is kept, unless what it says about where Keycloak is changed: the transport (the URL and the CA),
+		// which is when the apps must be given the new one.
+		have := &corev1.Secret{}
+		err := r.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: desired("").Name}, have)
 		if !apierrors.IsNotFound(err) {
-			return err
+			if err != nil || !identity.WhereChanged(have.Data, desired("").Data) {
+				return err
+			}
 		}
 	}
 	secret, err := admin.ClientSecret(ctx, realm, id)
 	if err != nil {
 		return err
 	}
-	obj := identity.OIDCSecret(s, sp, d.app, realm, d.client.ClientID, secret)
-	if d.serviceAccount {
-		obj = identity.IdentitySyncSecret(s, sp, realm, secret)
-	}
-	return r.applyOwned(ctx, s, obj)
+	return r.applyOwned(ctx, s, desired(secret))
 }
 
 // connectionOnly checks a Suite that gives its own clients, for a platform Keycloak in

@@ -42,7 +42,7 @@ func field(t *testing.T, u *unstructured.Unstructured, path ...string) any {
 }
 
 func TestKeycloakIngressTrust(t *testing.T) {
-	u := Keycloak(platform(), ManagedConnection(platform()), IngressTrust{Secret: "dev-keycloak-ingress-trust", Hash: "abc"})
+	u := Keycloak(platform(), ManagedConnection(platform()), IngressTrust{Secret: "dev-keycloak-ingress-trust", Hash: "abc"}, KeycloakTLS{})
 	if field(t, u, "spec", "truststores", "ingress", "secret", "name") != "dev-keycloak-ingress-trust" ||
 		field(t, u, "spec", "truststores", "database", "secret", "name") != "dev-keycloak-db-trust" {
 		t.Errorf("truststores %v", field(t, u, "spec", "truststores"))
@@ -57,7 +57,7 @@ func TestKeycloakIngressTrust(t *testing.T) {
 }
 
 func TestKeycloak(t *testing.T) {
-	u := Keycloak(platform(), ManagedConnection(platform()), IngressTrust{})
+	u := Keycloak(platform(), ManagedConnection(platform()), IngressTrust{}, KeycloakTLS{})
 	if u.GetName() != "dev-keycloak" || u.GetNamespace() != "lasuite-dev" || u.GetKind() != "Keycloak" ||
 		u.GetAPIVersion() != "k8s.keycloak.org/v2beta1" {
 		t.Fatalf("object %s %s/%s", u.GetAPIVersion(), u.GetNamespace(), u.GetName())
@@ -107,7 +107,7 @@ func TestScheduling(t *testing.T) {
 		}},
 		PriorityClassName: "lasuite",
 	}
-	u := Keycloak(sp, ManagedConnection(sp), IngressTrust{})
+	u := Keycloak(sp, ManagedConnection(sp), IngressTrust{}, KeycloakTLS{})
 	terms := field(t, u, "spec", "scheduling", "affinity", "nodeAffinity",
 		"requiredDuringSchedulingIgnoredDuringExecution", "nodeSelectorTerms").([]any)
 	if len(terms) != 2 {
@@ -138,7 +138,7 @@ func TestScheduling(t *testing.T) {
 
 	// A node selector alone makes one term.
 	sp.Spec.Placement = &lasuitev1alpha1.Placement{NodeSelector: map[string]string{"zone": "a"}}
-	terms = field(t, Keycloak(sp, ManagedConnection(sp), IngressTrust{}), "spec", "scheduling", "affinity", "nodeAffinity",
+	terms = field(t, Keycloak(sp, ManagedConnection(sp), IngressTrust{}, KeycloakTLS{}), "spec", "scheduling", "affinity", "nodeAffinity",
 		"requiredDuringSchedulingIgnoredDuringExecution", "nodeSelectorTerms").([]any)
 	if len(terms) != 1 {
 		t.Errorf("%d terms, want 1", len(terms))
@@ -146,7 +146,7 @@ func TestScheduling(t *testing.T) {
 }
 
 func TestExposure(t *testing.T) {
-	r := Route(platform())
+	r := Route(platform(), "")
 	if r.GetName() != "dev-keycloak" || field(t, r, "spec", "host") != "auth-dev.apps.example.com" ||
 		field(t, r, "spec", "to", "name") != "dev-keycloak-service" ||
 		field(t, r, "spec", "tls", "termination") != "edge" ||
@@ -179,7 +179,7 @@ func TestExposure(t *testing.T) {
 
 func TestKeycloakReady(t *testing.T) {
 	kc := func(conds ...map[string]any) *unstructured.Unstructured {
-		u := Keycloak(platform(), ManagedConnection(platform()), IngressTrust{})
+		u := Keycloak(platform(), ManagedConnection(platform()), IngressTrust{}, KeycloakTLS{})
 		list := make([]any, 0, len(conds))
 		for _, c := range conds {
 			list = append(list, c)
@@ -208,5 +208,139 @@ func TestKeycloakReady(t *testing.T) {
 		if ready != c.ready || msg != c.msg {
 			t.Errorf("case %d: %v %q, want %v %q", i, ready, msg, c.ready, c.msg)
 		}
+	}
+}
+
+// TestTheServiceOfTheCertificate checks the Service of our own: the annotation that has OpenShift make the certificate, a
+// selector of exactly the two labels of the pods of Keycloak, and the HTTPS port (ADR-0030).
+func TestTheServiceOfTheCertificate(t *testing.T) {
+	sp := platform()
+	svc := TLSService(sp)
+	if svc.GetName() != "dev-keycloak-serving" || svc.GetNamespace() != "lasuite-dev" ||
+		svc.GetAnnotations()["service.beta.openshift.io/serving-cert-secret-name"] != "dev-keycloak-serving" {
+		t.Errorf("service %v", svc.Object)
+	}
+	selector := field(t, svc, "spec", "selector").(map[string]any)
+	if len(selector) != 2 || selector["app"] != "keycloak" || selector["app.kubernetes.io/instance"] != "dev-keycloak" {
+		t.Errorf("the selector selects more than the pods of Keycloak: %v", selector)
+	}
+	ports := field(t, svc, "spec", "ports").([]any)
+	if len(ports) != 1 || ports[0].(map[string]any)["port"] != int64(8443) || ports[0].(map[string]any)["name"] != "https" {
+		t.Errorf("ports %v", ports)
+	}
+	if svc.GetName() == IngressTLSSecretName(sp.Name) {
+		t.Error("the Service has the name of the Secret of the Ingress certificate")
+	}
+}
+
+// TestTheTransport checks which URL the operator and the apps use: HTTP until HTTPS is recorded, then HTTPS, and the issuer of the
+// tokens is the public URL in both.
+func TestTheTransport(t *testing.T) {
+	sp := platform()
+	if got := AdminURL(sp); got != "http://dev-keycloak-service.lasuite-dev.svc:8080" {
+		t.Errorf("before HTTPS: %s", got)
+	}
+	issuer, internal := Issuer(sp, "docs"), InternalIssuer(sp, "docs")
+	if OverHTTPS(sp) {
+		t.Error("a managed Keycloak is over HTTPS before it is recorded")
+	}
+	sp.Status.IdentityTransport = TransportHTTPS
+	if got := AdminURL(sp); got != "https://dev-keycloak-serving.lasuite-dev.svc:8443" || got != TLSURL(sp) {
+		t.Errorf("after HTTPS: %s", got)
+	}
+	if Issuer(sp, "docs") != issuer || issuer != "https://auth-dev.apps.example.com/realms/docs" {
+		t.Errorf("the issuer of the tokens moved with the transport: %s", Issuer(sp, "docs"))
+	}
+	if got := InternalIssuer(sp, "docs"); got == internal || got != "https://dev-keycloak-serving.lasuite-dev.svc:8443/realms/docs" {
+		t.Errorf("the internal issuer after HTTPS: %s", got)
+	}
+	if !OverHTTPS(sp) {
+		t.Error("not over HTTPS once it is recorded")
+	}
+	// A Keycloak that the customer runs is not the operator's to say.
+	sp.Spec.Identity.Keycloak.Managed = false
+	sp.Status.IdentityTransport = ""
+	if !OverHTTPS(sp) {
+		t.Error("an external Keycloak is refused as plain HTTP")
+	}
+}
+
+// TestKeycloakWithTheCertificate checks the resource with TLS: the certificate Secret, HTTP open until HTTPS is recorded and
+// closed after, a fixed and strict hostname, the trusted addresses, the hash that restarts it, and the ports of the policy.
+func TestKeycloakWithTheCertificate(t *testing.T) {
+	sp := platform()
+	tls := KeycloakTLS{Secret: "dev-keycloak-serving", Hash: "h1", TrustedProxies: []string{"10.128.0.0/14", "192.168.0.5/32"}}
+	u := Keycloak(sp, ManagedConnection(sp), IngressTrust{}, tls)
+	if field(t, u, "spec", "http", "tlsSecret") != "dev-keycloak-serving" || field(t, u, "spec", "http", "httpEnabled") != true {
+		t.Errorf("http %v", field(t, u, "spec", "http"))
+	}
+	hostname := field(t, u, "spec", "hostname").(map[string]any)
+	if hostname["hostname"] != "https://auth-dev.apps.example.com" || hostname["strict"] != true || hostname["backchannelDynamic"] != true {
+		t.Errorf("the hostname is not fixed: %v", hostname)
+	}
+	opts := field(t, u, "spec", "additionalOptions").([]any)
+	if opt := opts[0].(map[string]any); opt["name"] != "proxy-trusted-addresses" || opt["value"] != "10.128.0.0/14,192.168.0.5/32" {
+		t.Errorf("trusted addresses %v", opts)
+	}
+	if field(t, u, "spec", "proxy", "headers") != "xforwarded" {
+		t.Error("the forwarded headers are not xforwarded only")
+	}
+	hasHash := func(u *unstructured.Unstructured, want string) bool {
+		env, _, _ := unstructured.NestedSlice(u.Object, "spec", "env")
+		for _, e := range env {
+			if m := e.(map[string]any); m["name"] == "LSN_TLS_HASH" && m["value"] == want {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasHash(u, "h1") {
+		t.Error("a new certificate does not restart Keycloak")
+	}
+	tls.HTTPOff, tls.Hash = true, "h2"
+	u = Keycloak(sp, ManagedConnection(sp), IngressTrust{}, tls)
+	if field(t, u, "spec", "http", "httpEnabled") != false || !hasHash(u, "h2") {
+		t.Errorf("HTTP is not closed once HTTPS is recorded: %v", field(t, u, "spec", "http"))
+	}
+	// Without TLS nothing of this is set: Keycloak behind a router that ends TLS, over HTTP, as before.
+	plain := Keycloak(sp, ManagedConnection(sp), IngressTrust{}, KeycloakTLS{})
+	if _, found, _ := unstructured.NestedString(plain.Object, "spec", "http", "tlsSecret"); found {
+		t.Error("tlsSecret without TLS")
+	}
+	if _, found, _ := unstructured.NestedFieldNoCopy(plain.Object, "spec", "additionalOptions"); found {
+		t.Error("trusted addresses without TLS")
+	}
+	if field(t, plain, "spec", "http", "httpEnabled") != true {
+		t.Error("HTTP is closed without TLS")
+	}
+	// The policy opens the HTTPS port as the HTTP one, and the management port to the monitoring only.
+	peers := []any{map[string]any{"podSelector": map[string]any{}}}
+	SetNetworkPolicy(u, peers, true)
+	policy := field(t, u, "spec", "networkPolicy").(map[string]any)
+	mgmt := policy["management"].([]any)[0].(map[string]any)["namespaceSelector"].(map[string]any)["matchLabels"].(map[string]any)
+	if len(policy["https"].([]any)) != 1 || mgmt["kubernetes.io/metadata.name"] != "openshift-monitoring" {
+		t.Errorf("policy %v", policy)
+	}
+	SetNetworkPolicy(plain, peers, false)
+	if _, found := field(t, plain, "spec", "networkPolicy").(map[string]any)["management"]; found {
+		t.Error("a management rule without TLS")
+	}
+}
+
+// TestTheRouteReencrypts checks the Route with the CA of the service certificates: reencrypt to the Service of the certificate,
+// the CA that the router verifies, and the replaced X-Forwarded-For.
+func TestTheRouteReencrypts(t *testing.T) {
+	r := Route(platform(), "-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----\n")
+	if field(t, r, "spec", "tls", "termination") != "reencrypt" || field(t, r, "spec", "to", "name") != "dev-keycloak-serving" ||
+		field(t, r, "spec", "port", "targetPort") != "https" ||
+		field(t, r, "spec", "tls", "destinationCACertificate") != "-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----\n" ||
+		field(t, r, "spec", "tls", "insecureEdgeTerminationPolicy") != "Redirect" {
+		t.Errorf("route %v", r.Object)
+	}
+	if r.GetAnnotations()["haproxy.router.openshift.io/set-forwarded-headers"] != "replace" {
+		t.Errorf("the router keeps the X-Forwarded-For of the client: %v", r.GetAnnotations())
+	}
+	if plain := Route(platform(), ""); len(plain.GetAnnotations()) != 0 || field(t, plain, "spec", "tls", "termination") != "edge" {
+		t.Errorf("without the CA the Route changed: %v", plain.Object)
 	}
 }

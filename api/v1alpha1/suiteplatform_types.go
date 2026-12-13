@@ -125,6 +125,15 @@ type KeycloakSpec struct {
 	Database *KeycloakDatabase `json:"database,omitempty"`
 	// +optional
 	External *ExternalKeycloak `json:"external,omitempty"`
+	// Addresses that the managed Keycloak trusts to send the X-Forwarded-For header, as CIDRs: the routers of the
+	// cluster. Without it, the operator reads the cluster network and the addresses of the nodes of an OpenShift cluster.
+	// The public address of the Keycloak and its URLs do not depend on it: it only decides which client address is
+	// recorded in the brute-force detection and the logs. Never 0.0.0.0/0.
+	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:items:Pattern=`^[0-9a-fA-F:.]+/[0-9]{1,3}$`
+	// +kubebuilder:validation:items:XValidation:rule="self != '0.0.0.0/0' && self != '::/0'",message="trusting every address is not allowed"
+	// +optional
+	TrustedProxies []string `json:"trustedProxies,omitempty"`
 }
 
 // KeycloakDatabase is the PostgreSQL database of the managed Keycloak, in one of three
@@ -412,6 +421,12 @@ type SuitePlatformStatus struct {
 	// of the operator, which a team cannot write.
 	// +optional
 	KeycloakBackup *BackupRecord `json:"keycloakBackup,omitempty"`
+	// Transport that the operator and the apps use to reach a managed Keycloak inside the cluster: http, or https once the
+	// Keycloak answers over HTTPS with the certificate of its Service. It moves from http to https only, and never goes back:
+	// a failure of the certificate is reported, and the operator does not fall back to HTTP.
+	// +kubebuilder:validation:Enum=http;https
+	// +optional
+	IdentityTransport string `json:"identityTransport,omitempty"`
 }
 
 // +kubebuilder:object:root=true

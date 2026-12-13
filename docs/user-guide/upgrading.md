@@ -417,6 +417,14 @@ backups.postgresql.cnpg.io`). The operator itself reads neither field of the `Cl
 upgrade is the `Backup` that it creates, judged by its `status.phase` and by its creation time (a completed one
 protects an upgrade that starts within 24 hours).
 
+## Upgrading the operator to v0.11: Keycloak over HTTPS on OpenShift
+
+On OpenShift the first pass of `v0.11` makes the certificate of the managed Keycloak and moves its URL for the operator and the apps to
+HTTPS (see [Keycloak over HTTPS inside the cluster](identity.md#keycloak-over-https-inside-the-cluster-openshift)). Expect two short
+restarts of Keycloak, then one restart of each app. The operator needs the cluster-wide reads that the manager role now has
+(`networks.config.openshift.io`, `nodes`); the tenant role gains nothing. The NetworkPolicy that the operator writes for Keycloak
+opens the HTTPS port to the same peers as the HTTP port, and its management port to the monitoring of the cluster only.
+
 ## Upgrading the operator to v0.11: NetworkPolicies
 
 Two changes of the NetworkPolicies of the operator, both on the `SuitePlatform` (`spec.network.policies`):

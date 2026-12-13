@@ -61,13 +61,34 @@ func OptionalSecretRef(name, key string) map[string]any {
 }
 
 // SecretVolume mounts one key of a Secret as a file named after the key, under the name
-// of the volume, as the extraVolumes and extraVolumeMounts of a chart component.
+// of the volume, as the extraVolumes and extraVolumeMounts of a chart component. It adds to the volumes that the component
+// has already, such as the CA of a database.
 func SecretVolume(component map[string]any, volume, secret, key, dir string) {
-	component["extraVolumes"] = []any{map[string]any{
+	AddVolume(component, map[string]any{
 		valueName: volume,
 		"secret":  map[string]any{"secretName": secret, "items": []any{map[string]any{valueKey: key, "path": key}}},
-	}}
-	component["extraVolumeMounts"] = []any{map[string]any{
-		valueName: volume, "mountPath": dir, "readOnly": true,
-	}}
+	}, map[string]any{valueName: volume, "mountPath": dir, "readOnly": true})
+}
+
+// AddVolume adds a volume and its mount to a chart component, after those that it has.
+func AddVolume(component map[string]any, volume, mount map[string]any) {
+	volumes, _ := component["extraVolumes"].([]any)
+	mounts, _ := component["extraVolumeMounts"].([]any)
+	component["extraVolumes"] = append(volumes, volume)
+	component["extraVolumeMounts"] = append(mounts, mount)
+}
+
+// OIDCCADir is where the CA bundle for Keycloak is mounted in the pods of an app. The files of the volume are under the name of
+// the key of the Secret.
+const OIDCCADir = "/etc/lsn/oidc-ca"
+
+// TrustOIDC makes the pods of a component trust the CA bundle of the oidc connection Secret: it mounts it and sets the two variables
+// that the TLS libraries of Python read, SSL_CERT_FILE and REQUESTS_CA_BUNDLE, in env, the environment of those pods (the pods that
+// carry the mount, and only they, so that no pod points at a file that is not there). The bundle has the system roots too, so that
+// S3 and every other HTTPS endpoint still verify. These entries are the operator's own: they are in the values of the operator,
+// never in the values that a user may set, so that the list of allowed values cannot drop them.
+func TrustOIDC(component, env map[string]any, secret string) {
+	SecretVolume(component, "oidc-ca", secret, KeyCACert, OIDCCADir)
+	env["SSL_CERT_FILE"] = OIDCCADir + "/" + KeyCACert
+	env["REQUESTS_CA_BUNDLE"] = OIDCCADir + "/" + KeyCACert
 }

@@ -41,17 +41,18 @@ For how the apps trust the CA, three sub-options:
 
 Chosen option 2, and sub-option a.
 
-1. **A Service of our own for the certificate.** The operator creates `<platform>-keycloak-tls`, selecting exactly the labels
-   of the pods of the Keycloak resource (its instance and app labels; a test shows that it selects nothing else), with the annotation `service.beta.openshift.io/serving-cert-secret-name: <platform>-keycloak-tls`
+1. **A Service of our own for the certificate.** The operator creates `<platform>-keycloak-serving`, selecting exactly the labels
+   of the pods of the Keycloak resource (its instance and app labels; a test shows that it selects nothing else), with the annotation `service.beta.openshift.io/serving-cert-secret-name: <platform>-keycloak-serving`
    and the port `https` 8443. The Service that the Keycloak operator writes (`<platform>-keycloak-service`) is left as it
    is: the annotation is on an object that we own, so that no behaviour of the Keycloak operator is relied on. The certificate
-   is valid for `<platform>-keycloak-tls.<ns>.svc` and `.svc.cluster.local`, which is what the clients use. The Secret of the
-   certificate stays in the platform namespace, which belongs to the cluster admin (ADR-0028).
+   is valid for `<platform>-keycloak-serving.<ns>.svc` and `.svc.cluster.local`, which is what the clients use. The Secret of the
+   certificate stays in the platform namespace, which belongs to the cluster admin (ADR-0028). The name is `-serving`, not `-tls`: `<platform>-keycloak-tls` is already the Secret of the Ingress certificate on
+   Kubernetes (D1-k8s uses the same Service there).
 2. **Keycloak.** `http.tlsSecret` is the Secret of the certificate and `httpEnabled` is off. The resource is applied only
    once the Secret exists (the operator reports `waiting for the certificate of the Service` until then). A hash of the
    certificate goes in the environment of the resource (`LSN_TLS_HASH`, the pattern of `LSN_DATABASE_HASH`), because Keycloak
    reads it at start and the service CA rotates its certificates.
-3. **The router.** The Route is `reencrypt` to the Service `<platform>-keycloak-tls`, port `https`, with
+3. **The router.** The Route is `reencrypt` to the Service `<platform>-keycloak-serving`, port `https`, with
    `destinationCACertificate` taken from the key `service-ca.crt` of the ConfigMap `openshift-service-ca.crt`, which
    OpenShift writes in every namespace. A change of that CA re-applies the Route. The Route carries the annotation
    `haproxy.router.openshift.io/set-forwarded-headers: replace`: the default of the router (append) keeps an
@@ -66,7 +67,7 @@ Chosen option 2, and sub-option a.
      `0.0.0.0/0`, with the field `identity.keycloak.trustedProxies` to override it.
 5. **The operator and the issuer.** The token issuer stays the public URL: the hostname is fixed (point 4), so a token issued
    before the switch and one issued after verify alike, and the apps keep the same `issuer`. Only the back-channel, the calls that
-   the operator and the apps make to Keycloak itself, uses the `.svc` URL. `AdminURL` is `https://<platform>-keycloak-tls.<ns>.svc:8443`, and `keycloak.Config.CA` is the service CA
+   the operator and the apps make to Keycloak itself, uses the `.svc` URL. `AdminURL` is `https://<platform>-keycloak-serving.<ns>.svc:8443`, and `keycloak.Config.CA` is the service CA
    (the field exists). The internal issuer of the apps is built on the same URL.
 6. **The apps.** The operator writes one CA bundle ConfigMap per `Suite` namespace (only public certificates: a ConfigMap is
    enough), reconciled so that an edit is overwritten: the trusted CA bundle that OpenShift injects in a ConfigMap labelled
@@ -124,7 +125,7 @@ Chosen option 2, and sub-option a.
   their sessions).
 - Bad: it cannot be tested on kind. The gate is a run on an OpenShift cluster, split in two (lsn-main, 2026-12-13):
   - **On the shared SNO of the lab:** the upgrade of an installation, a new installation, the rotation of the leaf certificate
-    (delete the Secret `<platform>-keycloak-tls`: Keycloak restarts through the hash, the Route and the apps follow), the router
+    (delete the Secret `<platform>-keycloak-serving`: Keycloak restarts through the hash, the Route and the apps follow), the router
     in the mode that the SNO has (host network, it is believed) and in the other if the cluster offers it, and the probes of plain
     HTTP on 8080 and on the management port.
   - **Not on the SNO:** the rotation of the service CA itself. On OpenShift it rotates the signing key of **every**

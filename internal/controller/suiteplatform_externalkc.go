@@ -69,6 +69,21 @@ func (r *SuitePlatformReconciler) reconcileExternalKeycloak(ctx context.Context,
 func externalAdminConfig(ctx context.Context, c client.Reader, sp *lasuitev1alpha1.SuitePlatform) (keycloak.Config, string, error) {
 	cfg := keycloak.Config{URL: identity.AdminEndpoint(sp)}
 	kc := sp.Spec.Identity.Keycloak
+	if kc.Managed && sp.Status.IdentityTransport == identity.TransportHTTPS {
+		// A managed Keycloak over HTTPS: the operator trusts only the CA of the service certificates, never the system roots, and
+		// there is no way back to HTTP when it is not there: it waits.
+		ca := &corev1.ConfigMap{}
+		err := c.Get(ctx, client.ObjectKey{Namespace: sp.Spec.Namespace, Name: identity.ServiceCAConfigMap}, ca)
+		switch {
+		case apierrors.IsNotFound(err) || err == nil && ca.Data[identity.ServiceCAKey] == "":
+			return cfg, fmt.Sprintf("waiting for the CA of the service certificates (ConfigMap %s/%s, key %s) to reach Keycloak over HTTPS",
+				sp.Spec.Namespace, identity.ServiceCAConfigMap, identity.ServiceCAKey), nil
+		case err != nil:
+			return cfg, "", err
+		}
+		cfg.CA = []byte(ca.Data[identity.ServiceCAKey])
+		return cfg, "", nil
+	}
 	if kc.Managed || kc.External == nil || kc.External.CASecretRef == nil {
 		return cfg, "", nil
 	}
