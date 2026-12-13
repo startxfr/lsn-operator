@@ -255,7 +255,7 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 
 	appLabel := apply.AppLabelValue(r.app.kind(), a.GetNamespace(), a.GetName())
 	res, err := render.Render(ctx, render.Input{
-		Chart: ch, App: app, Name: a.GetName(), Namespace: a.GetNamespace(), AppLabel: appLabel,
+		Chart: ch, App: app, Name: a.GetName(), Namespace: a.GetNamespace(), AppLabel: appLabel, AppKind: r.app.kind(),
 		SuiteValues: suite, UserValues: user, OperatorValues: vals.operator, OperatorDefaults: vals.defaults,
 		Placements:   placements(app, spec.AppSettings),
 		Capabilities: caps,
@@ -519,7 +519,7 @@ func (r *appReconciler) guardApp(ctx context.Context, a appObject, owner *lasuit
 		if apierrors.IsNotFound(err) {
 			// A label that names a platform that does not exist guards nothing.
 			setCond(lasuitev1alpha1.ConditionDomainGuarded, false, lasuitev1alpha1.ReasonDomainNotGuarded,
-				"the SuitePlatform "+owning+" that the namespace is enrolled for does not exist, so the hostname is not checked")
+				"the SuitePlatform "+owning+" that "+whose(owner)+" does not exist, so the hostname is not checked")
 			return nil, nil
 		}
 		return nil, err
@@ -1047,4 +1047,12 @@ func (e *repositoryRefusedError) Error() string {
 	return fmt.Sprintf("the release repository %s is not allowed for an app without a Suite: the cluster admin lists it in the "+
 		"operator argument --allowed-release-repositories (or the variable LSN_ALLOWED_RELEASE_REPOSITORIES); the default "+
 		"repository %s is always allowed", e.repository, lasuitev1alpha1.DefaultReleaseRepository)
+}
+
+// whose says where the platform of an app comes from, for a message: the Suite that owns it, or the label of the namespace.
+func whose(owner *lasuitev1alpha1.Suite) string {
+	if owner != nil {
+		return "the Suite " + owner.Name + " names"
+	}
+	return "the namespace is enrolled for"
 }

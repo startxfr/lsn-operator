@@ -286,14 +286,28 @@ func (r *SuiteReconciler) reconcileDelete(ctx context.Context, s *lasuitev1alpha
 	if !controllerutil.ContainsFinalizer(s, lasuitev1alpha1.Finalizer) {
 		return ctrl.Result{}, nil
 	}
+	going, err := r.namespaceIsGoing(ctx, s.Namespace)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 	enrolled := true
 	if r.Access != nil {
 		refusal, err := r.Access.Tenant(ctx, s.Namespace, s.Spec.PlatformRef.Name)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		if refusal != nil {
+		if refusal != nil && going {
+			// The RoleBinding goes with the namespace, and the answer of the access review is kept for minutes: a namespace
+			// that is going away and that still says it belongs to the platform of the Suite is enrolled for the cleanup of
+			// the platform side, which needs no right in that namespace (lsn-main review of access-model, 1).
+			enrolled, err = r.stillLabelled(ctx, s)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+		} else if refusal != nil {
 			enrolled = false
+		}
+		if !enrolled {
 			r.warn(s, "PlatformCleanupSkipped", "the namespace is not enrolled for the SuitePlatform %s any more (%s): the "+
 				"operator leaves what this Suite made on the platform side (its realm, its OpenSearch user and Secret) for "+
 				"the cluster admin to remove", s.Spec.PlatformRef.Name, refusal.Reason)
@@ -311,11 +325,10 @@ func (r *SuiteReconciler) reconcileDelete(ctx context.Context, s *lasuitev1alpha
 	}
 	// A namespace that is going away keeps nothing, and its RoleBinding goes with it: the infrastructure of a Retain Suite
 	// cannot be kept there, and waiting for a right that nobody can give back would hold the Suite for ever (lsn-main R1).
-	going, err := r.namespaceIsGoing(ctx, s.Namespace)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
 	if going && s.Spec.DeletionPolicy != lasuitev1alpha1.DeletionPolicyDelete {
+		// The API server drops an event that is created in a namespace that is being deleted: the log says it too.
+		logf.FromContext(ctx).Info("the namespace is being deleted: the infrastructure of the Suite is not kept in it",
+			"namespace", s.Namespace, "deletionPolicy", s.Spec.DeletionPolicy)
 		r.warn(s, "NamespaceGoing", "the namespace %s is being deleted: nothing of the infrastructure of this Suite (deletionPolicy %s) "+
 			"can be kept in it, and the Suite is released", s.Namespace, s.Spec.DeletionPolicy)
 	}
@@ -337,6 +350,15 @@ func (r *SuiteReconciler) reconcileDelete(ctx context.Context, s *lasuitev1alpha
 		logf.FromContext(ctx).Info("kept the infrastructure of the Suite", "deletionPolicy", s.Spec.DeletionPolicy)
 	}
 	return ctrl.Result{}, patchFinalizer(ctx, r.Client, s, false)
+}
+
+// stillLabelled tells whether the namespace of a Suite still carries the label of the platform that the Suite names.
+func (r *SuiteReconciler) stillLabelled(ctx context.Context, s *lasuitev1alpha1.Suite) (bool, error) {
+	ns := &corev1.Namespace{}
+	if err := r.Get(ctx, client.ObjectKey{Name: s.Namespace}, ns); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	return ns.Labels[access.LabelTenantOf] == s.Spec.PlatformRef.Name, nil
 }
 
 // namespaceIsGoing tells whether a namespace is being deleted.

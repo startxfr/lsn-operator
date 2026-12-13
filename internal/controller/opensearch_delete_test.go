@@ -246,5 +246,64 @@ func TestDeletingATeamNamespaceDoesNotHoldTheSuite(t *testing.T) {
 		if tc.goingAway && (err != nil || strings.Contains(joined, "ReleaseInfraForbidden")) {
 			t.Errorf("%s: error %v, events %q: the Suite was held", tc.name, err, joined)
 		}
+		if tc.goingAway && !apierrors.IsNotFound(c.Get(context.Background(), client.ObjectKeyFromObject(suite), &lasuitev1alpha1.Suite{})) {
+			t.Errorf("%s: the Suite was not released", tc.name)
+		}
+	}
+}
+
+// TestAGoingNamespaceStillCleansThePlatformSide checks that the platform side of a deleted Suite is cleaned when the namespace
+// is going away, still carries the label of the platform of the Suite, and the access review says no (the RoleBinding went with
+// the namespace, or the positive answer expired): the label is the proof, and the objects keep their own proof (lsn-main).
+func TestAGoingNamespaceStillCleansThePlatformSide(t *testing.T) {
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{lasuitev1alpha1.AddToScheme, corev1.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	name := infra.OpenSearchUserSecretName("acme", "s")
+	now := metav1.Now()
+	for _, tc := range []struct {
+		name     string
+		going    bool
+		label    string
+		wantGone bool
+	}{
+		{"going, labelled for the platform of the Suite", true, "p", true},
+		{"going, labelled for another platform", true, "other", false},
+		{"going, no label", true, "", false},
+		{"not going, the right is gone", false, "p", false},
+	} {
+		sp := &lasuitev1alpha1.SuitePlatform{ObjectMeta: metav1.ObjectMeta{Name: "p"},
+			Spec: lasuitev1alpha1.SuitePlatformSpec{Namespace: "platform-ns"}}
+		suite := &lasuitev1alpha1.Suite{ObjectMeta: metav1.ObjectMeta{Name: "s", Namespace: "acme", DeletionTimestamp: &now,
+			Finalizers: []string{lasuitev1alpha1.Finalizer}},
+			Spec: lasuitev1alpha1.SuiteSpec{PlatformRef: lasuitev1alpha1.PlatformReference{Name: "p"},
+				DeletionPolicy: lasuitev1alpha1.DeletionPolicyDelete}}
+		labels := map[string]string{}
+		if tc.label != "" {
+			labels[access.LabelTenantOf] = tc.label
+		}
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "acme", Labels: labels}}
+		if tc.going {
+			ns.DeletionTimestamp, ns.Finalizers = &now, []string{"kubernetes"}
+		}
+		secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "platform-ns", Name: name, Labels: infra.Labels("s")}}
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sp, suite, ns, secret).Build()
+		r := &SuiteReconciler{Client: c, Recorder: events.NewFakeRecorder(10), Access: &access.Checker{Reader: c,
+			OperatorNamespace: "ops", ServiceAccount: "sa", TTL: time.Minute,
+			Review: func(context.Context, string) (bool, error) { return false, nil }}}
+		current := &lasuitev1alpha1.Suite{}
+		if err := c.Get(context.Background(), client.ObjectKeyFromObject(suite), current); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.reconcileDelete(context.Background(), current); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		err := c.Get(context.Background(), client.ObjectKey{Namespace: "platform-ns", Name: name}, &corev1.Secret{})
+		if gone := apierrors.IsNotFound(err); gone != tc.wantGone {
+			t.Errorf("%s: the Secret of the platform side is gone = %v, want %v", tc.name, gone, tc.wantGone)
+		}
 	}
 }

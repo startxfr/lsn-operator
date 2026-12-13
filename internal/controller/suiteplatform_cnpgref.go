@@ -57,6 +57,7 @@ func (r *SuitePlatformReconciler) reconcileRefDatabase(ctx context.Context, sp *
 		if refusal != nil {
 			setIdentity(sp, metav1.ConditionFalse, refusal.Reason, fmt.Sprintf(
 				"the CloudNativePG cluster %s/%s is in a namespace where the operator may not write: %s", ns, name, refusal.Message))
+			r.removeRolePassword(ctx, sp, ns, false)
 			return "", keycloakPoll, nil
 		}
 		// The role password Secret of Keycloak must not land where the admins of a team read Secrets: not in a namespace of
@@ -67,6 +68,7 @@ func (r *SuitePlatformReconciler) reconcileRefDatabase(ctx context.Context, sp *
 			setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonNamespaceRefused, fmt.Sprintf(
 				"the CloudNativePG cluster %s/%s is in %s: the database Secret of Keycloak would be read by the team there, "+
 					"and exposes every realm of the platform", ns, name, why))
+			r.removeRolePassword(ctx, sp, ns, true)
 			return "", keycloakPoll, nil
 		}
 	}
@@ -218,6 +220,33 @@ func toUnstructured(obj client.Object) *unstructured.Unstructured {
 	return u
 }
 
+// removeRolePassword deletes the role password Secret of the Keycloak of a platform in the namespace of the CloudNativePG
+// cluster when that namespace turns out to be one that teams read: the Secret is the one this platform made (its labels), and
+// the delete is tried only when the operator may write there. Otherwise, or when the delete is refused, an event names the
+// Secret for the cluster admin to remove.
+func (r *SuitePlatformReconciler) removeRolePassword(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform, namespace string,
+	mayWrite bool) {
+	name := identity.RefPasswordSecretName(sp)
+	secret := &corev1.Secret{}
+	if err := r.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, secret); err != nil ||
+		secret.Labels[lasuitev1alpha1.LabelPlatform] != sp.Name {
+		return
+	}
+	if mayWrite {
+		err := r.Delete(ctx, secret)
+		if err == nil || apierrors.IsNotFound(err) {
+			logf.FromContext(ctx).Info("deleted the role password Secret of Keycloak from a namespace of teams",
+				"namespace", namespace, "name", name)
+			return
+		}
+	}
+	if r.Recorder != nil {
+		r.Recorder.Eventf(sp, nil, corev1.EventTypeWarning, "RolePasswordSecretExposed", "Reconcile",
+			"the Secret %s/%s holds the password of the Keycloak role of this platform and the operator cannot delete it: "+
+				"the cluster admin removes it", namespace, name)
+	}
+}
+
 // holdsSuites says why a namespace is a namespace of teams: it is enrolled for a platform, or a Suite lives there. "" when it
 // is neither.
 func (r *SuitePlatformReconciler) holdsSuites(ctx context.Context, namespace string) (string, error) {
@@ -234,6 +263,19 @@ func (r *SuitePlatformReconciler) holdsSuites(ctx context.Context, namespace str
 	}
 	if len(suites.Items) > 0 {
 		return "a namespace with the Suite " + suites.Items[0].Name, nil
+	}
+	// An app without a Suite is a team's too.
+	for _, kind := range []struct {
+		name string
+		list client.ObjectList
+	}{{"Docs", &lasuitev1alpha1.DocsList{}}, {"Drive", &lasuitev1alpha1.DriveList{}},
+		{"Messages", &lasuitev1alpha1.MessagesList{}}, {"FileScanner", &lasuitev1alpha1.FileScannerList{}}} {
+		if err := r.List(ctx, kind.list, client.InNamespace(namespace)); err != nil {
+			return "", err
+		}
+		if meta.LenList(kind.list) > 0 {
+			return "a namespace with a " + kind.name + " that a team made", nil
+		}
 	}
 	return "", nil
 }

@@ -75,7 +75,7 @@ A `SuitePlatform` can restrict who may use it (in addition to the enrolment):
 |---|---|
 | `spec.allowedNamespaces` | exact names of the namespaces a `Suite` may use |
 | `spec.namespaceSelector` | labels that the namespace of a `Suite` must carry |
-| `spec.allowedDomains` | every host that a `Suite` names: its `domain` and the `hostname` of each of its apps, and the `hostname` of an app without a `Suite` in a namespace enrolled for the platform. `example.com` (that name only) or `*.example.com` (its subdomains) |
+| `spec.allowedDomains` | every host that a `Suite` names: its `domain`, the `hostname` of each enabled app (`<app>.<domain>` when it sets none), and the mail domains of Messages; and the `hostname` (and mail domains) of an app without a `Suite` in a namespace enrolled for the platform. `example.com` (that name only) or `*.example.com` (its subdomains, not `example.com` itself: a mail domain `acme.fr` needs its own entry next to `*.acme.fr`) |
 
 The hosts of the platform itself (the Keycloak) are not checked; B2 of `v0.12` extends the check to every host the operator
 creates. An app without a `Suite` in a namespace that has the RoleBinding but no label has no platform to ask: its hostname is

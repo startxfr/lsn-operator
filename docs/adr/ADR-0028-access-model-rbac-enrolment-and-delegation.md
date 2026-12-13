@@ -177,26 +177,38 @@ namespace cannot be deleted. The `Suite` does not stay in deletion for them: the
 
 ### 7. Points of the reviews of 2026-12-13 that change the model
 
-- **A Suite cannot always be released.** The finalizer of a `Suite` is removed by a `patch`, which the tenant role holds
-  only in an enrolled namespace. A `Suite` deleted while the RoleBinding is gone stays in deletion until the cluster admin
-  binds the role again. On deletion the operator deletes outside the namespace (the realm, the OpenSearch user and Secret)
+- **A Suite is released, unless it must keep its infrastructure.** The manager role holds `patch` on `suites` (R1 below), so
+  the finalizer is removed even when the RoleBinding is gone. Only a Retain `Suite` in a namespace that is **not** going away
+  stays in deletion while the operator cannot release its infrastructure (fail-safe: the garbage collector would delete what
+  the user asked to keep), until the cluster admin binds the role again. On deletion the operator deletes outside the namespace (the realm, the OpenSearch user and Secret)
   only while the namespace is enrolled for the platform that the `Suite` names, and only objects that carry the labels of
   this `Suite`, so a `Suite` that names another platform, with a realm of the same name, leaves it alone (S1). The
   finalizer is added only after the enrolment and the guardrails pass.
-- **Hosts.** `allowedDomains` applies to every host that a `Suite` names (its domain and the hostname of each app) and to the
-  hostname of an app without a `Suite` in a namespace enrolled for the platform, by the label. The hosts of the platform
+- **Hosts.** `allowedDomains` applies to every host that a `Suite` names: its domain, the hostname of each enabled app (the
+  default `<app>.<domain>` when it sets none; the file scanner has none) and the mail domains of Messages. It applies to the
+  hostname, and the mail domains of a Messages, of an app without a `Suite` in a namespace enrolled for the platform, by the
+  label. A mail domain is a host like any other: `*.acme.fr` does not match `acme.fr`, which needs its own entry. The hosts of the platform
   (Keycloak) and the ones that the operator derives (B2, `v0.12`) are not checked yet. An app without a `Suite` in a
   namespace that has the RoleBinding and no label has no platform: it is accepted and the condition `DomainGuarded=False`
   (`DomainNotGuarded`) says so.
 - **The namespace of a referenced CloudNativePG cluster** is a namespace where the operator writes: it needs the RoleBinding,
-  and the platform reports `IdentityReady=False` without it; a namespace of the cluster is refused (M1).
+  and the platform reports `IdentityReady=False` without it; a namespace of the cluster is refused (M1). It is refused too
+  when it is enrolled for a platform or holds a `Suite` or an app of any kind, because the Keycloak role password Secret
+  there would be read by a team. If that Secret was written before the namespace became one of teams, the operator deletes
+  it when it may write there, and otherwise emits an event `RolePasswordSecretExposed` that names it.
+- **Platform cleanup in a namespace that goes away.** When the Suite is deleted and its namespace is going away, the label
+  `tenant-of` equal to the platform of the Suite counts as the proof of enrolment for the platform-side cleanup only (the
+  RoleBinding has gone with the namespace, or the positive answer of the access review has expired); the objects keep their
+  own proof (the labels of the Suite, the owner of the realm).
 - **A platform namespace never holds Suites, and a Suite namespace is never a platform namespace.** A namespace with the label
   of a platform is refused for a `Suite`, one with `tenant-of` is refused for a platform, and a `Suite` in the `spec.namespace`
   of any platform is refused (S8).
 - **Rendered RBAC.** A rendered RoleBinding to a ClusterRole is refused unless the operator was told to accept that role
   (none; under OLM the manager role is named `lsn-operator.v0.11.0-<hash>`, so no name test could do), and a rendered Role may
-  grant only reads of configmaps, secrets, pods, services and endpoints, leader election leases, and events, never namespaces,
-  `rbac.authorization.k8s.io`, a wildcard, or `escalate`, `bind` and `impersonate` (S5, S6).
+  grant only what the operator holds itself: reads of configmaps, secrets and services, and the events of `events.k8s.io`,
+  never namespaces, `rbac.authorization.k8s.io`, a wildcard, or `escalate`, `bind` and `impersonate` (S5, S6, N-b). The
+  subjects of a rendered RoleBinding are ServiceAccounts that the same render makes, and its Role is one of the same render:
+  no binding to the `default` ServiceAccount, which every pod without one runs as.
 - **The model assumes that the owners of a namespace cannot patch the Namespace object.** It holds on Kubernetes and OpenShift
   with their default roles (the `admin` role does not hold `patch namespaces`). It does not hold where a layer such as
   Rancher projects or Capsule lets tenant owners change namespace labels: there, `tenant-of` could be set by the team, and

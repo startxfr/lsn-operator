@@ -225,7 +225,7 @@ func renderDrive(t *testing.T, params Params) *render.Result {
 		versions = append(append(common.VersionSet{}, versions...), "route.openshift.io/v1", "route.openshift.io/v1/Route")
 	}
 	res, err := render.Render(context.Background(), render.Input{
-		Chart: ch, App: app, Name: params.Name, Namespace: "acme", AppLabel: "Drive.acme.drive",
+		Chart: ch, App: app, Name: params.Name, Namespace: "acme", AppLabel: "Drive.acme.drive", AppKind: "Drive",
 		UserValues: user, OperatorValues: operator, OperatorDefaults: Defaults(),
 		Capabilities: &common.Capabilities{
 			KubeVersion: *kv, APIVersions: versions, HelmVersion: common.DefaultCapabilities.HelmVersion,

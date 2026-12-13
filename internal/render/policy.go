@@ -146,8 +146,8 @@ func roleBindingRefusal(u *unstructured.Unstructured, namespace string) string {
 // jwtKeysRole is the name of the one Role that may create Secrets: the Docs chart makes its JWT keys with a Job that creates
 // one Secret and reads it back by name (docs-jwt-keys, ADR-0022). It is the Role of the Docs app of this render, named
 // after the app, and nothing else; "" for any other app.
-func jwtKeysRole(appLabel, name string) string {
-	if strings.HasPrefix(appLabel, "Docs.") {
+func jwtKeysRole(appKind, name string) string {
+	if appKind == "Docs" {
 		return name + "-jwt-keys"
 	}
 	return ""

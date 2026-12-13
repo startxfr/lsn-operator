@@ -29,7 +29,7 @@ fi
 case "$1 $2" in
   "get namespace")
     line="$(grep -m1 "^$3 " "$d/namespaces" || true)"
-    [[ -n "$line" ]] || exit 1
+    if [[ -z "$line" ]]; then echo "Error from server (NotFound): namespaces \"$3\" not found" >&2; exit 1; fi
     read -r _ tenant platform <<<"$line"
     case "$*" in
       *tenant-of*) [[ "${tenant:--}" == "-" ]] || printf '%s' "$tenant" ;;
@@ -254,5 +254,21 @@ func TestAFailingQueryStopsTheScript(t *testing.T) {
 			strings.Contains(r.calls, "create namespace") {
 			t.Errorf("%s: exit %d, calls %s, output %s", query, r.code, r.calls, r.out)
 		}
+	}
+}
+
+// TestAnErrorOtherThanNotFoundStopsTheScript checks that reading the label of a namespace does not take any error
+// for an empty answer (lsn-main): a missing namespace is "not enrolled", an API server that does not answer is not.
+func TestAnErrorOtherThanNotFoundStopsTheScript(t *testing.T) {
+	files := map[string]string{"namespaces": "team-a main -\n", "fail": "namespace"}
+	r := run(t, files, "--apply", "--operator-namespace", "ops", "--platform", "main", "team-a")
+	if r.code == 0 || !strings.Contains(r.out, "cannot read the namespace team-a") ||
+		strings.Contains(r.calls, "label namespace") {
+		t.Errorf("exit %d, output %q, calls %s", r.code, r.out, r.calls)
+	}
+	// A missing namespace is the normal case of a new one: it is created.
+	r = run(t, map[string]string{"namespaces": ""}, "--apply", "--operator-namespace", "ops", "--platform", "main", "new")
+	if r.code != 0 || !strings.Contains(r.calls, "create namespace new") {
+		t.Errorf("a missing namespace: exit %d, output %q, calls %s", r.code, r.out, r.calls)
 	}
 }

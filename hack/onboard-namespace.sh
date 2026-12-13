@@ -63,10 +63,22 @@ done
 
 system() { [[ "$1" == default || "$1" == openshift || "$1" == kube-* || "$1" == openshift-* || "$1" == "$operator_ns" ]]; }
 
+# nslabel <namespace> <escaped label>: the value of a label of a namespace. Empty when the namespace does not exist; any other
+# error of kubectl stops the script, since an empty answer would pass for "not enrolled".
+nslabel() {
+  local out
+  if out="$(kubectl get namespace "$1" -o "jsonpath={.metadata.labels.$2}" 2>&1)"; then
+    printf '%s' "$out"
+  elif [[ "$out" == *NotFound* ]]; then
+    :
+  else
+    die "cannot read the namespace $1: $out"
+  fi
+}
 # enrolled <namespace>: the platform a namespace is enrolled for, empty when it is not.
-enrolled() { kubectl get namespace "$1" -o "jsonpath={.metadata.labels.lasuite\\.startx\\.fr/tenant-of}" 2>/dev/null || true; }
+enrolled() { nslabel "$1" 'lasuite\.startx\.fr/tenant-of'; }
 # platformof <namespace>: the SuitePlatform whose namespace it is, empty when it is not one.
-platformof() { kubectl get namespace "$1" -o "jsonpath={.metadata.labels.lasuite\\.startx\\.fr/platform}" 2>/dev/null || true; }
+platformof() { nslabel "$1" 'lasuite\.startx\.fr/platform'; }
 
 # plan: lines "<namespace> <platform> <kind>": kind tenant (a namespace of Suites, the platform it is enrolled for),
 # platform (the namespace of a SuitePlatform) or bind (a namespace where the operator writes, with no platform: the apps

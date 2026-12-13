@@ -210,6 +210,7 @@ func renderDocsWith(t *testing.T, params Params) *render.Result {
 		Name:           "docs",
 		Namespace:      "acme",
 		AppLabel:       "Docs.acme.docs",
+		AppKind:        "Docs",
 		UserValues:     user,
 		OperatorValues: operator,
 		Placements: map[string]lasuitev1alpha1.Placement{

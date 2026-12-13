@@ -108,6 +108,8 @@ type Input struct {
 	Namespace string
 	// AppLabel is the value of the lasuite.startx.fr/app label: <kind>.<namespace>.<name>.
 	AppLabel string
+	// AppKind is the kind of the app resource, such as Docs.
+	AppKind string
 	// SuiteValues are spec.suiteValues of the app: the values of its Suite (ADR-0017).
 	SuiteValues map[string]any
 	// UserValues are spec.values of the app. They override SuiteValues.
@@ -219,7 +221,7 @@ func Render(ctx context.Context, in Input) (*Result, error) {
 			res.add(in, template, u)
 		}
 	}
-	res.dropBindingsToMissingRoles()
+	res.dropUnsoundBindings()
 	slices.SortStableFunc(res.Objects, compareObjects)
 	return res, nil
 }
@@ -252,7 +254,7 @@ func (res *Result) add(in Input, template string, u *unstructured.Unstructured) 
 		}
 	}
 	if gvk.Group == rbacGroup && gvk.Kind == kindRole {
-		if reason := roleRefusal(u, jwtKeysRole(in.AppLabel, in.Name)); reason != "" {
+		if reason := roleRefusal(u, jwtKeysRole(in.AppKind, in.Name)); reason != "" {
 			refuse(reason)
 			return
 		}
@@ -424,27 +426,45 @@ func slicesSortedKeys(m map[string]string) []string {
 	return keys
 }
 
-// dropBindingsToMissingRoles refuses a RoleBinding whose Role is not one that the same render made: it would bind a Role of
-// the namespace that the user or the cluster admin made, which the chart does not own.
-func (res *Result) dropBindingsToMissingRoles() {
-	roles := map[string]bool{}
+// dropUnsoundBindings refuses a RoleBinding that binds more than the chart owns: a Role that the same render did not make (a
+// Role of the namespace that a user or the cluster admin made), or a ServiceAccount that it did not render either (the
+// default ServiceAccount of the namespace, which every pod without one runs as).
+func (res *Result) dropUnsoundBindings() {
+	roles, accounts := map[string]bool{}, map[string]bool{}
 	for _, o := range res.Objects {
-		if o.GetKind() == kindRole && o.GroupVersionKind().Group == rbacGroup {
+		switch {
+		case o.GetKind() == kindRole && o.GroupVersionKind().Group == rbacGroup:
 			roles[o.GetName()] = true
+		case o.GetKind() == kindServiceAccount && o.GroupVersionKind().Group == "":
+			accounts[o.GetName()] = true
 		}
 	}
 	kept := res.Objects[:0]
 	for _, o := range res.Objects {
 		if o.GetKind() == kindRoleBinding && o.GroupVersionKind().Group == rbacGroup {
-			kind, _, _ := unstructured.NestedString(o.Object, "roleRef", "kind")
-			name, _, _ := unstructured.NestedString(o.Object, "roleRef", "name")
-			if kind == kindRole && !roles[name] {
+			if reason := unsoundBinding(o.Unstructured, roles, accounts); reason != "" {
 				res.Refused = append(res.Refused, Refusal{Template: o.Template, Kind: o.GroupVersionKind(), Name: o.GetName(),
-					Reason: "a RoleBinding to the Role " + name + ", which this chart does not render, is not allowed"})
+					Reason: reason})
 				continue
 			}
 		}
 		kept = append(kept, o)
 	}
 	res.Objects = kept
+}
+
+func unsoundBinding(o *unstructured.Unstructured, roles, accounts map[string]bool) string {
+	kind, _, _ := unstructured.NestedString(o.Object, "roleRef", "kind")
+	name, _, _ := unstructured.NestedString(o.Object, "roleRef", "name")
+	if kind == kindRole && !roles[name] {
+		return "a RoleBinding to the Role " + name + ", which this chart does not render, is not allowed"
+	}
+	subjects, _, _ := unstructured.NestedSlice(o.Object, "subjects")
+	for _, sub := range subjects {
+		subject, _ := sub.(map[string]any)
+		if subjectName, _ := subject["name"].(string); !accounts[subjectName] {
+			return "a RoleBinding to the ServiceAccount " + subjectName + ", which this chart does not render, is not allowed"
+		}
+	}
+	return ""
 }
