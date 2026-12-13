@@ -49,6 +49,10 @@ const (
 	// is not in force for CloudNativePG, the PostgreSQL pods let in a pod labelled as the operator
 	// from any namespace. Absent otherwise.
 	ConditionCloudNativePGNamespaceNotSet = "CloudNativePGNamespaceNotSet"
+	// ConditionDomainGuarded: whether the hostname of an app was checked against the allowedDomains of a platform
+	// (ADR-0028). It is False, reason DomainNotGuarded, for an app in a namespace that has the tenant RoleBinding but
+	// no label of enrolment, so no platform to ask: the hostname is accepted as it is. It is absent otherwise.
+	ConditionDomainGuarded = "DomainGuarded"
 )
 
 // Condition reasons. They are part of the API: users and tools match on them.
@@ -143,6 +147,9 @@ const (
 	// ReasonReleaseRepositoryRefused: the release repository of an app that no Suite owns is not the default one, and the
 	// operator was not told to accept it (--allowed-release-repositories).
 	ReasonReleaseRepositoryRefused = "ReleaseRepositoryRefused"
+	// ReasonDomainNotGuarded: the app is in a namespace without a platform (no label of enrolment), so its hostname is not
+	// checked against any allowedDomains.
+	ReasonDomainNotGuarded = "DomainNotGuarded"
 	// ReasonNamespaceNotAllowed: the namespace of a Suite is not among the namespaces that its SuitePlatform allows.
 	ReasonNamespaceNotAllowed = "NamespaceNotAllowed"
 	// ReasonDomainNotAllowed: the domain of a Suite is not among the domains that its SuitePlatform allows.

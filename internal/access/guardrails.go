@@ -14,19 +14,23 @@ import (
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 )
 
-// Guardrails checks a Suite against the guardrails that its SuitePlatform sets (ADR-0028), after the enrolment of its
-// namespace. It returns the first refusal, or nil.
-func Guardrails(sp *lasuitev1alpha1.SuitePlatform, namespace string, namespaceLabels map[string]string, domain string) *Refusal {
+// Guardrails checks a Suite, or an app, against the guardrails that its SuitePlatform sets (ADR-0028), after the
+// enrolment of its namespace: the namespace, then every host (the domain of a Suite, the hostname of each app). It returns
+// the first refusal, or nil.
+func Guardrails(sp *lasuitev1alpha1.SuitePlatform, namespace string, namespaceLabels map[string]string,
+	hosts ...string) *Refusal {
 	if !NamespaceAllowed(sp.Spec.AllowedNamespaces, sp.Spec.NamespaceSelector, namespace, namespaceLabels) {
 		return &Refusal{lasuitev1alpha1.ReasonNamespaceNotAllowed, fmt.Sprintf(
-			"the SuitePlatform %s does not allow the namespace %s (allowedNamespaces %v, namespaceSelector %v): the cluster admin adds "+
-				"it to the platform, and nothing is applied until then", sp.Name, namespace, sp.Spec.AllowedNamespaces,
+			"the SuitePlatform %s does not allow the namespace %s (allowedNamespaces %v, namespaceSelector %v): the cluster admin "+
+				"adds it to the platform, and nothing is applied until then", sp.Name, namespace, sp.Spec.AllowedNamespaces,
 			sp.Spec.NamespaceSelector)}
 	}
-	if !DomainAllowed(sp.Spec.AllowedDomains, domain) {
-		return &Refusal{lasuitev1alpha1.ReasonDomainNotAllowed, fmt.Sprintf(
-			"the SuitePlatform %s does not allow the domain %s (allowedDomains %v): nothing is applied until it does or the "+
-				"Suite uses another domain", sp.Name, domain, sp.Spec.AllowedDomains)}
+	for _, host := range hosts {
+		if host != "" && !DomainAllowed(sp.Spec.AllowedDomains, host) {
+			return &Refusal{lasuitev1alpha1.ReasonDomainNotAllowed, fmt.Sprintf(
+				"the SuitePlatform %s does not allow the host %s (allowedDomains %v): nothing is applied until it does or the "+
+					"host changes", sp.Name, host, sp.Spec.AllowedDomains)}
+		}
 	}
 	return nil
 }

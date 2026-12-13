@@ -101,37 +101,18 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	}
 
 	if !s.DeletionTimestamp.IsZero() {
-		if !controllerutil.ContainsFinalizer(s, lasuitev1alpha1.Finalizer) {
-			return ctrl.Result{}, nil
-		}
-		if s.Spec.DeletionPolicy == lasuitev1alpha1.DeletionPolicyDelete {
-			if err := r.deleteRealm(ctx, s); err != nil {
-				return ctrl.Result{}, fmt.Errorf("delete the realm of the Suite: %w", err)
-			}
-		}
-		if err := r.deleteOpenSearchAccess(ctx, s); err != nil {
-			return ctrl.Result{}, fmt.Errorf("delete the OpenSearch user of the Suite: %w", err)
-		}
-		if s.Spec.DeletionPolicy != lasuitev1alpha1.DeletionPolicyDelete {
-			if err := r.releaseInfra(ctx, s); err != nil {
-				return ctrl.Result{}, err
-			}
-			logf.FromContext(ctx).Info("kept the infrastructure of the Suite", "deletionPolicy", s.Spec.DeletionPolicy)
-		}
-		return ctrl.Result{}, patchFinalizer(ctx, r.Client, s, false)
-	}
-
-	if !controllerutil.ContainsFinalizer(s, lasuitev1alpha1.Finalizer) {
-		if err := patchFinalizer(ctx, r.Client, s, true); err != nil {
-			return ctrl.Result{}, err
-		}
+		return r.reconcileDelete(ctx, s)
 	}
 
 	statusBefore := s.Status.DeepCopy()
 	// Nothing is applied in a namespace that the cluster admin has not enrolled for the platform of the Suite, or where
-	// the operator has no right to write (ADR-0028). What runs there keeps running.
+	// the operator has no right to write (ADR-0028). What runs there keeps running. The finalizer comes after the checks:
+	// a Suite that never passed them has nothing to clean up, on the platform side least of all.
 	if r.Access != nil {
 		refusal, err := r.Access.Tenant(ctx, s.Namespace, s.Spec.PlatformRef.Name)
+		if err == nil && refusal == nil {
+			refusal, err = r.platformNamespaceRefusal(ctx, s)
+		}
 		if err != nil {
 			return ctrl.Result{}, err
 		}
@@ -142,16 +123,30 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		}
 	}
 
-	sp, err := r.followPlatform(ctx, s)
-	if err != nil {
+	// The platform guardrails come before the finalizer, and before the conditions that follow the platform: the patch of
+	// the finalizer returns the object as the server has it, without what was set in memory.
+	named := &lasuitev1alpha1.SuitePlatform{}
+	switch err := r.Get(ctx, client.ObjectKey{Name: s.Spec.PlatformRef.Name}, named); {
+	case apierrors.IsNotFound(err):
+		named = nil
+	case err != nil:
 		return ctrl.Result{}, err
 	}
-	if refusal, err := r.guardrails(ctx, s, sp); err != nil {
+	if refusal, err := r.guardrails(ctx, s, named); err != nil {
 		return ctrl.Result{}, err
 	} else if refusal != nil {
 		setState(&s.Status.Conditions, s.Generation, stateDegraded, refusal.Reason, refusal.Message)
 		s.Status.ObservedGeneration = s.Generation
 		return ctrl.Result{RequeueAfter: namespaceRetryDelay}, r.Status().Update(ctx, s)
+	}
+	if !controllerutil.ContainsFinalizer(s, lasuitev1alpha1.Finalizer) {
+		if err := patchFinalizer(ctx, r.Client, s, true); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	sp, err := r.followPlatform(ctx, s)
+	if err != nil {
+		return ctrl.Result{}, err
 	}
 	var result ctrl.Result
 	var stepErr error
@@ -237,7 +232,96 @@ func (r *SuiteReconciler) guardrails(ctx context.Context, s *lasuitev1alpha1.Sui
 	if err := r.Get(ctx, client.ObjectKey{Name: s.Namespace}, ns); err != nil {
 		return nil, err
 	}
-	return access.Guardrails(sp, s.Namespace, ns.Labels, s.Spec.Domain), nil
+	return access.Guardrails(sp, s.Namespace, ns.Labels, suiteHosts(s)...), nil
+}
+
+// suiteHosts are the hosts that a Suite names: its domain, and the hostname of each app that sets one (M2).
+func suiteHosts(s *lasuitev1alpha1.Suite) []string {
+	hosts := []string{s.Spec.Domain}
+	for _, app := range []*lasuitev1alpha1.SuiteApp{s.Spec.Apps.Docs, s.Spec.Apps.Drive, s.Spec.Apps.FileScanner} {
+		if app != nil {
+			hosts = append(hosts, app.Hostname)
+		}
+	}
+	if m := s.Spec.Apps.Messages; m != nil {
+		hosts = append(hosts, m.Hostname)
+	}
+	return hosts
+}
+
+// platformNamespaceRefusal refuses a Suite in a namespace that is the namespace of a SuitePlatform, which holds the admin
+// credentials of the external components, whatever the labels say (lsn-security S8).
+func (r *SuiteReconciler) platformNamespaceRefusal(ctx context.Context, s *lasuitev1alpha1.Suite) (*access.Refusal, error) {
+	platforms := &lasuitev1alpha1.SuitePlatformList{}
+	if err := r.List(ctx, platforms); err != nil {
+		return nil, err
+	}
+	for i := range platforms.Items {
+		if platforms.Items[i].Spec.Namespace == s.Namespace {
+			return &access.Refusal{Reason: lasuitev1alpha1.ReasonNamespaceRefused, Message: fmt.Sprintf(
+				"the namespace %s is the namespace of the SuitePlatform %s: a Suite never runs there, where the admin "+
+					"credentials of the external components are", s.Namespace, platforms.Items[i].Name)}, nil
+		}
+	}
+	return nil, nil
+}
+
+// reconcileDelete releases a Suite that is being deleted. What is outside its namespace, on the platform side (the realm,
+// the OpenSearch user and its Secret), is deleted only when the namespace is still enrolled for the platform that the
+// Suite names, and only what this Suite made (lsn-security S1): a Suite that names another platform, or that lost its
+// enrolment, leaves the other side alone and says so.
+func (r *SuiteReconciler) reconcileDelete(ctx context.Context, s *lasuitev1alpha1.Suite) (ctrl.Result, error) {
+	if !controllerutil.ContainsFinalizer(s, lasuitev1alpha1.Finalizer) {
+		return ctrl.Result{}, nil
+	}
+	enrolled := true
+	if r.Access != nil {
+		refusal, err := r.Access.Tenant(ctx, s.Namespace, s.Spec.PlatformRef.Name)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if refusal != nil {
+			enrolled = false
+			r.warn(s, "PlatformCleanupSkipped", "the namespace is not enrolled for the SuitePlatform %s any more (%s): the "+
+				"operator leaves what this Suite made on the platform side (its realm, its OpenSearch user and Secret) for "+
+				"the cluster admin to remove", s.Spec.PlatformRef.Name, refusal.Reason)
+		}
+	}
+	if enrolled {
+		if s.Spec.DeletionPolicy == lasuitev1alpha1.DeletionPolicyDelete {
+			if err := r.deleteRealm(ctx, s); err != nil {
+				return ctrl.Result{}, fmt.Errorf("delete the realm of the Suite: %w", err)
+			}
+		}
+		if err := r.deleteOpenSearchAccess(ctx, s); err != nil {
+			return ctrl.Result{}, fmt.Errorf("delete the OpenSearch user of the Suite: %w", err)
+		}
+	}
+	if s.Spec.DeletionPolicy != lasuitev1alpha1.DeletionPolicyDelete {
+		if err := r.releaseInfra(ctx, s); err != nil {
+			if apierrors.IsForbidden(err) {
+				// Fail-safe on purpose: the infrastructure of a Retain Suite stays owned by it while the operator cannot
+				// release it, and the garbage collector would delete it with the Suite. The Suite stays in deletion
+				// until the cluster admin binds the tenant role again, and says why.
+				msg := "the operator has no right in the namespace to release the infrastructure that this Suite keeps " +
+					"(deletionPolicy " + string(s.Spec.DeletionPolicy) + "): the cluster admin binds the tenant role there " +
+					"again, or the infrastructure is deleted with the Suite"
+				r.warn(s, "ReleaseInfraForbidden", "%s", msg)
+				setState(&s.Status.Conditions, s.Generation, stateDegraded, lasuitev1alpha1.ReasonNamespaceNotManaged, msg)
+				_ = r.Status().Update(ctx, s)
+			}
+			return ctrl.Result{}, err
+		}
+		logf.FromContext(ctx).Info("kept the infrastructure of the Suite", "deletionPolicy", s.Spec.DeletionPolicy)
+	}
+	return ctrl.Result{}, patchFinalizer(ctx, r.Client, s, false)
+}
+
+// warn emits a Warning event on a Suite, when the reconciler has a recorder.
+func (r *SuiteReconciler) warn(s *lasuitev1alpha1.Suite, reason, format string, args ...any) {
+	if r.Recorder != nil {
+		r.Recorder.Eventf(s, nil, corev1.EventTypeWarning, reason, "Delete", format, args...)
+	}
 }
 
 // followPlatform sets the conditions of the Suite from its SuitePlatform, and returns the

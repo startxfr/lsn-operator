@@ -357,6 +357,29 @@ func (r *SuiteReconciler) externalOpenSearch(ctx context.Context, s *lasuitev1al
 	return r.applyOwned(ctx, s, infra.SearchSecret(s.Namespace, s.Name, rawURL, prefix, nil))
 }
 
+// madeBySuite tells whether an object of the platform namespace carries the labels of the Suite that made it: an object that
+// is absent, or that this Suite did not make, is not deleted (lsn-security S1).
+func (r *SuiteReconciler) madeBySuite(ctx context.Context, obj *unstructured.Unstructured, s *lasuitev1alpha1.Suite) (bool, error) {
+	have := &unstructured.Unstructured{}
+	have.SetGroupVersionKind(obj.GroupVersionKind())
+	err := r.Get(ctx, client.ObjectKeyFromObject(obj), have)
+	switch {
+	case apierrors.IsNotFound(err) || meta.IsNoMatchError(err):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	want := infra.Labels(s.Name)
+	for k, v := range want {
+		if have.GetLabels()[k] != v {
+			logf.FromContext(ctx).Info("the object was not made by this Suite, it stays", "kind", obj.GetKind(),
+				"namespace", obj.GetNamespace(), "name", obj.GetName())
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 // deleteOpenSearchAccess deletes the user, role and binding of a Suite in the shared
 // OpenSearch of its platform, and the Secret of its password, when the Suite goes: they
 // live next to the cluster, in the platform namespace, where the Suite cannot own them.
@@ -375,6 +398,11 @@ func (r *SuiteReconciler) deleteOpenSearchAccess(ctx context.Context, s *lasuite
 	secret.SetName(infra.OpenSearchUserSecretName(s.Namespace, s.Name))
 	var left []string
 	for _, obj := range append(objs, secret) {
+		if made, err := r.madeBySuite(ctx, obj, s); err != nil {
+			return err
+		} else if !made {
+			continue
+		}
 		err := r.Delete(ctx, obj)
 		if apierrors.IsForbidden(err) {
 			// The operator writes in the platform namespace only while the cluster admin keeps it enrolled

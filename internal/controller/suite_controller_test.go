@@ -152,6 +152,8 @@ var _ = Describe("Suite controller", func() {
 		c := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionDegraded, metav1.ConditionTrue, lasuitev1alpha1.ReasonNamespaceNotEnrolled)
 		Expect(c.Message).To(ContainSubstring("kubectl label namespace " + tenantNS + " lasuite.startx.fr/tenant-of=ctl-enrol"))
 		Expect(apps()).To(BeZero())
+		// A Suite that has not passed the checks has no finalizer: nothing to clean up on the platform side (S1).
+		Expect(controllerutil.ContainsFinalizer(s, lasuitev1alpha1.Finalizer)).To(BeFalse())
 
 		By("the label of another platform")
 		tenantOf("another")
@@ -163,9 +165,12 @@ var _ = Describe("Suite controller", func() {
 		Expect(c.Message).To(ContainSubstring("create rolebinding lsn-operator-tenant"))
 		Expect(apps()).To(BeZero())
 
+		Expect(controllerutil.ContainsFinalizer(pass(), lasuitev1alpha1.Finalizer)).To(BeFalse())
+
 		By("both done")
 		bound = true
 		s = pass()
+		Expect(controllerutil.ContainsFinalizer(s, lasuitev1alpha1.Finalizer)).To(BeTrue())
 		Expect(apimeta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionDegraded).Reason).
 			NotTo(Equal(lasuitev1alpha1.ReasonNamespaceNotManaged))
 		// Whatever the operator patches on the namespace, it never changes the key of the enrolment.
@@ -224,6 +229,15 @@ var _ = Describe("Suite controller", func() {
 		got := pass()
 		Expect(apimeta.FindStatusCondition(got.Status.Conditions, lasuitev1alpha1.ConditionDegraded).Reason).
 			NotTo(Or(Equal(lasuitev1alpha1.ReasonDomainNotAllowed), Equal(lasuitev1alpha1.ReasonNamespaceNotAllowed)))
+
+		By("the hostname of an app outside the allowed domains (the domain alone is not the only host)")
+		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
+		got.Spec.Apps.Docs = &lasuitev1alpha1.SuiteApp{Enabled: true,
+			AppSettings: lasuitev1alpha1.AppSettings{Hostname: "docs.evil.org"}}
+		Expect(k8sClient.Update(ctx, got)).To(Succeed())
+		c = expectCondition(pass().Status.Conditions, lasuitev1alpha1.ConditionDegraded, metav1.ConditionTrue,
+			lasuitev1alpha1.ReasonDomainNotAllowed)
+		Expect(c.Message).To(ContainSubstring("docs.evil.org"))
 	})
 
 	It("is Degraded while its SuitePlatform does not exist", func() {

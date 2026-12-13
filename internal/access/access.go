@@ -98,6 +98,11 @@ func (c *Checker) Tenant(ctx context.Context, namespace, platform string) (*Refu
 	if err := c.Reader.Get(ctx, client.ObjectKey{Name: namespace}, ns); err != nil {
 		return nil, err
 	}
+	if _, isPlatform := ns.Labels[lasuitev1alpha1.LabelPlatform]; isPlatform {
+		return &Refusal{lasuitev1alpha1.ReasonNamespaceRefused, fmt.Sprintf(
+			"the namespace %s is the namespace of a SuitePlatform (it carries %s): a Suite never runs there, where the "+
+				"admin credentials of the external components are", namespace, lasuitev1alpha1.LabelPlatform)}, nil
+	}
 	if got := ns.Labels[LabelTenantOf]; got != platform {
 		have := "no label " + LabelTenantOf
 		if got != "" {
@@ -172,6 +177,11 @@ func (c *Checker) Platform(ctx context.Context, namespace string) (*corev1.Names
 			namespace, namespace, c.binding(namespace))}, nil
 	case err != nil:
 		return nil, nil, err
+	}
+	if platform, tenant := ns.Labels[LabelTenantOf]; tenant {
+		return ns, &Refusal{lasuitev1alpha1.ReasonNamespaceRefused, fmt.Sprintf(
+			"the namespace %s is enrolled for the platform %s (it carries %s): a namespace of Suites is never the namespace "+
+				"of a SuitePlatform", namespace, platform, LabelTenantOf)}, nil
 	}
 	r, err := c.managed(ctx, namespace)
 	return ns, r, err

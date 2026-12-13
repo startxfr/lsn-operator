@@ -15,6 +15,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -309,6 +310,70 @@ func TestAnOwnedAppStopsWithItsSuite(t *testing.T) {
 		if tc.want == "" && got.reason == lasuitev1alpha1.ReasonNamespaceNotEnrolled ||
 			tc.want != "" && got.reason != tc.want {
 			t.Errorf("%s: reason %q (%s), want %q", tc.name, got.reason, got.message, tc.want)
+		}
+	}
+}
+
+// TestAppsFollowTheDomainsOfTheirPlatform checks that the hostname of an app is checked against the allowedDomains of its
+// platform (lsn-main M2, lsn-security S4): the platform of its Suite, or the one that the label of its namespace names. A
+// namespace without a label has no platform, and the app says that its hostname is not guarded.
+func TestAppsFollowTheDomainsOfTheirPlatform(t *testing.T) {
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{lasuitev1alpha1.AddToScheme, corev1.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sp := &lasuitev1alpha1.SuitePlatform{ObjectMeta: metav1.ObjectMeta{Name: "p"},
+		Spec: lasuitev1alpha1.SuitePlatformSpec{AllowedDomains: []string{"*.example.com"}}}
+	isController := true
+	suite := &lasuitev1alpha1.Suite{ObjectMeta: metav1.ObjectMeta{Name: "s", Namespace: "acme", UID: "u1"},
+		Spec: lasuitev1alpha1.SuiteSpec{PlatformRef: lasuitev1alpha1.PlatformReference{Name: "p"},
+			Apps: lasuitev1alpha1.SuiteApps{Docs: &lasuitev1alpha1.SuiteApp{Enabled: true}}},
+		Status: lasuitev1alpha1.SuiteStatus{Version: a9, ReleaseDigests: map[string]string{a9: fakeDigest(a9)}}}
+	app := func(namespace, hostname string, owned bool) *lasuitev1alpha1.Docs {
+		d := &lasuitev1alpha1.Docs{ObjectMeta: metav1.ObjectMeta{Name: "docs", Namespace: namespace}}
+		d.Spec.Hostname, d.Spec.Version = hostname, a9
+		if owned {
+			d.OwnerReferences = []metav1.OwnerReference{{APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "Suite",
+				Name: "s", UID: "u1", Controller: &isController}}
+		}
+		return d
+	}
+	for _, tc := range []struct {
+		name       string
+		labels     map[string]string
+		app        *lasuitev1alpha1.Docs
+		wantReason string
+		notGuarded bool
+	}{
+		{"owned, a host that the platform allows", map[string]string{access.LabelTenantOf: "p"},
+			app("acme", "docs.example.com", true), "", false},
+		{"owned, a host outside the allowed domains", map[string]string{access.LabelTenantOf: "p"},
+			app("acme", "docs.evil.org", true), lasuitev1alpha1.ReasonDomainNotAllowed, false},
+		{"standalone, enrolled, a host outside", map[string]string{access.LabelTenantOf: "p"},
+			app("alone", "docs.evil.org", false), lasuitev1alpha1.ReasonDomainNotAllowed, false},
+		{"standalone, enrolled, an allowed host", map[string]string{access.LabelTenantOf: "p"},
+			app("alone", "docs.example.com", false), "", false},
+		{"standalone, bind only: no platform, not guarded", nil, app("alone", "docs.evil.org", false), "", true},
+	} {
+		d := tc.app
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: d.Namespace, Labels: tc.labels}}
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sp, suite, ns).Build()
+		r := &appReconciler{Client: c, app: docsApp{}, releases: &sync.Map{},
+			access: &access.Checker{Reader: c, OperatorNamespace: "ops", ServiceAccount: "sa", TTL: time.Minute,
+				Review: func(context.Context, string) (bool, error) { return true, nil }},
+			fetch: func(context.Context, release.Source, string) (*release.Resolved, error) {
+				return nil, errors.New("stop here")
+			}}
+		got := r.run(context.Background(), d)
+		if tc.wantReason != "" && got.reason != tc.wantReason || tc.wantReason == "" &&
+			(got.reason == lasuitev1alpha1.ReasonDomainNotAllowed || got.reason == lasuitev1alpha1.ReasonNamespaceNotEnrolled) {
+			t.Errorf("%s: reason %q (%s), want %q", tc.name, got.reason, got.message, tc.wantReason)
+		}
+		cond := meta.FindStatusCondition(d.Status.Conditions, lasuitev1alpha1.ConditionDomainGuarded)
+		if tc.notGuarded != (cond != nil && cond.Status == metav1.ConditionFalse && cond.Reason == lasuitev1alpha1.ReasonDomainNotGuarded) {
+			t.Errorf("%s: condition %+v, want not guarded = %v", tc.name, cond, tc.notGuarded)
 		}
 	}
 }

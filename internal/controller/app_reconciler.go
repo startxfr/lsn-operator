@@ -458,18 +458,21 @@ func (r *appReconciler) releaseStep(ctx context.Context, a appObject,
 		return nil, src, ignored, stop
 	}
 	// The source only reads. Nothing is fetched or applied before the namespace is checked.
-	if stop := r.accessStep(ctx, a, owner); stop != nil {
+	if stop := r.accessStep(ctx, a, owner, setCond); stop != nil {
 		return nil, src, ignored, stop
 	}
 	resolved, stop := r.resolveStep(ctx, a, src, owner, setCond)
 	return resolved, src, ignored, stop
 }
 
-// accessStep stops the reconcile of an app in a namespace where the operator may not write (ADR-0028). An app that a
-// Suite owns is checked as the Suite is, for the platform of the Suite: when the cluster admin takes the label of
-// enrolment away, the apps stop with the Suite. An app that no Suite owns names no platform, so only the right to write
-// is checked.
-func (r *appReconciler) accessStep(ctx context.Context, a appObject, owner *lasuitev1alpha1.Suite) *step {
+// accessStep stops the reconcile of an app in a namespace where the operator may not write, or that its platform does not
+// allow (ADR-0028). An app that a Suite owns is checked as the Suite is: the enrolment for the platform of the Suite, then
+// the guardrails of that platform for its namespace and its hostname, so the apps stop with the Suite when the cluster
+// admin takes the label away. An app that no Suite owns is checked for the right to write, then, when its namespace is
+// enrolled for a platform, for the guardrails of that platform; in a namespace that has the RoleBinding and no label there
+// is no platform to ask, and the condition DomainGuarded says that the hostname is not checked.
+func (r *appReconciler) accessStep(ctx context.Context, a appObject, owner *lasuitev1alpha1.Suite,
+	setCond func(t string, ok bool, reason, message string)) *step {
 	if r.access == nil {
 		return nil
 	}
@@ -480,6 +483,9 @@ func (r *appReconciler) accessStep(ctx context.Context, a appObject, owner *lasu
 	} else {
 		refusal, err = r.access.Managed(ctx, a.GetNamespace())
 	}
+	if err == nil && refusal == nil {
+		refusal, err = r.guardApp(ctx, a, owner, setCond)
+	}
 	switch {
 	case err != nil:
 		return &step{stateDegraded, lasuitev1alpha1.ReasonNamespaceNotManaged, err.Error(), retryDelay}
@@ -487,6 +493,33 @@ func (r *appReconciler) accessStep(ctx context.Context, a appObject, owner *lasu
 		return &step{stateDegraded, refusal.Reason, refusal.Message, retryDelay}
 	}
 	return nil
+}
+
+// guardApp checks the namespace and the hostname of an app against the guardrails of its platform: the platform of its Suite,
+// or the one that the label of enrolment of its namespace names.
+func (r *appReconciler) guardApp(ctx context.Context, a appObject, owner *lasuitev1alpha1.Suite,
+	setCond func(t string, ok bool, reason, message string)) (*access.Refusal, error) {
+	ns := &corev1.Namespace{}
+	if err := r.Get(ctx, client.ObjectKey{Name: a.GetNamespace()}, ns); err != nil {
+		return nil, err
+	}
+	owning := ns.Labels[access.LabelTenantOf]
+	if owner != nil {
+		owning = owner.Spec.PlatformRef.Name
+	}
+	st := a.GetAppStatus()
+	if owning == "" {
+		setCond(lasuitev1alpha1.ConditionDomainGuarded, false, lasuitev1alpha1.ReasonDomainNotGuarded,
+			"the namespace is not enrolled for a SuitePlatform, so the hostname is not checked against any allowedDomains")
+		return nil, nil
+	}
+	meta.RemoveStatusCondition(&st.Conditions, lasuitev1alpha1.ConditionDomainGuarded)
+	sp := &lasuitev1alpha1.SuitePlatform{}
+	if err := r.Get(ctx, client.ObjectKey{Name: owning}, sp); err != nil {
+		// A missing platform has no guardrail; the Suite or the platform controller says so.
+		return nil, client.IgnoreNotFound(err)
+	}
+	return access.Guardrails(sp, a.GetNamespace(), ns.Labels, a.GetAppSpec().Hostname), nil
 }
 
 // resolveStep fetches the suite release of an app by its digest, and records it, or gives the step
