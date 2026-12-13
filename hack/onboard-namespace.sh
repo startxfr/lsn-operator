@@ -97,7 +97,11 @@ add() {
 }
 
 if ((all)); then
+  # Each query is read into a variable first, so that a failure of kubectl stops the script (set -e does not see the
+  # command of a process substitution).
   # The namespace of each Suite, for the platform that its Suites name.
+  suites="$(kubectl get suites.lasuite.startx.fr --all-namespaces \
+    -o jsonpath='{range .items[*]}{.metadata.namespace} {.spec.platformRef.name} {.metadata.name}{"\n"}{end}' | sort)"
   declare -A seen=()
   while read -r ns plat name; do
     [[ -n "$ns" ]] || continue
@@ -106,19 +110,24 @@ if ((all)); then
       die "the Suites of $ns name two platforms (${seen[$ns]} and $plat): decide which one it belongs to and enrol it by hand"
     fi
     seen[$ns]="$plat"
-  done < <(kubectl get suites --all-namespaces -o jsonpath='{range .items[*]}{.metadata.namespace} {.spec.platformRef.name} {.metadata.name}{"\n"}{end}' | sort)
+  done <<<"$suites"
   for ns in "${!seen[@]}"; do add "$ns" "${seen[$ns]}" tenant; done
   # The namespace of each platform, and of the CloudNativePG cluster that a platform references.
+  platform_namespaces="$(kubectl get suiteplatforms.lasuite.startx.fr -o jsonpath='{range .items[*]}{.spec.namespace}{"\n"}{end}' | sort -u)"
   while read -r ns; do
     [[ -n "$ns" ]] && add "$ns" "-" platform
-  done < <(kubectl get suiteplatforms -o jsonpath='{range .items[*]}{.spec.namespace}{"\n"}{end}' | sort -u)
+  done <<<"$platform_namespaces"
+  cnpg_namespaces="$(kubectl get suiteplatforms.lasuite.startx.fr \
+    -o jsonpath='{range .items[*]}{.spec.identity.keycloak.database.cnpgClusterRef.namespace}{"\n"}{end}' | sort -u)"
   while read -r ns; do
     [[ -n "$ns" ]] && { comments+=("# namespace $ns: holds a CloudNativePG cluster that a SuitePlatform references"); add "$ns" "-" bind; }
-  done < <(kubectl get suiteplatforms -o jsonpath='{range .items[*]}{.spec.identity.keycloak.database.cnpgClusterRef.namespace}{"\n"}{end}' | sort -u)
+  done <<<"$cnpg_namespaces"
   # The namespaces of the apps that no Suite owns: the operator writes there too.
+  app_namespaces="$(kubectl get docs.lasuite.startx.fr,drives.lasuite.startx.fr,messages.lasuite.startx.fr,filescanners.lasuite.startx.fr \
+    --all-namespaces -o jsonpath='{range .items[*]}{.metadata.namespace}{"\n"}{end}' | sort -u)"
   while read -r ns; do
     [[ -n "$ns" ]] && { comments+=("# namespace $ns: holds an app without a Suite"); add "$ns" "-" bind; }
-  done < <(kubectl get docs,drives,messages,filescanners --all-namespaces -o jsonpath='{range .items[*]}{.metadata.namespace}{"\n"}{end}' | sort -u)
+  done <<<"$app_namespaces"
 else
   [[ ${#namespaces[@]} -gt 0 ]] || die "give namespaces, or --all" 2
   if [[ "$mode" == tenant && -z "$platform" ]]; then

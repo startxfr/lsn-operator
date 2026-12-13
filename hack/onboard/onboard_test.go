@@ -20,7 +20,12 @@ import (
 // Every call is appended to calls.log, with the standard input of "apply".
 const fakeKubectl = `#!/usr/bin/env bash
 d="$(dirname "$0")"
+APPS_QUERY=docs.lasuite.startx.fr,drives.lasuite.startx.fr,messages.lasuite.startx.fr,filescanners.lasuite.startx.fr
 echo "$*" >>"$d/calls.log"
+if [[ -f "$d/fail" ]] && [[ "$2" == "$(cat "$d/fail")" ]]; then
+  echo "kubectl: the API server does not answer" >&2
+  exit 1
+fi
 case "$1 $2" in
   "get namespace")
     line="$(grep -m1 "^$3 " "$d/namespaces" || true)"
@@ -31,14 +36,14 @@ case "$1 $2" in
       *platform*) [[ "${platform:--}" == "-" ]] || printf '%s' "$platform" ;;
     esac
     ;;
-  "get suites") cat "$d/suites" ;;
-  "get suiteplatforms")
+  "get suites.lasuite.startx.fr") cat "$d/suites" ;;
+  "get suiteplatforms.lasuite.startx.fr")
     case "$*" in
       *cnpgClusterRef*) cat "$d/cnpgrefs" 2>/dev/null || true ;;
       *) cat "$d/platforms" ;;
     esac
     ;;
-  "get docs,drives,messages,filescanners") cat "$d/apps" 2>/dev/null || true ;;
+  "get ${APPS_QUERY}") cat "$d/apps" 2>/dev/null || true ;;
   "apply --server-side") echo "--- applied:" >>"$d/calls.log"; cat >>"$d/calls.log" ;;
 esac
 `
@@ -234,5 +239,20 @@ func TestAllCoversTheCNPGClusterAndTheAppsWithoutASuite(t *testing.T) {
 	}
 	if strings.Contains(r.out, "lsn-operator-system") {
 		t.Errorf("the namespace of the operator is not hard-coded:\n%s", r.out)
+	}
+}
+
+// TestAFailingQueryStopsTheScript checks that --all does not go on with a partial list when kubectl fails (lsn-main
+// R8): the command of a process substitution is not seen by set -e, so each query is read into a variable first.
+func TestAFailingQueryStopsTheScript(t *testing.T) {
+	apps := "docs.lasuite.startx.fr,drives.lasuite.startx.fr,messages.lasuite.startx.fr,filescanners.lasuite.startx.fr"
+	for _, query := range []string{"suites.lasuite.startx.fr", "suiteplatforms.lasuite.startx.fr", apps} {
+		files := map[string]string{"namespaces": "", "platforms": "lasuite-platform\n", "suites": "team-a main docs\n",
+			"fail": query}
+		r := run(t, files, "--apply", "--operator-namespace", "ops", "--all")
+		if r.code == 0 || strings.Contains(r.calls, "apply --server-side") ||
+			strings.Contains(r.calls, "create namespace") {
+			t.Errorf("%s: exit %d, calls %s, output %s", query, r.code, r.calls, r.out)
+		}
 	}
 }
