@@ -155,6 +155,11 @@ A read-only trial in a copy of the repository, nothing kept in `go.mod`:
   be set (the Subscription). They are read at start, from the Deployment: a namespace actor cannot change them.
 - **A real signature is in the tests**: the signature of the operator image `v0.10.0` (testdata), verified offline with
   the embedded root against its real identity, and refused for another digest and another identity.
+- **A limit of the bound on candidates.** At most eight bundles are tried for a release, so someone who can write to
+  the registry can attach eight small bundles with the right annotation ahead of the real one, and the check fails: the
+  Suites that run that release are held. It is a denial of service that fails closed, and whoever can do it can also
+  delete the release; the signature stays the protection against a forged release, not against a registry that
+  is destroyed.
 - **The e2e tests run with the check off** (`--release-signature=off`), since the releases they use are signed from `devel`
   or not at all; the check has its own tests.
 

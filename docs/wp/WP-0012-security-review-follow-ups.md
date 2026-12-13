@@ -87,6 +87,12 @@ fixed in `v0.10.0` are fixed or decided, with an ADR for the operator RBAC.
   - Tracked here; WP-0013 schedules it for `v0.11` (task F1).
   - Design: [ADR-0027](../adr/ADR-0027-suite-releases-pinned-by-digest-and-verified.md) (accepted by the user, 2026-12-12): the digest pin first, then
     the signature check with `sigstore-go`; `2027.1.0-alpha.12` (alpha.11 published again from `main`) is in `devel`.
+  - Before `v0.11.0` is tagged (conditions of lsn-security on step 2, release prep and gate): (1) an e2e on kind against the
+    real registry proves the enforcement: `2027.1.0-alpha.11` is refused with `SignatureMissing` or `SignatureInvalid`,
+    `2027.1.0-alpha.12` is accepted (it runs once alpha.12 is published from `main`; `make verify-release` checks it
+    by hand); (2) the order with the chart `cluster-lasuite`, whose Subscription is on Automatic, so that `v0.11` reaches
+    the clusters by itself and every `Suite` still on alpha.11 freezes: alpha.12 is published, and the default `Suite` of
+    `cluster-lasuite` moves to alpha.12 in a chart version, before a catalog with `v0.11` goes into `cluster-lasuite`.
   - Step 1 (the digest pin) is in `devel`: `spec.version` accepts `version@sha256:`, the `Suite` records `status.releaseDigests`,
     its apps fetch that digest, a standalone app records its own; the signature check (step 2) is next.
 - [x] The operator image by digest (F-REL-1, lsn-security, on `v0.10.0`): the CSV of the bundle names
