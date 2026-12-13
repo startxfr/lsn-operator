@@ -284,14 +284,20 @@ stops being ready; give it an address of the network). Their TLS and their crede
 - The name of an external PostgreSQL, Valkey or OpenSearch must have a domain, and a name of the cluster (`service.namespace.svc`,
   `service.namespace`) must be in the namespace of the Suite. A short name such as `pg` did resolve in `v0.10` (in the namespace of the
   operator, which is not where your service is): write `pg.<namespace of the Suite>.svc` (or its address) instead.
-- A check that failed is asked again after a minute, then two, four, eight and fifteen at most, whatever you edit: after a fix, the Suite
-  keeps saying *cannot connect to the external service* until then, and the condition says when: *next check at 14:32 UTC*.
+- A check that failed is asked again after a minute, then two, four, eight and fifteen at most, per target (host, port and user), whatever
+  you edit: after a fix, the Suite keeps saying *cannot connect to the external service* until then, and the condition says when: *next
+  check at 14:32 UTC*. A namespace has ten failed checks an hour, all targets together; past them every check of the namespace waits. The
+  wait is in the memory of the operator and starts again with its restart. What the platform writes as a default is not put off.
+- The retention of the backups (`retentionPolicy`) is at most 16 characters in the spec, as the record of the status has always been: a
+  longer one that was accepted before is refused on its next write.
 - In new backup settings the bucket is written in **lower case** (`s3://Acme-Backups` is refused): S3 names have no upper-case letter,
   and the service and the plugin of the backups would read two names. A database that backs up to such a name keeps it.
 - **Known residual of `v0.11`**: the S3 list does not cover these checks, and `allow-operator` admits the operator to the pods of every
   Suite namespace, so a team can aim them at the address of a pod or a Service of another team. What the operator sends is one `GET /`
-  over https, a Redis `AUTH` and `PING`, or a PostgreSQL login, and what the team reads is one fixed text, at most once a minute. The list
-  of the hosts and the ports of the policy come in `v0.12`.
+  over https (a redirect is not followed), a Redis `AUTH` and `PING`, or a PostgreSQL login, and what the team reads is one fixed text,
+  after a failure at most once every one to fifteen minutes for a target. It can name the address, or a name that it controls (an
+  `ExternalName` Service, a public record), and for PostgreSQL and Valkey a port of its choice. The list of the hosts and the ports of
+  the policy come in `v0.12`.
 
 **What the operator never calls.** The loopback, the link-local addresses (the metadata service of the cloud, the WireServer of Azure),
 the multicast addresses, and an IPv6 address that carries one of them (NAT64 `64:ff9b::/96`, the NAT64 prefix of local use

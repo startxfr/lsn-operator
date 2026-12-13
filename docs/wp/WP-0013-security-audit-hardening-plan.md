@@ -188,7 +188,7 @@ Identity and secrets ([ADR-0024](../adr/ADR-0024-per-suite-isolation-of-external
   - Left for `v0.12` by the third round of review (lsn-security, 2026-12-13; decided by the user): limit the NetworkPolicy
     `allow-operator` to the ports that the operator really uses (to establish by tracing its dials into the namespaces of the Suites: the
     dials found by reading the code, the starting point of v0.12: into the namespaces of the teams, the hosts that a team names,
-    PostgreSQL 5432, Valkey 6379 (two instances with `durableEndpoint`) and OpenSearch 9200 or the port of its endpoint, all dialled from
+    PostgreSQL and Valkey on the port that the team writes (5432 and 6379 by default; two Valkey instances with `durableEndpoint`) and OpenSearch on the port of its endpoint (9200 by default), all dialled from
     the namespace of the operator; in the namespace of the platform, Keycloak 8080 and 8443 and the managed OpenSearch 9200; the managed
     PostgreSQL and Valkey of a Suite are reached through Secrets, not dialled; the calls of the operator to the pods of the apps, and the
     ports of its own webhook and metrics, which are ingress to the operator pod and not to a Suite namespace, are still to trace), tested
