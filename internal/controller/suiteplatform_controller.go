@@ -71,13 +71,14 @@ type SuitePlatformReconciler struct {
 // +kubebuilder:rbac:groups=operators.coreos.com,resources=clusterserviceversions;subscriptions;operatorgroups,verbs=get;list
 // +kubebuilder:rbac:groups=operators.coreos.com,resources=olmconfigs,verbs=get
 
-// Reconcile detects the platform and ensures the platform namespace (WP-0001, v0.2).
+// Reconcile detects the platform and ensures the platform namespace (WP-0001, v0.2), and applies
+// the egress NetworkPolicy of that namespace (N2-min of WP-0013).
 //
 // The namespace is created when absent. A namespace that already exists, for example one
 // created by the OpenShift baseline with an OperatorGroup in it, is adopted: only the
 // lasuite.startx.fr/platform label is added. The operator never sets an ownerReference on
-// it, never deletes it and never touches the objects in it. A finalizer keeps the
-// SuitePlatform while Suites reference it.
+// it, never deletes it and never touches the objects in it, but for the NetworkPolicy that it
+// owns. A finalizer keeps the SuitePlatform while Suites reference it.
 func (r *SuitePlatformReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	return retryOnConflict(r.reconcile(ctx, req))
 }
@@ -106,11 +107,16 @@ func (r *SuitePlatformReconciler) reconcile(ctx context.Context, req ctrl.Reques
 	}
 	sp.Status.DetectedPlatform = detected
 
+	r.reconcilePolicyConditions(sp)
 	result, err := r.ensureNamespace(ctx, sp)
-	if err == nil && meta.IsStatusConditionTrue(sp.Status.Conditions, lasuitev1alpha1.ConditionAvailable) {
-		err = r.reconcilePolicies(ctx, sp)
-	}
 	if err == nil {
+		if meta.IsStatusConditionTrue(sp.Status.Conditions, lasuitev1alpha1.ConditionAvailable) {
+			if r.reconcileEgress(ctx, sp) {
+				result.RequeueAfter = sooner(result.RequeueAfter, egressRetry)
+			}
+		} else {
+			r.forgetEgressConditions(sp)
+		}
 		var identity string
 		var retry, identityRetry time.Duration
 		identity, identityRetry, err = r.checkIdentity(ctx, sp)
@@ -256,6 +262,22 @@ func suitesOf(ctx context.Context, c client.Client, platformName string) ([]stri
 	return names, nil
 }
 
+// platformsOfNamespace is the requests for the SuitePlatforms whose namespace it is.
+func (r *SuitePlatformReconciler) platformsOfNamespace(ctx context.Context, namespace string) []reconcile.Request {
+	list := &lasuitev1alpha1.SuitePlatformList{}
+	if err := r.List(ctx, list); err != nil {
+		logf.FromContext(ctx).Error(err, "cannot list the SuitePlatforms of a namespace", "namespace", namespace)
+		return nil
+	}
+	var requests []reconcile.Request
+	for i := range list.Items {
+		if list.Items[i].Spec.Namespace == namespace {
+			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKey{Name: list.Items[i].Name}})
+		}
+	}
+	return requests
+}
+
 // SetupWithManager sets up the controller with the Manager. It also watches the Suites, for
 // the deletion guard, the labelled platform namespaces, to create them again, and the
 // provider CustomResourceDefinitions, to report a provider installed or removed.
@@ -288,21 +310,8 @@ func (r *SuitePlatformReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			builder.WithPredicates(predicate.NewPredicateFuncs(func(obj client.Object) bool {
 				return obj.GetLabels()[lasuitev1alpha1.LabelPlatform] != ""
 			}))).
-		Watches(&networkingv1.NetworkPolicy{}, handler.EnqueueRequestsFromMapFunc(
-			egressPolicyChanged(func(ctx context.Context, namespace string) []reconcile.Request {
-				list := &lasuitev1alpha1.SuitePlatformList{}
-				if err := r.List(ctx, list); err != nil {
-					logf.FromContext(ctx).Error(err, "cannot list the SuitePlatforms of a namespace", "namespace", namespace)
-					return nil
-				}
-				var requests []reconcile.Request
-				for i := range list.Items {
-					if list.Items[i].Spec.Namespace == namespace {
-						requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKey{Name: list.Items[i].Name}})
-					}
-				}
-				return requests
-			}))).
+		Watches(&networkingv1.NetworkPolicy{}, handler.EnqueueRequestsFromMapFunc(egressPolicyChanged(r.platformsOfNamespace))).
+		Owns(&networkingv1.NetworkPolicy{}).
 		Named("suiteplatform").
 		Complete(r)
 }

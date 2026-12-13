@@ -13,6 +13,7 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -211,6 +212,17 @@ var _ = Describe("Suite NetworkPolicies", func() {
 			Expect(apimeta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyByAdmin)).To(BeNil())
 		})
 
+		It("counts a policy that carries the label of the operator but is not controlled by one of its objects", func() {
+			np := admin("tenant-copy", networkingv1.PolicyTypeEgress)
+			np.Labels = infra.PolicyLabels("someone")
+			Expect(k8sClient.Update(ctx, np)).To(Succeed())
+			Expect(r.reconcilePolicies(ctx, s, sp)).To(Succeed())
+			Expect(egressPolicy()).To(BeNil(), "a copy that keeps the label must not silently cancel the restriction")
+			c := apimeta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyByAdmin)
+			Expect(c).NotTo(BeNil())
+			Expect(c.Message).To(ContainSubstring("tenant-copy"))
+		})
+
 		It("counts a policy that has egress rules without naming the type, and leaves it to the switch of the platform", func() {
 			// the API server adds Egress to the types of a policy that has egress rules
 			np := &networkingv1.NetworkPolicy{
@@ -245,11 +257,61 @@ var _ = Describe("Suite NetworkPolicies", func() {
 			ingress := egress.DeepCopy()
 			ingress.Spec.PolicyTypes = []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}
 			Expect(mapper(ctx, ingress)).To(BeEmpty())
+			controller := true
 			ours := egress.DeepCopy()
 			ours.Labels = map[string]string{lasuitev1alpha1.LabelManagedBy: lasuitev1alpha1.ManagedByValue}
+			ours.OwnerReferences = []metav1.OwnerReference{{APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "Suite",
+				Name: "x", UID: "u", Controller: &controller}}
 			Expect(mapper(ctx, ours)).To(BeEmpty())
-			Expect(requested).To(Equal([]string{"ns1"}))
+			By("a copy that keeps the label but has no controller of ours is the administrator's")
+			copied := egress.DeepCopy()
+			copied.Labels = ours.Labels
+			Expect(mapper(ctx, copied)).To(HaveLen(1))
+			Expect(requested).To(Equal([]string{"ns1", "ns1"}))
 		})
+	})
+
+	Context("a refused egress policy", func() {
+		It("does not stop the other policies and says the block is not in force", func() {
+			s := newSuite("ref")
+			Expect(k8sClient.Create(ctx, s)).To(Succeed())
+			DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, s))).To(Succeed()) })
+			DeferCleanup(func() {
+				Expect(k8sClient.DeleteAllOf(ctx, &networkingv1.NetworkPolicy{}, client.InNamespace(testNamespace),
+					client.MatchingLabels(infra.PolicyLabels("ref")))).To(Succeed())
+			})
+			sp := newSuitePlatform("prod")
+			refusing := &SuiteReconciler{Client: refusingApply{Client: k8sClient, name: "ref-egress-no-metadata"}, Scheme: k8sClient.Scheme()}
+			Expect(refusing.reconcilePolicies(ctx, s, sp)).To(Succeed())
+			c := apimeta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied)
+			Expect(c).NotTo(BeNil())
+			Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			Expect(c.Message).To(ContainSubstring("NOT in force"))
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "ref-deny-ingress"},
+				&networkingv1.NetworkPolicy{})).To(Succeed())
+			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "ref-egress-no-metadata"},
+				&networkingv1.NetworkPolicy{}))).To(BeTrue())
+
+			By("the condition goes once the policy is applied")
+			r := &SuiteReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			Expect(r.reconcilePolicies(ctx, s, sp)).To(Succeed())
+			Expect(apimeta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied)).To(BeNil())
+
+			By("a later refusal keeps the policy that is there")
+			Expect(refusing.reconcilePolicies(ctx, s, sp)).To(Succeed())
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "ref-egress-no-metadata"},
+				&networkingv1.NetworkPolicy{})).To(Succeed())
+		})
+	})
+
+	It("maps a NetworkPolicy of the namespace to its Suites", func() {
+		s := newSuite("mapns")
+		Expect(k8sClient.Create(ctx, s)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, s))).To(Succeed()) })
+		r := &SuiteReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		Expect(r.suitesOfNamespace(ctx, testNamespace)).To(ContainElement(
+			reconcile.Request{NamespacedName: client.ObjectKey{Namespace: testNamespace, Name: "mapns"}}))
+		Expect(r.suitesOfNamespace(ctx, "elsewhere")).To(BeEmpty())
 	})
 
 	// A platform that does not name the CloudNativePG namespace keeps the peer of any namespace, on

@@ -218,21 +218,29 @@ func SuitePolicies(p SuitePolicyParams) []*networkingv1.NetworkPolicy {
 // Addresses of the cloud instance metadata services, from which a compromised pod could read the
 // credentials of the node (N2-min of WP-0013): 169.254.169.254 on AWS, Azure, GCP, OpenStack and
 // most clouds, the GKE metadata server of Workload Identity, the wire server of Azure, the service
-// of Alibaba Cloud, and the IPv6 addresses of AWS and OpenStack. Only these addresses are listed,
+// of Alibaba Cloud (inside 100.64.0.0/10, the shared address space: only this /32 is listed), and
+// the IPv6 addresses of AWS, GCP and OpenStack. Only these addresses are listed,
 // not the link-local range: 169.254.20.10 is the address of the node-local DNS cache.
 var metadataAddresses = struct{ IPv4, IPv6 []string }{
 	IPv4: []string{"169.254.169.254/32", "169.254.169.252/32", "168.63.129.16/32", "100.100.100.200/32"},
-	IPv6: []string{"fd00:ec2::254/128", "fe80::a9fe:a9fe/128"},
+	IPv6: []string{"fd00:ec2::254/128", "fd20:ce::254/128", "fe80::a9fe:a9fe/128"},
 }
 
-// EgressNoMetadataSuffix is the suffix of the egress NetworkPolicy of a Suite namespace.
-const EgressNoMetadataSuffix = "egress-no-metadata"
+// EgressNoMetadataSuffix is the suffix of the egress NetworkPolicy of a Suite namespace, and
+// EgressNoMetadataPlatformSuffix the one of the platform namespace: a Suite that has the name of its
+// platform, in the platform namespace, would otherwise get the same policy name.
+const (
+	EgressNoMetadataSuffix         = "egress-no-metadata"
+	EgressNoMetadataPlatformSuffix = "platform-egress-no-metadata"
+)
 
 // EgressNoMetadata is the only egress policy of a namespace of the operator (N2-min of WP-0013):
 // every pod may reach every pod of the cluster and every address outside it, except the
-// addresses of the cloud instance metadata services. It breaks no app that does not read the
-// credentials of the node, and closes the most valuable target of a compromised pod on a cloud
-// cluster. Pods are let out by a namespace selector, not by an ipBlock, because a CNI may or may
+// addresses of the cloud instance metadata services. It closes the most valuable target of a
+// compromised pod on a cloud cluster, and on a CNI that applies it as written it breaks no app that
+// does not read the credentials of the node. Cilium, with its default policy-cidr-match-mode, does
+// not match the API server, the host and the other nodes with an ipBlock of 0.0.0.0/0: set
+// policy-cidr-match-mode to nodes, or turn this policy off. Pods are let out by a namespace selector, not by an ipBlock, because a CNI may or may
 // not apply an ipBlock to the addresses of pods. Policies add up: it also allows everything that
 // a stricter egress policy of the namespace forbids, which is why it can be turned off. The rest
 // of N2 (egress limited to what each app needs) is not here.

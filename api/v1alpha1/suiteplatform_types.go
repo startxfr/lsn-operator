@@ -303,9 +303,13 @@ type NetworkPolicies struct {
 	OpenSearchOperatorNamespace string `json:"openSearchOperatorNamespace,omitempty"`
 	// Apply the egress NetworkPolicy that lets every pod reach every destination except the
 	// addresses of the cloud instance metadata services, in every Suite namespace and in the
-	// platform namespace. Policies add up: where an administrator or a tenant puts a stricter
-	// egress policy in the namespace, this one allows everything again, so set false in that
-	// case and use an AdminNetworkPolicy to block the metadata address instead. Default true.
+	// platform namespace. The operator creates it only in a namespace that has no egress
+	// NetworkPolicy that it does not own (the Suite or SuitePlatform shows the condition
+	// EgressPolicyByAdmin), because policies add up and this one allows everything else. Set false
+	// where it does not fit: a BaselineAdminNetworkPolicy or a CNI cluster-wide policy that restricts
+	// egress is cancelled for the pods it selects, and on Cilium with the default
+	// policy-cidr-match-mode the pods lose the API server (use policy-cidr-match-mode: nodes). Block
+	// the metadata address at the cluster instead (IMDS hop limit of 1, AdminNetworkPolicy). Default true.
 	// +kubebuilder:default=true
 	// +optional
 	EgressNoMetadata *bool `json:"egressNoMetadata,omitempty"`

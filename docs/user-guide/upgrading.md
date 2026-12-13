@@ -210,14 +210,20 @@ Two changes of the NetworkPolicies of the operator, both on the `SuitePlatform` 
   namespace, as in `v0.10`, and the `SuitePlatform` shows the condition `CloudNativePGNamespaceNotSet`. Read the
   namespace from an object that only the cluster admin or OLM writes, never from the pods (any pod can carry the
   label of the operator): the namespace of its webhook,
-  `kubectl get validatingwebhookconfigurations -o json | jq -r '.items[].webhooks[] | select(.name | test("cnpg")) | .clientConfig.service.namespace' | sort -u`
-  (the same with `opensearch` for the OpenSearch operator), or, under OLM, the namespace of its CSV that is not a
-  copy: `kubectl get csv -A -l '!olm.copiedFrom'`. A wrong name cuts the operator off from the PostgreSQL pods
-  without a visible error on the apps, so check the namespace before you set it. See
+  `kubectl get validatingwebhookconfigurations -o json | jq -r '.items[].webhooks[] | select((.name | test("cnpg")) or (.clientConfig.service.name // "" | test("cnpg|cloudnative"))) | .clientConfig.service.namespace' | sort -u`
+  (the same with `opensearch` for the OpenSearch operator). Under OLM, the CSV that is not a copy gives the same
+  answer: `kubectl get csv -A -l '!olm.copiedFrom' | grep -i cloudnative`; if it lists the operator in more than one
+  namespace, trust the webhook, because a namespace admin can create a CSV of their own. A wrong name cuts the
+  operator off from the PostgreSQL pods without a visible error on the apps, so check the namespace before you set
+  it. See
   [Network policies](network-policies.md#in-a-suite-namespace).
-- **Egress policy**: every `Suite` namespace, and the platform namespace, gets `<name>-egress-no-metadata`, which
-  allows everything except the cloud metadata addresses. A namespace that already has an egress policy of its own
-  does not get it, and the `Suite` shows `EgressPolicyByAdmin`. Set `egressNoMetadata: false` to turn it off.
+- **Egress policy**: every `Suite` namespace gets `<suite>-egress-no-metadata`, and the platform namespace
+  `<platform>-platform-egress-no-metadata`, which allow everything except the cloud metadata addresses. A namespace
+  that already has an egress policy of its own does not get it, and the `Suite` (or the `SuitePlatform`, for its
+  namespace) shows `EgressPolicyByAdmin`. If the policy is refused (an admission policy), the object shows
+  `EgressPolicyApplied` `False`: the block is **not** in force there. Set `egressNoMetadata: false` to turn it off.
+  **On Cilium**, with its default `policy-cidr-match-mode`, the pods lose the API server (an `ipBlock` of `0.0.0.0/0`
+  does not match it): set `policy-cidr-match-mode: nodes`, or `egressNoMetadata: false`, before the upgrade.
 
 ## Known behaviour
 

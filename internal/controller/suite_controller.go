@@ -165,6 +165,9 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 			result.RequeueAfter = sooner(result.RequeueAfter, appsRetry)
 		}
 	}
+	if meta.IsStatusConditionFalse(s.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied) {
+		result.RequeueAfter = sooner(result.RequeueAfter, egressRetry)
+	}
 	result.RequeueAfter = sooner(result.RequeueAfter, gateRetry)
 	s.Status.ObservedGeneration = s.Generation
 	pruneDigests(s)
@@ -173,6 +176,20 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	}
 	r.announceGate(s, gateBefore)
 	return result, stepErr
+}
+
+// suitesOfNamespace is the requests for the Suites of a namespace.
+func (r *SuiteReconciler) suitesOfNamespace(ctx context.Context, namespace string) []reconcile.Request {
+	list := &lasuitev1alpha1.SuiteList{}
+	if err := r.List(ctx, list, client.InNamespace(namespace)); err != nil {
+		logf.FromContext(ctx).Error(err, "cannot list the Suites of a namespace", "namespace", namespace)
+		return nil
+	}
+	requests := make([]reconcile.Request, 0, len(list.Items))
+	for i := range list.Items {
+		requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+	}
+	return requests
 }
 
 // followPlatform sets the conditions of the Suite from its SuitePlatform, and returns the
@@ -265,19 +282,7 @@ func (r *SuiteReconciler) SetupWithManager(mgr ctrl.Manager) error {
 				}
 				return requests
 			})).
-		Watches(&networkingv1.NetworkPolicy{}, handler.EnqueueRequestsFromMapFunc(
-			egressPolicyChanged(func(ctx context.Context, namespace string) []reconcile.Request {
-				list := &lasuitev1alpha1.SuiteList{}
-				if err := r.List(ctx, list, client.InNamespace(namespace)); err != nil {
-					logf.FromContext(ctx).Error(err, "cannot list the Suites of a namespace", "namespace", namespace)
-					return nil
-				}
-				requests := make([]reconcile.Request, 0, len(list.Items))
-				for i := range list.Items {
-					requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
-				}
-				return requests
-			}))).
+		Watches(&networkingv1.NetworkPolicy{}, handler.EnqueueRequestsFromMapFunc(egressPolicyChanged(r.suitesOfNamespace))).
 		Named("suite").
 		Complete(r)
 }

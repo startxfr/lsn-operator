@@ -37,6 +37,11 @@ const (
 	// address then relies on the policies of the administrator or on an AdminNetworkPolicy. Absent
 	// otherwise. On a Suite, and on a SuitePlatform for its namespace.
 	ConditionEgressPolicyByAdmin = "EgressPolicyByAdmin"
+	// ConditionEgressPolicyApplied: False (a warning) while the operator wants its egress NetworkPolicy in a
+	// namespace and could not apply it (an admission policy refuses it, or the API server fails): the
+	// block of the cloud metadata address is NOT in force there. Absent when the policy is applied or
+	// not wanted. On a Suite, and on a SuitePlatform for its namespace.
+	ConditionEgressPolicyApplied = "EgressPolicyApplied"
 	// ConditionCloudNativePGNamespaceNotSet: True (a warning) on a SuitePlatform that applies
 	// NetworkPolicies and does not set spec.network.policies.cloudNativePGNamespace: N1 of WP-0013
 	// is not in force for CloudNativePG, the PostgreSQL pods let in a pod labelled as the operator

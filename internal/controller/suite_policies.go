@@ -40,9 +40,12 @@ var routeList = schema.GroupVersionKind{Group: "route.openshift.io", Version: "v
 func (r *SuiteReconciler) reconcilePolicies(ctx context.Context, s *lasuitev1alpha1.Suite,
 	sp *lasuitev1alpha1.SuitePlatform) error {
 	var want []*networkingv1.NetworkPolicy
+	egressName := infra.ShortName(s.Name, infra.EgressNoMetadataSuffix, 63)
+	keepEgress := false
 	settings := sp.Spec.Network.Policies
 	if !settings.PoliciesEnabled() {
 		apimeta.RemoveStatusCondition(&s.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyByAdmin)
+		apimeta.RemoveStatusCondition(&s.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied)
 	} else {
 		openshift := sp.Status.DetectedPlatform == lasuitev1alpha1.PlatformOpenShift
 		exposed, err := r.exposedPods(ctx, s.Namespace, openshift)
@@ -60,9 +63,14 @@ func (r *SuiteReconciler) reconcilePolicies(ctx context.Context, s *lasuitev1alp
 		if err != nil {
 			return err
 		}
+		apimeta.RemoveStatusCondition(&s.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied)
 		egress, err := egressDecision(ctx, r.Client, settings, s.Namespace, &s.Status.Conditions, s.Generation)
 		if err != nil {
-			return err
+			// Whether the egress policy is wanted is not known: it is not applied, the one that is there stays,
+			// and the rest of the policies go on.
+			egressNotApplied(&s.Status.Conditions, s.Generation, s.Namespace, err)
+			egress = false
+			keepEgress = true
 		}
 		want = infra.SuitePolicies(infra.SuitePolicyParams{
 			Namespace: s.Namespace, Suite: s.Name, OpenShift: openshift,
@@ -78,9 +86,16 @@ func (r *SuiteReconciler) reconcilePolicies(ctx context.Context, s *lasuitev1alp
 			Messages:                    msgs,
 		})
 	}
-	keep := map[string]bool{}
+	keep := map[string]bool{egressName: keepEgress}
 	for _, np := range want {
 		if err := r.applyOwned(ctx, s, np); err != nil {
+			if np.Name == egressName {
+				// An admission policy may refuse the egress policy: say that the block is not in force and
+				// go on, the other policies and the rest of the Suite do not depend on it.
+				egressNotApplied(&s.Status.Conditions, s.Generation, s.Namespace, err)
+				keep[np.Name] = true
+				continue
+			}
 			return fmt.Errorf("apply NetworkPolicy %s: %w", np.Name, err)
 		}
 		keep[np.Name] = true

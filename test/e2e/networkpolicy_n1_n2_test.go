@@ -154,7 +154,12 @@ var _ = Describe("NetworkPolicies of the operator: N1 and N2-min on kind", Order
 		Expect(err).NotTo(HaveOccurred())
 		Eventually(probe(suiteNS, "cli", "http://srv."+otherNS+".svc:8000/")).WithTimeout(time.Minute).
 			WithPolling(3 * time.Second).Should(Equal("200"))
-		By("the API server answers: this proves nothing about the policy on kindnet, which does not police the traffic to the node, it only catches an egress policy that cuts everything")
-		Expect(probe(suiteNS, "cli", "https://kubernetes.default.svc/healthz")()).NotTo(Equal("000"))
+		By("the API server is reached from a Suite pod: 200 or 401, 403 (an answer), never 000")
+		// Cilium with its default policy-cidr-match-mode does not match the API server with an ipBlock of
+		// 0.0.0.0/0, so the pods of a Suite would lose it: this probe is what fails there. On kindnet it
+		// only catches an egress policy that cuts everything, because kindnet does not police the traffic
+		// to the node.
+		Expect(probe(suiteNS, "cli", "https://kubernetes.default.svc/livez")()).To(BeElementOf("200", "401", "403"),
+			"the API server must answer a pod of the namespace with the egress policy")
 	})
 })

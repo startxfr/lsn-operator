@@ -105,7 +105,7 @@ var _ = Describe("SuitePlatform controller", func() {
 		policy := func() *networkingv1.NetworkPolicy {
 			GinkgoHelper()
 			np := &networkingv1.NetworkPolicy{}
-			err := k8sClient.Get(ctx, client.ObjectKey{Namespace: "lasuite-ctl-np", Name: "ctl-np-egress-no-metadata"}, np)
+			err := k8sClient.Get(ctx, client.ObjectKey{Namespace: "lasuite-ctl-np", Name: "ctl-np-platform-egress-no-metadata"}, np)
 			if apierrors.IsNotFound(err) {
 				return nil
 			}
@@ -157,6 +157,49 @@ var _ = Describe("SuitePlatform controller", func() {
 		Expect(k8sClient.Update(ctx, sp)).To(Succeed())
 		sp = reconcileAndGet("ctl-np")
 		Expect(meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionCloudNativePGNamespaceNotSet)).To(BeNil())
+	})
+
+	It("goes on when the egress policy is refused, says the block is not in force, and leaves a policy it does not control", func() {
+		create(newSuitePlatform("ctl-npf"))
+		sp := reconcileAndGet("ctl-npf")
+		name := "ctl-npf-platform-egress-no-metadata"
+		get := func() error {
+			return k8sClient.Get(ctx, client.ObjectKey{Namespace: "lasuite-ctl-npf", Name: name}, &networkingv1.NetworkPolicy{})
+		}
+		Expect(get()).To(Succeed())
+
+		By("an admission policy that refuses the egress policy: the step does not fail and the condition says it")
+		refusing := &SuitePlatformReconciler{Client: refusingApply{Client: k8sClient, name: name}, Scheme: k8sClient.Scheme()}
+		Expect(refusing.reconcileEgress(ctx, sp)).To(BeTrue(), "it reports the failure, for the retry")
+		c := expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied, metav1.ConditionFalse,
+			lasuitev1alpha1.ReasonApplyFailed)
+		Expect(c.Message).To(ContainSubstring("NOT in force"))
+		Expect(get()).To(Succeed(), "the policy that is there stays")
+		Expect(refusing.reconcileEgress(ctx, sp)).To(BeTrue())
+
+		By("it is cleared when the policy goes through again")
+		Expect(reconciler().reconcileEgress(ctx, sp)).To(BeFalse())
+		Expect(meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied)).To(BeNil())
+
+		By("a policy of the same name that the platform does not control is left alone")
+		Expect(k8sClient.Delete(ctx, &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: "lasuite-ctl-npf", Name: name}})).To(Succeed())
+		foreign := &networkingv1.NetworkPolicy{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "lasuite-ctl-npf", Name: name},
+			Spec:       networkingv1.NetworkPolicySpec{PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}},
+		}
+		Expect(k8sClient.Create(ctx, foreign)).To(Succeed())
+		off := false
+		sp.Spec.Network.Policies.EgressNoMetadata = &off
+		Expect(reconciler().reconcileEgress(ctx, sp)).To(BeFalse())
+		Expect(get()).To(Succeed())
+	})
+
+	It("maps a NetworkPolicy of the namespace to the platform whose namespace it is", func() {
+		create(newSuitePlatform("ctl-npm"))
+		reconcileAndGet("ctl-npm")
+		Expect(reconciler().platformsOfNamespace(ctx, "lasuite-ctl-npm")).To(ConsistOf(
+			reconcile.Request{NamespacedName: client.ObjectKey{Name: "ctl-npm"}}))
+		Expect(reconciler().platformsOfNamespace(ctx, "elsewhere")).To(BeEmpty())
 	})
 
 	It("reports the providers of its default components, and stays Available without them", func() {
