@@ -2,7 +2,7 @@
 
 - Status: ready
 - Owner: Christophe Larue
-- Created: 2026-12-12 · Updated: 2026-12-12
+- Created: 2026-12-12 · Updated: 2026-12-13
 - Target: `v0.10.0` for the tasks marked so, `v0.11` and `v0.12` for the others (see lsn-startx-context
   [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md)
   for the dates)
@@ -75,6 +75,11 @@ OLM 48976864848), and the SNO runs it (lsn-main and lsn-security, 2026-12-12).
 
 ### `v0.11`
 
+The cut of `v0.11` is the user's decision of 2026-12-13, on the plan of lsn-operator and lsn-main, with two
+exceptions asked by lsn-security: the OpenShift half of D1 stays in `v0.11` (and no real ProConnect account is
+connected while Keycloak is reached over HTTP), and N2-min blocks the cloud metadata address. B1-psa-2, B2, B3,
+the Kubernetes half of D1 and the rest of N2 move to `v0.12`.
+
 Access model ([ADR-0022](../adr/ADR-0022-threat-model-and-delegation.md)):
 - [ ] A1: the RBAC of the operator.
   - Cluster-wide reads, its CRDs and its own namespace only.
@@ -98,8 +103,68 @@ Access model ([ADR-0022](../adr/ADR-0022-threat-model-and-delegation.md)):
   - This also covers W1 of WP-0012 (with B6): the repositories allowed for standalone apps.
 
 Rendering ([ADR-0023](../adr/ADR-0023-policy-for-rendered-workloads.md)):
-- [ ] B1-psa-2: `enforce=restricted`, the level of ADR-0023. Target `v0.11`, `v0.12` if the forks need
-      more time.
+- [ ] B1: the allowlist of user value paths, per app, in the suite release (`ValueNotAllowed`), and
+      the rest of the check after rendering:
+  - ServiceAccounts that the chart creates;
+  - images named by the release;
+  - Role rules from the allowlist of the release;
+  - RoleBinding subjects in the namespace;
+  - the value paths that a lab or a user already sets stay on the allowlist of the file-scanner release,
+    as long as they cannot weaken a security control. First the `AlertEncrypted*` keys of
+    `clamav.extraConf` (user decision G7 of 2026-12-12: set per `Suite` in
+    `spec.apps.fileScanner.values.clamav.extraConf`, rendered as `CLAMD_CONF_AlertEncrypted` by the chart).
+    Name each allowed key: never `clamav.extraConf.*` as a whole. Other clamd keys could turn scanning down
+    for every user of the `Suite` (`ScanArchive`, `MaxFileSize`, `MaxScanSize`, the `Scan*` and `Alert*`
+    switches) or change where clamd listens and logs. A key that only makes scanning stricter may be
+    added by name.
+  - the rest of the Pod Security baseline, beyond the minimal check of `v0.10.0` (R2 of the review of
+    `6206d25`): `hostPort`, `procMount: Unmasked`, a seccomp profile `Unconfined`, `seLinuxOptions`
+    with a type, `windowsOptions.hostProcess`, unsafe `sysctls` and an AppArmor profile `unconfined`.
+    The render check is the only line for a standalone app (no `Suite`, so no Pod Security label)
+    and for a namespace that a cluster admin labelled more loosely.
+- [ ] B6: the release repositories of standalone apps limited to `allowedReleaseRepositories` (A4).
+
+Network ([ADR-0025](../adr/ADR-0025-transport-security-and-identity-hardening.md)):
+- [ ] N1: the NetworkPolicy peers of CloudNativePG and of the OpenSearch operator select their
+      namespace by `kubernetes.io/metadata.name` (configurable), not by a pod label in any namespace.
+
+- [ ] N2-min: one egress NetworkPolicy per `Suite` namespace that allows everything except the cloud metadata
+      address (`169.254.169.254/32`, and `fd00:ec2::254/128` where IPv6 is used). It breaks no app and closes the
+      most valuable target of a compromised pod on a cloud cluster, the instance credentials. The rest of N2 is
+      in `v0.12`.
+
+Identity and secrets ([ADR-0024](../adr/ADR-0024-per-suite-isolation-of-external-data.md),
+[ADR-0025](../adr/ADR-0025-transport-security-and-identity-hardening.md)):
+- [ ] D1-os: Keycloak over HTTPS inside the cluster on OpenShift: the service-serving certificate on the
+      Keycloak Service, the operator and the apps use `https://…:8443` with that CA, `httpEnabled` off,
+      `proxy-trusted-addresses`. This replaces the TLS task of WP-0010 for OpenShift.
+  - Rule (user decision of 2026-12-13): no real ProConnect account is connected on a cluster where Keycloak is
+    still reached over HTTP. The fake identity provider of the e2e tests is not concerned. The real ProConnect
+    test waits for DataPass, so it is likely after `v0.11`.
+- [ ] D3: disable the initial master admin after the bootstrap; a new bootstrap uses a credential
+      that a person gives. This replaces the ADR task on the initial admin in WP-0010 (moved from
+      `v0.12`).
+- [ ] D5: isolation per `Suite` of the external data components, with the migration of existing
+      `Suite`s and a provider table in the compatibility guide.
+  - For the CloudNativePG backups, one bucket per `Suite` and never a prefix (ADR-0024, amendment of
+    2026-12-13): Barman's `HeadBucket` needs `s3:ListBucket` on the whole bucket, which IAM cannot narrow
+    to a prefix. The provider table says whether a provider can create buckets for the operator, and the
+    migration moves the backups of a `Suite` that uses a prefix to a bucket of its own.
+
+Supply chain (with WP-0012):
+- [ ] F1: scheduled here for `v0.11`, tracked in WP-0012: O6, then the digest pin, then the signature
+      check (WP-0012 C5), in its order.
+  - Status 2026-12-13: done in `devel`, released with `v0.11`. O6 and F-REL-1 (ADR-0026), the digest pin and the
+    signature check enforced by default (ADR-0027); the e2e on kind refuses `2027.1.0-alpha.11` and accepts
+    `2027.1.0-alpha.12` against the real registry (CI of `0eddd10`). Left before the tag: the order with the chart
+    `cluster-lasuite` (alpha.12 as the default `Suite` before the `v0.11` catalog).
+
+### `v0.12`
+
+Moved from `v0.11` by the user's decision of 2026-12-13:
+
+- [ ] B1-psa-2: `enforce=restricted`, the level of ADR-0023. Moved to `v0.12` (2026-12-13); it may come back
+      into `v0.11` if the three forks are ready by its release candidate.
   - First, the chart forks of Docs, Drive and Messages meet `restricted` on every Deployment, StatefulSet,
     Job and CronJob: `allowPrivilegeEscalation: false`, `runAsNonRoot: true`, `seccompProfile:
     RuntimeDefault`, `capabilities.drop: [ALL]`. Each change is a chart change of its fork (ask lsn-main
@@ -121,63 +186,24 @@ Rendering ([ADR-0023](../adr/ADR-0023-policy-for-rendered-workloads.md)):
   - Then the operator raises to `enforce=restricted` the namespaces whose label it set (its annotation),
     and new namespaces get `restricted` at once.
   - Test on kind: a `Suite` of Docs, Drive and Messages runs under `enforce=restricted` with no warning.
-- [ ] B1: the allowlist of user value paths, per app, in the suite release (`ValueNotAllowed`), and
-      the rest of the check after rendering:
-  - ServiceAccounts that the chart creates;
-  - images named by the release;
-  - Role rules from the allowlist of the release;
-  - RoleBinding subjects in the namespace;
-  - the value paths that a lab or a user already sets stay on the allowlist of the file-scanner release,
-    as long as they cannot weaken a security control. First the `AlertEncrypted*` keys of
-    `clamav.extraConf` (user decision G7 of 2026-12-12: set per `Suite` in
-    `spec.apps.fileScanner.values.clamav.extraConf`, rendered as `CLAMD_CONF_AlertEncrypted` by the chart).
-    Name each allowed key: never `clamav.extraConf.*` as a whole. Other clamd keys could turn scanning down
-    for every user of the `Suite` (`ScanArchive`, `MaxFileSize`, `MaxScanSize`, the `Scan*` and `Alert*`
-    switches) or change where clamd listens and logs. A key that only makes scanning stricter may be
-    added by name.
-  - the rest of the Pod Security baseline, beyond the minimal check of `v0.10.0` (R2 of the review of
-    `6206d25`): `hostPort`, `procMount: Unmasked`, a seccomp profile `Unconfined`, `seLinuxOptions`
-    with a type, `windowsOptions.hostProcess`, unsafe `sysctls` and an AppArmor profile `unconfined`.
-    The render check is the only line for a standalone app (no `Suite`, so no Pod Security label)
-    and for a namespace that a cluster admin labelled more loosely.
-- [ ] B2: exposure.
+- [ ] B2: exposure (after A4).
   - `*.hosts`, `ingressAdmin`, `ingressMetrics`, `route.tls` and annotations are owned by the
     operator.
   - Hosts are under `allowedDomains`.
   - HSTS is set.
   - Annotations come from an allowlist.
-- [ ] B3: the ValidatingAdmissionPolicies shipped in the bundle: the pod rules on objects with
+- [ ] B3 (after A1 and A2): the ValidatingAdmissionPolicies shipped in the bundle: the pod rules on objects with
       `managed-by=lsn-operator`; and `spec.suiteValues` and `spec.openshift` writable by the
       operator's ServiceAccount only.
-- [ ] B6: the release repositories of standalone apps limited to `allowedReleaseRepositories` (A4).
-
-Network ([ADR-0025](../adr/ADR-0025-transport-security-and-identity-hardening.md)):
-- [ ] N1: the NetworkPolicy peers of CloudNativePG and of the OpenSearch operator select their
-      namespace by `kubernetes.io/metadata.name` (configurable), not by a pod label in any namespace.
-- [ ] N2: egress NetworkPolicies per `Suite` namespace (point 6 of ADR-0025).
-  - First in an audit mode, then enforced.
+- [ ] D1-k8s: Keycloak over HTTPS inside the cluster on standard Kubernetes, with a certificate from the
+      platform issuer; the same settings as D1-os.
+- [ ] N2: egress NetworkPolicies per `Suite` namespace (point 6 of ADR-0025), beyond N2-min.
+  - Plain Kubernetes NetworkPolicies have no audit mode: introduce it per `Suite` with a documented list of
+    the outside services, and a way back.
   - The cloud metadata address is never allowed.
   - This replaces the egress task of WP-0010.
 
-Identity and secrets ([ADR-0024](../adr/ADR-0024-per-suite-isolation-of-external-data.md),
-[ADR-0025](../adr/ADR-0025-transport-security-and-identity-hardening.md)):
-- [ ] D1: Keycloak over HTTPS inside the cluster, for the operator and for the apps, with
-      `proxy-trusted-addresses`. This replaces the TLS task of WP-0010.
-- [ ] D3: disable the initial master admin after the bootstrap; a new bootstrap uses a credential
-      that a person gives. This replaces the ADR task on the initial admin in WP-0010 (moved from
-      `v0.12`).
-- [ ] D5: isolation per `Suite` of the external data components, with the migration of existing
-      `Suite`s and a provider table in the compatibility guide.
-  - For the CloudNativePG backups, one bucket per `Suite` and never a prefix (ADR-0024, amendment of
-    2026-12-13): Barman's `HeadBucket` needs `s3:ListBucket` on the whole bucket, which IAM cannot narrow
-    to a prefix. The provider table says whether a provider can create buckets for the operator, and the
-    migration moves the backups of a `Suite` that uses a prefix to a bucket of its own.
-
-Supply chain (with WP-0012):
-- [ ] F1: scheduled here for `v0.11`, tracked in WP-0012: O6, then the digest pin, then the signature
-      check (WP-0012 C5), in its order.
-
-### `v0.12`
+The tasks planned for `v0.12` from the start:
 
 - [ ] B4: no takeover. Read the object before its first apply, and before deleting a Job; refuse
       (`AppConflict`) an object without the app label and its controller reference.
