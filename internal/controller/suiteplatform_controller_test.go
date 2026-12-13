@@ -260,11 +260,18 @@ var _ = Describe("SuitePlatform controller", func() {
 	})
 
 	It("cuts an event note to 1024 bytes on a rune boundary, the cause first", func() {
-		cause := errors.New(strings.Repeat("é", 700))
-		note := eventNote("ns", lasuitev1alpha1.ReasonApplyFailed, cause)
-		Expect(len(note)).To(BeNumerically("<=", 1024))
+		// "a" then two-byte runes: the rune starts are at the odd offsets, so byte 1024 is inside a rune and the cut goes back to 1023
+		note := eventNote("ns", lasuitev1alpha1.ReasonApplyFailed, errors.New("a"+strings.Repeat("é", 700)))
+		Expect(note).To(HaveLen(1023))
 		Expect(utf8.ValidString(note)).To(BeTrue())
-		Expect(note).To(HavePrefix("éé"))
+		Expect(note).To(HavePrefix("aéé"))
+
+		By("a note of exactly 1024 bytes comes back unchanged")
+		suffix := len(eventNote("ns", lasuitev1alpha1.ReasonApplyFailed, errors.New("")))
+		exact := eventNote("ns", lasuitev1alpha1.ReasonApplyFailed, errors.New(strings.Repeat("b", 1024-suffix)))
+		Expect(exact).To(HaveLen(1024))
+		Expect(exact).To(HavePrefix("bbb"))
+		Expect(exact).To(HaveSuffix("ApplyFailed)"), "nothing cut")
 	})
 
 	It("calls the state stale, not NOT in force, when the policy cannot be read before the apply", func() {

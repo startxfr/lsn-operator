@@ -123,7 +123,7 @@ tidy-check: ## Fail when go mod tidy changes go.mod or go.sum.
 
 # The local checks before a commit, in the order of CI: tidy-check last, after the builds.
 .PHONY: check
-check: test lint check-api-text tidy-check check-e2e-fixtures ## Run the unit tests, the linter, the API text check and the tidy check.
+check: test lint check-api-text check-e2e-fixtures tidy-check ## Run the unit tests, the linter, the API text check, the check of the e2e fixture images and the tidy check.
 
 .PHONY: test
 test: manifests generate fmt vet setup-envtest ## Run tests.
