@@ -10,7 +10,7 @@ metadata:
   labels:
     app.kubernetes.io/name: lsn-operator
   annotations:
-    description: "The Suite and the app resources of a namespace: for the La Suite admin of a team (ADR-0028)."
+    description: "The Suite and the app resources of a namespace: for the La Suite admin of a team."
 rules:
 - apiGroups:
   - lasuite.startx.fr

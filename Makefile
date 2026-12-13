@@ -431,6 +431,10 @@ check-api-text: ## Fail when a CRD or the CSV cites an ADR.
 	@if grep -rnE 'ADR-[0-9]' $(API_TEXT_PATHS); then \
 		echo "API text must not cite ADRs: explain the behaviour in the Go doc comment instead"; exit 1; \
 	fi
+	@# The description of a role becomes an annotation of the bundle: it is API text too (comments of the files are not).
+	@if grep -nE '^[[:space:]]*description:.*ADR-[0-9]' config/rbac/*.yaml; then \
+		echo "The description of a role must not cite an ADR"; exit 1; \
+	fi
 
 # The release bundle names every image by digest (WP-0012 F-REL-1): a tag can be moved, a digest
 # cannot, and oc-mirror needs digests. The release workflow builds the bundle with IMG set to the
