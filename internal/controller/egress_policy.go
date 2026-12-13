@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -113,7 +114,8 @@ func reconcileEgressPolicy(ctx context.Context, c client.Client, owner client.Ob
 	existing := &networkingv1.NetworkPolicy{}
 	getErr := c.Get(ctx, key, existing)
 	if getErr != nil && !apierrors.IsNotFound(getErr) {
-		return egressState{failure: &egressFailure{reason: lasuitev1alpha1.ReasonApplyFailed,
+		// The state of the policy is unknown, so what is there may still be enforced: not "NOT in force".
+		return egressState{failure: &egressFailure{reason: lasuitev1alpha1.ReasonApplyFailed, stale: true,
 			err: fmt.Errorf("read the egress NetworkPolicy %s: %w", name, getErr)}}
 	}
 	exists := getErr == nil
@@ -187,24 +189,39 @@ func setEgress(conditions *[]metav1.Condition, generation int64, namespace strin
 	if f.stale && reason == lasuitev1alpha1.ReasonApplyFailed {
 		reason = lasuitev1alpha1.ReasonApplyFailedStale
 	}
-	// full has the text of the error, for the event and the log; msg has its stable form, for the status
-	var msg, full string
-	build := func(errText string) string {
-		return buildEgressMessage(reason, namespace, errText)
-	}
+	// msg is the stable form of the cause, for the status; the raw cause goes in the event and the log
 	stable := stableError(f.err)
 	if reason == lasuitev1alpha1.ReasonNameTaken {
 		stable = f.err.Error() // our own text, which does not vary
 	}
-	msg, full = build(stable), build(f.err.Error())
+	msg := buildEgressMessage(reason, namespace, stable)
 	if prev := meta.FindStatusCondition(*conditions, lasuitev1alpha1.ConditionEgressPolicyApplied); prev == nil ||
-		prev.Status != metav1.ConditionFalse || prev.Reason != reason {
-		// a change of kind (stale to NOT in force is a worsening) is announced like a new failure
-		announce = full
+		prev.Status != metav1.ConditionFalse || prev.Reason != reason || prev.Message != msg {
+		// A new failure, a change of kind (stale to NOT in force is a worsening), or a change of cause under the same
+		// kind (a timeout, then a refusal of an admission policy) is announced: the status holds the stable form only.
+		announce = eventNote(namespace, reason, f.err)
 	}
 	meta.SetStatusCondition(conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionEgressPolicyApplied,
 		Status: metav1.ConditionFalse, ObservedGeneration: generation, Reason: reason, Message: msg})
 	return announce
+}
+
+// eventNoteMax is the longest note of an event of events.k8s.io, which the recorder does not truncate.
+const eventNoteMax = 1024
+
+// eventNote is the text of the event and of the log line: the raw cause first, because it is what the status
+// does not keep, then a short line that says which block is affected. It is cut to eventNoteMax bytes on a
+// rune boundary.
+func eventNote(namespace, reason string, cause error) string {
+	note := fmt.Sprintf("%v (egress NetworkPolicy of the operator, namespace %s, %s)", cause, namespace, reason)
+	if len(note) <= eventNoteMax {
+		return note
+	}
+	cut := eventNoteMax
+	for cut > 0 && !utf8.RuneStart(note[cut]) {
+		cut--
+	}
+	return note[:cut]
 }
 
 // buildEgressMessage says what failed, in which of the four cases, with errText as the cause.

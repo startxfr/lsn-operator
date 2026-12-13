@@ -25,10 +25,15 @@ type refusingApply struct {
 	name string
 	// varying makes the text of the refusal change at every call, as an admission webhook that adds a request id does
 	varying *int
+	// fail, when set, is the error of the apply instead of a refusal (a timeout, a dial error)
+	fail error
 }
 
 func (c refusingApply) Apply(ctx context.Context, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
 	if named, ok := obj.(interface{ GetName() string }); ok && named.GetName() == c.name {
+		if c.fail != nil {
+			return c.fail
+		}
 		cause := errAdmissionDenied
 		if c.varying != nil {
 			*c.varying++
@@ -56,4 +61,14 @@ type recordedEvents struct{ notes []string }
 
 func (e *recordedEvents) Eventf(_, _ runtime.Object, _, _, _, note string, args ...any) {
 	e.notes = append(e.notes, fmt.Sprintf(note, args...))
+}
+
+// getFailing is a client that cannot read a NetworkPolicy.
+type getFailing struct{ client.Client }
+
+func (c getFailing) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*networkingv1.NetworkPolicy); ok {
+		return errors.New("the API server is not answering")
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
 }

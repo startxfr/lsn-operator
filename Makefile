@@ -123,7 +123,7 @@ tidy-check: ## Fail when go mod tidy changes go.mod or go.sum.
 
 # The local checks before a commit, in the order of CI: tidy-check last, after the builds.
 .PHONY: check
-check: test lint check-api-text tidy-check ## Run the unit tests, the linter, the API text check and the tidy check.
+check: test lint check-api-text tidy-check check-e2e-fixtures ## Run the unit tests, the linter, the API text check and the tidy check.
 
 .PHONY: test
 test: manifests generate fmt vet setup-envtest ## Run tests.
@@ -414,6 +414,10 @@ bundle: manifests kustomize operator-sdk ## Generate bundle manifests and metada
 # explains the behaviour itself and never cites a decision record (user rule, 2026-12-08).
 # ADR references stay in docs/ and in Go comments that do not become descriptions.
 API_TEXT_PATHS ?= config/crd/bases config/manifests/bases $(wildcard bundle/manifests)
+
+.PHONY: check-e2e-fixtures
+check-e2e-fixtures: ## Fail when a docker.io image comes back in the tests or the workflows, or a mirror reference lacks its digest.
+	hack/check-e2e-fixtures.sh
 
 .PHONY: check-api-text
 check-api-text: ## Fail when a CRD or the CSV cites an ADR.

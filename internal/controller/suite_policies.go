@@ -68,7 +68,7 @@ func (r *SuiteReconciler) reconcilePolicies(ctx context.Context, s *lasuitev1alp
 		if err != nil {
 			return err
 		}
-		// The egress policy has a life of its own, below: a failure there must not stop the others.
+		// The egress policy has a life of its own, above: it is not rendered here.
 		want = infra.SuitePolicies(infra.SuitePolicyParams{
 			Namespace: s.Namespace, Suite: s.Name, OpenShift: openshift,
 			IngressNamespaceLabels:      settings.IngressNamespaceLabels,

@@ -8,8 +8,11 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -223,14 +226,21 @@ var _ = Describe("SuitePlatform controller", func() {
 		Expect(meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied)).To(BeNil())
 	})
 
-	It("does not change the status when the text of a lasting refusal changes at every pass", func() {
+	It("keeps the cause out of the status and in the event, and announces a change of cause", func() {
 		create(newSuitePlatform("ctl-npv"))
 		sp := reconcileAndGet("ctl-npv")
 		name := "ctl-npv-platform-egress-no-metadata"
+		events := &recordedEvents{}
 		n := 0
-		varying := &SuitePlatformReconciler{Client: refusingApply{Client: k8sClient, name: name, varying: &n}, Scheme: k8sClient.Scheme()}
+		varying := &SuitePlatformReconciler{Client: refusingApply{Client: k8sClient, name: name, varying: &n}, Scheme: k8sClient.Scheme(),
+			Recorder: events}
 		Expect(varying.reconcileEgress(ctx, sp)).To(BeTrue())
 		first := meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied).DeepCopy()
+		Expect(events.notes).To(HaveLen(1))
+		Expect(events.notes[0]).To(ContainSubstring("ipBlock 0.0.0.0/0 is not allowed"), "the event has the cause")
+		Expect(events.notes[0]).To(ContainSubstring("(request 1)"))
+		Expect(first.Message).NotTo(ContainSubstring("ipBlock"), "the status does not")
+		Expect(first.Message).NotTo(ContainSubstring("request 1"))
 		for range 3 {
 			Expect(varying.reconcileEgress(ctx, sp)).To(BeTrue())
 		}
@@ -238,6 +248,31 @@ var _ = Describe("SuitePlatform controller", func() {
 		Expect(meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied)).To(Equal(first),
 			"the status holds the reason and the code, not the text, which would write it at every pass")
 		Expect(first.Message).To(ContainSubstring("Forbidden"))
+		Expect(events.notes).To(HaveLen(1), "a text that varies under the same cause is not announced again")
+
+		By("a change of cause under the same reason (a timeout instead of a refusal) is announced")
+		timeout := &SuitePlatformReconciler{Client: refusingApply{Client: k8sClient, name: name, fail: errors.New("dial tcp 10.0.0.1:443: i/o timeout")},
+			Scheme: k8sClient.Scheme(), Recorder: events}
+		Expect(timeout.reconcileEgress(ctx, sp)).To(BeTrue())
+		Expect(events.notes).To(HaveLen(2))
+		Expect(events.notes[1]).To(ContainSubstring("i/o timeout"))
+		Expect(meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied).Message).NotTo(ContainSubstring("10.0.0.1"))
+	})
+
+	It("cuts an event note to 1024 bytes on a rune boundary, the cause first", func() {
+		cause := errors.New(strings.Repeat("é", 700))
+		note := eventNote("ns", lasuitev1alpha1.ReasonApplyFailed, cause)
+		Expect(len(note)).To(BeNumerically("<=", 1024))
+		Expect(utf8.ValidString(note)).To(BeTrue())
+		Expect(note).To(HavePrefix("éé"))
+	})
+
+	It("calls the state stale, not NOT in force, when the policy cannot be read before the apply", func() {
+		create(newSuitePlatform("ctl-npg"))
+		sp := reconcileAndGet("ctl-npg")
+		failing := &SuitePlatformReconciler{Client: getFailing{Client: k8sClient}, Scheme: k8sClient.Scheme()}
+		Expect(failing.reconcileEgress(ctx, sp)).To(BeTrue())
+		expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied, metav1.ConditionFalse, lasuitev1alpha1.ReasonApplyFailedStale)
 	})
 
 	It("keeps the existing policy and goes on when the NetworkPolicies cannot be listed", func() {
