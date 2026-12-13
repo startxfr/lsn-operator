@@ -155,6 +155,8 @@ Identity and secrets ([ADR-0024](../adr/ADR-0024-per-suite-isolation-of-external
 - [ ] D3: disable the initial master admin after the bootstrap; a new bootstrap uses a credential
       that a person gives. This replaces the ADR task on the initial admin in WP-0010 (moved from
       `v0.12`).
+  - Known, left for later (review of lsn-main, 2026-12-13): an error text that holds an ephemeral port changes between two
+    attempts, so a long outage rewrites the condition at every pass.
 - [ ] D5: isolation per `Suite` of the external data components, with the migration of existing
       `Suite`s and a provider table in the compatibility guide.
   - For the CloudNativePG backups, one bucket per `Suite` and never a prefix (ADR-0024, amendment of

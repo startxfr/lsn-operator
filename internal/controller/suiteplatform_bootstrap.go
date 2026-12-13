@@ -82,6 +82,7 @@ func (r *SuitePlatformReconciler) bootstrapOperatorClient(ctx context.Context, s
 		return r.moveOperatorClient(ctx, sp, t, creds, own)
 	}
 
+	recorded := false
 	if creds.Annotations[annotationBootstrapped] == t.marker {
 		why, err := r.clientWorks(ctx, t, own)
 		switch {
@@ -93,15 +94,20 @@ func (r *SuitePlatformReconciler) bootstrapOperatorClient(ctx context.Context, s
 		case why != errRefused:
 			return why, "", nil
 		}
-		// Refused: the client was changed or deleted in Keycloak, or is half made. What was recorded of it is not true any more:
-		// forget it, so that a pass that stops half way never takes the client for a good one, then bootstrap it again.
-		if err := r.setAnnotations(ctx, creds, map[string]string{annotationBootstrapped: "", annotationGivenUsed: ""}); err != nil {
-			return "", "", err
-		}
+		// Refused: the client was changed or deleted in Keycloak, or is half made. What was recorded of it is not true any more,
+		// but it is forgotten only once an admin is there to make it again (below): a refusal that passes, with no admin to
+		// bootstrap with, must not leave the platform asking for one for ever.
+		recorded = true
 	}
 	admin, src, why, err := r.targetAdmin(ctx, sp, t)
 	if err != nil || why != "" {
 		return why, "", err
+	}
+	if recorded {
+		// Forget it before the client is made again, so that a pass that stops half way never takes it for a good one.
+		if err := r.setAnnotations(ctx, creds, map[string]string{annotationBootstrapped: "", annotationGivenUsed: ""}); err != nil {
+			return "", "", err
+		}
 	}
 	if why, err := r.bootstrapWith(ctx, sp, t, admin, own); err != nil || why != "" {
 		return why, "", err
@@ -117,7 +123,7 @@ func (r *SuitePlatformReconciler) bootstrapOperatorClient(ctx context.Context, s
 func joinNotes(notes ...string) string {
 	var out []string
 	for _, n := range notes {
-		if n != "" {
+		if n != "" && !slices.Contains(out, n) {
 			out = append(out, n)
 		}
 	}
@@ -192,7 +198,7 @@ func (r *SuitePlatformReconciler) targetAdmin(ctx context.Context, sp *lasuitev1
 		switch err := r.reader().Get(ctx, client.ObjectKey{Namespace: sp.Spec.Namespace, Name: src.secret}, secret); {
 		case apierrors.IsNotFound(err):
 			if !src.given && len(refused) == 0 {
-				return nil, src, fmt.Sprintf("waiting for the %s (Secret %s) to bootstrap the operator's client", t.adminName,
+				return nil, src, fmt.Sprintf("waiting for the %s (Secret %s): an admin of the master realm is needed", t.adminName,
 					t.adminSecret), nil
 			}
 			if !src.given {

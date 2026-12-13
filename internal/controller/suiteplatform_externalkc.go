@@ -56,6 +56,10 @@ func (r *SuitePlatformReconciler) reconcileExternalKeycloak(ctx context.Context,
 	}
 	setIdentity(sp, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled,
 		fmt.Sprintf("external Keycloak %s: the lsn-operator client works%s", e.URL, withNote(note)))
+	if note != "" {
+		// Work is left (the old shared client of v0.5 is still to be deleted): look again, nothing else wakes the platform.
+		return keycloakRecheck, nil
+	}
 	return 0, nil
 }
 

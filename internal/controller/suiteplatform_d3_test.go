@@ -15,6 +15,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -72,6 +73,7 @@ type d3 struct {
 	fake    *keycloak.Fake
 	initial bool // the initial admin is refused by Keycloak
 	plain   bool // ... as a wrong password, not as a disabled account
+	blip    bool // the client of the operator is refused for a moment, though it exists
 	own     bool // the client of the operator is refused by Keycloak
 	logins  []string
 	// failPatches is the number of patches of Secrets that fail with an API error, before they work again.
@@ -118,7 +120,7 @@ func newD3(t *testing.T) *d3 {
 		default:
 			// The client of the operator is refused until a bootstrap makes it again.
 			return refusing{Admin: f, refuse: func() bool {
-				return d.own && f.ClientByClientID(keycloak.MasterRealm, "lsn-operator-dev") == nil
+				return d.blip || d.own && f.ClientByClientID(keycloak.MasterRealm, "lsn-operator-dev") == nil
 			}}, nil
 		}
 	}
@@ -567,4 +569,66 @@ type notFoundOnDisable struct{ keycloak.Admin }
 
 func (notFoundOnDisable) DisableUser(context.Context, string, string) error {
 	return fmt.Errorf("disable user: %w", keycloak.ErrNotFound)
+}
+
+// TestARefusalThatPassesDoesNotLeaveThePlatformWithoutAnAdmin checks R1 of the review of lsn-main: in the normal state after D3
+// (the initial admin is disabled, no admin was given), one refusal of the client of the operator that passes, a 401 while the client
+// is disabled for a moment, finds no admin to bootstrap with; it must not forget that the client was bootstrapped, or the platform
+// asks for an admin for ever, even once the client works again.
+func TestARefusalThatPassesDoesNotLeaveThePlatformWithoutAnAdmin(t *testing.T) {
+	d := newD3(t)
+	d.pass()
+	d.initial = true
+	d.blip = true
+	why, _ := d.pass()
+	if !strings.Contains(why, "admin") {
+		t.Errorf("during the refusal: why %q, want the request for an admin", why)
+	}
+	if d.annotations()[annotationBootstrapped] != "kc-uid" {
+		t.Errorf("the record of the bootstrap was forgotten with no admin to make it again: %v", d.annotations())
+	}
+	d.blip = false
+	if why, note := d.pass(); why != "" || note != "" {
+		t.Errorf("after the refusal: why %q note %q, want the client to work again", why, note)
+	}
+}
+
+// TestAnExternalKeycloakIsLookedAtAgainWhileWorkIsLeft checks R2: the legacy client of an external Keycloak whose admin does not
+// work yet is a note, and nothing wakes the platform, so it is looked at again.
+func TestAnExternalKeycloakIsLookedAtAgainWhileWorkIsLeft(t *testing.T) {
+	d := newD3(t)
+	sp := d.sp
+	sp.Spec.Identity.Keycloak = lasuitev1alpha1.KeycloakSpec{Managed: false, External: &lasuitev1alpha1.ExternalKeycloak{
+		URL: "https://auth.example.com", RealmManagement: lasuitev1alpha1.RealmManagementManaged,
+		AdminSecretRef: &corev1.LocalObjectReference{Name: identity.InitialAdminSecretName("dev")}}}
+	// The legacy client is pending, and the admin of the Secret is refused.
+	if err := d.c.Create(context.Background(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "lasuite-dev",
+		Name: identity.OperatorClientSecretName("dev"), Labels: identity.Labels("dev"),
+		Annotations: map[string]string{annotationBootstrapped: "url:https://auth.example.com", annotationLegacyPending: "url:https://auth.example.com"}},
+		Data: map[string][]byte{keyClientID: []byte("lsn-operator-dev"), keyClientSecret: []byte("s")}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.fake.CreateClient(context.Background(), keycloak.MasterRealm, keycloak.OIDCClient{ClientID: "lsn-operator-dev",
+		Enabled: true, Secret: "s", ServiceAccountsEnabled: true,
+		Attributes: map[string]string{keycloak.ManagedAttribute: "dev"}}); err != nil {
+		t.Fatal(err)
+	}
+	d.initial = true
+	d.r.NewKeycloakAdmin = func(cfg keycloak.Config, creds keycloak.Credentials) (keycloak.Admin, error) {
+		if _, ok := creds.(keycloak.AdminPassword); ok {
+			return refusing{Admin: d.fake, refuse: func() bool { return true }}, nil
+		}
+		return d.fake, nil
+	}
+	poll, err := d.r.reconcileExternalKeycloak(context.Background(), sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cond := meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady)
+	if cond == nil || cond.Status != metav1.ConditionTrue || !strings.Contains(cond.Message, "v0.5 is not deleted yet") {
+		t.Fatalf("the platform is not ready with a note about the legacy client: %+v", cond)
+	}
+	if poll == 0 {
+		t.Error("the platform is not looked at again while the legacy client is still to be deleted")
+	}
 }

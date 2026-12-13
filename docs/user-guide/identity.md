@@ -189,7 +189,9 @@ Secret of the initial admin is gone (check the master realm yourself); the initi
 disabled (its password was changed, or it is locked out: Keycloak answers `invalid_grant` for those too); the user is not found by
 its name (it logs in by e-mail); the disable fails; the Admin API refuses the client. Only an account that Keycloak says is
 disabled, or one that the operator has just disabled, is recorded as retired. A person who enables it again later does not get it
-disabled again: the operator disables it once per database of Keycloak. The record is on the Secret
+disabled again: the operator disables it once per bootstrap that it makes with the initial admin. An initial admin whose password
+was changed is tried again every three minutes, which Keycloak records as a failed login each time: put its new password in the
+Secret `<name>-keycloak-initial-admin`, or accept the note. The record is on the Secret
 `<name>-keycloak-operator-client` and is forgotten when the client is bootstrapped again with the initial admin, so a Keycloak with a
 new database gets its new initial admin disabled too.
 
