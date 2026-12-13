@@ -41,10 +41,10 @@ var _ = Describe("The signature of the suite releases on kind", Ordered, func() 
 	}
 
 	BeforeAll(func() {
-		_, err := kubectl("create", "namespace", signatureNamespace)
-		Expect(err).NotTo(HaveOccurred())
+		tenantNamespace(signatureNamespace, "e2e-signature")
+		platformNamespace("lsn-e2e-signature-platform")
 		setMode("enforce")
-		_, err = kubectl("apply", "-f", filepath.Join(testdata, "platform.yaml"))
+		_, err := kubectl("apply", "-f", filepath.Join(testdata, "platform.yaml"))
 		Expect(err).NotTo(HaveOccurred())
 		_, err = kubectl(ns("apply", "-f", filepath.Join(testdata, "suite.yaml"))...)
 		Expect(err).NotTo(HaveOccurred())

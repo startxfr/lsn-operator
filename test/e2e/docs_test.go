@@ -59,8 +59,8 @@ var _ = Describe("A Suite with Docs on kind", Ordered, func() {
 	var cnpg string
 
 	BeforeAll(func() {
-		_, err := kubectl("create", "namespace", docsNamespace)
-		Expect(err).NotTo(HaveOccurred())
+		tenantNamespace(docsNamespace, "e2e-docs")
+		platformNamespace("lsn-e2e-docs-platform")
 	})
 
 	AfterEach(func() {

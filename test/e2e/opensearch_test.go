@@ -101,10 +101,10 @@ var _ = Describe("OpenSearch shared by two Suites on kind", Ordered, func() {
 		Expect(count).To(BeNumerically(">=", 262144),
 			"OpenSearch needs vm.max_map_count >= 262144: run sudo sysctl -w vm.max_map_count=262144")
 
-		for _, n := range []string{searchNamespace, searchPlatformNamespace, openSearchOperatorNS} {
-			_, err := kubectl("create", "namespace", n)
-			Expect(err).NotTo(HaveOccurred())
-		}
+		tenantNamespace(searchNamespace, "e2e-search")
+		platformNamespace(searchPlatformNamespace)
+		_, err = kubectl("create", "namespace", openSearchOperatorNS)
+		Expect(err).NotTo(HaveOccurred())
 
 		By("letting the operator read the releases of the local registry, which has no TLS")
 		_, err = kubectl("-n", operatorNamespace, "patch", "deployment/lsn-operator-controller-manager", "--type=json",

@@ -57,8 +57,8 @@ var _ = Describe("reconciliation on kind", Ordered, func() {
 	suite := []string{"suite", "e2e", "-n", reconcileNamespace}
 
 	BeforeAll(func() {
-		_, err := kubectl("create", "namespace", reconcileNamespace)
-		Expect(err).NotTo(HaveOccurred())
+		tenantNamespace(reconcileNamespace, "e2e")
+		platformNamespace("lasuite-e2e")
 	})
 
 	AfterEach(func() {
@@ -74,7 +74,7 @@ var _ = Describe("reconciliation on kind", Ordered, func() {
 		_, _ = kubectl("delete", "namespace", reconcileNamespace, "lasuite-e2e", "--ignore-not-found")
 	})
 
-	It("detects Kubernetes, creates the platform namespace and makes the SuitePlatform Available", func() {
+	It("detects Kubernetes, labels the platform namespace and makes the SuitePlatform Available", func() {
 		_, err := kubectl("apply", "-f", filepath.Join(testdata, "platform.yaml"))
 		Expect(err).NotTo(HaveOccurred())
 
@@ -83,16 +83,18 @@ var _ = Describe("reconciliation on kind", Ordered, func() {
 		Expect(jsonpath("{.metadata.finalizers}", platform...)()).To(ContainSubstring("lasuite.startx.fr/finalizer"))
 		Expect(jsonpath(`{.metadata.labels.lasuite\.startx\.fr/platform}`, "namespace", "lasuite-e2e")()).
 			To(Equal("e2e"))
-		Expect(jsonpath(`{.metadata.labels.app\.kubernetes\.io/managed-by}`, "namespace", "lasuite-e2e")()).
-			To(Equal("lsn-operator"))
 	})
 
-	It("creates the platform namespace again when it is deleted", func() {
+	It("does not create the platform namespace again when it is deleted, and goes on when the cluster admin does", func() {
 		_, err := kubectl("delete", "namespace", "lasuite-e2e", "--timeout=2m")
 		Expect(err).NotTo(HaveOccurred())
+		Eventually(condition("Degraded", platform...), timeout, interval).Should(Equal("True/NamespaceNotManaged"))
+		Expect(jsonpath("{.status.phase}", "namespace", "lasuite-e2e")()).NotTo(Equal("Active"),
+			"the operator created a namespace")
+		platformNamespace("lasuite-e2e")
+		Eventually(condition("Available", platform...), timeout, interval).Should(Equal("True/Reconciled"))
 		Eventually(jsonpath(`{.metadata.labels.lasuite\.startx\.fr/platform}`, "namespace", "lasuite-e2e"),
 			timeout, interval).Should(Equal("e2e"))
-		Eventually(condition("Available", platform...), timeout, interval).Should(Equal("True/Reconciled"))
 	})
 
 	It("makes a Suite Available once its SuitePlatform is", func() {

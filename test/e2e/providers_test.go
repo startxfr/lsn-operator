@@ -46,8 +46,8 @@ var _ = Describe("A Suite when CloudNativePG is removed and installed again", Or
 	}
 
 	BeforeAll(func() {
-		_, err := kubectl("create", "namespace", providersNamespace)
-		Expect(err).NotTo(HaveOccurred())
+		tenantNamespace(providersNamespace, "e2e-providers")
+		platformNamespace("lsn-e2e-providers-platform")
 		cnpg = cnpgManifest()
 	})
 

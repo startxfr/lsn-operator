@@ -103,8 +103,8 @@ var _ = Describe("A Suite upgrade with a backup on kind", Ordered, func() {
 	var cnpg, certManager, barman string
 
 	BeforeAll(func() {
-		_, err := kubectl("create", "namespace", backupNamespace)
-		Expect(err).NotTo(HaveOccurred())
+		tenantNamespace(backupNamespace, "e2e-backup")
+		platformNamespace("lsn-e2e-backup-platform")
 	})
 
 	AfterAll(func() {

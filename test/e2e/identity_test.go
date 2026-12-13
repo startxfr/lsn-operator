@@ -156,12 +156,12 @@ spec:
 		ns("deployment", "docs-backend")...)
 
 	BeforeAll(func() {
-		for _, n := range []string{identityNamespace, identityPlatformNamespace, identityMailNamespace} {
-			_, err := kubectl("create", "namespace", n)
-			Expect(err).NotTo(HaveOccurred())
-		}
+		tenantNamespace(identityNamespace, "e2e-identity")
+		platformNamespace(identityPlatformNamespace)
+		_, err := kubectl("create", "namespace", identityMailNamespace)
+		Expect(err).NotTo(HaveOccurred())
 		// Test credentials of the SMTP sink that stands for the relay: not a secret.
-		_, err := kubectl(ns("create", "secret", "generic", "e2e-relay",
+		_, err = kubectl(ns("create", "secret", "generic", "e2e-relay",
 			"--from-literal=username=e2e-relay-user", "--from-literal=password=e2e-relay-password")...)
 		Expect(err).NotTo(HaveOccurred())
 	})
@@ -775,8 +775,7 @@ spec:
 		Expect(err).NotTo(HaveOccurred())
 		Expect(before).NotTo(BeEmpty())
 
-		_, err = kubectl("create", "namespace", identitySecondNamespace)
-		Expect(err).NotTo(HaveOccurred())
+		tenantNamespace(identitySecondNamespace, "e2e-identity")
 		DeferCleanup(func() {
 			_, _ = kubectl("-n", identitySecondNamespace, "delete", "suite", "second", "--ignore-not-found", "--timeout=3m")
 			_, _ = kubectl("delete", "namespace", identitySecondNamespace, "--ignore-not-found", "--wait=false")

@@ -23,8 +23,7 @@ const testNamespace = "lsn-e2e"
 
 var _ = Describe("v1alpha1 API on kind", Ordered, func() {
 	BeforeAll(func() {
-		_, err := utils.Run(exec.Command("kubectl", "create", "namespace", testNamespace))
-		Expect(err).NotTo(HaveOccurred())
+		tenantNamespace(testNamespace, "prod")
 	})
 
 	AfterAll(func() {
