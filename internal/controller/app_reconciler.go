@@ -356,7 +356,7 @@ func (r *appReconciler) releaseSource(ctx context.Context, a appObject) (src rel
 			enabling = append(enabling, s)
 		}
 	}
-	if c := metav1.GetControllerOf(a); c != nil && c.Kind == "Suite" && c.APIVersion == lasuitev1alpha1.GroupVersion.String() {
+	if c := metav1.GetControllerOf(a); c != nil && c.Kind == kindSuite && c.APIVersion == lasuitev1alpha1.GroupVersion.String() {
 		for i := range suites.Items {
 			if suites.Items[i].Name == c.Name && suites.Items[i].UID == c.UID {
 				owner = &suites.Items[i]
@@ -1105,7 +1105,7 @@ func (r *appReconciler) announceValues(a appObject, res *render.Result) {
 // owningSuite is the Suite that owns an app, or nil: the controller of the app, when it exists.
 func (r *appReconciler) owningSuite(ctx context.Context, a appObject) *lasuitev1alpha1.Suite {
 	c := metav1.GetControllerOf(a)
-	if c == nil || c.Kind != "Suite" || c.APIVersion != lasuitev1alpha1.GroupVersion.String() {
+	if c == nil || c.Kind != kindSuite || c.APIVersion != lasuitev1alpha1.GroupVersion.String() {
 		return nil
 	}
 	suite := &lasuitev1alpha1.Suite{}
@@ -1150,3 +1150,6 @@ func (r *appReconciler) announceNotAllowed(a appObject, res *render.Result) {
 	r.event(a, corev1.EventTypeWarning, "ValueNotAllowed",
 		"the suite release does not allow these values, they are ignored: %s", now)
 }
+
+// kindSuite is the kind of the owner of the apps that a Suite makes.
+const kindSuite = "Suite"

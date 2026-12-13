@@ -62,7 +62,7 @@ func ownedByOperator(np *networkingv1.NetworkPolicy) bool {
 		return false
 	}
 	ref := metav1.GetControllerOf(np)
-	if ref == nil || ref.Kind != "Suite" && ref.Kind != "SuitePlatform" {
+	if ref == nil || ref.Kind != kindSuite && ref.Kind != "SuitePlatform" {
 		return false
 	}
 	gv, err := schema.ParseGroupVersion(ref.APIVersion)
