@@ -153,13 +153,14 @@ func reconcileEgressPolicy(ctx context.Context, c client.Client, owner client.Ob
 // stableError is what the condition says about an error: the reason and the code of an answer of the
 // API server (an admission webhook that refuses may put a request id or a time in its text, which would
 // change the status at every pass, and the write of the status wakes the watch). The full text goes in
-// the event and the log, not in the status. Another error is said as it is.
+// the event and the log, not in the status. Another error (a timeout, a dial error) is said in a fixed
+// text: its own text may carry an address or a duration.
 func stableError(err error) string {
 	var st apierrors.APIStatus
 	if errors.As(err, &st) {
 		return fmt.Sprintf("the API server answered %s (HTTP %d)", apierrors.ReasonForError(err), st.Status().Code)
 	}
-	return err.Error()
+	return "the request failed (the event and the operator log have the cause)"
 }
 
 // setEgress writes the state in the two conditions EgressPolicyByAdmin and EgressPolicyApplied: each
@@ -191,7 +192,11 @@ func setEgress(conditions *[]metav1.Condition, generation int64, namespace strin
 	build := func(errText string) string {
 		return buildEgressMessage(reason, namespace, errText)
 	}
-	msg, full = build(stableError(f.err)), build(f.err.Error())
+	stable := stableError(f.err)
+	if reason == lasuitev1alpha1.ReasonNameTaken {
+		stable = f.err.Error() // our own text, which does not vary
+	}
+	msg, full = build(stable), build(f.err.Error())
 	if prev := meta.FindStatusCondition(*conditions, lasuitev1alpha1.ConditionEgressPolicyApplied); prev == nil ||
 		prev.Status != metav1.ConditionFalse || prev.Reason != reason {
 		// a change of kind (stale to NOT in force is a worsening) is announced like a new failure

@@ -247,6 +247,8 @@ var _ = Describe("SuitePlatform controller", func() {
 		Expect(k8sClient.Get(ctx, key, &networkingv1.NetworkPolicy{})).To(Succeed())
 		failing := &SuitePlatformReconciler{Client: listFailing{Client: k8sClient}, Scheme: k8sClient.Scheme()}
 		Expect(failing.reconcileEgress(ctx, sp)).To(BeTrue())
+		Expect(meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied).Message).
+			NotTo(ContainSubstring("not answering"), "the text of a non-API error may vary: the status keeps a fixed text")
 		expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyApplied, metav1.ConditionFalse, lasuitev1alpha1.ReasonApplyFailedStale)
 		Expect(k8sClient.Get(ctx, key, &networkingv1.NetworkPolicy{})).To(Succeed())
 	})
