@@ -319,9 +319,10 @@ spec:
 - the S3 buckets, which the operator never touches;
 - **`docs-jwt-keys`**, the Secret that holds the signing key pair of Docs. It is not made by the operator: a Job of the
   Docs chart (the `jwt-keys` Job, in the `pre` phase) generates the pair and creates the Secret itself, so the Secret is in
-  no inventory of the operator and has no owner, and it stays when the `Docs` goes. It is not data: delete it by hand with
-  `kubectl -n <namespace> delete secret docs-jwt-keys` once the `Suite` is gone. If you deploy Docs again in that
-  namespace, the Job leaves an existing Secret alone and the same keys serve; delete it first to start with new ones (the
+  no inventory of the operator and has no owner, and it stays when the `Docs` goes. It holds the private signing key of
+  Docs: delete it by hand with `kubectl -n <namespace> delete secret docs-jwt-keys` once the `Suite` is gone, above all
+  before the namespace is reused by another team or deployed again, since a Docs that finds it signs tokens that the old
+  pair also verifies. If you deploy Docs again in that namespace, the Job leaves an existing Secret alone and the same keys serve; delete it first to start with new ones (the
   tokens signed with the old pair no longer verify). The charts of Drive, Messages and the file scanner create no Secret
   at run time (checked on `2027.1.0-alpha.12`).
 
