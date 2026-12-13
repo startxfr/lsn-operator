@@ -96,14 +96,20 @@ owner, which only the operator writes; an object store that a team makes can onl
 is never called by the operator (no HEAD), so a forged one gains nothing: the backups still go where the key of that team lets them.
 A team cannot write an `ObjectStore` of the Barman Cloud plugin (the roles of the plugin are in neither `admin` nor `edit` on OpenShift, read
 on the single-node cluster of the lab, 2026-12-13), so it cannot forge one at all; it **can** write a CloudNativePG `Cluster` (the roles of
-CloudNativePG are in both). A `Cluster` that a team made is not a database that runs: the operator counts a database as running only when
-the `Cluster` is controlled by the owner (`runningRecord`), so that it skips no check for it. A team that edits the `Cluster` of the
+CloudNativePG are in both). A `Cluster` that a team made is not a database that runs, and neither is one that says that the owner controls it:
+Kubernetes does not authorize the references to an owner (a user who can create clusters and read the Suite made one, in envtest, that
+`IsControlledBy` believed, and a lost store of a delisted endpoint would have been restored for it). The operator records the identity (the
+UID) of the `Cluster` that it made in `status.backup.clusterUID` (and `status.keycloakBackup`), written with the object store, and counts a
+database as running only when the `Cluster` has that identity and is controlled by the owner (`runningCluster`); a `Cluster` made again
+has another identity and is a new database, asked as such. A record that predates the identity takes the one of the `Cluster` that the owner
+controls, at the first pass that writes the record: until then, once, the old rule holds, and a team that forged the reference in that window
+is the residual of this change (the managed fields can be forged too, so they are not read). A team that edits the `Cluster` of the
 operator gets back the fields that the operator owns (`spec.plugins`, which names the object store, is applied again at each pass); the
 fields that it never wrote (`spec.backup.barmanObjectStore`, `externalClusters`, `bootstrap.recovery`) stay where the team put them, as
 server-side apply leaves what it does not own, and none of them is read by the operator. They give the team nothing that it does not
 have already: it can write a `Cluster` of its own, with the destination and the credentials of its choice, and CloudNativePG, not the
 operator, makes the calls. The spec `inf-ssa` of the controller tests shows it.
-The S3 services that the operator calls are listed by the platform (`allowedS3Endpoints`; with no list, AWS over HTTPS alone for the backups, and with a list only what it names, AWS included). **The list covers the S3 checks only**: the checks of an external PostgreSQL, Valkey and OpenSearch dial the host that a team writes, under the dial guard (never the loopback, link-local, multicast or metadata addresses) but not under the list, so a team can aim them at a service of the pod or the service network, and because the NetworkPolicy `allow-operator` admits the operator to every port of every pod of a Suite namespace, at a pod of another team: a GET with a path and a Basic header that the team chooses (OpenSearch), or a PING (Valkey), whose answer the team reads only as one fixed text. This residual is known and accepted for `v0.11` (decided by the user, 2026-12-13); `v0.12` limits `allow-operator` to the ports that the operator uses and adds a list of the external PostgreSQL, Valkey and OpenSearch hosts (WP-0013).
+The S3 services that the operator calls are listed by the platform (`allowedS3Endpoints`; with no list, AWS over HTTPS alone for the backups, and with a list only what it names, AWS included). **The list covers the S3 checks only**: the checks of an external PostgreSQL, Valkey and OpenSearch dial the host that a team writes, under the dial guard (never the loopback, link-local, multicast or metadata addresses) but not under the list, and the NetworkPolicy `allow-operator` admits the operator to every port of every pod of a Suite namespace. So a team can aim them at a pod or a Service of another team **by its address**. What `v0.11` closes (decided by the user, 2026-12-13): the OpenSearch check is one `GET /` over https, with no path and no query, so the request is not the team's to choose; a name of the cluster (`service.namespace.svc`, a pod name, `service.namespace` and a name with no domain, which the search domains of the pod of the operator resolve in any namespace) is refused unless it is the namespace of the team, and any other name is resolved as an absolute name; a check that failed is not asked again for a minute, then two, four, eight and fifteen, per namespace and component, whatever the team edits, so that the status cannot be used to guess a password (a success starts it again). What stays until `v0.12`: a team that knows the address of a pod or a Service of another team can send it one `GET /` (OpenSearch), a Redis `AUTH` and `PING` (Valkey) or a PostgreSQL login with credentials of its choice, and read only whether it worked, as one fixed text, at most once a minute. `v0.12` limits `allow-operator` to the ports that the operator uses and adds a list of the external PostgreSQL, Valkey and OpenSearch hosts, as `allowedS3Endpoints` is for S3 (WP-0013: the ports alone do not close it, since 5432 and 9200 stay open to every team; only the list does).
 the operator never calls the loopback, link-local, multicast or metadata addresses. Fixes after the independent review of `d5-v2` (lsn-main and lsn-security, 2026-12-13):
 - What a team writes is bounded before it is read: `destinationPath` is at most 1024 characters, `endpointURL` 2048, a bucket name is
   one of S3 (3 to 63 characters, `[a-z0-9.-]`), and the answers that the operator remembers are keyed by a hash of the namespace, the
@@ -138,11 +144,14 @@ Second round of fixes (lsn-main, lsn-security, 2026-12-13):
   bucket.
 - A pass spends at most six seconds on all its checks of the services of a team (the object storage, the buckets of the backups,
   PostgreSQL, Valkey, OpenSearch), as one deadline that starts with the first of them and that a caller who waits for the call of another
-  worker is under too; a check that is cut is no answer and is not kept. Each check is at most five seconds (two for each step), and the
+  worker is under too; a check that is cut is no answer and is not kept, and it is said as "ran out of time", never as a failure of the
+  service, and it does not start the wait of the failures. Each check is at most five seconds (two for each step), and the
   Suites are reconciled by four workers and the platforms by two.
 - What a server of a team sends is read up to a bound: a line of 512 bytes (Valkey), a message of 64 KiB (PostgreSQL), 256 KiB of an
   answer and 64 KiB of headers (S3, OpenSearch).
-- The record keeps the Secret and the retention with which the bucket was opened, and a lost object store is made again with them, never
-  with a Secret that was written to the settings since and was not checked (a record that predates them is trusted with the Secret of the
-  settings only while it is at the version that opened the bucket). It is made again whatever is decided about the settings that are
+- The record keeps the NAME of the Secret and the retention with which the bucket was opened, and a lost object store is made again with
+  them, never with a Secret that was written to the settings since and was not checked. A database whose record predates them (a legacy
+  database, or one made by an earlier `v0.11` candidate) follows the settings: it is trusted with the Secret of the settings only while
+  that Secret is at the version that opened the bucket; otherwise the object store is not made again, the Suite says so, and a key that
+  opens the bucket makes it again. It is made again whatever is decided about the settings that are
   written now, a refusal included, and a refusal of new settings leaves the warning about the key of a database that runs.

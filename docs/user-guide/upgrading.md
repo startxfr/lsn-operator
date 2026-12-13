@@ -264,7 +264,7 @@ service cannot be reached, or the bucket is not there*. For an endpoint that the
 did not answer in time*, *the certificate of the service is not accepted*, *the service refused the credentials or the request*, *the
 service cannot be reached*), and a missing bucket is said. Never a host, an address, a port or a raw error: they go to the log of the
 operator, cut short. The operator asks a service at most once a minute for a bucket and a Secret, remembers at most 64 answers per
-namespace (a team that varies the names evicts its own answers, never another team's), spends at most six seconds of a pass on probes (what
+namespace of the Suite that asks (a team that varies the names evicts its own answers first), spends at most six seconds of a pass on probes (what
 is not asked is pending, not a failure), gives up on a probe after five seconds, with two seconds for each step of the connection, and a
 write to a Secret within the minute shows the last answer, without making the condition of a Suite that works go away.
 Limits on what a team writes: a bucket of the backups has the name of an S3 bucket, a bucket of the external object storage has at most 255
@@ -275,7 +275,22 @@ characters, `destinationPath` is at most 1024 characters, an endpoint at most 20
 Keycloak database of the platform says it in the same words): never the host, the port, the user or the text of the error, which go to the
 log of the operator, cut at 512 characters. These three checks dial under the guard below too, so an external service on the loopback or on
 a link-local address is refused (**action may be needed**: a Suite whose external PostgreSQL, Valkey or OpenSearch is on such an address
-stops being ready; give it an address of the network). A bucket of new backup settings is written in lower case, as S3 names are. Their TLS and their credentials are as in `v0.10`.
+stops being ready; give it an address of the network). Their TLS and their credentials are as in `v0.10`.
+
+**Action may be needed on these checks** (`v0.11`):
+- The endpoint of an external OpenSearch is the address of a server: `https://host[:port]`, with no path, no query, no fragment and **no
+  user name or password** (`v0.10` replaced them without saying; now the Suite stops being ready until they are removed: the credentials
+  are the ones of `credentialsSecretRef`). A path prefix is no longer possible.
+- The name of an external PostgreSQL, Valkey or OpenSearch must have a domain, and a name of the cluster (`service.namespace.svc`,
+  `service.namespace`) must be in the namespace of the Suite: use the full name of the service in your own namespace, or its address.
+- A check that failed is asked again after a minute, then two, four, eight and fifteen at most, whatever you edit: after a fix, the Suite
+  says that it cannot connect until that time is over.
+- In new backup settings the bucket is written in **lower case** (`s3://Acme-Backups` is refused): S3 names have no upper-case letter,
+  and the service and the plugin of the backups would read two names. A database that backs up to such a name keeps it.
+- **Known residual of `v0.11`**: the S3 list does not cover these checks, and `allow-operator` admits the operator to the pods of every
+  Suite namespace, so a team can aim them at the address of a pod or a Service of another team. What the operator sends is one `GET /`
+  over https, a Redis `AUTH` and `PING`, or a PostgreSQL login, and what the team reads is one fixed text, at most once a minute. The list
+  of the hosts and the ports of the policy come in `v0.12`.
 
 **What the operator never calls.** The loopback, the link-local addresses (the metadata service of the cloud, the WireServer of Azure),
 the multicast addresses, and an IPv6 address that carries one of them (NAT64 `64:ff9b::/96`, the NAT64 prefix of local use

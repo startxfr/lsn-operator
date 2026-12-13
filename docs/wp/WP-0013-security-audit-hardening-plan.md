@@ -187,11 +187,21 @@ Identity and secrets ([ADR-0024](../adr/ADR-0024-per-suite-isolation-of-external
     redirects for OpenSearch). Their TLS and credentials are untouched.
   - Left for `v0.12` by the third round of review (lsn-security, 2026-12-13; decided by the user): limit the NetworkPolicy
     `allow-operator` to the ports that the operator really uses (to establish by tracing its dials into the namespaces of the Suites: the
-    external PostgreSQL 5432, Valkey 6379 and OpenSearch 9200 are dialled only when a team names a host in its own namespace; the managed
-    components are reached by Secrets, not by the operator), tested with a CNI that enforces policies; and a list of the external
-    PostgreSQL, Valkey and OpenSearch hosts, as `allowedS3Endpoints` is for S3. Until then the relay between teams through those
+    dials found by reading the code, the starting point of v0.12: into the namespaces of the teams, the hosts that a team names,
+    PostgreSQL 5432, Valkey 6379 (two instances with `durableEndpoint`) and OpenSearch 9200 or the port of its endpoint, all dialled from
+    the namespace of the operator; in the namespace of the platform, Keycloak 8080 and 8443 and the managed OpenSearch 9200; the managed
+    PostgreSQL and Valkey of a Suite are reached through Secrets, not dialled; the calls of the operator to the pods of the apps, and the
+    ports of its own webhook and metrics, which are ingress to the operator pod and not to a Suite namespace, are still to trace), tested
+    with a CNI that enforces policies; and a list of the external PostgreSQL, Valkey and OpenSearch hosts, as `allowedS3Endpoints` is for
+    S3. The ports alone do not close the relay, since 5432 and 9200 stay open to every team's pods: only the list does. Until then the relay between teams through those
     checks is a residual of `v0.11`, with a warning in the release notes.
-  - Minor items of the third round, not done in `v0.11`: the keep path drops other edits silently (a retention policy); a regional AWS
+  - Decided by the user for `v0.11` after the third round (2026-12-13), done: the OpenSearch check is one `GET /` over https; the names
+    of another namespace and the names with no domain are refused and the others resolved as absolute names; a failure backoff per
+    namespace and component (a minute doubling to fifteen); the honest residual (the address of a pod or a Service of another team) in
+    ADR-0024 and the user guide.
+  - Minor items of the third round, not done in `v0.11` (and for `v0.12`: no fairness between the namespaces, since K Suites that hang cost
+    the others K x 6 / 4 seconds per reconcile, and a cut call is never cached, so a team can arrange a slow check first to skip the floor
+    of a minute; a rate limit of the questions per namespace; the eviction spread over about a thousand namespaces): the keep path drops other edits silently (a retention policy); a regional AWS
     entry of the list allows every region of AWS (data residency: compare exactly or document); the timing of the shared budget is an
     oracle (unverified).
   - Left for `v0.12` by the independent review of slice 1 (lsn-main, 2026-12-13), with slice 2: a token bucket of the questions to the

@@ -59,7 +59,8 @@ type infraStatus struct {
 }
 
 // outOfTime says, when the checks of the pass have used the time of the pass, that the check of component is not made and is asked
-// again in a moment: a service that does not answer never makes the other checks of the Suite fail.
+// again in a moment: it is not a failure of the service, and a service that does not answer never makes the other checks of the Suite
+// fail.
 func (st *infraStatus) outOfTime(ctx context.Context, component string) bool {
 	if budgetLeft(ctx) {
 		return false
