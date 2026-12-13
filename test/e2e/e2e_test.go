@@ -28,7 +28,7 @@ var _ = Describe("v1alpha1 API on kind", Ordered, func() {
 
 	AfterAll(func() {
 		_, _ = utils.Run(exec.Command("kubectl", "delete", "-k", "config/samples", "-n", testNamespace,
-			"--ignore-not-found"))
+			"--ignore-not-found", "--timeout=2m"))
 		_, _ = utils.Run(exec.Command("kubectl", "delete", "namespace", testNamespace, "--ignore-not-found"))
 	})
 

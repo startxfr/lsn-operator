@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -89,8 +90,9 @@ var _ = Describe("reconciliation on kind", Ordered, func() {
 		_, err := kubectl("delete", "namespace", "lasuite-e2e", "--timeout=2m")
 		Expect(err).NotTo(HaveOccurred())
 		Eventually(condition("Degraded", platform...), timeout, interval).Should(Equal("True/NamespaceNotManaged"))
-		Expect(jsonpath("{.status.phase}", "namespace", "lasuite-e2e")()).NotTo(Equal("Active"),
-			"the operator created a namespace")
+		gone, err := kubectl("get", "namespace", "lasuite-e2e", "--ignore-not-found", "-o", "name")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(strings.TrimSpace(gone)).To(BeEmpty(), "the operator created a namespace")
 		platformNamespace("lasuite-e2e")
 		Eventually(condition("Available", platform...), timeout, interval).Should(Equal("True/Reconciled"))
 		Eventually(jsonpath(`{.metadata.labels.lasuite\.startx\.fr/platform}`, "namespace", "lasuite-e2e"),

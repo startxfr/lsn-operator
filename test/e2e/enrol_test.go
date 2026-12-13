@@ -7,6 +7,10 @@ SPDX-License-Identifier: MIT
 package e2e
 
 import (
+	"path/filepath"
+	"strings"
+	"time"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -44,3 +48,96 @@ func platformNamespace(name string) {
 	Expect(err).NotTo(HaveOccurred())
 	bindOperator(name)
 }
+
+var _ = Describe("Enrolment of the namespaces on kind", Ordered, func() {
+	const timeout, interval = 2 * time.Minute, 2 * time.Second
+	const (
+		enrolled   = "lsn-e2e-enrolled"    // the label and the RoleBinding
+		noBinding  = "lsn-e2e-no-binding"  // the label, no RoleBinding
+		noLabel    = "lsn-e2e-no-label"    // the RoleBinding, no label
+		otherLabel = "lsn-e2e-other-label" // the RoleBinding and the label of another platform
+	)
+	testdata, _ := filepath.Abs(filepath.Join("testdata", "enrol"))
+	asOperator := "--as=system:serviceaccount:" + operatorNamespace + ":" + operatorServiceAccount
+	suiteIn := func(namespace string) []string { return []string{"suite", "enrol", "-n", namespace} }
+
+	BeforeAll(func() {
+		platformNamespace("lasuite-enrol")
+		_, err := kubectl("apply", "-f", filepath.Join(testdata, "platform.yaml"))
+		Expect(err).NotTo(HaveOccurred())
+		tenantNamespace(enrolled, "enrol")
+		for _, ns := range []string{noBinding, noLabel, otherLabel} {
+			_, err = kubectl("create", "namespace", ns)
+			Expect(err).NotTo(HaveOccurred())
+		}
+		_, err = kubectl("label", "namespace", noBinding, "lasuite.startx.fr/tenant-of=enrol")
+		Expect(err).NotTo(HaveOccurred())
+		_, err = kubectl("label", "namespace", otherLabel, "lasuite.startx.fr/tenant-of=another")
+		Expect(err).NotTo(HaveOccurred())
+		bindOperator(noLabel)
+		bindOperator(otherLabel)
+	})
+
+	AfterEach(func() {
+		if CurrentSpecReport().Failed() {
+			dumpOperatorLogs()
+		}
+	})
+
+	AfterAll(func() {
+		for _, ns := range []string{enrolled, noBinding, noLabel, otherLabel} {
+			_, _ = kubectl("delete", "suite", "enrol", "-n", ns, "--ignore-not-found", "--timeout=1m")
+		}
+		_, _ = kubectl("delete", "-f", filepath.Join(testdata, "platform.yaml"), "--ignore-not-found", "--timeout=1m")
+		_, _ = kubectl("delete", "namespace", enrolled, noBinding, noLabel, otherLabel, "lasuite-enrol", "--ignore-not-found")
+	})
+
+	It("gives the operator the right to write only where the RoleBinding is", func() {
+		// kubectl auth can-i exits with 1 on "no": the answer is read from the output.
+		can := func(args ...string) string {
+			out, _ := kubectl(append([]string{"auth", "can-i", asOperator}, args...)...)
+			return strings.TrimSpace(out)
+		}
+		Expect(can("create", "configmaps", "-n", enrolled)).To(Equal("yes"))
+		// kubectl auth can-i cannot ask about the Namespace object of a namespace: it does the patch itself.
+		patch := func(ns string) error {
+			_, err := kubectl("patch", "namespace", ns, asOperator, "--type=merge",
+				"-p", `{"metadata":{"annotations":{"lasuite.startx.fr/e2e":"patched"}}}`)
+			return err
+		}
+		Expect(patch(enrolled)).To(Succeed())
+		for _, ns := range []string{noBinding, "kube-system"} {
+			Expect(can("create", "configmaps", "-n", ns)).To(Equal("no"), ns)
+			Expect(patch(ns)).NotTo(Succeed(), ns)
+		}
+		// The binding of a namespace is not a right in the others, whatever they are labelled.
+		Expect(can("create", "deployments.apps", "-n", noBinding)).To(Equal("no"))
+		Expect(can("create", "namespaces")).To(Equal("no"))
+		Expect(can("create", "clusterrolebindings.rbac.authorization.k8s.io")).To(Equal("no"))
+	})
+
+	It("applies nothing in a namespace that is not enrolled for the platform", func() {
+		for _, ns := range []string{noBinding, noLabel, otherLabel} {
+			_, err := kubectl("apply", "-n", ns, "-f", filepath.Join(testdata, "suite.yaml"))
+			Expect(err).NotTo(HaveOccurred(), ns)
+		}
+		Eventually(condition("Degraded", suiteIn(noBinding)...), timeout, interval).Should(Equal("True/NamespaceNotManaged"))
+		Eventually(condition("Degraded", suiteIn(noLabel)...), timeout, interval).Should(Equal("True/NamespaceNotEnrolled"))
+		Eventually(condition("Degraded", suiteIn(otherLabel)...), timeout, interval).Should(Equal("True/NamespaceNotEnrolled"))
+		// The operator reads, so the lists are the same as the ones of an empty namespace: no ConfigMap of its own,
+		// no Secret, no workload, and no label other than the ones that the admin set.
+		for _, ns := range []string{noBinding, noLabel, otherLabel} {
+			out, err := kubectl("get", "configmaps,secrets,deployments,services,networkpolicies,roles,rolebindings",
+				"-n", ns, "-l", "app.kubernetes.io/managed-by", "-o", "name")
+			Expect(err).NotTo(HaveOccurred(), ns)
+			Expect(strings.TrimSpace(out)).To(BeEmpty(), ns)
+		}
+		Expect(jsonpath(`{.metadata.labels}`, "namespace", noLabel)()).NotTo(ContainSubstring("tenant-of"))
+	})
+
+	It("works in the enrolled namespace", func() {
+		_, err := kubectl("apply", "-n", enrolled, "-f", filepath.Join(testdata, "suite.yaml"))
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(condition("Available", suiteIn(enrolled)...), timeout, interval).Should(Equal("True/Reconciled"))
+	})
+})

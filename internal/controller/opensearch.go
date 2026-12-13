@@ -21,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	"github.com/startxfr/lsn-operator/internal/apply"
@@ -373,6 +374,14 @@ func (r *SuiteReconciler) deleteOpenSearchAccess(ctx context.Context, s *lasuite
 	secret.SetName(infra.OpenSearchUserSecretName(s.Namespace, s.Name))
 	for _, obj := range append(objs, secret) {
 		err := r.Delete(ctx, obj)
+		if apierrors.IsForbidden(err) {
+			// The operator writes in the platform namespace only while the cluster admin keeps it enrolled
+			// (ADR-0028). Without the right, it cannot have made these objects since, and a Suite must not stay
+			// stuck in deletion for them: the cluster admin removes what is left.
+			logf.FromContext(ctx).Info("the operator has no right to delete the OpenSearch objects of the Suite; "+
+				"the cluster admin removes them", "namespace", ns, "name", obj.GetName(), "kind", obj.GetKind())
+			continue
+		}
 		if err != nil && !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) {
 			return err
 		}

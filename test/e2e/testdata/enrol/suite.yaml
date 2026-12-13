@@ -1,0 +1,15 @@
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: Suite
+metadata:
+  name: enrol
+spec:
+  platformRef: {name: enrol}
+  version: "2027.1.0"
+  domain: enrol.example.com
+  identity:
+    mode: public-sector
+    proconnect:
+      environment: integration
+      clientSecretRef: {name: proconnect-client}
+  # No app: this Suite checks how it follows its platform. Its infrastructure is tested
+  # with Docs in the e2e of the infrastructure.
