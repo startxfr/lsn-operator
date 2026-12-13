@@ -8,8 +8,13 @@ package infra
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
+	"net/http"
 	"net/url"
 	"strings"
 
@@ -90,8 +95,9 @@ func S3Inspect(ctx context.Context, t S3Target, bucket string, cors bool) (S3Buc
 	if err != nil {
 		return S3Bucket{}, err
 	}
-	// The address is checked when it is dialled, after the name is resolved (ADR-0024, review of lsn-security).
-	transport.DialContext = guardedDialContext(t.AllowLocal)
+	// The address is checked when it is dialled, after the name is resolved (ADR-0024, review of lsn-security). The proxy of the
+	// environment, if the request goes through one, is the only address that the dial lets through unchecked.
+	transport.DialContext = guardedDialContext(t.AllowLocal, proxyAddress(transport, u))
 	client, err := minio.New(u.Host, &minio.Options{
 		Creds: creds, Secure: u.Scheme == schemeHTTPS, Region: t.Region, BucketLookup: minio.BucketLookupPath, Transport: transport,
 	})
@@ -115,6 +121,60 @@ func S3Inspect(ctx context.Context, t S3Target, bucket string, cors bool) (S3Buc
 			AllowedHeaders: r.AllowedHeader, ExposeHeaders: r.ExposeHeader})
 	}
 	return b, nil
+}
+
+// proxyAddress is the host:port of the HTTP proxy that the transport uses for a request to u, empty when it uses none.
+func proxyAddress(transport *http.Transport, u *url.URL) string {
+	if transport.Proxy == nil {
+		return ""
+	}
+	p, err := transport.Proxy(&http.Request{URL: u})
+	if err != nil || p == nil {
+		return ""
+	}
+	if p.Port() != "" {
+		return p.Host
+	}
+	port := "80"
+	switch p.Scheme {
+	case schemeHTTPS:
+		port = "443"
+	case "socks5", "socks5h":
+		port = "1080"
+	}
+	return net.JoinHostPort(p.Hostname(), port)
+}
+
+// The fixed texts that say why a call to an S3 service failed. Whatever the error, the answer to a team is one of these four: what the
+// network said (a host, an address, a port, a refused connection) stays in the log of the operator, so that an endpoint that a team
+// names cannot be used to map the network of the cluster.
+const (
+	S3FailureTimeout     = "the service did not answer in time"
+	S3FailureTLS         = "the certificate of the service is not accepted"
+	S3FailureRefused     = "the service refused the credentials or the request"
+	S3FailureUnreachable = "the service cannot be reached"
+)
+
+// S3FailureClass says in a fixed text why a call to an S3 service failed.
+func S3FailureClass(err error) string {
+	var (
+		timeout  net.Error
+		x509Host x509.HostnameError
+		x509CA   x509.UnknownAuthorityError
+		x509Inv  x509.CertificateInvalidError
+		tlsVerif *tls.CertificateVerificationError
+		tlsHdr   tls.RecordHeaderError
+	)
+	switch {
+	case errors.Is(err, context.DeadlineExceeded) || errors.As(err, &timeout) && timeout.Timeout():
+		return S3FailureTimeout
+	case errors.As(err, &x509Host) || errors.As(err, &x509CA) || errors.As(err, &x509Inv) || errors.As(err, &tlsVerif) ||
+		errors.As(err, &tlsHdr):
+		return S3FailureTLS
+	case minio.ToErrorResponse(err).Code != "":
+		return S3FailureRefused
+	}
+	return S3FailureUnreachable
 }
 
 // CORSAllows tells whether one rule allows method from origin. An allowed origin may hold

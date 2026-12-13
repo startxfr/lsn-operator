@@ -180,9 +180,11 @@ type DatabaseStorage struct {
 type DatabaseBackup struct {
 	// Destination: a bucket of its own, such as s3://bucket, with no path (see backup).
 	// +kubebuilder:validation:Pattern=`^s3://.+`
+	// +kubebuilder:validation:MaxLength=1024
 	DestinationPath string `json:"destinationPath"`
 	// Endpoint of an S3-compatible service other than AWS.
 	// +kubebuilder:validation:Pattern=`^https?://.+`
+	// +kubebuilder:validation:MaxLength=2048
 	// +optional
 	EndpointURL string `json:"endpointURL,omitempty"`
 	// Secret with the keys AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, in the namespace of

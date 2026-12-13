@@ -778,11 +778,13 @@ spec:
                         destinationPath:
                           description: 'Destination: a bucket of its own, such as
                             s3://bucket, with no path (see backup).'
+                          maxLength: 1024
                           pattern: ^s3://.+
                           type: string
                         endpointURL:
                           description: Endpoint of an S3-compatible service other
                             than AWS.
+                          maxLength: 2048
                           pattern: ^https?://.+
                           type: string
                         retentionPolicy:

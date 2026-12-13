@@ -31,9 +31,24 @@ var forbiddenPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("100.100.100.200/32"), netip.MustParsePrefix("192.0.0.192/32"),
 }
 
+// embeddedIPv4 are the IPv6 prefixes that carry an IPv4 address in their last 32 bits, and are routed to it: the NAT64 prefix
+// (RFC 6052), the IPv4-compatible addresses (::a.b.c.d, RFC 4291, deprecated) and the IPv4-translated ones (::ffff:0:a.b.c.d,
+// RFC 2765). An address of these is as forbidden as the IPv4 address that it carries.
+var embeddedIPv4 = []netip.Prefix{
+	netip.MustParsePrefix("64:ff9b::/96"), netip.MustParsePrefix("::/96"), netip.MustParsePrefix("::ffff:0:0:0/96"),
+}
+
 // Forbidden tells whether the operator never dials the address.
 func Forbidden(ip netip.Addr) bool {
 	ip = ip.Unmap()
+	for _, p := range embeddedIPv4 {
+		if p.Contains(ip) {
+			b := ip.As16()
+			if Forbidden(netip.AddrFrom4([4]byte(b[12:]))) {
+				return true
+			}
+		}
+	}
 	for _, p := range forbiddenPrefixes {
 		if p.Contains(ip) {
 			return true
@@ -44,11 +59,14 @@ func Forbidden(ip netip.Addr) bool {
 
 // guardedDialContext resolves the host, refuses it when any of its addresses is forbidden, and dials the address that was checked,
 // so that a name that resolves to another address a moment later (a rebinding) is not dialled. With allowLocal, which only the
-// tests set, nothing is refused.
-func guardedDialContext(allowLocal bool) func(ctx context.Context, network, address string) (net.Conn, error) {
+// tests set, nothing is refused. proxy is the address (host:port) of the HTTP proxy that the transport uses for the request, empty
+// for none: it was set by the cluster admin in the environment of the operator, not by a team, so it is dialled as it is, which lets
+// a proxy on the loopback (a sidecar) work. Behind a proxy the dial sees nothing else: the host of the team is checked by CheckHost,
+// and the proxy must refuse the same addresses.
+func guardedDialContext(allowLocal bool, proxy string) func(ctx context.Context, network, address string) (net.Conn, error) {
 	dialer := &net.Dialer{Timeout: checkTimeout, KeepAlive: 30 * time.Second}
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
-		if allowLocal {
+		if allowLocal || proxy != "" && address == proxy {
 			return dialer.DialContext(ctx, network, address)
 		}
 		host, port, err := net.SplitHostPort(address)

@@ -8,6 +8,7 @@ package controller
 
 import (
 	"context"
+	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -76,6 +77,20 @@ var _ = Describe("v1alpha1 validation", func() {
 	})
 
 	Context("Suite", func() {
+		It("refuses a backup destination or endpoint that is longer than the API allows, so that a name of a megabyte is never read", func() {
+			s := newSuite("val-bk-long")
+			s.Spec.Components = append(s.Spec.Components, lasuitev1alpha1.Component{Kind: lasuitev1alpha1.ComponentPostgreSQL, Managed: true,
+				Backup: &lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://" + strings.Repeat("a", 1020),
+					CredentialsSecretRef: corev1.LocalObjectReference{Name: "bk"}}})
+			expectInvalid(k8sClient.Create(ctx, s), "destinationPath")
+			s.Spec.Components[1].Backup.DestinationPath = "s3://bucket"
+			s.Spec.Components[1].Backup.EndpointURL = "https://" + strings.Repeat("a", 2048)
+			expectInvalid(k8sClient.Create(ctx, s), "endpointURL")
+			s.Spec.Components[1].Backup.EndpointURL = "https://s3.example.com"
+			Expect(k8sClient.Create(ctx, s)).To(Succeed())
+			cleanup(s)
+		})
+
 		It("accepts the documented example and defaults deletionPolicy to Retain", func() {
 			s := newSuite("val-ok")
 			s.Spec.DeletionPolicy = ""

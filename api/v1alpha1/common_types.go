@@ -66,6 +66,14 @@ const (
 	// external S3 service: the operator calls that service to check its buckets, and nothing limits where a team may point it, except
 	// the addresses that are never called. Absent otherwise.
 	ConditionS3EndpointsOpen = "S3EndpointsOpen"
+	// ConditionBackupKeyUnverified: True (a warning) when the key of credentialsSecretRef does not open the bucket of the backups
+	// of a database that runs, for instance after the Secret was changed. The database keeps backing up as it did, and the key is
+	// asked again; the condition goes when it opens the bucket. Absent otherwise.
+	ConditionBackupKeyUnverified = "BackupKeyUnverified"
+	// ConditionBackupSettingsKept: True (a warning) when the backup settings of a database that runs cannot be read, for instance
+	// a destination that does not start with s3://. The database keeps backing up with its last settings, which the edit did not
+	// change. Absent otherwise.
+	ConditionBackupSettingsKept = "BackupSettingsKept"
 )
 
 // Condition reasons. They are part of the API: users and tools match on them.
@@ -75,6 +83,12 @@ const (
 	ReasonBackupBucketUnreachable = "BackupBucketUnreachable"
 	// ReasonBackupPrefix: the backups of a database are under a prefix of a bucket.
 	ReasonBackupPrefix = "BackupPrefix"
+	// ReasonBackupKeyUnverified: the key of a database that runs does not open its bucket (now).
+	ReasonBackupKeyUnverified = "BackupKeyUnverified"
+	// ReasonBackupSettingsKept: the backup settings of a database that runs cannot be read, and the last ones are kept.
+	ReasonBackupSettingsKept = "BackupSettingsKept"
+	// ReasonNoAllowedS3Endpoints: a SuitePlatform lists no S3 service while a Suite of it uses an external one.
+	ReasonNoAllowedS3Endpoints = "NoAllowedS3Endpoints"
 	// ReasonAdminEgressPolicy: an egress NetworkPolicy that the operator does not own is in the namespace.
 	ReasonAdminEgressPolicy = "AdminEgressPolicy"
 	// ReasonFieldEmpty: a setting that restricts a policy is not set, so the policy stays open.
