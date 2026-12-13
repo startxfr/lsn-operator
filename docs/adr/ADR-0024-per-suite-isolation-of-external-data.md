@@ -79,3 +79,20 @@ backups to a bucket of its own.
 Consequences: more buckets for the provider to hold (a quota to check in the compatibility guide), and a cost for
 the `Suite`s that use a prefix today. Follow-up: [WP-0013](../wp/WP-0013-security-audit-hardening-plan.md) D5, whose
 text lsn-security keeps.
+
+## Amendment (2026-12-13, second): the isolation is the key
+
+The first design of D5 also refused a bucket that another database already used. The independent review found that this rule needs a
+view of the objects of other tenants, gives an oracle, and was the source of the bugs: it is dropped. The operator does not decide who
+may use a bucket and says nothing about who does.
+
+**Decision:** a new database names a bucket and no path, and the operator adds nothing to it. The operator opens the bucket with the key
+of the database (an S3 HEAD) when the database is new and when its destination, endpoint or Secret changes, never on a timer, and
+answers the same words, reason `BackupBucketUnreachable`, to every failure. **That proves that the key opens the bucket, not that it is
+limited to it.** Limiting the key to one bucket is the duty of the cluster admin, and one key per database is the isolation boundary
+(`s3:ListBucket` on the bucket and Get, Put and Delete on its objects, nothing else). A database that backs up under a prefix since
+before v0.11 keeps it, recorded in the status, with a Warning until its backups move. The record of a prefix is in the status of the
+owner, which only the operator writes; an object store that a team makes can only make its own database legacy, and a legacy database
+is never called by the operator (no HEAD), so a forged one gains nothing: the backups still go where the key of that team lets them.
+The services that the operator calls are listed by the platform (`allowedS3Endpoints`, AWS over HTTPS always allowed for the backups);
+the operator never calls the loopback, link-local, multicast or metadata addresses.

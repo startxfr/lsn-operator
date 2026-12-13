@@ -71,7 +71,7 @@ func ParseBackupLocation(destinationPath, endpointURL string) (BackupLocation, e
 		if p := u.Port(); p != "" && !isDefaultPort(u.Scheme, p) {
 			host += ":" + p
 		}
-		if IsAWS(host) && strings.TrimRight(u.Path, "/") == "" && u.Port() == "" {
+		if u.Scheme == schemeHTTPS && IsAWS(host) && strings.TrimRight(u.Path, "/") == "" && u.Port() == "" {
 			// A bucket of AWS has one name in all the regions: every endpoint of AWS is the same place as none.
 			return BackupLocation{Bucket: bucket, Path: strings.Trim(path, "/")}, nil
 		}

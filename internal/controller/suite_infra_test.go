@@ -692,6 +692,22 @@ var _ = Describe("Suite infrastructure", func() {
 		Expect(c.Message).To(ContainSubstring("objectStorage: cannot read the CORS rules of bucket acme-denied " +
 			"(the credentials need s3:GetBucketCORS): Access Denied."))
 		Expect(string(secret("inf-s3-messages-object-storage").Data["bucket"])).To(Equal("acme-denied"))
+
+		By("calling only the services that the platform lists: another endpoint gets no request and is refused")
+		before := len(reads)
+		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+		s.Spec.Components[0].External.Endpoint = "https://s3.other.example.com"
+		Expect(k8sClient.Update(ctx, s)).To(Succeed())
+		s = run(r, key)
+		c = expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady,
+			metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentCheckFailed)
+		Expect(c.Message).To(ContainSubstring("objectStorage: the endpoint https://s3.other.example.com is not one that the platform allows"))
+		Expect(reads).To(HaveLen(before), "the operator did not call a service that the platform does not list")
+		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+		s.Spec.Components[0].External.Endpoint = "https://S3.example.com/"
+		Expect(k8sClient.Update(ctx, s)).To(Succeed())
+		run(r, key)
+		Expect(len(reads)).To(BeNumerically(">", before), "a listed service is called again, whatever the case and the slash")
 	})
 
 	DescribeTable("keeps or leaves the infrastructure on deletion",
