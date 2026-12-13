@@ -59,10 +59,14 @@ IMG ?= $(IMAGE_TAG_BASE):v$(VERSION)
 SET_IMG = sed 's|controller:latest|$(IMG)|g'
 
 # Get the currently used golang install path (in GOPATH/bin, unless GOBIN is set)
-ifeq (,$(shell go env GOBIN))
-GOBIN=$(shell go env GOPATH)/bin
+# The Go command. make defines no GO: a recipe that said $(GO) ran "run ./hack/..." in CI, where the variable is not set in the
+# environment. The environment, or the command line, can still name another Go.
+GO ?= go
+
+ifeq (,$(shell $(GO) env GOBIN))
+GOBIN=$(shell $(GO) env GOPATH)/bin
 else
-GOBIN=$(shell go env GOBIN)
+GOBIN=$(shell $(GO) env GOBIN)
 endif
 
 # CONTAINER_TOOL defines the container tool to be used for building images.
