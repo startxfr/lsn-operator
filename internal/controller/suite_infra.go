@@ -286,8 +286,7 @@ func (r *SuiteReconciler) externalPostgreSQL(ctx context.Context, s *lasuitev1al
 		err := login(ctx, infra.PostgreSQLTarget{Host: endpoint.Host, Port: endpoint.Port, Database: db.Database,
 			User: user, Password: password, TLS: tlsCfg})
 		if err != nil {
-			return fail("cannot log in to database %s on %s:%d as %s (sslmode %s): %v",
-				db.Database, endpoint.Host, endpoint.Port, user, tlsCfg.Mode, err)
+			return fail("%s", externalUnreachable(ctx, "postgresql", err))
 		}
 		name := infra.SecretName(s.Name, db.App, db.Connection)
 		secret := infra.ConnectionSecret(s.Namespace, name, s.Name, infra.DatabaseConnection{
@@ -463,7 +462,7 @@ func (r *SuiteReconciler) externalValkey(ctx context.Context, s *lasuitev1alpha1
 		}
 		checked[e] = true
 		if err := ping(ctx, infra.ValkeyTarget{Host: e.Host, Port: e.Port, Username: user, Password: password}); err != nil {
-			return fail("cannot reach %s:%d: %v", e.Host, e.Port, err)
+			return fail("%s", externalUnreachable(ctx, "valkey", err))
 		}
 	}
 	return func(instance string, db int) string {

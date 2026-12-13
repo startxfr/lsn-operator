@@ -351,7 +351,7 @@ func (r *SuiteReconciler) externalOpenSearch(ctx context.Context, s *lasuitev1al
 		ping = infra.OpenSearchPing
 	}
 	if err := ping(ctx, c.External.Endpoint, string(user), string(password)); err != nil {
-		st.checkFailed = append(st.checkFailed, "opensearch: "+err.Error())
+		st.checkFailed = append(st.checkFailed, "opensearch: "+externalUnreachable(ctx, "opensearch", err))
 		return nil
 	}
 	return r.applyOwned(ctx, s, infra.SearchSecret(s.Namespace, s.Name, rawURL, prefix, nil))

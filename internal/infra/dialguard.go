@@ -105,6 +105,10 @@ func guardedDialContext(allowLocal bool, proxy string) func(ctx context.Context,
 	}
 }
 
+// allowLocalDial lets the checks of the PostgreSQL, Valkey and OpenSearch servers of a team dial loopback and link-local addresses.
+// Only the tests set it, as they set AllowLocal of an S3 target.
+var allowLocalDial bool
+
 // CheckHost resolves a host and refuses it when any of its addresses is forbidden. The dial refuses the address that it connects to;
 // behind an HTTPS_PROXY the dial only sees the proxy, so the host that a team named is checked here, before any request, whatever
 // the transport. With allowLocal, which only the tests set, nothing is refused.

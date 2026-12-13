@@ -8,7 +8,6 @@ package controller
 
 import (
 	"context"
-	"fmt"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -65,8 +64,8 @@ func (r *SuitePlatformReconciler) reconcileExternalDatabase(ctx context.Context,
 			login = infra.PostgreSQLLogin
 		}
 		if err := login(ctx, target); err != nil {
-			return unavailable(fmt.Sprintf("the operator cannot connect to the Keycloak database %s:%d/%s (%v); "+
-				"the Keycloak resource is not created or changed until it can", e.Host, identity.ExternalPort(e), e.Database, err))
+			return unavailable("the Keycloak database: " + externalUnreachable(ctx, "keycloak database", err) +
+				"; the Keycloak resource is not created or changed until it can")
 		}
 	}
 	poll, err := r.reconcileKeycloak(ctx, sp, db)

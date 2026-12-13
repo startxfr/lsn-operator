@@ -85,7 +85,10 @@ var _ = Describe("Keycloak database on an external PostgreSQL", func() {
 		By("refusing a connection that fails the operator's own test")
 		loginErr = errors.New("password authentication failed")
 		c = identityReady(lasuitev1alpha1.ReasonDatabaseUnavailable)
-		Expect(c.Message).To(ContainSubstring("the operator cannot connect to the Keycloak database pg.example.com:5432/keycloak"))
+		Expect(c.Message).To(ContainSubstring("the Keycloak database: cannot connect to the external service (the detail is in the operator log)"))
+		for _, leaked := range []string{"pg.example.com", "5432", "password authentication", "first"} {
+			Expect(c.Message).NotTo(ContainSubstring(leaked))
+		}
 		Expect(keycloak()).To(BeNil())
 		Expect(targets).To(HaveLen(1))
 		Expect(targets[0]).To(Equal(infra.PostgreSQLTarget{Host: "pg.example.com", Port: 5432, Database: "keycloak",

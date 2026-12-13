@@ -8,6 +8,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -223,6 +224,15 @@ var _ = Describe("OpenSearch", func() {
 		Expect(infraMessage(run(r, key))).To(ContainSubstring("waiting for the credentials Secret default/os-ext-creds"))
 		Expect(k8sClient.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "os-ext-creds"},
 			StringData: map[string]string{"username": "messages", "password": "p@ss"}})).To(Succeed())
+		r.OpenSearchPing = func(context.Context, string, string, string) error {
+			return errors.New("https://search.example.com:9200 refuses the user messages (HTTP 401)")
+		}
+		msg := infraMessage(run(r, key))
+		Expect(msg).To(Equal("opensearch: cannot connect to the external service (the detail is in the operator log)"))
+		for _, leaked := range []string{"p@ss", "search.example.com", "9200", "messages", "401"} {
+			Expect(msg).NotTo(ContainSubstring(leaked))
+		}
+		r.OpenSearchPing = func(context.Context, string, string, string) error { return nil }
 		run(r, key)
 		search := &corev1.Secret{}
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "os-ext-messages-search"}, search)).To(Succeed())

@@ -300,6 +300,9 @@ func OpenSearchCAConfigMap(namespace, suite string, ca []byte) *corev1.ConfigMap
 	}
 }
 
+// maxRedirects is what a check of an OpenSearch follows, as the client of the standard library does.
+const maxRedirects = 10
+
 // OpenSearchPingFunc reads the root of an OpenSearch with a user, and returns why it
 // failed. The error never contains the password.
 type OpenSearchPingFunc func(ctx context.Context, endpoint, username, password string) error
@@ -311,23 +314,46 @@ func OpenSearchPing(ctx context.Context, endpoint, username, password string) er
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(endpoint, "/")+"/", nil)
 	if err != nil {
-		return fmt.Errorf("endpoint %q: %w", endpoint, err)
+		return errors.New("the endpoint is not a URL")
 	}
+	shown := withoutUserInfo(req.URL)
 	req.SetBasicAuth(username, password)
-	resp, err := http.DefaultClient.Do(req)
+	// The host is written by a team: it is checked before the request and again at each redirect, and the address is checked when it
+	// is dialled (ADR-0024), the proxy of the environment of the operator being the only one dialled as it is.
+	if err := CheckHost(ctx, req.URL.Hostname(), allowLocalDial); err != nil {
+		return err
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = proxyFromEnvironment
+	transport.DialContext = guardedDialContext(allowLocalDial, proxyAddress(transport, req.URL))
+	defer transport.CloseIdleConnections()
+	httpClient := &http.Client{Transport: transport, CheckRedirect: func(next *http.Request, via []*http.Request) error {
+		if len(via) >= maxRedirects {
+			return errors.New("too many redirects")
+		}
+		return CheckHost(next.Context(), next.URL.Hostname(), allowLocalDial)
+	}}
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		var ue *url.Error
 		if errors.As(err, &ue) {
 			err = ue.Err // the URL never holds the password here, but keep the message short
 		}
-		return fmt.Errorf("%s: %w", endpoint, err)
+		return fmt.Errorf("%s: %w", shown, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	switch {
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
-		return fmt.Errorf("%s refuses the user %s (HTTP %d)", endpoint, username, resp.StatusCode)
+		return fmt.Errorf("%s refuses the user %s (HTTP %d)", shown, username, resp.StatusCode)
 	case resp.StatusCode >= http.StatusBadRequest:
-		return fmt.Errorf("%s answers HTTP %d", endpoint, resp.StatusCode)
+		return fmt.Errorf("%s answers HTTP %d", shown, resp.StatusCode)
 	}
 	return nil
+}
+
+// withoutUserInfo is a URL as a text, without the user name and the password that a team may have written in it: the text goes to a log.
+func withoutUserInfo(u *url.URL) string {
+	c := *u
+	c.User = nil
+	return c.String()
 }

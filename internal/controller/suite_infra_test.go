@@ -612,9 +612,10 @@ var _ = Describe("Suite infrastructure", func() {
 		s = run(r, key)
 		c := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady,
 			metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentCheckFailed)
-		Expect(c.Message).To(Equal(`postgresql: cannot log in to database docs on pg.example.com:5433 as app ` +
-			`(sslmode verify-full): password authentication failed for user "app"`))
-		Expect(c.Message).NotTo(ContainSubstring("s3cret"))
+		Expect(c.Message).To(Equal("postgresql: cannot connect to the external service (the detail is in the operator log)"))
+		for _, leaked := range []string{"s3cret", "pg.example.com", "5433", "password authentication", "docs", "app"} {
+			Expect(c.Message).NotTo(ContainSubstring(leaked))
+		}
 
 		By("reporting missing credentials")
 		Expect(k8sClient.Delete(ctx, creds)).To(Succeed())
@@ -720,8 +721,10 @@ var _ = Describe("Suite infrastructure", func() {
 		s = run(r, key)
 		c = expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady,
 			metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentCheckFailed)
-		Expect(c.Message).To(ContainSubstring("valkey: cannot reach cache.example.com:6379: WRONGPASS invalid username-password pair"))
-		Expect(c.Message).NotTo(ContainSubstring("vk-secret"))
+		Expect(c.Message).To(HavePrefix("valkey: cannot connect to the external service (the detail is in the operator log)"))
+		for _, leaked := range []string{"vk-secret", "cache.example.com", "6379", "WRONGPASS"} {
+			Expect(c.Message).NotTo(ContainSubstring(leaked))
+		}
 	})
 
 	It("checks the external buckets and the CORS rules of the browser uploads", func() {

@@ -62,6 +62,8 @@ func PostgreSQLLogin(ctx context.Context, t PostgreSQLTarget) error {
 	cfg.Password = t.Password
 	cfg.TLSConfig = tlsConfig
 	cfg.Fallbacks = nil
+	// The host is written by a team: pgx resolves it and dials each address through the guard, which refuses the forbidden ones.
+	cfg.DialFunc = guardedDialContext(allowLocalDial, "")
 	conn, err := pgx.ConnectConfig(ctx, cfg)
 	if err != nil {
 		return err

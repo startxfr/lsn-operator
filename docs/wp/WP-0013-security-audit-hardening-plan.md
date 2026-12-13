@@ -178,9 +178,13 @@ Identity and secrets ([ADR-0024](../adr/ADR-0024-per-suite-isolation-of-external
   - Slice 2, `v0.12`, with an ADR of its own: the operator creates the bucket and a key limited to it, with admin
     credentials in the platform namespace and a driver per provider (MinIO first, since kind runs it; AWS IAM).
   - Left for `v0.12` by the second round of review (lsn-main, lsn-security, 2026-12-13): the probes asynchronous, off the reconcile
-    path (in `v0.11` they are bounded in time and run by four workers); the same fixed classes for the checks of the external
-    PostgreSQL, Valkey and OpenSearch, whose conditions still carry the host, the port and the raw error, as `v0.10` did; the 64:ff9b:1::/48
-    embedded address read instead of refused.
+    path (in `v0.11` they are bounded in time and run by four workers); the fixed classes (timeout, TLS, refused, unreachable)
+    for the checks of the external PostgreSQL, Valkey and OpenSearch, whose conditions say one text in `v0.11` (N7, below); the
+    64:ff9b:1::/48 embedded address read instead of refused.
+  - Done in `v0.11` (N7, lsn-main and lsn-security, 2026-12-13): the conditions of the checks of the external PostgreSQL, Valkey and
+    OpenSearch, and of the Keycloak database, carry one fixed text and no host, port, user or error (the raw error is in the log, cut at
+    512 characters), and the three checks dial through the guard (the dial for PostgreSQL and Valkey, the host check, the dial and the
+    redirects for OpenSearch). Their TLS and credentials are untouched.
   - Left for `v0.12` by the independent review of slice 1 (lsn-main, 2026-12-13), with slice 2: a token bucket of the questions to the
     services, per namespace (a refused database is asked again every minute); and the listing of the Suites of `S3EndpointsOpen`
     (O(N) Suites per platform pass, and N platforms): an index or a cache.

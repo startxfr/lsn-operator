@@ -270,6 +270,12 @@ write to a Secret within the minute shows the last answer, without making the co
 Limits on what a team writes: a bucket of the backups has the name of an S3 bucket, a bucket of the external object storage has at most 255
 characters, `destinationPath` is at most 1024 characters, an endpoint at most 2048, and an endpoint holds no user name or password.
 
+**External PostgreSQL, Valkey and OpenSearch.** The condition of a check that fails says one thing for the component, whatever the cause
+(`postgresql: cannot connect to the external service (the detail is in the operator log)`, and the same for `valkey` and `opensearch`; the
+Keycloak database of the platform says it in the same words): never the host, the port, the user or the text of the error, which go to the
+log of the operator, cut at 512 characters. These three checks dial under the guard below too, so an external service on the loopback or on
+a link-local address is refused. Their TLS and their credentials are as in `v0.10`.
+
 **What the operator never calls.** The loopback, the link-local addresses (the metadata service of the cloud, the WireServer of Azure),
 the multicast addresses, and an IPv6 address that carries one of them (NAT64 `64:ff9b::/96`, the NAT64 prefix of local use
 `64:ff9b:1::/48`, `::a.b.c.d`, `::ffff:0:a.b.c.d`, 6to4 `2002::/16`), whatever name resolves to them. **It does not call by itself the pod
