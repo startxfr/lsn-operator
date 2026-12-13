@@ -191,3 +191,27 @@ func TestTheNamespaceOfTheOperatorIsRefused(t *testing.T) {
 		t.Errorf("the API server was asked %d times about the namespace of the operator", *asked)
 	}
 }
+
+func TestAnswerOfRefusalIsKeptAShortWhile(t *testing.T) {
+	now := time.Now()
+	asked, allowed := 0, false
+	c := &Checker{Reader: nil, OperatorNamespace: "ops", ServiceAccount: "sa", TTL: time.Minute, NegativeTTL: 10 * time.Second,
+		now: func() time.Time { return now }, Review: func(context.Context, string) (bool, error) { asked++; return allowed, nil }}
+	for i := 0; i < 3; i++ {
+		if r, err := c.Managed(context.Background(), "acme"); err != nil || r == nil {
+			t.Fatalf("refusal %+v, error %v", r, err)
+		}
+	}
+	if asked != 1 {
+		t.Errorf("the API server was asked %d times in 10 seconds for a refused namespace, want 1", asked)
+	}
+	// The cluster admin binds the role: seen once the short time is over.
+	allowed, now = true, now.Add(11*time.Second)
+	if r, err := c.Managed(context.Background(), "acme"); err != nil || r != nil || asked != 2 {
+		t.Errorf("after the binding: refusal %+v, error %v, asked %d", r, err, asked)
+	}
+	// A positive answer is kept for the TTL, and forgets the refusal.
+	if _, _ = c.Managed(context.Background(), "acme"); asked != 2 {
+		t.Errorf("a positive answer was not kept: asked %d", asked)
+	}
+}

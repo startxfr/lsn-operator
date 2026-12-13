@@ -48,16 +48,21 @@ type Checker struct {
 	OperatorNamespace, ServiceAccount string
 	// TTL is how long a namespace that was allowed is not asked about again.
 	TTL time.Duration
+	// NegativeTTL is how long a namespace that was refused is not asked about again: short, so that a RoleBinding that the
+	// cluster admin has just made is seen soon, and a namespace that keeps being refused does not make an access review
+	// at every reconcile. Zero asks every time.
+	NegativeTTL time.Duration
 
 	now     func() time.Time
 	mu      sync.Mutex
 	allowed map[string]time.Time
+	denied  map[string]time.Time
 }
 
 // New makes a Checker that asks the API server through c. A SelfSubjectAccessReview needs no right: it is the question of
 // the operator about its own rights, and the operator can ask nothing about anyone else.
 func New(c client.Client, operatorNamespace, serviceAccount string) *Checker {
-	return &Checker{Reader: c, OperatorNamespace: operatorNamespace, ServiceAccount: serviceAccount, TTL: 5 * time.Minute,
+	return &Checker{Reader: c, OperatorNamespace: operatorNamespace, ServiceAccount: serviceAccount, TTL: 5 * time.Minute, NegativeTTL: 10 * time.Second,
 		Review: func(ctx context.Context, namespace string) (bool, error) {
 			review := &authorizationv1.SelfSubjectAccessReview{Spec: authorizationv1.SelfSubjectAccessReviewSpec{
 				ResourceAttributes: reviewAttributes(namespace)}}
@@ -144,16 +149,30 @@ func (c *Checker) managed(ctx context.Context, namespace string) (*Refusal, erro
 	if ok && c.clock().Sub(at) < c.TTL {
 		return nil, nil
 	}
+	refused := &Refusal{lasuitev1alpha1.ReasonNamespaceNotManaged, fmt.Sprintf(
+		"the operator has no right to write in the namespace %s: the cluster admin binds the tenant role there, "+
+			"and nothing is applied until then. %s", namespace, c.binding(namespace))}
+	c.mu.Lock()
+	at, ok = c.denied[namespace]
+	c.mu.Unlock()
+	if ok && c.clock().Sub(at) < c.NegativeTTL {
+		return refused, nil
+	}
 	allowed, err := c.Review(ctx, namespace)
 	if err != nil {
 		return nil, err
 	}
 	if !allowed {
-		return &Refusal{lasuitev1alpha1.ReasonNamespaceNotManaged, fmt.Sprintf(
-			"the operator has no right to write in the namespace %s: the cluster admin binds the tenant role there, "+
-				"and nothing is applied until then. %s", namespace, c.binding(namespace))}, nil
+		c.mu.Lock()
+		if c.denied == nil {
+			c.denied = map[string]time.Time{}
+		}
+		c.denied[namespace] = c.clock()
+		c.mu.Unlock()
+		return refused, nil
 	}
 	c.mu.Lock()
+	delete(c.denied, namespace)
 	if c.allowed == nil {
 		c.allowed = map[string]time.Time{}
 	}
