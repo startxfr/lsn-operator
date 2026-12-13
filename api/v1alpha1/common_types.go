@@ -103,6 +103,13 @@ const (
 	// ReasonDigestMismatch: spec.version pins a digest that is not the one recorded for the
 	// same version. A published release never changes: publish a new version.
 	ReasonDigestMismatch = "DigestMismatch"
+	// ReasonReleaseDigestGone: the digest that the Suite recorded for a suite release is no longer in the
+	// registry. The Suite keeps what it runs and does not take what the tag gives now: the cluster admin
+	// removes the entry from status.releaseDigests to accept it.
+	ReasonReleaseDigestGone = "ReleaseDigestGone"
+	// ReasonRecordedDigestInvalid: the digest that the Suite recorded for a suite release is the manifest
+	// of another release. The Suite keeps what it runs; the cluster admin removes the entry.
+	ReasonRecordedDigestInvalid = "RecordedDigestInvalid"
 	// ReasonDowngradeRefused: the Suite asks for an older suite release than the one it runs.
 	ReasonDowngradeRefused = "DowngradeRefused"
 	// ReasonUpgradePathMissing: the suite release does not list the running one in its

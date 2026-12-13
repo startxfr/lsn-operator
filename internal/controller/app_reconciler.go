@@ -926,5 +926,13 @@ func releaseFailure(err error) (string, time.Duration) {
 	if errors.As(err, &mismatch) {
 		return lasuitev1alpha1.ReasonDigestMismatch, 0
 	}
+	var gone *digestGoneError
+	if errors.As(err, &gone) {
+		return lasuitev1alpha1.ReasonReleaseDigestGone, retryDelay
+	}
+	var invalid *recordedDigestError
+	if errors.As(err, &invalid) {
+		return lasuitev1alpha1.ReasonRecordedDigestInvalid, retryDelay
+	}
 	return lasuitev1alpha1.ReasonReleaseUnavailable, retryDelay
 }

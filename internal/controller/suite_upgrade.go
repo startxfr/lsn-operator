@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"oras.land/oras-go/v2/errdef"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
@@ -89,15 +90,20 @@ func (r *SuiteReconciler) pinRelease(ctx context.Context, s *lasuitev1alpha1.Sui
 	if have != "" {
 		// A digest in the status is not trusted because it is there: it is fetched, and the release that
 		// comes back must declare this version, once for each start of the operator (the release is then
-		// in memory). An entry that is not that release (written by hand, or by an older operator
-		// against a registry that has changed) is dropped, and the release is resolved again; a registry
-		// that cannot be reached leaves it as it is.
-		if _, err := r.suiteRelease(ctx, sp, release.Ref{Version: version, Digest: have}.String()); err != nil {
-			if !release.WrongContent(err) {
-				return nil, err
-			}
-			delete(s.Status.ReleaseDigests, version)
-			have = ""
+		// in memory). When it does not, or when the registry no longer holds the digest, the Suite is
+		// held and the entry stays: a manifest removed and a tag moved is what a swap looks like, and
+		// reading the tag instead would accept it without anyone noticing. The cluster admin decides, by
+		// removing the entry. A registry that cannot be reached leaves the entry as it is.
+		_, err := r.suiteRelease(ctx, sp, release.Ref{Version: version, Digest: have}.String())
+		var mismatch *release.MismatchError
+		switch {
+		case err == nil:
+		case errors.As(err, &mismatch):
+			return nil, &recordedDigestError{version: version, digest: have, detail: mismatch.Detail}
+		case errors.Is(err, errdef.ErrNotFound):
+			return nil, &digestGoneError{version: version, digest: have}
+		default:
+			return nil, err
 		}
 	}
 	want := ""
@@ -117,6 +123,24 @@ func (r *SuiteReconciler) pinRelease(ctx context.Context, s *lasuitev1alpha1.Sui
 	}
 	s.Status.ReleaseDigests[version] = resolved.Digest
 	return resolved, nil
+}
+
+// digestGoneError says that the registry no longer holds the digest recorded for a release.
+type digestGoneError struct{ version, digest string }
+
+func (e *digestGoneError) Error() string {
+	return fmt.Sprintf("suite release %s was recorded as %s and the registry no longer holds it: the Suite keeps "+
+		"what it runs and does not take what the tag gives now; if this is expected, the cluster admin removes "+
+		"the entry %s from status.releaseDigests to accept it", e.version, e.digest, e.version)
+}
+
+// recordedDigestError says that the digest recorded for a release is the manifest of another release.
+type recordedDigestError struct{ version, digest, detail string }
+
+func (e *recordedDigestError) Error() string {
+	return fmt.Sprintf("the digest %s recorded for suite release %s is not that release (%s): the Suite keeps what it "+
+		"runs; if the entry was written by hand or is wrong, the cluster admin removes the entry %s from "+
+		"status.releaseDigests", e.digest, e.version, e.detail, e.version)
 }
 
 // digestMismatchError says that spec.version pins another digest than the one recorded for its version.
@@ -148,6 +172,11 @@ func pruneDigests(s *lasuitev1alpha1.Suite, keep ...string) {
 	}
 }
 
+// heldWithoutRelease are the refusals that hold a Suite even when it has run no release: the digest of a
+// release is in question, and no app may take what the Suite recorded or what the user pinned.
+var heldWithoutRelease = []string{lasuitev1alpha1.ReasonDigestMismatch, lasuitev1alpha1.ReasonReleaseDigestGone,
+	lasuitev1alpha1.ReasonRecordedDigestInvalid}
+
 // frozen tells whether the upgrade gate holds the apps of a Suite where they are (ADR-0021).
 // It does whenever the Suite has run a release (status.version) and ReleaseResolved is not
 // True for spec.version: a refusal, a release that cannot be read, a backup that is not done.
@@ -160,7 +189,7 @@ func frozen(s *lasuitev1alpha1.Suite) bool {
 	// A Suite that has run no release is not held by the gate, so that its apps are made and say what is
 	// wrong; but a digest that spec.version pins against the one recorded is a refusal to apply what the
 	// Suite recorded, and the apps do not move for it, whatever the status says.
-	return s.Status.Version != "" || c.Reason == lasuitev1alpha1.ReasonDigestMismatch
+	return s.Status.Version != "" || slices.Contains(heldWithoutRelease, c.Reason)
 }
 
 // versionInUse is the suite release that a Suite is judged by: the one it asks for, and, while
@@ -381,7 +410,10 @@ func (r *SuiteReconciler) pinInUse(ctx context.Context, s *lasuitev1alpha1.Suite
 			continue
 		}
 		var mismatch *digestMismatchError
-		if had && s.Status.ReleaseDigests[v] != "" && !errors.As(err, &mismatch) {
+		var gone *digestGoneError
+		var invalid *recordedDigestError
+		if had && s.Status.ReleaseDigests[v] != "" && !errors.As(err, &mismatch) && !errors.As(err, &gone) &&
+			!errors.As(err, &invalid) {
 			// A registry that cannot be reached does not hold a Suite whose release is recorded: the record
 			// is kept, and checked when the registry answers.
 			continue
@@ -408,7 +440,8 @@ func (r *SuiteReconciler) setRelease(s *lasuitev1alpha1.Suite, ok bool, reason, 
 }
 
 // warnReasons are the reasons of ReleaseResolved that a Warning event says.
-var warnReasons = []string{lasuitev1alpha1.ReasonDigestMismatch, lasuitev1alpha1.ReasonDowngradeRefused, lasuitev1alpha1.ReasonUpgradePathMissing,
+var warnReasons = []string{lasuitev1alpha1.ReasonDigestMismatch, lasuitev1alpha1.ReasonReleaseDigestGone,
+	lasuitev1alpha1.ReasonRecordedDigestInvalid, lasuitev1alpha1.ReasonDowngradeRefused, lasuitev1alpha1.ReasonUpgradePathMissing,
 	lasuitev1alpha1.ReasonOperatorTooOld, lasuitev1alpha1.ReasonInvalidSpec, lasuitev1alpha1.ReasonUpgradeBackupFailed,
 	lasuitev1alpha1.ReasonUpgradeWithoutBackup}
 

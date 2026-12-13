@@ -46,7 +46,18 @@ func fakeDigest(rel string) string {
 func (f fakeReleases) fetch(_ context.Context, _ release.Source, reference string) (*release.Resolved, error) {
 	v := release.VersionOf(reference)
 	from, ok := f.upgradeFrom[v]
-	if !ok || (release.DigestOf(reference) != "" && release.DigestOf(reference) != fakeDigest(v)) {
+	if d := release.DigestOf(reference); d != "" {
+		for other := range f.upgradeFrom {
+			if other != v && d == fakeDigest(other) {
+				// The registry holds that manifest and it is the release of another version.
+				return nil, &release.MismatchError{Detail: fmt.Sprintf("release %s: manifest declares version %s", reference, other)}
+			}
+		}
+		if ok && d != fakeDigest(v) {
+			return nil, fmt.Errorf("fetch release %s: %w", reference, errdef.ErrNotFound)
+		}
+	}
+	if !ok {
 		return nil, fmt.Errorf("fetch release %s: %w", reference, errdef.ErrNotFound)
 	}
 	if min := f.needs[v]; min != "" {
@@ -742,44 +753,105 @@ func TestDigestMismatchHoldsAndClears(t *testing.T) {
 	}
 }
 
-// TestHandWrittenDigestIsChecked checks that a digest in status.releaseDigests is not trusted because it is
-// there: the release is fetched by it and must be the release of that version. An entry that is not (written
-// by hand, or kept from a registry that has changed) is dropped and the release is resolved again, and
-// a registry that cannot be reached leaves the entry as it is.
-func TestHandWrittenDigestIsChecked(t *testing.T) {
+// TestRecordedDigestIsChecked checks that a digest in status.releaseDigests is not trusted because it is there:
+// the release is fetched by it and must be the release of that version. An entry whose content declares
+// another version (written by hand), or that the registry no longer holds, is kept, the tag is not read, and
+// the Suite is held: whoever can write to the registry may have removed the manifest and moved the tag, and
+// only the cluster admin, by removing the entry, accepts what the tag gives. A registry that cannot be
+// reached leaves the entry as it is.
+func TestRecordedDigestIsChecked(t *testing.T) {
 	defer func(v string) { version.Version = v }(version.Version)
 	version.Version = "0.11.0"
-	wrong := "sha256:" + strings.Repeat("e", 64)
-	for name, tc := range map[string]struct {
-		version string // the release the entry is for
-		digest  string // what was written
-	}{
-		"a digest that the registry does not hold":               {a10, wrong},
-		"the digest of the release of another version":           {a10, fakeDigest(a9)},
-		"the same for a release that only an app runs (a9, a10)": {a9, wrong},
-	} {
-		apps := allAt(a10)
-		apps["docs"] = appState{a9, true}
-		r, s := suiteFixture(t, a10, a10, apps)
-		s.Status.ReleaseDigests[tc.version] = tc.digest
-		var asked []string
+	gate := func(s *lasuitev1alpha1.Suite, r *SuiteReconciler, asked *[]string) {
+		t.Helper()
 		r.Fetch = func(ctx context.Context, src release.Source, ref string) (*release.Resolved, error) {
-			asked = append(asked, ref)
+			*asked = append(*asked, ref)
 			return testRegistry.fetch(ctx, src, ref)
 		}
 		if _, err := r.gateVersion(context.Background(), s, &lasuitev1alpha1.SuitePlatform{}); err != nil {
 			t.Fatal(err)
 		}
-		if got := s.Status.ReleaseDigests[tc.version]; got != fakeDigest(tc.version) {
-			t.Errorf("%s: digest of %s = %q after the gate, want %q (fetches %v)", name, tc.version, got, fakeDigest(tc.version), asked)
+	}
+	apps := allAt(a10)
+	apps["docs"] = appState{a9, true}
+
+	// The digest of the release of another version: the entry stays, the tag is not read, the Suite is held.
+	for name, tc := range map[string]struct{ version, digest string }{
+		"the target": {a10, fakeDigest(a9)},
+	} {
+		r, s := suiteFixture(t, a10, a10, apps)
+		s.Status.ReleaseDigests[tc.version] = tc.digest
+		var asked []string
+		gate(s, r, &asked)
+		c := releaseResolved(t, s)
+		if c.Status != metav1.ConditionFalse || c.Reason != lasuitev1alpha1.ReasonRecordedDigestInvalid || !frozen(s) ||
+			!strings.Contains(c.Message, "removes the entry") {
+			t.Errorf("%s: %s %s frozen=%v (%s)", name, c.Status, c.Reason, frozen(s), c.Message)
 		}
-		if !slices.Contains(asked, tc.version+"@"+tc.digest) {
-			t.Errorf("%s: the entry was not fetched to be checked: %v", name, asked)
+		if got := s.Status.ReleaseDigests[tc.version]; got != tc.digest {
+			t.Errorf("%s: the entry became %q", name, got)
 		}
+		if slices.Contains(asked, tc.version) {
+			t.Errorf("%s: the tag was read although a digest was recorded: %v", name, asked)
+		}
+		// The cluster admin removes the entry: the release is resolved and the hold ends.
+		delete(s.Status.ReleaseDigests, tc.version)
+		asked = nil
+		gate(s, r, &asked)
+		if got := s.Status.ReleaseDigests[tc.version]; got != fakeDigest(tc.version) || frozen(s) {
+			t.Errorf("%s: after the entry is removed: digest %q frozen=%v", name, got, frozen(s))
+		}
+	}
+	// The same entry for a release that only an app runs: kept, and the Suite is not held.
+	r, s := suiteFixture(t, a10, a10, apps)
+	s.Status.ReleaseDigests[a9] = fakeDigest(a10)
+	var asked []string
+	gate(s, r, &asked)
+	if frozen(s) || s.Status.ReleaseDigests[a9] != fakeDigest(a10) {
+		t.Errorf("an entry of a release the Suite is leaving: frozen=%v, entry %q", frozen(s), s.Status.ReleaseDigests[a9])
+	}
+
+	// A digest that the registry does not hold, whose tag now points elsewhere (a manifest removed, a tag moved).
+	gone := "sha256:" + strings.Repeat("e", 64)
+	r, s = suiteFixture(t, a10, a10, apps)
+	s.Status.ReleaseDigests[a10] = gone
+	asked = nil
+	gate(s, r, &asked)
+	c := releaseResolved(t, s)
+	if c.Status != metav1.ConditionFalse || c.Reason != lasuitev1alpha1.ReasonReleaseDigestGone || !frozen(s) ||
+		!strings.Contains(c.Message, "removes the entry") {
+		t.Errorf("the registry lost the recorded manifest: %s %s frozen=%v (%s)", c.Status, c.Reason, frozen(s), c.Message)
+	}
+	if s.Status.ReleaseDigests[a10] != gone {
+		t.Errorf("the entry was replaced by %q", s.Status.ReleaseDigests[a10])
+	}
+	for _, ref := range asked {
+		if ref == a10 {
+			t.Errorf("the tag %s was read although a digest was recorded: %v", a10, asked)
+		}
+	}
+	// The cluster admin removes the entry: what the tag gives is recorded, and the hold ends.
+	delete(s.Status.ReleaseDigests, a10)
+	asked = nil
+	gate(s, r, &asked)
+	if got := s.Status.ReleaseDigests[a10]; got != fakeDigest(a10) || frozen(s) {
+		t.Errorf("after the entry is removed: digest %q frozen=%v", got, frozen(s))
+	}
+
+	// The same for a release that only an app runs: the Suite is not held, the entry is kept.
+	r, s = suiteFixture(t, a10, a10, apps)
+	s.Status.ReleaseDigests[a9] = gone
+	asked = nil
+	gate(s, r, &asked)
+	if c := releaseResolved(t, s); frozen(s) || c.Reason == lasuitev1alpha1.ReasonReleaseDigestGone {
+		t.Errorf("a release the Suite is leaving, gone from the registry, holds it: %s %s", c.Status, c.Reason)
+	}
+	if s.Status.ReleaseDigests[a9] != gone {
+		t.Errorf("the entry of the release an app runs was replaced by %q", s.Status.ReleaseDigests[a9])
 	}
 
 	// A registry that cannot be reached is not a reason to drop an entry.
-	r, s := suiteFixture(t, a10, a10, allAt(a10))
+	r, s = suiteFixture(t, a10, a10, allAt(a10))
 	r.Fetch = func(context.Context, release.Source, string) (*release.Resolved, error) {
 		return nil, errors.New("registry down")
 	}
