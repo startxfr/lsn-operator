@@ -207,9 +207,13 @@ Two changes of the NetworkPolicies of the operator, both on the `SuitePlatform` 
 
 - **Name the namespace of CloudNativePG** in `cloudNativePGNamespace` (and the one of the OpenSearch operator in
   `openSearchOperatorNamespace`). Until you do, the peer stays open to a pod with the label of the operator from any
-  namespace, as in `v0.10`, and the `SuitePlatform` shows the condition `CloudNativePGNamespaceNotSet`. Where the
-  operator runs: `kubectl get pods -A -l app.kubernetes.io/name=cloudnative-pg`. A wrong name cuts the operator off
-  from the PostgreSQL pods without a visible error on the apps, so check the namespace before you set it. See
+  namespace, as in `v0.10`, and the `SuitePlatform` shows the condition `CloudNativePGNamespaceNotSet`. Read the
+  namespace from an object that only the cluster admin or OLM writes, never from the pods (any pod can carry the
+  label of the operator): the namespace of its webhook,
+  `kubectl get validatingwebhookconfigurations -o json | jq -r '.items[].webhooks[] | select(.name | test("cnpg")) | .clientConfig.service.namespace' | sort -u`
+  (the same with `opensearch` for the OpenSearch operator), or, under OLM, the namespace of its CSV that is not a
+  copy: `kubectl get csv -A -l '!olm.copiedFrom'`. A wrong name cuts the operator off from the PostgreSQL pods
+  without a visible error on the apps, so check the namespace before you set it. See
   [Network policies](network-policies.md#in-a-suite-namespace).
 - **Egress policy**: every `Suite` namespace, and the platform namespace, gets `<name>-egress-no-metadata`, which
   allows everything except the cloud metadata addresses. A namespace that already has an egress policy of its own
