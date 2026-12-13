@@ -42,7 +42,8 @@ The Go types and checks are in [internal/release](../internal/release/release.go
     which `go test ./internal/release/` checks). Absent, the release limits
     nothing; `[]` allows no user value. An operator before `v0.11` refuses a release that has it, so such a release
     sets `minOperatorVersion` to `0.11.0` at least
-    ([ADR-0029](../docs/adr/ADR-0029-allowlist-of-user-values-in-the-suite-release.md)).
+    ([ADR-0029](../docs/adr/ADR-0029-allowlist-of-user-values-in-the-suite-release.md)). The entry of Messages cannot carry it yet
+    (`config.technicalDomain` is a host, and the pymta certificate is read before the filter): a release that tries is refused.
 
 Unknown fields are refused.
 

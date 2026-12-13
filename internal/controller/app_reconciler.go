@@ -847,7 +847,7 @@ func (r *appReconciler) setup(mgr ctrl.Manager, name string) error {
 			UpdateFunc: func(e event.UpdateEvent) bool {
 				before, okBefore := e.ObjectOld.(*lasuitev1alpha1.Suite)
 				after, okAfter := e.ObjectNew.(*lasuitev1alpha1.Suite)
-				return !okBefore || !okAfter || releaseNames(before) != releaseNames(after)
+				return !okBefore || !okAfter || suiteChangeMatters(before, after)
 			},
 			CreateFunc: func(event.CreateEvent) bool { return true },
 		})).
@@ -993,8 +993,7 @@ func unsupportedSpec(spec *lasuitev1alpha1.AppSpec, res *render.Result, notAppli
 	}
 	if len(res.NotAllowed) > 0 {
 		reason = lasuitev1alpha1.ReasonValueNotAllowed
-		unsupported = append(unsupported, "values that the suite release does not allow are ignored: "+
-			strings.Join(res.NotAllowed, ", "))
+		unsupported = append(unsupported, notAllowedPrefix+strings.Join(res.NotAllowed, ", "))
 	}
 	return reason, unsupported
 }
@@ -1102,17 +1101,21 @@ func (r *appReconciler) announceValues(a appObject, res *render.Result) {
 	}
 }
 
-// owningSuite is the Suite that owns an app, or nil: the controller of the app, when it exists.
-func (r *appReconciler) owningSuite(ctx context.Context, a appObject) *lasuitev1alpha1.Suite {
+// owningSuite is the Suite that owns an app: the controller of the app, when it exists. nil, nil when the app has no Suite,
+// when it is gone, or when it is another Suite than the one named (the UID differs); any other error is the caller's.
+func (r *appReconciler) owningSuite(ctx context.Context, a appObject) (*lasuitev1alpha1.Suite, error) {
 	c := metav1.GetControllerOf(a)
 	if c == nil || c.Kind != kindSuite || c.APIVersion != lasuitev1alpha1.GroupVersion.String() {
-		return nil
+		return nil, nil
 	}
 	suite := &lasuitev1alpha1.Suite{}
-	if err := r.Get(ctx, client.ObjectKey{Namespace: a.GetNamespace(), Name: c.Name}, suite); err != nil || suite.UID != c.UID {
-		return nil
+	if err := r.Get(ctx, client.ObjectKey{Namespace: a.GetNamespace(), Name: c.Name}, suite); err != nil {
+		return nil, client.IgnoreNotFound(err)
 	}
-	return suite
+	if suite.UID != c.UID {
+		return nil, nil
+	}
+	return suite, nil
 }
 
 // mergeDefaults merges extra into base, key by key, and returns base; a nil base is made.
@@ -1138,13 +1141,9 @@ func (r *appReconciler) announceNotAllowed(a appObject, res *render.Result) {
 	if len(res.NotAllowed) == 0 {
 		return
 	}
-	prev := meta.FindStatusCondition(a.GetAppStatus().Conditions, lasuitev1alpha1.ConditionSupported)
-	known := ""
-	if prev != nil && prev.Reason == lasuitev1alpha1.ReasonValueNotAllowed {
-		known = prev.Message
-	}
 	now := strings.Join(res.NotAllowed, ", ")
-	if strings.Contains(known, now) {
+	if prev := meta.FindStatusCondition(a.GetAppStatus().Conditions, lasuitev1alpha1.ConditionSupported); prev != nil &&
+		prev.Reason == lasuitev1alpha1.ReasonValueNotAllowed && slices.Contains(strings.Split(prev.Message, "; "), notAllowedPrefix+now) {
 		return
 	}
 	r.event(a, corev1.EventTypeWarning, "ValueNotAllowed",
@@ -1153,3 +1152,12 @@ func (r *appReconciler) announceNotAllowed(a appObject, res *render.Result) {
 
 // kindSuite is the kind of the owner of the apps that a Suite makes.
 const kindSuite = "Suite"
+
+// suiteChangeMatters tells whether a change of a Suite is one that its apps must see: the releases that its status names, and
+// the defaults that it gives Drive (the origin of Messages, which a change of spec.apps.messages.hostname alone moves).
+func suiteChangeMatters(before, after *lasuitev1alpha1.Suite) bool {
+	return releaseNames(before) != releaseNames(after) || !reflect.DeepEqual(driveSDKDefaults(before), driveSDKDefaults(after))
+}
+
+// notAllowedPrefix starts the part of the message of Supported that lists the paths that the suite release does not allow.
+const notAllowedPrefix = "values that the suite release does not allow are ignored: "

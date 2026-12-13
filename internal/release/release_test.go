@@ -258,27 +258,23 @@ func TestOperatorTooOld(t *testing.T) {
 	}
 }
 
-// TestMessagesAreNotRestrictedYet records that no suite release may list the values of Messages (lsn-main B1): the labs set
-// messages.values.config.technicalDomain, a key that "domain" forbids, and pymta.tls reads its Secret from the raw values.
-// Until the technical domain comes from a field that the operator owns, and the pymta certificate is read after the filter,
-// a list on Messages would break the Suites that run it.
+// TestMessagesAreNotRestrictedYet records that no suite release may list the values of Messages (lsn-main B1): Parse refuses
+// it, whoever serves the release, and so do the files of this repository.
 func TestMessagesAreNotRestrictedYet(t *testing.T) {
-	files, err := filepath.Glob("../../releases/*.yaml")
+	data, err := os.ReadFile("../../releases/2027.1.0-alpha.12.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range files {
-		data, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		r, err := Parse(data)
-		if err != nil {
-			t.Fatalf("%s: %v", f, err)
-		}
-		if m, ok := r.Apps[AppMessages]; ok && m.Restricts() {
-			t.Errorf("%s lists the values of Messages: not yet (config.technicalDomain, pymta.tls)", f)
-		}
+	valid := string(data)
+	with := strings.Replace(valid, "  messages:\n", "  messages:\n    allowedValues: [backend.replicas]\n", 1)
+	if with == valid {
+		t.Fatal("the test release has no messages app")
+	}
+	if _, err := Parse([]byte(with)); err == nil || !strings.Contains(err.Error(), "apps.messages.allowedValues is not supported yet") {
+		t.Errorf("Parse() of a list on Messages: error = %v", err)
+	}
+	if _, err := Parse([]byte(strings.Replace(valid, "  messages:\n", "  messages:\n    allowedValues: []\n", 1))); err == nil {
+		t.Error("an empty list on Messages was accepted")
 	}
 }
 

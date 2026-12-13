@@ -56,7 +56,9 @@ after rendering (ADR-0023) catches a pod that is root on the node, not a value t
   cannot carry `image` or `command`). The kind of a value is checked against its prefixes as well: a map set under a key
   that is a scalar in the chart (`replicas: {x: y}`) is dropped. The values that the operator sets as defaults, such as the
   Drive SDK keys that let Messages open the picker, are operator defaults and not values of the user, so a list does not
-  take them away and a user cannot set them.
+  take them away, and under a list a user cannot set them (an unrestricted release still lets a user override a default).
+- **Kinds are compared with the values of the release and of the chart**, not with the defaults of a subchart: none of the
+  charts has one today, and a chart that gets one needs its defaults added to the comparison first.
 - **A null is refused.** A bare `allowedValues:` reads as neither "no limit" (absent) nor "no value" (`[]`), so a release with
   it is refused at Parse.
 - **Messages is not restricted yet.** The labs set `messages.values.config.technicalDomain` (a host, so forbidden), and the

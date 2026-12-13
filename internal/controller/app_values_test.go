@@ -105,4 +105,10 @@ func TestNotAllowedValuesAreAnnouncedWhenTheSetChanges(t *testing.T) {
 	if count() != 2 {
 		t.Errorf("nothing to announce: %d events", count())
 	}
+	// The list is compared as a whole: a path that is a prefix of a path that was already reported is another path.
+	supported("a.imageTag")
+	r.announceNotAllowed(d, &render.Result{NotAllowed: []string{"a.image"}})
+	if count() != 3 {
+		t.Errorf("a.image was taken for a.imageTag, which was reported: %d events", count())
+	}
 }

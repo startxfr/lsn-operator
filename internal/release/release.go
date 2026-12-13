@@ -231,6 +231,12 @@ func (r *SuiteRelease) Validate() error {
 			errs = append(errs, fmt.Errorf("apps.%s: unknown app, expected one of %s", name, strings.Join(knownApps, ", ")))
 			continue
 		}
+		if name == AppMessages && app.Restricts() {
+			// The labs set messages.values.config.technicalDomain (a host, which a list cannot take) and the pymta certificate is
+			// read from the raw values: a list on Messages would break the Suites that run it, whoever serves the release.
+			errs = append(errs, errors.New("apps.messages.allowedValues is not supported yet: Messages cannot be restricted "+
+				"until the technical domain is an operator field and the pymta certificate is read after the filter (ADR-0029)"))
+		}
 		errs = append(errs, app.validate("apps."+name)...)
 	}
 	return errors.Join(errs...)
