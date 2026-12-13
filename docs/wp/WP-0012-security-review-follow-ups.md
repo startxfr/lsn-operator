@@ -24,6 +24,16 @@ fixed in `v0.10.0` are fixed or decided, with an ADR for the operator RBAC.
 - The security audit of 2026-12-12 adds [WP-0013](WP-0013-security-audit-hardening-plan.md): the items
   below stay tracked here, WP-0013 gives their release where it schedules them.
 
+## Order of `v0.11` (user decisions of 2026-12-13)
+
+- In `v0.11`: C5 (done), the small items below, WP-0013 A1 to A4 with B6 and W1 (one access-model ADR), B1, N1, D3, D5 (one
+  bucket per `Suite` for the backups), D1 for OpenShift only (service-serving certificate on the Keycloak Service, HTTPS
+  8443 with that CA for the operator and the apps, `httpEnabled` off), N2 as one egress NetworkPolicy per `Suite`
+  namespace that allows everything except `169.254.169.254/32` (and `fd00:ec2::254/128` where there is IPv6), and the
+  operator side of ProConnect (WP-0008) against a stand-in provider.
+- Moved to `v0.12`: B2, B3, B1-psa-2 (it follows in `v0.11` only if the chart forks are ready by the release candidate),
+  the Kubernetes half of D1, the full egress design of N2.
+
 ## Tasks
 
 - [x] First, O6 (decided by lsn-main, 2026-12-12; [ADR-0026](../adr/ADR-0026-suite-releases-published-from-main-only.md)): suite releases are published from `main` only, with the
