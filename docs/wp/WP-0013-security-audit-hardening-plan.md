@@ -129,13 +129,15 @@ Rendering ([ADR-0023](../adr/ADR-0023-policy-for-rendered-workloads.md)):
 - [ ] B6: the release repositories of standalone apps limited to `allowedReleaseRepositories` (A4).
 
 Network ([ADR-0025](../adr/ADR-0025-transport-security-and-identity-hardening.md)):
-- [ ] N1: the NetworkPolicy peers of CloudNativePG and of the OpenSearch operator select their
+- [x] N1: the NetworkPolicy peers of CloudNativePG and of the OpenSearch operator select their
       namespace by `kubernetes.io/metadata.name` (configurable), not by a pod label in any namespace.
+  - Done in devel after the merge of the branch `feat/netpol-n1-n2`: the fields `cloudNativePGNamespace` and `openSearchOperatorNamespace` of `spec.network.policies` (defaults `openshift-operators` on OpenShift and `cnpg-system` elsewhere, and `opensearch-operator`); an unnamed namespace matches nothing. Unit tests, controller tests and a kind e2e (the operator pod is let in from its namespace, refused from another with the same label).
 
-- [ ] N2-min: one egress NetworkPolicy per `Suite` namespace that allows everything except the cloud metadata
+- [x] N2-min: one egress NetworkPolicy per `Suite` namespace that allows everything except the cloud metadata
       address (`169.254.169.254/32`, and `fd00:ec2::254/128` where IPv6 is used). It breaks no app and closes the
       most valuable target of a compromised pod on a cloud cluster, the instance credentials. The rest of N2 is
       in `v0.12`.
+  - Done in devel after the merge of the branch `feat/netpol-n1-n2`: the policy `<suite>-egress-no-metadata` (every pod of the cluster by a namespace selector, every address by an `ipBlock` except `169.254.169.254/32`, and `::/0` except `fd00:ec2::254/128`). The e2e on kind checks that the cluster, DNS and the API server stay reachable and that the object holds the exceptions; it cannot prove the block of the address, because kindnet does not apply a policy to the traffic from a pod to the node (a deny-all egress still reaches the node). The block is checked by hand on the OpenShift lab (OVN-Kubernetes).
 
 Identity and secrets ([ADR-0024](../adr/ADR-0024-per-suite-isolation-of-external-data.md),
 [ADR-0025](../adr/ADR-0025-transport-security-and-identity-hardening.md)):

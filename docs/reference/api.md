@@ -819,6 +819,8 @@ _Appears in:_
 | `enabled` _boolean_ | Apply the NetworkPolicies. Set false to remove them from every Suite of the<br />platform. | true | Optional: \{\} <br /> |
 | `ingressNamespaceLabels` _object (keys:string, values:string)_ | Labels of the namespace of the ingress controller, on Kubernetes. Without them the<br />public ports of the apps are open to every namespace. On OpenShift the router<br />namespace is found by its policy-group label. |  | Optional: \{\} <br /> |
 | `monitoringNamespaceLabels` _object (keys:string, values:string)_ | Labels of the namespace of the monitoring stack, on Kubernetes. Without them no<br />monitoring traffic is let in. On OpenShift the monitoring namespaces are found by<br />their policy-group label. |  | Optional: \{\} <br /> |
+| `cloudNativePGNamespace` _string_ | Namespace of the CloudNativePG operator, which the PostgreSQL pods of a Suite let in<br />(ports 5432 and 8000). Default: openshift-operators on OpenShift, where OLM installs<br />it, and cnpg-system elsewhere. The pods of the operator are matched in that namespace<br />only. |  | MaxLength: 63 <br />Pattern: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` <br />Optional: \{\} <br /> |
+| `openSearchOperatorNamespace` _string_ | Namespace of the OpenSearch operator, which the pods of an OpenSearch cluster let in<br />(port 9200). Default: opensearch-operator. The pods of the operator are matched in<br />that namespace only. |  | MaxLength: 63 <br />Pattern: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` <br />Optional: \{\} <br /> |
 
 
 #### Placement

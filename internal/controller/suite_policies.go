@@ -59,13 +59,15 @@ func (r *SuiteReconciler) reconcilePolicies(ctx context.Context, s *lasuitev1alp
 		}
 		want = infra.SuitePolicies(infra.SuitePolicyParams{
 			Namespace: s.Namespace, Suite: s.Name, OpenShift: openshift,
-			IngressNamespaceLabels:    settings.IngressNamespaceLabels,
-			MonitoringNamespaceLabels: settings.MonitoringNamespaceLabels,
-			OperatorNamespace:         os.Getenv(EnvOperatorNamespace),
-			Exposed:                   exposed,
-			Docs:                      docs,
-			LoadBalanced:              balanced,
-			Messages:                  msgs,
+			IngressNamespaceLabels:      settings.IngressNamespaceLabels,
+			MonitoringNamespaceLabels:   settings.MonitoringNamespaceLabels,
+			OperatorNamespace:           os.Getenv(EnvOperatorNamespace),
+			CloudNativePGNamespace:      settings.CloudNativePGNamespaceOrDefault(openshift),
+			OpenSearchOperatorNamespace: settings.OpenSearchOperatorNamespaceOrDefault(),
+			Exposed:                     exposed,
+			Docs:                        docs,
+			LoadBalanced:                balanced,
+			Messages:                    msgs,
 		})
 	}
 	keep := map[string]bool{}

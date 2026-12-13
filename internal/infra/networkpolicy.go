@@ -90,6 +90,12 @@ type SuitePolicyParams struct {
 	// OperatorNamespace is the namespace of the operator, which checks the external
 	// components that may run in the Suite namespace. Empty: no policy for it.
 	OperatorNamespace string
+	// CloudNativePGNamespace and OpenSearchOperatorNamespace are the namespaces of the
+	// CloudNativePG operator and of the OpenSearch operator, whose pods are let in to the
+	// PostgreSQL and OpenSearch pods of the Suite (N1 of WP-0013). Required: with an empty
+	// name the policy selects no namespace, so nothing is let in.
+	CloudNativePGNamespace      string
+	OpenSearchOperatorNamespace string
 	// Exposed are the pods behind the Routes and Ingresses of the apps of the Suite.
 	Exposed []ExposedPods
 	// Docs is the name of the Docs resource of the Suite, empty without Docs.
@@ -167,17 +173,14 @@ func SuitePolicies(p SuitePolicyParams) []*networkingv1.NetworkPolicy {
 	add("allow-cloudnative-pg", metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
 		{Key: cnpgClusterLabel, Operator: metav1.LabelSelectorOpExists},
 	}}, networkingv1.NetworkPolicyIngressRule{
-		From: []networkingv1.NetworkPolicyPeer{{
-			NamespaceSelector: &all,
-			PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{labelName: cnpgOperatorName}},
-		}},
+		From:  []networkingv1.NetworkPolicyPeer{operatorPeer(p.CloudNativePGNamespace, cnpgOperatorName)},
 		Ports: policyPorts(intstr.FromInt32(postgreSQLPort), intstr.FromInt32(cnpgStatusPort)),
 	})
 	// A dedicated OpenSearch cluster runs in the Suite namespace: its operator manages it.
 	add("allow-opensearch-operator", metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
 		{Key: openSearchClusterLabel, Operator: metav1.LabelSelectorOpExists},
 	}}, networkingv1.NetworkPolicyIngressRule{
-		From:  []networkingv1.NetworkPolicyPeer{openSearchOperatorPeer()},
+		From:  []networkingv1.NetworkPolicyPeer{operatorPeer(p.OpenSearchOperatorNamespace, openSearchOperatorName)},
 		Ports: policyPorts(intstr.FromInt32(OpenSearchPort)),
 	})
 	if p.Messages != "" {
@@ -204,7 +207,41 @@ func SuitePolicies(p SuitePolicyParams) []*networkingv1.NetworkPolicy {
 			Ports: policyPorts(intstr.FromInt32(docsMediaProxyInternalPort)),
 		})
 	}
+	out = append(out, egressNoMetadata(p))
 	return out
+}
+
+// Addresses of the cloud instance metadata service, from which a compromised pod could read the
+// credentials of the node: 169.254.169.254 on AWS, Azure, GCP, OpenStack and most clouds, and
+// the IPv6 address of AWS (N2-min of WP-0013).
+const (
+	metadataIPv4 = "169.254.169.254/32"
+	metadataIPv6 = "fd00:ec2::254/128"
+)
+
+// EgressNoMetadataSuffix is the suffix of the egress NetworkPolicy of a Suite namespace.
+const EgressNoMetadataSuffix = "egress-no-metadata"
+
+// egressNoMetadata is the only egress policy of a Suite namespace (N2-min of WP-0013): every pod
+// may reach every pod of the cluster and every address outside it, except the cloud instance
+// metadata address. It breaks no app, and closes the most valuable target of a compromised pod
+// on a cloud cluster. Pods are let out by a namespace selector, not by an ipBlock, because a
+// CNI may or may not apply an ipBlock to the addresses of pods. The rest of N2 (egress limited
+// to what each app needs) is not here.
+func egressNoMetadata(p SuitePolicyParams) *networkingv1.NetworkPolicy {
+	return &networkingv1.NetworkPolicy{
+		TypeMeta:   metaType("networking.k8s.io/v1", "NetworkPolicy"),
+		ObjectMeta: objectMeta(p.Namespace, ShortName(p.Suite, EgressNoMetadataSuffix, 63), PolicyLabels(p.Suite)),
+		Spec: networkingv1.NetworkPolicySpec{
+			PodSelector: metav1.LabelSelector{},
+			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeEgress},
+			Egress: []networkingv1.NetworkPolicyEgressRule{{To: []networkingv1.NetworkPolicyPeer{
+				{NamespaceSelector: &metav1.LabelSelector{}},
+				{IPBlock: &networkingv1.IPBlock{CIDR: "0.0.0.0/0", Except: []string{metadataIPv4}}},
+				{IPBlock: &networkingv1.IPBlock{CIDR: "::/0", Except: []string{metadataIPv6}}},
+			}}},
+		},
+	}
 }
 
 // routerPeers are the sources of the public traffic: the router namespaces on OpenShift,
@@ -292,10 +329,16 @@ func KeycloakPolicyPeers(p KeycloakPolicyParams) []networkingv1.NetworkPolicyPee
 	return peers
 }
 
-func openSearchOperatorPeer() networkingv1.NetworkPolicyPeer {
+// operatorPeer is the pods of an operator (the app.kubernetes.io/name label) in the namespace
+// that runs it, selected by its name. A pod label alone, with a namespace selector for every
+// namespace, would let in a pod of any namespace that carries it (N1 of WP-0013). An empty
+// namespace name selects no namespace.
+func operatorPeer(namespace, appName string) networkingv1.NetworkPolicyPeer {
 	return networkingv1.NetworkPolicyPeer{
-		NamespaceSelector: &metav1.LabelSelector{},
-		PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{labelName: openSearchOperatorName}},
+		NamespaceSelector: &metav1.LabelSelector{
+			MatchLabels: map[string]string{LabelNamespaceName: namespace},
+		},
+		PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{labelName: appName}},
 	}
 }
 
@@ -308,6 +351,8 @@ type OpenSearchPolicyParams struct {
 	// MonitoringNamespaceLabels select the monitoring namespaces on Kubernetes.
 	MonitoringNamespaceLabels map[string]string
 	OperatorNamespace         string
+	// OpenSearchOperatorNamespace is the namespace of the OpenSearch operator (N1 of WP-0013).
+	OpenSearchOperatorNamespace string
 	// MessagesNamespaces are the namespaces of the Suites whose Messages uses the cluster.
 	MessagesNamespaces []string
 }
@@ -319,7 +364,7 @@ type OpenSearchPolicyParams struct {
 func OpenSearchPolicy(p OpenSearchPolicyParams) *networkingv1.NetworkPolicy {
 	all := metav1.LabelSelector{}
 	rules := []networkingv1.NetworkPolicyIngressRule{{From: []networkingv1.NetworkPolicyPeer{{PodSelector: &all}}}}
-	http := []networkingv1.NetworkPolicyPeer{openSearchOperatorPeer()}
+	http := []networkingv1.NetworkPolicyPeer{operatorPeer(p.OpenSearchOperatorNamespace, openSearchOperatorName)}
 	names := map[string]bool{}
 	if p.OperatorNamespace != "" {
 		names[p.OperatorNamespace] = true

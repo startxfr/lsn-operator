@@ -620,6 +620,15 @@ spec:
                       platform and to its Keycloak and OpenSearch: ingress only. They take effect only where
                       the CNI of the cluster enforces NetworkPolicy.
                     properties:
+                      cloudNativePGNamespace:
+                        description: |-
+                          Namespace of the CloudNativePG operator, which the PostgreSQL pods of a Suite let in
+                          (ports 5432 and 8000). Default: openshift-operators on OpenShift, where OLM installs
+                          it, and cnpg-system elsewhere. The pods of the operator are matched in that namespace
+                          only.
+                        maxLength: 63
+                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                        type: string
                       enabled:
                         default: true
                         description: |-
@@ -642,6 +651,14 @@ spec:
                           monitoring traffic is let in. On OpenShift the monitoring namespaces are found by
                           their policy-group label.
                         type: object
+                      openSearchOperatorNamespace:
+                        description: |-
+                          Namespace of the OpenSearch operator, which the pods of an OpenSearch cluster let in
+                          (port 9200). Default: opensearch-operator. The pods of the operator are matched in
+                          that namespace only.
+                        maxLength: 63
+                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                        type: string
                     type: object
                   tls:
                     description: PlatformTLS selects the certificates. Empty means

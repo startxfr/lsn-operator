@@ -33,11 +33,21 @@ within 63 characters).
 | `router-<service>` | the pods behind the Route or Ingress of each app | the router (see below) | the Service ports that the Route or Ingress names (all of them when a Route names none), as their target ports. The Docs media proxy Service has the public port 8080, behind its Route or Ingress, and the internal port 8081: only 8080 opens to the router |
 | `allow-monitoring` | every pod | the monitoring namespaces (see below) | all. Not created on Kubernetes without `monitoringNamespaceLabels` |
 | `allow-operator` | every pod | the namespace of `lsn-operator`, which checks an external PostgreSQL, Valkey or S3 that may run in the namespace | all |
-| `allow-cloudnative-pg` | the pods of a CloudNativePG cluster | the CloudNativePG operator pods, in any namespace | 5432 and 8000 (the instance manager) |
-| `allow-opensearch-operator` | the pods labelled `opensearch.org/opensearch-cluster`. The policy is always created and has no effect when no OpenSearch runs in this namespace | the OpenSearch operator pods | 9200 |
+| `allow-cloudnative-pg` | the pods of a CloudNativePG cluster | the CloudNativePG operator pods, **in its namespace only** (`cloudNativePGNamespace`, see below) | 5432 and 8000 (the instance manager) |
+| `allow-opensearch-operator` | the pods labelled `opensearch.org/opensearch-cluster`. The policy is always created and has no effect when no OpenSearch runs in this namespace | the OpenSearch operator pods, **in its namespace only** (`openSearchOperatorNamespace`, see below) | 9200 |
 | `docs-media-proxy-internal` | the Docs media proxy, **only when the `Suite` has Docs** | the Docs `yhub` and `yProvider` pods only | 8081, the internal plain-HTTP port |
 | `loadbalancer-<service>` | the pods behind a Service of type LoadBalancer of an app: from `v0.9`, the inbound SMTP of Messages (`messages-pymta`), **only while inbound mail is on** | **every source**: the mail servers of the Internet | the target port 2525 of the Service, behind port 25. Only the Service that the operator made for the `Messages` of the `Suite` counts: a Service of your own with the label of the operator gets no policy |
 | `messages-mpa-valkey` | the Valkey of the spam filter of Messages, **only when the `Suite` has Messages** | the spam filter (`mpa`) pods only | 6379. That Valkey has no password |
+| `egress-no-metadata` | every pod | **egress** policy: every pod of the cluster and every address outside it, except the cloud instance metadata address (`169.254.169.254`, and `fd00:ec2::254` for IPv6) | all. It breaks no app, and closes the most valuable target of a compromised pod on a cloud cluster: the credentials of the node. The rest of the egress (limited to what each app needs) is not done |
+
+**The operators of CloudNativePG and OpenSearch.** The two policies match the operator pods by their `app.kubernetes.io/name` label **in the namespace that runs the operator**, selected by `kubernetes.io/metadata.name`. A pod of another namespace that carries the same label is not let in. The namespaces are fields of `spec.network.policies` of the `SuitePlatform`:
+
+| Field | Default |
+|---|---|
+| `cloudNativePGNamespace` | `openshift-operators` on OpenShift (where OLM installs it), `cnpg-system` elsewhere |
+| `openSearchOperatorNamespace` | `opensearch-operator` |
+
+Set the field when your operator runs elsewhere: with a wrong name the operator is refused, the PostgreSQL pods (or the OpenSearch nodes) cannot be reached by it, and the cluster stops reconciling.
 
 The media proxy of Docs is outside `allow-same-namespace`: its public port is reached through the router, and
 its internal port 8081 only by the two Docs components that need it.

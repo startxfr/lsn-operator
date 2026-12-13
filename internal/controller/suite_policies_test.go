@@ -89,6 +89,32 @@ var _ = Describe("Suite NetworkPolicies", func() {
 			Expect(metav1.IsControlledBy(&np, s)).To(BeTrue(), np.Name)
 		}
 
+		By("matching the operators in their namespace, by name: the defaults, then the platform's own")
+		Expect(got).To(HaveKey("pol-allow-opensearch-operator"))
+		peer := func(name string) map[string]string {
+			GinkgoHelper()
+			np := policies()[name]
+			return np.Spec.Ingress[0].From[0].NamespaceSelector.MatchLabels
+		}
+		Expect(peer("pol-allow-cloudnative-pg")).To(Equal(map[string]string{"kubernetes.io/metadata.name": "cnpg-system"}))
+		Expect(peer("pol-allow-opensearch-operator")).To(Equal(map[string]string{"kubernetes.io/metadata.name": "opensearch-operator"}))
+		sp.Spec.Network.Policies.CloudNativePGNamespace = "databases"
+		sp.Spec.Network.Policies.OpenSearchOperatorNamespace = "search"
+		Expect(r.reconcilePolicies(ctx, s, sp)).To(Succeed())
+		Expect(peer("pol-allow-cloudnative-pg")).To(Equal(map[string]string{"kubernetes.io/metadata.name": "databases"}))
+		Expect(peer("pol-allow-opensearch-operator")).To(Equal(map[string]string{"kubernetes.io/metadata.name": "search"}))
+		sp.Spec.Network.Policies.CloudNativePGNamespace = ""
+		sp.Spec.Network.Policies.OpenSearchOperatorNamespace = ""
+		Expect(r.reconcilePolicies(ctx, s, sp)).To(Succeed())
+
+		By("applying the egress policy that blocks the cloud metadata address, on every pod")
+		Expect(got).To(HaveKey("pol-egress-no-metadata"))
+		egress := got["pol-egress-no-metadata"]
+		Expect(egress.Spec.PolicyTypes).To(Equal([]networkingv1.PolicyType{networkingv1.PolicyTypeEgress}))
+		Expect(egress.Spec.PodSelector.MatchLabels).To(BeEmpty())
+		Expect(egress.Spec.Egress).To(HaveLen(1))
+		Expect(egress.Spec.Egress[0].To).To(ContainElement(HaveField("IPBlock.Except", ContainElement("169.254.169.254/32"))))
+
 		By("letting the ingress controller in to the pods behind the Ingress, on their target port")
 		Expect(got).To(HaveKey("pol-router-pol-web"))
 		router := got["pol-router-pol-web"]

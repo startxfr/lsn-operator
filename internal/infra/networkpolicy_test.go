@@ -38,6 +38,7 @@ func policyNames(policies []*networkingv1.NetworkPolicy) []string {
 func TestSuitePoliciesOpenShift(t *testing.T) {
 	policies := SuitePolicies(SuitePolicyParams{
 		Namespace: "acme", Suite: "acme", OpenShift: true, OperatorNamespace: "lsn-operator-system",
+		CloudNativePGNamespace: "openshift-operators", OpenSearchOperatorNamespace: "opensearch-operator",
 		Docs: "docs",
 		Exposed: []ExposedPods{
 			{Service: "docs-media-proxy", Selector: map[string]string{"app.kubernetes.io/component": "media-proxy"},
@@ -50,6 +51,7 @@ func TestSuitePoliciesOpenShift(t *testing.T) {
 		"acme-deny-ingress", "acme-allow-same-namespace", "acme-router-docs-frontend",
 		"acme-router-docs-media-proxy", "acme-allow-monitoring", "acme-allow-operator",
 		"acme-allow-cloudnative-pg", "acme-allow-opensearch-operator", "acme-docs-media-proxy-internal",
+		"acme-egress-no-metadata",
 	}
 	if got := policyNames(policies); !reflect.DeepEqual(got, want) {
 		t.Fatalf("policies = %v, want %v", got, want)
@@ -58,8 +60,12 @@ func TestSuitePoliciesOpenShift(t *testing.T) {
 		if p.Labels["app.kubernetes.io/managed-by"] != "lsn-operator" || p.Labels[LabelSuite] != "acme" {
 			t.Errorf("%s: labels %v", p.Name, p.Labels)
 		}
-		if !reflect.DeepEqual(p.Spec.PolicyTypes, []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}) {
-			t.Errorf("%s: policy types %v, want ingress only", p.Name, p.Spec.PolicyTypes)
+		want := []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}
+		if p.Name == "acme-egress-no-metadata" {
+			want = []networkingv1.PolicyType{networkingv1.PolicyTypeEgress}
+		}
+		if !reflect.DeepEqual(p.Spec.PolicyTypes, want) {
+			t.Errorf("%s: policy types %v, want %v", p.Name, p.Spec.PolicyTypes, want)
 		}
 	}
 
@@ -186,9 +192,10 @@ func TestKeycloakPolicyPeers(t *testing.T) {
 func TestOpenSearchPolicy(t *testing.T) {
 	np := OpenSearchPolicy(OpenSearchPolicyParams{
 		Namespace: "lasuite-dev", Cluster: "dev-opensearch", OpenShift: true,
-		Labels:             map[string]string{"lasuite.startx.fr/platform": "dev"},
-		OperatorNamespace:  "lsn-operator-system",
-		MessagesNamespaces: []string{"tenant-b", "tenant-a"},
+		Labels:                      map[string]string{"lasuite.startx.fr/platform": "dev"},
+		OperatorNamespace:           "lsn-operator-system",
+		OpenSearchOperatorNamespace: "opensearch-operator",
+		MessagesNamespaces:          []string{"tenant-b", "tenant-a"},
 	})
 	if np.Name != "dev-opensearch-ingress" || np.Namespace != "lasuite-dev" {
 		t.Errorf("name = %s/%s", np.Namespace, np.Name)
@@ -209,8 +216,89 @@ func TestOpenSearchPolicy(t *testing.T) {
 	if got := rules[1].From[0].PodSelector.MatchLabels["app.kubernetes.io/name"]; got != "opensearch-operator" {
 		t.Errorf("the OpenSearch operator peer: %+v", rules[1].From[0])
 	}
+	// N1 of WP-0013: the operator is matched in its own namespace, not in any namespace.
+	if ns := rules[1].From[0].NamespaceSelector; ns == nil || !reflect.DeepEqual(ns.MatchLabels,
+		map[string]string{LabelNamespaceName: "opensearch-operator"}) {
+		t.Errorf("the OpenSearch operator peer must select its namespace by name: %+v", ns)
+	}
 	if got := rules[1].From[1].NamespaceSelector.MatchExpressions[0].Values; !reflect.DeepEqual(got,
 		[]string{"lsn-operator-system", "tenant-a", "tenant-b"}) {
 		t.Errorf("named namespaces = %v", got)
+	}
+}
+
+// N1 of WP-0013: the CloudNativePG operator and the OpenSearch operator are matched in their own
+// namespace, by name, and not as a pod label in any namespace.
+func TestSuitePoliciesOperatorPeersSelectTheirNamespace(t *testing.T) {
+	policies := SuitePolicies(SuitePolicyParams{
+		Namespace: "acme", Suite: "acme", CloudNativePGNamespace: "cnpg-system", OpenSearchOperatorNamespace: "search-ops",
+	})
+	for name, want := range map[string]struct{ namespace, app string }{
+		"acme-allow-cloudnative-pg":      {"cnpg-system", "cloudnative-pg"},
+		"acme-allow-opensearch-operator": {"search-ops", "opensearch-operator"},
+	} {
+		from := policyByName(t, policies, name).Spec.Ingress[0].From
+		if len(from) != 1 || from[0].NamespaceSelector == nil || from[0].PodSelector == nil {
+			t.Fatalf("%s: peers %+v", name, from)
+		}
+		ns := from[0].NamespaceSelector
+		if len(ns.MatchExpressions) != 0 || !reflect.DeepEqual(ns.MatchLabels, map[string]string{LabelNamespaceName: want.namespace}) {
+			t.Errorf("%s: namespace selector %+v, want %s=%s only", name, ns, LabelNamespaceName, want.namespace)
+		}
+		if got := from[0].PodSelector.MatchLabels["app.kubernetes.io/name"]; got != want.app {
+			t.Errorf("%s: pod selector app = %q, want %q", name, got, want.app)
+		}
+	}
+}
+
+// An operator namespace that is not named selects no namespace: nothing is let in, never every
+// namespace.
+func TestSuitePoliciesOperatorPeersFailClosed(t *testing.T) {
+	policies := SuitePolicies(SuitePolicyParams{Namespace: "acme", Suite: "acme"})
+	for _, name := range []string{"acme-allow-cloudnative-pg", "acme-allow-opensearch-operator"} {
+		ns := policyByName(t, policies, name).Spec.Ingress[0].From[0].NamespaceSelector
+		if got := ns.MatchLabels[LabelNamespaceName]; got != "" || len(ns.MatchLabels) != 1 {
+			t.Errorf("%s: namespace selector %+v, want the key %s with an empty value (matches no namespace)", name, ns, LabelNamespaceName)
+		}
+	}
+}
+
+// N2-min of WP-0013: one egress policy, on every pod, that lets out everything except the metadata
+// addresses.
+func TestSuitePoliciesEgressNoMetadata(t *testing.T) {
+	policies := SuitePolicies(SuitePolicyParams{Namespace: "acme", Suite: "acme"})
+	np := policyByName(t, policies, "acme-egress-no-metadata")
+	spec := np.Spec
+	if len(spec.PodSelector.MatchLabels)+len(spec.PodSelector.MatchExpressions) != 0 {
+		t.Errorf("pod selector %+v, want every pod", spec.PodSelector)
+	}
+	if !reflect.DeepEqual(spec.PolicyTypes, []networkingv1.PolicyType{networkingv1.PolicyTypeEgress}) || len(spec.Ingress) != 0 {
+		t.Errorf("types %v, ingress %v: want egress only", spec.PolicyTypes, spec.Ingress)
+	}
+	if len(spec.Egress) != 1 || len(spec.Egress[0].Ports) != 0 {
+		t.Fatalf("egress %+v, want one rule with no port restriction", spec.Egress)
+	}
+	var pods bool
+	blocked := map[string]string{}
+	for _, to := range spec.Egress[0].To {
+		switch {
+		case to.IPBlock != nil:
+			if len(to.IPBlock.Except) != 1 {
+				t.Errorf("ipBlock %+v: want exactly one exception", to.IPBlock)
+				continue
+			}
+			blocked[to.IPBlock.CIDR] = to.IPBlock.Except[0]
+		case to.NamespaceSelector != nil && to.PodSelector == nil:
+			pods = len(to.NamespaceSelector.MatchLabels)+len(to.NamespaceSelector.MatchExpressions) == 0
+		default:
+			t.Errorf("unexpected peer %+v", to)
+		}
+	}
+	if !pods {
+		t.Errorf("the pods of every namespace must be let out by a namespace selector: %+v", spec.Egress[0].To)
+	}
+	want := map[string]string{"0.0.0.0/0": "169.254.169.254/32", "::/0": "fd00:ec2::254/128"}
+	if !reflect.DeepEqual(blocked, want) {
+		t.Errorf("ipBlocks %v, want %v", blocked, want)
 	}
 }

@@ -177,9 +177,10 @@ func (r *SuitePlatformReconciler) openSearchPolicy(ctx context.Context, sp *lasu
 	settings := sp.Spec.Network.Policies
 	np := infra.OpenSearchPolicy(infra.OpenSearchPolicyParams{
 		Namespace: spec.Namespace, Cluster: spec.Name, Labels: spec.Labels, OpenShift: spec.OpenShift,
-		MonitoringNamespaceLabels: settings.MonitoringNamespaceLabels,
-		OperatorNamespace:         os.Getenv(EnvOperatorNamespace),
-		MessagesNamespaces:        messages,
+		MonitoringNamespaceLabels:   settings.MonitoringNamespaceLabels,
+		OperatorNamespace:           os.Getenv(EnvOperatorNamespace),
+		OpenSearchOperatorNamespace: settings.OpenSearchOperatorNamespaceOrDefault(),
+		MessagesNamespaces:          messages,
 	})
 	if !settings.PoliciesEnabled() {
 		return client.IgnoreNotFound(r.Delete(ctx, np))

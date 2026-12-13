@@ -1,0 +1,159 @@
+/*
+Copyright 2026 STARTX.
+
+SPDX-License-Identifier: MIT
+*/
+
+package e2e
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	networkingv1 "k8s.io/api/networking/v1"
+	"sigs.k8s.io/yaml"
+
+	"github.com/startxfr/lsn-operator/internal/infra"
+)
+
+// N1 and N2-min of WP-0013, on a kind cluster whose CNI enforces NetworkPolicy. The policies are
+// the ones of infra.SuitePolicies, applied as the operator applies them, without the operator:
+//   - N1: the pods of the CloudNativePG operator are let in to the PostgreSQL pods of a Suite from
+//     the namespace that runs the operator, and not from another namespace where a pod carries the
+//     same label.
+//   - N2-min: with the egress policy, a pod of the Suite namespace still reaches the pods of the
+//     cluster, DNS and the API server, and the object holds the exceptions for the metadata
+//     addresses. kind cannot prove the block of the address itself: kindnet does not apply a
+//     policy to the traffic from a pod to the node (a deny-all egress still reaches a server on the
+//     host network of the node, checked), and the address of the metadata service of a cloud is
+//     served by the node. That block is proven on the OpenShift lab (OVN-Kubernetes), by hand.
+var _ = Describe("NetworkPolicies of the operator: N1 and N2-min on kind", Ordered, func() {
+	const (
+		suiteNS   = "lsn-e2e-np-suite"
+		cnpgNS    = "lsn-e2e-np-cnpg"
+		otherNS   = "lsn-e2e-np-other"
+		serveHTTP = `while true; do printf 'HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok' | nc -l -p %s; done`
+	)
+
+	params := infra.SuitePolicyParams{
+		Namespace: suiteNS, Suite: "np",
+		CloudNativePGNamespace: cnpgNS, OpenSearchOperatorNamespace: "lsn-e2e-np-search",
+	}
+
+	// probe answers the HTTP status that curl gets, or "000" when the connection is refused or
+	// times out. kubectl adds "command terminated with exit code ..." after the code.
+	probe := func(ns, pod, url string) func() string {
+		return func() string {
+			out, _ := kubectl("-n", ns, "exec", pod, "--", "curl", "-s", "-k", "-o", "/dev/null", "-m", "3",
+				"-w", "%{http_code}", url)
+			out = strings.TrimSpace(out)
+			if len(out) > 3 {
+				out = out[:3]
+			}
+			return out
+		}
+	}
+	applyPolicies := func(policies ...*networkingv1.NetworkPolicy) {
+		GinkgoHelper()
+		var docs []string
+		for _, np := range policies {
+			raw, err := yaml.Marshal(np)
+			Expect(err).NotTo(HaveOccurred())
+			docs = append(docs, string(raw))
+		}
+		path := filepath.Join(GinkgoT().TempDir(), "policies.yaml")
+		Expect(os.WriteFile(path, []byte(strings.Join(docs, "---\n")), 0o600)).To(Succeed())
+		_, err := kubectl("apply", "-f", path)
+		Expect(err).NotTo(HaveOccurred())
+	}
+	named := func(suffix string) *networkingv1.NetworkPolicy {
+		GinkgoHelper()
+		for _, np := range infra.SuitePolicies(params) {
+			if np.Name == "np-"+suffix {
+				return np
+			}
+		}
+		Fail("no policy np-" + suffix)
+		return nil
+	}
+	serve := func(ns, name, port string, labels ...string) {
+		GinkgoHelper()
+		args := []string{"-n", ns, "run", name, "--image=" + curlImage, "--command"}
+		for _, l := range labels {
+			args = append(args, "-l", l)
+		}
+		_, err := kubectl(append(args, "--", "sh", "-c", strings.Replace(serveHTTP, "%s", port, 1))...)
+		Expect(err).NotTo(HaveOccurred())
+	}
+	client := func(ns string, labels ...string) {
+		GinkgoHelper()
+		args := []string{"-n", ns, "run", "cli", "--image=" + curlImage, "--command"}
+		for _, l := range labels {
+			args = append(args, "-l", l)
+		}
+		_, err := kubectl(append(args, "--", "sleep", "3600")...)
+		Expect(err).NotTo(HaveOccurred())
+	}
+
+	BeforeAll(func() {
+		for _, ns := range []string{suiteNS, cnpgNS, otherNS} {
+			_, err := kubectl("create", "namespace", ns)
+			Expect(err).NotTo(HaveOccurred())
+		}
+		// the PostgreSQL pod of the Suite: the label of a CloudNativePG cluster, the instance manager port
+		serve(suiteNS, "pg", "8000", "cnpg.io/cluster=db")
+		// a client in the Suite namespace, to test the egress
+		client(suiteNS, "app=cli")
+		// the CloudNativePG operator, in its namespace, and a pod with the same label elsewhere
+		client(cnpgNS, "app.kubernetes.io/name=cloudnative-pg")
+		client(otherNS, "app.kubernetes.io/name=cloudnative-pg")
+		// a server of another namespace, with no policy, that the Suite namespace must still reach
+		serve(otherNS, "srv", "8000", "app=srv")
+		var err error
+		for _, ns := range []string{suiteNS, cnpgNS, otherNS} {
+			_, err = kubectl("-n", ns, "wait", "--for=condition=Ready", "pod", "--all", "--timeout=5m")
+			Expect(err).NotTo(HaveOccurred())
+		}
+	})
+
+	AfterAll(func() {
+		for _, ns := range []string{suiteNS, cnpgNS, otherNS} {
+			_, _ = kubectl("delete", "namespace", ns, "--ignore-not-found", "--wait=false")
+		}
+	})
+
+	pg := "http://pg." + suiteNS + ".svc:8000/"
+	It("reaches the PostgreSQL pod from anywhere before a policy", func() {
+		_, err := kubectl("-n", suiteNS, "expose", "pod", "pg", "--port=8000")
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(probe(cnpgNS, "cli", pg)).WithTimeout(time.Minute).Should(Equal("200"))
+		Eventually(probe(otherNS, "cli", pg)).WithTimeout(time.Minute).Should(Equal("200"))
+	})
+
+	It("N1: lets in the CloudNativePG operator of its namespace, and not the same label elsewhere", func() {
+		applyPolicies(named("deny-ingress"), named("allow-cloudnative-pg"))
+		Eventually(probe(otherNS, "cli", pg)).WithTimeout(time.Minute).WithPolling(3 * time.Second).Should(Equal("000"))
+		Consistently(probe(cnpgNS, "cli", pg)).WithTimeout(10 * time.Second).WithPolling(3 * time.Second).Should(Equal("200"))
+	})
+
+	It("N2-min: the egress policy lets the cluster, DNS and the API server through and holds the metadata exceptions", func() {
+		applyPolicies(named("egress-no-metadata"))
+		out, err := kubectl("-n", suiteNS, "get", "networkpolicy", "np-egress-no-metadata", "-o",
+			"jsonpath={.spec.policyTypes} {range .spec.egress[0].to[*]}{.ipBlock.cidr}={.ipBlock.except} {end}")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(out).To(ContainSubstring(`["Egress"]`))
+		Expect(out).To(ContainSubstring(`0.0.0.0/0=["169.254.169.254/32"]`))
+		Expect(out).To(ContainSubstring(`::/0=["fd00:ec2::254/128"]`))
+		By("DNS and the pods of another namespace are still reached")
+		_, err = kubectl("-n", otherNS, "expose", "pod", "srv", "--port=8000")
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(probe(suiteNS, "cli", "http://srv."+otherNS+".svc:8000/")).WithTimeout(time.Minute).
+			WithPolling(3 * time.Second).Should(Equal("200"))
+		By("the API server is still reached: any HTTP status, not a refused connection")
+		Expect(probe(suiteNS, "cli", "https://kubernetes.default.svc/healthz")()).NotTo(Equal("000"))
+	})
+})
