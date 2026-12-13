@@ -46,6 +46,19 @@ func (r *SuitePlatformReconciler) reconcileRefDatabase(ctx context.Context, sp *
 		setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonDatabaseUnavailable, msg)
 		return "", keycloakPoll, nil
 	}
+	// The operator writes in the namespace of the referenced cluster: the role password Secret, the roles of the Cluster, the
+	// Database. It does so only where the cluster admin enrolled it, and never in a namespace of the cluster (ADR-0028).
+	if r.Access != nil && ns != sp.Spec.Namespace {
+		refusal, err := r.Access.Managed(ctx, ns)
+		if err != nil {
+			return "", 0, err
+		}
+		if refusal != nil {
+			setIdentity(sp, metav1.ConditionFalse, refusal.Reason, fmt.Sprintf(
+				"the CloudNativePG cluster %s/%s is in a namespace where the operator may not write: %s", ns, name, refusal.Message))
+			return "", keycloakPoll, nil
+		}
+	}
 	cluster := &unstructured.Unstructured{}
 	cluster.SetGroupVersionKind(infra.CNPGCluster)
 	switch err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, cluster); {
