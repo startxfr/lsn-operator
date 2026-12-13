@@ -111,6 +111,11 @@ func main() {
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
 
+	if allowPlainHTTP {
+		setupLog.Info("WARNING: suite releases may be read from a registry without TLS " +
+			"(--allow-plain-http-registries): anyone on the path to such a registry can change the charts " +
+			"that the operator applies. For a local test registry only")
+	}
 	fetcher, err := newFetcher(signatureMode, signerIdentity, signerIssuer, trustedRootPath)
 	if err != nil {
 		setupLog.Error(err, "release signature setup")
