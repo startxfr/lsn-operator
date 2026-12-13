@@ -25,10 +25,20 @@ case "$1 $2" in
   "get namespace")
     line="$(grep -m1 "^$3 " "$d/namespaces" || true)"
     [[ -n "$line" ]] || exit 1
-    label="${line#* }"; [[ "$label" == "-" ]] || printf '%s' "$label"
+    read -r _ tenant platform <<<"$line"
+    case "$*" in
+      *tenant-of*) [[ "${tenant:--}" == "-" ]] || printf '%s' "$tenant" ;;
+      *platform*) [[ "${platform:--}" == "-" ]] || printf '%s' "$platform" ;;
+    esac
     ;;
   "get suites") cat "$d/suites" ;;
-  "get suiteplatforms") cat "$d/platforms" ;;
+  "get suiteplatforms")
+    case "$*" in
+      *cnpgClusterRef*) cat "$d/cnpgrefs" 2>/dev/null || true ;;
+      *) cat "$d/platforms" ;;
+    esac
+    ;;
+  "get docs,drives,messages,filescanners") cat "$d/apps" 2>/dev/null || true ;;
   "apply --server-side") echo "--- applied:" >>"$d/calls.log"; cat >>"$d/calls.log" ;;
 esac
 `
@@ -183,5 +193,46 @@ func TestASecondApplyLeavesTheLabelAlone(t *testing.T) {
 	}
 	if !strings.Contains(r.calls, "apply --server-side") {
 		t.Errorf("the RoleBinding was not applied:\n%s", r.calls)
+	}
+}
+
+func TestRefusesAPlatformNamespaceForSuitesAndTheOtherWayRound(t *testing.T) {
+	files := map[string]string{"namespaces": "lasuite-platform - main\nteam-a main -\n", "suites": "", "platforms": ""}
+	// A Suite namespace that is the namespace of a SuitePlatform (lsn-security S8).
+	r := run(t, files, "--operator-namespace", "ops", "--platform", "main", "lasuite-platform")
+	if r.code == 0 || !strings.Contains(r.out, "is the namespace of the SuitePlatform main") {
+		t.Errorf("a platform namespace taken for a Suite namespace: exit %d, %q", r.code, r.out)
+	}
+	// A platform namespace that is enrolled for a platform.
+	r = run(t, files, "--operator-namespace", "ops", "--platform-namespace", "team-a")
+	if r.code == 0 || !strings.Contains(r.out, "is enrolled for the platform main") {
+		t.Errorf("a Suite namespace taken for a platform namespace: exit %d, %q", r.code, r.out)
+	}
+	// A namespace where the operator writes with no platform is fine, enrolled or not.
+	r = run(t, files, "--operator-namespace", "ops", "--bind-only", "team-a")
+	if r.code != 0 || strings.Contains(r.out, "tenant-of:") {
+		t.Errorf("bind-only: exit %d, %q", r.code, r.out)
+	}
+}
+
+func TestAllCoversTheCNPGClusterAndTheAppsWithoutASuite(t *testing.T) {
+	files := map[string]string{"namespaces": "", "platforms": "lasuite-platform\n", "suites": "team-a main docs\n",
+		"cnpgrefs": "customer-db\n\n", "apps": "alone\nalone\nteam-a\n"}
+	r := run(t, files, "--operator-namespace", "ops", "--all")
+	if r.code != 0 {
+		t.Fatalf("exit %d: %s", r.code, r.out)
+	}
+	for _, want := range []string{"namespace: customer-db", "# namespace customer-db: holds a CloudNativePG cluster",
+		"namespace: alone", "# namespace alone: holds an app without a Suite"} {
+		if !strings.Contains(r.out, want) {
+			t.Errorf("output lacks %q:\n%s", want, r.out)
+		}
+	}
+	// team-a is a Suite namespace already: one entry, with its label, not a second one without.
+	if strings.Count(r.out, "name: team-a\n") != 1 {
+		t.Errorf("team-a appears more than once:\n%s", r.out)
+	}
+	if strings.Contains(r.out, "lsn-operator-system") {
+		t.Errorf("the namespace of the operator is not hard-coded:\n%s", r.out)
 	}
 }

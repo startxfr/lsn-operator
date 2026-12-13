@@ -9,8 +9,13 @@
 #                                                    namespaces of Suites of that platform
 #   hack/onboard-namespace.sh --operator-namespace <ns> [options] --platform-namespace <namespace>...
 #                                                    namespaces of SuitePlatforms
+#   hack/onboard-namespace.sh --operator-namespace <ns> [options] --bind-only <namespace>...
+#                                                    namespaces where the operator writes with no platform (apps
+#                                                    without a Suite, the namespace of a referenced CloudNativePG cluster)
 #   hack/onboard-namespace.sh --operator-namespace <ns> [options] --all
-#                                                    everything the cluster already uses (check the pairs first)
+#                                                    everything the cluster already uses, the namespaces of the Suites,
+#                                                    of the platforms, of the referenced CloudNativePG clusters and of the
+#                                                    apps without a Suite (check the pairs first)
 #
 # Options: --apply (otherwise the manifests are printed), --service-account <name> (default
 # lsn-operator-controller-manager), --reassign (change the platform of a namespace that is already enrolled for another).
@@ -34,7 +39,7 @@ set -euo pipefail
 label="lasuite.startx.fr/tenant-of"
 apply=0 all=0 reassign=0 mode=tenant platform="" operator_ns="" service_account="lsn-operator-controller-manager"
 namespaces=()
-usage() { sed -n '2,29p' "$0"; }
+usage() { sed -n '2,36p' "$0"; }
 die() { echo "onboard-namespace: $*" >&2; exit "${2:-1}"; }
 
 while (($#)); do
@@ -44,6 +49,7 @@ while (($#)); do
     --reassign) reassign=1 ;;
     --platform) platform="${2:?--platform needs a SuitePlatform name}"; shift ;;
     --platform-namespace) mode=platform ;;
+    --bind-only) mode=bind ;;
     --operator-namespace) operator_ns="${2:?--operator-namespace needs a namespace}"; shift ;;
     --service-account) service_account="${2:?--service-account needs a name}"; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -59,25 +65,39 @@ system() { [[ "$1" == default || "$1" == openshift || "$1" == kube-* || "$1" == 
 
 # enrolled <namespace>: the platform a namespace is enrolled for, empty when it is not.
 enrolled() { kubectl get namespace "$1" -o "jsonpath={.metadata.labels.lasuite\\.startx\\.fr/tenant-of}" 2>/dev/null || true; }
+# platformof <namespace>: the SuitePlatform whose namespace it is, empty when it is not one.
+platformof() { kubectl get namespace "$1" -o "jsonpath={.metadata.labels.lasuite\\.startx\\.fr/platform}" 2>/dev/null || true; }
 
-# plan: lines "<namespace> <platform>" ("-" for a platform namespace), in the order of the arguments.
+# plan: lines "<namespace> <platform> <kind>": kind tenant (a namespace of Suites, the platform it is enrolled for),
+# platform (the namespace of a SuitePlatform) or bind (a namespace where the operator writes, with no platform: the apps
+# without a Suite, the namespace of a referenced CloudNativePG cluster).
 plan=()
 comments=()
+declare -A planned=()
 add() {
-  local ns="$1" plat="$2"
+  local ns="$1" plat="$2" kind="$3"
   system "$ns" && die "$ns belongs to the cluster or is the namespace of the operator: the operator never writes there"
-  if [[ "$plat" != "-" ]]; then
-    local have
-    have="$(enrolled "$ns")"
-    if [[ -n "$have" && "$have" != "$plat" && $reassign -eq 0 ]]; then
-      die "$ns is already enrolled for the platform $have, not $plat: give --reassign if that is meant"
-    fi
-  fi
-  plan+=("$ns $plat")
+  [[ -z "${planned[$ns]:-}" ]] || return 0
+  case "$kind" in
+    tenant)
+      local have owner
+      owner="$(platformof "$ns")"
+      [[ -z "$owner" ]] || die "$ns is the namespace of the SuitePlatform $owner: a Suite never runs there"
+      have="$(enrolled "$ns")"
+      if [[ -n "$have" && "$have" != "$plat" && $reassign -eq 0 ]]; then
+        die "$ns is already enrolled for the platform $have, not $plat: give --reassign if that is meant"
+      fi ;;
+    platform)
+      local tenant
+      tenant="$(enrolled "$ns")"
+      [[ -z "$tenant" ]] || die "$ns is enrolled for the platform $tenant: it holds Suites, and is not a platform namespace" ;;
+  esac
+  planned[$ns]=1
+  plan+=("$ns $plat $kind")
 }
 
 if ((all)); then
-  # The namespace of each Suite, for the platform that its Suites name, and the namespace of each platform.
+  # The namespace of each Suite, for the platform that its Suites name.
   declare -A seen=()
   while read -r ns plat name; do
     [[ -n "$ns" ]] || continue
@@ -87,17 +107,25 @@ if ((all)); then
     fi
     seen[$ns]="$plat"
   done < <(kubectl get suites --all-namespaces -o jsonpath='{range .items[*]}{.metadata.namespace} {.spec.platformRef.name} {.metadata.name}{"\n"}{end}' | sort)
-  for ns in "${!seen[@]}"; do add "$ns" "${seen[$ns]}"; done
+  for ns in "${!seen[@]}"; do add "$ns" "${seen[$ns]}" tenant; done
+  # The namespace of each platform, and of the CloudNativePG cluster that a platform references.
   while read -r ns; do
-    [[ -n "$ns" ]] && add "$ns" "-"
+    [[ -n "$ns" ]] && add "$ns" "-" platform
   done < <(kubectl get suiteplatforms -o jsonpath='{range .items[*]}{.spec.namespace}{"\n"}{end}' | sort -u)
+  while read -r ns; do
+    [[ -n "$ns" ]] && { comments+=("# namespace $ns: holds a CloudNativePG cluster that a SuitePlatform references"); add "$ns" "-" bind; }
+  done < <(kubectl get suiteplatforms -o jsonpath='{range .items[*]}{.spec.identity.keycloak.database.cnpgClusterRef.namespace}{"\n"}{end}' | sort -u)
+  # The namespaces of the apps that no Suite owns: the operator writes there too.
+  while read -r ns; do
+    [[ -n "$ns" ]] && { comments+=("# namespace $ns: holds an app without a Suite"); add "$ns" "-" bind; }
+  done < <(kubectl get docs,drives,messages,filescanners --all-namespaces -o jsonpath='{range .items[*]}{.metadata.namespace}{"\n"}{end}' | sort -u)
 else
   [[ ${#namespaces[@]} -gt 0 ]] || die "give namespaces, or --all" 2
   if [[ "$mode" == tenant && -z "$platform" ]]; then
     die "--platform <name> is required for the namespace of a Suite" 2
   fi
   for ns in "${namespaces[@]}"; do
-    if [[ "$mode" == tenant ]]; then add "$ns" "$platform"; else add "$ns" "-"; fi
+    if [[ "$mode" == tenant ]]; then add "$ns" "$platform" tenant; else add "$ns" "-" "$mode"; fi
   done
 fi
 
@@ -111,10 +139,10 @@ rolebinding() {
 }
 
 for entry in "${plan[@]}"; do
-  read -r ns plat <<<"$entry"
+  read -r ns plat kind <<<"$entry"
   if ((apply)); then
     kubectl get namespace "$ns" >/dev/null 2>&1 || kubectl create namespace "$ns"
-    if [[ "$plat" != "-" && "$(enrolled "$ns")" != "$plat" ]]; then
+    if [[ "$kind" == tenant && "$(enrolled "$ns")" != "$plat" ]]; then
       overwrite=()
       ((reassign)) && overwrite=(--overwrite)
       kubectl label namespace "$ns" "${overwrite[@]}" "$label=$plat"
@@ -122,7 +150,7 @@ for entry in "${plan[@]}"; do
     rolebinding "$ns" | kubectl apply --server-side --field-manager=lsn-onboard -f -
   else
     printf -- '---\napiVersion: v1\nkind: Namespace\nmetadata:\n  name: %s\n' "$ns"
-    [[ "$plat" == "-" ]] || printf '  labels:\n    %s: %s\n' "$label" "$plat"
+    [[ "$kind" != tenant ]] || printf '  labels:\n    %s: %s\n' "$label" "$plat"
     rolebinding "$ns"
   fi
 done
