@@ -12,12 +12,15 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/access"
 	"github.com/startxfr/lsn-operator/internal/release"
 )
 
@@ -255,5 +258,57 @@ func TestStandaloneReleaseReference(t *testing.T) {
 	r.recordApplied(d, &release.Resolved{Release: &release.SuiteRelease{Version: a9}, Digest: d9})
 	if d.Status.ReleaseVersion != a9 || d.Status.ReleaseDigest != d9 {
 		t.Errorf("recorded %q %q", d.Status.ReleaseVersion, d.Status.ReleaseDigest)
+	}
+}
+
+// TestAnOwnedAppStopsWithItsSuite checks that the app of a Suite is checked as the Suite is (lsn-security F6): when the
+// cluster admin takes the label of enrolment away from the namespace, the apps stop with the Suite, and an app that no
+// Suite owns, which names no platform, needs the right alone.
+func TestAnOwnedAppStopsWithItsSuite(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := lasuitev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	sp := &lasuitev1alpha1.SuitePlatform{ObjectMeta: metav1.ObjectMeta{Name: "p"}}
+	isController := true
+	suite := &lasuitev1alpha1.Suite{ObjectMeta: metav1.ObjectMeta{Name: "s", Namespace: "acme", UID: "u1"},
+		Spec: lasuitev1alpha1.SuiteSpec{PlatformRef: lasuitev1alpha1.PlatformReference{Name: "p"},
+			Apps: lasuitev1alpha1.SuiteApps{Docs: &lasuitev1alpha1.SuiteApp{Enabled: true}}},
+		Status: lasuitev1alpha1.SuiteStatus{Version: a9, ReleaseDigests: map[string]string{a9: fakeDigest(a9)}}}
+	owned := &lasuitev1alpha1.Docs{ObjectMeta: metav1.ObjectMeta{Name: "docs", Namespace: "acme",
+		OwnerReferences: []metav1.OwnerReference{{APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "Suite",
+			Name: "s", UID: "u1", Controller: &isController}}}}
+	standalone := &lasuitev1alpha1.Docs{ObjectMeta: metav1.ObjectMeta{Name: "docs", Namespace: "alone"}}
+	for _, d := range []*lasuitev1alpha1.Docs{owned, standalone} {
+		d.Spec.Hostname, d.Spec.Version = "docs.example.com", a9
+	}
+	for _, tc := range []struct {
+		name   string
+		labels map[string]string
+		app    *lasuitev1alpha1.Docs
+		want   string
+	}{
+		{"owned, enrolled for its platform", map[string]string{access.LabelTenantOf: "p"}, owned, ""},
+		{"owned, the label was taken away", nil, owned, lasuitev1alpha1.ReasonNamespaceNotEnrolled},
+		{"owned, the label names another platform", map[string]string{access.LabelTenantOf: "x"}, owned,
+			lasuitev1alpha1.ReasonNamespaceNotEnrolled},
+		{"standalone, no label needed", nil, standalone, ""},
+	} {
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: tc.app.Namespace, Labels: tc.labels}}
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sp, suite, ns).Build()
+		r := &appReconciler{Client: c, app: docsApp{}, releases: &sync.Map{},
+			access: &access.Checker{Reader: c, OperatorNamespace: "ops", ServiceAccount: "sa", TTL: time.Minute,
+				Review: func(context.Context, string) (bool, error) { return true, nil }},
+			fetch: func(context.Context, release.Source, string) (*release.Resolved, error) {
+				return nil, errors.New("stop here")
+			}}
+		got := r.run(context.Background(), tc.app)
+		if tc.want == "" && got.reason == lasuitev1alpha1.ReasonNamespaceNotEnrolled ||
+			tc.want != "" && got.reason != tc.want {
+			t.Errorf("%s: reason %q (%s), want %q", tc.name, got.reason, got.message, tc.want)
+		}
 	}
 }

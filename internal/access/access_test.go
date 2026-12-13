@@ -13,10 +13,13 @@ import (
 	"testing"
 	"time"
 
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 )
@@ -133,5 +136,58 @@ func TestSystem(t *testing.T) {
 		if got := System(name); got != want {
 			t.Errorf("System(%q) = %v, want %v", name, got, want)
 		}
+	}
+}
+
+// TestReviewAsksAboutThePatchOfTheNamespace checks the question that the operator asks the API server (lsn-security F2):
+// the right to patch the Namespace object, which only the tenant role gives. The admin of a namespace can give the
+// operator any right they have, such as creating Secrets, so a review about that would say yes for a namespace that
+// nobody enrolled.
+func TestReviewAsksAboutThePatchOfTheNamespace(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := authorizationv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	var asked []*authorizationv1.ResourceAttributes
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(namespace("acme", nil)).WithInterceptorFuncs(interceptor.Funcs{
+		Create: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.CreateOption) error {
+			review, ok := obj.(*authorizationv1.SelfSubjectAccessReview)
+			if !ok {
+				t.Fatalf("created a %T", obj)
+			}
+			asked = append(asked, review.Spec.ResourceAttributes)
+			review.Status.Allowed = false
+			return nil
+		}}).Build()
+	refusal, err := New(c, "ops", "operator").Managed(context.Background(), "acme")
+	if err != nil || refusal == nil || refusal.Reason != lasuitev1alpha1.ReasonNamespaceNotManaged {
+		t.Fatalf("refusal %+v, error %v", refusal, err)
+	}
+	want := authorizationv1.ResourceAttributes{Namespace: "acme", Name: "acme", Verb: "patch", Resource: "namespaces"}
+	if len(asked) != 1 || *asked[0] != want {
+		t.Errorf("asked %+v, want %+v", asked, want)
+	}
+}
+
+func TestTheNamespaceOfTheOperatorIsRefused(t *testing.T) {
+	c, asked := checker(t, func(string) bool { return true }, namespace("lsn-operator-system", map[string]string{LabelTenantOf: "main"}))
+	for name, check := range map[string]func() (*Refusal, error){
+		"Tenant":  func() (*Refusal, error) { return c.Tenant(context.Background(), "lsn-operator-system", "main") },
+		"Managed": func() (*Refusal, error) { return c.Managed(context.Background(), "lsn-operator-system") },
+		"Platform": func() (*Refusal, error) {
+			_, r, err := c.Platform(context.Background(), "lsn-operator-system")
+			return r, err
+		},
+	} {
+		refusal, err := check()
+		if err != nil || refusal == nil || refusal.Reason != lasuitev1alpha1.ReasonNamespaceRefused {
+			t.Errorf("%s: refusal %+v, error %v", name, refusal, err)
+		}
+	}
+	if *asked != 0 {
+		t.Errorf("the API server was asked %d times about the namespace of the operator", *asked)
 	}
 }

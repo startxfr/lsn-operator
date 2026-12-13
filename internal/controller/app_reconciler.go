@@ -453,24 +453,33 @@ func (r *appReconciler) sourceStep(ctx context.Context, a appObject,
 // with the source it comes from, or gives the step that stops the reconcile.
 func (r *appReconciler) releaseStep(ctx context.Context, a appObject,
 	setCond func(t string, ok bool, reason, message string)) (*release.Resolved, release.Source, bool, *step) {
-	if stop := r.accessStep(ctx, a); stop != nil {
-		return nil, release.Source{}, false, stop
-	}
 	src, ignored, owner, stop := r.sourceStep(ctx, a, setCond)
 	if stop != nil {
+		return nil, src, ignored, stop
+	}
+	// The source only reads. Nothing is fetched or applied before the namespace is checked.
+	if stop := r.accessStep(ctx, a, owner); stop != nil {
 		return nil, src, ignored, stop
 	}
 	resolved, stop := r.resolveStep(ctx, a, src, owner, setCond)
 	return resolved, src, ignored, stop
 }
 
-// accessStep stops the reconcile of an app in a namespace where the operator may not write (ADR-0028). An app that no
-// Suite owns names no platform, so only the right to write is checked.
-func (r *appReconciler) accessStep(ctx context.Context, a appObject) *step {
+// accessStep stops the reconcile of an app in a namespace where the operator may not write (ADR-0028). An app that a
+// Suite owns is checked as the Suite is, for the platform of the Suite: when the cluster admin takes the label of
+// enrolment away, the apps stop with the Suite. An app that no Suite owns names no platform, so only the right to write
+// is checked.
+func (r *appReconciler) accessStep(ctx context.Context, a appObject, owner *lasuitev1alpha1.Suite) *step {
 	if r.access == nil {
 		return nil
 	}
-	refusal, err := r.access.Managed(ctx, a.GetNamespace())
+	var refusal *access.Refusal
+	var err error
+	if owner != nil {
+		refusal, err = r.access.Tenant(ctx, a.GetNamespace(), owner.Spec.PlatformRef.Name)
+	} else {
+		refusal, err = r.access.Managed(ctx, a.GetNamespace())
+	}
 	switch {
 	case err != nil:
 		return &step{stateDegraded, lasuitev1alpha1.ReasonNamespaceNotManaged, err.Error(), retryDelay}

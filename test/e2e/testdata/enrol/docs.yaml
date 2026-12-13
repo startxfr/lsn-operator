@@ -1,0 +1,15 @@
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: Docs
+metadata:
+  name: docs
+spec:
+  version: "2027.1.0-alpha.11"
+  hostname: docs.example.com
+  openshift: false
+  # Connection Secrets written by hand: docs/user-guide/connections.md.
+  connections:
+    database: {name: docs-database}
+    cache: {name: docs-cache}
+    durableCache: {name: docs-durable-cache}
+    objectStorage: {name: docs-object-storage}
+    oidc: {name: docs-oidc}

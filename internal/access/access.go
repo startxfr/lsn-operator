@@ -60,12 +60,20 @@ func New(c client.Client, operatorNamespace, serviceAccount string) *Checker {
 	return &Checker{Reader: c, OperatorNamespace: operatorNamespace, ServiceAccount: serviceAccount, TTL: 5 * time.Minute,
 		Review: func(ctx context.Context, namespace string) (bool, error) {
 			review := &authorizationv1.SelfSubjectAccessReview{Spec: authorizationv1.SelfSubjectAccessReviewSpec{
-				ResourceAttributes: &authorizationv1.ResourceAttributes{Namespace: namespace, Verb: "create", Resource: "secrets"}}}
+				ResourceAttributes: reviewAttributes(namespace)}}
 			if err := c.Create(ctx, review); err != nil {
 				return false, fmt.Errorf("ask whether the operator may write in %s: %w", namespace, err)
 			}
 			return review.Status.Allowed, nil
 		}}
+}
+
+// reviewAttributes is the right that the access review asks about: to patch the Namespace object of the namespace. Only
+// the tenant role, or a cluster admin, gives it. The admin of a namespace cannot, since they do not hold it and cannot
+// bind a role that holds it, whereas they can give the operator any right they have themselves, such as creating
+// Secrets: a review of that kind would be answered yes for a namespace that the cluster admin never enrolled.
+func reviewAttributes(namespace string) *authorizationv1.ResourceAttributes {
+	return &authorizationv1.ResourceAttributes{Namespace: namespace, Verb: "patch", Resource: "namespaces", Name: namespace}
 }
 
 // Permissive is a Checker that asks nothing of the API server and allows every namespace that is not a system one. It
@@ -113,6 +121,10 @@ func (c *Checker) Managed(ctx context.Context, namespace string) (*Refusal, erro
 }
 
 func (c *Checker) system(namespace string) *Refusal {
+	if namespace == c.OperatorNamespace {
+		return &Refusal{lasuitev1alpha1.ReasonNamespaceRefused, fmt.Sprintf(
+			"the namespace %s is the one where the operator runs: the operator never writes there", namespace)}
+	}
 	if System(namespace) {
 		return &Refusal{lasuitev1alpha1.ReasonNamespaceRefused, fmt.Sprintf(
 			"the namespace %s belongs to the cluster (default, kube-* and openshift-*): the operator never writes there", namespace)}

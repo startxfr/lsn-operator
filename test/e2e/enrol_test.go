@@ -21,7 +21,16 @@ import (
 const (
 	tenantRole             = "lsn-operator-tenant"
 	operatorServiceAccount = "lsn-operator-controller-manager"
+	// asOperator makes kubectl act as the ServiceAccount of the operator.
+	asOperator = "--as=system:serviceaccount:" + operatorNamespace + ":" + operatorServiceAccount
 )
+
+// patchNamespace patches the Namespace object as the operator would: only the tenant role allows it.
+func patchNamespace(name string) error {
+	_, err := kubectl("patch", "namespace", name, asOperator, "--type=merge",
+		"-p", `{"metadata":{"annotations":{"lasuite.startx.fr/e2e":"patched"}}}`)
+	return err
+}
 
 // bindOperator gives the operator the right to write in a namespace.
 func bindOperator(namespace string) {
@@ -56,9 +65,9 @@ var _ = Describe("Enrolment of the namespaces on kind", Ordered, func() {
 		noBinding  = "lsn-e2e-no-binding"  // the label, no RoleBinding
 		noLabel    = "lsn-e2e-no-label"    // the RoleBinding, no label
 		otherLabel = "lsn-e2e-other-label" // the RoleBinding and the label of another platform
+		adminOnly  = "lsn-e2e-admin-only"  // the operator bound to the admin role by the namespace admin, nothing else
 	)
 	testdata, _ := filepath.Abs(filepath.Join("testdata", "enrol"))
-	asOperator := "--as=system:serviceaccount:" + operatorNamespace + ":" + operatorServiceAccount
 	suiteIn := func(namespace string) []string { return []string{"suite", "enrol", "-n", namespace} }
 
 	BeforeAll(func() {
@@ -76,6 +85,12 @@ var _ = Describe("Enrolment of the namespaces on kind", Ordered, func() {
 		Expect(err).NotTo(HaveOccurred())
 		bindOperator(noLabel)
 		bindOperator(otherLabel)
+		// What the admin of a namespace can do alone: give the operator every right that they hold themselves.
+		_, err = kubectl("create", "namespace", adminOnly)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = kubectl("-n", adminOnly, "create", "rolebinding", "self-made", "--clusterrole=admin",
+			"--serviceaccount="+operatorNamespace+":"+operatorServiceAccount)
+		Expect(err).NotTo(HaveOccurred())
 	})
 
 	AfterEach(func() {
@@ -89,7 +104,8 @@ var _ = Describe("Enrolment of the namespaces on kind", Ordered, func() {
 			_, _ = kubectl("delete", "suite", "enrol", "-n", ns, "--ignore-not-found", "--timeout=1m")
 		}
 		_, _ = kubectl("delete", "-f", filepath.Join(testdata, "platform.yaml"), "--ignore-not-found", "--timeout=1m")
-		_, _ = kubectl("delete", "namespace", enrolled, noBinding, noLabel, otherLabel, "lasuite-enrol", "--ignore-not-found")
+		_, _ = kubectl("delete", "namespace", enrolled, noBinding, noLabel, otherLabel, adminOnly, "lasuite-enrol",
+			"--ignore-not-found")
 	})
 
 	It("gives the operator the right to write only where the RoleBinding is", func() {
@@ -102,11 +118,7 @@ var _ = Describe("Enrolment of the namespaces on kind", Ordered, func() {
 		}
 		Expect(can("create", "configmaps", "-n", enrolled)).To(Equal("yes"))
 		// kubectl auth can-i cannot ask about the Namespace object of a namespace: it does the patch itself.
-		patch := func(ns string) error {
-			_, err := kubectl("patch", "namespace", ns, asOperator, "--type=merge",
-				"-p", `{"metadata":{"annotations":{"lasuite.startx.fr/e2e":"patched"}}}`)
-			return err
-		}
+		patch := patchNamespace
 		Expect(patch(enrolled)).To(Succeed())
 		for _, ns := range []string{noBinding, "kube-system"} {
 			Expect(can("create", "configmaps", "-n", ns)).To(Equal("no"), ns)
@@ -136,6 +148,21 @@ var _ = Describe("Enrolment of the namespaces on kind", Ordered, func() {
 			Expect(strings.TrimSpace(out)).To(BeEmpty(), ns)
 		}
 		Expect(jsonpath(`{.metadata.labels}`, "namespace", noLabel)()).NotTo(ContainSubstring("tenant-of"))
+	})
+
+	It("does not take a right that the namespace admin gave for the tenant role (lsn-security F2)", func() {
+		// The operator may create Secrets here, and everything else of the admin role, but not patch the Namespace object.
+		out, _ := kubectl("auth", "can-i", asOperator, "create", "secrets", "-n", adminOnly)
+		Expect(strings.TrimSpace(out)).To(Equal("yes"))
+		Expect(patchNamespace(adminOnly)).NotTo(Succeed())
+		_, err := kubectl("apply", "-n", adminOnly, "-f", filepath.Join(testdata, "docs.yaml"))
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(condition("Degraded", "docs", "docs", "-n", adminOnly), timeout, interval).
+			Should(Equal("True/NamespaceNotManaged"))
+		out, err = kubectl("get", "deployments,jobs,configmaps,networkpolicies", "-n", adminOnly,
+			"-l", "app.kubernetes.io/managed-by", "-o", "name")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(strings.TrimSpace(out)).To(BeEmpty())
 	})
 
 	It("works in the enrolled namespace", func() {
