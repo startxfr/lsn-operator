@@ -26,6 +26,9 @@ var (
 	ErrNotFound = errors.New("not found")
 	// ErrConflict: the object exists already (409).
 	ErrConflict = errors.New("conflict")
+	// ErrAccountDisabled: Keycloak refused a password grant because the account is disabled ("Account disabled"). It is also
+	// ErrUnauthorized. Other refusals are not this one: a wrong password, a brute-force lockout, "Account is not fully set up".
+	ErrAccountDisabled = errors.New("account disabled")
 	// ErrScopeNotFound: the client scope does not exist in the realm. Keycloak 26 of Red
 	// Hat has kc-admin-api in master, the community Keycloak 26.6 has not; where it is
 	// absent the Admin API does not ask for it.
@@ -39,6 +42,8 @@ type Error struct {
 	Op      string
 	Status  int
 	Message string
+	// Disabled is set on the refusal of a disabled account.
+	Disabled bool
 }
 
 func (e *Error) Error() string {
@@ -53,6 +58,8 @@ func (e *Error) Is(target error) bool {
 	switch target {
 	case ErrUnauthorized:
 		return e.Status == http.StatusUnauthorized
+	case ErrAccountDisabled:
+		return e.Disabled
 	case ErrForbidden:
 		return e.Status == http.StatusForbidden
 	case ErrNotFound:

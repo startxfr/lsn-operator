@@ -30,6 +30,8 @@ type fakeKeycloak struct {
 	// logins counts the token requests; tokenStatus, when set, is their answer.
 	logins      int
 	tokenStatus int
+	// tokenBody, when set, is the body of a 400 answer of the token endpoint, in place of "Account disabled".
+	tokenBody string
 	// failNext answers the next Admin call with this status, once.
 	failNext int
 	// unauthorized answers every Admin call with 401.
@@ -179,7 +181,11 @@ func (k *fakeKeycloak) login(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(k.tokenStatus)
 		if k.tokenStatus == http.StatusBadRequest {
-			_, _ = io.WriteString(w, `{"error":"invalid_grant","error_description":"Account disabled"}`)
+			body := k.tokenBody
+			if body == "" {
+				body = `{"error":"invalid_grant","error_description":"Account disabled"}`
+			}
+			_, _ = io.WriteString(w, body)
 			return
 		}
 		_, _ = io.WriteString(w, `{"error":"invalid_client"}`)
@@ -434,12 +440,32 @@ func TestDisableUser(t *testing.T) {
 	}
 }
 
-// TestADisabledAccountIsRefused checks that a password grant answered 400 invalid_grant (a disabled account) is the same as a
-// refusal of the credentials (lsn-main).
+// TestADisabledAccountIsRefused checks that a password grant answered 400 invalid_grant is a refusal of the credentials, and
+// that only "Account disabled" says that the account is disabled (lsn-main): a wrong password, a brute-force lockout or an
+// account not fully set up answer 400 invalid_grant too, and must not be taken for a disabled account.
 func TestADisabledAccountIsRefused(t *testing.T) {
-	k, a := start(t, AdminPassword{Username: "temp-admin", Password: "initial"})
-	k.tokenStatus = http.StatusBadRequest
-	if err := a.Login(context.Background()); !errors.Is(err, ErrUnauthorized) {
-		t.Errorf("Login of a disabled account: %v, want ErrUnauthorized", err)
+	for _, tc := range []struct {
+		name, body string
+		disabled   bool
+	}{
+		{"a disabled account", "", true},
+		{"a wrong password", `{"error":"invalid_grant","error_description":"Invalid user credentials"}`, false},
+		{"a lockout", `{"error":"invalid_grant","error_description":"Account temporarily disabled"}`, false},
+		{"an account not fully set up", `{"error":"invalid_grant","error_description":"Account is not fully set up"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			k, a := start(t, AdminPassword{Username: "temp-admin", Password: "initial"})
+			k.tokenStatus, k.tokenBody = http.StatusBadRequest, tc.body
+			err := a.Login(context.Background())
+			if !errors.Is(err, ErrUnauthorized) {
+				t.Errorf("Login: %v, want ErrUnauthorized", err)
+			}
+			if errors.Is(err, ErrAccountDisabled) != tc.disabled {
+				t.Errorf("Login: %v, disabled = %v, want %v", err, errors.Is(err, ErrAccountDisabled), tc.disabled)
+			}
+			if err != nil && strings.Contains(err.Error(), "400 Bad Request") {
+				t.Errorf("the message mixes two statuses: %v", err)
+			}
+		})
 	}
 }

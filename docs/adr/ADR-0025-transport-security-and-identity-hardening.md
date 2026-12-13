@@ -71,7 +71,10 @@ SecNumCloud.
 
    The order avoids a lock-out: the client is recorded before the initial admin is disabled, the Admin API must accept the client,
    the legacy client of `v0.5` is deleted while the initial admin still works, and the retirement is recorded last. An initial
-   admin that a person enables again is not disabled again.
+   admin that a person enables again is not disabled again, and a new database of Keycloak gets its new initial admin disabled.
+   Only "Account disabled" is recorded as retired: the other refusals (`invalid_grant` is also a wrong password or a lockout)
+   are a note at every pass. The old client of `v0.5` is deleted with an admin of the target, through a mark that survives a crash,
+   since the own client of the platform cannot delete a client of the master realm.
 
    This takes up the decision that [WP-0010](../wp/WP-0010-hardening-before-v1.md) planned for
    `v0.12`, and moves it to `v0.11` (the user, 2026-12-12).

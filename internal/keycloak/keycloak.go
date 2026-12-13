@@ -213,11 +213,18 @@ func (c *client) accessToken(ctx context.Context) (string, error) {
 	jwt, err := c.creds.login(ctx, c.gc)
 	if err != nil {
 		err = wrap("log in to the master realm", err)
-		// A disabled account answers a password grant with 400 invalid_grant ("Account disabled"), not with 401: for the
-		// credentials, both mean that Keycloak refuses them.
+		// A password grant that Keycloak refuses answers 400 invalid_grant, not 401, whatever the reason: a wrong password, a
+		// disabled account ("Account disabled"), a brute-force lockout, an account not fully set up. For the credentials, all
+		// mean that Keycloak refuses them (ErrUnauthorized); only a disabled account is ErrAccountDisabled, since nothing else
+		// says that the account is disabled.
 		var e *Error
 		if errors.As(err, &e) && e.Status == http.StatusBadRequest && strings.Contains(e.Message, "invalid_grant") {
 			e.Status = http.StatusUnauthorized
+			e.Disabled = strings.Contains(strings.ToLower(e.Message), "account disabled")
+			e.Message = "the credentials are refused (invalid_grant)"
+			if e.Disabled {
+				e.Message = "the account is disabled (invalid_grant)"
+			}
 		}
 		return "", err
 	}

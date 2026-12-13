@@ -394,6 +394,18 @@ func (f *Fake) UserDisabled(realm, username string) bool {
 	return f.realms[realm].disabled[username]
 }
 
+// EnableUser enables a user again, as an admin in the console would.
+func (f *Fake) EnableUser(realm, username string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r, err := f.realm("enable user "+username, realm)
+	if err != nil {
+		return err
+	}
+	delete(r.disabled, username)
+	return nil
+}
+
 func (f *Fake) DisableUser(_ context.Context, realm, username string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

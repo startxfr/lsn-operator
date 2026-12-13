@@ -514,6 +514,7 @@ var _ = Describe("SuitePlatform controller", func() {
 		// The Keycloak operator reports it ready: the operator's client is bootstrapped with
 		// the initial admin, once the Keycloak operator has written it.
 		fake := keycloak.NewFake()
+		fake.AddUser(keycloak.MasterRealm, "temp-admin")
 		var logins []keycloak.Credentials
 		r.NewKeycloakAdmin = func(cfg keycloak.Config, creds keycloak.Credentials) (keycloak.Admin, error) {
 			Expect(cfg.URL).To(Equal("http://ctl-sp-kc-keycloak-service.lasuite-ctl-sp-kc.svc:8080"))
@@ -552,8 +553,10 @@ var _ = Describe("SuitePlatform controller", func() {
 		// Bootstrapped: later reconciles only log in with the operator's own client.
 		logins = nil
 		Expect(reconcileOnce()).To(Equal(keycloakRecheck))
-		Expect(logins).To(Equal([]keycloak.Credentials{keycloak.ClientCredentials{
-			ClientID: "lsn-operator-ctl-sp-kc", Secret: string(own.Data["clientSecret"])}}))
+		// (a log in, and a call of the Admin API that shows that the client has its roles.)
+		Expect(logins).NotTo(BeEmpty())
+		Expect(logins).To(HaveEach(keycloak.ClientCredentials{
+			ClientID: "lsn-operator-ctl-sp-kc", Secret: string(own.Data["clientSecret"])}))
 
 		// Without CloudNativePG the database cannot be managed.
 		r.Providers = platform.StaticProviders{}

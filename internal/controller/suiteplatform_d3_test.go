@@ -32,18 +32,32 @@ import (
 type refusing struct {
 	keycloak.Admin
 	refuse func() bool
+	// err is what Keycloak answers; a plain refusal when it is nil.
+	err error
+}
+
+// disabledAccount is what Keycloak answers to the password grant of a disabled account.
+func disabledAccount() error {
+	return &keycloak.Error{Op: "log in to the master realm", Status: 401, Message: "the account is disabled", Disabled: true}
+}
+
+func (r refusing) refusal(op string) error {
+	if r.err != nil {
+		return r.err
+	}
+	return fmt.Errorf("%s: %w", op, keycloak.ErrUnauthorized)
 }
 
 func (r refusing) Login(ctx context.Context) error {
 	if r.refuse() {
-		return fmt.Errorf("log in: %w", keycloak.ErrUnauthorized)
+		return r.refusal("log in")
 	}
 	return r.Admin.Login(ctx)
 }
 
 func (r refusing) FindClient(ctx context.Context, realm, id string) (*keycloak.OIDCClient, error) {
 	if r.refuse() {
-		return nil, fmt.Errorf("find client: %w", keycloak.ErrUnauthorized)
+		return nil, r.refusal("find client")
 	}
 	return r.Admin.FindClient(ctx, realm, id)
 }
@@ -57,6 +71,7 @@ type d3 struct {
 	c       client.Client
 	fake    *keycloak.Fake
 	initial bool // the initial admin is refused by Keycloak
+	plain   bool // ... as a wrong password, not as a disabled account
 	own     bool // the client of the operator is refused by Keycloak
 	logins  []string
 	// failPatches is the number of patches of Secrets that fail with an API error, before they work again.
@@ -95,7 +110,11 @@ func newD3(t *testing.T) *d3 {
 		switch cr := creds.(type) {
 		case keycloak.AdminPassword:
 			d.logins = append(d.logins, cr.Username)
-			return refusing{Admin: f, refuse: func() bool { return d.initial && cr.Username == "temp-admin" }}, nil
+			why := disabledAccount()
+			if d.plain {
+				why = nil
+			}
+			return refusing{Admin: f, refuse: func() bool { return d.initial && cr.Username == "temp-admin" }, err: why}, nil
 		default:
 			// The client of the operator is refused until a bootstrap makes it again.
 			return refusing{Admin: f, refuse: func() bool {
@@ -179,9 +198,9 @@ func TestAKeycloakBootstrappedBeforeGetsItsInitialAdminDisabled(t *testing.T) {
 			t.Fatal(err)
 		}
 		d.initial = refused
-		// A refused initial admin is said once (it is marked retired at the same pass); a working one is disabled in silence.
+		// An initial admin that Keycloak says is disabled is retired in silence, and so is one that this pass disables.
 		why, note := d.pass()
-		if why != "" || (note != "") != refused || (refused && !strings.Contains(note, "refused")) {
+		if why != "" || note != "" {
 			t.Fatalf("refused %v: why %q, note %q", refused, why, note)
 		}
 		if got := d.annotations()[annotationAdminRetired]; got != "kc-uid" {
@@ -384,7 +403,8 @@ func TestATypoInTheGivenSecretDoesNotHideTheInitialAdmin(t *testing.T) {
 }
 
 // TestTheClientMustWorkBeforeTheInitialAdminGoes checks that the initial admin is not disabled while the Admin API refuses the
-// client of the operator (lsn-main): a token alone proves nothing.
+// client of the operator (lsn-main): a token alone proves nothing. A client that the Admin API refuses is not taken for a good
+// one: it is bootstrapped again, and the initial admin stays enabled while it does not work.
 func TestTheClientMustWorkBeforeTheInitialAdminGoes(t *testing.T) {
 	d := newD3(t)
 	d.pass()
@@ -397,15 +417,34 @@ func TestTheClientMustWorkBeforeTheInitialAdminGoes(t *testing.T) {
 	if err := d.c.Update(context.Background(), s); err != nil {
 		t.Fatal(err)
 	}
+	if err := d.fake.EnableUser(keycloak.MasterRealm, "temp-admin"); err != nil {
+		t.Fatal(err)
+	}
 	d.r.NewKeycloakAdmin = func(cfg keycloak.Config, creds keycloak.Credentials) (keycloak.Admin, error) {
 		if _, own := creds.(keycloak.ClientCredentials); own {
 			return adminAPIRefused{Admin: d.fake}, nil
 		}
 		return refusing{Admin: d.fake, refuse: func() bool { return false }}, nil
 	}
-	_, note := d.pass()
-	if !strings.Contains(note, "not disabled yet") {
-		t.Errorf("note %q", note)
+	why, _ := d.pass()
+	if !strings.Contains(why, "Admin API refuses it") {
+		t.Errorf("why %q", why)
+	}
+	if d.fake.UserDisabled(keycloak.MasterRealm, "temp-admin") || d.annotations()[annotationAdminRetired] != "" {
+		t.Error("the initial admin was disabled while the Admin API refuses the client")
+	}
+	if d.annotations()[annotationBootstrapped] != "" {
+		t.Error("a client that the Admin API refuses is still recorded as bootstrapped")
+	}
+	// The same guard where the pass finishes a client that it has just made: nothing is disabled either.
+	creds := &corev1.Secret{}
+	if err := d.c.Get(context.Background(), key, creds); err != nil {
+		t.Fatal(err)
+	}
+	own := keycloak.ClientCredentials{ClientID: "lsn-operator-dev", Secret: string(creds.Data[keyClientSecret])}
+	note, err := d.r.retireInitialAdmin(context.Background(), d.sp, managedTarget(d.sp, d.kc), creds, own)
+	if err != nil || !strings.Contains(note, "not disabled yet") || d.fake.UserDisabled(keycloak.MasterRealm, "temp-admin") {
+		t.Errorf("retire with a client that the Admin API refuses: note %q err %v", note, err)
 	}
 }
 
@@ -426,4 +465,106 @@ func TestOnlyAManagedKeycloakRetiresAnAdmin(t *testing.T) {
 	if m := managedTarget(d.sp, d.kc); !m.retireAdmin || m.givenSecret == "" {
 		t.Errorf("the managed target does not retire the initial admin: %+v", m)
 	}
+}
+
+// TestAnInitialAdminRefusedButNotDisabledIsNotRetired checks that only "Account disabled" retires the initial admin (lsn-main F2):
+// a wrong password or a lockout is also a refusal, and says nothing about whether the account is disabled. It is a note at
+// every pass, and nothing is recorded.
+func TestAnInitialAdminRefusedButNotDisabledIsNotRetired(t *testing.T) {
+	d := newD3(t)
+	d.pass()
+	s := &corev1.Secret{}
+	key := client.ObjectKey{Namespace: "lasuite-dev", Name: identity.OperatorClientSecretName("dev")}
+	if err := d.c.Get(context.Background(), key, s); err != nil {
+		t.Fatal(err)
+	}
+	delete(s.Annotations, annotationAdminRetired)
+	if err := d.c.Update(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.fake.EnableUser(keycloak.MasterRealm, "temp-admin"); err != nil {
+		t.Fatal(err)
+	}
+	d.initial, d.plain = true, true
+	for range 2 {
+		why, note := d.pass()
+		if why != "" || !strings.Contains(note, "not as a disabled account") {
+			t.Errorf("why %q note %q", why, note)
+		}
+		if d.annotations()[annotationAdminRetired] != "" {
+			t.Error("a retirement was recorded for an admin that is not known to be disabled")
+		}
+	}
+}
+
+// TestADisableThatFailsIsRetried checks that the retirement is recorded after the disable, never before (lsn-security): a
+// failing DisableUser leaves the admin enabled, with nothing recorded, and the next pass disables it.
+func TestADisableThatFailsIsRetried(t *testing.T) {
+	d := newD3(t)
+	failing := true
+	d.r.NewKeycloakAdmin = func(cfg keycloak.Config, creds keycloak.Credentials) (keycloak.Admin, error) {
+		return failDisable{Admin: d.fake, fail: func() bool { return failing }}, nil
+	}
+	why, note := d.pass()
+	if why != "" || !strings.Contains(note, "not disabled yet") {
+		t.Errorf("why %q note %q", why, note)
+	}
+	if d.fake.UserDisabled(keycloak.MasterRealm, "temp-admin") || d.annotations()[annotationAdminRetired] != "" {
+		t.Errorf("the retirement was recorded, or the admin disabled, after a failed disable: %v", d.annotations())
+	}
+	failing = false
+	if why, note := d.pass(); why != "" || note != "" {
+		t.Errorf("next pass: why %q note %q", why, note)
+	}
+	if !d.fake.UserDisabled(keycloak.MasterRealm, "temp-admin") || d.annotations()[annotationAdminRetired] != "kc-uid" {
+		t.Errorf("the next pass did not retire it: %v", d.annotations())
+	}
+}
+
+// failDisable is an Admin whose DisableUser fails while fail says so.
+type failDisable struct {
+	keycloak.Admin
+	fail func() bool
+}
+
+func (f failDisable) DisableUser(ctx context.Context, realm, user string) error {
+	if f.fail() {
+		return &keycloak.Error{Op: "disable user", Status: 500, Message: "injected"}
+	}
+	return f.Admin.DisableUser(ctx, realm, user)
+}
+
+// TestAGivenSecretThatNothingNeedsIsSaid checks that an admin credential left in the Secret of the platform namespace while the
+// client works is a note at every pass, not a silent credential of the master realm.
+func TestAGivenSecretThatNothingNeedsIsSaid(t *testing.T) {
+	d := newD3(t)
+	d.pass()
+	d.give()
+	for range 2 {
+		if _, note := d.pass(); !strings.Contains(note, identity.BootstrapAdminSecretName("dev")) {
+			t.Errorf("note %q", note)
+		}
+	}
+	if !d.given() {
+		t.Error("the Secret that nothing used was deleted: it is the person's")
+	}
+}
+
+// TestAnAdminThatLogsInButIsNotFoundIsNotRetired checks that a login that works and a user that the search does not find (an
+// initial admin that logs in by e-mail) is a note, not a retirement: nothing was disabled.
+func TestAnAdminThatLogsInButIsNotFoundIsNotRetired(t *testing.T) {
+	d := newD3(t)
+	d.r.NewKeycloakAdmin = func(cfg keycloak.Config, creds keycloak.Credentials) (keycloak.Admin, error) {
+		return notFoundOnDisable{Admin: d.fake}, nil
+	}
+	why, note := d.pass()
+	if why != "" || !strings.Contains(note, "not found by that user name") || d.annotations()[annotationAdminRetired] != "" {
+		t.Errorf("why %q note %q annotations %v", why, note, d.annotations())
+	}
+}
+
+type notFoundOnDisable struct{ keycloak.Admin }
+
+func (notFoundOnDisable) DisableUser(context.Context, string, string) error {
+	return fmt.Errorf("disable user: %w", keycloak.ErrNotFound)
 }

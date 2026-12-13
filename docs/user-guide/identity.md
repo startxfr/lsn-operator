@@ -172,31 +172,41 @@ The operator uses it once, to make its own client, then **disables it** as soon 
 you run (external Keycloak, cases 4 and 5).
 
 The order protects you from a lock-out: the operator records its client first, checks that the Admin API accepts it (a token is not
-enough), and only then disables the initial admin and records that. An error between two steps leaves a working client, and the
-next pass finishes the job. The initial admin is disabled when the first of these happens:
+enough), deletes the shared client of `v0.5` if the platform still had it, and only then disables the initial admin and records that,
+last. An error between two steps leaves a working client, and the next pass finishes the job; a client that Keycloak refuses, or that
+was made half way, is made again, never taken for a good one. The initial admin is disabled when the first of these happens:
 
 - the pass that makes the client of the operator;
 - the first pass after an upgrade to `v0.11`, for a platform that was bootstrapped earlier;
-- the pass that moves a platform from the shared client of `v0.5` to its own (the old client is deleted first, while the admin
-  can still do it).
+- the pass that moves a platform from the shared client of `v0.5` to its own.
 
-Two cases are said in the message of `IdentityReady`, at every pass until you act, and nothing is recorded: the Secret of the
-initial admin is gone (the operator cannot check that it is disabled: check the master realm yourself), and the client of the
-operator is refused by the Admin API (the initial admin stays enabled until it works). An initial admin that Keycloak already
-refuses (disabled, or its password was changed: that is your own change) counts as retired. An initial admin that a person
-enables again later is not disabled again: the operator disables it once per Keycloak.
+The client of `v0.5` is deleted with an admin of the master realm that works (the client of the platform has no right to delete a client
+of the master realm), before the Secret of a given admin goes and before the initial admin is disabled. A mark on the Secret of the
+client (`lasuite.startx.fr/legacy-client-pending`) keeps this to do until it is done, on a Keycloak that you run too.
+
+What the operator cannot check is a note in the message of `IdentityReady`, at every pass until you act, and nothing is recorded: the
+Secret of the initial admin is gone (check the master realm yourself); the initial admin is refused for a reason other than being
+disabled (its password was changed, or it is locked out: Keycloak answers `invalid_grant` for those too); the user is not found by
+its name (it logs in by e-mail); the disable fails; the Admin API refuses the client. Only an account that Keycloak says is
+disabled, or one that the operator has just disabled, is recorded as retired. A person who enables it again later does not get it
+disabled again: the operator disables it once per database of Keycloak. The record is on the Secret
+`<name>-keycloak-operator-client` and is forgotten when the client is bootstrapped again with the initial admin, so a Keycloak with a
+new database gets its new initial admin disabled too.
 
 - **The console.** This is strict on purpose (user decision of 2026-12-13): there is no opt-out and no grace period, and the
   initial admin does not stay available for the console. Make an admin of your own before you rely on the console, with the
   Keycloak command `bootstrap-admin` in a pod of Keycloak (check its options on your Keycloak version, and use a user name that
   is not the initial one); the user that it makes is temporary, so create a normal admin user in the console with it, then delete
   the temporary one.
-- **A new bootstrap.** If the client of the operator is deleted or changed in Keycloak (or the Keycloak has a new database), the
-  operator cannot bootstrap it again with a disabled admin: the platform says so in `IdentityReady`, naming the two Secrets that it
-  tried. Give an admin of the master realm in a Secret `<name>-keycloak-bootstrap-admin` of the platform namespace, with the keys
-  `username` and `password`; the temporary admin of `bootstrap-admin`, with another user name than the initial one, does the job.
-  The operator tries it first, then the initial admin if it is refused (a typo in the password does not hide the initial admin),
-  and **deletes the Secret** after use. It never disables that admin: it is yours, and if the delete fails the next pass deletes it.
+- **A new bootstrap.** If the client of the operator is deleted or changed in Keycloak, or the Keycloak has a new database, the
+  operator cannot bootstrap it again with a disabled admin: the platform says so in `IdentityReady`, naming the Secrets that it
+  tried. Deleting the Secret `<name>-keycloak-operator-client` does the same, and also loses the records above: the next
+  bootstrap needs an admin too. Give an admin of the master realm in a Secret `<name>-keycloak-bootstrap-admin` of the platform
+  namespace, with the keys `username` and `password`; the temporary admin of `bootstrap-admin`, with another user name than the
+  initial one, does the job. The operator tries it first, then the initial admin if it is refused (a typo in the password does not
+  hide a working initial admin, and the note names the Secret that was refused), and **deletes the Secret** after use. It never
+  disables that admin: it is yours. A Secret of that name that nothing used (the client works) is a note at every pass: delete it,
+  it holds a credential of the master realm.
 
 ## Clients for other apps
 
