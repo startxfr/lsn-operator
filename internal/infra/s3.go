@@ -12,6 +12,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -99,13 +100,14 @@ func S3Inspect(ctx context.Context, t S3Target, bucket string, cors bool) (S3Buc
 	// A server that does not answer holds the worker of the reconcile: each step is short, and the whole probe is bounded by
 	// checkTimeout. Nothing is kept open after it.
 	transport.TLSHandshakeTimeout, transport.ResponseHeaderTimeout = probeStepTimeout, probeStepTimeout
+	transport.MaxResponseHeaderBytes = maxResponseHeaders
 	defer transport.CloseIdleConnections()
 	// The address is checked when it is dialled, after the name is resolved (ADR-0024, review of lsn-security). The proxy of the
 	// environment of the operator, if the request goes through one, is the only address that the dial lets through unchecked.
 	transport.Proxy = proxyFromEnvironment
 	transport.DialContext = guardedDialContext(t.AllowLocal, proxyAddress(transport, u))
 	client, err := minio.New(u.Host, &minio.Options{
-		Creds: creds, Secure: u.Scheme == schemeHTTPS, Region: t.Region, BucketLookup: minio.BucketLookupPath, Transport: transport,
+		Creds: creds, Secure: u.Scheme == schemeHTTPS, Region: t.Region, BucketLookup: minio.BucketLookupPath, Transport: boundedBodies{transport},
 	})
 	if err != nil {
 		return S3Bucket{}, err
@@ -127,6 +129,27 @@ func S3Inspect(ctx context.Context, t S3Target, bucket string, cors bool) (S3Buc
 			AllowedHeaders: r.AllowedHeader, ExposeHeaders: r.ExposeHeader})
 	}
 	return b, nil
+}
+
+// maxResponseBody is the most that a check reads of the answer of a service that a team writes (the answers that a check needs are a
+// few lines of XML: the library reads the whole of what is sent, a server can send a gigabyte), and maxResponseHeaders of its headers.
+const (
+	maxResponseBody    = 256 << 10
+	maxResponseHeaders = 64 << 10
+)
+
+// boundedBodies gives the answers of a transport no more than maxResponseBody bytes.
+type boundedBodies struct{ http.RoundTripper }
+
+func (b boundedBodies) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := b.RoundTripper.RoundTrip(req)
+	if resp != nil && resp.Body != nil {
+		resp.Body = struct {
+			io.Reader
+			io.Closer
+		}{io.LimitReader(resp.Body, maxResponseBody), resp.Body}
+	}
+	return resp, err
 }
 
 // probeStepTimeout bounds the connection, the TLS handshake and the wait for the headers of a probe of an S3 service.

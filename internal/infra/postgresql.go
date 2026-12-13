@@ -8,6 +8,7 @@ package infra
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
@@ -375,17 +376,22 @@ type External struct {
 }
 
 // ParseEndpoint splits a host:port endpoint, with a default port.
+// The endpoint is written by a team and can hold credentials ("user:password@host"): an error never echoes it.
 func ParseEndpoint(endpoint string, defaultPort int) (External, error) {
+	errBad := errors.New("the endpoint must be a host name or an address, with an optional :port")
+	if strings.ContainsAny(endpoint, "@/?#\\ ") {
+		return External{}, errBad
+	}
 	host, port, err := net.SplitHostPort(endpoint)
 	if err != nil {
-		if strings.Contains(err.Error(), "missing port") {
+		if strings.Contains(err.Error(), "missing port") && endpoint != "" && !strings.Contains(endpoint, ":") {
 			return External{Host: endpoint, Port: defaultPort}, nil
 		}
-		return External{}, fmt.Errorf("endpoint %q: %w", endpoint, err)
+		return External{}, errBad
 	}
 	p, err := strconv.Atoi(port)
-	if err != nil || p <= 0 || p > 65535 {
-		return External{}, fmt.Errorf("endpoint %q: invalid port", endpoint)
+	if err != nil || p <= 0 || p > 65535 || host == "" {
+		return External{}, errBad
 	}
 	return External{Host: host, Port: p}, nil
 }

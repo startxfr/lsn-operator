@@ -37,6 +37,9 @@ type PostgreSQLLoginFunc func(ctx context.Context, t PostgreSQLTarget) error
 // checkTimeout bounds each connectivity check of an external component.
 const checkTimeout = 5 * time.Second
 
+// maxProtocolMessage is the longest message of a PostgreSQL server that a check reads (the default of pgx is about a gigabyte).
+const maxProtocolMessage = 64 << 10
+
 // PostgreSQLLogin logs in with the TLS of the target, as libpq does for its sslmode,
 // then pings.
 func PostgreSQLLogin(ctx context.Context, t PostgreSQLTarget) error {
@@ -62,6 +65,8 @@ func PostgreSQLLogin(ctx context.Context, t PostgreSQLTarget) error {
 	cfg.Password = t.Password
 	cfg.TLSConfig = tlsConfig
 	cfg.Fallbacks = nil
+	// A server of a team can announce a message of a gigabyte: what a login needs is a few lines.
+	cfg.MaxProtocolMessageBodyLen = maxProtocolMessage
 	// The host is written by a team: pgx resolves it and dials each address through the guard, which refuses the forbidden ones.
 	cfg.DialFunc = guardedDialContext(allowLocalDial, "")
 	conn, err := pgx.ConnectConfig(ctx, cfg)

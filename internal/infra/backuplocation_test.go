@@ -224,3 +224,43 @@ func TestWhatTheListAllows(t *testing.T) {
 		}
 	}
 }
+
+// What does not parse, or names no host, is never in the key of an endpoint, nor in an error: "KEY:SECRET@host" is read as a scheme and
+// has no host and no user, and "https://u:pa%zz@h" does not parse.
+func TestAnEndpointThatDoesNotParseIsNeverEchoed(t *testing.T) {
+	for _, raw := range []string{"KEY:SECRET@s3.example.test", "https://u:pa%zz@h.example.test", "SECRET", "://SECRET"} {
+		key := EndpointKey(raw)
+		if strings.Contains(key, "SECRET") || strings.Contains(key, "pa%zz") || strings.Contains(key, "example") {
+			t.Errorf("EndpointKey(%q) = %q holds what was written", raw, key)
+		}
+		if again := EndpointKey(raw); again != key || !strings.HasPrefix(key, "unreadable:") {
+			t.Errorf("EndpointKey(%q) = %q then %q: want a stable placeholder", raw, key, again)
+		}
+		if _, err := ParseBackupLocation("s3://bucket-one", raw); err == nil || strings.Contains(err.Error(), "SECRET") ||
+			strings.Contains(err.Error(), "pa%zz") {
+			t.Errorf("ParseBackupLocation(%q): %v", raw, err)
+		}
+	}
+	if EndpointKey("KEY:ONE@h") == EndpointKey("KEY:TWO@h") {
+		t.Error("two texts that do not parse must stay two keys")
+	}
+}
+
+// An endpoint of PostgreSQL, Valkey or OpenSearch is read without being echoed, and holds no user name or password.
+func TestTheEndpointOfAnExternalServiceIsNeverEchoed(t *testing.T) {
+	for _, raw := range []string{"user:SECRET@db.example.test:5432", "db.example.test:5432/SECRET", "db.example.test:SECRET", "[::1", "a b:5432"} {
+		if _, err := ParseEndpoint(raw, 5432); err == nil || strings.Contains(err.Error(), "SECRET") || strings.Contains(err.Error(), "example") {
+			t.Errorf("ParseEndpoint(%q): %v", raw, err)
+		}
+	}
+	for _, ok := range []string{"db.example.test", "db.example.test:5433", "10.1.2.3:5432", "[2001:db8::1]:5432"} {
+		if _, err := ParseEndpoint(ok, 5432); err != nil {
+			t.Errorf("ParseEndpoint(%q): %v", ok, err)
+		}
+	}
+	for _, raw := range []string{"https://admin:SECRET@search.example.test", "search.example.test", "https://%zz:SECRET@h"} {
+		if _, err := OpenSearchURL(raw, "u", "p"); err == nil || strings.Contains(err.Error(), "SECRET") || strings.Contains(err.Error(), "example") {
+			t.Errorf("OpenSearchURL(%q): %v", raw, err)
+		}
+	}
+}

@@ -259,8 +259,12 @@ func OpenSearchAccess(clusterNamespace, cluster, namespace, suite string, labels
 // of a user, which Messages reads from OPENSEARCH_URL.
 func OpenSearchURL(endpoint, username, password string) (string, error) {
 	u, err := url.Parse(endpoint)
+	// The endpoint is written by a team and can hold credentials: nothing of it is echoed, and it holds none.
 	if err != nil || u.Scheme == "" || u.Host == "" {
-		return "", fmt.Errorf("OpenSearch endpoint %q is not a URL", endpoint)
+		return "", errors.New("the OpenSearch endpoint is not a URL")
+	}
+	if u.User != nil {
+		return "", errors.New("the OpenSearch endpoint must not hold a user name or a password")
 	}
 	u.User = url.UserPassword(username, password)
 	return u.String(), nil
@@ -325,6 +329,7 @@ func OpenSearchPing(ctx context.Context, endpoint, username, password string) er
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = proxyFromEnvironment
+	transport.MaxResponseHeaderBytes = maxResponseHeaders
 	// This dial is redundant with CheckHost above and with the one of each redirect, except for a DNS rebinding: a name that resolves to
 	// an address that is allowed when CheckHost asks, and to a forbidden one when this dial asks. No test can make a resolver answer
 	// twice differently, so this line is kept by review, not by a test (accepted by lsn-main, 2026-12-13).

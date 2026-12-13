@@ -7,6 +7,8 @@ SPDX-License-Identifier: MIT
 package infra
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/url"
@@ -133,12 +135,14 @@ func canonicalHost(u *url.URL) string {
 
 // EndpointKey is an endpoint written in one way, whatever its case, a trailing slash or its default port, that keeps every AWS region
 // apart: the answer of a service for one endpoint is never taken for the answer for another. A user name and a password are never
-// in it. What does not parse is returned as it is, with no credentials.
+// in it. What does not parse, or names no host, is never returned as it is (it can be "KEY:SECRET@host"): it becomes a hash, which
+// keeps two such texts apart and says nothing of either.
 func EndpointKey(endpoint string) string {
 	e := strings.TrimSpace(endpoint)
 	u, err := url.Parse(e)
 	if err != nil || u.Host == "" {
-		return e
+		sum := sha256.Sum256([]byte(e))
+		return "unreadable:" + hex.EncodeToString(sum[:8])
 	}
 	return strings.ToLower(u.Scheme) + "://" + canonicalHost(u) + strings.TrimRight(u.Path, "/")
 }

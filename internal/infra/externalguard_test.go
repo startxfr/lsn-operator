@@ -12,10 +12,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // withTheGuardOn turns the guard on for a test: the checks of the tests dial the loopback otherwise.
@@ -116,5 +118,101 @@ func TestAnOpenSearchHostIsCheckedBehindAProxy(t *testing.T) {
 	err := OpenSearchPing(context.Background(), "http://169.254.169.254:9200", "u", "p")
 	if err == nil || !strings.Contains(err.Error(), errForbiddenAddress.Error()) || seen.Load() != 0 {
 		t.Errorf("the proxy must not be asked for a forbidden host: %v, %d requests", err, seen.Load())
+	}
+}
+
+// streamer is a TCP server that answers whatever it is asked with an endless stream that holds no line break, and counts the bytes
+// that it managed to send before the check gave up.
+func streamer(t *testing.T) (host string, port int, sent *atomic.Int64) {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	sent = &atomic.Int64{}
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = c.Close() }()
+				// The head of a PostgreSQL message that announces 200 MiB (an authentication request), then endless bytes with no line break.
+				if _, err := c.Write([]byte{'R', 0x0c, 0x80, 0x00, 0x00}); err != nil {
+					return
+				}
+				chunk := make([]byte, 32<<10)
+				for i := range chunk {
+					chunk[i] = 'x'
+				}
+				for {
+					n, err := c.Write(chunk)
+					sent.Add(int64(n))
+					if err != nil {
+						return
+					}
+				}
+			}()
+		}
+	}()
+	a := l.Addr().(*net.TCPAddr)
+	return a.IP.String(), a.Port, sent
+}
+
+// A server that streams without a line break is not read past a few kilobytes by the check of Valkey, and says so at once.
+func TestAValkeyThatNeverEndsALineIsNotReadToTheEnd(t *testing.T) {
+	host, port, _ := streamer(t)
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	started := time.Now()
+	err := ValkeyPing(context.Background(), ValkeyTarget{Host: host, Port: port})
+	runtime.ReadMemStats(&after)
+	if err == nil || !strings.Contains(err.Error(), "too long") {
+		t.Errorf("want the refusal of a reply that is too long, got %v", err)
+	}
+	if time.Since(started) > 2*time.Second {
+		t.Errorf("the check took %v: it read the stream", time.Since(started))
+	}
+	if grown := after.TotalAlloc - before.TotalAlloc; grown > 8<<20 {
+		t.Errorf("the check allocated %d MiB for a reply of one line", grown>>20)
+	}
+}
+
+// The check of PostgreSQL does not accept a message of more than 64 KiB, and the answers of an S3 service are cut.
+func TestWhatAServerSendsIsBounded(t *testing.T) {
+	host, port, sent := streamer(t)
+	started := time.Now()
+	err := PostgreSQLLogin(context.Background(), PostgreSQLTarget{Host: host, Port: port, Database: "d", User: "u", Password: "p",
+		TLS: DatabaseTLS{Mode: "disable"}})
+	if err == nil || time.Since(started) > 3*time.Second {
+		t.Errorf("PostgreSQL: %v after %v", err, time.Since(started))
+	}
+	if sent.Load() > 16<<20 {
+		t.Errorf("PostgreSQL: the check read %d MiB", sent.Load()>>20)
+	}
+
+	big := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/xml")
+		chunk := []byte(strings.Repeat("a", 32<<10))
+		for i := 0; i < 2048; i++ { // 64 MiB
+			if _, err := w.Write(chunk); err != nil {
+				return
+			}
+		}
+	}))
+	defer big.Close()
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	_, err = S3Inspect(context.Background(), S3Target{Endpoint: big.URL, AllowLocal: true, AccessKeyID: "a", SecretAccessKey: "b"}, "bkt", true)
+	runtime.ReadMemStats(&after)
+	if err == nil {
+		t.Error("S3: an answer of 64 MiB must not be read as an answer")
+	}
+	if grown := after.TotalAlloc - before.TotalAlloc; grown > 16<<20 {
+		t.Errorf("S3: the check allocated %d MiB for an answer of 64 MiB", grown>>20)
 	}
 }

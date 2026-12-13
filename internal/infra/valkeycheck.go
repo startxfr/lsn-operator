@@ -41,7 +41,8 @@ func ValkeyPing(ctx context.Context, t ValkeyTarget) error {
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(deadline)
 	}
-	r := bufio.NewReader(conn)
+	// A reply is one short line: a server that streams without a line break is not read past this.
+	r := bufio.NewReaderSize(conn, maxReplyLine)
 	if t.Password != "" {
 		args := []string{"AUTH", t.Password}
 		if t.Username != "" {
@@ -57,6 +58,9 @@ func ValkeyPing(ctx context.Context, t ValkeyTarget) error {
 	return nil
 }
 
+// maxReplyLine is the longest line that a check of a Valkey reads.
+const maxReplyLine = 512
+
 // command sends one command and reads a simple-string reply; an error reply is returned
 // as is: servers do not repeat the arguments in it.
 func command(conn net.Conn, r *bufio.Reader, args ...string) error {
@@ -68,11 +72,14 @@ func command(conn net.Conn, r *bufio.Reader, args ...string) error {
 	if _, err := conn.Write([]byte(b.String())); err != nil {
 		return err
 	}
-	line, err := r.ReadString('\n')
+	raw, err := r.ReadSlice('\n')
+	if errors.Is(err, bufio.ErrBufferFull) {
+		return errors.New("the reply is too long")
+	}
 	if err != nil {
 		return err
 	}
-	line = strings.TrimRight(line, "\r\n")
+	line := strings.TrimRight(string(raw), "\r\n")
 	switch {
 	case strings.HasPrefix(line, "+"):
 		return nil
