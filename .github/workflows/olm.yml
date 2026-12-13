@@ -55,7 +55,8 @@ jobs:
           docker push localhost:5000/lsn-operator:ci
           # RepoDigests lists lsn-operator@... too (the image was built under that name): take the entry
           # of the repository that was pushed to.
-          echo "IMG=$(hack/image-digest.sh localhost:5000/lsn-operator:ci)" >> "$GITHUB_ENV"
+          ref="$(hack/image-digest.sh localhost:5000/lsn-operator:ci)"
+          echo "IMG=${ref}" >> "$GITHUB_ENV"
 
       - name: A bundle that names an image by tag is refused
         run: |

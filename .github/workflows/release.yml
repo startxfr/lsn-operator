@@ -128,7 +128,8 @@ jobs:
       # gave, not by the tag, which can be moved (WP-0012 F-REL-1).
       - name: Pin the operator image by digest
         run: |
-          echo "IMG=$(hack/image-digest.sh "${IMAGE_TAG_BASE}:v${VERSION}")" >> "$GITHUB_ENV"
+          ref="$(hack/image-digest.sh "${IMAGE_TAG_BASE}:v${VERSION}")"
+          echo "IMG=${ref}" >> "$GITHUB_ENV"
 
       # check-bundle-digests refuses a tag in the CSV (the Deployment, relatedImages, containerImage).
       - name: Build and push the bundle image
