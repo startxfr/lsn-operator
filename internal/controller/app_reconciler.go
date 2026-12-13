@@ -223,8 +223,11 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 		setCond(lasuitev1alpha1.ConditionReleaseResolved, false, lasuitev1alpha1.ReasonReleaseUnavailable, err.Error())
 		return step{stateDegraded, lasuitev1alpha1.ReasonReleaseUnavailable, err.Error(), retryDelay}
 	}
-	setCond(lasuitev1alpha1.ConditionReleaseResolved, true, lasuitev1alpha1.ReasonResolved,
-		fmt.Sprintf("suite release %s (%s), chart %s %s", spec.Version, resolved.Digest, ch.Name(), app.Chart.Version))
+	message := fmt.Sprintf("suite release %s (%s), chart %s %s", spec.Version, resolved.Digest, ch.Name(), app.Chart.Version)
+	if resolved.Unverified != "" {
+		message += "; its signature is not verified (--release-signature=warn): " + resolved.Unverified
+	}
+	setCond(lasuitev1alpha1.ConditionReleaseResolved, true, lasuitev1alpha1.ReasonResolved, message)
 	st.ChartVersion = app.Chart.Version
 
 	// Operator-owned values. The generated Secret holds the key of the connections hash.
@@ -929,6 +932,13 @@ func releaseFailure(err error) (string, time.Duration) {
 	var gone *digestGoneError
 	if errors.As(err, &gone) {
 		return lasuitev1alpha1.ReasonReleaseDigestGone, retryDelay
+	}
+	var signature *release.SignatureError
+	if errors.As(err, &signature) {
+		if signature.Missing {
+			return lasuitev1alpha1.ReasonSignatureMissing, retryDelay
+		}
+		return lasuitev1alpha1.ReasonSignatureInvalid, retryDelay
 	}
 	var invalid *recordedDigestError
 	if errors.As(err, &invalid) {

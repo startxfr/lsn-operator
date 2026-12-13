@@ -61,6 +61,15 @@ var _ = BeforeSuite(func() {
 	_, err := utils.Run(exec.Command("make", "deploy", "IMG="+managerImage))
 	Expect(err).NotTo(HaveOccurred(), "failed to deploy the operator")
 
+	// The e2e tests run the suite releases that are published, which are signed from devel or not at all,
+	// and some run a release from a registry without TLS: the signature check has its own tests (unit, and
+	// the real signature of a published image). Here it is off.
+	By("turning the check of the signature of the releases off for these tests")
+	_, err = utils.Run(exec.Command("kubectl", "-n", operatorNamespace, "patch",
+		"deployment/lsn-operator-controller-manager", "--type=json",
+		"-p", `[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--release-signature=off"}]`))
+	Expect(err).NotTo(HaveOccurred(), "failed to turn the signature check off")
+
 	By("waiting for the CRDs to be established")
 	args := make([]string, 0, 3+len(lasuiteResources))
 	args = append(args, "wait", "--for=condition=Established", "--timeout=2m")

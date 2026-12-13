@@ -22,6 +22,7 @@ import (
 
 	"oras.land/oras-go/v2/errdef"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	"github.com/startxfr/lsn-operator/internal/release"
@@ -69,7 +70,12 @@ func (r *SuiteReconciler) suiteRelease(ctx context.Context, sp *lasuitev1alpha1.
 	}
 	resolved, err := r.Fetch(ctx, src, reference)
 	if err != nil {
+		r.reportUnverifiable(ctx, reference, err)
 		return nil, err
+	}
+	if resolved.Unverified != "" {
+		log.FromContext(ctx).Info("suite release used without a verified signature", "release", reference,
+			"why", resolved.Unverified)
 	}
 	// What a tag resolved to is content addressed once it is read: keep it under its digest.
 	if key, ok := releaseKey(src, release.Ref{Version: resolved.Release.Version, Digest: resolved.Digest}.String()); ok {
@@ -440,7 +446,8 @@ func (r *SuiteReconciler) setRelease(s *lasuitev1alpha1.Suite, ok bool, reason, 
 }
 
 // warnReasons are the reasons of ReleaseResolved that a Warning event says.
-var warnReasons = []string{lasuitev1alpha1.ReasonDigestMismatch, lasuitev1alpha1.ReasonReleaseDigestGone,
+var warnReasons = []string{lasuitev1alpha1.ReasonSignatureMissing, lasuitev1alpha1.ReasonSignatureInvalid,
+	lasuitev1alpha1.ReasonDigestMismatch, lasuitev1alpha1.ReasonReleaseDigestGone,
 	lasuitev1alpha1.ReasonRecordedDigestInvalid, lasuitev1alpha1.ReasonDowngradeRefused, lasuitev1alpha1.ReasonUpgradePathMissing,
 	lasuitev1alpha1.ReasonOperatorTooOld, lasuitev1alpha1.ReasonInvalidSpec, lasuitev1alpha1.ReasonUpgradeBackupFailed,
 	lasuitev1alpha1.ReasonUpgradeWithoutBackup}
@@ -555,4 +562,19 @@ func (r *SuiteReconciler) planUpgrade(ctx context.Context, s *lasuitev1alpha1.Su
 		turn.message = fmt.Sprintf("upgrading to %s: %s (%d of %d)", target, enabled[first].kind.kind(), first+1, len(enabled))
 	}
 	return turn, nil
+}
+
+// reportUnverifiable logs, once for each release and each reason, a release that the operator refuses for its
+// signature, so that a cluster that upgraded the operator (on automatic approval, for instance) finds in the
+// log which Suites froze and why, without waiting for each of them to be looked at.
+func (r *SuiteReconciler) reportUnverifiable(ctx context.Context, reference string, err error) {
+	var signature *release.SignatureError
+	if !errors.As(err, &signature) {
+		return
+	}
+	if _, seen := r.reported.LoadOrStore(reference+"|"+err.Error(), true); seen {
+		return
+	}
+	log.FromContext(ctx).Error(err, "a suite release cannot be verified: the Suites that run it are held and "+
+		"keep what they run, move them to a release signed from main (see the upgrade guide)", "release", reference)
 }

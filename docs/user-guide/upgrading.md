@@ -26,6 +26,7 @@ you ask for and decides:
 | `False`, `DowngradeRefused` | the release is older than the one the `Suite` runs | set `spec.version` back to `status.version`, or to a later release. A downgrade is not supported: the charts and the databases of a later release do not go back |
 | `False`, `UpgradePathMissing` | the release does not list the running one in its `upgradeFrom` | upgrade first to a release that lists it, one step after the other; the release file lists its `upgradeFrom` |
 | `False`, `OperatorTooOld` | the release needs a later operator (its `minOperatorVersion`) | upgrade the operator first |
+| `False`, `SignatureMissing` or `SignatureInvalid` | the release has no signature, or none that the operator accepts | see [The signature of the releases](#the-signature-of-the-releases): move the `Suite` to a release signed from `main` |
 | `False`, `ReleaseUnavailable` | the release cannot be read (a typo, or the registry) | check `spec.version` and the release repository |
 | `False`, `RecordedDigestInvalid` | the digest recorded for a release is the manifest of another release | the `Suite` keeps what it runs; the cluster admin removes the entry, see [Troubleshooting](troubleshooting.md#suite) |
 | `False`, `ReleaseDigestGone` | the registry no longer holds the digest that the `Suite` recorded for a release | the `Suite` keeps what it runs; see [Troubleshooting](troubleshooting.md#suite) before you accept what the tag gives now |
@@ -67,6 +68,47 @@ The apps of a `Suite` take the release from their `Suite`: a digest written on t
 not one the `Suite` gave, and nothing is fetched or applied from it. An app that you manage on its own
 (`Docs`, `Drive`, `Messages`, `FileScanner` without a `Suite`) may carry the digest in its `spec.version`, and
 otherwise records in `status.releaseVersion` and `status.releaseDigest` the digest its version resolved to.
+
+## The signature of the releases
+
+From `v0.11` the operator verifies the signature of every suite release it reads, whatever its source: the
+manifest of the release must carry a Sigstore signature (the bundle that `cosign` v3 attaches to it in the
+registry), made by the identity of the release workflow on `main`,
+`https://github.com/startxfr/lsn-operator/.github/workflows/suite-releases.yml@refs/heads/main`, through the GitHub
+issuer. A release published from another branch, or not signed, is refused: `ReleaseResolved` is `False` with the
+reason `SignatureMissing` (nothing attached) or `SignatureInvalid` (signatures that are not that signer's, or not for
+this release). The signature is of the digest of the release, so it holds for a release you pin by digest too.
+
+**Before you upgrade the operator to `v0.11`, move every `Suite` to a release signed from `main`.** The releases up to
+`2027.1.0-alpha.11` were published from `devel` and are not accepted; `2027.1.0-alpha.12` has the same charts and
+images as `alpha.11` and is signed from `main`, so the move is an ordinary upgrade (with its backup) that rolls no app:
+
+```sh
+kubectl -n <namespace> patch suite <name> --type merge -p '{"spec":{"version":"2027.1.0-alpha.12"}}'
+```
+
+A `Suite` that still runs an older release when the operator is upgraded is not broken: its apps keep running, the
+gate holds it (nothing rolls) and the log of the operator lists the release it cannot verify. Move it to
+`alpha.12` and it goes on. Under automatic approval of the operator upgrade, look at the log of the operator after
+the upgrade.
+
+Settings of the operator, as arguments, or, under OLM, as the variables of the `Subscription` (`spec.config.env`):
+
+| Argument | Variable | Meaning |
+|---|---|---|
+| `--release-signature` | `LSN_RELEASE_SIGNATURE` | `enforce` (default): an unverified release is refused. `warn`: it is used, and the condition and the log say it is not verified. `off`: nothing is checked, and the operator says so in its log. |
+| `--release-signer-identity` | `LSN_RELEASE_SIGNER_IDENTITY` | the exact identity of the signing certificate. No pattern is accepted. |
+| `--release-signer-issuer` | `LSN_RELEASE_SIGNER_ISSUER` | the exact issuer of the certificate. |
+| `--sigstore-trusted-root` | `LSN_SIGSTORE_TRUSTED_ROOT` | a `trusted_root.json` of a Sigstore instance, a file in the operator pod (a `ConfigMap` of the operator namespace mounted by the `Subscription`, `spec.config.volumes`), that replaces the public-good root embedded in the operator. |
+
+These settings belong to the cluster admin: a user of a namespace cannot change them. A mirror of the releases in another
+registry keeps the signatures if it copies the referrers of each release with it (`oras copy -r`); a mirror that signs
+the releases again with its own key is not supported yet, except by giving its identity to the operator.
+
+**When Sigstore rotates its keys,** an operator whose embedded root is older than the rotation cannot verify the
+new signatures, and the `Suite`s are held on what they run (the check fails closed). Upgrade the operator, which
+carries a root renewed at each release, or give it a newer `trusted_root.json` with `--sigstore-trusted-root`. The
+log of the operator warns when the embedded root is more than six months old.
 
 ## One app at a time
 

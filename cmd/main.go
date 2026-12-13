@@ -9,6 +9,7 @@ package main
 import (
 	"crypto/tls"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"time"
@@ -17,6 +18,7 @@ import (
 	// to ensure that exec-entrypoint and run can make use of them.
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
+	"github.com/sigstore/sigstore-go/pkg/root"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/client-go/discovery"
@@ -35,6 +37,7 @@ import (
 	"github.com/startxfr/lsn-operator/internal/controller"
 	"github.com/startxfr/lsn-operator/internal/platform"
 	"github.com/startxfr/lsn-operator/internal/release"
+	"github.com/startxfr/lsn-operator/internal/release/trustedroot"
 	"github.com/startxfr/lsn-operator/internal/version"
 	// +kubebuilder:scaffold:imports
 )
@@ -79,6 +82,19 @@ func main() {
 	flag.BoolVar(&allowPlainHTTP, "allow-plain-http-registries", false,
 		"Allow a release source with plainHTTP, a registry without TLS. For a local test registry only: "+
 			"anyone on the path to such a registry can change the charts that the operator applies.")
+	var signatureMode, signerIdentity, signerIssuer, trustedRootPath string
+	flag.StringVar(&signatureMode, "release-signature", envOr("LSN_RELEASE_SIGNATURE", string(release.SignatureEnforce)),
+		"What to do with a suite release whose signature cannot be verified: enforce (it is refused), warn (it is "+
+			"used and says it is not verified) or off. The signer is the release workflow on main.")
+	flag.StringVar(&signerIdentity, "release-signer-identity",
+		envOr("LSN_RELEASE_SIGNER_IDENTITY", release.DefaultSignerIdentity),
+		"The exact identity of the certificate that signs the suite releases. No pattern is accepted.")
+	flag.StringVar(&signerIssuer, "release-signer-issuer",
+		envOr("LSN_RELEASE_SIGNER_ISSUER", release.DefaultSignerIssuer),
+		"The exact issuer of the certificate that signs the suite releases.")
+	flag.StringVar(&trustedRootPath, "sigstore-trusted-root", envOr("LSN_SIGSTORE_TRUSTED_ROOT", ""),
+		"A trusted_root.json of a Sigstore instance that replaces the public-good one embedded in the operator: "+
+			"for a private instance, or when the embedded root is too old to verify new signatures.")
 	flag.BoolVar(&enableHTTP2, "enable-http2", false,
 		"If set, HTTP/2 will be enabled for the metrics and webhook servers")
 	// Production logger: JSON, info level. --zap-devel gives the development one, for local runs.
@@ -91,12 +107,17 @@ func main() {
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
 
-	fetch := release.Fetch
-	if !allowPlainHTTP {
-		fetch = release.RefusePlainHTTP(release.Fetch)
-	}
-
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
+
+	fetcher, err := newFetcher(signatureMode, signerIdentity, signerIssuer, trustedRootPath)
+	if err != nil {
+		setupLog.Error(err, "release signature setup")
+		os.Exit(1)
+	}
+	fetch := fetcher.Fetch
+	if !allowPlainHTTP {
+		fetch = release.RefusePlainHTTP(fetcher.Fetch)
+	}
 
 	// if the enable-http2 flag is false (the default), http/2 should be disabled
 	// due to its vulnerabilities. More specifically, disabling http/2 will
@@ -333,4 +354,47 @@ func main() {
 		setupLog.Error(err, "problem running manager")
 		os.Exit(1)
 	}
+}
+
+// envOr is the value of an environment variable, or def. The flags of the release signature can be set
+// from the environment because under OLM the arguments of the operator cannot be changed, and the
+// Subscription can set variables.
+func envOr(name, def string) string {
+	if v := os.Getenv(name); v != "" {
+		return v
+	}
+	return def
+}
+
+// newFetcher makes the fetcher of suite releases that checks their signature (ADR-0027).
+func newFetcher(mode, identity, issuer, trustedRootPath string) (*release.Fetcher, error) {
+	m, err := release.ParseSignatureMode(mode)
+	if err != nil {
+		return nil, err
+	}
+	if m == release.SignatureOff {
+		setupLog.Info("the signature of the suite releases is NOT checked (--release-signature=off)")
+		return &release.Fetcher{Mode: m}, nil
+	}
+	rootJSON, source := trustedroot.JSON(), "embedded"
+	if trustedRootPath != "" {
+		if rootJSON, err = os.ReadFile(trustedRootPath); err != nil {
+			return nil, fmt.Errorf("read the trusted root: %w", err)
+		}
+		source = trustedRootPath
+	} else if date, err := trustedroot.Date(); err == nil && time.Since(date) > trustedroot.MaxAge {
+		setupLog.Info("the embedded trusted root is old: upgrade the operator, or give a newer one with "+
+			"--sigstore-trusted-root, before Sigstore rotates its keys", "date", date.Format("2006-01-02"))
+	}
+	trusted, err := root.NewTrustedRootFromJSON(rootJSON)
+	if err != nil {
+		return nil, fmt.Errorf("the trusted root: %w", err)
+	}
+	v, err := release.NewSignatureVerifier(trusted, identity, issuer)
+	if err != nil {
+		return nil, err
+	}
+	setupLog.Info("the signature of the suite releases is checked", "mode", string(m), "signer", identity,
+		"issuer", issuer, "trustedRoot", source)
+	return &release.Fetcher{Mode: m, Verifier: v}, nil
 }

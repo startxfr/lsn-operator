@@ -140,6 +140,24 @@ A read-only trial in a copy of the repository, nothing kept in `go.mod`:
   so the unit tests need no network: a valid bundle, a bundle of another digest, a bundle of another identity, one
   valid among invalid extras.
 
+## Implementation (2026-12-13)
+
+- **`sigstore-go` is pinned exactly at `v1.3.0` in `go.mod`** (`github.com/sigstore/sigstore-go v1.3.0`), the last
+  version that builds with Go 1.26. A bump to v1.4 comes with the bump of Go to 1.27.
+- **`govulncheck`** (v1.10.0) on the tree with the dependency reports the same one advisory as before it, **GO-2026-6094**
+  (`github.com/google/cel-go` v0.29.2, fixed in v0.30.0), found in a package that is imported and never called; it comes
+  from the Kubernetes dependencies and not from `sigstore-go`. A later run is compared with this ID.
+- **The trusted root** is `internal/release/trustedroot/trusted_root.json`, downloaded by `make refresh-trusted-root`
+  through the TUF repository of Sigstore (its date is in `DATE`). A test fails when it is older than six months.
+- **The settings** are the flags `--release-signature`, `--release-signer-identity`, `--release-signer-issuer` and
+  `--sigstore-trusted-root`, and the variables `LSN_RELEASE_SIGNATURE`, `LSN_RELEASE_SIGNER_IDENTITY`,
+  `LSN_RELEASE_SIGNER_ISSUER` and `LSN_SIGSTORE_TRUSTED_ROOT`, because under OLM only the environment of the operator can
+  be set (the Subscription). They are read at start, from the Deployment: a namespace actor cannot change them.
+- **A real signature is in the tests**: the signature of the operator image `v0.10.0` (testdata), verified offline with
+  the embedded root against its real identity, and refused for another digest and another identity.
+- **The e2e tests run with the check off** (`--release-signature=off`), since the releases they use are signed from `devel`
+  or not at all; the check has its own tests.
+
 ## Consequences
 
 - Good: what the gate checked is what the apps apply, across restarts. A moved tag is noticed at the next

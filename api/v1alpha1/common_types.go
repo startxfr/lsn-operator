@@ -110,6 +110,13 @@ const (
 	// ReasonRecordedDigestInvalid: the digest that the Suite recorded for a suite release is the manifest
 	// of another release. The Suite keeps what it runs; the cluster admin removes the entry.
 	ReasonRecordedDigestInvalid = "RecordedDigestInvalid"
+	// ReasonSignatureMissing: the suite release has no signature attached to it. The release workflow
+	// signs every release it publishes, so this is a release that was published another way, or before
+	// releases were signed from main.
+	ReasonSignatureMissing = "SignatureMissing"
+	// ReasonSignatureInvalid: the suite release has signatures, and none of them is a valid signature of
+	// this release by the identity that the operator accepts.
+	ReasonSignatureInvalid = "SignatureInvalid"
 	// ReasonDowngradeRefused: the Suite asks for an older suite release than the one it runs.
 	ReasonDowngradeRefused = "DowngradeRefused"
 	// ReasonUpgradePathMissing: the suite release does not list the running one in its

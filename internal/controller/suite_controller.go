@@ -61,6 +61,8 @@ type SuiteReconciler struct {
 
 	admins   adminCache
 	releases sync.Map
+	// reported holds the unverifiable releases already logged (reportUnverifiable).
+	reported sync.Map
 }
 
 // +kubebuilder:rbac:groups=lasuite.startx.fr,resources=suites,verbs=get;list;watch;create;update;patch;delete

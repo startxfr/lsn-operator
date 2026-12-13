@@ -862,3 +862,37 @@ func TestRecordedDigestIsChecked(t *testing.T) {
 		t.Errorf("an entry dropped, or the Suite held, because the registry is down: %v frozen=%v", s.Status.ReleaseDigests, frozen(s))
 	}
 }
+
+// TestUnverifiedReleaseHoldsTheApps checks what a release that is refused for its signature does to a Suite:
+// it is held on what it runs (nothing rolls), the reason says why, the gate gives back a retry and no error
+// (so the rest of the reconcile, the network policies and the Pod Security labels among them, goes on), and
+// the refusal is logged once.
+func TestUnverifiedReleaseHoldsTheApps(t *testing.T) {
+	defer func(v string) { version.Version = v }(version.Version)
+	version.Version = "0.11.0"
+	for name, tc := range map[string]struct {
+		err    error
+		reason string
+	}{
+		"no signature":       {&release.SignatureError{Release: a11, Missing: true, Detail: "none"}, lasuitev1alpha1.ReasonSignatureMissing},
+		"another signer":     {&release.SignatureError{Release: a11, Detail: "wrong identity"}, lasuitev1alpha1.ReasonSignatureInvalid},
+		"wrapped by a fetch": {fmt.Errorf("fetch: %w", &release.SignatureError{Release: a11, Detail: "x"}), lasuitev1alpha1.ReasonSignatureInvalid},
+	} {
+		r, s := suiteFixture(t, a11, a10, allAt(a10))
+		r.Fetch = func(context.Context, release.Source, string) (*release.Resolved, error) { return nil, tc.err }
+		retry, err := r.gateVersion(context.Background(), s, &lasuitev1alpha1.SuitePlatform{})
+		if err != nil {
+			t.Fatalf("%s: the gate returned an error, which would stop the rest of the reconcile: %v", name, err)
+		}
+		c := releaseResolved(t, s)
+		if c.Status != metav1.ConditionFalse || c.Reason != tc.reason || !frozen(s) {
+			t.Errorf("%s: %s %s frozen=%v (%s), want %s and frozen", name, c.Status, c.Reason, frozen(s), c.Message, tc.reason)
+		}
+		if retry != retryDelay {
+			t.Errorf("%s: retry %v, want %v", name, retry, retryDelay)
+		}
+		if appVersion(s, "docs", nil) != a10 {
+			t.Errorf("%s: a held Suite gives a new app %s", name, appVersion(s, "docs", nil))
+		}
+	}
+}

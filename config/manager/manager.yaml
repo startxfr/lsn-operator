@@ -68,6 +68,13 @@ spec:
           # unless this flag is added: a SuitePlatform with releases.plainHTTP true stops
           # resolving its releases until then. For a local test registry only.
           # - --allow-plain-http-registries
+          # Since v0.11.0 the signature of every suite release is verified (--release-signature=enforce,
+          # the default): the release must be signed by the release workflow on main. warn uses an
+          # unverified release and says so, off checks nothing. The signer (--release-signer-identity,
+          # --release-signer-issuer, exact strings) and the Sigstore trust root (--sigstore-trusted-root, a
+          # file) have defaults; under OLM, set them with the variables LSN_RELEASE_SIGNATURE,
+          # LSN_RELEASE_SIGNER_IDENTITY, LSN_RELEASE_SIGNER_ISSUER and LSN_SIGSTORE_TRUSTED_ROOT of the
+          # Subscription (spec.config.env).
         image: controller:latest
         name: manager
         # Images the operator runs itself, pinned by digest; OLM lists RELATED_IMAGE_*
