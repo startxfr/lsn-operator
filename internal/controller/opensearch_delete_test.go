@@ -274,6 +274,7 @@ func TestAGoingNamespaceStillCleansThePlatformSide(t *testing.T) {
 		{"going, labelled for another platform", true, "other", false},
 		{"going, no label", true, "", false},
 		{"not going, the right is gone", false, "p", false},
+		{"going, the namespace of a platform (NamespaceRefused)", true, "p+platform", false},
 	} {
 		sp := &lasuitev1alpha1.SuitePlatform{ObjectMeta: metav1.ObjectMeta{Name: "p"},
 			Spec: lasuitev1alpha1.SuitePlatformSpec{Namespace: "platform-ns"}}
@@ -282,8 +283,11 @@ func TestAGoingNamespaceStillCleansThePlatformSide(t *testing.T) {
 			Spec: lasuitev1alpha1.SuiteSpec{PlatformRef: lasuitev1alpha1.PlatformReference{Name: "p"},
 				DeletionPolicy: lasuitev1alpha1.DeletionPolicyDelete}}
 		labels := map[string]string{}
-		if tc.label != "" {
-			labels[access.LabelTenantOf] = tc.label
+		if label, platform, _ := strings.Cut(tc.label, "+"); label != "" {
+			labels[access.LabelTenantOf] = label
+			if platform != "" {
+				labels[lasuitev1alpha1.LabelPlatform] = "p"
+			}
 		}
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "acme", Labels: labels}}
 		if tc.going {

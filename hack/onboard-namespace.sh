@@ -66,14 +66,18 @@ system() { [[ "$1" == default || "$1" == openshift || "$1" == kube-* || "$1" == 
 # nslabel <namespace> <escaped label>: the value of a label of a namespace. Empty when the namespace does not exist; any other
 # error of kubectl stops the script, since an empty answer would pass for "not enrolled".
 nslabel() {
-  local out
-  if out="$(kubectl get namespace "$1" -o "jsonpath={.metadata.labels.$2}" 2>&1)"; then
+  local out err status=0
+  err="$(mktemp)"
+  out="$(kubectl get namespace "$1" -o "jsonpath={.metadata.labels.$2}" 2>"$err")" || status=$?
+  if ((status == 0)); then
     printf '%s' "$out"
-  elif [[ "$out" == *NotFound* ]]; then
-    :
-  else
-    die "cannot read the namespace $1: $out"
+  elif ! grep -q NotFound "$err"; then
+    local reason
+    reason="$(cat "$err")"
+    rm -f "$err"
+    die "cannot read the namespace $1: $reason"
   fi
+  rm -f "$err"
 }
 # enrolled <namespace>: the platform a namespace is enrolled for, empty when it is not.
 enrolled() { nslabel "$1" 'lasuite\.startx\.fr/tenant-of'; }
@@ -163,7 +167,10 @@ for entry in "${plan[@]}"; do
   read -r ns plat kind <<<"$entry"
   if ((apply)); then
     kubectl get namespace "$ns" >/dev/null 2>&1 || kubectl create namespace "$ns"
-    if [[ "$kind" == tenant && "$(enrolled "$ns")" != "$plat" ]]; then
+    current=""
+    # A statement of its own: a die inside a command substitution that is part of a test only leaves the subshell.
+    [[ "$kind" != tenant ]] || current="$(enrolled "$ns")"
+    if [[ "$kind" == tenant && "$current" != "$plat" ]]; then
       overwrite=()
       ((reassign)) && overwrite=(--overwrite)
       kubectl label namespace "$ns" "${overwrite[@]}" "$label=$plat"

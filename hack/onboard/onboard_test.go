@@ -22,6 +22,7 @@ const fakeKubectl = `#!/usr/bin/env bash
 d="$(dirname "$0")"
 APPS_QUERY=docs.lasuite.startx.fr,drives.lasuite.startx.fr,messages.lasuite.startx.fr,filescanners.lasuite.startx.fr
 echo "$*" >>"$d/calls.log"
+if [[ -f "$d/warn" && "$1 $2" == "get namespace" ]]; then echo "Warning: a warning of the API server" >&2; fi
 if [[ -f "$d/fail" ]] && [[ "$2" == "$(cat "$d/fail")" ]]; then
   echo "kubectl: the API server does not answer" >&2
   exit 1
@@ -270,5 +271,15 @@ func TestAnErrorOtherThanNotFoundStopsTheScript(t *testing.T) {
 	r = run(t, map[string]string{"namespaces": ""}, "--apply", "--operator-namespace", "ops", "--platform", "main", "new")
 	if r.code != 0 || !strings.Contains(r.calls, "create namespace new") {
 		t.Errorf("a missing namespace: exit %d, output %q, calls %s", r.code, r.out, r.calls)
+	}
+}
+
+// TestAWarningOfKubectlIsNotPartOfTheLabel checks that what kubectl writes on its error output does not become the
+// value of a label (lsn-main A4): a namespace that is enrolled stays so when the API server sends a warning.
+func TestAWarningOfKubectlIsNotPartOfTheLabel(t *testing.T) {
+	r := run(t, map[string]string{"namespaces": "team-a main -\n", "warn": "yes"},
+		"--apply", "--operator-namespace", "ops", "--platform", "main", "team-a")
+	if r.code != 0 || strings.Contains(r.calls, "label namespace") {
+		t.Errorf("exit %d, output %q, calls %s", r.code, r.out, r.calls)
 	}
 }

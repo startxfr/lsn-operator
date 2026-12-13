@@ -296,17 +296,14 @@ func (r *SuiteReconciler) reconcileDelete(ctx context.Context, s *lasuitev1alpha
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		if refusal != nil && going {
-			// The RoleBinding goes with the namespace, and the answer of the access review is kept for minutes: a namespace
-			// that is going away and that still says it belongs to the platform of the Suite is enrolled for the cleanup of
-			// the platform side, which needs no right in that namespace (lsn-main review of access-model, 1).
-			enrolled, err = r.stillLabelled(ctx, s)
-			if err != nil {
-				return ctrl.Result{}, err
-			}
-		} else if refusal != nil {
-			enrolled = false
+		if refusal != nil && going && refusal.Reason == lasuitev1alpha1.ReasonNamespaceNotManaged {
+			// The RoleBinding goes with the namespace, and the answer of the access review is kept for minutes. Tenant has
+			// checked the label of the platform before the right: a refusal for the right alone, in a namespace that goes
+			// away, is a namespace that was enrolled, and the cleanup of the platform side needs no right in it. A refusal
+			// for the label or for a platform namespace (NamespaceNotEnrolled, NamespaceRefused) stays a refusal.
+			refusal = nil
 		}
+		enrolled = refusal == nil
 		if !enrolled {
 			r.warn(s, "PlatformCleanupSkipped", "the namespace is not enrolled for the SuitePlatform %s any more (%s): the "+
 				"operator leaves what this Suite made on the platform side (its realm, its OpenSearch user and Secret) for "+
@@ -350,15 +347,6 @@ func (r *SuiteReconciler) reconcileDelete(ctx context.Context, s *lasuitev1alpha
 		logf.FromContext(ctx).Info("kept the infrastructure of the Suite", "deletionPolicy", s.Spec.DeletionPolicy)
 	}
 	return ctrl.Result{}, patchFinalizer(ctx, r.Client, s, false)
-}
-
-// stillLabelled tells whether the namespace of a Suite still carries the label of the platform that the Suite names.
-func (r *SuiteReconciler) stillLabelled(ctx context.Context, s *lasuitev1alpha1.Suite) (bool, error) {
-	ns := &corev1.Namespace{}
-	if err := r.Get(ctx, client.ObjectKey{Name: s.Namespace}, ns); err != nil {
-		return false, client.IgnoreNotFound(err)
-	}
-	return ns.Labels[access.LabelTenantOf] == s.Spec.PlatformRef.Name, nil
 }
 
 // namespaceIsGoing tells whether a namespace is being deleted.

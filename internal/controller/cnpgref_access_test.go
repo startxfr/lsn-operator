@@ -168,3 +168,34 @@ func TestTheRolePasswordSecretLeavesANamespaceOfTeams(t *testing.T) {
 		}
 	}
 }
+
+// TestAPrivateNamespaceThatLostItsRoleBindingExposesNothing checks that a CloudNativePG namespace that is the customer's own, and
+// only lost the RoleBinding of the tenant role, does not get the event that tells an admin to remove the role password
+// Secret: removing it would break the managed role of CloudNativePG (lsn-main A1).
+func TestAPrivateNamespaceThatLostItsRoleBindingExposesNothing(t *testing.T) {
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{lasuitev1alpha1.AddToScheme, corev1.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sp := &lasuitev1alpha1.SuitePlatform{ObjectMeta: metav1.ObjectMeta{Name: "p", UID: "u"},
+		Spec: lasuitev1alpha1.SuitePlatformSpec{Namespace: "platform-ns"}}
+	sp.Spec.Identity.Keycloak.Database = &lasuitev1alpha1.KeycloakDatabase{
+		CNPGClusterRef: &lasuitev1alpha1.CNPGClusterReference{Name: "pg", Namespace: "customer-db"}}
+	secret := identity.RefPasswordSecret(sp, "x")
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sp, secret,
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "customer-db"}}).Build()
+	recorder := events.NewFakeRecorder(10)
+	r := &SuitePlatformReconciler{Client: c, Recorder: recorder, Access: &access.Checker{Reader: c, OperatorNamespace: "ops",
+		ServiceAccount: "sa", TTL: time.Minute, Review: func(context.Context, string) (bool, error) { return false, nil }}}
+	if _, _, err := r.reconcileRefDatabase(context.Background(), sp); err != nil {
+		t.Fatal(err)
+	}
+	if len(recorder.Events) != 0 {
+		t.Errorf("an event told an admin to remove the Secret of a private namespace: %v", <-recorder.Events)
+	}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(secret), &corev1.Secret{}); err != nil {
+		t.Errorf("the Secret was touched: %v", err)
+	}
+}

@@ -195,10 +195,14 @@ namespace cannot be deleted. The `Suite` does not stay in deletion for them: the
   and the platform reports `IdentityReady=False` without it; a namespace of the cluster is refused (M1). It is refused too
   when it is enrolled for a platform or holds a `Suite` or an app of any kind, because the Keycloak role password Secret
   there would be read by a team. If that Secret was written before the namespace became one of teams, the operator deletes
-  it when it may write there, and otherwise emits an event `RolePasswordSecretExposed` that names it.
-- **Platform cleanup in a namespace that goes away.** When the Suite is deleted and its namespace is going away, the label
-  `tenant-of` equal to the platform of the Suite counts as the proof of enrolment for the platform-side cleanup only (the
-  RoleBinding has gone with the namespace, or the positive answer of the access review has expired); the objects keep their
+  it when it may write there (only a Secret that carries the labels of this platform and of the operator), and otherwise emits an
+  event `RolePasswordSecretExposed` that names it. Deleting the Secret does not rotate the password: the role of CloudNativePG
+  keeps the one it has, and the cluster admin rotates it. A namespace that only lost its RoleBinding, and holds no team, is
+  the customer's own and gets neither the delete nor the event.
+- **Platform cleanup in a namespace that goes away.** When the Suite is deleted and its namespace is going away, a refusal of
+  the access review for the right alone (`NamespaceNotManaged`; Tenant has checked that the label `tenant-of` is the platform
+  of the Suite before) counts as enrolled for the platform-side cleanup only, since the RoleBinding has gone with the
+  namespace or the positive answer has expired; a refusal for the label or for a platform namespace stays a refusal; the objects keep their
   own proof (the labels of the Suite, the owner of the realm).
 - **A platform namespace never holds Suites, and a Suite namespace is never a platform namespace.** A namespace with the label
   of a platform is refused for a `Suite`, one with `tenant-of` is refused for a platform, and a `Suite` in the `spec.namespace`

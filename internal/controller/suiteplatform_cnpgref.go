@@ -47,29 +47,9 @@ func (r *SuitePlatformReconciler) reconcileRefDatabase(ctx context.Context, sp *
 		setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonDatabaseUnavailable, msg)
 		return "", keycloakPoll, nil
 	}
-	// The operator writes in the namespace of the referenced cluster: the role password Secret, the roles of the Cluster, the
-	// Database. It does so only where the cluster admin enrolled it, and never in a namespace of the cluster (ADR-0028).
 	if r.Access != nil && ns != sp.Spec.Namespace {
-		refusal, err := r.Access.Managed(ctx, ns)
-		if err != nil {
-			return "", 0, err
-		}
-		if refusal != nil {
-			setIdentity(sp, metav1.ConditionFalse, refusal.Reason, fmt.Sprintf(
-				"the CloudNativePG cluster %s/%s is in a namespace where the operator may not write: %s", ns, name, refusal.Message))
-			r.removeRolePassword(ctx, sp, ns, false)
-			return "", keycloakPoll, nil
-		}
-		// The role password Secret of Keycloak must not land where the admins of a team read Secrets: not in a namespace of
-		// Suites, nor one that is enrolled for a platform.
-		if why, err := r.holdsSuites(ctx, ns); err != nil {
-			return "", 0, err
-		} else if why != "" {
-			setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonNamespaceRefused, fmt.Sprintf(
-				"the CloudNativePG cluster %s/%s is in %s: the database Secret of Keycloak would be read by the team there, "+
-					"and exposes every realm of the platform", ns, name, why))
-			r.removeRolePassword(ctx, sp, ns, true)
-			return "", keycloakPoll, nil
+		if stop, err := r.checkRefNamespace(ctx, sp, ns, name); err != nil || stop {
+			return "", keycloakPoll, err
 		}
 	}
 	cluster := &unstructured.Unstructured{}
@@ -229,7 +209,8 @@ func (r *SuitePlatformReconciler) removeRolePassword(ctx context.Context, sp *la
 	name := identity.RefPasswordSecretName(sp)
 	secret := &corev1.Secret{}
 	if err := r.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, secret); err != nil ||
-		secret.Labels[lasuitev1alpha1.LabelPlatform] != sp.Name {
+		secret.Labels[lasuitev1alpha1.LabelPlatform] != sp.Name ||
+		secret.Labels[lasuitev1alpha1.LabelManagedBy] != lasuitev1alpha1.ManagedByValue {
 		return
 	}
 	if mayWrite {
@@ -243,7 +224,7 @@ func (r *SuitePlatformReconciler) removeRolePassword(ctx context.Context, sp *la
 	if r.Recorder != nil {
 		r.Recorder.Eventf(sp, nil, corev1.EventTypeWarning, "RolePasswordSecretExposed", "Reconcile",
 			"the Secret %s/%s holds the password of the Keycloak role of this platform and the operator cannot delete it: "+
-				"the cluster admin removes it", namespace, name)
+				"the cluster admin removes it, and rotates the password, since deleting the Secret does not change it", namespace, name)
 	}
 }
 
@@ -278,4 +259,37 @@ func (r *SuitePlatformReconciler) holdsSuites(ctx context.Context, namespace str
 		}
 	}
 	return "", nil
+}
+
+// checkRefNamespace checks the namespace of the referenced CloudNativePG cluster: the operator writes there (the role password
+// Secret, the roles of the Cluster, the Database), so it does so only where the cluster admin enrolled it, never in a namespace
+// of the cluster (ADR-0028), and never where the admins of a team read Secrets: not in a namespace of Suites or apps, nor one
+// that is enrolled for a platform. It reports in IdentityReady, and returns stop when the reconcile must not go on.
+func (r *SuitePlatformReconciler) checkRefNamespace(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform, ns, name string) (bool, error) {
+	refusal, err := r.Access.Managed(ctx, ns)
+	if err != nil {
+		return false, err
+	}
+	why, err := r.holdsSuites(ctx, ns)
+	if err != nil {
+		return false, err
+	}
+	if refusal != nil {
+		setIdentity(sp, metav1.ConditionFalse, refusal.Reason, fmt.Sprintf(
+			"the CloudNativePG cluster %s/%s is in a namespace where the operator may not write: %s", ns, name, refusal.Message))
+		// A namespace that only lost its RoleBinding is the customer's own: its Secret is not exposed, and an admin who
+		// removed it would break the managed role of CloudNativePG. Only a namespace of teams is a reason to act.
+		if why != "" {
+			r.removeRolePassword(ctx, sp, ns, false)
+		}
+		return true, nil
+	}
+	if why != "" {
+		setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonNamespaceRefused, fmt.Sprintf(
+			"the CloudNativePG cluster %s/%s is in %s: the database Secret of Keycloak would be read by the team there, "+
+				"and exposes every realm of the platform", ns, name, why))
+		r.removeRolePassword(ctx, sp, ns, true)
+		return true, nil
+	}
+	return false, nil
 }
