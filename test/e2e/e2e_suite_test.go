@@ -7,6 +7,7 @@ SPDX-License-Identifier: MIT
 package e2e
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -87,24 +88,106 @@ var _ = BeforeSuite(func() {
 })
 
 var _ = AfterSuite(func() {
+	// The API server never refuses the operator when the tenant role is enough (ADR-0028). The refusals can show in the
+	// conditions and in the events, which are read before the objects go, and in the log, read after. A check that cannot
+	// read what it checks fails. The operator is removed first of all, so that a failure leaves nothing behind.
+	problems := refusalsInObjects()
 	By("deleting the lasuite objects while the operator still runs, for their finalizers")
 	for _, kind := range lasuiteResources[:2] {
 		_, _ = utils.Run(exec.Command("kubectl", "delete", kind, "--all", "--all-namespaces",
 			"--ignore-not-found", "--timeout=2m"))
 	}
-	By("checking that the operator was never refused by the API server (ADR-0028: the tenant role is enough)")
-	logs, err := utils.Run(exec.Command("kubectl", "-n", operatorNamespace, "logs",
-		"deployment/lsn-operator-controller-manager", "--tail=-1"))
-	if err == nil {
-		var refused []string
-		for _, line := range strings.Split(logs, "\n") {
-			if strings.Contains(line, " is forbidden: ") {
-				refused = append(refused, line)
-			}
-		}
-		_, _ = fmt.Fprintf(GinkgoWriter, "%d lines of the operator log say forbidden\n", len(refused))
-		Expect(refused).To(BeEmpty(), "the operator lacks a right: add it to the markers of the controllers")
-	}
+	problems = append(problems, refusalsInLogs()...)
 	By("removing the operator and its CRDs")
 	_, _ = utils.Run(exec.Command("make", "undeploy", "ignore-not-found=true"))
+	_, _ = fmt.Fprintf(GinkgoWriter, "%d signs that the operator was refused by the API server\n", len(problems))
+	Expect(problems).To(BeEmpty(), "the operator lacks a right: add it to the markers of the controllers")
 })
+
+const forbidden = " is forbidden: "
+
+// refusalsInObjects looks for a refusal of the API server in the messages of the conditions of the lasuite
+// resources and in the events that the operator emitted.
+func refusalsInObjects() []string {
+	By("checking the conditions and the events for refusals of the API server")
+	var problems []string
+	out, err := utils.Run(exec.Command("kubectl", "get", strings.Join(lasuiteResources, ","), "--all-namespaces",
+		"-o", "json"))
+	if err != nil {
+		return append(problems, "the lasuite resources cannot be read: "+err.Error())
+	}
+	var list struct {
+		Items []struct {
+			Kind     string `json:"kind"`
+			Metadata struct{ Namespace, Name string }
+			Status   struct {
+				Conditions []struct{ Type, Message string }
+			}
+		}
+	}
+	if err := json.Unmarshal([]byte(out), &list); err != nil {
+		return append(problems, "the lasuite resources cannot be decoded: "+err.Error())
+	}
+	for _, item := range list.Items {
+		for _, c := range item.Status.Conditions {
+			if strings.Contains(c.Message, forbidden) {
+				problems = append(problems, fmt.Sprintf("%s %s/%s condition %s: %s", item.Kind, item.Metadata.Namespace,
+					item.Metadata.Name, c.Type, c.Message))
+			}
+		}
+	}
+	out, err = utils.Run(exec.Command("kubectl", "get", "events", "--all-namespaces", "-o", "json"))
+	if err != nil {
+		return append(problems, "the events cannot be read: "+err.Error())
+	}
+	var events struct {
+		Items []struct {
+			Message             string `json:"message"`
+			Note                string `json:"note"`
+			ReportingController string `json:"reportingController"`
+			Source              struct{ Component string }
+		}
+	}
+	if err := json.Unmarshal([]byte(out), &events); err != nil {
+		return append(problems, "the events cannot be decoded: "+err.Error())
+	}
+	for _, e := range events.Items {
+		fromOperator := strings.Contains(e.ReportingController, "lsn-operator") ||
+			strings.Contains(e.Source.Component, "lsn-operator")
+		if fromOperator &&
+			(strings.Contains(e.Message, forbidden) || strings.Contains(e.Note, forbidden)) {
+			problems = append(problems, "event: "+e.Message+e.Note)
+		}
+	}
+	return problems
+}
+
+// refusalsInLogs looks for a refusal of the API server in the log of the operator, and in the log of its previous
+// container when it restarted.
+func refusalsInLogs() []string {
+	By("checking the log of the operator for refusals of the API server")
+	var problems []string
+	scan := func(what string, args ...string) {
+		logs, err := utils.Run(exec.Command("kubectl", append([]string{"-n", operatorNamespace, "logs",
+			"deployment/lsn-operator-controller-manager", "--tail=-1"}, args...)...))
+		if err != nil {
+			problems = append(problems, what+" cannot be read: "+err.Error())
+			return
+		}
+		for _, line := range strings.Split(logs, "\n") {
+			if strings.Contains(line, forbidden) {
+				problems = append(problems, what+": "+line)
+			}
+		}
+	}
+	scan("the log of the operator")
+	restarts, err := utils.Run(exec.Command("kubectl", "-n", operatorNamespace, "get", "pods", "-o",
+		"jsonpath={.items[*].status.containerStatuses[*].restartCount}"))
+	switch {
+	case err != nil:
+		problems = append(problems, "the restarts of the operator cannot be read: "+err.Error())
+	case strings.TrimSpace(strings.NewReplacer("0", "", " ", "").Replace(restarts)) != "":
+		scan("the previous log of the operator", "--previous")
+	}
+	return problems
+}
