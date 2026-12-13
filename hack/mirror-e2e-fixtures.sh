@@ -40,7 +40,7 @@ while IFS=$'\t' read -r name source mirror; do
     continue
   fi
   echo "copying  $name -> ${mirror%@*}"
-  skopeo copy --all --preserve-digests "docker://$source" "docker://${mirror%@*}"
+  skopeo copy --all --preserve-digests "docker://$(by_digest "$source")" "docker://${mirror%@*}"
   # anonymous read of the result: the repository must be public
   got="$(skopeo inspect --no-tags --no-creds --format '{{.Digest}}' "docker://$(by_digest "$mirror")" 2>/dev/null || true)"
   if [ "$got" = "$want" ]; then echo "ok       $name: mirrored, digest $want"; else echo "FAIL     $name: the mirror gives ${got:-nothing} anonymously (is the repository public?)" >&2; fail=1; fi
