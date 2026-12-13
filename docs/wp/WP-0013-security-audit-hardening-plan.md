@@ -185,6 +185,15 @@ Identity and secrets ([ADR-0024](../adr/ADR-0024-per-suite-isolation-of-external
     OpenSearch, and of the Keycloak database, carry one fixed text and no host, port, user or error (the raw error is in the log, cut at
     512 characters), and the three checks dial through the guard (the dial for PostgreSQL and Valkey, the host check, the dial and the
     redirects for OpenSearch). Their TLS and credentials are untouched.
+  - Left for `v0.12` by the third round of review (lsn-security, 2026-12-13; decided by the user): limit the NetworkPolicy
+    `allow-operator` to the ports that the operator really uses (to establish by tracing its dials into the namespaces of the Suites: the
+    external PostgreSQL 5432, Valkey 6379 and OpenSearch 9200 are dialled only when a team names a host in its own namespace; the managed
+    components are reached by Secrets, not by the operator), tested with a CNI that enforces policies; and a list of the external
+    PostgreSQL, Valkey and OpenSearch hosts, as `allowedS3Endpoints` is for S3. Until then the relay between teams through those
+    checks is a residual of `v0.11`, with a warning in the release notes.
+  - Minor items of the third round, not done in `v0.11`: the keep path drops other edits silently (a retention policy); a regional AWS
+    entry of the list allows every region of AWS (data residency: compare exactly or document); the timing of the shared budget is an
+    oracle (unverified).
   - Left for `v0.12` by the independent review of slice 1 (lsn-main, 2026-12-13), with slice 2: a token bucket of the questions to the
     services, per namespace (a refused database is asked again every minute); and the listing of the Suites of `S3EndpointsOpen`
     (O(N) Suites per platform pass, and N platforms): an index or a cache.

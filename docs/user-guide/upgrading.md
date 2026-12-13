@@ -275,13 +275,16 @@ characters, `destinationPath` is at most 1024 characters, an endpoint at most 20
 Keycloak database of the platform says it in the same words): never the host, the port, the user or the text of the error, which go to the
 log of the operator, cut at 512 characters. These three checks dial under the guard below too, so an external service on the loopback or on
 a link-local address is refused (**action may be needed**: a Suite whose external PostgreSQL, Valkey or OpenSearch is on such an address
-stops being ready; give it an address of the network). Their TLS and their credentials are as in `v0.10`.
+stops being ready; give it an address of the network). A bucket of new backup settings is written in lower case, as S3 names are. Their TLS and their credentials are as in `v0.10`.
 
 **What the operator never calls.** The loopback, the link-local addresses (the metadata service of the cloud, the WireServer of Azure),
 the multicast addresses, and an IPv6 address that carries one of them (NAT64 `64:ff9b::/96`, the NAT64 prefix of local use
 `64:ff9b:1::/48`, `::a.b.c.d`, `::ffff:0:a.b.c.d`, 6to4 `2002::/16`), whatever name resolves to them. **It does not call by itself the pod
 network, the service network, or the other private addresses**: a team can aim it at a service of the cluster; set `allowedS3Endpoints` to
-keep teams off them. **Behind a cluster-wide egress proxy** (`HTTPS_PROXY` in the Deployment of the operator, which OLM sets from the
+keep teams off them from the S3 checks (**the list does not cover the checks of an external PostgreSQL, Valkey or OpenSearch, which dial the
+host that a team writes under the guard above only**: with the policy `allow-operator`, which admits the operator to every port of the pods of
+a Suite namespace, a team can aim them at a pod of another team; this is a known residual of `v0.11`, closed in `v0.12` with a list for
+these hosts and the ports of the policy). **Behind a cluster-wide egress proxy** (`HTTPS_PROXY` in the Deployment of the operator, which OLM sets from the
 cluster `Proxy`) the operator checks the name that a team wrote before it sends the request, but the proxy then makes the connection, and a
 name that changes its address between the two (a DNS rebinding with a zero TTL) is only stopped by the proxy: **the proxy must refuse the
 addresses that you do not want a team to reach**, for the services of `NO_PROXY` too, which the operator dials itself under its own guard.
