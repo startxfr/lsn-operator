@@ -45,6 +45,13 @@ func KeycloakName(platform string) string { return platform + "-keycloak" }
 // admin of the master realm, used only to bootstrap the operator's client.
 func InitialAdminSecretName(platform string) string { return KeycloakName(platform) + "-initial-admin" }
 
+// BootstrapAdminSecretName is the Secret, in the platform namespace, where a person gives an admin of the master realm when
+// the initial admin is disabled (ADR-0025 D3) and the client of the operator must be bootstrapped again: the keys username
+// and password. The operator deletes it after it has been used.
+func BootstrapAdminSecretName(platform string) string {
+	return KeycloakName(platform) + "-bootstrap-admin"
+}
+
 // OperatorClientSecretName is the operator's Secret with the credentials of its own
 // client in the master realm.
 func OperatorClientSecretName(platform string) string {

@@ -60,6 +60,11 @@ SecNumCloud.
 4. **The initial master admin** is disabled once the operator's own client works. A new bootstrap
    needs a credential that a person gives, in a Secret that the operator deletes after use.
 
+   Done in `v0.11` (D3): the initial admin of a Keycloak that the operator runs is disabled by the pass that bootstraps its
+   client, or by the first pass after an upgrade; an admin that a person gives in the Secret `<keycloak>-bootstrap-admin` is
+   used first, deleted after use and never disabled; the admin of a Keycloak of the customer is never touched. The console is
+   left without an admin by this: a permanent admin is made with the `bootstrap-admin` command of Keycloak.
+
    This takes up the decision that [WP-0010](../wp/WP-0010-hardening-before-v1.md) planned for
    `v0.12`, and moves it to `v0.11` (the user, 2026-12-12).
 5. **Secrets keep their meaning across the life of a `Suite`, and can be rotated.**

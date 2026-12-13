@@ -164,6 +164,21 @@ groups, your own flows and clients. A realm deleted in the console is created ag
 the next check. When the Suite is deleted, `deletionPolicy: Delete` deletes its realm, and
 `Retain`, the default, keeps it.
 
+## The initial admin of a managed Keycloak
+
+The Keycloak that the operator runs starts with a temporary admin of the master realm, in the Secret `<name>-keycloak-initial-admin`.
+The operator uses it once, to make its own client, then **disables it** as soon as that client works
+([ADR-0025](../adr/ADR-0025-transport-security-and-identity-hardening.md), D3). It never disables the admin of a Keycloak that
+you run (external Keycloak, cases 4 and 5). From `v0.11` an installation that was bootstrapped earlier gets its initial admin
+disabled at the first pass.
+
+- **The console.** The initial admin does not stay available for it: make a permanent admin with the Keycloak command
+  `bootstrap-admin` in a pod of Keycloak, or use another way of your own, before you rely on the console.
+- **A new bootstrap.** If the client of the operator is deleted or changed in Keycloak (or the Keycloak has a new database), the
+  operator cannot bootstrap it again with a disabled admin: the platform says so in `IdentityReady`. Give an admin of the master
+  realm in a Secret `<name>-keycloak-bootstrap-admin` of the platform namespace, with the keys `username` and `password`. The
+  operator uses it, then **deletes the Secret**, and never disables that admin: it is yours.
+
 ## Clients for other apps
 
 An app that the Suite does not deploy, for example one that you install by hand, can join the realm of the Suite, with the

@@ -47,12 +47,15 @@ type fakeRealm struct {
 	flows         *fakeFlows
 	// clientRoles records the client roles granted, by user, as "<clientId>/<role>".
 	clientRoles map[string][]string
+	// usernames are the users that exist by name (AddUser), and disabled the ones that DisableUser disabled.
+	usernames map[string]bool
+	disabled  map[string]bool
 }
 
 func newFakeRealm() *fakeRealm {
 	return &fakeRealm{clients: map[string]*OIDCClient{}, roles: map[string]bool{}, scopes: map[string]bool{},
 		userRoles: map[string][]string{}, defaultScopes: map[string][]string{}, users: map[string]string{},
-		clientRoles: map[string][]string{}}
+		clientRoles: map[string][]string{}, usernames: map[string]bool{}, disabled: map[string]bool{}}
 }
 
 // NewFake returns a Fake with the master realm, its create-realm role and its
@@ -376,3 +379,32 @@ func (f *Fake) RemoveClient(realm, clientID string) {
 const clientNotFound = "Could not find client"
 
 var _ Admin = (*Fake)(nil)
+
+// AddUser adds a user of a realm that exists by name, such as the initial admin of the master realm.
+func (f *Fake) AddUser(realm, username string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.realms[realm].usernames[username] = true
+}
+
+// UserDisabled tells whether DisableUser disabled the user.
+func (f *Fake) UserDisabled(realm, username string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.realms[realm].disabled[username]
+}
+
+func (f *Fake) DisableUser(_ context.Context, realm, username string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	op := "disable user " + username + " in realm " + realm
+	r, err := f.realm(op, realm)
+	if err != nil {
+		return err
+	}
+	if !r.usernames[username] {
+		return &Error{Op: op, Status: http.StatusNotFound, Message: "no such user"}
+	}
+	r.disabled[username] = true
+	return nil
+}

@@ -35,13 +35,15 @@ type fakeKeycloak struct {
 	// unauthorized answers every Admin call with 401.
 	unauthorized bool
 	clients      map[string]map[string]any // by id
+	users        map[string]map[string]any // by id
 	grants       []string
 	scopes       []string
 	lastBody     map[string]any
 }
 
 func newFakeKeycloak(t *testing.T) *fakeKeycloak {
-	return &fakeKeycloak{t: t, clients: map[string]map[string]any{}}
+	return &fakeKeycloak{t: t, clients: map[string]map[string]any{},
+		users: map[string]map[string]any{"user-admin": {"id": "user-admin", "username": "temp-admin", "enabled": true}}}
 }
 
 func (k *fakeKeycloak) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -85,6 +87,22 @@ func (k *fakeKeycloak) admin(w http.ResponseWriter, r *http.Request, rest string
 	case r.Method == http.MethodGet && strings.HasPrefix(rest, "roles/"):
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(w, `{"error":"Could not find role"}`)
+	case r.Method == http.MethodGet && rest == "users":
+		list := []map[string]any{}
+		for _, u := range k.users {
+			if u["username"] == r.URL.Query().Get("username") {
+				list = append(list, u)
+			}
+		}
+		writeJSON(w, list)
+	case r.Method == http.MethodPut && len(parts) == 2 && parts[0] == "users":
+		body := k.decode(r)
+		if _, ok := k.users[parts[1]]; !ok {
+			http.NotFound(w, r)
+			return
+		}
+		k.users[parts[1]] = body
+		w.WriteHeader(http.StatusNoContent)
 	case r.Method == http.MethodPost && len(parts) == 4 && parts[0] == "users" && parts[2] == "role-mappings":
 		var roles []map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&roles); err != nil {
@@ -383,5 +401,23 @@ func TestFake(t *testing.T) {
 	f.Err = ErrForbidden
 	if _, err := f.FindClient(ctx, MasterRealm, "lsn-operator"); !errors.Is(err, ErrForbidden) {
 		t.Errorf("%v", err)
+	}
+}
+
+func TestDisableUser(t *testing.T) {
+	ctx := context.Background()
+	k, a := start(t, AdminPassword{Username: "temp-admin", Password: "initial"})
+	if err := a.DisableUser(ctx, MasterRealm, "temp-admin"); err != nil {
+		t.Fatal(err)
+	}
+	if enabled, _ := k.users["user-admin"]["enabled"].(bool); enabled {
+		t.Errorf("the user is still enabled: %v", k.users["user-admin"])
+	}
+	// Disabling it again is not an error.
+	if err := a.DisableUser(ctx, MasterRealm, "temp-admin"); err != nil {
+		t.Errorf("a second disable: %v", err)
+	}
+	if err := a.DisableUser(ctx, MasterRealm, "nobody"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a user that does not exist: %v, want ErrNotFound", err)
 	}
 }

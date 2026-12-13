@@ -87,7 +87,7 @@ func TestBootstrap(t *testing.T) {
 	// The initial admin no longer works.
 	f = keycloak.NewFake()
 	f.Err = &keycloak.Error{Op: "log in to the master realm", Status: 401}
-	if why := bootstrap(ctx, f, own, "dev"); !strings.Contains(why, "the initial admin of Keycloak cannot log in") {
+	if why := bootstrap(ctx, f, own, "dev"); !strings.Contains(why, "the admin of the master realm cannot log in") {
 		t.Errorf("refused admin: %q", why)
 	}
 }

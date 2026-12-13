@@ -38,6 +38,10 @@ const (
 // new bootstrap.
 const annotationBootstrapped = "lasuite.startx.fr/bootstrapped-in"
 
+// annotationAdminRetired holds the marker of the Keycloak where the initial admin of the master realm was disabled, once the
+// client of the operator works (ADR-0025 D3).
+const annotationAdminRetired = "lasuite.startx.fr/initial-admin-disabled"
+
 // NewKeycloakAdmin makes an Admin API client; keycloak.New, or a fake in the tests.
 type NewKeycloakAdmin func(cfg keycloak.Config, creds keycloak.Credentials) (keycloak.Admin, error)
 
@@ -66,20 +70,25 @@ func (r *SuitePlatformReconciler) bootstrapOperatorClient(ctx context.Context, s
 		case err != nil:
 			return "", "", err
 		case why == "":
-			return "", "", nil
+			note, err := r.retireInitialAdmin(ctx, sp, t, creds)
+			return "", note, err
 		case why != errRefused:
 			return why, "", nil
 		}
 		// Refused: the client was changed or deleted in Keycloak; bootstrap it again.
 	}
-	admin, why, err := r.targetAdmin(ctx, sp, t)
+	admin, src, why, err := r.targetAdmin(ctx, sp, t)
 	if err != nil || why != "" {
 		return why, "", err
 	}
 	if why, err := r.bootstrapWith(ctx, sp, t, admin, own); err != nil || why != "" {
 		return why, "", err
 	}
-	return "", "", r.markBootstrapped(ctx, creds, own, t.marker)
+	retired, note, err := r.afterBootstrap(ctx, sp, t, admin, src)
+	if err != nil {
+		return "", "", err
+	}
+	return "", note, r.markBootstrapped(ctx, creds, own, t.marker, retired)
 }
 
 // errRefused is what logsIn says when Keycloak refuses the credentials.
@@ -102,21 +111,118 @@ func (r *SuitePlatformReconciler) logsIn(ctx context.Context, cfg keycloak.Confi
 	}
 }
 
-// targetAdmin is the Admin API client of the admin of the master realm of the target, or
-// why there is none.
+// adminSource says which Secret the admin of a bootstrap came from.
+type adminSource struct {
+	username string
+	// given is a Secret that a person made for this bootstrap (the operator deletes it after use), not the initial admin.
+	given bool
+	// secret is its name.
+	secret string
+}
+
+// targetAdmin is the Admin API client of the admin of the master realm of the target, or why there is none. An admin that a
+// person gave (Secret BootstrapAdminSecretName) comes first: the initial admin may have been disabled.
 func (r *SuitePlatformReconciler) targetAdmin(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform,
-	t bootstrapTarget) (keycloak.Admin, string, error) {
-	initial := &corev1.Secret{}
-	err := r.reader().Get(ctx, client.ObjectKey{Namespace: sp.Spec.Namespace, Name: t.adminSecret}, initial)
-	switch {
-	case apierrors.IsNotFound(err):
-		return nil, fmt.Sprintf("waiting for the %s (Secret %s) to bootstrap the operator's client", t.adminName, t.adminSecret), nil
-	case err != nil:
-		return nil, "", err
+	t bootstrapTarget) (keycloak.Admin, adminSource, string, error) {
+	src := adminSource{secret: t.adminSecret}
+	secret := &corev1.Secret{}
+	if t.givenSecret != "" {
+		switch err := r.reader().Get(ctx, client.ObjectKey{Namespace: sp.Spec.Namespace, Name: t.givenSecret}, secret); {
+		case err == nil:
+			src = adminSource{secret: t.givenSecret, given: true}
+		case !apierrors.IsNotFound(err):
+			return nil, src, "", err
+		}
 	}
-	admin, err := r.newAdmin()(t.config, keycloak.AdminPassword{
-		Username: string(initial.Data["username"]), Password: string(initial.Data["password"])})
-	return admin, "", err
+	if !src.given {
+		err := r.reader().Get(ctx, client.ObjectKey{Namespace: sp.Spec.Namespace, Name: t.adminSecret}, secret)
+		switch {
+		case apierrors.IsNotFound(err):
+			return nil, src, fmt.Sprintf("waiting for the %s (Secret %s) to bootstrap the operator's client", t.adminName,
+				t.adminSecret), nil
+		case err != nil:
+			return nil, src, "", err
+		}
+	}
+	src.username = string(secret.Data["username"])
+	admin, err := r.newAdmin()(t.config, keycloak.AdminPassword{Username: src.username, Password: string(secret.Data["password"])})
+	return admin, src, "", err
+}
+
+// afterBootstrap retires the admin that bootstrapped the client: the admin that a person gave is deleted (the Secret holds
+// its password), and the initial admin of a managed Keycloak is disabled. It reports whether the initial admin is retired
+// (disabled, or no longer usable), and a note when it could not be disabled yet.
+func (r *SuitePlatformReconciler) afterBootstrap(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform, t bootstrapTarget,
+	admin keycloak.Admin, src adminSource) (bool, string, error) {
+	if src.given {
+		secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: sp.Spec.Namespace, Name: src.secret}}
+		if err := r.Delete(ctx, secret); client.IgnoreNotFound(err) != nil {
+			return false, "", fmt.Errorf("delete the Secret %s of the bootstrap admin that was used: %w", src.secret, err)
+		}
+		logf.FromContext(ctx).Info("deleted the bootstrap admin Secret after its use", "secret", src.secret)
+		return false, "", nil
+	}
+	if !t.retireAdmin {
+		return false, "", nil
+	}
+	return r.disableInitialAdmin(ctx, admin, src.username)
+}
+
+// disableInitialAdmin disables the initial admin of the master realm, once the client of the operator works. A user that is
+// already gone counts as retired.
+func (r *SuitePlatformReconciler) disableInitialAdmin(ctx context.Context, admin keycloak.Admin, username string) (bool, string, error) {
+	switch err := admin.DisableUser(ctx, keycloak.MasterRealm, username); {
+	case err == nil:
+		logf.FromContext(ctx).Info("disabled the initial admin of the master realm: the operator's client works", "user", username)
+		return true, "", nil
+	case errors.Is(err, keycloak.ErrNotFound):
+		return true, "", nil
+	default:
+		return false, "the initial admin of Keycloak is not disabled yet: " + err.Error(), nil
+	}
+}
+
+// retireInitialAdmin disables the initial admin of a managed Keycloak once the client of the operator works, for a Keycloak
+// that was bootstrapped before (an operator before v0.11): it logs in with the initial admin, and an admin that Keycloak
+// refuses is no longer usable, so nothing is left to disable.
+func (r *SuitePlatformReconciler) retireInitialAdmin(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform,
+	t bootstrapTarget, creds *corev1.Secret) (string, error) {
+	if !t.retireAdmin || creds.Annotations[annotationAdminRetired] == t.marker {
+		return "", nil
+	}
+	initial := &corev1.Secret{}
+	switch err := r.reader().Get(ctx, client.ObjectKey{Namespace: sp.Spec.Namespace, Name: t.adminSecret}, initial); {
+	case apierrors.IsNotFound(err):
+		return "", r.markRetired(ctx, creds, t.marker)
+	case err != nil:
+		return "", err
+	}
+	username := string(initial.Data["username"])
+	admin, err := r.newAdmin()(t.config, keycloak.AdminPassword{Username: username, Password: string(initial.Data["password"])})
+	if err != nil {
+		return "", err
+	}
+	switch err := admin.Login(ctx); {
+	case errors.Is(err, keycloak.ErrUnauthorized):
+		return "", r.markRetired(ctx, creds, t.marker)
+	case err != nil:
+		return "the initial admin of Keycloak is not disabled yet: " + err.Error(), nil
+	}
+	retired, note, err := r.disableInitialAdmin(ctx, admin, username)
+	if err != nil || !retired {
+		return note, err
+	}
+	return "", r.markRetired(ctx, creds, t.marker)
+}
+
+// markRetired records on the Secret of the operator's client that the initial admin of the target is retired.
+func (r *SuitePlatformReconciler) markRetired(ctx context.Context, creds *corev1.Secret, marker string) error {
+	patch := client.MergeFrom(creds.DeepCopy())
+	if creds.Annotations == nil {
+		creds.Annotations = map[string]string{}
+	}
+	creds.Annotations[annotationAdminRetired] = marker
+	return r.Patch(ctx, creds, patch)
 }
 
 // bootstrapWith creates or realigns the client own with the admin of the target, then
@@ -139,12 +245,15 @@ func (r *SuitePlatformReconciler) bootstrapWith(ctx context.Context, sp *lasuite
 // markBootstrapped writes the credentials of the operator's client and the target they
 // were bootstrapped in to its Secret.
 func (r *SuitePlatformReconciler) markBootstrapped(ctx context.Context, creds *corev1.Secret,
-	own keycloak.ClientCredentials, marker string) error {
+	own keycloak.ClientCredentials, marker string, retired bool) error {
 	patch := client.MergeFrom(creds.DeepCopy())
 	if creds.Annotations == nil {
 		creds.Annotations = map[string]string{}
 	}
 	creds.Annotations[annotationBootstrapped] = marker
+	if retired {
+		creds.Annotations[annotationAdminRetired] = marker
+	}
 	creds.Data[keyClientID] = []byte(own.ClientID)
 	creds.Data[keyClientSecret] = []byte(own.Secret)
 	return r.Patch(ctx, creds, patch)
@@ -159,7 +268,7 @@ func (r *SuitePlatformReconciler) markBootstrapped(ctx context.Context, creds *c
 func (r *SuitePlatformReconciler) moveOperatorClient(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform,
 	t bootstrapTarget, creds *corev1.Secret, legacy keycloak.ClientCredentials) (string, string, error) {
 	own := keycloak.ClientCredentials{ClientID: identity.OperatorClientID(sp.Name), Secret: infra.Password()}
-	admin, why, err := r.targetAdmin(ctx, sp, t)
+	admin, src, why, err := r.targetAdmin(ctx, sp, t)
 	if err == nil && why == "" {
 		why, err = r.bootstrapWith(ctx, sp, t, admin, own)
 	}
@@ -180,28 +289,32 @@ func (r *SuitePlatformReconciler) moveOperatorClient(ctx context.Context, sp *la
 	if err := copyRoles(ctx, admin, legacy.ClientID, own.ClientID); err != nil {
 		return "", "", fmt.Errorf("give %s the roles of %s: %w", own.ClientID, legacy.ClientID, err)
 	}
-	if err := r.markBootstrapped(ctx, creds, own, t.marker); err != nil {
+	retired, retireNote, err := r.afterBootstrap(ctx, sp, t, admin, src)
+	if err != nil {
+		return "", "", err
+	}
+	if err := r.markBootstrapped(ctx, creds, own, t.marker, retired); err != nil {
 		return "", "", err
 	}
 	logf.FromContext(ctx).Info("moved to the operator's own client of the master realm", "client", own.ClientID)
 	shared, err := r.keycloakShared(ctx, sp)
 	if err != nil || shared {
-		return "", "", err
+		return "", retireNote, err
 	}
 	old, err := admin.FindClient(ctx, keycloak.MasterRealm, legacy.ClientID)
 	switch {
 	case errors.Is(err, keycloak.ErrNotFound):
-		return "", "", nil
+		return "", retireNote, nil
 	case err != nil:
-		return "", "", fmt.Errorf("read the client %s of the operator v0.5: %w", legacy.ClientID, err)
+		return "", retireNote, fmt.Errorf("read the client %s of the operator v0.5: %w", legacy.ClientID, err)
 	case old.Owner() != keycloak.LegacyOwner:
-		return "", "", nil
+		return "", retireNote, nil
 	}
 	if err := admin.DeleteClient(ctx, keycloak.MasterRealm, old.ID); err != nil && !errors.Is(err, keycloak.ErrNotFound) {
-		return "", "", fmt.Errorf("delete the client %s of the operator v0.5: %w", legacy.ClientID, err)
+		return "", retireNote, fmt.Errorf("delete the client %s of the operator v0.5: %w", legacy.ClientID, err)
 	}
 	logf.FromContext(ctx).Info("deleted the client of the operator v0.5", "client", legacy.ClientID)
-	return "", "", nil
+	return "", retireNote, nil
 }
 
 // copyRoles grants the service account of the client to the roles of the master realm
@@ -278,6 +391,12 @@ type bootstrapTarget struct {
 	// adminSecret, in the platform namespace, holds the username and password of an
 	// admin of the master realm; adminName says what it is in the messages.
 	adminSecret, adminName string
+	// givenSecret, in the platform namespace, is where a person may give an admin when the initial one is disabled; the
+	// operator deletes it after use. Empty for a Keycloak that the customer runs.
+	givenSecret string
+	// retireAdmin tells that the admin is the initial admin of a Keycloak that the operator runs, which it disables once its
+	// client works (ADR-0025 D3). It never disables the admin of a Keycloak of the customer.
+	retireAdmin bool
 	// marker names this Keycloak: a new one (another Keycloak resource, another URL) needs
 	// a new bootstrap.
 	marker string
@@ -288,7 +407,7 @@ type bootstrapTarget struct {
 func managedTarget(sp *lasuitev1alpha1.SuitePlatform, kc *unstructured.Unstructured) bootstrapTarget {
 	return bootstrapTarget{config: keycloak.Config{URL: identity.AdminURL(sp)},
 		adminSecret: identity.InitialAdminSecretName(sp.Name), adminName: "initial admin of Keycloak",
-		marker: string(kc.GetUID())}
+		givenSecret: identity.BootstrapAdminSecretName(sp.Name), retireAdmin: true, marker: string(kc.GetUID())}
 }
 
 // bootstrap creates or realigns the operator's client in the master realm with the admin,
@@ -307,8 +426,9 @@ func bootstrap(ctx context.Context, admin keycloak.Admin, own keycloak.ClientCre
 			return "cannot create the lsn-operator client: " + err.Error()
 		}
 	case errors.Is(err, keycloak.ErrUnauthorized):
-		return "the initial admin of Keycloak cannot log in, it may have been changed: bootstrap the " +
-			"lsn-operator client by hand or restore the Secret: " + err.Error()
+		return "the admin of the master realm cannot log in (the initial admin is disabled once the operator's client works, " +
+			"ADR-0025): give an admin in the Secret <keycloak>-bootstrap-admin of the platform namespace, with the keys username " +
+			"and password, and the operator deletes it after use: " + err.Error()
 	case err != nil:
 		return "cannot read the lsn-operator client: " + err.Error()
 	case !found.Managed():

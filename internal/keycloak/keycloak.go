@@ -122,6 +122,9 @@ type Admin interface {
 	// AddClientRoles grants roles of the client rolesClientID (a clientId, such as
 	// realm-management) to a user; granting a role twice is not an error.
 	AddClientRoles(ctx context.Context, realm, userID, rolesClientID string, roles ...string) error
+	// DisableUser disables the user named username of realm (ErrNotFound when there is none); disabling twice is not an
+	// error.
+	DisableUser(ctx context.Context, realm, username string) error
 	// RoleMappings returns the realm roles and the client roles, by clientId, granted to
 	// a user directly.
 	RoleMappings(ctx context.Context, realm, userID string) (realmRoles []string, clientRoles map[string][]string, err error)
@@ -306,6 +309,25 @@ func (c *client) ServiceAccountUserID(ctx context.Context, realm, id string) (st
 		return nil
 	})
 	return userID, err
+}
+
+func (c *client) DisableUser(ctx context.Context, realm, username string) error {
+	op := "disable user " + username + " in realm " + realm
+	return c.call(ctx, op, func(token string) error {
+		exact := true
+		users, err := c.gc.GetUsers(ctx, token, realm, gocloak.GetUsersParams{Username: &username, Exact: &exact})
+		if err != nil {
+			return err
+		}
+		for _, u := range users {
+			if u != nil && strings.EqualFold(gocloak.PString(u.Username), username) {
+				disabled := false
+				u.Enabled = &disabled
+				return c.gc.UpdateUser(ctx, token, realm, *u)
+			}
+		}
+		return &Error{Op: op, Status: 404, Message: "no such user"}
+	})
 }
 
 func (c *client) AddRealmRoles(ctx context.Context, realm, userID string, roles ...string) error {
