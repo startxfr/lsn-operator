@@ -8,6 +8,8 @@ package infra
 
 import (
 	"context"
+	"encoding/binary"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -214,5 +216,50 @@ func TestWhatAServerSendsIsBounded(t *testing.T) {
 	}
 	if grown := after.TotalAlloc - before.TotalAlloc; grown > 16<<20 {
 		t.Errorf("S3: the check allocated %d MiB for an answer of 64 MiB", grown>>20)
+	}
+}
+
+// A server that sends endless ParameterStatus messages, each one small and each one with a name of its own, is not read to the end: pgx
+// keeps every one of them before the login is over (lsn-security B1b).
+func TestAPostgreSQLThatNeverStopsSendingStatusesIsNotReadToTheEnd(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = c.Close() }()
+				value := strings.Repeat("v", 30<<10)
+				for i := 0; ; i++ {
+					name := fmt.Sprintf("param_%d", i)
+					body := name + "\x00" + value + "\x00"
+					msg := append([]byte{'S', 0, 0, 0, 0}, body...)
+					binary.BigEndian.PutUint32(msg[1:5], uint32(len(body)+4))
+					if _, err := c.Write(msg); err != nil {
+						return
+					}
+				}
+			}()
+		}
+	}()
+	a := l.Addr().(*net.TCPAddr)
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	started := time.Now()
+	err = PostgreSQLLogin(context.Background(), PostgreSQLTarget{Host: a.IP.String(), Port: a.Port, Database: "d", User: "u", Password: "p",
+		TLS: DatabaseTLS{Mode: "disable"}})
+	runtime.ReadMemStats(&after)
+	if err == nil || time.Since(started) > 3*time.Second {
+		t.Errorf("the flood: %v after %v", err, time.Since(started))
+	}
+	if grown := after.TotalAlloc - before.TotalAlloc; grown > 16<<20 {
+		t.Errorf("the check allocated %d MiB for a login", grown>>20)
 	}
 }

@@ -49,6 +49,19 @@ var _ = Describe("v1alpha1 validation", func() {
 			Expect(p.Spec.Releases.Repository).To(Equal("oci://quay.io/startx_lsn/releases/suite"))
 		})
 
+		It("bounds the retention of the backups as the record of the status does, so that no valid spec freezes the status (B6 of lsn-security)", func() {
+			p := newSuitePlatform("val-ret")
+			p.Spec.Components = []lasuitev1alpha1.Component{{Kind: lasuitev1alpha1.ComponentPostgreSQL, Managed: true, Provider: "cnpg",
+				Backup: &lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://val-ret", RetentionPolicy: "1234567890123456d",
+					CredentialsSecretRef: corev1.LocalObjectReference{Name: "s3"}}}}
+			expectInvalid(k8sClient.Create(ctx, p), "retentionPolicy")
+			p.Spec.Components[0].Backup.RetentionPolicy = "123456789012345d"
+			Expect(k8sClient.Create(ctx, p)).To(Succeed())
+			cleanup(p)
+			p.Status.KeycloakBackup = &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://val-ret", RetentionPolicy: "123456789012345d"}
+			Expect(k8sClient.Status().Update(ctx, p)).To(Succeed(), "the longest retention that the spec allows is one that the status can record")
+		})
+
 		It("refuses a change of namespace", func() {
 			p := newSuitePlatform("val-ns")
 			Expect(k8sClient.Create(ctx, p)).To(Succeed())

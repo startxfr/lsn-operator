@@ -318,7 +318,7 @@ _Appears in:_
 | `destinationPath` _string_ | Destination: a bucket of its own, such as s3://bucket, with no path (see backup). |  | MaxLength: 1024 <br />Pattern: `^s3://.+` <br /> |
 | `endpointURL` _string_ | Endpoint of an S3-compatible service other than AWS. |  | MaxLength: 2048 <br />Pattern: `^https?://.+` <br />Optional: \{\} <br /> |
 | `credentialsSecretRef` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#localobjectreference-v1-core)_ | Secret with the keys AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, in the namespace of<br />the database: the platform namespace for the Keycloak database, the namespace of the<br />Suite for the PostgreSQL of a Suite. |  |  |
-| `retentionPolicy` _string_ | How long backups are kept, such as 30d. Defaults to 30d. |  | Pattern: `^[1-9][0-9]*[dwm]$` <br />Optional: \{\} <br /> |
+| `retentionPolicy` _string_ | How long backups are kept, such as 30d. Defaults to 30d. |  | MaxLength: 16 <br />Pattern: `^[1-9][0-9]*[dwm]$` <br />Optional: \{\} <br /> |
 
 
 #### DatabaseStorage

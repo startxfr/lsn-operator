@@ -194,6 +194,7 @@ type DatabaseBackup struct {
 	CredentialsSecretRef corev1.LocalObjectReference `json:"credentialsSecretRef"`
 	// How long backups are kept, such as 30d. Defaults to 30d.
 	// +kubebuilder:validation:Pattern=`^[1-9][0-9]*[dwm]$`
+	// +kubebuilder:validation:MaxLength=16
 	// +optional
 	RetentionPolicy string `json:"retentionPolicy,omitempty"`
 }

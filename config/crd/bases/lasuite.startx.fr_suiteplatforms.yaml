@@ -140,6 +140,7 @@ spec:
                         retentionPolicy:
                           description: How long backups are kept, such as 30d. Defaults
                             to 30d.
+                          maxLength: 16
                           pattern: ^[1-9][0-9]*[dwm]$
                           type: string
                       required:
@@ -404,6 +405,7 @@ spec:
                               retentionPolicy:
                                 description: How long backups are kept, such as 30d.
                                   Defaults to 30d.
+                                maxLength: 16
                                 pattern: ^[1-9][0-9]*[dwm]$
                                 type: string
                             required:

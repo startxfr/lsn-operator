@@ -40,6 +40,29 @@ const checkTimeout = 5 * time.Second
 // maxProtocolMessage is the longest message of a PostgreSQL server that a check reads (the default of pgx is about a gigabyte).
 const maxProtocolMessage = 64 << 10
 
+// maxLoginBytes is the most that a check of a PostgreSQL reads from a server in all, whatever it sends.
+const maxLoginBytes = 1 << 20
+
+var errTooMuch = errors.New("the server sent more than a login needs")
+
+// cappedConn is a connection that reads at most left bytes.
+type cappedConn struct {
+	net.Conn
+	left int
+}
+
+func (c *cappedConn) Read(p []byte) (int, error) {
+	if c.left <= 0 {
+		return 0, errTooMuch
+	}
+	if len(p) > c.left {
+		p = p[:c.left]
+	}
+	n, err := c.Conn.Read(p)
+	c.left -= n
+	return n, err
+}
+
 // PostgreSQLLogin logs in with the TLS of the target, as libpq does for its sslmode,
 // then pings.
 func PostgreSQLLogin(ctx context.Context, t PostgreSQLTarget) error {
@@ -68,7 +91,16 @@ func PostgreSQLLogin(ctx context.Context, t PostgreSQLTarget) error {
 	// A server of a team can announce a message of a gigabyte: what a login needs is a few lines.
 	cfg.MaxProtocolMessageBodyLen = maxProtocolMessage
 	// The host is written by a team: pgx resolves it and dials each address through the guard, which refuses the forbidden ones.
-	cfg.DialFunc = guardedDialContext(allowLocalDial, "")
+	dial := guardedDialContext(allowLocalDial, "")
+	cfg.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := dial(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		// pgx keeps every ParameterStatus that a server sends before the login is over: the size of one message is not the size of
+		// what it holds. A login reads a few kilobytes; what a server sends past maxLoginBytes is not read, TLS included.
+		return &cappedConn{Conn: conn, left: maxLoginBytes}, nil
+	}
 	conn, err := pgx.ConnectConfig(ctx, cfg)
 	if err != nil {
 		return err
