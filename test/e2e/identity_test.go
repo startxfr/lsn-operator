@@ -35,7 +35,7 @@ const (
 const keycloakOperatorRelease = "26.6.4"
 
 // curlImage runs the checks in the cluster.
-const curlImage = "docker.io/curlimages/curl:8.23.0" +
+const curlImage = "quay.io/startx_lsn/e2e/curl:8.23.0" +
 	"@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93"
 
 // keycloakOperatorManifests lists the SHA-256 and the name of each manifest.
@@ -809,7 +809,7 @@ const (
 
 // proxyImage terminates TLS for Docs in the e2e test: the media proxy image of the suite
 // release.
-const proxyImage = "docker.io/nginxinc/nginx-unprivileged:1.29.8-alpine" +
+const proxyImage = "quay.io/startx_lsn/e2e/nginx-unprivileged:1.29.8-alpine" +
 	"@sha256:0c79d56aee561a1d81c63f00eee5fb5fe29279560cdc55e91425133104c7fbe6"
 
 // appsHosts are the public hosts of the apps of the Suite idp, behind the TLS proxy.

@@ -49,7 +49,7 @@ const (
 )
 
 // The registry image of the lsn-startx-context kind environment.
-const registryImage = "docker.io/library/registry:3.1.3" +
+const registryImage = "quay.io/startx_lsn/e2e/registry:3.1.3" +
 	"@sha256:29172d09b5bc18e830ee72cb587f969766f6305b479daacab52575e1bbc27469"
 
 // searchChecks proves the role of a Suite as its own user, as Messages calls OpenSearch

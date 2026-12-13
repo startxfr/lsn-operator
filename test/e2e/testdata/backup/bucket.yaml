@@ -9,7 +9,7 @@ spec:
       restartPolicy: OnFailure
       containers:
         - name: mc
-          image: docker.io/pgsty/mc:latest@sha256:a06865b0188e26e91e710f38ade6025c71de209a90035607822f1518f949e6b9
+          image: quay.io/startx_lsn/e2e/pgsty-mc:2026-12-13@sha256:a06865b0188e26e91e710f38ade6025c71de209a90035607822f1518f949e6b9
           command: [sh, -c]
           args:
             - |
