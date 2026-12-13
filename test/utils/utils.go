@@ -164,7 +164,18 @@ func LoadImageToKindClusterWithName(name string) error {
 	kindOptions := []string{"load", "docker-image", name, "--name", cluster}
 	cmd := exec.Command("kind", kindOptions...)
 	_, err := Run(cmd)
-	return err
+	if err == nil {
+		return nil
+	}
+	// With the podman provider of kind, "kind load" can fail with "no unpack platforms defined" (the
+	// fuse-overlayfs snapshotter of the node). Importing the archive without unpacking works: containerd
+	// unpacks the image when a pod uses it.
+	node := cluster + "-control-plane"
+	script := "podman save " + name + " | podman exec -i " + node + " ctr --namespace=k8s.io images import --no-unpack -"
+	if _, podmanErr := Run(exec.Command("bash", "-o", "pipefail", "-c", script)); podmanErr != nil {
+		return fmt.Errorf("kind load failed (%w) and so did the import with podman: %w", err, podmanErr)
+	}
+	return nil
 }
 
 // GetNonEmptyLines converts given command output string into individual objects
