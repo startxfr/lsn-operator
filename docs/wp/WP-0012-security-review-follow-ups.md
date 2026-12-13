@@ -93,6 +93,8 @@ fixed in `v0.10.0` are fixed or decided, with an ADR for the operator RBAC.
     by hand); (2) the order with the chart `cluster-lasuite`, whose Subscription is on Automatic, so that `v0.11` reaches
     the clusters by itself and every `Suite` still on alpha.11 freezes: alpha.12 is published, and the default `Suite` of
     `cluster-lasuite` moves to alpha.12 in a chart version, before a catalog with `v0.11` goes into `cluster-lasuite`.
+  - A time bound around the reading of a release (lsn-security's nit on step 2): done, `release.FetchTimeout` (30 s) covers the
+    manifest, the layer, the referrers and the bundles of one release, so that a registry that hangs cannot hold a reconcile worker.
   - Step 1 (the digest pin) is in `devel`: `spec.version` accepts `version@sha256:`, the `Suite` records `status.releaseDigests`,
     its apps fetch that digest, a standalone app records its own; the signature check (step 2) is next.
 - [x] The operator image by digest (F-REL-1, lsn-security, on `v0.10.0`): the CSV of the bundle names

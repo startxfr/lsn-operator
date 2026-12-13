@@ -1,0 +1,11 @@
+# The Suite of the signature e2e test: no app, so nothing is deployed. It asks for a suite release; the
+# operator reads it from the real registry and verifies its signature.
+apiVersion: lasuite.startx.fr/v1alpha1
+kind: Suite
+metadata:
+  name: signature
+spec:
+  platformRef: {name: e2e-signature}
+  version: "2027.1.0-alpha.11"
+  domain: e2e.test
+  deletionPolicy: Delete
