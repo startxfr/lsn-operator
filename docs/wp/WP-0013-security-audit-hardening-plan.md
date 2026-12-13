@@ -152,9 +152,9 @@ Identity and secrets ([ADR-0024](../adr/ADR-0024-per-suite-isolation-of-external
     migration moves the backups of a `Suite` that uses a prefix to a bucket of its own.
 
 Supply chain (with WP-0012):
-- [ ] F1: scheduled here for `v0.11`, tracked in WP-0012: O6, then the digest pin, then the signature
+- [x] F1: scheduled here for `v0.11`, tracked in WP-0012: O6, then the digest pin, then the signature
       check (WP-0012 C5), in its order.
-  - Status 2026-12-13: done in `devel`, released with `v0.11`. O6 and F-REL-1 (ADR-0026), the digest pin and the
+  - Done in `devel` on 2026-12-13 (CI of `0eddd10` green, all jobs), released with `v0.11`. O6 and F-REL-1 (ADR-0026), the digest pin and the
     signature check enforced by default (ADR-0027); the e2e on kind refuses `2027.1.0-alpha.11` and accepts
     `2027.1.0-alpha.12` against the real registry (CI of `0eddd10`). Left before the tag: the order with the chart
     `cluster-lasuite` (alpha.12 as the default `Suite` before the `v0.11` catalog).
