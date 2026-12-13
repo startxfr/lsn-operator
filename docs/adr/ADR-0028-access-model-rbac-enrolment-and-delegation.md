@@ -54,7 +54,15 @@ as the second line.
   OpenSearch, cert-manager and OLM that it uses); every verb on its own CRDs, their `status` and `finalizers`;
   `create` and `patch` on events; `get` on `infrastructures.config.openshift.io`. **No `create` on
   SubjectAccessReviews**: it would let a compromise ask what any user may do (an RBAC disclosure); the checks below use
-  SelfSubjectAccessReviews, which need no grant. (The authentication of the metrics endpoint has its own role.)
+  SelfSubjectAccessReviews, which need no grant. **A residual, said plainly:** the role that authorizes the scrapers of the
+  metrics endpoint (`metrics_auth_role`, controller-runtime's authentication and authorization of the endpoint) is bound
+  cluster-wide to the same ServiceAccount and grants `create` on `subjectaccessreviews` and `tokenreviews`, so a compromise
+  of the operator can still ask what any user may do. It is accepted for `v0.11`; WP-0013 E4 (`v0.12`) looks for a way
+  to authorize the scrapers without the identity of the operator holding that right (the OpenShift service CA with a
+  NetworkPolicy limited to the monitoring namespace, or a separate identity for the proxy).
+- **One exception, scoped to an enrolled namespace:** the tenant role grants `create` on `localsubjectaccessreviews`, for
+  the one check of the code that asks about another subject (whether the ServiceAccount of OpenSearch may use its SCC on
+  OpenShift). It answers only about the namespace where the RoleBinding is, so the operator cannot ask about another one.
   **No write verb on any other kind, and no `create` of Namespaces.**
 - **`lsn-operator-tenant`** (shipped in the bundle as a ClusterRole that nothing binds): every write that the operator
   makes in a namespace, `create`, `update`, `patch` and `delete` on the kinds above, plus `get` and `patch` on
@@ -158,6 +166,13 @@ chart that creates platforms and namespaces (`cluster-lasuite`) adds the label a
 - Not covered: who may create a `SuitePlatform` or label a namespace: the cluster admin.
 - Follow-up: WP-0013 A1, A2, A4, B6 and WP-0012 W1; WP-0012 C2 (the cache of Secrets by label, A3); a lab check of the
   upgrade from `v0.10.0` on the SNO.
+
+## For `v0.12`
+
+The operator creates Roles (those of the apps). The escalation check of Kubernetes then requires it to hold, in that
+namespace, every right that it grants. Today it holds the reads through the manager role, which is why a tenant role
+without reads works. When `v0.12` removes the cluster-wide read of Secrets, the tenant role must gain `get` on Secrets, and
+on whatever the Roles of the apps grant, or the creation of those Roles will fail.
 
 ## Review of lsn-security (2026-12-13)
 
