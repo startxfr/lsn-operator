@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
@@ -34,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/access"
 	"github.com/startxfr/lsn-operator/internal/chart"
 	"github.com/startxfr/lsn-operator/internal/controller"
 	"github.com/startxfr/lsn-operator/internal/platform"
@@ -255,7 +257,10 @@ func main() {
 	// The provider CRDs are read from the cache of the controllers' CRD watch.
 	// The OLM objects are read without cache: the operator does not watch them.
 	providers := platform.DiscoveryProviders{Discovery: cachedDiscovery, CRDs: mgr.GetClient(), OLM: mgr.GetAPIReader()}
+	enrolment := access.New(mgr.GetClient(), operatorNamespace(),
+		envOr("POD_SERVICE_ACCOUNT", "lsn-operator-controller-manager"))
 	if err := (&controller.SuitePlatformReconciler{
+		Access:    enrolment,
 		Client:    mgr.GetClient(),
 		Scheme:    mgr.GetScheme(),
 		Detector:  platform.DiscoveryDetector{Discovery: discoveryClient},
@@ -268,6 +273,7 @@ func main() {
 		os.Exit(1)
 	}
 	if err := (&controller.DocsReconciler{
+		Access:    enrolment,
 		Client:    mgr.GetClient(),
 		APIReader: mgr.GetAPIReader(),
 		Scheme:    mgr.GetScheme(),
@@ -281,6 +287,7 @@ func main() {
 		os.Exit(1)
 	}
 	if err := (&controller.DriveReconciler{
+		Access:    enrolment,
 		Client:    mgr.GetClient(),
 		APIReader: mgr.GetAPIReader(),
 		Scheme:    mgr.GetScheme(),
@@ -294,6 +301,7 @@ func main() {
 		os.Exit(1)
 	}
 	if err := (&controller.MessagesReconciler{
+		Access:    enrolment,
 		Client:    mgr.GetClient(),
 		APIReader: mgr.GetAPIReader(),
 		Scheme:    mgr.GetScheme(),
@@ -307,6 +315,7 @@ func main() {
 		os.Exit(1)
 	}
 	if err := (&controller.FileScannerReconciler{
+		Access:    enrolment,
 		Client:    mgr.GetClient(),
 		APIReader: mgr.GetAPIReader(),
 		Scheme:    mgr.GetScheme(),
@@ -320,6 +329,7 @@ func main() {
 		os.Exit(1)
 	}
 	if err := (&controller.SuiteReconciler{
+		Access:    enrolment,
 		Client:    mgr.GetClient(),
 		APIReader: mgr.GetAPIReader(),
 		Scheme:    mgr.GetScheme(),
@@ -411,4 +421,16 @@ func newFetcher(mode, identity, issuer, trustedRootPath string) (*release.Fetche
 	setupLog.Info("the signature of the suite releases is checked", "mode", string(m), "signer", identity,
 		"issuer", issuer, "trustedRoot", source)
 	return &release.Fetcher{Mode: m, Verifier: v}, nil
+}
+
+// operatorNamespace is the namespace of the operator, for the message that tells the cluster admin which ServiceAccount
+// to bind: the variable POD_NAMESPACE, or the namespace that Kubernetes mounts in the pod.
+func operatorNamespace() string {
+	if ns := os.Getenv("POD_NAMESPACE"); ns != "" {
+		return ns
+	}
+	if raw, err := os.ReadFile("/var/run/secrets/kubernetes.io/serviceaccount/namespace"); err == nil {
+		return strings.TrimSpace(string(raw))
+	}
+	return "lsn-operator-system"
 }

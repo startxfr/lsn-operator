@@ -20,6 +20,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/access"
 	"github.com/startxfr/lsn-operator/internal/apps/filescanner"
 	"github.com/startxfr/lsn-operator/internal/chart"
 	"github.com/startxfr/lsn-operator/internal/platform"
@@ -36,6 +37,8 @@ type FileScannerReconciler struct {
 	// APIReader reads the generated Secret without cache, so that no key is generated
 	// twice; the client when nil.
 	APIReader client.Reader
+	// Access checks that the operator may write in the namespace of the app (ADR-0028); nil checks nothing.
+	Access    *access.Checker
 	Scheme    *runtime.Scheme
 	Discovery discovery.DiscoveryInterface
 	Detector  platform.Detector
@@ -69,7 +72,7 @@ func (r *FileScannerReconciler) SetupWithManager(mgr ctrl.Manager) error {
 // app is the generic app reconciler of the file scanner.
 func (r *FileScannerReconciler) app() *appReconciler {
 	return &appReconciler{Client: r.Client, apiReader: r.APIReader, scheme: r.Scheme, discovery: r.Discovery,
-		detector: r.Detector, fetch: r.Fetch, charts: r.Charts, recorder: r.Recorder, releases: &r.releases,
+		detector: r.Detector, fetch: r.Fetch, charts: r.Charts, recorder: r.Recorder, access: r.Access, releases: &r.releases,
 		app: fileScannerApp{singleNode: &r.singleNode}}
 }
 

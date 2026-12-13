@@ -31,7 +31,7 @@ var _ = Describe("External Keycloak", func() {
 		GinkgoHelper()
 		sp := newSuitePlatform(name)
 		sp.Spec.Identity.Keycloak = kc
-		Expect(k8sClient.Create(ctx, sp)).To(Succeed())
+		createPlatform(ctx, sp)
 		DeferCleanup(func() {
 			if controllerutil.RemoveFinalizer(sp, lasuitev1alpha1.Finalizer) {
 				_ = k8sClient.Update(ctx, sp)
@@ -140,7 +140,7 @@ var _ = Describe("External Keycloak", func() {
 		fake := keycloak.NewFake()
 		r.NewKeycloakAdmin = func(keycloak.Config, keycloak.Credentials) (keycloak.Admin, error) { return fake, nil }
 		ns := "lasuite-ext-move"
-		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
+		Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}))).To(Succeed())
 		creds := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "ext-move-keycloak-operator-client",
 			Annotations: map[string]string{"lasuite.startx.fr/bootstrapped-in": "url:https://sso-move.example.com"}},
 			Data: map[string][]byte{"clientId": []byte("lsn-operator"), "clientSecret": []byte("old")}}

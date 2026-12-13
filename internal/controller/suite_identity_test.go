@@ -42,7 +42,7 @@ var _ = Describe("Suite realm", func() {
 			Expect(apierrors.IsAlreadyExists(err)).To(BeTrue(), "%v", err)
 		}
 		sp := newSuitePlatform(name)
-		Expect(k8sClient.Create(ctx, sp)).To(Succeed())
+		createPlatform(ctx, sp)
 		DeferCleanup(func() {
 			if controllerutil.RemoveFinalizer(sp, lasuitev1alpha1.Finalizer) {
 				_ = k8sClient.Update(ctx, sp)

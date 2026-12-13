@@ -59,7 +59,7 @@ var _ = Describe("Trust of the apps' certificates by a managed Keycloak", func()
 			Name: "default-ingress-cert"}, Data: map[string]string{"ca-bundle.crt": string(router)}})).To(Succeed())
 		sp := newSuitePlatform("trust")
 		sp.Spec.Network.TLS.TrustedCASecretRef = &corev1.LocalObjectReference{Name: "private-ca"}
-		Expect(k8sClient.Create(ctx, sp)).To(Succeed())
+		createPlatform(ctx, sp)
 		DeferCleanup(func() {
 			if controllerutil.RemoveFinalizer(sp, lasuitev1alpha1.Finalizer) {
 				_ = k8sClient.Update(ctx, sp)

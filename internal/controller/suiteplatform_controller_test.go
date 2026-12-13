@@ -80,11 +80,11 @@ var _ = Describe("SuitePlatform controller", func() {
 
 	create := func(sp *lasuitev1alpha1.SuitePlatform) {
 		GinkgoHelper()
-		Expect(k8sClient.Create(ctx, sp)).To(Succeed())
+		createPlatform(ctx, sp)
 		DeferCleanup(deletePlatform, sp.Name)
 	}
 
-	It("creates the namespace, detects the platform and becomes Available", func() {
+	It("labels the namespace of the cluster admin, detects the platform and becomes Available", func() {
 		create(newSuitePlatform("ctl-new"))
 		sp := reconcileAndGet("ctl-new")
 
@@ -98,7 +98,6 @@ var _ = Describe("SuitePlatform controller", func() {
 		ns := &corev1.Namespace{}
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "lasuite-ctl-new"}, ns)).To(Succeed())
 		Expect(ns.Labels).To(HaveKeyWithValue(lasuitev1alpha1.LabelPlatform, "ctl-new"))
-		Expect(ns.Labels).To(HaveKeyWithValue(lasuitev1alpha1.LabelManagedBy, lasuitev1alpha1.ManagedByValue))
 		Expect(ns.OwnerReferences).To(BeEmpty())
 	})
 
@@ -332,6 +331,36 @@ var _ = Describe("SuitePlatform controller", func() {
 		Expect(reconciler().platformsOfNamespace(ctx, "lasuite-ctl-npm")).To(ConsistOf(
 			reconcile.Request{NamespacedName: client.ObjectKey{Name: "ctl-npm"}}))
 		Expect(reconciler().platformsOfNamespace(ctx, "elsewhere")).To(BeEmpty())
+	})
+
+	It("does not create the namespace of its platform: it says so, and goes on when the cluster admin makes it", func() {
+		sp := newSuitePlatform("ctl-nons")
+		Expect(k8sClient.Create(ctx, sp)).To(Succeed())
+		DeferCleanup(deletePlatform, sp.Name)
+		got := reconcileAndGet("ctl-nons")
+		c := expectCondition(got.Status.Conditions, lasuitev1alpha1.ConditionDegraded, metav1.ConditionTrue,
+			lasuitev1alpha1.ReasonNamespaceNotManaged)
+		Expect(c.Message).To(ContainSubstring("does not create it"))
+		Expect(c.Message).To(ContainSubstring("kubectl -n lasuite-ctl-nons create rolebinding lsn-operator-tenant"))
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKey{Name: "lasuite-ctl-nons"}, &corev1.Namespace{}))).
+			To(BeTrue(), "the operator created a namespace")
+
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "lasuite-ctl-nons"}})).To(Succeed())
+		got = reconcileAndGet("ctl-nons")
+		expectCondition(got.Status.Conditions, lasuitev1alpha1.ConditionAvailable, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled)
+	})
+
+	It("refuses a system namespace for a platform, whatever it holds", func() {
+		sp := newSuitePlatform("ctl-sys")
+		sp.Spec.Namespace = "kube-system"
+		Expect(k8sClient.Create(ctx, sp)).To(Succeed())
+		DeferCleanup(deletePlatform, sp.Name)
+		got := reconcileAndGet("ctl-sys")
+		expectCondition(got.Status.Conditions, lasuitev1alpha1.ConditionDegraded, metav1.ConditionTrue,
+			lasuitev1alpha1.ReasonNamespaceRefused)
+		ns := &corev1.Namespace{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "kube-system"}, ns)).To(Succeed())
+		Expect(ns.Labels).NotTo(HaveKey(lasuitev1alpha1.LabelPlatform), "a platform labelled kube-system")
 	})
 
 	It("reports the providers of its default components, and stays Available without them", func() {

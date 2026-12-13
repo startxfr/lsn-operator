@@ -29,6 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/access"
 	"github.com/startxfr/lsn-operator/internal/infra"
 	"github.com/startxfr/lsn-operator/internal/platform"
 )
@@ -36,6 +37,9 @@ import (
 // SuiteReconciler reconciles a Suite object.
 type SuiteReconciler struct {
 	client.Client
+	// Access checks that the namespace of a Suite is enrolled and that the operator may write in it (ADR-0028); nil
+	// checks nothing, for the tests.
+	Access *access.Checker
 	// APIReader reads the generated passwords without the cache; the client when nil.
 	APIReader client.Reader
 	Scheme    *runtime.Scheme
@@ -124,6 +128,20 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	}
 
 	statusBefore := s.Status.DeepCopy()
+	// Nothing is applied in a namespace that the cluster admin has not enrolled for the platform of the Suite, or where
+	// the operator has no right to write (ADR-0028). What runs there keeps running.
+	if r.Access != nil {
+		refusal, err := r.Access.Tenant(ctx, s.Namespace, s.Spec.PlatformRef.Name)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if refusal != nil {
+			setState(&s.Status.Conditions, s.Generation, stateDegraded, refusal.Reason, refusal.Message)
+			s.Status.ObservedGeneration = s.Generation
+			return ctrl.Result{RequeueAfter: namespaceRetryDelay}, r.Status().Update(ctx, s)
+		}
+	}
+
 	sp, err := r.followPlatform(ctx, s)
 	if err != nil {
 		return ctrl.Result{}, err

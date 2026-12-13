@@ -46,6 +46,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/access"
 	"github.com/startxfr/lsn-operator/internal/apply"
 	conn "github.com/startxfr/lsn-operator/internal/apps/connection"
 	"github.com/startxfr/lsn-operator/internal/apps/rescan"
@@ -142,6 +143,8 @@ type appReconciler struct {
 	fetch     ReleaseFetcher
 	charts    *chart.Puller
 	recorder  events.EventRecorder
+	// access checks that the operator may write in the namespace of the app; nil checks nothing.
+	access *access.Checker
 	// releases caches fetched releases: a published release never changes.
 	releases *sync.Map
 	app      appKind
@@ -202,12 +205,8 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 		st.URL = "https://" + spec.Hostname
 	}
 
-	// Suite release and chart.
-	src, ignored, owner, stop := r.sourceStep(ctx, a, setCond)
-	if stop != nil {
-		return *stop
-	}
-	resolved, stop := r.resolveStep(ctx, a, src, owner, setCond)
+	// The right to write in the namespace (ADR-0028), then the suite release and its source.
+	resolved, src, ignored, stop := r.releaseStep(ctx, a, setCond)
 	if stop != nil {
 		return *stop
 	}
@@ -436,6 +435,37 @@ func (r *appReconciler) sourceStep(ctx context.Context, a appObject,
 		return src, false, owner, &step{stateDegraded, lasuitev1alpha1.ReasonReleaseUnavailable, msg, retryDelay}
 	}
 	return src, ignored, owner, nil
+}
+
+// releaseStep checks that the operator may write in the namespace of the app, and fetches the suite release of the app
+// with the source it comes from, or gives the step that stops the reconcile.
+func (r *appReconciler) releaseStep(ctx context.Context, a appObject,
+	setCond func(t string, ok bool, reason, message string)) (*release.Resolved, release.Source, bool, *step) {
+	if stop := r.accessStep(ctx, a); stop != nil {
+		return nil, release.Source{}, false, stop
+	}
+	src, ignored, owner, stop := r.sourceStep(ctx, a, setCond)
+	if stop != nil {
+		return nil, src, ignored, stop
+	}
+	resolved, stop := r.resolveStep(ctx, a, src, owner, setCond)
+	return resolved, src, ignored, stop
+}
+
+// accessStep stops the reconcile of an app in a namespace where the operator may not write (ADR-0028). An app that no
+// Suite owns names no platform, so only the right to write is checked.
+func (r *appReconciler) accessStep(ctx context.Context, a appObject) *step {
+	if r.access == nil {
+		return nil
+	}
+	refusal, err := r.access.Managed(ctx, a.GetNamespace())
+	switch {
+	case err != nil:
+		return &step{stateDegraded, lasuitev1alpha1.ReasonNamespaceNotManaged, err.Error(), retryDelay}
+	case refusal != nil:
+		return &step{stateDegraded, refusal.Reason, refusal.Message, retryDelay}
+	}
+	return nil
 }
 
 // resolveStep fetches the suite release of an app by its digest, and records it, or gives the step

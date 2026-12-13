@@ -17,7 +17,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -32,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/access"
 	"github.com/startxfr/lsn-operator/internal/infra"
 	"github.com/startxfr/lsn-operator/internal/platform"
 )
@@ -53,6 +53,9 @@ type SuitePlatformReconciler struct {
 	// APIReader reads the Secrets that hold generated credentials without cache, so that
 	// they are never generated twice.
 	APIReader client.Reader
+	// Access checks that the platform namespace is the one of the cluster admin (ADR-0028); nil allows every namespace
+	// that is not a system one, for the tests.
+	Access *access.Checker
 	// NewKeycloakAdmin makes the Admin API clients; keycloak.New when nil.
 	NewKeycloakAdmin NewKeycloakAdmin
 	// PostgreSQLLogin tests the connection to an external Keycloak database;
@@ -114,7 +117,10 @@ func (r *SuitePlatformReconciler) reconcile(ctx context.Context, req ctrl.Reques
 	sp.Status.DetectedPlatform = detected
 
 	r.reconcilePolicyConditions(sp)
-	result, err := r.ensureNamespace(ctx, sp)
+	result, refused, err := r.ensureNamespace(ctx, sp)
+	if refused {
+		return result, r.updateStatus(ctx, sp, statusBefore, err)
+	}
 	if err == nil {
 		if meta.IsStatusConditionTrue(sp.Status.Conditions, lasuitev1alpha1.ConditionAvailable) {
 			if r.reconcileEgress(ctx, sp) {
@@ -174,55 +180,50 @@ func (r *SuitePlatformReconciler) checkIdentity(ctx context.Context, sp *lasuite
 	return missing, retry, err
 }
 
-// ensureNamespace creates or adopts the platform namespace and sets the conditions.
-func (r *SuitePlatformReconciler) ensureNamespace(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) (ctrl.Result, error) {
+// ensureNamespace checks the platform namespace and sets the conditions. The operator does not create it (ADR-0028): the
+// cluster admin does, with the RoleBinding that gives the operator the right to write there, and without them nothing is
+// done in it. It returns true when it stopped for that reason. A namespace that has the right and no label of a platform
+// gets the label of this one, with a patch that names only that key.
+func (r *SuitePlatformReconciler) ensureNamespace(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) (ctrl.Result, bool, error) {
 	log := logf.FromContext(ctx)
 	name := sp.Spec.Namespace
-
-	ns := &corev1.Namespace{}
-	err := r.Get(ctx, client.ObjectKey{Name: name}, ns)
+	checker := r.Access
+	if checker == nil {
+		checker = access.Permissive(r.Client)
+	}
+	ns, refusal, err := checker.Platform(ctx, name)
 	switch {
-	case apierrors.IsNotFound(err):
-		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
-			Name: name,
-			Labels: map[string]string{
-				lasuitev1alpha1.LabelPlatform:  sp.Name,
-				lasuitev1alpha1.LabelManagedBy: lasuitev1alpha1.ManagedByValue,
-			},
-		}}
-		if err := r.Create(ctx, ns); err != nil {
-			return ctrl.Result{}, err
-		}
-		log.Info("created the platform namespace", "namespace", name)
 	case err != nil:
-		return ctrl.Result{}, err
+		return ctrl.Result{}, true, err
+	case refusal != nil:
+		setState(&sp.Status.Conditions, sp.Generation, stateDegraded, refusal.Reason, refusal.Message)
+		return ctrl.Result{RequeueAfter: namespaceRetryDelay}, true, nil
 	case !ns.DeletionTimestamp.IsZero():
 		setState(&sp.Status.Conditions, sp.Generation, stateDegraded, lasuitev1alpha1.ReasonNamespaceTerminating,
-			fmt.Sprintf("namespace %s is being deleted; it is created again once it is gone", name))
-		return ctrl.Result{RequeueAfter: namespaceRetryDelay}, nil
-	default:
-		owner, labelled := ns.Labels[lasuitev1alpha1.LabelPlatform]
-		if labelled && owner != sp.Name {
-			setState(&sp.Status.Conditions, sp.Generation, stateDegraded, lasuitev1alpha1.ReasonNamespaceConflict,
-				fmt.Sprintf("namespace %s belongs to SuitePlatform %s", name, owner))
-			return ctrl.Result{}, nil
+			fmt.Sprintf("namespace %s is being deleted; the cluster admin creates it again once it is gone", name))
+		return ctrl.Result{RequeueAfter: namespaceRetryDelay}, false, nil
+	}
+	owner, labelled := ns.Labels[lasuitev1alpha1.LabelPlatform]
+	if labelled && owner != sp.Name {
+		setState(&sp.Status.Conditions, sp.Generation, stateDegraded, lasuitev1alpha1.ReasonNamespaceConflict,
+			fmt.Sprintf("namespace %s belongs to SuitePlatform %s", name, owner))
+		return ctrl.Result{}, false, nil
+	}
+	if !labelled {
+		patch := client.MergeFrom(ns.DeepCopy())
+		if ns.Labels == nil {
+			ns.Labels = map[string]string{}
 		}
-		if !labelled {
-			patch := client.MergeFrom(ns.DeepCopy())
-			if ns.Labels == nil {
-				ns.Labels = map[string]string{}
-			}
-			ns.Labels[lasuitev1alpha1.LabelPlatform] = sp.Name
-			if err := r.Patch(ctx, ns, patch); err != nil {
-				return ctrl.Result{}, err
-			}
-			log.Info("adopted the existing platform namespace", "namespace", name)
+		ns.Labels[lasuitev1alpha1.LabelPlatform] = sp.Name
+		if err := r.Patch(ctx, ns, patch); err != nil {
+			return ctrl.Result{}, false, err
 		}
+		log.Info("labelled the platform namespace", "namespace", name)
 	}
 
 	setState(&sp.Status.Conditions, sp.Generation, stateAvailable, lasuitev1alpha1.ReasonReconciled,
 		fmt.Sprintf("platform %s, namespace %s", sp.Status.DetectedPlatform, name))
-	return ctrl.Result{}, nil
+	return ctrl.Result{}, false, nil
 }
 
 // reconcileDelete removes the finalizer once no Suite references the platform. The

@@ -36,7 +36,7 @@ var _ = Describe("Keycloak database on an external PostgreSQL", func() {
 			External: &lasuitev1alpha1.ExternalPostgreSQL{Host: "pg.example.com", Database: "keycloak",
 				CredentialsSecretRef: corev1.LocalObjectReference{Name: "kc-db"},
 				SSLMode:              "verify-full", CASecretRef: &corev1.LocalObjectReference{Name: "kc-db-ca"}}}
-		Expect(k8sClient.Create(ctx, sp)).To(Succeed())
+		createPlatform(ctx, sp)
 		DeferCleanup(func() {
 			if controllerutil.RemoveFinalizer(sp, lasuitev1alpha1.Finalizer) {
 				_ = k8sClient.Update(ctx, sp)

@@ -82,6 +82,16 @@ spec:
         # Images the operator runs itself, pinned by digest; OLM lists RELATED_IMAGE_*
         # in the CSV relatedImages, for mirroring. Keep equal to internal/infra/objects.go.
         env:
+          # Where the operator runs, for the message that tells the cluster admin which ServiceAccount to bind to the
+          # tenant role in a namespace that it enrols (ADR-0028).
+          - name: POD_NAMESPACE
+            valueFrom:
+              fieldRef:
+                fieldPath: metadata.namespace
+          - name: POD_SERVICE_ACCOUNT
+            valueFrom:
+              fieldRef:
+                fieldPath: spec.serviceAccountName
           - name: RELATED_IMAGE_POSTGRESQL
             value: ghcr.io/cloudnative-pg/postgresql:16.16-standard-trixie@sha256:2826260e4d4183ea9040b75a81d8771fe0609c4d24011a3c2702c9727aa50446
           - name: RELATED_IMAGE_VALKEY

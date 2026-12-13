@@ -30,7 +30,7 @@ var _ = Describe("TLS prerequisites of a SuitePlatform", func() {
 		sp.Spec.Identity.Keycloak = lasuitev1alpha1.KeycloakSpec{Managed: false, External: &lasuitev1alpha1.ExternalKeycloak{
 			URL: "https://auth.example.com", RealmManagement: lasuitev1alpha1.RealmManagementNone}}
 		sp.Spec.Network.TLS.IssuerRef = &lasuitev1alpha1.IssuerReference{Name: "public"}
-		Expect(k8sClient.Create(ctx, sp)).To(Succeed())
+		createPlatform(ctx, sp)
 		DeferCleanup(func() {
 			_ = k8sClient.Get(ctx, client.ObjectKeyFromObject(sp), sp)
 			if controllerutil.RemoveFinalizer(sp, lasuitev1alpha1.Finalizer) {

@@ -46,7 +46,7 @@ var _ = Describe("Suite infrastructure", func() {
 		// mode keeps the realm of the Suite out of them.
 		sp.Spec.Identity.Keycloak = lasuitev1alpha1.KeycloakSpec{Managed: false, External: &lasuitev1alpha1.ExternalKeycloak{
 			URL: "https://auth.example.com", RealmManagement: lasuitev1alpha1.RealmManagementNone}}
-		Expect(k8sClient.Create(ctx, sp)).To(Succeed())
+		createPlatform(ctx, sp)
 		DeferCleanup(func() {
 			if controllerutil.RemoveFinalizer(sp, lasuitev1alpha1.Finalizer) {
 				_ = k8sClient.Update(ctx, sp)

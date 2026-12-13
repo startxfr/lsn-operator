@@ -54,6 +54,12 @@ func TestRenderPhasesAndChecks(t *testing.T) {
 			"- {apiVersion: batch/v1, kind: CronJob, metadata: {name: index}}\n",
 		"crd.yaml":   "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata: {name: x.example.com}\n",
 		"other.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: elsewhere, namespace: kube-system}\n",
+		// A chart that tries to replace the RoleBinding of the cluster admin, or to bind the tenant role of the operator to
+		// another subject under another name.
+		"tenant.yaml": "apiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata: {name: lsn-operator-tenant}\n" +
+			"roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: view}\n",
+		"sneaky.yaml": "apiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata: {name: helper}\n" +
+			"roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: lsn-operator-tenant}\n",
 		"token.yaml": "apiVersion: v1\nkind: Secret\ntype: kubernetes.io/service-account-token\n" +
 			"metadata:\n  name: stolen\n  annotations: {kubernetes.io/service-account.name: default}\n",
 	})
@@ -102,6 +108,8 @@ func TestRenderPhasesAndChecks(t *testing.T) {
 	wantRefused := []string{
 		"CustomResourceDefinition.apiextensions.k8s.io x.example.com from templates/crd.yaml: kind not supported",
 		"ConfigMap elsewhere from templates/other.yaml: namespace kube-system is not the app namespace",
+		"RoleBinding.rbac.authorization.k8s.io helper from templates/sneaky.yaml: a RoleBinding named or bound like the tenant role lsn-operator-tenant is not allowed",
+		"RoleBinding.rbac.authorization.k8s.io lsn-operator-tenant from templates/tenant.yaml: a RoleBinding named or bound like the tenant role lsn-operator-tenant is not allowed",
 		"Secret stolen from templates/token.yaml: Secret of type kubernetes.io/service-account-token is not allowed",
 	}
 	if !reflect.DeepEqual(refused, wantRefused) {

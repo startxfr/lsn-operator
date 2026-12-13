@@ -47,7 +47,7 @@ var _ = Describe("Keycloak database in an existing CloudNativePG cluster", func(
 		sp := newSuitePlatform(name)
 		sp.Spec.Identity.Keycloak.Database = &lasuitev1alpha1.KeycloakDatabase{Managed: false,
 			CNPGClusterRef: &lasuitev1alpha1.CNPGClusterReference{Name: "shared", Namespace: ns.Name, RoleManagement: mode}}
-		Expect(k8sClient.Create(ctx, sp)).To(Succeed())
+		createPlatform(ctx, sp)
 		DeferCleanup(func() {
 			if controllerutil.RemoveFinalizer(sp, lasuitev1alpha1.Finalizer) {
 				_ = k8sClient.Update(ctx, sp)

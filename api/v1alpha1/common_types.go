@@ -138,6 +138,15 @@ const (
 	// ReasonRecordedDigestInvalid: the digest that the Suite recorded for a suite release is the manifest
 	// of another release. The Suite keeps what it runs; the cluster admin removes the entry.
 	ReasonRecordedDigestInvalid = "RecordedDigestInvalid"
+	// ReasonNamespaceNotEnrolled: the namespace of a Suite does not carry the label that the cluster admin
+	// puts to give it to the SuitePlatform. Nothing is applied in it.
+	ReasonNamespaceNotEnrolled = "NamespaceNotEnrolled"
+	// ReasonNamespaceNotManaged: the operator has no right to write in the namespace (the cluster admin has not
+	// bound its tenant role there), or the namespace of a platform does not exist. Nothing is applied in it.
+	ReasonNamespaceNotManaged = "NamespaceNotManaged"
+	// ReasonNamespaceRefused: the namespace belongs to the cluster (default, kube-*, openshift-*), where the
+	// operator never writes.
+	ReasonNamespaceRefused = "NamespaceRefused"
 	// ReasonSignatureMissing: the suite release has no signature attached to it. The release workflow
 	// signs every release it publishes, so this is a release that was published another way, or before
 	// releases were signed from main.

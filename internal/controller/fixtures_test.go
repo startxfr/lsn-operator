@@ -159,3 +159,14 @@ func sharedOpenSearchReady(ctx context.Context, platformName string, r *SuiteRec
 		Expect(apierrors.IsAlreadyExists(err)).To(BeTrue(), "%v", err)
 	}
 }
+
+// createPlatform makes the namespace of a SuitePlatform, as its cluster admin does (the operator does not create it,
+// ADR-0028), then the platform. A namespace that exists is left as it is.
+func createPlatform(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) {
+	GinkgoHelper()
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: sp.Spec.Namespace}}
+	if err := k8sClient.Create(ctx, ns); err != nil && !apierrors.IsAlreadyExists(err) {
+		Fail("cannot create the namespace of the platform: " + err.Error())
+	}
+	Expect(k8sClient.Create(ctx, sp)).To(Succeed())
+}

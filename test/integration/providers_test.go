@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -113,6 +114,10 @@ func TestProviderInstalledAndRemoved(t *testing.T) {
 				Managed: true, Hostname: "auth.example.com", Instances: 1,
 			}},
 		},
+	}
+	// The operator does not create the namespace of a platform (ADR-0028): the cluster admin does.
+	if err := c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: sp.Spec.Namespace}}); err != nil {
+		t.Fatal(err)
 	}
 	if err := c.Create(ctx, sp); err != nil {
 		t.Fatal(err)

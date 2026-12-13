@@ -29,6 +29,7 @@ import (
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/access"
 	"github.com/startxfr/lsn-operator/internal/release"
 )
 
@@ -72,21 +73,26 @@ var supported = map[schema.GroupKind]bool{
 	{Group: "", Kind: "Service"}:                  true,
 	{Group: "networking.k8s.io", Kind: "Ingress"}: true,
 	{Group: "route.openshift.io", Kind: "Route"}:  true,
-	jobKind:                                                   true,
-	{Group: batchGroup, Kind: kindCronJob}:                    true,
-	{Group: "", Kind: "ConfigMap"}:                            true,
-	{Group: "", Kind: kindSecret}:                             true,
-	{Group: "", Kind: "ServiceAccount"}:                       true,
-	{Group: "policy", Kind: "PodDisruptionBudget"}:            true,
-	{Group: "rbac.authorization.k8s.io", Kind: "Role"}:        true,
-	{Group: "rbac.authorization.k8s.io", Kind: "RoleBinding"}: true,
-	{Group: "monitoring.coreos.com", Kind: "ServiceMonitor"}:  true,
-	{Group: "monitoring.coreos.com", Kind: "PodMonitor"}:      true,
+	jobKind:                                                  true,
+	{Group: batchGroup, Kind: kindCronJob}:                   true,
+	{Group: "", Kind: "ConfigMap"}:                           true,
+	{Group: "", Kind: kindSecret}:                            true,
+	{Group: "", Kind: "ServiceAccount"}:                      true,
+	{Group: "policy", Kind: "PodDisruptionBudget"}:           true,
+	{Group: rbacGroup, Kind: "Role"}:                         true,
+	{Group: rbacGroup, Kind: kindRoleBinding}:                true,
+	{Group: "monitoring.coreos.com", Kind: "ServiceMonitor"}: true,
+	{Group: "monitoring.coreos.com", Kind: "PodMonitor"}:     true,
 }
+
+const (
+	rbacGroup       = "rbac.authorization.k8s.io"
+	kindRoleBinding = "RoleBinding"
+)
 
 // kindOrder applies, within a phase and a weight, the objects that others depend on first.
 var kindOrder = []string{
-	"ServiceAccount", kindSecret, "ConfigMap", "Role", "RoleBinding", "Service",
+	"ServiceAccount", kindSecret, "ConfigMap", "Role", kindRoleBinding, "Service",
 	kindDeployment, kindStatefulSet, jobKind.Kind, kindCronJob, "PodDisruptionBudget",
 	"Ingress", "Route", "ServiceMonitor", "PodMonitor",
 }
@@ -231,6 +237,15 @@ func (res *Result) add(in Input, template string, u *unstructured.Unstructured) 
 		// whoever reads it: a chart, or a release source, must not be able to ask for one.
 		if t, _, _ := unstructured.NestedString(u.Object, "type"); t == string(corev1.SecretTypeServiceAccountToken) {
 			refuse("Secret of type " + t + " is not allowed")
+			return
+		}
+	}
+	if gvk.Group == rbacGroup && gvk.Kind == kindRoleBinding {
+		// The RoleBinding that gives the operator its right to write in a namespace is the cluster admin's: no chart, no
+		// value and no release can replace it, bind the tenant role to another subject, or take it over (ADR-0028).
+		if roleRef, _, _ := unstructured.NestedString(u.Object, "roleRef", "name"); u.GetName() == access.TenantRole ||
+			roleRef == access.TenantRole {
+			refuse("a RoleBinding named or bound like the tenant role " + access.TenantRole + " is not allowed")
 			return
 		}
 	}

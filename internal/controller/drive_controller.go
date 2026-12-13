@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/access"
 	c "github.com/startxfr/lsn-operator/internal/apps/connection"
 	"github.com/startxfr/lsn-operator/internal/apps/drive"
 	"github.com/startxfr/lsn-operator/internal/chart"
@@ -34,6 +35,8 @@ type DriveReconciler struct {
 	// APIReader reads the generated Secret without cache, so that no key is generated
 	// twice; the client when nil.
 	APIReader client.Reader
+	// Access checks that the operator may write in the namespace of the app (ADR-0028); nil checks nothing.
+	Access    *access.Checker
 	Scheme    *runtime.Scheme
 	Discovery discovery.DiscoveryInterface
 	Detector  platform.Detector
@@ -63,7 +66,7 @@ func (r *DriveReconciler) SetupWithManager(mgr ctrl.Manager) error {
 // app is the generic app reconciler of Drive.
 func (r *DriveReconciler) app() *appReconciler {
 	return &appReconciler{Client: r.Client, apiReader: r.APIReader, scheme: r.Scheme, discovery: r.Discovery,
-		detector: r.Detector, fetch: r.Fetch, charts: r.Charts, recorder: r.Recorder, releases: &r.releases,
+		detector: r.Detector, fetch: r.Fetch, charts: r.Charts, recorder: r.Recorder, access: r.Access, releases: &r.releases,
 		app: driveApp{}}
 }
 

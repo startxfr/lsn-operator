@@ -23,16 +23,22 @@ import (
 // cannot see a missing verb, which a real cluster refuses. The objects are applied
 // server-side (PATCH, and create the first time), so patch is needed wherever apply is used.
 func TestRoleGrantsWhatTheOperatorWrites(t *testing.T) {
-	data, err := os.ReadFile("../../config/rbac/role.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var role rbacv1.ClusterRole
-	if err := yaml.Unmarshal(data, &role); err != nil {
-		t.Fatal(err)
+	// The rights of the operator are in two roles (ADR-0028): the reads and its own API cluster-wide, the writes in the
+	// tenant role that a RoleBinding gives it in each enrolled namespace. Together they grant what the code needs.
+	rules := make([]rbacv1.PolicyRule, 0, 64)
+	for _, file := range []string{"role.yaml", "tenant_role.yaml"} {
+		data, err := os.ReadFile("../../config/rbac/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var role rbacv1.ClusterRole
+		if err := yaml.Unmarshal(data, &role); err != nil {
+			t.Fatal(err)
+		}
+		rules = append(rules, role.Rules...)
 	}
 	has := func(group, resource, verb string) bool {
-		for _, rule := range role.Rules {
+		for _, rule := range rules {
 			if slices.Contains(rule.APIGroups, group) && slices.Contains(rule.Resources, resource) &&
 				(slices.Contains(rule.Verbs, verb) || slices.Contains(rule.Verbs, "*")) {
 				return true
@@ -55,7 +61,7 @@ func TestRoleGrantsWhatTheOperatorWrites(t *testing.T) {
 	} {
 		for _, verb := range need.verbs {
 			if !has(need.group, need.resource, verb) {
-				t.Errorf("the ClusterRole does not grant %s on %s.%s", verb, need.resource, need.group)
+				t.Errorf("the two ClusterRoles do not grant %s on %s.%s", verb, need.resource, need.group)
 			}
 		}
 	}

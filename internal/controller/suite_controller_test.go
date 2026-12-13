@@ -12,6 +12,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
@@ -22,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/access"
 	"github.com/startxfr/lsn-operator/internal/infra"
 	"github.com/startxfr/lsn-operator/internal/platform"
 )
@@ -67,7 +69,11 @@ var _ = Describe("Suite controller", func() {
 	// createPlatform creates a SuitePlatform; on cleanup it drops the finalizer and deletes it.
 	createPlatform := func(name string) {
 		GinkgoHelper()
-		Expect(k8sClient.Create(ctx, newSuitePlatform(name))).To(Succeed())
+		sp := newSuitePlatform(name)
+		// As its cluster admin does: the operator does not create the namespace of a platform (ADR-0028).
+		Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, &corev1.Namespace{
+			ObjectMeta: metav1.ObjectMeta{Name: sp.Spec.Namespace}}))).To(Succeed())
+		Expect(k8sClient.Create(ctx, sp)).To(Succeed())
 		DeferCleanup(func() {
 			sp := &lasuitev1alpha1.SuitePlatform{}
 			if err := k8sClient.Get(ctx, client.ObjectKey{Name: name}, sp); err != nil {
@@ -93,6 +99,80 @@ var _ = Describe("Suite controller", func() {
 			Expect(err).NotTo(HaveOccurred())
 		})
 	}
+
+	It("applies nothing in a namespace that is not enrolled, then not managed, and goes on once both are done", func() {
+		createPlatform("ctl-enrol")
+		reconcilePlatform("ctl-enrol")
+		// The namespace of the other specs is "default", a system namespace: this one has a namespace of its own.
+		const tenantNS = "lsn-enrol-test"
+		Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, &corev1.Namespace{
+			ObjectMeta: metav1.ObjectMeta{Name: tenantNS}}))).To(Succeed())
+		suite := newSuite("ctl-enrol")
+		suite.Namespace, suite.Spec.PlatformRef.Name = tenantNS, "ctl-enrol"
+		Expect(k8sClient.Create(ctx, suite)).To(Succeed())
+		bound := false
+		r := suiteReconciler(allProviders)
+		r.Access = &access.Checker{Reader: k8sClient, OperatorNamespace: "lsn-operator-system",
+			ServiceAccount: "lsn-operator-controller-manager", TTL: time.Minute,
+			Review: func(context.Context, string) (bool, error) { return bound, nil }}
+		key := client.ObjectKey{Namespace: tenantNS, Name: "ctl-enrol"}
+		pass := func() *lasuitev1alpha1.Suite {
+			GinkgoHelper()
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+			s := &lasuitev1alpha1.Suite{}
+			Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+			return s
+		}
+		apps := func() int {
+			GinkgoHelper()
+			docs := &lasuitev1alpha1.DocsList{}
+			Expect(k8sClient.List(ctx, docs, client.InNamespace(tenantNS))).To(Succeed())
+			return len(docs.Items)
+		}
+		tenantOf := func(value string) {
+			GinkgoHelper()
+			ns := &corev1.Namespace{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Name: tenantNS}, ns)).To(Succeed())
+			if value == "" {
+				delete(ns.Labels, access.LabelTenantOf)
+			} else {
+				ns.Labels[access.LabelTenantOf] = value
+			}
+			Expect(k8sClient.Update(ctx, ns)).To(Succeed())
+		}
+		DeferCleanup(func() {
+			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, suite))).To(Succeed())
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+		})
+
+		By("a namespace without the label of the platform")
+		s := pass()
+		c := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionDegraded, metav1.ConditionTrue, lasuitev1alpha1.ReasonNamespaceNotEnrolled)
+		Expect(c.Message).To(ContainSubstring("kubectl label namespace " + tenantNS + " lasuite.startx.fr/tenant-of=ctl-enrol"))
+		Expect(apps()).To(BeZero())
+
+		By("the label of another platform")
+		tenantOf("another")
+		expectCondition(pass().Status.Conditions, lasuitev1alpha1.ConditionDegraded, metav1.ConditionTrue, lasuitev1alpha1.ReasonNamespaceNotEnrolled)
+
+		By("the label, and no right to write")
+		tenantOf("ctl-enrol")
+		c = expectCondition(pass().Status.Conditions, lasuitev1alpha1.ConditionDegraded, metav1.ConditionTrue, lasuitev1alpha1.ReasonNamespaceNotManaged)
+		Expect(c.Message).To(ContainSubstring("create rolebinding lsn-operator-tenant"))
+		Expect(apps()).To(BeZero())
+
+		By("both done")
+		bound = true
+		s = pass()
+		Expect(apimeta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionDegraded).Reason).
+			NotTo(Equal(lasuitev1alpha1.ReasonNamespaceNotManaged))
+		// Whatever the operator patches on the namespace, it never changes the key of the enrolment.
+		ns := &corev1.Namespace{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: tenantNS}, ns)).To(Succeed())
+		Expect(ns.Labels).To(HaveKeyWithValue(access.LabelTenantOf, "ctl-enrol"))
+	})
 
 	It("is Degraded while its SuitePlatform does not exist", func() {
 		createSuite("ctl-orphan", "ctl-missing")
