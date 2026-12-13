@@ -60,6 +60,8 @@ func TestRenderPhasesAndChecks(t *testing.T) {
 			"roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: view}\n",
 		"sneaky.yaml": "apiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata: {name: helper}\n" +
 			"roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: lsn-operator-tenant}\n",
+		"manager.yaml": "apiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata: {name: manage}\n" +
+			"roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: lsn-operator-manager-role}\n",
 		"token.yaml": "apiVersion: v1\nkind: Secret\ntype: kubernetes.io/service-account-token\n" +
 			"metadata:\n  name: stolen\n  annotations: {kubernetes.io/service-account.name: default}\n",
 	})
@@ -107,9 +109,10 @@ func TestRenderPhasesAndChecks(t *testing.T) {
 	}
 	wantRefused := []string{
 		"CustomResourceDefinition.apiextensions.k8s.io x.example.com from templates/crd.yaml: kind not supported",
+		"RoleBinding.rbac.authorization.k8s.io manage from templates/manager.yaml: a RoleBinding named like the tenant role lsn-operator-tenant or bound to a role of the operator (lsn-operator-*) is not allowed",
 		"ConfigMap elsewhere from templates/other.yaml: namespace kube-system is not the app namespace",
-		"RoleBinding.rbac.authorization.k8s.io helper from templates/sneaky.yaml: a RoleBinding named or bound like the tenant role lsn-operator-tenant is not allowed",
-		"RoleBinding.rbac.authorization.k8s.io lsn-operator-tenant from templates/tenant.yaml: a RoleBinding named or bound like the tenant role lsn-operator-tenant is not allowed",
+		"RoleBinding.rbac.authorization.k8s.io helper from templates/sneaky.yaml: a RoleBinding named like the tenant role lsn-operator-tenant or bound to a role of the operator (lsn-operator-*) is not allowed",
+		"RoleBinding.rbac.authorization.k8s.io lsn-operator-tenant from templates/tenant.yaml: a RoleBinding named like the tenant role lsn-operator-tenant or bound to a role of the operator (lsn-operator-*) is not allowed",
 		"Secret stolen from templates/token.yaml: Secret of type kubernetes.io/service-account-token is not allowed",
 	}
 	if !reflect.DeepEqual(refused, wantRefused) {

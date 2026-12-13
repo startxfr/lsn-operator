@@ -88,6 +88,8 @@ var supported = map[schema.GroupKind]bool{
 const (
 	rbacGroup       = "rbac.authorization.k8s.io"
 	kindRoleBinding = "RoleBinding"
+	// operatorRolePrefix starts the name of every ClusterRole of the operator in the bundle.
+	operatorRolePrefix = "lsn-operator-"
 )
 
 // kindOrder applies, within a phase and a weight, the objects that others depend on first.
@@ -243,9 +245,12 @@ func (res *Result) add(in Input, template string, u *unstructured.Unstructured) 
 	if gvk.Group == rbacGroup && gvk.Kind == kindRoleBinding {
 		// The RoleBinding that gives the operator its right to write in a namespace is the cluster admin's: no chart, no
 		// value and no release can replace it, bind the tenant role to another subject, or take it over (ADR-0028).
+		// The same goes for every role of the operator (the bundle prefixes them with lsn-operator-): the manager role
+		// patches the status of the Suites, which holds the records of the upgrade gate.
 		if roleRef, _, _ := unstructured.NestedString(u.Object, "roleRef", "name"); u.GetName() == access.TenantRole ||
-			roleRef == access.TenantRole {
-			refuse("a RoleBinding named or bound like the tenant role " + access.TenantRole + " is not allowed")
+			strings.HasPrefix(roleRef, operatorRolePrefix) {
+			refuse("a RoleBinding named like the tenant role " + access.TenantRole + " or bound to a role of the operator (" +
+				operatorRolePrefix + "*) is not allowed")
 			return
 		}
 	}
