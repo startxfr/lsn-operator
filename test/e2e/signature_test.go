@@ -8,12 +8,14 @@ package e2e
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"oras.land/oras-go/v2/errdef"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	"github.com/startxfr/lsn-operator/internal/release"
@@ -51,6 +53,11 @@ var _ = Describe("The signature of the suite releases on kind", Ordered, func() 
 	BeforeAll(func() {
 		_, err := release.Fetch(context.Background(), release.Source{Repository: lasuitev1alpha1.DefaultReleaseRepository},
 			"2027.1.0-alpha.12")
+		// Only "not found" means that main has not published it. Any other error (a limit of the registry, a
+		// timeout, DNS) fails the test: it must not skip the one test that proves the enforcement.
+		if err != nil && !errors.Is(err, errdef.ErrNotFound) {
+			Fail(fmt.Sprintf("cannot tell whether suite release 2027.1.0-alpha.12 is published: %v", err))
+		}
 		alpha12 = err == nil
 		_, err = kubectl("create", "namespace", signatureNamespace)
 		Expect(err).NotTo(HaveOccurred())
