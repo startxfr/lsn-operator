@@ -8,6 +8,7 @@ package infra
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -39,7 +40,7 @@ func TestSuitePoliciesOpenShift(t *testing.T) {
 	policies := SuitePolicies(SuitePolicyParams{
 		Namespace: "acme", Suite: "acme", OpenShift: true, OperatorNamespace: "lsn-operator-system",
 		CloudNativePGNamespace: "openshift-operators", OpenSearchOperatorNamespace: "opensearch-operator",
-		Docs: "docs",
+		EgressNoMetadata: true, Docs: "docs",
 		Exposed: []ExposedPods{
 			{Service: "docs-media-proxy", Selector: map[string]string{"app.kubernetes.io/component": "media-proxy"},
 				Ports: []intstr.IntOrString{intstr.FromInt32(8080)}},
@@ -251,14 +252,20 @@ func TestSuitePoliciesOperatorPeersSelectTheirNamespace(t *testing.T) {
 	}
 }
 
-// An operator namespace that is not named selects no namespace: nothing is let in, never every
-// namespace.
-func TestSuitePoliciesOperatorPeersFailClosed(t *testing.T) {
+// An operator namespace that is not named keeps the peer that matches the pod label in any
+// namespace: a name that is not known must not cut the operator off from the pods it manages.
+func TestSuitePoliciesOperatorPeersWithoutNamespace(t *testing.T) {
 	policies := SuitePolicies(SuitePolicyParams{Namespace: "acme", Suite: "acme"})
-	for _, name := range []string{"acme-allow-cloudnative-pg", "acme-allow-opensearch-operator"} {
-		ns := policyByName(t, policies, name).Spec.Ingress[0].From[0].NamespaceSelector
-		if got := ns.MatchLabels[LabelNamespaceName]; got != "" || len(ns.MatchLabels) != 1 {
-			t.Errorf("%s: namespace selector %+v, want the key %s with an empty value (matches no namespace)", name, ns, LabelNamespaceName)
+	for name, app := range map[string]string{
+		"acme-allow-cloudnative-pg": "cloudnative-pg", "acme-allow-opensearch-operator": "opensearch-operator",
+	} {
+		from := policyByName(t, policies, name).Spec.Ingress[0].From[0]
+		ns := from.NamespaceSelector
+		if ns == nil || len(ns.MatchLabels)+len(ns.MatchExpressions) != 0 {
+			t.Errorf("%s: namespace selector %+v, want every namespace", name, ns)
+		}
+		if got := from.PodSelector.MatchLabels["app.kubernetes.io/name"]; got != app {
+			t.Errorf("%s: pod selector app = %q, want %q", name, got, app)
 		}
 	}
 }
@@ -266,7 +273,11 @@ func TestSuitePoliciesOperatorPeersFailClosed(t *testing.T) {
 // N2-min of WP-0013: one egress policy, on every pod, that lets out everything except the metadata
 // addresses.
 func TestSuitePoliciesEgressNoMetadata(t *testing.T) {
-	policies := SuitePolicies(SuitePolicyParams{Namespace: "acme", Suite: "acme"})
+	if got := SuitePolicies(SuitePolicyParams{Namespace: "acme", Suite: "acme"}); len(got) != 4 ||
+		slices.Contains(policyNames(got), "acme-egress-no-metadata") {
+		t.Errorf("without the switch there is no egress policy: %v", policyNames(got))
+	}
+	policies := SuitePolicies(SuitePolicyParams{Namespace: "acme", Suite: "acme", EgressNoMetadata: true})
 	np := policyByName(t, policies, "acme-egress-no-metadata")
 	spec := np.Spec
 	if len(spec.PodSelector.MatchLabels)+len(spec.PodSelector.MatchExpressions) != 0 {
@@ -283,11 +294,7 @@ func TestSuitePoliciesEgressNoMetadata(t *testing.T) {
 	for _, to := range spec.Egress[0].To {
 		switch {
 		case to.IPBlock != nil:
-			if len(to.IPBlock.Except) != 1 {
-				t.Errorf("ipBlock %+v: want exactly one exception", to.IPBlock)
-				continue
-			}
-			blocked[to.IPBlock.CIDR] = to.IPBlock.Except[0]
+			blocked[to.IPBlock.CIDR] = strings.Join(to.IPBlock.Except, " ")
 		case to.NamespaceSelector != nil && to.PodSelector == nil:
 			pods = len(to.NamespaceSelector.MatchLabels)+len(to.NamespaceSelector.MatchExpressions) == 0
 		default:
@@ -297,7 +304,11 @@ func TestSuitePoliciesEgressNoMetadata(t *testing.T) {
 	if !pods {
 		t.Errorf("the pods of every namespace must be let out by a namespace selector: %+v", spec.Egress[0].To)
 	}
-	want := map[string]string{"0.0.0.0/0": "169.254.169.254/32", "::/0": "fd00:ec2::254/128"}
+	// The link-local range is not blocked as a whole: 169.254.20.10 is the node-local DNS cache.
+	want := map[string]string{
+		"0.0.0.0/0": "169.254.169.254/32 169.254.169.252/32 168.63.129.16/32 100.100.100.200/32",
+		"::/0":      "fd00:ec2::254/128 fe80::a9fe:a9fe/128",
+	}
 	if !reflect.DeepEqual(blocked, want) {
 		t.Errorf("ipBlocks %v, want %v", blocked, want)
 	}

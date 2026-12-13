@@ -265,6 +265,19 @@ func (r *SuiteReconciler) SetupWithManager(mgr ctrl.Manager) error {
 				}
 				return requests
 			})).
+		Watches(&networkingv1.NetworkPolicy{}, handler.EnqueueRequestsFromMapFunc(
+			egressPolicyChanged(func(ctx context.Context, namespace string) []reconcile.Request {
+				list := &lasuitev1alpha1.SuiteList{}
+				if err := r.List(ctx, list, client.InNamespace(namespace)); err != nil {
+					logf.FromContext(ctx).Error(err, "cannot list the Suites of a namespace", "namespace", namespace)
+					return nil
+				}
+				requests := make([]reconcile.Request, 0, len(list.Items))
+				for i := range list.Items {
+					requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+				}
+				return requests
+			}))).
 		Named("suite").
 		Complete(r)
 }

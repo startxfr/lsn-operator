@@ -92,10 +92,12 @@ type SuitePolicyParams struct {
 	OperatorNamespace string
 	// CloudNativePGNamespace and OpenSearchOperatorNamespace are the namespaces of the
 	// CloudNativePG operator and of the OpenSearch operator, whose pods are let in to the
-	// PostgreSQL and OpenSearch pods of the Suite (N1 of WP-0013). Required: with an empty
-	// name the policy selects no namespace, so nothing is let in.
+	// PostgreSQL and OpenSearch pods of the Suite (N1 of WP-0013). Empty: a pod with the label
+	// of the operator is let in from any namespace, as before N1.
 	CloudNativePGNamespace      string
 	OpenSearchOperatorNamespace string
+	// EgressNoMetadata adds the egress policy that blocks the metadata addresses (N2-min).
+	EgressNoMetadata bool
 	// Exposed are the pods behind the Routes and Ingresses of the apps of the Suite.
 	Exposed []ExposedPods
 	// Docs is the name of the Docs resource of the Suite, empty without Docs.
@@ -207,38 +209,44 @@ func SuitePolicies(p SuitePolicyParams) []*networkingv1.NetworkPolicy {
 			Ports: policyPorts(intstr.FromInt32(docsMediaProxyInternalPort)),
 		})
 	}
-	out = append(out, egressNoMetadata(p))
+	if p.EgressNoMetadata {
+		out = append(out, EgressNoMetadata(p.Namespace, ShortName(p.Suite, EgressNoMetadataSuffix, 63), PolicyLabels(p.Suite)))
+	}
 	return out
 }
 
-// Addresses of the cloud instance metadata service, from which a compromised pod could read the
-// credentials of the node: 169.254.169.254 on AWS, Azure, GCP, OpenStack and most clouds, and
-// the IPv6 address of AWS (N2-min of WP-0013).
-const (
-	metadataIPv4 = "169.254.169.254/32"
-	metadataIPv6 = "fd00:ec2::254/128"
-)
+// Addresses of the cloud instance metadata services, from which a compromised pod could read the
+// credentials of the node (N2-min of WP-0013): 169.254.169.254 on AWS, Azure, GCP, OpenStack and
+// most clouds, the GKE metadata server of Workload Identity, the wire server of Azure, the service
+// of Alibaba Cloud, and the IPv6 addresses of AWS and OpenStack. Only these addresses are listed,
+// not the link-local range: 169.254.20.10 is the address of the node-local DNS cache.
+var metadataAddresses = struct{ IPv4, IPv6 []string }{
+	IPv4: []string{"169.254.169.254/32", "169.254.169.252/32", "168.63.129.16/32", "100.100.100.200/32"},
+	IPv6: []string{"fd00:ec2::254/128", "fe80::a9fe:a9fe/128"},
+}
 
 // EgressNoMetadataSuffix is the suffix of the egress NetworkPolicy of a Suite namespace.
 const EgressNoMetadataSuffix = "egress-no-metadata"
 
-// egressNoMetadata is the only egress policy of a Suite namespace (N2-min of WP-0013): every pod
-// may reach every pod of the cluster and every address outside it, except the cloud instance
-// metadata address. It breaks no app, and closes the most valuable target of a compromised pod
-// on a cloud cluster. Pods are let out by a namespace selector, not by an ipBlock, because a
-// CNI may or may not apply an ipBlock to the addresses of pods. The rest of N2 (egress limited
-// to what each app needs) is not here.
-func egressNoMetadata(p SuitePolicyParams) *networkingv1.NetworkPolicy {
+// EgressNoMetadata is the only egress policy of a namespace of the operator (N2-min of WP-0013):
+// every pod may reach every pod of the cluster and every address outside it, except the
+// addresses of the cloud instance metadata services. It breaks no app that does not read the
+// credentials of the node, and closes the most valuable target of a compromised pod on a cloud
+// cluster. Pods are let out by a namespace selector, not by an ipBlock, because a CNI may or may
+// not apply an ipBlock to the addresses of pods. Policies add up: it also allows everything that
+// a stricter egress policy of the namespace forbids, which is why it can be turned off. The rest
+// of N2 (egress limited to what each app needs) is not here.
+func EgressNoMetadata(namespace, name string, labels map[string]string) *networkingv1.NetworkPolicy {
 	return &networkingv1.NetworkPolicy{
 		TypeMeta:   metaType("networking.k8s.io/v1", "NetworkPolicy"),
-		ObjectMeta: objectMeta(p.Namespace, ShortName(p.Suite, EgressNoMetadataSuffix, 63), PolicyLabels(p.Suite)),
+		ObjectMeta: objectMeta(namespace, name, labels),
 		Spec: networkingv1.NetworkPolicySpec{
 			PodSelector: metav1.LabelSelector{},
 			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeEgress},
 			Egress: []networkingv1.NetworkPolicyEgressRule{{To: []networkingv1.NetworkPolicyPeer{
 				{NamespaceSelector: &metav1.LabelSelector{}},
-				{IPBlock: &networkingv1.IPBlock{CIDR: "0.0.0.0/0", Except: []string{metadataIPv4}}},
-				{IPBlock: &networkingv1.IPBlock{CIDR: "::/0", Except: []string{metadataIPv6}}},
+				{IPBlock: &networkingv1.IPBlock{CIDR: "0.0.0.0/0", Except: metadataAddresses.IPv4}},
+				{IPBlock: &networkingv1.IPBlock{CIDR: "::/0", Except: metadataAddresses.IPv6}},
 			}}},
 		},
 	}
@@ -331,9 +339,16 @@ func KeycloakPolicyPeers(p KeycloakPolicyParams) []networkingv1.NetworkPolicyPee
 
 // operatorPeer is the pods of an operator (the app.kubernetes.io/name label) in the namespace
 // that runs it, selected by its name. A pod label alone, with a namespace selector for every
-// namespace, would let in a pod of any namespace that carries it (N1 of WP-0013). An empty
-// namespace name selects no namespace.
+// namespace, would let in a pod of any namespace that carries it (N1 of WP-0013). Without a
+// namespace name that is what it does: a name that is not known must not cut the operator off
+// from the pods it manages.
 func operatorPeer(namespace, appName string) networkingv1.NetworkPolicyPeer {
+	if namespace == "" {
+		return networkingv1.NetworkPolicyPeer{
+			NamespaceSelector: &metav1.LabelSelector{},
+			PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{labelName: appName}},
+		}
+	}
 	return networkingv1.NetworkPolicyPeer{
 		NamespaceSelector: &metav1.LabelSelector{
 			MatchLabels: map[string]string{LabelNamespaceName: namespace},

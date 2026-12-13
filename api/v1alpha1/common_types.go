@@ -31,10 +31,25 @@ const (
 	// Available (ADR-0017).
 	ConditionAppsReady = "AppsReady"
 	ConditionSupported = "Supported"
+	// ConditionEgressPolicyByAdmin: True (a warning) when the namespace has an egress NetworkPolicy
+	// that the operator does not own, so the operator did not apply its own egress policy, which
+	// would allow again what that one forbids (N2-min of WP-0013). The block of the cloud metadata
+	// address then relies on the policies of the administrator or on an AdminNetworkPolicy. Absent
+	// otherwise. On a Suite, and on a SuitePlatform for its namespace.
+	ConditionEgressPolicyByAdmin = "EgressPolicyByAdmin"
+	// ConditionCloudNativePGNamespaceNotSet: True (a warning) on a SuitePlatform that applies
+	// NetworkPolicies and does not set spec.network.policies.cloudNativePGNamespace: N1 of WP-0013
+	// is not in force for CloudNativePG, the PostgreSQL pods let in a pod labelled as the operator
+	// from any namespace. Absent otherwise.
+	ConditionCloudNativePGNamespaceNotSet = "CloudNativePGNamespaceNotSet"
 )
 
 // Condition reasons. They are part of the API: users and tools match on them.
 const (
+	// ReasonAdminEgressPolicy: an egress NetworkPolicy that the operator does not own is in the namespace.
+	ReasonAdminEgressPolicy = "AdminEgressPolicy"
+	// ReasonFieldEmpty: a setting that restricts a policy is not set, so the policy stays open.
+	ReasonFieldEmpty = "FieldEmpty"
 	// ReasonReconciled: the object is in its desired state.
 	ReasonReconciled = "Reconciled"
 	// ReasonReconciling: the operator is working towards the desired state.

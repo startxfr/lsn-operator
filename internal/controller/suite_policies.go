@@ -40,7 +40,10 @@ var routeList = schema.GroupVersionKind{Group: "route.openshift.io", Version: "v
 func (r *SuiteReconciler) reconcilePolicies(ctx context.Context, s *lasuitev1alpha1.Suite,
 	sp *lasuitev1alpha1.SuitePlatform) error {
 	var want []*networkingv1.NetworkPolicy
-	if settings := sp.Spec.Network.Policies; settings.PoliciesEnabled() {
+	settings := sp.Spec.Network.Policies
+	if !settings.PoliciesEnabled() {
+		apimeta.RemoveStatusCondition(&s.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyByAdmin)
+	} else {
 		openshift := sp.Status.DetectedPlatform == lasuitev1alpha1.PlatformOpenShift
 		exposed, err := r.exposedPods(ctx, s.Namespace, openshift)
 		if err != nil {
@@ -57,13 +60,18 @@ func (r *SuiteReconciler) reconcilePolicies(ctx context.Context, s *lasuitev1alp
 		if err != nil {
 			return err
 		}
+		egress, err := egressDecision(ctx, r.Client, settings, s.Namespace, &s.Status.Conditions, s.Generation)
+		if err != nil {
+			return err
+		}
 		want = infra.SuitePolicies(infra.SuitePolicyParams{
 			Namespace: s.Namespace, Suite: s.Name, OpenShift: openshift,
 			IngressNamespaceLabels:      settings.IngressNamespaceLabels,
 			MonitoringNamespaceLabels:   settings.MonitoringNamespaceLabels,
 			OperatorNamespace:           os.Getenv(EnvOperatorNamespace),
-			CloudNativePGNamespace:      settings.CloudNativePGNamespaceOrDefault(openshift),
-			OpenSearchOperatorNamespace: settings.OpenSearchOperatorNamespaceOrDefault(),
+			CloudNativePGNamespace:      settings.CloudNativePGNamespace,
+			OpenSearchOperatorNamespace: settings.OpenSearchOperatorNamespace,
+			EgressNoMetadata:            egress,
 			Exposed:                     exposed,
 			Docs:                        docs,
 			LoadBalanced:                balanced,

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -106,6 +107,9 @@ func (r *SuitePlatformReconciler) reconcile(ctx context.Context, req ctrl.Reques
 	sp.Status.DetectedPlatform = detected
 
 	result, err := r.ensureNamespace(ctx, sp)
+	if err == nil && meta.IsStatusConditionTrue(sp.Status.Conditions, lasuitev1alpha1.ConditionAvailable) {
+		err = r.reconcilePolicies(ctx, sp)
+	}
 	if err == nil {
 		var identity string
 		var retry, identityRetry time.Duration
@@ -283,6 +287,21 @@ func (r *SuitePlatformReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			}),
 			builder.WithPredicates(predicate.NewPredicateFuncs(func(obj client.Object) bool {
 				return obj.GetLabels()[lasuitev1alpha1.LabelPlatform] != ""
+			}))).
+		Watches(&networkingv1.NetworkPolicy{}, handler.EnqueueRequestsFromMapFunc(
+			egressPolicyChanged(func(ctx context.Context, namespace string) []reconcile.Request {
+				list := &lasuitev1alpha1.SuitePlatformList{}
+				if err := r.List(ctx, list); err != nil {
+					logf.FromContext(ctx).Error(err, "cannot list the SuitePlatforms of a namespace", "namespace", namespace)
+					return nil
+				}
+				var requests []reconcile.Request
+				for i := range list.Items {
+					if list.Items[i].Spec.Namespace == namespace {
+						requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKey{Name: list.Items[i].Name}})
+					}
+				}
+				return requests
 			}))).
 		Named("suiteplatform").
 		Complete(r)

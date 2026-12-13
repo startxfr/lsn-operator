@@ -25,12 +25,13 @@ import (
 //   - N1: the pods of the CloudNativePG operator are let in to the PostgreSQL pods of a Suite from
 //     the namespace that runs the operator, and not from another namespace where a pod carries the
 //     same label.
-//   - N2-min: with the egress policy, a pod of the Suite namespace still reaches the pods of the
-//     cluster, DNS and the API server, and the object holds the exceptions for the metadata
-//     addresses. kind cannot prove the block of the address itself: kindnet does not apply a
-//     policy to the traffic from a pod to the node (a deny-all egress still reaches a server on the
-//     host network of the node, checked), and the address of the metadata service of a cloud is
-//     served by the node. That block is proven on the OpenShift lab (OVN-Kubernetes), by hand.
+//   - N2-min: with the egress policy, a pod of the Suite namespace still reaches DNS and the pods
+//     of another namespace, and the object holds the exceptions for the metadata addresses. kind
+//     cannot prove the block of the address itself: kindnet does not apply a policy to the traffic
+//     from a pod to the node (a deny-all egress still reaches a server on the host network of the
+//     node, seen by hand when this test was written, and not part of it), and the metadata service
+//     of a cloud is served by the node. That block is proven on the OpenShift lab (OVN-Kubernetes),
+//     by hand (hack of lsn-startx-context, imds-check).
 var _ = Describe("NetworkPolicies of the operator: N1 and N2-min on kind", Ordered, func() {
 	const (
 		suiteNS   = "lsn-e2e-np-suite"
@@ -41,7 +42,7 @@ var _ = Describe("NetworkPolicies of the operator: N1 and N2-min on kind", Order
 
 	params := infra.SuitePolicyParams{
 		Namespace: suiteNS, Suite: "np",
-		CloudNativePGNamespace: cnpgNS, OpenSearchOperatorNamespace: "lsn-e2e-np-search",
+		CloudNativePGNamespace: cnpgNS, OpenSearchOperatorNamespace: "lsn-e2e-np-search", EgressNoMetadata: true,
 	}
 
 	// probe answers the HTTP status that curl gets, or "000" when the connection is refused or
@@ -146,14 +147,14 @@ var _ = Describe("NetworkPolicies of the operator: N1 and N2-min on kind", Order
 			"jsonpath={.spec.policyTypes} {range .spec.egress[0].to[*]}{.ipBlock.cidr}={.ipBlock.except} {end}")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(out).To(ContainSubstring(`["Egress"]`))
-		Expect(out).To(ContainSubstring(`0.0.0.0/0=["169.254.169.254/32"]`))
-		Expect(out).To(ContainSubstring(`::/0=["fd00:ec2::254/128"]`))
+		Expect(out).To(MatchRegexp(`0\.0\.0\.0/0=\[[^\]]*"169\.254\.169\.254/32"`))
+		Expect(out).To(MatchRegexp(`::/0=\[[^\]]*"fd00:ec2::254/128"`))
 		By("DNS and the pods of another namespace are still reached")
 		_, err = kubectl("-n", otherNS, "expose", "pod", "srv", "--port=8000")
 		Expect(err).NotTo(HaveOccurred())
 		Eventually(probe(suiteNS, "cli", "http://srv."+otherNS+".svc:8000/")).WithTimeout(time.Minute).
 			WithPolling(3 * time.Second).Should(Equal("200"))
-		By("the API server is still reached: any HTTP status, not a refused connection")
+		By("the API server answers: this proves nothing about the policy on kindnet, which does not police the traffic to the node, it only catches an egress policy that cuts everything")
 		Expect(probe(suiteNS, "cli", "https://kubernetes.default.svc/healthz")()).NotTo(Equal("000"))
 	})
 })

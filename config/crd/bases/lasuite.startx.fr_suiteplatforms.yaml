@@ -622,13 +622,24 @@ spec:
                     properties:
                       cloudNativePGNamespace:
                         description: |-
-                          Namespace of the CloudNativePG operator, which the PostgreSQL pods of a Suite let in
-                          (ports 5432 and 8000). Default: openshift-operators on OpenShift, where OLM installs
-                          it, and cnpg-system elsewhere. The pods of the operator are matched in that namespace
-                          only.
+                          Namespace of the CloudNativePG operator. When it is named, the PostgreSQL pods of a Suite
+                          let in (ports 5432 and 8000) the pods of the operator in that namespace only. Left empty,
+                          they let in a pod with the label of the operator from any namespace, which any pod of the
+                          cluster can claim, and the SuitePlatform shows the condition CloudNativePGNamespaceNotSet.
+                          Typical values: openshift-operators (OLM on OpenShift), cnpg-system (the upstream manifest
+                          and chart, OKD), default-cloudnativedb (the Argo CD path of lsn-socle).
                         maxLength: 63
                         pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                         type: string
+                      egressNoMetadata:
+                        default: true
+                        description: |-
+                          Apply the egress NetworkPolicy that lets every pod reach every destination except the
+                          addresses of the cloud instance metadata services, in every Suite namespace and in the
+                          platform namespace. Policies add up: where an administrator or a tenant puts a stricter
+                          egress policy in the namespace, this one allows everything again, so set false in that
+                          case and use an AdminNetworkPolicy to block the metadata address instead. Default true.
+                        type: boolean
                       enabled:
                         default: true
                         description: |-
@@ -653,9 +664,9 @@ spec:
                         type: object
                       openSearchOperatorNamespace:
                         description: |-
-                          Namespace of the OpenSearch operator, which the pods of an OpenSearch cluster let in
-                          (port 9200). Default: opensearch-operator. The pods of the operator are matched in
-                          that namespace only.
+                          Namespace of the OpenSearch operator. When it is named, the pods of an OpenSearch cluster
+                          let in (port 9200) the pods of the operator in that namespace only. Left empty, they let in
+                          a pod with the label of the operator from any namespace.
                         maxLength: 63
                         pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                         type: string

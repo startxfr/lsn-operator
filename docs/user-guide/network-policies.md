@@ -33,25 +33,25 @@ within 63 characters).
 | `router-<service>` | the pods behind the Route or Ingress of each app | the router (see below) | the Service ports that the Route or Ingress names (all of them when a Route names none), as their target ports. The Docs media proxy Service has the public port 8080, behind its Route or Ingress, and the internal port 8081: only 8080 opens to the router |
 | `allow-monitoring` | every pod | the monitoring namespaces (see below) | all. Not created on Kubernetes without `monitoringNamespaceLabels` |
 | `allow-operator` | every pod | the namespace of `lsn-operator`, which checks an external PostgreSQL, Valkey or S3 that may run in the namespace | all |
-| `allow-cloudnative-pg` | the pods of a CloudNativePG cluster | the CloudNativePG operator pods, **in its namespace only** (`cloudNativePGNamespace`, see below) | 5432 and 8000 (the instance manager) |
-| `allow-opensearch-operator` | the pods labelled `opensearch.org/opensearch-cluster`. The policy is always created and has no effect when no OpenSearch runs in this namespace | the OpenSearch operator pods, **in its namespace only** (`openSearchOperatorNamespace`, see below) | 9200 |
+| `allow-cloudnative-pg` | the pods of a CloudNativePG cluster | the CloudNativePG operator pods, **in its namespace** once `cloudNativePGNamespace` names it, in any namespace until then (see below) | 5432 and 8000 (the instance manager) |
+| `allow-opensearch-operator` | the pods labelled `opensearch.org/opensearch-cluster`. The policy is always created and has no effect when no OpenSearch runs in this namespace | the OpenSearch operator pods, **in its namespace** once `openSearchOperatorNamespace` names it, in any namespace until then (see below) | 9200 |
 | `docs-media-proxy-internal` | the Docs media proxy, **only when the `Suite` has Docs** | the Docs `yhub` and `yProvider` pods only | 8081, the internal plain-HTTP port |
 | `loadbalancer-<service>` | the pods behind a Service of type LoadBalancer of an app: from `v0.9`, the inbound SMTP of Messages (`messages-pymta`), **only while inbound mail is on** | **every source**: the mail servers of the Internet | the target port 2525 of the Service, behind port 25. Only the Service that the operator made for the `Messages` of the `Suite` counts: a Service of your own with the label of the operator gets no policy |
 | `messages-mpa-valkey` | the Valkey of the spam filter of Messages, **only when the `Suite` has Messages** | the spam filter (`mpa`) pods only | 6379. That Valkey has no password |
-| `egress-no-metadata` | every pod | **egress** policy: every pod of the cluster and every address outside it, except the cloud instance metadata address (`169.254.169.254`, and `fd00:ec2::254` for IPv6) | all. It breaks no app, and closes the most valuable target of a compromised pod on a cloud cluster: the credentials of the node. The rest of the egress (limited to what each app needs) is not done |
+| `egress-no-metadata` | every pod | **egress** policy: every pod of the cluster and every address outside it, except the addresses of the cloud instance metadata services (`169.254.169.254`, `169.254.169.252`, `168.63.129.16`, `100.100.100.200`, and `fd00:ec2::254` and `fe80::a9fe:a9fe` for IPv6) | all. It breaks no app that does not read the credentials of the node, and closes the most valuable target of a compromised pod on a cloud cluster. The rest of the egress (limited to what each app needs) is not done. Not created in a namespace that has an egress policy of its own, see below. The `Suite` and the platform namespace (Keycloak) both get it |
 
-**The operators of CloudNativePG and OpenSearch.** The two policies match the operator pods by their `app.kubernetes.io/name` label **in the namespace that runs the operator**, selected by `kubernetes.io/metadata.name`. A pod of another namespace that carries the same label is not let in. The namespaces are fields of `spec.network.policies` of the `SuitePlatform`:
+**The operators of CloudNativePG and OpenSearch.** The two policies match the operator pods by their `app.kubernetes.io/name` label. When the platform names the namespace that runs the operator, the pods are matched **in that namespace only**, selected by `kubernetes.io/metadata.name`: a pod of another namespace that carries the same label is not let in. The namespaces are fields of `spec.network.policies` of the `SuitePlatform`:
 
-| Field | Default |
-|---|---|
-| `cloudNativePGNamespace` | `openshift-operators` on OpenShift (where OLM installs it), `cnpg-system` elsewhere |
-| `openSearchOperatorNamespace` | `opensearch-operator` |
+| Field | Where it points | Left empty |
+|---|---|---|
+| `cloudNativePGNamespace` | `openshift-operators` (OLM on OpenShift), `cnpg-system` (the upstream manifest and chart, and OKD), `default-cloudnativedb` (the Argo CD path of `lsn-socle`) | a pod labelled as the operator is let in **from any namespace**, as before `v0.11`; the `SuitePlatform` gets the condition `CloudNativePGNamespaceNotSet` (`True`, a warning) that names the field |
+| `openSearchOperatorNamespace` | `opensearch-operator` | a pod labelled as the operator is let in from any namespace |
 
-**OKD** runs CloudNativePG in `cnpg-system` (the STARTX catalog), and the default follows the platform: an OKD platform is detected as OpenShift, so it gets `openshift-operators`. Set `cloudNativePGNamespace: cnpg-system` on an OKD platform, or its PostgreSQL pods stay unreachable by the operator.
+There is no default: the operator cannot know where you installed CloudNativePG, and a wrong name cuts the operator off from the PostgreSQL pods (the status, the failover, the backup before an upgrade stop, and the apps keep working, so nothing says it). Neither the platform type nor the cluster is used to guess the namespace. Name it to close the peer: `kubectl get pods -A -l app.kubernetes.io/name=cloudnative-pg` says where the operator runs.
 
-Set the field when your operator runs elsewhere: with a wrong name the operator is refused, the PostgreSQL pods (or the OpenSearch nodes) cannot be reached by it, and the cluster stops reconciling.
+**`egress-no-metadata` and the policies of the administrator.** NetworkPolicies add up: an egress policy that allows `0.0.0.0/0` in the same namespace (one that a chart brings, or that a namespace administrator or a tenant creates) opens the metadata address again, and the policy of the operator, which allows everything but the metadata addresses, would also open what a stricter egress policy forbids. So the operator creates `egress-no-metadata` **only in a namespace that has no egress `NetworkPolicy` that it does not own** (a policy whose types include `Egress`, or that has egress rules). When it finds one, it does not create its policy (or deletes the one it had), and the `Suite` (or the `SuitePlatform`, for its own namespace) gets the condition `EgressPolicyByAdmin`, `True`, that names the policies: the block of the metadata address then relies on your egress policies, or on an `AdminNetworkPolicy`. A pod that your policies do not select is not blocked. The operator looks again when such a policy is created, changed or deleted. To stop the operator from creating the policy at all, set `spec.network.policies.egressNoMetadata: false` on the `SuitePlatform`; the default is `true`.
 
-**What `egress-no-metadata` does not do.** NetworkPolicies add up: any other egress policy of the namespace that allows `0.0.0.0/0` (one that a chart brings, or that a namespace administrator creates) opens the metadata address again, because the policy of the operator only lists what is allowed and cannot forbid what another policy allows. It guards against a compromised pod in a namespace that you administer, not against its administrator. The answers that no namespace administrator can undo are at the cluster: IMDSv2 required with a hop limit of 1 on the nodes, so that a pod cannot reach the instance credentials whatever the policies say, and an `AdminNetworkPolicy` (supported by OVN-Kubernetes) that denies the metadata address to every non-system namespace (the infrastructure layer, `lsn-socle`).
+The block guards against a compromised pod in a namespace that you administer, not against its administrator. The answers that no namespace administrator can undo are at the cluster: IMDSv2 required with a hop limit of 1 on the nodes, so that a pod cannot reach the instance credentials whatever the policies say, and an `AdminNetworkPolicy` (supported by OVN-Kubernetes) that denies the metadata address to every non-system namespace (the infrastructure layer, `lsn-socle`). The list of addresses is the ones of AWS, Azure, GCP (including the GKE metadata server), OpenStack and Alibaba Cloud; the link-local range is not blocked as a whole, because `169.254.20.10` is the node-local DNS cache.
 
 The media proxy of Docs is outside `allow-same-namespace`: its public port is reached through the router, and
 its internal port 8081 only by the two Docs components that need it.
@@ -76,7 +76,9 @@ Kubernetes, the namespaces that match `monitoringNamespaceLabels`; without it, n
 | **The shared OpenSearch** | a NetworkPolicy `<cluster>-ingress` owned by the `SuitePlatform` | every pod of its own namespace (the nodes, the dashboards, the security configuration Job), on every port; port 9200 from the OpenSearch operator, the operator's namespace and the namespaces of the `Suite`s that run Messages; monitoring |
 
 Nothing else of the platform namespace is fenced in `v0.8`: it holds the objects of your own baseline, and a default
-deny there could break them.
+deny there could break them. From `v0.11` it gets one **egress** policy, `<platform>-egress-no-metadata`, the same as
+a `Suite` namespace and by the same rule (see below): Keycloak is the pod that faces the internet, and the cloud
+metadata address is the first target of a compromised one.
 
 ## Settings
 
@@ -87,6 +89,9 @@ All on the `SuitePlatform`, in `spec.network.policies`:
 | `enabled` | `true` | Apply the NetworkPolicies to every `Suite` of the platform, to its Keycloak and to its OpenSearch. `false` removes them. |
 | `ingressNamespaceLabels` | none | Kubernetes only: the labels of the namespace of your ingress controller. |
 | `monitoringNamespaceLabels` | none | Kubernetes only: the labels of the namespace of your monitoring stack. |
+| `cloudNativePGNamespace` | none | The namespace of the CloudNativePG operator (see [In a `Suite` namespace](#in-a-suite-namespace)). Name it. |
+| `openSearchOperatorNamespace` | none | The namespace of the OpenSearch operator. |
+| `egressNoMetadata` | `true` | Apply the egress policy that blocks the cloud metadata addresses, where the namespace has no egress policy of its own. |
 
 On Kubernetes, name the namespaces by the label that Kubernetes sets on every namespace, or by a label of
 your own:
@@ -142,8 +147,8 @@ On another CNI, check once that a pod in another namespace is refused, as above.
 
 ## What it does not do
 
-- **No egress rules** in `v0.8`: they depend on your S3, registry, proxy and the address that the back-channel
-  logout goes through. A later release decides.
+- **Egress is open but for the metadata addresses**: the egress rules of each app (S3, registry, proxy, the address
+  that the back-channel logout goes through) are not written. A later release decides.
 - **Keycloak 9000** stays open, as said above.
 - **It does not protect a namespace that you add pods to.** A pod of yours in a `Suite` namespace gets the
   default deny like the others; write your own NetworkPolicy for it, policies add up.

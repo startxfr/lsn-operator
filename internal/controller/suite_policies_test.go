@@ -13,9 +13,11 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	"github.com/startxfr/lsn-operator/internal/infra"
@@ -89,20 +91,20 @@ var _ = Describe("Suite NetworkPolicies", func() {
 			Expect(metav1.IsControlledBy(&np, s)).To(BeTrue(), np.Name)
 		}
 
-		By("matching the operators in their namespace, by name: the defaults, then the platform's own")
+		By("matching the operators in any namespace while the platform names none, in their namespace once it does")
 		Expect(got).To(HaveKey("pol-allow-opensearch-operator"))
-		peer := func(name string) map[string]string {
+		peer := func(name string) *metav1.LabelSelector {
 			GinkgoHelper()
 			np := policies()[name]
-			return np.Spec.Ingress[0].From[0].NamespaceSelector.MatchLabels
+			return np.Spec.Ingress[0].From[0].NamespaceSelector
 		}
-		Expect(peer("pol-allow-cloudnative-pg")).To(Equal(map[string]string{"kubernetes.io/metadata.name": "cnpg-system"}))
-		Expect(peer("pol-allow-opensearch-operator")).To(Equal(map[string]string{"kubernetes.io/metadata.name": "opensearch-operator"}))
+		Expect(peer("pol-allow-cloudnative-pg").MatchLabels).To(BeEmpty())
+		Expect(peer("pol-allow-opensearch-operator").MatchLabels).To(BeEmpty())
 		sp.Spec.Network.Policies.CloudNativePGNamespace = "databases"
 		sp.Spec.Network.Policies.OpenSearchOperatorNamespace = "search"
 		Expect(r.reconcilePolicies(ctx, s, sp)).To(Succeed())
-		Expect(peer("pol-allow-cloudnative-pg")).To(Equal(map[string]string{"kubernetes.io/metadata.name": "databases"}))
-		Expect(peer("pol-allow-opensearch-operator")).To(Equal(map[string]string{"kubernetes.io/metadata.name": "search"}))
+		Expect(peer("pol-allow-cloudnative-pg").MatchLabels).To(Equal(map[string]string{"kubernetes.io/metadata.name": "databases"}))
+		Expect(peer("pol-allow-opensearch-operator").MatchLabels).To(Equal(map[string]string{"kubernetes.io/metadata.name": "search"}))
 		sp.Spec.Network.Policies.CloudNativePGNamespace = ""
 		sp.Spec.Network.Policies.OpenSearchOperatorNamespace = ""
 		Expect(r.reconcilePolicies(ctx, s, sp)).To(Succeed())
@@ -134,5 +136,146 @@ var _ = Describe("Suite NetworkPolicies", func() {
 		sp.Spec.Network.Policies.Enabled = &off
 		Expect(r.reconcilePolicies(ctx, s, sp)).To(Succeed())
 		Expect(policies()).To(BeEmpty())
+	})
+
+	// The egress policy allows everything but the metadata addresses, so it would allow again what a
+	// stricter egress policy of the namespace forbids: the operator leaves the namespace alone.
+	Context("the egress policy and the policies of the administrator", func() {
+		var (
+			s  *lasuitev1alpha1.Suite
+			sp *lasuitev1alpha1.SuitePlatform
+			r  *SuiteReconciler
+		)
+		egressPolicy := func() *networkingv1.NetworkPolicy {
+			np := &networkingv1.NetworkPolicy{}
+			err := k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "egr-egress-no-metadata"}, np)
+			if client.IgnoreNotFound(err) != nil {
+				Fail(err.Error())
+			}
+			if err != nil {
+				return nil
+			}
+			return np
+		}
+		BeforeEach(func() {
+			s = newSuite("egr")
+			Expect(k8sClient.Create(ctx, s)).To(Succeed())
+			DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, s))).To(Succeed()) })
+			// envtest has no garbage collector: the policies of this Suite stay unless they are deleted
+			DeferCleanup(func() {
+				Expect(k8sClient.DeleteAllOf(ctx, &networkingv1.NetworkPolicy{}, client.InNamespace(testNamespace),
+					client.MatchingLabels(infra.PolicyLabels("egr")))).To(Succeed())
+			})
+			sp = newSuitePlatform("prod")
+			r = &SuiteReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		})
+		admin := func(name string, types ...networkingv1.PolicyType) *networkingv1.NetworkPolicy {
+			GinkgoHelper()
+			np := &networkingv1.NetworkPolicy{
+				ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: name},
+				Spec:       networkingv1.NetworkPolicySpec{PodSelector: metav1.LabelSelector{}, PolicyTypes: types},
+			}
+			Expect(k8sClient.Create(ctx, np)).To(Succeed())
+			DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, np))).To(Succeed()) })
+			return np
+		}
+
+		It("does not apply it, deletes it and says so while a policy of the administrator restricts egress", func() {
+			Expect(r.reconcilePolicies(ctx, s, sp)).To(Succeed())
+			Expect(egressPolicy()).NotTo(BeNil())
+			Expect(apimeta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyByAdmin)).To(BeNil())
+
+			// an ingress-only policy of the administrator does not count
+			ingressOnly := admin("tenant-ingress-only", networkingv1.PolicyTypeIngress)
+			Expect(r.reconcilePolicies(ctx, s, sp)).To(Succeed())
+			Expect(egressPolicy()).NotTo(BeNil())
+
+			egress := admin("tenant-egress", networkingv1.PolicyTypeEgress)
+			Expect(r.reconcilePolicies(ctx, s, sp)).To(Succeed())
+			Expect(egressPolicy()).To(BeNil(), "the policy of the operator would allow again what the tenant's forbids")
+			c := apimeta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyByAdmin)
+			Expect(c).NotTo(BeNil())
+			Expect(c.Status).To(Equal(metav1.ConditionTrue))
+			Expect(c.Reason).To(Equal(lasuitev1alpha1.ReasonAdminEgressPolicy))
+			Expect(c.Message).To(ContainSubstring("tenant-egress"))
+			Expect(c.Message).NotTo(ContainSubstring("tenant-ingress-only"))
+			By("the other policies are still applied")
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "egr-deny-ingress"},
+				&networkingv1.NetworkPolicy{})).To(Succeed())
+
+			By("applying it again, and clearing the condition, once the policy of the administrator is gone")
+			Expect(k8sClient.Delete(ctx, egress)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, ingressOnly)).To(Succeed())
+			Expect(r.reconcilePolicies(ctx, s, sp)).To(Succeed())
+			Expect(egressPolicy()).NotTo(BeNil())
+			Expect(apimeta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyByAdmin)).To(BeNil())
+		})
+
+		It("counts a policy that has egress rules without naming the type, and leaves it to the switch of the platform", func() {
+			// the API server adds Egress to the types of a policy that has egress rules
+			np := &networkingv1.NetworkPolicy{
+				ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "tenant-inferred"},
+				Spec:       networkingv1.NetworkPolicySpec{Egress: []networkingv1.NetworkPolicyEgressRule{{}}},
+			}
+			Expect(k8sClient.Create(ctx, np)).To(Succeed())
+			DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, np))).To(Succeed()) })
+			Expect(r.reconcilePolicies(ctx, s, sp)).To(Succeed())
+			Expect(egressPolicy()).To(BeNil())
+			Expect(apimeta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyByAdmin)).NotTo(BeNil())
+
+			By("the switch off: no policy and no condition, whatever the namespace holds")
+			off := false
+			sp.Spec.Network.Policies.EgressNoMetadata = &off
+			Expect(r.reconcilePolicies(ctx, s, sp)).To(Succeed())
+			Expect(egressPolicy()).To(BeNil())
+			Expect(apimeta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyByAdmin)).To(BeNil())
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "egr-deny-ingress"},
+				&networkingv1.NetworkPolicy{})).To(Succeed())
+		})
+
+		It("maps a policy of the administrator to the Suites of its namespace, and ignores the operator's own", func() {
+			var requested []string
+			mapper := egressPolicyChanged(func(_ context.Context, namespace string) []reconcile.Request {
+				requested = append(requested, namespace)
+				return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: namespace, Name: "x"}}}
+			})
+			egress := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: "ns1", Name: "a"},
+				Spec: networkingv1.NetworkPolicySpec{PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeEgress}}}
+			Expect(mapper(ctx, egress)).To(HaveLen(1))
+			ingress := egress.DeepCopy()
+			ingress.Spec.PolicyTypes = []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}
+			Expect(mapper(ctx, ingress)).To(BeEmpty())
+			ours := egress.DeepCopy()
+			ours.Labels = map[string]string{lasuitev1alpha1.LabelManagedBy: lasuitev1alpha1.ManagedByValue}
+			Expect(mapper(ctx, ours)).To(BeEmpty())
+			Expect(requested).To(Equal([]string{"ns1"}))
+		})
+	})
+
+	// A platform that does not name the CloudNativePG namespace keeps the peer of any namespace, on
+	// OpenShift too (the namespace of OLM is not the one of every install), and says so.
+	It("keeps the CloudNativePG peer open on OpenShift while the namespace is not named", func() {
+		s := newSuite("osh")
+		Expect(k8sClient.Create(ctx, s)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, s))).To(Succeed()) })
+		DeferCleanup(func() {
+			Expect(k8sClient.DeleteAllOf(ctx, &networkingv1.NetworkPolicy{}, client.InNamespace(testNamespace),
+				client.MatchingLabels(infra.PolicyLabels("osh")))).To(Succeed())
+		})
+		sp := newSuitePlatform("prod")
+		sp.Status.DetectedPlatform = lasuitev1alpha1.PlatformOpenShift
+		r := &SuiteReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		peer := func() *metav1.LabelSelector {
+			GinkgoHelper()
+			np := &networkingv1.NetworkPolicy{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "osh-allow-cloudnative-pg"}, np)).To(Succeed())
+			return np.Spec.Ingress[0].From[0].NamespaceSelector
+		}
+		Expect(r.reconcilePolicies(ctx, s, sp)).To(Succeed())
+		Expect(peer().MatchLabels).To(BeEmpty(), "no namespace to match: the operator must not be cut off")
+
+		sp.Spec.Network.Policies.CloudNativePGNamespace = "default-cloudnativedb"
+		Expect(r.reconcilePolicies(ctx, s, sp)).To(Succeed())
+		Expect(peer().MatchLabels).To(Equal(map[string]string{"kubernetes.io/metadata.name": "default-cloudnativedb"}))
 	})
 })

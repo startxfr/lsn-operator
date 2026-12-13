@@ -284,56 +284,42 @@ type NetworkPolicies struct {
 	// their policy-group label.
 	// +optional
 	MonitoringNamespaceLabels map[string]string `json:"monitoringNamespaceLabels,omitempty"`
-	// Namespace of the CloudNativePG operator, which the PostgreSQL pods of a Suite let in
-	// (ports 5432 and 8000). Default: openshift-operators on OpenShift, where OLM installs
-	// it, and cnpg-system elsewhere. The pods of the operator are matched in that namespace
-	// only.
+	// Namespace of the CloudNativePG operator. When it is named, the PostgreSQL pods of a Suite
+	// let in (ports 5432 and 8000) the pods of the operator in that namespace only. Left empty,
+	// they let in a pod with the label of the operator from any namespace, which any pod of the
+	// cluster can claim, and the SuitePlatform shows the condition CloudNativePGNamespaceNotSet.
+	// Typical values: openshift-operators (OLM on OpenShift), cnpg-system (the upstream manifest
+	// and chart, OKD), default-cloudnativedb (the Argo CD path of lsn-socle).
 	// +kubebuilder:validation:MaxLength=63
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	// +optional
 	CloudNativePGNamespace string `json:"cloudNativePGNamespace,omitempty"`
-	// Namespace of the OpenSearch operator, which the pods of an OpenSearch cluster let in
-	// (port 9200). Default: opensearch-operator. The pods of the operator are matched in
-	// that namespace only.
+	// Namespace of the OpenSearch operator. When it is named, the pods of an OpenSearch cluster
+	// let in (port 9200) the pods of the operator in that namespace only. Left empty, they let in
+	// a pod with the label of the operator from any namespace.
 	// +kubebuilder:validation:MaxLength=63
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	// +optional
 	OpenSearchOperatorNamespace string `json:"openSearchOperatorNamespace,omitempty"`
+	// Apply the egress NetworkPolicy that lets every pod reach every destination except the
+	// addresses of the cloud instance metadata services, in every Suite namespace and in the
+	// platform namespace. Policies add up: where an administrator or a tenant puts a stricter
+	// egress policy in the namespace, this one allows everything again, so set false in that
+	// case and use an AdminNetworkPolicy to block the metadata address instead. Default true.
+	// +kubebuilder:default=true
+	// +optional
+	EgressNoMetadata *bool `json:"egressNoMetadata,omitempty"`
 }
-
-// Namespaces of the operators that the NetworkPolicies of a platform let in, when
-// NetworkPolicies does not name them.
-const (
-	// DefaultCloudNativePGNamespaceOpenShift is where OLM installs the CloudNativePG operator.
-	DefaultCloudNativePGNamespaceOpenShift = "openshift-operators"
-	// DefaultCloudNativePGNamespace is the namespace of the upstream manifest and chart.
-	DefaultCloudNativePGNamespace = "cnpg-system"
-	// DefaultOpenSearchOperatorNamespace is the namespace of the OpenSearch operator.
-	DefaultOpenSearchOperatorNamespace = "opensearch-operator"
-)
 
 // PoliciesEnabled says whether the operator applies its NetworkPolicies.
 func (n NetworkPolicies) PoliciesEnabled() bool {
 	return n.Enabled == nil || *n.Enabled
 }
 
-// CloudNativePGNamespaceOrDefault is the namespace of the CloudNativePG operator.
-func (n NetworkPolicies) CloudNativePGNamespaceOrDefault(openshift bool) string {
-	switch {
-	case n.CloudNativePGNamespace != "":
-		return n.CloudNativePGNamespace
-	case openshift:
-		return DefaultCloudNativePGNamespaceOpenShift
-	}
-	return DefaultCloudNativePGNamespace
-}
-
-// OpenSearchOperatorNamespaceOrDefault is the namespace of the OpenSearch operator.
-func (n NetworkPolicies) OpenSearchOperatorNamespaceOrDefault() string {
-	if n.OpenSearchOperatorNamespace != "" {
-		return n.OpenSearchOperatorNamespace
-	}
-	return DefaultOpenSearchOperatorNamespace
+// EgressNoMetadataEnabled says whether the operator applies its egress policy that blocks the
+// metadata addresses: the policies are on, and the switch is not set to false.
+func (n NetworkPolicies) EgressNoMetadataEnabled() bool {
+	return n.PoliciesEnabled() && (n.EgressNoMetadata == nil || *n.EgressNoMetadata)
 }
 
 // PlatformTLS selects the certificates. Empty means the router or ingress default.

@@ -99,6 +99,66 @@ var _ = Describe("SuitePlatform controller", func() {
 		Expect(ns.OwnerReferences).To(BeEmpty())
 	})
 
+	It("applies the egress policy in its namespace by the rule of the Suites, and says what is not in force", func() {
+		create(newSuitePlatform("ctl-np"))
+		sp := reconcileAndGet("ctl-np")
+		policy := func() *networkingv1.NetworkPolicy {
+			GinkgoHelper()
+			np := &networkingv1.NetworkPolicy{}
+			err := k8sClient.Get(ctx, client.ObjectKey{Namespace: "lasuite-ctl-np", Name: "ctl-np-egress-no-metadata"}, np)
+			if apierrors.IsNotFound(err) {
+				return nil
+			}
+			Expect(err).NotTo(HaveOccurred())
+			return np
+		}
+		np := policy()
+		Expect(np).NotTo(BeNil())
+		Expect(metav1.IsControlledBy(np, sp)).To(BeTrue())
+		Expect(np.Spec.PolicyTypes).To(Equal([]networkingv1.PolicyType{networkingv1.PolicyTypeEgress}))
+		c := expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionCloudNativePGNamespaceNotSet, metav1.ConditionTrue,
+			lasuitev1alpha1.ReasonFieldEmpty)
+		Expect(c.Message).To(ContainSubstring("spec.network.policies.cloudNativePGNamespace"))
+		Expect(meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyByAdmin)).To(BeNil())
+
+		By("naming the namespace of the operator clears the warning")
+		sp.Spec.Network.Policies.CloudNativePGNamespace = "default-cloudnativedb"
+		Expect(k8sClient.Update(ctx, sp)).To(Succeed())
+		sp = reconcileAndGet("ctl-np")
+		Expect(meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionCloudNativePGNamespaceNotSet)).To(BeNil())
+
+		By("an egress policy of the administrator: the operator removes its own and says so")
+		admin := &networkingv1.NetworkPolicy{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "lasuite-ctl-np", Name: "tenant-egress"},
+			Spec: networkingv1.NetworkPolicySpec{PodSelector: metav1.LabelSelector{},
+				PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeEgress}},
+		}
+		Expect(k8sClient.Create(ctx, admin)).To(Succeed())
+		sp = reconcileAndGet("ctl-np")
+		Expect(policy()).To(BeNil())
+		c = expectCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyByAdmin, metav1.ConditionTrue,
+			lasuitev1alpha1.ReasonAdminEgressPolicy)
+		Expect(c.Message).To(ContainSubstring("tenant-egress"))
+
+		By("it applies its own again once the policy of the administrator is gone")
+		Expect(k8sClient.Delete(ctx, admin)).To(Succeed())
+		sp = reconcileAndGet("ctl-np")
+		Expect(policy()).NotTo(BeNil())
+		Expect(meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionEgressPolicyByAdmin)).To(BeNil())
+
+		By("the switch off removes it, and the policies off remove the warnings")
+		off := false
+		sp.Spec.Network.Policies.EgressNoMetadata = &off
+		Expect(k8sClient.Update(ctx, sp)).To(Succeed())
+		sp = reconcileAndGet("ctl-np")
+		Expect(policy()).To(BeNil())
+		sp.Spec.Network.Policies.CloudNativePGNamespace = ""
+		sp.Spec.Network.Policies.Enabled = &off
+		Expect(k8sClient.Update(ctx, sp)).To(Succeed())
+		sp = reconcileAndGet("ctl-np")
+		Expect(meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionCloudNativePGNamespaceNotSet)).To(BeNil())
+	})
+
 	It("reports the providers of its default components, and stays Available without them", func() {
 		create(newSuitePlatform("ctl-sp-prov"))
 		sp := reconcileAndGet("ctl-sp-prov")

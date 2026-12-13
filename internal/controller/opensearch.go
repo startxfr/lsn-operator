@@ -179,7 +179,7 @@ func (r *SuitePlatformReconciler) openSearchPolicy(ctx context.Context, sp *lasu
 		Namespace: spec.Namespace, Cluster: spec.Name, Labels: spec.Labels, OpenShift: spec.OpenShift,
 		MonitoringNamespaceLabels:   settings.MonitoringNamespaceLabels,
 		OperatorNamespace:           os.Getenv(EnvOperatorNamespace),
-		OpenSearchOperatorNamespace: settings.OpenSearchOperatorNamespaceOrDefault(),
+		OpenSearchOperatorNamespace: settings.OpenSearchOperatorNamespace,
 		MessagesNamespaces:          messages,
 	})
 	if !settings.PoliciesEnabled() {

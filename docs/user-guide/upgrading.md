@@ -201,6 +201,20 @@ backups.postgresql.cnpg.io`). The operator itself reads neither field of the `Cl
 upgrade is the `Backup` that it creates, judged by its `status.phase` and by its creation time (a completed one
 protects an upgrade that starts within 24 hours).
 
+## Upgrading the operator to v0.11: NetworkPolicies
+
+Two changes of the NetworkPolicies of the operator, both on the `SuitePlatform` (`spec.network.policies`):
+
+- **Name the namespace of CloudNativePG** in `cloudNativePGNamespace` (and the one of the OpenSearch operator in
+  `openSearchOperatorNamespace`). Until you do, the peer stays open to a pod with the label of the operator from any
+  namespace, as in `v0.10`, and the `SuitePlatform` shows the condition `CloudNativePGNamespaceNotSet`. Where the
+  operator runs: `kubectl get pods -A -l app.kubernetes.io/name=cloudnative-pg`. A wrong name cuts the operator off
+  from the PostgreSQL pods without a visible error on the apps, so check the namespace before you set it. See
+  [Network policies](network-policies.md#in-a-suite-namespace).
+- **Egress policy**: every `Suite` namespace, and the platform namespace, gets `<name>-egress-no-metadata`, which
+  allows everything except the cloud metadata addresses. A namespace that already has an egress policy of its own
+  does not get it, and the `Suite` shows `EgressPolicyByAdmin`. Set `egressNoMetadata: false` to turn it off.
+
 ## Known behaviour
 
 - A `Suite` made before `v0.10` has no `status.version`: its first reconcile by `v0.10` takes its
