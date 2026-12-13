@@ -45,11 +45,24 @@ const (
 	keycloakHTTPSPort = 8443
 )
 
-// Transports of a managed Keycloak inside the cluster (status.identityTransport).
+// Transports of a managed Keycloak inside the cluster (status.identityTransport of a platform and of a Suite). A platform moves
+// from none to https, when Keycloak answers over HTTPS and the apps can be moved, then to httpsOnly, when its HTTP port is closed;
+// a Suite says http or https.
 const (
-	TransportHTTP  = "http"
-	TransportHTTPS = "https"
+	TransportHTTP      = "http"
+	TransportHTTPS     = "https"
+	TransportHTTPSOnly = "httpsOnly"
 )
+
+// HTTPSRecorded tells whether the platform has recorded that its managed Keycloak is reached over HTTPS inside the cluster,
+// with its HTTP port open (https) or closed (httpsOnly).
+func HTTPSRecorded(sp *lasuitev1alpha1.SuitePlatform) bool {
+	return sp.Status.IdentityTransport == TransportHTTPS || sp.Status.IdentityTransport == TransportHTTPSOnly
+}
+
+// FailClosedProxies is what Keycloak trusts to send the X-Forwarded-For header when nobody says which addresses are the routers:
+// the loopback, so that no address that a pod sends is believed. Only the client address is lost.
+var FailClosedProxies = []string{"127.0.0.1/32"}
 
 // KeycloakName is the name of the Keycloak resource of a platform; its operator names the
 // Service <name>-service and the initial admin Secret <name>-initial-admin.
@@ -84,7 +97,7 @@ const LegacyOperatorClientID = "lsn-operator"
 // HTTPS once the platform has recorded that Keycloak answers over HTTPS (it never goes back), and its own Service over HTTP
 // before. The public URL of the issuer does not depend on it.
 func AdminURL(sp *lasuitev1alpha1.SuitePlatform) string {
-	if sp.Status.IdentityTransport == TransportHTTPS {
+	if HTTPSRecorded(sp) {
 		return TLSURL(sp)
 	}
 	return fmt.Sprintf("http://%s-service.%s.svc:%d", KeycloakName(sp.Name), sp.Spec.Namespace, keycloakHTTPPort)
@@ -106,12 +119,35 @@ const (
 	ServiceCAKey       = "service-ca.crt"
 )
 
-// OverHTTPS tells whether the managed Keycloak of a platform is reached over HTTPS inside the cluster. A Keycloak that the
-// customer runs is not the operator's to say: it is true for it, as it does not apply. ProConnect needs it (the rule of the user,
-// 2026-12-13): the real provider is not connected while a managed Keycloak is reached over HTTP, or the transport is not known.
+// OverHTTPS tells whether the managed Keycloak of a platform can only be reached over HTTPS inside the cluster: its HTTP port is
+// closed (httpsOnly), not merely served on HTTPS beside it. A Keycloak that the customer runs is not the operator's to say: it is
+// true for it, as it does not apply. ProConnect needs it (the rule of the user, 2026-12-13): the real provider is not connected
+// while a managed Keycloak can be reached over HTTP, or the transport is not known.
 func OverHTTPS(sp *lasuitev1alpha1.SuitePlatform) bool {
-	return !sp.Spec.Identity.Keycloak.Managed || sp.Status.IdentityTransport == TransportHTTPS
+	return !sp.Spec.Identity.Keycloak.Managed || sp.Status.IdentityTransport == TransportHTTPSOnly
 }
+
+// TrustedCAConfigMap is the ConfigMap, in the namespace of the platform, that OpenShift fills with the trusted CA bundle of the
+// cluster because of its label (the system roots, and the CA of the cluster proxy). The apps of every Suite of the platform read it
+// there, and nowhere else.
+func TrustedCAConfigMap(sp *lasuitev1alpha1.SuitePlatform) *unstructured.Unstructured {
+	u := &unstructured.Unstructured{Object: map[string]any{}}
+	u.SetAPIVersion("v1")
+	u.SetKind("ConfigMap")
+	u.SetNamespace(sp.Spec.Namespace)
+	u.SetName(TrustedCAConfigMapName)
+	u.SetLabels(map[string]string{InjectTrustedCALabel: "true", lasuitev1alpha1.LabelPlatform: sp.Name,
+		lasuitev1alpha1.LabelManagedBy: lasuitev1alpha1.ManagedByValue})
+	return u
+}
+
+// TrustedCAConfigMapName, TrustedCAKey and InjectTrustedCALabel are the ConfigMap that OpenShift fills with the trusted CA bundle,
+// the key that it writes it under, and the label that asks for it.
+const (
+	TrustedCAConfigMapName = "lsn-trusted-ca"
+	TrustedCAKey           = "ca-bundle.crt"
+	InjectTrustedCALabel   = "config.openshift.io/inject-trusted-cabundle"
+)
 
 // TLSService is the Service of our own that carries the serving certificate of Keycloak. Its selector is the two labels that
 // the Keycloak operator puts on the pods of the resource, and nothing else, so that it never selects another pod.
@@ -154,6 +190,9 @@ func Labels(platform string) map[string]string {
 // Keycloak when the bundle changes, since Keycloak reads its truststores at start.
 type IngressTrust struct {
 	Secret, Hash string
+	// Bundle is the PEM bundle itself, for the operator to trust the router when it calls the public URL of Keycloak. It is not
+	// rendered.
+	Bundle []byte
 }
 
 // ingressTruststore names the CA of the apps in the truststores of the Keycloak resource.
@@ -170,10 +209,13 @@ type KeycloakTLS struct {
 	Secret string
 	// Hash changes when the certificate does, so that Keycloak, which reads it at start, restarts.
 	Hash string
-	// HTTPOff closes the HTTP port: the platform has recorded that Keycloak answers over HTTPS.
+	// HTTPOff closes the HTTP port: the platform has recorded, before it applied this, that it is closed for good (httpsOnly).
 	HTTPOff bool
-	// TrustedProxies are the CIDRs that may send the X-Forwarded-For header.
+	// TrustedProxies are the CIDRs that may send the X-Forwarded-For header; never empty in what is applied (the loopback only
+	// when nothing else is known), since a Keycloak that is given none trusts every address.
 	TrustedProxies []string
+	// Note says, for the condition of the platform, what the operator could not read from the cluster. It is not rendered.
+	Note string
 }
 
 func Keycloak(sp *lasuitev1alpha1.SuitePlatform, db DBConnection, trust IngressTrust, tls KeycloakTLS) *unstructured.Unstructured {
@@ -206,10 +248,11 @@ func Keycloak(sp *lasuitev1alpha1.SuitePlatform, db DBConnection, trust IngressT
 		// the client address, which feeds the brute-force detection and the logs.
 		spec[keyHTTP] = map[string]any{"httpEnabled": !tls.HTTPOff, "tlsSecret": tls.Secret}
 		spec[keyHostname] = map[string]any{keyHostname: "https://" + kc.Hostname, "backchannelDynamic": true, "strict": true}
-		if len(tls.TrustedProxies) > 0 {
-			spec["additionalOptions"] = []any{map[string]any{keyName: "proxy-trusted-addresses",
-				keyValue: strings.Join(tls.TrustedProxies, ",")}}
+		proxies := tls.TrustedProxies
+		if len(proxies) == 0 {
+			proxies = FailClosedProxies
 		}
+		spec["additionalOptions"] = []any{map[string]any{keyName: "proxy-trusted-addresses", keyValue: strings.Join(proxies, ",")}}
 	}
 	var env []any
 	if tls.Hash != "" {
@@ -251,6 +294,10 @@ func Keycloak(sp *lasuitev1alpha1.SuitePlatform, db DBConnection, trust IngressT
 	return u
 }
 
+// MonitoringNamespaces are the namespaces that may reach the management port of Keycloak: the monitoring of the cluster, and the
+// monitoring of the user workloads, which the service monitor of the Red Hat build of Keycloak (enabled by default) is scraped by.
+var MonitoringNamespaces = []string{"openshift-monitoring", "openshift-user-workload-monitoring"}
+
 // SetNetworkPolicy restricts the ports of a Keycloak resource to peers, through the policy that the Keycloak operator writes
 // (ADR-0019). With TLS the HTTPS port gets the same peers as the HTTP port, and the management port is open to the monitoring of
 // the cluster only (the probes of the kubelet need no rule). peers are NetworkPolicyPeer objects as unstructured maps.
@@ -259,8 +306,12 @@ func SetNetworkPolicy(kc *unstructured.Unstructured, peers []any, tls bool) {
 	policy := map[string]any{"enabled": true, keyHTTP: peers}
 	if tls {
 		policy["https"] = peers
-		policy["management"] = []any{map[string]any{"namespaceSelector": map[string]any{
-			"matchLabels": map[string]any{"kubernetes.io/metadata.name": "openshift-monitoring"}}}}
+		monitoring := make([]any, 0, len(MonitoringNamespaces))
+		for _, namespace := range MonitoringNamespaces {
+			monitoring = append(monitoring, map[string]any{"namespaceSelector": map[string]any{
+				"matchLabels": map[string]any{"kubernetes.io/metadata.name": namespace}}})
+		}
+		policy["management"] = monitoring
 	}
 	spec["networkPolicy"] = policy
 }

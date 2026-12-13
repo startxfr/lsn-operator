@@ -292,8 +292,9 @@ func deploymentAvailable(d *appsv1.Deployment) bool {
 	if d.Spec.Replicas != nil {
 		want = *d.Spec.Replicas
 	}
+	// The rollout is over: every pod is of the new revision (no old pod is left beside the new ones) and is available.
 	return d.Status.ObservedGeneration >= d.Generation &&
-		d.Status.UpdatedReplicas >= want && d.Status.AvailableReplicas >= want
+		d.Status.UpdatedReplicas >= want && d.Status.Replicas <= d.Status.UpdatedReplicas && d.Status.AvailableReplicas >= want
 }
 
 func statefulSetAvailable(s *appsv1.StatefulSet) bool {
@@ -302,7 +303,7 @@ func statefulSetAvailable(s *appsv1.StatefulSet) bool {
 		want = *s.Spec.Replicas
 	}
 	return s.Status.ObservedGeneration >= s.Generation &&
-		s.Status.UpdatedReplicas >= want && s.Status.AvailableReplicas >= want
+		s.Status.UpdatedReplicas >= want && s.Status.Replicas <= s.Status.UpdatedReplicas && s.Status.AvailableReplicas >= want
 }
 
 // maxLabelValue is the longest label value Kubernetes accepts.

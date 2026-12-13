@@ -464,6 +464,11 @@ spec:
               observedGeneration:
                 format: int64
                 type: integer
+              oidcSecretVersion:
+                description: |-
+                  OIDCSecretVersion is the version (resourceVersion) of the connection Secret of the sign-in that the last render read. The
+                  Suite says that its apps use the URL and the CA of the Keycloak of the platform only when this is the version that it wrote.
+                type: string
               releaseDigest:
                 type: string
               releaseVersion:

@@ -82,6 +82,50 @@ var _ = Describe("v1alpha1 validation", func() {
 			expectInvalid(k8sClient.Create(ctx, p), "Duplicate value")
 		})
 
+		It("moves the transport of the Keycloak forward only, and never removes it (M1, S5)", func() {
+			p := newSuitePlatform("val-transport")
+			Expect(k8sClient.Create(ctx, p)).To(Succeed())
+			cleanup(p)
+			set := func(transport string) error {
+				p.Status.IdentityTransport = transport
+				return k8sClient.Status().Update(ctx, p)
+			}
+			Expect(set("https")).To(Succeed(), "the first value is set from nothing")
+			expectInvalid(set("http"), "the transport never goes back from https")
+			expectInvalid(set(""), "identityTransport is never removed once it is set")
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(p), p)).To(Succeed())
+			Expect(set("httpsOnly")).To(Succeed(), "https goes to httpsOnly")
+			expectInvalid(set("https"), "the HTTP port of Keycloak is closed")
+			expectInvalid(set("http"), "the HTTP port of Keycloak is closed")
+			expectInvalid(set(""), "identityTransport is never removed once it is set")
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(p), p)).To(Succeed())
+			Expect(p.Status.IdentityTransport).To(Equal("httpsOnly"))
+			Expect(set("httpsOnly")).To(Succeed(), "the same value again is no change")
+			p.Status.IdentityTransport = "opaque"
+			expectInvalid(k8sClient.Status().Update(ctx, p), "Unsupported value")
+		})
+
+		It("sets httpsOnly at once from nothing, which is the case of a Keycloak that was found closed", func() {
+			p := newSuitePlatform("val-transport-closed")
+			Expect(k8sClient.Create(ctx, p)).To(Succeed())
+			cleanup(p)
+			p.Status.IdentityTransport = "httpsOnly"
+			Expect(k8sClient.Status().Update(ctx, p)).To(Succeed())
+		})
+
+		It("refuses a trusted proxy that is not a CIDR of 8 bits or more, from any family (N2)", func() {
+			for _, bad := range []string{"0.0.0.0/0", "10.0.0.0/7", "::/0", "fc00::/7", "10.0.0.1", "not a cidr", "10.0.0.0/33"} {
+				p := newSuitePlatform("val-proxy-bad")
+				p.Spec.Identity.Keycloak.TrustedProxies = []string{"192.168.10.0/24", bad}
+				err := k8sClient.Create(ctx, p)
+				expectInvalid(err, "trustedProxies")
+			}
+			p := newSuitePlatform("val-proxy-ok")
+			p.Spec.Identity.Keycloak.TrustedProxies = []string{"10.0.0.0/8", "192.168.10.0/24", "2001:db8::/32", "fd00::/8"}
+			Expect(k8sClient.Create(ctx, p)).To(Succeed())
+			cleanup(p)
+		})
+
 		It("refuses an unknown platform", func() {
 			p := newSuitePlatform("val-pf")
 			p.Spec.Platform = "nomad"

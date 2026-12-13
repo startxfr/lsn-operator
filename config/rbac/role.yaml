@@ -263,6 +263,14 @@ rules:
   - list
   - watch
 - apiGroups:
+  - operator.openshift.io
+  resourceNames:
+  - default
+  resources:
+  - ingresscontrollers
+  verbs:
+  - get
+- apiGroups:
   - operators.coreos.com
   resources:
   - clusterserviceversions

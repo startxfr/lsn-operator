@@ -51,9 +51,10 @@ type adminCache struct {
 }
 
 type cachedAdmin struct {
-	creds keycloak.ClientCredentials
-	ca    string
-	admin keycloak.Admin
+	creds  keycloak.ClientCredentials
+	ca     string
+	onlyCA bool
+	admin  keycloak.Admin
 }
 
 func (c *adminCache) get(cfg keycloak.Config, creds keycloak.ClientCredentials,
@@ -61,7 +62,7 @@ func (c *adminCache) get(cfg keycloak.Config, creds keycloak.ClientCredentials,
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	url := cfg.URL
-	if e, ok := c.m[url]; ok && e.creds == creds && e.ca == string(cfg.CA) {
+	if e, ok := c.m[url]; ok && e.creds == creds && e.ca == string(cfg.CA) && e.onlyCA == cfg.OnlyCA {
 		return e.admin, nil
 	}
 	a, err := make()
@@ -71,7 +72,7 @@ func (c *adminCache) get(cfg keycloak.Config, creds keycloak.ClientCredentials,
 	if c.m == nil {
 		c.m = map[string]cachedAdmin{}
 	}
-	c.m[url] = cachedAdmin{creds: creds, ca: string(cfg.CA), admin: a}
+	c.m[url] = cachedAdmin{creds: creds, ca: string(cfg.CA), onlyCA: cfg.OnlyCA, admin: a}
 	return a, nil
 }
 
@@ -194,35 +195,51 @@ func (r *SuiteReconciler) reconcileIdentity(ctx context.Context, s *lasuitev1alp
 func (r *SuiteReconciler) reconcileClients(ctx context.Context, admin keycloak.Admin, s *lasuitev1alpha1.Suite,
 	sp *lasuitev1alpha1.SuitePlatform, name string, deep bool, drift string) (time.Duration, error) {
 	// Over HTTPS the apps need the CA that validates Keycloak: it goes in their oidc connection Secrets.
-	ca, wait, err := r.oidcTrust(ctx, s, sp)
-	if err != nil || wait != "" {
-		if wait != "" {
-			setSuiteIdentity(s, metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady, wait)
-			return trustWait, nil // nothing wakes the Suite when OpenShift fills the ConfigMap: look again soon, HTTP waits for this
-		}
+	ca, wait, err := r.oidcTrust(ctx, sp)
+	if err != nil {
 		return 0, err
 	}
-	reason, why, err := r.syncClients(ctx, admin, s, sp, name, deep, ca)
+	// While the bundle is not there, the clients of the realm are still reconciled, so that a client deleted or changed in the console
+	// is repaired; the oidc Secrets are not touched, since the apps would get the URL of HTTPS without the CA that validates it.
+	reason, why, err := r.syncClients(ctx, admin, s, sp, name, deep, ca, wait == "")
 	switch {
 	case err != nil:
 		return r.realmProblem(s, "cannot reconcile the clients of realm "+name, err)
 	case why != "":
 		setSuiteIdentity(s, metav1.ConditionFalse, reason, why)
 		return identityRecheck, nil
+	case wait != "":
+		setSuiteIdentity(s, metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady, wait)
+		return trustWait, nil // nothing wakes the Suite when OpenShift fills the ConfigMap: look again soon, HTTP waits for this
 	}
-	// The oidc Secrets hold the transport of the platform now: the platform may close HTTP once every Suite says it.
-	s.Status.IdentityTransport = identity.TransportHTTP
-	if sp.Status.IdentityTransport == identity.TransportHTTPS && len(ca) > 0 {
-		s.Status.IdentityTransport = identity.TransportHTTPS
+	// The oidc Secrets hold the transport of the platform now. The Suite says https, so that the platform may close HTTP, only once
+	// its apps run with those Secrets: that they hold the URL is not enough, since pods that were not rolled out still use HTTP.
+	// Once it says https it does not go back.
+	recheck, note := identityRecheck, ""
+	if s.Status.IdentityTransport != identity.TransportHTTPS {
+		s.Status.IdentityTransport = identity.TransportHTTP
+		if identity.HTTPSRecorded(sp) && len(ca) > 0 {
+			waiting, err := r.appsHoldHTTPS(ctx, s)
+			if err != nil {
+				return 0, err
+			}
+			if len(waiting) == 0 {
+				s.Status.IdentityTransport = identity.TransportHTTPS
+			} else {
+				note = "; the apps " + strings.Join(waiting, ", ") + " do not use the URL and the CA of HTTPS yet, and the HTTP port " +
+					"of Keycloak stays open until they do"
+				recheck = moveWait
+			}
+		}
 	}
 	if drift != "" {
 		setSuiteIdentity(s, metav1.ConditionTrue, lasuitev1alpha1.ReasonRealmDrift,
-			"the clients of realm "+name+" are reconciled, but "+drift)
-		return identityRecheck, nil
+			"the clients of realm "+name+" are reconciled, but "+drift+note)
+		return recheck, nil
 	}
 	setSuiteIdentity(s, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled,
-		fmt.Sprintf("realm %s and its clients are reconciled", name))
-	return identityRecheck, nil
+		fmt.Sprintf("realm %s and its clients are reconciled%s", name, note))
+	return recheck, nil
 }
 
 // desiredClient is a client of the realm of a Suite, with the Secret it feeds.
@@ -309,7 +326,7 @@ func (r *SuiteReconciler) deleteUnwantedClients(ctx context.Context, admin keycl
 // client of the operator v0.5 in the Suite's realm is tagged with the Suite. It returns a
 // reason and a message when the clients cannot be reconciled.
 func (r *SuiteReconciler) syncClients(ctx context.Context, admin keycloak.Admin, s *lasuitev1alpha1.Suite,
-	sp *lasuitev1alpha1.SuitePlatform, realm string, deep bool, ca []byte) (string, string, error) {
+	sp *lasuitev1alpha1.SuitePlatform, realm string, deep bool, ca []byte, secrets bool) (string, string, error) {
 	list, err := admin.ListClients(ctx, realm)
 	if err != nil {
 		return "", "", err
@@ -376,6 +393,9 @@ func (r *SuiteReconciler) syncClients(ctx context.Context, admin keycloak.Admin,
 			if err != nil && !errors.Is(err, keycloak.ErrScopeNotFound) {
 				return "", "", err
 			}
+		}
+		if !secrets {
+			continue
 		}
 		if err := r.writeClientSecret(ctx, admin, s, sp, realm, d, got.ID, created || deep, ca); err != nil {
 			return "", "", err

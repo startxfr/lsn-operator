@@ -53,7 +53,8 @@ as the second line.
   workloads, RBAC objects, networking, the Routes, the monitors, and the kinds of CloudNativePG, Keycloak,
   OpenSearch, cert-manager and OLM that it uses); every verb on its own CRDs, their `status` and `finalizers`;
   `create` and `patch` on events; `get` on `infrastructures.config.openshift.io` and, from `v0.11` (ADR-0030), on
-  `networks.config.openshift.io` and `list` and `watch` on `nodes`, which give the addresses that Keycloak trusts as the router when the installation
+  `networks.config.openshift.io` (the object `cluster`), `get` on `ingresscontrollers.operator.openshift.io` (the object `default` of `openshift-ingress-operator`: whether the routers run on the
+  host network or in pods) and `list` and `watch` on `nodes`, which give the addresses that Keycloak trusts as the router when the installation
   does not say its machine network (its `install-config` is a ConfigMap of `kube-system`, read like the other ConfigMaps). **No `create` on
   SubjectAccessReviews**: it would let a compromise ask what any user may do (an RBAC disclosure); the checks below use
   SelfSubjectAccessReviews, which need no grant. **A residual, said plainly:** the role that authorizes the scrapers of the

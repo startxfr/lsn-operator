@@ -13,57 +13,38 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	"github.com/startxfr/lsn-operator/internal/identity"
 	"github.com/startxfr/lsn-operator/internal/infra"
-)
-
-// injectedCAConfigMap is the ConfigMap of a Suite namespace that OpenShift fills with the trusted CA bundle of the cluster (the
-// system roots and the CA of the cluster proxy) because of its label; injectedCAKey is its key.
-const (
-	injectedCAConfigMap = "lsn-trusted-ca"
-	injectedCAKey       = "ca-bundle.crt"
-	injectLabel         = "config.openshift.io/inject-trusted-cabundle"
+	"github.com/startxfr/lsn-operator/internal/release"
 )
 
 // oidcTrust is the CA bundle that the pods of the apps of a Suite trust to reach the Keycloak of its platform over HTTPS (ADR-0030):
 // the trusted bundle of the cluster that OpenShift injects (the system roots, so that S3 and every other HTTPS endpoint still
 // verify), the CA of the service certificates (which validates only names under .svc), and the ca.crt of
 // network.tls.trustedCASecretRef. It is put in the oidc connection Secret of each app, as the key ca.crt, which the apps mount.
-// It returns nil while the platform has not recorded HTTPS, or for a Keycloak that is not the operator's, and why it must wait.
-func (r *SuiteReconciler) oidcTrust(ctx context.Context, s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform) ([]byte, string, error) {
-	if !sp.Spec.Identity.Keycloak.Managed || sp.Status.IdentityTransport != identity.TransportHTTPS {
+// Everything is read in the namespace of the platform, which the cluster admin owns: in the namespace of the Suite, a person who
+// can edit ConfigMaps could add a CA that the apps then trust. It returns nil while the platform has not recorded HTTPS, or for a
+// Keycloak that is not the operator's, and why it must wait.
+func (r *SuiteReconciler) oidcTrust(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) ([]byte, string, error) {
+	if !sp.Spec.Identity.Keycloak.Managed || !identity.HTTPSRecorded(sp) {
 		return nil, "", nil
 	}
-	inject := &corev1.ConfigMap{
-		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
-		ObjectMeta: metav1.ObjectMeta{Namespace: s.Namespace, Name: injectedCAConfigMap, Labels: map[string]string{
-			injectLabel: "true", lasuitev1alpha1.LabelManagedBy: lasuitev1alpha1.ManagedByValue}},
-	}
-	if err := r.applyOwned(ctx, s, toUnstructured(inject)); err != nil {
-		return nil, "", fmt.Errorf("apply the ConfigMap that OpenShift fills with the trusted CA bundle: %w", err)
-	}
-	read := func(name string) (*corev1.ConfigMap, error) {
-		cm := &corev1.ConfigMap{}
-		err := r.reader().Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: name}, cm)
-		if apierrors.IsNotFound(err) {
-			return nil, nil
-		}
-		return cm, err
-	}
-	trusted, err := read(injectedCAConfigMap)
-	if err != nil {
-		return nil, "", err
-	}
-	if trusted == nil || trusted.Data[injectedCAKey] == "" {
+	trusted := &corev1.ConfigMap{}
+	switch err := r.reader().Get(ctx, client.ObjectKey{Namespace: sp.Spec.Namespace, Name: identity.TrustedCAConfigMapName}, trusted); {
+	case apierrors.IsNotFound(err) || err == nil && trusted.Data[identity.TrustedCAKey] == "":
 		return nil, fmt.Sprintf("waiting for OpenShift to inject the trusted CA bundle into the ConfigMap %s/%s",
-			s.Namespace, injectedCAConfigMap), nil
+			sp.Spec.Namespace, identity.TrustedCAConfigMapName), nil
+	case err != nil:
+		return nil, "", err
 	}
 	// The CA of the service certificates is read in the namespace of the platform, which the cluster admin owns, never in the one of the
 	// Suite, where a person who can edit ConfigMaps could change what the apps trust for the moment before OpenShift puts it back.
@@ -76,7 +57,7 @@ func (r *SuiteReconciler) oidcTrust(ctx context.Context, s *lasuitev1alpha1.Suit
 		return nil, "", err
 	}
 	var bundle bytes.Buffer
-	parts := [][]byte{[]byte(trusted.Data[injectedCAKey]), []byte(service.Data[identity.ServiceCAKey])}
+	parts := [][]byte{[]byte(trusted.Data[identity.TrustedCAKey]), []byte(service.Data[identity.ServiceCAKey])}
 	if ref := sp.Spec.Network.TLS.TrustedCASecretRef; ref != nil {
 		secret := &corev1.Secret{}
 		err := r.reader().Get(ctx, client.ObjectKey{Namespace: sp.Spec.Namespace, Name: ref.Name}, secret)
@@ -129,4 +110,44 @@ func parsableCertificates(bundle []byte) ([]byte, error) {
 		return nil, errors.New("the bundle holds no certificate that parses")
 	}
 	return out, nil
+}
+
+// moveWait is when a Suite looks again while its apps have not yet taken the oidc Secrets that carry the URL and the CA of HTTPS.
+const moveWait = 15 * time.Second
+
+// appsHoldHTTPS tells whether every app of a Suite that signs in uses the oidc Secret that the Suite wrote: it is Available (its
+// workloads are rolled out with it), observed at its generation, and says that the last render read the version of that Secret that
+// is there now. Only then do the pods run with the URL and the CA of HTTPS, and not merely do the Secrets hold them. An app that is
+// not there yet runs nothing that holds the old URL. It returns the apps that are not there yet.
+func (r *SuiteReconciler) appsHoldHTTPS(ctx context.Context, s *lasuitev1alpha1.Suite) ([]string, error) {
+	var waiting []string
+	for _, app := range suiteApps {
+		if app.settings(s.Spec.Apps) == nil || app.name == release.AppFileScanner {
+			continue
+		}
+		current := app.kind.newObject()
+		switch err := r.reader().Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: app.name}, current); {
+		case apierrors.IsNotFound(err):
+			continue
+		case err != nil:
+			return nil, err
+		case !metav1.IsControlledBy(current, s):
+			continue
+		}
+		secret := &corev1.Secret{}
+		switch err := r.reader().Get(ctx, client.ObjectKey{Namespace: s.Namespace,
+			Name: infra.SecretName(s.Name, app.name, identity.ConnectionOIDC)}, secret); {
+		case apierrors.IsNotFound(err):
+			waiting = append(waiting, app.name)
+			continue
+		case err != nil:
+			return nil, err
+		}
+		st := current.GetAppStatus()
+		if !meta.IsStatusConditionTrue(st.Conditions, lasuitev1alpha1.ConditionAvailable) ||
+			st.ObservedGeneration != current.GetGeneration() || st.OIDCSecretVersion != secret.ResourceVersion {
+			waiting = append(waiting, app.name)
+		}
+	}
+	return waiting, nil
 }

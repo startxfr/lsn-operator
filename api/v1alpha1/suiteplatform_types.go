@@ -126,12 +126,14 @@ type KeycloakSpec struct {
 	// +optional
 	External *ExternalKeycloak `json:"external,omitempty"`
 	// Addresses that the managed Keycloak trusts to send the X-Forwarded-For header, as CIDRs: the routers of the
-	// cluster. Without it, the operator reads the cluster network and the addresses of the nodes of an OpenShift cluster.
-	// The public address of the Keycloak and its URLs do not depend on it: it only decides which client address is
-	// recorded in the brute-force detection and the logs. A range of fewer than 8 bits is refused.
+	// cluster. Without it, the operator reads them from the cluster: the nodes and the machine network when the routers run on the
+	// host network of the nodes, and the pod network too otherwise (a pod of a tenant can then send a client address that Keycloak
+	// believes). When the cluster does not say, only 127.0.0.1/32 is trusted. The public address of the Keycloak and its URLs do
+	// not depend on it: it only decides which client address is recorded in the brute-force detection and the logs. A range of
+	// fewer than 8 bits is refused.
 	// +kubebuilder:validation:MaxItems=32
 	// +kubebuilder:validation:items:MaxLength=64
-	// +kubebuilder:validation:items:Pattern=`^(([0-9]{1,3}\.){3}[0-9]{1,3}/([89]|[12][0-9]|3[0-2])|[0-9a-fA-F:]+:[0-9a-fA-F:]*/([89]|[1-9][0-9]|1[01][0-9]|12[0-8]))$`
+	// +kubebuilder:validation:items:XValidation:rule="isCIDR(self) && cidr(self).prefixLength() >= 8",message="must be a CIDR of 8 bits or more"
 	// +optional
 	TrustedProxies []string `json:"trustedProxies,omitempty"`
 }
@@ -407,6 +409,7 @@ type LoadBalancerSettings struct {
 }
 
 // SuitePlatformStatus is the observed state of a SuitePlatform.
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.identityTransport) || has(self.identityTransport)",message="identityTransport is never removed once it is set"
 type SuitePlatformStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
@@ -421,11 +424,13 @@ type SuitePlatformStatus struct {
 	// of the operator, which a team cannot write.
 	// +optional
 	KeycloakBackup *BackupRecord `json:"keycloakBackup,omitempty"`
-	// Transport that the operator and the apps use to reach a managed Keycloak inside the cluster: http, or https once the
-	// Keycloak answers over HTTPS with the certificate of its Service. It moves from http to https only, and never goes back:
-	// a failure of the certificate is reported, and the operator does not fall back to HTTP.
-	// +kubebuilder:validation:Enum=http;https
-	// +kubebuilder:validation:XValidation:rule="oldSelf != 'https' || self == 'https'",message="the transport never goes back from https"
+	// Transport that the operator and the apps use to reach a managed Keycloak inside the cluster: https once the Keycloak
+	// answers over HTTPS with the certificate of its Service (its HTTP port is still open until every Suite that signs in
+	// through it holds the URL and the CA of HTTPS), then httpsOnly once the HTTP port is closed. It only moves forward, and never
+	// goes back or away: a failure of the certificate is reported, and the operator does not fall back to HTTP.
+	// +kubebuilder:validation:Enum=http;https;httpsOnly
+	// +kubebuilder:validation:XValidation:rule="oldSelf != 'httpsOnly' || self == 'httpsOnly'",message="the HTTP port of Keycloak is closed: the transport never goes back"
+	// +kubebuilder:validation:XValidation:rule="oldSelf != 'https' || self == 'https' || self == 'httpsOnly'",message="the transport never goes back from https"
 	// +optional
 	IdentityTransport string `json:"identityTransport,omitempty"`
 }

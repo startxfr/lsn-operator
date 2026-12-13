@@ -69,7 +69,7 @@ func (r *SuitePlatformReconciler) reconcileExternalKeycloak(ctx context.Context,
 func externalAdminConfig(ctx context.Context, c client.Reader, sp *lasuitev1alpha1.SuitePlatform) (keycloak.Config, string, error) {
 	cfg := keycloak.Config{URL: identity.AdminEndpoint(sp)}
 	kc := sp.Spec.Identity.Keycloak
-	if kc.Managed && sp.Status.IdentityTransport == identity.TransportHTTPS {
+	if kc.Managed && identity.HTTPSRecorded(sp) {
 		// A managed Keycloak over HTTPS: the operator trusts only the CA of the service certificates, never the system roots, and
 		// there is no way back to HTTP when it is not there: it waits.
 		ca := &corev1.ConfigMap{}

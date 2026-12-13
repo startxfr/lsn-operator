@@ -325,3 +325,37 @@ func slicesWithout(objs []render.Object, name string) []render.Object {
 	}
 	return out
 }
+
+// TestARolloutIsOverOnlyWhenNoOldPodIsLeft checks what Available means for a Deployment and a StatefulSet: every pod is of the new
+// revision and is available, and no old pod is left beside them. A rollout that is stuck, or that has not finished, is not
+// available, so that nothing which reads Available (such as the closure of the HTTP port of Keycloak) takes it for done.
+func TestARolloutIsOverOnlyWhenNoOldPodIsLeft(t *testing.T) {
+	three := int32(3)
+	for name, tc := range map[string]struct {
+		generation, observed                    int64
+		replicas, updated, available, remaining int32
+		want                                    bool
+	}{
+		"finished":                       {1, 1, 3, 3, 3, 3, true},
+		"an old pod is still there":      {1, 1, 3, 3, 3, 4, false},
+		"a new pod is not available yet": {1, 1, 3, 3, 2, 3, false},
+		"pods that are not new":          {1, 1, 3, 2, 3, 3, false},
+		"a spec that was not observed":   {2, 1, 3, 3, 3, 3, false},
+		"a stuck rollout, with surge":    {1, 1, 3, 1, 3, 4, false},
+	} {
+		d := &appsv1.Deployment{Spec: appsv1.DeploymentSpec{Replicas: &three}}
+		d.Generation = tc.generation
+		d.Status = appsv1.DeploymentStatus{ObservedGeneration: tc.observed, Replicas: tc.remaining, UpdatedReplicas: tc.updated,
+			AvailableReplicas: tc.available}
+		if got := deploymentAvailable(d); got != tc.want {
+			t.Errorf("Deployment, %s: %v, want %v", name, got, tc.want)
+		}
+		s := &appsv1.StatefulSet{Spec: appsv1.StatefulSetSpec{Replicas: &three}}
+		s.Generation = tc.generation
+		s.Status = appsv1.StatefulSetStatus{ObservedGeneration: tc.observed, Replicas: tc.remaining, UpdatedReplicas: tc.updated,
+			AvailableReplicas: tc.available}
+		if got := statefulSetAvailable(s); got != tc.want {
+			t.Errorf("StatefulSet, %s: %v, want %v", name, got, tc.want)
+		}
+	}
+}

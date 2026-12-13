@@ -254,8 +254,12 @@ func TestTheTransport(t *testing.T) {
 	if got := InternalIssuer(sp, "docs"); got == internal || got != "https://dev-keycloak-serving.lasuite-dev.svc:8443/realms/docs" {
 		t.Errorf("the internal issuer after HTTPS: %s", got)
 	}
-	if !OverHTTPS(sp) {
-		t.Error("not over HTTPS once it is recorded")
+	if OverHTTPS(sp) {
+		t.Error("over HTTPS only while its HTTP port is still open: ProConnect must not be connected yet (N4)")
+	}
+	sp.Status.IdentityTransport = TransportHTTPSOnly
+	if got := AdminURL(sp); got != TLSURL(sp) || !OverHTTPS(sp) || !HTTPSRecorded(sp) {
+		t.Errorf("once the HTTP port is closed: %s, over HTTPS %v, recorded %v", got, OverHTTPS(sp), HTTPSRecorded(sp))
 	}
 	// A Keycloak that the customer runs is not the operator's to say.
 	sp.Spec.Identity.Keycloak.Managed = false
@@ -317,9 +321,14 @@ func TestKeycloakWithTheCertificate(t *testing.T) {
 	peers := []any{map[string]any{"podSelector": map[string]any{}}}
 	SetNetworkPolicy(u, peers, true)
 	policy := field(t, u, "spec", "networkPolicy").(map[string]any)
-	mgmt := policy["management"].([]any)[0].(map[string]any)["namespaceSelector"].(map[string]any)["matchLabels"].(map[string]any)
-	if len(policy["https"].([]any)) != 1 || mgmt["kubernetes.io/metadata.name"] != "openshift-monitoring" {
-		t.Errorf("policy %v", policy)
+	managementPeers := policy["management"].([]any)
+	monitoring := make([]any, 0, len(managementPeers))
+	for _, peer := range managementPeers {
+		monitoring = append(monitoring, peer.(map[string]any)["namespaceSelector"].(map[string]any)["matchLabels"].(map[string]any)["kubernetes.io/metadata.name"])
+	}
+	if len(policy["https"].([]any)) != 1 || len(monitoring) != 2 || monitoring[0] != "openshift-monitoring" ||
+		monitoring[1] != "openshift-user-workload-monitoring" {
+		t.Errorf("policy %v: the management port is for the monitoring of the cluster and of the user workloads (S6)", policy)
 	}
 	SetNetworkPolicy(plain, peers, false)
 	if _, found := field(t, plain, "spec", "networkPolicy").(map[string]any)["management"]; found {
@@ -342,5 +351,18 @@ func TestTheRouteReencrypts(t *testing.T) {
 	}
 	if plain := Route(platform(), ""); len(plain.GetAnnotations()) != 0 || field(t, plain, "spec", "tls", "termination") != "edge" {
 		t.Errorf("without the CA the Route changed: %v", plain.Object)
+	}
+}
+
+// TestAKeycloakWithNoTrustedAddressIsNeverGivenNone checks S2 at the render: a Keycloak that is given no
+// proxy-trusted-addresses trusts every address, so the resource never goes without it, and the fallback is the loopback alone.
+func TestAKeycloakWithNoTrustedAddressIsNeverGivenNone(t *testing.T) {
+	sp := platform()
+	for _, proxies := range [][]string{nil, {}} {
+		u := Keycloak(sp, ManagedConnection(sp), IngressTrust{}, KeycloakTLS{Secret: "dev-keycloak-serving", TrustedProxies: proxies})
+		opts, found, _ := unstructured.NestedSlice(u.Object, "spec", "additionalOptions")
+		if !found || len(opts) != 1 || opts[0].(map[string]any)["value"] != "127.0.0.1/32" {
+			t.Errorf("trusted addresses %v for %v, want the loopback alone", opts, proxies)
+		}
 	}
 }

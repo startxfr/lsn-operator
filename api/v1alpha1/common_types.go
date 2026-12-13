@@ -86,6 +86,10 @@ const (
 	// reached over HTTPS, and for a Keycloak that the customer runs. The real ProConnect provider is not connected while it
 	// is True.
 	ConditionKeycloakOverHTTP = "KeycloakOverHTTP"
+	// ConditionHTTPCloseBlocked: True (a warning) on a SuitePlatform whose managed Keycloak serves HTTPS and still has its HTTP
+	// port open, because a Suite that signs in through it has not yet moved its apps to HTTPS (its status says http, or nothing
+	// while an older operator reconciled it). IdentityReady stays True. The message names the Suites. Absent otherwise.
+	ConditionHTTPCloseBlocked = "HTTPCloseBlocked"
 )
 
 // Condition reasons. They are part of the API: users and tools match on them.
@@ -108,6 +112,8 @@ const (
 	ReasonNoAllowedS3Endpoints = "NoAllowedS3Endpoints"
 	// ReasonKeycloakPlainHTTP: the managed Keycloak is reached over HTTP.
 	ReasonKeycloakPlainHTTP = "KeycloakPlainHTTP"
+	// ReasonSuitesNotMoved: Suites that sign in through the Keycloak of the platform have not moved their apps to HTTPS.
+	ReasonSuitesNotMoved = "SuitesNotMoved"
 	// ReasonAdminEgressPolicy: an egress NetworkPolicy that the operator does not own is in the namespace.
 	ReasonAdminEgressPolicy = "AdminEgressPolicy"
 	// ReasonFieldEmpty: a setting that restricts a policy is not set, so the policy stays open.
@@ -569,6 +575,10 @@ type AppStatus struct {
 	// values.yaml: the chart, release, Suite, user and operator values merged.
 	// +optional
 	ValuesSecret string `json:"valuesSecret,omitempty"`
+	// OIDCSecretVersion is the version (resourceVersion) of the connection Secret of the sign-in that the last render read. The
+	// Suite says that its apps use the URL and the CA of the Keycloak of the platform only when this is the version that it wrote.
+	// +optional
+	OIDCSecretVersion string `json:"oidcSecretVersion,omitempty"`
 	// Objects applied by the last successful render. Prune compares the next render with
 	// it.
 	// +optional

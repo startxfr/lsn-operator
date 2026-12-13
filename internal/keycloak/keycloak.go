@@ -183,6 +183,9 @@ type client struct {
 
 // rootPool is the CAs that the client trusts: the system roots and cfg.CA, or cfg.CA alone when cfg.OnlyCA is set.
 func rootPool(cfg Config) (*x509.CertPool, error) {
+	if cfg.OnlyCA && len(cfg.CA) == 0 {
+		return nil, errors.New("the Keycloak CA is required when only that CA is trusted")
+	}
 	pool := x509.NewCertPool()
 	if !cfg.OnlyCA {
 		if system, err := x509.SystemCertPool(); err == nil {
@@ -207,7 +210,7 @@ func New(cfg Config, creds Credentials) (Admin, error) {
 		timeout = defaultTimeout
 	}
 	rc := gc.RestyClient().SetTimeout(timeout)
-	if len(cfg.CA) > 0 {
+	if len(cfg.CA) > 0 || cfg.OnlyCA {
 		pool, err := rootPool(cfg)
 		if err != nil {
 			return nil, err

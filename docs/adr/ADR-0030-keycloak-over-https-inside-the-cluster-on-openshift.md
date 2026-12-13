@@ -1,6 +1,6 @@
 # ADR-0030: Keycloak over HTTPS inside the cluster on OpenShift
 
-- Status: proposed (reviewed by lsn-security on 2026-12-13, with the conditions written in; the points marked "open" need the lab)
+- Status: proposed (reviewed by lsn-security and by the independent review of 2026-12-13, with the conditions written in; the points marked "open" need the lab)
 - Date: 2026-12-13
 - Deciders: lsn-security (review), lsn-main, the user (the rule on ProConnect, 2026-12-13)
 - Related: [ADR-0025](ADR-0025-transport-security-and-identity-hardening.md) (point 1),
@@ -63,63 +63,98 @@ Chosen option 2, and sub-option a.
      `backchannelDynamic` for the internal calls, so that a forwarded `Host` or `Proto` never changes the issuer or the URLs.
      The trusted list then only decides the client address, which feeds the brute-force detection and the audit logs;
    - `proxy-headers` is `xforwarded` only;
-   - `proxy-trusted-addresses` is the list read from the cluster: the cluster network, and the machine network of the installation
-     (the `install-config` of `kube-system`) or else the subnets of the nodes (a /24 or a /64 each), so that a node that comes or goes
-     changes nothing and does not restart Keycloak. Never a range of fewer than 8 bits, never more than 32 ranges (the admin then
-     names them), with the field `identity.keycloak.trustedProxies` to override it.
+   - `proxy-trusted-addresses` is the list of the addresses of the routers, read from the cluster (review of D1-os, S1 and S2).
+     The operator reads `ingresscontroller/default` of `openshift-ingress-operator`: when its publishing strategy is `HostNetwork`, the
+     routers come from the nodes, and only the machine network of the installation (the `install-config` of `kube-system`) or else the
+     subnets of the nodes (a /24 or a /64 each, so that a node that comes or goes changes nothing and does not restart Keycloak) are
+     trusted; the cluster network, which is also the network of the pods of every tenant, is not. When the routers run in pods, the
+     cluster network is trusted too, since that is where they come from, **and a pod of a tenant can then send a client address that
+     Keycloak believes: the client address in its logs and its brute-force detection is not proof against a pod of the cluster.** The
+     condition `IdentityReady` says so in a note. The URLs do not depend on it. A range of fewer than 8 bits is never used, from any
+     source (the cluster network included), and never more than 32 ranges. **It fails closed:** when the cluster does not say (the
+     ingress controller cannot be read, or no address is found, or there are more than 32 ranges), Keycloak is given `127.0.0.1/32`
+     alone, since a Keycloak that is given nothing trusts every address; only the client address is lost, and the note says to set
+     `identity.keycloak.trustedProxies`, which overrides the list and is validated by the API as a CIDR of 8 bits or more
+     (`isCIDR(self) && cidr(self).prefixLength() >= 8`, IPv4 and IPv6). The `default` ingress controller is the one that serves the
+     Route; a cluster that serves it with a router shard of its own must set `trustedProxies`.
 5. **The operator and the issuer.** The token issuer stays the public URL: the hostname is fixed (point 4), so a token issued
    before the switch and one issued after verify alike, and the apps keep the same `issuer`. Only the back-channel, the calls that
    the operator and the apps make to Keycloak itself, uses the `.svc` URL. `AdminURL` is `https://<platform>-keycloak-serving.<ns>.svc:8443`, and `keycloak.Config.CA` is the service CA
    (the field exists). The internal issuer of the apps is built on the same URL.
-6. **The apps.** The operator writes one CA bundle ConfigMap per `Suite` namespace (only public certificates: a ConfigMap is
-   enough), reconciled so that an edit is overwritten: the trusted CA bundle that OpenShift injects in a ConfigMap labelled
-   `config.openshift.io/inject-trusted-cabundle=true` (the system roots and the cluster proxy CA), the service CA, and the
-   ca.crt of `network.tls.trustedCASecretRef`. It is mounted in the app pods with `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE`,
-   through the extra volumes and environment of the chart components. The roots stay in the bundle so that S3 and the other
-   HTTPS endpoints still verify.
+6. **The apps.** The operator writes one CA bundle in the oidc connection Secret of each app (the key `ca.crt`), made from the
+   trusted CA bundle that OpenShift injects into a ConfigMap labelled `config.openshift.io/inject-trusted-cabundle=true` (the
+   system roots and the cluster proxy CA), the service CA, and the ca.crt of `network.tls.trustedCASecretRef`. The apps mount it
+   with `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE`, through the extra volumes and environment of the chart components. The roots stay
+   in the bundle so that S3 and the other HTTPS endpoints still verify.
    - The service CA validates only names under `.svc`: adding it to the trust of the apps widens nothing beyond the Services of
      the cluster itself, and the verification of the host name stays on.
-   - The operator itself trusts only the service CA (`keycloak.Config` with `OnlyCA`), not the system roots, to reach Keycloak.
-   - The service CA of the apps is read in the namespace of the platform, which the cluster admin owns, never in the namespace of the
-     Suite; the bundle that OpenShift injects is in the Suite namespace and its trust is that of whoever edits ConfigMaps there.
+   - The operator itself trusts only the service CA (`keycloak.Config` with `OnlyCA`), not the system roots, to reach Keycloak; an
+     `OnlyCA` with no CA is an error, and the cache of the clients of the Admin API tells the two apart.
+   - **Everything that the apps trust is read in the namespace of the platform, which the cluster admin owns, never in a namespace of
+     a Suite** (review of D1-os, S3): the ConfigMap `lsn-trusted-ca`, which OpenShift fills, is made by the operator in the namespace
+     of the platform, with its label, and the service CA is the ConfigMap `openshift-service-ca.crt` of that namespace. In a
+     namespace of a Suite, whoever can edit ConfigMaps could add a CA, which would reach `ca.crt` and the trust of the apps. The
+     injected bundle is the same one for the whole cluster.
    - The variables `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE`, and the mount of the bundle, are written by the operator in the
      values that it owns, never in the values that a user or a team may set (`suiteValues`): the allowlist of ADR-0029 cannot drop
      them (the lesson of the Drive SDK values). A test renders a release that restricts the values, and the bundle is still
      mounted.
    - The reads of the operator that this needs are added to its manager role, and to nothing else: `get` on
-     `networks.config.openshift.io`, and `get`, `list` and `watch` on `nodes`, for the trusted addresses of point 4. They are
-     listed in [ADR-0028](ADR-0028-access-model-rbac-enrolment-and-delegation.md). The tenant role gains nothing.
+     `networks.config.openshift.io` (named `cluster`), `get` on `ingresscontrollers.operator.openshift.io` (named `default`, for
+     point 4), and `list` and `watch` on `nodes`. They are listed in
+     [ADR-0028](ADR-0028-access-model-rbac-enrolment-and-delegation.md). The tenant role gains nothing.
 7. **Switch in two steps, and no way back.** The URLs of the operator and of the apps move to HTTPS only when Keycloak answers
-   over HTTPS (`IdentityReady` knows it from a successful login on the new URL), never before: during the upgrade of an existing
-   installation Keycloak restarts, and the apps keep working on the old URL until then. The platform records the transport
-   it uses in its status (a field of the status of the `SuitePlatform`, `http` or `https`, to be named in the code).
+   over HTTPS (`IdentityReady` knows it from a successful login on the new URL) **and the Route answers for the public hostname
+   through the router** (review of D1-os, S4): the operator asks `https://<hostname>/realms/master/.well-known/openid-configuration`,
+   trusting the system roots and the CA of the router that it already reads for the apps, and expects the issuer of Keycloak. An
+   admitted Route proves nothing on an upgrade, where the Route of v0.10 is already admitted. The operator pod has no egress
+   restriction (a test of the manifests checks it), so the call through the router, which is a hairpin, is allowed. Never before:
+   during the upgrade of an existing installation Keycloak restarts, and the apps keep working on the old URL until then. The platform
+   records the transport it uses in its status (`status.identityTransport`).
+   - **Three values, forward only.** `https` (Keycloak answers over HTTPS and the apps move; its HTTP port is still open), then
+     `httpsOnly` (the HTTP port is closed, for good). A CEL rule forbids `httpsOnly` going to anything else and `https` going to
+     `http`, and another, at the level of the status, forbids the field being removed: a transition rule on the field alone does not
+     run when it is removed. The operator itself never goes back: a platform that is not detected as OpenShift any more is not put
+     back behind a router that ends TLS, and a status that was lost (an object restored without it) is found again from a Keycloak
+     resource that already has `httpEnabled: false`, as `httpsOnly`.
    - **No downgrade, ever** (lsn-security). Once `https` is recorded, a TLS failure is an error that is reported, never a
-     fallback to HTTP. The transport moves from `http` to `https` only, unless a person changes the field by hand.
-   - Test: the certificate is broken after the switch. The operator reports it, keeps HTTPS and never uses HTTP.
-   - **Order (independent review):** HTTPS is recorded only when the router has admitted the Route, and the HTTP port is closed
-     only when every Suite that signs in through this Keycloak says in its status (`status.identityTransport`) that its oidc
-     Secrets hold the URL and the CA of HTTPS: until then the apps keep working on HTTP, and a Suite that waits for OpenShift to
-     inject the CA bundle looks again in 10 seconds. The record cannot go back: a CEL rule forbids it, a platform that is not
-     detected as OpenShift any more is not put back behind a router that ends TLS, and a status that was lost is found again from
-     a Keycloak resource that already has `httpEnabled: false`.
-8. **ProConnect needs a Keycloak that is reached over HTTPS** (the rule of the user, 2026-12-13): the real ProConnect
-   identity provider is not added to the realm of a managed Keycloak whose transport is `http` or not known. The condition says
-   why. The fake identity provider of the e2e tests is not concerned. An external Keycloak is the customer's.
+     fallback to HTTP. Test: the certificate is broken after the switch. The operator reports it, keeps HTTPS and never uses HTTP.
+   - **The closure is recorded once, then nothing is recomputed** (review of D1-os, M1). Before it, only the Suites that may still
+     use the HTTP URL keep the port open: a Suite whose status says `http`, and a Suite whose status says nothing about the
+     transport while it has the condition `IdentityReady`, since an operator before v0.11 reconciled it and its oidc Secrets hold the
+     HTTP URL. A Suite that has no `IdentityReady` yet is new and writes HTTPS from its first pass: it blocks nothing. A Suite of v0.11
+     has `IdentityReady` before it has a transport only until the first pass that reaches Keycloak ends, so it blocks, at worst, for
+     that time, and only before the closure. When no Suite blocks, the operator **writes `httpsOnly` in the status, confirms that the
+     write was made, and only then applies the Keycloak resource without HTTP**; if the write fails, Keycloak is left as it is. After
+     that nothing blocks and nothing reopens: a Suite that comes later, or one that never reports, changes nothing.
+   - **A Suite that does not move blocks the closure with no time limit**, which is safer than breaking its apps. It is visible: the
+     condition `HTTPCloseBlocked` (a warning, `IdentityReady` stays `True`) names the Suites, five at most and then "and N more",
+     and the user guide says what to do (fix the Suite, or delete it). There is no force switch in v0.11.
+   - **A Suite says `https` only when its apps run with the Secret that holds the URL and the CA** (review of D1-os, M2), not when
+     the Secrets are written: every enabled app that signs in is `Available` (its Deployments and StatefulSets are rolled out with all
+     their pods of the new revision, available, and no old pod left), observed at its generation, and its status
+     `oidcSecretVersion`, the version of the oidc Secret that its last render read, is the version that the Suite wrote. An app that
+     does not exist yet runs nothing that holds the old URL. A write to the Secret that changes no data (a label, a GitOps tool) moves
+     the version and rolls no pod, since the hash of the connections is of the data, and the app records the new version at its next
+     pass, so that the gate cannot stay stuck. Once a Suite says `https` it does not go back. The apps that the operator cannot see
+     (a hand-installed app that uses a client of `extraClients`) are not in the gate: they must be moved before the closure.
+   - A Suite that waits for OpenShift to inject the CA bundle keeps its clients in step and looks again in 10 seconds, and leaves its
+     Secrets as they are.
+8. **ProConnect needs a Keycloak that is reached over HTTPS only** (the rule of the user, 2026-12-13): the real ProConnect
+   identity provider is not added to the realm of a managed Keycloak whose transport is not `httpsOnly`, that is, whose HTTP port is
+   still open or whose transport is not known. The condition `KeycloakOverHTTP` stays until the port is closed, and says why. The fake identity provider of the e2e tests is not concerned. An external Keycloak is the customer's.
 9. **Off OpenShift.** Nothing changes in `v0.11`: the Kubernetes path keeps HTTP behind the ingress, and says so (a Warning
    condition `KeycloakOverHTTP`, whose text names D1-k8s). D1-k8s uses the same Service and settings, with a cert-manager
    `Certificate` for the Service instead of the annotation.
 
 ### Open points
 
-- **The trusted addresses.** The router can run on the host network of the nodes (then it comes from node IPs) or in pods
-  (the cluster network). The operator can read `network.config.openshift.io/cluster` (cluster and service networks) and the
-  node addresses, but a wrong list makes Keycloak ignore the headers and build `http://` URLs. Proposal: the CIDRs of the
-  cluster network and of the nodes, read by the operator, with a field `identity.keycloak.trustedProxies` to override. To be
-  checked on the lab, with both router modes.
+- **The trusted addresses.** Decided in point 4. To be checked on the lab, with both router modes: the addresses that the operator
+  reads must be those that the router uses, and the management port must serve only HTTPS once `httpEnabled` is off.
 - **The injected bundle.** It exists only when the Cluster Network Operator is present, which is always the case on
   OpenShift, but it must be checked that it holds the system roots on a cluster with a proxy.
 - **NetworkPolicy (ADR-0019).** 8443 is open from the router namespace, the operator namespace and the enrolled `Suite`
-  namespaces only; the management port only from monitoring (the probes of the kubelet need no rule); 8080 is closed. Checked
+  namespaces only; the management port only from `openshift-monitoring` and `openshift-user-workload-monitoring` (the service monitor of the Red Hat build of Keycloak is enabled by default, and the probes of the kubelet need no rule); 8080 is closed. Checked
   with the policy that the Keycloak operator writes.
 - **Probes and plain HTTP.** With `httpEnabled` off the Keycloak operator probes the management port over HTTPS; this is its
   default, to be seen in the lab. No plain-HTTP listener may be left, management included: the e2e and the gate on the SNO
@@ -142,5 +177,8 @@ Chosen option 2, and sub-option a.
     service-serving certificate of the cluster and disturbs the platform for a while (the `destinationCACertificate` of the Route
     and the bundle of the apps must both follow it). It is tested on a throwaway cluster (the next one of lsn-socle), with the
     go of the user.
+- Bad: a Suite that does not move keeps the HTTP port open, with no time limit, until it is fixed or deleted (`HTTPCloseBlocked`).
+- Break-glass, if the certificate is broken after the switch: the user guide ([identity](../user-guide/identity.md)) says what to do. HTTP never
+  comes back.
 - Follow-up: the code (a task of WP-0013 D1-os), D1-k8s in `v0.12`, an entry in the user guide (`identity.md`) and in the
   upgrade notes, and the release gate on the SNO.

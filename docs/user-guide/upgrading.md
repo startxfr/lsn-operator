@@ -421,9 +421,25 @@ protects an upgrade that starts within 24 hours).
 
 On OpenShift the first pass of `v0.11` makes the certificate of the managed Keycloak and moves its URL for the operator and the apps to
 HTTPS (see [Keycloak over HTTPS inside the cluster](identity.md#keycloak-over-https-inside-the-cluster-openshift)). Expect two short
-restarts of Keycloak, then one restart of each app. The operator needs the cluster-wide reads that the manager role now has
-(`networks.config.openshift.io`, `nodes`); the tenant role gains nothing. The NetworkPolicy that the operator writes for Keycloak
-opens the HTTPS port to the same peers as the HTTP port, and its management port to the monitoring of the cluster only.
+restarts of Keycloak, then one restart of each app. It needs the Red Hat build of Keycloak 26.6 or later ([compatibility](../compatibility.md)).
+The operator needs the cluster-wide reads that the manager role now has (`networks.config.openshift.io` named `cluster`,
+`ingresscontrollers.operator.openshift.io` named `default`, `nodes`); the tenant role gains nothing. The NetworkPolicy that the operator
+writes for Keycloak opens the HTTPS port to the same peers as the HTTP port, and its management port to `openshift-monitoring` and
+`openshift-user-workload-monitoring`.
+
+**The second restart, which closes the HTTP port, waits for the Suites.** The platform closes the port only once every Suite that signs in
+through its Keycloak has apps that run with the URL and the CA of HTTPS. A Suite that does not move (its realm is in conflict, an app does
+not roll out, a CA is refused) keeps the port open **with no time limit**, and the `SuitePlatform` shows the condition `HTTPCloseBlocked` that
+names it, with `IdentityReady` still `True`. Fix that Suite (its `IdentityReady` condition says what), or delete it if it is no longer used;
+there is no way to force the closure. Once it is closed, it stays closed, whatever Suite comes later.
+
+**Before it is closed, move what the operator cannot see.** An application that you installed by hand and that uses a client of
+`spec.identity.extraClients` keeps the HTTP URL of Keycloak, and stops working when the port is closed. Give it the HTTPS URL
+(`https://<platform>-keycloak-serving.<namespace>.svc:8443`) and the CA that signs it, or reach Keycloak by its public URL.
+
+**Client addresses.** Keycloak trusts the forwarded client address only from the routers, which the operator reads from the cluster; when it
+cannot, it trusts the loopback alone and says so in `IdentityReady` (set `spec.identity.keycloak.trustedProxies`). With routers in pods, a
+pod of the cluster can forge the client address that Keycloak records.
 
 ## Upgrading the operator to v0.11: NetworkPolicies
 

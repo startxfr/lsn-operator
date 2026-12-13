@@ -167,9 +167,10 @@ the next check. When the Suite is deleted, `deletionPolicy: Delete` deletes its 
 ## Keycloak over HTTPS inside the cluster (OpenShift)
 
 On OpenShift the operator and the apps reach a managed Keycloak over HTTPS, inside the cluster too
-([ADR-0030](../adr/ADR-0030-keycloak-over-https-inside-the-cluster-on-openshift.md)). On Kubernetes this is planned for `v0.12`: until
-then the `SuitePlatform` shows the condition `KeycloakOverHTTP`. The real ProConnect provider will be refused for a Keycloak that is
-reached over HTTP (the rule is for the ProConnect work, [WP-0008](../adr/../wp/WP-0008-proconnect.md): nothing connects it today).
+([ADR-0030](../adr/ADR-0030-keycloak-over-https-inside-the-cluster-on-openshift.md)). It needs the Red Hat build of Keycloak 26.6 or later
+(the fields were checked against 26.6.9; see [compatibility](../compatibility.md)). On Kubernetes this is planned for `v0.12`: until
+then the `SuitePlatform` shows the condition `KeycloakOverHTTP`. The real ProConnect provider is refused for a Keycloak whose HTTP port is
+open (the rule is for the ProConnect work, [WP-0008](../wp/WP-0008-proconnect.md): nothing connects it today).
 
 What the operator makes, with no setting from you:
 
@@ -178,24 +179,55 @@ What the operator makes, with no setting from you:
 - The Keycloak resource with that certificate and the hostname fixed to the public URL (`hostname-strict`), so that a forwarded
   `Host` or protocol never changes the issuer of the tokens. The Route re-encrypts to the Service, verified with the CA of the
   service certificates, and replaces the `X-Forwarded-For` header of the client.
-- It tries HTTPS first, keeping HTTP open. When the router has admitted the Route and the operator's client works over HTTPS, the
-  platform records it in `status.identityTransport: https` and gives the Suites the new URL and the CA bundle. It closes the HTTP port
-  only when every Suite that signs in through this Keycloak has them (`status.identityTransport` of the Suite), so the apps are never left
-  on a URL that no longer answers. The recorded transport
-  never goes back: if the certificate fails, the platform says so in `IdentityReady` and waits, it does not use HTTP again. The
-  issuer of the tokens, the URL that users and apps see, does not change.
+- It tries HTTPS first, keeping HTTP open. When the operator's client works over HTTPS **and the Route answers for the public hostname
+  through the router** (the operator asks `https://<hostname>/realms/master/.well-known/openid-configuration` and expects the issuer of
+  Keycloak; if it does not, `IdentityReady` says what it waits for), the platform records `status.identityTransport: https` and gives
+  the Suites the new URL and the CA bundle.
+- **It closes the HTTP port once, and for good.** A Suite says `https` in its `status.identityTransport` only when every app of it
+  that signs in is `Available` (rolled out, all its pods of the new revision) with the oidc Secret that carries the URL and the CA.
+  When no Suite that may still use the HTTP URL is left, the platform records `status.identityTransport: httpsOnly`, and only then closes the
+  port. After that nothing is recomputed: a Suite that comes later, or one that never reports, never opens it again, and the API refuses
+  to change or remove the field. A Suite blocks the closure when its status says `http`, or says nothing while it was reconciled
+  by an operator before `v0.11`. While it does, `IdentityReady` stays `True` and the `SuitePlatform` has the condition `HTTPCloseBlocked`
+  (a warning) that names the Suites, five at most. **There is no time limit and no force switch**: look at the `IdentityReady` condition of
+  the named Suite and fix it (a realm that exists and the operator did not make, an app that does not roll out, a CA that is refused), or
+  delete the Suite if it is no longer used. `KeycloakOverHTTP` stays until the port is closed.
+- **Apps that the operator cannot see.** A client of `extraClients`, used by an application that you installed by hand, is not in this
+  check: that application keeps using the HTTP URL of Keycloak, and **it stops working when the port is closed**. Move it to the URL and the CA
+  of HTTPS (`https://<platform>-keycloak-serving.<namespace>.svc:8443`, with the CA of the service certificates and of the cluster) before
+  the closure, which you can follow with `HTTPCloseBlocked`.
 - The oidc Secret of each app gets a CA bundle (`ca.crt`): the trusted bundle that OpenShift injects (the system roots), the CA of the
-  service certificates, and `network.tls.trustedCASecretRef`. Docs, Drive and Messages mount it and set `SSL_CERT_FILE` and
-  `REQUESTS_CA_BUNDLE` in the pods of their backend (backend, workers, Jobs); the pods restart once. The service CA validates only names
-  under `.svc`. The operator itself trusts only that CA to reach Keycloak.
+  service certificates, and `network.tls.trustedCASecretRef`. They are read in the namespace of the platform only (the operator makes
+  the ConfigMap `lsn-trusted-ca` there, which OpenShift fills), never in a namespace of a Suite, where whoever can edit ConfigMaps could add a
+  CA. Docs, Drive and Messages mount it and set `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` in the pods of their backend (backend, workers,
+  Jobs); the pods restart once. The service CA validates only names under `.svc`. The operator itself trusts only that CA to reach Keycloak.
+- The management port of Keycloak is reachable from `openshift-monitoring` and `openshift-user-workload-monitoring` only.
 
-**Trusted addresses.** Keycloak trusts `X-Forwarded-For` only from the addresses in `spec.identity.keycloak.trustedProxies` (CIDRs,
-never `0.0.0.0/0`), which default to the cluster network and the addresses of the nodes, read from the cluster. They only decide the
-client address that Keycloak records for the brute-force detection and the logs. If the cluster does not give them, `IdentityReady`
-says so: set the field.
+**Trusted addresses.** Keycloak trusts `X-Forwarded-For` only from the addresses of the routers, which the operator reads from the cluster
+unless you give them in `spec.identity.keycloak.trustedProxies` (CIDRs of 8 bits or more, the API refuses `0.0.0.0/0`):
+- routers on the host network (the publishing strategy of the `default` ingress controller is `HostNetwork`): the machine network of the
+  installation, or the subnets of the nodes. The pod network is not trusted;
+- routers in pods: the pod network too, **and a pod of any tenant can then send a client address that Keycloak believes**. The client address
+  in the logs and the brute-force detection is then not proof against a pod of the cluster, and `IdentityReady` says it. The URLs and the
+  issuer do not depend on it;
+- when the cluster does not say (no right to read the ingress controller, no address, more than 32 ranges), Keycloak trusts `127.0.0.1/32` alone
+  (it never trusts everyone), only the client address is lost, and `IdentityReady` says to set the field. A cluster that serves Keycloak with a
+  router shard of its own must set it.
 
 **Upgrading an installation.** Keycloak restarts twice (once to serve HTTPS, once to close HTTP), so logins stop for a short time each
-time; sessions that are open stay. The apps restart once when their oidc Secret changes.
+time; sessions that are open stay. The apps restart once when their oidc Secret changes. The second restart waits for every Suite to move
+(see `HTTPCloseBlocked`), which can take as long as its apps need to roll out.
+
+**If the certificate breaks after the switch.** The operator never goes back to HTTP, so the platform waits, `IdentityReady` says what it waits
+for, and the logins stop until the certificate is back (Keycloak does not start without it). To repair it, with the rights of the cluster admin:
+1. Read `IdentityReady` and the events of the namespace of the platform.
+2. Check the `service-ca` operator (`oc get co service-ca`) and the Service `<platform>-keycloak-serving`: its annotation
+   `service.beta.openshift.io/serving-cert-secret-name` must be there.
+3. Delete the Secret `<platform>-keycloak-serving`: OpenShift makes the certificate again, and the operator restarts Keycloak by itself (the
+   hash of the certificate is in its environment).
+4. If the CA of the service certificates was rotated, the Route and the apps follow once the ConfigMap `openshift-service-ca.crt` of the
+   namespace of the platform has it.
+Nothing here edits `status.identityTransport`, which the API does not let anyone lower, and the HTTP port is not opened again.
 
 ## The initial admin of a managed Keycloak
 
@@ -286,9 +318,9 @@ gives the values of each chart for single sign-on and global logout.
 - The Keycloak of a managed platform exposes its admin console (`/admin`) and the master
   realm on its public hostname. Restrict them at your router or ingress until the operator
   separates the admin hostname.
-- The operator calls the Admin API of a managed Keycloak over HTTP, inside the cluster,
+- On Kubernetes the operator calls the Admin API of a managed Keycloak over HTTP, inside the cluster,
   on the port 8080 of the Keycloak Service. Limit who can reach that port with a
-  NetworkPolicy until the operator uses TLS for it.
+  NetworkPolicy until the operator uses TLS for it (`v0.12`). On OpenShift it uses HTTPS (see above).
 
 ## Case 1: managed Keycloak with a managed CNPG database
 

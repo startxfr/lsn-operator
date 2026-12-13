@@ -32,9 +32,6 @@ var _ = Describe("The CA that the apps trust to reach Keycloak over HTTPS", func
 	certPEM := selfSignedPEM()
 
 	It("waits for what OpenShift writes, joins the roots and the service CA, and is only for a managed Keycloak over HTTPS", func() {
-		suite := newSuite("trust-suite")
-		Expect(k8sClient.Create(ctx, suite)).To(Succeed())
-		DeferCleanup(func() { _ = k8sClient.Delete(ctx, suite) })
 		sp := newSuitePlatform("trust-sp")
 		// The platform namespace is the cluster admin's: the CA of the service certificates is read there, not in the Suite namespace.
 		sp.Spec.Namespace = "trust-platform-ns"
@@ -43,38 +40,45 @@ var _ = Describe("The CA that the apps trust to reach Keycloak over HTTPS", func
 		r := suiteReconciler(allProviders)
 
 		By("nothing before HTTPS is recorded, and nothing for a Keycloak that is not the operator's")
-		ca, wait, err := r.oidcTrust(ctx, suite, sp)
+		ca, wait, err := r.oidcTrust(ctx, sp)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(ca).To(BeNil())
 		Expect(wait).To(BeEmpty())
 		sp.Status.IdentityTransport = identity.TransportHTTPS
 		sp.Spec.Identity.Keycloak.Managed = false
-		ca, wait, _ = r.oidcTrust(ctx, suite, sp)
+		ca, wait, _ = r.oidcTrust(ctx, sp)
 		Expect(ca).To(BeNil())
 		Expect(wait).To(BeEmpty())
 		sp.Spec.Identity.Keycloak.Managed = true
 
-		By("asking OpenShift to fill the ConfigMap of the trusted bundle, and waiting for it")
-		_, wait, err = r.oidcTrust(ctx, suite, sp)
+		By("waiting for the ConfigMap that OpenShift fills with the trusted bundle, in the namespace of the platform")
+		_, wait, err = r.oidcTrust(ctx, sp)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(wait).To(ContainSubstring("waiting for OpenShift to inject the trusted CA bundle"))
-		inject := &corev1.ConfigMap{}
-		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "lsn-trusted-ca"}, inject)).To(Succeed())
-		Expect(inject.Labels).To(HaveKeyWithValue("config.openshift.io/inject-trusted-cabundle", "true"))
-		Expect(inject.OwnerReferences).To(HaveLen(1))
+		Expect(wait).To(ContainSubstring("trust-platform-ns/lsn-trusted-ca"))
+
+		By("not reading the bundle in the namespace of the Suite, where a person who edits ConfigMaps can add a CA (S3)")
+		forgedBundle := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "lsn-trusted-ca"},
+			Data: map[string]string{"ca-bundle.crt": selfSignedPEM()}}
+		Expect(k8sClient.Create(ctx, forgedBundle)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, forgedBundle) })
+		_, wait, _ = r.oidcTrust(ctx, sp)
+		Expect(wait).To(ContainSubstring("waiting for OpenShift to inject the trusted CA bundle"))
+		inject := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: sp.Spec.Namespace, Name: "lsn-trusted-ca"},
+			Data: map[string]string{"ca-bundle.crt": certPEM}}
+		Expect(k8sClient.Create(ctx, inject)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, inject) })
 
 		By("waiting for the CA of the service certificates")
-		inject.Data = map[string]string{"ca-bundle.crt": certPEM}
-		Expect(k8sClient.Update(ctx, inject)).To(Succeed())
-		_, wait, _ = r.oidcTrust(ctx, suite, sp)
+		_, wait, _ = r.oidcTrust(ctx, sp)
 		Expect(wait).To(ContainSubstring("waiting for OpenShift to write the CA of its service certificates"))
 
-		By("not reading the CA of the service certificates in the namespace of the Suite, which a person who edits ConfigMaps can change")
+		By("not reading the CA of the service certificates in the namespace of the Suite either")
 		forged := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "openshift-service-ca.crt"},
 			Data: map[string]string{"service-ca.crt": selfSignedPEM()}}
 		Expect(k8sClient.Create(ctx, forged)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, forged) })
-		_, wait, _ = r.oidcTrust(ctx, suite, sp)
+		_, wait, _ = r.oidcTrust(ctx, sp)
 		Expect(wait).To(ContainSubstring("waiting for OpenShift to write the CA of its service certificates"))
 		Expect(wait).To(ContainSubstring("trust-platform-ns"))
 
@@ -83,11 +87,11 @@ var _ = Describe("The CA that the apps trust to reach Keycloak over HTTPS", func
 			Data: map[string]string{"service-ca.crt": certPEM + "-----BEGIN PRIVATE KEY-----\nSECRET\n-----END PRIVATE KEY-----\n"}}
 		Expect(k8sClient.Create(ctx, service)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, service) })
-		_, wait, _ = r.oidcTrust(ctx, suite, sp)
+		_, wait, _ = r.oidcTrust(ctx, sp)
 		Expect(wait).To(ContainSubstring("is refused"), "a bundle with anything but certificates is refused")
 		service.Data["service-ca.crt"] = certPEM
 		Expect(k8sClient.Update(ctx, service)).To(Succeed())
-		ca, wait, err = r.oidcTrust(ctx, suite, sp)
+		ca, wait, err = r.oidcTrust(ctx, sp)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(wait).To(BeEmpty())
 		Expect(string(ca)).To(Equal(certPEM + certPEM))

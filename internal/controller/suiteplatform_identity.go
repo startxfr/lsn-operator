@@ -222,7 +222,7 @@ func (r *SuitePlatformReconciler) reconcileKeycloak(ctx context.Context, sp *las
 		return 0, err
 	}
 	if waiting != "" {
-		if sp.Status.IdentityTransport == identity.TransportHTTPS || sp.Status.DetectedPlatform != lasuitev1alpha1.PlatformOpenShift {
+		if identity.HTTPSRecorded(sp) || sp.Status.DetectedPlatform != lasuitev1alpha1.PlatformOpenShift {
 			// HTTPS is recorded: Keycloak is not applied as it was before, and there is no way back. The platform waits.
 			setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady, waiting)
 			return keycloakPoll, nil
@@ -265,12 +265,12 @@ func (r *SuitePlatformReconciler) reconcileKeycloak(ctx context.Context, sp *las
 		setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady, msg)
 		return keycloakPoll, nil
 	}
-	return r.finishKeycloak(ctx, sp, observed, tls, serviceCA, msg)
+	return r.finishKeycloak(ctx, sp, observed, tls, serviceCA, trust.Bundle, msg)
 }
 
 // finishKeycloak bootstraps the operator's client on a Keycloak that is ready, records HTTPS when it works, and sets IdentityReady.
 func (r *SuitePlatformReconciler) finishKeycloak(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform, observed *unstructured.Unstructured,
-	tls identity.KeycloakTLS, serviceCA, msg string) (time.Duration, error) {
+	tls identity.KeycloakTLS, serviceCA string, routerCA []byte, msg string) (time.Duration, error) {
 	target := managedTarget(sp, observed)
 	if tls.Secret != "" {
 		// Over HTTPS to the Service of the certificate, trusting only the CA of OpenShift for its Services. While the platform has
@@ -286,28 +286,24 @@ func (r *SuitePlatformReconciler) finishKeycloak(ctx context.Context, sp *lasuit
 		return keycloakPoll, nil
 	}
 	poll := keycloakRecheck
-	if tls.Secret != "" && sp.Status.IdentityTransport != identity.TransportHTTPS {
+	switch {
+	case tls.Secret != "" && !identity.HTTPSRecorded(sp):
 		// Keycloak answers over HTTPS inside the cluster, but the way that users and apps will take, through the Route, is not proven
-		// by that: the router must have admitted the Route, which re-encrypts to it. Then HTTPS is recorded, and the Suites move.
-		if admitted, err := r.routeAdmitted(ctx, sp); err != nil {
-			return 0, err
-		} else if !admitted {
-			note = joinNotes(note, "waiting for the router to admit the Route of Keycloak before the URLs move to HTTPS")
-			poll = keycloakPoll
+		// by that: the Route must answer for the public hostname, through the router, with the issuer of Keycloak. Then HTTPS is
+		// recorded, and the Suites move. An admitted Route proves nothing on an upgrade, where the Route of v0.10 is already admitted.
+		poll = keycloakPoll
+		if why := r.routeAnswers(ctx, sp, routerCA); why != "" {
+			note = joinNotes(note, "waiting for the Route of Keycloak to answer through the router before the URLs move to HTTPS: "+why)
 		} else {
 			sp.Status.IdentityTransport = identity.TransportHTTPS
-			poll = keycloakPoll
 		}
-	} else if tls.Secret != "" && !tls.HTTPOff {
-		// HTTPS is recorded, and HTTP stays open until every Suite holds the URL and the CA of HTTPS.
+	case tls.Secret != "" && !tls.HTTPOff:
+		// HTTPS is recorded, and HTTP stays open until every Suite that may use it has moved (HTTPCloseBlocked names them).
 		poll = keycloakPoll
+		note = joinNotes(note, "HTTP stays open until the Suites that sign in through this Keycloak use the URL and the CA of HTTPS")
 	}
-	if tls.Secret != "" && sp.Status.IdentityTransport == identity.TransportHTTPS && !tls.HTTPOff {
-		note = joinNotes(note, "HTTP stays open until the Suites that sign in through this Keycloak hold the URL and the CA of HTTPS")
-	}
-	if tls.Secret != "" && len(tls.TrustedProxies) == 0 {
-		note = joinNotes(note, "the addresses of the routers could not be read from the cluster: Keycloak trusts the forwarded "+
-			"client address of every pod (the public URL does not depend on it); set identity.keycloak.trustedProxies")
+	if tls.Note != "" {
+		note = joinNotes(note, tls.Note)
 	}
 	setTransportCondition(sp)
 	setIdentity(sp, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled,
@@ -394,7 +390,7 @@ func (r *SuitePlatformReconciler) ingressTrust(ctx context.Context, sp *lasuitev
 		return identity.IngressTrust{}, "", fmt.Errorf("apply the CA Secret of the apps: %w", err)
 	}
 	sum := sha256.Sum256(bundle)
-	return identity.IngressTrust{Secret: secret.Name, Hash: hex.EncodeToString(sum[:16])}, "", nil
+	return identity.IngressTrust{Secret: secret.Name, Hash: hex.EncodeToString(sum[:16]), Bundle: bundle}, "", nil
 }
 
 // keycloakPeers are the sources that may reach the HTTP port of the managed Keycloak
@@ -517,9 +513,9 @@ func (r *SuitePlatformReconciler) reconcileDatabaseBackup(ctx context.Context,
 	return "", 0, 0, nil
 }
 
-// setTransportCondition says, in a Warning condition that does not change Available, that the managed Keycloak is reached over HTTP
-// inside the cluster, which it is outside OpenShift until D1-k8s, and on OpenShift until HTTPS is recorded. It is removed once it
-// is HTTPS, and never set for a Keycloak that the customer runs.
+// setTransportCondition says, in a Warning condition that does not change Available, that the managed Keycloak can still be reached
+// over HTTP inside the cluster: it is so outside OpenShift until D1-k8s, and on OpenShift until its HTTP port is closed, which is
+// recorded as httpsOnly. It is removed once the port is closed, and never set for a Keycloak that the customer runs.
 func setTransportCondition(sp *lasuitev1alpha1.SuitePlatform) {
 	if identity.OverHTTPS(sp) {
 		meta.RemoveStatusCondition(&sp.Status.Conditions, lasuitev1alpha1.ConditionKeycloakOverHTTP)
@@ -527,27 +523,8 @@ func setTransportCondition(sp *lasuitev1alpha1.SuitePlatform) {
 	}
 	meta.SetStatusCondition(&sp.Status.Conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionKeycloakOverHTTP,
 		Status: metav1.ConditionTrue, Reason: lasuitev1alpha1.ReasonKeycloakPlainHTTP, ObservedGeneration: sp.Generation,
-		Message: "the operator and the apps reach the managed Keycloak over HTTP inside the cluster: tokens and client secrets " +
-			"cross the cluster network in clear text. On OpenShift it moves to HTTPS by itself; on Kubernetes it is planned for v0.12. " +
-			"The real ProConnect provider is not connected while this is so."})
-}
-
-// routeAdmitted tells whether the router has admitted the Route of the Keycloak of the platform.
-func (r *SuitePlatformReconciler) routeAdmitted(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) (bool, error) {
-	route := &unstructured.Unstructured{}
-	route.SetAPIVersion("route.openshift.io/v1")
-	route.SetKind("Route")
-	if err := r.reader().Get(ctx, client.ObjectKey{Namespace: sp.Spec.Namespace, Name: identity.KeycloakName(sp.Name)}, route); err != nil {
-		return false, client.IgnoreNotFound(err)
-	}
-	ingresses, _, _ := unstructured.NestedSlice(route.Object, "status", "ingress")
-	for _, i := range ingresses {
-		conditions, _ := i.(map[string]any)["conditions"].([]any)
-		for _, c := range conditions {
-			if m, ok := c.(map[string]any); ok && m["type"] == "Admitted" && m["status"] == "True" {
-				return true, nil
-			}
-		}
-	}
-	return false, nil
+		Message: "the managed Keycloak can be reached over HTTP inside the cluster: tokens and client secrets can cross the cluster " +
+			"network in clear text. On OpenShift it moves to HTTPS by itself, and its HTTP port is closed once no Suite uses it " +
+			"(HTTPCloseBlocked says which); on Kubernetes it is planned for v0.12. The real ProConnect provider is not connected " +
+			"while this is so."})
 }

@@ -64,6 +64,9 @@ type SuitePlatformReconciler struct {
 	// PostgreSQLLogin tests the connection to an external Keycloak database;
 	// infra.PostgreSQLLogin when nil.
 	PostgreSQLLogin infra.PostgreSQLLoginFunc
+	// RouteProbe asks the public URL of the managed Keycloak through the router, before the apps move to HTTPS; the HTTPS probe of
+	// the operator when nil.
+	RouteProbe RouteProbe
 
 	// Recorder says in an event that the egress policy of the platform namespace is not in force.
 	Recorder events.EventRecorder

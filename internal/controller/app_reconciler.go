@@ -695,6 +695,7 @@ func (r *appReconciler) openShift(ctx context.Context, a appObject) (bool, *step
 func (r *appReconciler) connectionsHash(ctx context.Context, a appObject, key []byte, extra ...string) (string, error) {
 	c := a.GetAppSpec().Connections
 	var parts [][]byte
+	a.GetAppStatus().OIDCSecretVersion = ""
 	for _, ref := range []*corev1.LocalObjectReference{c.Database, c.CollaborationDatabase, c.Cache,
 		c.DurableCache, c.ObjectStorage, c.Search, c.OIDC} {
 		if ref == nil {
@@ -704,6 +705,10 @@ func (r *appReconciler) connectionsHash(ctx context.Context, a appObject, key []
 		secret := &corev1.Secret{}
 		if err := r.Get(ctx, client.ObjectKey{Namespace: a.GetNamespace(), Name: ref.Name}, secret); err != nil {
 			return "", fmt.Errorf("read connection Secret %s: %w", ref.Name, err)
+		}
+		if ref == c.OIDC {
+			// The version of the sign-in Secret that this render holds: the Suite reads it to know that the pods use its URL and CA.
+			a.GetAppStatus().OIDCSecretVersion = secret.ResourceVersion
 		}
 		parts = append(parts, []byte(ref.Name))
 		for _, k := range slices.Sorted(maps.Keys(secret.Data)) {

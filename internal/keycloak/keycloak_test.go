@@ -499,3 +499,17 @@ func TestOnlyTheServiceCAIsTrusted(t *testing.T) {
 		t.Error("a CA that holds no certificate was accepted")
 	}
 }
+
+// TestNewRefusesToTrustOnlyACAThatIsNotThere checks N1: a client that is to trust one CA alone has none to trust when it is given
+// nothing, and must not quietly trust the system roots, nor nothing.
+func TestNewRefusesToTrustOnlyACAThatIsNotThere(t *testing.T) {
+	if _, err := New(Config{URL: "https://kc.example.svc:8443", OnlyCA: true}, ClientCredentials{ClientID: "a", Secret: "b"}); err == nil {
+		t.Error("a client with OnlyCA and no CA was made")
+	}
+	if _, err := rootPool(Config{OnlyCA: true}); err == nil {
+		t.Error("a pool with OnlyCA and no CA was made")
+	}
+	if _, err := New(Config{URL: "https://kc.example.svc:8443"}, ClientCredentials{ClientID: "a", Secret: "b"}); err != nil {
+		t.Errorf("a client with the system roots: %v", err)
+	}
+}

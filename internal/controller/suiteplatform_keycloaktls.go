@@ -13,10 +13,12 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -27,6 +29,7 @@ import (
 )
 
 // +kubebuilder:rbac:groups=config.openshift.io,resources=networks,resourceNames=cluster,verbs=get
+// +kubebuilder:rbac:groups=operator.openshift.io,resources=ingresscontrollers,resourceNames=default,verbs=get
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=list;watch
 
 // openShiftNetwork is the network configuration of an OpenShift cluster, which names the cluster network.
@@ -37,23 +40,33 @@ var openShiftNetwork = schema.GroupVersionKind{Group: "config.openshift.io", Ver
 const maxTrustedProxies = 32
 
 // keycloakTLS makes the certificate of a managed Keycloak on OpenShift ready (ADR-0030): the Service of our own whose annotation
-// has OpenShift make the serving certificate, the CA of those certificates, and the addresses that Keycloak trusts as the router.
-// It returns what the Keycloak resource and its Route need, or why they must wait. Off OpenShift it returns nothing: Keycloak
-// stays behind a router that ends TLS, over HTTP. HTTP is closed only when HTTPS is recorded and every Suite that uses the Keycloak
-// has moved to it.
+// has OpenShift make the serving certificate, the ConfigMap that OpenShift fills with the trusted CA bundle, the CA of the service
+// certificates, and the addresses that Keycloak trusts as the router. It returns what the Keycloak resource and its Route need, or
+// why they must wait. Off OpenShift it returns nothing: Keycloak stays behind a router that ends TLS, over HTTP.
+//
+// HTTP is closed once, for good: when HTTPS is recorded and no Suite is left that may still use the HTTP URL, the platform records
+// httpsOnly in its status, and only then is the HTTP port closed on the Keycloak resource. From then on nothing is recomputed, so a
+// Suite that comes later, or a Suite that does not report, never opens it again.
 func (r *SuitePlatformReconciler) keycloakTLS(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) (
 	tls identity.KeycloakTLS, serviceCA, why string, err error) {
 	if sp.Status.DetectedPlatform != lasuitev1alpha1.PlatformOpenShift {
-		if sp.Status.IdentityTransport == identity.TransportHTTPS {
+		if identity.HTTPSRecorded(sp) {
 			// Never back to HTTP: a Keycloak that was moved to HTTPS is not put back behind a router that ends TLS because the
 			// platform is not detected as OpenShift any more (spec.platform, or a discovery that failed).
 			return tls, "", "the Keycloak of this platform was moved to HTTPS and the platform is not detected as OpenShift any " +
 				"more: the operator does not go back to HTTP, and waits (spec.platform)", nil
 		}
+		meta.RemoveStatusCondition(&sp.Status.Conditions, lasuitev1alpha1.ConditionHTTPCloseBlocked)
 		return identity.KeycloakTLS{}, "", "", nil
 	}
 	if err := r.applyOwned(ctx, sp, identity.TLSService(sp)); err != nil {
 		return tls, "", "", fmt.Errorf("apply the Service of the Keycloak certificate: %w", err)
+	}
+	// OpenShift fills this ConfigMap with the trusted CA bundle of the cluster. It is in the namespace of the platform, which the
+	// cluster admin owns, and the apps of every Suite read it there: in a namespace of a Suite, a person who can edit ConfigMaps
+	// could add a CA that the apps then trust.
+	if err := r.applyOwned(ctx, sp, identity.TrustedCAConfigMap(sp)); err != nil {
+		return tls, "", "", fmt.Errorf("apply the ConfigMap that OpenShift fills with the trusted CA bundle: %w", err)
 	}
 	// A status that was lost (a restore that strips it) does not open HTTP again: a Keycloak that already serves HTTPS only says so.
 	if sp.Status.IdentityTransport == "" {
@@ -63,7 +76,7 @@ func (r *SuitePlatformReconciler) keycloakTLS(ctx context.Context, sp *lasuitev1
 		switch err := r.reader().Get(ctx, client.ObjectKey{Namespace: sp.Spec.Namespace, Name: identity.KeycloakName(sp.Name)}, kc); {
 		case err == nil:
 			if on, found, _ := unstructured.NestedBool(kc.Object, "spec", "http", "httpEnabled"); found && !on {
-				sp.Status.IdentityTransport = identity.TransportHTTPS
+				sp.Status.IdentityTransport = identity.TransportHTTPSOnly
 			}
 		case !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err):
 			return tls, "", "", err
@@ -87,66 +100,156 @@ func (r *SuitePlatformReconciler) keycloakTLS(ctx context.Context, sp *lasuitev1
 		return tls, "", "", err
 	}
 	sum := sha256.Sum256(append(slices.Clone(secret.Data[corev1.TLSCertKey]), ca.Data[identity.ServiceCAKey]...))
-	proxies := sp.Spec.Identity.Keycloak.TrustedProxies
-	if len(proxies) == 0 {
-		if proxies, err = r.trustedProxies(ctx); err != nil {
+	proxies, note, err := r.trustedProxies(ctx, sp)
+	if err != nil {
+		return tls, "", "", err
+	}
+	tls = identity.KeycloakTLS{Secret: name, Hash: hex.EncodeToString(sum[:16]), TrustedProxies: proxies, Note: note}
+	switch sp.Status.IdentityTransport {
+	case identity.TransportHTTPSOnly:
+		tls.HTTPOff = true
+	case identity.TransportHTTPS:
+		blocking, err := r.suitesBlocking(ctx, sp)
+		if err != nil {
 			return tls, "", "", err
 		}
-	}
-	httpOff := false
-	if sp.Status.IdentityTransport == identity.TransportHTTPS {
-		if httpOff, err = r.suitesMoved(ctx, sp); err != nil {
-			return tls, "", "", err
+		setHTTPCloseBlocked(sp, blocking)
+		if len(blocking) == 0 {
+			// The closure is recorded, and the record is confirmed, before the HTTP port is closed: if the status cannot be written,
+			// nothing is changed on Keycloak, and the next pass looks again.
+			if err := r.recordHTTPSOnly(ctx, sp); err != nil {
+				return tls, "", "", fmt.Errorf("record that the HTTP port of Keycloak is closed: %w", err)
+			}
+			tls.HTTPOff = true
 		}
 	}
-	return identity.KeycloakTLS{Secret: name, Hash: hex.EncodeToString(sum[:16]), TrustedProxies: proxies, HTTPOff: httpOff},
-		ca.Data[identity.ServiceCAKey], "", nil
+	if sp.Status.IdentityTransport == identity.TransportHTTPSOnly {
+		meta.RemoveStatusCondition(&sp.Status.Conditions, lasuitev1alpha1.ConditionHTTPCloseBlocked)
+	}
+	return tls, ca.Data[identity.ServiceCAKey], "", nil
 }
 
-// suitesMoved tells whether every Suite of the platform that signs in through its Keycloak holds oidc Secrets that reach it over
-// HTTPS: only then is the HTTP port closed, so that no app is left on a URL that no longer answers while it waits for its CA bundle.
-func (r *SuitePlatformReconciler) suitesMoved(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) (bool, error) {
+// recordHTTPSOnly writes status.identityTransport: httpsOnly at once, with a patch of that field alone, so that the rest of the
+// status, which this pass has not finished, is left to the end of the pass. The version of the object is the one that the patch gave.
+func (r *SuitePlatformReconciler) recordHTTPSOnly(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) error {
+	base, next := sp.DeepCopy(), sp.DeepCopy()
+	next.Status.IdentityTransport = identity.TransportHTTPSOnly
+	if err := r.Status().Patch(ctx, next, client.MergeFrom(base)); err != nil {
+		return err
+	}
+	sp.Status.IdentityTransport = identity.TransportHTTPSOnly
+	sp.ResourceVersion = next.ResourceVersion
+	return nil
+}
+
+// setHTTPCloseBlocked says, in a Warning condition that does not change IdentityReady, which Suites keep the HTTP port of Keycloak
+// open, or removes it.
+func setHTTPCloseBlocked(sp *lasuitev1alpha1.SuitePlatform, blocking []string) {
+	if len(blocking) == 0 {
+		meta.RemoveStatusCondition(&sp.Status.Conditions, lasuitev1alpha1.ConditionHTTPCloseBlocked)
+		return
+	}
+	names := blocking
+	if len(names) > maxNamedSuites {
+		names = append(slices.Clone(names[:maxNamedSuites]), fmt.Sprintf("and %d more", len(blocking)-maxNamedSuites))
+	}
+	meta.SetStatusCondition(&sp.Status.Conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionHTTPCloseBlocked,
+		Status: metav1.ConditionTrue, Reason: lasuitev1alpha1.ReasonSuitesNotMoved, ObservedGeneration: sp.Generation,
+		Message: "the HTTP port of Keycloak stays open until the apps of these Suites use HTTPS: " + strings.Join(names, ", ") +
+			". Look at their IdentityReady condition and fix them, or delete them if they are no longer used"})
+}
+
+// maxNamedSuites is how many Suites the message of HTTPCloseBlocked names.
+const maxNamedSuites = 5
+
+// suitesBlocking are the Suites (namespace/name) that keep the HTTP port of Keycloak open: those that sign in through it and whose
+// apps may still hold the HTTP URL. That is a Suite whose status says http, and a Suite whose status says nothing about the
+// transport while it has the condition IdentityReady, since an operator before v0.11 reconciled its identity and its oidc Secrets
+// have the HTTP URL. A Suite with no IdentityReady condition yet is new: it writes HTTPS from its first pass, and blocks nothing. A
+// Suite of v0.11 has the condition before it has a transport only until its first pass that reaches Keycloak ends, so it blocks,
+// at worst, for that time, and only before the closure. A Suite that is being deleted blocks nothing.
+func (r *SuitePlatformReconciler) suitesBlocking(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) ([]string, error) {
 	list := &lasuitev1alpha1.SuiteList{}
 	if err := r.List(ctx, list); err != nil {
-		return false, err
+		return nil, err
 	}
+	var out []string
 	for i := range list.Items {
 		s := &list.Items[i]
 		if s.Spec.PlatformRef.Name != sp.Name || !s.DeletionTimestamp.IsZero() || !identity.UsesManagedIdentity(s, sp) {
 			continue
 		}
-		if s.Status.IdentityTransport != identity.TransportHTTPS {
-			return false, nil
+		hasIdentity := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady) != nil
+		if s.Status.IdentityTransport == identity.TransportHTTP || s.Status.IdentityTransport == "" && hasIdentity {
+			out = append(out, s.Namespace+"/"+s.Name)
 		}
 	}
-	return true, nil
+	slices.Sort(out)
+	return out, nil
 }
 
-// trustedProxies are the addresses that Keycloak trusts to send X-Forwarded-For: the cluster network and the networks of the nodes,
-// as the cluster gives them, never everything. The router runs in pods (the cluster network) or on the host network of the nodes
-// (their addresses): the machine network of the installation when the cluster has it, otherwise the addresses of the nodes, gathered
-// by subnet so that a node that comes or goes changes nothing. Nothing is returned when the cluster does not say, and the caller says
-// so: the public URL of Keycloak does not depend on it.
-func (r *SuitePlatformReconciler) trustedProxies(ctx context.Context) ([]string, error) {
-	var out []string
-	network := &unstructured.Unstructured{}
-	network.SetGroupVersionKind(openShiftNetwork)
-	switch err := r.reader().Get(ctx, client.ObjectKey{Name: "cluster"}, network); {
+// ingressControllerGVK is the router of OpenShift, whose publishing strategy says where its pods run.
+var ingressControllerGVK = schema.GroupVersionKind{Group: "operator.openshift.io", Version: "v1", Kind: "IngressController"}
+
+// routerNamespace and routerName are the ingress controller that serves the Route of the Keycloak of a platform.
+const (
+	routerNamespace = "openshift-ingress-operator"
+	routerName      = "default"
+)
+
+// minProxyBits is the shortest prefix of a range that Keycloak is given to trust: a wider range is every address.
+const minProxyBits = 8
+
+// trustedProxies are the addresses that Keycloak trusts to send X-Forwarded-For: those of the routers, as the cluster says them,
+// never everything. A router on the host network of the nodes has their addresses: the machine network of the installation when the
+// cluster has it, otherwise the addresses of the nodes, gathered by subnet so that a node that comes or goes changes nothing. A
+// router in pods has addresses of the cluster network, which is also what a pod of a tenant has: Keycloak then believes a client
+// address that a pod sends, and the note says it. A range of fewer than 8 bits is never used, from whatever source. When the
+// cluster does not say, or says too much (more than 32 ranges), only the loopback is trusted: the public URL of Keycloak does not
+// depend on it, only the client address that its brute-force detection and its logs see.
+func (r *SuitePlatformReconciler) trustedProxies(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) ([]string, string, error) {
+	if given := sp.Spec.Identity.Keycloak.TrustedProxies; len(given) > 0 {
+		return given, "", nil
+	}
+	closed := func(why string) ([]string, string, error) {
+		return identity.FailClosedProxies, why + ": Keycloak trusts the forwarded client address of no pod (the public URL does not " +
+			"depend on it); set identity.keycloak.trustedProxies", nil
+	}
+	router := &unstructured.Unstructured{}
+	router.SetGroupVersionKind(ingressControllerGVK)
+	switch err := r.reader().Get(ctx, client.ObjectKey{Namespace: routerNamespace, Name: routerName}, router); {
 	case err == nil:
-		entries, _, _ := unstructured.NestedSlice(network.Object, "status", "clusterNetwork")
-		for _, e := range entries {
-			if m, ok := e.(map[string]any); ok {
-				if cidr, _ := m["cidr"].(string); cidr != "" {
-					out = append(out, cidr)
+	case apierrors.IsNotFound(err) || apierrors.IsForbidden(err) || meta.IsNoMatchError(err):
+		return closed("the ingress controller of the cluster could not be read")
+	default:
+		return nil, "", err
+	}
+	hostNetwork, _, _ := unstructured.NestedString(router.Object, "status", "endpointPublishingStrategy", "type")
+	var out []string
+	var note string
+	if hostNetwork != "HostNetwork" {
+		network := &unstructured.Unstructured{}
+		network.SetGroupVersionKind(openShiftNetwork)
+		switch err := r.reader().Get(ctx, client.ObjectKey{Name: "cluster"}, network); {
+		case err == nil:
+			entries, _, _ := unstructured.NestedSlice(network.Object, "status", "clusterNetwork")
+			for _, e := range entries {
+				if m, ok := e.(map[string]any); ok {
+					if cidr, _ := m["cidr"].(string); cidr != "" {
+						out = append(out, wideEnough(cidr)...)
+					}
 				}
 			}
+		case !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) && !apierrors.IsForbidden(err):
+			return nil, "", err
 		}
-	case !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) && !apierrors.IsForbidden(err):
-		return nil, err
+		note = "the routers of the cluster run in pods: Keycloak believes the forwarded client address of every pod of the cluster " +
+			"network, including those of the tenants, so a client address in its logs and its brute-force detection can be forged " +
+			"from the pod network"
 	}
 	machine, err := r.machineNetworks(ctx)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if len(machine) == 0 {
 		nodes := &corev1.NodeList{}
@@ -162,16 +265,27 @@ func (r *SuitePlatformReconciler) trustedProxies(ctx context.Context) ([]string,
 			}
 			machine = subnets(addrs)
 		case !apierrors.IsForbidden(err) && !meta.IsNoMatchError(err):
-			return nil, err
+			return nil, "", err
 		}
 	}
 	out = append(out, machine...)
 	slices.Sort(out)
 	out = slices.Compact(out)
-	if len(out) > maxTrustedProxies {
-		return nil, nil // too many to name: the cluster admin says them (trustedProxies), and the note says so
+	switch {
+	case len(out) == 0:
+		return closed("the addresses of the routers could not be read from the cluster")
+	case len(out) > maxTrustedProxies:
+		return closed("the cluster names more than 32 ranges for its routers")
 	}
-	return out, nil
+	return out, note, nil
+}
+
+// wideEnough returns the range if it has the shortest prefix that may be trusted, nothing otherwise.
+func wideEnough(cidr string) []string {
+	if p, err := netip.ParsePrefix(cidr); err == nil && p.Bits() >= minProxyBits {
+		return []string{p.Masked().String()}
+	}
+	return nil
 }
 
 // machineNetworks are the networks of the machines that the installation of the cluster was given, from its install-config.
@@ -195,9 +309,7 @@ func (r *SuitePlatformReconciler) machineNetworks(ctx context.Context) ([]string
 	}
 	var out []string
 	for _, m := range config.Networking.MachineNetwork {
-		if p, err := netip.ParsePrefix(m.CIDR); err == nil && p.Bits() >= 8 {
-			out = append(out, p.Masked().String())
-		}
+		out = append(out, wideEnough(m.CIDR)...)
 	}
 	return out, nil
 }

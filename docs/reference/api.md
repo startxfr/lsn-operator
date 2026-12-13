@@ -184,6 +184,7 @@ _Appears in:_
 | `releaseVersion` _string_ | ReleaseVersion and ReleaseDigest name the suite release that the app applied last, and the<br />digest of its manifest. On an app that no Suite owns, a version given without a digest is<br />resolved once and then fetched by this digest, until spec.version changes. |  | Optional: \{\} <br /> |
 | `releaseDigest` _string_ |  |  | Optional: \{\} <br /> |
 | `valuesSecret` _string_ | Secret, in the namespace of the app, with the values of the last render in the key<br />values.yaml: the chart, release, Suite, user and operator values merged. |  | Optional: \{\} <br /> |
+| `oidcSecretVersion` _string_ | OIDCSecretVersion is the version (resourceVersion) of the connection Secret of the sign-in that the last render read. The<br />Suite says that its apps use the URL and the CA of the Keycloak of the platform only when this is the version that it wrote. |  | Optional: \{\} <br /> |
 | `inventory` _[InventoryEntry](#inventoryentry) array_ | Objects applied by the last successful render. Prune compares the next render with<br />it. |  | Optional: \{\} <br /> |
 
 
@@ -693,7 +694,7 @@ _Appears in:_
 | `instances` _integer_ |  | 1 | Minimum: 1 <br />Optional: \{\} <br /> |
 | `database` _[KeycloakDatabase](#keycloakdatabase)_ | Database of the managed Keycloak. Defaults to a CNPG cluster that the operator<br />creates in the platform namespace. |  | Optional: \{\} <br /> |
 | `external` _[ExternalKeycloak](#externalkeycloak)_ |  |  | Optional: \{\} <br /> |
-| `trustedProxies` _string array_ | Addresses that the managed Keycloak trusts to send the X-Forwarded-For header, as CIDRs: the routers of the<br />cluster. Without it, the operator reads the cluster network and the addresses of the nodes of an OpenShift cluster.<br />The public address of the Keycloak and its URLs do not depend on it: it only decides which client address is<br />recorded in the brute-force detection and the logs. A range of fewer than 8 bits is refused. |  | MaxItems: 32 <br />items:MaxLength: 64 <br />items:Pattern: `^(([0-9]\{1,3\}\.)\{3\}[0-9]\{1,3\}/([89]\|[12][0-9]\|3[0-2])\|[0-9a-fA-F:]+:[0-9a-fA-F:]*/([89]\|[1-9][0-9]\|1[01][0-9]\|12[0-8]))$` <br />Optional: \{\} <br /> |
+| `trustedProxies` _string array_ | Addresses that the managed Keycloak trusts to send the X-Forwarded-For header, as CIDRs: the routers of the<br />cluster. Without it, the operator reads them from the cluster: the nodes and the machine network when the routers run on the<br />host network of the nodes, and the pod network too otherwise (a pod of a tenant can then send a client address that Keycloak<br />believes). When the cluster does not say, only 127.0.0.1/32 is trusted. The public address of the Keycloak and its URLs do<br />not depend on it: it only decides which client address is recorded in the brute-force detection and the logs. A range of<br />fewer than 8 bits is refused. |  | MaxItems: 32 <br />items:MaxLength: 64 <br />items:XValidation: \{isCIDR(self) && cidr(self).prefixLength() >= 8 must be a CIDR of 8 bits or more    \<nil>\} <br />Optional: \{\} <br /> |
 
 
 #### LoadBalancerSettings
@@ -820,6 +821,7 @@ _Appears in:_
 | `releaseVersion` _string_ | ReleaseVersion and ReleaseDigest name the suite release that the app applied last, and the<br />digest of its manifest. On an app that no Suite owns, a version given without a digest is<br />resolved once and then fetched by this digest, until spec.version changes. |  | Optional: \{\} <br /> |
 | `releaseDigest` _string_ |  |  | Optional: \{\} <br /> |
 | `valuesSecret` _string_ | Secret, in the namespace of the app, with the values of the last render in the key<br />values.yaml: the chart, release, Suite, user and operator values merged. |  | Optional: \{\} <br /> |
+| `oidcSecretVersion` _string_ | OIDCSecretVersion is the version (resourceVersion) of the connection Secret of the sign-in that the last render read. The<br />Suite says that its apps use the URL and the CA of the Keycloak of the platform only when this is the version that it wrote. |  | Optional: \{\} <br /> |
 | `inventory` _[InventoryEntry](#inventoryentry) array_ | Objects applied by the last successful render. Prune compares the next render with<br />it. |  | Optional: \{\} <br /> |
 | `inbound` _[MessagesInboundStatus](#messagesinboundstatus)_ | Inbound SMTP, when spec.inbound is set. |  | Optional: \{\} <br /> |
 
@@ -1321,7 +1323,7 @@ _Appears in:_
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#condition-v1-meta) array_ |  |  | Optional: \{\} <br /> |
 | `detectedPlatform` _[PlatformType](#platformtype)_ | Detected platform, openshift or kubernetes. |  | Enum: [auto openshift kubernetes] <br />Optional: \{\} <br /> |
 | `keycloakBackup` _[BackupRecord](#backuprecord)_ | KeycloakBackup is where the operator made the object store of the backups of the Keycloak database write. It is the record<br />of the operator, which a team cannot write. |  | Optional: \{\} <br /> |
-| `identityTransport` _string_ | Transport that the operator and the apps use to reach a managed Keycloak inside the cluster: http, or https once the<br />Keycloak answers over HTTPS with the certificate of its Service. It moves from http to https only, and never goes back:<br />a failure of the certificate is reported, and the operator does not fall back to HTTP. |  | Enum: [http https] <br />Optional: \{\} <br /> |
+| `identityTransport` _string_ | Transport that the operator and the apps use to reach a managed Keycloak inside the cluster: https once the Keycloak<br />answers over HTTPS with the certificate of its Service (its HTTP port is still open until every Suite that signs in<br />through it holds the URL and the CA of HTTPS), then httpsOnly once the HTTP port is closed. It only moves forward, and never<br />goes back or away: a failure of the certificate is reported, and the operator does not fall back to HTTP. |  | Enum: [http https httpsOnly] <br />Optional: \{\} <br /> |
 
 
 #### SuiteSpec

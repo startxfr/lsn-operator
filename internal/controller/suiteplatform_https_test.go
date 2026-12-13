@@ -8,6 +8,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -18,6 +19,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
@@ -37,6 +39,9 @@ type httpsEnv struct {
 	reconcileOnce    func() time.Duration
 	identityMessage  func() string
 	keycloakResource func() *unstructured.Unstructured
+	// probe is what the public URL of Keycloak answers through the router: nil is an answer, and probes counts the questions.
+	probe  error
+	probes []string
 }
 
 var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
@@ -60,6 +65,10 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		e.fake.AddUser(keycloak.MasterRealm, "temp-admin")
 		e.r = &SuitePlatformReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(),
 			Detector: platform.Static(lasuitev1alpha1.PlatformOpenShift), Providers: allProviders, Identity: keycloakChecker{},
+			RouteProbe: func(_ context.Context, url, issuer string, _ []byte) error {
+				e.probes = append(e.probes, url+" "+issuer)
+				return e.probe
+			},
 			NewKeycloakAdmin: func(cfg keycloak.Config, _ keycloak.Credentials) (keycloak.Admin, error) {
 				e.urls, e.cas = append(e.urls, cfg.URL), append(e.cas, string(cfg.CA))
 				Expect(cfg.OnlyCA).To(BeTrue(), "over HTTPS the operator trusts the service CA alone")
@@ -112,8 +121,8 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		Expect(k8sClient.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: e.ns, Name: "openshift-service-ca.crt"},
 			Data: map[string]string{"service-ca.crt": "SERVICE CA"}})).To(Succeed())
 	}
-	// ready has the Keycloak operator report Keycloak ready, and the router admit the Route.
-	ready := func(e *httpsEnv, admitted bool) {
+	// ready has the Keycloak operator report Keycloak ready.
+	ready := func(e *httpsEnv) {
 		GinkgoHelper()
 		Expect(k8sClient.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: e.ns, Name: e.sp.Name + "-keycloak-initial-admin"},
 			Data: map[string][]byte{"username": []byte("temp-admin"), "password": []byte("initial")}})).To(Succeed())
@@ -121,15 +130,6 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		Expect(unstructured.SetNestedSlice(kc.Object, []any{map[string]any{"type": "Ready", "status": "True"}},
 			"status", "conditions")).To(Succeed())
 		Expect(k8sClient.Status().Update(ctx, kc)).To(Succeed())
-		if admitted {
-			route := &unstructured.Unstructured{}
-			route.SetAPIVersion("route.openshift.io/v1")
-			route.SetKind("Route")
-			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: e.ns, Name: e.sp.Name + "-keycloak"}, route)).To(Succeed())
-			Expect(unstructured.SetNestedSlice(route.Object, []any{map[string]any{"conditions": []any{
-				map[string]any{"type": "Admitted", "status": "True"}}}}, "status", "ingress")).To(Succeed())
-			Expect(k8sClient.Update(ctx, route)).To(Succeed())
-		}
 	}
 	httpEnabled := func(e *httpsEnv) bool {
 		GinkgoHelper()
@@ -138,7 +138,7 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		return on
 	}
 
-	It("serves HTTPS with the certificate of its Service, records it once it works, closes HTTP, and never goes back", func() {
+	It("serves HTTPS with the certificate of its Service, records it once the Route answers, closes HTTP for good, and never goes back", func() {
 		e := newEnv("ctl-https")
 		sp := e.sp
 
@@ -152,6 +152,11 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		Expect(e.keycloakResource()).NotTo(BeNil(), "the other settings of the platform are not frozen while OpenShift works")
 		_, found, _ := unstructured.NestedString(e.keycloakResource().Object, "spec", "http", "tlsSecret")
 		Expect(found).To(BeFalse())
+		By("asking OpenShift for the trusted CA bundle in the namespace of the platform, where the apps read it (S3)")
+		bundle := &corev1.ConfigMap{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: e.ns, Name: "lsn-trusted-ca"}, bundle)).To(Succeed())
+		Expect(bundle.Labels).To(HaveKeyWithValue("config.openshift.io/inject-trusted-cabundle", "true"))
+		Expect(bundle.OwnerReferences).To(HaveLen(1))
 
 		By("applying Keycloak with the certificate and HTTP still open, and the Route that re-encrypts")
 		certificate(e)
@@ -184,20 +189,28 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		policy, _, _ := unstructured.NestedMap(kc.Object, "spec", "networkPolicy")
 		Expect(policy).To(HaveKey("https"))
 		Expect(policy).To(HaveKey("management"))
+		management, _ := policy["management"].([]any)
+		monitoring := make([]string, 0, len(management))
+		for _, peer := range management {
+			selector, _, _ := unstructured.NestedString(peer.(map[string]any), "namespaceSelector", "matchLabels", "kubernetes.io/metadata.name")
+			monitoring = append(monitoring, selector)
+		}
+		Expect(monitoring).To(ConsistOf("openshift-monitoring", "openshift-user-workload-monitoring"),
+			"the service monitor of Keycloak is scraped by the monitoring of the cluster and the one of the user workloads (S6)")
 
-		By("not recording HTTPS while the router has not admitted the Route: the way of the users is not proven")
-		ready(e, false)
+		By("not recording HTTPS while the Route does not answer through the router: the way of the users is not proven (S4)")
+		ready(e)
+		e.probe = errors.New("connection refused")
 		e.urls, e.cas = nil, nil
 		Expect(e.reconcileOnce()).To(BeNumerically(">", 0))
 		Expect(sp.Status.IdentityTransport).To(BeEmpty())
-		Expect(e.identityMessage()).To(ContainSubstring("waiting for the router to admit the Route"))
+		Expect(e.identityMessage()).To(ContainSubstring("waiting for the Route of Keycloak to answer through the router"))
+		Expect(e.probes).NotTo(BeEmpty())
+		Expect(e.probes[len(e.probes)-1]).To(Equal("https://" + sp.Spec.Identity.Keycloak.Hostname +
+			"/realms/master/.well-known/openid-configuration https://" + sp.Spec.Identity.Keycloak.Hostname + "/realms/master"))
 
-		By("recording HTTPS once the router admits it and the client works over HTTPS, with the CA of the service certificates only")
-		route.Object["status"] = nil
-		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(route), route)).To(Succeed())
-		Expect(unstructured.SetNestedSlice(route.Object, []any{map[string]any{"conditions": []any{
-			map[string]any{"type": "Admitted", "status": "True"}}}}, "status", "ingress")).To(Succeed())
-		Expect(k8sClient.Update(ctx, route)).To(Succeed())
+		By("recording HTTPS once the Route answers and the client works over HTTPS, with the CA of the service certificates only")
+		e.probe = nil
 		e.urls, e.cas = nil, nil
 		Expect(e.reconcileOnce()).To(BeNumerically(">", 0))
 		Expect(sp.Status.IdentityTransport).To(Equal("https"), e.identityMessage())
@@ -206,14 +219,20 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 			Expect(u).To(Equal("https://ctl-https-keycloak-serving.lasuite-ctl-https.svc:8443"), "not once over HTTP")
 			Expect(e.cas[i]).To(Equal("SERVICE CA"))
 		}
-		Expect(meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionKeycloakOverHTTP)).To(BeNil())
+		Expect(meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionKeycloakOverHTTP)).NotTo(BeNil(),
+			"HTTP is still open: the Keycloak is not reached over HTTPS only, and ProConnect is not connected (N4)")
 		Expect(e.identityMessage()).To(ContainSubstring("the lsn-operator client works"))
 		Expect(e.identityMessage()).To(ContainSubstring("trustedProxies"), "the routers could not be read from this cluster, and it is said")
+		options, _, _ := unstructured.NestedSlice(e.keycloakResource().Object, "spec", "additionalOptions")
+		Expect(options).To(ConsistOf(map[string]any{"name": "proxy-trusted-addresses", "value": "127.0.0.1/32"}),
+			"when the cluster does not say, Keycloak trusts the loopback alone, never every address (S2)")
 
-		By("closing HTTP at the next pass: no Suite signs in through this Keycloak")
+		By("closing HTTP for good at the next pass: no Suite signs in through this Keycloak, and the closure is recorded first")
 		e.reconcileOnce()
 		Expect(httpEnabled(e)).To(BeFalse())
-		Expect(sp.Status.IdentityTransport).To(Equal("https"))
+		Expect(sp.Status.IdentityTransport).To(Equal("httpsOnly"))
+		Expect(meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionKeycloakOverHTTP)).To(BeNil())
+		Expect(meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionHTTPCloseBlocked)).To(BeNil())
 
 		By("never going back to HTTP when the certificate goes: the platform waits and says so")
 		Expect(k8sClient.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: e.ns, Name: "ctl-https-keycloak-serving"}})).
@@ -221,12 +240,12 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		e.urls = nil
 		Expect(e.reconcileOnce()).To(BeNumerically(">", 0))
 		Expect(e.identityMessage()).To(ContainSubstring("waiting for OpenShift to make the certificate"))
-		Expect(sp.Status.IdentityTransport).To(Equal("https"))
+		Expect(sp.Status.IdentityTransport).To(Equal("httpsOnly"))
 		Expect(e.urls).To(BeEmpty(), "the operator did not reach Keycloak over any URL while there is no certificate")
 		Expect(httpEnabled(e)).To(BeFalse(), "HTTP did not open again")
 	})
 
-	It("keeps HTTP open until every Suite that signs in through Keycloak holds the URL and the CA of HTTPS", func() {
+	It("keeps HTTP open, and says which Suites keep it, until every Suite that may use the HTTP URL has moved", func() {
 		e := newEnv("ctl-https-order")
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "ctl-https-order"}, e.sp)).To(Succeed())
 		e.sp.Spec.Identity.Keycloak.TrustedProxies = []string{"10.128.0.0/14", "192.168.10.0/24"}
@@ -246,25 +265,94 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		Expect(headers).To(Equal("xforwarded"))
 		policy, _, _ := unstructured.NestedMap(kc.Object, "spec", "networkPolicy")
 		Expect(policy).To(And(HaveKey("http"), HaveKey("https"), HaveKey("management")))
-		ready(e, true)
-		suite := newSuite("order-suite")
-		suite.Spec.PlatformRef.Name = "ctl-https-order"
-		Expect(k8sClient.Create(ctx, suite)).To(Succeed())
-		DeferCleanup(func() { _ = k8sClient.Delete(ctx, suite) })
-		Expect(identity.UsesManagedIdentity(suite, e.sp)).To(BeTrue(), "the fixture Suite signs in through the managed Keycloak")
+		ready(e)
+
+		// newSuiteOn is a Suite of this platform that signs in through its Keycloak, with the status that an operator left on it.
+		newSuiteOn := func(name, transport string, withIdentity bool) *lasuitev1alpha1.Suite {
+			GinkgoHelper()
+			suite := newSuite(name)
+			suite.Spec.PlatformRef.Name = "ctl-https-order"
+			Expect(k8sClient.Create(ctx, suite)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, suite) })
+			Expect(identity.UsesManagedIdentity(suite, e.sp)).To(BeTrue(), "the fixture Suite signs in through the managed Keycloak")
+			suite.Status.IdentityTransport = transport
+			if withIdentity {
+				meta.SetStatusCondition(&suite.Status.Conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionIdentityReady,
+					Status: metav1.ConditionTrue, Reason: lasuitev1alpha1.ReasonReconciled})
+			}
+			Expect(k8sClient.Status().Update(ctx, suite)).To(Succeed())
+			return suite
+		}
+		blocked := func() *metav1.Condition {
+			return meta.FindStatusCondition(e.sp.Status.Conditions, lasuitev1alpha1.ConditionHTTPCloseBlocked)
+		}
+		// A Suite that a v0.10 operator reconciled has no transport and an IdentityReady condition: its oidc Secrets hold the HTTP URL.
+		old := newSuiteOn("order-old", "", true)
+		// A Suite that says http, and a new one, which has not been reconciled at all and blocks nothing.
+		waiting := newSuiteOn("order-http", "http", true)
+		fresh := newSuiteOn("order-fresh", "", false)
 
 		e.reconcileOnce() // HTTPS recorded
 		Expect(e.sp.Status.IdentityTransport).To(Equal("https"))
 		for range 2 {
 			Expect(e.reconcileOnce()).To(BeNumerically(">", 0), "the platform looks again while a Suite has not moved")
-			Expect(httpEnabled(e)).To(BeTrue(), "HTTP is open while the Suite waits for its CA bundle")
+			Expect(httpEnabled(e)).To(BeTrue(), "HTTP is open while a Suite has not moved")
+			Expect(e.sp.Status.IdentityTransport).To(Equal("https"))
 		}
+		Expect(blocked()).NotTo(BeNil())
+		Expect(blocked().Status).To(Equal(metav1.ConditionTrue))
+		Expect(blocked().Message).To(And(ContainSubstring(old.Namespace+"/order-old"), ContainSubstring(waiting.Namespace+"/order-http"),
+			Not(ContainSubstring("order-fresh"))), "a Suite that was never reconciled blocks nothing")
+		c := meta.FindStatusCondition(e.sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady)
+		Expect(c.Status).To(Equal(metav1.ConditionTrue), "IdentityReady stays True: a blocking Suite is a warning of its own")
 		Expect(e.identityMessage()).To(ContainSubstring("HTTP stays open"))
 
-		suite.Status.IdentityTransport = "https"
-		Expect(k8sClient.Status().Update(ctx, suite)).To(Succeed())
+		By("closing HTTP once the blocking Suites say https, and for good")
+		for _, s := range []*lasuitev1alpha1.Suite{old, waiting} {
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(s), s)).To(Succeed())
+			s.Status.IdentityTransport = "https"
+			Expect(k8sClient.Status().Update(ctx, s)).To(Succeed())
+		}
 		e.reconcileOnce()
-		Expect(httpEnabled(e)).To(BeFalse(), "every Suite holds HTTPS: HTTP is closed")
+		Expect(httpEnabled(e)).To(BeFalse(), "every Suite that may use HTTP holds HTTPS: HTTP is closed")
+		Expect(e.sp.Status.IdentityTransport).To(Equal("httpsOnly"))
+		Expect(blocked()).To(BeNil())
+
+		By("a Suite that comes after the closure, or goes back to http, never opens it again (the review's reproduction)")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(fresh), fresh)).To(Succeed())
+		fresh.Status.IdentityTransport = "http"
+		Expect(k8sClient.Status().Update(ctx, fresh)).To(Succeed())
+		late := newSuiteOn("order-late", "", true)
+		_ = late
+		for range 2 {
+			e.reconcileOnce()
+			Expect(httpEnabled(e)).To(BeFalse(), "HTTP stays closed")
+			Expect(e.sp.Status.IdentityTransport).To(Equal("httpsOnly"))
+			Expect(blocked()).To(BeNil())
+		}
+	})
+
+	It("closes HTTP only once the closure is recorded: when the status cannot be written, Keycloak is left as it is", func() {
+		e := newEnv("ctl-https-write")
+		e.reconcileOnce()
+		certificate(e)
+		e.reconcileOnce()
+		ready(e)
+		e.reconcileOnce() // HTTPS recorded
+		Expect(e.sp.Status.IdentityTransport).To(Equal("https"))
+		Expect(httpEnabled(e)).To(BeTrue())
+
+		e.r.Client = failingStatusPatch{k8sClient}
+		_, err := e.r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: "ctl-https-write"}})
+		Expect(err).To(HaveOccurred())
+		Expect(httpEnabled(e)).To(BeTrue(), "the status was not written: nothing was changed on Keycloak")
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "ctl-https-write"}, e.sp)).To(Succeed())
+		Expect(e.sp.Status.IdentityTransport).To(Equal("https"))
+
+		e.r.Client = k8sClient
+		e.reconcileOnce()
+		Expect(e.sp.Status.IdentityTransport).To(Equal("httpsOnly"))
+		Expect(httpEnabled(e)).To(BeFalse())
 	})
 
 	It("does not go back to HTTP when the platform is not detected as OpenShift any more, and heals a lost status", func() {
@@ -272,16 +360,26 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		e.reconcileOnce()
 		certificate(e)
 		e.reconcileOnce()
-		ready(e, true)
+		ready(e)
 		e.reconcileOnce() // recorded
 		e.reconcileOnce() // closed
 		Expect(httpEnabled(e)).To(BeFalse())
+		Expect(e.sp.Status.IdentityTransport).To(Equal("httpsOnly"))
+
+		By("the API never lets the status lose it (S5): only a restore that brings the object back without its status can")
+		e.sp.Status.IdentityTransport = ""
+		Expect(k8sClient.Status().Update(ctx, e.sp)).NotTo(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(e.sp), e.sp)).To(Succeed())
+		Expect(e.sp.Status.IdentityTransport).To(Equal("httpsOnly"))
 
 		By("a status that was lost does not open HTTP: a Keycloak that serves HTTPS only says so")
-		e.sp.Status.IdentityTransport = ""
-		Expect(k8sClient.Status().Update(ctx, e.sp)).To(Succeed())
+		restored := newSuitePlatform("ctl-https-back")
+		Expect(controllerutil.RemoveFinalizer(e.sp, lasuitev1alpha1.Finalizer)).To(BeTrue())
+		Expect(k8sClient.Update(ctx, e.sp)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, e.sp)).To(Succeed())
+		Expect(k8sClient.Create(ctx, restored)).To(Succeed())
 		e.reconcileOnce()
-		Expect(e.sp.Status.IdentityTransport).To(Equal("https"))
+		Expect(e.sp.Status.IdentityTransport).To(Equal("httpsOnly"))
 		Expect(httpEnabled(e)).To(BeFalse())
 
 		By("a platform that is not detected as OpenShift any more is not put back behind a router that ends TLS")
@@ -291,6 +389,19 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		Expect(httpEnabled(e)).To(BeFalse())
 		_, found, _ := unstructured.NestedString(e.keycloakResource().Object, "spec", "http", "tlsSecret")
 		Expect(found).To(BeTrue(), "the resource still has its certificate")
-		Expect(e.sp.Status.IdentityTransport).To(Equal("https"))
+		Expect(e.sp.Status.IdentityTransport).To(Equal("httpsOnly"))
 	})
 })
+
+// failingStatusPatch is a client whose patches of the status fail, as an API server that does not answer would.
+type failingStatusPatch struct{ client.Client }
+
+func (f failingStatusPatch) Status() client.SubResourceWriter {
+	return failingPatchWriter{f.Client.Status()}
+}
+
+type failingPatchWriter struct{ client.SubResourceWriter }
+
+func (failingPatchWriter) Patch(context.Context, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
+	return errors.New("the API server does not answer")
+}
