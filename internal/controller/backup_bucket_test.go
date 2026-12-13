@@ -1325,3 +1325,73 @@ func TestTheIdentityOfTheClusterIsRecorded(t *testing.T) {
 		t.Errorf("recorded %q (err %v), want the identity of the cluster", got.record.ClusterUID, err)
 	}
 }
+
+// A check that failed is not asked again for a minute, then two, four, eight, and fifteen at most; a success starts it again, a key is
+// a namespace and a component, and the memory is bounded (lsn-security I6c).
+func TestAFailedCheckWaitsLongerAtEachFailure(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	b := &failureBackoff{entries: map[string]*backoffEntry{}, now: func() time.Time { return now }}
+	waits := make([]time.Duration, 0, 7)
+	for range 7 {
+		waits = append(waits, b.failed("ns/postgresql"))
+		now = now.Add(b.remaining("ns/postgresql"))
+	}
+	want := []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 15 * time.Minute, 15 * time.Minute, 15 * time.Minute}
+	for i := range want {
+		if waits[i] != want[i] {
+			t.Errorf("failure %d: wait %v, want %v", i+1, waits[i], want[i])
+		}
+	}
+	b.failed("ns/postgresql")
+	if b.remaining("other/postgresql") != 0 || b.remaining("ns/valkey") != 0 {
+		t.Error("the wait of one namespace or component is the wait of another")
+	}
+	if b.remaining("ns/postgresql") <= 0 {
+		t.Error("a failure does not start the wait")
+	}
+	b.reset("ns/postgresql")
+	if b.remaining("ns/postgresql") != 0 || b.failed("ns/postgresql") != time.Minute {
+		t.Error("a success does not start it again")
+	}
+	for i := range 2 * backoffEntries {
+		now = now.Add(time.Millisecond)
+		b.failed(fmt.Sprintf("ns-%d/postgresql", i))
+	}
+	if len(b.entries) > backoffEntries {
+		t.Errorf("%d keys, at most %d", len(b.entries), backoffEntries)
+	}
+}
+
+// A success of the check starts the wait again, and a failure is not asked again before its time (lsn-security I6c).
+func TestACheckThatAnswersStartsTheWaitAgain(t *testing.T) {
+	externalBackoff.forget()
+	defer externalBackoff.forget()
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	previous := externalBackoff.now
+	externalBackoff.now = func() time.Time { return now }
+	defer func() { externalBackoff.now = previous }()
+	ctx := context.Background()
+	asked := 0
+	check := func(err error) (externalOutcome, *infraStatus) {
+		st := &infraStatus{}
+		return st.externalCheck(ctx, "ns", "valkey", func(context.Context) error { asked++; return err }), st
+	}
+	boom := errors.New("refused")
+	if out, st := check(boom); out != outcomeFailed || st.retry != time.Minute {
+		t.Fatalf("the first failure: %v, retry %v", out, st.retry)
+	}
+	if out, st := check(nil); out != outcomeFailed || asked != 1 || st.retry <= 0 {
+		t.Errorf("asked again before the end of the wait: %v, asked %d", out, asked)
+	}
+	now = now.Add(time.Minute + time.Second)
+	if out, _ := check(boom); out != outcomeFailed { // the second failure: two minutes
+		t.Fatal("the second failure")
+	}
+	now = now.Add(2*time.Minute + time.Second)
+	if out, _ := check(nil); out != outcomeOK {
+		t.Fatal("a check that is asked again and answers is ok")
+	}
+	if out, st := check(boom); out != outcomeFailed || st.retry != time.Minute {
+		t.Errorf("after a success the wait starts from a minute again: %v, retry %v", out, st.retry)
+	}
+}

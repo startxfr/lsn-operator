@@ -263,8 +263,8 @@ func OpenSearchURL(endpoint, username, password string) (string, error) {
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return "", errors.New("the OpenSearch endpoint is not a URL")
 	}
-	if u.User != nil {
-		return "", errors.New("the OpenSearch endpoint must not hold a user name or a password")
+	if err := checkOpenSearchEndpoint(u); err != nil {
+		return "", err
 	}
 	u.User = url.UserPassword(username, password)
 	return u.String(), nil
@@ -304,6 +304,24 @@ func OpenSearchCAConfigMap(namespace, suite string, ca []byte) *corev1.ConfigMap
 	}
 }
 
+// allowPlainOpenSearch lets the check of an OpenSearch talk plain HTTP. Only the tests set it, to use a server of their own.
+var allowPlainOpenSearch bool
+
+// checkOpenSearchEndpoint refuses what is not the address of a server: the operator sends one request to the root of it, and a team
+// that could name a path, a query or a plain HTTP URL would choose the request that a pod of another team receives, with the user name
+// and password of the team in a header.
+func checkOpenSearchEndpoint(u *url.URL) error {
+	switch {
+	case u.User != nil:
+		return errors.New("the OpenSearch endpoint must not hold a user name or a password")
+	case u.Scheme != schemeHTTPS && (!allowPlainOpenSearch || u.Scheme != schemeHTTP):
+		return errors.New("the OpenSearch endpoint must be an https URL")
+	case u.Path != "" && u.Path != "/" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Opaque != "":
+		return errors.New("the OpenSearch endpoint is the address of a server: no path, no query, no fragment")
+	}
+	return nil
+}
+
 // maxRedirects is what a check of an OpenSearch follows, as the client of the standard library does.
 const maxRedirects = 10
 
@@ -320,11 +338,18 @@ func OpenSearchPing(ctx context.Context, endpoint, username, password string) er
 	if err != nil {
 		return errors.New("the endpoint is not a URL")
 	}
+	if err := checkOpenSearchEndpoint(req.URL); err != nil {
+		return err
+	}
 	shown := withoutUserInfo(req.URL)
 	req.SetBasicAuth(username, password)
 	// The host is written by a team: it is checked before the request and again at each redirect, and the address is checked when it
 	// is dialled (ADR-0024), the proxy of the environment of the operator being the only one dialled as it is.
-	if err := CheckHost(ctx, req.URL.Hostname(), allowLocalDial); err != nil {
+	name, err := resolveName(ctx, req.URL.Hostname())
+	if err != nil {
+		return err
+	}
+	if err := CheckHost(ctx, name, allowLocalDial); err != nil {
 		return err
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
@@ -333,13 +358,18 @@ func OpenSearchPing(ctx context.Context, endpoint, username, password string) er
 	// This dial is redundant with CheckHost above and with the one of each redirect, except for a DNS rebinding: a name that resolves to
 	// an address that is allowed when CheckHost asks, and to a forbidden one when this dial asks. No test can make a resolver answer
 	// twice differently, so this line is kept by review, not by a test (accepted by lsn-main, 2026-12-13).
-	transport.DialContext = guardedDialContext(allowLocalDial, proxyAddress(transport, req.URL))
+	proxy := proxyAddress(transport, req.URL)
+	transport.DialContext = teamDial(ctx, guardedDialContext(allowLocalDial, proxy), proxy)
 	defer transport.CloseIdleConnections()
 	httpClient := &http.Client{Transport: transport, CheckRedirect: func(next *http.Request, via []*http.Request) error {
 		if len(via) >= maxRedirects {
 			return errors.New("too many redirects")
 		}
-		return CheckHost(next.Context(), next.URL.Hostname(), allowLocalDial)
+		name, err := resolveName(ctx, next.URL.Hostname())
+		if err != nil {
+			return err
+		}
+		return CheckHost(ctx, name, allowLocalDial)
 	}}
 	resp, err := httpClient.Do(req)
 	if err != nil {
@@ -359,9 +389,7 @@ func OpenSearchPing(ctx context.Context, endpoint, username, password string) er
 	return nil
 }
 
-// withoutUserInfo is a URL as a text, without the user name, the password, the query and the fragment that a team may have written in it: the text goes to a log.
+// withoutUserInfo is the scheme and the host of a URL as a text, without what a team may have written after them (a user name, a path, a query): the text goes to a log.
 func withoutUserInfo(u *url.URL) string {
-	c := *u
-	c.User, c.RawQuery, c.Fragment = nil, "", ""
-	return c.String()
+	return u.Scheme + "://" + u.Host
 }

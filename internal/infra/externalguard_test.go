@@ -263,3 +263,42 @@ func TestAPostgreSQLThatNeverStopsSendingStatusesIsNotReadToTheEnd(t *testing.T)
 		t.Errorf("the check allocated %d MiB for a login", grown>>20)
 	}
 }
+
+// The three checks refuse a service of another namespace, and a name with no domain, before any lookup (lsn-security I6b).
+func TestTheChecksRefuseTheServicesOfAnotherNamespace(t *testing.T) {
+	ctx := ForTeam(context.Background(), "acme")
+	for _, host := range []string{"pg.other.svc", "pg.other.svc.cluster.local", "postgres"} {
+		for name, err := range map[string]error{
+			"postgresql": PostgreSQLLogin(ctx, PostgreSQLTarget{Host: host, Port: 5432, Database: "d", User: "u", Password: "p", TLS: DatabaseTLS{Mode: "disable"}}),
+			"valkey":     ValkeyPing(ctx, ValkeyTarget{Host: host, Port: 6379}),
+			"opensearch": OpenSearchPing(ctx, "https://"+host+":9200", "u", "p"),
+		} {
+			if err == nil || !strings.Contains(err.Error(), errTeamHost.Error()) {
+				t.Errorf("%s on %s: want the refusal of the name, got %v", name, host, err)
+			}
+		}
+	}
+}
+
+// An OpenSearch endpoint is the address of a server: https, no path, no query, no fragment (lsn-security I6a).
+func TestAnOpenSearchEndpointIsTheAddressOfAServer(t *testing.T) {
+	allowPlainOpenSearch = false
+	defer func() { allowPlainOpenSearch = true }()
+	for _, raw := range []string{"https://h.example.test/admin/do?action=delete&id=7", "https://h.example.test/path", "https://h.example.test?x=1",
+		"https://h.example.test/#frag", "http://h.example.test:9200", "ftp://h.example.test"} {
+		if _, err := OpenSearchURL(raw, "u", "p"); err == nil {
+			t.Errorf("OpenSearchURL(%q) was accepted", raw)
+		}
+	}
+	for _, raw := range []string{"https://h.example.test", "https://h.example.test:9200", "https://h.example.test:9200/"} {
+		if _, err := OpenSearchURL(raw, "u", "p"); err != nil {
+			t.Errorf("OpenSearchURL(%q): %v", raw, err)
+		}
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Errorf("a request reached the server: %s", r.URL) }))
+	defer srv.Close()
+	allowPlainOpenSearch = true
+	if err := OpenSearchPing(context.Background(), srv.URL+"/admin/do?action=delete", "u", "p"); err == nil {
+		t.Error("the check sent a request to a path")
+	}
+}

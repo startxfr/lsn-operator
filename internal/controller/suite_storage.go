@@ -62,7 +62,7 @@ func (p storageProbe) verdict(ctx context.Context) (storedBucket, probeStatus) {
 	b, err := p.inspect(ctx, p.target, p.bucket, p.browser)
 	if err != nil {
 		logf.FromContext(ctx).Info("cannot read a bucket of the external object storage", "bucket", infra.Shorten(p.bucket, 64),
-			"endpoint", infra.EndpointKey(p.target.Endpoint), "error", infra.Shorten(err.Error(), logTextMax))
+			"endpoint", infra.EndpointLabel(p.target.Endpoint), "error", infra.Shorten(err.Error(), logTextMax))
 		return storedBucket{failure: infra.ClassifyS3(err)}, probeDone
 	}
 	v := storedBucket{exists: b.Exists, cors: corsNotAsked}

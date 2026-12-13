@@ -64,9 +64,14 @@ func (st *infraStatus) outOfTime(ctx context.Context, component string) bool {
 	if budgetLeft(ctx) {
 		return false
 	}
+	st.cut(component)
+	return true
+}
+
+// cut says that the checks of the pass had no time for component: it is asked again in a moment, and it did not fail.
+func (st *infraStatus) cut(component string) {
 	st.notReady = append(st.notReady, component+": the checks of this pass ran out of time, they are asked again in a moment")
 	st.retry = sooner(st.retry, retryWait)
-	return true
 }
 
 func (st *infraStatus) ready() bool {
@@ -294,16 +299,15 @@ func (r *SuiteReconciler) externalPostgreSQL(ctx context.Context, s *lasuitev1al
 		login = infra.PostgreSQLLogin
 	}
 	// The logins of the pass are under the deadline of the pass: a server that answers slowly to each of them does not hold the worker.
-	if st.outOfTime(ctx, "postgresql") {
-		return nil
-	}
-	bctx, cancel := withinBudget(ctx)
-	defer cancel()
 	for _, db := range infra.Databases(s.Spec.Apps, c.External.Settings) {
-		err := login(bctx, infra.PostgreSQLTarget{Host: endpoint.Host, Port: endpoint.Port, Database: db.Database,
-			User: user, Password: password, TLS: tlsCfg})
-		if err != nil {
-			return fail("%s", externalUnreachable(ctx, "postgresql", err))
+		switch st.externalCheck(ctx, s.Namespace, "postgresql", func(c context.Context) error {
+			return login(c, infra.PostgreSQLTarget{Host: endpoint.Host, Port: endpoint.Port, Database: db.Database,
+				User: user, Password: password, TLS: tlsCfg})
+		}) {
+		case outcomeFailed:
+			return fail("%s", externalFailure)
+		case outcomeCut:
+			return nil
 		}
 		name := infra.SecretName(s.Name, db.App, db.Connection)
 		secret := infra.ConnectionSecret(s.Namespace, name, s.Name, infra.DatabaseConnection{
@@ -472,19 +476,19 @@ func (r *SuiteReconciler) externalValkey(ctx context.Context, s *lasuitev1alpha1
 		ping = infra.ValkeyPing
 	}
 	checked := map[infra.External]bool{}
-	if st.outOfTime(ctx, "valkey") {
-		return nil, false, nil
-	}
-	bctx, cancel := withinBudget(ctx)
-	defer cancel()
 	for _, instance := range instances {
 		e := endpoints[instance]
 		if checked[e] {
 			continue
 		}
 		checked[e] = true
-		if err := ping(bctx, infra.ValkeyTarget{Host: e.Host, Port: e.Port, Username: user, Password: password}); err != nil {
-			return fail("%s", externalUnreachable(ctx, "valkey", err))
+		switch st.externalCheck(ctx, s.Namespace, "valkey", func(c context.Context) error {
+			return ping(c, infra.ValkeyTarget{Host: e.Host, Port: e.Port, Username: user, Password: password})
+		}) {
+		case outcomeFailed:
+			return fail("%s", externalFailure)
+		case outcomeCut:
+			return nil, false, nil
 		}
 	}
 	return func(instance string, db int) string {

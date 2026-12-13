@@ -92,6 +92,14 @@ func PostgreSQLLogin(ctx context.Context, t PostgreSQLTarget) error {
 	cfg.MaxProtocolMessageBodyLen = maxProtocolMessage
 	// The host is written by a team: pgx resolves it and dials each address through the guard, which refuses the forbidden ones.
 	dial := guardedDialContext(allowLocalDial, "")
+	// pgx resolves the host itself and dials the addresses: the name goes through TeamHost first.
+	cfg.LookupFunc = func(ctx context.Context, host string) ([]string, error) {
+		name, err := resolveName(ctx, host)
+		if err != nil {
+			return nil, err
+		}
+		return net.DefaultResolver.LookupHost(ctx, name)
+	}
 	cfg.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
 		conn, err := dial(ctx, network, address)
 		if err != nil {

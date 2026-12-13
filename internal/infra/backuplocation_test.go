@@ -288,3 +288,46 @@ func TestWhatTheDestinationSaysAndTheBounds(t *testing.T) {
 		t.Error("settings of that length are refused")
 	}
 }
+
+// The log says the scheme and the host of an endpoint, and nothing that a team wrote after them (a path can be a key).
+func TestTheLogSaysTheHostOfAnEndpointAndNothingMore(t *testing.T) {
+	for raw, want := range map[string]string{
+		"https://S3.Example.test:9000/SECRET/path?x=SECRET": "https://s3.example.test:9000",
+		"https://u:SECRET@s3.example.test/":                 "https://s3.example.test",
+		"http://s3.example.test:80":                         "http://s3.example.test",
+	} {
+		if got := EndpointLabel(raw); got != want {
+			t.Errorf("EndpointLabel(%q) = %q, want %q", raw, got, want)
+		}
+	}
+	if got := EndpointLabel("KEY:SECRET@s3.example.test"); strings.Contains(got, "SECRET") || !strings.HasPrefix(got, "unreadable:") {
+		t.Errorf("an endpoint that does not parse: %q", got)
+	}
+}
+
+// TeamHost keeps a team off the names that the search domains of the pod of the operator would send to another namespace.
+func TestTeamHost(t *testing.T) {
+	for _, tc := range []struct {
+		host, namespace, want string
+		refused               bool
+	}{
+		{"db.example.com", "acme", "db.example.com.", false},
+		{"DB.Example.com.", "acme", "db.example.com.", false},
+		{"10.1.2.3", "acme", "10.1.2.3", false},
+		{"[2001:db8::1]", "acme", "[2001:db8::1]", false},
+		{"pg.acme.svc", "acme", "pg.acme.svc", false},
+		{"pg.acme.svc.cluster.local", "acme", "pg.acme.svc.cluster.local", false},
+		{"pg.acme", "acme", "pg.acme", false},
+		{"pg.other.svc", "acme", "", true},
+		{"pg.other.svc.cluster.local.", "acme", "", true},
+		{"pg-0.pg.other.pod.cluster.local", "acme", "", true},
+		{"a.acme.svc.other.svc", "acme", "a.acme.svc.other.svc", false},
+		{"postgres", "acme", "", true},
+		{"pg.other", "acme", "pg.other.", false},
+	} {
+		got, err := TeamHost(tc.host, tc.namespace)
+		if (err != nil) != tc.refused || err == nil && got != tc.want {
+			t.Errorf("TeamHost(%q, %q) = %q, %v; want %q, refused %v", tc.host, tc.namespace, got, err, tc.want, tc.refused)
+		}
+	}
+}

@@ -818,9 +818,12 @@ var _ = Describe("Suite infrastructure", func() {
 		s := run(r, key)
 		Expect(time.Since(started)).To(BeNumerically("<", 3*time.Second), "two services that never answer hold the pass for its time, not 2 x 5 s")
 		Expect(pings.Load()).To(BeNumerically(">=", 1))
-		c := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady,
-			metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentCheckFailed)
-		Expect(c.Message).To(ContainSubstring("valkey: cannot connect to the external service"))
+		c := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady)
+		Expect(c).NotTo(BeNil())
+		Expect(c.Status).To(Equal(metav1.ConditionFalse))
+		Expect(c.Message).To(ContainSubstring("valkey: the checks of this pass ran out of time"), "a call that the deadline cut is not a failure of the service")
+		Expect(c.Message).NotTo(ContainSubstring("cannot connect"))
+		Expect(externalBackoff.remaining(testNamespace+"/valkey")).To(BeZero(), "and it does not start the wait")
 	})
 
 	It("checks an external Valkey, with a durable endpoint of its own", func() {

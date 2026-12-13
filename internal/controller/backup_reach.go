@@ -294,7 +294,7 @@ func bucketReach(inspect infra.S3InspectFunc, secret *corev1.Secret, b lasuitev1
 				got, err := inspect(ctx, target, want.Bucket, false)
 				if err != nil || !got.Exists {
 					logf.FromContext(ctx).Info("the key of the backups does not open the bucket", "bucket", infra.Shorten(want.Bucket, 64),
-						"secret", name, "endpoint", infra.EndpointKey(b.EndpointURL), "error", errText(err))
+						"secret", name, "endpoint", infra.EndpointLabel(b.EndpointURL), "error", errText(err))
 					return false, probeDone
 				}
 				return true, probeDone
@@ -320,8 +320,9 @@ func errText(err error) string {
 // logTextMax is the longest text that comes from a server that a team writes, in the log of the operator.
 const logTextMax = 512
 
-// resetBucketChecks forgets the answers, for the tests.
+// resetBucketChecks forgets the answers and the backoff of the checks, for the tests.
 func resetBucketChecks() {
 	checkedBuckets.forget()
 	checkedStorage.forget()
+	externalBackoff.forget()
 }

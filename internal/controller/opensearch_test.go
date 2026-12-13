@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -224,7 +225,10 @@ var _ = Describe("OpenSearch", func() {
 		Expect(infraMessage(run(r, key))).To(ContainSubstring("waiting for the credentials Secret default/os-ext-creds"))
 		Expect(k8sClient.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "os-ext-creds"},
 			StringData: map[string]string{"username": "messages", "password": "p@ss"}})).To(Succeed())
-		r.OpenSearchPing = func(context.Context, string, string, string) error {
+		var teams []string
+		r.OpenSearchPing = func(c context.Context, _, _, _ string) error {
+			ns, _ := infra.TeamNamespace(c)
+			teams = append(teams, ns)
 			return errors.New("https://search.example.com:9200 refuses the user messages (HTTP 401)")
 		}
 		msg := infraMessage(run(r, key))
@@ -232,8 +236,17 @@ var _ = Describe("OpenSearch", func() {
 		for _, leaked := range []string{"p@ss", "search.example.com", "9200", "messages", "401"} {
 			Expect(msg).NotTo(ContainSubstring(leaked))
 		}
-		r.OpenSearchPing = func(context.Context, string, string, string) error { return nil }
+		Expect(teams).To(Equal([]string{testNamespace}), "the check runs under the names that the team of the Suite may use")
+		var asked int
+		r.OpenSearchPing = func(context.Context, string, string, string) error { asked++; return nil }
+		By("not asking again right after a failure, whatever the team edits: the answer of the service cannot be guessed at")
+		Expect(infraMessage(run(r, key))).To(Equal("opensearch: cannot connect to the external service (the detail is in the operator log)"))
+		Expect(asked).To(BeZero())
+		Expect(externalBackoff.remaining(testNamespace + "/opensearch")).To(BeNumerically(">", 50*time.Second))
+		By("asking again once the wait is over")
+		externalBackoff.forget()
 		run(r, key)
+		Expect(asked).To(Equal(1))
 		search := &corev1.Secret{}
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "os-ext-messages-search"}, search)).To(Succeed())
 		Expect(string(search.Data["url"])).To(Equal("https://messages:p%40ss@search.example.com:9200"))

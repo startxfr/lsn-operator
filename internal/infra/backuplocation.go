@@ -161,6 +161,16 @@ func EndpointKey(endpoint string) string {
 	return strings.ToLower(u.Scheme) + "://" + canonicalHost(u) + strings.TrimRight(u.Path, "/")
 }
 
+// EndpointLabel is an endpoint as the log of the operator says it: the scheme and the host, never a path, a query or a user name that a
+// team wrote (a path can be a key), and the hash of EndpointKey for what does not parse.
+func EndpointLabel(endpoint string) string {
+	u, err := url.Parse(strings.TrimSpace(endpoint))
+	if err != nil || u.Host == "" {
+		return EndpointKey(endpoint)
+	}
+	return strings.ToLower(u.Scheme) + "://" + canonicalHost(u)
+}
+
 // BackupSettingsLocation is the location of the settings of a Suite or a platform.
 func BackupSettingsLocation(b lasuitev1alpha1.DatabaseBackup) (BackupLocation, error) {
 	return ParseBackupLocation(b.DestinationPath, b.EndpointURL)

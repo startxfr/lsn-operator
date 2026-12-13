@@ -350,13 +350,13 @@ func (r *SuiteReconciler) externalOpenSearch(ctx context.Context, s *lasuitev1al
 	if ping == nil {
 		ping = infra.OpenSearchPing
 	}
-	if st.outOfTime(ctx, "opensearch") {
+	switch st.externalCheck(ctx, s.Namespace, "opensearch", func(pctx context.Context) error {
+		return ping(pctx, c.External.Endpoint, string(user), string(password))
+	}) {
+	case outcomeFailed:
+		st.checkFailed = append(st.checkFailed, "opensearch: "+externalFailure)
 		return nil
-	}
-	bctx, cancel := withinBudget(ctx)
-	defer cancel()
-	if err := ping(bctx, c.External.Endpoint, string(user), string(password)); err != nil {
-		st.checkFailed = append(st.checkFailed, "opensearch: "+externalUnreachable(ctx, "opensearch", err))
+	case outcomeCut:
 		return nil
 	}
 	return r.applyOwned(ctx, s, infra.SearchSecret(s.Namespace, s.Name, rawURL, prefix, nil))

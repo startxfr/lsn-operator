@@ -33,7 +33,7 @@ func ValkeyPing(ctx context.Context, t ValkeyTarget) error {
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
 	// The host is written by a team: the address is checked when it is dialled (ADR-0024).
-	conn, err := guardedDialContext(allowLocalDial, "")(ctx, "tcp", net.JoinHostPort(t.Host, strconv.Itoa(t.Port)))
+	conn, err := teamDial(ctx, guardedDialContext(allowLocalDial, ""), "")(ctx, "tcp", net.JoinHostPort(t.Host, strconv.Itoa(t.Port)))
 	if err != nil {
 		return err
 	}

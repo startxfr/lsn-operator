@@ -13,6 +13,6 @@ import (
 
 // The checks of the tests dial servers on the loopback; the tests of the guard turn it back on.
 func TestMain(m *testing.M) {
-	allowLocalDial = true
+	allowLocalDial, allowPlainOpenSearch = true, true
 	os.Exit(m.Run())
 }
