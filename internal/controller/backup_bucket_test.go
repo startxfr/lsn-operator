@@ -971,3 +971,20 @@ func TestAnExternalEndpointIsBoundedAndHoldsNoCredentials(t *testing.T) {
 		t.Fatalf("a plain endpoint must be read, got %q", why)
 	}
 }
+
+// A probe that panics gives the failure of its cache, and not the zero value of the type: a cache of the answers of a service whose
+// failure is "refused" must not read a panic as "allowed".
+func TestAProbeThatPanicsGivesTheFailureOfTheCache(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	c := newAnswers(true)
+	c.now = func() time.Time { return now }
+	value, state, _ := c.check(context.Background(), "ns", "k", "1", func(context.Context) (bool, probeStatus) { panic("a bug") })
+	if !value || state != answerFresh {
+		t.Errorf("the panic: value=%v state=%v, want the failure value of the cache", value, state)
+	}
+	// It is not kept: the next call asks again, and gets the real answer.
+	if value, state, _ = c.check(context.Background(), "ns", "k", "1",
+		func(context.Context) (bool, probeStatus) { return false, probeDone }); value || state != answerFresh {
+		t.Errorf("after the panic: value=%v state=%v, want the probe asked again", value, state)
+	}
+}

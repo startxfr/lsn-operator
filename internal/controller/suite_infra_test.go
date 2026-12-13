@@ -532,6 +532,28 @@ var _ = Describe("Suite infrastructure", func() {
 		Expect(condition(s, lasuitev1alpha1.ConditionBackupKeyUnverified)).To(BeNil())
 		Expect(s.Status.Backup.SecretVersion).NotTo(Equal(opened))
 
+		By("an object store that was deleted is made again from the record, at its destination, even when the key does not open the bucket")
+		store := &unstructured.Unstructured{}
+		store.SetGroupVersionKind(infra.BarmanObjectStore)
+		storeKey := client.ObjectKey{Namespace: testNamespace, Name: "inf-bkr-postgresql-backup"}
+		Expect(k8sClient.Get(ctx, storeKey, store)).To(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(creds), creds)).To(Succeed())
+		creds.Data["AWS_SECRET_ACCESS_KEY"] = []byte("rotated-again")
+		Expect(k8sClient.Update(ctx, creds)).To(Succeed())
+		opens = false
+		resetBucketChecks()
+		Expect(k8sClient.Delete(ctx, store)).To(Succeed())
+		gone := &unstructured.Unstructured{}
+		gone.SetGroupVersionKind(infra.BarmanObjectStore)
+		Eventually(func() bool { return apierrors.IsNotFound(k8sClient.Get(ctx, storeKey, gone)) }).Should(BeTrue())
+		s = run(r, key)
+		Expect(condition(s, lasuitev1alpha1.ConditionBackupKeyUnverified)).NotTo(BeNil(), "the key was not proved")
+		Expect(destination()).To(Equal("s3://run-bkr"), "the object store is back, at the destination of the record")
+		opens = true
+		resetBucketChecks()
+		s = run(r, key)
+		Expect(condition(s, lasuitev1alpha1.ConditionBackupKeyUnverified)).To(BeNil())
+
 		By("settings that cannot be read: the object store stays, and the warning says that the edit was not applied")
 		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
 		s.Spec.Components[0].Backup.DestinationPath = "s3://Run_Bkr"
