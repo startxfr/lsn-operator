@@ -33,7 +33,9 @@ The release-prep commit on `devel`:
    bundle is signed by the workflow of its own tag, for example with `cosign verify` (v3 or later) or
    `sigstore-go`, against `release.yml@refs/tags/<version>`: the digest is reviewed in git, so nothing
    asks the registry about a past tag, which someone could have moved;
-4. runs `make changelog` and commits `CHANGELOG.md`.
+4. runs `make refresh-trusted-root`, reviews the diff and commits it: it is the Sigstore root that the operator trusts to
+   verify the signature of the suite releases, and a test fails when it is more than six months old;
+5. runs `make changelog` and commits `CHANGELOG.md`.
 
 After the tag, the release workflow pushes the operator image and takes its digest, builds the bundle with the
 manager image by that digest (`make check-bundle-digests` refuses a tag in the CSV: the Deployment,

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"strings"
 
+	godigest "github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"oras.land/oras-go/v2"
 	"oras.land/oras-go/v2/content"
@@ -36,11 +37,13 @@ type Source struct {
 type Resolved struct {
 	Release *SuiteRelease
 	Digest  string
+	// Unverified says why the signature of the release was not verified, in warn mode. Empty when it
+	// was verified, or when nothing is checked.
+	Unverified string
 }
 
-// Fetch pulls the release named by reference, a version or a version with a digest, from src
-// anonymously and checks it.
-func Fetch(ctx context.Context, src Source, reference string) (*Resolved, error) {
+// newRepository opens the registry of a release source.
+func newRepository(src Source) (*remote.Repository, error) {
 	name, ok := strings.CutPrefix(src.Repository, "oci://")
 	if !ok {
 		return nil, fmt.Errorf("release repository %q is not an oci:// reference", src.Repository)
@@ -52,7 +55,58 @@ func Fetch(ctx context.Context, src Source, reference string) (*Resolved, error)
 	repo.PlainHTTP = src.PlainHTTP
 	repo.Client = &auth.Client{Client: retry.DefaultClient, Cache: auth.NewCache()}
 	repo.ManifestMediaTypes = []string{ocispec.MediaTypeImageManifest}
+	return repo, nil
+}
+
+// Fetch pulls the release named by reference, a version or a version with a digest, from src
+// anonymously and checks it. It does not look at a signature: see Fetcher.
+func Fetch(ctx context.Context, src Source, reference string) (*Resolved, error) {
+	repo, err := newRepository(src)
+	if err != nil {
+		return nil, err
+	}
 	return FetchFrom(ctx, repo, reference)
+}
+
+// Fetcher fetches releases and checks their signature (ADR-0027).
+type Fetcher struct {
+	// Mode says what a release that is not verified becomes.
+	Mode SignatureMode
+	// Verifier is nil only when Mode is SignatureOff.
+	Verifier *SignatureVerifier
+}
+
+// Fetch is Fetch, then the verification of the signature of the manifest that was read. In enforce
+// mode a release that cannot be verified is not returned; in warn mode it is, with Unverified set to why.
+func (f *Fetcher) Fetch(ctx context.Context, src Source, reference string) (*Resolved, error) {
+	repo, err := newRepository(src)
+	if err != nil {
+		return nil, err
+	}
+	resolved, err := FetchFrom(ctx, repo, reference)
+	if err != nil {
+		return nil, err
+	}
+	return f.check(ctx, repo, resolved)
+}
+
+// check applies the mode of the fetcher to a release that was read from src.
+func (f *Fetcher) check(ctx context.Context, src bundleSource, resolved *Resolved) (*Resolved, error) {
+	switch {
+	case f.Mode == SignatureOff:
+		return resolved, nil
+	case f.Verifier == nil:
+		return nil, fmt.Errorf("the signature of suite releases is checked (%s) and there is no verifier", f.Mode)
+	}
+	subject := ocispec.Descriptor{MediaType: ocispec.MediaTypeImageManifest, Digest: godigest.Digest(resolved.Digest)}
+	if err := f.Verifier.Verify(ctx, src, resolved.Release.Version, subject); err != nil {
+		if f.Mode == SignatureWarn {
+			resolved.Unverified = err.Error()
+			return resolved, nil
+		}
+		return nil, err
+	}
+	return resolved, nil
 }
 
 // ErrPlainHTTP is what a fetch refuses a plain-HTTP registry with.

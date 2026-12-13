@@ -436,6 +436,12 @@ check-bundle-digests: ## Fail when the CSV names an image by a tag (the Deployme
 	fi; \
 	echo "the CSV names every image by digest"
 
+# The trusted root of Sigstore that the operator embeds, to verify the signature of the suite releases. Run it
+# at every release, review the diff, commit it: a test fails when it is older than six months.
+.PHONY: refresh-trusted-root
+refresh-trusted-root: ## Download the Sigstore trusted root that the operator embeds.
+	$(GO) run ./hack/refresh-trusted-root internal/release/trustedroot
+
 .PHONY: bundle-build
 bundle-build: ## Build the bundle image.
 	$(CONTAINER_TOOL) build -f bundle.Dockerfile -t $(BUNDLE_IMG) .

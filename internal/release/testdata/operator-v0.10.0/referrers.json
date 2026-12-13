@@ -1,0 +1,28 @@
+{
+  "manifests": [
+    {
+      "reference": "quay.io/startx_lsn/lsn-operator@sha256:7fc026d89fe49af245daa3c2e33e484f86868ded06b7c7405231c039f040de4c",
+      "mediaType": "application/vnd.oci.image.manifest.v1+json",
+      "digest": "sha256:7fc026d89fe49af245daa3c2e33e484f86868ded06b7c7405231c039f040de4c",
+      "size": 1013,
+      "annotations": {
+        "dev.sigstore.bundle.content": "dsse-envelope",
+        "dev.sigstore.bundle.predicateType": "https://sigstore.dev/cosign/sign/v1",
+        "org.opencontainers.image.created": "2026-12-12T18:09:08Z"
+      },
+      "artifactType": "application/vnd.dev.sigstore.bundle.v0.3+json"
+    },
+    {
+      "reference": "quay.io/startx_lsn/lsn-operator@sha256:90281494a5c9f61a0a5262faae17815561596fe687d47663d2a1f628c60fd298",
+      "mediaType": "application/vnd.oci.image.manifest.v1+json",
+      "digest": "sha256:90281494a5c9f61a0a5262faae17815561596fe687d47663d2a1f628c60fd298",
+      "size": 1004,
+      "annotations": {
+        "dev.sigstore.bundle.content": "dsse-envelope",
+        "dev.sigstore.bundle.predicateType": "https://spdx.dev/Document",
+        "org.opencontainers.image.created": "2026-12-12T18:09:12Z"
+      },
+      "artifactType": "application/vnd.dev.sigstore.bundle.v0.3+json"
+    }
+  ]
+}
