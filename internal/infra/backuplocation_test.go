@@ -19,7 +19,7 @@ func TestParseBackupLocation(t *testing.T) {
 	}{
 		{name: "a bucket", dest: "s3://backups", want: BackupLocation{Bucket: "backups"}},
 		{name: "a bucket with a trailing slash", dest: "s3://backups/", want: BackupLocation{Bucket: "backups"}},
-		{name: "the case of the bucket", dest: "s3://Backups", want: BackupLocation{Bucket: "backups"}},
+		{name: "the case of the bucket", dest: "s3://Backups", fails: true},
 		{name: "a path", dest: "s3://backups/lab/suite/", want: BackupLocation{Bucket: "backups", Path: "lab/suite"}},
 		{name: "spaces around", dest: " s3://backups ", want: BackupLocation{Bucket: "backups"}},
 		{name: "an endpoint", dest: "s3://bkt", endpoint: "https://S3.Example.com/",
@@ -87,7 +87,7 @@ func TestParseBackupLocation(t *testing.T) {
 }
 
 func TestSameBucket(t *testing.T) {
-	a, _ := ParseBackupLocation("s3://Backups/one", "https://S3.example.com/")
+	a, _ := ParseBackupLocation("s3://backups/one", "https://S3.example.com/")
 	b, _ := ParseBackupLocation("s3://backups", "https://s3.example.com:443")
 	c, _ := ParseBackupLocation("s3://backups", "https://other.example.com")
 	d, _ := ParseBackupLocation("s3://backups2", "https://s3.example.com")
@@ -262,5 +262,29 @@ func TestTheEndpointOfAnExternalServiceIsNeverEchoed(t *testing.T) {
 		if _, err := OpenSearchURL(raw, "u", "p"); err == nil || strings.Contains(err.Error(), "SECRET") || strings.Contains(err.Error(), "example") {
 			t.Errorf("OpenSearchURL(%q): %v", raw, err)
 		}
+	}
+}
+
+// What a team writes comes back to it cut short, a bucket is written in lower case, and what is applied is read with the bound of its
+// own size (the namespace and the name that v0.10 added).
+func TestWhatTheDestinationSaysAndTheBounds(t *testing.T) {
+	long := "s3://" + strings.Repeat("a", 900)
+	for _, d := range []string{"gs://" + strings.Repeat("a", 900), "s3://", long + "!"} {
+		if _, err := ParseBackupLocation(d, ""); err != nil && len(err.Error()) > 400 {
+			t.Errorf("an error of %d characters for a destination of %d", len(err.Error()), len(d))
+		}
+	}
+	if _, err := ParseBackupLocation("s3://Acme-Backups", ""); err == nil {
+		t.Error("a bucket with an upper-case letter is refused for new settings")
+	}
+	if _, err := ParseAppliedLocation("s3://Acme_Backups", ""); err != nil {
+		t.Errorf("what is applied is read as it is: %v", err)
+	}
+	prefixed := "s3://" + strings.Repeat("b", 900) + "/" + strings.Repeat("n", 253) + "/" + strings.Repeat("s", 253)
+	if _, err := ParseAppliedLocation(prefixed, ""); err != nil {
+		t.Errorf("a destination of v0.10 with its namespace and name is refused: %v", err)
+	}
+	if _, err := ParseBackupLocation(prefixed, ""); err == nil {
+		t.Error("settings of that length are refused")
 	}
 }

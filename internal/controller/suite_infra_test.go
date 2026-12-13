@@ -385,15 +385,15 @@ var _ = Describe("Suite infrastructure", func() {
 			asks++
 			return infra.S3Bucket{Exists: true}, nil
 		}
-		first := setup("inf-bkb-one", withBackup("s3://Shared-Bkb/"))
+		first := setup("inf-bkb-one", withBackup("s3://shared-bkb/"))
 		s = run(counting, first)
 		Expect(meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionBackupBucketShared)).To(BeNil())
 		Expect(cluster("inf-bkb-one-postgresql")).NotTo(BeNil())
 		Expect(s.Status.Backup).NotTo(BeNil())
-		Expect(s.Status.Backup.DestinationPath).To(Equal("s3://Shared-Bkb"))
+		Expect(s.Status.Backup.DestinationPath).To(Equal("s3://shared-bkb"))
 		Expect(s.Status.Backup.Prefixed).To(BeFalse())
 		Expect(s.Status.Backup.SecretVersion).NotTo(BeEmpty())
-		Expect(destination(storeOf("inf-bkb-one"))).To(Equal("s3://Shared-Bkb"), "nothing is added to the destination")
+		Expect(destination(storeOf("inf-bkb-one"))).To(Equal("s3://shared-bkb"), "nothing is added to the destination")
 		Expect(asks).To(Equal(1))
 		run(counting, first)
 		run(counting, first)
@@ -469,6 +469,62 @@ var _ = Describe("Suite infrastructure", func() {
 		By("keeping it while the plugin is missing: the pass does not reach the PostgreSQL, and says nothing about the backups")
 		s = run(suiteReconciler(allProviders), old)
 		Expect(meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionBackupBucketShared)).NotTo(BeNil())
+	})
+
+	It("takes back the fields of its Cluster that a team edits, and leaves the others where they are (a team can write Clusters)", func() {
+		withPlugin := platform.StaticProviders{"cnpg": true, "opensearch-operator": true, infra.ProviderBarmanCloud: true}
+		creds := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "inf-ssa-creds"},
+			StringData: map[string]string{"AWS_ACCESS_KEY_ID": "AKIA", "AWS_SECRET_ACCESS_KEY": "backup-secret"}}
+		Expect(k8sClient.Create(ctx, creds)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, creds) })
+		key := setup("inf-ssa", func(s *lasuitev1alpha1.Suite) {
+			s.Spec.Components = []lasuitev1alpha1.Component{{Kind: lasuitev1alpha1.ComponentPostgreSQL, Managed: true, Provider: "cnpg",
+				Backup: &lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://ssa-bucket",
+					CredentialsSecretRef: corev1.LocalObjectReference{Name: "inf-ssa-creds"}}}}
+		})
+		r := suiteReconciler(withPlugin)
+		r.S3Inspect = func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
+			return infra.S3Bucket{Exists: true}, nil
+		}
+		run(r, key)
+		clusterKey := client.ObjectKey{Namespace: testNamespace, Name: "inf-ssa-postgresql"}
+		cluster := &unstructured.Unstructured{}
+		cluster.SetGroupVersionKind(infra.CNPGCluster)
+		Expect(k8sClient.Get(ctx, clusterKey, cluster)).To(Succeed())
+		plugins, _, _ := unstructured.NestedSlice(cluster.Object, "spec", "plugins")
+		Expect(plugins).To(HaveLen(1))
+		store := plugins[0].(map[string]any)["parameters"].(map[string]any)["barmanObjectName"].(string)
+		Expect(store).To(Equal("inf-ssa-postgresql-backup"))
+
+		By("a team that edits the plugin of the Cluster, and adds a destination of its own, an external cluster and a recovery")
+		before := cluster.DeepCopy()
+		Expect(unstructured.SetNestedSlice(cluster.Object, []any{map[string]any{"name": infra.BarmanPlugin, "isWALArchiver": true,
+			"parameters": map[string]any{"barmanObjectName": "a-store-of-the-team"}}}, "spec", "plugins")).To(Succeed())
+		Expect(unstructured.SetNestedField(cluster.Object, map[string]any{"destinationPath": "s3://team-chosen"},
+			"spec", "backup", "barmanObjectStore")).To(Succeed())
+		Expect(unstructured.SetNestedSlice(cluster.Object, []any{map[string]any{"name": "elsewhere"}}, "spec", "externalClusters")).To(Succeed())
+		Expect(unstructured.SetNestedField(cluster.Object, map[string]any{"source": "elsewhere"}, "spec", "bootstrap", "recovery")).To(Succeed())
+		Expect(k8sClient.Patch(ctx, cluster, client.MergeFrom(before))).To(Succeed())
+
+		run(r, key)
+		Expect(k8sClient.Get(ctx, clusterKey, cluster)).To(Succeed())
+		plugins, _, _ = unstructured.NestedSlice(cluster.Object, "spec", "plugins")
+		Expect(plugins).To(HaveLen(1))
+		Expect(plugins[0].(map[string]any)["parameters"].(map[string]any)["barmanObjectName"]).To(Equal("inf-ssa-postgresql-backup"),
+			"the field that the operator owns is taken back")
+		// Fields that the operator does not own stay: server-side apply does not remove what it never wrote. They name what the team
+		// chose for a Cluster that it can write anyway, and none of them is read by the operator.
+		dest, _, _ := unstructured.NestedString(cluster.Object, "spec", "backup", "barmanObjectStore", "destinationPath")
+		Expect(dest).To(Equal("s3://team-chosen"))
+		external, _, _ := unstructured.NestedSlice(cluster.Object, "spec", "externalClusters")
+		Expect(external).To(HaveLen(1))
+		recovery, _, _ := unstructured.NestedMap(cluster.Object, "spec", "bootstrap", "recovery")
+		Expect(recovery).To(HaveKeyWithValue("source", "elsewhere"))
+		obj := &unstructured.Unstructured{}
+		obj.SetGroupVersionKind(infra.BarmanObjectStore)
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "inf-ssa-postgresql-backup"}, obj)).To(Succeed())
+		d, _, _ := unstructured.NestedString(obj.Object, "spec", "configuration", "destinationPath")
+		Expect(d).To(Equal("s3://ssa-bucket"), "the object store of the operator is where its record says")
 	})
 
 	It("never stops a database that runs for its key or its settings, says it, and forgets the record when the database is external", func() {
@@ -555,6 +611,25 @@ var _ = Describe("Suite infrastructure", func() {
 		resetBucketChecks()
 		s = run(r, key)
 		Expect(condition(s, lasuitev1alpha1.ConditionBackupKeyUnverified)).To(BeNil())
+
+		By("settings moved to a bucket that does not open are refused, and an object store that was lost still comes back from the record")
+		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+		s.Spec.Components[0].Backup.DestinationPath = "s3://moved-bkt"
+		Expect(k8sClient.Update(ctx, s)).To(Succeed())
+		opens = false
+		resetBucketChecks()
+		Expect(k8sClient.Get(ctx, storeKey, store)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, store)).To(Succeed())
+		Eventually(func() bool { return apierrors.IsNotFound(k8sClient.Get(ctx, storeKey, gone)) }).Should(BeTrue())
+		s = run(r, key)
+		Expect(condition(s, lasuitev1alpha1.ConditionInfrastructureReady).Message).To(ContainSubstring("cannot be reached with the key"))
+		Expect(destination()).To(Equal("s3://run-bkr"), "the refusal of the new settings does not leave the database without its object store")
+		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+		s.Spec.Components[0].Backup.DestinationPath = "s3://run-bkr"
+		Expect(k8sClient.Update(ctx, s)).To(Succeed())
+		opens = true
+		resetBucketChecks()
+		run(r, key)
 
 		By("settings that cannot be read: the object store stays, and the warning says that the edit was not applied")
 		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())

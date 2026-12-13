@@ -587,4 +587,13 @@ type BackupRecord struct {
 	// own. The bucket is asked again when the destination, the endpoint or this version changes, and never otherwise.
 	// +optional
 	SecretVersion string `json:"secretVersion,omitempty"`
+	// CredentialsSecretName is the Secret of the key with which the bucket was opened: an object store that is lost is made again
+	// with it, and not with a Secret that was written to the settings since and was not checked.
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	CredentialsSecretName string `json:"credentialsSecretName,omitempty"`
+	// RetentionPolicy is how long the backups were kept, as the object store was made.
+	// +kubebuilder:validation:MaxLength=16
+	// +optional
+	RetentionPolicy string `json:"retentionPolicy,omitempty"`
 }

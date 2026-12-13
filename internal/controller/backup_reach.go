@@ -141,7 +141,7 @@ func (c *answers[T]) check(ctx context.Context, namespace, key, version string, 
 		if age := c.now().Sub(a.at); age < bucketCheckFloor {
 			c.mu.Unlock()
 			if a.version != version {
-				return a.value, answerStale, max(bucketCheckFloor-age, time.Nanosecond)
+				return a.value, answerStale, bucketCheckFloor - age
 			}
 			return a.value, answerFresh, 0
 		}
@@ -198,7 +198,7 @@ func (c *answers[T]) run(ctx context.Context, probe func(context.Context) (T, pr
 }
 
 // store keeps an answer, the caller holding the lock: at most bucketCheckPerNamespace for a namespace, bucketCheckMax in all, and none
-// older than bucketCheckKeep. What goes first is the oldest of the namespace, then the oldest of all.
+// older than bucketCheckKeep. What goes first is the oldest of the namespace; when the cache is full, the oldest of the namespace that holds the most.
 func (c *answers[T]) store(namespace, key, version string, value T) {
 	now := c.now()
 	if old, found := c.byKey[key]; found {
@@ -216,9 +216,26 @@ func (c *answers[T]) store(namespace, key, version string, value T) {
 	for local.Len() > bucketCheckPerNamespace {
 		c.drop(local.Back().Value.(*answer[T]))
 	}
-	for e := c.order.Back(); e != nil && (c.order.Len() > bucketCheckMax || now.Sub(e.Value.(*answer[T]).at) >= bucketCheckKeep); e = c.order.Back() {
+	for e := c.order.Back(); e != nil && now.Sub(e.Value.(*answer[T]).at) >= bucketCheckKeep; e = c.order.Back() {
 		c.drop(e.Value.(*answer[T]))
 	}
+	for c.order.Len() > bucketCheckMax {
+		c.drop(c.oldestOfTheLargest())
+	}
+}
+
+// oldestOfTheLargest is the answer to forget when the cache is full: the oldest of the namespace that holds the most, and of those the
+// one whose oldest answer is the oldest. Namespaces that fill their share cannot push out the answers of the others, who have a few.
+func (c *answers[T]) oldestOfTheLargest() *answer[T] {
+	var chosen *answer[T]
+	most := 0
+	for _, local := range c.byNS {
+		oldest := local.Back().Value.(*answer[T])
+		if n := local.Len(); n > most || n == most && oldest.at.Before(chosen.at) {
+			chosen, most = oldest, n
+		}
+	}
+	return chosen
 }
 
 // drop forgets an answer, the caller holding the lock.

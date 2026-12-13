@@ -326,6 +326,31 @@ var _ = Describe("The external object storage of a Suite, against a server that 
 		Expect(calls[before:]).To(ContainElement(call{"shared", false, "s3v2"}))
 	})
 
+	It("counts the answers for the storage of the platform against the Suite that asks, and not against the platform (I5 of lsn-security)", func() {
+		key := setup("sto-plat", nil, func(s *lasuitev1alpha1.Suite) { s.Spec.Components = nil })
+		creds := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "lasuite-sto-plat", Name: "plat-s3"},
+			StringData: map[string]string{"AWS_ACCESS_KEY_ID": "AKIA", "AWS_SECRET_ACCESS_KEY": "plat-secret"}}
+		Expect(k8sClient.Create(ctx, creds)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, creds) })
+		sp := &lasuitev1alpha1.SuitePlatform{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "sto-plat"}, sp)).To(Succeed())
+		sp.Spec.Components = append(sp.Spec.Components, lasuitev1alpha1.Component{Kind: lasuitev1alpha1.ComponentObjectStorage,
+			External: &lasuitev1alpha1.ExternalComponent{Endpoint: "https://s3.example.com", CredentialsSecretRef: corev1.LocalObjectReference{Name: "plat-s3"},
+				Settings: map[string]string{"bucket.docs": "p-docs", "bucket.drive": "p-drive", "bucket.messages": "p-messages"}}})
+		Expect(k8sClient.Update(ctx, sp)).To(Succeed())
+		r := suiteReconciler(allProviders)
+		r.S3Inspect = func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
+			return infra.S3Bucket{Exists: true, CORS: []infra.CORSRule{{AllowedOrigins: []string{"*"}, AllowedMethods: []string{"PUT"}}}}, nil
+		}
+		run(ctx, r, key)
+		checkedStorage.mu.Lock()
+		_, ours := checkedStorage.byNS[testNamespace]
+		_, platformNS := checkedStorage.byNS["lasuite-sto-plat"]
+		checkedStorage.mu.Unlock()
+		Expect(ours).To(BeTrue(), "the answers of a Suite are counted for its namespace")
+		Expect(platformNS).To(BeFalse(), "a team that edits its hostname would push out the answers of the other teams of the platform")
+	})
+
 	It("stops asking when the pass has used its time, and says that the rest is pending, never a failure (the tarpit, decision of lsn-main)", func() {
 		key := setup("sto-slow", nil, func(s *lasuitev1alpha1.Suite) { s.Spec.Apps.Drive.Hostname = "files.acme.example.com" })
 		previous := probePassBudget

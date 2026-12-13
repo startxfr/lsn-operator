@@ -359,9 +359,9 @@ func OpenSearchPing(ctx context.Context, endpoint, username, password string) er
 	return nil
 }
 
-// withoutUserInfo is a URL as a text, without the user name and the password that a team may have written in it: the text goes to a log.
+// withoutUserInfo is a URL as a text, without the user name, the password, the query and the fragment that a team may have written in it: the text goes to a log.
 func withoutUserInfo(u *url.URL) string {
 	c := *u
-	c.User = nil
+	c.User, c.RawQuery, c.Fragment = nil, "", ""
 	return c.String()
 }

@@ -559,7 +559,7 @@ func (r *SuiteReconciler) reconcileObjectStorage(ctx context.Context, s *lasuite
 		// Secret made is shown while it is waited for the floor: the condition of a Suite that works does not flap for a write to
 		// its Secret. What a team is told is a fixed text.
 		bctx, cancel := withinBudget(ctx)
-		verdict, state, wait := checkedStorage.check(bctx, ns, storageKey(ns, creds.Name, probe), creds.ResourceVersion, probe.verdict)
+		verdict, state, wait := checkedStorage.check(bctx, s.Namespace, storageKey(ns, creds.Name, probe), creds.ResourceVersion, probe.verdict)
 		cancel()
 		if state != answerFresh {
 			st.retry = sooner(st.retry, wait+time.Second)
@@ -791,6 +791,14 @@ func (r *SuiteReconciler) reconcileBackupStore(ctx context.Context, s *lasuitev1
 		return false, err
 	}
 	st.backup, st.retry = &place, sooner(st.retry, place.retry)
+	// A database that runs gets a lost object store back from its record, whatever is decided about the settings that are written now:
+	// a cluster that archives to an object store that is not there fills its disk.
+	if place.restore != nil {
+		store := infra.BackupObjectStore(s.Namespace, cluster, infra.Labels(s.Name), *place.restore, "")
+		if err := r.applyOwned(ctx, s, store); err != nil {
+			return false, fmt.Errorf("apply the object store of the backups again: %w", err)
+		}
+	}
 	switch {
 	case place.refusal != "":
 		st.backupUnreachable = place.unreachable
@@ -804,14 +812,6 @@ func (r *SuiteReconciler) reconcileBackupStore(ctx context.Context, s *lasuitev1
 			"postgresql: the backup credentials Secret %s of the namespace %s has no key %s", name, s.Namespace, missingKey))
 		return false, nil
 	case place.keep:
-		// Left as it is, and made again from the record if it was lost: a cluster that archives to an object store that is not there
-		// fills its disk.
-		if place.restore != nil {
-			store := infra.BackupObjectStore(s.Namespace, cluster, infra.Labels(s.Name), *place.restore, "")
-			if err := r.applyOwned(ctx, s, store); err != nil {
-				return false, fmt.Errorf("apply the object store of the backups again: %w", err)
-			}
-		}
 		return true, nil
 	}
 	store := infra.BackupObjectStore(s.Namespace, cluster, infra.Labels(s.Name), *c.Backup, place.suffix)

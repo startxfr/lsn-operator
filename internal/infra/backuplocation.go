@@ -43,6 +43,11 @@ func IsAWS(host string) bool {
 const (
 	maxDestinationLength = 1024
 	maxEndpointLength    = 2048
+	// maxAppliedExtra is what the destination of an object store of v0.10 holds more than the settings of a team: the namespace and the
+	// name that it added.
+	maxAppliedExtra = 512
+	// shownDestination is how much of a destination goes back to a team in a message.
+	shownDestination = 128
 )
 
 // bucketName is the name of a bucket of S3 (3 to 63 characters: lower-case letters, digits, dots and dashes, starting and ending
@@ -85,21 +90,30 @@ func ParseAppliedLocation(destinationPath, endpointURL string) (BackupLocation, 
 }
 
 func parseLocation(destinationPath, endpointURL string, strict bool) (BackupLocation, error) {
-	if len(destinationPath) > maxDestinationLength || len(endpointURL) > maxEndpointLength {
+	limit := maxDestinationLength
+	if !strict {
+		limit += maxAppliedExtra
+	}
+	if len(destinationPath) > limit || len(endpointURL) > maxEndpointLength {
 		return BackupLocation{}, errors.New("the destination or the endpoint of the backups is too long")
 	}
 	rest, ok := strings.CutPrefix(strings.TrimSpace(destinationPath), "s3://")
 	if !ok {
-		return BackupLocation{}, fmt.Errorf("the destination %q does not start with s3://", destinationPath)
+		return BackupLocation{}, fmt.Errorf("the destination %q does not start with s3://", Shorten(destinationPath, shownDestination))
 	}
 	bucket, path, _ := strings.Cut(rest, "/")
-	bucket = strings.ToLower(strings.TrimSpace(bucket))
+	bucket = strings.TrimSpace(bucket)
+	if strict && bucket != strings.ToLower(bucket) {
+		// The service asks for the lower-case name and the plugin of the backups for the one that is written: two names for one bucket.
+		return BackupLocation{}, errors.New("the bucket of the backups is written in lower case: S3 names have no upper-case letter")
+	}
+	bucket = strings.ToLower(bucket)
 	switch {
 	case bucket == "":
-		return BackupLocation{}, fmt.Errorf("the destination %q names no bucket", destinationPath)
+		return BackupLocation{}, fmt.Errorf("the destination %q names no bucket", Shorten(destinationPath, shownDestination))
 	case strict && !bucketName.MatchString(bucket):
 		return BackupLocation{}, fmt.Errorf("the destination %q does not name a bucket of S3: a name has 3 to 63 characters, "+
-			"lower-case letters, digits, dots and dashes", destinationPath)
+			"lower-case letters, digits, dots and dashes", Shorten(destinationPath, shownDestination))
 	}
 	endpoint := ""
 	if e := strings.TrimSpace(endpointURL); e != "" {

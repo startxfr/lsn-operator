@@ -420,6 +420,13 @@ func (r *SuitePlatformReconciler) reconcileDatabaseBackup(ctx context.Context,
 		return "", 0, 0, err
 	}
 	setBackupConditions(&sp.Status.Conditions, sp.Generation, place)
+	// A database that runs gets a lost object store back from its record, whatever is decided about the settings that are written now.
+	if place.restore != nil {
+		store := infra.BackupObjectStore(sp.Spec.Namespace, cluster, identity.Labels(sp.Name), *place.restore, "")
+		if err := r.applyOwned(ctx, sp, store); err != nil {
+			return "", 0, 0, fmt.Errorf("apply the object store of the Keycloak database backups again: %w", err)
+		}
+	}
 	switch {
 	case place.refusal != "":
 		reason := lasuitev1alpha1.ReasonDatabaseUnavailable
@@ -442,14 +449,6 @@ func (r *SuitePlatformReconciler) reconcileDatabaseBackup(ctx context.Context,
 		return "", keycloakPoll, 0, nil
 	}
 	if place.keep {
-		// Left as it is, and made again from the record if it was lost: a cluster that archives to an object store that is not there
-		// fills its disk.
-		if place.restore != nil {
-			store := infra.BackupObjectStore(sp.Spec.Namespace, cluster, identity.Labels(sp.Name), *place.restore, "")
-			if err := r.applyOwned(ctx, sp, store); err != nil {
-				return "", 0, 0, fmt.Errorf("apply the object store of the Keycloak database backups again: %w", err)
-			}
-		}
 		return "", 0, place.retry, nil
 	}
 	store := infra.BackupObjectStore(sp.Spec.Namespace, cluster, identity.Labels(sp.Name), *backup, place.suffix)
