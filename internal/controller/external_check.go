@@ -54,7 +54,7 @@ const (
 // at a time. A namespace also has a budget of failed checks for an hour, across all its targets and components, which no success gives
 // back: several names for one victim, or several Suites, do not add up to a faster guess. The budget stops the targets that have not
 // answered in the hour, so that a service that works stays checked while another of the namespace is misconfigured. This is a brake on a
-// fast guess of a password (about ten tries an hour for a namespace, more for the namespaces of one tenant), not a proof against it. A call that the deadline cut is no
+// fast guess of a password (at most twenty tries an hour for a namespace, more for the namespaces of one tenant), not a proof against it. A call that the deadline cut is no
 // failure.
 //
 // For a failure it gives the text of the condition: the same words whatever the cause, and when the check is asked again, so that an

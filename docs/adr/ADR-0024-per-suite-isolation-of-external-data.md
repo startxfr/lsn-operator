@@ -96,47 +96,27 @@ owner, which only the operator writes; an object store that a team makes can onl
 is never called by the operator (no HEAD), so a forged one gains nothing: the backups still go where the key of that team lets them.
 A team cannot write an `ObjectStore` of the Barman Cloud plugin (the roles of the plugin are in neither `admin` nor `edit` on OpenShift, read
 on the single-node cluster of the lab, 2026-12-13), so it cannot forge one at all; it **can** write a CloudNativePG `Cluster` (the roles of
-CloudNativePG are in both). A `Cluster` that a team made is not a database that runs, and neither is one that says that the owner controls it:
-Kubernetes does not authorize the references to an owner (a user who can create clusters and read the Suite made one, in envtest, that
-`IsControlledBy` believed, and a lost store of a delisted endpoint would have been restored for it). The operator records the identity (the
-UID) of the `Cluster` that it made in `status.backup.clusterUID` (and `status.keycloakBackup`), written with the object store, and counts a
-database as running only when the `Cluster` has that identity and is controlled by the owner (`runningCluster`); a `Cluster` made again
-has another identity and is a new database, asked as such. The operator does not take over a `Cluster` of its name that it did not make: if one is
-there that the owner does not control, the Suite says so and nothing is applied to it, so that the identity that is recorded is the one of
-the `Cluster` that the operator created, read after its own apply in the same pass. A record that predates the identity takes the one of
-the `Cluster` that the owner controls at the first pass after the upgrade, whatever that pass decides about the backups (the operator
-stamps the record before it places them, and a pass that keeps, refuses or waits does too), and so does a Suite that turns the backups on
-over a `Cluster` that already runs. A recorded identity is never replaced by none. Until a record has one it is believed for nothing but to
-leave a database as it is: nothing is made again from it, and the condition `BackupStoreLost` says so. The first pass over an owner that is **new** (no condition yet) writes `status.databaseCluster`, empty,
-which a team cannot write; from then on, whatever the passes write, a `Cluster` of its name whose identity is not the one in that record is
-foreign, even one that says that the owner controls it, since a team that creates a Suite can read its identity and forge the reference
-before the first pass: the operator only creates, records the identity of the `Cluster` that it created (a merge patch of that field,
-which a conflict cannot lose), and never takes over. The record, and not the conditions, says that the owner is new: a refusal writes a
-condition, and the next pass must not take that for an upgrade. The invariant that holds this is that **the record and the first
-condition are one write of the status**: the record is set in memory at the start of the pass, after the patch of the finalizer (which
-returns the object as the server has it) and before any return, and the only writes that persist conditions (`writeStatus` of the Suite,
-`updateStatus` of the platform) write the whole status in one update; the other writes of the status (`persistStatus`, the merge patch of
-the identity) carry no condition. A write that would persist the first conditions of an owner without the record is refused
-(`errUnmarked`), and a test makes the first write of a pass fail and checks that the next pass still takes the owner for new and refuses the
-forged cluster. For an owner that **upgrades** (conditions and no record) the first pass
-cannot tell a `Cluster` that the operator made under v0.10 (no identity is recorded yet) from one that a team made before the
-upgrade and gave a forged controller reference: both carry a reference to the owner, and a reference is all that v0.10 left to go by. So the
-first pass of v0.11 **trusts the reference once**, and records the identity that it finds; that is the accepted upgrade residual (low,
-decided with lsn-security), and it closes with that pass. If the operator makes the `Cluster` and cannot write the identity (the patch fails after the
-apply), the next pass finds a `Cluster` that it cannot match, says that it does not take it over, and the Suite stays so until the
-`Cluster` is removed: it fails closed. **The operator never deletes a `Cluster`.** Whoever can delete clusters in the namespace removes it
-(the cluster admin does, and so does a project admin, since the roles of CloudNativePG are in `admin` and `edit`), after checking that
-nothing in it is wanted (a `Cluster` that the operator half made holds nothing yet; one that a team made is the team's to decide):
-`kubectl -n <namespace> delete clusters.postgresql.cnpg.io <suite>-postgresql` (for the platform, `<platform>-keycloak-db`, in the
-namespace of the platform). The text of the condition gives the command. The residual is exact: **a team that
-forged a `Cluster` (one that says that the owner controls it) before the first pass after the upgrade, or before it turned the backups on
-over a running `Cluster`, gets its identity recorded** (the managed fields can be forged too, so they are not read). A lost object store that is not made again is said in `BackupStoreLost`, a Warning that stops neither the reconcile of the
-cluster nor the identity of the platform. A team that edits the `Cluster` of the
-operator gets back the fields that the operator owns (`spec.plugins`, which names the object store, is applied again at each pass); the
-fields that it never wrote (`spec.backup.barmanObjectStore`, `externalClusters`, `bootstrap.recovery`) stay where the team put them, as
-server-side apply leaves what it does not own, and none of them is read by the operator. They give the team nothing that it does not
-have already: it can write a `Cluster` of its own, with the destination and the credentials of its choice, and CloudNativePG, not the
-operator, makes the calls. The spec `inf-ssa` of the controller tests shows it.
+CloudNativePG are in both).
+
+**The residual of the cluster of a team (low, rated by lsn-security; decided by the user, 2026-12-14).** As in v0.10, a `Cluster` that the
+owner controls is the owner's, and that reference can be forged: Kubernetes does not authorize the references to an owner, and a team that
+creates a Suite can read its identity. A team that deletes its database `Cluster` and makes one with a forged controller reference gets it
+taken for its running database: the object store is kept, and a lost one is made again from the record, **even when its endpoint was
+removed from `allowedS3Endpoints` since**. This goes round the list for the team's **own** data and its own bucket, not across tenants: the
+key remains the boundary of what the team can reach. A database that really runs already keeps its object store, and has it made again
+when it is lost, when its endpoint leaves the list (it is a warning, `BackupEndpointNotAllowed`: an advisory check must not stop a database
+that backs up), so the forge adds nothing there; what a team gains is only to call a new `Cluster` by the old name, which a new database of
+that endpoint would be refused. The design that closes it (the identity of the `Cluster` that the operator made, recorded where a team
+cannot write, and the clusters that Retain keeps recorded the same way) was built and set aside for v0.11, because each round found a way
+round it and its states and upgrade paths cost more than this residual: it is the subject of an ADR of v0.12 (WP-0013). The operator never
+deletes a `Cluster`.
+
+A lost object store that is not made again is said in `BackupStoreLost`, a Warning that stops neither the reconcile of the cluster nor the
+identity of the platform. A team that edits the `Cluster` of the operator gets back the fields that the operator owns (`spec.plugins`, which
+names the object store, is applied again at each pass); the fields that it never wrote (`spec.backup.barmanObjectStore`,
+`externalClusters`, `bootstrap.recovery`) stay where the team put them, as server-side apply leaves what it does not own, and none of them is
+read by the operator. They give the team nothing that it does not have already: it can write a `Cluster` of its own, with the destination
+and the credentials of its choice, and CloudNativePG, not the operator, makes the calls. The spec `inf-ssa` of the controller tests shows it.
 The S3 services that the operator calls are listed by the platform (`allowedS3Endpoints`; with no list, AWS over HTTPS alone for the backups, and with a list only what it names, AWS included). **The list covers the S3 checks only**: the checks of an external PostgreSQL, Valkey and OpenSearch dial the host that a team writes, under the dial guard (never the loopback, link-local, multicast or metadata addresses) but not under the list, and the NetworkPolicy `allow-operator` admits the operator to every port of every pod of a Suite namespace. So a team can aim them at a pod or a Service of another team **by its address, or by a name that it controls** (an `ExternalName` Service in its namespace, a record of a public DNS zone that points to the address of a pod; CoreDNS resolves the target of an `ExternalName`, not run on a cluster: stated as likely), and, for PostgreSQL and Valkey, on a port of its choice. What `v0.11` closes (decided by the user, 2026-12-13): the OpenSearch check is one `GET /` over https, with no path and no query, and a redirect is not followed (it is a failure), so the request is not the team's to choose; a name of the cluster (`service.namespace.svc`, a pod name, `service.namespace` and a name with no domain, which the search domains of the pod of the operator resolve in any namespace) is refused unless it is the namespace of the team, and any other name is resolved as an absolute name; a check that failed is not asked again for a minute, then two, four, eight and fifteen, per namespace, component and target (the host, the port and the user), whatever the team edits, and only a success of that same target starts it again; a namespace also has ten failed checks an hour across all its targets, which no success gives back, so that several names for one victim do not add up to a faster guess. This is a brake and not a proof, with an exact bound: **at most twenty failed tries an hour for a namespace**. Ten are the budget of the targets that did not answer; ten more are the failures of the targets whose last result is an answer, which have a cap of their own (a name that a team points at a server of its own that accepts any login, then at a victim, earns the exemption and spends it: one failure puts the target back under the budget, and a success earns the exemption again, so the alternation costs at most those ten, with one name or with twenty, and a host written in another case or with a final dot is the same target). A check is reserved before the call, so that workers that run together do not add up, and only one worker asks a target at a time: the others say that the check is under way and ask again in a moment, which is neither a failure nor a wait. The key of a PostgreSQL check is the host, the port, the user and the database. A call that panics releases its reservation. A restart of the operator gives the budget back. A call that the deadline cut counts for nothing, so a team that makes a victim's check always end at the deadline sends logins that cost it nothing: that is the residual of the cuts, bounded by the deadline of the pass. It is not meant to stop a guess, only to make it too slow to be worth it; and N namespaces of one tenant give N times as many, which is bounded because a team cannot enrol a namespace itself (ADR-0028, S9, verified live on the single-node cluster on 2026-12-13). The budget stops the targets that did not answer in the hour: a service that works stays checked while another of the namespace is misconfigured. The name rule and the wait apply to what a Suite writes; the defaults that the cluster admin writes in the platform keep the name resolution of `v0.10` and are not put off. The wait is in the memory of the operator: it starts again with a restart or a change of leader. What stays until `v0.12`: a team that knows the address of a pod or a Service of another team can send it one `GET /` (OpenSearch), a Redis `AUTH` and `PING` (Valkey) or a PostgreSQL login with credentials of its choice, and read only whether it worked, as one fixed text, after a failure at most once every one to fifteen minutes for a target and ten times an hour for a namespace. `v0.12` limits `allow-operator` to the ports that the operator uses and adds a list of the external PostgreSQL, Valkey and OpenSearch hosts, as `allowedS3Endpoints` is for S3 (WP-0013: the ports alone do not close it, since 5432 and 9200 stay open to every team; only the list does).
 the operator never calls the loopback, link-local, multicast or metadata addresses. Fixes after the independent review of `d5-v2` (lsn-main and lsn-security, 2026-12-13):
 - What a team writes is bounded before it is read: `destinationPath` is at most 1024 characters, `endpointURL` 2048, a bucket name is

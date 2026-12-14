@@ -199,6 +199,14 @@ Identity and secrets ([ADR-0024](../adr/ADR-0024-per-suite-isolation-of-external
     of another namespace and the names with no domain are refused and the others resolved as absolute names; a failure backoff per
     namespace and component (a minute doubling to fifteen); the honest residual (the address of a pod or a Service of another team) in
     ADR-0024 and the user guide.
+  - Left for `v0.12`, decided by the user on 2026-12-14: **the identity of the CloudNativePG cluster of a database**, with an ADR of its own. A
+    reference to the owner proves nothing (a team that can write clusters can forge one, and can read the identity of its Suite). The design
+    that was built and set aside in the branches `d5-r8` and `d5-r9` records the identity of the cluster that the operator made where a team
+    cannot write, takes over no other, and gives back the clusters that Retain keeps (a record of the clusters released, in the status of
+    the platform, used once). It needs: an upgrade test shaped as v0.10 left the owners (conditions, a controlled cluster, no record), the
+    first conditions and the record of a new owner written together, a create that fails on a cluster that appeared, the hand-over of the
+    fields of a create to the apply, and a way out for a Suite made again over a running database. The residual until then is in ADR-0024
+    (a team's own data, never across tenants).
   - Minor items of the third round, not done in `v0.11` (and for `v0.12`: no fairness between the namespaces, since K Suites that hang cost
     the others K x 6 / 4 seconds per reconcile, and a cut call is never cached, so a team can arrange a slow check first to skip the floor
     of a minute; a rate limit of the questions per namespace; the eviction spread over about a thousand namespaces): the keep path drops other edits silently (a retention policy); a regional AWS

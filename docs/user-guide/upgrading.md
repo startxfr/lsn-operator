@@ -244,11 +244,11 @@ minute that is left, or within five minutes) and the condition goes when the key
 cannot be read (a name that is not a bucket, say) on a database that runs leave its `ObjectStore` as it is, and the condition
 `BackupSettingsKept` says that the edit was not applied. **If the `ObjectStore` is lost** while the database is left as it is, the operator
 makes it again from its record, never from the settings of the team, so that the cluster does not archive to an object store that is not
-there. If it cannot (the record does not name the Secret that opened the bucket, or does not hold the identity of the cluster yet), the
+there. If it cannot (the record does not name the Secret that opened the bucket, a record that an earlier candidate of `v0.11` wrote), the
 operator says so in the condition `BackupStoreLost` (`True`, a warning; reason `BackupStoreNotRestored`) on the `Suite` or the
 `SuitePlatform` and goes on with the cluster. **`Ready` and `IdentityReady` do not change, so alert on `BackupStoreLost`.** It goes when
-the object store is back: the cluster admin can create it again (a team cannot write an `ObjectStore`; the destination and the credentials
-that were in use are in `status.backup`, or `status.keycloakBackup`), or `credentialsSecretRef` can be given a key that opens the
+the object store is back: the cluster admin can create it again (a team cannot write an `ObjectStore`; the destination and the name of the
+credentials Secret that were in use are in `status.backup`, or `status.keycloakBackup`), or `credentialsSecretRef` can be given a key that opens the
 bucket, and the operator makes it again. A new database, or a destination or an endpoint that changes (another region of AWS included), is still refused until the key
 opens the bucket. What is already applied is read as it was applied: a database that backs up to a bucket that an older service accepted
 (an underscore in its name, more than 63 characters) keeps working, and only a name that a team writes now must be one that S3 accepts.
@@ -298,12 +298,6 @@ stops being ready; give it an address of the network). Their TLS and their crede
   the hour, ten more for those that did); past them the checks of the namespace wait. A PostgreSQL target is a host, a port, a user and a
   database. A check that is under way for another Suite of the namespace is asked again in a moment. The wait is in the memory of the
   operator and starts again with its restart. What the platform writes as a default is not put off.
-- **A cluster that the operator did not make is not taken over, whatever it says of its owner.** If a Suite was deleted without its
-  resources (`kubectl delete suite --cascade=orphan`) and made again, its running database is a cluster that the new Suite did not make: it
-  is refused, with the command in the condition, and **it must not be deleted before its data is saved**. The cluster admin can adopt it
-  instead, by recording its identity in the status of the new Suite (`kubectl -n <namespace> patch suite <name> --subresource=status
-  --type=merge -p '{"status":{"databaseCluster":{"uid":"<metadata.uid of the cluster>"}}}'`); the same for the Keycloak database of a
-  platform (`suiteplatform`, in the namespace of the platform).
 - The retention of the backups (`retentionPolicy`) is at most 16 characters in the spec, as the record of the status has always been: a
   longer one that was accepted before is refused when it is next changed.
 - In new backup settings the bucket is written in **lower case** (`s3://Acme-Backups` is refused): S3 names have no upper-case letter,
