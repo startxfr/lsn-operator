@@ -754,6 +754,99 @@ var _ = Describe("Suite infrastructure", func() {
 		Expect(c.Message).To(Equal("postgresql: credentials Secret default/inf-ext-pg not found"))
 	})
 
+	It("never refuses or makes again the cluster of a Suite that v0.10 made: conditions, a cluster that it controls, no record", func() {
+		withPlugin := platform.StaticProviders{"cnpg": true, "opensearch-operator": true, infra.ProviderBarmanCloud: true}
+		creds := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "inf-v10-creds"},
+			StringData: map[string]string{"AWS_ACCESS_KEY_ID": "AKIA", "AWS_SECRET_ACCESS_KEY": "backup-secret"}}
+		Expect(k8sClient.Create(ctx, creds)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, creds) })
+		key := setup("inf-v10", func(s *lasuitev1alpha1.Suite) {
+			s.Spec.Components = []lasuitev1alpha1.Component{{Kind: lasuitev1alpha1.ComponentPostgreSQL, Managed: true, Provider: "cnpg",
+				Backup: &lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://v10-bucket",
+					CredentialsSecretRef: corev1.LocalObjectReference{Name: "inf-v10-creds"}}}}
+		})
+		r := suiteReconciler(withPlugin)
+		r.S3Inspect = func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
+			return infra.S3Bucket{Exists: true}, nil
+		}
+		s := run(r, key)
+		live := cnpg("Cluster", "inf-v10-postgresql")
+
+		By("what v0.10 left: the conditions and the cluster, and no record of the backups")
+		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+		Expect(s.Status.Conditions).NotTo(BeEmpty())
+		s.Status.Backup = nil
+		Expect(k8sClient.Status().Update(ctx, s)).To(Succeed())
+
+		By("the passes of this version keep the cluster, and refuse nothing")
+		for pass := 1; pass <= 2; pass++ {
+			s = run(r, key)
+			Expect(meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady).Message).NotTo(
+				ContainSubstring("take over"), "pass %d", pass)
+			again := cnpg("Cluster", "inf-v10-postgresql")
+			Expect(again.GetUID()).To(Equal(live.GetUID()), "pass %d: the cluster was made again", pass)
+			Expect(metav1.IsControlledBy(again, s)).To(BeTrue())
+		}
+		Expect(s.Status.Backup).NotTo(BeNil(), "the record of the backups is written, as a database that runs")
+	})
+
+	It("gives a Suite that is made again its kept cluster back after deletionPolicy Retain, with its backups (the recovery of infrastructure.md)", func() {
+		withPlugin := platform.StaticProviders{"cnpg": true, "opensearch-operator": true, infra.ProviderBarmanCloud: true}
+		creds := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "inf-rt-creds"},
+			StringData: map[string]string{"AWS_ACCESS_KEY_ID": "AKIA", "AWS_SECRET_ACCESS_KEY": "backup-secret"}}
+		Expect(k8sClient.Create(ctx, creds)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, creds) })
+		edit := func(s *lasuitev1alpha1.Suite) {
+			s.Spec.DeletionPolicy = lasuitev1alpha1.DeletionPolicyRetain
+			s.Spec.Components = []lasuitev1alpha1.Component{{Kind: lasuitev1alpha1.ComponentPostgreSQL, Managed: true, Provider: "cnpg",
+				Backup: &lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://rt-bucket",
+					CredentialsSecretRef: corev1.LocalObjectReference{Name: "inf-rt-creds"}}}}
+		}
+		key := setup("inf-rt", edit)
+		r := suiteReconciler(withPlugin)
+		r.S3Inspect = func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
+			return infra.S3Bucket{Exists: true}, nil
+		}
+		s := run(r, key)
+		kept := cnpg("Cluster", "inf-rt-postgresql")
+		Expect(metav1.IsControlledBy(kept, s)).To(BeTrue())
+
+		By("deleting the Suite: the infrastructure is kept, and no longer owned")
+		Expect(k8sClient.Delete(ctx, s)).To(Succeed())
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key, &lasuitev1alpha1.Suite{}))).To(BeTrue())
+		orphan := cnpg("Cluster", "inf-rt-postgresql")
+		Expect(orphan.GetOwnerReferences()).To(BeEmpty())
+		Expect(orphan.GetUID()).To(Equal(kept.GetUID()))
+
+		By("making the Suite again: it takes its cluster back, and applies its backups again")
+		again := newSuite("inf-rt")
+		again.Spec.PlatformRef.Name = "inf-rt"
+		again.Spec.Identity = lasuitev1alpha1.SuiteIdentity{Mode: lasuitev1alpha1.IdentityPrivate, Realm: "acme",
+			Clients: &lasuitev1alpha1.SuiteClients{Docs: &corev1.LocalObjectReference{Name: "acme-oidc"},
+				Drive: &corev1.LocalObjectReference{Name: "acme-oidc"}, Messages: &corev1.LocalObjectReference{Name: "acme-oidc"}}}
+		edit(again)
+		Expect(k8sClient.Create(ctx, again)).To(Succeed())
+		DeferCleanup(func() {
+			_ = k8sClient.Get(ctx, client.ObjectKeyFromObject(again), again)
+			if controllerutil.RemoveFinalizer(again, lasuitev1alpha1.Finalizer) {
+				_ = k8sClient.Update(ctx, again)
+			}
+			_ = k8sClient.Delete(ctx, again)
+		})
+		s = run(r, key)
+		back := cnpg("Cluster", "inf-rt-postgresql")
+		Expect(back.GetUID()).To(Equal(kept.GetUID()), "the data of the kept cluster is the one that the Suite gets back")
+		Expect(metav1.IsControlledBy(back, s)).To(BeTrue(), "the cluster is the Suite's again")
+		Expect(meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady).Message).NotTo(ContainSubstring("take over"))
+		Expect(s.Status.Backup).NotTo(BeNil())
+		store := &unstructured.Unstructured{}
+		store.SetGroupVersionKind(infra.BarmanObjectStore)
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "inf-rt-postgresql-backup"}, store)).To(Succeed())
+		Expect(metav1.IsControlledBy(store, s)).To(BeTrue(), "the object store of the backups is the Suite's again")
+	})
+
 	It("reads the defaults that the platform writes as the admin wrote them: no rule on the names of a team, no wait (a Suite does not name them)", func() {
 		key := setup("inf-pd", func(s *lasuitev1alpha1.Suite) { s.Spec.Components = nil })
 		ns := "lasuite-inf-pd"

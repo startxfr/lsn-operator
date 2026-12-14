@@ -650,6 +650,51 @@ var _ = Describe("SuitePlatform controller", func() {
 		deletePlatform("ctl-inuse")
 	})
 
+	It("never refuses or makes again the Keycloak database cluster of a platform that v0.10 made: conditions, a cluster that it controls, no record", func() {
+		sp := newSuitePlatform("ctl-sp-v10")
+		sp.Spec.Identity.Keycloak.Database = &lasuitev1alpha1.KeycloakDatabase{Managed: true,
+			Backup: &lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://kc-v10",
+				CredentialsSecretRef: corev1.LocalObjectReference{Name: "kc-backup"}}}
+		create(sp)
+		key := client.ObjectKey{Name: "ctl-sp-v10"}
+		ns := "lasuite-ctl-sp-v10"
+		withPlugin := platform.StaticProviders{"cnpg": true, "opensearch-operator": true, infra.ProviderBarmanCloud: true}
+		reconcileOnce := func() *lasuitev1alpha1.SuitePlatform {
+			GinkgoHelper()
+			r := reconciler()
+			r.Providers, r.Identity, r.S3Inspect = withPlugin, keycloakChecker{}, s3Allowing
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+			got := &lasuitev1alpha1.SuitePlatform{}
+			Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
+			return got
+		}
+		reconcileOnce() // the namespace
+		Expect(k8sClient.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "kc-backup"},
+			StringData: map[string]string{"AWS_ACCESS_KEY_ID": "AKIA", "AWS_SECRET_ACCESS_KEY": "kc-backup-secret"}})).To(Succeed())
+		got := reconcileOnce()
+		cluster := &unstructured.Unstructured{}
+		cluster.SetGroupVersionKind(infra.CNPGCluster)
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: "ctl-sp-v10-keycloak-db"}, cluster)).To(Succeed())
+		Expect(got.Status.Conditions).NotTo(BeEmpty())
+
+		By("what v0.10 left: the conditions and the cluster, no record of the backups")
+		got.Status.KeycloakBackup = nil
+		Expect(k8sClient.Status().Update(ctx, got)).To(Succeed())
+		for pass := 1; pass <= 2; pass++ {
+			got = reconcileOnce()
+			if c := meta.FindStatusCondition(got.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady); c != nil {
+				Expect(c.Message).NotTo(ContainSubstring("take over"), "pass %d", pass)
+			}
+			again := &unstructured.Unstructured{}
+			again.SetGroupVersionKind(infra.CNPGCluster)
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: "ctl-sp-v10-keycloak-db"}, again)).To(Succeed())
+			Expect(again.GetUID()).To(Equal(cluster.GetUID()), "pass %d: the cluster was made again", pass)
+			Expect(metav1.IsControlledBy(again, got)).To(BeTrue())
+		}
+		Expect(got.Status.KeycloakBackup).NotTo(BeNil(), "the record is written again, as a database that runs")
+	})
+
 	It("backs up the Keycloak database through the Barman Cloud plugin, and waits for what it needs", func() {
 		sp := newSuitePlatform("ctl-sp-bk")
 		sp.Spec.Identity.Keycloak.Database = &lasuitev1alpha1.KeycloakDatabase{Managed: true,
