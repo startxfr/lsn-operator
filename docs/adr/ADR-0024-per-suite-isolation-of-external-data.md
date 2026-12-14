@@ -202,22 +202,37 @@ Second round of fixes (lsn-main, lsn-security, 2026-12-13):
   service, and it does not start the wait of the failures. Each check is at most five seconds (two for each step), and the
   Suites are reconciled by four workers and the platforms by two.
   **Worst case of the pass budget** (what a team controls is how slow its own services are, and how often a pass runs):
-  - There are four workers for the Suites (`suiteWorkers`) in one queue, and a Suite is never reconciled by two of them at once.
-  - A pass of a Suite costs at most twelve seconds of one worker for its checks, whatever the number of services. The answers of the
-    buckets are kept for a minute, but a PostgreSQL, a Valkey and an OpenSearch that answer, slowly or not, are asked at every pass.
-  - A Suite that is ready is asked again every ten minutes (`infraResyncDelay`), and at every change of what it owns or of itself, which
-    a team can make as often as the API server allows. A pass whose checks were cut backs off from five seconds to five minutes; a pass
-    that fits in the twelve seconds does not.
-  - So a namespace that edits without pause holds one worker per Suite (the operator sets no limit on the number of Suites of a namespace), up to the
-    four. Left alone, a Suite whose services take eleven seconds costs about 72 seconds of a worker an hour (six passes).
-  - **Effect on the others, with N namespaces of one Suite that do it together**: the queue is first in, first out, so a Suite that is
-    not one of them waits for the N that are ahead, at twelve seconds each, on four workers: 12 x N / 4 seconds, which is 30 seconds
-    for N = 10, **150 seconds for N = 50**, and ten minutes if each of the 50 has four Suites. Without the edits (the ten-minute
-    resync only) the N = 50 use about one worker of the four.
-  - What bounds it today is the deadline of the pass, the number of workers, and the fact that the namespaces of a tenant are enrolled by
-    the admin and not by a team (ADR-0028, S9). There is **no cap per namespace on the worker time or on the checks in flight**, and a
-    check that answers is not kept: this is the residual that the team of the operator decides on before `v0.11` is pushed (a cap on the
-    probing time of a namespace an hour, or a floor on the answers that are good, or a pool of workers of its own for the probes).
+  - There are four workers for the Suites (`suiteWorkers`), which is 14 400 seconds of worker an hour, in one first-in first-out queue
+    where a Suite is never reconciled by two of them at once. A pass of a Suite costs at most twelve seconds of one worker for its checks.
+  - A Suite that is ready is asked again every ten minutes (`infraResyncDelay`), and at every change of what it owns or of itself, which a
+    team can make as often as the API server allows. The operator sets no limit on the number of Suites of a namespace.
+  - **The probing time of a namespace** is limited to 600 seconds an hour (a leaking bucket, which gives back a sixth of a second a second):
+    the real time of every check of a team, a cut one and a panic included, is charged to its namespace, and a namespace that has used it
+    is not asked for anything until it has leaked. What is deferred decides nothing: no Secret is written or removed, a Suite that runs
+    keeps its state, and the condition says "not asked again before this time; next check at" (pending, not a failure). The namespaces are
+    kept like the failures are (at most 4096), and one that has used half of its time is never the one that goes; when no namespace may go,
+    a new one is deferred. It is a brake on the time that a team takes from the others, not on what it may guess.
+  - **Why 600 seconds**: an honest namespace of four Suites whose services all take eleven seconds (a pass of twelve) and that are asked
+    every ten minutes takes 4 x 6 x 12 = 288 seconds an hour; 600 is twice that, rounded. Services that answer in milliseconds take nothing.
+  - **A good answer of a PostgreSQL, a Valkey or an OpenSearch** is served for a minute to the same inputs: the digest of the target, the
+    user, the password, the TLS settings and the endpoint. Another password is another question, and a failure ends what was good. So an
+    edit loop on a Suite asks a slow service once a minute at most, not at every edit.
+  - **Effect on the others**, for N namespaces that spend all their time, with 1 or 4 Suites each (the demand is the same, since the time is
+    a namespace's and not a Suite's; the wait is for a full queue, one place per Suite, at twelve seconds a place on four workers):
+
+    | N | Suites each | most that they ask an hour | share of the four workers | most that another tenant waits |
+    |---|---|---|---|---|
+    | 1 | 4 | 600 s | 4 % | 12 s |
+    | 10 | 1 | 6 000 s | 42 % | 30 s |
+    | 10 | 4 | 6 000 s | 42 % | 120 s |
+    | 50 | 1 | 30 000 s | 208 % | 150 s |
+    | 50 | 4 | 30 000 s | 208 % | 600 s |
+
+    Without the limit a single namespace of four Suites could hold all four workers. With it, **24 namespaces at the limit** are needed
+    to hold them (24 x 600 = 14 400), and fewer than that leave the others a share of the queue, but **the longest wait of a full queue is
+    unchanged** (the queue holds a Suite once): at N = 50 the limit does not bring the others under two and a half minutes (ten with four
+    Suites each) if all 50 are at their limit together. That residual is bounded by the number of namespaces that the admin enrols (a
+    team cannot enrol one, ADR-0028, S9), and it is closed by a pool of workers of its own for the checks (WP-0013, `v0.12`).
 - What a server of a team sends is read up to a bound: a line of 512 bytes (Valkey), a message of 64 KiB and 1 MiB for a whole login (PostgreSQL), 256 KiB of an
   answer and 64 KiB of headers (S3, OpenSearch).
 - The record keeps the NAME of the Secret and the retention with which the bucket was opened, and a lost object store is made again with

@@ -303,6 +303,11 @@ stops being ready; give it an address of the network). Their TLS and their crede
   or the Secret. A wait gives no answer and no success: a bucket that failed says what it said at the failure (with no list, no time), and one that waits for
   the budget of the namespace is pending and says when it is asked again. The library makes one try, not ten. A bucket that is not there is not a
   failure that is charged, and it does not earn the exemption of the targets that answered (only an existing bucket does).
+- The checks of the services that a Suite names may take at most **600 seconds of the workers an hour for a namespace** (the real time of
+  each call). A namespace that has used it is not asked for anything until it has leaked: its Suites keep their state, no Secret is written
+  or removed, and the condition says "not asked again before this time; next check at". An honest namespace never reaches it (four Suites
+  whose services all take eleven seconds, asked every ten minutes, use 288 seconds). A PostgreSQL, a Valkey or an OpenSearch that answered
+  well is not asked again for a minute with the same credentials and settings; a changed Secret is asked at once.
 - The Suites are reconciled by four workers and the platforms by two (one each before): a service that answers slowly holds one of them
   for the time of the pass at most, and a Suite whose checks are cut again and again is asked again after a delay that doubles to five minutes.
 - An OpenSearch that answers with a redirect (a 3xx) fails the check: the redirect is not followed. An external OpenSearch takes the port

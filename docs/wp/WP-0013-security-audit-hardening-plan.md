@@ -338,6 +338,11 @@ The tasks planned for `v0.12` from the start:
 - [ ] E6: the cluster's trusted CA bundle injected (`inject-trusted-cabundle`); `proxy-aware` once
       tested.
 - [ ] E7: the TLS profile of the cluster followed by the metrics server; a decision on FIPS.
+- [ ] D5-pool: a pool of workers of its own for the checks of the services that a team names (decided by lsn-main, 2026-12-14; the
+      probing time of a namespace and the floor on good answers are in `v0.11`). Today a pass of a Suite takes a worker of the four of
+      the Suite controller for at most twelve seconds, so that enough namespaces at the limit of their time (24 at 600 seconds an hour,
+      ADR-0024) still hold the four, and the others wait in the queue for the Suites ahead of them. A pool of its own for the probes
+      keeps the other reconciles out of that queue, whatever the number of namespaces.
 - [ ] F2: the release-chain items of WP-0012, plus Dependabot for `gomod` and `docker`, and a
       vulnerability scan of the image (grype or trivy on the SBOM).
 - [ ] F3: watch `gocloak`; replace it with a small client if it stays unmaintained.
