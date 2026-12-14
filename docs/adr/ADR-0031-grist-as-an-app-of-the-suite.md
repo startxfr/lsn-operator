@@ -99,7 +99,9 @@ creates `grist`, owns the fields it sets, values on both levels. Final names and
 
 1. The sandbox: `GRIST_SANDBOX_FLAVOR` is set to `pyodide` by the operator and **asserted at reconcile**: a value that
    differs (for instance `unsandboxed`, from a user value or a chart override) is a refusal with a condition, not a
-   default that a user value can override.
+   default that a user value can override. The assertion reads the EFFECT: the environment of the container spec of the
+   Deployment and StatefulSet as applied to the cluster (and so of their pods), not only the value that the operator
+   renders, so that an override at another layer (a chart value, a kustomize patch, a later edit) does not get past.
 2. The untrusted origin: `APP_UNTRUSTED_URL` is on a separate site, not a subdomain that shares cookies with the main
    app. Custom widgets and attachments are served there. T1 checks the cookie domain and `SameSite` of both origins.
 3. Custom widgets: `GRIST_WIDGET_LIST_URL` defaults to an external list (supply chain and egress). It is emptied, or
@@ -124,7 +126,7 @@ creates `grist`, owns the fields it sets, values on both levels. Final names and
 - Bad: the separate topology is the heaviest: three kinds of pods, two hosts, a route per worker. The one-process
   mode would be simpler to run; it stays possible later.
 - Bad: no back-channel logout and no antivirus on attachments in the first version, both written in the user guide.
-- Bad: the full edition depends on a licence and on an image that STARTX does not mirror
+- Bad: the full edition depends on a licence (an open question for the user, who raises it with lsn-main) and on an image that STARTX does not mirror
   ([ADR-0028](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0028-grist-third-party-upstream-and-the-lsn-grist-fork.md) of lsn-startx-context).
 - Follow-up: [WP-0014](../wp/WP-0014-grist-app-in-the-suite.md) (T1 first: the points marked *to verify* can change this ADR);
   lsn-startx-context WP-0014 (the fork, the chart, the image).

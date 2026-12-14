@@ -3,8 +3,10 @@
 - Status: draft
 - Owner: Christophe Larue
 - Created: 2026-12-14 · Updated: 2026-12-14
-- Target: `v0.11` (user decision of 2026-12-14). The release carries the access model too
-  ([WP-0013](WP-0013-security-audit-hardening-plan.md)); see the risk in the notes.
+- Target: `v0.11`, the whole WP (user decision of 2026-12-14, confirmed to lsn-main the same day, who warned of the
+  delay). The release carries the access model too ([WP-0013](WP-0013-security-audit-hardening-plan.md)); see the notes.
+- Order inside `v0.11` (lsn-main): D5, then D1, then this WP from T3. T1 and T2 come first and do not wait.
+- Implementation: lsn-assist, on a branch of its own, reviewed as every operator branch (lsn-security, then the independent review).
 - Related: [ADR-0031](../adr/ADR-0031-grist-as-an-app-of-the-suite.md), lsn-startx-context
   [ADR-0028](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0028-grist-third-party-upstream-and-the-lsn-grist-fork.md)
   and [WP-0014](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0014-lsn-grist-fork-chart-and-image.md)
@@ -79,10 +81,10 @@ team decision (lsn-startx-context rule R6).
 
 ## Notes
 
-- Risk to the date: `v0.11` carries the access model and the enrolment of the lab namespaces. T1 to T4 fit the
-  release; T5 to T12 are the work of the same minor only if the access-model branch is merged first. lsn-main sets the
-  cut-off; what is not done moves to `v0.12` without changing this plan.
+- Risk to the date: the whole WP is in `v0.11`, which also carries D5, D1 and the access model. The user accepted the
+  delay; lsn-main sets the cut-off.
 - The separate topology (the user's choice) is the most demanding one: a route to each doc worker and a second host
   for the untrusted content. T1 decides whether it is a path or a host.
-- Open question for lsn-main and the user, before the first release: the licence of the full edition for the customers
-  of STARTX (activation keys are the customer's, not ours).
+- The licence of the full edition for the customers of STARTX is an open question, owned by the user, who raises it
+  with lsn-main separately. Until it is answered the full edition is supported as a mode and not mirrored; the activation
+  key is the customer's, not ours.
