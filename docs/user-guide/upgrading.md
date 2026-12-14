@@ -247,8 +247,9 @@ makes it again from its record, never from the settings of the team, so that the
 there. If it cannot (the record does not name the Secret that opened the bucket, a record that an earlier candidate of `v0.11` wrote), the
 operator says so in the condition `BackupStoreLost` (`True`, a warning; reason `BackupStoreNotRestored`) on the `Suite` or the
 `SuitePlatform` and goes on with the cluster. **`Ready` and `IdentityReady` do not change, so alert on `BackupStoreLost`.** It goes when
-the object store is back: the cluster admin can create it again (a team cannot write an `ObjectStore`; the destination and the name of the
-credentials Secret that were in use are in `status.backup`, or `status.keycloakBackup`), or `credentialsSecretRef` can be given a key that opens the
+the object store is back: the cluster admin can create it again (a team cannot write an `ObjectStore`; the destination is in
+`status.backup`, or `status.keycloakBackup`, and the Secret is the one that the settings name: the record that lacks its name is the
+reason that it cannot be made again by itself), or `credentialsSecretRef` can be given a key that opens the
 bucket, and the operator makes it again. A new database, or a destination or an endpoint that changes (another region of AWS included), is still refused until the key
 opens the bucket. What is already applied is read as it was applied: a database that backs up to a bucket that an older service accepted
 (an underscore in its name, more than 63 characters) keeps working, and only a name that a team writes now must be one that S3 accepts.
@@ -289,15 +290,24 @@ stops being ready; give it an address of the network). Their TLS and their crede
 - The name of an external PostgreSQL, Valkey or OpenSearch must have a domain, and a name of the cluster (`service.namespace.svc`,
   `service.namespace`) must be in the namespace of the Suite. A short name such as `pg` did resolve in `v0.10` (in the namespace of the
   operator, which is not where your service is): write `pg.<namespace of the Suite>.svc` (or its address) instead.
-- This applies to what a Suite writes. The defaults that the platform writes keep the name resolution of `v0.10`, and are not put off.
+- The rule on the names and the wait after a failure apply to what a Suite writes. The defaults that the platform writes keep the name
+  resolution of `v0.10` and are not put off; but **plain HTTP for an OpenSearch is refused for them too** (https only), and so is a
+  redirect.
+- What a server of a team sends is read up to a limit, and what goes over it is a failure: a line of 512 bytes for a Valkey, 64 KiB for a
+  message of a PostgreSQL and 1 MiB for a whole login, 256 KiB for the body of an answer of an S3 service and 64 KiB for its headers.
+- The checks of an S3 service that a Suite writes (the external object storage and the keys of the backups) are under the same wait and the
+  same budget, keyed on the endpoint and the access key ID, whatever the region, the Secret or the bucket.
+- The Suites are reconciled by four workers and the platforms by two (one each before): a service that answers slowly holds one of them
+  for the time of the pass at most, and a Suite whose checks are cut again and again is asked again after a delay that doubles to five minutes.
 - An OpenSearch that answers with a redirect (a 3xx) fails the check: the redirect is not followed. An external OpenSearch takes the port
   of its endpoint, and a PostgreSQL or a Valkey the port that the team writes.
 - A check that failed is asked again after a minute, then two, four, eight and fifteen at most, per target (host, port and user), whatever
   you edit: after a fix, the Suite keeps saying *cannot connect to the external service* until then, and the condition says when: *next
   check at 14:32 UTC*. A namespace has at most twenty failed checks an hour, all targets together (ten for the targets that did not answer in
-  the hour, ten more for those that did); past them the checks of the namespace wait. A PostgreSQL target is a host, a port, a user and a
+  the hour, ten more for the failures of those whose last result is an answer); past them the checks of the namespace wait. A PostgreSQL target is a host, a port, a user and a
   database. A check that is under way for another Suite of the namespace is asked again in a moment. The wait is in the memory of the
   operator and starts again with its restart. What the platform writes as a default is not put off.
+- The records `status.backup` and `status.keycloakBackup` gain two optional fields, `credentialsSecretName` and `retentionPolicy`: no action.
 - The retention of the backups (`retentionPolicy`) is at most 16 characters in the spec, as the record of the status has always been: a
   longer one that was accepted before is refused when it is next changed.
 - In new backup settings the bucket is written in **lower case** (`s3://Acme-Backups` is refused): S3 names have no upper-case letter,
