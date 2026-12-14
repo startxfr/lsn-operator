@@ -314,7 +314,8 @@ func (r *SuiteReconciler) externalPostgreSQL(ctx context.Context, s *lasuitev1al
 	}
 	// The logins of the pass are under the deadline of the pass: a server that answers slowly to each of them does not hold the worker.
 	for _, db := range infra.Databases(s.Spec.Apps, c.External.Settings) {
-		outcome, text := st.externalCheck(ctx, s.Namespace, "postgresql", fmt.Sprintf("%s:%d/%s/%s", endpoint.Host, endpoint.Port, user, db.Database),
+		outcome, text := st.externalCheckWith(ctx, s.Namespace, "postgresql", fmt.Sprintf("%s:%d/%s/%s", endpoint.Host, endpoint.Port, user, db.Database),
+			verdictInputs(endpoint.Host, fmt.Sprint(endpoint.Port), db.Database, user, password, tlsCfg.Mode, string(tlsCfg.CA)),
 			ns == s.Namespace, func(c context.Context) error {
 				return login(c, infra.PostgreSQLTarget{Host: endpoint.Host, Port: endpoint.Port, Database: db.Database,
 					User: user, Password: password, TLS: tlsCfg})
@@ -498,7 +499,8 @@ func (r *SuiteReconciler) externalValkey(ctx context.Context, s *lasuitev1alpha1
 			continue
 		}
 		checked[e] = true
-		outcome, text := st.externalCheck(ctx, s.Namespace, "valkey", fmt.Sprintf("%s:%d/%s", e.Host, e.Port, user), ns == s.Namespace,
+		outcome, text := st.externalCheckWith(ctx, s.Namespace, "valkey", fmt.Sprintf("%s:%d/%s", e.Host, e.Port, user),
+			verdictInputs(e.Host, fmt.Sprint(e.Port), user, password), ns == s.Namespace,
 			func(c context.Context) error {
 				return ping(c, infra.ValkeyTarget{Host: e.Host, Port: e.Port, Username: user, Password: password})
 			})

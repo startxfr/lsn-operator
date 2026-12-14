@@ -8,7 +8,12 @@ package controller
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"net"
 	"strings"
 	"sync"
@@ -61,6 +66,14 @@ const (
 // admin who fixed a password knows when the Suite notices.
 func (st *infraStatus) externalCheck(ctx context.Context, namespace, component, target string, team bool,
 	call func(context.Context) error) (externalOutcome, string) {
+	return st.externalCheckWith(ctx, namespace, component, target, "", team, call)
+}
+
+// externalCheckWith is externalCheck for a check whose every input is in inputs (a digest, see verdictInputs): a team's check that
+// answered well is not made again for goodFloor to the same inputs, and a change of any of them is another question. With no inputs the
+// check is made every time.
+func (st *infraStatus) externalCheckWith(ctx context.Context, namespace, component, target, inputs string, team bool,
+	call func(context.Context) error) (externalOutcome, string) {
 	if st.outOfTime(ctx, component) {
 		return outcomeCut, ""
 	}
@@ -72,8 +85,17 @@ func (st *infraStatus) externalCheck(ctx context.Context, namespace, component, 
 		return outcomeCut, ""
 	}
 	key := bucketKey(namespace, component, normalTarget(target))
+	if externalBackoff.good(key, inputs) { // a good answer to these inputs a moment ago: served, and the service is not asked
+		return outcomeOK, ""
+	}
 	wait, state := externalBackoff.begin(key, namespace)
 	switch state {
+	case beginSpent:
+		// The namespace has used the time that its checks may take: nothing is decided, nothing is written, and it says when it is asked again.
+		st.retry = sooner(st.retry, wait)
+		st.notReady = append(st.notReady, fmt.Sprintf("%s: not asked again before this time; %s", component,
+			nextCheckText(externalBackoff.at().Add(wait))))
+		return outcomeCut, ""
 	case beginBusy:
 		st.notReady = append(st.notReady, component+": the check is under way for another Suite, it is asked again soon")
 		st.cuts++ // nothing was asked: it counts as a cut, which grows the delay, and no other pass can reset it by a short retry
@@ -88,26 +110,29 @@ func (st *infraStatus) externalCheck(ctx context.Context, namespace, component, 
 	// that is "under way" for ever and a namespace that counts a check that never ends. A panic is a failure of the service (it is what a
 	// reply that the check cannot read does), and is charged as one.
 	finished := false
+	started := time.Now() // the real time of the call is charged to the namespace, a cut one too
 	defer func() {
 		if !finished {
-			externalBackoff.finish(key, namespace, callFailed)
+			externalBackoff.finishFor(key, namespace, callFailed, time.Since(started))
 		}
 	}()
 	err := call(infra.ForTeam(bctx, namespace))
 	finished = true
+	took := time.Since(started)
 	switch {
 	case err == nil:
-		externalBackoff.finish(key, namespace, callOK)
+		externalBackoff.finishFor(key, namespace, callOK, took)
+		externalBackoff.markGood(key, inputs)
 		return outcomeOK, ""
 	case ctx.Err() != nil:
-		externalBackoff.finish(key, namespace, callCut) // the reconcile itself was stopped: nothing is known, and nothing is said
+		externalBackoff.finishFor(key, namespace, callCut, took) // the reconcile itself was stopped: nothing is known, and nothing is said
 		return outcomeCut, ""
 	case cutByTheDeadline(bctx, err):
-		externalBackoff.finish(key, namespace, callCut)
+		externalBackoff.finishFor(key, namespace, callCut, took)
 		st.cut(component)
 		return outcomeCut, ""
 	}
-	wait = externalBackoff.finish(key, namespace, callFailed)
+	wait = externalBackoff.finishFor(key, namespace, callFailed, took)
 	st.retry = sooner(st.retry, wait)
 	logf.FromContext(ctx).Info("the check of an external service failed", "component", component, "error", errText(err),
 		"askedAgainIn", wait.String())
@@ -174,8 +199,12 @@ type backoffEntry struct {
 	until    time.Time
 	at       time.Time // the last time that the key was asked: the oldest keys go first
 	okAt     time.Time // the last time that the key answered
-	inflight bool
-	exempt   bool // the key was exempt from the budget when it was asked
+	// goodAt and goodInputs: when the key last answered well, and a digest of every input of that verdict (the target, the credentials, the
+	// TLS settings). An answer that is good is served for goodFloor to the same inputs, and to no others.
+	goodAt     time.Time
+	goodInputs string
+	inflight   bool
+	exempt     bool // the key was exempt from the budget when it was asked
 	// namespace is the namespace of the key: a namespace holds at most namespaceEntries keys, and loses its own oldest first.
 	namespace string
 }
@@ -189,6 +218,10 @@ type namespaceBudget struct {
 	pending int // the checks of the namespace that are under way: each counts as a failure until it answers
 	// pendingExempt are the checks under way of the targets that were exempt: each counts against the exempt cap until it answers.
 	pendingExempt int
+	// spent is the time that the checks of the namespace have taken from the workers, which leaks at the rate of probeBudget an hour:
+	// what is over probeBudget is not asked until it has leaked. spentAt is when it was last brought up to date.
+	spent   time.Duration
+	spentAt time.Time
 }
 
 const (
@@ -203,7 +236,31 @@ const (
 	// result is a success, are exempt, and their failures have as many of their own: so a namespace has at most twice this number an hour.
 	namespaceFailures = 10
 	namespaceWindow   = time.Hour
+	// goodFloor is how long a good answer of a PostgreSQL, a Valkey or an OpenSearch of a team is served again to the same inputs.
+	goodFloor = time.Minute
 )
+
+// probeBudget is the time of the workers that the checks of a namespace may take in an hour, the real time of each call (a cut included).
+// An honest namespace never reaches it: four Suites whose services each take eleven seconds (the whole pass of twelve) and that are asked
+// every ten minutes take 4 x 6 x 12 = 288 seconds an hour; the budget is twice that, rounded. It is a variable for the tests.
+var probeBudget = 10 * time.Minute
+
+// leak brings the time that the namespace has spent up to now.
+func (n *namespaceBudget) leak(now time.Time) {
+	if !n.spentAt.IsZero() && now.After(n.spentAt) {
+		n.spent = max(n.spent-time.Duration(float64(now.Sub(n.spentAt))*float64(probeBudget)/float64(namespaceWindow)), 0)
+	}
+	n.spentAt = now
+}
+
+// over tells whether the namespace has used its time, and how long until it has leaked enough for one more check: never less than a minute.
+func (n *namespaceBudget) over() (bool, time.Duration) {
+	if n.spent < probeBudget {
+		return false, 0
+	}
+	excess := n.spent - probeBudget + time.Second
+	return true, min(max(time.Duration(float64(excess)*float64(namespaceWindow)/float64(probeBudget)), time.Minute), namespaceWindow)
+}
 
 // beginState is what begin says of a key.
 type beginState int
@@ -215,6 +272,8 @@ const (
 	beginWait
 	// beginBusy: another worker is asking the key.
 	beginBusy
+	// beginSpent: the namespace has used the time that its checks may take: nothing of it is asked until the time that begin gives.
+	beginSpent
 )
 
 // callResult is how a call that begin allowed ended.
@@ -251,6 +310,12 @@ func (b *failureBackoff) begin(key, namespace string) (time.Duration, beginState
 	}
 	wait := e.until.Sub(now)
 	budget := b.budget(namespace, now)
+	if budget == nil { // every namespace holds a check under way or has used its time: this one is not taken in, and waits
+		return time.Minute, beginSpent
+	}
+	if over, until := budget.over(); over {
+		return until, beginSpent
+	}
 	// A target is exempt from the budget of the namespace while its last result is an answer: one failure puts it back under it. A name
 	// that a team points at its own server and then at a victim would otherwise earn the exemption and spend it.
 	exempt := e.answeredRecently(now)
@@ -280,6 +345,11 @@ func (b *failureBackoff) begin(key, namespace string) (time.Duration, beginState
 // finish ends a call that begin allowed. A failure counts against the key and the namespace and gives the wait; an answer starts the wait
 // of the key again and keeps the failures of the namespace; a call that was cut counts for nothing.
 func (b *failureBackoff) finish(key, namespace string, result callResult) time.Duration {
+	return b.finishFor(key, namespace, result, 0)
+}
+
+// finishFor is finish for a call that took d of the real time of a worker, whatever its result: the namespace is charged for it.
+func (b *failureBackoff) finishFor(key, namespace string, result callResult, d time.Duration) time.Duration {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := b.now()
@@ -288,7 +358,15 @@ func (b *failureBackoff) finish(key, namespace string, result callResult) time.D
 		return 0
 	}
 	e.inflight = false
-	budget := b.budget(namespace, now)
+	budget := b.namespaces[namespace]
+	if budget == nil { // never: a namespace with a check under way is not evicted
+		budget = b.budget(namespace, now)
+		if budget == nil {
+			return 0
+		}
+	}
+	budget.leak(now)
+	budget.spent += d
 	if e.exempt {
 		budget.pendingExempt = max(budget.pendingExempt-1, 0)
 	} else {
@@ -301,6 +379,7 @@ func (b *failureBackoff) finish(key, namespace string, result callResult) time.D
 	case callCut:
 		return 0
 	}
+	e.goodAt, e.goodInputs = time.Time{}, "" // a failure ends what was good
 	e.failures++
 	wait := backoffMax
 	if e.failures <= 5 { // 1, 2, 4, 8, 16 minutes: the last is cut to the maximum
@@ -333,23 +412,26 @@ func (b *failureBackoff) budget(namespace string, now time.Time) *namespaceBudge
 			empty := false // a namespace with an empty budget goes before one that holds failures of the window
 			for ns, other := range b.namespaces {
 				other.failures, other.exempt = recent(other.failures, now), recent(other.exempt, now)
-				if other.pending+other.pendingExempt > 0 {
-					continue
+				other.leak(now)
+				if other.spent*2 >= probeBudget || other.pending+other.pendingExempt > 0 {
+					continue // one that has used half of its time is not freed: it would start again with all of it
 				}
 				nothing := len(other.failures)+len(other.exempt) == 0
 				if oldest == "" || nothing && !empty || nothing == empty && other.at.Before(b.namespaces[oldest].at) {
 					oldest, empty = ns, nothing
 				}
 			}
-			if oldest != "" { // the namespace that was seen the longest ago, and has nothing under way, goes
-				delete(b.namespaces, oldest)
+			if oldest == "" {
+				return nil // nothing may go: the namespace is not taken in, and the caller defers
 			}
+			delete(b.namespaces, oldest) // the namespace that was seen the longest ago, and has nothing under way, goes
 		}
 		n = &namespaceBudget{}
 		b.namespaces[namespace] = n
 	}
 	n.at = now
 	n.failures, n.exempt = recent(n.failures, now), recent(n.exempt, now)
+	n.leak(now)
 	return n
 }
 
@@ -392,6 +474,42 @@ func (b *failureBackoff) makeRoom(namespace string) {
 	}
 }
 
+// good tells whether the key answered well within goodFloor to these very inputs.
+func (b *failureBackoff) good(key, inputs string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	e := b.entries[key]
+	return inputs != "" && e != nil && e.goodInputs == inputs && !e.goodAt.IsZero() && b.now().Sub(e.goodAt) < goodFloor
+}
+
+// markGood says that the key answered well to these inputs now.
+func (b *failureBackoff) markGood(key, inputs string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if e := b.entries[key]; e != nil && inputs != "" {
+		e.goodAt, e.goodInputs = b.now(), inputs
+	}
+}
+
+// inputsKey is a key of this process alone, so that the digest of a password cannot be tried against a list of passwords.
+var inputsKey = func() []byte {
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		panic(err) // no source of randomness: the operator does not start
+	}
+	return key
+}()
+
+// verdictInputs is a digest of every input of the verdict of a check, so that a good answer is never served for another: a changed
+// password, user, endpoint or TLS setting is another digest. It is kept in memory only, and holds nothing that can be read back.
+func verdictInputs(parts ...string) string {
+	h := hmac.New(sha256.New, inputsKey)
+	for _, p := range parts {
+		_, _ = fmt.Fprintf(h, "%d:%s;", len(p), p)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
 // failedBefore tells whether the key has failures of its own that it waits for.
 func (b *failureBackoff) failedBefore(key string) bool {
 	b.mu.Lock()
@@ -423,6 +541,8 @@ type s3Turn struct {
 	key, namespace string
 	// own is true when the turn was not given because this key failed a moment ago (and not because of the budget of the namespace).
 	own bool
+	// started is the real time when the turn was given: the call is charged to the namespace.
+	started time.Time
 }
 
 // beginS3 asks the backoff of the namespace for a turn at an S3 service, and says how long to wait when it is not given: only the
@@ -432,6 +552,7 @@ func beginS3(namespace, endpoint, accessKeyID, bucket string) (s3Turn, time.Dura
 	t := s3Turn{key: bucketKey(namespace, "s3", normalTarget(infra.EndpointLabel(endpoint)+"/"+accessKeyID+"/"+bucket)), namespace: namespace}
 	wait, state := externalBackoff.begin(t.key, namespace)
 	t.own = state == beginWait && externalBackoff.failedBefore(t.key)
+	t.started = time.Now()
 	return t, wait, state
 }
 
@@ -449,11 +570,13 @@ func (t s3Turn) end(ctx context.Context, err error, exists bool) {
 	case exists:
 		result = callOK
 	}
-	externalBackoff.finish(t.key, t.namespace, result)
+	externalBackoff.finishFor(t.key, t.namespace, result, time.Since(t.started))
 }
 
 // panicked ends the turn of a call that panicked: it is charged, as a failure of the service is.
-func (t s3Turn) panicked() { externalBackoff.finish(t.key, t.namespace, callFailed) }
+func (t s3Turn) panicked() {
+	externalBackoff.finishFor(t.key, t.namespace, callFailed, time.Since(t.started))
+}
 
 // cutDelays is how long a Suite waits to be asked again when its checks are cut again and again: the checks of a service that answers
 // slowly, pass after pass, would otherwise cost a pass of a worker every few seconds for nothing. The wait doubles from the usual few

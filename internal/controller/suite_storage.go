@@ -79,7 +79,7 @@ func (p storageProbe) verdict(ctx context.Context) (storedBucket, probeStatus) {
 		switch state {
 		case beginBusy:
 			return storedBucket{}, probeDeferred
-		case beginWait:
+		case beginWait, beginSpent:
 			// Not asked: no answer, none kept, and the wait is shown as a wait. This bucket waits for its own failures or for the budget of
 			// the namespace; the others that the same key opens are not put off by it.
 			if p.waited != nil {

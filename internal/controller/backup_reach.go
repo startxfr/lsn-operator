@@ -306,7 +306,7 @@ func bucketReachFor(inspect infra.S3InspectFunc, secret *corev1.Secret, b lasuit
 					switch begun {
 					case beginBusy:
 						return false, probeDeferred
-					case beginWait:
+					case beginWait, beginSpent:
 						waited = w
 						return false, probeDeferred
 					}
