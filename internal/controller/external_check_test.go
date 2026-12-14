@@ -868,6 +868,15 @@ func TestAFinishedCheckDoesNotReleaseAnother(t *testing.T) {
 	}
 }
 
+// forgetGood ends the floor of the good answers, as a minute does, without moving the clock: the tests that ask again what a pass asked.
+func forgetGood() {
+	externalBackoff.mu.Lock()
+	defer externalBackoff.mu.Unlock()
+	for _, e := range externalBackoff.entries {
+		e.goodAt, e.goodInputs = time.Time{}, ""
+	}
+}
+
 // needNoRoom lets a check of a team start in a pass of a few milliseconds, for the tests of what a cut does (callRoomNeeded is what the
 // operator needs).
 func needNoRoom(t interface{ Cleanup(func()) }) {
@@ -1072,5 +1081,172 @@ func TestALateSuccessEarnsNothing(t *testing.T) {
 	externalBackoff.mu.Unlock()
 	if earned || inflight {
 		t.Errorf("a late success: exemption earned %v, still under way %v: want neither", earned, inflight)
+	}
+}
+
+// spentBy is the time that the checks of a namespace have taken, up to the clock of the backoff.
+func spentBy(b *failureBackoff, namespace string) time.Duration {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := b.namespaces[namespace]
+	if n == nil {
+		return 0
+	}
+	n.leak(b.now())
+	return n.spent
+}
+
+// A namespace that has used the time of its checks has nothing asked until it has leaked: the call is not made, nothing is decided, it
+// says when it is asked again, and no cut is counted (it has its own time). Another namespace is not touched (lsn-main: the probing time).
+func TestANamespaceThatUsedItsProbingTimeIsDeferredAndNoOtherIs(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	useClock(t, &now)
+	externalBackoff.begin("burn", "greedy")
+	externalBackoff.finishFor("burn", "greedy", callOK, probeBudget) // it used all of it
+	calls := 0
+	call := func(context.Context) error { calls++; return nil }
+
+	st := &infraStatus{}
+	out, text := st.externalCheck(context.Background(), "greedy", "valkey", "h:6379/u", true, call)
+	if out != outcomeCut || text != "" || calls != 0 {
+		t.Errorf("a namespace that used its time: %v %q, %d calls: want a deferral, and no call", out, text, calls)
+	}
+	if len(st.notReady) != 1 || !strings.Contains(st.notReady[0], "not asked again before this time; next check at") || st.cuts != 0 || st.retry < time.Minute {
+		t.Errorf("the deferral says %v, %d cuts, retry %v: want a pending text with the time, no cut, and a retry of a minute or more",
+			st.notReady, st.cuts, st.retry)
+	}
+	other := &infraStatus{}
+	if out, _ := other.externalCheck(context.Background(), "honest", "valkey", "h:6379/u", true, call); out != outcomeOK || calls != 1 {
+		t.Errorf("another namespace: %v, %d calls: it is not touched by the time that the first used", out, calls)
+	}
+	// It leaks: after the hour the namespace is asked again.
+	now = now.Add(namespaceWindow + time.Second)
+	if out, _ := (&infraStatus{}).externalCheck(context.Background(), "greedy", "valkey", "h:6379/u", true, call); out != outcomeOK {
+		t.Errorf("a namespace an hour later: %v, want it asked again", out)
+	}
+}
+
+// The time of a call is charged to the namespace whatever the call ends in, a cut and a panic included, and by the real clock of the call
+// (lsn-main).
+func TestTheTimeOfACallIsChargedWhateverItEndsIn(t *testing.T) {
+	needNoRoom(t)
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	useClock(t, &now) // the clock of the backoff does not move: only the real time of the calls counts
+	slow := func(c context.Context) error { <-c.Done(); return c.Err() }
+	st := &infraStatus{}
+	st.externalCheck(withProbeBudget(context.Background(), 30*time.Millisecond), "ns", "valkey", "cut:6379/u", true, slow)
+	if got := spentBy(externalBackoff, "ns"); got < 20*time.Millisecond {
+		t.Errorf("a call that the deadline cut was charged %v, want about its 30 ms", got)
+	}
+	before := spentBy(externalBackoff, "ns")
+	func() {
+		defer func() { _ = recover() }()
+		st.externalCheck(context.Background(), "ns", "valkey", "panic:6379/u", true, func(context.Context) error {
+			time.Sleep(20 * time.Millisecond)
+			panic("a bug")
+		})
+	}()
+	if got := spentBy(externalBackoff, "ns"); got-before < 15*time.Millisecond {
+		t.Errorf("a call that panicked was charged %v, want about its 20 ms", got-before)
+	}
+}
+
+// A namespace that has used its time is never the one that goes when there are too many namespaces; and when nothing may go, the
+// newcomer is deferred and the table does not grow (lsn-main).
+func TestANamespaceOverItsProbingTimeIsNotEvicted(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	b := backoffAt(&now)
+	b.begin("burn", "greedy") // the oldest namespace
+	b.finishFor("burn", "greedy", callOK, probeBudget)
+	for i := range backoffEntries - 1 {
+		now = now.Add(time.Millisecond)
+		key, ns := fmt.Sprintf("k-%d", i), fmt.Sprintf("ns-%d", i)
+		b.begin(key, ns)
+		b.finish(key, ns, callOK)
+	}
+	now = now.Add(time.Millisecond)
+	b.begin("new-key", "new")
+	if n := b.namespaces["greedy"]; n == nil || n.spent < probeBudget/2 {
+		t.Error("a namespace that had used its time was freed: it would start again with all of it")
+	}
+	if _, found := b.namespaces["ns-0"]; found {
+		t.Error("the oldest namespace that was under its time was kept")
+	}
+	// Now every namespace has used its time: a new one is not taken in.
+	for ns := range b.namespaces {
+		b.namespaces[ns].spent, b.namespaces[ns].spentAt = probeBudget, now
+	}
+	_, state := b.begin("late-key", "late")
+	if state != beginSpent || len(b.namespaces) > backoffEntries {
+		t.Errorf("with every namespace over its time: %v, %d namespaces, want a deferral and at most %d", state, len(b.namespaces), backoffEntries)
+	}
+}
+
+// A good answer is served for a minute to the same inputs and asked again after it; a changed input (the password, the user, the TLS
+// settings, the endpoint) is another question, and a failure ends what was good (lsn-main).
+func TestAGoodAnswerIsServedForAMinuteToTheSameInputsOnly(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	useClock(t, &now)
+	calls := 0
+	var err error
+	call := func(context.Context) error { calls++; return err }
+	ask := func(inputs string) externalOutcome {
+		out, _ := (&infraStatus{}).externalCheckWith(context.Background(), "ns", "valkey", "h:6379/u", inputs, true, call)
+		return out
+	}
+	same := verdictInputs("h", "6379", "u", "password-1")
+	if ask(same) != outcomeOK || calls != 1 {
+		t.Fatalf("the first check: %d calls", calls)
+	}
+	now = now.Add(goodFloor - time.Second)
+	if ask(same) != outcomeOK || calls != 1 {
+		t.Errorf("the same inputs within the floor: %d calls, want it served", calls)
+	}
+	if ask(verdictInputs("h", "6379", "u", "password-2")) != outcomeOK || calls != 2 {
+		t.Errorf("a changed password: %d calls, want it asked", calls)
+	}
+	if ask(same) != outcomeOK || calls != 3 {
+		t.Errorf("the old inputs after another were asked: %d calls, want it asked again (the floor holds the last verdict only)", calls)
+	}
+	now = now.Add(goodFloor)
+	if ask(same) != outcomeOK || calls != 4 {
+		t.Errorf("the same inputs after the floor: %d calls, want it asked", calls)
+	}
+	// With no inputs the check is made every time.
+	if out, _ := (&infraStatus{}).externalCheck(context.Background(), "ns", "valkey", "h:6379/u", true, call); out != outcomeOK || calls != 5 {
+		t.Errorf("a check with no inputs: %d calls, want it made every time", calls)
+	}
+	// A failure ends what was good: the same inputs are not served after it, they wait as a failed key does.
+	ask(same)
+	err = errTargetRefused
+	if ask(verdictInputs("other")) != outcomeFailed {
+		t.Error("a failure was not told")
+	}
+	err = nil
+	before := calls
+	if out := ask(same); out != outcomeFailed || calls != before {
+		t.Errorf("the same inputs after a failure of the key: %v, %d calls, want it to wait, and not to be served as good", out, calls-before)
+	}
+}
+
+// The backups of a namespace that used its probing time are deferred as a wait, and never asked (lsn-main).
+func TestTheBackupsOfANamespaceThatUsedItsProbingTimeAreDeferred(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	useClock(t, &now)
+	resetBucketChecks()
+	defer resetBucketChecks()
+	externalBackoff.begin("burn", "ns")
+	externalBackoff.finishFor("burn", "ns", callOK, probeBudget)
+	asked := 0
+	inspect := func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
+		asked++
+		return infra.S3Bucket{Exists: true}, nil
+	}
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "s3", ResourceVersion: "1"}, Data: map[string][]byte{
+		infra.KeyAccessKeyID: []byte("AKIA"), infra.KeySecretAccessKey: []byte("x")}}
+	got, wait, err := bucketReachFor(inspect, secret, lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://bkt"}, true)(context.Background(),
+		infra.BackupLocation{Bucket: "bkt"})
+	if err != nil || got != reachWaiting || wait < time.Minute || asked != 0 {
+		t.Errorf("the backups of a namespace over its time: %v after %v (err %v), %d asked: want reachWaiting for a minute or more, and no call", got, wait, err, asked)
 	}
 }

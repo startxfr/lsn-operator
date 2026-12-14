@@ -458,6 +458,34 @@ var _ = Describe("The external object storage of a Suite, against a server that 
 		Expect(secretOf(s)).NotTo(Succeed())
 	})
 
+	It("defers the buckets of a namespace that has used its probing time, writes no Secret, and leaves a running Suite as it is (lsn-main)", func() {
+		resetBucketChecks()
+		DeferCleanup(resetBucketChecks)
+		key := setup("sto-pt", nil, nil)
+		r := suiteReconciler(allProviders)
+		var asked atomic.Int32
+		r.S3Inspect = func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
+			asked.Add(1)
+			return infra.S3Bucket{Exists: true}, nil
+		}
+		s := run(ctx, r, key)
+		secretName := infra.SecretName(s.Name, "docs", infra.ConnectionObjectStorage)
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: secretName}, &corev1.Secret{})).To(Succeed())
+		first := asked.Load()
+
+		externalBackoff.begin("burn", testNamespace)
+		externalBackoff.finishFor("burn", testNamespace, callOK, 2*probeBudget)
+		checkedStorage.forget() // the floor of the answers is over; the time of the namespace is not
+		s = run(ctx, r, key)
+		Expect(asked.Load()).To(Equal(first), "a namespace that used its time is not asked for")
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: secretName}, &corev1.Secret{})).To(Succeed(),
+			"the connection Secret of a running Suite is kept")
+		c := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady)
+		Expect(c).NotTo(BeNil())
+		Expect(c.Reason).To(Equal(lasuitev1alpha1.ReasonComponentNotReady))
+		Expect(c.Message).To(ContainSubstring("is not asked again before this time; next check at"))
+	})
+
 	It("counts the answers for the storage of the platform against the Suite that asks, and not against the platform (I5 of lsn-security)", func() {
 		key := setup("sto-plat", nil, func(s *lasuitev1alpha1.Suite) { s.Spec.Components = nil })
 		creds := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "lasuite-sto-plat", Name: "plat-s3"},

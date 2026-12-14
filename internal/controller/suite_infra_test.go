@@ -715,6 +715,7 @@ var _ = Describe("Suite infrastructure", func() {
 		}
 		run(r, key)
 		valkeyReady("inf-ext")
+		forgetGood()
 		logins = nil
 		s := run(r, key)
 		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady,
@@ -736,6 +737,7 @@ var _ = Describe("Suite infrastructure", func() {
 		Expect(string(drive.Data["ca.crt"])).To(Equal("EXTERNAL CA"))
 
 		By("reporting a failed login without the password")
+		forgetGood()
 		loginErr = errors.New("password authentication failed for user \"app\"")
 		s = run(r, key)
 		c := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady,
@@ -1112,6 +1114,57 @@ var _ = Describe("Suite infrastructure", func() {
 		Expect(cuts.next(testNamespace+"/inf-slow")).To(Equal(retryWait), "the delay was given back by a pass with no cut")
 	})
 
+	It("serves a good answer for a minute to the same inputs, asks again when the Secret changes, and leaves a running Suite as it is when its namespace has used its probing time (lsn-main)", func() {
+		creds := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "inf-fl-valkey"},
+			StringData: map[string]string{"username": "app", "password": "fl-secret-1"}}
+		Expect(k8sClient.Create(ctx, creds)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, creds) })
+		key := setup("inf-fl", func(s *lasuitev1alpha1.Suite) {
+			s.Spec.Components = append(s.Spec.Components, lasuitev1alpha1.Component{
+				Kind: lasuitev1alpha1.ComponentValkey,
+				External: &lasuitev1alpha1.ExternalComponent{Endpoint: "cache.example.com",
+					CredentialsSecretRef: corev1.LocalObjectReference{Name: "inf-fl-valkey"}},
+			})
+		})
+		var pings []string
+		r := suiteReconciler(allProviders)
+		r.ValkeyPing = func(_ context.Context, t infra.ValkeyTarget) error {
+			pings = append(pings, t.Password)
+			return nil
+		}
+		run(r, key)
+		Expect(pings).To(Equal([]string{"fl-secret-1"}))
+		cacheSecret := func() error {
+			return k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "inf-fl-drive-cache"}, &corev1.Secret{})
+		}
+		Expect(cacheSecret()).To(Succeed())
+
+		By("the floor: the same inputs are not asked again")
+		run(r, key)
+		Expect(pings).To(HaveLen(1), "a good answer of a moment ago is served")
+
+		By("a changed Secret is another question")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(creds), creds)).To(Succeed())
+		creds.Data = map[string][]byte{"username": []byte("app"), "password": []byte("fl-secret-2")}
+		Expect(k8sClient.Update(ctx, creds)).To(Succeed())
+		run(r, key)
+		Expect(pings).To(Equal([]string{"fl-secret-1", "fl-secret-2"}), "a good answer never outlives the password that it was for")
+
+		By("the namespace has used its probing time: nothing is asked, nothing is written or removed, and it says when it is asked again")
+		forgetGood()
+		externalBackoff.begin("burn", testNamespace)
+		externalBackoff.finishFor("burn", testNamespace, callOK, 2*probeBudget)
+		DeferCleanup(externalBackoff.forget)
+		s := run(r, key)
+		Expect(pings).To(HaveLen(2), "the service is not asked")
+		Expect(cacheSecret()).To(Succeed(), "the connection Secret of a running Suite is kept")
+		c := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady)
+		Expect(c).NotTo(BeNil())
+		Expect(c.Status).To(Equal(metav1.ConditionFalse))
+		Expect(c.Reason).To(Equal(lasuitev1alpha1.ReasonComponentNotReady))
+		Expect(c.Message).To(ContainSubstring("valkey: not asked again before this time; next check at"))
+	})
+
 	It("checks an external Valkey, with a durable endpoint of its own", func() {
 		creds := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "inf-xvk-valkey"},
 			StringData: map[string]string{"username": "app", "password": "vk-secret"}}
@@ -1145,6 +1198,7 @@ var _ = Describe("Suite infrastructure", func() {
 		err := k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "inf-xvk-valkey-cache"}, sts)
 		Expect(err).To(HaveOccurred(), "no built-in Valkey for an external one")
 
+		forgetGood()
 		pingErr = errors.New("WRONGPASS invalid username-password pair")
 		s = run(r, key)
 		c = expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady,
