@@ -93,7 +93,9 @@ func TestS3Inspect(t *testing.T) {
 }
 
 // A host that a team wrote is a name that it may use: under ForTeam, a service of another namespace and a name with no domain are refused
-// before any request, and the check of the platform defaults (no ForTeam) reads the name as it is written.
+// before any request, and the check of the platform defaults (no ForTeam) reads the name as it is written. The resolveName call of
+// S3Inspect is redundant with the dial (teamDial refuses the same names), so a mutation that removes it survives: defence in depth, as for
+// the OpenSearch check (accepted by lsn-main, 2026-12-14).
 func TestS3InspectRefusesTheNamesATeamMayNotUse(t *testing.T) {
 	for _, endpoint := range []string{"http://minio.other-team.svc:9000", "http://minio:9000"} {
 		target := S3Target{Endpoint: endpoint, AccessKeyID: "AKIA", SecretAccessKey: "x", AllowLocal: true}

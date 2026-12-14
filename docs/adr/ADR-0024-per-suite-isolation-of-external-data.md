@@ -181,7 +181,8 @@ Second round of fixes (lsn-main, lsn-security, 2026-12-13):
   external object storage alike; with no list, the backups go to AWS only, and the external object storage of a team follows the names
   that a team may use for its other external services (round 9, S6; condition `S3EndpointsOpen`): a host with a domain, or a service of
   its own namespace. A service of another namespace is listed by the admin, who then owns the names. What the platform wrote is not
-  limited. (The first version of this rule left the external storage with no limit when the list was unset.)
+  limited. (The first version of this rule left the external storage with no limit when the list was unset.) Decided by the user on
+  2026-12-14 (asked by lsn-main).
 - With no list, a team reads one text for any failure of an endpoint that it wrote; the four classes are for the endpoints that the list names.
 - What the operator remembers of a service is a verdict of a fixed size (whether the bucket is there, a class of failure, what the CORS
   rules say about the origin of the app), never an error, a body or rules: they can be a megabyte. The answers are kept per namespace at
