@@ -260,9 +260,12 @@ list, only what it names is allowed, AWS included**: a platform that sets `spec.
 `https://s3.amazonaws.com`, which covers the regional hosts. The list is in `spec.allowedS3Endpoints` of the `SuitePlatform`
 (`https://s3.example.com`, or `http://minio.storage.svc:9000` for a service of the cluster that speaks plain HTTP); a Suite that names a
 service that is not listed is refused, with the same words, and the operator makes no request. The same list limits the external
-`objectStorage` of the Suites. Unset, the external object storage is not limited, as before, so that this upgrade changes nothing for a
-running Suite, and the `SuitePlatform` shows the condition `S3EndpointsOpen` while a Suite uses an external S3 service (AWS included):
-**platform admins, set the list**, with the services that your Suites use, and the condition goes.
+`objectStorage` of the Suites. Unset, the external object storage of a Suite must name a host with a domain, or a service of the namespace
+of the Suite (`minio.<namespace of the Suite>.svc`): **a store in the cluster, in another namespace, must be listed**, for example
+`allowedS3Endpoints: ["http://minio.storage.svc:9000"]`, or the Suite says that the host is a name that a team may not use here, and the
+operator makes no request (action may be needed on upgrade for a Suite that names such a store). The `SuitePlatform` shows the condition
+`S3EndpointsOpen` while a Suite uses an external S3 service (AWS included): **platform admins, set the list**, with the services that your
+Suites use, and the condition goes.
 
 **What the operator tells a team, and what it asks.** An endpoint that is not covered by a list is a host that a team wrote: whatever the
 network or the service answered (a refused connection, a certificate, an HTTP status, a missing bucket), the team reads one text, *the
