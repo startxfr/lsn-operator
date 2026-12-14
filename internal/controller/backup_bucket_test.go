@@ -157,6 +157,19 @@ func TestWhereTheBackupsGo(t *testing.T) {
 			objects: []client.Object{cluster(mine)},
 			record:  &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", RetentionPolicy: "30d"},
 			want:    placeWant{asks: 1, keep: true, warning: warnKey, retry: 21 * time.Second, noVersion: true, restore: "s3://shared", running: true}},
+		{name: "a question that is not asked for lack of time is a cut, up to retryWait, and asks again soon (M16, M17, E3)",
+			backup: settings("s3://shared", ""), version: "8", answer: reachLater, wait: retryWait,
+			want: placeWant{asks: 1, waiting: true, cut: true, noVersion: true}},
+		{name: "a wait that is longer than retryWait is not a cut: it asks again when it is over",
+			backup: settings("s3://shared", ""), version: "8", answer: reachLater, wait: retryWait + time.Second,
+			want: placeWant{asks: 1, waiting: true, retry: retryWait + 2*time.Second, noVersion: true}},
+		{name: "a key that failed a moment ago waits for its backoff, says when it is asked again, and is no cut (S4)",
+			backup: settings("s3://shared", ""), version: "8", answer: reachWaiting, wait: 3 * time.Minute,
+			want: placeWant{asks: 1, waiting: true, waitText: "next check at", retry: 3*time.Minute + time.Second, noVersion: true}},
+		{name: "a running database whose key waits for its backoff keeps its object store, and asks again when it is over",
+			backup: settings("s3://shared", ""), version: "8", answer: reachWaiting, wait: 3 * time.Minute, objects: []client.Object{cluster(mine)},
+			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret", RetentionPolicy: "30d"},
+			want:   placeWant{asks: 1, keep: true, warning: warnKey, retry: 3*time.Minute + time.Second, noVersion: true, restore: "s3://shared", running: true}},
 		{name: "a new database whose key was asked a moment ago with another version waits, with its own text, and asks again (SF4)",
 			backup: settings("s3://shared", ""), version: "8", answer: reachLater, wait: 20 * time.Second,
 			want: placeWant{asks: 1, waiting: true, retry: 21 * time.Second, noVersion: true}},
@@ -340,6 +353,8 @@ type placeWant struct {
 	noVersion            bool          // the record is not given the version of the Secret that was not verified
 	blocked              bool          // a lost object store cannot be made again from the record, and it says so
 	running              bool          // the database runs: a record or an object store of ours, and a cluster of ours
+	cut                  bool          // the question was not asked for lack of time: it is a cut, which grows the delay of the Suite
+	waitText             string        // a part of the text of the wait, when there is one
 }
 
 // checkPlace compares what placeBackup decided with what a case expects.
@@ -353,7 +368,8 @@ func checkPlace(t *testing.T, record *lasuitev1alpha1.BackupRecord, got backupPl
 	}
 	if got.legacy != want.legacy || got.suffix != want.suffix || got.keep != want.keep || got.pending != want.pending ||
 		got.unreachable != want.unreachable || got.warning != want.warning || (got.ignored != "") != want.ignored ||
-		(got.waiting != "") != want.waiting || got.retry != want.retry {
+		(got.waiting != "") != want.waiting || got.retry != want.retry || got.cut != want.cut ||
+		!strings.Contains(got.waiting, want.waitText) {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
 	checkRestore(t, record, got, want, asks)
@@ -1254,6 +1270,7 @@ func TestTheOldestOfTwoEqualNamespacesGoesFirst(t *testing.T) {
 // A pass that has no time left says so, and a check that is under way when the time goes is cut: the tests give the call a cap of its
 // own, so that a missing deadline fails in seconds and does not hold the package (lsn-security I12).
 func TestTheDeadlineOfThePassCutsTheCheck(t *testing.T) {
+	needNoRoom(t)
 	previous := probePassBudget
 	probePassBudget = 50 * time.Millisecond
 	defer func() { probePassBudget = previous }()

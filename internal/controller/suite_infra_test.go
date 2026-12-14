@@ -921,6 +921,38 @@ var _ = Describe("Suite infrastructure", func() {
 		Expect(asked.Load()).To(Equal(first), "the bucket is not asked again before its wait is over")
 	})
 
+	It("does not ask the bucket of the backups when the pass has less time than a check needs, and asks the Suite again after a delay that grows (MF2, E3 of lsn-security)", func() {
+		withPlugin := platform.StaticProviders{"cnpg": true, "opensearch-operator": true, infra.ProviderBarmanCloud: true}
+		creds := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "inf-bc-creds"},
+			StringData: map[string]string{"AWS_ACCESS_KEY_ID": "AKIA-BC", "AWS_SECRET_ACCESS_KEY": "x"}}
+		Expect(k8sClient.Create(ctx, creds)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, creds) })
+		key := setup("inf-bc", func(s *lasuitev1alpha1.Suite) {
+			s.Spec.Components = []lasuitev1alpha1.Component{{Kind: lasuitev1alpha1.ComponentPostgreSQL, Managed: true, Provider: "cnpg",
+				Backup: &lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://bc-bucket", EndpointURL: "https://s3.example.com",
+					CredentialsSecretRef: corev1.LocalObjectReference{Name: "inf-bc-creds"}}}}
+		})
+		previous := probePassBudget
+		probePassBudget = infra.CheckTimeout - time.Second // less than a check may take
+		DeferCleanup(func() { probePassBudget = previous })
+		var asked atomic.Int32
+		r := suiteReconciler(withPlugin)
+		r.S3Inspect = func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
+			asked.Add(1)
+			return infra.S3Bucket{Exists: true}, nil
+		}
+		again := func() time.Duration {
+			res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+			return res.RequeueAfter
+		}
+		first, second, third := again(), again(), again()
+		Expect(asked.Load()).To(BeZero(), "a check that the deadline would cut is not started")
+		Expect(first).To(BeNumerically(">=", retryWait))
+		Expect(second).To(BeNumerically(">", first))
+		Expect(third).To(BeNumerically(">", second), "a question that was not asked for lack of time is a cut, and the delay grows")
+	})
+
 	It("reads the defaults that the platform writes as the admin wrote them: no rule on the names of a team, no wait (a Suite does not name them)", func() {
 		key := setup("inf-pd", func(s *lasuitev1alpha1.Suite) { s.Spec.Components = nil })
 		ns := "lasuite-inf-pd"
@@ -1036,6 +1068,7 @@ var _ = Describe("Suite infrastructure", func() {
 				},
 			})
 		})
+		needNoRoom(GinkgoT())
 		previous := probePassBudget
 		probePassBudget = 300 * time.Millisecond
 		DeferCleanup(func() { probePassBudget = previous })

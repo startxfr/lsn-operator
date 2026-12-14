@@ -262,6 +262,7 @@ func TestWorkersThatRunTogetherNeverExceedTheBudget(t *testing.T) {
 // A check that the deadline of the pass cut says that it ran out of time and starts no wait; one whose reconcile was stopped says nothing
 // and starts none; and a server that answered, even at the deadline, is a failure (lsn-security I16, F4).
 func TestACutCheckIsNoFailure(t *testing.T) {
+	needNoRoom(t)
 	externalBackoff.forget()
 	defer externalBackoff.forget()
 	ctx := withProbeBudget(context.Background(), 20*time.Millisecond)
@@ -698,8 +699,8 @@ func TestTheTurnThatIsNotGivenIsNeitherAnAnswerNorASuccess(t *testing.T) {
 	_, _, _ = reach(context.Background(), infra.BackupLocation{Bucket: "bkt"}) // a failure
 	checkedBuckets.forget()                                                    // the answer of the cache is not what is under test
 	got, wait, err := reach(context.Background(), infra.BackupLocation{Bucket: "bkt"})
-	if err != nil || got != reachLater || wait <= retryWait {
-		t.Errorf("a wait of the backups gave %v after %v (err %v), want reachLater with the wait of the target", got, wait, err)
+	if err != nil || got != reachWaiting || wait <= retryWait {
+		t.Errorf("a wait of the backups gave %v after %v (err %v), want reachWaiting with the wait of the target", got, wait, err)
 	}
 }
 
@@ -864,5 +865,212 @@ func TestAFinishedCheckDoesNotReleaseAnother(t *testing.T) {
 	<-done
 	if pending != 1 {
 		t.Errorf("a check under way is counted %d times after another one finished, want 1", pending)
+	}
+}
+
+// needNoRoom lets a check of a team start in a pass of a few milliseconds, for the tests of what a cut does (callRoomNeeded is what the
+// operator needs).
+func needNoRoom(t interface{ Cleanup(func()) }) {
+	previous := callRoomNeeded
+	callRoomNeeded = 0
+	t.Cleanup(func() { callRoomNeeded = previous })
+}
+
+// A wait of the backups is never an answer: nothing is cached for it, so the next turn is a wait again, and never "the key opens the bucket"
+// (lsn-security: a wait that was turned into a success and cached).
+func TestAWaitOfTheBackupsIsNeverCachedAsAnAnswer(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	useClock(t, &now)
+	resetBucketChecks()
+	defer resetBucketChecks()
+	previous := checkedBuckets.now
+	checkedBuckets.now = func() time.Time { return now } // the floor of the answers is the time of the test
+	defer func() { checkedBuckets.now = previous }()
+	asked := 0
+	refuse := func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) { //nolint:unparam // a service that refuses every key
+		asked++
+		return infra.S3Bucket{}, errors.New("AccessDenied")
+	}
+	secret := func(version string) *corev1.Secret {
+		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "s3", ResourceVersion: version}, Data: map[string][]byte{
+			infra.KeyAccessKeyID: []byte("AKIA-W"), infra.KeySecretAccessKey: []byte("x")}}
+	}
+	want := infra.BackupLocation{Bucket: "bkt"}
+	backup := lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://bkt"}
+	for i := range 2 { // two failures: the wait is two minutes, and the floor of the answer cache is over after one
+		reach := bucketReachFor(refuse, secret(fmt.Sprint(i)), backup, true)
+		reach(context.Background(), want) //nolint:errcheck // the answers are under test
+		now = now.Add(61 * time.Second)
+	}
+	before := asked
+	for i := range 3 {
+		got, wait, err := bucketReachFor(refuse, secret(fmt.Sprint(10+i)), backup, true)(context.Background(), want)
+		if err != nil || got != reachWaiting || wait <= 0 {
+			t.Errorf("turn %d: %v after %v (err %v), want reachWaiting: a wait was served as an answer", i, got, wait, err)
+		}
+	}
+	if asked != before {
+		t.Errorf("the service was asked %d times during the wait", asked-before)
+	}
+}
+
+// A panic of the call of the backups is charged and releases the turn, as the one of the storage is (lsn-security M07).
+func TestAPanicAtTheBackupsIsChargedAndReleased(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	useClock(t, &now)
+	resetBucketChecks()
+	defer resetBucketChecks()
+	panics := func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) { panic("a bug") }
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "s3", ResourceVersion: "1"}, Data: map[string][]byte{
+		infra.KeyAccessKeyID: []byte("AKIA-P"), infra.KeySecretAccessKey: []byte("x")}}
+	func() {
+		defer func() { _ = recover() }()
+		_, _, _ = bucketReachFor(panics, secret, lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://bkt"}, true)(context.Background(),
+			infra.BackupLocation{Bucket: "bkt"})
+	}()
+	externalBackoff.mu.Lock()
+	failures, pending := len(externalBackoff.namespaces["ns"].failures), externalBackoff.namespaces["ns"].pending
+	externalBackoff.mu.Unlock()
+	if failures != 1 || pending != 0 {
+		t.Errorf("a panic of the backups: %d failures charged and %d pending, want 1 and 0", failures, pending)
+	}
+}
+
+// A check of a team does not start when the pass has less time than a check may take: the deadline would cut it, and a cut says nothing of
+// its target (lsn-security MF2). It is asked again, and nothing is charged. What the platform wrote is not held to it.
+func TestACheckOfATeamDoesNotStartWithLessTimeThanItNeeds(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	useClock(t, &now)
+	resetBucketChecks()
+	defer resetBucketChecks()
+	short := withProbeBudget(context.Background(), infra.CheckTimeout-time.Second)
+	enough := withProbeBudget(context.Background(), infra.CheckTimeout+time.Second)
+	started := 0
+	call := func(context.Context) error { started++; return nil }
+	inspect := func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
+		started++
+		return infra.S3Bucket{Exists: true}, nil
+	}
+	target := infra.S3Target{Endpoint: "https://s3.example.test", AccessKeyID: "AKIA", SecretAccessKey: "x"}
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "s3", ResourceVersion: "1"}, Data: map[string][]byte{
+		infra.KeyAccessKeyID: []byte("AKIA"), infra.KeySecretAccessKey: []byte("x")}}
+
+	st := &infraStatus{}
+	if out, _ := st.externalCheck(short, "ns", "valkey", "h:6379/u", true, call); out != outcomeCut || st.cuts != 1 || started != 0 {
+		t.Errorf("a team's check with too little time: %v, %d cuts, %d started: want a cut, and not started", out, st.cuts, started)
+	}
+	if out, _ := (&infraStatus{}).externalCheck(short, "ns", "valkey", "h:6379/u", false, call); out != outcomeOK || started != 1 {
+		t.Errorf("a platform default with little time: %v, %d started: the platform's checks are not held to it", out, started)
+	}
+	started = 0
+	if _, status := (storageProbe{inspect: inspect, target: target, bucket: "b", team: true, namespace: "ns"}).verdict(short); status != probeDeferred || started != 0 {
+		t.Errorf("a team's bucket with too little time: %v, %d started", status, started)
+	}
+	if got, _, _ := bucketReachFor(inspect, secret, lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://bkt"}, true)(short,
+		infra.BackupLocation{Bucket: "bkt"}); got != reachLater || started != 0 {
+		t.Errorf("a team's backups with too little time: %v, %d started", got, started)
+	}
+	externalBackoff.mu.Lock()
+	charged := len(externalBackoff.namespaces)
+	externalBackoff.mu.Unlock()
+	if charged != 0 {
+		t.Errorf("a check that did not start left %d namespaces in the backoff", charged)
+	}
+	// With the time, they start.
+	if out, _ := (&infraStatus{}).externalCheck(enough, "ns", "valkey", "h:6379/u", true, call); out != outcomeOK {
+		t.Errorf("a team's check with the time: %v, want it asked", out)
+	}
+	if _, status := (storageProbe{inspect: inspect, target: target, bucket: "b", team: true, namespace: "ns"}).verdict(enough); status != probeDone {
+		t.Errorf("a team's bucket with the time: %v, want it asked", status)
+	}
+}
+
+// Past the namespace that holds the most keys goes first when there are too many in all, and not the oldest key of all (lsn-security M09).
+func TestTheNamespaceThatHoldsTheMostKeysLosesTheOldest(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	b := backoffAt(&now)
+	add := func(ns string, n int) {
+		for i := range n {
+			now = now.Add(time.Millisecond)
+			key := fmt.Sprintf("%s-%d", ns, i)
+			b.begin(key, ns)
+			b.finish(key, ns, callOK)
+		}
+	}
+	add("small", 1) // the oldest key of all
+	for i := range 15 {
+		add(fmt.Sprintf("big-%d", i), namespaceEntries)
+	}
+	add("rest", backoffEntries-1-15*namespaceEntries)
+	if len(b.entries) != backoffEntries {
+		t.Fatalf("%d keys, want %d", len(b.entries), backoffEntries)
+	}
+	now = now.Add(time.Millisecond)
+	b.begin("small-new", "small")
+	if _, found := b.entries["small-0"]; !found {
+		t.Error("the oldest key of all went, though its namespace holds one key: the namespace that holds the most must lose its own")
+	}
+	if _, found := b.entries["big-0-0"]; found {
+		t.Error("the oldest key of the namespaces that hold the most was kept")
+	}
+}
+
+// A namespace with nothing in its budget goes before one that holds failures of the hour, whatever their ages (lsn-security M10b).
+func TestANamespaceWithAnEmptyBudgetGoesBeforeOneThatHoldsFailures(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	b := backoffAt(&now)
+	b.begin("old-key", "old")
+	b.finish("old-key", "old", callFailed) // the oldest namespace, and it holds a failure of the hour
+	for i := range backoffEntries - 1 {
+		now = now.Add(time.Millisecond)
+		key := fmt.Sprintf("k-%d", i)
+		ns := fmt.Sprintf("ns-%d", i)
+		b.begin(key, ns)
+		b.finish(key, ns, callOK) // nothing in their budgets
+	}
+	now = now.Add(time.Millisecond)
+	b.begin("new-key", "new")
+	if n := b.namespaces["old"]; n == nil || len(n.failures) != 1 {
+		t.Error("a namespace that holds a failure of the hour was evicted before namespaces with an empty budget")
+	}
+	if _, found := b.namespaces["ns-0"]; found {
+		t.Error("the oldest namespace with an empty budget was kept")
+	}
+}
+
+// A key that is under way for another worker is a cut, which grows the delay of the Suite (lsn-security M11).
+func TestAKeyThatIsUnderWayCountsAsACut(t *testing.T) {
+	externalBackoff.forget()
+	defer externalBackoff.forget()
+	key := bucketKey("ns", "valkey", normalTarget("h:6379/u"))
+	if _, state := externalBackoff.begin(key, "ns"); state != beginGo {
+		t.Fatalf("begin: %v", state)
+	}
+	st := &infraStatus{}
+	asked := false
+	out, _ := st.externalCheck(context.Background(), "ns", "valkey", "h:6379/u", true, func(context.Context) error { asked = true; return nil })
+	if out != outcomeCut || st.cuts != 1 || st.retry != 0 || asked {
+		t.Errorf("a key under way: %v, %d cuts, retry %v, asked %v: want a cut, no short retry, and no call", out, st.cuts, st.retry, asked)
+	}
+}
+
+// A success that arrives once the pass was stopped is neutral, as an error is: the answer cache discards the verdict, and the key must not
+// earn the exemption for what is not kept (lsn-security S5).
+func TestALateSuccessEarnsNothing(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	useClock(t, &now)
+	turn, _, state := beginS3("ns", "https://s3.example.test", "AKIA", "late")
+	if state != beginGo {
+		t.Fatalf("begin: %v", state)
+	}
+	stopped, cancel := context.WithCancel(context.Background())
+	cancel()
+	turn.end(stopped, nil, true)
+	externalBackoff.mu.Lock()
+	e := externalBackoff.entries[turn.key]
+	earned, inflight := !e.okAt.IsZero(), e.inflight
+	externalBackoff.mu.Unlock()
+	if earned || inflight {
+		t.Errorf("a late success: exemption earned %v, still under way %v: want neither", earned, inflight)
 	}
 }

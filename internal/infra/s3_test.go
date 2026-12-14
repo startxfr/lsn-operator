@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -107,5 +108,23 @@ func TestS3InspectRefusesTheNamesATeamMayNotUse(t *testing.T) {
 		if errors.Is(err, errTeamHost) {
 			t.Errorf("%s with no ForTeam was refused as a name of a team", endpoint)
 		}
+	}
+}
+
+// The library does not retry the request of a probe: a server that answers 503 gets one request, not the ten that the library sends by
+// default (lsn-security MF2: the probe of a host that a team names is not amplified).
+func TestS3InspectAsksOnceOfAServerThatFails(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	target := S3Target{Endpoint: srv.URL, Region: "eu-west-3", AccessKeyID: "AKIA", SecretAccessKey: "x", AllowLocal: true}
+	if _, err := S3Inspect(context.Background(), target, "bucket", false); err == nil {
+		t.Error("a 503 was no failure")
+	}
+	if n := requests.Load(); n != 1 {
+		t.Errorf("a server that answers 503 got %d requests from one probe, want 1", n)
 	}
 }

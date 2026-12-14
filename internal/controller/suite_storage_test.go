@@ -396,6 +396,68 @@ var _ = Describe("The external object storage of a Suite, against a server that 
 		Expect(asked).To(BeZero())
 	})
 
+	It("says that a bucket that waits for its failures failed, and writes no Secret for it; a wait for the budget is a pending check (MF1 and S1 of lsn-security)", func() {
+		resetBucketChecks()
+		DeferCleanup(resetBucketChecks)
+		denied := func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
+			return infra.S3Bucket{}, errors.New("AccessDenied")
+		}
+		condition := func(s *lasuitev1alpha1.Suite) *metav1.Condition {
+			c := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady)
+			Expect(c).NotTo(BeNil())
+			return c
+		}
+		secretOf := func(s *lasuitev1alpha1.Suite) error {
+			return k8sClient.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: infra.SecretName(s.Name, "docs", infra.ConnectionObjectStorage)},
+				&corev1.Secret{})
+		}
+
+		By("no list: a bucket that failed reads the text of any failure, with no time, and is not Ready")
+		key := setup("sto-w1", nil, nil)
+		r := suiteReconciler(allProviders)
+		r.S3Inspect = denied
+		run(ctx, r, key)
+		checkedStorage.forget() // the floor of the answers is over; the wait of the failures is not
+		s := run(ctx, r, key)
+		c := condition(s)
+		Expect(c.Status).To(Equal(metav1.ConditionFalse))
+		Expect(c.Reason).To(Equal(lasuitev1alpha1.ReasonComponentCheckFailed))
+		Expect(c.Message).To(ContainSubstring("cannot read bucket acme-docs: " + infra.S3FailureOpen))
+		Expect(c.Message).NotTo(ContainSubstring("next check at"), "with no list a failure and a missing bucket read the same, and no time")
+		Expect(secretOf(s)).NotTo(Succeed(), "a bucket that waits has no connection Secret")
+
+		By("a list: it says that the last check failed, and when it is asked again")
+		resetBucketChecks()
+		key = setup("sto-w2", []string{"https://s3.example.com"}, nil)
+		run(ctx, r, key)
+		checkedStorage.forget()
+		s = run(ctx, r, key)
+		c = condition(s)
+		Expect(c.Status).To(Equal(metav1.ConditionFalse))
+		Expect(c.Reason).To(Equal(lasuitev1alpha1.ReasonComponentCheckFailed))
+		Expect(c.Message).To(ContainSubstring("cannot read bucket acme-docs: the last check failed; next check at"))
+		Expect(secretOf(s)).NotTo(Succeed())
+
+		By("the budget of the namespace is spent: a bucket that was never asked is pending, not failed, and has no Secret either")
+		resetBucketChecks()
+		for i := range namespaceFailures {
+			k := fmt.Sprintf("spent-%d", i)
+			externalBackoff.begin(k, testNamespace)
+			externalBackoff.finish(k, testNamespace, callFailed)
+		}
+		key = setup("sto-w3", nil, nil)
+		r.S3Inspect = func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
+			Fail("the service was asked with the budget spent")
+			return infra.S3Bucket{}, nil
+		}
+		s = run(ctx, r, key)
+		c = condition(s)
+		Expect(c.Status).To(Equal(metav1.ConditionFalse))
+		Expect(c.Reason).To(Equal(lasuitev1alpha1.ReasonComponentNotReady))
+		Expect(c.Message).To(ContainSubstring("is not asked again before this time; next check at"))
+		Expect(secretOf(s)).NotTo(Succeed())
+	})
+
 	It("counts the answers for the storage of the platform against the Suite that asks, and not against the platform (I5 of lsn-security)", func() {
 		key := setup("sto-plat", nil, func(s *lasuitev1alpha1.Suite) { s.Spec.Components = nil })
 		creds := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "lasuite-sto-plat", Name: "plat-s3"},
@@ -423,6 +485,7 @@ var _ = Describe("The external object storage of a Suite, against a server that 
 
 	It("stops asking when the pass has used its time, and says that the rest is pending, never a failure (the tarpit, decision of lsn-main)", func() {
 		key := setup("sto-slow", nil, func(s *lasuitev1alpha1.Suite) { s.Spec.Apps.Drive.Hostname = "files.acme.example.com" })
+		needNoRoom(GinkgoT())
 		previous := probePassBudget
 		probePassBudget = 50 * time.Millisecond
 		DeferCleanup(func() { probePassBudget = previous })
