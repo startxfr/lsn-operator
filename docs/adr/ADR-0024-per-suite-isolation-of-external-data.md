@@ -87,7 +87,7 @@ view of the objects of other tenants, gives an oracle, and was the source of the
 may use a bucket and says nothing about who does.
 
 **Decision:** a new database names a bucket and no path, and the operator adds nothing to it. The operator opens the bucket with the key
-of the database (an S3 HEAD) when the database is new and when its destination, endpoint or Secret changes, never on a timer, and
+of the database (an S3 HEAD) when the database is new and when its destination, endpoint or Secret changes (and again every five minutes while its key is unverified, `BackupKeyUnverified`), and
 answers the same words, reason `BackupBucketUnreachable`, to every failure. **That proves that the key opens the bucket, not that it is
 limited to it.** Limiting the key to one bucket is the duty of the cluster admin, and one key per database is the isolation boundary
 (`s3:ListBucket` on the bucket and Get, Put and Delete on its objects, nothing else). A database that backs up under a prefix since
@@ -137,7 +137,7 @@ What `v0.11` closes of that (decided by the user, 2026-12-13):
   the team edits, and only a success of that same target starts it again. A namespace also has a budget of failed tries an hour across its
   targets. The defaults that the cluster admin writes in the platform keep the name resolution of `v0.10` and are not put off.
 
-This is a brake and not a proof, and its bound is exact: **at most twenty failed tries an hour for a namespace** (ten for the targets that
+This is a brake and not a proof, and its bound is: **at most twenty failed tries an hour for a namespace** (ten for the targets that
 did not answer in the hour, ten more for the failures of the targets whose last result is an answer, which have a cap of their own: a name
 that a team points at a server of its own that accepts any login, then at a victim, earns the exemption and spends it, and the alternation
 costs at most those ten, with one name or with twenty; a host written in another case or with a final dot is the same target). A check is
@@ -156,7 +156,8 @@ What stays until `v0.12`: a team that knows the address of a pod or a Service of
 failure at most once every one to fifteen minutes for a target and twenty times an hour for a namespace. `v0.12` limits `allow-operator` to
 the ports that the operator uses and adds a list of the external PostgreSQL, Valkey and OpenSearch hosts, as `allowedS3Endpoints` is for S3
 (WP-0013: the ports alone do not close it, since 5432 and 9200 stay open to every team; only the list does).
-the operator never calls the loopback, link-local, multicast or metadata addresses. Fixes after the independent review of `d5-v2` (lsn-main and lsn-security, 2026-12-13):
+
+The operator never calls the loopback, link-local, multicast or metadata addresses. Fixes after the independent review of `d5-v2` (lsn-main and lsn-security, 2026-12-13):
 - What a team writes is bounded before it is read: `destinationPath` is at most 1024 characters, `endpointURL` 2048, a bucket name is
   one of S3 (3 to 63 characters, `[a-z0-9.-]`), and the answers that the operator remembers are keyed by a hash of the namespace, the
   Secret, the endpoint and the bucket, so that no edit of a team grows the memory of the operator.
@@ -166,7 +167,8 @@ the operator never calls the loopback, link-local, multicast or metadata address
   after a change of its Secret, or by settings that cannot be read: its object store is left as it is, nothing new is recorded, and a
   Warning (`BackupKeyUnverified`, `BackupSettingsKept`) says so; the key is asked again.
 - The external object storage and the backups answer a team with one of four fixed texts, and never with what the network said; the
-  same service is asked at most once a minute.
+  same bucket is asked at most once a minute for a namespace, an access key, an endpoint and a bucket (a failure waits 1 to 15 minutes, as the
+  other checks do), and a wait is a pending check, never a success or a failure.
 - The proxy of the environment of the operator (`HTTPS_PROXY`, set by OLM from the cluster `Proxy`) is the only address that the dial
   lets through unchecked; behind it the dial sees nothing else, so the name of a team is checked before the request, and the proxy is
   the only control after it (a name that rebinds with a zero TTL gets past the check, since the proxy resolves it again): it must refuse
@@ -193,7 +195,7 @@ Second round of fixes (lsn-main, lsn-security, 2026-12-13):
   worker is under too; a check that is cut is no answer and is not kept, and it is said as "ran out of time", never as a failure of the
   service, and it does not start the wait of the failures. Each check is at most five seconds (two for each step), and the
   Suites are reconciled by four workers and the platforms by two.
-- What a server of a team sends is read up to a bound: a line of 512 bytes (Valkey), a message of 64 KiB (PostgreSQL), 256 KiB of an
+- What a server of a team sends is read up to a bound: a line of 512 bytes (Valkey), a message of 64 KiB and 1 MiB for a whole login (PostgreSQL), 256 KiB of an
   answer and 64 KiB of headers (S3, OpenSearch).
 - The record keeps the NAME of the Secret and the retention with which the bucket was opened, and a lost object store is made again with
   them, never with a Secret that was written to the settings since and was not checked. A database whose record predates them (a legacy

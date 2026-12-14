@@ -296,7 +296,9 @@ stops being ready; give it an address of the network). Their TLS and their crede
 - What a server of a team sends is read up to a limit, and what goes over it is a failure: a line of 512 bytes for a Valkey, 64 KiB for a
   message of a PostgreSQL and 1 MiB for a whole login, 256 KiB for the body of an answer of an S3 service and 64 KiB for its headers.
 - The checks of an S3 service that a Suite writes (the external object storage and the keys of the backups) are under the same wait and the
-  same budget, keyed on the endpoint and the access key ID, whatever the region, the Secret or the bucket.
+  same budget, keyed on the namespace, the endpoint (scheme, host and port, not its path), the access key ID and the bucket, whatever the region
+  or the Secret. A wait gives no answer and no success: the Suite says when the bucket is asked again. A bucket that is not there is not a
+  failure that is charged, and it does not earn the exemption of the targets that answered (only an existing bucket does).
 - The Suites are reconciled by four workers and the platforms by two (one each before): a service that answers slowly holds one of them
   for the time of the pass at most, and a Suite whose checks are cut again and again is asked again after a delay that doubles to five minutes.
 - An OpenSearch that answers with a redirect (a 3xx) fails the check: the redirect is not followed. An external OpenSearch takes the port
