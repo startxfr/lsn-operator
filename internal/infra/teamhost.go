@@ -56,7 +56,10 @@ func TeamHost(host, namespace string) (string, error) {
 			if labels[i-1] != namespace {
 				return "", errTeamHost
 			}
-			return host, nil
+			if i == len(labels)-1 {
+				return host, nil // "service.namespace.svc": the search domains of the cluster complete it
+			}
+			return name + ".", nil // with a domain after it, it is a full name: resolved as it is, no search domain applies
 		}
 	}
 	if len(labels) == 2 && labels[1] == namespace {

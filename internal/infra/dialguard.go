@@ -32,7 +32,7 @@ var embeddedIPv4 = []struct {
 }
 
 // forbiddenPrefixes are the addresses that the checks of the operator never dial, whatever name resolved to them: the loopback
-// and the unspecified addresses, the link-local ranges (the metadata service of the clouds is 169.254.169.254 and fd00:ec2::254),
+// and the unspecified addresses, the link-local ranges (the metadata service of the clouds is 169.254.169.254 and fd00:ec2::254, and the one of Google fd20:ce::254),
 // the multicast ranges, the other addresses of the metadata services (Alibaba, Oracle, the WireServer of Azure), and the NAT64 prefix
 // of local use (RFC 8215), whose embedded address depends on the length that its network gives the prefix and is not read.
 var forbiddenPrefixes = []netip.Prefix{
@@ -40,7 +40,7 @@ var forbiddenPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("::/128"),
 	netip.MustParsePrefix("169.254.0.0/16"), netip.MustParsePrefix("fe80::/10"),
 	netip.MustParsePrefix("224.0.0.0/4"), netip.MustParsePrefix("ff00::/8"),
-	netip.MustParsePrefix("fd00:ec2::/32"),
+	netip.MustParsePrefix("fd00:ec2::/32"), netip.MustParsePrefix("fd20:ce::254/128"),
 	netip.MustParsePrefix("100.100.100.200/32"), netip.MustParsePrefix("192.0.0.192/32"), netip.MustParsePrefix("168.63.129.16/32"), // lsn-allow-ip: the metadata addresses of Alibaba, Oracle and Azure, which the operator never dials
 	netip.MustParsePrefix("64:ff9b:1::/48"),
 }

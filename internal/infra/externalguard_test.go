@@ -304,3 +304,30 @@ func TestAnOpenSearchEndpointIsTheAddressOfAServer(t *testing.T) {
 		t.Error("the check sent a request to a path")
 	}
 }
+
+// An OpenSearch that answers with a 1xx is not a success: the check wants a 2xx (lsn-security).
+func TestAnOpenSearchThatAnswersWithAnInformationIsNotUp(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = c.Close() }()
+				buf := make([]byte, 4096)
+				_, _ = c.Read(buf)
+				_, _ = c.Write([]byte("HTTP/1.1 101 Switching Protocols\r\nConnection: close\r\n\r\n"))
+			}()
+		}
+	}()
+	err = OpenSearchPing(context.Background(), "http://"+l.Addr().String(), "u", "p")
+	if err == nil {
+		t.Error("a 101 was taken for an OpenSearch that is up")
+	}
+}

@@ -413,6 +413,7 @@ var _ = Describe("Suite infrastructure", func() {
 		}
 		messages := map[string]string{}
 		for name, dest := range map[string]string{"inf-bkb-nope": "s3://nobody-bkb", "inf-bkb-nope2": "s3://somebody-bkb"} {
+			resetBucketChecks() // the same key asked about two buckets of one namespace is one target, and waits after a failure
 			s = run(closed, setup(name, withBackup(dest)))
 			// The reason is the one of the most serious problem of the Suite, which is a missing provider in this fixture: the
 			// reason BackupBucketUnreachable is tested on its own (TestAnUnreachableBucketHasItsOwnReason).
@@ -754,40 +755,87 @@ var _ = Describe("Suite infrastructure", func() {
 		Expect(c.Message).To(Equal("postgresql: credentials Secret default/inf-ext-pg not found"))
 	})
 
-	It("never refuses or makes again the cluster of a Suite that v0.10 made: conditions, a cluster that it controls, no record", func() {
+	It("never refuses or makes again the cluster of a Suite that v0.10 made: conditions, a cluster that it controls, no record, the key no longer opens the bucket", func() {
 		withPlugin := platform.StaticProviders{"cnpg": true, "opensearch-operator": true, infra.ProviderBarmanCloud: true}
 		creds := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "inf-v10-creds"},
 			StringData: map[string]string{"AWS_ACCESS_KEY_ID": "AKIA", "AWS_SECRET_ACCESS_KEY": "backup-secret"}}
 		Expect(k8sClient.Create(ctx, creds)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, creds) })
+		backup := lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://v10-bucket", CredentialsSecretRef: corev1.LocalObjectReference{Name: "inf-v10-creds"}}
 		key := setup("inf-v10", func(s *lasuitev1alpha1.Suite) {
-			s.Spec.Components = []lasuitev1alpha1.Component{{Kind: lasuitev1alpha1.ComponentPostgreSQL, Managed: true, Provider: "cnpg",
-				Backup: &lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://v10-bucket",
-					CredentialsSecretRef: corev1.LocalObjectReference{Name: "inf-v10-creds"}}}}
+			s.Spec.Components = []lasuitev1alpha1.Component{{Kind: lasuitev1alpha1.ComponentPostgreSQL, Managed: true, Provider: "cnpg", Backup: &backup}}
 		})
+		opens := true
 		r := suiteReconciler(withPlugin)
 		r.S3Inspect = func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
-			return infra.S3Bucket{Exists: true}, nil
+			return infra.S3Bucket{Exists: opens}, nil
 		}
 		s := run(r, key)
 		live := cnpg("Cluster", "inf-v10-postgresql")
-
-		By("what v0.10 left: the conditions and the cluster, and no record of the backups")
-		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
-		Expect(s.Status.Conditions).NotTo(BeEmpty())
-		s.Status.Backup = nil
-		Expect(k8sClient.Status().Update(ctx, s)).To(Succeed())
-
-		By("the passes of this version keep the cluster, and refuse nothing")
-		for pass := 1; pass <= 2; pass++ {
-			s = run(r, key)
-			Expect(meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady).Message).NotTo(
-				ContainSubstring("take over"), "pass %d", pass)
+		storeKey := client.ObjectKey{Namespace: testNamespace, Name: "inf-v10-postgresql-backup"}
+		destination := func() string {
+			u := &unstructured.Unstructured{}
+			u.SetGroupVersionKind(infra.BarmanObjectStore)
+			Expect(k8sClient.Get(ctx, storeKey, u)).To(Succeed())
+			d, _, _ := unstructured.NestedString(u.Object, "spec", "configuration", "destinationPath")
+			return d
+		}
+		forgetTheRecord := func() {
+			GinkgoHelper()
+			Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+			s.Status.Backup = nil
+			Expect(k8sClient.Status().Update(ctx, s)).To(Succeed())
+		}
+		reasonOf := func(s *lasuitev1alpha1.Suite) string {
+			c := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady)
+			Expect(c).NotTo(BeNil())
+			return c.Message
+		}
+		noRefusal := func(s *lasuitev1alpha1.Suite) {
+			GinkgoHelper()
+			Expect(reasonOf(s)).NotTo(ContainSubstring("cannot be reached"), "a database that runs is not refused for a key")
+			Expect(reasonOf(s)).NotTo(ContainSubstring("a path"))
 			again := cnpg("Cluster", "inf-v10-postgresql")
-			Expect(again.GetUID()).To(Equal(live.GetUID()), "pass %d: the cluster was made again", pass)
+			Expect(again.GetUID()).To(Equal(live.GetUID()), "the cluster was made again")
 			Expect(metav1.IsControlledBy(again, s)).To(BeTrue())
 		}
-		Expect(s.Status.Backup).NotTo(BeNil(), "the record of the backups is written, as a database that runs")
+
+		By("what v0.10 left: the cluster and its store, the conditions, no record; the key no longer opens the bucket")
+		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+		Expect(s.Status.Conditions).NotTo(BeEmpty())
+		forgetTheRecord()
+		opens = false
+		resetBucketChecks()
+		for pass := 1; pass <= 2; pass++ {
+			s = run(r, key)
+			noRefusal(s)
+			Expect(meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionBackupKeyUnverified)).NotTo(BeNil(),
+				"pass %d: a database that runs is kept, with the warning, where a new one would be refused", pass)
+		}
+
+		By("what v0.10 really wrote: the object store under the prefix of the namespace and the name, and a platform that delists its service")
+		store := &unstructured.Unstructured{}
+		store.SetGroupVersionKind(infra.BarmanObjectStore)
+		Expect(k8sClient.Get(ctx, storeKey, store)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, store)).To(Succeed())
+		legacy := infra.BackupObjectStore(testNamespace, "inf-v10-postgresql", infra.Labels("inf-v10"), backup, testNamespace+"/inf-v10")
+		Expect(controllerutil.SetControllerReference(s, legacy, k8sClient.Scheme())).To(Succeed())
+		Expect(k8sClient.Create(ctx, legacy)).To(Succeed())
+		forgetTheRecord()
+		sp := &lasuitev1alpha1.SuitePlatform{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "inf-v10"}, sp)).To(Succeed())
+		sp.Spec.AllowedS3Endpoints = []string{"https://s3.example.com"} // AWS is not listed any more
+		Expect(k8sClient.Update(ctx, sp)).To(Succeed())
+		resetBucketChecks()
+		s = run(r, key)
+		noRefusal(s)
+		Expect(s.Status.Backup).NotTo(BeNil())
+		Expect(s.Status.Backup.Prefixed).To(BeTrue(), "the prefix of v0.10 is kept")
+		Expect(destination()).To(Equal("s3://v10-bucket/" + testNamespace + "/inf-v10"))
+		Expect(meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionBackupBucketShared)).NotTo(BeNil())
+		warn := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionBackupKeyUnverified)
+		Expect(warn).NotTo(BeNil(), "the platform that no longer lists the service says so, for a database under a prefix too")
+		Expect(warn.Reason).To(Equal(lasuitev1alpha1.ReasonBackupEndpointNotAllowed))
 	})
 
 	It("gives a Suite that is made again its kept cluster back after deletionPolicy Retain, with its backups (the recovery of infrastructure.md)", func() {
@@ -989,6 +1037,20 @@ var _ = Describe("Suite infrastructure", func() {
 		Expect(c.Message).NotTo(ContainSubstring("cannot connect"))
 		Expect(externalBackoffWait(bucketKey(testNamespace, "valkey", "cache.example.com:6379/app"))).To(BeZero(),
 			"and it does not start the wait")
+
+		By("a Suite whose checks are cut again and again is asked again after a delay that grows, and a pass with no cut gives it back")
+		again := func() time.Duration {
+			res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+			return res.RequeueAfter
+		}
+		first, second, third := again(), again(), again()
+		Expect(first).To(BeNumerically(">=", 5*time.Second))
+		Expect(second).To(BeNumerically(">", first))
+		Expect(third).To(BeNumerically(">", second))
+		r.ValkeyPing = func(context.Context, infra.ValkeyTarget) error { return nil }
+		again()
+		Expect(cuts.next(testNamespace+"/inf-slow")).To(Equal(retryWait), "the delay was given back by a pass with no cut")
 	})
 
 	It("checks an external Valkey, with a durable endpoint of its own", func() {

@@ -21,7 +21,7 @@ import (
 func TestForbidden(t *testing.T) {
 	for addr, want := range map[string]bool{
 		"127.0.0.1": true, "127.1.2.3": true, "::1": true, "0.0.0.0": true, "::": true,
-		"169.254.169.254": true, "169.254.0.1": true, "fe80::1": true, "fd00:ec2::254": true,
+		"169.254.169.254": true, "169.254.0.1": true, "fe80::1": true, "fd00:ec2::254": true, "fd20:ce::254": true,
 		"::ffff:169.254.169.254": true, "::ffff:127.0.0.1": true, "100.100.100.200": true, "192.0.0.192": true,
 		"224.0.0.1": true, "ff02::1": true,
 		// An IPv4 address carried by an IPv6 one that is routed to it.

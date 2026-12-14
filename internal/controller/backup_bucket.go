@@ -137,9 +137,14 @@ func placeBackup(ctx context.Context, rd client.Reader, in placeInput) (backupPl
 	// Under a prefix since before v0.11, and the settings still give that destination.
 	if in.LegacySuffix != "" && applied != nil && applied.SameBucket(want) && applied.Path == strings.Trim(want.Path+"/"+in.LegacySuffix, "/") &&
 		(in.Record == nil || in.Record.Prefixed) {
-		return backupPlace{suffix: in.LegacySuffix, legacy: true, record: lasuitev1alpha1.BackupRecord{
+		p := backupPlace{suffix: in.LegacySuffix, legacy: true, record: lasuitev1alpha1.BackupRecord{
 			DestinationPath: infra.BackupDestination(in.Backup, in.LegacySuffix), EndpointURL: in.Backup.EndpointURL, Prefixed: true,
-			CredentialsSecretName: in.Backup.CredentialsSecretRef.Name, RetentionPolicy: in.Backup.RetentionPolicy}}, nil
+			CredentialsSecretName: in.Backup.CredentialsSecretRef.Name, RetentionPolicy: in.Backup.RetentionPolicy}}
+		// A database of v0.10 that backs up under a prefix is never asked, but the platform that no longer lists its endpoint says so.
+		if in.Allowed != nil && !in.Allowed(want) {
+			p.warning = warnEndpoint
+		}
+		return p, nil
 	}
 	return placeOwnBucket(ctx, rd, in, ownBucket{mine: mine, want: want, legacyApplied: legacyApplied})
 }
