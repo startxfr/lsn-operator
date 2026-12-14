@@ -8,6 +8,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -17,10 +18,13 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	applypkg "github.com/startxfr/lsn-operator/internal/apply"
 	"github.com/startxfr/lsn-operator/internal/infra"
 )
 
@@ -353,16 +357,66 @@ func databaseClusterStep(ctx context.Context, rd client.Reader, c client.Client,
 	return state, nil
 }
 
-// recordNewCluster records the identity of the cluster that the operator has just made, read after its own apply.
-func recordNewCluster(ctx context.Context, c client.Client, owner client.Object, record **lasuitev1alpha1.DatabaseClusterRecord,
-	observed *unstructured.Unstructured) error {
-	if !metav1.IsControlledBy(observed, owner) {
-		return nil
+// foreignClusterText is what an owner says of a cluster of its database's name that it did not make. The operator never deletes it. Two ways
+// out are for whoever can write clusters in the namespace and, for the adoption, the status of the owner, which is the cluster admin's: the
+// cluster is made the owner's (an operator-made cluster whose owner was deleted and made again is this case, and holds data), or it is
+// removed once nothing in it is wanted, with the data kept if there is any.
+func foreignClusterText(name, namespace, owner, rename string) string {
+	return "a CloudNativePG cluster of the name " + name + " is in the namespace and " + owner + " did not make it: the operator does not take over a " +
+		"cluster that it did not make, and never deletes one. If it is the cluster of this database that was made by the operator before its " +
+		"owner was deleted and made again, the cluster admin adopts it by recording its identity (kubectl -n " + namespace + " patch <the " +
+		"resource of the owner> --subresource=status --type=merge -p '{\"status\":{\"databaseCluster\":{\"uid\":\"<metadata.uid of the cluster>\"}}}'); " +
+		"otherwise, once its data is saved if it holds any, whoever can delete clusters in the namespace removes it (kubectl -n " + namespace +
+		" delete clusters.postgresql.cnpg.io " + name + "), or " + rename
+}
+
+// createCluster makes the cluster of a database, controlled by its owner, and gives its identity: a cluster that appeared since the verdict
+// (a team made it in between) makes the create fail, and is foreign, where an apply would have patched it and taken it over. The fields of
+// a create belong to the manager of an update, which an apply could never remove a field from, so the caller applies the cluster at once
+// (it does at every pass) and this forgets the manager of the update, to leave the fields to the apply.
+func createCluster(ctx context.Context, c client.Client, scheme *runtime.Scheme, owner client.Object,
+	desired *unstructured.Unstructured, apply func(context.Context) error) (uid string, created bool, err error) {
+	obj := desired.DeepCopy()
+	if err := controllerutil.SetControllerReference(owner, obj, scheme); err != nil {
+		return "", false, err
 	}
+	switch err := c.Create(ctx, obj, client.FieldOwner(applypkg.FieldOwner)); {
+	case apierrors.IsAlreadyExists(err):
+		return "", false, nil
+	case err != nil:
+		return "", false, err
+	}
+	if err := apply(ctx); err != nil {
+		return "", false, err
+	}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+		return "", false, err
+	}
+	kept := make([]metav1.ManagedFieldsEntry, 0, len(obj.GetManagedFields()))
+	for _, e := range obj.GetManagedFields() {
+		if e.Manager == applypkg.FieldOwner && e.Operation == metav1.ManagedFieldsOperationUpdate {
+			continue
+		}
+		kept = append(kept, e)
+	}
+	if len(kept) > 0 && len(kept) < len(obj.GetManagedFields()) {
+		patch, err := json.Marshal([]map[string]any{{"op": "replace", "path": "/metadata/managedFields", "value": kept}})
+		if err != nil {
+			return "", false, err
+		}
+		if err := c.Patch(ctx, obj, client.RawPatch(types.JSONPatchType, patch)); err != nil {
+			return "", false, fmt.Errorf("give the fields of the cluster to the apply: %w", err)
+		}
+	}
+	return string(obj.GetUID()), true, nil
+}
+
+// recordNewCluster records the identity of the cluster that the operator has just made.
+func recordNewCluster(ctx context.Context, c client.Client, owner client.Object, record **lasuitev1alpha1.DatabaseClusterRecord, uid string) error {
 	if *record == nil {
 		*record = &lasuitev1alpha1.DatabaseClusterRecord{}
 	}
-	return recordDatabaseCluster(ctx, c, owner, *record, string(observed.GetUID()))
+	return recordDatabaseCluster(ctx, c, owner, *record, uid)
 }
 
 // errUnmarked is what a write of the status says when it would persist the first conditions of an owner without the record of its database
@@ -473,7 +527,9 @@ func restoreSettings(in placeInput, mine *unstructured.Unstructured, running *la
 	case in.SecretVersion != "" && in.SecretVersion == rec.SecretVersion:
 		// The Secret of the settings is the one that opened the bucket, unchanged.
 	default:
-		return nil, "it cannot be made again from the record, which does not name the Secret that opened the bucket"
+		return nil, "it cannot be made again from the record, which does not name the Secret that opened the bucket: the cluster admin can create " +
+			"it again (the destination and the credentials that were in use are in the status of this resource), or credentialsSecretRef can be " +
+			"given a key that opens the bucket, and the operator makes it again"
 	}
 	return &b, ""
 }
@@ -555,8 +611,7 @@ func setBackupConditions(conditions *[]metav1.Condition, generation int64, p bac
 		}
 	}
 	warn(lasuitev1alpha1.ConditionBackupStoreLost, lasuitev1alpha1.ReasonBackupStoreNotRestored, "the object store of the backups is gone, and "+
-		p.restoreBlocked+": the cluster admin can create it again (the destination and the credentials that were in use are in the status of "+
-		"this resource), or credentialsSecretRef can be given a key that opens the bucket, and the operator makes it again", p.restoreBlocked != "")
+		p.restoreBlocked, p.restoreBlocked != "")
 	warn(lasuitev1alpha1.ConditionBackupSettingsKept, lasuitev1alpha1.ReasonBackupSettingsKept,
 		"the backup settings were not applied, and the last ones are kept: "+p.ignored, p.ignored != "")
 }

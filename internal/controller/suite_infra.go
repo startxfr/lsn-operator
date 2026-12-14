@@ -227,16 +227,26 @@ func (r *SuiteReconciler) reconcilePostgreSQL(ctx context.Context, s *lasuitev1a
 		return err
 	}
 	if state == clusterForeign {
-		st.checkFailed = append(st.checkFailed, "postgresql: a CloudNativePG cluster of the name "+cluster.GetName()+" is in the namespace and "+
-			"this Suite did not make it: the operator does not take over a cluster that it did not make, and never deletes one; whoever can delete "+
-			"clusters in the namespace removes it, once it is known that nothing in it is wanted (kubectl -n "+s.Namespace+" delete "+
-			"clusters.postgresql.cnpg.io "+cluster.GetName()+"), or the Suite is renamed")
+		st.checkFailed = append(st.checkFailed, "postgresql: "+foreignClusterText(cluster.GetName(), s.Namespace, "this Suite", "the Suite is renamed"))
 		return nil
 	}
 	if ok, err := r.reconcileBackupStore(ctx, s, sp, c, st); err != nil || !ok {
 		return err
 	}
-	if err := r.applyOwned(ctx, s, cluster); err != nil {
+	if state == clusterNew {
+		// Made, not applied: a cluster that a team made since the verdict is foreign, and the apply would take it over.
+		uid, created, err := createCluster(ctx, r.Client, r.Scheme, s, cluster, func(c context.Context) error { return r.applyOwned(c, s, cluster) })
+		if err != nil {
+			return fmt.Errorf("create the PostgreSQL cluster: %w", err)
+		}
+		if !created {
+			st.checkFailed = append(st.checkFailed, "postgresql: "+foreignClusterText(cluster.GetName(), s.Namespace, "this Suite", "the Suite is renamed"))
+			return nil
+		}
+		if err := recordNewCluster(ctx, r.Client, s, &s.Status.DatabaseCluster, uid); err != nil {
+			return err
+		}
+	} else if err := r.applyOwned(ctx, s, cluster); err != nil {
 		return fmt.Errorf("apply the PostgreSQL cluster: %w", err)
 	}
 	for _, db := range dbs {
@@ -249,12 +259,6 @@ func (r *SuiteReconciler) reconcilePostgreSQL(ctx context.Context, s *lasuitev1a
 	observed.SetGroupVersionKind(infra.CNPGCluster)
 	if err := r.Get(ctx, client.ObjectKeyFromObject(cluster), observed); err != nil {
 		return err
-	}
-	// The cluster that the operator has just made: its identity is recorded at once, and the backups keep it.
-	if state == clusterNew {
-		if err := recordNewCluster(ctx, r.Client, s, &s.Status.DatabaseCluster, observed); err != nil {
-			return err
-		}
 	}
 	stampClusterUID(s.Status.Backup, s.Status.DatabaseCluster)
 	if ok, msg := infra.ClusterReady(observed, infra.Roles(dbs)); !ok {

@@ -23,6 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -841,6 +842,29 @@ var _ = Describe("Suite infrastructure", func() {
 				Expect(s.Status.Backup.ClusterUID).To(BeEmpty())
 			}
 		}
+	})
+
+	It("adopts a cluster that the cluster admin names, by recording its identity (the way out for a Suite made again over a running database)", func() {
+		key := setup("inf-ad", nil)
+		running := &unstructured.Unstructured{}
+		running.SetGroupVersionKind(infra.CNPGCluster)
+		running.SetNamespace(testNamespace)
+		running.SetName("inf-ad-postgresql")
+		running.Object["spec"] = map[string]any{"instances": int64(1)}
+		Expect(k8sClient.Create(ctx, running)).To(Succeed())
+		r := suiteReconciler(allProviders)
+		s := run(r, key)
+		Expect(meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady).Message).To(
+			ContainSubstring("the cluster admin adopts it by recording its identity"))
+
+		By("the cluster admin records the identity, as the condition says")
+		patch := fmt.Sprintf(`{"status":{"databaseCluster":{"uid":%q}}}`, running.GetUID())
+		Expect(k8sClient.Status().Patch(ctx, s, client.RawPatch(types.MergePatchType, []byte(patch)))).To(Succeed())
+		s = run(r, key)
+		Expect(meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady).Message).NotTo(
+			ContainSubstring("does not take over"))
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(running), running)).To(Succeed())
+		Expect(metav1.IsControlledBy(running, s)).To(BeTrue(), "the cluster is the Suite's now")
 	})
 
 	It("is still new after a first status write that failed: the marker and the first conditions are one write (a team reads the identity of its Suite)", func() {

@@ -354,3 +354,117 @@ func TestAHealthyPostgreSQLStaysGreenWhileAnOpenSearchKeepsFailing(t *testing.T)
 		t.Errorf("the OpenSearch was asked %d times in two hours: the budget of the namespace is %d an hour", failing, namespaceFailures)
 	}
 }
+
+// A team that points a name at a server of its own that accepts any login, then at a victim, then back, earns no more than the budget
+// allows, with one name or with twenty: at most twice the failures of a namespace an hour, whatever the names (lsn-security A1).
+func TestTheFlipOfANameBetweenAServerOfItsOwnAndAVictimIsBounded(t *testing.T) {
+	for _, names := range []int{1, 20} {
+		t.Run(fmt.Sprintf("%d names", names), func(t *testing.T) {
+			now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+			useClock(t, &now)
+			ctx := context.Background()
+			asVictim := make([]bool, names) // what each name points at now: false is the server of the team
+			victimFailures := 0
+			for step := 0; step < 3600/5; step++ {
+				for i := range names {
+					target := fmt.Sprintf("name-%d.example.test:6379/u", i)
+					st := &infraStatus{}
+					st.externalCheck(ctx, "ns", "valkey", target, true, func(context.Context) error {
+						if asVictim[i] {
+							victimFailures++
+							asVictim[i] = false
+							return errTargetRefused
+						}
+						asVictim[i] = true // the next time, the name points at the victim
+						return nil
+					})
+				}
+				now = now.Add(5 * time.Second)
+			}
+			if victimFailures > 2*namespaceFailures {
+				t.Errorf("%d guesses in an hour with %d name(s): the bound is %d", victimFailures, names, 2*namespaceFailures)
+			}
+			if victimFailures == 0 {
+				t.Error("the scenario did not run")
+			}
+		})
+	}
+}
+
+// A name written with another case, or with a final dot, is the same target.
+func TestAHostWrittenAnotherWayIsTheSameTarget(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	useClock(t, &now)
+	ctx := context.Background()
+	(&infraStatus{}).externalCheck(ctx, "ns", "valkey", "Victim.Example.COM:6379/u", true, func(context.Context) error { return errTargetRefused })
+	asked := 0
+	for _, again := range []string{"victim.example.com:6379/u", "victim.example.com.:6379/u", "VICTIM.example.com.:6379/U"} {
+		out, _ := (&infraStatus{}).externalCheck(ctx, "ns", "valkey", again, true, func(context.Context) error { asked++; return nil })
+		if out != outcomeFailed || asked != 0 {
+			t.Errorf("%q was asked again: %v", again, out)
+		}
+	}
+	if normalTarget("https://Search.Example.test.:9200/User") != "https://search.example.test:9200/user" {
+		t.Errorf("an OpenSearch target: %q", normalTarget("https://Search.Example.test.:9200/User"))
+	}
+}
+
+// A call that panics, as the controller recovers, leaves nothing reserved (lsn-security A2).
+func TestACheckThatPanicsReleasesItsKey(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	useClock(t, &now)
+	func() {
+		defer func() { _ = recover() }()
+		(&infraStatus{}).externalCheck(context.Background(), "ns", "valkey", "h:6379/u", true, func(context.Context) error { panic("a bug") })
+	}()
+	externalBackoff.mu.Lock()
+	inflight, pending := false, 0
+	for _, e := range externalBackoff.entries {
+		inflight = inflight || e.inflight
+	}
+	for _, n := range externalBackoff.namespaces {
+		pending += n.pending
+	}
+	externalBackoff.mu.Unlock()
+	if inflight || pending != 0 {
+		t.Errorf("a panic left a key under way (%v) or %d checks pending", inflight, pending)
+	}
+	if _, state := externalBackoff.begin(bucketKey("ns", "valkey", "h:6379/u"), "ns"); state != beginGo {
+		t.Errorf("the key of a check that panicked is %v, want it asked", state)
+	}
+}
+
+// A call that was cut counts for nothing and leaves nothing reserved; a key that is under way is neither a failure nor a wait; the failure
+// of a key that was exempt is spent from its own cap, not from the budget of the others (lsn-security B3).
+func TestWhatTheBackoffKeepsOfACutCallAndOfABusyKey(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	b := backoffAt(&now)
+	if _, state := b.begin("k", "ns"); state != beginGo {
+		t.Fatal("a new key is asked")
+	}
+	if wait, state := b.begin("k", "ns"); state != beginBusy || wait != 0 {
+		t.Errorf("a key that is under way: %v after %v, want busy with no wait", state, wait)
+	}
+	b.finish("k", "ns", callCut)
+	if e := b.entries["k"]; e.inflight || b.namespaces["ns"].pending != 0 || len(b.namespaces["ns"].failures) != 0 {
+		t.Errorf("a cut call left the key under way (%v), %d pending, %d failures", e.inflight, b.namespaces["ns"].pending, len(b.namespaces["ns"].failures))
+	}
+	// An exempt key (it answered, and its last result is an answer) that fails spends its own cap.
+	b.begin("k", "ns")
+	b.finish("k", "ns", callOK)
+	b.begin("k", "ns")
+	b.finish("k", "ns", callFailed)
+	if n := b.namespaces["ns"]; len(n.failures) != 0 || len(n.exempt) != 1 {
+		t.Errorf("the failure of an exempt key is in the budget of the others (%d) and not in its own (%d)", len(n.failures), len(n.exempt))
+	}
+	// And a key that failed is no longer exempt: the budget of the namespace applies to it.
+	now = now.Add(2 * time.Minute)
+	for i := range namespaceFailures {
+		key := fmt.Sprintf("other-%d", i)
+		b.begin(key, "ns")
+		b.finish(key, "ns", callFailed)
+	}
+	if wait, state := b.begin("k", "ns"); state != beginWait || wait <= 0 {
+		t.Errorf("a key that failed is still exempt from the budget: %v after %v", state, wait)
+	}
+}

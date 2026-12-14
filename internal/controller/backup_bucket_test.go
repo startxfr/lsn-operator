@@ -1554,3 +1554,25 @@ func TestWhatTheOperatorMayDoWithAClusterOfItsName(t *testing.T) {
 		})
 	}
 }
+
+// A cluster that appeared between the verdict and the create makes the create fail, and is foreign: it is not patched (lsn-security B1 ii).
+func TestAClusterThatAppearedSinceTheVerdictIsNotTakenOver(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := lasuitev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	owner := &lasuitev1alpha1.Suite{ObjectMeta: metav1.ObjectMeta{Name: "acme", Namespace: "acme-ns", UID: "acme-uid"}}
+	forged := clusterWithUID(owner, "forged-uid")
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(forged).Build()
+	applied := false
+	uid, created, err := createCluster(context.Background(), c, scheme, owner, cluster(nil), func(context.Context) error { applied = true; return nil })
+	if err != nil || created || uid != "" || applied {
+		t.Errorf("created %v, uid %q, applied %v, err %v: a cluster that is already there is foreign and is not applied to", created, uid, applied, err)
+	}
+	other := fake.NewClientBuilder().WithScheme(scheme).Build()
+	applied = false
+	if _, created, err := createCluster(context.Background(), other, scheme, owner, cluster(nil), func(context.Context) error { applied = true; return nil }); err != nil ||
+		!created || !applied {
+		t.Errorf("created %v, applied %v, err %v: a cluster that is not there is made and applied", created, applied, err)
+	}
+}

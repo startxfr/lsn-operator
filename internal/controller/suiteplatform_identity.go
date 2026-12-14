@@ -77,28 +77,35 @@ func (r *SuitePlatformReconciler) reconcileIdentity(ctx context.Context, sp *las
 		return "", 0, err
 	}
 	if state == clusterForeign {
-		setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonDatabaseUnavailable, "a CloudNativePG cluster of the name "+
-			cluster.GetName()+" is in the namespace of the platform and this platform did not make it: the operator does not take over a cluster "+
-			"that it did not make, and never deletes one; the cluster admin removes it, once it is known that nothing in it is wanted (kubectl -n "+sp.Spec.Namespace+
-			" delete clusters.postgresql.cnpg.io "+cluster.GetName()+")")
+		setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonDatabaseUnavailable,
+			foreignClusterText(cluster.GetName(), sp.Spec.Namespace, "this platform", "the platform's database is named another way"))
 		return "", keycloakPoll, nil
 	}
 	msg, retry, recheck, err := r.reconcileDatabaseBackup(ctx, sp)
 	if msg != "" || err != nil || retry > 0 {
 		return msg, retry, err
 	}
-	if err := r.applyOwned(ctx, sp, cluster); err != nil {
+	if state == clusterNew {
+		// Made, not applied: a cluster that a team made since the verdict is foreign, and the apply would take it over.
+		uid, created, err := createCluster(ctx, r.Client, r.Scheme, sp, cluster, func(c context.Context) error { return r.applyOwned(c, sp, cluster) })
+		if err != nil {
+			return "", 0, fmt.Errorf("create the Keycloak database cluster: %w", err)
+		}
+		if !created {
+			setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonDatabaseUnavailable,
+				foreignClusterText(cluster.GetName(), sp.Spec.Namespace, "this platform", "the platform's database is named another way"))
+			return "", keycloakPoll, nil
+		}
+		if err := recordNewCluster(ctx, r.Client, sp, &sp.Status.DatabaseCluster, uid); err != nil {
+			return "", 0, err
+		}
+	} else if err := r.applyOwned(ctx, sp, cluster); err != nil {
 		return "", 0, fmt.Errorf("apply the Keycloak database cluster: %w", err)
 	}
 	observed := &unstructured.Unstructured{}
 	observed.SetGroupVersionKind(infra.CNPGCluster)
 	if err := r.Get(ctx, client.ObjectKeyFromObject(cluster), observed); err != nil {
 		return "", 0, err
-	}
-	if state == clusterNew {
-		if err := recordNewCluster(ctx, r.Client, sp, &sp.Status.DatabaseCluster, observed); err != nil {
-			return "", 0, err
-		}
 	}
 	stampClusterUID(sp.Status.KeycloakBackup, sp.Status.DatabaseCluster)
 	if ok, why := infra.ClusterReady(observed, nil); !ok {

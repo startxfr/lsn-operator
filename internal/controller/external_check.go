@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
@@ -66,7 +67,7 @@ func (st *infraStatus) externalCheck(ctx context.Context, namespace, component, 
 	if !team {
 		return st.runUnderTheDeadline(ctx, component, call)
 	}
-	key := bucketKey(namespace, component, target)
+	key := bucketKey(namespace, component, normalTarget(target))
 	wait, state := externalBackoff.begin(key, namespace)
 	switch state {
 	case beginBusy:
@@ -79,7 +80,16 @@ func (st *infraStatus) externalCheck(ctx context.Context, namespace, component, 
 	}
 	bctx, cancel := withinBudget(ctx)
 	defer cancel()
+	// Whatever happens to the call, even a panic that the controller recovers, the key is released: a reservation that is not ends in a key
+	// that is "under way" for ever and a namespace that counts a check that never ends.
+	finished := false
+	defer func() {
+		if !finished {
+			externalBackoff.finish(key, namespace, callCut)
+		}
+	}()
 	err := call(infra.ForTeam(bctx, namespace))
+	finished = true
 	switch {
 	case err == nil:
 		externalBackoff.finish(key, namespace, callOK)
@@ -97,6 +107,15 @@ func (st *infraStatus) externalCheck(ctx context.Context, namespace, component, 
 	logf.FromContext(ctx).Info("the check of an external service failed", "component", component, "error", errText(err),
 		"askedAgainIn", wait.String())
 	return outcomeFailed, failureText(externalBackoff.now().Add(wait))
+}
+
+// targetEnds is what the host of a target is cut at, to write it in one way.
+var targetEnds = strings.NewReplacer(".:", ":", "./", "/")
+
+// normalTarget writes a target in one way, whatever its case or the final dot of its host: a team that writes a name another way has not
+// found another target.
+func normalTarget(target string) string {
+	return strings.TrimSuffix(targetEnds.Replace(strings.ToLower(target)), ".")
 }
 
 // cutByTheDeadline tells whether a call failed because the time of the pass was gone: the deadline is over and the error is the one of
@@ -148,11 +167,14 @@ type backoffEntry struct {
 	at       time.Time // the last time that the key was asked: the oldest keys go first
 	okAt     time.Time // the last time that the key answered
 	inflight bool
+	exempt   bool // the key was exempt from the budget when it was asked
 }
 
 type namespaceBudget struct {
 	failures []time.Time
-	pending  int // the checks of the namespace that are under way: each counts as a failure until it answers
+	// exempt are the failures of the keys that were exempt when they were asked: they have a budget of their own.
+	exempt  []time.Time
+	pending int // the checks of the namespace that are under way: each counts as a failure until it answers
 }
 
 const (
@@ -160,7 +182,8 @@ const (
 	backoffMax     = 15 * time.Minute
 	backoffEntries = 4096
 	// namespaceFailures is how many checks of a namespace may fail in namespaceWindow: past it, every target of the namespace that did not
-	// answer in the window waits for the window to give one back. A success does not give it back.
+	// answer in the window waits for the window to give one back. A success does not give it back. The targets that answered, whose last
+	// result is a success, are exempt, and their failures have as many of their own: so a namespace has at most twice this number an hour.
 	namespaceFailures = 10
 	namespaceWindow   = time.Hour
 )
@@ -211,17 +234,24 @@ func (b *failureBackoff) begin(key, namespace string) (time.Duration, beginState
 	}
 	wait := e.until.Sub(now)
 	budget := b.budget(namespace, now)
-	if answered := !e.okAt.IsZero() && now.Sub(e.okAt) < namespaceWindow; !answered && len(budget.failures)+budget.pending >= namespaceFailures {
+	// A target is exempt from the budget of the namespace while its last result is an answer: one failure puts it back under it. A name
+	// that a team points at its own server and then at a victim would otherwise earn the exemption and spend it.
+	exempt := e.answeredRecently(now)
+	spent, used := budget.failures, len(budget.failures)+budget.pending
+	if exempt {
+		spent, used = budget.exempt, len(budget.exempt)
+	}
+	if used >= namespaceFailures {
 		until := now.Add(retryWait) // only checks that are under way: they say soon
-		if len(budget.failures) > 0 {
-			until = budget.failures[0].Add(namespaceWindow)
+		if len(spent) > 0 {
+			until = spent[0].Add(namespaceWindow)
 		}
 		wait = max(wait, until.Sub(now))
 	}
 	if wait > 0 {
 		return wait, beginWait
 	}
-	e.inflight, e.at = true, now
+	e.inflight, e.at, e.exempt = true, now, exempt
 	budget.pending++
 	return 0, beginGo
 }
@@ -251,12 +281,21 @@ func (b *failureBackoff) finish(key, namespace string, result callResult) time.D
 	if e.failures <= 5 { // 1, 2, 4, 8, 16 minutes: the last is cut to the maximum
 		wait = min(backoffFirst<<(e.failures-1), backoffMax)
 	}
-	budget.failures = append(budget.failures, now)
-	if answered := !e.okAt.IsZero() && now.Sub(e.okAt) < namespaceWindow; !answered && len(budget.failures) >= namespaceFailures {
-		wait = max(wait, budget.failures[0].Add(namespaceWindow).Sub(now))
+	spent := &budget.failures
+	if e.exempt {
+		spent = &budget.exempt
+	}
+	*spent = append(*spent, now)
+	if len(*spent) >= namespaceFailures {
+		wait = max(wait, (*spent)[0].Add(namespaceWindow).Sub(now))
 	}
 	e.until = now.Add(wait)
 	return wait
+}
+
+// answeredRecently tells whether the last result of the key is an answer, given within the window.
+func (e *backoffEntry) answeredRecently(now time.Time) bool {
+	return e.failures == 0 && !e.okAt.IsZero() && now.Sub(e.okAt) < namespaceWindow
 }
 
 // budget is the budget of a namespace with the failures that are still in the window, the caller holding the lock. There are at most
@@ -266,22 +305,24 @@ func (b *failureBackoff) budget(namespace string, now time.Time) *namespaceBudge
 	if n == nil {
 		if len(b.namespaces) >= backoffEntries {
 			for ns, other := range b.namespaces {
-				other.failures = recent(other.failures, now)
-				if len(other.failures) == 0 && other.pending == 0 {
+				other.failures, other.exempt = recent(other.failures, now), recent(other.exempt, now)
+				if len(other.failures)+len(other.exempt) == 0 && other.pending == 0 {
 					delete(b.namespaces, ns)
 				}
 			}
-			for ns := range b.namespaces { // still full: a flood of namespaces, any one goes
+			for ns, other := range b.namespaces { // still full: a flood of namespaces, one that has nothing under way goes
 				if len(b.namespaces) < backoffEntries {
 					break
 				}
-				delete(b.namespaces, ns)
+				if other.pending == 0 {
+					delete(b.namespaces, ns)
+				}
 			}
 		}
 		n = &namespaceBudget{}
 		b.namespaces[namespace] = n
 	}
-	n.failures = recent(n.failures, now)
+	n.failures, n.exempt = recent(n.failures, now), recent(n.exempt, now)
 	return n
 }
 
