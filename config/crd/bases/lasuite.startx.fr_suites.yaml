@@ -2435,12 +2435,6 @@ spec:
                   the operator, in the status that a team cannot write: what it says about a prefix and about a key that was checked decides
                   what the operator does on the next pass.
                 properties:
-                  clusterUID:
-                    description: |-
-                      ClusterUID is the identity of the database cluster that the operator made, for which the record holds: a cluster with another
-                      identity, whatever it says of its owner, is not the database that runs.
-                    maxLength: 64
-                    type: string
                   credentialsSecretName:
                     description: |-
                       CredentialsSecretName is the Secret of the key with which the bucket was opened: an object store that is lost is made again
@@ -2533,18 +2527,6 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
-              databaseCluster:
-                description: |-
-                  DatabaseCluster is the record of the cluster of the PostgreSQL that the operator made for the Suite, in the status that a team
-                  cannot write. It is there from the first pass over a Suite that is new.
-                properties:
-                  uid:
-                    description: |-
-                      UID is the identity of the cluster that the operator made, empty until it has made one: a cluster of the same name with another
-                      identity, whatever it says of its owner, is not the one that the operator made, and is not taken over.
-                    maxLength: 64
-                    type: string
-                type: object
               observedGeneration:
                 format: int64
                 type: integer

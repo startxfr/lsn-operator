@@ -107,7 +107,6 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	}
 
 	statusBefore := s.Status.DeepCopy()
-	markNewOwner(&s.Status.DatabaseCluster, s.Status.Conditions)
 	// Nothing is applied in a namespace that the cluster admin has not enrolled for the platform of the Suite, or where
 	// the operator has no right to write (ADR-0028). What runs there keeps running. The finalizer comes after the checks:
 	// a Suite that never passed them has nothing to clean up, on the platform side least of all.
@@ -143,12 +142,9 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return ctrl.Result{RequeueAfter: namespaceRetryDelay}, r.writeStatus(ctx, s, statusBefore)
 	}
 	if !controllerutil.ContainsFinalizer(s, lasuitev1alpha1.Finalizer) {
-		// The patch returns the object as the server has it: the record of a new owner is kept across it.
-		record := s.Status.DatabaseCluster
 		if err := patchFinalizer(ctx, r.Client, s, true); err != nil {
 			return ctrl.Result{}, err
 		}
-		s.Status.DatabaseCluster = record
 	}
 	sp, err := r.followPlatform(ctx, s)
 	if err != nil {
@@ -480,9 +476,6 @@ func (r *SuiteReconciler) writeStatus(ctx context.Context, s *lasuitev1alpha1.Su
 	s.Status.Conditions = settleConditions(before.Conditions, s.Status.Conditions)
 	if apiequality.Semantic.DeepEqual(before, &s.Status) {
 		return nil
-	}
-	if unmarked(before.Conditions, s.Status.Conditions, s.Status.DatabaseCluster) && s.DeletionTimestamp.IsZero() {
-		return errUnmarked
 	}
 	return r.Status().Update(ctx, s)
 }

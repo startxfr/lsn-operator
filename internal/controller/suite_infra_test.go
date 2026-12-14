@@ -23,7 +23,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -582,10 +581,6 @@ var _ = Describe("Suite infrastructure", func() {
 		Expect(warn.Status).To(Equal(metav1.ConditionTrue))
 		Expect(warn.Reason).To(Equal(lasuitev1alpha1.ReasonBackupKeyUnverified))
 		Expect(s.Status.Backup.SecretVersion).To(Equal(opened), "the version that was opened stays recorded, so that the key is asked again")
-		live := &unstructured.Unstructured{}
-		live.SetGroupVersionKind(infra.CNPGCluster)
-		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "inf-bkr-postgresql"}, live)).To(Succeed())
-		Expect(s.Status.Backup.ClusterUID).To(Equal(string(live.GetUID())), "the identity of the cluster is recorded, whatever the decision about the key")
 		Expect(destination()).To(Equal("s3://run-bkr"))
 
 		By("a key that opens the bucket again clears the warning and records its version")
@@ -626,15 +621,7 @@ var _ = Describe("Suite infrastructure", func() {
 		Expect(k8sClient.Get(ctx, storeKey, store)).To(Succeed())
 		Expect(k8sClient.Delete(ctx, store)).To(Succeed())
 		Eventually(func() bool { return apierrors.IsNotFound(k8sClient.Get(ctx, storeKey, gone)) }).Should(BeTrue())
-		// A record that predates the identity of its cluster: the refusal below returns before the cluster is applied, so only the
-		// stamp at the start of the pass can give it one.
-		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
-		wantUID := s.Status.Backup.ClusterUID
-		Expect(wantUID).NotTo(BeEmpty())
-		s.Status.Backup.ClusterUID = ""
-		Expect(k8sClient.Status().Update(ctx, s)).To(Succeed())
 		s = run(r, key)
-		Expect(s.Status.Backup.ClusterUID).To(Equal(wantUID), "a pass that refuses still gives the record the identity of its cluster")
 		Expect(condition(s, lasuitev1alpha1.ConditionInfrastructureReady).Message).To(ContainSubstring("cannot be reached with the key"))
 		Expect(destination()).To(Equal("s3://run-bkr"), "the refusal of the new settings does not leave the database without its object store")
 		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
@@ -765,151 +752,6 @@ var _ = Describe("Suite infrastructure", func() {
 		c = expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady,
 			metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentCheckFailed)
 		Expect(c.Message).To(Equal("postgresql: credentials Secret default/inf-ext-pg not found"))
-	})
-
-	It("does not take over a cluster that a team made first, and records the identity of the one it made (a team can write Clusters)", func() {
-		creds := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "inf-fc-creds"},
-			StringData: map[string]string{"AWS_ACCESS_KEY_ID": "AKIA", "AWS_SECRET_ACCESS_KEY": "backup-secret"}}
-		Expect(k8sClient.Create(ctx, creds)).To(Succeed())
-		DeferCleanup(func() { _ = k8sClient.Delete(ctx, creds) })
-		key := setup("inf-fc", func(s *lasuitev1alpha1.Suite) {
-			s.Spec.Components = []lasuitev1alpha1.Component{{Kind: lasuitev1alpha1.ComponentPostgreSQL, Managed: true, Provider: "cnpg",
-				Backup: &lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://fc-bucket",
-					CredentialsSecretRef: corev1.LocalObjectReference{Name: "inf-fc-creds"}}}}
-		})
-		teams := &unstructured.Unstructured{}
-		teams.SetGroupVersionKind(infra.CNPGCluster)
-		teams.SetNamespace(testNamespace)
-		teams.SetName("inf-fc-postgresql")
-		teams.Object["spec"] = map[string]any{"instances": int64(1), "backup": map[string]any{"barmanObjectStore": map[string]any{"destinationPath": "s3://team"}}}
-		Expect(k8sClient.Create(ctx, teams)).To(Succeed())
-		r := suiteReconciler(platform.StaticProviders{"cnpg": true, "opensearch-operator": true, infra.ProviderBarmanCloud: true})
-		r.S3Inspect = func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
-			return infra.S3Bucket{Exists: true}, nil
-		}
-		s := run(r, key)
-		Expect(s.Status.DatabaseCluster).NotTo(BeNil(), "a Suite that is new is known to hold no cluster of the operator's")
-		Expect(s.Status.DatabaseCluster.UID).To(BeEmpty(), "the identity of a cluster that the operator did not make is not recorded")
-		Expect(meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady).Message).To(
-			ContainSubstring("the operator does not take over a cluster that it did not make"))
-		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(teams), teams)).To(Succeed())
-		Expect(teams.GetOwnerReferences()).To(BeEmpty(), "the cluster of the team is left as it is")
-
-		By("the team removes it: the operator makes its own, and records its identity in the pass that makes it")
-		Expect(k8sClient.Delete(ctx, teams)).To(Succeed())
-		Eventually(func() bool {
-			return apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(teams), &unstructured.Unstructured{
-				Object: map[string]any{"apiVersion": teams.GetAPIVersion(), "kind": teams.GetKind()}}))
-		}).Should(BeTrue())
-		s = run(r, key)
-		live := cnpg("Cluster", "inf-fc-postgresql")
-		Expect(s.Status.Backup.ClusterUID).To(Equal(string(live.GetUID())))
-	})
-
-	It("takes over no cluster of its name on its first pass, even one that says that the Suite controls it (a team reads the identity of its Suite)", func() {
-		creds := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "inf-fg-creds"},
-			StringData: map[string]string{"AWS_ACCESS_KEY_ID": "AKIA", "AWS_SECRET_ACCESS_KEY": "backup-secret"}}
-		Expect(k8sClient.Create(ctx, creds)).To(Succeed())
-		DeferCleanup(func() { _ = k8sClient.Delete(ctx, creds) })
-		key := setup("inf-fg", func(s *lasuitev1alpha1.Suite) {
-			s.Spec.Components = []lasuitev1alpha1.Component{{Kind: lasuitev1alpha1.ComponentPostgreSQL, Managed: true, Provider: "cnpg",
-				Backup: &lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://fg-bucket",
-					CredentialsSecretRef: corev1.LocalObjectReference{Name: "inf-fg-creds"}}}}
-		})
-		suite := &lasuitev1alpha1.Suite{}
-		Expect(k8sClient.Get(ctx, key, suite)).To(Succeed())
-		forged := &unstructured.Unstructured{}
-		forged.SetGroupVersionKind(infra.CNPGCluster)
-		forged.SetNamespace(testNamespace)
-		forged.SetName("inf-fg-postgresql")
-		yes := true
-		forged.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "Suite", Name: suite.Name,
-			UID: suite.UID, Controller: &yes}})
-		forged.Object["spec"] = map[string]any{"instances": int64(1)}
-		Expect(k8sClient.Create(ctx, forged)).To(Succeed())
-		r := suiteReconciler(platform.StaticProviders{"cnpg": true, "opensearch-operator": true, infra.ProviderBarmanCloud: true})
-		r.S3Inspect = func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
-			return infra.S3Bucket{Exists: true}, nil
-		}
-		// The refusal writes a condition: from the second pass the Suite has one, and must not be taken for an upgrade.
-		for pass := 1; pass <= 3; pass++ {
-			s := run(r, key)
-			Expect(meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady).Message).To(
-				ContainSubstring("the operator does not take over a cluster that it did not make"), "pass %d", pass)
-			Expect(s.Status.DatabaseCluster).NotTo(BeNil())
-			Expect(s.Status.DatabaseCluster.UID).To(BeEmpty(), "pass %d: the identity of a cluster that the operator did not make is not recorded", pass)
-			if s.Status.Backup != nil {
-				Expect(s.Status.Backup.ClusterUID).To(BeEmpty())
-			}
-		}
-	})
-
-	It("adopts a cluster that the cluster admin names, by recording its identity (the way out for a Suite made again over a running database)", func() {
-		key := setup("inf-ad", nil)
-		running := &unstructured.Unstructured{}
-		running.SetGroupVersionKind(infra.CNPGCluster)
-		running.SetNamespace(testNamespace)
-		running.SetName("inf-ad-postgresql")
-		running.Object["spec"] = map[string]any{"instances": int64(1)}
-		Expect(k8sClient.Create(ctx, running)).To(Succeed())
-		r := suiteReconciler(allProviders)
-		s := run(r, key)
-		Expect(meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady).Message).To(
-			ContainSubstring("the cluster admin adopts it by recording its identity"))
-
-		By("the cluster admin records the identity, as the condition says")
-		patch := fmt.Sprintf(`{"status":{"databaseCluster":{"uid":%q}}}`, running.GetUID())
-		Expect(k8sClient.Status().Patch(ctx, s, client.RawPatch(types.MergePatchType, []byte(patch)))).To(Succeed())
-		s = run(r, key)
-		Expect(meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady).Message).NotTo(
-			ContainSubstring("does not take over"))
-		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(running), running)).To(Succeed())
-		Expect(metav1.IsControlledBy(running, s)).To(BeTrue(), "the cluster is the Suite's now")
-	})
-
-	It("is still new after a first status write that failed: the marker and the first conditions are one write (a team reads the identity of its Suite)", func() {
-		key := setup("inf-fw", nil)
-		suite := &lasuitev1alpha1.Suite{}
-		Expect(k8sClient.Get(ctx, key, suite)).To(Succeed())
-		forged := &unstructured.Unstructured{}
-		forged.SetGroupVersionKind(infra.CNPGCluster)
-		forged.SetNamespace(testNamespace)
-		forged.SetName("inf-fw-postgresql")
-		yes := true
-		forged.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "Suite", Name: suite.Name,
-			UID: suite.UID, Controller: &yes}})
-		forged.Object["spec"] = map[string]any{"instances": int64(1)}
-		Expect(k8sClient.Create(ctx, forged)).To(Succeed())
-
-		By("a pass whose write of the status fails writes neither the marker nor a condition")
-		r := suiteReconciler(allProviders)
-		r.Client = statusWriteFails{k8sClient}
-		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
-		Expect(err).To(HaveOccurred())
-		Expect(k8sClient.Get(ctx, key, suite)).To(Succeed())
-		Expect(suite.Status.Conditions).To(BeEmpty(), "no condition was persisted")
-		Expect(suite.Status.DatabaseCluster).To(BeNil(), "and no marker either: the two are one write")
-
-		By("the next pass still takes the Suite for new, and does not take over the forged cluster, on this pass and the next")
-		good := suiteReconciler(allProviders)
-		for pass := 1; pass <= 3; pass++ {
-			s := run(good, key)
-			Expect(s.Status.DatabaseCluster).NotTo(BeNil(), "pass %d", pass)
-			Expect(s.Status.DatabaseCluster.UID).To(BeEmpty(), "pass %d", pass)
-			Expect(meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady).Message).To(
-				ContainSubstring("the operator does not take over a cluster that it did not make"), "pass %d", pass)
-		}
-	})
-
-	It("refuses to write the first conditions of an owner without its record, in a write that would leave an upgrade in its place", func() {
-		s := &lasuitev1alpha1.Suite{}
-		before := s.Status.DeepCopy()
-		meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{Type: "Available", Status: metav1.ConditionFalse, Reason: "Test", Message: "x"})
-		Expect((&SuiteReconciler{}).writeStatus(ctx, s, before)).To(MatchError(errUnmarked))
-		sp := &lasuitev1alpha1.SuitePlatform{}
-		spBefore := sp.Status.DeepCopy()
-		meta.SetStatusCondition(&sp.Status.Conditions, metav1.Condition{Type: "Available", Status: metav1.ConditionFalse, Reason: "Test", Message: "x"})
-		Expect((&SuitePlatformReconciler{}).updateStatus(ctx, sp, spBefore, nil)).To(MatchError(errUnmarked))
 	})
 
 	It("reads the defaults that the platform writes as the admin wrote them: no rule on the names of a team, no wait (a Suite does not name them)", func() {
@@ -1227,14 +1069,3 @@ var _ = Describe("Suite infrastructure", func() {
 		Entry("Delete", "inf-delete", lasuitev1alpha1.DeletionPolicyDelete, false),
 	)
 })
-
-// statusWriteFails is a client whose write of the status of a Suite fails, as a conflict or a lost connection does.
-type statusWriteFails struct{ client.Client }
-
-func (c statusWriteFails) Status() client.SubResourceWriter { return failingStatus{c.Client.Status()} }
-
-type failingStatus struct{ client.SubResourceWriter }
-
-func (failingStatus) Update(context.Context, client.Object, ...client.SubResourceUpdateOption) error {
-	return errors.New("injected: the status cannot be written")
-}

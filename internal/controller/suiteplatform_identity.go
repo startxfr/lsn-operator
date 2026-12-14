@@ -71,35 +71,11 @@ func (r *SuitePlatformReconciler) reconcileIdentity(ctx context.Context, sp *las
 	}
 
 	cluster := identity.DatabaseCluster(sp, infra.Image(infra.EnvPostgreSQLImage, infra.PostgreSQLImage))
-	// A cluster of that name that a team made is not taken over, whatever it says of its owner (see databaseClusterStep).
-	state, err := databaseClusterStep(ctx, r.reader(), r.Client, sp, cluster, &sp.Status.DatabaseCluster)
-	if err != nil {
-		return "", 0, err
-	}
-	if state == clusterForeign {
-		setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonDatabaseUnavailable,
-			foreignClusterText(cluster.GetName(), sp.Spec.Namespace, "this platform", "the platform's database is named another way"))
-		return "", keycloakPoll, nil
-	}
 	msg, retry, recheck, err := r.reconcileDatabaseBackup(ctx, sp)
 	if msg != "" || err != nil || retry > 0 {
 		return msg, retry, err
 	}
-	if state == clusterNew {
-		// Made, not applied: a cluster that a team made since the verdict is foreign, and the apply would take it over.
-		uid, created, err := createCluster(ctx, r.Client, r.Scheme, sp, cluster, func(c context.Context) error { return r.applyOwned(c, sp, cluster) })
-		if err != nil {
-			return "", 0, fmt.Errorf("create the Keycloak database cluster: %w", err)
-		}
-		if !created {
-			setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonDatabaseUnavailable,
-				foreignClusterText(cluster.GetName(), sp.Spec.Namespace, "this platform", "the platform's database is named another way"))
-			return "", keycloakPoll, nil
-		}
-		if err := recordNewCluster(ctx, r.Client, sp, &sp.Status.DatabaseCluster, uid); err != nil {
-			return "", 0, err
-		}
-	} else if err := r.applyOwned(ctx, sp, cluster); err != nil {
+	if err := r.applyOwned(ctx, sp, cluster); err != nil {
 		return "", 0, fmt.Errorf("apply the Keycloak database cluster: %w", err)
 	}
 	observed := &unstructured.Unstructured{}
@@ -107,7 +83,6 @@ func (r *SuitePlatformReconciler) reconcileIdentity(ctx context.Context, sp *las
 	if err := r.Get(ctx, client.ObjectKeyFromObject(cluster), observed); err != nil {
 		return "", 0, err
 	}
-	stampClusterUID(sp.Status.KeycloakBackup, sp.Status.DatabaseCluster)
 	if ok, why := infra.ClusterReady(observed, nil); !ok {
 		setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonDatabaseUnavailable,
 			"the Keycloak database is not ready: "+why)
@@ -436,8 +411,6 @@ func (r *SuitePlatformReconciler) reconcileDatabaseBackup(ctx context.Context,
 	if keys {
 		version = secret.ResourceVersion
 	}
-	// The record keeps the identity of the cluster, from the first pass that has one, whatever this pass decides about the backups.
-	stampClusterUID(sp.Status.KeycloakBackup, sp.Status.DatabaseCluster)
 	// A bucket of its own (D5); the old path has the platform name, for a platform that already backs up under a prefix. This comes
 	// before the checks of the plugin and of the credentials, so that the condition is right whatever else is missing.
 	place, err := placeBackup(ctx, r.reader(), placeInput{Owner: sp, StoreNamespace: sp.Spec.Namespace,

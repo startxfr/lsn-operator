@@ -412,10 +412,6 @@ type SuitePlatformStatus struct {
 	// of the operator, which a team cannot write.
 	// +optional
 	KeycloakBackup *BackupRecord `json:"keycloakBackup,omitempty"`
-	// DatabaseCluster is the record of the cluster of the Keycloak database that the operator made, in the status that a team cannot
-	// write. It is there from the first pass over a platform that is new.
-	// +optional
-	DatabaseCluster *DatabaseClusterRecord `json:"databaseCluster,omitempty"`
 }
 
 // +kubebuilder:object:root=true

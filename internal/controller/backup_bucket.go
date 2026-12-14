@@ -8,8 +8,6 @@ package controller
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -18,13 +16,9 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
-	applypkg "github.com/startxfr/lsn-operator/internal/apply"
 	"github.com/startxfr/lsn-operator/internal/infra"
 )
 
@@ -145,8 +139,7 @@ func placeBackup(ctx context.Context, rd client.Reader, in placeInput) (backupPl
 		(in.Record == nil || in.Record.Prefixed) {
 		return backupPlace{suffix: in.LegacySuffix, legacy: true, record: lasuitev1alpha1.BackupRecord{
 			DestinationPath: infra.BackupDestination(in.Backup, in.LegacySuffix), EndpointURL: in.Backup.EndpointURL, Prefixed: true,
-			CredentialsSecretName: in.Backup.CredentialsSecretRef.Name, RetentionPolicy: in.Backup.RetentionPolicy,
-			ClusterUID: recordedUID(in.Record)}}, nil
+			CredentialsSecretName: in.Backup.CredentialsSecretRef.Name, RetentionPolicy: in.Backup.RetentionPolicy}}, nil
 	}
 	return placeOwnBucket(ctx, rd, in, ownBucket{mine: mine, want: want, legacyApplied: legacyApplied})
 }
@@ -170,13 +163,9 @@ func placeOwnBucket(ctx context.Context, rd client.Reader, in placeInput, o ownB
 
 	// The database runs, with the destination and the endpoint that are applied, when it has a record or an object store of its own and
 	// a cluster: the record alone is no proof (the cluster may be gone), and an object store alone is (a status that was lost).
-	effective, uid, err := runningCluster(ctx, rd, in, o.mine, legacyApplied)
+	effective, err := runningRecord(ctx, rd, in, o.mine, legacyApplied)
 	if err != nil {
 		return backupPlace{}, err
-	}
-	// An identity that was recorded is never replaced by none: a pass that finds no cluster does not make the next one believe any.
-	if record.ClusterUID = uid; uid == "" && in.Record != nil {
-		record.ClusterUID = in.Record.ClusterUID
 	}
 	unchanged := effective != nil && sameSettings(effective, want, in.Backup.EndpointURL)
 	// A database that runs gets its object store back from its record, whatever is decided about the settings that are written now,
@@ -279,19 +268,10 @@ func appliedDestination(record *lasuitev1alpha1.BackupRecord, mine *unstructured
 
 // runningRecord is what the operator knows of the object store that is applied, for a database that runs: its record, or, when the
 // status was lost, what its object store says. It is nil for a database that is new, or whose cluster is not there, or that backs up
-// under a prefix.
+// under a prefix. The cluster is the owner's when the owner controls it, as in v0.10: a reference to the owner can be forged by a team that
+// can write clusters (ADR-0024, the residual of the cluster of a team).
 func runningRecord(ctx context.Context, rd client.Reader, in placeInput, mine *unstructured.Unstructured,
 	legacyApplied bool) (*lasuitev1alpha1.BackupRecord, error) {
-	record, _, err := runningCluster(ctx, rd, in, mine, legacyApplied)
-	return record, err
-}
-
-// runningCluster is runningRecord with the identity of the cluster of ours that is there, which is empty when there is none (or when
-// it is not ours): a pass that finds the database new or changed records it. A record that holds an identity is the proof that the
-// cluster is the one that the operator made: Kubernetes does not authorize the references to an owner, so a team that can write
-// clusters can make one that says that the Suite controls it, and cannot make one that has the identity that was recorded.
-func runningCluster(ctx context.Context, rd client.Reader, in placeInput, mine *unstructured.Unstructured,
-	legacyApplied bool) (*lasuitev1alpha1.BackupRecord, string, error) {
 	record := in.Record
 	if record == nil && mine != nil && !legacyApplied {
 		dest, _, _ := unstructured.NestedString(mine.Object, "spec", "configuration", "destinationPath")
@@ -299,202 +279,20 @@ func runningCluster(ctx context.Context, rd client.Reader, in placeInput, mine *
 		record = &lasuitev1alpha1.BackupRecord{DestinationPath: dest, EndpointURL: endpoint}
 	}
 	if record == nil || record.Prefixed || in.ClusterName == "" {
-		return nil, "", nil
+		return nil, nil
 	}
 	cluster := &unstructured.Unstructured{}
 	cluster.SetGroupVersionKind(infra.CNPGCluster)
 	switch err := rd.Get(ctx, client.ObjectKey{Namespace: in.StoreNamespace, Name: in.ClusterName}, cluster); {
 	case apierrors.IsNotFound(err) || meta.IsNoMatchError(err):
-		return nil, "", nil
+		return nil, nil
 	case err != nil:
-		return nil, "", fmt.Errorf("read the cluster of the database: %w", err)
+		return nil, fmt.Errorf("read the cluster of the database: %w", err)
 	case in.Owner != nil && !metav1.IsControlledBy(cluster, in.Owner):
-		// A cluster of that name that a team made (it can write them) is not the database that the operator made: it proves nothing.
-		return nil, "", nil
+		// A cluster of that name that the owner does not control is not the database that the operator made.
+		return nil, nil
 	}
-	uid := string(cluster.GetUID())
-	if record.ClusterUID != "" && record.ClusterUID != uid {
-		// Made again, by a team or by anyone: not the database that the operator made. It is a new database, asked as such.
-		return nil, uid, nil
-	}
-	return record, uid, nil
-}
-
-// The first pass of v0.11 cannot tell a cluster that the operator made under v0.10 (no identity is recorded yet) from one that a team made
-// first and gave a forged controller reference: a reference to the owner is all that there is to go by. It is trusted once, here, and the
-// identity that it has is recorded, so that no later pass trusts the reference again. That is the accepted residual of the upgrade.
-//
-// recordedUID is the identity that a record holds, empty for none.
-func recordedUID(record *lasuitev1alpha1.BackupRecord) string {
-	if record == nil {
-		return ""
-	}
-	return record.ClusterUID
-}
-
-// stampClusterUID gives the record of the backups that has no identity of its cluster the one that the operator recorded for the database,
-// at once, whatever is decided about the backups. It does nothing when the record has one, or when no identity is recorded yet.
-func stampClusterUID(record *lasuitev1alpha1.BackupRecord, database *lasuitev1alpha1.DatabaseClusterRecord) {
-	if record != nil && record.ClusterUID == "" && database != nil {
-		record.ClusterUID = database.UID
-	}
-}
-
-// databaseClusterStep says what the operator may do with the cluster of its database, and records the identity of the one that it
-// trusts once. The verdict comes before anything is decided about the backups, so that no pass leaves a record without the identity.
-func databaseClusterStep(ctx context.Context, rd client.Reader, c client.Client, owner client.Object, want *unstructured.Unstructured,
-	record **lasuitev1alpha1.DatabaseClusterRecord) (clusterState, error) {
-	state, uid, err := clusterVerdict(ctx, rd, owner, want, *record)
-	if err != nil {
-		return 0, err
-	}
-	if state == clusterTrustedOnce {
-		*record = &lasuitev1alpha1.DatabaseClusterRecord{}
-		if err := recordDatabaseCluster(ctx, c, owner, *record, uid); err != nil {
-			return 0, err
-		}
-	}
-	return state, nil
-}
-
-// foreignClusterText is what an owner says of a cluster of its database's name that it did not make. The operator never deletes it. Two ways
-// out are for whoever can write clusters in the namespace and, for the adoption, the status of the owner, which is the cluster admin's: the
-// cluster is made the owner's (an operator-made cluster whose owner was deleted and made again is this case, and holds data), or it is
-// removed once nothing in it is wanted, with the data kept if there is any.
-func foreignClusterText(name, namespace, owner, rename string) string {
-	return "a CloudNativePG cluster of the name " + name + " is in the namespace and " + owner + " did not make it: the operator does not take over a " +
-		"cluster that it did not make, and never deletes one. If it is the cluster of this database that was made by the operator before its " +
-		"owner was deleted and made again, the cluster admin adopts it by recording its identity (kubectl -n " + namespace + " patch <the " +
-		"resource of the owner> --subresource=status --type=merge -p '{\"status\":{\"databaseCluster\":{\"uid\":\"<metadata.uid of the cluster>\"}}}'); " +
-		"otherwise, once its data is saved if it holds any, whoever can delete clusters in the namespace removes it (kubectl -n " + namespace +
-		" delete clusters.postgresql.cnpg.io " + name + "), or " + rename
-}
-
-// createCluster makes the cluster of a database, controlled by its owner, and gives its identity: a cluster that appeared since the verdict
-// (a team made it in between) makes the create fail, and is foreign, where an apply would have patched it and taken it over. The fields of
-// a create belong to the manager of an update, which an apply could never remove a field from, so the caller applies the cluster at once
-// (it does at every pass) and this forgets the manager of the update, to leave the fields to the apply.
-func createCluster(ctx context.Context, c client.Client, scheme *runtime.Scheme, owner client.Object,
-	desired *unstructured.Unstructured, apply func(context.Context) error) (uid string, created bool, err error) {
-	obj := desired.DeepCopy()
-	if err := controllerutil.SetControllerReference(owner, obj, scheme); err != nil {
-		return "", false, err
-	}
-	switch err := c.Create(ctx, obj, client.FieldOwner(applypkg.FieldOwner)); {
-	case apierrors.IsAlreadyExists(err):
-		return "", false, nil
-	case err != nil:
-		return "", false, err
-	}
-	if err := apply(ctx); err != nil {
-		return "", false, err
-	}
-	if err := c.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
-		return "", false, err
-	}
-	kept := make([]metav1.ManagedFieldsEntry, 0, len(obj.GetManagedFields()))
-	for _, e := range obj.GetManagedFields() {
-		if e.Manager == applypkg.FieldOwner && e.Operation == metav1.ManagedFieldsOperationUpdate {
-			continue
-		}
-		kept = append(kept, e)
-	}
-	if len(kept) > 0 && len(kept) < len(obj.GetManagedFields()) {
-		patch, err := json.Marshal([]map[string]any{{"op": "replace", "path": "/metadata/managedFields", "value": kept}})
-		if err != nil {
-			return "", false, err
-		}
-		if err := c.Patch(ctx, obj, client.RawPatch(types.JSONPatchType, patch)); err != nil {
-			return "", false, fmt.Errorf("give the fields of the cluster to the apply: %w", err)
-		}
-	}
-	return string(obj.GetUID()), true, nil
-}
-
-// recordNewCluster records the identity of the cluster that the operator has just made.
-func recordNewCluster(ctx context.Context, c client.Client, owner client.Object, record **lasuitev1alpha1.DatabaseClusterRecord, uid string) error {
-	if *record == nil {
-		*record = &lasuitev1alpha1.DatabaseClusterRecord{}
-	}
-	return recordDatabaseCluster(ctx, c, owner, *record, uid)
-}
-
-// errUnmarked is what a write of the status says when it would persist the first conditions of an owner without the record of its database
-// cluster: an owner with conditions and no record is taken for one that upgrades from v0.10, whose cluster is trusted once, so a new owner
-// must never be left in that state by a write of the status. Every pass that sets a condition has set the record first, and the one write
-// of the status carries both; this refuses the write that would not.
-var errUnmarked = errors.New("internal error: the first conditions of an owner are never written without the record of its database cluster")
-
-func unmarked(before []metav1.Condition, after []metav1.Condition, record *lasuitev1alpha1.DatabaseClusterRecord) bool {
-	return len(before) == 0 && len(after) > 0 && record == nil
-}
-
-// markNewOwner records that the owner is new: it has no condition yet, so that nothing of it was ever made and the operator has seen no
-// cluster of its that it could take for its own. An owner that upgrades from v0.10 has conditions and no record, and is decided on its
-// first cluster (see clusterVerdict). The record is written with the status of the pass, whichever way the pass ends.
-func markNewOwner(record **lasuitev1alpha1.DatabaseClusterRecord, conditions []metav1.Condition) {
-	if *record == nil && len(conditions) == 0 {
-		*record = &lasuitev1alpha1.DatabaseClusterRecord{}
-	}
-}
-
-// clusterVerdict says what the operator may do with the cluster of the name of want, from the record that it holds of the cluster that it
-// made. A team can write clusters, and an owner that a team can read can have its identity forged into a cluster's controller reference, so
-// a reference proves nothing:
-//   - there is none: the operator makes it, and records its identity;
-//   - the record holds an identity: the cluster is the operator's if it has it, and foreign otherwise;
-//   - the record exists with no identity (an owner that was new when the operator first saw it): any cluster is foreign, whatever it says;
-//   - there is no record (an owner that upgrades from v0.10, whose clusters carry no identity): the cluster that the owner controls is
-//     trusted once, and its identity is recorded.
-//
-// The identity is recorded by the caller, at once.
-func clusterVerdict(ctx context.Context, rd client.Reader, owner client.Object, want *unstructured.Unstructured,
-	record *lasuitev1alpha1.DatabaseClusterRecord) (verdict clusterState, uid string, err error) {
-	have := &unstructured.Unstructured{}
-	have.SetGroupVersionKind(want.GroupVersionKind())
-	switch err := rd.Get(ctx, client.ObjectKeyFromObject(want), have); {
-	case apierrors.IsNotFound(err) || meta.IsNoMatchError(err):
-		return clusterNew, "", nil
-	case err != nil:
-		return 0, "", fmt.Errorf("read the cluster of the database: %w", err)
-	}
-	uid = string(have.GetUID())
-	switch {
-	case record != nil && record.UID != "":
-		if record.UID == uid {
-			return clusterOurs, uid, nil
-		}
-		return clusterForeign, "", nil
-	case record != nil:
-		return clusterForeign, "", nil
-	case metav1.IsControlledBy(have, owner):
-		return clusterTrustedOnce, uid, nil
-	}
-	return clusterForeign, "", nil
-}
-
-// clusterState is what clusterVerdict says.
-type clusterState int
-
-const (
-	clusterNew clusterState = iota + 1
-	clusterOurs
-	clusterTrustedOnce
-	clusterForeign
-)
-
-// recordDatabaseCluster keeps the identity of the cluster that the operator made, in the status of the owner, at once: a merge patch of that
-// field alone, which a conflict with the rest of the status cannot lose, since the cluster that is made and not recorded would be foreign to
-// the next pass.
-func recordDatabaseCluster(ctx context.Context, c client.Client, owner client.Object, status *lasuitev1alpha1.DatabaseClusterRecord, uid string) error {
-	status.UID = uid
-	patch := []byte(fmt.Sprintf(`{"status":{"databaseCluster":{"uid":%q}}}`, uid))
-	stored := owner.DeepCopyObject().(client.Object)
-	if err := c.Status().Patch(ctx, stored, client.RawPatch(types.MergePatchType, patch)); err != nil {
-		return fmt.Errorf("record the identity of the cluster of the database: %w", err)
-	}
-	owner.SetResourceVersion(stored.GetResourceVersion())
-	return nil
+	return record, nil
 }
 
 // sameSettings tells whether a record is the destination and the endpoint that the settings give: the bucket and the endpoint, as the
@@ -513,12 +311,6 @@ func restoreSettings(in placeInput, mine *unstructured.Unstructured, running *la
 		return nil, ""
 	}
 	rec := in.Record
-	if rec.ClusterUID == "" {
-		// The record does not hold the identity of the cluster yet (the operator writes it at the first pass after an upgrade): nothing
-		// is made again from a record that cannot tell the cluster that it was made for from one that a team made.
-		return nil, "the operator has not recorded the identity of the cluster of the database yet: it does so at the next pass, and the " +
-			"object store is made again then"
-	}
 	b := in.Backup
 	b.DestinationPath, b.EndpointURL = rec.DestinationPath, rec.EndpointURL
 	switch {
@@ -527,9 +319,9 @@ func restoreSettings(in placeInput, mine *unstructured.Unstructured, running *la
 	case in.SecretVersion != "" && in.SecretVersion == rec.SecretVersion:
 		// The Secret of the settings is the one that opened the bucket, unchanged.
 	default:
-		return nil, "it cannot be made again from the record, which does not name the Secret that opened the bucket: the cluster admin can create " +
-			"it again (the destination and the credentials that were in use are in the status of this resource), or credentialsSecretRef can be " +
-			"given a key that opens the bucket, and the operator makes it again"
+		return nil, "it cannot be made again from the record, which does not name the Secret that opened the bucket (a record of v0.11 before " +
+			"its release): the cluster admin can create it again at the destination that the status of this resource gives, or credentialsSecretRef " +
+			"can be given a key that opens the bucket, and the operator makes it again"
 	}
 	return &b, ""
 }
