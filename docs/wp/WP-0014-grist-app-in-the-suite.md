@@ -73,6 +73,8 @@ and the app runs on kind and on the OpenShift lab with the edition and the login
   and still there after a doc worker restarts.
 - Both login modes are tested; with `edition: full` and no activation key the `Suite` says why it does not start.
 - The NetworkPolicy tests pass; a webhook to a domain that is not allowed fails; no pod runs privileged.
+- BLOCKING (the boot key, finding of T1): the public route refuses `/boot` and what is under it; no rendered resource, event, condition
+  or status holds the boot key; the log is documented as holding it; a test proves each.
 - The reconcile refuses a sandbox other than `pyodide`, a widget list that is not empty or pinned, and any user value
   for the boot key, the default e-mail or the support user; no secret appears as a literal in a rendered spec (tests);
   telemetry is off and an idle pod makes no outbound call.

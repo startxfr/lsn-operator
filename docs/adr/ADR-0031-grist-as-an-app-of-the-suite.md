@@ -118,9 +118,15 @@ volumes removed afterwards; the script and the client are in `hack/grist-spike/`
   fails and becomes unhealthy; one that is not falls back to a boot-key login (`FlexServer.ts` l.1449 to 1464). The operator sets it.
 - **The boot key is printed in the log.** At start the container writes `BOOT KEY: ...` (`FlexServer.ts` l.718 to 720) and again in the
   configuration echo (`grist.boot.key`), also when it is not set: whoever can read the pod logs reads it. `/boot` and `/admin` answer
-  `200` to an anonymous caller (the page); the admin API answers `403`. Requirement 9 therefore needs the route to refuse both paths
-  from outside and the log to be treated as holding a secret; whether the key still gives access when the instance is in service
-  was not tested.
+  `200` to an anonymous caller (the page); the admin API answers `403`. In the source, `addSetupGate()` prints the key whenever one
+  exists and no variable turns that off (`FlexServer.ts` l.716 to 722); it also registers the `/boot` endpoints (the boot-key login,
+  `POST /boot/verify-boot-key`) "even if it isn't the active login system", and a boot-key login makes an administrator (`Boot.ts`
+  l.84 to 154). Whether the key still gives access when the instance is in service and OIDC is active was not tested.
+  **BLOCKING requirement of the operator code** (lsn-main, 2026-12-14): (1) the route refuses `/boot` and everything under it from
+  outside, and the decision for `/admin` is taken with a test (it needs an administrator identity); (2) the pod log is a secret: the
+  delegation roles that read pod logs are named in the user guide, and the key is never copied into an event, a condition or a
+  status; (3) a test proves both (a request to `/boot` on the public route is refused; no rendered resource, event or condition holds
+  the key). `GRIST_BOOT_KEY` set from a Secret does not change the log: the configuration echo prints it.
 - **Random UID.** The image starts as root and drops to the user `grist`; with `--user 12345:0 --cap-drop ALL --security-opt
   no-new-privileges` and a `/persist` that group 0 can write, it starts and serves (`restricted-v2` compatible in principle; not tried
   on OpenShift). The chart must not set `runAsUser`. Port 8484; no health check in the image (`/status` answers `200`).
