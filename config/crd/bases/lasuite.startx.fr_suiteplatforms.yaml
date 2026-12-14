@@ -81,9 +81,9 @@ spec:
                   platform may use for the backups of their databases and for their external object storage. With the list, only these services
                   are allowed, AWS S3 included: list https://s3.amazonaws.com, which covers its regional hosts. The operator calls these services
                   itself, to check a bucket with the key of a Suite, so a team that names another service is refused and no request is made to
-                  it. Unset, the backups go to AWS only, and the external object storage of a Suite is not limited (as before): list the
-                  services to limit it. A team that names a service that the list does not cover reads one text for any failure, never a host or
-                  a port. The addresses of the loopback, the link-local and the multicast ranges are never called. The backups of the Keycloak
+                  it. Unset, the backups go to AWS only, and the external object storage of a Suite must name a host with a domain, or a service of
+                  the namespace of the Suite: a service of another namespace, such as an in-cluster store, must be listed. A team that names a
+                  service that the list does not cover reads one text for any failure, never a host or a port. The addresses of the loopback, the link-local and the multicast ranges are never called. The backups of the Keycloak
                   database of the platform are written by the cluster admin and are not concerned.
                 items:
                   pattern: ^https?://[^/\s]+/?$

@@ -58,6 +58,9 @@ type storageProbe struct {
 	team      bool
 	namespace string
 	waited    *time.Duration
+	// names is true when the platform lists no S3 service and a team wrote the endpoint: the host is then a name that a team may use
+	// (infra.TeamHost), and is resolved as it is written.
+	names bool
 }
 
 // verdict asks the service, or says why it did not: the answer is cut down to a storedBucket before it is kept, and what the network or
@@ -65,6 +68,9 @@ type storageProbe struct {
 func (p storageProbe) verdict(ctx context.Context) (storedBucket, probeStatus) {
 	if !budgetLeft(ctx) {
 		return storedBucket{}, probeDeferred
+	}
+	if p.names {
+		ctx = infra.ForTeam(ctx, p.namespace)
 	}
 	if p.team {
 		turn, wait, state := beginS3(p.namespace, p.target.Endpoint, p.target.AccessKeyID, p.bucket)

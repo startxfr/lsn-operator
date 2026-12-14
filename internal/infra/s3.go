@@ -86,7 +86,12 @@ func S3Inspect(ctx context.Context, t S3Target, bucket string, cors bool) (S3Buc
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
 		return S3Bucket{}, errors.New("the endpoint is not an http or https URL without a user name")
 	}
-	if err := CheckHost(ctx, u.Hostname(), t.AllowLocal); err != nil {
+	// A host that a team wrote is a name that it may use, and is resolved as it is written (ForTeam); any other is as it is.
+	name, err := resolveName(ctx, u.Hostname())
+	if err != nil {
+		return S3Bucket{}, err
+	}
+	if err := CheckHost(ctx, name, t.AllowLocal); err != nil {
 		return S3Bucket{}, err
 	}
 	creds := credentials.NewStaticV4(t.AccessKeyID, t.SecretAccessKey, "")
@@ -105,7 +110,8 @@ func S3Inspect(ctx context.Context, t S3Target, bucket string, cors bool) (S3Buc
 	// The address is checked when it is dialled, after the name is resolved (ADR-0024, review of lsn-security). The proxy of the
 	// environment of the operator, if the request goes through one, is the only address that the dial lets through unchecked.
 	transport.Proxy = proxyFromEnvironment
-	transport.DialContext = guardedDialContext(t.AllowLocal, proxyAddress(transport, u))
+	proxy := proxyAddress(transport, u)
+	transport.DialContext = teamDial(ctx, guardedDialContext(t.AllowLocal, proxy), proxy)
 	client, err := minio.New(u.Host, &minio.Options{
 		Creds: creds, Secure: u.Scheme == schemeHTTPS, Region: t.Region, BucketLookup: minio.BucketLookupPath, Transport: boundedBodies{transport},
 	})

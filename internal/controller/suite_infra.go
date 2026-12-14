@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -550,11 +551,21 @@ func (r *SuiteReconciler) reconcileObjectStorage(ctx context.Context, s *lasuite
 		return nil
 	}
 	// The endpoint is written by a team and the operator calls it: when the platform lists the S3 services that its Suites may use,
-	// another one gets no request, AWS included unless it is listed. Unset, the list limits nothing here, as before; the addresses
-	// that are never called stay refused in either case.
+	// another one gets no request, AWS included unless it is listed. Unset, the names that a team may use are limited as for its
+	// other external services (below); the addresses that are never called stay refused in either case.
 	listed := len(sp.Spec.AllowedS3Endpoints) > 0
 	if listed && !infra.EndpointListed(target.Endpoint, sp.Spec.AllowedS3Endpoints) {
 		fail("the endpoint of the external object storage is not one that the platform allows (allowedS3Endpoints)")
+		return nil
+	}
+	// With no list, the names that a team may use are the same as for its PostgreSQL, Valkey and OpenSearch: a name with a domain, or a
+	// service of its own namespace. A service of another namespace is listed by the admin (allowedS3Endpoints). What the platform wrote
+	// is the admin's, and is read as it is written.
+	team := ns == s.Namespace
+	names := team && !listed
+	if names && !teamMayName(target.Endpoint, s.Namespace) {
+		fail("the host of the external object storage is a name that a team may not use here: a name with no domain, or a service of " +
+			"another namespace; the platform lists such a service in allowedS3Endpoints")
 		return nil
 	}
 	inspect := r.S3Inspect
@@ -573,7 +584,7 @@ func (r *SuiteReconciler) reconcileObjectStorage(ctx context.Context, s *lasuite
 		}
 		var waited time.Duration
 		probe := storageProbe{inspect: inspect, target: target, bucket: bucket, browser: slices.Contains(infra.BrowserUploadApps, app),
-			origin: "https://" + appHostname(s, app), team: ns == s.Namespace, namespace: s.Namespace, waited: &waited}
+			origin: "https://" + appHostname(s, app), team: team, names: names, namespace: s.Namespace, waited: &waited}
 		if !probe.browser {
 			probe.origin = ""
 		}
@@ -856,4 +867,15 @@ func (r *SuiteReconciler) reconcileBackupStore(ctx context.Context, s *lasuitev1
 	// The record of the operator, in the status that a team cannot write: written once the object store is applied.
 	s.Status.Backup = &place.record
 	return true, nil
+}
+
+// teamMayName says whether the host of an endpoint is a name that a team of the namespace may use (infra.TeamHost). An endpoint that
+// cannot be read is no name that it may use.
+func teamMayName(endpoint, namespace string) bool {
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return false
+	}
+	_, err = infra.TeamHost(u.Hostname(), namespace)
+	return err == nil
 }

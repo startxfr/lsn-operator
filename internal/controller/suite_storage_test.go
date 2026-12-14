@@ -354,6 +354,48 @@ var _ = Describe("The external object storage of a Suite, against a server that 
 		Expect(externalBackoffWait(defaults)).To(BeZero(), "the credentials of the platform are the admin's: no wait")
 	})
 
+	It("applies the names that a team may use to its S3 service when the platform lists none, and leaves the choice to the admin when it does (S6 of lsn-security)", func() {
+		endpoint := func(e string) func(*lasuitev1alpha1.Suite) {
+			return func(s *lasuitev1alpha1.Suite) { s.Spec.Components[0].External.Endpoint = e }
+		}
+		asked := 0
+		r := suiteReconciler(allProviders)
+		r.S3Inspect = func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
+			asked++
+			return infra.S3Bucket{Exists: true}, nil
+		}
+		refused := "a name that a team may not use here"
+
+		By("no list, a service of another namespace: refused, and no request is made")
+		key := setup("sto-n1", nil, endpoint("http://minio.other-team.svc:9000"))
+		s := run(ctx, r, key)
+		Expect(infraMessage(s)).To(ContainSubstring(refused))
+		Expect(infraMessage(s)).To(ContainSubstring("allowedS3Endpoints"))
+		Expect(asked).To(BeZero())
+
+		By("no list, a name with no domain: refused")
+		key = setup("sto-n2", nil, endpoint("http://minio:9000"))
+		Expect(infraMessage(run(ctx, r, key))).To(ContainSubstring(refused))
+		Expect(asked).To(BeZero())
+
+		By("no list, a service of its own namespace, or a name with a domain: allowed")
+		key = setup("sto-n3", nil, endpoint("http://minio."+testNamespace+".svc:9000"))
+		Expect(infraMessage(run(ctx, r, key))).NotTo(ContainSubstring(refused))
+		Expect(asked).To(BeNumerically(">", 0))
+
+		By("a list that names the service of another namespace: allowed, as the admin chose")
+		asked = 0
+		key = setup("sto-n4", []string{"http://minio.other-team.svc:9000"}, endpoint("http://minio.other-team.svc:9000"))
+		Expect(infraMessage(run(ctx, r, key))).NotTo(ContainSubstring(refused))
+		Expect(asked).To(BeNumerically(">", 0), "with a list, the names are the admin's")
+
+		By("a list that does not name it: refused by the list, as before")
+		asked = 0
+		key = setup("sto-n5", []string{"https://s3.example.com"}, endpoint("http://minio.other-team.svc:9000"))
+		Expect(infraMessage(run(ctx, r, key))).To(ContainSubstring("allowedS3Endpoints"))
+		Expect(asked).To(BeZero())
+	})
+
 	It("counts the answers for the storage of the platform against the Suite that asks, and not against the platform (I5 of lsn-security)", func() {
 		key := setup("sto-plat", nil, func(s *lasuitev1alpha1.Suite) { s.Spec.Components = nil })
 		creds := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "lasuite-sto-plat", Name: "plat-s3"},

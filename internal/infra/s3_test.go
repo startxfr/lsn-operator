@@ -8,6 +8,7 @@ package infra
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -88,5 +89,21 @@ func TestS3Inspect(t *testing.T) {
 	}
 	if _, err := S3Inspect(ctx, S3Target{Endpoint: "s3.example.com"}, "b", false); err == nil {
 		t.Error("an endpoint without a scheme is accepted")
+	}
+}
+
+// A host that a team wrote is a name that it may use: under ForTeam, a service of another namespace and a name with no domain are refused
+// before any request, and the check of the platform defaults (no ForTeam) reads the name as it is written.
+func TestS3InspectRefusesTheNamesATeamMayNotUse(t *testing.T) {
+	for _, endpoint := range []string{"http://minio.other-team.svc:9000", "http://minio:9000"} {
+		target := S3Target{Endpoint: endpoint, AccessKeyID: "AKIA", SecretAccessKey: "x", AllowLocal: true}
+		_, err := S3Inspect(ForTeam(context.Background(), "my-team"), target, "bucket", false)
+		if !errors.Is(err, errTeamHost) {
+			t.Errorf("%s under ForTeam: err %v, want errTeamHost", endpoint, err)
+		}
+		_, err = S3Inspect(context.Background(), target, "bucket", false)
+		if errors.Is(err, errTeamHost) {
+			t.Errorf("%s with no ForTeam was refused as a name of a team", endpoint)
+		}
 	}
 }
