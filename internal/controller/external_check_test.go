@@ -433,8 +433,15 @@ func TestACheckThatPanicsReleasesItsKey(t *testing.T) {
 	if inflight || pending != 0 {
 		t.Errorf("a panic left a key under way (%v) or %d checks pending", inflight, pending)
 	}
-	if _, state := externalBackoff.begin(bucketKey("ns", "valkey", "h:6379/u"), "ns"); state != beginGo {
-		t.Errorf("the key of a check that panicked is %v, want it asked", state)
+	// A panic is a failure of the service, and charged as one: the key waits, and the namespace counts it.
+	if _, state := externalBackoff.begin(bucketKey("ns", "valkey", "h:6379/u"), "ns"); state != beginWait {
+		t.Errorf("the key of a check that panicked is %v, want it charged and waiting", state)
+	}
+	externalBackoff.mu.Lock()
+	failures := len(externalBackoff.namespaces["ns"].failures)
+	externalBackoff.mu.Unlock()
+	if failures != 1 {
+		t.Errorf("a panic was charged %d times to the namespace, want once", failures)
 	}
 }
 
@@ -591,9 +598,9 @@ func TestATeamThatMakesUpNamesPushesOutNoOtherNamespace(t *testing.T) {
 	}
 }
 
-// The turns of a team at an S3 service are under the backoff of its namespace, keyed on the endpoint and the access key ID: a team that
-// changes its region, its Secret or its bucket asks the same service about the same key, and the key that it makes up is a failure
-// that is charged (lsn-security E1).
+// The turns of a team at a bucket of an S3 service are under the backoff of its namespace, keyed on the scheme, the host, the access key ID
+// and the bucket: a team that changes its region, its Secret or the path of its endpoint asks the same service about the same key and bucket,
+// and the keys that it makes up are failures that are charged (lsn-security E1, S1).
 func TestTheTurnsAtAnS3ServiceAreUnderTheBackoffOfTheNamespace(t *testing.T) {
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
 	useClock(t, &now)
@@ -604,63 +611,205 @@ func TestTheTurnsAtAnS3ServiceAreUnderTheBackoffOfTheNamespace(t *testing.T) {
 		asked++
 		return infra.S3Bucket{}, errors.New("AccessDenied")
 	}
-	probe := func(access, region, bucket string, team bool) (storedBucket, probeStatus) {
+	probe := func(endpoint, access, region, bucket string, team bool) (storedBucket, probeStatus) {
 		var waited time.Duration
 		p := storageProbe{inspect: refuse, bucket: bucket, team: team, namespace: "ns", waited: &waited,
-			target: infra.S3Target{Endpoint: "https://s3.example.test", AccessKeyID: access, SecretAccessKey: "x", Region: region}}
+			target: infra.S3Target{Endpoint: endpoint, AccessKeyID: access, SecretAccessKey: "x", Region: region}}
 		return p.verdict(context.Background())
 	}
-	// One key, a hundred regions and buckets in a minute: it is asked once, and the others wait.
+	// One key and one bucket, a hundred regions and paths of the endpoint in a minute: it is asked once, and the others wait.
 	for i := range 100 {
 		now = now.Add(500 * time.Millisecond)
-		probe("AKIA-ONE", fmt.Sprintf("region-%d", i), fmt.Sprintf("bucket-%d", i), true)
+		probe(fmt.Sprintf("https://s3.example.test/path-%d", i), "AKIA-ONE", fmt.Sprintf("region-%d", i), "bucket", true)
 	}
 	if asked != 1 {
-		t.Errorf("one access key, a hundred regions and buckets in a minute: the service was asked %d times, want 1", asked)
+		t.Errorf("one access key and one bucket, a hundred regions and paths in a minute: the service was asked %d times, want 1", asked)
 	}
-	// A hundred access keys made up: the budget of the namespace stops them at ten.
+	// A hundred buckets that do not exist, and a hundred access keys made up: the budget of the namespace stops them at ten each way.
 	asked = 0
 	for i := range 100 {
 		now = now.Add(time.Second)
-		probe(fmt.Sprintf("AKIA-%d", i), "eu-west-3", "bucket", true)
+		probe("https://s3.example.test", "AKIA-ONE", "eu-west-3", fmt.Sprintf("made-up-%d", i), true)
 	}
 	if asked > namespaceFailures {
-		t.Errorf("a hundred access keys made up in two minutes: the service was asked %d times, the budget is %d", asked, namespaceFailures)
+		t.Errorf("a hundred buckets made up in two minutes: the service was asked %d times, the budget is %d", asked, namespaceFailures)
 	}
 	// What the platform wrote is not the team's: it is asked at every turn.
 	asked = 0
 	for i := range 5 {
 		now = now.Add(time.Second)
-		probe("AKIA-PLATFORM", fmt.Sprintf("r-%d", i), "b", false)
+		probe("https://s3.example.test", "AKIA-PLATFORM", fmt.Sprintf("r-%d", i), "b", false)
 	}
 	if asked != 5 {
 		t.Errorf("the platform default was asked %d times in 5, want 5", asked)
 	}
 }
 
-// The same for the keys of the backups of a Suite.
+// A bucket that fails does not starve the buckets that the same key opens: the failing one first, the good ones after, over several
+// passes (lsn-security MF1).
+func TestAFailingBucketDoesNotStarveTheOthersOfItsKey(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	useClock(t, &now)
+	resetBucketChecks()
+	defer resetBucketChecks()
+	inspect := func(_ context.Context, _ infra.S3Target, bucket string, _ bool) (infra.S3Bucket, error) {
+		if bucket == "mistyped" {
+			return infra.S3Bucket{}, errors.New("AccessDenied")
+		}
+		return infra.S3Bucket{Exists: true}, nil
+	}
+	for pass := 1; pass <= 5; pass++ {
+		for _, bucket := range []string{"mistyped", "good-one", "good-two"} {
+			var waited time.Duration
+			p := storageProbe{inspect: inspect, bucket: bucket, team: true, namespace: "ns", waited: &waited,
+				target: infra.S3Target{Endpoint: "https://s3.example.test", AccessKeyID: "AKIA", SecretAccessKey: "x"}}
+			v, status := p.verdict(context.Background())
+			if bucket != "mistyped" && (!v.exists || status != probeDone || waited != 0) {
+				t.Errorf("pass %d, %s: exists %v, status %v, waited %v: a failing bucket starved a good one", pass, bucket, v.exists, status, waited)
+			}
+		}
+		now = now.Add(61 * time.Second)
+	}
+}
+
+// What a wait gives: no answer, nothing kept, the time to wait, and never a success (lsn-security MF2).
+func TestTheTurnThatIsNotGivenIsNeitherAnAnswerNorASuccess(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	useClock(t, &now)
+	resetBucketChecks()
+	defer resetBucketChecks()
+	asked := 0
+	inspect := func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) { //nolint:unparam // a service that refuses every key
+		asked++
+		return infra.S3Bucket{}, errors.New("AccessDenied")
+	}
+	target := infra.S3Target{Endpoint: "https://s3.example.test", AccessKeyID: "AKIA", SecretAccessKey: "x"}
+	var waited time.Duration
+	p := storageProbe{inspect: inspect, bucket: "b", team: true, namespace: "ns", waited: &waited, target: target}
+	p.verdict(context.Background()) // a failure: the target waits
+	v, status := p.verdict(context.Background())
+	if v.exists || status != probeDeferred || waited <= 0 || asked != 1 {
+		t.Errorf("a wait gave exists %v, status %v, waited %v, asked %d: want no answer, deferred, the wait, and no question", v.exists, status, waited, asked)
+	}
+	// The same for the keys of the backups.
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "s3", ResourceVersion: "1"}, Data: map[string][]byte{
+		infra.KeyAccessKeyID: []byte("AKIA-B"), infra.KeySecretAccessKey: []byte("x")}}
+	reach := bucketReachFor(inspect, secret, lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://bkt"}, true)
+	_, _, _ = reach(context.Background(), infra.BackupLocation{Bucket: "bkt"}) // a failure
+	checkedBuckets.forget()                                                    // the answer of the cache is not what is under test
+	got, wait, err := reach(context.Background(), infra.BackupLocation{Bucket: "bkt"})
+	if err != nil || got != reachLater || wait <= retryWait {
+		t.Errorf("a wait of the backups gave %v after %v (err %v), want reachLater with the wait of the target", got, wait, err)
+	}
+}
+
+// A turn that is answered by a bucket that is not there says nothing of the key: it is neither charged nor believed, so it earns no
+// exemption (an HTTP 404 to the HEAD is what any server can say); one that is there is an answer (lsn-security S2).
+func TestABucketThatIsNotThereEarnsNoExemption(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	useClock(t, &now)
+	resetBucketChecks()
+	defer resetBucketChecks()
+	exists := false
+	inspect := func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
+		return infra.S3Bucket{Exists: exists}, nil
+	}
+	var waited time.Duration
+	p := storageProbe{inspect: inspect, bucket: "b", team: true, namespace: "ns", waited: &waited,
+		target: infra.S3Target{Endpoint: "https://s3.example.test", AccessKeyID: "AKIA", SecretAccessKey: "x"}}
+	key := bucketKey("ns", "s3", normalTarget(infra.EndpointLabel("https://s3.example.test")+"/AKIA/b"))
+	p.verdict(context.Background())
+	externalBackoff.mu.Lock()
+	notThere := externalBackoff.entries[key].okAt.IsZero()
+	externalBackoff.mu.Unlock()
+	if !notThere {
+		t.Error("a bucket that is not there earned the exemption")
+	}
+	exists = true
+	p.verdict(context.Background())
+	externalBackoff.mu.Lock()
+	there := !externalBackoff.entries[key].okAt.IsZero()
+	externalBackoff.mu.Unlock()
+	if !there {
+		t.Error("a bucket that is there did not earn it")
+	}
+}
+
+// A panic of the call at the service is charged, and releases the turn (lsn-security M1, M2, S5); a call cut by the deadline is not
+// charged and releases it too (M4).
+func TestAPanicAtAnS3ServiceIsChargedAndACutIsNot(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	useClock(t, &now)
+	resetBucketChecks()
+	defer resetBucketChecks()
+	target := infra.S3Target{Endpoint: "https://s3.example.test", AccessKeyID: "AKIA", SecretAccessKey: "x"}
+	panics := func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) { panic("a bug") }
+	p := storageProbe{inspect: panics, bucket: "bp", team: true, namespace: "ns", target: target}
+	func() {
+		defer func() { _ = recover() }()
+		p.verdict(context.Background())
+	}()
+	externalBackoff.mu.Lock()
+	failures, pending := len(externalBackoff.namespaces["ns"].failures), externalBackoff.namespaces["ns"].pending
+	externalBackoff.mu.Unlock()
+	if failures != 1 || pending != 0 {
+		t.Errorf("a panic: %d failures charged and %d pending, want 1 and 0", failures, pending)
+	}
+	cutCall := func(ctx context.Context, _ infra.S3Target, _ string, _ bool) (infra.S3Bucket, error) {
+		<-ctx.Done()
+		return infra.S3Bucket{}, ctx.Err()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	q := storageProbe{inspect: cutCall, bucket: "bc", team: true, namespace: "ns", target: target}
+	q.verdict(ctx)
+	externalBackoff.mu.Lock()
+	failures, pending = len(externalBackoff.namespaces["ns"].failures), externalBackoff.namespaces["ns"].pending
+	externalBackoff.mu.Unlock()
+	if failures != 1 || pending != 0 {
+		t.Errorf("a cut call: %d failures charged and %d pending, want the same 1 and 0", failures, pending)
+	}
+	// Any error that arrives once the deadline has passed is most likely its consequence: it is not charged either.
+	late := func(ctx context.Context, _ infra.S3Target, _ string, _ bool) (infra.S3Bucket, error) {
+		<-ctx.Done()
+		return infra.S3Bucket{}, errors.New("AccessDenied")
+	}
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel2()
+	r := storageProbe{inspect: late, bucket: "bl", team: true, namespace: "ns", target: target}
+	r.verdict(ctx2)
+	externalBackoff.mu.Lock()
+	failures = len(externalBackoff.namespaces["ns"].failures)
+	externalBackoff.mu.Unlock()
+	if failures != 1 {
+		t.Errorf("an error at the deadline: %d failures, want it not charged (1)", failures)
+	}
+}
+
+// A key of the backups is under the backoff of the namespace of its Secret, keyed on the endpoint, the access key ID and the bucket: the
+// Secret rewritten, the region and the path changed, are the same question (lsn-security E1, S1).
 func TestTheKeyOfTheBackupsOfASuiteIsUnderTheBackoffOfItsNamespace(t *testing.T) {
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
 	useClock(t, &now)
 	resetBucketChecks()
 	defer resetBucketChecks()
 	asked := 0
-	refuse := func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
+	refuse := func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) { //nolint:unparam // a service that refuses every key
 		asked++
 		return infra.S3Bucket{}, errors.New("AccessDenied")
 	}
 	secret := func(name, version string) *corev1.Secret {
 		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: name, ResourceVersion: version}, Data: map[string][]byte{
-			infra.KeyAccessKeyID: []byte("AKIA-ONE"), infra.KeySecretAccessKey: []byte("guess-" + name + version)}}
+			infra.KeyAccessKeyID: []byte("AKIA-ONE"), infra.KeySecretAccessKey: []byte("guess-" + name + version), "AWS_REGION": []byte("r-" + version)}}
 	}
-	for i := range 60 { // the Secret rewritten, the bucket changed, the region changed: every minute, a new question to the same key
+	for i := range 60 { // the Secret rewritten and the region changed, every second, for the same bucket
 		now = now.Add(time.Second)
-		backup := lasuitev1alpha1.DatabaseBackup{DestinationPath: fmt.Sprintf("s3://bucket-%d", i)}
+		backup := lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://bucket", EndpointURL: fmt.Sprintf("https://s3.example.test/p%d", i)}
 		_, _, _ = bucketReachFor(refuse, secret(fmt.Sprintf("s%d", i), fmt.Sprint(i)), backup, true)(context.Background(),
-			infra.BackupLocation{Bucket: fmt.Sprintf("bucket-%d", i)})
+			infra.BackupLocation{Bucket: "bucket"})
 	}
 	if asked != 1 {
-		t.Errorf("one access key, sixty Secrets and buckets in a minute: the service was asked %d times, want 1", asked)
+		t.Errorf("one access key and one bucket, sixty Secrets, regions and paths in a minute: the service was asked %d times, want 1", asked)
 	}
 }
 
@@ -674,6 +823,11 @@ func TestACutPassDoublesTheDelayOfItsSuite(t *testing.T) {
 	for i, w := range want {
 		if got := cuts.next("ns/suite"); got != w {
 			t.Errorf("cut pass %d: delay %v, want %v", i+1, got, w)
+		}
+	}
+	for range 70 { // the shift must not overflow
+		if got := cuts.next("ns/suite"); got != 5*time.Minute {
+			t.Fatalf("after many cut passes the delay is %v, want the cap", got)
 		}
 	}
 	cuts.reset("ns/suite")

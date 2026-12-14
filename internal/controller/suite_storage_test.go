@@ -334,7 +334,7 @@ var _ = Describe("The external object storage of a Suite, against a server that 
 		}
 		run(ctx, r, key)
 		// The Secret of the fixture holds the access key ID AKIA, and the endpoint is the one of the Suite.
-		teams := bucketKey(testNamespace, "s3", normalTarget(infra.EndpointKey("https://s3.example.com")+"/AKIA"))
+		teams := bucketKey(testNamespace, "s3", normalTarget(infra.EndpointLabel("https://s3.example.com")+"/AKIA/acme-docs"))
 		Expect(externalBackoffWait(teams)).To(BeNumerically(">", 0), "a failure of the service of a team starts the wait of its target")
 
 		By("what the platform wrote is not put off")
@@ -350,7 +350,7 @@ var _ = Describe("The external object storage of a Suite, against a server that 
 				Settings: map[string]string{"bucket.docs": "p-docs", "bucket.drive": "p-drive", "bucket.messages": "p-messages"}}})
 		Expect(k8sClient.Update(ctx, sp)).To(Succeed())
 		run(ctx, r, platformKey)
-		defaults := bucketKey(testNamespace, "s3", normalTarget(infra.EndpointKey("https://s3.example.com")+"/AKIA-PLATFORM"))
+		defaults := bucketKey(testNamespace, "s3", normalTarget(infra.EndpointLabel("https://s3.example.com")+"/AKIA-PLATFORM/p-docs"))
 		Expect(externalBackoffWait(defaults)).To(BeZero(), "the credentials of the platform are the admin's: no wait")
 	})
 

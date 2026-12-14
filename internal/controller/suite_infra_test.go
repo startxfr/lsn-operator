@@ -895,6 +895,32 @@ var _ = Describe("Suite infrastructure", func() {
 		Expect(metav1.IsControlledBy(store, s)).To(BeTrue(), "the object store of the backups is the Suite's again")
 	})
 
+	It("puts the turns of a Suite's backups at their bucket under the backoff of its namespace, and says when it is asked again (MF2 of lsn-security)", func() {
+		withPlugin := platform.StaticProviders{"cnpg": true, "opensearch-operator": true, infra.ProviderBarmanCloud: true}
+		creds := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "inf-bw-creds"},
+			StringData: map[string]string{"AWS_ACCESS_KEY_ID": "AKIA-BW", "AWS_SECRET_ACCESS_KEY": "guess"}}
+		Expect(k8sClient.Create(ctx, creds)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, creds) })
+		key := setup("inf-bw", func(s *lasuitev1alpha1.Suite) {
+			s.Spec.Components = []lasuitev1alpha1.Component{{Kind: lasuitev1alpha1.ComponentPostgreSQL, Managed: true, Provider: "cnpg",
+				Backup: &lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://bw-bucket", EndpointURL: "https://s3.example.com",
+					CredentialsSecretRef: corev1.LocalObjectReference{Name: "inf-bw-creds"}}}}
+		})
+		var asked atomic.Int32
+		r := suiteReconciler(withPlugin)
+		r.S3Inspect = func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
+			asked.Add(1)
+			return infra.S3Bucket{}, errors.New("AccessDenied")
+		}
+		run(r, key)
+		first := asked.Load()
+		Expect(first).To(BeNumerically(">", 0))
+		wait := bucketKey(testNamespace, "s3", normalTarget(infra.EndpointLabel("https://s3.example.com")+"/AKIA-BW/bw-bucket"))
+		Expect(externalBackoffWait(wait)).To(BeNumerically(">", 0), "a refusal of the bucket of the backups starts the wait of its target")
+		run(r, key)
+		Expect(asked.Load()).To(Equal(first), "the bucket is not asked again before its wait is over")
+	})
+
 	It("reads the defaults that the platform writes as the admin wrote them: no rule on the names of a team, no wait (a Suite does not name them)", func() {
 		key := setup("inf-pd", func(s *lasuitev1alpha1.Suite) { s.Spec.Components = nil })
 		ns := "lasuite-inf-pd"
