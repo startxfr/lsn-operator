@@ -212,12 +212,13 @@ func placeOwnBucket(ctx context.Context, rd client.Reader, in placeInput, o ownB
 	// A question that was not asked for lack of time (or because another call was under way) is a cut, which grows the delay of the Suite;
 	// one that waits for a floor, a failure or a budget has its own time.
 	retry, cut := time.Duration(0), false
-	if got == reachLater {
-		if wait <= retryWait {
-			cut = true
-		} else {
-			retry = wait + time.Second
-		}
+	switch {
+	case got == reachWaiting:
+		retry = wait + time.Second
+	case got == reachLater && wait <= retryWait:
+		cut = true
+	case got == reachLater:
+		retry = wait + time.Second
 	}
 	// A database that runs is never stopped by a key that does not open the bucket now (the Secret was rotated, or written to): the
 	// object store is left as it is, the record keeps the version that was opened so that the question is asked again, and the
@@ -227,6 +228,10 @@ func placeOwnBucket(ctx context.Context, rd client.Reader, in placeInput, o ownB
 			retry = unverifiedRecheck
 		}
 		return running(backupPlace{keep: true, warning: warnKey, retry: retry, cut: cut}), nil
+	}
+	if got == reachWaiting {
+		return running(backupPlace{legacy: legacyApplied, retry: retry, waiting: "backup: the bucket is not asked again before this time; " +
+			nextCheckText(externalBackoff.at().Add(wait))}), nil
 	}
 	if got == reachLater {
 		return running(backupPlace{legacy: legacyApplied, retry: retry, cut: cut, waiting: "backup: the bucket was asked about a moment ago with " +

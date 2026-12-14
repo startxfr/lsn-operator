@@ -53,11 +53,13 @@ type storageProbe struct {
 	browser bool
 	origin  string
 	// team is true when a team wrote the endpoint and the credentials in its Suite (and not the platform): its turns at the service
-	// are under the backoff of its namespace, whatever the region, the Secret or the bucket that it gives. waited, when it is not
-	// nil, gets how long the namespace must wait when the turn was not given.
+	// are under the backoff of its namespace, keyed on the endpoint, the access key ID and the bucket, whatever the region or the Secret
+	// that it gives. waited, when it is not nil, gets how long the turn must wait when it was not given.
 	team      bool
 	namespace string
 	waited    *time.Duration
+	// own, when it is not nil, gets whether the wait is for the failures of this bucket itself (and not for the budget of the namespace).
+	own *bool
 	// names is true when the platform lists no S3 service and a team wrote the endpoint: the host is then a name that a team may use
 	// (infra.TeamHost), and is resolved as it is written.
 	names bool
@@ -66,7 +68,7 @@ type storageProbe struct {
 // verdict asks the service, or says why it did not: the answer is cut down to a storedBucket before it is kept, and what the network or
 // the service said goes to the log of the operator, cut short, with the endpoint as the platform lists it, never its credentials.
 func (p storageProbe) verdict(ctx context.Context) (storedBucket, probeStatus) {
-	if !budgetLeft(ctx) {
+	if !budgetLeft(ctx) || p.team && !callRoom(ctx) {
 		return storedBucket{}, probeDeferred
 	}
 	if p.names {
@@ -82,6 +84,9 @@ func (p storageProbe) verdict(ctx context.Context) (storedBucket, probeStatus) {
 			// the namespace; the others that the same key opens are not put off by it.
 			if p.waited != nil {
 				*p.waited = wait
+			}
+			if p.own != nil {
+				*p.own = turn.own
 			}
 			return storedBucket{}, probeDeferred
 		}

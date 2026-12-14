@@ -10,6 +10,8 @@ import (
 	"context"
 	"sync"
 	"time"
+
+	"github.com/startxfr/lsn-operator/internal/infra"
 )
 
 // probePassBudget is how much time the checks of the services that a team names may take in one pass of the reconcile of a Suite:
@@ -18,7 +20,7 @@ import (
 // It is a deadline, not a count: a check that is running when it passes is cut, and a pass that waits for the check of another worker
 // (one call at a time for a key) is cut with it. What was not asked is pending, and the pass is asked again soon: the condition never
 // depends on a slow server.
-var probePassBudget = 6 * time.Second
+var probePassBudget = 12 * time.Second
 
 type probeDeadlineKey struct{}
 
@@ -70,4 +72,32 @@ func budgetLeft(ctx context.Context) bool {
 		}
 	}
 	return ctx.Err() == nil
+}
+
+// left is how much time the checks of the pass have left: all of it when none has started.
+func (d *probeDeadline) left() time.Duration {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.started {
+		return d.limit
+	}
+	return time.Until(d.at)
+}
+
+// callRoomNeeded is the time that a check of a team needs left in the pass to start (a variable for the tests, which make a pass of a few
+// milliseconds).
+var callRoomNeeded = infra.CheckTimeout
+
+// callRoom tells whether a check of a team may start: the pass has time, and at least the time that a check may take (infra.CheckTimeout).
+// A call that starts with less would be cut by the deadline of the pass, and a cut is neutral: a team could make a target cost nothing by
+// making the pass late with a slow service of its own, and a library that retries would send ten requests for it. A check that starts
+// is ended by its own timeout, which is an answer. A pass with no deadline always has room.
+func callRoom(ctx context.Context) bool {
+	if !budgetLeft(ctx) {
+		return false
+	}
+	if d, ok := ctx.Value(probeDeadlineKey{}).(*probeDeadline); ok {
+		return d.left() >= callRoomNeeded
+	}
+	return true
 }

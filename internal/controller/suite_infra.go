@@ -583,8 +583,9 @@ func (r *SuiteReconciler) reconcileObjectStorage(ctx context.Context, s *lasuite
 			continue
 		}
 		var waited time.Duration
+		var own bool
 		probe := storageProbe{inspect: inspect, target: target, bucket: bucket, browser: slices.Contains(infra.BrowserUploadApps, app),
-			origin: "https://" + appHostname(s, app), team: team, names: names, namespace: s.Namespace, waited: &waited}
+			origin: "https://" + appHostname(s, app), team: team, names: names, namespace: s.Namespace, waited: &waited, own: &own}
 		if !probe.browser {
 			probe.origin = ""
 		}
@@ -598,10 +599,7 @@ func (r *SuiteReconciler) reconcileObjectStorage(ctx context.Context, s *lasuite
 			st.retry = sooner(st.retry, wait+time.Second)
 		}
 		if state == answerNone && waited > 0 {
-			// This bucket waits for its own failures or for the budget of its namespace: it is said with the time, and it is not a cut.
-			st.retry = sooner(st.retry, waited)
-			st.notReady = append(st.notReady, fmt.Sprintf("objectStorage: bucket %s is not asked again before this time; %s", bucket,
-				nextCheckText(externalBackoff.at().Add(waited))))
+			st.bucketWaits(bucket, waited, own, listed)
 			continue
 		}
 		if state == answerNone {
@@ -878,4 +876,23 @@ func teamMayName(endpoint, namespace string) bool {
 	}
 	_, err = infra.TeamHost(u.Hostname(), namespace)
 	return err == nil
+}
+
+// bucketWaits says why a bucket of the external object storage is not asked now, and when it is asked again. A bucket that failed a moment
+// ago says what it said at the failure: with no list a team reads one text for any failure and no time, so that a failure and a bucket
+// that is not there are not told apart; with a list, that the last check failed, and when it is asked again. A bucket that waits for the
+// budget of its namespace is pending, with the time: it is no failure of the bucket, and no cut.
+func (st *infraStatus) bucketWaits(bucket string, waited time.Duration, own, listed bool) {
+	st.retry = sooner(st.retry, waited)
+	name := infra.Shorten(bucket, 64)
+	switch {
+	case own && listed:
+		st.checkFailed = append(st.checkFailed, fmt.Sprintf("objectStorage: cannot read bucket %s: the last check failed; %s", name,
+			nextCheckText(externalBackoff.at().Add(waited))))
+	case own:
+		st.checkFailed = append(st.checkFailed, fmt.Sprintf("objectStorage: cannot read bucket %s: %s", name, infra.S3FailureOpen))
+	default:
+		st.notReady = append(st.notReady, fmt.Sprintf("objectStorage: bucket %s is not asked again before this time; %s", name,
+			nextCheckText(externalBackoff.at().Add(waited))))
+	}
 }

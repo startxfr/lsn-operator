@@ -37,6 +37,10 @@ type PostgreSQLLoginFunc func(ctx context.Context, t PostgreSQLTarget) error
 // checkTimeout bounds each connectivity check of an external component.
 const checkTimeout = 5 * time.Second
 
+// CheckTimeout is checkTimeout for the controller: a check of a team starts only when the pass has that much time left, so that the deadline
+// of the pass never cuts it, and a cut says nothing of the target.
+const CheckTimeout = checkTimeout
+
 // maxProtocolMessage is the longest message of a PostgreSQL server that a check reads (the default of pgx is about a gigabyte).
 const maxProtocolMessage = 64 << 10
 

@@ -34,6 +34,9 @@ const (
 	// reachLater: nothing is known about this key yet, and the service is not asked now: it was asked a moment ago with another
 	// version of the Secret and the floor is not over, or the pass of the reconcile has no time left for it.
 	reachLater
+	// reachWaiting: the service is not asked now because this key failed a moment ago or the namespace spent its budget: the wait is the
+	// time that is left of it, and the answer is kept for no one.
+	reachWaiting
 )
 
 // The answers of the services that a team names are remembered, so that no edit of a team makes the operator a request pump or grows
@@ -270,7 +273,7 @@ func bucketReach(inspect infra.S3InspectFunc, secret *corev1.Secret, b lasuitev1
 }
 
 // bucketReachFor is bucketReach, and when team is true the turns at the service are under the backoff of the namespace of the Secret: the
-// key of a Suite is the team's, and a team that changes the Secret, the region or the bucket asks the same service about a key again.
+// key of a Suite is the team's, and a team that changes the Secret or the region asks the same service about the same key and bucket again.
 func bucketReachFor(inspect infra.S3InspectFunc, secret *corev1.Secret, b lasuitev1alpha1.DatabaseBackup, team bool) reachFunc {
 	if inspect == nil {
 		inspect = infra.S3Inspect
@@ -295,7 +298,7 @@ func bucketReachFor(inspect infra.S3InspectFunc, secret *corev1.Secret, b lasuit
 		var waited time.Duration
 		opened, state, wait := checkedBuckets.check(bctx, secret.Namespace, key, secret.ResourceVersion,
 			func(ctx context.Context) (bool, probeStatus) {
-				if !budgetLeft(ctx) {
+				if !budgetLeft(ctx) || team && !callRoom(ctx) {
 					return false, probeDeferred
 				}
 				if team {
@@ -322,7 +325,7 @@ func bucketReachFor(inspect infra.S3InspectFunc, secret *corev1.Secret, b lasuit
 				return bucketVerdict(ctx, got, err, want.Bucket, name, b.EndpointURL)
 			})
 		if waited > 0 {
-			return reachLater, waited, nil
+			return reachWaiting, waited, nil
 		}
 		switch {
 		case state == answerFresh && opened:

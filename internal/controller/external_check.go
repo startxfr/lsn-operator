@@ -67,11 +67,15 @@ func (st *infraStatus) externalCheck(ctx context.Context, namespace, component, 
 	if !team {
 		return st.runUnderTheDeadline(ctx, component, call)
 	}
+	if !callRoom(ctx) { // a check that the deadline of the pass would cut says nothing of its target: it is not started
+		st.cut(component)
+		return outcomeCut, ""
+	}
 	key := bucketKey(namespace, component, normalTarget(target))
 	wait, state := externalBackoff.begin(key, namespace)
 	switch state {
 	case beginBusy:
-		st.notReady = append(st.notReady, component+": the check is under way for another Suite, it is asked again in a moment")
+		st.notReady = append(st.notReady, component+": the check is under way for another Suite, it is asked again soon")
 		st.cuts++ // nothing was asked: it counts as a cut, which grows the delay, and no other pass can reset it by a short retry
 		return outcomeCut, ""
 	case beginWait:
@@ -388,6 +392,14 @@ func (b *failureBackoff) makeRoom(namespace string) {
 	}
 }
 
+// failedBefore tells whether the key has failures of its own that it waits for.
+func (b *failureBackoff) failedBefore(key string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	e := b.entries[key]
+	return e != nil && e.failures > 0 && e.until.After(b.now())
+}
+
 // at is the time of the backoff, read under its lock (a test sets the clock).
 func (b *failureBackoff) at() time.Time {
 	b.mu.Lock()
@@ -407,7 +419,11 @@ func (b *failureBackoff) forget() {
 // the service is dialled at its host), the access key ID and the bucket, whatever region or Secret the settings give. A bucket that
 // fails does not put off the others that the same key opens, and the budget of the namespace counts every failing bucket. The access key ID
 // is compared in lower case, which merges two keys that differ by their case: conservative.
-type s3Turn struct{ key, namespace string }
+type s3Turn struct {
+	key, namespace string
+	// own is true when the turn was not given because this key failed a moment ago (and not because of the budget of the namespace).
+	own bool
+}
 
 // beginS3 asks the backoff of the namespace for a turn at an S3 service, and says how long to wait when it is not given: only the
 // failures of the service count, and a target whose last result is an answer (the bucket was there) is exempt from the budget of the
@@ -415,17 +431,18 @@ type s3Turn struct{ key, namespace string }
 func beginS3(namespace, endpoint, accessKeyID, bucket string) (s3Turn, time.Duration, beginState) {
 	t := s3Turn{key: bucketKey(namespace, "s3", normalTarget(infra.EndpointLabel(endpoint)+"/"+accessKeyID+"/"+bucket)), namespace: namespace}
 	wait, state := externalBackoff.begin(t.key, namespace)
+	t.own = state == beginWait && externalBackoff.failedBefore(t.key)
 	return t, wait, state
 }
 
-// end ends the turn. An error of the service is a failure, even when it arrives at the deadline, and a call that the deadline or a stopped
-// reconcile cut, with the error of a deadline, is not. A bucket that is there is an answer (it starts the wait again and earns the
-// exemption); one that is not there (an HTTP 404 to the HEAD, which any server can say) is neither charged nor believed: it says nothing
-// of the key.
+// end ends the turn. Whatever arrives once the pass was stopped or its deadline passed is neutral, a success included: the answer cache
+// discards the verdict of such a call, and the key is not credited for what is not kept. Otherwise an error of the service is a failure,
+// and a bucket that is there is an answer (it starts the wait again and earns the exemption); one that is not there (an HTTP 404 to
+// the HEAD, which any server can say) is neither charged nor believed: it says nothing of the key.
 func (t s3Turn) end(ctx context.Context, err error, exists bool) {
 	result := callCut
 	switch {
-	case err != nil && cutByTheDeadline(ctx, err), err != nil && ctx.Err() != nil:
+	case ctx.Err() != nil:
 		result = callCut
 	case err != nil:
 		result = callFailed

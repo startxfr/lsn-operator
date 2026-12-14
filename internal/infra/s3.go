@@ -114,6 +114,8 @@ func S3Inspect(ctx context.Context, t S3Target, bucket string, cors bool) (S3Buc
 	transport.DialContext = teamDial(ctx, guardedDialContext(t.AllowLocal, proxy), proxy)
 	client, err := minio.New(u.Host, &minio.Options{
 		Creds: creds, Secure: u.Scheme == schemeHTTPS, Region: t.Region, BucketLookup: minio.BucketLookupPath, Transport: boundedBodies{transport},
+		// One try: the library retries a network error or a 5xx up to ten times, which makes one probe ten requests to a host that a team named.
+		MaxRetries: 1,
 	})
 	if err != nil {
 		return S3Bucket{}, err
