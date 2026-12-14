@@ -40,7 +40,7 @@ and the app runs on kind and on the OpenShift lab with the edition and the login
   requirements of ADR-0031: the cookie domain and `SameSite` of the two origins, the default widget list URL, what
   `ALLOWED_WEBHOOK_DOMAINS` accepts, every outbound call of an idle pod (telemetry, updates), where the boot key and
   the default e-mail are read, whether the images are signed. **Write the findings in the ADR (amend it) before T3.**
-- [ ] T2 The chart in the fork `lsn-grist` (lsn-startx-context WP-0014): home servers, doc workers (StatefulSet), the
+- [ ] T2 The chart in the fork `lsn-grist-core` (lsn-startx-context WP-0014): home servers, doc workers (StatefulSet), the
   untrusted-content origin, values that the allowlist can name. No forward-auth proxy in the first version (OIDC works in the
   community image).
 - [ ] T3 API: the kind `Grist`, `Suite.spec.apps.grist` (`enabled`, `edition`, `auth.mode`,
@@ -81,7 +81,7 @@ and the app runs on kind and on the OpenShift lab with the edition and the login
 
 ## Upstream contribution
 
-None planned. The fork `lsn-grist` may carry fixes for OpenShift; any pull request to `gristlabs/grist-core` needs a
+None planned. The fork `lsn-grist-core` may carry fixes for OpenShift; any pull request to `gristlabs/grist-core` needs a
 team decision (lsn-startx-context rule R6).
 
 ## Notes
