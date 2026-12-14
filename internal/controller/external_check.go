@@ -72,20 +72,21 @@ func (st *infraStatus) externalCheck(ctx context.Context, namespace, component, 
 	switch state {
 	case beginBusy:
 		st.notReady = append(st.notReady, component+": the check is under way for another Suite, it is asked again in a moment")
-		st.retry = sooner(st.retry, retryWait)
+		st.cuts++ // nothing was asked: it counts as a cut, which grows the delay, and no other pass can reset it by a short retry
 		return outcomeCut, ""
 	case beginWait:
 		st.retry = sooner(st.retry, wait)
-		return outcomeFailed, failureText(externalBackoff.now().Add(wait))
+		return outcomeFailed, failureText(externalBackoff.at().Add(wait))
 	}
 	bctx, cancel := withinBudget(ctx)
 	defer cancel()
 	// Whatever happens to the call, even a panic that the controller recovers, the key is released: a reservation that is not ends in a key
-	// that is "under way" for ever and a namespace that counts a check that never ends.
+	// that is "under way" for ever and a namespace that counts a check that never ends. A panic is a failure of the service (it is what a
+	// reply that the check cannot read does), and is charged as one.
 	finished := false
 	defer func() {
 		if !finished {
-			externalBackoff.finish(key, namespace, callCut)
+			externalBackoff.finish(key, namespace, callFailed)
 		}
 	}()
 	err := call(infra.ForTeam(bctx, namespace))
@@ -106,7 +107,7 @@ func (st *infraStatus) externalCheck(ctx context.Context, namespace, component, 
 	st.retry = sooner(st.retry, wait)
 	logf.FromContext(ctx).Info("the check of an external service failed", "component", component, "error", errText(err),
 		"askedAgainIn", wait.String())
-	return outcomeFailed, failureText(externalBackoff.now().Add(wait))
+	return outcomeFailed, failureText(externalBackoff.at().Add(wait))
 }
 
 // targetEnds is what the host of a target is cut at, to write it in one way.
@@ -148,8 +149,11 @@ func (st *infraStatus) runUnderTheDeadline(ctx context.Context, component string
 }
 
 // failureText is externalFailure with the time of the next check, to the minute, in UTC.
-func failureText(next time.Time) string {
-	return externalFailure + "; next check at " + next.UTC().Add(59*time.Second).Truncate(time.Minute).Format("15:04 MST")
+func failureText(next time.Time) string { return externalFailure + "; " + nextCheckText(next) }
+
+// nextCheckText says when a check is asked again, to the minute, in UTC.
+func nextCheckText(next time.Time) string {
+	return "next check at " + next.UTC().Add(59*time.Second).Truncate(time.Minute).Format("15:04 MST")
 }
 
 // failureBackoff remembers, per key (a namespace, a component and a target), how many times in a row a check failed, when it may be asked
@@ -187,7 +191,8 @@ const (
 	backoffFirst   = time.Minute
 	backoffMax     = 15 * time.Minute
 	backoffEntries = 4096
-	// namespaceEntries is how many keys a namespace holds: a team that makes up names loses its own, and pushes out those of no other.
+	// namespaceEntries is how many keys a namespace holds: a team that makes up names loses its own. Past backoffEntries in all, the oldest key of the namespace that holds the most goes, so that
+	// the namespace that makes them up pays for them before the others do.
 	namespaceEntries = 256
 	// namespaceFailures is how many checks of a namespace may fail in namespaceWindow: past it, every target of the namespace that did not
 	// answer in the window waits for the window to give one back. A success does not give it back. The targets that answered, whose last
@@ -321,13 +326,15 @@ func (b *failureBackoff) budget(namespace string, now time.Time) *namespaceBudge
 	if n == nil {
 		if len(b.namespaces) >= backoffEntries {
 			var oldest string
+			empty := false // a namespace with an empty budget goes before one that holds failures of the window
 			for ns, other := range b.namespaces {
 				other.failures, other.exempt = recent(other.failures, now), recent(other.exempt, now)
 				if other.pending+other.pendingExempt > 0 {
 					continue
 				}
-				if oldest == "" || other.at.Before(b.namespaces[oldest].at) {
-					oldest = ns
+				nothing := len(other.failures)+len(other.exempt) == 0
+				if oldest == "" || nothing && !empty || nothing == empty && other.at.Before(b.namespaces[oldest].at) {
+					oldest, empty = ns, nothing
 				}
 			}
 			if oldest != "" { // the namespace that was seen the longest ago, and has nothing under way, goes
@@ -353,28 +360,40 @@ func recent(failures []time.Time, now time.Time) []time.Time {
 	return kept
 }
 
-// makeRoom drops the oldest key of the namespace that adds one when it holds namespaceEntries, and the oldest of all when there are too many,
-// the caller holding the lock. A key that is under way stays.
+// makeRoom drops a key when a namespace holds namespaceEntries (its own oldest) or when there are too many (the oldest of the namespace that
+// holds the most, so that a team that makes up names loses its own), the caller holding the lock. A key that is under way stays.
 func (b *failureBackoff) makeRoom(namespace string) {
-	var own, all string
-	held := 0
+	held := map[string]int{}
+	oldest := map[string]string{} // the oldest key that is not under way, per namespace
 	for k, v := range b.entries {
-		if v.namespace == namespace {
-			held++
-			if !v.inflight && (own == "" || v.at.Before(b.entries[own].at)) {
-				own = k
-			}
-		}
-		if !v.inflight && (all == "" || v.at.Before(b.entries[all].at)) {
-			all = k
+		held[v.namespace]++
+		if !v.inflight && (oldest[v.namespace] == "" || v.at.Before(b.entries[oldest[v.namespace]].at)) {
+			oldest[v.namespace] = k
 		}
 	}
 	switch {
-	case held >= namespaceEntries && own != "":
-		delete(b.entries, own)
-	case len(b.entries) >= backoffEntries && all != "":
-		delete(b.entries, all)
+	case held[namespace] >= namespaceEntries && oldest[namespace] != "":
+		delete(b.entries, oldest[namespace])
+	case len(b.entries) >= backoffEntries:
+		largest := ""
+		for ns := range oldest { // a namespace with nothing but keys under way has nothing to drop
+			if largest == "" || held[ns] > held[largest] || held[ns] == held[largest] &&
+				b.entries[oldest[ns]].at.Before(b.entries[oldest[largest]].at) {
+				largest = ns
+			}
+		}
+		if largest != "" {
+			delete(b.entries, oldest[largest])
+		}
 	}
+}
+
+// at is the time of the backoff, read under its lock (a test sets the clock).
+func (b *failureBackoff) at() time.Time {
+	b.mu.Lock()
+	clock := b.now
+	b.mu.Unlock()
+	return clock()
 }
 
 // forget drops everything, for the tests.
@@ -384,30 +403,40 @@ func (b *failureBackoff) forget() {
 	b.entries, b.namespaces = map[string]*backoffEntry{}, map[string]*namespaceBudget{}
 }
 
-// s3Turn is the turn of a team at an S3 service that it writes: the endpoint and the access key ID, whatever region, Secret or bucket
-// the settings give, since a team that changes them asks the same service about the same key.
+// s3Turn is the turn of a team at a bucket of an S3 service that it writes: the scheme, the host and the port of the endpoint (not its path:
+// the service is dialled at its host), the access key ID and the bucket, whatever region or Secret the settings give. A bucket that
+// fails does not put off the others that the same key opens, and the budget of the namespace counts every failing bucket. The access key ID
+// is compared in lower case, which merges two keys that differ by their case: conservative.
 type s3Turn struct{ key, namespace string }
 
 // beginS3 asks the backoff of the namespace for a turn at an S3 service, and says how long to wait when it is not given: only the
-// failures of the service count (an answer, even "no such bucket", says that the key is valid and costs nothing), and a target that
-// answered in the hour is exempt from the budget of the namespace, as for the other components.
-func beginS3(namespace, endpoint, accessKeyID string) (s3Turn, time.Duration, beginState) {
-	t := s3Turn{key: bucketKey(namespace, "s3", normalTarget(infra.EndpointKey(endpoint)+"/"+accessKeyID)), namespace: namespace}
+// failures of the service count, and a target whose last result is an answer (the bucket was there) is exempt from the budget of the
+// namespace, as for the other components.
+func beginS3(namespace, endpoint, accessKeyID, bucket string) (s3Turn, time.Duration, beginState) {
+	t := s3Turn{key: bucketKey(namespace, "s3", normalTarget(infra.EndpointLabel(endpoint)+"/"+accessKeyID+"/"+bucket)), namespace: namespace}
 	wait, state := externalBackoff.begin(t.key, namespace)
 	return t, wait, state
 }
 
-// end ends the turn: an error of the service is a failure, an error of a call that the deadline or a stopped reconcile cut is not.
-func (t s3Turn) end(ctx context.Context, err error) {
-	result := callOK
+// end ends the turn. An error of the service is a failure, even when it arrives at the deadline, and a call that the deadline or a stopped
+// reconcile cut, with the error of a deadline, is not. A bucket that is there is an answer (it starts the wait again and earns the
+// exemption); one that is not there (an HTTP 404 to the HEAD, which any server can say) is neither charged nor believed: it says nothing
+// of the key.
+func (t s3Turn) end(ctx context.Context, err error, exists bool) {
+	result := callCut
 	switch {
-	case ctx.Err() != nil:
+	case err != nil && cutByTheDeadline(ctx, err), err != nil && ctx.Err() != nil:
 		result = callCut
 	case err != nil:
 		result = callFailed
+	case exists:
+		result = callOK
 	}
 	externalBackoff.finish(t.key, t.namespace, result)
 }
+
+// panicked ends the turn of a call that panicked: it is charged, as a failure of the service is.
+func (t s3Turn) panicked() { externalBackoff.finish(t.key, t.namespace, callFailed) }
 
 // cutDelays is how long a Suite waits to be asked again when its checks are cut again and again: the checks of a service that answers
 // slowly, pass after pass, would otherwise cost a pass of a worker every few seconds for nothing. The wait doubles from the usual few

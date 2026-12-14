@@ -67,25 +67,27 @@ func (p storageProbe) verdict(ctx context.Context) (storedBucket, probeStatus) {
 		return storedBucket{}, probeDeferred
 	}
 	if p.team {
-		turn, wait, state := beginS3(p.namespace, p.target.Endpoint, p.target.AccessKeyID)
+		turn, wait, state := beginS3(p.namespace, p.target.Endpoint, p.target.AccessKeyID, p.bucket)
 		switch state {
 		case beginBusy:
 			return storedBucket{}, probeDeferred
 		case beginWait:
+			// Not asked: no answer, none kept, and the wait is shown as a wait. This bucket waits for its own failures or for the budget of
+			// the namespace; the others that the same key opens are not put off by it.
 			if p.waited != nil {
 				*p.waited = wait
 			}
-			return storedBucket{failure: infra.FailureUnreachable}, probeDone
+			return storedBucket{}, probeDeferred
 		}
 		ended := false
 		defer func() {
 			if !ended {
-				turn.end(ctx, context.Canceled) // a panic: released, and counted for nothing
+				turn.panicked() // released, and charged as a failure of the service
 			}
 		}()
 		b, err := p.inspect(ctx, p.target, p.bucket, p.browser)
 		ended = true
-		turn.end(ctx, err)
+		turn.end(ctx, err, b.Exists)
 		return p.settle(ctx, b, err)
 	}
 	b, err := p.inspect(ctx, p.target, p.bucket, p.browser)

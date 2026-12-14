@@ -299,7 +299,7 @@ func bucketReachFor(inspect infra.S3InspectFunc, secret *corev1.Secret, b lasuit
 					return false, probeDeferred
 				}
 				if team {
-					turn, w, begun := beginS3(secret.Namespace, target.Endpoint, target.AccessKeyID)
+					turn, w, begun := beginS3(secret.Namespace, target.Endpoint, target.AccessKeyID, want.Bucket)
 					switch begun {
 					case beginBusy:
 						return false, probeDeferred
@@ -310,12 +310,12 @@ func bucketReachFor(inspect infra.S3InspectFunc, secret *corev1.Secret, b lasuit
 					ended := false
 					defer func() {
 						if !ended {
-							turn.end(ctx, context.Canceled) // a panic: released, and counted for nothing
+							turn.panicked() // released, and charged as a failure of the service
 						}
 					}()
 					got, err := inspect(ctx, target, want.Bucket, false)
 					ended = true
-					turn.end(ctx, err)
+					turn.end(ctx, err, got.Exists)
 					return bucketVerdict(ctx, got, err, want.Bucket, name, b.EndpointURL)
 				}
 				got, err := inspect(ctx, target, want.Bucket, false)

@@ -47,6 +47,9 @@ type backupPlace struct {
 	// warning, with keep, is why a database that runs is left as it is: its key does not open the bucket now or was not asked yet, or
 	// the platform no longer allows its endpoint. An advisory check must not stop a database that backs up.
 	warning backupWarning
+	// cut is true when the question to the service was not asked for lack of time: the Suite counts a cut, and is asked again after a
+	// delay that grows.
+	cut bool
 	// retry is when to look again, when something waits for it: the rest of the floor of the questions to the service, or the time
 	// before a key that did not open its bucket is asked again.
 	retry time.Duration
@@ -206,9 +209,15 @@ func placeOwnBucket(ctx context.Context, rd client.Reader, in placeInput, o ownB
 	case got == reachOK:
 		return backupPlace{record: record}, nil
 	}
-	retry := time.Duration(0)
+	// A question that was not asked for lack of time (or because another call was under way) is a cut, which grows the delay of the Suite;
+	// one that waits for a floor, a failure or a budget has its own time.
+	retry, cut := time.Duration(0), false
 	if got == reachLater {
-		retry = wait + time.Second
+		if wait <= retryWait {
+			cut = true
+		} else {
+			retry = wait + time.Second
+		}
 	}
 	// A database that runs is never stopped by a key that does not open the bucket now (the Secret was rotated, or written to): the
 	// object store is left as it is, the record keeps the version that was opened so that the question is asked again, and the
@@ -217,10 +226,10 @@ func placeOwnBucket(ctx context.Context, rd client.Reader, in placeInput, o ownB
 		if retry == 0 {
 			retry = unverifiedRecheck
 		}
-		return running(backupPlace{keep: true, warning: warnKey, retry: retry}), nil
+		return running(backupPlace{keep: true, warning: warnKey, retry: retry, cut: cut}), nil
 	}
 	if got == reachLater {
-		return running(backupPlace{legacy: legacyApplied, retry: retry, waiting: "backup: the bucket was asked about a moment ago with " +
+		return running(backupPlace{legacy: legacyApplied, retry: retry, cut: cut, waiting: "backup: the bucket was asked about a moment ago with " +
 			"another version of the credentials Secret, or the operator has no time to ask now: it is asked again in a moment"}), nil
 	}
 	return running(backupPlace{legacy: legacyApplied, unreachable: true, refusal: unreachableRefusal}), nil

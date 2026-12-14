@@ -586,8 +586,12 @@ func (r *SuiteReconciler) reconcileObjectStorage(ctx context.Context, s *lasuite
 		if state == answerStale {
 			st.retry = sooner(st.retry, wait+time.Second)
 		}
-		if waited > 0 {
+		if state == answerNone && waited > 0 {
+			// This bucket waits for its own failures or for the budget of its namespace: it is said with the time, and it is not a cut.
 			st.retry = sooner(st.retry, waited)
+			st.notReady = append(st.notReady, fmt.Sprintf("objectStorage: bucket %s is not asked again before this time; %s", bucket,
+				nextCheckText(externalBackoff.at().Add(waited))))
+			continue
 		}
 		if state == answerNone {
 			// No answer and none asked: the pass had no time, or the call of another worker is under way. It counts as a cut: the delay
@@ -819,6 +823,9 @@ func (r *SuiteReconciler) reconcileBackupStore(ctx context.Context, s *lasuitev1
 		return false, err
 	}
 	st.backup, st.retry = &place, sooner(st.retry, place.retry)
+	if place.cut {
+		st.cuts++
+	}
 	// A database that runs gets a lost object store back from its record, whatever is decided about the settings that are written now:
 	// a cluster that archives to an object store that is not there fills its disk.
 	if place.restore != nil {
