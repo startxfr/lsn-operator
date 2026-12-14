@@ -272,8 +272,8 @@ network or the service answered (a refused connection, a certificate, an HTTP st
 service cannot be reached, or the bucket is not there*. For an endpoint that the list names, the text is one of four classes (*the service
 did not answer in time*, *the certificate of the service is not accepted*, *the service refused the credentials or the request*, *the
 service cannot be reached*), and a missing bucket is said. Never a host, an address, a port or a raw error: they go to the log of the
-operator, cut short. The operator asks a service at most once a minute for a bucket and a Secret, remembers at most 64 answers per
-namespace of the Suite that asks (a team that varies the names evicts its own answers first), spends at most six seconds of a pass on probes (what
+operator, cut short. The operator keeps an answer for a minute for a bucket, a Secret and an endpoint (a failure of a bucket is asked again after 1 to 15 minutes), remembers at most 64 answers per
+namespace of the Suite that asks (a team that varies the names evicts its own answers first), spends at most twelve seconds of a pass on probes, and starts a check of a team only with five seconds left (what
 is not asked is pending, not a failure), gives up on a probe after five seconds, with two seconds for each step of the connection, and a
 write to a Secret within the minute shows the last answer, without making the condition of a Suite that works go away.
 Limits on what a team writes: a bucket of the backups has the name of an S3 bucket, a bucket of the external object storage has at most 255
@@ -300,7 +300,8 @@ stops being ready; give it an address of the network). Their TLS and their crede
   message of a PostgreSQL and 1 MiB for a whole login, 256 KiB for the body of an answer of an S3 service and 64 KiB for its headers.
 - The checks of an S3 service that a Suite writes (the external object storage and the keys of the backups) are under the same wait and the
   same budget, keyed on the namespace, the endpoint (scheme, host and port, not its path), the access key ID and the bucket, whatever the region
-  or the Secret. A wait gives no answer and no success: the Suite says when the bucket is asked again. A bucket that is not there is not a
+  or the Secret. A wait gives no answer and no success: a bucket that failed says what it said at the failure (with no list, no time), and one that waits for
+  the budget of the namespace is pending and says when it is asked again. The library makes one try, not ten. A bucket that is not there is not a
   failure that is charged, and it does not earn the exemption of the targets that answered (only an existing bucket does).
 - The Suites are reconciled by four workers and the platforms by two (one each before): a service that answers slowly holds one of them
   for the time of the pass at most, and a Suite whose checks are cut again and again is asked again after a delay that doubles to five minutes.
