@@ -10,6 +10,7 @@ import (
 	"context"
 	"net/url"
 	"strconv"
+	"time"
 
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -51,6 +52,12 @@ type storageProbe struct {
 	// browser is true when the app uploads from the browser, and origin is then what its CORS rule must allow.
 	browser bool
 	origin  string
+	// team is true when a team wrote the endpoint and the credentials in its Suite (and not the platform): its turns at the service
+	// are under the backoff of its namespace, whatever the region, the Secret or the bucket that it gives. waited, when it is not
+	// nil, gets how long the namespace must wait when the turn was not given.
+	team      bool
+	namespace string
+	waited    *time.Duration
 }
 
 // verdict asks the service, or says why it did not: the answer is cut down to a storedBucket before it is kept, and what the network or
@@ -59,7 +66,34 @@ func (p storageProbe) verdict(ctx context.Context) (storedBucket, probeStatus) {
 	if !budgetLeft(ctx) {
 		return storedBucket{}, probeDeferred
 	}
+	if p.team {
+		turn, wait, state := beginS3(p.namespace, p.target.Endpoint, p.target.AccessKeyID)
+		switch state {
+		case beginBusy:
+			return storedBucket{}, probeDeferred
+		case beginWait:
+			if p.waited != nil {
+				*p.waited = wait
+			}
+			return storedBucket{failure: infra.FailureUnreachable}, probeDone
+		}
+		ended := false
+		defer func() {
+			if !ended {
+				turn.end(ctx, context.Canceled) // a panic: released, and counted for nothing
+			}
+		}()
+		b, err := p.inspect(ctx, p.target, p.bucket, p.browser)
+		ended = true
+		turn.end(ctx, err)
+		return p.settle(ctx, b, err)
+	}
 	b, err := p.inspect(ctx, p.target, p.bucket, p.browser)
+	return p.settle(ctx, b, err)
+}
+
+// settle cuts what the service said down to a verdict.
+func (p storageProbe) settle(ctx context.Context, b infra.S3Bucket, err error) (storedBucket, probeStatus) {
 	if err != nil {
 		logf.FromContext(ctx).Info("cannot read a bucket of the external object storage", "bucket", infra.Shorten(p.bucket, 64),
 			"endpoint", infra.EndpointLabel(p.target.Endpoint), "error", infra.Shorten(err.Error(), logTextMax))

@@ -56,6 +56,8 @@ type infraStatus struct {
 	// retry is when to look again, sooner than the usual delay, when a question to the service waits for its floor or a key that
 	// does not open its bucket is to be asked again.
 	retry time.Duration
+	// cuts is how many checks of the pass were cut: the Suite is asked again after a delay that grows while they are (cutDelays).
+	cuts int
 }
 
 // outOfTime says, when the checks of the pass have used the time of the pass, that the check of component is not made and is asked
@@ -72,7 +74,7 @@ func (st *infraStatus) outOfTime(ctx context.Context, component string) bool {
 // cut says that the checks of the pass had no time for component: it is asked again in a moment, and it did not fail.
 func (st *infraStatus) cut(component string) {
 	st.notReady = append(st.notReady, component+": the checks of this pass ran out of time, they are asked again in a moment")
-	st.retry = sooner(st.retry, retryWait)
+	st.cuts++
 }
 
 func (st *infraStatus) ready() bool {
@@ -162,10 +164,20 @@ func (r *SuiteReconciler) reconcileInfra(ctx context.Context, s *lasuitev1alpha1
 	} else {
 		meta.RemoveStatusCondition(&s.Status.Conditions, lasuitev1alpha1.ConditionSearchReady)
 	}
+	// A pass whose checks were cut is asked again after a delay that grows, in place of the usual one, so that a service that never
+	// answers costs a worker a pass every five minutes in the end, not every few seconds; a pass with no cut gives the delay back.
+	// What a service that waits for its own time says (st.retry) still comes first.
+	delay := infraWaitDelay
 	if st.ready() && search.ready() {
-		return sooner(infraResyncDelay, st.retry), nil
+		delay = infraResyncDelay
 	}
-	return sooner(infraWaitDelay, st.retry), nil
+	suiteKey := s.Namespace + "/" + s.Name
+	if st.cuts+search.cuts > 0 {
+		delay = cuts.next(suiteKey)
+	} else {
+		cuts.reset(suiteKey)
+	}
+	return sooner(delay, st.retry), nil
 }
 
 // reconcilePostgreSQL provides the databases of the enabled apps: a CloudNativePG cluster
@@ -559,8 +571,9 @@ func (r *SuiteReconciler) reconcileObjectStorage(ctx context.Context, s *lasuite
 			fail("settings bucket.%s is too long: a bucket has at most %d characters", app, infra.MaxBucketName)
 			continue
 		}
+		var waited time.Duration
 		probe := storageProbe{inspect: inspect, target: target, bucket: bucket, browser: slices.Contains(infra.BrowserUploadApps, app),
-			origin: "https://" + appHostname(s, app)}
+			origin: "https://" + appHostname(s, app), team: ns == s.Namespace, namespace: s.Namespace, waited: &waited}
 		if !probe.browser {
 			probe.origin = ""
 		}
@@ -570,10 +583,16 @@ func (r *SuiteReconciler) reconcileObjectStorage(ctx context.Context, s *lasuite
 		bctx, cancel := withinBudget(ctx)
 		verdict, state, wait := checkedStorage.check(bctx, s.Namespace, storageKey(ns, creds.Name, probe), creds.ResourceVersion, probe.verdict)
 		cancel()
-		if state != answerFresh {
+		if state == answerStale {
 			st.retry = sooner(st.retry, wait+time.Second)
 		}
+		if waited > 0 {
+			st.retry = sooner(st.retry, waited)
+		}
 		if state == answerNone {
+			// No answer and none asked: the pass had no time, or the call of another worker is under way. It counts as a cut: the delay
+			// grows while it goes on (cutDelays), where a wait that is given (waited) has its own.
+			st.cuts++
 			st.notReady = append(st.notReady, fmt.Sprintf("objectStorage: bucket %s is read again in a moment", bucket))
 			continue
 		}
@@ -795,7 +814,7 @@ func (r *SuiteReconciler) reconcileBackupStore(ctx context.Context, s *lasuitev1
 		Allowed: func(want infra.BackupLocation) bool {
 			return infra.BackupEndpointAllowed(want, sp.Spec.AllowedS3Endpoints)
 		},
-		Reach: bucketReach(r.S3Inspect, creds, *c.Backup)})
+		Reach: bucketReachFor(r.S3Inspect, creds, *c.Backup, true)})
 	if err != nil {
 		return false, err
 	}

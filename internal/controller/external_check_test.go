@@ -16,6 +16,10 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	"github.com/startxfr/lsn-operator/internal/infra"
 )
 
@@ -530,20 +534,156 @@ func TestWhatIsPendingIsCountedOnceAndReleasedOnce(t *testing.T) {
 	}
 }
 
-// A namespace with a check under way is not evicted when there are too many namespaces.
+// A namespace with a check under way is never the one that goes when there are too many namespaces, whatever its age (lsn-security F4).
 func TestANamespaceWithACheckUnderWayIsNotEvicted(t *testing.T) {
+	for _, exempt := range []bool{false, true} {
+		now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+		b := backoffAt(&now)
+		if exempt { // the check under way is the one of a target that answered: it is counted in pendingExempt
+			b.begin("busy-key", "busy")
+			b.finish("busy-key", "busy", callOK)
+		}
+		b.begin("busy-key", "busy") // the oldest namespace, with a check under way
+		for i := range backoffEntries {
+			now = now.Add(time.Millisecond)
+			key := fmt.Sprintf("k-%d", i)
+			ns := fmt.Sprintf("ns-%d", i)
+			b.begin(key, ns)
+			b.finish(key, ns, callFailed) // every namespace holds a failure of the last hour
+		}
+		now = now.Add(time.Millisecond)
+		b.begin("new-key", "new") // one more namespace: one must go, and it is not the busy one
+		if n := b.namespaces["busy"]; n == nil || n.pending+n.pendingExempt != 1 {
+			t.Errorf("exempt=%v: the namespace with a check under way was evicted: %+v", exempt, n)
+		}
+		if _, found := b.namespaces["ns-0"]; found {
+			t.Errorf("exempt=%v: the oldest namespace with nothing under way was kept", exempt)
+		}
+		if len(b.namespaces) > backoffEntries {
+			t.Errorf("exempt=%v: %d namespaces, at most %d", exempt, len(b.namespaces), backoffEntries)
+		}
+	}
+}
+
+// A team that makes up names fills its own share of the keys and pushes out those of no other namespace (lsn-security F5).
+func TestATeamThatMakesUpNamesPushesOutNoOtherNamespace(t *testing.T) {
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
 	b := backoffAt(&now)
-	b.begin("busy-key", "busy")
-	for i := range backoffEntries + 5 {
-		now = now.Add(time.Millisecond)
-		key := fmt.Sprintf("k-%d", i)
-		b.begin(key, fmt.Sprintf("ns-%d", i))
-		b.finish(key, fmt.Sprintf("ns-%d", i), callFailed)
+	b.begin("other-key", "other")
+	b.finish("other-key", "other", callOK)
+	for i := range 4 * backoffEntries {
+		now = now.Add(time.Second)
+		key := fmt.Sprintf("name-%d", i)
+		b.begin(key, "team")
+		b.finish(key, "team", callOK)
 	}
-	if n := b.namespaces["busy"]; n == nil || n.pending != 1 {
-		t.Errorf("a namespace with a check under way was evicted: %+v", n)
+	if _, found := b.entries["other-key"]; !found {
+		t.Error("the key of another namespace was pushed out by a team that makes up names")
 	}
+	held := 0
+	for _, e := range b.entries {
+		if e.namespace == "team" {
+			held++
+		}
+	}
+	if held > namespaceEntries {
+		t.Errorf("a namespace holds %d keys, at most %d", held, namespaceEntries)
+	}
+}
+
+// The turns of a team at an S3 service are under the backoff of its namespace, keyed on the endpoint and the access key ID: a team that
+// changes its region, its Secret or its bucket asks the same service about the same key, and the key that it makes up is a failure
+// that is charged (lsn-security E1).
+func TestTheTurnsAtAnS3ServiceAreUnderTheBackoffOfTheNamespace(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	useClock(t, &now)
+	resetBucketChecks()
+	defer resetBucketChecks()
+	asked := 0
+	refuse := func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) { //nolint:unparam // a service that refuses every key
+		asked++
+		return infra.S3Bucket{}, errors.New("AccessDenied")
+	}
+	probe := func(access, region, bucket string, team bool) (storedBucket, probeStatus) {
+		var waited time.Duration
+		p := storageProbe{inspect: refuse, bucket: bucket, team: team, namespace: "ns", waited: &waited,
+			target: infra.S3Target{Endpoint: "https://s3.example.test", AccessKeyID: access, SecretAccessKey: "x", Region: region}}
+		return p.verdict(context.Background())
+	}
+	// One key, a hundred regions and buckets in a minute: it is asked once, and the others wait.
+	for i := range 100 {
+		now = now.Add(500 * time.Millisecond)
+		probe("AKIA-ONE", fmt.Sprintf("region-%d", i), fmt.Sprintf("bucket-%d", i), true)
+	}
+	if asked != 1 {
+		t.Errorf("one access key, a hundred regions and buckets in a minute: the service was asked %d times, want 1", asked)
+	}
+	// A hundred access keys made up: the budget of the namespace stops them at ten.
+	asked = 0
+	for i := range 100 {
+		now = now.Add(time.Second)
+		probe(fmt.Sprintf("AKIA-%d", i), "eu-west-3", "bucket", true)
+	}
+	if asked > namespaceFailures {
+		t.Errorf("a hundred access keys made up in two minutes: the service was asked %d times, the budget is %d", asked, namespaceFailures)
+	}
+	// What the platform wrote is not the team's: it is asked at every turn.
+	asked = 0
+	for i := range 5 {
+		now = now.Add(time.Second)
+		probe("AKIA-PLATFORM", fmt.Sprintf("r-%d", i), "b", false)
+	}
+	if asked != 5 {
+		t.Errorf("the platform default was asked %d times in 5, want 5", asked)
+	}
+}
+
+// The same for the keys of the backups of a Suite.
+func TestTheKeyOfTheBackupsOfASuiteIsUnderTheBackoffOfItsNamespace(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	useClock(t, &now)
+	resetBucketChecks()
+	defer resetBucketChecks()
+	asked := 0
+	refuse := func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
+		asked++
+		return infra.S3Bucket{}, errors.New("AccessDenied")
+	}
+	secret := func(name, version string) *corev1.Secret {
+		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: name, ResourceVersion: version}, Data: map[string][]byte{
+			infra.KeyAccessKeyID: []byte("AKIA-ONE"), infra.KeySecretAccessKey: []byte("guess-" + name + version)}}
+	}
+	for i := range 60 { // the Secret rewritten, the bucket changed, the region changed: every minute, a new question to the same key
+		now = now.Add(time.Second)
+		backup := lasuitev1alpha1.DatabaseBackup{DestinationPath: fmt.Sprintf("s3://bucket-%d", i)}
+		_, _, _ = bucketReachFor(refuse, secret(fmt.Sprintf("s%d", i), fmt.Sprint(i)), backup, true)(context.Background(),
+			infra.BackupLocation{Bucket: fmt.Sprintf("bucket-%d", i)})
+	}
+	if asked != 1 {
+		t.Errorf("one access key, sixty Secrets and buckets in a minute: the service was asked %d times, want 1", asked)
+	}
+}
+
+// A Suite whose checks are cut again and again is asked again after a delay that doubles to five minutes, and a pass with no cut gives
+// it back (lsn-security F1).
+func TestACutPassDoublesTheDelayOfItsSuite(t *testing.T) {
+	cuts.reset("ns/suite")
+	defer cuts.reset("ns/suite")
+	want := []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 40 * time.Second, 80 * time.Second, 160 * time.Second,
+		5 * time.Minute, 5 * time.Minute}
+	for i, w := range want {
+		if got := cuts.next("ns/suite"); got != w {
+			t.Errorf("cut pass %d: delay %v, want %v", i+1, got, w)
+		}
+	}
+	cuts.reset("ns/suite")
+	if got := cuts.next("ns/suite"); got != 5*time.Second {
+		t.Errorf("after a pass with no cut: %v, want 5s", got)
+	}
+	if got := cuts.next("ns/other"); got != 5*time.Second {
+		t.Errorf("another Suite starts from the short delay: %v", got)
+	}
+	cuts.reset("ns/other")
 }
 
 // A check that ends normally is finished once: another check that is under way stays counted (a second finish would release it).

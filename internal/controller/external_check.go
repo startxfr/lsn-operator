@@ -168,10 +168,14 @@ type backoffEntry struct {
 	okAt     time.Time // the last time that the key answered
 	inflight bool
 	exempt   bool // the key was exempt from the budget when it was asked
+	// namespace is the namespace of the key: a namespace holds at most namespaceEntries keys, and loses its own oldest first.
+	namespace string
 }
 
 type namespaceBudget struct {
 	failures []time.Time
+	// at is the last time that the namespace was seen: the oldest namespace that has nothing under way goes first.
+	at time.Time
 	// exempt are the failures of the keys that were exempt when they were asked: they have a budget of their own.
 	exempt  []time.Time
 	pending int // the checks of the namespace that are under way: each counts as a failure until it answers
@@ -183,6 +187,8 @@ const (
 	backoffFirst   = time.Minute
 	backoffMax     = 15 * time.Minute
 	backoffEntries = 4096
+	// namespaceEntries is how many keys a namespace holds: a team that makes up names loses its own, and pushes out those of no other.
+	namespaceEntries = 256
 	// namespaceFailures is how many checks of a namespace may fail in namespaceWindow: past it, every target of the namespace that did not
 	// answer in the window waits for the window to give one back. A success does not give it back. The targets that answered, whose last
 	// result is a success, are exempt, and their failures have as many of their own: so a namespace has at most twice this number an hour.
@@ -227,8 +233,8 @@ func (b *failureBackoff) begin(key, namespace string) (time.Duration, beginState
 	now := b.now()
 	e := b.entries[key]
 	if e == nil {
-		b.makeRoom()
-		e = &backoffEntry{}
+		b.makeRoom(namespace)
+		e = &backoffEntry{namespace: namespace}
 		b.entries[key] = e
 	}
 	if e.inflight {
@@ -314,24 +320,24 @@ func (b *failureBackoff) budget(namespace string, now time.Time) *namespaceBudge
 	n := b.namespaces[namespace]
 	if n == nil {
 		if len(b.namespaces) >= backoffEntries {
+			var oldest string
 			for ns, other := range b.namespaces {
 				other.failures, other.exempt = recent(other.failures, now), recent(other.exempt, now)
-				if len(other.failures)+len(other.exempt) == 0 && other.pending+other.pendingExempt == 0 {
-					delete(b.namespaces, ns)
+				if other.pending+other.pendingExempt > 0 {
+					continue
+				}
+				if oldest == "" || other.at.Before(b.namespaces[oldest].at) {
+					oldest = ns
 				}
 			}
-			for ns, other := range b.namespaces { // still full: a flood of namespaces, one that has nothing under way goes
-				if len(b.namespaces) < backoffEntries {
-					break
-				}
-				if other.pending+other.pendingExempt == 0 {
-					delete(b.namespaces, ns)
-				}
+			if oldest != "" { // the namespace that was seen the longest ago, and has nothing under way, goes
+				delete(b.namespaces, oldest)
 			}
 		}
 		n = &namespaceBudget{}
 		b.namespaces[namespace] = n
 	}
+	n.at = now
 	n.failures, n.exempt = recent(n.failures, now), recent(n.exempt, now)
 	return n
 }
@@ -347,18 +353,28 @@ func recent(failures []time.Time, now time.Time) []time.Time {
 	return kept
 }
 
-// makeRoom drops the oldest key when there are too many, the caller holding the lock. A key that is under way stays.
-func (b *failureBackoff) makeRoom() {
-	if len(b.entries) < backoffEntries {
-		return
-	}
-	var oldest string
+// makeRoom drops the oldest key of the namespace that adds one when it holds namespaceEntries, and the oldest of all when there are too many,
+// the caller holding the lock. A key that is under way stays.
+func (b *failureBackoff) makeRoom(namespace string) {
+	var own, all string
+	held := 0
 	for k, v := range b.entries {
-		if !v.inflight && (oldest == "" || v.at.Before(b.entries[oldest].at)) {
-			oldest = k
+		if v.namespace == namespace {
+			held++
+			if !v.inflight && (own == "" || v.at.Before(b.entries[own].at)) {
+				own = k
+			}
+		}
+		if !v.inflight && (all == "" || v.at.Before(b.entries[all].at)) {
+			all = k
 		}
 	}
-	delete(b.entries, oldest)
+	switch {
+	case held >= namespaceEntries && own != "":
+		delete(b.entries, own)
+	case len(b.entries) >= backoffEntries && all != "":
+		delete(b.entries, all)
+	}
 }
 
 // forget drops everything, for the tests.
@@ -366,4 +382,69 @@ func (b *failureBackoff) forget() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.entries, b.namespaces = map[string]*backoffEntry{}, map[string]*namespaceBudget{}
+}
+
+// s3Turn is the turn of a team at an S3 service that it writes: the endpoint and the access key ID, whatever region, Secret or bucket
+// the settings give, since a team that changes them asks the same service about the same key.
+type s3Turn struct{ key, namespace string }
+
+// beginS3 asks the backoff of the namespace for a turn at an S3 service, and says how long to wait when it is not given: only the
+// failures of the service count (an answer, even "no such bucket", says that the key is valid and costs nothing), and a target that
+// answered in the hour is exempt from the budget of the namespace, as for the other components.
+func beginS3(namespace, endpoint, accessKeyID string) (s3Turn, time.Duration, beginState) {
+	t := s3Turn{key: bucketKey(namespace, "s3", normalTarget(infra.EndpointKey(endpoint)+"/"+accessKeyID)), namespace: namespace}
+	wait, state := externalBackoff.begin(t.key, namespace)
+	return t, wait, state
+}
+
+// end ends the turn: an error of the service is a failure, an error of a call that the deadline or a stopped reconcile cut is not.
+func (t s3Turn) end(ctx context.Context, err error) {
+	result := callOK
+	switch {
+	case ctx.Err() != nil:
+		result = callCut
+	case err != nil:
+		result = callFailed
+	}
+	externalBackoff.finish(t.key, t.namespace, result)
+}
+
+// cutDelays is how long a Suite waits to be asked again when its checks are cut again and again: the checks of a service that answers
+// slowly, pass after pass, would otherwise cost a pass of a worker every few seconds for nothing. The wait doubles from the usual few
+// seconds to five minutes, and a pass with no cut gives it back.
+type cutDelays struct {
+	mu     sync.Mutex
+	passes map[string]int
+}
+
+const (
+	cutDelayMax     = 5 * time.Minute
+	cutDelaysKeysAt = 4096
+)
+
+var cuts = &cutDelays{passes: map[string]int{}}
+
+// next is the delay after one more pass with a cut for the Suite named key.
+func (c *cutDelays) next(key string) time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, known := c.passes[key]; !known && len(c.passes) >= cutDelaysKeysAt {
+		for k := range c.passes { // a flood of Suites: any one goes, it only starts from the short delay again
+			delete(c.passes, k)
+			break
+		}
+	}
+	n := c.passes[key]
+	c.passes[key] = n + 1
+	if n >= 6 {
+		return cutDelayMax
+	}
+	return min(retryWait<<n, cutDelayMax)
+}
+
+// reset gives the delay back: a pass with no cut.
+func (c *cutDelays) reset(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.passes, key)
 }

@@ -266,6 +266,12 @@ type reachFunc func(ctx context.Context, want infra.BackupLocation) (reach, time
 // the result: it goes to the log of the operator, cut short. A positive answer proves that the key opens the bucket, not that it is
 // limited to it: that is the work of the cluster admin, who makes one key per bucket.
 func bucketReach(inspect infra.S3InspectFunc, secret *corev1.Secret, b lasuitev1alpha1.DatabaseBackup) reachFunc {
+	return bucketReachFor(inspect, secret, b, false)
+}
+
+// bucketReachFor is bucketReach, and when team is true the turns at the service are under the backoff of the namespace of the Secret: the
+// key of a Suite is the team's, and a team that changes the Secret, the region or the bucket asks the same service about a key again.
+func bucketReachFor(inspect infra.S3InspectFunc, secret *corev1.Secret, b lasuitev1alpha1.DatabaseBackup, team bool) reachFunc {
 	if inspect == nil {
 		inspect = infra.S3Inspect
 	}
@@ -286,19 +292,38 @@ func bucketReach(inspect infra.S3InspectFunc, secret *corev1.Secret, b lasuitev1
 		key := bucketKey(secret.Namespace, secret.Name, infra.EndpointKey(b.EndpointURL), want.Bucket)
 		bctx, cancel := withinBudget(ctx)
 		defer cancel()
+		var waited time.Duration
 		opened, state, wait := checkedBuckets.check(bctx, secret.Namespace, key, secret.ResourceVersion,
 			func(ctx context.Context) (bool, probeStatus) {
 				if !budgetLeft(ctx) {
 					return false, probeDeferred
 				}
-				got, err := inspect(ctx, target, want.Bucket, false)
-				if err != nil || !got.Exists {
-					logf.FromContext(ctx).Info("the key of the backups does not open the bucket", "bucket", infra.Shorten(want.Bucket, 64),
-						"secret", name, "endpoint", infra.EndpointLabel(b.EndpointURL), "error", errText(err))
-					return false, probeDone
+				if team {
+					turn, w, begun := beginS3(secret.Namespace, target.Endpoint, target.AccessKeyID)
+					switch begun {
+					case beginBusy:
+						return false, probeDeferred
+					case beginWait:
+						waited = w
+						return false, probeDeferred
+					}
+					ended := false
+					defer func() {
+						if !ended {
+							turn.end(ctx, context.Canceled) // a panic: released, and counted for nothing
+						}
+					}()
+					got, err := inspect(ctx, target, want.Bucket, false)
+					ended = true
+					turn.end(ctx, err)
+					return bucketVerdict(ctx, got, err, want.Bucket, name, b.EndpointURL)
 				}
-				return true, probeDone
+				got, err := inspect(ctx, target, want.Bucket, false)
+				return bucketVerdict(ctx, got, err, want.Bucket, name, b.EndpointURL)
 			})
+		if waited > 0 {
+			return reachLater, waited, nil
+		}
 		switch {
 		case state == answerFresh && opened:
 			return reachOK, 0, nil
@@ -307,6 +332,16 @@ func bucketReach(inspect infra.S3InspectFunc, secret *corev1.Secret, b lasuitev1
 		}
 		return reachLater, wait, nil
 	}
+}
+
+// bucketVerdict says whether the key opened the bucket, and logs why when it did not.
+func bucketVerdict(ctx context.Context, got infra.S3Bucket, err error, bucket, secret, endpoint string) (bool, probeStatus) {
+	if err != nil || !got.Exists {
+		logf.FromContext(ctx).Info("the key of the backups does not open the bucket", "bucket", infra.Shorten(bucket, 64),
+			"secret", secret, "endpoint", infra.EndpointLabel(endpoint), "error", errText(err))
+		return false, probeDone
+	}
+	return true, probeDone
 }
 
 // errText is the text of an error that may be nil, cut short: a server that a team writes can answer with a megabyte.

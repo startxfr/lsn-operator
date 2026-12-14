@@ -94,6 +94,10 @@ func TestWhereTheBackupsGo(t *testing.T) {
 			backup: settings("s3://shared/lab/", ""), answer: reachNo,
 			objects: []client.Object{store("acme-ns", storeName, "s3://shared/lab/acme-ns/acme", mine)},
 			want:    placeWant{suffix: prefixed, legacy: true, record: "s3://shared/lab/acme-ns/acme"}},
+		{name: "a database of v0.10 under a prefix whose service is no longer listed is kept, and the platform says so (F3 of lsn-security)",
+			backup: settings("s3://shared/lab/", ""), answer: reachNo, deny: true,
+			objects: []client.Object{store("acme-ns", storeName, "s3://shared/lab/acme-ns/acme", mine)},
+			want:    placeWant{suffix: prefixed, legacy: true, warning: warnEndpoint, record: "s3://shared/lab/acme-ns/acme"}},
 		{name: "a bare bucket that v0.10 completed keeps the completed path", backup: settings("s3://shared", ""), answer: reachNo,
 			objects: []client.Object{store("acme-ns", storeName, "s3://shared/acme-ns/acme", mine)},
 			want:    placeWant{suffix: prefixed, legacy: true, record: "s3://shared/acme-ns/acme"}},
@@ -251,7 +255,7 @@ func TestWhereTheBackupsGo(t *testing.T) {
 			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", EndpointURL: "https://s3.eu-west-3.amazonaws.com", SecretVersion: "7",
 				CredentialsSecretName: "opened-secret", RetentionPolicy: "30d"},
 			want: placeWant{asks: 1, refusal: "cannot be reached", unreachable: true, restore: "s3://shared", running: true}},
-		// A team can write clusters (the roles of CloudNativePG are in admin and edit): one that it made is no proof that a database runs.
+		// A cluster that the owner does not control is not the database that runs (v0.12 will close the forged reference, ADR-0024).
 		{name: "a cluster that a team made under the name of the database is not a database that runs: the new bucket is asked and refused",
 			backup: settings("s3://elsewhere", ""), version: "8", answer: reachNo, objects: []client.Object{cluster(nil)},
 			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret"},
@@ -261,7 +265,7 @@ func TestWhereTheBackupsGo(t *testing.T) {
 			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret"},
 			want:   placeWant{asks: 1, refusal: "cannot be reached", unreachable: true}},
 
-		// B7, I8, I10 and the survivors of lsn-security: the identity of the cluster, the refusal of a path, the bucket that is written another way.
+		// I8, I10 and the survivors of lsn-security: the refusal of a path, the bucket that is written another way.
 		{name: "a destination with a path is refused for a running database, and its lost object store comes back (I8)",
 			backup: settings("s3://shared/acme", ""), version: "8", answer: reachOK, objects: []client.Object{cluster(mine)},
 			record: &lasuitev1alpha1.BackupRecord{DestinationPath: "s3://shared", SecretVersion: "7", CredentialsSecretName: "opened-secret",
@@ -1279,7 +1283,7 @@ func TestTheDeadlineOfThePassCutsTheCheck(t *testing.T) {
 		t.Error("the time of the pass is gone, and it says that there is some")
 	}
 	st := &infraStatus{}
-	if !st.outOfTime(ctx, "valkey") || len(st.notReady) != 1 || st.retry <= 0 {
+	if !st.outOfTime(ctx, "valkey") || len(st.notReady) != 1 || st.cuts != 1 {
 		t.Errorf("a check that finds the time gone must wait, not fail: %+v", st)
 	}
 	if (&infraStatus{}).outOfTime(context.Background(), "valkey") {

@@ -227,7 +227,7 @@ var _ = Describe("The external object storage of a Suite, against a server that 
 		r := suiteReconciler(allProviders)
 		r.S3Inspect = func(_ context.Context, _ infra.S3Target, bucket string, cors bool) (infra.S3Bucket, error) {
 			switch {
-			case bucket == "acme-docs":
+			case bucket == "acme-messages":
 				return infra.S3Bucket{}, errors.New(huge)
 			case cors && bucket == "acme-drive":
 				return infra.S3Bucket{Exists: true, CORS: rules}, nil
@@ -239,7 +239,7 @@ var _ = Describe("The external object storage of a Suite, against a server that 
 		logged := withLog()
 		s := run(logged, r, key)
 		Expect(len(infraMessage(s))).To(BeNumerically("<", 2048))
-		Expect(infraMessage(s)).To(And(ContainSubstring("acme-docs"), ContainSubstring("CORS")))
+		Expect(infraMessage(s)).To(And(ContainSubstring("acme-messages"), ContainSubstring("CORS")))
 
 		checkedStorage.mu.Lock()
 		defer checkedStorage.mu.Unlock()
@@ -324,6 +324,34 @@ var _ = Describe("The external object storage of a Suite, against a server that 
 		editSuite(key, func(s *lasuitev1alpha1.Suite) { s.Spec.Components[0].External.Settings["signatureVersion"] = "s3v2" })
 		run(ctx, r, key)
 		Expect(calls[before:]).To(ContainElement(call{"shared", false, "s3v2"}))
+	})
+
+	It("puts the turns of a team at its S3 service under the backoff of its namespace, and not what the platform wrote (E1 of lsn-security)", func() {
+		key := setup("sto-bo", nil, nil)
+		r := suiteReconciler(allProviders)
+		r.S3Inspect = func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
+			return infra.S3Bucket{}, errors.New("AccessDenied")
+		}
+		run(ctx, r, key)
+		// The Secret of the fixture holds the access key ID AKIA, and the endpoint is the one of the Suite.
+		teams := bucketKey(testNamespace, "s3", normalTarget(infra.EndpointKey("https://s3.example.com")+"/AKIA"))
+		Expect(externalBackoffWait(teams)).To(BeNumerically(">", 0), "a failure of the service of a team starts the wait of its target")
+
+		By("what the platform wrote is not put off")
+		platformKey := setup("sto-bo2", nil, func(s *lasuitev1alpha1.Suite) { s.Spec.Components = nil })
+		creds := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "lasuite-sto-bo2", Name: "plat-s3"},
+			StringData: map[string]string{"AWS_ACCESS_KEY_ID": "AKIA-PLATFORM", "AWS_SECRET_ACCESS_KEY": "plat-secret"}}
+		Expect(k8sClient.Create(ctx, creds)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, creds) })
+		sp := &lasuitev1alpha1.SuitePlatform{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "sto-bo2"}, sp)).To(Succeed())
+		sp.Spec.Components = append(sp.Spec.Components, lasuitev1alpha1.Component{Kind: lasuitev1alpha1.ComponentObjectStorage,
+			External: &lasuitev1alpha1.ExternalComponent{Endpoint: "https://s3.example.com", CredentialsSecretRef: corev1.LocalObjectReference{Name: "plat-s3"},
+				Settings: map[string]string{"bucket.docs": "p-docs", "bucket.drive": "p-drive", "bucket.messages": "p-messages"}}})
+		Expect(k8sClient.Update(ctx, sp)).To(Succeed())
+		run(ctx, r, platformKey)
+		defaults := bucketKey(testNamespace, "s3", normalTarget(infra.EndpointKey("https://s3.example.com")+"/AKIA-PLATFORM"))
+		Expect(externalBackoffWait(defaults)).To(BeZero(), "the credentials of the platform are the admin's: no wait")
 	})
 
 	It("counts the answers for the storage of the platform against the Suite that asks, and not against the platform (I5 of lsn-security)", func() {
