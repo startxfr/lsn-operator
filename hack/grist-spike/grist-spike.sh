@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# T1 spike of the Grist WP: does the COMMUNITY image (grist-oss) accept OIDC against Keycloak without an activation key?
+# Rootless podman, local only; throwaway credentials generated here, kept in a private directory outside every repository and
+# removed by `down`. Nothing is pulled from or pushed to quay.io/startx_lsn; no cluster is touched.
+# Usage: grist-spike.sh up | regrist | probe | uid | formula | down
+set -uo pipefail
+SP="${SPIKE_DIR:-${TMPDIR:-/tmp}/grist-spike}"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+POD=grist-spike
+GRIST_IMG="docker.io/gristlabs/grist-oss@sha256:5f68405877149914b44e92520feb6730d820fae75619c21432939dcc213b0efa"
+KC_TAG="quay.io/keycloak/keycloak:26.0"
+H=http://localhost:8080 G=http://localhost:8484
+mkdir -p "$SP"; chmod 700 "$SP"
+say() { printf '\n== %s\n' "$*"; }
+sec() { [[ -s "$SP/$1" ]] || { umask 077; openssl rand -hex 16 >"$SP/$1"; }; cat "$SP/$1"; }
+
+grist_run() { # <name> <extra podman args...> -- <env args...>
+  local name="$1"; shift
+  podman run -d --pod "$POD" --name "$name" "$@" \
+    -e APP_HOME_URL="$G" -e GRIST_SESSION_SECRET="$(sec session)" -e GRIST_SANDBOX_FLAVOR=pyodide -e GRIST_TELEMETRY_LEVEL=off \
+    -e GRIST_OIDC_IDP_ISSUER="$H/realms/spike" -e GRIST_OIDC_IDP_CLIENT_ID=grist-spike -e GRIST_OIDC_IDP_CLIENT_SECRET="$(sec client)" \
+    -e GRIST_FORCE_LOGIN=true -e GRIST_IN_SERVICE=true -e GRIST_LOG_LEVEL=info "$GRIST_IMG" >/dev/null
+}
+wait_http() { local url="$1" n=0; until curl -fsS -o /dev/null "$url" 2>/dev/null; do ((n++ > 90)) && { echo "timeout on $url"; return 1; }; sleep 2; done; echo "up: $url after ~$((n*2)) s"; }
+
+up() {
+  say "images by digest"
+  kc_digest="$(skopeo inspect --no-creds --format '{{.Digest}}' "docker://$KC_TAG")" || { echo "cannot read the Keycloak digest"; exit 1; }
+  KC_IMG="quay.io/keycloak/keycloak@$kc_digest"; echo "grist-oss  $GRIST_IMG"; echo "keycloak   $KC_IMG"; echo "$KC_IMG" >"$SP/kc.img"
+  podman pull -q "$GRIST_IMG" >/dev/null && podman pull -q "$KC_IMG" >/dev/null && echo pulled
+  say "realm (throwaway secrets in $SP, mode 600)"
+  ( umask 077; python3 -I - "$SP" "$(sec client)" "$(sec userpw)" <<'PY'
+import json, sys
+sp, client, pw = sys.argv[1:4]
+realm = {"realm": "spike", "enabled": True, "sslRequired": "none",
+  "users": [{"username": "spike", "email": "spike@example.org", "emailVerified": True, "enabled": True, "firstName": "Spike", "lastName": "User",
+             "credentials": [{"type": "password", "value": pw, "temporary": False}]}],
+  "clients": [{"clientId": "grist-spike", "enabled": True, "protocol": "openid-connect", "publicClient": False, "secret": client,
+               "standardFlowEnabled": True, "redirectUris": ["http://localhost:8484/oauth2/callback"], "webOrigins": ["http://localhost:8484"],
+               "attributes": {"post.logout.redirect.uris": "http://localhost:8484/*"}}]}
+json.dump(realm, open(sp + "/realm.json", "w")); import os; os.chmod(sp + "/realm.json", 0o644)  # the Keycloak user of the container must read it: throwaway secrets, private directory (700)
+PY
+  )
+  podman pod exists "$POD" && podman pod rm -f "$POD" >/dev/null
+  podman pod create --name "$POD" -p 8484:8484 -p 8080:8080 >/dev/null
+  podman volume create grist-spike-persist >/dev/null 2>&1 || true
+  say "Keycloak (dev mode, realm import)"
+  podman run -d --pod "$POD" --name kc -v "$SP/realm.json:/opt/keycloak/data/import/realm.json:ro,z" \
+    -e KC_BOOTSTRAP_ADMIN_USERNAME=admin -e KC_BOOTSTRAP_ADMIN_PASSWORD="$(sec kcadmin)" -e KC_HTTP_ENABLED=true -e KC_HOSTNAME_STRICT=false \
+    "$(cat "$SP/kc.img")" start-dev --import-realm >/dev/null
+  wait_http "$H/realms/spike/.well-known/openid-configuration" || { podman logs kc 2>&1 | tail -15; exit 1; }
+  say "Grist, community image, default user, OIDC variables only (no activation key)"
+  grist_run grist -v grist-spike-persist:/persist
+  wait_http "$G/status" || { podman logs grist 2>&1 | tail -30; exit 1; }
+  podman logs grist 2>&1 | grep -i -E "oidc|activation|edition|login system|error|warn|sandbox|pyodide" | sed -E 's/(secret|key)[=:][^ ]+/\1=<hidden>/Ig' | head -20
+  say "who runs the Grist process"
+  podman exec grist sh -c 'ps -eo user,pid,args | grep -E "node|grist" | grep -v grep | head -5; id' 2>&1 | head -8
+}
+
+regrist() {
+  podman rm -f grist grist-uid >/dev/null 2>&1
+  grist_run grist -v grist-spike-persist:/persist && wait_http "$G/status"
+  podman logs grist 2>&1 | grep -i -E "loginMiddlewareComment|boot|in service|error" | head -5
+}
+
+probe() {
+  say "GET /status"; curl -si "$G/status" | head -3
+  say "where does /login send the browser (PKCE and state values hidden)?"
+  curl -s -o /dev/null -D "$SP/h1.txt" "$G/login?next=%2F"
+  sed -n '1p' "$SP/h1.txt"; grep -i '^location:' "$SP/h1.txt" | sed -E 's/(state|nonce|code_challenge)=[^&]+/\1=<hidden>/g' | cut -c1-200
+  say "cookies of Grist at that step (names and attributes only)"
+  grep -i '^set-cookie:' "$SP/h1.txt" | sed -E 's/(set-cookie: [^=]+)=[^;]+/\1=<hidden>/I'
+  say "login with the throwaway user, through Keycloak, then the profile; then the logout redirect"
+  rm -f "$SP/py-jar.txt"
+  python3 -I "$HERE/grist-client.py" "$SP" login && python3 -I "$HERE/grist-client.py" "$SP" logout
+}
+
+uid() {
+  say "random UID in group 0, as OpenShift restricted-v2 would run it"
+  podman rm -f grist >/dev/null 2>&1
+  podman volume rm -f grist-spike-persist2 >/dev/null 2>&1; podman volume create grist-spike-persist2 >/dev/null
+  podman run --rm -v grist-spike-persist2:/persist --user 0 --entrypoint sh "$GRIST_IMG" -c 'chgrp -R 0 /persist && chmod -R g+rwX /persist'
+  grist_run grist-uid --user 12345:0 --security-opt no-new-privileges --cap-drop ALL -v grist-spike-persist2:/persist
+  sleep 12; podman ps -a --filter name=grist-uid --format '{{.Names}} {{.Status}}'
+  podman logs grist-uid 2>&1 | tail -12 | sed -E 's/(secret|key)[=:][^ ]+/\1=<hidden>/Ig'
+  wait_http "$G/status" && podman exec grist-uid id 2>&1 | head -2
+}
+
+formula() {
+  say "a formula through the pyodide sandbox"
+  python3 -I "$HERE/grist-client.py" "$SP" login >/dev/null && python3 -I "$HERE/grist-client.py" "$SP" formula
+}
+
+down() {
+  say "cleanup"
+  podman pod rm -f "$POD" 2>&1 | tail -1
+  podman rm -f kc grist grist-uid >/dev/null 2>&1
+  podman volume rm -f grist-spike-persist grist-spike-persist2 2>&1 | tail -2
+  rm -rf "$SP"; echo "private directory removed"
+  podman ps -a --format '{{.Names}}' | grep -c -E 'grist|^kc$' | sed 's/^/containers left: /'
+}
+
+case "${1:-}" in up) up ;; regrist) regrist ;; probe) probe ;; uid) uid ;; formula) formula ;; down) down ;; *) sed -n '2,6p' "$0"; exit 2 ;; esac

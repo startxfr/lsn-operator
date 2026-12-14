@@ -33,7 +33,8 @@ What we know of Grist, from its documentation and source (what is marked *to ver
 - **Login.** The community image (`gristlabs/grist-oss`) and the full image (`gristlabs/grist`, with extensions under a
   non-free licence) exist. The support site says that OIDC needs the full edition and an activation key; the source of
   `grist-core` holds `OIDCConfig.ts` (`GRIST_OIDC_IDP_*`, redirect `/oauth2/callback`, logout by the end-session
-  endpoint only, no back-channel logout) and a forward-auth login (`GRIST_FORWARD_AUTH_*`) available in every edition. *To verify.*
+  endpoint only, no back-channel logout) and a forward-auth login (`GRIST_FORWARD_AUTH_*`) available in every edition.
+  The spike of 2026-12-14 (below) shows that the community image accepts OIDC.
 - **Formulas** are arbitrary Python of the document's users. `GRIST_SANDBOX_FLAVOR` is `gvisor`, `pynbox`, `docker`,
   `macSandboxExec`, `unsandboxed`, or `pyodide` (WebAssembly in the Node process, needs no privilege).
 - **Egress.** Webhooks and the `REQUEST` function call out: `ALLOWED_WEBHOOK_DOMAINS`, `GRIST_ENABLE_REQUEST_FUNCTION`.
@@ -63,7 +64,8 @@ or on the app resource:
 | `auth.mode` | `oidc`, `forwardAuth` | a Keycloak client of the app and `GRIST_OIDC_IDP_*`, or an authentication proxy in front of the home servers |
 | `auth.activationKeySecretRef` | a Secret of the `Suite` namespace | required with `edition: full`; never a value in the spec |
 
-Default of `auth.mode`: `oidc` if T1 shows that the community image accepts it, `forwardAuth` otherwise. The global
+Default of `auth.mode`: `oidc`, in both editions: the spike T1 shows that the community image accepts it, with no activation
+key. `forwardAuth` stays in the API as a reserved value and is not implemented in the first version (no proxy to run). The global
 logout of [ADR-0022](ADR-0022-threat-model-and-delegation.md) is a known limit: Grist has no back-channel logout, so
 the session of Grist ends at the next request after the logout only if the proxy or the session lifetime says so
 (documented in the user guide, not hidden).
@@ -94,6 +96,47 @@ creates `grist`, owns the fields it sets, values on both levels. Final names and
 - Upgrade gate ([ADR-0021](ADR-0021-upgrade-gate-and-backup-before-upgrade.md)): the backup of the home database
   as for Docs, plus the state of the documents: versioning of the document bucket as a prerequisite, and an orderly
   stop of the workers (they sync to S3) before the new version starts. T9 fixes the details.
+
+**Findings of the spike T1** (2026-12-14, rootless podman on a workstation, no cluster, throwaway credentials, containers and
+volumes removed afterwards; the script and the client are in `hack/grist-spike/`). Images by digest:
+`docker.io/gristlabs/grist-oss@sha256:5f68405877149914b44e92520feb6730d820fae75619c21432939dcc213b0efa` (created 2026-12-14), `quay.io/keycloak/keycloak@sha256:09a381c715ab0b111835b70f2905955274843a219c6f27efb348e4d9f4086858` (tag 26.0, dev mode).
+
+- **OIDC works in the community image, with no activation key.** With only `GRIST_OIDC_IDP_ISSUER`, `GRIST_OIDC_IDP_CLIENT_ID`
+  and `GRIST_OIDC_IDP_CLIENT_SECRET` the log says `OIDCConfig: initialized with issuer ...` and `grist.login.active: oidc`.
+  `/login` redirects to Keycloak with PKCE and a state; the callback is `/oauth2/callback`; after the login of the test user the
+  profile is `Spike User`, `spike@example.org`. The statement of the support site (OIDC needs the full edition) is not what the
+  community image does. What the full edition adds on top is not tested.
+- **Variables read** (`app/server/lib/OIDCConfig.ts` of `grist-core`, `main` of 2026-12-14): `GRIST_OIDC_IDP_ISSUER` (l.158),
+  `GRIST_OIDC_SP_HOST` (165), `GRIST_OIDC_IDP_CLIENT_ID` (170), `GRIST_OIDC_IDP_CLIENT_SECRET` (174), `GRIST_OIDC_SP_HTTP_TIMEOUT` (179),
+  `GRIST_OIDC_SP_PROFILE_NAME_ATTR` (184), `GRIST_OIDC_SP_PROFILE_EMAIL_ATTR` (188), `GRIST_OIDC_IDP_END_SESSION_ENDPOINT` (193),
+  `GRIST_OIDC_IDP_SKIP_END_SESSION_ENDPOINT` (198), `GRIST_OIDC_IDP_ACR_VALUES` (203), `GRIST_OIDC_SP_IGNORE_EMAIL_VERIFIED` (207),
+  `GRIST_OIDC_IDP_EXTRA_CLIENT_METADATA` (212), `GRIST_OIDC_IDP_ENABLED_PROTECTIONS` (239); the callback path is l.91, registered l.310.
+- **Logout is RP-initiated only.** `/logout` redirects to the end-session endpoint of Keycloak with `client_id`, `id_token_hint`
+  and `post_logout_redirect_uri`. The source has no back-channel logout (no match in `OIDCConfig.ts`): a global logout from another
+  app does not end the session of Grist ([ADR-0022](ADR-0022-threat-model-and-delegation.md)): a documented limit.
+- **`GRIST_IN_SERVICE=true` is required.** If the identity provider cannot be reached at start, an instance that is in service
+  fails and becomes unhealthy; one that is not falls back to a boot-key login (`FlexServer.ts` l.1449 to 1464). The operator sets it.
+- **The boot key is printed in the log.** At start the container writes `BOOT KEY: ...` (`FlexServer.ts` l.718 to 720) and again in the
+  configuration echo (`grist.boot.key`), also when it is not set: whoever can read the pod logs reads it. `/boot` and `/admin` answer
+  `200` to an anonymous caller (the page); the admin API answers `403`. Requirement 9 therefore needs the route to refuse both paths
+  from outside and the log to be treated as holding a secret; whether the key still gives access when the instance is in service
+  was not tested.
+- **Random UID.** The image starts as root and drops to the user `grist`; with `--user 12345:0 --cap-drop ALL --security-opt
+  no-new-privileges` and a `/persist` that group 0 can write, it starts and serves (`restricted-v2` compatible in principle; not tried
+  on OpenShift). The chart must not set `runAsUser`. Port 8484; no health check in the image (`/status` answers `200`).
+- **`pyodide` works**: with `GRIST_SANDBOX_FLAVOR=pyodide` a document, a formula column and a record gave `A=21`, `B=43` for `$A*2 + len("x")`;
+  no child process other than node runs the formulas.
+- **Outbound.** The image sets `GRIST_ALLOW_AUTOMATIC_VERSION_CHECKING=false`; telemetry is off with `GRIST_TELEMETRY_LEVEL=off`.
+  `GRIST_WIDGET_LIST_URL` is read from the environment only (`WidgetRepository.ts` l.18, 111, 191): unset means no list, the image sets none.
+  `ALLOWED_WEBHOOK_DOMAINS` takes `*` or domains; internal addresses are refused unless `GRIST_EGRESS_ALLOWED_INTERNAL_IPS` allows
+  them, and a wildcard without `GRIST_PROXY_FOR_UNTRUSTED_URLS` logs a warning (`FlexServer.ts` l.2129 to 2142). The image sets
+  `GRIST_EXT_FULL_EDITION_BASE_URL` to an external site (to read in T10: whether a pod calls it).
+- **Cookies** over plain http: `grist_core` is `HttpOnly`, `SameSite=Lax`, path `/`, not `Secure`. Keycloak's cookies are `Secure`,
+  `SameSite=None`. The behaviour over https and on the untrusted origin was not measured.
+- **Storage variable seen**: `GRIST_DOCS_S3_BUCKET` (the configuration echo, `grist.externalStorage.minio.bucket`); the others
+  were not tried.
+- **Not verified**: the separate topology (home servers, doc workers, Valkey, S3) and how a browser reaches one worker; the untrusted
+  origin; the signature of the images; the full edition; anything on OpenShift; the idle network traffic of a pod.
 
 **Security requirements** (lsn-security, 2026-12-14; the spike T1 measures each one, the tests of T10 assert them):
 

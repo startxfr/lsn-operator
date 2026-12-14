@@ -16,7 +16,7 @@
 ## Objective
 
 A `Suite` can enable Grist: the operator creates the `Grist` resource, renders the chart of the suite release, wires
-PostgreSQL, S3, Valkey and Keycloak (or the forward-auth proxy), applies the NetworkPolicies and the workload policy,
+PostgreSQL, S3, Valkey and Keycloak, applies the NetworkPolicies and the workload policy,
 and the app runs on kind and on the OpenShift lab with the edition and the login mode that the user chose.
 
 ## Scope
@@ -29,7 +29,10 @@ and the app runs on kind and on the OpenShift lab with the edition and the login
 
 ## Tasks
 
-- [ ] T1 Spike, on kind, with the upstream community image: does `gristlabs/grist-oss` accept `GRIST_OIDC_IDP_*`
+- [ ] T1 (partly done on 2026-12-14, rootless podman instead of kind, results in ADR-0031: OIDC works in the community image, logout is
+  RP-initiated, `GRIST_IN_SERVICE=true`, the boot key is in the logs, random UID and `pyodide` work). Left for the cluster: the separate
+  topology and the route to a doc worker, the untrusted origin and the cookies over https, the signature of the images, an idle pod's
+  traffic, OpenShift. The original text of the task follows. Spike on the upstream community image: does `gristlabs/grist-oss` accept `GRIST_OIDC_IDP_*`
   against Keycloak without an activation key (the support site says no, the source says yes)? Which user ID and
   group does the image run as, and does it start under `restricted-v2`? Does `pyodide` work without privilege and
   how slow is it? The exact variables of the S3 storage and of the doc worker identity; the health endpoint; the ports.
@@ -38,7 +41,8 @@ and the app runs on kind and on the OpenShift lab with the edition and the login
   `ALLOWED_WEBHOOK_DOMAINS` accepts, every outbound call of an idle pod (telemetry, updates), where the boot key and
   the default e-mail are read, whether the images are signed. **Write the findings in the ADR (amend it) before T3.**
 - [ ] T2 The chart in the fork `lsn-grist` (lsn-startx-context WP-0014): home servers, doc workers (StatefulSet), the
-  untrusted-content origin, the forward-auth proxy as an option, values that the allowlist can name.
+  untrusted-content origin, values that the allowlist can name. No forward-auth proxy in the first version (OIDC works in the
+  community image).
 - [ ] T3 API: the kind `Grist`, `Suite.spec.apps.grist` (`enabled`, `edition`, `auth.mode`,
   `auth.activationKeySecretRef`, `docWorkers.replicas`, `values`), CRD and RBAC rules, samples, a conversion test.
 - [ ] T4 Controller and `internal/apps/grist`: creation by the `Suite` ([ADR-0017](../adr/ADR-0017-suite-composition.md)),
@@ -46,7 +50,8 @@ and the app runs on kind and on the OpenShift lab with the edition and the login
   conditions (`Available`, `AppsReady`), the suite release entry (chart by digest).
 - [ ] T5 Infrastructure: database and role in PostgreSQL, the buckets and their credentials, the Valkey index, the
   generated Secrets (session secret, boot key), per-`Suite` isolation ([ADR-0024](../adr/ADR-0024-per-suite-isolation-of-external-data.md)).
-- [ ] T6 Login: the Keycloak client of the app (OIDC mode) or of the proxy (forward-auth mode); the activation key
+- [ ] T6 Login: the Keycloak client of the app (OIDC mode, `GRIST_IN_SERVICE=true`, the route refuses `/boot` and `/admin` from outside);
+  `forwardAuth` is a reserved value, refused with a clear condition; the activation key
   from a Secret, refused when it is missing with `edition: full`; the images by digest in both editions.
 - [ ] T7 Exposure and policies: the hosts and routes ([ADR-0008](../adr/ADR-0008-platforms-and-exposure.md)); NetworkPolicies
   and the egress policy ([ADR-0019](../adr/ADR-0019-networkpolicies-of-a-suite.md)); webhooks and `REQUEST` off by default;
