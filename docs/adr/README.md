@@ -39,3 +39,4 @@ format. Copy [template.md](template.md), use the next free number, file name
 | [ADR-0028](ADR-0028-access-model-rbac-enrolment-and-delegation.md) | The access model: operator RBAC, enrolment of namespaces, delegation roles | accepted | 2026-12-13 |
 | [ADR-0029](ADR-0029-allowlist-of-user-values-in-the-suite-release.md) | The suite release lists the values that a user may set | proposed | 2026-12-13 |
 | [ADR-0030](ADR-0030-keycloak-over-https-inside-the-cluster-on-openshift.md) | Keycloak over HTTPS inside the cluster on OpenShift | proposed | 2026-12-13 |
+| [ADR-0031](ADR-0031-grist-as-an-app-of-the-suite.md) | Grist as an app of the Suite | proposed | 2026-12-14 |

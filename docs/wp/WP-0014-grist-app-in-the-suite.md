@@ -1,0 +1,83 @@
+# WP-0014: Grist as an app of the Suite
+
+- Status: draft
+- Owner: Christophe Larue
+- Created: 2026-12-14 · Updated: 2026-12-14
+- Target: `v0.11` (user decision of 2026-12-14). The release carries the access model too
+  ([WP-0013](WP-0013-security-audit-hardening-plan.md)); see the risk in the notes.
+- Related: [ADR-0031](../adr/ADR-0031-grist-as-an-app-of-the-suite.md), lsn-startx-context
+  [ADR-0028](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0028-grist-third-party-upstream-and-the-lsn-grist-fork.md)
+  and [WP-0014](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0014-lsn-grist-fork-chart-and-image.md)
+  (the fork, the chart and the image), [ADR-0017](../adr/ADR-0017-suite-composition.md),
+  [ADR-0021](../adr/ADR-0021-upgrade-gate-and-backup-before-upgrade.md), [ADR-0029](../adr/ADR-0029-allowlist-of-user-values-in-the-suite-release.md)
+
+## Objective
+
+A `Suite` can enable Grist: the operator creates the `Grist` resource, renders the chart of the suite release, wires
+PostgreSQL, S3, Valkey and Keycloak (or the forward-auth proxy), applies the NetworkPolicies and the workload policy,
+and the app runs on kind and on the OpenShift lab with the edition and the login mode that the user chose.
+
+## Scope
+
+- In: the kind `Grist` and `Suite.spec.apps.grist`; the controller and the mapping of values; the infrastructure
+  of the app; the two editions and the two login modes; the separate topology (home servers, doc workers, Valkey, S3);
+  the `pyodide` sandbox; NetworkPolicies and the egress policy; the backup before an upgrade; tests, samples, user guide.
+- Out: the antivirus on attachments; the one-process mode; the `gvisor` sandbox; a back-channel logout (the user guide
+  says so); mirroring the image of the full edition; contributions to the code of Grist.
+
+## Tasks
+
+- [ ] T1 Spike, on kind, with the upstream community image: does `gristlabs/grist-oss` accept `GRIST_OIDC_IDP_*`
+  against Keycloak without an activation key (the support site says no, the source says yes)? Which user ID and
+  group does the image run as, and does it start under `restricted-v2`? Does `pyodide` work without privilege and
+  how slow is it? The exact variables of the S3 storage and of the doc worker identity; the health endpoint; the ports.
+  How a browser reaches one doc worker (path or host), and the host of the untrusted content. **Write the findings
+  in the ADR (amend it) before T3.**
+- [ ] T2 The chart in the fork `lsn-grist` (lsn-startx-context WP-0014): home servers, doc workers (StatefulSet), the
+  untrusted-content origin, the forward-auth proxy as an option, values that the allowlist can name.
+- [ ] T3 API: the kind `Grist`, `Suite.spec.apps.grist` (`enabled`, `edition`, `auth.mode`,
+  `auth.activationKeySecretRef`, `docWorkers.replicas`, `values`), CRD and RBAC rules, samples, a conversion test.
+- [ ] T4 Controller and `internal/apps/grist`: creation by the `Suite` ([ADR-0017](../adr/ADR-0017-suite-composition.md)),
+  mapping to chart values, the allowlist of user values ([ADR-0029](../adr/ADR-0029-allowlist-of-user-values-in-the-suite-release.md)),
+  conditions (`Available`, `AppsReady`), the suite release entry (chart by digest).
+- [ ] T5 Infrastructure: database and role in PostgreSQL, the buckets and their credentials, the Valkey index, the
+  generated Secrets (session secret, boot key), per-`Suite` isolation ([ADR-0024](../adr/ADR-0024-per-suite-isolation-of-external-data.md)).
+- [ ] T6 Login: the Keycloak client of the app (OIDC mode) or of the proxy (forward-auth mode); the activation key
+  from a Secret, refused when it is missing with `edition: full`; the images by digest in both editions.
+- [ ] T7 Exposure and policies: the hosts and routes ([ADR-0008](../adr/ADR-0008-platforms-and-exposure.md)); NetworkPolicies
+  and the egress policy ([ADR-0019](../adr/ADR-0019-networkpolicies-of-a-suite.md)); webhooks and `REQUEST` off by default;
+  the workload policy on OpenShift ([ADR-0023](../adr/ADR-0023-policy-for-rendered-workloads.md)).
+- [ ] T8 Access model: the delegation role for Grist next to the others ([ADR-0028](../adr/ADR-0028-access-model-rbac-enrolment-and-delegation.md)),
+  and the namespace enrolment path unchanged.
+- [ ] T9 Upgrade gate: the backup of the home database, the versioning of the document bucket as a prerequisite, the
+  orderly stop of the doc workers before a new version ([ADR-0021](../adr/ADR-0021-upgrade-gate-and-backup-before-upgrade.md)).
+- [ ] T10 Tests: unit and envtest for the controller, a render test of the chart, an e2e on kind (create a `Suite`
+  with Grist, open a document, edit it through two workers), and a negative test per login mode.
+- [ ] T11 Documentation: a section in the user guide (`deploying-apps`, `identity`, `network-policies`, `upgrading`),
+  the known limits (no back-channel logout, no antivirus), the troubleshooting entries.
+- [ ] T12 Lab gate on the SNO: a `Suite` with Grist in a test namespace, the two modes if the licence allows the second,
+  recorded in the gate page of lsn-startx-context; then the release notes.
+
+## Done criteria
+
+- A `Suite` with `apps.grist.enabled: true` reaches `Available` on kind and on the SNO; a document is created, edited
+  and still there after a doc worker restarts.
+- Both login modes are tested; with `edition: full` and no activation key the `Suite` says why it does not start.
+- The NetworkPolicy tests pass; a webhook to a domain that is not allowed fails; no pod runs privileged.
+- An upgrade takes the backup first and leaves the documents intact.
+- The ADR is amended with the results of T1 and its status is `accepted`.
+
+## Upstream contribution
+
+None planned. The fork `lsn-grist` may carry fixes for OpenShift; any pull request to `gristlabs/grist-core` needs a
+team decision (lsn-startx-context rule R6).
+
+## Notes
+
+- Risk to the date: `v0.11` carries the access model and the enrolment of the lab namespaces. T1 to T4 fit the
+  release; T5 to T12 are the work of the same minor only if the access-model branch is merged first. lsn-main sets the
+  cut-off; what is not done moves to `v0.12` without changing this plan.
+- The separate topology (the user's choice) is the most demanding one: a route to each doc worker and a second host
+  for the untrusted content. T1 decides whether it is a path or a host.
+- Open question for lsn-main and the user, before the first release: the licence of the full edition for the customers
+  of STARTX (activation keys are the customer's, not ours).

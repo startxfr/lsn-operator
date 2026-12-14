@@ -1,0 +1,108 @@
+# ADR-0031: Grist as an app of the Suite
+
+- Status: proposed
+- Date: 2026-12-14
+- Deciders: STARTX La Suite numérique team; user decisions of 2026-12-14 (marked below), the rest proposed by
+  lsn-assist for lsn-main and lsn-security to review
+- Related: [ADR-0004](ADR-0004-api-platform-suite-and-app-resources.md), [ADR-0005](ADR-0005-infrastructure-components.md),
+  [ADR-0006](ADR-0006-charts-suite-releases-render-and-apply.md), [ADR-0008](ADR-0008-platforms-and-exposure.md),
+  [ADR-0017](ADR-0017-suite-composition.md), [ADR-0018](ADR-0018-filescanner-in-a-suite.md),
+  [ADR-0019](ADR-0019-networkpolicies-of-a-suite.md), [ADR-0021](ADR-0021-upgrade-gate-and-backup-before-upgrade.md),
+  [ADR-0022](ADR-0022-threat-model-and-delegation.md), [ADR-0023](ADR-0023-policy-for-rendered-workloads.md),
+  [ADR-0024](ADR-0024-per-suite-isolation-of-external-data.md), [ADR-0029](ADR-0029-allowlist-of-user-values-in-the-suite-release.md),
+  [WP-0014](../wp/WP-0014-grist-app-in-the-suite.md), lsn-startx-context
+  [ADR-0028](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0028-grist-third-party-upstream-and-the-lsn-grist-fork.md)
+
+## Context and problem
+
+Grist (`gristlabs/grist-core`, Apache-2.0) is the spreadsheet and database of La Suite numérique. The operator
+manages Docs, Drive, Messages and the file scanner: the `Suite` creates one resource per app
+([ADR-0017](ADR-0017-suite-composition.md)), the chart of the suite release is rendered and applied
+([ADR-0006](ADR-0006-charts-suite-releases-render-and-apply.md)), and the infrastructure (PostgreSQL, S3, Valkey,
+Keycloak) comes from the platform and the `Suite` ([ADR-0005](ADR-0005-infrastructure-components.md)).
+
+What we know of Grist, from its documentation and source (what is marked *to verify* is checked by task T1 of the WP):
+
+- **Processes.** One Node program with roles chosen by `GRIST_SERVERS` (`home`, `docs`, `static`, `app`). Home servers
+  list and share documents and serve the API; doc workers open documents, run a sandboxed Python engine for the formulas,
+  and are reached by the browsers over websockets. Each worker has an identity (`GRIST_DOC_WORKER_ID`) and a URL
+  (`APP_DOC_URL`). Custom widgets are served from a second origin (`APP_UNTRUSTED_URL`).
+- **Data.** The home database is PostgreSQL (`TYPEORM_*`). A document is a SQLite file: a worker fetches it from S3 (a
+  MinIO-style client, so any S3 API), writes locally and syncs back. Valkey (`REDIS_URL`) records which worker serves
+  which document. Snapshots and big attachments can go to S3 as well.
+- **Login.** The community image (`gristlabs/grist-oss`) and the full image (`gristlabs/grist`, with extensions under a
+  non-free licence) exist. The support site says that OIDC needs the full edition and an activation key; the source of
+  `grist-core` holds `OIDCConfig.ts` (`GRIST_OIDC_IDP_*`, redirect `/oauth2/callback`, logout by the end-session
+  endpoint only, no back-channel logout) and a forward-auth login (`GRIST_FORWARD_AUTH_*`) available in every edition. *To verify.*
+- **Formulas** are arbitrary Python of the document's users. `GRIST_SANDBOX_FLAVOR` is `gvisor`, `pynbox`, `docker`,
+  `macSandboxExec`, `unsandboxed`, or `pyodide` (WebAssembly in the Node process, needs no privilege).
+- **Egress.** Webhooks and the `REQUEST` function call out: `ALLOWED_WEBHOOK_DOMAINS`, `GRIST_ENABLE_REQUEST_FUNCTION`.
+
+We must decide the shape of the app in the API, its topology, its login, its sandbox, what the first version covers,
+and what we do not do.
+
+## Considered options
+
+Topology: (1) one pod with all roles; (2) home servers, doc workers and Valkey, separate; (3) one pod with SQLite only.
+Login: (1) community image with the login of the identity provider (OIDC, or forward-auth if OIDC needs the full
+edition); (2) full edition and activation key only; (3) no single sign-on.
+Sandbox: (1) `pyodide`; (2) `gvisor`; (3) the choice of the user.
+
+## Decision
+
+**Topology: separate** (user, 2026-12-14): home servers (roles `home,static`), doc workers (role `docs`, a StatefulSet
+with a stable identity and URL each), Valkey and S3 for the documents. A one-process mode is possible later
+and is not in this ADR.
+
+**Edition and login: community by default, full edition selectable** (user, 2026-12-14), at deployment, on the `Suite`
+or on the app resource:
+
+| Field | Values | Effect |
+|---|---|---|
+| `edition` | `community` (default), `full` | image `grist-oss`, or the image of the full edition that the user names by digest |
+| `auth.mode` | `oidc`, `forwardAuth` | a Keycloak client of the app and `GRIST_OIDC_IDP_*`, or an authentication proxy in front of the home servers |
+| `auth.activationKeySecretRef` | a Secret of the `Suite` namespace | required with `edition: full`; never a value in the spec |
+
+Default of `auth.mode`: `oidc` if T1 shows that the community image accepts it, `forwardAuth` otherwise. The global
+logout of [ADR-0022](ADR-0022-threat-model-and-delegation.md) is a known limit: Grist has no back-channel logout, so
+the session of Grist ends at the next request after the logout only if the proxy or the session lifetime says so
+(documented in the user guide, not hidden).
+
+**Sandbox: `pyodide`** (user, 2026-12-14), fixed by the chart. It is not a value that a user may set
+([ADR-0029](ADR-0029-allowlist-of-user-values-in-the-suite-release.md)): `gvisor` needs privileges that
+[ADR-0023](ADR-0023-policy-for-rendered-workloads.md) refuses, and `unsandboxed` is never offered.
+
+**Scope of the first version** (user, 2026-12-14): PostgreSQL, S3, Valkey and Keycloak from the infrastructure
+components; NetworkPolicies, the workload policy and OpenShift's `restricted-v2`; the backup before an upgrade.
+Not in it: the antivirus on attachments (Grist has no hook for it, a second WP), the one-process mode, the `gvisor` sandbox.
+
+**The resource.** A kind `Grist` and `Suite.spec.apps.grist`, as for the other apps
+([ADR-0004](ADR-0004-api-platform-suite-and-app-resources.md), [ADR-0017](ADR-0017-suite-composition.md)): the `Suite`
+creates `grist`, owns the fields it sets, values on both levels. Final names and defaults are fixed by task T3, not here.
+
+**The platform pieces** (each follows its ADR; the names are the ones of the other apps):
+- PostgreSQL: a database and a role of the app in the cluster of the `Suite`, as Docs and Drive, isolated per `Suite`
+  ([ADR-0024](ADR-0024-per-suite-isolation-of-external-data.md)).
+- S3: a bucket for the documents and one for snapshots, with the credentials of the app only.
+- Valkey: a database index of its own, as the scanner queue of [ADR-0018](ADR-0018-filescanner-in-a-suite.md).
+- Secrets generated by the operator: the session secret and the boot key; none in a value or a log.
+- Exposure ([ADR-0008](ADR-0008-platforms-and-exposure.md)): the main host, the host of the untrusted content, and
+  the route to each doc worker. T1 settles the shape (a path per worker, or one host per worker).
+- NetworkPolicies ([ADR-0019](ADR-0019-networkpolicies-of-a-suite.md)): ingress from the router; home servers and
+  workers to PostgreSQL, Valkey and S3 only; the egress policy of the Suite (metadata addresses refused). Webhooks:
+  `ALLOWED_WEBHOOK_DOMAINS` empty and `GRIST_ENABLE_REQUEST_FUNCTION` off by default, opened by the user per `Suite`.
+- Upgrade gate ([ADR-0021](ADR-0021-upgrade-gate-and-backup-before-upgrade.md)): the backup of the home database
+  as for Docs, plus the state of the documents: versioning of the document bucket as a prerequisite, and an orderly
+  stop of the workers (they sync to S3) before the new version starts. T9 fixes the details.
+
+## Consequences
+
+- Good: Grist reaches the Suite with the same resource, access model, policies and gate as the other apps.
+- Good: the user chooses the edition and the login mode without changing the operator.
+- Bad: the separate topology is the heaviest: three kinds of pods, two hosts, a route per worker. The one-process
+  mode would be simpler to run; it stays possible later.
+- Bad: no back-channel logout and no antivirus on attachments in the first version, both written in the user guide.
+- Bad: the full edition depends on a licence and on an image that STARTX does not mirror
+  ([ADR-0028](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0028-grist-third-party-upstream-and-the-lsn-grist-fork.md) of lsn-startx-context).
+- Follow-up: [WP-0014](../wp/WP-0014-grist-app-in-the-suite.md) (T1 first: the points marked *to verify* can change this ADR);
+  lsn-startx-context WP-0014 (the fork, the chart, the image).
