@@ -294,8 +294,16 @@ stops being ready; give it an address of the network). Their TLS and their crede
   of its endpoint, and a PostgreSQL or a Valkey the port that the team writes.
 - A check that failed is asked again after a minute, then two, four, eight and fifteen at most, per target (host, port and user), whatever
   you edit: after a fix, the Suite keeps saying *cannot connect to the external service* until then, and the condition says when: *next
-  check at 14:32 UTC*. A namespace has ten failed checks an hour, all targets together; past them every check of the namespace waits. The
-  wait is in the memory of the operator and starts again with its restart. What the platform writes as a default is not put off.
+  check at 14:32 UTC*. A namespace has at most twenty failed checks an hour, all targets together (ten for the targets that did not answer in
+  the hour, ten more for those that did); past them the checks of the namespace wait. A PostgreSQL target is a host, a port, a user and a
+  database. A check that is under way for another Suite of the namespace is asked again in a moment. The wait is in the memory of the
+  operator and starts again with its restart. What the platform writes as a default is not put off.
+- **A cluster that the operator did not make is not taken over, whatever it says of its owner.** If a Suite was deleted without its
+  resources (`kubectl delete suite --cascade=orphan`) and made again, its running database is a cluster that the new Suite did not make: it
+  is refused, with the command in the condition, and **it must not be deleted before its data is saved**. The cluster admin can adopt it
+  instead, by recording its identity in the status of the new Suite (`kubectl -n <namespace> patch suite <name> --subresource=status
+  --type=merge -p '{"status":{"databaseCluster":{"uid":"<metadata.uid of the cluster>"}}}'`); the same for the Keycloak database of a
+  platform (`suiteplatform`, in the namespace of the platform).
 - The retention of the backups (`retentionPolicy`) is at most 16 characters in the spec, as the record of the status has always been: a
   longer one that was accepted before is refused when it is next changed.
 - In new backup settings the bucket is written in **lower case** (`s3://Acme-Backups` is refused): S3 names have no upper-case letter,
