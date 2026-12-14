@@ -95,6 +95,28 @@ creates `grist`, owns the fields it sets, values on both levels. Final names and
   as for Docs, plus the state of the documents: versioning of the document bucket as a prerequisite, and an orderly
   stop of the workers (they sync to S3) before the new version starts. T9 fixes the details.
 
+**Security requirements** (lsn-security, 2026-12-14; the spike T1 measures each one, the tests of T10 assert them):
+
+1. The sandbox: `GRIST_SANDBOX_FLAVOR` is set to `pyodide` by the operator and **asserted at reconcile**: a value that
+   differs (for instance `unsandboxed`, from a user value or a chart override) is a refusal with a condition, not a
+   default that a user value can override.
+2. The untrusted origin: `APP_UNTRUSTED_URL` is on a separate site, not a subdomain that shares cookies with the main
+   app. Custom widgets and attachments are served there. T1 checks the cookie domain and `SameSite` of both origins.
+3. Custom widgets: `GRIST_WIDGET_LIST_URL` defaults to an external list (supply chain and egress). It is emptied, or
+   points to a pinned internal list; never the default.
+4. Outbound requests of the pods (webhooks, `REQUEST()`, import from a URL, plugins): the egress NetworkPolicy is the real
+   control, not only the empty domain list. T1 checks what `ALLOWED_WEBHOOK_DOMAINS` accepts (wildcards).
+5. Telemetry is off (`GRIST_TELEMETRY_LEVEL=off`) and nothing calls out to check for updates.
+6. Secrets: the session secret and the client secret of the identity provider come from Secrets, never as a literal in
+   the Deployment spec or in the Helm release; the activation key is a Secret reference.
+7. Storage: the S3 store of the documents follows [ADR-0024](ADR-0024-per-suite-isolation-of-external-data.md): a bucket
+   per `Suite`, the allowlist, and the new checks with their budget (D5 of [WP-0013](../wp/WP-0013-security-audit-hardening-plan.md)).
+8. Supply chain: the community image is mirrored and pinned by digest; the image of the full edition is pinned by
+   digest by its user. T1 records whether upstream signs the images; if it does not, the ADR says what replaces the
+   verification.
+9. Admin: the default e-mail, the support user and the boot key (`GRIST_BOOT_KEY`) are not set from user values and the
+   admin page is not reachable through the public route.
+
 ## Consequences
 
 - Good: Grist reaches the Suite with the same resource, access model, policies and gate as the other apps.

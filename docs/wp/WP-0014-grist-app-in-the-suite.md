@@ -31,8 +31,10 @@ and the app runs on kind and on the OpenShift lab with the edition and the login
   against Keycloak without an activation key (the support site says no, the source says yes)? Which user ID and
   group does the image run as, and does it start under `restricted-v2`? Does `pyodide` work without privilege and
   how slow is it? The exact variables of the S3 storage and of the doc worker identity; the health endpoint; the ports.
-  How a browser reaches one doc worker (path or host), and the host of the untrusted content. **Write the findings
-  in the ADR (amend it) before T3.**
+  How a browser reaches one doc worker (path or host), and the host of the untrusted content. Also the nine security
+  requirements of ADR-0031: the cookie domain and `SameSite` of the two origins, the default widget list URL, what
+  `ALLOWED_WEBHOOK_DOMAINS` accepts, every outbound call of an idle pod (telemetry, updates), where the boot key and
+  the default e-mail are read, whether the images are signed. **Write the findings in the ADR (amend it) before T3.**
 - [ ] T2 The chart in the fork `lsn-grist` (lsn-startx-context WP-0014): home servers, doc workers (StatefulSet), the
   untrusted-content origin, the forward-auth proxy as an option, values that the allowlist can name.
 - [ ] T3 API: the kind `Grist`, `Suite.spec.apps.grist` (`enabled`, `edition`, `auth.mode`,
@@ -64,6 +66,9 @@ and the app runs on kind and on the OpenShift lab with the edition and the login
   and still there after a doc worker restarts.
 - Both login modes are tested; with `edition: full` and no activation key the `Suite` says why it does not start.
 - The NetworkPolicy tests pass; a webhook to a domain that is not allowed fails; no pod runs privileged.
+- The reconcile refuses a sandbox other than `pyodide`, a widget list that is not empty or pinned, and any user value
+  for the boot key, the default e-mail or the support user; no secret appears as a literal in a rendered spec (tests);
+  telemetry is off and an idle pod makes no outbound call.
 - An upgrade takes the backup first and leaves the documents intact.
 - The ADR is amended with the results of T1 and its status is `accepted`.
 
