@@ -468,3 +468,107 @@ func TestWhatTheBackoffKeepsOfACutCallAndOfABusyKey(t *testing.T) {
 		t.Errorf("a key that failed is still exempt from the budget: %v after %v", state, wait)
 	}
 }
+
+// Exempt checks that run together count in the exempt cap: five workers that begin at once on five targets that answered do not send
+// more than the cap, and what is under way is counted once, and released once (lsn-security C2, D1).
+func TestExemptChecksThatRunTogetherNeverExceedTheirCap(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	useClock(t, &now)
+	ctx := context.Background()
+	const names = 40
+	for i := range names { // every name has answered: it is exempt
+		(&infraStatus{}).externalCheck(ctx, "ns", "valkey", fmt.Sprintf("alias-%d:6379/u", i), true, func(context.Context) error { return nil })
+	}
+	var calls atomic.Int32
+	start := make(chan struct{})
+	var group sync.WaitGroup
+	for i := range names {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			<-start
+			(&infraStatus{}).externalCheck(ctx, "ns", "valkey", fmt.Sprintf("alias-%d:6379/u", i), true, func(context.Context) error {
+				calls.Add(1)
+				time.Sleep(10 * time.Millisecond)
+				return errTargetRefused
+			})
+		}()
+	}
+	close(start)
+	group.Wait()
+	if n := calls.Load(); n > namespaceFailures {
+		t.Errorf("%d exempt checks ran at once, the cap of the exempt failures is %d", n, namespaceFailures)
+	}
+	externalBackoff.mu.Lock()
+	defer externalBackoff.mu.Unlock()
+	if n := externalBackoff.namespaces["ns"]; n.pending != 0 || n.pendingExempt != 0 {
+		t.Errorf("checks left pending: %d, exempt %d", n.pending, n.pendingExempt)
+	}
+}
+
+// A normal call leaves nothing pending, a cut call neither, and finishing twice would not be counted twice (lsn-security D1).
+func TestWhatIsPendingIsCountedOnceAndReleasedOnce(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	useClock(t, &now)
+	ctx := context.Background()
+	(&infraStatus{}).externalCheck(ctx, "ns", "valkey", "a:6379/u", true, func(context.Context) error { return nil })
+	(&infraStatus{}).externalCheck(ctx, "ns", "valkey", "b:6379/u", true, func(context.Context) error { return errTargetRefused })
+	externalBackoff.mu.Lock()
+	n := externalBackoff.namespaces["ns"]
+	pending, exempt := n.pending, n.pendingExempt
+	externalBackoff.mu.Unlock()
+	if pending != 0 || exempt != 0 {
+		t.Errorf("after two ordinary calls: %d pending, %d exempt pending, want none", pending, exempt)
+	}
+	// Two checks under way at once, one finished: the other is still counted.
+	b := backoffAt(&now)
+	b.begin("one", "ns")
+	b.begin("two", "ns")
+	b.finish("one", "ns", callOK)
+	if got := b.namespaces["ns"].pending; got != 1 {
+		t.Errorf("one of two checks finished: %d pending, want 1", got)
+	}
+}
+
+// A namespace with a check under way is not evicted when there are too many namespaces.
+func TestANamespaceWithACheckUnderWayIsNotEvicted(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	b := backoffAt(&now)
+	b.begin("busy-key", "busy")
+	for i := range backoffEntries + 5 {
+		now = now.Add(time.Millisecond)
+		key := fmt.Sprintf("k-%d", i)
+		b.begin(key, fmt.Sprintf("ns-%d", i))
+		b.finish(key, fmt.Sprintf("ns-%d", i), callFailed)
+	}
+	if n := b.namespaces["busy"]; n == nil || n.pending != 1 {
+		t.Errorf("a namespace with a check under way was evicted: %+v", n)
+	}
+}
+
+// A check that ends normally is finished once: another check that is under way stays counted (a second finish would release it).
+func TestAFinishedCheckDoesNotReleaseAnother(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	useClock(t, &now)
+	ctx := context.Background()
+	inside, release := make(chan struct{}), make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		(&infraStatus{}).externalCheck(ctx, "ns", "valkey", "slow:6379/u", true, func(context.Context) error {
+			close(inside)
+			<-release
+			return nil
+		})
+	}()
+	<-inside
+	(&infraStatus{}).externalCheck(ctx, "ns", "valkey", "fast:6379/u", true, func(context.Context) error { return nil })
+	externalBackoff.mu.Lock()
+	pending := externalBackoff.namespaces["ns"].pending
+	externalBackoff.mu.Unlock()
+	close(release)
+	<-done
+	if pending != 1 {
+		t.Errorf("a check under way is counted %d times after another one finished, want 1", pending)
+	}
+}

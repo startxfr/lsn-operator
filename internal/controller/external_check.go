@@ -175,6 +175,8 @@ type namespaceBudget struct {
 	// exempt are the failures of the keys that were exempt when they were asked: they have a budget of their own.
 	exempt  []time.Time
 	pending int // the checks of the namespace that are under way: each counts as a failure until it answers
+	// pendingExempt are the checks under way of the targets that were exempt: each counts against the exempt cap until it answers.
+	pendingExempt int
 }
 
 const (
@@ -239,7 +241,7 @@ func (b *failureBackoff) begin(key, namespace string) (time.Duration, beginState
 	exempt := e.answeredRecently(now)
 	spent, used := budget.failures, len(budget.failures)+budget.pending
 	if exempt {
-		spent, used = budget.exempt, len(budget.exempt)
+		spent, used = budget.exempt, len(budget.exempt)+budget.pendingExempt
 	}
 	if used >= namespaceFailures {
 		until := now.Add(retryWait) // only checks that are under way: they say soon
@@ -252,7 +254,11 @@ func (b *failureBackoff) begin(key, namespace string) (time.Duration, beginState
 		return wait, beginWait
 	}
 	e.inflight, e.at, e.exempt = true, now, exempt
-	budget.pending++
+	if exempt {
+		budget.pendingExempt++
+	} else {
+		budget.pending++
+	}
 	return 0, beginGo
 }
 
@@ -268,7 +274,11 @@ func (b *failureBackoff) finish(key, namespace string, result callResult) time.D
 	}
 	e.inflight = false
 	budget := b.budget(namespace, now)
-	budget.pending = max(budget.pending-1, 0)
+	if e.exempt {
+		budget.pendingExempt = max(budget.pendingExempt-1, 0)
+	} else {
+		budget.pending = max(budget.pending-1, 0)
+	}
 	switch result {
 	case callOK:
 		e.failures, e.until, e.okAt = 0, time.Time{}, now
@@ -306,7 +316,7 @@ func (b *failureBackoff) budget(namespace string, now time.Time) *namespaceBudge
 		if len(b.namespaces) >= backoffEntries {
 			for ns, other := range b.namespaces {
 				other.failures, other.exempt = recent(other.failures, now), recent(other.exempt, now)
-				if len(other.failures)+len(other.exempt) == 0 && other.pending == 0 {
+				if len(other.failures)+len(other.exempt) == 0 && other.pending+other.pendingExempt == 0 {
 					delete(b.namespaces, ns)
 				}
 			}
@@ -314,7 +324,7 @@ func (b *failureBackoff) budget(namespace string, now time.Time) *namespaceBudge
 				if len(b.namespaces) < backoffEntries {
 					break
 				}
-				if other.pending == 0 {
+				if other.pending+other.pendingExempt == 0 {
 					delete(b.namespaces, ns)
 				}
 			}
