@@ -62,9 +62,12 @@ and the app runs on kind and on the OpenShift lab with the edition and the login
   orderly stop of the doc workers before a new version ([ADR-0021](../adr/ADR-0021-upgrade-gate-and-backup-before-upgrade.md)).
 - [ ] T10 Tests: unit and envtest for the controller, a render test of the chart, an e2e on kind (create a `Suite`
   with Grist, open a document, edit it through two workers), and a negative test per login mode.
+  Open question to answer there first (lsn-main, 2026-12-14): **does the boot key still work when the instance is in service with OIDC
+  active?** (a `POST` to `/boot/verify-boot-key` with the key printed in the pod log, from inside the cluster, then from the route.)
+  The answer decides how strict the `/boot` rule must be and whether the key has to be made unusable; it is recorded in ADR-0031.
 - [ ] T11 Documentation: a section in the user guide (`deploying-apps`, `identity`, `network-policies`, `upgrading`),
   the known limits (no back-channel logout, no antivirus), the troubleshooting entries.
-- [ ] T12 Lab gate on the SNO: a `Suite` with Grist in a test namespace, the two modes if the licence allows the second,
+- [ ] T12 Lab gate on the SNO (it repeats the boot key question above on the real route): a `Suite` with Grist in a test namespace, the two modes if the licence allows the second,
   recorded in the gate page of lsn-startx-context; then the release notes.
 
 ## Done criteria
