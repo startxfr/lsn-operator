@@ -201,6 +201,23 @@ Second round of fixes (lsn-main, lsn-security, 2026-12-13):
   worker is under too; a check that is cut is no answer and is not kept, and it is said as "ran out of time", never as a failure of the
   service, and it does not start the wait of the failures. Each check is at most five seconds (two for each step), and the
   Suites are reconciled by four workers and the platforms by two.
+  **Worst case of the pass budget** (what a team controls is how slow its own services are, and how often a pass runs):
+  - There are four workers for the Suites (`suiteWorkers`) in one queue, and a Suite is never reconciled by two of them at once.
+  - A pass of a Suite costs at most twelve seconds of one worker for its checks, whatever the number of services. The answers of the
+    buckets are kept for a minute, but a PostgreSQL, a Valkey and an OpenSearch that answer, slowly or not, are asked at every pass.
+  - A Suite that is ready is asked again every ten minutes (`infraResyncDelay`), and at every change of what it owns or of itself, which
+    a team can make as often as the API server allows. A pass whose checks were cut backs off from five seconds to five minutes; a pass
+    that fits in the twelve seconds does not.
+  - So a namespace that edits without pause holds one worker per Suite (the operator sets no limit on the number of Suites of a namespace), up to the
+    four. Left alone, a Suite whose services take eleven seconds costs about 72 seconds of a worker an hour (six passes).
+  - **Effect on the others, with N namespaces of one Suite that do it together**: the queue is first in, first out, so a Suite that is
+    not one of them waits for the N that are ahead, at twelve seconds each, on four workers: 12 x N / 4 seconds, which is 30 seconds
+    for N = 10, **150 seconds for N = 50**, and ten minutes if each of the 50 has four Suites. Without the edits (the ten-minute
+    resync only) the N = 50 use about one worker of the four.
+  - What bounds it today is the deadline of the pass, the number of workers, and the fact that the namespaces of a tenant are enrolled by
+    the admin and not by a team (ADR-0028, S9). There is **no cap per namespace on the worker time or on the checks in flight**, and a
+    check that answers is not kept: this is the residual that the team of the operator decides on before `v0.11` is pushed (a cap on the
+    probing time of a namespace an hour, or a floor on the answers that are good, or a pool of workers of its own for the probes).
 - What a server of a team sends is read up to a bound: a line of 512 bytes (Valkey), a message of 64 KiB and 1 MiB for a whole login (PostgreSQL), 256 KiB of an
   answer and 64 KiB of headers (S3, OpenSearch).
 - The record keeps the NAME of the Secret and the retention with which the bucket was opened, and a lost object store is made again with
