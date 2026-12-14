@@ -378,7 +378,7 @@ func OpenSearchPing(ctx context.Context, endpoint, username, password string) er
 		return fmt.Errorf("%s refuses the user %s (HTTP %d)", shown, username, resp.StatusCode)
 	case resp.StatusCode >= http.StatusMultipleChoices && resp.StatusCode < http.StatusBadRequest:
 		return fmt.Errorf("%s answers HTTP %d: a redirect is not followed", shown, resp.StatusCode)
-	case resp.StatusCode >= http.StatusBadRequest:
+	case resp.StatusCode >= http.StatusBadRequest || resp.StatusCode < http.StatusOK:
 		return fmt.Errorf("%s answers HTTP %d", shown, resp.StatusCode)
 	}
 	return nil
