@@ -1376,11 +1376,14 @@ func TestABucketThatIsNotThereIsCharged(t *testing.T) {
 		return infra.S3Bucket{}, nil
 	}
 	target := infra.S3Target{Endpoint: "https://s3.example.test", AccessKeyID: "AKIA", SecretAccessKey: "x"}
-	failures := func() int {
+	failures := func() int { // the buckets that are not there have a budget of their own, and the failures of the namespace stay empty
 		externalBackoff.mu.Lock()
 		defer externalBackoff.mu.Unlock()
 		if n := externalBackoff.namespaces["ns"]; n != nil {
-			return len(n.failures) + len(n.exempt)
+			if len(n.failures)+len(n.exempt) != 0 {
+				t.Errorf("a bucket that is not there was counted in the failures of the namespace: %d", len(n.failures)+len(n.exempt))
+			}
+			return len(n.notThere)
 		}
 		return 0
 	}
@@ -1511,7 +1514,7 @@ func TestTheSuitesThatAskTheSameBucketDoNotWaitForEachOther(t *testing.T) {
 		group.Add(1)
 		go func() {
 			defer group.Done()
-			_, state, _ := checkedStorage.check(context.Background(), "ns", "same-key", "1", probe.verdict)
+			_, state, _ := checkedStorage.checkFor(context.Background(), true, "ns", "same-key", "1", probe.verdict)
 			states <- state
 		}()
 	}
@@ -1543,10 +1546,10 @@ func TestAGoodAnswerIsNotServedAfterAFailureOfTheKey(t *testing.T) {
 	if !b.good("k", "inputs") {
 		t.Fatal("a good answer is not served")
 	}
-	now = now.Add(goodFloor + time.Second)
+	now = now.Add(10 * time.Second) // inside the floor
 	b.begin("k", "ns")
 	b.finishWith("k", "ns", callFailed, 0, "")
-	now = now.Add(time.Second)
+	now = now.Add(10 * time.Second) // and the check is still inside it
 	if b.good("k", "inputs") {
 		t.Error("a failure of the key left the earlier good answer served")
 	}
@@ -1592,5 +1595,144 @@ func TestACallThatRunsOutOfItsTimeIsCharged(t *testing.T) {
 		infra.BackupLocation{Bucket: "bkt"})
 	if failures() != 3 {
 		t.Errorf("the backups: %d charged in all, want 3", failures())
+	}
+}
+
+// The keys of the platform are shared by the Suites of every namespace: a caller that finds a call under way waits for its answer, and a
+// Suite that is ready does not flip to not ready because another asked first (lsn-security F2). A key of a team is not waited for.
+func TestACallerOfAKeyOfThePlatformWaitsForTheCallUnderWay(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	useClock(t, &now)
+	c := answersWith(&now)
+	release, started := make(chan struct{}), make(chan struct{})
+	go c.checkFor(context.Background(), false, "platform", "shared", "1", func(context.Context) (bool, probeStatus) {
+		close(started)
+		<-release
+		return true, probeDone
+	})
+	<-started
+	type result struct {
+		ok    bool
+		state answerState
+	}
+	got := make(chan result, 1)
+	go func() {
+		ok, state, _ := c.checkFor(context.Background(), false, "other-ns", "shared", "1", func(context.Context) (bool, probeStatus) { return false, probeDone })
+		got <- result{ok, state}
+	}()
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+	select {
+	case r := <-got:
+		if !r.ok || r.state != answerFresh {
+			t.Errorf("a Suite of another namespace on the platform storage got %v %v, want the answer of the call under way", r.ok, r.state)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the caller did not get an answer")
+	}
+}
+
+// Buckets that are not there have a budget of their own: four of them that a Suite asks for before they are made never defer the PostgreSQL,
+// Valkey or OpenSearch checks of the namespace, are asked again within the wait of their keys (1 to 15 minutes), and are seen within minutes
+// of being made (lsn-main, F3 of lsn-security).
+func TestFourMissingBucketsNeverDeferTheOtherChecksOfTheNamespace(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	useClock(t, &now)
+	resetBucketChecks()
+	defer resetBucketChecks()
+	start := now
+	madeAt := 5 * time.Minute
+	asks := 0
+	inspect := func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
+		asks++
+		return infra.S3Bucket{Exists: now.Sub(start) >= madeAt}, nil
+	}
+	target := infra.S3Target{Endpoint: "https://s3.example.test", AccessKeyID: "AKIA", SecretAccessKey: "x"}
+	seen := map[string]time.Duration{}
+	for minute := 0; minute <= 60; minute++ {
+		now = start.Add(time.Duration(minute) * time.Minute)
+		for _, bucket := range []string{"docs", "drive", "messages", "backups"} {
+			if _, found := seen[bucket]; found {
+				continue
+			}
+			v, status := (storageProbe{inspect: inspect, target: target, bucket: bucket, team: true, namespace: "ns"}).verdict(context.Background())
+			if status == probeDone && v.exists {
+				seen[bucket] = now.Sub(start)
+			}
+		}
+		// Whatever the buckets do, a check of PostgreSQL that was never asked is asked: the namespace is not deferred for it.
+		out, _ := (&infraStatus{}).externalCheck(context.Background(), "ns", "postgresql", fmt.Sprintf("pg%d:5432/u/db", minute), true,
+			func(context.Context) error { return nil })
+		if out != outcomeOK {
+			t.Fatalf("minute %d: a check of PostgreSQL of the namespace was %v while its buckets were not there", minute, out)
+		}
+	}
+	for _, bucket := range []string{"docs", "drive", "messages", "backups"} {
+		at, found := seen[bucket]
+		if !found || at > madeAt+15*time.Minute {
+			t.Errorf("bucket %s was seen at %v (found %v), want within 15 minutes of its making", bucket, at, found)
+		}
+	}
+	t.Logf("four buckets made at %v: seen at %v, %d requests in the hour", madeAt, seen, asks)
+	if asks >= namespaceNotThere {
+		t.Errorf("%d questions to the service for four buckets in an hour, the budget of those that are not there is %d", asks, namespaceNotThere)
+	}
+}
+
+// A namespace that learned of as many buckets that are not there as it may in the hour has its S3 checks deferred, with a list or not, with
+// no request, and its other checks are still asked: a namespace can learn only so many names an hour, whatever it makes up (lsn-security F3).
+func TestTheBudgetOfTheBucketsThatAreNotThereDefersTheS3ChecksOnly(t *testing.T) {
+	for _, names := range []bool{false, true} {
+		now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+		useClock(t, &now)
+		resetBucketChecks()
+		asks := 0
+		inspect := func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
+			asks++
+			return infra.S3Bucket{}, nil // never there
+		}
+		target := infra.S3Target{Endpoint: "https://s3.example.test", AccessKeyID: "AKIA", SecretAccessKey: "x"}
+		for i := range namespaceNotThere { // as many names as it may learn of
+			now = now.Add(time.Second)
+			(storageProbe{inspect: inspect, target: target, bucket: fmt.Sprintf("made-up-%d", i), team: true, namespace: "ns", names: names}).verdict(context.Background())
+		}
+		before := asks
+		var waited time.Duration
+		now = now.Add(time.Second)
+		_, status := (storageProbe{inspect: inspect, target: target, bucket: "one-more", team: true, namespace: "ns", names: names, waited: &waited}).verdict(context.Background())
+		if status != probeDeferred || asks != before || waited < retryWait {
+			t.Errorf("names=%v: the bucket after the budget: status %v, %d requests, waited %v; want it deferred with no request", names, status, asks-before, waited)
+		}
+		if out, _ := (&infraStatus{}).externalCheck(context.Background(), "ns", "valkey", "h:6379/u", true, func(context.Context) error { return nil }); out != outcomeOK {
+			t.Errorf("names=%v: a Valkey check of the namespace was %v with the S3 budget spent, want it asked", names, out)
+		}
+		now = now.Add(namespaceWindow)
+		if _, status := (storageProbe{inspect: inspect, target: target, bucket: "later", team: true, namespace: "ns", names: names}).verdict(context.Background()); status != probeDone {
+			t.Errorf("names=%v: a bucket an hour later: %v, want it asked", names, status)
+		}
+		resetBucketChecks()
+	}
+}
+
+// A namespace that has learned of as many buckets that are not there as it may is never the one that goes when there are too many: it would
+// start again with all of them (lsn-main, F3).
+func TestANamespaceAtItsLimitOfMissingBucketsIsNotEvicted(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	b := backoffAt(&now)
+	b.begin("seed", "guesser") // the oldest namespace
+	b.finish("seed", "guesser", callOK)
+	for range namespaceNotThere {
+		b.namespaces["guesser"].notThere = append(b.namespaces["guesser"].notThere, now)
+	}
+	for i := range backoffEntries - 1 {
+		now = now.Add(time.Millisecond)
+		key, ns := fmt.Sprintf("k-%d", i), fmt.Sprintf("ns-%d", i)
+		b.begin(key, ns)
+		b.finish(key, ns, callFailed) // every one holds a failure too, so that none is preferred as an empty one
+	}
+	now = now.Add(time.Millisecond)
+	b.begin("new-key", "new")
+	if n := b.namespaces["guesser"]; n == nil || len(n.notThere) < namespaceNotThere {
+		t.Error("a namespace at its limit of buckets that are not there was freed: it would start again with all of them")
 	}
 }

@@ -760,8 +760,8 @@ func TestOneCallAtATimeForAKey(t *testing.T) {
 		return func(context.Context) (bool, probeStatus) { calls++; return ok, probeDone }
 	}
 
-	// One call at a time for a key: the callers that arrive while it is under way are told at once that nothing was asked, and do not hold
-	// their worker for it (a namespace would hold as many workers as it has Suites that ask the same bucket).
+	// One call at a time for a key: the callers that arrive while it is under way wait for its answer (the keys of the platform are shared by
+	// the Suites of every namespace; the keys of a team are asked with checkFor and do not wait).
 	c := answersWith(&now)
 	var inside, most atomic.Int32
 	release := make(chan struct{})
@@ -787,14 +787,10 @@ func TestOneCallAtATimeForAKey(t *testing.T) {
 	if most.Load() != 1 {
 		t.Errorf("%d calls at the same time for one key", most.Load())
 	}
-	answered := 0
-	for _, ok := range results {
-		if ok {
-			answered++
+	for i, ok := range results {
+		if !ok {
+			t.Errorf("caller %d did not get the answer", i)
 		}
-	}
-	if answered != 1 {
-		t.Errorf("%d callers got the answer of the one call, want exactly the one that made it: the others do not wait", answered)
 	}
 
 	// A caller that waits for a call made with another version of the Secret does not get its answer (S1).
