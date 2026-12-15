@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/minio/minio-go/v7"
@@ -53,6 +54,12 @@ type S3Target struct {
 	// AllowLocal lets the check dial loopback and link-local addresses. Only the tests set it: a team writes the endpoint, and the
 	// operator must not call the metadata service, the API server on the loopback or a port of its own host for it.
 	AllowLocal bool
+	// OneTry makes the probe one request for each question, where the library tries up to ten times. A team writes the endpoint, and a
+	// probe of a host that it named must not be ten requests; what the admin wrote keeps the retries of the library.
+	OneTry bool
+	// RequireS3 refuses an answer that is not the answer of an S3 service: one with neither x-amz-request-id nor x-amz-bucket-region. With no
+	// list of services, the endpoint of a team can be any HTTP host of the network, and a 200 or a 404 of a web server is no bucket.
+	RequireS3 bool
 }
 
 // S3Bucket is what the operator checks on a bucket.
@@ -112,16 +119,23 @@ func S3Inspect(ctx context.Context, t S3Target, bucket string, cors bool) (S3Buc
 	transport.Proxy = proxyFromEnvironment
 	proxy := proxyAddress(transport, u)
 	transport.DialContext = teamDial(ctx, guardedDialContext(t.AllowLocal, proxy), proxy)
-	client, err := minio.New(u.Host, &minio.Options{
-		Creds: creds, Secure: u.Scheme == schemeHTTPS, Region: t.Region, BucketLookup: minio.BucketLookupPath, Transport: boundedBodies{transport},
-		// One try: the library retries a network error or a 5xx up to ten times, which makes one probe ten requests to a host that a team named.
-		MaxRetries: 1,
-	})
+	shape := &s3Shape{RoundTripper: boundedBodies{transport}}
+	options := &minio.Options{
+		Creds: creds, Secure: u.Scheme == schemeHTTPS, Region: t.Region, BucketLookup: minio.BucketLookupPath, Transport: shape,
+	}
+	if t.OneTry { // the library retries a network error or a 5xx up to ten times
+		options.MaxRetries = 1
+	}
+	client, err := minio.New(u.Host, options)
 	if err != nil {
 		return S3Bucket{}, err
 	}
 	var b S3Bucket
-	if b.Exists, err = client.BucketExists(ctx, bucket); err != nil || !b.Exists || !cors {
+	exists, err := client.BucketExists(ctx, bucket)
+	if t.RequireS3 && err == nil && !shape.s3() {
+		return S3Bucket{}, errNotS3
+	}
+	if b.Exists = exists; err != nil || !b.Exists || !cors {
 		return b, err
 	}
 	cfg, err := client.GetBucketCors(ctx, bucket)
@@ -145,6 +159,26 @@ const (
 	maxResponseBody    = 256 << 10
 	maxResponseHeaders = 64 << 10
 )
+
+// errNotS3 is what a check says of an answer that no S3 service gave.
+var errNotS3 = errors.New("the answer is not the answer of an S3 service")
+
+// s3Shape sees whether any answer carried a header that a server of S3 sets (x-amz-request-id, or x-amz-bucket-region): what a web
+// server of the network answers does not.
+type s3Shape struct {
+	http.RoundTripper
+	amz atomic.Bool
+}
+
+func (s *s3Shape) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := s.RoundTripper.RoundTrip(req)
+	if resp != nil && (resp.Header.Get("X-Amz-Request-Id") != "" || resp.Header.Get("X-Amz-Bucket-Region") != "") {
+		s.amz.Store(true)
+	}
+	return resp, err
+}
+
+func (s *s3Shape) s3() bool { return s.amz.Load() }
 
 // boundedBodies gives the answers of a transport no more than maxResponseBody bytes.
 type boundedBodies struct{ http.RoundTripper }

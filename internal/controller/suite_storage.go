@@ -63,6 +63,9 @@ type storageProbe struct {
 	// names is true when the platform lists no S3 service and a team wrote the endpoint: the host is then a name that a team may use
 	// (infra.TeamHost), and is resolved as it is written.
 	names bool
+	// parent is the context of the reconcile, which holds no deadline of the pass: a call of a team that callRoom let start runs under its
+	// own timeout, so that the deadline of the pass never cuts it (a cut is free, and a team could use it to make a target cost nothing).
+	parent context.Context
 }
 
 // verdict asks the service, or says why it did not: the answer is cut down to a storedBucket before it is kept, and what the network or
@@ -71,10 +74,12 @@ func (p storageProbe) verdict(ctx context.Context) (storedBucket, probeStatus) {
 	if !budgetLeft(ctx) || p.team && !callRoom(ctx) {
 		return storedBucket{}, probeDeferred
 	}
-	if p.names {
-		ctx = infra.ForTeam(ctx, p.namespace)
-	}
 	if p.team {
+		p.target.OneTry = true
+		p.target.RequireS3 = p.names
+		if p.parent == nil {
+			p.parent = ctx
+		}
 		turn, wait, state := beginS3(p.namespace, p.target.Endpoint, p.target.AccessKeyID, p.bucket)
 		switch state {
 		case beginBusy:
@@ -96,9 +101,15 @@ func (p storageProbe) verdict(ctx context.Context) (storedBucket, probeStatus) {
 				turn.panicked() // released, and charged as a failure of the service
 			}
 		}()
-		b, err := p.inspect(ctx, p.target, p.bucket, p.browser)
+		callCtx, cancel := context.WithTimeout(p.parent, infra.CheckTimeout)
+		defer cancel()
+		if p.names {
+			callCtx = infra.ForTeam(callCtx, p.namespace)
+		}
+		turn.chargeNotThere = p.names // with no list, a bucket that is not there says nothing that a web server does not say: it is charged
+		b, err := p.inspect(callCtx, p.target, p.bucket, p.browser)
 		ended = true
-		turn.end(ctx, err, b.Exists)
+		turn.end(p.parent, err, b.Exists)
 		return p.settle(ctx, b, err)
 	}
 	b, err := p.inspect(ctx, p.target, p.bucket, p.browser)

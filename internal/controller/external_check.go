@@ -80,11 +80,15 @@ func (st *infraStatus) externalCheckWith(ctx context.Context, namespace, compone
 	if !team {
 		return st.runUnderTheDeadline(ctx, component, call)
 	}
+	key := bucketKey(namespace, component, normalTarget(target))
 	if !callRoom(ctx) { // a check that the deadline of the pass would cut says nothing of its target: it is not started
+		if wait := externalBackoff.waitOf(key); wait > 0 { // but a key that waits for its failures says so, whatever the time of the pass
+			st.retry = sooner(st.retry, wait)
+			return outcomeFailed, failureText(externalBackoff.at().Add(wait))
+		}
 		st.cut(component)
 		return outcomeCut, ""
 	}
-	key := bucketKey(namespace, component, normalTarget(target))
 	if externalBackoff.good(key, inputs) { // a good answer to these inputs a moment ago: served, and the service is not asked
 		return outcomeOK, ""
 	}
@@ -104,7 +108,9 @@ func (st *infraStatus) externalCheckWith(ctx context.Context, namespace, compone
 		st.retry = sooner(st.retry, wait)
 		return outcomeFailed, failureText(externalBackoff.at().Add(wait))
 	}
-	bctx, cancel := withinBudget(ctx)
+	// The call runs under its own timeout and not under the deadline of the pass: callRoom left it the time, and a call that the deadline cut
+	// would be free. Only the stop of the reconcile cuts it.
+	bctx, cancel := context.WithTimeout(ctx, infra.CheckTimeout)
 	defer cancel()
 	// Whatever happens to the call, even a panic that the controller recovers, the key is released: a reservation that is not ends in a key
 	// that is "under way" for ever and a namespace that counts a check that never ends. A panic is a failure of the service (it is what a
@@ -126,10 +132,6 @@ func (st *infraStatus) externalCheckWith(ctx context.Context, namespace, compone
 		return outcomeOK, ""
 	case ctx.Err() != nil:
 		externalBackoff.finishFor(key, namespace, callCut, took) // the reconcile itself was stopped: nothing is known, and nothing is said
-		return outcomeCut, ""
-	case cutByTheDeadline(bctx, err):
-		externalBackoff.finishFor(key, namespace, callCut, took)
-		st.cut(component)
 		return outcomeCut, ""
 	}
 	wait = externalBackoff.finishFor(key, namespace, callFailed, took)
@@ -235,7 +237,10 @@ const (
 	// answer in the window waits for the window to give one back. A success does not give it back. The targets that answered, whose last
 	// result is a success, are exempt, and their failures have as many of their own: so a namespace has at most twice this number an hour.
 	namespaceFailures = 10
-	namespaceWindow   = time.Hour
+	// namespaceInFlight is how many checks of a team of one namespace may run at the same time: one, so that a namespace holds at most one
+	// worker of the four with its probes, whatever the number of its Suites.
+
+	namespaceWindow = time.Hour
 	// goodFloor is how long a good answer of a PostgreSQL, a Valkey or an OpenSearch of a team is served again to the same inputs.
 	goodFloor = time.Minute
 )
@@ -261,6 +266,10 @@ func (n *namespaceBudget) over() (bool, time.Duration) {
 	excess := n.spent - probeBudget + time.Second
 	return true, min(max(time.Duration(float64(excess)*float64(namespaceWindow)/float64(probeBudget)), time.Minute), namespaceWindow)
 }
+
+// namespaceInFlight is how many checks of a team of one namespace may run at the same time: one, so that a namespace holds at most one
+// worker of the four with its probes, whatever the number of its Suites. It is a variable for the tests of the budget.
+var namespaceInFlight = 1
 
 // beginState is what begin says of a key.
 type beginState int
@@ -315,6 +324,9 @@ func (b *failureBackoff) begin(key, namespace string) (time.Duration, beginState
 	}
 	if over, until := budget.over(); over {
 		return until, beginSpent
+	}
+	if budget.pending+budget.pendingExempt >= namespaceInFlight { // one check of a namespace at a time: the others of it are asked again soon
+		return 0, beginBusy
 	}
 	// A target is exempt from the budget of the namespace while its last result is an answer: one failure puts it back under it. A name
 	// that a team points at its own server and then at a victim would otherwise earn the exemption and spend it.
@@ -474,6 +486,16 @@ func (b *failureBackoff) makeRoom(namespace string) {
 	}
 }
 
+// waitOf is how long the key waits for its own failures, without asking it.
+func (b *failureBackoff) waitOf(key string) time.Duration {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if e := b.entries[key]; e != nil {
+		return max(e.until.Sub(b.now()), 0)
+	}
+	return 0
+}
+
 // good tells whether the key answered well within goodFloor to these very inputs.
 func (b *failureBackoff) good(key, inputs string) bool {
 	b.mu.Lock()
@@ -543,6 +565,9 @@ type s3Turn struct {
 	own bool
 	// started is the real time when the turn was given: the call is charged to the namespace.
 	started time.Time
+	// chargeNotThere makes a bucket that is not there a failure that is charged, with no exemption: with no list of services a team can name
+	// a web server of the network, which answers any path with a 404.
+	chargeNotThere bool
 }
 
 // beginS3 asks the backoff of the namespace for a turn at an S3 service, and says how long to wait when it is not given: only the
@@ -569,6 +594,8 @@ func (t s3Turn) end(ctx context.Context, err error, exists bool) {
 		result = callFailed
 	case exists:
 		result = callOK
+	case t.chargeNotThere:
+		result = callFailed
 	}
 	externalBackoff.finishFor(t.key, t.namespace, result, time.Since(t.started))
 }

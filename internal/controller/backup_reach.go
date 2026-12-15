@@ -37,6 +37,9 @@ const (
 	// reachWaiting: the service is not asked now because this key failed a moment ago or the namespace spent its budget: the wait is the
 	// time that is left of it, and the answer is kept for no one.
 	reachWaiting
+	// reachNoWaiting: the service is not asked now because this key failed a moment ago: it is said as the failure was, and asked again when
+	// the wait is over.
+	reachNoWaiting
 )
 
 // The answers of the services that a team names are remembered, so that no edit of a team makes the operator a request pump or grows
@@ -296,9 +299,10 @@ func bucketReachFor(inspect infra.S3InspectFunc, secret *corev1.Secret, b lasuit
 		bctx, cancel := withinBudget(ctx)
 		defer cancel()
 		var waited time.Duration
+		var own bool
 		opened, state, wait := checkedBuckets.check(bctx, secret.Namespace, key, secret.ResourceVersion,
-			func(ctx context.Context) (bool, probeStatus) {
-				if !budgetLeft(ctx) || team && !callRoom(ctx) {
+			func(pctx context.Context) (bool, probeStatus) {
+				if !budgetLeft(pctx) || team && !callRoom(pctx) {
 					return false, probeDeferred
 				}
 				if team {
@@ -307,7 +311,7 @@ func bucketReachFor(inspect infra.S3InspectFunc, secret *corev1.Secret, b lasuit
 					case beginBusy:
 						return false, probeDeferred
 					case beginWait, beginSpent:
-						waited = w
+						waited, own = w, turn.own
 						return false, probeDeferred
 					}
 					ended := false
@@ -316,14 +320,22 @@ func bucketReachFor(inspect infra.S3InspectFunc, secret *corev1.Secret, b lasuit
 							turn.panicked() // released, and charged as a failure of the service
 						}
 					}()
-					got, err := inspect(ctx, target, want.Bucket, false)
+					// The call runs under its own timeout, and not under the deadline of the pass that callRoom let it start in.
+					callCtx, stop := context.WithTimeout(ctx, infra.CheckTimeout)
+					defer stop()
+					oneTry := target
+					oneTry.OneTry = true
+					got, err := inspect(callCtx, oneTry, want.Bucket, false)
 					ended = true
 					turn.end(ctx, err, got.Exists)
 					return bucketVerdict(ctx, got, err, want.Bucket, name, b.EndpointURL)
 				}
-				got, err := inspect(ctx, target, want.Bucket, false)
-				return bucketVerdict(ctx, got, err, want.Bucket, name, b.EndpointURL)
+				got, err := inspect(pctx, target, want.Bucket, false)
+				return bucketVerdict(pctx, got, err, want.Bucket, name, b.EndpointURL)
 			})
+		if waited > 0 && own {
+			return reachNoWaiting, waited, nil
+		}
 		if waited > 0 {
 			return reachWaiting, waited, nil
 		}

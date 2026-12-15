@@ -8,6 +8,7 @@ package infra
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net/http"
@@ -352,6 +353,9 @@ func OpenSearchPing(ctx context.Context, endpoint, username, password string) er
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = proxyFromEnvironment
 	transport.MaxResponseHeaderBytes = maxResponseHeaders
+	// HTTP/2 retries a request that the server refused (GOAWAY, REFUSED_STREAM): one request is one request.
+	transport.ForceAttemptHTTP2 = false
+	transport.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
 	// This dial is redundant with CheckHost above, except for a DNS rebinding: a name that resolves to
 	// an address that is allowed when CheckHost asks, and to a forbidden one when this dial asks. No test can make a resolver answer
 	// twice differently, so this line is kept by review, not by a test (accepted by lsn-main, 2026-12-13).

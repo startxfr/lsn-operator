@@ -213,7 +213,7 @@ func placeOwnBucket(ctx context.Context, rd client.Reader, in placeInput, o ownB
 	// one that waits for a floor, a failure or a budget has its own time.
 	retry, cut := time.Duration(0), false
 	switch {
-	case got == reachWaiting:
+	case got == reachWaiting, got == reachNoWaiting:
 		retry = wait + time.Second
 	case got == reachLater && wait <= retryWait:
 		cut = true
@@ -237,7 +237,7 @@ func placeOwnBucket(ctx context.Context, rd client.Reader, in placeInput, o ownB
 		return running(backupPlace{legacy: legacyApplied, retry: retry, cut: cut, waiting: "backup: the bucket was asked about a moment ago with " +
 			"another version of the credentials Secret, or the operator has no time to ask now: it is asked again in a moment"}), nil
 	}
-	return running(backupPlace{legacy: legacyApplied, unreachable: true, refusal: unreachableRefusal}), nil
+	return running(backupPlace{legacy: legacyApplied, unreachable: true, refusal: unreachableRefusal, retry: retry}), nil
 }
 
 // unverifiedRecheck is when a key that does not open the bucket of a database that runs is asked again at the latest.

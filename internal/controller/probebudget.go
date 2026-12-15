@@ -86,9 +86,10 @@ func (d *probeDeadline) left() time.Duration {
 
 // callRoomNeeded is the time that a check of a team needs left in the pass to start (a variable for the tests, which make a pass of a few
 // milliseconds).
-var callRoomNeeded = infra.CheckTimeout
+var callRoomNeeded = infra.CheckTimeout + time.Second
 
-// callRoom tells whether a check of a team may start: the pass has time, and at least the time that a check may take (infra.CheckTimeout).
+// callRoom tells whether a check of a team may start: the pass has time, and at least the time that a check may take (infra.CheckTimeout)
+// and a second more, which is the margin that keeps the call from ending after the pass, whatever the scheduler does.
 // A call that starts with less would be cut by the deadline of the pass, and a cut is neutral: a team could make a target cost nothing by
 // making the pass late with a slow service of its own, and a library that retries would send ten requests for it. A check that starts
 // is ended by its own timeout, which is an answer. A pass with no deadline always has room.
