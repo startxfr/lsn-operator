@@ -367,6 +367,7 @@ func OpenSearchPing(ctx context.Context, endpoint, username, password string) er
 		transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 	} else {
 		transport.TLSClientConfig = transport.TLSClientConfig.Clone()
+		transport.TLSClientConfig.MinVersion = max(transport.TLSClientConfig.MinVersion, tls.VersionTLS12)
 	}
 	transport.TLSClientConfig.NextProtos = []string{"http/1.1"}
 	transport.TLSClientConfig.RootCAs = openSearchRootCAs

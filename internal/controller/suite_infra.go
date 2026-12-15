@@ -595,7 +595,7 @@ func (r *SuiteReconciler) reconcileObjectStorage(ctx context.Context, s *lasuite
 		// Secret made is shown while it is waited for the floor: the condition of a Suite that works does not flap for a write to
 		// its Secret. What a team is told is a fixed text.
 		bctx, cancel := withinBudget(ctx)
-		verdict, state, wait := checkedStorage.check(bctx, s.Namespace, storageKey(ns, creds.Name, probe), creds.ResourceVersion, probe.verdict)
+		verdict, state, wait := checkedStorage.checkFor(bctx, probe.team, s.Namespace, storageKey(ns, creds.Name, probe), creds.ResourceVersion, probe.verdict)
 		cancel()
 		if state == answerStale {
 			st.retry = sooner(st.retry, wait+time.Second)

@@ -216,8 +216,11 @@ type namespaceBudget struct {
 	// at is the last time that the namespace was seen: the oldest namespace that has nothing under way goes first.
 	at time.Time
 	// exempt are the failures of the keys that were exempt when they were asked: they have a budget of their own.
-	exempt  []time.Time
-	pending int // the checks of the namespace that are under way: each counts as a failure until it answers
+	exempt []time.Time
+	// notThere are the times of the buckets that were not there (a 404 to the HEAD) in the window: a budget of their own, so that a team that
+	// creates its buckets late, or guesses names, defers the checks of S3 of its namespace and never its PostgreSQL, Valkey and OpenSearch.
+	notThere []time.Time
+	pending  int // the checks of the namespace that are under way: each counts as a failure until it answers
 	// pendingExempt are the checks under way of the targets that were exempt: each counts against the exempt cap until it answers.
 	pendingExempt int
 	// spent is the time that the checks of the namespace have taken from the workers, which leaks at the rate of probeBudget an hour:
@@ -237,6 +240,10 @@ const (
 	// answer in the window waits for the window to give one back. A success does not give it back. The targets that answered, whose last
 	// result is a success, are exempt, and their failures have as many of their own: so a namespace has at most twice this number an hour.
 	namespaceFailures = 10
+	// namespaceNotThere is how many buckets that are not there a namespace learns of in namespaceWindow: past it, the S3 checks of the
+	// namespace wait for the window to give one back, whatever the names that it makes up. Four buckets that a Suite asks for before they are
+	// made use about 30 of them in the first hour, through the wait of each key, so the wait of a bucket stays the 1 to 15 minutes of its key.
+	namespaceNotThere = 40
 	namespaceWindow   = time.Hour
 	// goodFloor is how long a good answer of a PostgreSQL, a Valkey or an OpenSearch of a team is served again to the same inputs.
 	goodFloor = time.Minute
@@ -292,6 +299,9 @@ const (
 	callOK callResult = iota
 	callFailed
 	callCut
+	// callNotThere: the bucket was not there. It is charged to the key as a failure, to the budget of the buckets that are not there and not
+	// to the one of the failures, and the key earns no exemption.
+	callNotThere
 )
 
 // externalBackoff is shared by the reconcilers of the Suites.
@@ -305,6 +315,12 @@ func newFailureBackoff() *failureBackoff {
 // namespace has failures left (counting the checks that are under way), unless the key answered within the window, which the failures of
 // the others do not stop. The reservation is what keeps the workers that run together from asking more than the budget.
 func (b *failureBackoff) begin(key, namespace string) (time.Duration, beginState) {
+	return b.beginFor(key, namespace, false)
+}
+
+// beginFor is begin for a key of an S3 service when s3 is true: it also waits while the namespace has learned of as many buckets that are not
+// there as it may in the window.
+func (b *failureBackoff) beginFor(key, namespace string, s3 bool) (time.Duration, beginState) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := b.now()
@@ -327,6 +343,9 @@ func (b *failureBackoff) begin(key, namespace string) (time.Duration, beginState
 	}
 	if budget.pending+budget.pendingExempt >= namespaceInFlight { // one check of a namespace at a time: the others of it are asked again soon
 		return 0, beginBusy
+	}
+	if s3 && len(budget.notThere) >= namespaceNotThere {
+		return max(budget.notThere[0].Add(namespaceWindow).Sub(now), retryWait), beginWait
 	}
 	// A target is exempt from the budget of the namespace while its last result is an answer: one failure puts it back under it. A name
 	// that a team points at its own server and then at a victim would otherwise earn the exemption and spend it.
@@ -373,8 +392,12 @@ func (b *failureBackoff) finishWith(key, namespace string, result callResult, d 
 	now := b.now()
 	e := b.entries[key]
 	if e == nil { // forgotten while it ran (the tests): what it reserved is still given back
-		if n := b.namespaces[namespace]; n != nil {
-			n.pending = max(n.pending-1, 0)
+		if n := b.namespaces[namespace]; n != nil { // the reservation that was made: an ordinary one, or one of an exempt key
+			if n.pending > 0 {
+				n.pending--
+			} else {
+				n.pendingExempt = max(n.pendingExempt-1, 0)
+			}
 		}
 		return 0
 	}
@@ -409,6 +432,11 @@ func (b *failureBackoff) finishWith(key, namespace string, result callResult, d 
 	if e.failures <= 5 { // 1, 2, 4, 8, 16 minutes: the last is cut to the maximum
 		wait = min(backoffFirst<<(e.failures-1), backoffMax)
 	}
+	if result == callNotThere { // its own budget: the failures of the namespace, and the checks that are not S3, are not touched
+		budget.notThere = append(budget.notThere, now)
+		e.until = now.Add(wait)
+		return wait
+	}
 	spent := &budget.failures
 	if e.exempt {
 		spent = &budget.exempt
@@ -435,12 +463,12 @@ func (b *failureBackoff) budget(namespace string, now time.Time) *namespaceBudge
 			var oldest string
 			empty := false // a namespace with an empty budget goes before one that holds failures of the window
 			for ns, other := range b.namespaces {
-				other.failures, other.exempt = recent(other.failures, now), recent(other.exempt, now)
+				other.failures, other.exempt, other.notThere = recent(other.failures, now), recent(other.exempt, now), recent(other.notThere, now)
 				other.leak(now)
-				if other.spent*2 >= probeBudget || other.pending+other.pendingExempt > 0 {
-					continue // one that has used half of its time is not freed: it would start again with all of it
+				if other.spent*2 >= probeBudget || len(other.notThere) >= namespaceNotThere || other.pending+other.pendingExempt > 0 {
+					continue // one that has used half of its time, or of the buckets that are not there, is not freed: it would start again with all of it
 				}
-				nothing := len(other.failures)+len(other.exempt) == 0
+				nothing := len(other.failures)+len(other.exempt)+len(other.notThere) == 0
 				if oldest == "" || nothing && !empty || nothing == empty && other.at.Before(b.namespaces[oldest].at) {
 					oldest, empty = ns, nothing
 				}
@@ -454,7 +482,7 @@ func (b *failureBackoff) budget(namespace string, now time.Time) *namespaceBudge
 		b.namespaces[namespace] = n
 	}
 	n.at = now
-	n.failures, n.exempt = recent(n.failures, now), recent(n.exempt, now)
+	n.failures, n.exempt, n.notThere = recent(n.failures, now), recent(n.exempt, now), recent(n.notThere, now)
 	n.leak(now)
 	return n
 }
@@ -568,8 +596,9 @@ type s3Turn struct {
 	own bool
 	// started is the real time when the turn was given: the call is charged to the namespace.
 	started time.Time
-	// chargeNotThere makes a bucket that is not there a failure that is charged, with no exemption: with no list of services a team can name
-	// a web server of the network, which answers any path with a 404.
+	// chargeNotThere makes a bucket that is not there a failure that is charged to the key and to the budget of the buckets that are not
+	// there, with no exemption: a team can name a web server of the network, which answers any path with a 404, and a service of its
+	// admin that holds the buckets of other teams.
 	chargeNotThere bool
 }
 
@@ -578,7 +607,7 @@ type s3Turn struct {
 // namespace, as for the other components.
 func beginS3(namespace, endpoint, accessKeyID, bucket string) (s3Turn, time.Duration, beginState) {
 	t := s3Turn{key: bucketKey(namespace, "s3", normalTarget(infra.EndpointLabel(endpoint)+"/"+accessKeyID+"/"+bucket)), namespace: namespace}
-	wait, state := externalBackoff.begin(t.key, namespace)
+	wait, state := externalBackoff.beginFor(t.key, namespace, true)
 	t.own = state == beginWait && externalBackoff.failedBefore(t.key)
 	t.started = time.Now()
 	return t, wait, state
@@ -599,7 +628,7 @@ func (t s3Turn) end(ctx context.Context, err error, exists bool) {
 	case exists:
 		result = callOK
 	case t.chargeNotThere:
-		result = callFailed
+		result = callNotThere
 	}
 	externalBackoff.finishFor(t.key, t.namespace, result, time.Since(t.started))
 }

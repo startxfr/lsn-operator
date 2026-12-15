@@ -101,8 +101,8 @@ type answers[T any] struct {
 	failure T
 }
 
-// flight is a call to a service that is under way: the callers of the same key wait for its answer, which is for the version of the
-// Secret that it was made with.
+// flight is a call to a service that is under way: the callers of the same key of the platform wait for its answer, which is for the
+// version of the Secret that it was made with; those of a key of a team are told at once that nothing was asked (checkFor).
 type flight[T any] struct {
 	done    chan struct{}
 	version string
@@ -142,6 +142,21 @@ const retryWait = 5 * time.Second
 // call under way gives up when its context is done. A probe that has no time left gives answerNone and is not kept.
 func (c *answers[T]) check(ctx context.Context, namespace, key, version string, probe func(context.Context) (T, probeStatus)) (
 	value T, state answerState, wait time.Duration) {
+	return c.ask(ctx, namespace, key, version, true, probe)
+}
+
+// checkFor is check for a key that a team writes when team is true: a caller whose key has a call in flight is told at once that nothing
+// was asked (answerNone), and does not wait for it with its worker. Several Suites of one namespace that ask the same bucket would otherwise
+// hold as many workers as they are, for one call that is charged once. The keys of the platform are shared by the Suites of every
+// namespace, and their callers wait: a Suite that is ready must not flip to not ready because another one asked first.
+func (c *answers[T]) checkFor(ctx context.Context, team bool, namespace, key, version string, probe func(context.Context) (T, probeStatus)) (
+	value T, state answerState, wait time.Duration) {
+	return c.ask(ctx, namespace, key, version, !team, probe)
+}
+
+// ask is check and checkFor: patient says whether a caller whose key has a call in flight waits for it.
+func (c *answers[T]) ask(ctx context.Context, namespace, key, version string, patient bool, probe func(context.Context) (T, probeStatus)) (
+	value T, state answerState, wait time.Duration) {
 	c.mu.Lock()
 	if a, found := c.byKey[key]; found {
 		if age := c.now().Sub(a.at); age < bucketCheckFloor {
@@ -152,11 +167,21 @@ func (c *answers[T]) check(ctx context.Context, namespace, key, version string, 
 			return a.value, answerFresh, 0
 		}
 	}
-	if _, found := c.inflight[key]; found {
-		// The call of another worker is under way for this very key: this pass does not wait for it with its worker (a namespace would hold
-		// as many workers as it has Suites that ask the same bucket), it is told that nothing was asked and asks again soon.
+	if f, found := c.inflight[key]; found {
 		c.mu.Unlock()
-		return value, answerNone, retryWait
+		if !patient { // the call of another worker is under way for this very key of a team: nothing was asked, and it asks again soon
+			return value, answerNone, retryWait
+		}
+		select {
+		case <-f.done:
+		case <-ctx.Done():
+			return value, answerNone, retryWait
+		}
+		switch {
+		case f.version != version || f.status == probeDeferred:
+			return value, answerNone, retryWait
+		}
+		return f.value, answerFresh, 0
 	}
 	f := &flight[T]{done: make(chan struct{}), version: version}
 	c.inflight[key] = f
@@ -293,7 +318,7 @@ func bucketReachFor(inspect infra.S3InspectFunc, secret *corev1.Secret, b lasuit
 		defer cancel()
 		var waited time.Duration
 		var own bool
-		opened, state, wait := checkedBuckets.check(bctx, secret.Namespace, key, secret.ResourceVersion,
+		opened, state, wait := checkedBuckets.checkFor(bctx, team, secret.Namespace, key, secret.ResourceVersion,
 			func(pctx context.Context) (bool, probeStatus) {
 				if !budgetLeft(pctx) || team && !callRoom(pctx) {
 					return false, probeDeferred

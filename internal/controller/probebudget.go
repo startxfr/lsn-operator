@@ -17,9 +17,9 @@ import (
 // probePassBudget is how much time the checks of the services that a team names may take in one pass of the reconcile of a Suite:
 // the object storage, the backup buckets, PostgreSQL, Valkey and OpenSearch together. Each check is bounded by itself, but a Suite has
 // several, and a server that never answers would hold the worker for the sum of them, every pass, for as many Suites as point at it.
-// It is a deadline, not a count: a check that is running when it passes is cut, and a pass that waits for the check of another worker
-// (one call at a time for a key) is cut with it. What was not asked is pending, and the pass is asked again soon: the condition never
-// depends on a slow server.
+// It is a deadline, not a count: a check of a team starts only with the time of a check left (callRoom) and then runs under a timeout of its
+// own; the checks of the platform and a pass that waits for the call of another worker for a key of the platform are cut at the deadline.
+// What was not asked is pending, and the pass is asked again soon: the condition never depends on a slow server.
 var probePassBudget = 12 * time.Second
 
 type probeDeadlineKey struct{}
