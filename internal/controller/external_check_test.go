@@ -214,6 +214,7 @@ func TestANamespaceHasABudgetOfFailures(t *testing.T) {
 
 // Workers that run together never ask more than the budget, and never two at once for one target (lsn-security S2).
 func TestWorkersThatRunTogetherNeverExceedTheBudget(t *testing.T) {
+	manyInFlight(t)
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
 	useClock(t, &now)
 	var calls atomic.Int32
@@ -259,28 +260,21 @@ func TestWorkersThatRunTogetherNeverExceedTheBudget(t *testing.T) {
 	}
 }
 
-// A check that the deadline of the pass cut says that it ran out of time and starts no wait; one whose reconcile was stopped says nothing
-// and starts none; and a server that answered, even at the deadline, is a failure (lsn-security I16, F4).
+// A check of a team that the pass has no time for is not started and says that it ran out of time; one whose reconcile was stopped says
+// nothing and starts no wait; and a call that is started is ended by its own timeout, which is an answer that is charged: the deadline of
+// the pass never cuts it (lsn-security MF2, S4).
 func TestACutCheckIsNoFailure(t *testing.T) {
-	needNoRoom(t)
 	externalBackoff.forget()
 	defer externalBackoff.forget()
-	ctx := withProbeBudget(context.Background(), 20*time.Millisecond)
+	started := 0
+	ctx := withProbeBudget(context.Background(), callRoomNeeded-time.Second)
 	st := &infraStatus{}
-	out, _ := st.externalCheck(ctx, "ns", "valkey", "h:6379/u", true, func(c context.Context) error {
-		select {
-		case <-c.Done():
-			return c.Err()
-		case <-time.After(3 * time.Second):
-			t.Error("the pass deadline did not cut the call")
-			return nil
-		}
-	})
-	if out != outcomeCut || len(st.notReady) != 1 || !strings.Contains(st.notReady[0], "ran out of time") {
-		t.Errorf("a check cut by the deadline: %v, %v", out, st.notReady)
+	out, _ := st.externalCheck(ctx, "ns", "valkey", "h:6379/u", true, func(context.Context) error { started++; return nil })
+	if out != outcomeCut || len(st.notReady) != 1 || !strings.Contains(st.notReady[0], "ran out of time") || started != 0 {
+		t.Errorf("a check with no time for it: %v, %v, %d started", out, st.notReady, started)
 	}
 	if waitOf(externalBackoff, bucketKey("ns", "valkey", "h:6379/u")) != 0 {
-		t.Error("a cut check started a wait")
+		t.Error("a check that was not started started a wait")
 	}
 	stopped, cancel := context.WithCancel(context.Background())
 	st = &infraStatus{}
@@ -288,15 +282,16 @@ func TestACutCheckIsNoFailure(t *testing.T) {
 	if out != outcomeCut || len(st.notReady) != 0 {
 		t.Errorf("a check of a reconcile that was stopped: %v, %v", out, st.notReady)
 	}
-	// An answer of the server read just after the deadline is the answer of the server.
-	ctx = withProbeBudget(context.Background(), 20*time.Millisecond)
+	// A call that answers at the end of the time that it was given is a failure that is charged, not a cut.
 	st = &infraStatus{}
-	out, text := st.externalCheck(ctx, "ns", "valkey", "h3:6379/u", true, func(c context.Context) error {
-		<-c.Done()
-		return errors.New("401 the user is refused")
+	out, text := st.externalCheck(withProbeBudget(context.Background(), time.Minute), "ns", "valkey", "h3:6379/u", true, func(c context.Context) error {
+		if _, ok := c.Deadline(); !ok {
+			t.Error("the call was given no timeout of its own")
+		}
+		return context.DeadlineExceeded
 	})
 	if out != outcomeFailed || !strings.Contains(text, "next check at") {
-		t.Errorf("a refusal that arrived at the deadline: %v %q, want a failure", out, text)
+		t.Errorf("a call that timed out: %v %q, want a failure that is charged", out, text)
 	}
 }
 
@@ -484,6 +479,7 @@ func TestWhatTheBackoffKeepsOfACutCallAndOfABusyKey(t *testing.T) {
 // Exempt checks that run together count in the exempt cap: five workers that begin at once on five targets that answered do not send
 // more than the cap, and what is under way is counted once, and released once (lsn-security C2, D1).
 func TestExemptChecksThatRunTogetherNeverExceedTheirCap(t *testing.T) {
+	manyInFlight(t)
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
 	useClock(t, &now)
 	ctx := context.Background()
@@ -533,6 +529,7 @@ func TestWhatIsPendingIsCountedOnceAndReleasedOnce(t *testing.T) {
 		t.Errorf("after two ordinary calls: %d pending, %d exempt pending, want none", pending, exempt)
 	}
 	// Two checks under way at once, one finished: the other is still counted.
+	manyInFlight(t)
 	b := backoffAt(&now)
 	b.begin("one", "ns")
 	b.begin("two", "ns")
@@ -649,6 +646,7 @@ func TestTheTurnsAtAnS3ServiceAreUnderTheBackoffOfTheNamespace(t *testing.T) {
 // A bucket that fails does not starve the buckets that the same key opens: the failing one first, the good ones after, over several
 // passes (lsn-security MF1).
 func TestAFailingBucketDoesNotStarveTheOthersOfItsKey(t *testing.T) {
+	failFast(t, 20*time.Second)
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
 	useClock(t, &now)
 	resetBucketChecks()
@@ -699,8 +697,8 @@ func TestTheTurnThatIsNotGivenIsNeitherAnAnswerNorASuccess(t *testing.T) {
 	_, _, _ = reach(context.Background(), infra.BackupLocation{Bucket: "bkt"}) // a failure
 	checkedBuckets.forget()                                                    // the answer of the cache is not what is under test
 	got, wait, err := reach(context.Background(), infra.BackupLocation{Bucket: "bkt"})
-	if err != nil || got != reachWaiting || wait <= retryWait {
-		t.Errorf("a wait of the backups gave %v after %v (err %v), want reachWaiting with the wait of the target", got, wait, err)
+	if err != nil || got != reachNoWaiting || wait <= retryWait {
+		t.Errorf("a wait of the backups gave %v after %v (err %v), want reachNoWaiting with the wait of the target", got, wait, err)
 	}
 }
 
@@ -914,8 +912,8 @@ func TestAWaitOfTheBackupsIsNeverCachedAsAnAnswer(t *testing.T) {
 	before := asked
 	for i := range 3 {
 		got, wait, err := bucketReachFor(refuse, secret(fmt.Sprint(10+i)), backup, true)(context.Background(), want)
-		if err != nil || got != reachWaiting || wait <= 0 {
-			t.Errorf("turn %d: %v after %v (err %v), want reachWaiting: a wait was served as an answer", i, got, wait, err)
+		if err != nil || got != reachNoWaiting || wait <= 0 {
+			t.Errorf("turn %d: %v after %v (err %v), want reachNoWaiting: a wait was served as an answer", i, got, wait, err)
 		}
 	}
 	if asked != before {
@@ -964,6 +962,10 @@ func TestACheckOfATeamDoesNotStartWithLessTimeThanItNeeds(t *testing.T) {
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "s3", ResourceVersion: "1"}, Data: map[string][]byte{
 		infra.KeyAccessKeyID: []byte("AKIA"), infra.KeySecretAccessKey: []byte("x")}}
 
+	exact := withProbeBudget(context.Background(), infra.CheckTimeout) // as long as a call may take: no margin for the scheduler
+	if out, _ := (&infraStatus{}).externalCheck(exact, "ns", "valkey", "h:6379/u", true, call); out != outcomeCut || started != 0 {
+		t.Errorf("a team's check with exactly the time of a call: %v, %d started: want it not started, for want of a margin", out, started)
+	}
 	st := &infraStatus{}
 	if out, _ := st.externalCheck(short, "ns", "valkey", "h:6379/u", true, call); out != outcomeCut || st.cuts != 1 || started != 0 {
 		t.Errorf("a team's check with too little time: %v, %d cuts, %d started: want a cut, and not started", out, st.cuts, started)
@@ -1028,22 +1030,22 @@ func TestTheNamespaceThatHoldsTheMostKeysLosesTheOldest(t *testing.T) {
 func TestANamespaceWithAnEmptyBudgetGoesBeforeOneThatHoldsFailures(t *testing.T) {
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
 	b := backoffAt(&now)
-	b.begin("old-key", "old")
-	b.finish("old-key", "old", callFailed) // the oldest namespace, and it holds a failure of the hour
-	for i := range backoffEntries - 1 {
+	for i := range backoffEntries - 1 { // every one holds a failure of the hour, the oldest first
 		now = now.Add(time.Millisecond)
-		key := fmt.Sprintf("k-%d", i)
-		ns := fmt.Sprintf("ns-%d", i)
+		key, ns := fmt.Sprintf("k-%d", i), fmt.Sprintf("ns-%d", i)
 		b.begin(key, ns)
-		b.finish(key, ns, callOK) // nothing in their budgets
+		b.finish(key, ns, callFailed)
 	}
 	now = now.Add(time.Millisecond)
+	b.begin("empty-key", "empty") // the newest, and with nothing in its budget
+	b.finish("empty-key", "empty", callOK)
+	now = now.Add(time.Millisecond)
 	b.begin("new-key", "new")
-	if n := b.namespaces["old"]; n == nil || len(n.failures) != 1 {
-		t.Error("a namespace that holds a failure of the hour was evicted before namespaces with an empty budget")
+	if _, found := b.namespaces["empty"]; found {
+		t.Error("a namespace with an empty budget was kept, and one that holds a failure of the hour went in its place")
 	}
-	if _, found := b.namespaces["ns-0"]; found {
-		t.Error("the oldest namespace with an empty budget was kept")
+	if n := b.namespaces["ns-0"]; n == nil || len(n.failures) != 1 {
+		t.Error("the oldest namespace that holds a failure of the hour went before the one with an empty budget")
 	}
 }
 
@@ -1129,14 +1131,15 @@ func TestANamespaceThatUsedItsProbingTimeIsDeferredAndNoOtherIs(t *testing.T) {
 // The time of a call is charged to the namespace whatever the call ends in, a cut and a panic included, and by the real clock of the call
 // (lsn-main).
 func TestTheTimeOfACallIsChargedWhateverItEndsIn(t *testing.T) {
-	needNoRoom(t)
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
 	useClock(t, &now) // the clock of the backoff does not move: only the real time of the calls counts
 	slow := func(c context.Context) error { <-c.Done(); return c.Err() }
 	st := &infraStatus{}
-	st.externalCheck(withProbeBudget(context.Background(), 30*time.Millisecond), "ns", "valkey", "cut:6379/u", true, slow)
+	stopped, stop := context.WithTimeout(context.Background(), 30*time.Millisecond) // the reconcile is stopped
+	defer stop()
+	st.externalCheck(stopped, "ns", "valkey", "cut:6379/u", true, slow)
 	if got := spentBy(externalBackoff, "ns"); got < 20*time.Millisecond {
-		t.Errorf("a call that the deadline cut was charged %v, want about its 30 ms", got)
+		t.Errorf("a call that was cut was charged %v, want about its 30 ms", got)
 	}
 	before := spentBy(externalBackoff, "ns")
 	func() {
@@ -1249,4 +1252,157 @@ func TestTheBackupsOfANamespaceThatUsedItsProbingTimeAreDeferred(t *testing.T) {
 	if err != nil || got != reachWaiting || wait < time.Minute || asked != 0 {
 		t.Errorf("the backups of a namespace over its time: %v after %v (err %v), %d asked: want reachWaiting for a minute or more, and no call", got, wait, err, asked)
 	}
+}
+
+// manyInFlight lets many checks of one namespace run together, for the tests of the budget that reserve them.
+func manyInFlight(t testing.TB) {
+	t.Helper()
+	previous := namespaceInFlight
+	namespaceInFlight = 1000
+	t.Cleanup(func() { namespaceInFlight = previous })
+}
+
+// A key that failed waits only until its wait is over: failedBefore says so by the clock (lsn-security).
+func TestAKeyFailedBeforeOnlyWhileItWaits(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	b := backoffAt(&now)
+	b.begin("k", "ns")
+	b.finish("k", "ns", callFailed)
+	if !b.failedBefore("k") {
+		t.Error("a key that failed a moment ago is not said to have failed")
+	}
+	now = now.Add(backoffFirst + time.Second)
+	if b.failedBefore("k") {
+		t.Error("a key whose wait is over is said to have failed: its wait is no wait")
+	}
+}
+
+// One check of a namespace at a time: the others of it are asked again soon, and a namespace holds one worker of the four with its probes
+// (lsn-security S5).
+func TestOneCheckOfANamespaceRunsAtATime(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	b := backoffAt(&now)
+	if _, state := b.begin("one", "ns"); state != beginGo {
+		t.Fatalf("the first check: %v", state)
+	}
+	if _, state := b.begin("two", "ns"); state != beginBusy {
+		t.Errorf("a second check of the namespace while the first runs: %v, want it deferred", state)
+	}
+	if _, state := b.begin("other", "other-ns"); state != beginGo {
+		t.Errorf("a check of another namespace: %v, want it asked", state)
+	}
+	b.finish("one", "ns", callOK)
+	if _, state := b.begin("two", "ns"); state != beginGo {
+		t.Errorf("the second check after the first: %v, want it asked", state)
+	}
+}
+
+// A key that waits for its failures says so even when the pass has no time left, and does not flap to "ran out of time" (lsn-security nit).
+func TestAWaitingKeySaysSoWhenThePassHasNoTime(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	useClock(t, &now)
+	failing := func(context.Context) error { return errTargetRefused }
+	(&infraStatus{}).externalCheck(context.Background(), "ns", "valkey", "h:6379/u", true, failing)
+	short := withProbeBudget(context.Background(), callRoomNeeded-time.Second)
+	st := &infraStatus{}
+	out, text := st.externalCheck(short, "ns", "valkey", "h:6379/u", true, failing)
+	if out != outcomeFailed || !strings.Contains(text, "next check at") || st.cuts != 0 {
+		t.Errorf("a waiting key with no time left: %v %q, %d cuts, want its failure text and no cut", out, text, st.cuts)
+	}
+}
+
+// A refusal that comes at the end of the time that the call was given is the answer of the service and is charged, in the storage and in the
+// backups as in the other checks: the deadline of the pass does not make it free (lsn-security S4).
+func TestATimeoutOfAnS3CallIsCharged(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	useClock(t, &now)
+	resetBucketChecks()
+	defer resetBucketChecks()
+	timeout := func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) { //nolint:unparam // a service that does not answer
+		return infra.S3Bucket{}, context.DeadlineExceeded
+	}
+	target := infra.S3Target{Endpoint: "https://s3.example.test", AccessKeyID: "AKIA", SecretAccessKey: "x"}
+	(storageProbe{inspect: timeout, target: target, bucket: "b", team: true, namespace: "ns"}).verdict(withProbeBudget(context.Background(), time.Minute))
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "s3", ResourceVersion: "1"}, Data: map[string][]byte{
+		infra.KeyAccessKeyID: []byte("AKIA-T"), infra.KeySecretAccessKey: []byte("x")}}
+	_, _, _ = bucketReachFor(timeout, secret, lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://bkt"}, true)(
+		withProbeBudget(context.Background(), time.Minute), infra.BackupLocation{Bucket: "bkt"}) // the charge is under test
+	externalBackoff.mu.Lock()
+	failures := len(externalBackoff.namespaces["ns"].failures)
+	externalBackoff.mu.Unlock()
+	if failures != 2 {
+		t.Errorf("%d timeouts charged, want 2 (the storage and the backups)", failures)
+	}
+}
+
+// Only a team's probe is one try; what the platform wrote keeps the retries of the library (lsn-security S6). A team's probe is asked to
+// give an S3 answer only when the platform lists no service.
+func TestOnlyTheProbesOfATeamAreOneTry(t *testing.T) {
+	resetBucketChecks()
+	defer resetBucketChecks()
+	var seen []infra.S3Target
+	inspect := func(_ context.Context, t infra.S3Target, _ string, _ bool) (infra.S3Bucket, error) {
+		seen = append(seen, t)
+		return infra.S3Bucket{Exists: true}, nil
+	}
+	target := infra.S3Target{Endpoint: "https://s3.example.test", AccessKeyID: "AKIA", SecretAccessKey: "x"}
+	(storageProbe{inspect: inspect, target: target, bucket: "team", team: true, namespace: "ns", names: true}).verdict(context.Background())
+	(storageProbe{inspect: inspect, target: target, bucket: "listed", team: true, namespace: "ns"}).verdict(context.Background())
+	(storageProbe{inspect: inspect, target: target, bucket: "platform", namespace: "ns"}).verdict(context.Background())
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "s3", ResourceVersion: "1"}, Data: map[string][]byte{
+		infra.KeyAccessKeyID: []byte("AKIA-O"), infra.KeySecretAccessKey: []byte("x")}}
+	bucketReachFor(inspect, secret, lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://a"}, true)(context.Background(), infra.BackupLocation{Bucket: "a"})  //nolint:errcheck
+	bucketReachFor(inspect, secret, lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://b"}, false)(context.Background(), infra.BackupLocation{Bucket: "b"}) //nolint:errcheck
+	want := []struct{ oneTry, requireS3 bool }{{true, true}, {true, false}, {false, false}, {true, false}, {false, false}}
+	if len(seen) != len(want) {
+		t.Fatalf("%d probes, want %d", len(seen), len(want))
+	}
+	for i, w := range want {
+		if seen[i].OneTry != w.oneTry || seen[i].RequireS3 != w.requireS3 {
+			t.Errorf("probe %d: one try %v, S3 answer required %v; want %v and %v", i, seen[i].OneTry, seen[i].RequireS3, w.oneTry, w.requireS3)
+		}
+	}
+}
+
+// With no list, a bucket that is not there is a failure that is charged and earns no exemption: a web server of the network answers 404
+// to any path (lsn-security MF1); with a list it is neutral, as before.
+func TestABucketThatIsNotThereIsChargedWhenNoListIsSet(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	useClock(t, &now)
+	resetBucketChecks()
+	defer resetBucketChecks()
+	missing := func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
+		return infra.S3Bucket{}, nil
+	}
+	target := infra.S3Target{Endpoint: "https://s3.example.test", AccessKeyID: "AKIA", SecretAccessKey: "x"}
+	failures := func() int {
+		externalBackoff.mu.Lock()
+		defer externalBackoff.mu.Unlock()
+		if n := externalBackoff.namespaces["ns"]; n != nil {
+			return len(n.failures) + len(n.exempt)
+		}
+		return 0
+	}
+	(storageProbe{inspect: missing, target: target, bucket: "listed", team: true, namespace: "ns"}).verdict(context.Background())
+	if failures() != 0 {
+		t.Errorf("with a list a bucket that is not there was charged: %d", failures())
+	}
+	(storageProbe{inspect: missing, target: target, bucket: "open", team: true, namespace: "ns", names: true}).verdict(context.Background())
+	if failures() != 1 {
+		t.Errorf("with no list a bucket that is not there was charged %d times, want 1", failures())
+	}
+	key := bucketKey("ns", "s3", normalTarget(infra.EndpointLabel(target.Endpoint)+"/akia/open"))
+	externalBackoff.mu.Lock()
+	earned := !externalBackoff.entries[key].okAt.IsZero()
+	externalBackoff.mu.Unlock()
+	if earned {
+		t.Error("a bucket that is not there earned the exemption")
+	}
+}
+
+// failFast stops a test that hangs (a mutation of the keys can make a probe wait for ever) with a failure instead of the timeout of the package.
+func failFast(t *testing.T, d time.Duration) {
+	t.Helper()
+	timer := time.AfterFunc(d, func() { panic(fmt.Sprintf("%s did not end in %v", t.Name(), d)) })
+	t.Cleanup(func() { timer.Stop() })
 }

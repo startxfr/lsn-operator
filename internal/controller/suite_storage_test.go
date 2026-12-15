@@ -426,6 +426,11 @@ var _ = Describe("The external object storage of a Suite, against a server that 
 		Expect(c.Message).NotTo(ContainSubstring("next check at"), "with no list a failure and a missing bucket read the same, and no time")
 		Expect(secretOf(s)).NotTo(Succeed(), "a bucket that waits has no connection Secret")
 
+		By("a pass that waits for a key is asked again when the wait is over, and not after the growing delay of the cuts")
+		res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(res.RequeueAfter).To(Equal(infraWaitDelay), "a wait is no cut: a wait counted as one gives five seconds, and growing")
+
 		By("a list: it says that the last check failed, and when it is asked again")
 		resetBucketChecks()
 		key = setup("sto-w2", []string{"https://s3.example.com"}, nil)
@@ -438,7 +443,7 @@ var _ = Describe("The external object storage of a Suite, against a server that 
 		Expect(c.Message).To(ContainSubstring("cannot read bucket acme-docs: the last check failed; next check at"))
 		Expect(secretOf(s)).NotTo(Succeed())
 
-		By("the budget of the namespace is spent: a bucket that was never asked is pending, not failed, and has no Secret either")
+		By("the budget of the namespace is spent, with no list: the one text of any failure, and no time (a wait is told apart from a missing bucket by nothing)")
 		resetBucketChecks()
 		for i := range namespaceFailures {
 			k := fmt.Sprintf("spent-%d", i)
@@ -450,6 +455,16 @@ var _ = Describe("The external object storage of a Suite, against a server that 
 			Fail("the service was asked with the budget spent")
 			return infra.S3Bucket{}, nil
 		}
+		s = run(ctx, r, key)
+		c = condition(s)
+		Expect(c.Status).To(Equal(metav1.ConditionFalse))
+		Expect(c.Reason).To(Equal(lasuitev1alpha1.ReasonComponentCheckFailed))
+		Expect(c.Message).To(ContainSubstring("cannot read bucket acme-docs: " + infra.S3FailureOpen))
+		Expect(c.Message).NotTo(ContainSubstring("next check at"))
+		Expect(secretOf(s)).NotTo(Succeed())
+
+		By("with a list, the same budget is a pending check, with the time, and no Secret either")
+		key = setup("sto-w4", []string{"https://s3.example.com"}, nil)
 		s = run(ctx, r, key)
 		c = condition(s)
 		Expect(c.Status).To(Equal(metav1.ConditionFalse))
@@ -482,8 +497,37 @@ var _ = Describe("The external object storage of a Suite, against a server that 
 			"the connection Secret of a running Suite is kept")
 		c := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady)
 		Expect(c).NotTo(BeNil())
-		Expect(c.Reason).To(Equal(lasuitev1alpha1.ReasonComponentNotReady))
-		Expect(c.Message).To(ContainSubstring("is not asked again before this time; next check at"))
+		Expect(c.Message).To(ContainSubstring("cannot read bucket acme-docs: "+infra.S3FailureOpen), "with no list, one text for any wait")
+	})
+
+	It("reads the same text for a failure, a bucket that is not there and a bucket that waits, whatever the length of its name (MF2 of lsn-security)", func() {
+		resetBucketChecks()
+		DeferCleanup(resetBucketChecks)
+		long := strings.Repeat("l", 100)
+		key := setup("sto-ln", nil, func(s *lasuitev1alpha1.Suite) { s.Spec.Components[0].External.Settings["bucket.docs"] = long })
+		r := suiteReconciler(allProviders)
+		line := func(s *lasuitev1alpha1.Suite) string {
+			for _, part := range strings.Split(infraMessage(s), "; ") {
+				if strings.Contains(part, "bucket l") {
+					return part
+				}
+			}
+			return ""
+		}
+		r.S3Inspect = func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
+			return infra.S3Bucket{}, errors.New("AccessDenied")
+		}
+		failed := line(run(ctx, r, key))
+		checkedStorage.forget()
+		waiting := line(run(ctx, r, key)) // the key waits for its failure now
+		resetBucketChecks()
+		r.S3Inspect = func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
+			return infra.S3Bucket{}, nil
+		}
+		missing := line(run(ctx, r, key))
+		Expect(failed).NotTo(BeEmpty())
+		Expect(waiting).To(Equal(failed), "a bucket that waits for its failure is told as the failure was")
+		Expect(missing).To(Equal(failed), "and a bucket that is not there reads the same, in the length of its name too")
 	})
 
 	It("counts the answers for the storage of the platform against the Suite that asks, and not against the platform (I5 of lsn-security)", func() {

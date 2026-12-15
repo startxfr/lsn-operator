@@ -1055,7 +1055,7 @@ var _ = Describe("Suite infrastructure", func() {
 		Expect(string(secret("inf-vk-valkey-durable").Data["password"])).To(Equal(password), "the password is generated once")
 	})
 
-	It("holds the worker for the time of the pass at most, whatever the services of a team do (the tarpit)", func() {
+	It("does not start a check that the pass has no time for, and asks the Suite again after a delay that grows (the tarpit)", func() {
 		creds := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "inf-slow-valkey"},
 			StringData: map[string]string{"username": "app", "password": "vk-secret"}}
 		Expect(k8sClient.Create(ctx, creds)).To(Succeed())
@@ -1070,31 +1070,23 @@ var _ = Describe("Suite infrastructure", func() {
 				},
 			})
 		})
-		needNoRoom(GinkgoT())
 		previous := probePassBudget
-		probePassBudget = 300 * time.Millisecond
+		probePassBudget = callRoomNeeded - time.Second // the pass has less time than a check needs
 		DeferCleanup(func() { probePassBudget = previous })
 		var pings atomic.Int32
 		r := suiteReconciler(allProviders)
-		// A service that never answers: it holds the call until the context says stop, as the real ones do.
-		r.ValkeyPing = func(ctx context.Context, _ infra.ValkeyTarget) error {
+		r.ValkeyPing = func(context.Context, infra.ValkeyTarget) error {
 			pings.Add(1)
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(4 * time.Second): // a pass that has no deadline fails here in seconds, and does not hold the package
-				Fail("the pass deadline did not cut the call")
-				return nil
-			}
+			return nil
 		}
 		started := time.Now()
 		s := run(r, key)
-		Expect(time.Since(started)).To(BeNumerically("<", 3*time.Second), "two services that never answer hold the pass for its time, not 2 x 5 s")
-		Expect(pings.Load()).To(BeNumerically(">=", 1))
+		Expect(time.Since(started)).To(BeNumerically("<", 3*time.Second))
+		Expect(pings.Load()).To(BeZero(), "a check that the pass has no time for is not started: its end would be a cut, which is free")
 		c := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady)
 		Expect(c).NotTo(BeNil())
 		Expect(c.Status).To(Equal(metav1.ConditionFalse))
-		Expect(c.Message).To(ContainSubstring("valkey: the checks of this pass ran out of time"), "a call that the deadline cut is not a failure of the service")
+		Expect(c.Message).To(ContainSubstring("valkey: the checks of this pass ran out of time"), "what is not started is not a failure of the service")
 		Expect(c.Message).NotTo(ContainSubstring("cannot connect"))
 		Expect(externalBackoffWait(bucketKey(testNamespace, "valkey", "cache.example.com:6379/app"))).To(BeZero(),
 			"and it does not start the wait")
@@ -1109,8 +1101,9 @@ var _ = Describe("Suite infrastructure", func() {
 		Expect(first).To(BeNumerically(">=", 5*time.Second))
 		Expect(second).To(BeNumerically(">", first))
 		Expect(third).To(BeNumerically(">", second))
-		r.ValkeyPing = func(context.Context, infra.ValkeyTarget) error { return nil }
+		probePassBudget = previous // the pass has the time again
 		again()
+		Expect(pings.Load()).To(BeNumerically(">=", 1))
 		Expect(cuts.next(testNamespace+"/inf-slow")).To(Equal(retryWait), "the delay was given back by a pass with no cut")
 	})
 
