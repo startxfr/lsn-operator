@@ -301,8 +301,9 @@ stops being ready; give it an address of the network). Their TLS and their crede
 - The checks of an S3 service that a Suite writes (the external object storage and the keys of the backups) are under the same wait and the
   same budget, keyed on the namespace, the endpoint (scheme, host and port, not its path), the access key ID and the bucket, whatever the region
   or the Secret. A wait gives no answer and no success: a bucket that failed says what it said at the failure (with no list, no time), and one that waits for
-  the budget of the namespace is pending and says when it is asked again. The library makes one try, not ten. A bucket that is not there is not a
-  failure that is charged, and it does not earn the exemption of the targets that answered (only an existing bucket does).
+  the budget of the namespace is pending and says when it is asked again. The probes of a team make one try, not ten. With a list, a bucket that is not there is not a
+  failure that is charged, and it does not earn the exemption of the targets that answered (only an existing bucket does); with no list it
+  is charged, and the answer must be that of an S3 service (`x-amz-request-id` or `x-amz-bucket-region`).
 - The checks of the services that a Suite names may take at most **600 seconds of the workers an hour for a namespace** (the real time of
   each call). A namespace that has used it is not asked for anything until it has leaked: its Suites keep their state, no Secret is written
   or removed, and the condition says "not asked again before this time; next check at". An honest namespace never reaches it (four Suites
@@ -316,7 +317,7 @@ stops being ready; give it an address of the network). Their TLS and their crede
   you edit: after a fix, the Suite keeps saying *cannot connect to the external service* until then, and the condition says when: *next
   check at 14:32 UTC*. A namespace has at most twenty failed checks an hour, all targets together (ten for the targets that did not answer in
   the hour, ten more for the failures of those whose last result is an answer); past them the checks of the namespace wait. A PostgreSQL target is a host, a port, a user and a
-  database. A check that is under way for another Suite of the namespace is asked again in a moment. The wait is in the memory of the
+  database. A check that is under way for another Suite of the namespace is asked again soon. The wait is in the memory of the
   operator and starts again with its restart. What the platform writes as a default is not put off.
 - The records `status.backup` and `status.keycloakBackup` gain two optional fields, `credentialsSecretName` and `retentionPolicy`: no action.
 - The retention of the backups (`retentionPolicy`) is at most 16 characters in the spec, as the record of the status has always been: a

@@ -143,11 +143,15 @@ did not answer in the hour, ten more for the failures of the targets whose last 
 that a team points at a server of its own that accepts any login, then at a victim, earns the exemption and spends it, and the alternation
 costs at most those ten, with one name or with twenty; a host written in another case or with a final dot is the same target). A check is
 reserved before the call, so that workers that run together do not add up, and only one worker asks a target at a time: the others say that
-the check is under way and ask again in a moment, which is neither a failure nor a wait. A call that panics releases its reservation. A check
-of a team starts only when the pass has at least the time of a check left (five seconds): it is then ended by its own timeout, which is an
-answer and is charged, and the deadline of the pass never cuts it, so that a team cannot make a target cost nothing by making the pass late
-with a slow service of its own. What is not started is a cut, which counts for nothing, and a Suite whose checks are cut is asked again
-after a delay that doubles from five seconds to five minutes. The library of the S3 checks makes one try, not ten. The keys of the backoff are at most 256 for a namespace and 4096 in all, and
+the check is under way and ask again soon, which is neither a failure nor a wait; and **one check of a team runs at a time for a
+namespace**, so that a namespace holds one worker of the four with its probes whatever the number of its Suites. A call that panics releases its reservation. A check
+of a team starts only when the pass has at least the time of a check and a second left (six seconds): it then runs under a timeout of its
+own, five seconds, and not under the deadline of the pass, so that only the stop of the reconcile cuts it, and a call that times out is an
+answer that is charged. A team cannot make a target cost nothing by making the pass late with a slow service of its own. What is not
+started is a cut, which counts for nothing, and a Suite whose checks are cut is asked again after a delay that doubles from five seconds
+to five minutes. The S3 probes of a team make one try for each question where the library tries ten times (at most three requests when no
+region is set: the location, the HEAD, the CORS rules); the admin's own keep the retries of the library. A residual that stays: the time
+that a team makes a check take decides whether the next one starts, and a server of a team sees when the requests arrive. The keys of the backoff are at most 256 for a namespace and 4096 in all, and
 a team that makes up names loses its own. The backoff is in the memory of the operator: it starts again with a restart or a change of leader.
 N namespaces of one tenant give N times as many tries, which is bounded because a team cannot enrol a namespace itself (ADR-0028, S9,
 verified live on the single-node cluster on 2026-12-13).
@@ -170,8 +174,13 @@ The operator never calls the loopback, link-local, multicast or metadata address
 - The external object storage and the backups answer a team with one of four fixed texts, and never with what the network said; the
   same answer is kept for a minute for a namespace, a Secret, an endpoint and a bucket (the floor is per key of the answer cache: a team that
   varies the region or the Secret asks again), and only the failures of a bucket are spaced, 1 to 15 minutes as for the other checks. A wait is
-  a pending check, never a success. A bucket that waits for its own failures says what it said at the failure (with no list, the same text as
-  a bucket that is not there, and no time); one that waits for the budget of the namespace is pending, with the time.
+  a pending check, never a success. With no list, a bucket that waits, for whatever reason, reads the one text of any failure and no time, as a
+  failure and a bucket that is not there do, and the name of the bucket is written in one form (cut at 64 characters) in all of them; with a
+  list, a bucket that waits for its own failures says that the last check failed and when it is asked again, one that waits for the budget
+  of the namespace is pending, with the time, and a wait of the backups for a failure of the key says the refusal that the failure said.
+  **With no list** the endpoint of a team can be any HTTP host of the network, so an answer is accepted only when it is the answer of an
+  S3 service (an `x-amz-request-id` or an `x-amz-bucket-region` header: MinIO, Ceph and AWS send them), and a bucket that is not there is a
+  failure that is charged, with no exemption: a web server answers 200 or 404 to any path, and neither tells anything.
 - The proxy of the environment of the operator (`HTTPS_PROXY`, set by OLM from the cluster `Proxy`) is the only address that the dial
   lets through unchecked; behind it the dial sees nothing else, so the name of a team is checked before the request, and the proxy is
   the only control after it (a name that rebinds with a zero TTL gets past the check, since the proxy resolves it again): it must refuse
@@ -198,8 +207,8 @@ Second round of fixes (lsn-main, lsn-security, 2026-12-13):
   bucket.
 - A pass spends at most twelve seconds on all its checks of the services of a team (the object storage, the buckets of the backups,
   PostgreSQL, Valkey, OpenSearch), as one deadline that starts with the first of them and that a caller who waits for the call of another
-  worker is under too; a check that is cut is no answer and is not kept, and it is said as "ran out of time", never as a failure of the
-  service, and it does not start the wait of the failures. Each check is at most five seconds (two for each step), and the
+  worker is under too; a check that the pass has no time for is not started: it says "the checks of this pass ran out of time", and is no failure of the
+  service, and it does not start the wait of the failures. Each check is at most five seconds (two for each step of an S3 or an OpenSearch call; PostgreSQL has its own five), and the
   Suites are reconciled by four workers and the platforms by two.
   **Worst case of the pass budget** (what a team controls is how slow its own services are, and how often a pass runs):
   - There are four workers for the Suites (`suiteWorkers`), which is 14 400 seconds of worker an hour, in one first-in first-out queue
