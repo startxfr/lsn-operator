@@ -264,6 +264,7 @@ func TestWorkersThatRunTogetherNeverExceedTheBudget(t *testing.T) {
 // nothing and starts no wait; and a call that is started is ended by its own timeout, which is an answer that is charged: the deadline of
 // the pass never cuts it (lsn-security MF2, S4).
 func TestACutCheckIsNoFailure(t *testing.T) {
+	failFast(t, 30*time.Second)
 	externalBackoff.forget()
 	defer externalBackoff.forget()
 	started := 0
@@ -738,6 +739,7 @@ func TestABucketThatIsNotThereEarnsNoExemption(t *testing.T) {
 // A panic of the call at the service is charged, and releases the turn (lsn-security M1, M2, S5); a call cut by the deadline is not
 // charged and releases it too (M4).
 func TestAPanicAtAnS3ServiceIsChargedAndACutIsNot(t *testing.T) {
+	failFast(t, 30*time.Second)
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
 	useClock(t, &now)
 	resetBucketChecks()
@@ -1132,6 +1134,7 @@ func TestANamespaceThatUsedItsProbingTimeIsDeferredAndNoOtherIs(t *testing.T) {
 // The time of a call is charged to the namespace whatever the call ends in, a cut and a panic included, and by the real clock of the call
 // (lsn-main).
 func TestTheTimeOfACallIsChargedWhateverItEndsIn(t *testing.T) {
+	failFast(t, 30*time.Second)
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
 	useClock(t, &now) // the clock of the backoff does not move: only the real time of the calls counts
 	slow := func(c context.Context) error { <-c.Done(); return c.Err() }
@@ -1558,6 +1561,7 @@ func TestAGoodAnswerIsNotServedAfterAFailureOfTheKey(t *testing.T) {
 // A call that really runs out of its own time is a failure that is charged, in the checks, the storage and the backups: its timeout is an
 // answer, and the deadline of the pass is not what ended it (lsn-security S2).
 func TestACallThatRunsOutOfItsTimeIsCharged(t *testing.T) {
+	failFast(t, 30*time.Second)
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
 	useClock(t, &now)
 	resetBucketChecks()
@@ -1734,5 +1738,106 @@ func TestANamespaceAtItsLimitOfMissingBucketsIsNotEvicted(t *testing.T) {
 	b.begin("new-key", "new")
 	if n := b.namespaces["guesser"]; n == nil || len(n.notThere) < namespaceNotThere {
 		t.Error("a namespace at its limit of buckets that are not there was freed: it would start again with all of them")
+	}
+}
+
+// A pass with a hair more than a call may take is not enough: the call needs a second more, for the scheduler (lsn-security).
+func TestAPassWithLessThanTheMarginDoesNotStartACheckOfATeam(t *testing.T) {
+	externalBackoff.forget()
+	defer externalBackoff.forget()
+	started := 0
+	ctx := withProbeBudget(context.Background(), infra.CheckTimeout+500*time.Millisecond)
+	out, _ := (&infraStatus{}).externalCheck(ctx, "ns", "valkey", "h:6379/u", true, func(context.Context) error { started++; return nil })
+	if out != outcomeCut || started != 0 {
+		t.Errorf("a pass with the time of a call and half a second: %v, %d started, want it not started", out, started)
+	}
+}
+
+// A call of a team that outlives the pass deadline runs under its own timeout and is charged as a failure, not cut: in the checks, the
+// storage and the backups. The time of the call is the 30 ms that it was given, and not the 20 ms of the pass (lsn-security).
+func TestACallThatOutlivesThePassIsCharged(t *testing.T) {
+	failFast(t, 20*time.Second)
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	useClock(t, &now)
+	resetBucketChecks()
+	defer resetBucketChecks()
+	needNoRoom(t)
+	previous := teamCallTimeout
+	teamCallTimeout = 30 * time.Millisecond
+	defer func() { teamCallTimeout = previous }()
+	failures := func() int {
+		externalBackoff.mu.Lock()
+		defer externalBackoff.mu.Unlock()
+		if n := externalBackoff.namespaces["ns"]; n != nil {
+			return len(n.failures)
+		}
+		return 0
+	}
+	pass := func() context.Context { return withProbeBudget(context.Background(), 20*time.Millisecond) }
+	var lasted time.Duration
+	hold := func(c context.Context) error {
+		started := time.Now()
+		<-c.Done()
+		lasted = time.Since(started)
+		return c.Err()
+	}
+	if out, _ := (&infraStatus{}).externalCheck(pass(), "ns", "valkey", "h:6379/u", true, hold); out != outcomeFailed || failures() != 1 {
+		t.Errorf("a check that outlives the pass: %v, %d charged, want a failure that is charged", out, failures())
+	}
+	if lasted < 25*time.Millisecond {
+		t.Errorf("a check of a team was cut at %v: it runs under its own timeout of 30 ms, not under the pass of 20 ms", lasted)
+	}
+	hang := func(c context.Context, _ infra.S3Target, _ string, _ bool) (infra.S3Bucket, error) {
+		started := time.Now()
+		<-c.Done()
+		lasted = time.Since(started)
+		return infra.S3Bucket{}, c.Err()
+	}
+	target := infra.S3Target{Endpoint: "https://s3.example.test", AccessKeyID: "AKIA", SecretAccessKey: "x"}
+	lasted = 0
+	bctx, release := withinBudget(pass()) // the context that the storage verdict gets in a pass: it holds the deadline of the pass
+	defer release()
+	(storageProbe{inspect: hang, target: target, bucket: "b", team: true, namespace: "ns", parent: context.Background()}).verdict(bctx)
+	if failures() != 2 || lasted < 25*time.Millisecond {
+		t.Errorf("the storage: %d charged in all, %v of the call; want 2 and about 30 ms", failures(), lasted)
+	}
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "s3", ResourceVersion: "1"}, Data: map[string][]byte{
+		infra.KeyAccessKeyID: []byte("AKIA-O"), infra.KeySecretAccessKey: []byte("x")}}
+	lasted = 0
+	_, _, _ = bucketReachFor(hang, secret, lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://bkt"}, true)(pass(), infra.BackupLocation{Bucket: "bkt"})
+	if failures() != 3 || lasted < 25*time.Millisecond {
+		t.Errorf("the backups: %d charged in all, %v of the call; want 3 and about 30 ms", failures(), lasted)
+	}
+}
+
+// The time that a namespace has spent leaks at the rate of its budget an hour: after half an hour it has given back half of what it spent,
+// and it is over its time for as long as it has more than the budget left (lsn-security).
+func TestTheProbingTimeLeaksAtTheRateOfTheBudget(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	b := backoffAt(&now)
+	b.begin("burn", "ns")
+	b.finishFor("burn", "ns", callOK, 2*probeBudget) // twice its time
+	over := func(after time.Duration) bool {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		n := b.namespaces["ns"]
+		n.leak(now.Add(after))
+		o, _ := n.over()
+		return o
+	}
+	for _, after := range []time.Duration{time.Minute, 30 * time.Minute, 50 * time.Minute} {
+		if !over(after) {
+			t.Errorf("%v after it spent twice its time, the namespace is not over it: it leaks faster than its budget an hour", after)
+		}
+	}
+	if over(61 * time.Minute) {
+		t.Error("an hour after it spent twice its time, the namespace is still over it: it leaks slower than its budget an hour")
+	}
+}
+
+// The digest of the inputs of a verdict is of the parts, not of their concatenation: two ways of cutting the same letters are two questions.
+func TestTheDigestOfTheInputsKeepsTheirLimits(t *testing.T) {
+	if verdictInputs("ab", "c") == verdictInputs("a", "bc") {
+		t.Error("two ways of cutting the same letters gave the same digest")
 	}
 }
