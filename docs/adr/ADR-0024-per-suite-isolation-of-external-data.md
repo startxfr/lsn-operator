@@ -179,8 +179,9 @@ The operator never calls the loopback, link-local, multicast or metadata address
   list, a bucket that waits for its own failures says that the last check failed and when it is asked again, one that waits for the budget
   of the namespace is pending, with the time, and a wait of the backups for a failure of the key says the refusal that the failure said.
   **With no list** the endpoint of a team can be any HTTP host of the network, so an answer is accepted only when it is the answer of an
-  S3 service (an `x-amz-request-id` or an `x-amz-bucket-region` header: MinIO, Ceph and AWS send them), and a bucket that is not there is a
-  failure that is charged, with no exemption: a web server answers 200 or 404 to any path, and neither tells anything.
+  S3 service (an `x-amz-request-id` or an `x-amz-bucket-region` header: MinIO, Ceph and AWS send them): a web server answers 200 or 404 to
+  any path, and neither tells anything. **With a list or not**, a bucket that is not there is a failure that is charged, with no exemption:
+  a 404 that costs nothing would let a team test names of buckets on a shared service that the admin listed, at thousands an hour.
 - The proxy of the environment of the operator (`HTTPS_PROXY`, set by OLM from the cluster `Proxy`) is the only address that the dial
   lets through unchecked; behind it the dial sees nothing else, so the name of a team is checked before the request, and the proxy is
   the only control after it (a name that rebinds with a zero TTL gets past the check, since the proxy resolves it again): it must refuse
@@ -226,22 +227,26 @@ Second round of fixes (lsn-main, lsn-security, 2026-12-13):
   - **A good answer of a PostgreSQL, a Valkey or an OpenSearch** is served for a minute to the same inputs: the digest of the target, the
     user, the password, the TLS settings and the endpoint. Another password is another question, and a failure ends what was good. So an
     edit loop on a Suite asks a slow service once a minute at most, not at every edit.
-  - **Effect on the others**, for N namespaces that spend all their time, with 1 or 4 Suites each (the demand is the same, since the time is
-    a namespace's and not a Suite's; the wait is for a full queue, one place per Suite, at twelve seconds a place on four workers):
+  - **Effect on the others**, for N namespaces that spend all their time. One check of a team runs at a time for a namespace
+    (`namespaceInFlight`, `begin` in `external_check.go`): the other Suites of a namespace, whatever their number, are told at once that the
+    check is under way (a cut, no wait: the same for a bucket that another Suite asks, `answers.check`), so they cost a worker the
+    moment of a reconcile and not a pass of twelve seconds, and **a namespace holds at most one worker of the four with its probes**
+    (a quarter of the workers at one instant, 600 seconds an hour at most). The rows are the same for one Suite or four of a namespace.
+    The wait of a full queue is one place of twelve seconds for each namespace that probes, on four workers:
 
-    | N | Suites each | most that they ask an hour | share of the four workers | most that another tenant waits |
-    |---|---|---|---|---|
-    | 1 | 4 | 600 s | 4 % | 12 s |
-    | 10 | 1 | 6 000 s | 42 % | 30 s |
-    | 10 | 4 | 6 000 s | 42 % | 120 s |
-    | 50 | 1 | 30 000 s | 208 % | 150 s |
-    | 50 | 4 | 30 000 s | 208 % | 600 s |
+    | N | most that they ask an hour | share of the four workers | most that another tenant waits |
+    |---|---|---|---|
+    | 1 | 600 s | 4 % | 3 s |
+    | 10 | 6 000 s | 42 % | 30 s |
+    | 50 | 30 000 s | 208 % | 150 s |
 
     Without the limit a single namespace of four Suites could hold all four workers. With it, **24 namespaces at the limit** are needed
-    to hold them (24 x 600 = 14 400), and fewer than that leave the others a share of the queue, but **the longest wait of a full queue is
-    unchanged** (the queue holds a Suite once): at N = 50 the limit does not bring the others under two and a half minutes (ten with four
-    Suites each) if all 50 are at their limit together. That residual is bounded by the number of namespaces that the admin enrols (a
-    team cannot enrol one, ADR-0028, S9), and it is closed by a pool of workers of its own for the checks (WP-0013, `v0.12`).
+    to hold them (24 x 600 = 14 400), and fewer than that leave the others a share of the queue, but **the longest wait of a full queue
+    is not brought down by it**: at N = 50 the others wait up to two and a half minutes if all 50 are at their limit together. That
+    residual of `v0.11` is bounded by the number of namespaces that the admin enrols (a team cannot enrol one, ADR-0028, S9), and it is
+    closed by a pool of workers of its own for the checks (WP-0013, `v0.12`).
+  - A good answer that is served skips the call: a password revoked on the server, a change of its address or of the policy on the names
+    shows up to a minute late.
 - What a server of a team sends is read up to a bound: a line of 512 bytes (Valkey), a message of 64 KiB and 1 MiB for a whole login (PostgreSQL), 256 KiB of an
   answer and 64 KiB of headers (S3, OpenSearch).
 - The record keeps the NAME of the Secret and the retention with which the bucket was opened, and a lost object store is made again with
