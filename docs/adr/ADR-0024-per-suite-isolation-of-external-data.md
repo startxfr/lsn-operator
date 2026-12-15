@@ -180,8 +180,13 @@ The operator never calls the loopback, link-local, multicast or metadata address
   of the namespace is pending, with the time, and a wait of the backups for a failure of the key says the refusal that the failure said.
   **With no list** the endpoint of a team can be any HTTP host of the network, so an answer is accepted only when it is the answer of an
   S3 service (an `x-amz-request-id` or an `x-amz-bucket-region` header: MinIO, Ceph and AWS send them): a web server answers 200 or 404 to
-  any path, and neither tells anything. **With a list or not**, a bucket that is not there is a failure that is charged, with no exemption:
-  a 404 that costs nothing would let a team test names of buckets on a shared service that the admin listed, at thousands an hour.
+  any path, and neither tells anything. **With a list or not**, a bucket that is not there is a failure that is charged to its key, with no exemption:
+  a 404 that costs nothing would let a team test names of buckets on a shared service that the admin listed, at thousands an hour. It is
+  counted in **a budget of its own**, 40 an hour for a namespace, and not in the twenty failed tries: past it the S3 checks of the
+  namespace (the storage and the backups) wait for the hour to give one back, with no request, and its PostgreSQL, Valkey and OpenSearch
+  checks are not deferred by it. A namespace therefore learns of at most 40 buckets that are not there an hour, whatever the names that it makes up.
+  Four buckets that a Suite asks for before they are made use about 30 of them in the first hour (each key waits 1, 2, 4, 8, 15 minutes), so
+  a bucket made late is seen within the wait of its key.
 - The proxy of the environment of the operator (`HTTPS_PROXY`, set by OLM from the cluster `Proxy`) is the only address that the dial
   lets through unchecked; behind it the dial sees nothing else, so the name of a team is checked before the request, and the proxy is
   the only control after it (a name that rebinds with a zero TTL gets past the check, since the proxy resolves it again): it must refuse
@@ -245,6 +250,12 @@ Second round of fixes (lsn-main, lsn-security, 2026-12-13):
     is not brought down by it**: at N = 50 the others wait up to two and a half minutes if all 50 are at their limit together. That
     residual of `v0.11` is bounded by the number of namespaces that the admin enrols (a team cannot enrol one, ADR-0028, S9), and it is
     closed by a pool of workers of its own for the checks (WP-0013, `v0.12`).
+  - **Residual of `v0.11`: slow services that work.** A Suite whose services work but answer slowly (about 2 to 3 seconds a check) and that
+    has many checks (nine or more: PostgreSQL for each database, Valkey, OpenSearch, the buckets) may never get ready. A pass starts only
+    the calls that fit with six seconds left of its twelve, so it starts two or three; the delay after a pass with cuts doubles from five
+    seconds to five minutes, past the minute that a good answer is served, so the same first checks run in every pass and the others never do.
+    The probing time of a namespace bounds what a slow service costs the others, so the delay no longer has to; the fix is the pool of
+    workers of its own for the checks and a delay that does not grow while a pass moves on (WP-0013, `v0.12`).
   - A good answer that is served skips the call: a password revoked on the server, a change of its address or of the policy on the names
     shows up to a minute late.
 - What a server of a team sends is read up to a bound: a line of 512 bytes (Valkey), a message of 64 KiB and 1 MiB for a whole login (PostgreSQL), 256 KiB of an

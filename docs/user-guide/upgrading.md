@@ -302,13 +302,18 @@ stops being ready; give it an address of the network). Their TLS and their crede
   same budget, keyed on the namespace, the endpoint (scheme, host and port, not its path), the access key ID and the bucket, whatever the region
   or the Secret. A wait gives no answer and no success: a bucket that failed says what it said at the failure (with no list, no time), and one that waits for
   the budget of the namespace is pending and says when it is asked again. The probes of a team make one try, not ten. A bucket that is not there yet counts as a failed check:
-  **create the bucket before the Suite**, or expect a wait of 1 to 15 minutes. A team that created its bucket after the Suite and is stuck in
+  **create the bucket before the Suite**, or expect a wait of 1 to 15 minutes
+  (a namespace learns of at most 40 buckets that are not there an hour; past it its S3 checks wait, and its PostgreSQL, Valkey and OpenSearch
+  checks do not). A team that created its bucket after the Suite and is stuck in
   the wait is not helped by editing its Suite: the wait belongs to the key (the namespace, the endpoint without its path, the access key ID
   and the bucket), so an edit of anything else, the Secret included, leaves it; only a success of that very key, or a change of one of those
   four, starts again (a new bucket name is a new key, and it is counted in the budget of the namespace). The wait is in the memory of the
   operator, so restarting its pod clears every wait; the budget of 20 failed checks an hour comes back too. A bucket that is not there is a failure
   that is charged, with a list or not, and it does not earn the exemption of the targets that answered (only an existing bucket does); with
   no list the answer must also be that of an S3 service (`x-amz-request-id` or `x-amz-bucket-region`).
+- **Known residual of `v0.11`**: a Suite whose services work but answer slowly (about 2 to 3 seconds a check) and that has nine or more
+  checks may never get ready, because a pass starts only the calls that fit in its twelve seconds and the delay between passes grows beyond the
+  minute for which a good answer is kept. Make the services answer faster, or ask for fewer checks; the fix is planned for `v0.12`.
 - The checks of the services that a Suite names may take at most **600 seconds of the workers an hour for a namespace** (the real time of
   each call). A namespace that has used it is not asked for anything until it has leaked: its Suites keep their state, no Secret is written
   or removed, and the condition says "not asked again before this time; next check at". An honest namespace never reaches it (four Suites
