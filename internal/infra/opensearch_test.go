@@ -8,11 +8,18 @@ package infra
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestOpenSearchPing(t *testing.T) {
@@ -70,5 +77,73 @@ func TestOpenSearchPingOverATLSServerThatSpeaksHTTP2(t *testing.T) {
 	}
 	if proto != 1 {
 		t.Errorf("the request came over HTTP/%d, want HTTP/1.1", proto)
+	}
+}
+
+// The certificate of the server is checked: one that the pool does not hold is refused, over HTTP/1.1 and over h2 (a check that did not
+// verify it would send the password of the user to whoever answers; round 13 mutation os-insecure).
+func TestOpenSearchPingRefusesACertificateThatIsNotTrusted(t *testing.T) {
+	foreign := x509.NewCertPool() // holds a certificate of its own, which is not the one of the server (httptest gives every server the same)
+	foreign.AddCert(selfSigned(t))
+	previousPool, previousLocal := openSearchRootCAs, allowLocalDial
+	defer func() { openSearchRootCAs, allowLocalDial = previousPool, previousLocal }()
+	allowLocalDial = true
+	for _, h2 := range []bool{false, true} {
+		var reached bool
+		srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			reached = true
+			_, _ = w.Write([]byte(`{}`))
+		}))
+		srv.EnableHTTP2 = h2
+		srv.StartTLS()
+		for name, pool := range map[string]*x509.CertPool{"the system pool": nil, "the pool of another server": foreign} {
+			openSearchRootCAs = pool
+			err := OpenSearchPing(context.Background(), srv.URL, "messages", "secret-password")
+			if err == nil || !strings.Contains(err.Error(), "x509") || strings.Contains(err.Error(), "secret-password") {
+				t.Errorf("h2=%v, %s: %v, want a certificate that is not trusted", h2, name, err)
+			}
+		}
+		srv.Close()
+		if reached {
+			t.Errorf("h2=%v: the request reached a server whose certificate is not trusted", h2)
+		}
+	}
+}
+
+// selfSigned is a certificate that no server of the tests uses.
+func selfSigned(t *testing.T) *x509.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "elsewhere.example.test"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true,
+		KeyUsage: x509.KeyUsageCertSign}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cert
+}
+
+// A server that speaks nothing newer than TLS 1.1 is refused. (Go's own default is TLS 1.2: the line that sets it is a guard against a
+// change of the default, and a test cannot tell it from the default.)
+func TestOpenSearchPingRefusesTLS11(t *testing.T) {
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) }))
+	srv.TLS = &tls.Config{MinVersion: tls.VersionTLS10, MaxVersion: tls.VersionTLS11}
+	srv.StartTLS()
+	defer srv.Close()
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	previousPool, previousLocal := openSearchRootCAs, allowLocalDial
+	openSearchRootCAs, allowLocalDial = pool, true
+	defer func() { openSearchRootCAs, allowLocalDial = previousPool, previousLocal }()
+	if err := OpenSearchPing(context.Background(), srv.URL, "messages", "right"); err == nil {
+		t.Error("a server that speaks TLS 1.1 at most was read")
 	}
 }
