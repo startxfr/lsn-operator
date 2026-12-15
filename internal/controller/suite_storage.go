@@ -101,12 +101,12 @@ func (p storageProbe) verdict(ctx context.Context) (storedBucket, probeStatus) {
 				turn.panicked() // released, and charged as a failure of the service
 			}
 		}()
-		callCtx, cancel := context.WithTimeout(p.parent, infra.CheckTimeout)
+		callCtx, cancel := context.WithTimeout(p.parent, teamCallTimeout)
 		defer cancel()
 		if p.names {
 			callCtx = infra.ForTeam(callCtx, p.namespace)
 		}
-		turn.chargeNotThere = p.names // with no list, a bucket that is not there says nothing that a web server does not say: it is charged
+		turn.chargeNotThere = true // a bucket that is not there is a failure of the team that guessed it: a 404 is never free (a name oracle)
 		b, err := p.inspect(callCtx, p.target, p.bucket, p.browser)
 		ended = true
 		turn.end(p.parent, err, b.Exists)

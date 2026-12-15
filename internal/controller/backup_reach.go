@@ -152,18 +152,11 @@ func (c *answers[T]) check(ctx context.Context, namespace, key, version string, 
 			return a.value, answerFresh, 0
 		}
 	}
-	if f, found := c.inflight[key]; found {
+	if _, found := c.inflight[key]; found {
+		// The call of another worker is under way for this very key: this pass does not wait for it with its worker (a namespace would hold
+		// as many workers as it has Suites that ask the same bucket), it is told that nothing was asked and asks again soon.
 		c.mu.Unlock()
-		select {
-		case <-f.done:
-		case <-ctx.Done():
-			return value, answerNone, retryWait
-		}
-		switch {
-		case f.version != version || f.status == probeDeferred:
-			return value, answerNone, retryWait
-		}
-		return f.value, answerFresh, 0
+		return value, answerNone, retryWait
 	}
 	f := &flight[T]{done: make(chan struct{}), version: version}
 	c.inflight[key] = f
@@ -321,8 +314,9 @@ func bucketReachFor(inspect infra.S3InspectFunc, secret *corev1.Secret, b lasuit
 						}
 					}()
 					// The call runs under its own timeout, and not under the deadline of the pass that callRoom let it start in.
-					callCtx, stop := context.WithTimeout(ctx, infra.CheckTimeout)
+					callCtx, stop := context.WithTimeout(ctx, teamCallTimeout)
 					defer stop()
+					turn.chargeNotThere = true
 					oneTry := target
 					oneTry.OneTry = true
 					got, err := inspect(callCtx, oneTry, want.Bucket, false)

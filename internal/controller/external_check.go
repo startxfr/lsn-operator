@@ -74,6 +74,7 @@ func (st *infraStatus) externalCheck(ctx context.Context, namespace, component, 
 // check is made every time.
 func (st *infraStatus) externalCheckWith(ctx context.Context, namespace, component, target, inputs string, team bool,
 	call func(context.Context) error) (externalOutcome, string) {
+	startBudget(ctx) // the deadline of the pass starts with the first check, whatever it is: a call of a team no longer starts it
 	if st.outOfTime(ctx, component) {
 		return outcomeCut, ""
 	}
@@ -110,7 +111,7 @@ func (st *infraStatus) externalCheckWith(ctx context.Context, namespace, compone
 	}
 	// The call runs under its own timeout and not under the deadline of the pass: callRoom left it the time, and a call that the deadline cut
 	// would be free. Only the stop of the reconcile cuts it.
-	bctx, cancel := context.WithTimeout(ctx, infra.CheckTimeout)
+	bctx, cancel := context.WithTimeout(ctx, teamCallTimeout)
 	defer cancel()
 	// Whatever happens to the call, even a panic that the controller recovers, the key is released: a reservation that is not ends in a key
 	// that is "under way" for ever and a namespace that counts a check that never ends. A panic is a failure of the service (it is what a
@@ -127,8 +128,7 @@ func (st *infraStatus) externalCheckWith(ctx context.Context, namespace, compone
 	took := time.Since(started)
 	switch {
 	case err == nil:
-		externalBackoff.finishFor(key, namespace, callOK, took)
-		externalBackoff.markGood(key, inputs)
+		externalBackoff.finishWith(key, namespace, callOK, took, inputs)
 		return outcomeOK, ""
 	case ctx.Err() != nil:
 		externalBackoff.finishFor(key, namespace, callCut, took) // the reconcile itself was stopped: nothing is known, and nothing is said
@@ -237,10 +237,7 @@ const (
 	// answer in the window waits for the window to give one back. A success does not give it back. The targets that answered, whose last
 	// result is a success, are exempt, and their failures have as many of their own: so a namespace has at most twice this number an hour.
 	namespaceFailures = 10
-	// namespaceInFlight is how many checks of a team of one namespace may run at the same time: one, so that a namespace holds at most one
-	// worker of the four with its probes, whatever the number of its Suites.
-
-	namespaceWindow = time.Hour
+	namespaceWindow   = time.Hour
 	// goodFloor is how long a good answer of a PostgreSQL, a Valkey or an OpenSearch of a team is served again to the same inputs.
 	goodFloor = time.Minute
 )
@@ -260,6 +257,9 @@ func (n *namespaceBudget) leak(now time.Time) {
 
 // over tells whether the namespace has used its time, and how long until it has leaked enough for one more check: never less than a minute.
 func (n *namespaceBudget) over() (bool, time.Duration) {
+	if probeBudget <= 0 {
+		return true, namespaceWindow
+	}
 	if n.spent < probeBudget {
 		return false, 0
 	}
@@ -362,11 +362,20 @@ func (b *failureBackoff) finish(key, namespace string, result callResult) time.D
 
 // finishFor is finish for a call that took d of the real time of a worker, whatever its result: the namespace is charged for it.
 func (b *failureBackoff) finishFor(key, namespace string, result callResult, d time.Duration) time.Duration {
+	return b.finishWith(key, namespace, result, d, "")
+}
+
+// finishWith is finishFor for a check whose every input is in inputs: a good answer is marked good in the same step that releases the
+// key, so that a failure of the same key by another worker cannot come between the two and be served as good for a minute.
+func (b *failureBackoff) finishWith(key, namespace string, result callResult, d time.Duration, inputs string) time.Duration {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := b.now()
 	e := b.entries[key]
-	if e == nil { // forgotten while it ran (the tests)
+	if e == nil { // forgotten while it ran (the tests): what it reserved is still given back
+		if n := b.namespaces[namespace]; n != nil {
+			n.pending = max(n.pending-1, 0)
+		}
 		return 0
 	}
 	e.inflight = false
@@ -387,6 +396,9 @@ func (b *failureBackoff) finishFor(key, namespace string, result callResult, d t
 	switch result {
 	case callOK:
 		e.failures, e.until, e.okAt = 0, time.Time{}, now
+		if inputs != "" {
+			e.goodAt, e.goodInputs = now, inputs
+		}
 		return 0
 	case callCut:
 		return 0
@@ -504,15 +516,6 @@ func (b *failureBackoff) good(key, inputs string) bool {
 	return inputs != "" && e != nil && e.goodInputs == inputs && !e.goodAt.IsZero() && b.now().Sub(e.goodAt) < goodFloor
 }
 
-// markGood says that the key answered well to these inputs now.
-func (b *failureBackoff) markGood(key, inputs string) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if e := b.entries[key]; e != nil && inputs != "" {
-		e.goodAt, e.goodInputs = b.now(), inputs
-	}
-}
-
 // inputsKey is a key of this process alone, so that the digest of a password cannot be tried against a list of passwords.
 var inputsKey = func() []byte {
 	key := make([]byte, 32)
@@ -581,10 +584,11 @@ func beginS3(namespace, endpoint, accessKeyID, bucket string) (s3Turn, time.Dura
 	return t, wait, state
 }
 
-// end ends the turn. Whatever arrives once the pass was stopped or its deadline passed is neutral, a success included: the answer cache
-// discards the verdict of such a call, and the key is not credited for what is not kept. Otherwise an error of the service is a failure,
-// and a bucket that is there is an answer (it starts the wait again and earns the exemption); one that is not there (an HTTP 404 to
-// the HEAD, which any server can say) is neither charged nor believed: it says nothing of the key.
+// end ends the turn, with the context of the reconcile (and not the one of the call, whose timeout is an answer): whatever arrives once the
+// reconcile was stopped is neutral, a success included, since nothing is kept of it. Otherwise an error of the service is a failure, and a
+// bucket that is there is an answer (it starts the wait again and earns the exemption). One that is not there (an HTTP 404 to the HEAD,
+// which any server can say) is a failure that is charged, with no exemption, when chargeNotThere is set (a team's probe), and says nothing
+// of the key otherwise.
 func (t s3Turn) end(ctx context.Context, err error, exists bool) {
 	result := callCut
 	switch {

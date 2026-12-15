@@ -64,6 +64,13 @@ func withinBudget(ctx context.Context) (context.Context, context.CancelFunc) {
 	return ctx, func() {}
 }
 
+// startBudget starts the deadline of the checks of the pass, if it was not started: the first check of a pass, whatever it is, starts it.
+func startBudget(ctx context.Context) {
+	if d, ok := ctx.Value(probeDeadlineKey{}).(*probeDeadline); ok {
+		d.start()
+	}
+}
+
 // budgetLeft tells whether the pass may still ask a service.
 func budgetLeft(ctx context.Context) bool {
 	if d, ok := ctx.Value(probeDeadlineKey{}).(*probeDeadline); ok {
@@ -83,6 +90,9 @@ func (d *probeDeadline) left() time.Duration {
 	}
 	return time.Until(d.at)
 }
+
+// teamCallTimeout is the time that a call of a team may take once it started (a variable for the tests, which make it a few milliseconds).
+var teamCallTimeout = infra.CheckTimeout
 
 // callRoomNeeded is the time that a check of a team needs left in the pass to start (a variable for the tests, which make a pass of a few
 // milliseconds).

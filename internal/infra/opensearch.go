@@ -9,6 +9,7 @@ package infra
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net/http"
@@ -327,6 +328,10 @@ func checkOpenSearchEndpoint(u *url.URL) error {
 // failed. The error never contains the password.
 type OpenSearchPingFunc func(ctx context.Context, endpoint, username, password string) error
 
+// openSearchRootCAs is the pool that the check trusts: nil is the system pool. A variable so that a test can trust the certificate of its
+// server.
+var openSearchRootCAs *x509.CertPool
+
 // OpenSearchPing asks an OpenSearch for its version, as a user: the server must answer
 // over HTTPS, with a certificate that the system trusts, and accept the credentials.
 func OpenSearchPing(ctx context.Context, endpoint, username, password string) error {
@@ -356,6 +361,15 @@ func OpenSearchPing(ctx context.Context, endpoint, username, password string) er
 	// HTTP/2 retries a request that the server refused (GOAWAY, REFUSED_STREAM): one request is one request.
 	transport.ForceAttemptHTTP2 = false
 	transport.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+	// The clone of the default transport offers h2 in the ALPN of its TLS configuration, once the process has used HTTP/2; with no handler
+	// for it, a server that picks h2 gets a request that it cannot read. Only HTTP/1.1 is offered.
+	if transport.TLSClientConfig == nil {
+		transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	} else {
+		transport.TLSClientConfig = transport.TLSClientConfig.Clone()
+	}
+	transport.TLSClientConfig.NextProtos = []string{"http/1.1"}
+	transport.TLSClientConfig.RootCAs = openSearchRootCAs
 	// This dial is redundant with CheckHost above, except for a DNS rebinding: a name that resolves to
 	// an address that is allowed when CheckHost asks, and to a forbidden one when this dial asks. No test can make a resolver answer
 	// twice differently, so this line is kept by review, not by a test (accepted by lsn-main, 2026-12-13).

@@ -608,7 +608,7 @@ func (r *SuiteReconciler) reconcileObjectStorage(ctx context.Context, s *lasuite
 			// No answer and none asked: the pass had no time, or the call of another worker is under way. It counts as a cut: the delay
 			// grows while it goes on (cutDelays), where a wait that is given (waited) has its own.
 			st.cuts++
-			st.notReady = append(st.notReady, fmt.Sprintf("objectStorage: bucket %s is read again in a moment", bucket))
+			st.notReady = append(st.notReady, fmt.Sprintf("objectStorage: bucket %s is read again in a moment", infra.Shorten(bucket, 64)))
 			continue
 		}
 		// One form of the name in every text: a long name read in full in one and cut in another would tell a failure from a bucket that is
@@ -630,9 +630,9 @@ func (r *SuiteReconciler) reconcileObjectStorage(ctx context.Context, s *lasuite
 		}
 		switch verdict.cors {
 		case corsUnreadable:
-			fail("cannot read the CORS rules of bucket %s (the credentials need s3:GetBucketCORS)", bucket)
+			fail("cannot read the CORS rules of bucket %s (the credentials need s3:GetBucketCORS)", shown)
 		case corsMissing:
-			fail("bucket %s has no CORS rule allowing PUT from %s; expected rule: %s", bucket, probe.origin,
+			fail("bucket %s has no CORS rule allowing PUT from %s; expected rule: %s", shown, probe.origin,
 				infra.ExpectedCORS(probe.origin))
 		}
 		name := infra.SecretName(s.Name, app, infra.ConnectionObjectStorage)
