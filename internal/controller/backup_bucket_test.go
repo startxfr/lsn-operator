@@ -760,7 +760,8 @@ func TestOneCallAtATimeForAKey(t *testing.T) {
 		return func(context.Context) (bool, probeStatus) { calls++; return ok, probeDone }
 	}
 
-	// One call at a time for a key: the callers that arrive while it is under way wait for its answer.
+	// One call at a time for a key: the callers that arrive while it is under way are told at once that nothing was asked, and do not hold
+	// their worker for it (a namespace would hold as many workers as it has Suites that ask the same bucket).
 	c := answersWith(&now)
 	var inside, most atomic.Int32
 	release := make(chan struct{})
@@ -786,10 +787,14 @@ func TestOneCallAtATimeForAKey(t *testing.T) {
 	if most.Load() != 1 {
 		t.Errorf("%d calls at the same time for one key", most.Load())
 	}
-	for i, ok := range results {
-		if !ok {
-			t.Errorf("caller %d did not get the answer", i)
+	answered := 0
+	for _, ok := range results {
+		if ok {
+			answered++
 		}
+	}
+	if answered != 1 {
+		t.Errorf("%d callers got the answer of the one call, want exactly the one that made it: the others do not wait", answered)
 	}
 
 	// A caller that waits for a call made with another version of the Secret does not get its answer (S1).
@@ -816,12 +821,12 @@ func TestOneCallAtATimeForAKey(t *testing.T) {
 
 	// A caller that waits gives up when its context is done, at once, and the call that is under way is not disturbed.
 	c = answersWith(&now)
-	release = make(chan struct{})
-	started = make(chan struct{})
+	release3 := make(chan struct{})
+	started3 := make(chan struct{})
 	go func() {
-		c.check(ctx, "ns", "k", "1", func(context.Context) (bool, probeStatus) { close(started); <-release; return true, probeDone })
+		c.check(ctx, "ns", "k", "1", func(context.Context) (bool, probeStatus) { close(started3); <-release3; return true, probeDone })
 	}()
-	<-started
+	<-started3
 	waiter, cancel := context.WithCancel(ctx)
 	done := make(chan answerState, 1)
 	go func() { _, st, _ := c.check(waiter, "ns", "k", "1", probe(true)); done <- st }()
@@ -835,7 +840,7 @@ func TestOneCallAtATimeForAKey(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Error("a cancelled waiter is still waiting")
 	}
-	close(release)
+	close(release3)
 }
 
 // TestAProbeThatFailsLeavesNothingHeld checks that a probe that panics gives the failure, is not kept and does not leave its key held, and that a

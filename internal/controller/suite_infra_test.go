@@ -684,6 +684,64 @@ var _ = Describe("Suite infrastructure", func() {
 		Expect(condition(s, lasuitev1alpha1.ConditionBackupKeyUnverified)).To(BeNil())
 	})
 
+	It("asks a PostgreSQL again when only its password, its CA or its SSL mode changes, whatever the floor of a good answer (S4 of lsn-security)", func() {
+		creds := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "inf-fd-pg"},
+			StringData: map[string]string{"username": "app", "password": "pw-1"}}
+		Expect(k8sClient.Create(ctx, creds)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, creds) })
+		ca := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "inf-fd-ca"}, StringData: map[string]string{"ca.crt": "CA-1"}}
+		Expect(k8sClient.Create(ctx, ca)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ca) })
+		key := setup("inf-fd", func(s *lasuitev1alpha1.Suite) {
+			s.Spec.Components = append(s.Spec.Components, lasuitev1alpha1.Component{Kind: lasuitev1alpha1.ComponentPostgreSQL,
+				External: &lasuitev1alpha1.ExternalComponent{Endpoint: "pg.example.com:5433", CredentialsSecretRef: corev1.LocalObjectReference{Name: "inf-fd-pg"},
+					CASecretRef: &corev1.LocalObjectReference{Name: "inf-fd-ca"}}})
+		})
+		logins := 0
+		r := suiteReconciler(allProviders)
+		r.PostgreSQLLogin = func(context.Context, infra.PostgreSQLTarget) error { logins++; return nil }
+		run(r, key)
+		first := logins
+		Expect(first).To(BeNumerically(">", 0))
+		run(r, key)
+		Expect(logins).To(Equal(first), "the same inputs: a good answer of a moment ago is served")
+
+		changes := []struct {
+			name string
+			do   func()
+		}{
+			{"the password", func() {
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(creds), creds)).To(Succeed())
+				creds.Data = map[string][]byte{"username": []byte("app"), "password": []byte("pw-2")}
+				Expect(k8sClient.Update(ctx, creds)).To(Succeed())
+			}},
+			{"the CA", func() {
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ca), ca)).To(Succeed())
+				ca.Data = map[string][]byte{"ca.crt": []byte("CA-2")}
+				Expect(k8sClient.Update(ctx, ca)).To(Succeed())
+			}},
+			{"the SSL mode", func() {
+				editSuiteComponent := func(s *lasuitev1alpha1.Suite) {
+					for i := range s.Spec.Components {
+						if s.Spec.Components[i].Kind == lasuitev1alpha1.ComponentPostgreSQL && s.Spec.Components[i].External != nil {
+							s.Spec.Components[i].External.SSLMode = lasuitev1alpha1.PostgreSQLSSLMode("verify-ca")
+						}
+					}
+				}
+				s := &lasuitev1alpha1.Suite{}
+				Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+				editSuiteComponent(s)
+				Expect(k8sClient.Update(ctx, s)).To(Succeed())
+			}},
+		}
+		for _, change := range changes {
+			before := logins
+			change.do()
+			run(r, key)
+			Expect(logins).To(BeNumerically(">", before), "a changed "+change.name+" is another question: the service is asked, not served the good answer of the old one")
+		}
+	})
+
 	It("checks an external PostgreSQL and copies its credentials into the connection Secrets", func() {
 		creds := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "inf-ext-pg"},
 			StringData: map[string]string{"username": "app", "password": "s3cret-value"}}

@@ -197,6 +197,30 @@ var _ = Describe("OpenSearch", func() {
 		Expect(get(infra.OpenSearchCluster, ns, cluster)).NotTo(BeNil())
 	})
 
+	It("asks an external OpenSearch again when its password changes, whatever the floor of a good answer (S4 of lsn-security)", func() {
+		creds := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "os-fd-creds"},
+			StringData: map[string]string{"username": "messages", "password": "pw-1"}}
+		Expect(k8sClient.Create(ctx, creds)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, creds) })
+		key, _ := setup("os-fd", lasuitev1alpha1.PlatformKubernetes, func(s *lasuitev1alpha1.Suite) {
+			s.Spec.Components = append(s.Spec.Components, lasuitev1alpha1.Component{Kind: lasuitev1alpha1.ComponentOpenSearch,
+				External: &lasuitev1alpha1.ExternalComponent{Endpoint: "https://search.example.com:9200",
+					CredentialsSecretRef: corev1.LocalObjectReference{Name: "os-fd-creds"}}})
+		})
+		asked := 0
+		r := suiteReconciler(allProviders)
+		r.OpenSearchPing = func(context.Context, string, string, string) error { asked++; return nil }
+		run(r, key)
+		Expect(asked).To(Equal(1))
+		run(r, key)
+		Expect(asked).To(Equal(1), "the same inputs: a good answer of a moment ago is served")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(creds), creds)).To(Succeed())
+		creds.Data = map[string][]byte{"username": []byte("messages"), "password": []byte("pw-2")}
+		Expect(k8sClient.Update(ctx, creds)).To(Succeed())
+		run(r, key)
+		Expect(asked).To(Equal(2), "a changed password is another question")
+	})
+
 	It("runs a dedicated cluster in the Suite namespace on request, without the capability", func() {
 		key, _ := setup("os-ded", lasuitev1alpha1.PlatformKubernetes, func(s *lasuitev1alpha1.Suite) {
 			s.Spec.Components = append(s.Spec.Components, lasuitev1alpha1.Component{Kind: lasuitev1alpha1.ComponentOpenSearch,

@@ -724,6 +724,7 @@ func TestABucketThatIsNotThereEarnsNoExemption(t *testing.T) {
 	if !notThere {
 		t.Error("a bucket that is not there earned the exemption")
 	}
+	now = now.Add(2 * time.Minute) // the wait that the 404 started is over
 	exists = true
 	p.verdict(context.Background())
 	externalBackoff.mu.Lock()
@@ -951,7 +952,7 @@ func TestACheckOfATeamDoesNotStartWithLessTimeThanItNeeds(t *testing.T) {
 	resetBucketChecks()
 	defer resetBucketChecks()
 	short := withProbeBudget(context.Background(), infra.CheckTimeout-time.Second)
-	enough := withProbeBudget(context.Background(), infra.CheckTimeout+time.Second)
+	enough := withProbeBudget(context.Background(), infra.CheckTimeout+3*time.Second)
 	started := 0
 	call := func(context.Context) error { started++; return nil }
 	inspect := func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
@@ -1364,9 +1365,9 @@ func TestOnlyTheProbesOfATeamAreOneTry(t *testing.T) {
 	}
 }
 
-// With no list, a bucket that is not there is a failure that is charged and earns no exemption: a web server of the network answers 404
-// to any path (lsn-security MF1); with a list it is neutral, as before.
-func TestABucketThatIsNotThereIsChargedWhenNoListIsSet(t *testing.T) {
+// A bucket that is not there is a failure that is charged and earns no exemption, with a list or not: a 404 that is free is a name oracle
+// on a shared S3 service (lsn-security MF1, S3 of round 11).
+func TestABucketThatIsNotThereIsCharged(t *testing.T) {
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
 	useClock(t, &now)
 	resetBucketChecks()
@@ -1384,12 +1385,19 @@ func TestABucketThatIsNotThereIsChargedWhenNoListIsSet(t *testing.T) {
 		return 0
 	}
 	(storageProbe{inspect: missing, target: target, bucket: "listed", team: true, namespace: "ns"}).verdict(context.Background())
-	if failures() != 0 {
-		t.Errorf("with a list a bucket that is not there was charged: %d", failures())
+	if failures() != 1 {
+		t.Errorf("with a list a bucket that is not there was charged %d times, want 1", failures())
 	}
 	(storageProbe{inspect: missing, target: target, bucket: "open", team: true, namespace: "ns", names: true}).verdict(context.Background())
-	if failures() != 1 {
-		t.Errorf("with no list a bucket that is not there was charged %d times, want 1", failures())
+	if failures() != 2 {
+		t.Errorf("with no list a bucket that is not there: %d charged in all, want 2", failures())
+	}
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "s3", ResourceVersion: "1"}, Data: map[string][]byte{
+		infra.KeyAccessKeyID: []byte("AKIA-M"), infra.KeySecretAccessKey: []byte("x")}}
+	_, _, _ = bucketReachFor(missing, secret, lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://gone"}, true)(context.Background(),
+		infra.BackupLocation{Bucket: "gone"})
+	if failures() != 3 {
+		t.Errorf("a bucket of the backups that is not there: %d charged in all, want 3", failures())
 	}
 	key := bucketKey("ns", "s3", normalTarget(infra.EndpointLabel(target.Endpoint)+"/akia/open"))
 	externalBackoff.mu.Lock()
@@ -1405,4 +1413,184 @@ func failFast(t *testing.T, d time.Duration) {
 	t.Helper()
 	timer := time.AfterFunc(d, func() { panic(fmt.Sprintf("%s did not end in %v", t.Name(), d)) })
 	t.Cleanup(func() { timer.Stop() })
+}
+
+// The deadline of the pass starts with the first check of a team, whatever it is: later checks of a pass that has used its time are cut,
+// without a pass shorter than a check needs (lsn-security M1).
+func TestTheDeadlineOfThePassStartsWithAnyFirstCheck(t *testing.T) {
+	externalBackoff.forget()
+	defer externalBackoff.forget()
+	previous := callRoomNeeded
+	callRoomNeeded = 20 * time.Millisecond
+	defer func() { callRoomNeeded = previous }()
+	ctx := withProbeBudget(context.Background(), 120*time.Millisecond)
+	started, cut := 0, 0
+	for i := range 6 {
+		st := &infraStatus{}
+		out, _ := st.externalCheck(ctx, "ns", "valkey", fmt.Sprintf("h%d:6379/u", i), true, func(context.Context) error {
+			started++
+			time.Sleep(40 * time.Millisecond)
+			return nil
+		})
+		if out == outcomeCut {
+			cut++
+		}
+	}
+	if cut == 0 || started >= 6 {
+		t.Errorf("six sequential checks of 40 ms in a pass of 120 ms: %d started, %d cut; want the later ones cut", started, cut)
+	}
+}
+
+// One namespace holds at most one worker with its checks: while one runs, every other check of the namespace, of any key, is told at once
+// that it is not asked (a cut) and does not wait for it; another namespace is not touched (lsn-main).
+func TestOneNamespaceHoldsAtMostOneWorker(t *testing.T) {
+	externalBackoff.forget()
+	defer externalBackoff.forget()
+	release := make(chan struct{})
+	var inside, most atomic.Int32
+	call := func(context.Context) error { //nolint:unparam // the call of a check that answers
+		if n := inside.Add(1); n > most.Load() {
+			most.Store(n)
+		}
+		<-release
+		inside.Add(-1)
+		return nil
+	}
+	results := make(chan externalOutcome, 8)
+	var group sync.WaitGroup
+	for i := range 8 {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			out, _ := (&infraStatus{}).externalCheck(context.Background(), "ns", "valkey", fmt.Sprintf("h%d:6379/u", i), true, call)
+			results <- out
+		}()
+	}
+	// Seven of the eight return while the first still runs: they do not wait for it.
+	cuts := 0
+	for range 7 {
+		select {
+		case out := <-results:
+			if out == outcomeCut {
+				cuts++
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("a check of a namespace waited for the check of its own namespace: it holds a worker")
+		}
+	}
+	// Another namespace is asked while the first still runs.
+	if out, _ := (&infraStatus{}).externalCheck(context.Background(), "other", "valkey", "h:6379/u", true, func(context.Context) error { return nil }); out != outcomeOK {
+		t.Errorf("another namespace: %v, want it asked", out)
+	}
+	close(release)
+	group.Wait()
+	if cuts != 7 || most.Load() != 1 {
+		t.Errorf("%d cut and %d at the same time, want 7 and 1", cuts, most.Load())
+	}
+}
+
+// The same bucket asked by several Suites of one namespace at once is one call: the others are told at once that nothing was asked, and none
+// of them waits for the call under way with its worker (lsn-security M2).
+func TestTheSuitesThatAskTheSameBucketDoNotWaitForEachOther(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	useClock(t, &now)
+	resetBucketChecks()
+	defer resetBucketChecks()
+	release := make(chan struct{})
+	var asked atomic.Int32
+	inspect := func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
+		asked.Add(1)
+		<-release
+		return infra.S3Bucket{Exists: true}, nil
+	}
+	target := infra.S3Target{Endpoint: "https://s3.example.test", AccessKeyID: "AKIA", SecretAccessKey: "x"}
+	probe := storageProbe{inspect: inspect, target: target, bucket: "shared", team: true, namespace: "ns"}
+	states := make(chan answerState, 4)
+	var group sync.WaitGroup
+	for range 4 {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			_, state, _ := checkedStorage.check(context.Background(), "ns", "same-key", "1", probe.verdict)
+			states <- state
+		}()
+	}
+	none := 0
+	for range 3 {
+		select {
+		case state := <-states:
+			if state == answerNone {
+				none++
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("a Suite waited for the call of another Suite for the same bucket: it holds a worker")
+		}
+	}
+	close(release)
+	group.Wait()
+	if none != 3 || asked.Load() != 1 {
+		t.Errorf("%d told nothing was asked, %d calls: want 3 and 1", none, asked.Load())
+	}
+}
+
+// The mark of a good answer is set with the release of the key, so that a failure of the same key by another worker cannot come between
+// the two and leave the failure served as good (lsn-security S1).
+func TestAGoodAnswerIsNotServedAfterAFailureOfTheKey(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	b := backoffAt(&now)
+	b.begin("k", "ns")
+	b.finishWith("k", "ns", callOK, 0, "inputs")
+	if !b.good("k", "inputs") {
+		t.Fatal("a good answer is not served")
+	}
+	now = now.Add(goodFloor + time.Second)
+	b.begin("k", "ns")
+	b.finishWith("k", "ns", callFailed, 0, "")
+	now = now.Add(time.Second)
+	if b.good("k", "inputs") {
+		t.Error("a failure of the key left the earlier good answer served")
+	}
+}
+
+// A call that really runs out of its own time is a failure that is charged, in the checks, the storage and the backups: its timeout is an
+// answer, and the deadline of the pass is not what ended it (lsn-security S2).
+func TestACallThatRunsOutOfItsTimeIsCharged(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	useClock(t, &now)
+	resetBucketChecks()
+	defer resetBucketChecks()
+	previous := teamCallTimeout
+	teamCallTimeout = 30 * time.Millisecond
+	defer func() { teamCallTimeout = previous }()
+	failures := func() int {
+		externalBackoff.mu.Lock()
+		defer externalBackoff.mu.Unlock()
+		if n := externalBackoff.namespaces["ns"]; n != nil {
+			return len(n.failures)
+		}
+		return 0
+	}
+	slow := func(c context.Context) error { <-c.Done(); return c.Err() }
+	if out, _ := (&infraStatus{}).externalCheck(context.Background(), "ns", "valkey", "h:6379/u", true, slow); out != outcomeFailed {
+		t.Errorf("a check that ran out of its time: %v, want a failure", out)
+	}
+	if failures() != 1 {
+		t.Errorf("the check: %d charged, want 1", failures())
+	}
+	hang := func(c context.Context, _ infra.S3Target, _ string, _ bool) (infra.S3Bucket, error) {
+		<-c.Done()
+		return infra.S3Bucket{}, c.Err()
+	}
+	target := infra.S3Target{Endpoint: "https://s3.example.test", AccessKeyID: "AKIA", SecretAccessKey: "x"}
+	(storageProbe{inspect: hang, target: target, bucket: "b", team: true, namespace: "ns"}).verdict(context.Background())
+	if failures() != 2 {
+		t.Errorf("the storage: %d charged in all, want 2", failures())
+	}
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "s3", ResourceVersion: "1"}, Data: map[string][]byte{
+		infra.KeyAccessKeyID: []byte("AKIA-H"), infra.KeySecretAccessKey: []byte("x")}}
+	_, _, _ = bucketReachFor(hang, secret, lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://bkt"}, true)(context.Background(),
+		infra.BackupLocation{Bucket: "bkt"})
+	if failures() != 3 {
+		t.Errorf("the backups: %d charged in all, want 3", failures())
+	}
 }

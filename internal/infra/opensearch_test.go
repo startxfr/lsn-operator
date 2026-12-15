@@ -8,6 +8,7 @@ package infra
 
 import (
 	"context"
+	"crypto/x509"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -45,5 +46,29 @@ func TestOpenSearchURL(t *testing.T) {
 	}
 	if OpenSearchIndexPrefix("acme", "a-b") == OpenSearchIndexPrefix("acme-a", "b") {
 		t.Error("prefixes of two Suites collide")
+	}
+}
+
+// A server that speaks HTTP/2 behind TLS (an ingress, a router, a load balancer) is asked over HTTP/1.1: the check offers no h2 that it
+// has no handler for, and a healthy OpenSearch is not read as failed (lsn-security M3).
+func TestOpenSearchPingOverATLSServerThatSpeaksHTTP2(t *testing.T) {
+	var proto int
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proto = r.ProtoMajor
+		_, _ = w.Write([]byte(`{"version":{"number":"2.19.2"}}`))
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	previousPool, previousLocal := openSearchRootCAs, allowLocalDial
+	openSearchRootCAs, allowLocalDial = pool, true
+	defer func() { openSearchRootCAs, allowLocalDial = previousPool, previousLocal }()
+	if err := OpenSearchPing(context.Background(), srv.URL, "messages", "right"); err != nil {
+		t.Fatalf("a TLS server that speaks h2: %v", err)
+	}
+	if proto != 1 {
+		t.Errorf("the request came over HTTP/%d, want HTTP/1.1", proto)
 	}
 }
