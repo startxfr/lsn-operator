@@ -344,12 +344,14 @@ func (b *failureBackoff) beginFor(key, namespace string, s3 bool) (time.Duration
 	if budget.pending+budget.pendingExempt >= namespaceInFlight { // one check of a namespace at a time: the others of it are asked again soon
 		return 0, beginBusy
 	}
-	if s3 && len(budget.notThere) >= namespaceNotThere {
-		return max(budget.notThere[0].Add(namespaceWindow).Sub(now), retryWait), beginWait
-	}
 	// A target is exempt from the budget of the namespace while its last result is an answer: one failure puts it back under it. A name
 	// that a team points at its own server and then at a victim would otherwise earn the exemption and spend it.
 	exempt := e.answeredRecently(now)
+	// The budget of the buckets that are not there stops the keys that are guessing: a bucket that answered is not one of them, and a
+	// namespace at the limit does not lose the Suites that work.
+	if s3 && !exempt && len(budget.notThere) >= namespaceNotThere {
+		return max(budget.notThere[0].Add(namespaceWindow).Sub(now), retryWait), beginWait
+	}
 	spent, used := budget.failures, len(budget.failures)+budget.pending
 	if exempt {
 		spent, used = budget.exempt, len(budget.exempt)+budget.pendingExempt

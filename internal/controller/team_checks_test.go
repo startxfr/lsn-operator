@@ -274,3 +274,32 @@ func TestTheS3CallsOfATeamAreChargedTheirTime(t *testing.T) {
 		}
 	}
 }
+
+// A key that answered is not stopped by the budget of the buckets that are not there: a namespace at its limit keeps the Suites that work
+// (follow-up 2), and a key that was never asked is stopped.
+func TestTheBudgetOfTheMissingBucketsDoesNotStopAKeyThatAnswered(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	b := backoffAt(&now)
+	if _, state := b.beginFor("works", "ns", true); state != beginGo {
+		t.Fatalf("the first turn: %v", state)
+	}
+	b.finishFor("works", "ns", callOK, 0)
+	for i := range namespaceNotThere {
+		key := "guess-" + string(rune('a'+i%26)) + string(rune('a'+i/26))
+		if _, state := b.beginFor(key, "ns", true); state != beginGo {
+			t.Fatalf("a guess before the limit: %v", state)
+		}
+		b.finishFor(key, "ns", callNotThere, 0)
+	}
+	if _, state := b.beginFor("another", "ns", true); state != beginWait {
+		t.Errorf("a new key of a namespace at its limit: %v, want it to wait", state)
+	}
+	if _, state := b.beginFor("works", "ns", true); state != beginGo {
+		t.Errorf("a key that answered, in a namespace at its limit: %v, want it asked", state)
+	}
+	b.finishFor("works", "ns", callNotThere, 0) // its bucket is gone: it is a guess now, and waits like one
+	now = now.Add(namespaceWindow / 2)
+	if _, state := b.beginFor("works", "ns", true); state != beginWait {
+		t.Errorf("the same key after its bucket went: %v, want it to wait", state)
+	}
+}
