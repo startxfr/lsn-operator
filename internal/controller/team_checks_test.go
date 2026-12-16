@@ -185,3 +185,92 @@ func TestAForgottenKeyGivesBackWhatItReserved(t *testing.T) {
 		t.Errorf("an exempt check: %d reserved, %d left, want 1 and 0", reserved, left)
 	}
 }
+
+// The time that a call of a team takes is charged to its namespace whatever it ends in: an answer, a missing bucket, an error and a
+// panic, on every path (round 13 mutations ext-fail-time-free, s3-time-free and s3-panic-time-free). The fakes sleep for a known time, the
+// clock of the backoff does not move, so nothing leaks: only the real time of the calls counts.
+const chargedCall = 40 * time.Millisecond
+
+// chargedBy is the time that run adds to the time spent by the namespace.
+func chargedBy(namespace string, run func()) time.Duration {
+	before := spentBy(externalBackoff, namespace)
+	run()
+	return spentBy(externalBackoff, namespace) - before
+}
+
+func wantCharged(t *testing.T, what string, got time.Duration) {
+	t.Helper()
+	if got < chargedCall*3/4 {
+		t.Errorf("%s was charged %v to its namespace, want about %v", what, got, chargedCall)
+	}
+}
+
+// A check of PostgreSQL, Valkey or OpenSearch that fails after a known time is charged that time.
+func TestAFailedCheckOfAnExternalServiceIsChargedItsTime(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	useClock(t, &now)
+	st := &infraStatus{}
+	got := chargedBy("ns-fail", func() {
+		out, _ := st.externalCheck(context.Background(), "ns-fail", "valkey", "h:6379/u", true, func(context.Context) error {
+			time.Sleep(chargedCall)
+			return errTargetRefused
+		})
+		if out != outcomeFailed {
+			t.Errorf("the check ended in %v, want a failure", out)
+		}
+	})
+	wantCharged(t, "a failed check", got)
+}
+
+// The S3 checks of a team, through the storage of a Suite and through the backups: one that finds the bucket, one that does not, one that
+// fails, and one that panics, each charged the time of its call.
+func TestTheS3CallsOfATeamAreChargedTheirTime(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	useClock(t, &now)
+	resetBucketChecks()
+	defer resetBucketChecks()
+	slow := func(exists bool, err error) infra.S3InspectFunc {
+		return func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
+			time.Sleep(chargedCall)
+			return infra.S3Bucket{Exists: exists}, err
+		}
+	}
+	panics := func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
+		time.Sleep(chargedCall)
+		panic("a bug")
+	}
+	target := infra.S3Target{Endpoint: "https://s3.example.test", AccessKeyID: "AKIA", SecretAccessKey: "x"}
+	ctx := withProbeBudget(context.Background(), probePassBudget)
+	storage := func(namespace, bucket string, inspect infra.S3InspectFunc) func() {
+		return func() {
+			func() {
+				defer func() { _ = recover() }()
+				storageProbe{inspect: inspect, target: target, bucket: bucket, team: true, namespace: namespace}.verdict(ctx)
+			}()
+		}
+	}
+	secret := func(namespace string) *corev1.Secret {
+		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "s3", ResourceVersion: "1"}, Data: map[string][]byte{
+			infra.KeyAccessKeyID: []byte("AKIA"), infra.KeySecretAccessKey: []byte("x")}}
+	}
+	backups := func(namespace, bucket string, inspect infra.S3InspectFunc) func() {
+		return func() {
+			func() {
+				defer func() { _ = recover() }()
+				_, _, _ = bucketReachFor(inspect, secret(namespace), lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://" + bucket,
+					EndpointURL: "https://s3.example.test"}, true)(ctx, infra.BackupLocation{Bucket: bucket})
+			}()
+		}
+	}
+	for name, path := range map[string]func(string, string, infra.S3InspectFunc) func(){"the storage": storage, "the backups": backups} {
+		for what, inspect := range map[string]infra.S3InspectFunc{
+			"a bucket that is there":       slow(true, nil),
+			"a bucket that is not there":   slow(false, nil),
+			"a call that ends in an error": slow(false, errTargetRefused),
+			"a call that panics":           panics,
+		} {
+			namespace := "ns-" + name + "-" + what // one namespace and one bucket for each, so that nothing is shared
+			wantCharged(t, name+", "+what, chargedBy(namespace, path(namespace, "bucket-"+what, inspect)))
+		}
+	}
+}
