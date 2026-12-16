@@ -115,3 +115,31 @@ func TestAWaiterWithLessTimeThanTheCallIsGivenTheLastAnswer(t *testing.T) {
 		t.Errorf("a waiter with little time, another Secret: %v, want nothing", state)
 	}
 }
+
+// A waiter asks the service for itself after a call that was cut at most flightRetries times, whatever the calls that it finds under way:
+// here three owners in a row are cut, which a flight that is never taken away stands for. Without the bound the waiter would never leave.
+func TestAWaiterIsNotKeptByOwnersThatAreCutOneAfterTheOther(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	c := answersWith(&now)
+	cutFlight := &flight[bool]{done: make(chan struct{}), version: "1", status: probeDeferred}
+	close(cutFlight.done)
+	c.mu.Lock()
+	c.inflight["k"] = cutFlight // an owner that was cut, and that every wake-up of the waiter finds again
+	c.mu.Unlock()
+	got := make(chan answerState, 1)
+	go func() {
+		_, state, _ := c.checkFor(context.Background(), false, "b", "k", "1", func(context.Context) (bool, probeStatus) { return true, probeDone })
+		got <- state
+	}()
+	select {
+	case state := <-got:
+		if state != answerNone {
+			t.Errorf("a waiter that found cut calls again and again got %v, want answerNone", state)
+		}
+	case <-time.After(2 * time.Second):
+		c.mu.Lock()
+		delete(c.inflight, "k") // let the waiter of the mutant go
+		c.mu.Unlock()
+		t.Fatal("the waiter went on waiting for calls that are cut: the retries are not bounded")
+	}
+}
