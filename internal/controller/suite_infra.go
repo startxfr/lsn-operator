@@ -599,7 +599,7 @@ func (r *SuiteReconciler) reconcileObjectStorage(ctx context.Context, s *lasuite
 		verdict, state, wait := checkedStorage.checkFor(bctx, probe.team, s.Namespace, skey, creds.ResourceVersion, probe.verdict)
 		cancel()
 		// A check of a team that was put off (a worker is at another one, the namespace has no time, the pass is out of time) says nothing of
-		// the service: what was last kept for the same Secret, in the last minutes, is still the answer, and a Suite that runs does not go to
+		// the service: what was last kept for the same Secret, at most bucketCheckKeep (ten minutes) ago, is still the answer, and a Suite that runs does not go to
 		// not ready. A key that waits for its own failures says so.
 		if state == answerNone {
 			if kept, ok := keptStorageVerdict(probe.team, skey, creds.ResourceVersion, waited, own); ok {

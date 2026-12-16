@@ -44,8 +44,9 @@ const (
 
 // The answers of the services that a team names are remembered, so that no edit of a team makes the operator a request pump or grows
 // its memory. bucketCheckFloor is the least time between two calls to the same service for the same bucket and the same Secret,
-// whatever the edits of the Secret. An answer is kept for bucketCheckKeep, which only bounds the memory: none that is older than the
-// floor is ever served. There are at most bucketCheckMax of them, and bucketCheckPerNamespace for one namespace, so that a team that
+// whatever the edits of the Secret. An answer is kept for bucketCheckKeep, which bounds the memory: none that is older than the
+// floor is served as an answer (check), and one that is not older than bucketCheckKeep is shown by a caller that was put off or that has
+// less time than the call under way (lastKnown), for the same version of the Secret. There are at most bucketCheckMax of them, and bucketCheckPerNamespace for one namespace, so that a team that
 // cycles through names evicts its own answers, never those of another team: the one that was remembered first goes first (a FIFO,
 // not an LRU). Their keys are hashes, so that what a team writes, however long, takes a fixed size.
 const (
@@ -71,7 +72,8 @@ const (
 type answerState int
 
 const (
-	// answerFresh: an answer for this key and this version of the Secret, asked now or kept within the floor.
+	// answerFresh: an answer for this key and this version of the Secret, asked now, kept within the floor, or (lastKnown) kept within
+	// bucketCheckKeep for a caller that was put off.
 	answerFresh answerState = iota + 1
 	// answerStale: the answer of another version of the Secret, kept within the floor, which is not asked again before the floor is
 	// over. The value is that answer. A trust decision never takes it for the answer of this version; a condition may show it.
@@ -179,8 +181,8 @@ func (c *answers[T]) ask(ctx context.Context, namespace, key, version string, pa
 		select {
 		case <-f.done:
 		case <-ctx.Done():
-			// This caller has less time than the call: what was last known for the same Secret is still the answer, whatever its age
-			// (it is kept for bucketCheckKeep), and a Suite that is ready does not flip for the time of another pass.
+			// This caller has less time than the call: what was last known for the same Secret, if it is not older than bucketCheckKeep, is
+			// still the answer, and a Suite that is ready does not flip for the time of another pass.
 			return c.lastKnown(key, version)
 		}
 		switch {
@@ -221,11 +223,12 @@ func (c *answers[T]) ask(ctx context.Context, namespace, key, version string, pa
 // time of that pass, and it is said so.
 const flightRetries = 2
 
-// lastKnown is the answer that was last kept for key, when it was made with this version of the Secret, whatever its age.
+// lastKnown is the answer that was last kept for key, when it was made with this version of the Secret, past the floor and not past
+// bucketCheckKeep: a cache that nobody writes to is not pruned, so the age is read here.
 func (c *answers[T]) lastKnown(key, version string) (value T, state answerState, wait time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if a, found := c.byKey[key]; found && a.version == version {
+	if a, found := c.byKey[key]; found && a.version == version && c.now().Sub(a.at) < bucketCheckKeep {
 		return a.value, answerFresh, 0
 	}
 	return value, answerNone, retryWait

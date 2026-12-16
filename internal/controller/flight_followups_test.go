@@ -143,3 +143,25 @@ func TestAWaiterIsNotKeptByOwnersThatAreCutOneAfterTheOther(t *testing.T) {
 		t.Fatal("the waiter went on waiting for calls that are cut: the retries are not bounded")
 	}
 }
+
+// The last answer that a caller that was put off is given is not older than bucketCheckKeep: a cache that nobody writes to is not pruned,
+// so an answer of five hours ago would be shown again and again (lsn-security, must-fix 1).
+func TestTheLastAnswerIsNotOlderThanTheTimeThatAnswersAreKept(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	c := answersWith(&now)
+	if ok, _, _ := c.check(context.Background(), "ns", "k", "1", func(context.Context) (bool, probeStatus) { return true, probeDone }); !ok {
+		t.Fatal("the first call")
+	}
+	now = now.Add(bucketCheckKeep - time.Second)
+	if ok, state, _ := c.lastKnown("k", "1"); !ok || state != answerFresh {
+		t.Errorf("an answer kept for just under %v: %v %v, want it", bucketCheckKeep, ok, state)
+	}
+	now = now.Add(2 * time.Second)
+	if _, state, _ := c.lastKnown("k", "1"); state != answerNone {
+		t.Errorf("an answer older than %v: %v, want none", bucketCheckKeep, state)
+	}
+	now = now.Add(5 * time.Hour)
+	if _, state, _ := c.lastKnown("k", "1"); state != answerNone {
+		t.Errorf("an answer of five hours ago: %v, want none", state)
+	}
+}
