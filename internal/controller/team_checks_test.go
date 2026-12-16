@@ -303,3 +303,27 @@ func TestTheBudgetOfTheMissingBucketsDoesNotStopAKeyThatAnswered(t *testing.T) {
 		t.Errorf("the same key after its bucket went: %v, want it to wait", state)
 	}
 }
+
+// The call of the storage of a team is under the names that a team may use (infra.ForTeam) when the rule on the names applies, and under
+// no rule when the platform lists the services (round of the independent review, B).
+func TestTheStorageCallCarriesTheNamespaceOfTheTeamWhenTheNamesAreRuled(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	useClock(t, &now)
+	resetBucketChecks()
+	defer resetBucketChecks()
+	target := infra.S3Target{Endpoint: "https://s3.example.test", AccessKeyID: "AKIA", SecretAccessKey: "x"}
+	ctx := withProbeBudget(context.Background(), probePassBudget)
+	for _, names := range []bool{true, false} {
+		var namespace string
+		var carried bool
+		inspect := func(c context.Context, _ infra.S3Target, _ string, _ bool) (infra.S3Bucket, error) {
+			namespace, carried = infra.TeamNamespace(c)
+			return infra.S3Bucket{Exists: true}, nil
+		}
+		resetBucketChecks()
+		storageProbe{inspect: inspect, target: target, bucket: "docs", team: true, names: names, namespace: "acme"}.verdict(ctx)
+		if carried != names || names && namespace != "acme" {
+			t.Errorf("names=%v: the call carried (%q, %v)", names, namespace, carried)
+		}
+	}
+}

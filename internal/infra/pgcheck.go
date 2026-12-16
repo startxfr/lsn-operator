@@ -101,11 +101,7 @@ func PostgreSQLLogin(ctx context.Context, t PostgreSQLTarget) error {
 	dial := guardedDialContext(allowLocalDial, "")
 	// pgx resolves the host itself and dials the addresses: the name goes through TeamHost first.
 	cfg.LookupFunc = func(ctx context.Context, host string) ([]string, error) {
-		name, err := resolveName(ctx, host)
-		if err != nil {
-			return nil, err
-		}
-		return net.DefaultResolver.LookupHost(ctx, name)
+		return teamLookup(ctx, host, net.DefaultResolver.LookupHost)
 	}
 	cfg.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
 		conn, err := dial(ctx, network, address)
@@ -122,6 +118,16 @@ func PostgreSQLLogin(ctx context.Context, t PostgreSQLTarget) error {
 	}
 	defer func() { _ = conn.Close(context.Background()) }()
 	return conn.Ping(ctx)
+}
+
+// teamLookup resolves the name that a host is for the team that wrote it (resolveName): lookup is given that name, and never the host as it
+// was written.
+func teamLookup(ctx context.Context, host string, lookup func(context.Context, string) ([]string, error)) ([]string, error) {
+	name, err := resolveName(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	return lookup(ctx, name)
 }
 
 // PostgreSQLTLSConfig is the TLS of a libpq sslmode: none for disable, encryption without
