@@ -61,6 +61,7 @@ func TestTheNumbersOfTheDocumentsAreTheNumbersOfTheCode(t *testing.T) {
 		{&guide, "keeps an answer for a minute for a bucket", bucketCheckFloor, time.Minute},
 		{&guide, "is not asked again for a minute with the same credentials", goodFloor, time.Minute},
 		{&guide, "for up to thirty minutes", okKeep, 30 * time.Minute},
+		{&adr, "for up to thirty minutes: `okKeep`", okKeep, 30 * time.Minute},
 		{&guide, "has at most twenty failed checks an hour", 2 * namespaceFailures, 20},
 		{&guide, "(ten for the targets that did not answer in the hour, ten more for the failures of those whose last result is an answer)", namespaceFailures, 10},
 		{&adr, "**at most twenty failed tries an hour for a namespace** (ten for the targets", namespaceFailures, 10},

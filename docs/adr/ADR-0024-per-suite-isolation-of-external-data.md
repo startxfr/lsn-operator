@@ -230,7 +230,8 @@ Second round of fixes (lsn-main, lsn-security, 2026-12-13):
   - **The probing time of a namespace** is limited to 600 seconds an hour (a leaking bucket, which gives back a sixth of a second a second):
     the real time of every check of a team, a cut one and a panic included, is charged to its namespace, and a namespace that has used it
     is not asked for anything until it has leaked. What is deferred decides nothing: no Secret is written or removed, a Suite that runs
-    keeps its state, and the condition says "not asked again before this time; next check at" (pending, not a failure). The namespaces are
+    keeps its state (a check that is put off keeps the last good answer that it had to the same inputs, the same digest, for up to thirty
+    minutes: `okKeep`; a new key or a changed input is pending), and the condition says "not asked again before this time; next check at" (pending, not a failure). The namespaces are
     kept like the failures are (at most 4096), and one that has used half of its time is never the one that goes; when no namespace may go,
     a new one is deferred. It is a brake on the time that a team takes from the others, not on what it may guess.
   - **Why 600 seconds**: an honest namespace of four Suites whose services all take eleven seconds (a pass of twelve) and that are asked
