@@ -30,6 +30,9 @@ type ValkeyPingFunc func(ctx context.Context, t ValkeyTarget) error
 
 // ValkeyPing sends AUTH, when there is a password, then PING, in the Redis protocol.
 func ValkeyPing(ctx context.Context, t ValkeyTarget) error {
+	if err := refuseControlBytes(t.Username, t.Password); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
 	// The host is written by a team: the address is checked when it is dialled (ADR-0024).
@@ -54,6 +57,21 @@ func ValkeyPing(ctx context.Context, t ValkeyTarget) error {
 	}
 	if err := command(conn, r, "PING"); err != nil {
 		return fmt.Errorf("PING: %w", err)
+	}
+	return nil
+}
+
+// errControlBytes is the refusal of a user name, a password or a database name that holds a line break or a NUL: a line-oriented service (a
+// cache, a mail server) that a team points the check at would take the rest of it for commands of its own, and the startup message of a
+// PostgreSQL would take it for parameters. Nothing is sent, and the text holds none of the values.
+var errControlBytes = errors.New("the user, the password or the database name holds a line break or a NUL character")
+
+// refuseControlBytes fails when a value that goes on the wire as it is holds a CR, a LF or a NUL.
+func refuseControlBytes(values ...string) error {
+	for _, v := range values {
+		if strings.ContainsAny(v, "\r\n\x00") {
+			return errControlBytes
+		}
 	}
 	return nil
 }

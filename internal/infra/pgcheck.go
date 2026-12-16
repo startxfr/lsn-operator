@@ -70,6 +70,9 @@ func (c *cappedConn) Read(p []byte) (int, error) {
 // PostgreSQLLogin logs in with the TLS of the target, as libpq does for its sslmode,
 // then pings.
 func PostgreSQLLogin(ctx context.Context, t PostgreSQLTarget) error {
+	if err := refuseControlBytes(t.User, t.Password, t.Database); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
 	tlsConfig, err := PostgreSQLTLSConfig(t.Host, t.TLS)
