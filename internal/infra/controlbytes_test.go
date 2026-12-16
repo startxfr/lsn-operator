@@ -10,6 +10,7 @@ import (
 	"context"
 	"net"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -104,7 +105,8 @@ func TestAValkeyCheckSendsNoCredentialToAServerThatIsNotOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = l.Close() }()
-	lines := make(chan string, 64)
+	var mu sync.Mutex
+	var lines []string
 	go func() {
 		for {
 			conn, err := l.Accept()
@@ -119,7 +121,9 @@ func TestAValkeyCheckSendsNoCredentialToAServerThatIsNotOne(t *testing.T) {
 					n, err := conn.Read(buf)
 					for _, line := range strings.Split(strings.ReplaceAll(string(buf[:n]), "\r\n", "\n"), "\n") {
 						if line != "" {
-							lines <- line
+							mu.Lock()
+							lines = append(lines, line)
+							mu.Unlock()
 							_, _ = conn.Write([]byte("ERROR\r\n")) // what a memcached says of a line that it does not know
 						}
 					}
@@ -136,8 +140,9 @@ func TestAValkeyCheckSendsNoCredentialToAServerThatIsNotOne(t *testing.T) {
 		t.Errorf("a server that answers ERROR: %v, want %q", err, errNotValkey)
 	}
 	time.Sleep(100 * time.Millisecond)
-	close(lines)
-	for line := range lines {
+	mu.Lock()
+	defer mu.Unlock()
+	for _, line := range lines {
 		if line != "*1" && line != "$4" && line != "PING" {
 			t.Errorf("the server received %q: only the fixed PING may be sent before the server has answered as a Redis", line)
 		}
