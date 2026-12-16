@@ -157,17 +157,21 @@ func (c *answers[T]) checkFor(ctx context.Context, team bool, namespace, key, ve
 // ask is check and checkFor: patient says whether a caller whose key has a call in flight waits for it.
 func (c *answers[T]) ask(ctx context.Context, namespace, key, version string, patient bool, probe func(context.Context) (T, probeStatus)) (
 	value T, state answerState, wait time.Duration) {
-	c.mu.Lock()
-	if a, found := c.byKey[key]; found {
-		if age := c.now().Sub(a.at); age < bucketCheckFloor {
-			c.mu.Unlock()
-			if a.version != version {
-				return a.value, answerStale, bucketCheckFloor - age
+	for attempt := 0; ; attempt++ {
+		c.mu.Lock()
+		if a, found := c.byKey[key]; found {
+			if age := c.now().Sub(a.at); age < bucketCheckFloor {
+				c.mu.Unlock()
+				if a.version != version {
+					return a.value, answerStale, bucketCheckFloor - age
+				}
+				return a.value, answerFresh, 0
 			}
-			return a.value, answerFresh, 0
 		}
-	}
-	if f, found := c.inflight[key]; found {
+		f, found := c.inflight[key]
+		if !found {
+			break // the lock is held: this caller makes the call
+		}
 		c.mu.Unlock()
 		if !patient { // the call of another worker is under way for this very key of a team: nothing was asked, and it asks again soon
 			return value, answerNone, retryWait
@@ -175,9 +179,13 @@ func (c *answers[T]) ask(ctx context.Context, namespace, key, version string, pa
 		select {
 		case <-f.done:
 		case <-ctx.Done():
-			return value, answerNone, retryWait
+			// This caller has less time than the call: what was last known for the same Secret is still the answer, whatever its age
+			// (it is kept for bucketCheckKeep), and a Suite that is ready does not flip for the time of another pass.
+			return c.lastKnown(key, version)
 		}
 		switch {
+		case f.status == probeDeferred && f.version == version && attempt < flightRetries && ctx.Err() == nil:
+			continue // the owner had no time, or was cut: the call says nothing of the service, and this caller asks it under its own time
 		case f.version != version || f.status == probeDeferred:
 			return value, answerNone, retryWait
 		}
@@ -207,6 +215,20 @@ func (c *answers[T]) ask(ctx context.Context, namespace, key, version string, pa
 		return value, answerNone, retryWait
 	}
 	return f.value, answerFresh, 0
+}
+
+// flightRetries is how many times a caller that waited for a call that was cut asks the service itself: a call that is cut again is the
+// time of that pass, and it is said so.
+const flightRetries = 2
+
+// lastKnown is the answer that was last kept for key, when it was made with this version of the Secret, whatever its age.
+func (c *answers[T]) lastKnown(key, version string) (value T, state answerState, wait time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if a, found := c.byKey[key]; found && a.version == version {
+		return a.value, answerFresh, 0
+	}
+	return value, answerNone, retryWait
 }
 
 // run calls the probe, and turns a panic into the failure of the cache, which is not kept: the probe talks to a server that a team

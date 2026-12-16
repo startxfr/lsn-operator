@@ -763,7 +763,7 @@ func TestOneCallAtATimeForAKey(t *testing.T) {
 	// One call at a time for a key: the callers that arrive while it is under way wait for its answer (the keys of the platform are shared by
 	// the Suites of every namespace; the keys of a team are asked with checkFor and do not wait).
 	c := answersWith(&now)
-	var inside, most atomic.Int32
+	var inside, most, entered, arrived, returned atomic.Int32
 	release := make(chan struct{})
 	var group sync.WaitGroup
 	results := make([]bool, 8)
@@ -771,7 +771,9 @@ func TestOneCallAtATimeForAKey(t *testing.T) {
 		group.Add(1)
 		go func() {
 			defer group.Done()
+			arrived.Add(1)
 			results[i], _, _ = c.check(ctx, "ns", "k", "1", func(context.Context) (bool, probeStatus) {
+				entered.Add(1)
 				if n := inside.Add(1); n > most.Load() {
 					most.Store(n)
 				}
@@ -779,13 +781,20 @@ func TestOneCallAtATimeForAKey(t *testing.T) {
 				inside.Add(-1)
 				return true, probeDone
 			})
+			returned.Add(1)
 		}()
 	}
-	time.Sleep(50 * time.Millisecond)
+	for arrived.Load() < int32(len(results)) { // every caller has started: a late one would be served from the cache, and prove nothing
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if returned.Load() != 0 || entered.Load() != 1 {
+		t.Errorf("while the call is under way, %d callers returned and %d probes entered: want every caller to wait, and one probe", returned.Load(), entered.Load())
+	}
 	close(release)
 	group.Wait()
-	if most.Load() != 1 {
-		t.Errorf("%d calls at the same time for one key", most.Load())
+	if most.Load() != 1 || entered.Load() != 1 {
+		t.Errorf("%d calls at the same time for one key, %d calls in all", most.Load(), entered.Load())
 	}
 	for i, ok := range results {
 		if !ok {
@@ -1131,8 +1140,8 @@ func TestAProbeThatPanicsGivesTheFailureOfTheCache(t *testing.T) {
 	}
 }
 
-// A caller that waits for a call that had no time is told that nothing was asked, and not that the answer is the zero value of the
-// type (a refusal): lsn-security I4.
+// A caller that waits for a call that had no time, and has none itself, is told that nothing was asked, and not that the answer is the zero
+// value of the type (a refusal): lsn-security I4. One that has the time asks the service itself (TestAWaiterOfACutCallAsksTheServiceItself).
 func TestAWaiterOnACallThatHadNoTimeIsToldNothingWasAsked(t *testing.T) {
 	c := newAnswers(false)
 	ctx := context.Background()
@@ -1145,7 +1154,7 @@ func TestAWaiterOnACallThatHadNoTimeIsToldNothingWasAsked(t *testing.T) {
 	<-started
 	result := make(chan answerState, 1)
 	go func() {
-		_, state, _ := c.check(ctx, "ns", "k", "1", func(context.Context) (bool, probeStatus) { return true, probeDone })
+		_, state, _ := c.check(ctx, "ns", "k", "1", func(context.Context) (bool, probeStatus) { return true, probeDeferred })
 		result <- state
 	}()
 	time.Sleep(50 * time.Millisecond)
