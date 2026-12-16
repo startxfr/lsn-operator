@@ -1619,12 +1619,22 @@ func TestACallerOfAKeyOfThePlatformWaitsForTheCallUnderWay(t *testing.T) {
 		ok    bool
 		state answerState
 	}
+	var asked atomic.Int32
 	got := make(chan result, 1)
 	go func() {
-		ok, state, _ := c.checkFor(context.Background(), false, "other-ns", "shared", "1", func(context.Context) (bool, probeStatus) { return false, probeDone })
+		ok, state, _ := c.checkFor(context.Background(), false, "other-ns", "shared", "1", func(context.Context) (bool, probeStatus) {
+			asked.Add(1)
+			return false, probeDone
+		})
 		got <- result{ok, state}
 	}()
-	time.Sleep(50 * time.Millisecond)
+	// The call is not over: a caller that waits has no answer yet, and one that was served from a cache, or that asked the service itself,
+	// would have (under load, the waiter may only start after the release, which this does not hold).
+	select {
+	case r := <-got:
+		t.Fatalf("the caller was given %+v while the call was under way: it did not wait for it", r)
+	case <-time.After(200 * time.Millisecond):
+	}
 	close(release)
 	select {
 	case r := <-got:
@@ -1633,6 +1643,9 @@ func TestACallerOfAKeyOfThePlatformWaitsForTheCallUnderWay(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the caller did not get an answer")
+	}
+	if asked.Load() != 0 {
+		t.Errorf("the waiter asked the service itself %d times, want it to take the answer of the call under way", asked.Load())
 	}
 }
 
