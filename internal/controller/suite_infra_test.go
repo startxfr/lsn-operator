@@ -1213,6 +1213,15 @@ var _ = Describe("Suite infrastructure", func() {
 		Expect(c).NotTo(BeNil())
 		Expect(c.Status).To(Equal(metav1.ConditionFalse))
 		Expect(c.Reason).To(Equal(lasuitev1alpha1.ReasonComponentNotReady))
+		Expect(c.Message).NotTo(ContainSubstring("valkey"), "the Valkey that answered to these inputs keeps its answer: a Suite that runs is not shown as not ready for it")
+
+		By("a Secret that changed has no answer to keep: it is pending, with the time of its next check, and is not asked")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(creds), creds)).To(Succeed())
+		creds.Data = map[string][]byte{"username": []byte("app"), "password": []byte("fl-secret-3")}
+		Expect(k8sClient.Update(ctx, creds)).To(Succeed())
+		s = run(r, key)
+		Expect(pings).To(HaveLen(2), "the service is not asked")
+		c = meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady)
 		Expect(c.Message).To(ContainSubstring("valkey: not asked again before this time; next check at"))
 	})
 

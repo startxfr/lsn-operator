@@ -194,8 +194,9 @@ func TestANamespaceHasABudgetOfFailures(t *testing.T) {
 	st := &infraStatus{}
 	out, text := st.externalCheck(ctx, "ns", "valkey", "another-name-for-the-victim:6379/u", true, func(context.Context) error { asked++; return nil })
 	// The oldest failure leaves the window first: the wait is until then, not until the newest.
-	if out != outcomeFailed || asked != 0 || !strings.Contains(text, "next check at") {
-		t.Errorf("a new name past the budget: %v, asked %d, %q", out, asked, text)
+	// It never failed: it is pending with the time of its next check, and is not told that it cannot connect.
+	if out != outcomeCut || asked != 0 || text != "" || len(st.notReady) != 1 || !strings.Contains(st.notReady[0], "next check at") {
+		t.Errorf("a new name past the budget: %v, asked %d, %q, %v", out, asked, text, st.notReady)
 	}
 	if wantWait := start.Add(time.Second + namespaceWindow).Sub(now); st.retry != wantWait {
 		t.Errorf("the wait is %v, want %v (until the oldest failure leaves the window)", st.retry, wantWait)
