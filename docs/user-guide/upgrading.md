@@ -273,7 +273,7 @@ service cannot be reached, or the bucket is not there*. For an endpoint that the
 did not answer in time*, *the certificate of the service is not accepted*, *the service refused the credentials or the request*, *the
 service cannot be reached*), and a missing bucket is said. Never a host, an address, a port or a raw error: they go to the log of the
 operator, cut short. The operator keeps an answer for a minute for a bucket, a Secret and an endpoint (a failure of a bucket is asked again after 1 to 15 minutes), remembers at most 64 answers per
-namespace of the Suite that asks (a team that varies the names evicts its own answers first), spends at most twelve seconds of a pass on probes, and starts a check of a team only with five seconds left (what
+namespace of the Suite that asks and 1024 in all (a team that varies the names evicts its own answers first), spends at most twelve seconds of a pass on probes, and starts a check of a team only with six seconds left (what
 is not asked is pending, not a failure), gives up on a probe after five seconds, with two seconds for each step of the connection, and a
 write to a Secret within the minute shows the last answer, without making the condition of a Suite that works go away.
 Limits on what a team writes: a bucket of the backups has the name of an S3 bucket, a bucket of the external object storage has at most 255
@@ -290,6 +290,10 @@ stops being ready; give it an address of the network). Their TLS and their crede
 - The endpoint of an external OpenSearch is the address of a server: `https://host[:port]`, with no path, no query, no fragment and **no
   user name or password** (`v0.10` replaced them without saying; now the Suite stops being ready until they are removed: the credentials
   are the ones of `credentialsSecretRef`). A path prefix is no longer possible.
+- The endpoint of an external object storage holds no user name or password either (`v0.10` dropped them without saying; now the Suite
+  says so until they are removed: the credentials are the ones of `credentialsSecretRef`).
+- The user name, the password and the database name of an external PostgreSQL, and the user name and the password of a Valkey, hold no line
+  break and no NUL: the check refuses them, with no request, and the condition says the usual text.
 - The name of an external PostgreSQL, Valkey or OpenSearch must have a domain, and a name of the cluster (`service.namespace.svc`,
   `service.namespace`) must be in the namespace of the Suite. A short name such as `pg` did resolve in `v0.10` (in the namespace of the
   operator, which is not where your service is): write `pg.<namespace of the Suite>.svc` (or its address) instead.
@@ -311,6 +315,11 @@ stops being ready; give it an address of the network). Their TLS and their crede
   operator, so restarting its pod clears every wait; the budget of 20 failed checks an hour comes back too. A bucket that is not there is a failure
   that is charged, with a list or not, and it does not earn the exemption of the targets that answered (only an existing bucket does); with
   no list the answer must also be that of an S3 service (`x-amz-request-id` or `x-amz-bucket-region`).
+- A check that is put off (the namespace has used its time, a worker is at another check of the namespace, the pass is out of time) keeps
+  the last good answer that it had to the same credentials and settings, for up to thirty minutes: a Suite that runs does not go to not ready
+  (`Available` stays as it was) because of it. A check that has no such answer, a new key or a changed Secret, is pending until it is asked,
+  which can take a pass or two (**action may be needed**: a Suite whose Secret of an external service is changed, or that is new, may flap
+  `Available` once; a restart of the operator puts every check back in that state, and the Suites of one namespace are asked one at a time).
 - **Known residual of `v0.11`**: a Suite whose services work but answer slowly (about 2 to 3 seconds a check) and that has nine or more
   checks may never get ready, because a pass starts only the calls that fit in its twelve seconds and the delay between passes grows beyond the
   minute for which a good answer is kept. Make the services answer faster, or ask for fewer checks; the fix is planned for `v0.12`.
@@ -330,7 +339,7 @@ stops being ready; give it an address of the network). Their TLS and their crede
   database. A check that is under way for another Suite of the namespace is asked again soon. The wait is in the memory of the
   operator and starts again with its restart. What the platform writes as a default is not put off.
 - The records `status.backup` and `status.keycloakBackup` gain two optional fields, `credentialsSecretName` and `retentionPolicy`: no action.
-- The retention of the backups (`retentionPolicy`) is at most 16 characters in the spec, as the record of the status has always been: a
+- The retention of the backups (`retentionPolicy`) is at most 16 characters in the spec, as the record of the status (new in `v0.11`) is: a
   longer one that was accepted before is refused when it is next changed.
 - In new backup settings the bucket is written in **lower case** (`s3://Acme-Backups` is refused): S3 names have no upper-case letter,
   and the service and the plugin of the backups would read two names. A database that backs up to such a name keeps it.

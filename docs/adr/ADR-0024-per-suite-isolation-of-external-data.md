@@ -133,7 +133,7 @@ What `v0.11` closes of that (decided by the user, 2026-12-13):
   absolute name;
 - **the guessing is slowed down**, for the checks of a PostgreSQL, a Valkey, an OpenSearch and an S3 service that a Suite writes. A check that
   failed is not asked again for a minute, then two, four, eight and fifteen, per namespace, component and target (the host, the port and the
-  user; for S3 the endpoint (scheme and host), the access key ID and the bucket, whatever the region or the Secret; for PostgreSQL the database too), whatever
+  user; for S3 the endpoint (scheme, host and port), the access key ID and the bucket, whatever the region or the Secret; for PostgreSQL the database too), whatever
   the team edits, and only a success of that same target starts it again. A namespace also has a budget of failed tries an hour across its
   targets. The defaults that the cluster admin writes in the platform keep the name resolution of `v0.10` and are not put off.
 
@@ -151,7 +151,12 @@ answer that is charged. A team cannot make a target cost nothing by making the p
 started is a cut, which counts for nothing, and a Suite whose checks are cut is asked again after a delay that doubles from five seconds
 to five minutes. The S3 probes of a team make one try for each question where the library tries ten times (at most three requests when no
 region is set: the location, the HEAD, the CORS rules); the admin's own keep the retries of the library. A residual that stays: the time
-that a team makes a check take decides whether the next one starts, and a server of a team sees when the requests arrive. The keys of the backoff are at most 256 for a namespace and 4096 in all, and
+that a team makes a check take decides whether the next one starts, a server of a team sees when the requests arrive, and the time that the
+status takes to be written shows how long the call took (a refused, a filtered and an open port differ by it). Another: with no list a missing
+bucket is charged to its own budget (40 an hour) and any other failure to the twenty tries an hour, so a team that reaches the limit of one
+learns which kind of answer it was getting; the two are not told apart in any text, and the bound is the budgets. Behind `HTTPS_PROXY` the
+proxy is asked for the name as the team wrote it, and not for the absolute name that the operator checks and dials: the resolver of the
+proxy must not apply the search domains of a cluster (an admin's proxy resolves names on its own network). The keys of the backoff are at most 256 for a namespace and 4096 in all, and
 a team that makes up names loses its own. The backoff is in the memory of the operator: it starts again with a restart or a change of leader.
 N namespaces of one tenant give N times as many tries, which is bounded because a team cannot enrol a namespace itself (ADR-0028, S9,
 verified live on the single-node cluster on 2026-12-13).
@@ -215,7 +220,7 @@ Second round of fixes (lsn-main, lsn-security, 2026-12-13):
 - A pass spends at most twelve seconds on all its checks of the services of a team (the object storage, the buckets of the backups,
   PostgreSQL, Valkey, OpenSearch), as one deadline that starts with the first of them and that a caller who waits for the call of another
   worker is under too; a check that the pass has no time for is not started: it says "the checks of this pass ran out of time", and is no failure of the
-  service, and it does not start the wait of the failures. Each check is at most five seconds (two for each step of an S3 or an OpenSearch call; PostgreSQL has its own five), and the
+  service, and it does not start the wait of the failures. Each check is at most five seconds (two for each step of an S3 call and for the connection of an OpenSearch; PostgreSQL has its own five), and the
   Suites are reconciled by four workers and the platforms by two.
   **Worst case of the pass budget** (what a team controls is how slow its own services are, and how often a pass runs):
   - There are four workers for the Suites (`suiteWorkers`), which is 14 400 seconds of worker an hour, in one first-in first-out queue
@@ -253,7 +258,7 @@ Second round of fixes (lsn-main, lsn-security, 2026-12-13):
     closed by a pool of workers of its own for the checks (WP-0013, `v0.12`).
   - **Residual of `v0.11`: slow services that work.** A Suite whose services work but answer slowly (about 2 to 3 seconds a check) and that
     has many checks (nine or more: PostgreSQL for each database, Valkey, OpenSearch, the buckets) may never get ready. A pass starts only
-    the calls that fit with six seconds left of its twelve, so it starts two or three; the delay after a pass with cuts doubles from five
+    the calls that fit with six seconds left of its twelve, so it starts three or four; the delay after a pass with cuts doubles from five
     seconds to five minutes, past the minute that a good answer is served, so the same first checks run in every pass and the others never do.
     The probing time of a namespace bounds what a slow service costs the others, so the delay no longer has to; the fix is the pool of
     workers of its own for the checks and a delay that does not grow while a pass moves on (WP-0013, `v0.12`).
