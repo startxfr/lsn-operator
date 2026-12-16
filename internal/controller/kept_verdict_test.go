@@ -303,3 +303,52 @@ func TestAKeyThatNeverFailedAndWaitsForTheBudgetIsNotToldItCannotConnect(t *test
 		t.Errorf("a key that failed: %v %q, want the failure text", out, text)
 	}
 }
+
+// A check of a team that waits for its own failures does not take the last answer for its own: the storage shows the failure wait, and not a
+// bucket that was there before (lsn-security, must-fix 3). One that was put off for another reason takes it.
+func TestAKeyThatWaitsForItsOwnFailuresDoesNotKeepTheLastAnswer(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	resetBucketChecks()
+	defer resetBucketChecks()
+	previous := checkedStorage.now
+	checkedStorage.now = func() time.Time { return now }
+	defer func() { checkedStorage.now = previous }()
+	checkedStorage.checkFor(context.Background(), true, "ns", "k", "1", func(context.Context) (storedBucket, probeStatus) {
+		return storedBucket{exists: true}, probeDone
+	})
+	for name, tc := range map[string]struct {
+		team   bool
+		waited time.Duration
+		own    bool
+		kept   bool
+	}{
+		"put off, nothing waited for":           {true, 0, false, true},
+		"waits for the budget of the namespace": {true, time.Minute, false, true},
+		"waits for its own failures":            {true, time.Minute, true, false},
+		"a key of the platform":                 {false, 0, false, false},
+	} {
+		got, ok := keptStorageVerdict(tc.team, "k", "1", tc.waited, tc.own)
+		if ok != tc.kept || ok && !got.exists {
+			t.Errorf("%s: kept %v (%+v), want %v", name, ok, got, tc.kept)
+		}
+	}
+	if _, ok := keptStorageVerdict(true, "k", "2", 0, false); ok {
+		t.Error("the answer of another version of the Secret was kept")
+	}
+}
+
+// A good answer to no inputs is not one to keep: a check that passes none (externalCheck) has nothing that a changed credential could miss.
+func TestAnAnswerToNoInputsIsNeverKept(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	b := backoffAt(&now)
+	b.begin("k", "ns")
+	b.finishWith("k", "ns", callOK, 0, "")
+	if b.keeps("k", "") {
+		t.Error("an answer to no inputs was kept")
+	}
+	b.begin("k2", "ns")
+	b.finishWith("k2", "ns", callOK, 0, "in")
+	if b.keeps("k2", "") {
+		t.Error("an answer to some inputs was kept for none")
+	}
+}
