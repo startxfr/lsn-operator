@@ -229,6 +229,7 @@ func TestAPostgreSQLThatNeverStopsSendingStatusesIsNotReadToTheEnd(t *testing.T)
 		t.Fatal(err)
 	}
 	defer func() { _ = l.Close() }()
+	var written atomic.Int64
 	go func() {
 		for {
 			c, err := l.Accept()
@@ -243,7 +244,9 @@ func TestAPostgreSQLThatNeverStopsSendingStatusesIsNotReadToTheEnd(t *testing.T)
 					body := name + "\x00" + value + "\x00"
 					msg := append([]byte{'S', 0, 0, 0, 0}, body...)
 					binary.BigEndian.PutUint32(msg[1:5], uint32(len(body)+4))
-					if _, err := c.Write(msg); err != nil {
+					n, err := c.Write(msg)
+					written.Add(int64(n))
+					if err != nil {
 						return
 					}
 				}
@@ -251,18 +254,15 @@ func TestAPostgreSQLThatNeverStopsSendingStatusesIsNotReadToTheEnd(t *testing.T)
 		}
 	}()
 	a := l.Addr().(*net.TCPAddr)
-	var before, after runtime.MemStats
-	runtime.GC()
-	runtime.ReadMemStats(&before)
-	started := time.Now()
 	err = PostgreSQLLogin(context.Background(), PostgreSQLTarget{Host: a.IP.String(), Port: a.Port, Database: "d", User: "u", Password: "p",
 		TLS: DatabaseTLS{Mode: "disable"}})
-	runtime.ReadMemStats(&after)
-	if err == nil || time.Since(started) > 3*time.Second {
-		t.Errorf("the flood: %v after %v", err, time.Since(started))
+	// The check stopped because it had read what a login needs, and not because its time was over (what a clock says depends on the load of
+	// the host), and the server could write no more than the buffers of the sockets hold.
+	if err == nil || !strings.Contains(err.Error(), errTooMuch.Error()) {
+		t.Errorf("the flood: %v, want the refusal to read more than a login needs", err)
 	}
-	if grown := after.TotalAlloc - before.TotalAlloc; grown > 16<<20 {
-		t.Errorf("the check allocated %d MiB for a login", grown>>20)
+	if sent := written.Load(); sent > 64<<20 {
+		t.Errorf("the server wrote %d MiB: the check went on reading", sent>>20)
 	}
 }
 
