@@ -54,7 +54,7 @@ func TestTheNumbersOfTheDocumentsAreTheNumbersOfTheCode(t *testing.T) {
 		{&adr, "Each check is at most five seconds", teamCallTimeout, 5 * time.Second},
 		{&guide, "**600 seconds of the workers an hour for a namespace**", probeBudget, 600 * time.Second},
 		{&adr, "limited to 600 seconds an hour", probeBudget, 600 * time.Second},
-		{&guide, "use 288 seconds", time.Duration(4*(time.Hour/infraResyncDelay)) * probePassBudget, 288 * time.Second},
+		{&guide, "use 288 seconds", 4 * (time.Hour / infraResyncDelay) * probePassBudget, 288 * time.Second},
 		{&guide, "cut at 512 characters", logTextMax, 512},
 		{&guide, "at most 40 buckets that are not there an hour", namespaceNotThere, 40},
 		{&adr, "40 an hour for a namespace", namespaceNotThere, 40},
