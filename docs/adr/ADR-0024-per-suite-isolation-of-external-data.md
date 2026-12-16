@@ -150,7 +150,9 @@ own, five seconds, and not under the deadline of the pass, so that only the stop
 answer that is charged. A team cannot make a target cost nothing by making the pass late with a slow service of its own. What is not
 started is a cut, which counts for nothing, and a Suite whose checks are cut is asked again after a delay that doubles from five seconds
 to five minutes. The S3 probes of a team make one try for each question where the library tries ten times (at most three requests when no
-region is set: the location, the HEAD, the CORS rules); the admin's own keep the retries of the library. A residual that stays: the time
+region is set: the location, the HEAD, the CORS rules); the admin's own keep the retries of the library. A residual that stays: the budget of the buckets that are not there is 40 an hour, and a key that answered is exempt from it, so a namespace
+whose buckets vanish after they answered can charge one more for each of its exempt keys (at most 256 keys); and a check that is put off
+may report the kept answer once when it meets the begin of another worker. Another: the time
 that a team makes a check take decides whether the next one starts, a server of a team sees when the requests arrive, and the time that the
 status takes to be written shows how long the call took (a refused, a filtered and an open port differ by it). Another: with no list a missing
 bucket is charged to its own budget (40 an hour) and any other failure to the twenty tries an hour, so a team that reaches the limit of one
@@ -225,7 +227,8 @@ Second round of fixes (lsn-main, lsn-security, 2026-12-13):
   bucket.
 - A pass spends at most twelve seconds on all its checks of the services of a team (the object storage, the buckets of the backups,
   PostgreSQL, Valkey, OpenSearch), as one deadline that starts with the first of them and that a caller who waits for the call of another
-  worker is under too; a check that the pass has no time for is not started: it says "the checks of this pass ran out of time", and is no failure of the
+  worker is under too (a caller of a key of the platform whose call was cut asks the service itself, at most `flightRetries` = 2 times, and one
+  that has less time than the call under way is given the last answer, not older than ten minutes); a check that the pass has no time for is not started: it says "the checks of this pass ran out of time", and is no failure of the
   service, and it does not start the wait of the failures. Each check is at most five seconds (two for each step of an S3 call and for the connection of an OpenSearch; PostgreSQL has its own five), and the
   Suites are reconciled by four workers and the platforms by two.
   **Worst case of the pass budget** (what a team controls is how slow its own services are, and how often a pass runs):
@@ -238,8 +241,8 @@ Second round of fixes (lsn-main, lsn-security, 2026-12-13):
     is not asked for anything until it has leaked. What is deferred decides nothing: no Secret is written or removed, a Suite that runs
     keeps its state (a check that is put off keeps the last good answer that it had to the same inputs, the same digest, for up to thirty
     minutes: `okKeep`; a new key or a changed input is pending), and the condition says "not asked again before this time; next check at" (pending, not a failure). The namespaces are
-    kept like the failures are (at most 4096), and one that has used half of its time is never the one that goes; when no namespace may go,
-    a new one is deferred. It is a brake on the time that a team takes from the others, not on what it may guess.
+    kept like the failures are (at most 4096), and one that has used half of its time, half of its failures, half of the failures of its keys
+    that answered, or half of its buckets that are not there is never the one that goes; when no namespace may go, a new one is deferred. It is a brake on the time that a team takes from the others, not on what it may guess.
   - **Why 600 seconds**: an honest namespace of four Suites whose services all take eleven seconds (a pass of twelve) and that are asked
     every ten minutes takes 4 x 6 x 12 = 288 seconds an hour; 600 is twice that, rounded. Services that answer in milliseconds take nothing.
   - **A good answer of a PostgreSQL, a Valkey or an OpenSearch** is served for a minute to the same inputs: the digest of the target, the

@@ -322,6 +322,9 @@ stops being ready; give it an address of the network). Their TLS and their crede
   (`Available` stays as it was) because of it. A check that has no such answer, a new key or a changed Secret, is pending until it is asked,
   which can take a pass or two (**action may be needed**: a Suite whose Secret of an external service is changed, or that is new, may flap
   `Available` once; a restart of the operator puts every check back in that state, and the Suites of one namespace are asked one at a time).
+  The object storage does the same with the last answer of a bucket for the same Secret, at most ten minutes old, **whatever it was**: a
+  bucket that was not there or a failure is shown again as it was said (with a list of services, a namespace that has used its time shows "does
+  not exist" for such a bucket and not "pending").
 - **Known residual of `v0.11`**: a Suite whose services work but answer slowly (about 2 to 3 seconds a check) and that has nine or more
   checks may never get ready, because a pass starts only the calls that fit in its twelve seconds and the delay between passes grows beyond the
   minute for which a good answer is kept. Make the services answer faster, or ask for fewer checks; the fix is planned for `v0.12`.
