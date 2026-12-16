@@ -33,7 +33,7 @@ func TestTheNumbersOfTheDocumentsAreTheNumbersOfTheCode(t *testing.T) {
 	// The ladder of the waits of a key that fails, as the code gives it.
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
 	b := backoffAt(&now)
-	var ladder []time.Duration
+	ladder := make([]time.Duration, 0, 6)
 	for range 6 {
 		b.begin("k", "ns")
 		wait := b.finish("k", "ns", callFailed)

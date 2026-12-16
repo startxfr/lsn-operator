@@ -21,12 +21,13 @@ func TestOneCheckOfAKeyOfATeamAtATime(t *testing.T) {
 	manyInFlight(t)
 	release, started := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
+	var refused error // nil: the check answers
 	call := func(context.Context) error {
 		if calls.Add(1) == 1 {
 			close(started)
 		}
 		<-release
-		return nil
+		return refused
 	}
 	first := make(chan outcomeOf, 1)
 	go func() {

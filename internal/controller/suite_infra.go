@@ -601,8 +601,8 @@ func (r *SuiteReconciler) reconcileObjectStorage(ctx context.Context, s *lasuite
 		// A check of a team that was put off (a worker is at another one, the namespace has no time, the pass is out of time) says nothing of
 		// the service: what was last kept for the same Secret, in the last minutes, is still the answer, and a Suite that runs does not go to
 		// not ready. A key that waits for its own failures says so.
-		if state == answerNone && probe.team && (waited == 0 || !own) {
-			if kept, lastState, _ := checkedStorage.lastKnown(skey, creds.ResourceVersion); lastState == answerFresh {
+		if state == answerNone {
+			if kept, ok := keptStorageVerdict(probe.team, skey, creds.ResourceVersion, waited, own); ok {
 				verdict, state, waited = kept, answerFresh, 0
 			}
 		}
@@ -623,18 +623,8 @@ func (r *SuiteReconciler) reconcileObjectStorage(ctx context.Context, s *lasuite
 		// One form of the name in every text: a long name read in full in one and cut in another would tell a failure from a bucket that is
 		// not there, which is what the one text of an open list is for.
 		shown := infra.Shorten(bucket, 64)
-		switch {
-		case verdict.failure != infra.FailureNone && listed:
-			fail("cannot read bucket %s: %s", shown, verdict.failure)
-			continue
-		case verdict.failure != infra.FailureNone:
-			fail("cannot read bucket %s: %s", shown, infra.S3FailureOpen)
-			continue
-		case !verdict.exists && listed:
-			fail("bucket %s does not exist", shown)
-			continue
-		case !verdict.exists:
-			fail("cannot read bucket %s: %s", shown, infra.S3FailureOpen)
+		if text := bucketProblem(verdict, shown, listed); text != "" {
+			fail("%s", text)
 			continue
 		}
 		switch verdict.cors {
@@ -650,6 +640,32 @@ func (r *SuiteReconciler) reconcileObjectStorage(ctx context.Context, s *lasuite
 		}
 	}
 	return nil
+}
+
+// bucketProblem is what a team reads of a bucket that cannot be used: with a list of services, the class of the failure or that the bucket
+// does not exist; with none, the one text of any failure, and nothing for a bucket that is there.
+func bucketProblem(verdict storedBucket, shown string, listed bool) string {
+	switch {
+	case verdict.failure != infra.FailureNone && listed:
+		return fmt.Sprintf("cannot read bucket %s: %s", shown, verdict.failure)
+	case verdict.failure != infra.FailureNone:
+		return fmt.Sprintf("cannot read bucket %s: %s", shown, infra.S3FailureOpen)
+	case !verdict.exists && listed:
+		return fmt.Sprintf("bucket %s does not exist", shown)
+	case !verdict.exists:
+		return fmt.Sprintf("cannot read bucket %s: %s", shown, infra.S3FailureOpen)
+	}
+	return ""
+}
+
+// keptStorageVerdict is the answer that was last kept for the key of a team's bucket and the same Secret, for a check that was put off: a
+// worker is at it, the namespace has no time, or the pass has none. A key that waits for its own failures has none: it says so.
+func keptStorageVerdict(team bool, key, version string, waited time.Duration, own bool) (storedBucket, bool) {
+	if !team || waited > 0 && own {
+		return storedBucket{}, false
+	}
+	kept, state, _ := checkedStorage.lastKnown(key, version)
+	return kept, state == answerFresh
 }
 
 // appHostname is the hostname of an app of a Suite: its own, or <app>.<domain>.
