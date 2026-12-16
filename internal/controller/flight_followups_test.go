@@ -44,7 +44,8 @@ func TestAWaiterOfACutCallAsksTheServiceItself(t *testing.T) {
 		})
 		got <- result{ok, state}
 	}()
-	<-owner.Done() // the owner is cut
+	waitForWaiters(t, c, 1) // the waiter is at the call under way: a late one would become the owner, and prove nothing
+	<-owner.Done()          // the owner is cut
 	close(release)
 	if state := <-ownerDone; state != answerNone {
 		t.Errorf("the owner of a call that was cut got %v, want answerNone", state)
@@ -59,7 +60,8 @@ func TestAWaiterOfACutCallAsksTheServiceItself(t *testing.T) {
 	}
 }
 
-// A waiter that is cut by its own time asks no more than twice: a call that is cut again is the time of that pass, and it is said so.
+// A waiter that finds the call under way deferred (its owner had no time) and has none itself either is told that nothing was asked. (The
+// bound of the retries is held by TestAWaiterIsNotKeptByOwnersThatAreCutOneAfterTheOther.)
 func TestAWaiterThatHasNoTimeItselfIsTold(t *testing.T) {
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
 	c := answersWith(&now)
@@ -75,7 +77,7 @@ func TestAWaiterThatHasNoTimeItselfIsTold(t *testing.T) {
 		_, state, _ := c.checkFor(context.Background(), false, "b", "k", "1", func(context.Context) (bool, probeStatus) { return false, probeDeferred })
 		got <- state
 	}()
-	time.Sleep(50 * time.Millisecond)
+	waitForWaiters(t, c, 1)
 	close(release)
 	select {
 	case state := <-got:
@@ -163,5 +165,16 @@ func TestTheLastAnswerIsNotOlderThanTheTimeThatAnswersAreKept(t *testing.T) {
 	now = now.Add(5 * time.Hour)
 	if _, state, _ := c.lastKnown("k", "1"); state != answerNone {
 		t.Errorf("an answer of five hours ago: %v, want none", state)
+	}
+}
+
+// waitForWaiters waits until n callers are waiting for a call under way in c.
+func waitForWaiters[T any](t *testing.T, c *answers[T], n int32) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); c.waiting.Load() < n; {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d callers wait for the call under way, want %d", c.waiting.Load(), n)
+		}
+		time.Sleep(time.Millisecond)
 	}
 }

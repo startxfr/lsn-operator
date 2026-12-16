@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -101,6 +102,8 @@ type answers[T any] struct {
 	now      func() time.Time
 	// failure is the answer of a probe that panicked.
 	failure T
+	// waiting is how many callers wait for a call under way (the tests wait for it, where a sleep would only hope).
+	waiting atomic.Int32
 }
 
 // flight is a call to a service that is under way: the callers of the same key of the platform wait for its answer, which is for the
@@ -178,9 +181,12 @@ func (c *answers[T]) ask(ctx context.Context, namespace, key, version string, pa
 		if !patient { // the call of another worker is under way for this very key of a team: nothing was asked, and it asks again soon
 			return value, answerNone, retryWait
 		}
+		c.waiting.Add(1)
 		select {
 		case <-f.done:
+			c.waiting.Add(-1)
 		case <-ctx.Done():
+			c.waiting.Add(-1)
 			// This caller has less time than the call: what was last known for the same Secret, if it is not older than bucketCheckKeep, is
 			// still the answer, and a Suite that is ready does not flip for the time of another pass.
 			return c.lastKnown(key, version)

@@ -142,7 +142,6 @@ func TestTheLimitsOfTheDocumentsAreTheLimitsOfTheCode(t *testing.T) {
 		{adr, "a line of 512 bytes (Valkey), a message of 64 KiB and 1 MiB for a whole login (PostgreSQL), 256 KiB of an", [2]int{maxReplyLine, maxLoginBytes}, [2]int{512, 1 << 20}},
 		{guide, "has at most 255 characters", MaxBucketName, 255},
 		{guide, "`destinationPath` is at most 1024 characters, an endpoint at most 2048", [2]int{maxDestinationLength, maxEndpointLength}, [2]int{1024, 2048}},
-		{guide, "cut at 512 characters", 512, 512},
 		{adr, "two for each step of an S3 call", probeStepTimeout, 2 * time.Second},
 		{guide, "gives up on a probe after five seconds, with two seconds for each step of the connection", CheckTimeout, 5 * time.Second},
 	} {

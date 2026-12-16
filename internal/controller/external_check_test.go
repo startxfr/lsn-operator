@@ -1630,11 +1630,12 @@ func TestACallerOfAKeyOfThePlatformWaitsForTheCallUnderWay(t *testing.T) {
 		got <- result{ok, state}
 	}()
 	// The call is not over: a caller that waits has no answer yet, and one that was served from a cache, or that asked the service itself,
-	// would have (under load, the waiter may only start after the release, which this does not hold).
+	// would have. The waiter is at the call before it is released: a late one would be served from the cache and prove nothing.
+	waitForWaiters(t, c, 1)
 	select {
 	case r := <-got:
 		t.Fatalf("the caller was given %+v while the call was under way: it did not wait for it", r)
-	case <-time.After(200 * time.Millisecond):
+	default:
 	}
 	close(release)
 	select {

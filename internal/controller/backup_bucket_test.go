@@ -763,7 +763,7 @@ func TestOneCallAtATimeForAKey(t *testing.T) {
 	// One call at a time for a key: the callers that arrive while it is under way wait for its answer (the keys of the platform are shared by
 	// the Suites of every namespace; the keys of a team are asked with checkFor and do not wait).
 	c := answersWith(&now)
-	var inside, most, entered, arrived, returned atomic.Int32
+	var inside, most, entered, returned atomic.Int32
 	release := make(chan struct{})
 	var group sync.WaitGroup
 	results := make([]bool, 8)
@@ -771,7 +771,6 @@ func TestOneCallAtATimeForAKey(t *testing.T) {
 		group.Add(1)
 		go func() {
 			defer group.Done()
-			arrived.Add(1)
 			results[i], _, _ = c.check(ctx, "ns", "k", "1", func(context.Context) (bool, probeStatus) {
 				entered.Add(1)
 				if n := inside.Add(1); n > most.Load() {
@@ -784,10 +783,7 @@ func TestOneCallAtATimeForAKey(t *testing.T) {
 			returned.Add(1)
 		}()
 	}
-	for arrived.Load() < int32(len(results)) { // every caller has started: a late one would be served from the cache, and prove nothing
-		time.Sleep(time.Millisecond)
-	}
-	time.Sleep(100 * time.Millisecond)
+	waitForWaiters(t, c, int32(len(results)-1)) // every other caller is at the call: a late one would be served from the cache, and prove nothing
 	if returned.Load() != 0 || entered.Load() != 1 {
 		t.Errorf("while the call is under way, %d callers returned and %d probes entered: want every caller to wait, and one probe", returned.Load(), entered.Load())
 	}
