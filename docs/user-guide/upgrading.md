@@ -294,7 +294,7 @@ stops being ready; give it an address of the network). Their TLS and their crede
   says so until they are removed: the credentials are the ones of `credentialsSecretRef`).
 - The user name, the password and the database name of an external PostgreSQL, and the user name and the password of a Valkey, hold no line
   break and no NUL: the check refuses them, with no request, and the condition says the usual text. A Valkey that has a password is first sent a fixed
-  `PING`, and gets its `AUTH` only when it answers as a Redis does (a reply that starts with `+` or `-`): a service that does not is a failed check,
+  `PING`, and gets its `AUTH` only when it answers as a Redis does (`+PONG`, or `-NOAUTH`, `-WRONGPASS`, `-ERR` or `-NOPERM`): a service that does not is a failed check,
   and no credential was sent to it.
 - The name of an external PostgreSQL, Valkey or OpenSearch must have a domain, and a name of the cluster (`service.namespace.svc`,
   `service.namespace`) must be in the namespace of the Suite. A short name such as `pg` did resolve in `v0.10` (in the namespace of the

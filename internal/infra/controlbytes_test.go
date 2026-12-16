@@ -148,3 +148,63 @@ func TestAValkeyCheckSendsNoCredentialToAServerThatIsNotOne(t *testing.T) {
 		}
 	}
 }
+
+// The gate is exact: +PONG, or the error that a Redis gives to a PING before the AUTH, lets the credentials go; a banner such as the +OK of
+// a POP3 server does not (lsn-security, hardening of the gate of the Valkey).
+func TestTheGateOfAValkeyCheckIsTheReplyOfARedis(t *testing.T) {
+	for name, tc := range map[string]struct {
+		reply string
+		auth  bool
+	}{
+		"pong":                  {"+PONG\r\n", true},
+		"noauth":                {"-NOAUTH Authentication required.\r\n", true},
+		"wrongpass":             {"-WRONGPASS invalid username-password pair\r\n", true},
+		"err":                   {"-ERR unknown command 'PING'\r\n", true},
+		"noperm":                {"-NOPERM this user has no permissions\r\n", true},
+		"a pop3 server":         {"+OK POP3 server ready\r\n", false},
+		"a banner with a minus": {"-ERROR go away\r\n", false},
+		"an smtp banner":        {"220 mail.example.test ESMTP\r\n", false},
+		"memcached":             {"ERROR\r\n", false},
+		"pong with a tail":      {"+PONGO\r\n", false},
+	} {
+		var mu sync.Mutex
+		var sawAuth bool
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+			buf := make([]byte, 4096)
+			_, _ = conn.Read(buf) // the PING
+			_, _ = conn.Write([]byte(tc.reply))
+			n, _ := conn.Read(buf) // what comes next, if anything
+			if strings.Contains(string(buf[:n]), "AUTH") {
+				mu.Lock()
+				sawAuth = true
+				mu.Unlock()
+				_, _ = conn.Write([]byte("+OK\r\n"))
+				_, _ = conn.Read(buf)
+				_, _ = conn.Write([]byte("+PONG\r\n"))
+			}
+		}()
+		port := l.Addr().(*net.TCPAddr).Port
+		err = ValkeyPing(context.Background(), ValkeyTarget{Host: "127.0.0.1", Port: port, Password: "secret"})
+		_ = l.Close()
+		time.Sleep(50 * time.Millisecond)
+		mu.Lock()
+		got := sawAuth
+		mu.Unlock()
+		if got != tc.auth {
+			t.Errorf("%s: the AUTH was sent: %v, want %v (the check said %v)", name, got, tc.auth, err)
+		}
+		if !tc.auth && (err == nil || err.Error() != errNotValkey.Error()) {
+			t.Errorf("%s: %v, want %q", name, err, errNotValkey)
+		}
+	}
+}

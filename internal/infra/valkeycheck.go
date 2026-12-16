@@ -85,8 +85,9 @@ func refuseControlBytes(values ...string) error {
 // errNotValkey is what a check says of a server that does not answer as a Redis does: nothing but a fixed command was sent to it.
 var errNotValkey = errors.New("the service does not answer as a Valkey does")
 
-// respShape sends a fixed PING and requires the first byte of the reply to be one of a simple string or an error ('+' or '-'): the
-// answer of a Redis, which is also the answer of one that asks for a password. Anything else is not one, and nothing more is sent.
+// respShape sends a fixed PING and requires the reply of a Redis or a Valkey to it: +PONG, or the error that a server that wants a password
+// gives to a command that comes before the AUTH (-NOAUTH, -WRONGPASS, -ERR or -NOPERM). A banner or any other line is not one (a POP3
+// server says +OK), and nothing more is sent.
 func respShape(conn net.Conn, r *bufio.Reader) error {
 	if _, err := conn.Write([]byte("*1\r\n$4\r\nPING\r\n")); err != nil {
 		return fmt.Errorf("PING: %w", err)
@@ -98,10 +99,16 @@ func respShape(conn net.Conn, r *bufio.Reader) error {
 	if err != nil {
 		return fmt.Errorf("PING: %w", err)
 	}
-	if raw[0] != '+' && raw[0] != '-' {
-		return errNotValkey
+	line := strings.TrimRight(string(raw), "\r\n")
+	if line == "+PONG" {
+		return nil
 	}
-	return nil
+	for _, prefix := range []string{"-NOAUTH", "-WRONGPASS", "-ERR", "-NOPERM"} {
+		if line == prefix || strings.HasPrefix(line, prefix+" ") {
+			return nil
+		}
+	}
+	return errNotValkey
 }
 
 // maxReplyLine is the longest line that a check of a Valkey reads.
