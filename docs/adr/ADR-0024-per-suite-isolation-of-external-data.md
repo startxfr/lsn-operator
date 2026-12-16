@@ -184,7 +184,8 @@ The operator never calls the loopback, link-local, multicast or metadata address
   a 404 that costs nothing would let a team test names of buckets on a shared service that the admin listed, at thousands an hour. It is
   counted in **a budget of its own**, 40 an hour for a namespace, and not in the twenty failed tries: past it the S3 checks of the
   namespace (the storage and the backups) wait for the hour to give one back, with no request, and its PostgreSQL, Valkey and OpenSearch
-  checks are not deferred by it. A namespace therefore learns of at most 40 buckets that are not there an hour, whatever the names that it makes up.
+  checks are not deferred by it. A bucket that answered (its key's last result is an answer) is not stopped by it, so a namespace at the limit keeps
+  the Suites that work; one failure, a missing bucket included, puts the key back under it. A namespace therefore learns of at most 40 buckets that are not there an hour, whatever the names that it makes up.
   Four buckets that a Suite asks for before they are made use about 30 of them in the first hour (each key waits 1, 2, 4, 8, 15 minutes), so
   a bucket made late is seen within the wait of its key.
 - The proxy of the environment of the operator (`HTTPS_PROXY`, set by OLM from the cluster `Proxy`) is the only address that the dial

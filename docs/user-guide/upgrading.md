@@ -304,7 +304,7 @@ stops being ready; give it an address of the network). Their TLS and their crede
   the budget of the namespace is pending and says when it is asked again. The probes of a team make one try, not ten. A bucket that is not there yet counts as a failed check:
   **create the bucket before the Suite**, or expect a wait of 1 to 15 minutes
   (a namespace learns of at most 40 buckets that are not there an hour; past it its S3 checks wait, and its PostgreSQL, Valkey and OpenSearch
-  checks do not). A team that created its bucket after the Suite and is stuck in
+  checks do not; a bucket that answered is not stopped by it). A team that created its bucket after the Suite and is stuck in
   the wait is not helped by editing its Suite: the wait belongs to the key (the namespace, the endpoint without its path, the access key ID
   and the bucket), so an edit of anything else, the Secret included, leaves it; only a success of that very key, or a change of one of those
   four, starts again (a new bucket name is a new key, and it is counted in the budget of the namespace). The wait is in the memory of the
