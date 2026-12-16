@@ -163,7 +163,13 @@ verified live on the single-node cluster on 2026-12-13).
 
 What stays until `v0.12`: a team that knows the address of a pod or a Service of another team can send it one `GET /` (OpenSearch), a Redis
 `AUTH` and `PING` (Valkey) or a PostgreSQL login with credentials of its choice, and read only whether it worked, as one fixed text, after a
-failure at most once every one to fifteen minutes for a target and twenty times an hour for a namespace. `v0.12` limits `allow-operator` to
+failure at most once every one to fifteen minutes for a target and twenty times an hour for a namespace.
+What the checks send is bounded in what it can say to a service that is not the one that was named: the user, the password and the database
+name hold no CR, LF or NUL (they are refused before any connection), and a Valkey that has a password is first sent a fixed `PING` and gets its
+`AUTH` only if it answers as a Redis does (a first byte `+` or `-`), so a line-oriented service (a cache that says `ERROR`) is sent three fixed
+lines and no credential. A service that answers its first line with a `+` or a `-` (a POP3 server) passes that shape, and then reads the lines of
+an `AUTH` (`*3`, `$4`, `AUTH`, the user and the password, each its own line): a word of the team's choice, one at a time, which is the
+residual that `v0.12` closes with the list. `v0.12` limits `allow-operator` to
 the ports that the operator uses and adds a list of the external PostgreSQL, Valkey and OpenSearch hosts, as `allowedS3Endpoints` is for S3
 (WP-0013: the ports alone do not close it, since 5432 and 9200 stay open to every team; only the list does).
 

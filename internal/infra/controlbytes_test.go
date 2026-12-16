@@ -94,3 +94,52 @@ func TestACheckSendsAValueThatHoldsNoLineBreak(t *testing.T) {
 		t.Error("nothing was sent for an ordinary password")
 	}
 }
+
+// A credential is sent only to a server that answers a fixed command as a Redis does: a line-oriented service (a cache that answers
+// ERROR to what it does not know) reads each value of the AUTH as a line of its own, and a password of `flush_all` has no CR or LF in it
+// (lsn-security, must-fix 2).
+func TestAValkeyCheckSendsNoCredentialToAServerThatIsNotOne(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	lines := make(chan string, 64)
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = conn.Close() }()
+				_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+				buf := make([]byte, 4096)
+				for {
+					n, err := conn.Read(buf)
+					for _, line := range strings.Split(strings.ReplaceAll(string(buf[:n]), "\r\n", "\n"), "\n") {
+						if line != "" {
+							lines <- line
+							_, _ = conn.Write([]byte("ERROR\r\n")) // what a memcached says of a line that it does not know
+						}
+					}
+					if err != nil {
+						return
+					}
+				}
+			}()
+		}
+	}()
+	port := l.Addr().(*net.TCPAddr).Port
+	err = ValkeyPing(context.Background(), ValkeyTarget{Host: "127.0.0.1", Port: port, Username: "stats", Password: "flush_all"})
+	if err == nil || err.Error() != errNotValkey.Error() {
+		t.Errorf("a server that answers ERROR: %v, want %q", err, errNotValkey)
+	}
+	time.Sleep(100 * time.Millisecond)
+	close(lines)
+	for line := range lines {
+		if line != "*1" && line != "$4" && line != "PING" {
+			t.Errorf("the server received %q: only the fixed PING may be sent before the server has answered as a Redis", line)
+		}
+	}
+}

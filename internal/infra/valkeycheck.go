@@ -47,6 +47,11 @@ func ValkeyPing(ctx context.Context, t ValkeyTarget) error {
 	// A reply is one short line: a server that streams without a line break is not read past this.
 	r := bufio.NewReaderSize(conn, maxReplyLine)
 	if t.Password != "" {
+		// A credential is sent only to a server that has answered a fixed command as a Redis does: a line-oriented service (a cache, a mail
+		// server) of another team that the check is pointed at would read the user and the password as lines of its own, and run them.
+		if err := respShape(conn, r); err != nil {
+			return err
+		}
 		args := []string{"AUTH", t.Password}
 		if t.Username != "" {
 			args = []string{"AUTH", t.Username, t.Password}
@@ -61,9 +66,10 @@ func ValkeyPing(ctx context.Context, t ValkeyTarget) error {
 	return nil
 }
 
-// errControlBytes is the refusal of a user name, a password or a database name that holds a line break or a NUL: a line-oriented service (a
-// cache, a mail server) that a team points the check at would take the rest of it for commands of its own, and the startup message of a
-// PostgreSQL would take it for parameters. Nothing is sent, and the text holds none of the values.
+// errControlBytes is the refusal of a user name, a password or a database name that holds a line break or a NUL: the startup message of a
+// PostgreSQL would take a NUL for a separator of parameters, and a line break is what ends the line of a protocol that has lines. It does not
+// close the injection into a line-oriented service by itself (the Redis framing puts each value on a line of its own): see respShape.
+// Nothing is sent, and the text holds none of the values.
 var errControlBytes = errors.New("the user, the password or the database name holds a line break or a NUL character")
 
 // refuseControlBytes fails when a value that goes on the wire as it is holds a CR, a LF or a NUL.
@@ -72,6 +78,28 @@ func refuseControlBytes(values ...string) error {
 		if strings.ContainsAny(v, "\r\n\x00") {
 			return errControlBytes
 		}
+	}
+	return nil
+}
+
+// errNotValkey is what a check says of a server that does not answer as a Redis does: nothing but a fixed command was sent to it.
+var errNotValkey = errors.New("the service does not answer as a Valkey does")
+
+// respShape sends a fixed PING and requires the first byte of the reply to be one of a simple string or an error ('+' or '-'): the
+// answer of a Redis, which is also the answer of one that asks for a password. Anything else is not one, and nothing more is sent.
+func respShape(conn net.Conn, r *bufio.Reader) error {
+	if _, err := conn.Write([]byte("*1\r\n$4\r\nPING\r\n")); err != nil {
+		return fmt.Errorf("PING: %w", err)
+	}
+	raw, err := r.ReadSlice('\n')
+	if errors.Is(err, bufio.ErrBufferFull) {
+		return errors.New("the reply is too long")
+	}
+	if err != nil {
+		return fmt.Errorf("PING: %w", err)
+	}
+	if raw[0] != '+' && raw[0] != '-' {
+		return errNotValkey
 	}
 	return nil
 }
