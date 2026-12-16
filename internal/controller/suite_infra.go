@@ -595,8 +595,17 @@ func (r *SuiteReconciler) reconcileObjectStorage(ctx context.Context, s *lasuite
 		// Secret made is shown while it is waited for the floor: the condition of a Suite that works does not flap for a write to
 		// its Secret. What a team is told is a fixed text.
 		bctx, cancel := withinBudget(ctx)
-		verdict, state, wait := checkedStorage.checkFor(bctx, probe.team, s.Namespace, storageKey(ns, creds.Name, probe), creds.ResourceVersion, probe.verdict)
+		skey := storageKey(ns, creds.Name, probe)
+		verdict, state, wait := checkedStorage.checkFor(bctx, probe.team, s.Namespace, skey, creds.ResourceVersion, probe.verdict)
 		cancel()
+		// A check of a team that was put off (a worker is at another one, the namespace has no time, the pass is out of time) says nothing of
+		// the service: what was last kept for the same Secret, in the last minutes, is still the answer, and a Suite that runs does not go to
+		// not ready. A key that waits for its own failures says so.
+		if state == answerNone && probe.team && (waited == 0 || !own) {
+			if kept, lastState, _ := checkedStorage.lastKnown(skey, creds.ResourceVersion); lastState == answerFresh {
+				verdict, state, waited = kept, answerFresh, 0
+			}
+		}
 		if state == answerStale {
 			st.retry = sooner(st.retry, wait+time.Second)
 		}

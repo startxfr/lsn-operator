@@ -75,38 +75,61 @@ func (st *infraStatus) externalCheck(ctx context.Context, namespace, component, 
 func (st *infraStatus) externalCheckWith(ctx context.Context, namespace, component, target, inputs string, team bool,
 	call func(context.Context) error) (externalOutcome, string) {
 	startBudget(ctx) // the deadline of the pass starts with the first check, whatever it is: a call of a team no longer starts it
-	if st.outOfTime(ctx, component) {
-		return outcomeCut, ""
-	}
 	if !team {
+		if st.outOfTime(ctx, component) {
+			return outcomeCut, ""
+		}
 		return st.runUnderTheDeadline(ctx, component, call)
 	}
 	key := bucketKey(namespace, component, normalTarget(target))
-	if !callRoom(ctx) { // a check that the deadline of the pass would cut says nothing of its target: it is not started
-		if wait := externalBackoff.waitOf(key); wait > 0 { // but a key that waits for its failures says so, whatever the time of the pass
-			st.retry = sooner(st.retry, wait)
-			return outcomeFailed, failureText(externalBackoff.at().Add(wait))
+	// What costs no time is said whatever the time of the pass: a good answer to these inputs a moment ago is served and the service is not
+	// asked, and a key that waits for its failures says so.
+	if externalBackoff.good(key, inputs) {
+		return outcomeOK, ""
+	}
+	if wait := externalBackoff.waitOf(key); wait > 0 {
+		st.retry = sooner(st.retry, wait)
+		return outcomeFailed, failureText(externalBackoff.at().Add(wait))
+	}
+	// A check that is put off says nothing of the target. A key whose last result is a good answer to these very inputs keeps it, and a Suite
+	// that runs does not go to not ready; one that has none is pending.
+	kept := externalBackoff.keeps(key, inputs)
+	if !budgetLeft(ctx) || !callRoom(ctx) { // a check that the deadline of the pass would cut says nothing of its target: it is not started
+		if kept {
+			return outcomeOK, ""
 		}
 		st.cut(component)
 		return outcomeCut, ""
-	}
-	if externalBackoff.good(key, inputs) { // a good answer to these inputs a moment ago: served, and the service is not asked
-		return outcomeOK, ""
 	}
 	wait, state := externalBackoff.begin(key, namespace)
 	switch state {
 	case beginSpent:
 		// The namespace has used the time that its checks may take: nothing is decided, nothing is written, and it says when it is asked again.
+		if kept {
+			return outcomeOK, ""
+		}
 		st.retry = sooner(st.retry, wait)
 		st.notReady = append(st.notReady, fmt.Sprintf("%s: not asked again before this time; %s", component,
 			nextCheckText(externalBackoff.at().Add(wait))))
 		return outcomeCut, ""
 	case beginBusy:
+		if kept {
+			return outcomeOK, ""
+		}
 		st.notReady = append(st.notReady, component+": the check is under way for another Suite, it is asked again soon")
 		st.cuts++ // nothing was asked: it counts as a cut, which grows the delay, and no other pass can reset it by a short retry
 		return outcomeCut, ""
 	case beginWait:
 		st.retry = sooner(st.retry, wait)
+		if !externalBackoff.failedBefore(key) {
+			// The key never failed: what it waits for is the budget of the namespace, and it is not told that it cannot connect.
+			if kept {
+				return outcomeOK, ""
+			}
+			st.notReady = append(st.notReady, fmt.Sprintf("%s: not asked again before this time; %s", component,
+				nextCheckText(externalBackoff.at().Add(wait))))
+			return outcomeCut, ""
+		}
 		return outcomeFailed, failureText(externalBackoff.at().Add(wait))
 	}
 	// The call runs under its own timeout and not under the deadline of the pass: callRoom left it the time, and a call that the deadline cut
@@ -205,8 +228,11 @@ type backoffEntry struct {
 	// TLS settings). An answer that is good is served for goodFloor to the same inputs, and to no others.
 	goodAt     time.Time
 	goodInputs string
-	inflight   bool
-	exempt     bool // the key was exempt from the budget when it was asked
+	// okInputs is the digest of the inputs of the last good answer, until a failure of the key: a check that is put off (the namespace
+	// has no time, a worker is at it, the pass is out of time) keeps that verdict for okKeep after okAt, and is not shown as not ready.
+	okInputs string
+	inflight bool
+	exempt   bool // the key was exempt from the budget when it was asked
 	// namespace is the namespace of the key: a namespace holds at most namespaceEntries keys, and loses its own oldest first.
 	namespace string
 }
@@ -247,6 +273,9 @@ const (
 	namespaceWindow   = time.Hour
 	// goodFloor is how long a good answer of a PostgreSQL, a Valkey or an OpenSearch of a team is served again to the same inputs.
 	goodFloor = time.Minute
+	// okKeep is how long a check that is put off keeps the good answer that it had to the same inputs: a Suite that runs is not shown as not
+	// ready because the namespace has no time, or a worker is at another check, or the pass is out of time.
+	okKeep = 30 * time.Minute
 )
 
 // probeBudget is the time of the workers that the checks of a namespace may take in an hour, the real time of each call (a cut included).
@@ -420,7 +449,7 @@ func (b *failureBackoff) finishWith(key, namespace string, result callResult, d 
 	}
 	switch result {
 	case callOK:
-		e.failures, e.until, e.okAt = 0, time.Time{}, now
+		e.failures, e.until, e.okAt, e.okInputs = 0, time.Time{}, now, inputs
 		if inputs != "" {
 			e.goodAt, e.goodInputs = now, inputs
 		}
@@ -428,7 +457,7 @@ func (b *failureBackoff) finishWith(key, namespace string, result callResult, d 
 	case callCut:
 		return 0
 	}
-	e.goodAt, e.goodInputs = time.Time{}, "" // a failure ends what was good
+	e.goodAt, e.goodInputs, e.okInputs = time.Time{}, "", "" // a failure ends what was good
 	e.failures++
 	wait := backoffMax
 	if e.failures <= 5 { // 1, 2, 4, 8, 16 minutes: the last is cut to the maximum
@@ -467,8 +496,9 @@ func (b *failureBackoff) budget(namespace string, now time.Time) *namespaceBudge
 			for ns, other := range b.namespaces {
 				other.failures, other.exempt, other.notThere = recent(other.failures, now), recent(other.exempt, now), recent(other.notThere, now)
 				other.leak(now)
-				if other.spent*2 >= probeBudget || len(other.notThere) >= namespaceNotThere || other.pending+other.pendingExempt > 0 {
-					continue // one that has used half of its time, or of the buckets that are not there, is not freed: it would start again with all of it
+				if other.spent*2 >= probeBudget || len(other.notThere)*2 >= namespaceNotThere || len(other.failures)*2 >= namespaceFailures ||
+					len(other.exempt)*2 >= namespaceFailures || other.pending+other.pendingExempt > 0 {
+					continue // one that has used half of its time, of its failures or of the buckets that are not there, is not freed: it would start again with all of it
 				}
 				nothing := len(other.failures)+len(other.exempt)+len(other.notThere) == 0
 				if oldest == "" || nothing && !empty || nothing == empty && other.at.Before(b.namespaces[oldest].at) {
@@ -544,6 +574,15 @@ func (b *failureBackoff) good(key, inputs string) bool {
 	defer b.mu.Unlock()
 	e := b.entries[key]
 	return inputs != "" && e != nil && e.goodInputs == inputs && !e.goodAt.IsZero() && b.now().Sub(e.goodAt) < goodFloor
+}
+
+// keeps tells whether the last result of the key is a good answer to these inputs, no older than okKeep: what a check that is put off says.
+func (b *failureBackoff) keeps(key, inputs string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now := b.now()
+	e := b.entries[key]
+	return inputs != "" && e != nil && e.okInputs == inputs && e.failures == 0 && !e.okAt.IsZero() && now.Sub(e.okAt) < okKeep
 }
 
 // inputsKey is a key of this process alone, so that the digest of a password cannot be tried against a list of passwords.
