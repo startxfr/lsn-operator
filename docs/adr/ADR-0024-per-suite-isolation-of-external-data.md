@@ -170,7 +170,8 @@ What the checks send is bounded in what it can say to a service that is not the 
 name hold no CR, LF or NUL (they are refused before any connection), and a Valkey that has a password is first sent a fixed `PING` and gets its
 `AUTH` only if the first line of its reply is exactly what a Redis gives: `+PONG`, or an error that starts with `-NOAUTH`, `-WRONGPASS`, `-ERR` or
 `-NOPERM`. A line-oriented service (a cache that says `ERROR`) and a service with a banner (a POP3 server says `+OK`) are sent three fixed lines
-and no credential. What stays is a service that answers a `PING` as a Redis does and is not one (a proxy that says `+PONG` to anything): it then
+and no credential. What stays is a service that answers a `PING` as a Redis does and is not one (a proxy that says `+PONG` to anything), and a line service with no
+banner that answers a command that it does not know with `-ERR …`: it then
 reads the lines of an `AUTH` (`*3`, `$4`, `AUTH`, the user and the password, each its own line), a word of the team's choice one at a time,
 which is the residual that `v0.12` closes with the list. `v0.12` limits `allow-operator` to
 the ports that the operator uses and adds a list of the external PostgreSQL, Valkey and OpenSearch hosts, as `allowedS3Endpoints` is for S3
