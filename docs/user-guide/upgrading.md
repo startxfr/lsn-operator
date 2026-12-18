@@ -431,7 +431,8 @@ writes for Keycloak opens the HTTPS port to the same peers as the HTTP port, and
 through its Keycloak has apps that run with the URL and the CA of HTTPS. A Suite that does not move (its realm is in conflict, an app does
 not roll out, a CA is refused) keeps the port open **with no time limit**, and the `SuitePlatform` shows the condition `HTTPCloseBlocked` that
 names it, with `IdentityReady` still `True`. Fix that Suite (its `IdentityReady` condition says what), or delete it if it is no longer used;
-there is no way to force the closure. Once it is closed, it stays closed, whatever Suite comes later.
+there is no way to force the closure, and one Suite of one team is enough to hold it for the whole platform: deleting that Suite
+unblocks it, withdrawing its enrolment does not. Once it is closed, it stays closed, whatever Suite comes later.
 
 **Before it is closed, move what the operator cannot see.** An application that you installed by hand and that uses a client of
 `spec.identity.extraClients` keeps the HTTP URL of Keycloak, and stops working when the port is closed. Give it the HTTPS URL

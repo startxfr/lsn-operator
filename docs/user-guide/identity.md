@@ -177,7 +177,7 @@ What the operator makes, with no setting from you:
 - A Service `<platform>-keycloak-serving` in the platform namespace, in front of the pods of Keycloak, whose annotation has OpenShift
   make and rotate its certificate (the Secret of the same name). It selects only the pods of that Keycloak.
 - The Keycloak resource with that certificate and the hostname fixed to the public URL (`hostname-strict`), so that a forwarded
-  `Host` or protocol never changes the issuer of the tokens. The Route re-encrypts to the Service, verified with the CA of the
+  `Host` or protocol does not change the issuer of the tokens. The Route re-encrypts to the Service, verified with the CA of the
   service certificates, and replaces the `X-Forwarded-For` header of the client.
 - It tries HTTPS first, keeping HTTP open. When the operator's client works over HTTPS **and the Route answers for the public hostname
   through the router** (the operator asks `https://<hostname>/realms/master/.well-known/openid-configuration` and expects the issuer of
@@ -191,7 +191,8 @@ What the operator makes, with no setting from you:
   port. After that nothing is recomputed: a Suite that comes later, or one that never reports, never opens it again, and the API refuses
   to change or remove the field. A Suite blocks the closure when its status says `http`, or says nothing while it was reconciled
   by an operator before `v0.11`. While it does, `IdentityReady` stays `True` and the `SuitePlatform` has the condition `HTTPCloseBlocked`
-  (a warning) that names the Suites, five at most. **There is no time limit and no force switch**: look at the `IdentityReady` condition of
+  (a warning) that names the Suites, five at most. **There is no time limit and no force switch, and one Suite is enough**: a team that keeps an app of its Suite from rolling out keeps the port open for every
+  Suite of the platform. Deleting that Suite unblocks it; withdrawing its enrolment does not. Look at the `IdentityReady` condition of
   the named Suite and fix it (a realm that exists and the operator did not make, an app that does not roll out, a CA that is refused), or
   delete the Suite if it is no longer used. `KeycloakOverHTTP` stays until the port is closed.
 - **Apps that the operator cannot see.** A client of `extraClients`, used by an application that you installed by hand, is not in this
@@ -202,7 +203,7 @@ What the operator makes, with no setting from you:
   service certificates, and `network.tls.trustedCASecretRef`. They are read in the namespace of the platform only (the operator makes
   the ConfigMap `lsn-trusted-ca` there, which OpenShift fills), never in a namespace of a Suite, where whoever can edit ConfigMaps could add a
   CA. Docs, Drive and Messages mount it and set `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` in the pods of their backend (backend, workers,
-  Jobs); the pods restart once. The service CA validates only names under `.svc`. The operator itself trusts only that CA to reach Keycloak.
+  Jobs); the pods restart once. The service CA issues only for names under `.svc`. The operator itself trusts only that CA to reach Keycloak.
 - The management port of Keycloak is reachable from `openshift-monitoring` and `openshift-user-workload-monitoring` only.
 
 **Trusted addresses.** Keycloak trusts `X-Forwarded-For` only from the addresses of the routers, which the operator reads from the cluster

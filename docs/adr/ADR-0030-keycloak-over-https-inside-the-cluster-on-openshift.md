@@ -62,7 +62,8 @@ Chosen option 2, and sub-option a.
 4. **Forwarded headers (lsn-security, review of 2026-12-13).** Trusting the cluster CIDR, when the router runs in pods, makes
    every pod a trusted proxy again, so the trust list is not what protects the URLs:
    - the hostname is fixed in Keycloak: `hostname` is the full public URL and `hostname-strict` is on, with
-     `backchannelDynamic` for the internal calls, so that a forwarded `Host` or `Proto` never changes the issuer or the URLs.
+     `backchannelDynamic` for the internal calls, so that a forwarded `Host` or `Proto` does not change the issuer or the public URLs (the URLs that Keycloak
+     builds for its own back-channel calls follow the request, which is what `backchannelDynamic` means).
      The trusted list then only decides the client address, which feeds the brute-force detection and the audit logs;
    - `proxy-headers` is `xforwarded` only;
    - `proxy-trusted-addresses` is the list of the addresses of the routers, read from the cluster (review of D1-os, S1 and S2).
@@ -88,7 +89,7 @@ Chosen option 2, and sub-option a.
    system roots and the cluster proxy CA), the service CA, and the ca.crt of `network.tls.trustedCASecretRef`. The apps mount it
    with `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE`, through the extra volumes and environment of the chart components. The roots stay
    in the bundle so that S3 and the other HTTPS endpoints still verify.
-   - The service CA validates only names under `.svc`: adding it to the trust of the apps widens nothing beyond the Services of
+   - The service CA issues only for names under `.svc`: adding it to the trust of the apps widens nothing beyond the Services of
      the cluster itself, and the verification of the host name stays on.
    - The operator itself trusts only the service CA (`keycloak.Config` with `OnlyCA`), not the system roots, to reach Keycloak; an
      `OnlyCA` with no CA is an error, and the cache of the clients of the Admin API tells the two apart.
@@ -103,7 +104,7 @@ Chosen option 2, and sub-option a.
      mounted.
    - The reads of the operator that this needs are added to its manager role, and to nothing else: `get` on
      `networks.config.openshift.io` (named `cluster`), `get` on `ingresscontrollers.operator.openshift.io` (named `default`, for
-     point 4), and `list` and `watch` on `nodes`. They are listed in
+     point 4), and `list` on `nodes` (read through the API reader, 500 at most, never watched: a cache would start an informer on every Node). They are listed in
      [ADR-0028](ADR-0028-access-model-rbac-enrolment-and-delegation.md). The tenant role gains nothing.
 7. **Switch in two steps, and no way back.** The URLs of the operator and of the apps move to HTTPS only when Keycloak answers
    over HTTPS (`IdentityReady` knows it from a successful login on the new URL) **and the Route answers for the public hostname
@@ -133,6 +134,11 @@ Chosen option 2, and sub-option a.
    - **A Suite that does not move blocks the closure with no time limit**, which is safer than breaking its apps. It is visible: the
      condition `HTTPCloseBlocked` (a warning, `IdentityReady` stays `True`) names the Suites, five at most and then "and N more",
      and the user guide says what to do (fix the Suite, or delete it). There is no force switch in v0.11.
+     **This is a residual, and it is cross-tenant** (review of lsn-security, S5): a tenant that keeps one app of its Suite from being
+     `Available` (a value that does not roll out, a pod that it keeps failing) keeps the HTTP port of the Keycloak of the whole platform
+     open, with `KeycloakOverHTTP`, and would hold the real ProConnect provider back for everyone. Deleting the Suite unblocks; withdrawing
+     its enrolment does not. An override that the cluster admin writes in the `SuitePlatform`, naming the Suites exactly and recorded in its
+     status, is the answer, and it is for a later version.
    - **A Suite says `https` only when its apps run with the Secret that holds the URL and the CA** (review of D1-os, M2), not when
      the Secrets are written: every enabled app that signs in is `Available` (its Deployments and StatefulSets are rolled out with all
      their pods of the new revision, available, and no old pod left), observed at its generation, and its status
