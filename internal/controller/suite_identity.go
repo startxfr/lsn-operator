@@ -76,6 +76,23 @@ func (c *adminCache) get(cfg keycloak.Config, creds keycloak.ClientCredentials,
 	return a, nil
 }
 
+// freshTransport reads the status of the platform again, without the cache, when the copy that the cache gave does not say that HTTPS
+// is recorded: the URL of the Admin client, the CA, and the hold of a Suite that says https all come from that status, and a cache that
+// is one step behind would send the secret of the client of the operator to the HTTP URL of a platform that has moved on. A copy that
+// says https is not read again: the transport only goes forward, so the cache cannot be ahead of the API. The status read is
+// copied into sp; the rest of sp is left as it is.
+func (r *SuiteReconciler) freshTransport(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) error {
+	if r.APIReader == nil || identity.HTTPSRecorded(sp) {
+		return nil
+	}
+	fresh := &lasuitev1alpha1.SuitePlatform{}
+	if err := r.APIReader.Get(ctx, client.ObjectKey{Name: sp.Name}, fresh); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	fresh.Status.DeepCopyInto(&sp.Status)
+	return nil
+}
+
 // errHoldHTTPS is what realmAdmin answers while a Suite holds HTTPS (holdsHTTPS): the caller waits and asks again.
 var errHoldHTTPS = errors.New(holdHTTPSMessage)
 
@@ -84,6 +101,9 @@ var errHoldHTTPS = errors.New(holdHTTPSMessage)
 // the secret of the client of the operator would go to it in clear text. The gate is here, and not in each caller, so that every caller,
 // now and later, gets it.
 func (r *SuiteReconciler) realmAdmin(ctx context.Context, s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform) (keycloak.Admin, string, error) {
+	if err := r.freshTransport(ctx, sp); err != nil {
+		return nil, "", err
+	}
 	if holdsHTTPS(s, sp) {
 		return nil, "", errHoldHTTPS
 	}
@@ -137,6 +157,9 @@ func (r *SuiteReconciler) reconcileIdentity(ctx context.Context, s *lasuitev1alp
 		}
 		setSuiteIdentity(s, metav1.ConditionFalse, lasuitev1alpha1.ReasonPlatformIdentityNotReady, msg)
 		return 0, nil // the platform's change reconciles its Suites
+	}
+	if err := r.freshTransport(ctx, sp); err != nil {
+		return 0, err
 	}
 	if holdsHTTPS(s, sp) {
 		// Decided before any call: the Admin client of a platform that does not say that HTTPS is recorded would go to the HTTP URL, and

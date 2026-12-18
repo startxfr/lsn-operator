@@ -647,6 +647,42 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		Expect(calls[0]).To(HavePrefix("https://"))
 	})
 
+	It("reads the platform again without the cache before it makes an Admin client, when the cache gives it no transport", func() {
+		e := httpsRecorded("ctl-https-fresh")
+		c := newChainSuite(e, testNamespace, "fresh-suite")
+		Expect(pass(e, c)).To(Equal("http"))
+		appRuns(c, oidcSecret(c).ResourceVersion)
+		Expect(pass(e, c)).To(Equal("https"))
+
+		var calls []string
+		r := suiteReconciler(allProviders)
+		r.Client, r.APIReader = noTransportClient{k8sClient}, k8sClient
+		r.NewKeycloakAdmin = func(cfg keycloak.Config, _ keycloak.Credentials) (keycloak.Admin, error) {
+			calls = append(calls, cfg.URL)
+			return c.fake, nil
+		}
+
+		By("the Suite that says nothing yet reads a cache that has no transport: the Admin client goes to the HTTPS URL")
+		fresh := c.s.DeepCopy()
+		fresh.Status.IdentityTransport = ""
+		stale := e.sp.DeepCopy()
+		stale.Status.IdentityTransport = ""
+		_, why, err := r.realmAdmin(ctx, fresh, stale)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(why).To(BeEmpty())
+		Expect(calls).To(HaveLen(1))
+		Expect(calls[0]).To(HavePrefix("https://"), "the secret of the client of the operator never goes to the HTTP URL")
+
+		By("the finalizer does the same, and a Suite that says https is not held by a cache that is behind")
+		calls = nil
+		r2 := suiteReconciler(allProviders) // its own cache of Admin clients: the first one would answer
+		r2.Client, r2.APIReader = noTransportClient{k8sClient}, k8sClient
+		r2.NewKeycloakAdmin = r.NewKeycloakAdmin
+		Expect(r2.deleteRealm(ctx, c.s)).To(Succeed())
+		Expect(calls).To(HaveLen(1))
+		Expect(calls[0]).To(HavePrefix("https://"))
+	})
+
 	It("never applies Keycloak with its HTTP port open again after the closure, whatever the cache says of the platform", func() {
 		e := closedPlatform("ctl-https-stale")
 
