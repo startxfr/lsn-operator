@@ -64,3 +64,54 @@ func TestAnApplierWithNoReaderWithoutCacheDoesNotRun(t *testing.T) {
 		t.Errorf("got %v, want ErrNoReader", err)
 	}
 }
+
+const statefulSet = `apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: db}
+spec:
+  serviceName: db
+  selector: {matchLabels: {app: db}}
+  template:
+    metadata: {labels: {app: db}}
+    spec: {containers: [{name: db, image: nginx}]}
+`
+
+// staleSets serves, for StatefulSets, the copy that it took before the last apply.
+type staleSets struct {
+	client.Client
+	snap *appsv1.StatefulSet
+}
+
+func (c *staleSets) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if s, ok := obj.(*appsv1.StatefulSet); ok && c.snap != nil {
+		c.snap.DeepCopyInto(s)
+		return nil
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
+}
+
+// The same holds for a StatefulSet: a pod template that was just changed is not rolled out because a cache still holds the old object.
+func TestAStatefulSetThatHasNotStartedItsRolloutIsNeverAvailableWhateverTheCacheSays(t *testing.T) {
+	ctx := context.Background()
+	own := owner(t, "app-stale-sts")
+	res := &render.Result{Objects: []render.Object{object(t, render.PhaseMain, statefulSet)}}
+	mustApply(t, &Applier{Client: k8sClient, Reader: k8sClient}, own, res, nil)
+	s := &appsv1.StatefulSet{}
+	if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "db"}, s); err != nil {
+		t.Fatal(err)
+	}
+	s.Status = appsv1.StatefulSetStatus{ObservedGeneration: s.Generation, Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1}
+	if err := k8sClient.Status().Update(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	snap := &appsv1.StatefulSet{}
+	if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "db"}, snap); err != nil {
+		t.Fatal(err)
+	}
+	changed := strings.Replace(statefulSet, "metadata: {labels: {app: db}}", "metadata: {labels: {app: db}, annotations: {hash: new}}", 1)
+	res = &render.Result{Objects: []render.Object{object(t, render.PhaseMain, changed)}}
+
+	if out := mustApply(t, &Applier{Client: &staleSets{Client: k8sClient, snap: snap}, Reader: k8sClient}, own, res, nil); out.Done {
+		t.Error("a rollout of a StatefulSet that has not started looks finished: it was read from the cache")
+	}
+}

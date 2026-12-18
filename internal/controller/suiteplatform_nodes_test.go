@@ -2,13 +2,16 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -29,17 +32,41 @@ func (c noNodeCache) List(ctx context.Context, list client.ObjectList, opts ...c
 	return c.Client.List(ctx, list, opts...)
 }
 
-// moreNodes answers a read of Nodes as an API server does when the list is longer than the limit that was asked.
-type moreNodes struct{ client.Client }
+// moreNodes answers a read of Nodes as an API server does when the list is longer than the limit that was asked: only when one was
+// asked, and the same limit is recorded.
+type moreNodes struct {
+	client.Client
+	asked *int64
+}
 
 func (c moreNodes) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
 	if err := c.Client.List(ctx, list, opts...); err != nil {
 		return err
 	}
 	if nodes, ok := list.(*corev1.NodeList); ok {
-		nodes.Continue = "more"
+		lo := &client.ListOptions{}
+		for _, o := range opts {
+			o.ApplyToList(lo)
+		}
+		*c.asked = lo.Limit
+		if lo.Limit > 0 {
+			nodes.Continue = "more"
+		}
 	}
 	return nil
+}
+
+// failingNodes fails the read of the Nodes with the error that it is given.
+type failingNodes struct {
+	client.Client
+	err error
+}
+
+func (c failingNodes) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, ok := list.(*corev1.NodeList); ok {
+		return c.err
+	}
+	return c.Client.List(ctx, list, opts...)
 }
 
 func TestTheNodesAreReadThroughTheAPIReaderAndTheirNumberIsBounded(t *testing.T) {
@@ -73,10 +100,14 @@ func TestTheNodesAreReadThroughTheAPIReaderAndTheirNumberIsBounded(t *testing.T)
 		t.Errorf("got %v with the note %q", got, note)
 	}
 
-	got, note, err = (&SuitePlatformReconciler{Client: api, APIReader: moreNodes{api}, Scheme: scheme}).
+	var asked int64
+	got, note, err = (&SuitePlatformReconciler{Client: api, APIReader: moreNodes{api, &asked}, Scheme: scheme}).
 		trustedProxies(context.Background(), &lasuitev1alpha1.SuitePlatform{})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if asked != maxNodesRead {
+		t.Errorf("the read of the nodes asked for a limit of %d, want %d", asked, maxNodesRead)
 	}
 	if fmt.Sprint(got) != "[127.0.0.1/32]" || note == "" {
 		t.Errorf("a cluster with more nodes than one read takes: got %v with the note %q, want the loopback alone and a note", got, note)
@@ -138,5 +169,29 @@ func TestTheNoteOfRoutersInPodsIsOnlyWrittenWhenThePodNetworkIsTrusted(t *testin
 	}
 	if fmt.Sprint(got) != "[192.168.10.0/24]" || note != "" {
 		t.Errorf("got %v with the note %q: no pod network was read, so none is trusted and none is claimed", got, note)
+	}
+}
+
+// Without the right to read Nodes, the addresses are not known and Keycloak trusts the loopback alone; any other error stops the pass.
+func TestTheErrorsOfTheReadOfTheNodes(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	router := &unstructured.Unstructured{Object: map[string]any{"status": map[string]any{"endpointPublishingStrategy": map[string]any{"type": "HostNetwork"}}}}
+	router.SetGroupVersionKind(ingressControllerGVK)
+	router.SetNamespace(routerNamespace)
+	router.SetName(routerName)
+	api := fake.NewClientBuilder().WithScheme(scheme).WithObjects(router).Build()
+
+	forbidden := apierrors.NewForbidden(schema.GroupResource{Resource: "nodes"}, "", errors.New("no"))
+	got, note, err := (&SuitePlatformReconciler{Client: api, APIReader: failingNodes{api, forbidden}, Scheme: scheme}).
+		trustedProxies(context.Background(), &lasuitev1alpha1.SuitePlatform{})
+	if err != nil || fmt.Sprint(got) != "[127.0.0.1/32]" || note == "" {
+		t.Errorf("forbidden: got %v, %q, %v: want the loopback alone, a note, and no error", got, note, err)
+	}
+	if _, _, err := (&SuitePlatformReconciler{Client: api, APIReader: failingNodes{api, errors.New("the API server is down")}, Scheme: scheme}).
+		trustedProxies(context.Background(), &lasuitev1alpha1.SuitePlatform{}); err == nil {
+		t.Error("another error of the read of the nodes did not stop the pass")
 	}
 }
