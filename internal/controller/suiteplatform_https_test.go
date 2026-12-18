@@ -461,17 +461,60 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		Expect(e.identityMessage()).NotTo(ContainSubstring("to hold certificates"))
 	})
 
+	// restoreWithNoStatus makes the platform again as a restore does: the object comes back with no status, and what it owns is still there.
+	restoreWithNoStatus := func(e *httpsEnv) {
+		GinkgoHelper()
+		restored := newSuitePlatform(e.sp.Name)
+		Expect(controllerutil.RemoveFinalizer(e.sp, lasuitev1alpha1.Finalizer)).To(BeTrue())
+		Expect(k8sClient.Update(ctx, e.sp)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, e.sp)).To(Succeed())
+		Expect(k8sClient.Create(ctx, restored)).To(Succeed())
+	}
+
+	It("does not take an edit of the Keycloak resource for a closure, when the status is lost", func() {
+		e := httpsRecorded("ctl-https-edit")
+		Expect(httpEnabled(e)).To(BeTrue())
+		restoreWithNoStatus(e)
+		By("a person closes the HTTP port of the resource by hand: it is theirs, not the operator's, and says nothing of the Suites")
+		kc := e.keycloakResource()
+		Expect(unstructured.SetNestedField(kc.Object, false, "spec", "http", "httpEnabled")).To(Succeed())
+		Expect(k8sClient.Update(ctx, kc)).To(Succeed())
+		e.probe = errors.New("the Route does not answer")
+		reconcileWith(e, func(*SuitePlatformReconciler) {})
+		Expect(e.sp.Status.IdentityTransport).NotTo(Equal("httpsOnly"), "an edit is not recorded as the closure, for good")
+		Expect(httpEnabled(e)).To(BeTrue(), "the operator applies what it wants again")
+	})
+
+	It("takes a Suite that says https for the proof that the platform had recorded it, when the status is lost", func() {
+		e := httpsRecorded("ctl-https-proof")
+		c := newChainSuite(e, testNamespace, "proof-suite")
+		Expect(pass(e, c)).To(Equal("http"))
+		appRuns(c, oidcSecret(c).ResourceVersion)
+		Expect(pass(e, c)).To(Equal("https"))
+		waiting := newChainSuite(e, "proof-team", "proof-waiting")
+		Expect(pass(e, waiting)).To(Equal("http"), "another Suite that has not moved")
+		restoreWithNoStatus(e)
+		e.probe = errors.New("the Route does not answer") // the platform cannot record https again by itself
+		reconcileWith(e, func(*SuitePlatformReconciler) {})
+		Expect(e.sp.Status.IdentityTransport).To(Equal("https"), "the platform finds that it had recorded https")
+		Expect(httpEnabled(e)).To(BeTrue(), "HTTP is not closed by this: the Suite that has not moved is waited for")
+		Expect(blockedOf(e)).NotTo(BeNil())
+
+		By("a Suite that says nothing, or says http, proves nothing")
+		other := httpsRecorded("ctl-https-noproof")
+		d := newChainSuite(other, "noproof-team", "noproof-suite")
+		Expect(pass(other, d)).To(Equal("http"))
+		restoreWithNoStatus(other)
+		other.probe = errors.New("the Route does not answer")
+		reconcileWith(other, func(*SuitePlatformReconciler) {})
+		Expect(other.sp.Status.IdentityTransport).To(BeEmpty())
+	})
+
 	It("never applies Keycloak with its HTTP port open again after the closure, whatever the cache says of the platform", func() {
 		e := closedPlatform("ctl-https-stale")
 
 		By("a pass that reads the status one step behind, with an API reader that is not: the closure is found again")
 		reconcileWith(e, func(r *SuitePlatformReconciler) { r.Client, r.APIReader = staleTransportClient{r.Client}, k8sClient })
-		Expect(httpEnabled(e)).To(BeFalse(), "HTTP stays closed")
-		Expect(e.sp.Status.IdentityTransport).To(Equal("httpsOnly"))
-
-		By("a pass that reads the platform one step behind through both readers: the Keycloak resource says that its port is closed")
-		stale := staleTransportClient{e.r.Client}
-		reconcileWith(e, func(r *SuitePlatformReconciler) { r.Client, r.APIReader = stale, stale })
 		Expect(httpEnabled(e)).To(BeFalse(), "HTTP stays closed")
 		Expect(e.sp.Status.IdentityTransport).To(Equal("httpsOnly"))
 
@@ -494,11 +537,7 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		Expect(httpEnabled(e)).To(BeFalse())
 
 		By("the platform is made again with no status, the Keycloak resource is still there, and the platform is not detected as OpenShift")
-		restored := newSuitePlatform("ctl-https-lost")
-		Expect(controllerutil.RemoveFinalizer(e.sp, lasuitev1alpha1.Finalizer)).To(BeTrue())
-		Expect(k8sClient.Update(ctx, e.sp)).To(Succeed())
-		Expect(k8sClient.Delete(ctx, e.sp)).To(Succeed())
-		Expect(k8sClient.Create(ctx, restored)).To(Succeed())
+		restoreWithNoStatus(e)
 		var urls []string
 		reconcileWith(e, func(r *SuitePlatformReconciler) {
 			r.Detector = platform.Static(lasuitev1alpha1.PlatformKubernetes)

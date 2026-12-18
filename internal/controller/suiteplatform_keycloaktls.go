@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -26,6 +27,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/apply"
 	"github.com/startxfr/lsn-operator/internal/identity"
 	"github.com/startxfr/lsn-operator/internal/infra"
 )
@@ -141,11 +143,14 @@ func transportRank(t string) int {
 	return 0
 }
 
-// adoptLiveTransport raises the transport that this pass works from to what is already true, and never lowers it: the transport that
-// the API holds for the platform (the cache can lag behind the patch of the last pass, and a pass that read "https" after the closure
-// applied Keycloak with its HTTP port open again), and what the live Keycloak resource says (a status that was lost, a restore that
-// strips it, does not open HTTP again: a Keycloak whose HTTP is off is httpsOnly). It runs before the platform is looked at, so that a
-// platform that is not detected as OpenShift any more does not go back either.
+// adoptLiveTransport raises the transport that this pass works from to what is already true, and never lowers it. What the API holds
+// for the platform comes first: the cache can lag behind the patch of the last pass, and a pass that read "https" after the closure
+// applied Keycloak with its HTTP port open again. The rest is evidence for a status that the API does not hold (a restore strips it),
+// and only then: a Keycloak resource that the operator itself applied with its HTTP port closed says httpsOnly, and a Suite whose
+// status says https says that the platform recorded it (only the operator writes the status of a Suite, and it says https only after
+// the platform has). Evidence is never read while the API holds a transport: a resource that someone edited must not record, for
+// good, a closure that the Suites have not been waited for. It runs before the platform is looked at, so that a platform that is not
+// detected as OpenShift any more does not go back either.
 func (r *SuitePlatformReconciler) adoptLiveTransport(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) error {
 	adopt := func(t string) {
 		if transportRank(t) > transportRank(sp.Status.IdentityTransport) {
@@ -161,7 +166,7 @@ func (r *SuitePlatformReconciler) adoptLiveTransport(ctx context.Context, sp *la
 			return err
 		}
 	}
-	if sp.Status.IdentityTransport == identity.TransportHTTPSOnly || !sp.Spec.Identity.Keycloak.Managed {
+	if sp.Status.IdentityTransport != "" || !sp.Spec.Identity.Keycloak.Managed {
 		return nil
 	}
 	kc := &unstructured.Unstructured{}
@@ -169,15 +174,52 @@ func (r *SuitePlatformReconciler) adoptLiveTransport(ctx context.Context, sp *la
 	kc.SetKind("Keycloak")
 	switch err := r.reader().Get(ctx, client.ObjectKey{Namespace: sp.Spec.Namespace, Name: identity.KeycloakName(sp.Name)}, kc); {
 	case err == nil:
-		// A certificate on the resource is not a record of https: the operator puts it there while it tries HTTPS, before the Route has
-		// answered, so only the closed port says what was recorded. A lost https is tried and recorded again, with HTTP still open.
-		if on, found, _ := unstructured.NestedBool(kc.Object, "spec", "http", "httpEnabled"); found && !on {
+		if closedByTheOperator(kc, sp) {
 			adopt(identity.TransportHTTPSOnly)
+			return nil
 		}
 	case !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err):
 		return err
 	}
+	suites := &lasuitev1alpha1.SuiteList{}
+	if err := r.List(ctx, suites); err != nil {
+		return err
+	}
+	for i := range suites.Items {
+		s := &suites.Items[i]
+		if s.Spec.PlatformRef.Name == sp.Name && s.Status.IdentityTransport == identity.TransportHTTPS {
+			adopt(identity.TransportHTTPS)
+			break
+		}
+	}
 	return nil
+}
+
+// closedByTheOperator tells whether a Keycloak resource has its HTTP port closed by the operator: with the certificate of the Service
+// of this platform, and with httpEnabled, which is false, set by the field manager of the operator. A resource that a person edited
+// (the cluster admin, a GitOps tool, a role that edits Keycloaks) has the field under another manager, and says nothing.
+func closedByTheOperator(kc *unstructured.Unstructured, sp *lasuitev1alpha1.SuitePlatform) bool {
+	if on, found, _ := unstructured.NestedBool(kc.Object, "spec", "http", "httpEnabled"); !found || on {
+		return false
+	}
+	if secret, _, _ := unstructured.NestedString(kc.Object, "spec", "http", "tlsSecret"); secret != identity.TLSServiceName(sp.Name) {
+		return false
+	}
+	for _, f := range kc.GetManagedFields() {
+		if f.Manager != apply.FieldOwner || f.Operation != metav1.ManagedFieldsOperationApply || f.FieldsV1 == nil {
+			continue
+		}
+		var fields map[string]any
+		if json.Unmarshal(f.FieldsV1.Raw, &fields) != nil {
+			continue
+		}
+		spec, _ := fields["f:spec"].(map[string]any)
+		http, _ := spec["f:http"].(map[string]any)
+		if _, owned := http["f:httpEnabled"]; owned {
+			return true
+		}
+	}
+	return false
 }
 
 // recordHTTPSOnly writes status.identityTransport: httpsOnly at once, with a patch of that field alone, so that the rest of the
