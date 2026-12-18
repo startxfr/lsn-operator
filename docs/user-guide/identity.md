@@ -194,7 +194,9 @@ What the operator makes, with no setting from you:
   answer again before it closes HTTP, which the condition `KeycloakRouteAnswers` records. Do not delete a `SuitePlatform` to repair it.) A Suite blocks the closure when its status says `http`, or says nothing while it was reconciled
   by an operator before `v0.11`. While it does, `IdentityReady` stays `True` and the `SuitePlatform` has the condition `HTTPCloseBlocked`
   (a warning) that names the Suites, five at most. **There is no time limit and no force switch, and one Suite is enough**: a team that keeps an app of its Suite from rolling out keeps the port open for every
-  Suite of the platform. Deleting that Suite unblocks it; withdrawing its enrolment does not. Look at the `IdentityReady` condition of
+  Suite of the platform. Deleting that Suite unblocks it; withdrawing its enrolment does not. This is a known limit of `v0.11` (decision of 2026-12-18): HTTP stays
+  open for every Suite, `KeycloakOverHTTP` stays, and the real ProConnect provider is not connected, until that Suite moves or is deleted. An
+  override for the cluster admin is planned for `v0.12`. Look at the `IdentityReady` condition of
   the named Suite and fix it (a realm that exists and the operator did not make, an app that does not roll out, a CA that is refused), or
   delete the Suite if it is no longer used. `KeycloakOverHTTP` stays until the port is closed.
 - **Apps that the operator cannot see.** A client of `extraClients`, used by an application that you installed by hand, is not in this

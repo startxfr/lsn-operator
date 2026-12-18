@@ -155,8 +155,13 @@ Chosen option 2, and sub-option a.
      **This is a residual, and it is cross-tenant** (review of lsn-security, S5): a tenant that keeps one app of its Suite from being
      `Available` (a value that does not roll out, a pod that it keeps failing) keeps the HTTP port of the Keycloak of the whole platform
      open, with `KeycloakOverHTTP`, and would hold the real ProConnect provider back for everyone. Deleting the Suite unblocks; withdrawing
-     its enrolment does not. An override that the cluster admin writes in the `SuitePlatform`, naming the Suites exactly and recorded in its
-     status, is the answer, and it is for a later version.
+     its enrolment does not. **Decided by the user on 2026-12-18 (reported by lsn-main): this is a documented residual of `v0.11`, with no
+     override.** Who can hold it: any team that has a Suite on this platform. What it costs: the HTTP port of Keycloak stays open, the
+     condition `KeycloakOverHTTP` stays, and the real ProConnect provider is not connected (point 8). What the admin does: the condition
+     `HTTPCloseBlocked` names the Suite; the admin deletes it, or has the team fix it. An override that the cluster admin writes in the
+     `SuitePlatform` is the first item of `v0.12` (WP-0013): it names the Suites exactly (`namespace/name`, a bounded list, no pattern),
+     is recorded in the status and is one-way, shows as an event and a condition, and gives the excluded Suite a condition that says that
+     its HTTP URL will stop working; a test must show that a team cannot set or clear it.
    - **A Suite says `https` only when its apps run with the Secret that holds the URL and the CA** (review of D1-os, M2), not when
      the Secrets are written: every enabled app that signs in is `Available` (its Deployments and StatefulSets are rolled out with all
      their pods of the new revision, available, and no old pod left), observed at its generation, and its status

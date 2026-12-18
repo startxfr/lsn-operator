@@ -287,6 +287,18 @@ Moved from `v0.11` by the user's decision of 2026-12-13:
 - [ ] B3 (after A1 and A2): the ValidatingAdmissionPolicies shipped in the bundle: the pod rules on objects with
       `managed-by=lsn-operator`; and `spec.suiteValues` and `spec.openshift` writable by the
       operator's ServiceAccount only.
+- [ ] D1-override (first item of `v0.12`; user decision of 2026-12-18, reported by lsn-main: `v0.11` documents the residual and has no
+      override): the cluster admin can exclude Suites from the gate that closes the HTTP port of Keycloak, when one team holds it for the
+      whole platform (ADR-0030, point 7). The conditions of lsn-security:
+  - It lives in the `SuitePlatform` spec, written by the cluster admin only: never a label, an annotation or anything in a namespace of a team.
+  - It names Suites exactly, `namespace/name`, in a bounded list (16), with no pattern, checked by the CRD.
+  - It is recorded in the status when HTTP is closed, one-way (a rule like the one of `identityTransport`), and visible in an event and in a
+    condition `HTTPCloseForced` that names the Suites.
+  - The excluded Suite gets a condition that says that its HTTP URL will stop working.
+  - Tests: a team cannot set or clear it (a client that impersonates a team gets Forbidden on the spec and the status; a label or annotation
+    of the same name changes nothing); the CRD refuses a pattern, a duplicate, a 17th item and a shortened record; an excluded Suite does
+    not block and another does; the condition of the Suite. Cost, estimated: about 120 lines of code and 250 of tests, and a new round
+    of lsn-security.
 - [ ] D1-k8s: Keycloak over HTTPS inside the cluster on standard Kubernetes, with a certificate from the
       platform issuer; the same settings as D1-os.
 - [ ] N2: egress NetworkPolicies per `Suite` namespace (point 6 of ADR-0025), beyond N2-min.
