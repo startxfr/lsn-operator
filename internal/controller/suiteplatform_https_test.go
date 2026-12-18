@@ -379,6 +379,84 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		Expect(httpEnabled(e)).To(BeFalse())
 	})
 
+	// closedPlatform is a platform whose HTTP port is closed, with a Suite that came after the closure and has not moved: the case in
+	// which a pass that decides from a status that is one step behind would apply Keycloak with its HTTP port open again.
+	closedPlatform := func(name string) *httpsEnv {
+		GinkgoHelper()
+		e := httpsRecorded(name)
+		first := newChainSuite(e, testNamespace, name+"-first")
+		Expect(pass(e, first)).To(Equal("http"))
+		appRuns(first, oidcSecret(first).ResourceVersion)
+		Expect(pass(e, first)).To(Equal("https"))
+		e.reconcileOnce()
+		Expect(e.sp.Status.IdentityTransport).To(Equal("httpsOnly"))
+		Expect(httpEnabled(e)).To(BeFalse())
+		late := newChainSuite(e, name+"-team", name+"-late")
+		Expect(pass(e, late)).To(Equal("http"))
+		return e
+	}
+	reconcileWith := func(e *httpsEnv, mutate func(*SuitePlatformReconciler)) {
+		GinkgoHelper()
+		r := *e.r
+		mutate(&r)
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: e.sp.Name}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: e.sp.Name}, e.sp)).To(Succeed())
+	}
+
+	It("never applies Keycloak with its HTTP port open again after the closure, whatever the cache says of the platform", func() {
+		e := closedPlatform("ctl-https-stale")
+
+		By("a pass that reads the status one step behind, with an API reader that is not: the closure is found again")
+		reconcileWith(e, func(r *SuitePlatformReconciler) { r.Client, r.APIReader = staleTransportClient{r.Client}, k8sClient })
+		Expect(httpEnabled(e)).To(BeFalse(), "HTTP stays closed")
+		Expect(e.sp.Status.IdentityTransport).To(Equal("httpsOnly"))
+
+		By("a pass that reads the platform one step behind through both readers: the Keycloak resource says that its port is closed")
+		stale := staleTransportClient{e.r.Client}
+		reconcileWith(e, func(r *SuitePlatformReconciler) { r.Client, r.APIReader = stale, stale })
+		Expect(httpEnabled(e)).To(BeFalse(), "HTTP stays closed")
+		Expect(e.sp.Status.IdentityTransport).To(Equal("httpsOnly"))
+
+		By("a pass after a crash between the record and the apply: the record is there, the port is still open, and a late Suite has not moved")
+		kc := e.keycloakResource()
+		Expect(unstructured.SetNestedField(kc.Object, true, "spec", "http", "httpEnabled")).To(Succeed())
+		Expect(k8sClient.Update(ctx, kc)).To(Succeed())
+		Expect(httpEnabled(e)).To(BeTrue())
+		reconcileWith(e, func(r *SuitePlatformReconciler) { r.Client, r.APIReader = staleTransportClient{r.Client}, k8sClient })
+		Expect(httpEnabled(e)).To(BeFalse(), "the closure that was recorded is made, whatever the cache says")
+	})
+
+	It("does not go back to HTTP after a restore that strips the status, even when the platform is not detected as OpenShift", func() {
+		e := httpsRecorded("ctl-https-lost")
+		first := newChainSuite(e, testNamespace, "lost-first")
+		Expect(pass(e, first)).To(Equal("http"))
+		appRuns(first, oidcSecret(first).ResourceVersion)
+		Expect(pass(e, first)).To(Equal("https"))
+		e.reconcileOnce()
+		Expect(httpEnabled(e)).To(BeFalse())
+
+		By("the platform is made again with no status, the Keycloak resource is still there, and the platform is not detected as OpenShift")
+		restored := newSuitePlatform("ctl-https-lost")
+		Expect(controllerutil.RemoveFinalizer(e.sp, lasuitev1alpha1.Finalizer)).To(BeTrue())
+		Expect(k8sClient.Update(ctx, e.sp)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, e.sp)).To(Succeed())
+		Expect(k8sClient.Create(ctx, restored)).To(Succeed())
+		var urls []string
+		reconcileWith(e, func(r *SuitePlatformReconciler) {
+			r.Detector = platform.Static(lasuitev1alpha1.PlatformKubernetes)
+			r.NewKeycloakAdmin = func(cfg keycloak.Config, _ keycloak.Credentials) (keycloak.Admin, error) {
+				urls = append(urls, cfg.URL)
+				return e.fake, nil
+			}
+		})
+		Expect(httpEnabled(e)).To(BeFalse(), "Keycloak is not applied with its HTTP port open again")
+		Expect(e.sp.Status.IdentityTransport).To(Equal("httpsOnly"), "the closure is found again from Keycloak")
+		for _, u := range urls {
+			Expect(u).To(HavePrefix("https://"), "the Admin API is not reached over HTTP")
+		}
+	})
+
 	It("keeps HTTP open, and says which Suites keep it, until every Suite that may use the HTTP URL has moved", func() {
 		e := newEnv("ctl-https-order")
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "ctl-https-order"}, e.sp)).To(Succeed())
@@ -544,4 +622,17 @@ type failingPatchWriter struct{ client.SubResourceWriter }
 
 func (failingPatchWriter) Patch(context.Context, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
 	return errors.New("the API server does not answer")
+}
+
+// staleTransportClient serves a SuitePlatform whose status is one step behind, as a cache that has not seen the last patch yet.
+type staleTransportClient struct{ client.Client }
+
+func (c staleTransportClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if err := c.Client.Get(ctx, key, obj, opts...); err != nil {
+		return err
+	}
+	if sp, ok := obj.(*lasuitev1alpha1.SuitePlatform); ok && sp.Status.IdentityTransport == "httpsOnly" {
+		sp.Status.IdentityTransport = "https"
+	}
+	return nil
 }

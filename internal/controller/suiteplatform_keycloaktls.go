@@ -49,6 +49,11 @@ const maxTrustedProxies = 32
 // Suite that comes later, or a Suite that does not report, never opens it again.
 func (r *SuitePlatformReconciler) keycloakTLS(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) (
 	tls identity.KeycloakTLS, serviceCA, why string, err error) {
+	// What the platform was already recorded to be, read from the API and not from the cache that a patch of the last pass may not
+	// have reached, and what the live Keycloak says: before any decision that keeps HTTP open, or that applies Keycloak.
+	if err := r.adoptLiveTransport(ctx, sp); err != nil {
+		return tls, "", "", err
+	}
 	if sp.Status.DetectedPlatform != lasuitev1alpha1.PlatformOpenShift {
 		if identity.HTTPSRecorded(sp) {
 			// Never back to HTTP: a Keycloak that was moved to HTTPS is not put back behind a router that ends TLS because the
@@ -67,20 +72,6 @@ func (r *SuitePlatformReconciler) keycloakTLS(ctx context.Context, sp *lasuitev1
 	// could add a CA that the apps then trust.
 	if err := r.applyOwned(ctx, sp, identity.TrustedCAConfigMap(sp)); err != nil {
 		return tls, "", "", fmt.Errorf("apply the ConfigMap that OpenShift fills with the trusted CA bundle: %w", err)
-	}
-	// A status that was lost (a restore that strips it) does not open HTTP again: a Keycloak that already serves HTTPS only says so.
-	if sp.Status.IdentityTransport == "" {
-		kc := &unstructured.Unstructured{}
-		kc.SetAPIVersion(identity.KeycloakAPIVersion)
-		kc.SetKind("Keycloak")
-		switch err := r.reader().Get(ctx, client.ObjectKey{Namespace: sp.Spec.Namespace, Name: identity.KeycloakName(sp.Name)}, kc); {
-		case err == nil:
-			if on, found, _ := unstructured.NestedBool(kc.Object, "spec", "http", "httpEnabled"); found && !on {
-				sp.Status.IdentityTransport = identity.TransportHTTPSOnly
-			}
-		case !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err):
-			return tls, "", "", err
-		}
 	}
 	name := identity.TLSServiceName(sp.Name)
 	secret := &corev1.Secret{}
@@ -127,6 +118,58 @@ func (r *SuitePlatformReconciler) keycloakTLS(ctx context.Context, sp *lasuitev1
 		meta.RemoveStatusCondition(&sp.Status.Conditions, lasuitev1alpha1.ConditionHTTPCloseBlocked)
 	}
 	return tls, ca.Data[identity.ServiceCAKey], "", nil
+}
+
+// transportRank orders the values of status.identityTransport: it only moves up.
+func transportRank(t string) int {
+	switch t {
+	case identity.TransportHTTP:
+		return 1
+	case identity.TransportHTTPS:
+		return 2
+	case identity.TransportHTTPSOnly:
+		return 3
+	}
+	return 0
+}
+
+// adoptLiveTransport raises the transport that this pass works from to what is already true, and never lowers it: the transport that
+// the API holds for the platform (the cache can lag behind the patch of the last pass, and a pass that read "https" after the closure
+// applied Keycloak with its HTTP port open again), and what the live Keycloak resource says (a status that was lost, a restore that
+// strips it, does not open HTTP again: a Keycloak whose HTTP is off is httpsOnly). It runs before the platform is looked at, so that a
+// platform that is not detected as OpenShift any more does not go back either.
+func (r *SuitePlatformReconciler) adoptLiveTransport(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) error {
+	adopt := func(t string) {
+		if transportRank(t) > transportRank(sp.Status.IdentityTransport) {
+			sp.Status.IdentityTransport = t
+		}
+	}
+	if sp.Status.IdentityTransport != identity.TransportHTTPSOnly {
+		live := &lasuitev1alpha1.SuitePlatform{}
+		switch err := r.reader().Get(ctx, client.ObjectKey{Name: sp.Name}, live); {
+		case err == nil:
+			adopt(live.Status.IdentityTransport)
+		case !apierrors.IsNotFound(err):
+			return err
+		}
+	}
+	if sp.Status.IdentityTransport == identity.TransportHTTPSOnly || !sp.Spec.Identity.Keycloak.Managed {
+		return nil
+	}
+	kc := &unstructured.Unstructured{}
+	kc.SetAPIVersion(identity.KeycloakAPIVersion)
+	kc.SetKind("Keycloak")
+	switch err := r.reader().Get(ctx, client.ObjectKey{Namespace: sp.Spec.Namespace, Name: identity.KeycloakName(sp.Name)}, kc); {
+	case err == nil:
+		// A certificate on the resource is not a record of https: the operator puts it there while it tries HTTPS, before the Route has
+		// answered, so only the closed port says what was recorded. A lost https is tried and recorded again, with HTTP still open.
+		if on, found, _ := unstructured.NestedBool(kc.Object, "spec", "http", "httpEnabled"); found && !on {
+			adopt(identity.TransportHTTPSOnly)
+		}
+	case !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err):
+		return err
+	}
+	return nil
 }
 
 // recordHTTPSOnly writes status.identityTransport: httpsOnly at once, with a patch of that field alone, so that the rest of the
