@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"strings"
 	"testing"
 
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -19,6 +20,20 @@ func TestEveryAppControllerGivesItsAPIReaderToTheReconcilerOfItsApp(t *testing.T
 	} {
 		if got.apiReader != reader {
 			t.Errorf("%s: the reconciler of the app has no API reader", name)
+		}
+	}
+}
+
+// A controller that has no API reader does not start: the manager would run the gate of the apps on a cache that lags.
+func TestAnAppControllerWithNoAPIReaderDoesNotStart(t *testing.T) {
+	for name, err := range map[string]error{
+		"docs":        (&DocsReconciler{}).SetupWithManager(nil),
+		"drive":       (&DriveReconciler{}).SetupWithManager(nil),
+		"messages":    (&MessagesReconciler{}).SetupWithManager(nil),
+		"filescanner": (&FileScannerReconciler{}).SetupWithManager(nil),
+	} {
+		if err == nil || !strings.Contains(err.Error(), "no API reader") {
+			t.Errorf("%s: %v, want an error that says that there is no API reader", name, err)
 		}
 	}
 }

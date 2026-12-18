@@ -790,6 +790,11 @@ func (r *appReconciler) event(a appObject, eventType, reason, format string, arg
 // watched so that a change by hand is corrected; the connection Secrets so that a change
 // renders again.
 func (r *appReconciler) setup(mgr ctrl.Manager, name string) error {
+	if r.apiReader == nil {
+		// The gate of the apps reads the state of their rollouts without cache: with no reader the manager would not start, and the
+		// operator would not run on a cache that lags.
+		return fmt.Errorf("the controller of %s has no API reader: set APIReader (mgr.GetAPIReader())", name)
+	}
 	if err := mgr.GetFieldIndexer().IndexField(context.Background(), r.app.newObject(), connectionsIndex,
 		func(obj client.Object) []string {
 			names := connectionSecrets(obj.(appObject).GetAppSpec().Connections)

@@ -106,8 +106,8 @@ func TestTheNodesAreReadThroughTheAPIReaderAndTheirNumberIsBounded(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if asked != maxNodesRead {
-		t.Errorf("the read of the nodes asked for a limit of %d, want %d", asked, maxNodesRead)
+	if asked != 500 {
+		t.Errorf("the read of the nodes asked for a limit of %d, want 500", asked)
 	}
 	if fmt.Sprint(got) != "[127.0.0.1/32]" || note == "" {
 		t.Errorf("a cluster with more nodes than one read takes: got %v with the note %q, want the loopback alone and a note", got, note)
