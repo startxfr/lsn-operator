@@ -189,7 +189,8 @@ What the operator makes, with no setting from you:
   Secret. It does not see an application that you installed by hand (see below).
   When no Suite that may still use the HTTP URL is left, the platform records `status.identityTransport: httpsOnly`, and only then closes the
   port. After that nothing is recomputed: a Suite that comes later, or one that never reports, never opens it again, and the API refuses
-  to change or remove the field. A Suite blocks the closure when its status says `http`, or says nothing while it was reconciled
+  to change or remove the field. (A platform that is deleted and made again starts with HTTP open: that is a new installation. The
+  Suites that run on HTTPS wait for it, and it finds its transport from them. Do not delete a `SuitePlatform` to repair it.) A Suite blocks the closure when its status says `http`, or says nothing while it was reconciled
   by an operator before `v0.11`. While it does, `IdentityReady` stays `True` and the `SuitePlatform` has the condition `HTTPCloseBlocked`
   (a warning) that names the Suites, five at most. **There is no time limit and no force switch, and one Suite is enough**: a team that keeps an app of its Suite from rolling out keeps the port open for every
   Suite of the platform. Deleting that Suite unblocks it; withdrawing its enrolment does not. Look at the `IdentityReady` condition of
@@ -203,7 +204,7 @@ What the operator makes, with no setting from you:
   service certificates, and `network.tls.trustedCASecretRef`. They are read in the namespace of the platform only (the operator makes
   the ConfigMap `lsn-trusted-ca` there, which OpenShift fills), never in a namespace of a Suite, where whoever can edit ConfigMaps could add a
   CA. Docs, Drive and Messages mount it and set `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` in the pods of their backend (backend, workers,
-  Jobs); the pods restart once. The service CA issues only for names under `.svc`. The operator itself trusts only that CA to reach Keycloak.
+  Jobs); the pods restart once. The service CA issues only for names of Services, and a namespace can get a certificate for its own Services. The operator itself trusts only that CA to reach Keycloak.
 - The management port of Keycloak is reachable from `openshift-monitoring` and `openshift-user-workload-monitoring` only.
 
 **Trusted addresses.** Keycloak trusts `X-Forwarded-For` only from the addresses of the routers, which the operator reads from the cluster

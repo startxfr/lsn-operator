@@ -33,7 +33,9 @@ For how the apps trust the CA, three sub-options:
 - **a.** Replace the CA bundle of the apps (`SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`) by a bundle that holds the system roots
   and the service CA, assembled by the operator.
 - **b.** Give a path to `OIDC_VERIFY_SSL`. Rejected: Docs and Drive declare it as a boolean, and the
-  setting of the library (`django-lasuite`) passes it to `requests`, but the apps parse it before.
+  setting of the library (`django-lasuite`) passes it to `requests`, but the apps parse it before. That the verification stays on relies
+  on [ADR-0029](ADR-0029-allowlist-of-user-values-in-the-suite-release.md): a release with the list of values refuses any user key that
+  carries `env` or `tls`; a release without the list limits nothing (a residual that it already had).
 - **c.** Let the apps reach the public URL for their server-side calls, through the router. No new CA, but it is a hairpin
   through the router and it needs the router CA in the apps, which is the same problem.
 
@@ -89,8 +91,9 @@ Chosen option 2, and sub-option a.
    system roots and the cluster proxy CA), the service CA, and the ca.crt of `network.tls.trustedCASecretRef`. The apps mount it
    with `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE`, through the extra volumes and environment of the chart components. The roots stay
    in the bundle so that S3 and the other HTTPS endpoints still verify.
-   - The service CA issues only for names under `.svc`: adding it to the trust of the apps widens nothing beyond the Services of
-     the cluster itself, and the verification of the host name stays on.
+   - The service CA issues only for names of Services (`.svc` and `.svc.cluster.local`), and a namespace can get a certificate for its own
+     Services: adding it to the trust of the apps widens nothing beyond the Services of the cluster itself, and the verification of the
+     host name stays on.
    - The operator itself trusts only the service CA (`keycloak.Config` with `OnlyCA`), not the system roots, to reach Keycloak; an
      `OnlyCA` with no CA is an error, and the cache of the clients of the Admin API tells the two apart.
    - **Everything that the apps trust is read in the namespace of the platform, which the cluster admin owns, never in a namespace of
@@ -119,8 +122,13 @@ Chosen option 2, and sub-option a.
      `http`, and another, at the level of the status, forbids the field being removed: a transition rule on the field alone does not
      run when it is removed. The operator itself never goes back: a platform that is not detected as OpenShift any more is not put
      back behind a router that ends TLS, and a status that was lost (an object restored without it) is found again from a Keycloak
-     resource that already has `httpEnabled: false`, as `httpsOnly`. **There is no way back through the API at all**, for the cluster admin
-     either: the field cannot be lowered or removed. The break-glass for a broken certificate (`identity.md`) never edits it.
+     resource that already has `httpEnabled: false`, as `httpsOnly`. **The field cannot be lowered or removed through
+     the API**, by anyone, the cluster admin included, whatever the patch (a root rule of the `SuitePlatform` sees the whole status). The
+     break-glass for a broken certificate (`identity.md`) never edits it. **The residual** (review of lsn-security, SF5): the object can be
+     deleted and made again, which the editor and admin roles may do; the Keycloak that it owned is then removed by garbage collection, and a
+     new platform starts with HTTP open and no status. A create cannot carry a status. That is a new installation, not a way back, but a
+     platform that is made again under the same name is a way to reopen HTTP, and the operator does not prevent it. The Suites that run on
+     HTTPS then wait (S1) and the platform finds its transport from them (SF3), until the Keycloak that it makes has its certificate.
    - **No downgrade, ever** (lsn-security). Once `https` is recorded, a TLS failure is an error that is reported, never a
      fallback to HTTP. Test: the certificate is broken after the switch. The operator reports it, keeps HTTPS and never uses HTTP.
    - **The closure is recorded once, then nothing is recomputed** (review of D1-os, M1). Before it, only the Suites that may still
