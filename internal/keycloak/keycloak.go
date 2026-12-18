@@ -204,12 +204,19 @@ func New(cfg Config, creds Credentials) (Admin, error) {
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
 		return nil, fmt.Errorf("keycloak URL %q is not an http or https URL", cfg.URL)
 	}
+	if cfg.OnlyCA && u.Scheme != "https" {
+		// Trusting one CA alone is a claim about a TLS connection: with a plain URL it would only look like one.
+		return nil, errors.New("the Keycloak URL must be https when only the Keycloak CA is trusted")
+	}
 	gc := gocloak.NewClient(strings.TrimRight(cfg.URL, "/"))
 	timeout := cfg.Timeout
 	if timeout == 0 {
 		timeout = defaultTimeout
 	}
 	rc := gc.RestyClient().SetTimeout(timeout)
+	// The Admin API answers where it is asked: a redirect, from HTTPS to plain HTTP or to anywhere, would carry the password, or the
+	// Authorization header of the client, to a place that the CA was not asked about. A redirect is an answer, not a place to go.
+	rc.GetClient().CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	if len(cfg.CA) > 0 || cfg.OnlyCA {
 		pool, err := rootPool(cfg)
 		if err != nil {
