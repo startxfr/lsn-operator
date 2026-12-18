@@ -84,3 +84,13 @@ func TestASuiteHoldsHTTPSOnlyForAManagedPlatform(t *testing.T) {
 		t.Error("a platform that is not managed holds the Suite for ever")
 	}
 }
+
+// A platform that is not managed has no transport to read again: no call is made for it.
+func TestFreshReadOfAPlatformThatIsNotManaged(t *testing.T) {
+	reads := &countingReader{}
+	r := &SuiteReconciler{APIReader: reads}
+	sp := &lasuitev1alpha1.SuitePlatform{}
+	if err := r.freshTransport(context.Background(), sp); err != nil || reads.n != 0 {
+		t.Errorf("a platform that is not managed: %d reads, %v", reads.n, err)
+	}
+}
