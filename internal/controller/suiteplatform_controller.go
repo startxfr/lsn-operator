@@ -8,6 +8,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -368,6 +369,11 @@ func (r *SuitePlatformReconciler) platformsOfNamespace(ctx context.Context, name
 // the deletion guard, the labelled platform namespaces, to create them again, and the
 // provider CustomResourceDefinitions, to report a provider installed or removed.
 func (r *SuitePlatformReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if r.APIReader == nil {
+		// The proof of the transport and the Secrets are read without cache: with no reader the closure of the HTTP port would be decided on a
+		// cache that lags.
+		return errors.New("the controller of SuitePlatform has no API reader: set APIReader (mgr.GetAPIReader())")
+	}
 	b := watchProviders(ctrl.NewControllerManagedBy(mgr), r.Client, r.Providers, &lasuitev1alpha1.SuitePlatformList{},
 		func(l client.ObjectList) []reconcile.Request {
 			items := l.(*lasuitev1alpha1.SuitePlatformList).Items

@@ -36,3 +36,46 @@ func TestAPlatformThatIsNotManagedAnyMoreKeepsNoWarningOfTheTransport(t *testing
 		}
 	}
 }
+
+// The proof that the Route answered is the proof of the host that it answered at: a platform whose hostname was changed asks again.
+func TestTheProofOfTheRouteIsTheProofOfItsHost(t *testing.T) {
+	sp := &lasuitev1alpha1.SuitePlatform{}
+	sp.Spec.Identity.Keycloak.Hostname = "sso.example.com"
+	if routeAnswers(sp) {
+		t.Fatal("no condition is a proof")
+	}
+	setRouteAnswers(sp)
+	if !routeAnswers(sp) {
+		t.Fatal("the proof that was just recorded is not one")
+	}
+	sp.Spec.Identity.Keycloak.Hostname = "sso.example.org"
+	if routeAnswers(sp) {
+		t.Error("the proof of another host is taken for the proof of this one")
+	}
+	sp.Spec.Identity.Keycloak.Hostname = "sso.example.com"
+	sp.Status.Conditions[0].Status = metav1.ConditionFalse
+	if routeAnswers(sp) {
+		t.Error("a condition that is not True is taken for a proof")
+	}
+}
+
+// A Suite that says https waits for a managed platform that does not say that HTTPS is recorded, and for no other: a platform that was
+// switched to an external Keycloak records no transport.
+func TestASuiteHoldsHTTPSOnlyForAManagedPlatform(t *testing.T) {
+	s := &lasuitev1alpha1.Suite{}
+	s.Status.IdentityTransport = "https"
+	sp := &lasuitev1alpha1.SuitePlatform{}
+	sp.Spec.Identity.Keycloak.Managed = true
+	if !holdsHTTPS(s, sp) {
+		t.Error("a managed platform with no transport does not hold a Suite that says https")
+	}
+	sp.Status.IdentityTransport = "https"
+	if holdsHTTPS(s, sp) {
+		t.Error("a platform that records https holds a Suite")
+	}
+	sp.Status.IdentityTransport = ""
+	sp.Spec.Identity.Keycloak.Managed = false
+	if holdsHTTPS(s, sp) {
+		t.Error("a platform that is not managed holds the Suite for ever")
+	}
+}

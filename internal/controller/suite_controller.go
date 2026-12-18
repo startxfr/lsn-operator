@@ -427,6 +427,11 @@ func followInfrastructure(s *lasuitev1alpha1.Suite) {
 // SetupWithManager sets up the controller with the Manager. A change of a SuitePlatform
 // reconciles the Suites that reference it.
 func (r *SuiteReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if r.APIReader == nil {
+		// The status of the platform is read again without cache before a client of the Keycloak Admin API is made: with no reader that
+		// client could go to the HTTP URL on a cache that lags.
+		return errors.New("the controller of Suite has no API reader: set APIReader (mgr.GetAPIReader())")
+	}
 	b := watchProviders(ctrl.NewControllerManagedBy(mgr), r.Client, r.Providers, &lasuitev1alpha1.SuiteList{},
 		func(l client.ObjectList) []reconcile.Request {
 			items := l.(*lasuitev1alpha1.SuiteList).Items

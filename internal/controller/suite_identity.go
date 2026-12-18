@@ -230,7 +230,8 @@ func (r *SuiteReconciler) reconcileIdentity(ctx context.Context, s *lasuitev1alp
 // holdsHTTPS tells whether a Suite that says https reads a platform that does not say that HTTPS is recorded: its status was lost, or
 // the read is stale. The Suite then changes nothing, and calls nothing.
 func holdsHTTPS(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform) bool {
-	return s.Status.IdentityTransport == identity.TransportHTTPS && !identity.HTTPSRecorded(sp)
+	// A platform that is not managed (switched to an external Keycloak) records no transport any more, and a Suite does not wait for one.
+	return sp.Spec.Identity.Keycloak.Managed && s.Status.IdentityTransport == identity.TransportHTTPS && !identity.HTTPSRecorded(sp)
 }
 
 const holdHTTPSMessage = "the apps of this Suite use the URL and the CA of HTTPS, and the platform does not say that HTTPS is recorded " +

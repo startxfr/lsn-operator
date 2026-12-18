@@ -31,6 +31,8 @@ func TestAnAppControllerWithNoAPIReaderDoesNotStart(t *testing.T) {
 		"drive":       (&DriveReconciler{}).SetupWithManager(nil),
 		"messages":    (&MessagesReconciler{}).SetupWithManager(nil),
 		"filescanner": (&FileScannerReconciler{}).SetupWithManager(nil),
+		"suite":       (&SuiteReconciler{}).SetupWithManager(nil),
+		"platform":    (&SuitePlatformReconciler{}).SetupWithManager(nil),
 	} {
 		if err == nil || !strings.Contains(err.Error(), "no API reader") {
 			t.Errorf("%s: %v, want an error that says that there is no API reader", name, err)

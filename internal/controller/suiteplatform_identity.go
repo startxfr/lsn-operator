@@ -321,9 +321,11 @@ func (r *SuitePlatformReconciler) finishKeycloak(ctx context.Context, sp *lasuit
 	return poll, nil
 }
 
-// routeAnswers tells whether the Route of Keycloak has answered through the router in the life of this platform.
+// routeAnswers tells whether the Route of Keycloak has answered through the router in the life of this platform, at the host that it has
+// now: the proof of another host (spec.identity.keycloak.hostname was changed) proves nothing of this one.
 func routeAnswers(sp *lasuitev1alpha1.SuitePlatform) bool {
-	return meta.IsStatusConditionTrue(sp.Status.Conditions, lasuitev1alpha1.ConditionKeycloakRouteAnswers)
+	c := meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionKeycloakRouteAnswers)
+	return c != nil && c.Status == metav1.ConditionTrue && strings.HasPrefix(c.Message, "https://"+sp.Spec.Identity.Keycloak.Hostname+" ")
 }
 
 // setRouteAnswers records that the Route has answered.

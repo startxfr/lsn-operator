@@ -143,6 +143,16 @@ func TestAnApplyThatFailsKeepsTheInventory(t *testing.T) {
 		}
 	}
 
+	// What the pass did apply before it failed is in the inventory (it exists), and what the API server refused is not (it does not).
+	var applied, refused bool
+	for _, e := range out.Inventory {
+		applied = applied || e.Kind == "ConfigMap" && e.Name == "inv-c"
+		refused = refused || e.Kind == "Deployment"
+	}
+	if !applied || refused {
+		t.Errorf("the inventory after a failed apply: inv-c present %v, the refused Deployment present %v; want true and false: %v", applied, refused, out.Inventory)
+	}
+
 	// And with no reader: nothing is applied, and the inventory is what it was.
 	out, err = (&Applier{Client: k8sClient}).Apply(context.Background(), own, appLabel, res, first.Inventory)
 	if !errors.Is(err, ErrNoReader) || len(out.Inventory) != len(first.Inventory) {
