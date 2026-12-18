@@ -681,6 +681,33 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		Expect(r2.deleteRealm(ctx, c.s)).To(Succeed())
 		Expect(calls).To(HaveLen(1))
 		Expect(calls[0]).To(HavePrefix("https://"))
+
+		By("the pass of the Suite is not held either: the hold is decided on what the API says")
+		calls = nil
+		r3 := suiteReconciler(allProviders)
+		r3.Client, r3.APIReader = noTransportClient{k8sClient}, k8sClient
+		r3.NewKeycloakAdmin = r.NewKeycloakAdmin
+		lost := e.sp.DeepCopy()
+		lost.Status.IdentityTransport = ""
+		_, err = r3.reconcileIdentity(ctx, c.s, lost)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(calls).To(HaveLen(1), "the Suite goes on: the platform says that HTTPS is recorded")
+		Expect(calls[0]).To(HavePrefix("https://"))
+		Expect(meta.FindStatusCondition(c.s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady).Message).NotTo(ContainSubstring("nothing is asked of Keycloak"))
+
+		By("a copy that says https is not read again, and an error of the read is an error")
+		reads := &countingReader{Reader: k8sClient}
+		r4 := suiteReconciler(allProviders)
+		r4.APIReader = reads
+		r4.NewKeycloakAdmin = r.NewKeycloakAdmin
+		_, _, err = r4.realmAdmin(ctx, c.s, e.sp)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(reads.n).To(BeZero(), "the transport only goes forward: a copy that says https cannot be behind")
+		r4.APIReader = &countingReader{Reader: k8sClient, err: errors.New("the API does not answer")}
+		lostAgain := e.sp.DeepCopy()
+		lostAgain.Status.IdentityTransport = ""
+		_, _, err = r4.realmAdmin(ctx, c.s, lostAgain)
+		Expect(err).To(MatchError(ContainSubstring("does not answer")))
 	})
 
 	It("never applies Keycloak with its HTTP port open again after the closure, whatever the cache says of the platform", func() {
@@ -835,7 +862,9 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		meta.RemoveStatusCondition(&stripped.Status.Conditions, lasuitev1alpha1.ConditionKeycloakRouteAnswers)
 		Expect(k8sClient.Status().Update(ctx, stripped)).To(Succeed())
 		e.probe = errors.New("the Route does not answer")
-		reconcileWith(e, func(r *SuitePlatformReconciler) { r.Client, r.APIReader = lagClient{Client: r.Client, proof: true}, k8sClient })
+		reconcileWith(e, func(r *SuitePlatformReconciler) {
+			r.Client, r.APIReader = lagClient{Client: r.Client, proof: true}, k8sClient
+		})
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: e.sp.Name}, e.sp)).To(Succeed())
 		Expect(e.sp.Status.IdentityTransport).To(Equal("https"), "no closure on the proof of a cache")
 		Expect(httpEnabled(e)).To(BeTrue())
@@ -980,4 +1009,19 @@ func (c lagClient) Get(ctx context.Context, key client.ObjectKey, obj client.Obj
 		}
 	}
 	return nil
+}
+
+// countingReader counts the reads that go through it, and fails them when err is set.
+type countingReader struct {
+	client.Reader
+	n   int
+	err error
+}
+
+func (c *countingReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	c.n++
+	if c.err != nil {
+		return c.err
+	}
+	return c.Reader.Get(ctx, key, obj, opts...)
 }

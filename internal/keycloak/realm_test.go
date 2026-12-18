@@ -344,3 +344,30 @@ func TestRoleMappingsWithNothingIsAFailure(t *testing.T) {
 		})
 	}
 }
+
+// Roles of one kind only are a list: the answer that is not one has none of either kind.
+func TestRoleMappingsOfOneKindAreAList(t *testing.T) {
+	for name, tc := range map[string]struct {
+		answer  string
+		realm   []string
+		clients map[string][]string
+	}{
+		"realm roles only": {`{"realmMappings":[{"name":"create-realm"}]}`, []string{"create-realm"}, map[string][]string{}},
+		"client roles only": {`{"clientMappings":{"docs-realm":{"client":"docs-realm","mappings":[{"name":"manage-realm"}]}}}`, nil,
+			map[string][]string{"docs-realm": {"manage-realm"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec, a := startRecorder(t)
+			rec.answers["GET /admin/realms/master/users/sa-1/role-mappings"] = tc.answer
+			realm, clients, err := a.RoleMappings(context.Background(), MasterRealm, "sa-1")
+			if err != nil || !slices.Equal(realm, tc.realm) || len(clients) != len(tc.clients) {
+				t.Fatalf("got %v, %v, %v", realm, clients, err)
+			}
+			for k, v := range tc.clients {
+				if !slices.Equal(clients[k], v) {
+					t.Errorf("client %s: %v, want %v", k, clients[k], v)
+				}
+			}
+		})
+	}
+}
