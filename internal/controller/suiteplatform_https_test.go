@@ -515,6 +515,45 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		Expect(httpEnabled(e)).To(BeFalse(), "HTTP is not opened again")
 	})
 
+	It("does not close HTTP before the Route has answered in the life of the platform, whatever the Suites say", func() {
+		e := httpsRecorded("ctl-https-noroute")
+		c := newChainSuite(e, testNamespace, "noroute-suite")
+		Expect(pass(e, c)).To(Equal("http"))
+		appRuns(c, oidcSecret(c).ResourceVersion)
+		Expect(pass(e, c)).To(Equal("https"))
+		restoreWithNoStatus(e)
+		e.probe = errors.New("the Route does not answer")
+		for range 3 {
+			reconcileWith(e, func(*SuitePlatformReconciler) {})
+			Expect(e.sp.Status.IdentityTransport).To(Equal("https"), "found again from the Suite")
+			Expect(httpEnabled(e)).To(BeTrue(), "no Suite blocks, and HTTP is still open: the Route has not answered")
+			Expect(meta.IsStatusConditionTrue(e.sp.Status.Conditions, lasuitev1alpha1.ConditionKeycloakRouteAnswers)).To(BeFalse())
+		}
+		Expect(e.identityMessage()).To(ContainSubstring("before its HTTP port is closed"))
+
+		By("once the Route answers, the closure follows")
+		e.probe = nil
+		reconcileWith(e, func(*SuitePlatformReconciler) {})
+		Expect(meta.IsStatusConditionTrue(e.sp.Status.Conditions, lasuitev1alpha1.ConditionKeycloakRouteAnswers)).To(BeTrue())
+		reconcileWith(e, func(*SuitePlatformReconciler) {})
+		Expect(e.sp.Status.IdentityTransport).To(Equal("httpsOnly"))
+		Expect(httpEnabled(e)).To(BeFalse())
+	})
+
+	It("takes no Suite for evidence of a lost https when the platform is not detected as OpenShift", func() {
+		e := httpsRecorded("ctl-https-k8s-evidence")
+		c := newChainSuite(e, testNamespace, "k8s-evidence-suite")
+		Expect(pass(e, c)).To(Equal("http"))
+		appRuns(c, oidcSecret(c).ResourceVersion)
+		Expect(pass(e, c)).To(Equal("https"))
+		restoreWithNoStatus(e)
+		reconcileWith(e, func(r *SuitePlatformReconciler) {
+			r.Detector = platform.Static(lasuitev1alpha1.PlatformKubernetes)
+			r.NewKeycloakAdmin = func(keycloak.Config, keycloak.Credentials) (keycloak.Admin, error) { return e.fake, nil }
+		})
+		Expect(e.sp.Status.IdentityTransport).To(BeEmpty(), "a transport that nothing there can make a certificate for is not adopted")
+	})
+
 	It("takes a Suite that says https for the proof that the platform had recorded it, when the status is lost", func() {
 		e := httpsRecorded("ctl-https-proof")
 		c := newChainSuite(e, testNamespace, "proof-suite")

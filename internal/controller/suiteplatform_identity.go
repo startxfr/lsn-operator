@@ -296,10 +296,20 @@ func (r *SuitePlatformReconciler) finishKeycloak(ctx context.Context, sp *lasuit
 			note = joinNotes(note, "waiting for the Route of Keycloak to answer through the router before the URLs move to HTTPS: "+why)
 		} else {
 			sp.Status.IdentityTransport = identity.TransportHTTPS
+			setRouteAnswers(sp)
 		}
 	case tls.Secret != "" && !tls.HTTPOff:
-		// HTTPS is recorded, and HTTP stays open until every Suite that may use it has moved (HTTPCloseBlocked names them).
+		// HTTPS is recorded, and HTTP stays open until every Suite that may use it has moved (HTTPCloseBlocked names them), and until the
+		// Route has answered in the life of this platform: a transport that was found again from the Suites (a restore) was recorded by
+		// a platform that no longer has its proof.
 		poll = keycloakPoll
+		if !routeAnswers(sp) {
+			if why := r.routeAnswers(ctx, sp, routerCA); why != "" {
+				note = joinNotes(note, "waiting for the Route of Keycloak to answer through the router before its HTTP port is closed: "+why)
+			} else {
+				setRouteAnswers(sp)
+			}
+		}
 		note = joinNotes(note, "HTTP stays open until the Suites that sign in through this Keycloak use the URL and the CA of HTTPS")
 	}
 	if tls.Note != "" {
@@ -309,6 +319,18 @@ func (r *SuitePlatformReconciler) finishKeycloak(ctx context.Context, sp *lasuit
 	setIdentity(sp, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled,
 		msg+"; the lsn-operator client works"+withNote(note))
 	return poll, nil
+}
+
+// routeAnswers tells whether the Route of Keycloak has answered through the router in the life of this platform.
+func routeAnswers(sp *lasuitev1alpha1.SuitePlatform) bool {
+	return meta.IsStatusConditionTrue(sp.Status.Conditions, lasuitev1alpha1.ConditionKeycloakRouteAnswers)
+}
+
+// setRouteAnswers records that the Route has answered.
+func setRouteAnswers(sp *lasuitev1alpha1.SuitePlatform) {
+	meta.SetStatusCondition(&sp.Status.Conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionKeycloakRouteAnswers,
+		Status: metav1.ConditionTrue, ObservedGeneration: sp.Generation, Reason: lasuitev1alpha1.ReasonRouteAnswered,
+		Message: "https://" + sp.Spec.Identity.Keycloak.Hostname + " answered through the router with the issuer of Keycloak"})
 }
 
 // setIdentity sets the IdentityReady condition of a platform.

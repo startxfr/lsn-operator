@@ -86,6 +86,10 @@ const (
 	// reached over HTTPS, and for a Keycloak that the customer runs. The real ProConnect provider is not connected while it
 	// is True.
 	ConditionKeycloakOverHTTP = "KeycloakOverHTTP"
+	// ConditionKeycloakRouteAnswers: True once the Route of the managed Keycloak has answered for the public hostname, through the router,
+	// with the issuer of Keycloak, in the life of this platform. The HTTP port is not closed before it, whatever the Suites say. Absent
+	// before the first answer, and after a restore that strips the status: the answer is asked for again.
+	ConditionKeycloakRouteAnswers = "KeycloakRouteAnswers"
 	// ConditionHTTPCloseBlocked: True (a warning) on a SuitePlatform whose managed Keycloak serves HTTPS and still has its HTTP
 	// port open, because a Suite that signs in through it has not yet moved its apps to HTTPS (its status says http, or nothing
 	// while an older operator reconciled it). IdentityReady stays True. The message names the Suites. Absent otherwise.
@@ -97,6 +101,8 @@ const (
 	// ReasonBackupBucketUnreachable: the key of credentialsSecretRef does not open the bucket of the backups. It is the same text
 	// whatever the cause: the bucket does not exist, the key is refused, it is in another region.
 	ReasonBackupBucketUnreachable = "BackupBucketUnreachable"
+	// ReasonRouteAnswered: the Route of Keycloak answered through the router.
+	ReasonRouteAnswered = "RouteAnswered"
 	// ReasonBackupPrefix: the backups of a database are under a prefix of a bucket.
 	ReasonBackupPrefix = "BackupPrefix"
 	// ReasonBackupKeyUnverified: the key of a database that runs does not open its bucket (now).

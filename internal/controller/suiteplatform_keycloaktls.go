@@ -113,7 +113,7 @@ func (r *SuitePlatformReconciler) keycloakTLS(ctx context.Context, sp *lasuitev1
 			return tls, "", "", err
 		}
 		setHTTPCloseBlocked(sp, blocking)
-		if len(blocking) == 0 {
+		if len(blocking) == 0 && routeAnswers(sp) {
 			// The closure is recorded, and the record is confirmed, before the HTTP port is closed: if the status cannot be written,
 			// nothing is changed on Keycloak, and the next pass looks again.
 			if err := r.recordHTTPSOnly(ctx, sp); err != nil {
@@ -179,6 +179,11 @@ func (r *SuitePlatformReconciler) adoptLiveTransport(ctx context.Context, sp *la
 	case !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err):
 		return err
 	}
+	if sp.Status.DetectedPlatform != lasuitev1alpha1.PlatformOpenShift {
+		// Off OpenShift nothing makes the certificate: a transport adopted there would wait for ever.
+		return nil
+	}
+	// The cache is enough for a list that can only miss evidence; the platform that was read from the API above is the consistent read.
 	suites := &lasuitev1alpha1.SuiteList{}
 	if err := r.List(ctx, suites); err != nil {
 		return err

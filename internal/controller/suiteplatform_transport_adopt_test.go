@@ -113,6 +113,7 @@ func TestAReadThatFailsInTheAdoptionStopsThePass(t *testing.T) {
 	} {
 		held := &lasuitev1alpha1.SuitePlatform{ObjectMeta: metav1.ObjectMeta{Name: "adopt"}}
 		held.Spec.Identity.Keycloak.Managed = true
+		held.Status.DetectedPlatform = lasuitev1alpha1.PlatformOpenShift
 		r := &SuitePlatformReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(held).WithInterceptorFuncs(tc.intercept).Build()}
 		sp := held.DeepCopy()
 		sp.Status.IdentityTransport = tc.held
