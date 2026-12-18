@@ -404,6 +404,35 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: e.sp.Name}, e.sp)).To(Succeed())
 	}
 
+	It("leaves the oidc Secrets of a Suite that runs on HTTPS as they are when the platform that it reads says nothing of its transport", func() {
+		e := httpsRecorded("ctl-https-s1")
+		c := newChainSuite(e, testNamespace, "s1-suite")
+		Expect(pass(e, c)).To(Equal("http"))
+		appRuns(c, oidcSecret(c).ResourceVersion)
+		Expect(pass(e, c)).To(Equal("https"))
+		before := oidcSecret(c)
+
+		By("the platform is read with no status (a restore that stripped it, or a stale read)")
+		lost := e.sp.DeepCopy()
+		lost.Status.IdentityTransport = ""
+		_, err := suiteReconciler(allProviders).reconcileClients(ctx, c.fake, c.s, lost, c.realm, true, "")
+		Expect(err).NotTo(HaveOccurred())
+		after := oidcSecret(c)
+		Expect(string(after.Data["internalIssuer"])).To(HavePrefix("https://"), "the URL of HTTPS is not taken away from running apps")
+		Expect(after.Data).To(HaveKey("ca.crt"), "nor the CA")
+		Expect(after.ResourceVersion).To(Equal(before.ResourceVersion), "the Secret is not written")
+		Expect(c.s.Status.IdentityTransport).To(Equal("https"), "the Suite does not go back")
+		ready := meta.FindStatusCondition(c.s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady)
+		Expect(ready).NotTo(BeNil())
+		Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+		Expect(ready.Message).To(ContainSubstring("does not say that HTTPS is recorded"))
+
+		By("once the platform says it again, the Suite goes on")
+		_, err = suiteReconciler(allProviders).reconcileClients(ctx, c.fake, c.s, e.sp, c.realm, true, "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(meta.IsStatusConditionTrue(c.s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady)).To(BeTrue())
+	})
+
 	It("never applies Keycloak with its HTTP port open again after the closure, whatever the cache says of the platform", func() {
 		e := closedPlatform("ctl-https-stale")
 

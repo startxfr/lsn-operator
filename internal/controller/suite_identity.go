@@ -201,13 +201,22 @@ func (r *SuiteReconciler) reconcileClients(ctx context.Context, admin keycloak.A
 	}
 	// While the bundle is not there, the clients of the realm are still reconciled, so that a client deleted or changed in the console
 	// is repaired; the oidc Secrets are not touched, since the apps would get the URL of HTTPS without the CA that validates it.
-	reason, why, err := r.syncClients(ctx, admin, s, sp, name, deep, ca, wait == "")
+	// A Suite that says https has Secrets with the URL and the CA of HTTPS, and its apps use them. A platform that does not say that HTTPS
+	// is recorded (its status was lost, or the read is stale) must not make the Suite write the HTTP URL again, and take the CA away,
+	// under apps that run: the Secrets are left as they are, and the Suite waits.
+	holdsHTTPS := s.Status.IdentityTransport == identity.TransportHTTPS && !identity.HTTPSRecorded(sp)
+	reason, why, err := r.syncClients(ctx, admin, s, sp, name, deep, ca, wait == "" && !holdsHTTPS)
 	switch {
 	case err != nil:
 		return r.realmProblem(s, "cannot reconcile the clients of realm "+name, err)
 	case why != "":
 		setSuiteIdentity(s, metav1.ConditionFalse, reason, why)
 		return identityRecheck, nil
+	case holdsHTTPS:
+		setSuiteIdentity(s, metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady, "the apps of this Suite use the URL and the CA "+
+			"of HTTPS, and the platform does not say that HTTPS is recorded (its status may have been lost): the Secrets of the apps are left "+
+			"as they are until it does, and the operator never goes back to HTTP")
+		return trustWait, nil
 	case wait != "":
 		setSuiteIdentity(s, metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady, wait)
 		return trustWait, nil // nothing wakes the Suite when OpenShift fills the ConfigMap: look again soon, HTTP waits for this
