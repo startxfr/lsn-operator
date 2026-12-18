@@ -189,8 +189,9 @@ What the operator makes, with no setting from you:
   Secret. It does not see an application that you installed by hand (see below).
   When no Suite that may still use the HTTP URL is left, the platform records `status.identityTransport: httpsOnly`, and only then closes the
   port. After that nothing is recomputed: a Suite that comes later, or one that never reports, never opens it again, and the API refuses
-  to change or remove the field. (A platform that is deleted and made again starts with HTTP open: that is a new installation. The
-  Suites that run on HTTPS wait for it, and it finds its transport from them. Do not delete a `SuitePlatform` to repair it.) A Suite blocks the closure when its status says `http`, or says nothing while it was reconciled
+  to change or remove the field. (A platform that is deleted and made again, once no Suite is left or the finalizer was removed by hand, starts with HTTP open: that is a
+  new installation. If Suites that run on HTTPS are left, they wait for it, it finds its transport from them, and it asks the Route to
+  answer again before it closes HTTP, which the condition `KeycloakRouteAnswers` records. Do not delete a `SuitePlatform` to repair it.) A Suite blocks the closure when its status says `http`, or says nothing while it was reconciled
   by an operator before `v0.11`. While it does, `IdentityReady` stays `True` and the `SuitePlatform` has the condition `HTTPCloseBlocked`
   (a warning) that names the Suites, five at most. **There is no time limit and no force switch, and one Suite is enough**: a team that keeps an app of its Suite from rolling out keeps the port open for every
   Suite of the platform. Deleting that Suite unblocks it; withdrawing its enrolment does not. Look at the `IdentityReady` condition of

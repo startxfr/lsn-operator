@@ -35,7 +35,9 @@ For how the apps trust the CA, three sub-options:
 - **b.** Give a path to `OIDC_VERIFY_SSL`. Rejected: Docs and Drive declare it as a boolean, and the
   setting of the library (`django-lasuite`) passes it to `requests`, but the apps parse it before. That the verification stays on relies
   on [ADR-0029](ADR-0029-allowlist-of-user-values-in-the-suite-release.md): a release with the list of values refuses any user key that
-  carries `env` or `tls`; a release without the list limits nothing (a residual that it already had).
+  carries `env` or `tls`; a release without the list limits nothing (a residual that it already had). **No published release carries
+  the list yet**: `2027.1.0-alpha.1` to `alpha.12` have no `allowedValues`, so today a team can turn the verification off through the
+  values of the app. That is the decision of the user of 2026-12-13, and D1-os relies on it for the guarantee that it cannot.
 - **c.** Let the apps reach the public URL for their server-side calls, through the router. No new CA, but it is a hairpin
   through the router and it needs the router CA in the apps, which is the same problem.
 
@@ -121,14 +123,22 @@ Chosen option 2, and sub-option a.
      `httpsOnly` (the HTTP port is closed, for good). A CEL rule forbids `httpsOnly` going to anything else and `https` going to
      `http`, and another, at the level of the status, forbids the field being removed: a transition rule on the field alone does not
      run when it is removed. The operator itself never goes back: a platform that is not detected as OpenShift any more is not put
-     back behind a router that ends TLS, and a status that was lost (an object restored without it) is found again from a Keycloak
-     resource that already has `httpEnabled: false`, as `httpsOnly`. **The field cannot be lowered or removed through
-     the API**, by anyone, the cluster admin included, whatever the patch (a root rule of the `SuitePlatform` sees the whole status). The
-     break-glass for a broken certificate (`identity.md`) never edits it. **The residual** (review of lsn-security, SF5): the object can be
-     deleted and made again, which the editor and admin roles may do; the Keycloak that it owned is then removed by garbage collection, and a
-     new platform starts with HTTP open and no status. A create cannot carry a status. That is a new installation, not a way back, but a
-     platform that is made again under the same name is a way to reopen HTTP, and the operator does not prevent it. The Suites that run on
-     HTTPS then wait (S1) and the platform finds its transport from them (SF3), until the Keycloak that it makes has its certificate.
+     back behind a router that ends TLS, and a status that was lost (an object restored without it) is found again, and only when the API
+     holds no transport: as `httpsOnly` from a Keycloak resource that has `httpEnabled: false`, the certificate of the Service of this
+     platform, and the annotation `lasuite.startx.fr/http-closed-by` with the name of the platform, which the apply that closes the port sets
+     (an annotation is kept by a restore that makes the resource again, as the managed fields are not; a resource that a person closed
+     by hand has none); and as `https` from a Suite of the platform whose status says `https`, on OpenShift only. The Route must then
+     answer again before HTTP is closed (the condition `KeycloakRouteAnswers`, which the status loses with the rest): a closure that was
+     found again from the annotation needs no new proof, it was made after one. **The field cannot be lowered or removed by any write of the
+     `SuitePlatform`**, the cluster admin included, whatever the patch (a root rule of the `SuitePlatform` sees the whole status); whoever
+     can change the CRD itself (the cluster admin, an OLM downgrade) can lift the rule. The break-glass for a broken certificate
+     (`identity.md`) never edits it. **Trusted inputs.** The evidence can be forged by whoever can write Keycloak resources in the namespace
+     of the platform (an annotation, or a server-side apply under the name of the field manager of the operator): they are trusted with the
+     resource itself, and it is deliberate. **The residual** (review of lsn-security, SF5 and SF-E): the object can be deleted and made
+     again. The platform has a finalizer, which keeps it while Suites exist, so this needs no Suite left, or the finalizer removed by hand,
+     which the editor role may do. The Keycloak that it owned is then removed by garbage collection, and a new platform starts with HTTP open
+     and no status; a create cannot carry a status. That is a new installation, not a way back, but a platform that is made again under the
+     same name is a way to reopen HTTP, and the operator does not prevent it.
    - **No downgrade, ever** (lsn-security). Once `https` is recorded, a TLS failure is an error that is reported, never a
      fallback to HTTP. Test: the certificate is broken after the switch. The operator reports it, keeps HTTPS and never uses HTTP.
    - **The closure is recorded once, then nothing is recomputed** (review of D1-os, M1). Before it, only the Suites that may still
