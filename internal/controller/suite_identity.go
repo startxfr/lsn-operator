@@ -130,6 +130,12 @@ func (r *SuiteReconciler) reconcileIdentity(ctx context.Context, s *lasuitev1alp
 		setSuiteIdentity(s, metav1.ConditionFalse, lasuitev1alpha1.ReasonPlatformIdentityNotReady, msg)
 		return 0, nil // the platform's change reconciles its Suites
 	}
+	if holdsHTTPS(s, sp) {
+		// Decided before any call: the Admin client of a platform that does not say that HTTPS is recorded would go to the HTTP URL, and
+		// send the secret of the client of the operator in clear text.
+		setSuiteIdentity(s, metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady, holdHTTPSMessage)
+		return trustWait, nil
+	}
 	admin, why, err := r.realmAdmin(ctx, sp)
 	if err != nil || why != "" {
 		if why != "" {
@@ -190,6 +196,15 @@ func (r *SuiteReconciler) reconcileIdentity(ctx context.Context, s *lasuitev1alp
 	return r.reconcileClients(ctx, admin, s, sp, name, deep, drift)
 }
 
+// holdsHTTPS tells whether a Suite that says https reads a platform that does not say that HTTPS is recorded: its status was lost, or
+// the read is stale. The Suite then changes nothing, and calls nothing.
+func holdsHTTPS(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform) bool {
+	return s.Status.IdentityTransport == identity.TransportHTTPS && !identity.HTTPSRecorded(sp)
+}
+
+const holdHTTPSMessage = "the apps of this Suite use the URL and the CA of HTTPS, and the platform does not say that HTTPS is recorded " +
+	"(its status may have been lost): the Secrets of the apps are left as they are and nothing is asked of Keycloak until it does"
+
 // reconcileClients reconciles the clients of the realm of a Suite and the oidc Secrets that they feed, then sets IdentityReady from
 // what it found: the drift of the content of the realm that was reported before, or a realm and clients that are reconciled.
 func (r *SuiteReconciler) reconcileClients(ctx context.Context, admin keycloak.Admin, s *lasuitev1alpha1.Suite,
@@ -204,18 +219,16 @@ func (r *SuiteReconciler) reconcileClients(ctx context.Context, admin keycloak.A
 	// A Suite that says https has Secrets with the URL and the CA of HTTPS, and its apps use them. A platform that does not say that HTTPS
 	// is recorded (its status was lost, or the read is stale) must not make the Suite write the HTTP URL again, and take the CA away,
 	// under apps that run: the Secrets are left as they are, and the Suite waits.
-	holdsHTTPS := s.Status.IdentityTransport == identity.TransportHTTPS && !identity.HTTPSRecorded(sp)
-	reason, why, err := r.syncClients(ctx, admin, s, sp, name, deep, ca, wait == "" && !holdsHTTPS)
+	hold := holdsHTTPS(s, sp)
+	reason, why, err := r.syncClients(ctx, admin, s, sp, name, deep, ca, wait == "" && !hold)
 	switch {
 	case err != nil:
 		return r.realmProblem(s, "cannot reconcile the clients of realm "+name, err)
 	case why != "":
 		setSuiteIdentity(s, metav1.ConditionFalse, reason, why)
 		return identityRecheck, nil
-	case holdsHTTPS:
-		setSuiteIdentity(s, metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady, "the apps of this Suite use the URL and the CA "+
-			"of HTTPS, and the platform does not say that HTTPS is recorded (its status may have been lost): the Secrets of the apps are left "+
-			"as they are until it does, and the operator never goes back to HTTP")
+	case hold:
+		setSuiteIdentity(s, metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady, holdHTTPSMessage)
 		return trustWait, nil
 	case wait != "":
 		setSuiteIdentity(s, metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady, wait)

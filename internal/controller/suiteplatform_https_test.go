@@ -510,6 +510,34 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		Expect(other.sp.Status.IdentityTransport).To(BeEmpty())
 	})
 
+	It("asks nothing of Keycloak while a Suite that runs on HTTPS reads a platform that does not say that HTTPS is recorded", func() {
+		e := httpsRecorded("ctl-https-hold")
+		c := newChainSuite(e, testNamespace, "hold-suite")
+		Expect(pass(e, c)).To(Equal("http"))
+		appRuns(c, oidcSecret(c).ResourceVersion)
+		Expect(pass(e, c)).To(Equal("https"))
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: e.ns, Name: identity.OperatorClientSecretName(e.sp.Name)}, &corev1.Secret{})).
+			To(Succeed(), "the client of the operator is there: an Admin client would be made, and would log in")
+
+		lost := e.sp.DeepCopy()
+		lost.Status.IdentityTransport = ""
+		var calls []string
+		r := suiteReconciler(allProviders)
+		r.NewKeycloakAdmin = func(cfg keycloak.Config, _ keycloak.Credentials) (keycloak.Admin, error) {
+			calls = append(calls, cfg.URL)
+			return c.fake, nil
+		}
+		after, err := r.reconcileIdentity(ctx, c.s, lost)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(calls).To(BeEmpty(), "no Admin client is made, so no secret goes to the HTTP URL")
+		Expect(after).To(BeNumerically(">", 0), "the Suite looks again")
+		ready := meta.FindStatusCondition(c.s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady)
+		Expect(ready).NotTo(BeNil())
+		Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+		Expect(ready.Message).To(ContainSubstring("nothing is asked of Keycloak"))
+		Expect(c.s.Status.IdentityTransport).To(Equal("https"))
+	})
+
 	It("never applies Keycloak with its HTTP port open again after the closure, whatever the cache says of the platform", func() {
 		e := closedPlatform("ctl-https-stale")
 
