@@ -198,6 +198,24 @@ func rootPool(cfg Config) (*x509.CertPool, error) {
 	return pool, nil
 }
 
+// refuseRedirects turns an answer of 300 to 399 into an error: the Admin API of Keycloak does not redirect, and a redirect is not an
+// answer to a request that the operator may take for done.
+type refuseRedirects struct{ inner http.RoundTripper }
+
+func (r refuseRedirects) RoundTrip(req *http.Request) (*http.Response, error) {
+	inner := r.inner
+	if inner == nil {
+		inner = http.DefaultTransport
+	}
+	resp, err := inner.RoundTrip(req)
+	if err == nil && resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		status := resp.StatusCode
+		_ = resp.Body.Close()
+		return nil, fmt.Errorf("keycloak answered %d, a redirect, which the operator does not follow", status)
+	}
+	return resp, err
+}
+
 // New returns an Admin client for cfg that logs in with creds. It does not call Keycloak.
 func New(cfg Config, creds Credentials) (Admin, error) {
 	u, err := url.Parse(cfg.URL)
@@ -224,6 +242,10 @@ func New(cfg Config, creds Credentials) (Admin, error) {
 		}
 		rc.SetTLSClientConfig(&tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12})
 	}
+	// With no redirect followed, a 3xx would be an answer that the library takes for a success (it treats only 400 and above as an
+	// error, and decodes only 2xx): a login with no token, a client "made" with the id that the Location header names. A redirect is an
+	// error, and nothing that comes with it is read.
+	rc.GetClient().Transport = refuseRedirects{inner: rc.GetClient().Transport}
 	return &client{gc: gc, base: strings.TrimRight(cfg.URL, "/"), creds: creds, now: time.Now}, nil
 }
 
@@ -251,6 +273,9 @@ func (c *client) accessToken(ctx context.Context) (string, error) {
 			}
 		}
 		return "", err
+	}
+	if jwt == nil || jwt.AccessToken == "" {
+		return "", wrap("log in to the master realm", errors.New("keycloak gave no access token"))
 	}
 	c.token = jwt.AccessToken
 	c.expires = c.now().Add(time.Duration(jwt.ExpiresIn)*time.Second - tokenMargin)
