@@ -94,8 +94,9 @@ func TestProviderInstalledAndRemoved(t *testing.T) {
 	}).SetupWithManager(mgr); err != nil {
 		t.Fatal(err)
 	}
-	if err := (&controller.SuiteReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Scheme: scheme, Providers: providers}).
-		SetupWithManager(mgr); err != nil {
+	if err := (&controller.SuiteReconciler{
+		Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Scheme: scheme, Providers: providers,
+	}).SetupWithManager(mgr); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
