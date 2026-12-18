@@ -17,6 +17,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
@@ -103,6 +104,29 @@ var _ = Describe("v1alpha1 validation", func() {
 			Expect(set("httpsOnly")).To(Succeed(), "the same value again is no change")
 			p.Status.IdentityTransport = "opaque"
 			expectInvalid(k8sClient.Status().Update(ctx, p), "Unsupported value")
+		})
+
+		It("does not let the whole status go, which would take the transport with it (S3)", func() {
+			p := newSuitePlatform("val-transport-null")
+			Expect(k8sClient.Create(ctx, p)).To(Succeed())
+			cleanup(p)
+			p.Status.IdentityTransport = "httpsOnly"
+			Expect(k8sClient.Status().Update(ctx, p)).To(Succeed())
+			for name, patch := range map[string]string{
+				"a merge patch that sets the status to null":    `{"status":null}`,
+				"a merge patch that sets the transport to null": `{"status":{"identityTransport":null}}`,
+				"a merge patch that replaces the whole status":  `{"status":{"observedGeneration":1,"identityTransport":null}}`,
+			} {
+				err := k8sClient.Status().Patch(ctx, p, client.RawPatch(types.MergePatchType, []byte(patch)))
+				expectInvalid(err, "is never removed once it is set")
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(p), p)).To(Succeed(), name)
+				Expect(p.Status.IdentityTransport).To(Equal("httpsOnly"), name)
+			}
+			By("a status with no transport yet is still free to be written and changed")
+			q := newSuitePlatform("val-transport-null-free")
+			Expect(k8sClient.Create(ctx, q)).To(Succeed())
+			cleanup(q)
+			Expect(k8sClient.Status().Patch(ctx, q, client.RawPatch(types.MergePatchType, []byte(`{"status":null}`)))).To(Succeed())
 		})
 
 		It("sets httpsOnly at once from nothing, which is the case of a Keycloak that was found closed", func() {

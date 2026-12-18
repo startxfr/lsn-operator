@@ -2085,6 +2085,11 @@ spec:
         required:
         - spec
         type: object
+        x-kubernetes-validations:
+        - message: status.identityTransport is never removed once it is set, not even
+            with the whole status
+          rule: '!has(oldSelf.status) || !has(oldSelf.status.identityTransport) ||
+            (has(self.status) && has(self.status.identityTransport))'
     served: true
     storage: true
     subresources:

@@ -442,6 +442,7 @@ type SuitePlatformStatus struct {
 // +kubebuilder:printcolumn:name="Platform",type=string,JSONPath=`.status.detectedPlatform`
 // +kubebuilder:printcolumn:name="Available",type=string,JSONPath=`.status.conditions[?(@.type=="Available")].status`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.identityTransport) || (has(self.status) && has(self.status.identityTransport))",message="status.identityTransport is never removed once it is set, not even with the whole status"
 
 // SuitePlatform is the shared layer of one environment of La Suite numérique: identity,
 // shared search, component defaults, network settings and default placement.
