@@ -124,3 +124,35 @@ func TestAReadThatFailsInTheAdoptionStopsThePass(t *testing.T) {
 		}
 	}
 }
+
+// The resource and the Suites are evidence for a status that the API does not hold, and only then: a platform that records https is not
+// made to look closed by a resource, and nothing else is read for it.
+func TestTheEvidenceIsNotReadWhileTheAPIHoldsATransport(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := lasuitev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	held := &lasuitev1alpha1.SuitePlatform{ObjectMeta: metav1.ObjectMeta{Name: "adopt"}}
+	held.Spec.Namespace = "lasuite-adopt"
+	held.Spec.Identity.Keycloak.Managed = true
+	held.Status.IdentityTransport = identity.TransportHTTPS
+	read := func(what string) { t.Errorf("%s was read while the API holds a transport", what) }
+	r := &SuitePlatformReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(held).WithInterceptorFuncs(interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*unstructured.Unstructured); ok {
+				read("the Keycloak resource")
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			read("the list of the Suites")
+			return c.List(ctx, list, opts...)
+		}}).Build()}
+	sp := held.DeepCopy()
+	if err := r.adoptLiveTransport(context.Background(), sp); err != nil {
+		t.Fatal(err)
+	}
+	if sp.Status.IdentityTransport != identity.TransportHTTPS {
+		t.Errorf("the pass works from %q, want https", sp.Status.IdentityTransport)
+	}
+}
