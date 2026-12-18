@@ -7,6 +7,8 @@ listed here; each suite release pins the charts of its apps by digest
 The managed Keycloak needs the Red Hat build of Keycloak operator **26.6 or later** (or the community operator of the same version): from
 `v0.11` the operator sets fields of its `Keycloak` resource (`http.tlsSecret`, `hostname.strict`, `proxy.headers`,
 `additionalOptions`, `networkPolicy`) that were checked against the CRD of 26.6.9; an older CRD prunes the fields that it does not have.
+With `httpEnabled` off, the management port of Keycloak must serve HTTPS only: the NetworkPolicy of the operator opens it to the
+monitoring namespaces alone, and the gate on an OpenShift cluster probes plain HTTP on 8080 and on the management port and expects a refusal.
 
 | Operator | Suite release | Charts | Kubernetes tested | OpenShift tested |
 |---|---|---|---|---|

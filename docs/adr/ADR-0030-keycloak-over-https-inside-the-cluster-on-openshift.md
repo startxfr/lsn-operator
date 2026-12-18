@@ -48,8 +48,10 @@ Chosen option 2, and sub-option a.
    is valid for `<platform>-keycloak-serving.<ns>.svc` and `.svc.cluster.local`, which is what the clients use. The Secret of the
    certificate stays in the platform namespace, which belongs to the cluster admin (ADR-0028). The name is `-serving`, not `-tls`: `<platform>-keycloak-tls` is already the Secret of the Ingress certificate on
    Kubernetes (D1-k8s uses the same Service there).
-2. **Keycloak.** `http.tlsSecret` is the Secret of the certificate and `httpEnabled` is off. The resource is applied only
-   once the Secret exists (the operator reports `waiting for the certificate of the Service` until then). A hash of the
+2. **Keycloak.** `http.tlsSecret` is the Secret of the certificate and `httpEnabled` is off. Before HTTPS is recorded, the
+   resource goes on as it was while OpenShift makes the certificate, so that the other settings of the platform are not frozen
+   (the operator reports `waiting for the certificate of the Service`, and the resource gets the certificate when the Secret and the
+   CA are there). Once HTTPS is recorded, nothing is applied without them: the platform waits. A hash of the
    certificate goes in the environment of the resource (`LSN_TLS_HASH`, the pattern of `LSN_DATABASE_HASH`), because Keycloak
    reads it at start and the service CA rotates its certificates.
 3. **The router.** The Route is `reencrypt` to the Service `<platform>-keycloak-serving`, port `https`, with
@@ -116,7 +118,8 @@ Chosen option 2, and sub-option a.
      `http`, and another, at the level of the status, forbids the field being removed: a transition rule on the field alone does not
      run when it is removed. The operator itself never goes back: a platform that is not detected as OpenShift any more is not put
      back behind a router that ends TLS, and a status that was lost (an object restored without it) is found again from a Keycloak
-     resource that already has `httpEnabled: false`, as `httpsOnly`.
+     resource that already has `httpEnabled: false`, as `httpsOnly`. **There is no way back through the API at all**, for the cluster admin
+     either: the field cannot be lowered or removed. The break-glass for a broken certificate (`identity.md`) never edits it.
    - **No downgrade, ever** (lsn-security). Once `https` is recorded, a TLS failure is an error that is reported, never a
      fallback to HTTP. Test: the certificate is broken after the switch. The operator reports it, keeps HTTPS and never uses HTTP.
    - **The closure is recorded once, then nothing is recomputed** (review of D1-os, M1). Before it, only the Suites that may still
@@ -162,8 +165,10 @@ Chosen option 2, and sub-option a.
 
 ## Consequences
 
-- Good: tokens and the client secret of the Admin API are encrypted inside the cluster; only the router can set the
-  forwarded headers; ProConnect cannot be connected on a clear-text Keycloak.
+- Good: tokens and the client secret of the Admin API are encrypted inside the cluster; Keycloak believes the forwarded client
+  address only from the routers (on the host network, the nodes only; with routers in pods the pod network is trusted too, and a pod
+  of the cluster can forge `X-Forwarded-For`: the client address in the logs is not proof against it, the URLs and the issuer do not
+  depend on it); ProConnect cannot be connected on a clear-text Keycloak.
 - Good: no new dependency on OpenShift; the certificate rotates by itself.
 - Bad: the apps get a CA bundle that the operator assembles, and the pods restart when it changes.
 - Bad: the existing installations see Keycloak restart once at the upgrade (a short outage of the logins, the apps keep

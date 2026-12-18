@@ -184,7 +184,9 @@ What the operator makes, with no setting from you:
   Keycloak; if it does not, `IdentityReady` says what it waits for), the platform records `status.identityTransport: https` and gives
   the Suites the new URL and the CA bundle.
 - **It closes the HTTP port once, and for good.** A Suite says `https` in its `status.identityTransport` only when every app of it
-  that signs in is `Available` (rolled out, all its pods of the new revision) with the oidc Secret that carries the URL and the CA.
+  that signs in is `Available` (rolled out, all its pods of the new revision), observed at its generation, and has read the oidc Secret as
+  it is now: `status.oidcSecretVersion` of the app is the version of the Secret that the Suite wrote. It measures the running pods, not the
+  Secret. It does not see an application that you installed by hand (see below).
   When no Suite that may still use the HTTP URL is left, the platform records `status.identityTransport: httpsOnly`, and only then closes the
   port. After that nothing is recomputed: a Suite that comes later, or one that never reports, never opens it again, and the API refuses
   to change or remove the field. A Suite blocks the closure when its status says `http`, or says nothing while it was reconciled
@@ -216,7 +218,8 @@ unless you give them in `spec.identity.keycloak.trustedProxies` (CIDRs of 8 bits
 
 **Upgrading an installation.** Keycloak restarts twice (once to serve HTTPS, once to close HTTP), so logins stop for a short time each
 time; sessions that are open stay. The apps restart once when their oidc Secret changes. The second restart waits for every Suite to move
-(see `HTTPCloseBlocked`), which can take as long as its apps need to roll out.
+(see `HTTPCloseBlocked`), which can take as long as its apps need to roll out. The order is: every Suite has moved, the platform records
+`httpsOnly` in its status and confirms the record, and only then the HTTP port is closed. It is never opened again.
 
 **If the certificate breaks after the switch.** The operator never goes back to HTTP, so the platform waits, `IdentityReady` says what it waits
 for, and the logins stop until the certificate is back (Keycloak does not start without it). To repair it, with the rights of the cluster admin:
