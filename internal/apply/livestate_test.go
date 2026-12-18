@@ -3,6 +3,7 @@ package apply
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -113,5 +114,38 @@ func TestAStatefulSetThatHasNotStartedItsRolloutIsNeverAvailableWhateverTheCache
 
 	if out := mustApply(t, &Applier{Client: &staleSets{Client: k8sClient, snap: snap}, Reader: k8sClient}, own, res, nil); out.Done {
 		t.Error("a rollout of a StatefulSet that has not started looks finished: it was read from the cache")
+	}
+}
+
+// An apply that fails keeps the inventory: it is stored with the error, and an object that a later render drops is pruned only if it is
+// still in it.
+func TestAnApplyThatFailsKeepsTheInventory(t *testing.T) {
+	own := owner(t, "app-inventory")
+	a := &Applier{Client: k8sClient, Reader: k8sClient}
+	res := &render.Result{Objects: []render.Object{
+		object(t, render.PhaseMain, configMap("inv-a", "one")), object(t, render.PhaseMain, configMap("inv-b", "one"))}}
+	first := mustApply(t, a, own, res, nil)
+	if len(first.Inventory) != 2 {
+		t.Fatalf("the inventory after a good apply has %d entries, want 2", len(first.Inventory))
+	}
+
+	// A render with one good object and one that the API server refuses (a Deployment with no selector).
+	broken := strings.Replace(deployment, "selector: {matchLabels: {app: web}}\n", "", 1)
+	res = &render.Result{Objects: []render.Object{
+		object(t, render.PhaseMain, configMap("inv-c", "one")), object(t, render.PhaseMain, broken)}}
+	out, err := a.Apply(context.Background(), own, appLabel, res, first.Inventory)
+	if err == nil {
+		t.Fatal("a Deployment with no selector was applied")
+	}
+	for _, want := range first.Inventory {
+		if !slices.Contains(out.Inventory, want) {
+			t.Errorf("the inventory lost %v after a failed apply", want)
+		}
+	}
+
+	// And with no reader: nothing is applied, and the inventory is what it was.
+	out, err = (&Applier{Client: k8sClient}).Apply(context.Background(), own, appLabel, res, first.Inventory)
+	if !errors.Is(err, ErrNoReader) || len(out.Inventory) != len(first.Inventory) {
+		t.Errorf("with no reader: %v, %d entries; want ErrNoReader and %d", err, len(out.Inventory), len(first.Inventory))
 	}
 }

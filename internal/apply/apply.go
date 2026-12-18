@@ -80,7 +80,9 @@ type Outcome struct {
 func (a *Applier) Apply(ctx context.Context, owner client.Object, appLabel string, res *render.Result,
 	previous []lasuitev1alpha1.InventoryEntry) (Outcome, error) {
 	if a.Reader == nil {
-		return Outcome{}, ErrNoReader
+		// Nothing was applied, and what the app owns is still what it owned: an empty inventory would be stored, and an object that a
+		// later render drops would never be pruned.
+		return Outcome{Inventory: previous}, ErrNoReader
 	}
 	out := Outcome{}
 	applied := map[lasuitev1alpha1.InventoryEntry]bool{}
@@ -92,6 +94,8 @@ func (a *Applier) Apply(ctx context.Context, owner client.Object, appLabel strin
 		for _, o := range group {
 			wait, failed, err := a.applyObject(ctx, owner, o.Unstructured)
 			if err != nil {
+				// What was applied before the failure, and what the app owned, stay in the inventory: it is stored with the error.
+				out.Inventory = merge(previous, applied)
 				return out, err
 			}
 			applied[entry(o.Unstructured)] = true
