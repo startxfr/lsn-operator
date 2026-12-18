@@ -1,0 +1,56 @@
+package apply
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	appsv1 "k8s.io/api/apps/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/startxfr/lsn-operator/internal/render"
+)
+
+// staleClient serves, for Deployments, the copy that it took before the last apply: what an informer cache that lags the API serves.
+type staleClient struct {
+	client.Client
+	snap *appsv1.Deployment
+}
+
+func (c *staleClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if d, ok := obj.(*appsv1.Deployment); ok && c.snap != nil {
+		c.snap.DeepCopyInto(d)
+		return nil
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
+}
+
+// The gate "the apps run with the new Secret" is only as good as this answer: a Deployment that was just changed (its pod template
+// carries the new hash of the connections) is not available until its new pods are, whatever a cache that lags still says.
+func TestARolloutThatHasNotStartedIsNeverAvailableWhateverTheCacheSays(t *testing.T) {
+	ctx := context.Background()
+	own := owner(t, "app-stale")
+	res := &render.Result{Objects: []render.Object{object(t, render.PhaseMain, deployment)}}
+	mustApply(t, &Applier{Client: k8sClient}, own, res, nil)
+	setDeploymentAvailable(t, "web")
+	snap := &appsv1.Deployment{}
+	if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "web"}, snap); err != nil {
+		t.Fatal(err)
+	}
+	changed := strings.Replace(deployment, "metadata: {labels: {app: web}}", "metadata: {labels: {app: web}, annotations: {hash: new}}", 1)
+	res = &render.Result{Objects: []render.Object{object(t, render.PhaseMain, changed)}}
+
+	stale := &staleClient{Client: k8sClient, snap: snap}
+	out := mustApply(t, &Applier{Client: stale, Reader: k8sClient}, own, res, nil)
+	if out.Done {
+		t.Error("a rollout that has not started looks finished: the Deployment was read from the cache")
+	}
+	live := &appsv1.Deployment{}
+	if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "web"}, live); err != nil {
+		t.Fatal(err)
+	}
+	if live.Generation <= snap.Generation || live.Status.ObservedGeneration >= live.Generation {
+		t.Fatalf("the test does not test what it says: generation %d (before %d), observed %d", live.Generation, snap.Generation, live.Status.ObservedGeneration)
+	}
+
+}

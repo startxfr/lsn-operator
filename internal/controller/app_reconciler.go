@@ -308,7 +308,7 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 			return step{stateDegraded, lasuitev1alpha1.ReasonApplyFailed, err.Error(), retryDelay}
 		}
 	}
-	applier := &apply.Applier{Client: r.Client}
+	applier := &apply.Applier{Client: r.Client, Reader: r.apiReader}
 	out, err := applier.Apply(ctx, a, appLabel, res, st.Inventory)
 	st.Inventory = out.Inventory
 	if err != nil {
