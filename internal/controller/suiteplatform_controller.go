@@ -170,6 +170,10 @@ func (r *SuitePlatformReconciler) reconcile(ctx context.Context, req ctrl.Reques
 // ProviderMissing while it is missing; once it is there, it reconciles the Keycloak
 // resource. It returns the problem, for ProviderAvailable, and when to check again.
 func (r *SuitePlatformReconciler) checkIdentity(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) (string, time.Duration, error) {
+	if !sp.Spec.Identity.Keycloak.Managed {
+		// The transport of a managed Keycloak is not said about one that the customer runs, nor left from a platform that was managed.
+		removeTransportConditions(sp)
+	}
 	if kc := sp.Spec.Identity.Keycloak; !kc.Managed && kc.External != nil {
 		retry, err := r.reconcileExternalKeycloak(ctx, sp)
 		return "", retry, err
@@ -194,6 +198,12 @@ func (r *SuitePlatformReconciler) checkIdentity(ctx context.Context, sp *lasuite
 		missing, retry, err = r.reconcileIdentity(ctx, sp)
 	}
 	return missing, retry, err
+}
+
+// removeTransportConditions removes the two warnings of the transport of a managed Keycloak.
+func removeTransportConditions(sp *lasuitev1alpha1.SuitePlatform) {
+	meta.RemoveStatusCondition(&sp.Status.Conditions, lasuitev1alpha1.ConditionKeycloakOverHTTP)
+	meta.RemoveStatusCondition(&sp.Status.Conditions, lasuitev1alpha1.ConditionHTTPCloseBlocked)
 }
 
 // setPlatformOpen says, in a Warning condition that does not change Available, that the platform sets no allowed domain, so

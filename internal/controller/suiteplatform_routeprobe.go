@@ -66,7 +66,9 @@ func probeRoute(ctx context.Context, url, issuer string, roots []byte) error {
 	if err != nil {
 		return err
 	}
-	c := &http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}},
+	c := &http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
+		// One transport per probe: with no keep-alive, no connection is left open, nor the goroutines that serve it, each time that it runs.
+		DisableKeepAlives: true},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := c.Do(req)
 	if err != nil {

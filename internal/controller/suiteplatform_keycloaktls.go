@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -26,11 +27,12 @@ import (
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	"github.com/startxfr/lsn-operator/internal/identity"
+	"github.com/startxfr/lsn-operator/internal/infra"
 )
 
 // +kubebuilder:rbac:groups=config.openshift.io,resources=networks,resourceNames=cluster,verbs=get
 // +kubebuilder:rbac:groups=operator.openshift.io,resources=ingresscontrollers,resourceNames=default,verbs=get
-// +kubebuilder:rbac:groups="",resources=nodes,verbs=list;watch
+// +kubebuilder:rbac:groups="",resources=nodes,verbs=list
 
 // openShiftNetwork is the network configuration of an OpenShift cluster, which names the cluster network.
 var openShiftNetwork = schema.GroupVersionKind{Group: "config.openshift.io", Version: "v1", Kind: "Network"}
@@ -90,7 +92,13 @@ func (r *SuitePlatformReconciler) keycloakTLS(ctx context.Context, sp *lasuitev1
 	case err != nil:
 		return tls, "", "", err
 	}
-	sum := sha256.Sum256(append(slices.Clone(secret.Data[corev1.TLSCertKey]), ca.Data[identity.ServiceCAKey]...))
+	// What goes in the Route and in the trust of the operator is certificates and nothing else, as it is for the apps.
+	certs, err := infra.CertificatesOnly([]byte(ca.Data[identity.ServiceCAKey]))
+	if err != nil {
+		return tls, "", fmt.Sprintf("waiting for the CA of the service certificates (ConfigMap %s/%s, key %s) to hold certificates: %v",
+			sp.Spec.Namespace, identity.ServiceCAConfigMap, identity.ServiceCAKey, err), nil
+	}
+	sum := sha256.Sum256(append(slices.Clone(secret.Data[corev1.TLSCertKey]), certs...))
 	proxies, note, err := r.trustedProxies(ctx, sp)
 	if err != nil {
 		return tls, "", "", err
@@ -117,7 +125,7 @@ func (r *SuitePlatformReconciler) keycloakTLS(ctx context.Context, sp *lasuitev1
 	if sp.Status.IdentityTransport == identity.TransportHTTPSOnly {
 		meta.RemoveStatusCondition(&sp.Status.Conditions, lasuitev1alpha1.ConditionHTTPCloseBlocked)
 	}
-	return tls, ca.Data[identity.ServiceCAKey], "", nil
+	return tls, string(certs), "", nil
 }
 
 // transportRank orders the values of status.identityTransport: it only moves up.
@@ -267,10 +275,14 @@ func (r *SuitePlatformReconciler) trustedProxies(ctx context.Context, sp *lasuit
 	default:
 		return nil, "", err
 	}
-	hostNetwork, _, _ := unstructured.NestedString(router.Object, "status", "endpointPublishingStrategy", "type")
+	publishing, _, _ := unstructured.NestedString(router.Object, "status", "endpointPublishingStrategy", "type")
+	if publishing == "" {
+		// An ingress controller that does not say how its routers are published is not one that runs them in pods.
+		return closed("the ingress controller does not say how its routers are published")
+	}
 	var out []string
 	var note string
-	if hostNetwork != "HostNetwork" {
+	if publishing != "HostNetwork" {
 		network := &unstructured.Unstructured{}
 		network.SetGroupVersionKind(openShiftNetwork)
 		switch err := r.reader().Get(ctx, client.ObjectKey{Name: "cluster"}, network); {
@@ -286,23 +298,30 @@ func (r *SuitePlatformReconciler) trustedProxies(ctx context.Context, sp *lasuit
 		case !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) && !apierrors.IsForbidden(err):
 			return nil, "", err
 		}
-		note = "the routers of the cluster run in pods: Keycloak believes the forwarded client address of every pod of the cluster " +
-			"network, including those of the tenants, so a client address in its logs and its brute-force detection can be forged " +
-			"from the pod network"
+		if len(out) > 0 {
+			note = "the routers of the cluster run in pods: Keycloak believes the forwarded client address of every pod of the cluster " +
+				"network, including those of the tenants, so a client address in its logs and its brute-force detection can be forged " +
+				"from the pod network"
+		}
 	}
 	machine, err := r.machineNetworks(ctx)
 	if err != nil {
 		return nil, "", err
 	}
 	if len(machine) == 0 {
+		// Through the API reader and not the cache: the cache would start an informer on every Node of the cluster (and wait for it to sync,
+		// for good where the right to watch is not there), to read a few addresses.
 		nodes := &corev1.NodeList{}
-		switch err := r.List(ctx, nodes); {
+		switch err := r.reader().List(ctx, nodes, client.Limit(maxNodesRead)); {
+		case err == nil && nodes.Continue != "":
+			return closed("the cluster has more than " + strconv.Itoa(maxNodesRead) + " nodes")
 		case err == nil:
 			var addrs []netip.Addr
 			for i := range nodes.Items {
 				for _, a := range nodes.Items[i].Status.Addresses {
 					if ip, err := netip.ParseAddr(a.Address); err == nil && a.Type == corev1.NodeInternalIP {
-						addrs = append(addrs, ip)
+						// An IPv4 address written as an IPv6 one (::ffff:a.b.c.d) is an IPv4 address: as a /64 it would cover all of them.
+						addrs = append(addrs, ip.Unmap())
 					}
 				}
 			}
@@ -322,6 +341,9 @@ func (r *SuitePlatformReconciler) trustedProxies(ctx context.Context, sp *lasuit
 	}
 	return out, note, nil
 }
+
+// maxNodesRead is how many Nodes one read of the addresses takes: a cluster with more fails closed, with a note.
+const maxNodesRead = 500
 
 // wideEnough returns the range if it has the shortest prefix that may be trusted, nothing otherwise.
 func wideEnough(cidr string) []string {

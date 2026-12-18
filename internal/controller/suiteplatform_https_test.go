@@ -8,6 +8,7 @@ package controller
 
 import (
 	"context"
+	"encoding/pem"
 	"errors"
 	"time"
 
@@ -46,6 +47,10 @@ type httpsEnv struct {
 
 var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 	ctx := context.Background()
+
+	// serviceCA is the CA that OpenShift writes for its service certificates: a certificate, which is all that the Route and the operator take.
+	var serviceCA string
+	BeforeEach(func() { serviceCA = selfSignedPEM() })
 
 	// newEnv creates the platform and brings its database up, as in the other platform specs.
 	newEnv := func(name string) *httpsEnv {
@@ -119,7 +124,7 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		Expect(k8sClient.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: e.ns, Name: name}, Type: corev1.SecretTypeTLS,
 			Data: map[string][]byte{corev1.TLSCertKey: []byte("leaf"), corev1.TLSPrivateKeyKey: []byte("key")}})).To(Succeed())
 		Expect(k8sClient.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: e.ns, Name: "openshift-service-ca.crt"},
-			Data: map[string]string{"service-ca.crt": "SERVICE CA"}})).To(Succeed())
+			Data: map[string]string{"service-ca.crt": serviceCA}})).To(Succeed())
 	}
 	// ready has the Keycloak operator report Keycloak ready.
 	ready := func(e *httpsEnv) {
@@ -181,7 +186,7 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		termination, _, _ := unstructured.NestedString(route.Object, "spec", "tls", "termination")
 		destination, _, _ := unstructured.NestedString(route.Object, "spec", "tls", "destinationCACertificate")
 		Expect(termination).To(Equal("reencrypt"))
-		Expect(destination).To(Equal("SERVICE CA"))
+		Expect(destination).To(Equal(serviceCA))
 		Expect(route.GetAnnotations()).To(HaveKeyWithValue("haproxy.router.openshift.io/set-forwarded-headers", "replace"))
 		Expect(sp.Status.IdentityTransport).To(BeEmpty())
 		warning := meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionKeycloakOverHTTP)
@@ -217,7 +222,7 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		Expect(e.urls).NotTo(BeEmpty())
 		for i, u := range e.urls {
 			Expect(u).To(Equal("https://ctl-https-keycloak-serving.lasuite-ctl-https.svc:8443"), "not once over HTTP")
-			Expect(e.cas[i]).To(Equal("SERVICE CA"))
+			Expect(e.cas[i]).To(Equal(serviceCA))
 		}
 		Expect(meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionKeycloakOverHTTP)).NotTo(BeNil(),
 			"HTTP is still open: the Keycloak is not reached over HTTPS only, and ProConnect is not connected (N4)")
@@ -431,6 +436,27 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		_, err = suiteReconciler(allProviders).reconcileClients(ctx, c.fake, c.s, e.sp, c.realm, true, "")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(meta.IsStatusConditionTrue(c.s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady)).To(BeTrue())
+	})
+
+	It("waits when the CA of the service certificates holds anything but certificates, and puts nothing else in the Route", func() {
+		e := newEnv("ctl-https-badca")
+		e.reconcileOnce()
+		Expect(k8sClient.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: e.ns, Name: e.sp.Name + "-keycloak-serving"},
+			Type: corev1.SecretTypeTLS, Data: map[string][]byte{corev1.TLSCertKey: []byte("leaf"), corev1.TLSPrivateKeyKey: []byte("key")}})).To(Succeed())
+		withKey := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte("a body that is no key")})) + serviceCA
+		Expect(k8sClient.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: e.ns, Name: "openshift-service-ca.crt"},
+			Data: map[string]string{"service-ca.crt": withKey}})).To(Succeed())
+		e.reconcileOnce()
+		Expect(e.identityMessage()).To(ContainSubstring("to hold certificates"))
+		Expect(e.sp.Status.IdentityTransport).To(BeEmpty())
+
+		By("with certificates only, it goes on and the Route carries them")
+		cm := &corev1.ConfigMap{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: e.ns, Name: "openshift-service-ca.crt"}, cm)).To(Succeed())
+		cm.Data["service-ca.crt"] = serviceCA
+		Expect(k8sClient.Update(ctx, cm)).To(Succeed())
+		e.reconcileOnce()
+		Expect(e.identityMessage()).NotTo(ContainSubstring("to hold certificates"))
 	})
 
 	It("never applies Keycloak with its HTTP port open again after the closure, whatever the cache says of the platform", func() {
