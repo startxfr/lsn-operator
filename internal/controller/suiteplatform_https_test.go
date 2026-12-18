@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -639,6 +640,20 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		By("the platform is read with no status: the finalizer waits, and no secret goes to the HTTP URL")
 		err := reconciler(noTransportClient{k8sClient}).deleteRealm(ctx, c.s)
 		Expect(err).To(MatchError(errHoldHTTPS))
+		Expect(calls).To(BeEmpty())
+
+		By("the person who deletes the Suite reads why it waits: a Warning event, and the finalizer is kept")
+		recorder := events.NewFakeRecorder(10)
+		waiting := reconciler(noTransportClient{k8sClient})
+		waiting.Recorder = recorder
+		deleting := c.s.DeepCopy()
+		deleting.Spec.DeletionPolicy = lasuitev1alpha1.DeletionPolicyDelete
+		controllerutil.AddFinalizer(deleting, lasuitev1alpha1.Finalizer)
+		_, err = waiting.reconcileDelete(ctx, deleting)
+		Expect(err).To(MatchError(errHoldHTTPS))
+		Expect(recorder.Events).To(HaveLen(1))
+		Expect(<-recorder.Events).To(And(ContainSubstring("Warning"), ContainSubstring("RealmDeleteWaiting"), ContainSubstring("nothing is asked of Keycloak")))
+		Expect(controllerutil.ContainsFinalizer(deleting, lasuitev1alpha1.Finalizer)).To(BeTrue())
 		Expect(calls).To(BeEmpty())
 
 		By("with the status that the platform has, the realm is looked at as before, over HTTPS")

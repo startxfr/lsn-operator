@@ -8,6 +8,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -313,6 +314,11 @@ func (r *SuiteReconciler) reconcileDelete(ctx context.Context, s *lasuitev1alpha
 	if enrolled {
 		if s.Spec.DeletionPolicy == lasuitev1alpha1.DeletionPolicyDelete {
 			if err := r.deleteRealm(ctx, s); err != nil {
+				if errors.Is(err, errHoldHTTPS) {
+					// The finalizer waits, and nothing in the status of a Suite that is being deleted is looked at: the event is what the
+					// person who deletes it can read.
+					r.warn(s, "RealmDeleteWaiting", "the realm of the Suite is not deleted yet: %s", holdHTTPSMessage)
+				}
 				return ctrl.Result{}, fmt.Errorf("delete the realm of the Suite: %w", err)
 			}
 		}

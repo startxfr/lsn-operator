@@ -237,6 +237,13 @@ for, and the logins stop until the certificate is back (Keycloak does not start 
    namespace of the platform has it.
 Nothing here edits `status.identityTransport`, which the API does not let anyone lower, and the HTTP port is not opened again.
 
+**After a restore.** A restore that strips the status makes the operator find HTTPS again from the Keycloak resource it closed, or from a
+Suite that says `https`; until then a Suite that says `https` leaves its oidc Secrets as they are and asks nothing of Keycloak, and says so in
+`IdentityReady` ("the platform does not say that HTTPS is recorded"). If you delete a `SuitePlatform` in that state, the realms of its Suites
+are not deleted either, a Warning event on the Suite says that it waits, and the platform waits for its Suites: remove a finalizer by hand
+only when you know that the Suites are gone. Restore the `SuitePlatform` before its Keycloak, or strip the `ownerReferences` of the
+Keycloak resource that you restore, or the operator cannot apply it and waits.
+
 ## The initial admin of a managed Keycloak
 
 The Keycloak that the operator runs starts with a temporary admin of the master realm, in the Secret `<name>-keycloak-initial-admin`.

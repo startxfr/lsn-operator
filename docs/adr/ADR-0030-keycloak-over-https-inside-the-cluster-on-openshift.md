@@ -127,9 +127,12 @@ Chosen option 2, and sub-option a.
      holds no transport: as `httpsOnly` from a Keycloak resource that has `httpEnabled: false`, the certificate of the Service of this
      platform, and the annotation `lasuite.startx.fr/http-closed-by` with the name of the platform, which the apply that closes the port sets
      (an annotation is kept by a restore that makes the resource again, as the managed fields are not; a resource that a person closed
-     by hand has none); and as `https` from a Suite of the platform whose status says `https`, on OpenShift only. The Route must then
-     answer again before HTTP is closed (the condition `KeycloakRouteAnswers`, which the status loses with the rest): a closure that was
-     found again from the annotation needs no new proof, it was made after one. **The field cannot be lowered or removed by any write of the
+     by hand has none); and as `https` from a Suite of the platform whose status says `https`, on every platform (off OpenShift the platform
+     then waits on HTTPS, it never goes back to HTTP). The Route must then answer again before HTTP is closed (the condition
+     `KeycloakRouteAnswers`, which a restore that strips the status loses with the rest, and which a restore that brings the status back
+     brings back too: only the cluster admin and the operator write `suiteplatforms/status`): a closure that was found again from the
+     annotation needs no new proof, it was made after one. A closure that the operator made is never reopened, whatever status the API
+     gives: what runs counts, and the operator reads the live Keycloak resource whenever the API does not say `httpsOnly`. **The field cannot be lowered or removed by any write of the
      `SuitePlatform`**, the cluster admin included, whatever the patch (a root rule of the `SuitePlatform` sees the whole status); whoever
      can change the CRD itself (the cluster admin, an OLM downgrade) can lift the rule. The break-glass for a broken certificate
      (`identity.md`) never edits it. **Trusted inputs.** The evidence can be forged by whoever can write Keycloak resources in the namespace
@@ -139,6 +142,17 @@ Chosen option 2, and sub-option a.
      which the editor role may do. The Keycloak that it owned is then removed by garbage collection, and a new platform starts with HTTP open
      and no status; a create cannot carry a status. That is a new installation, not a way back, but a platform that is made again under the
      same name is a way to reopen HTTP, and the operator does not prevent it.
+     **The other residuals of a restore** (review of lsn-security, round 3), all of them fail closed and none of them opens HTTP:
+     - A restore that strips the status of the platform **and** of its Suites while the probe of the Route fails: the Suites have no
+       status and write the HTTP URL again, without the CA, until HTTPS is proven again (the platform records `https` from the Keycloak
+       resource, but a Suite that has lost its own status has nothing to hold). A Suite could use its own oidc Secret as evidence; it
+       is not done in `v0.11`. The HTTP port is not closed during that time.
+     - A restore that brings the Keycloak resource back **with its old `ownerReference`** (a UID that no longer exists): the apply of the
+       operator is refused, the platform is in error and waits (fail closed), and the garbage collector may delete the resource first.
+       Strip the `ownerReferences` of the resources when you restore, or restore the `SuitePlatform` first.
+     - A `SuitePlatform` that is deleted with its status lost, while Suites that run on HTTPS are left: the Suites do not delete their
+       realm while the platform does not say that HTTPS is recorded (a Warning event says so), and the platform waits for its Suites.
+       Neither moves until a finalizer is removed by hand: do not delete a `SuitePlatform` to repair it (`identity.md`).
    - **No downgrade, ever** (lsn-security). Once `https` is recorded, a TLS failure is an error that is reported, never a
      fallback to HTTP. Test: the certificate is broken after the switch. The operator reports it, keeps HTTPS and never uses HTTP.
    - **The closure is recorded once, then nothing is recomputed** (review of D1-os, M1). Before it, only the Suites that may still
