@@ -528,8 +528,14 @@ func (c *client) RoleMappings(ctx context.Context, realm, userID string) ([]stri
 	clientRoles := map[string][]string{}
 	err := c.call(ctx, "read the role mappings of user "+userID+" in realm "+realm, func(token string) error {
 		m, err := c.gc.GetRoleMappingByUserID(ctx, token, realm, userID)
-		if err != nil || m == nil {
+		if err != nil {
 			return err
+		}
+		// The client that these roles are copied from always has some (the right to create realms, at least). An answer with none, or with
+		// nothing at all (204, an empty object), is not the list of a client that has no role: it is read as a failure, and nothing is copied
+		// as if there were nothing to copy.
+		if m == nil || len(m.RealmMappings) == 0 && len(m.ClientMappings) == 0 {
+			return errNothing
 		}
 		for _, r := range m.RealmMappings {
 			realmRoles = append(realmRoles, gocloak.PString(r.Name))

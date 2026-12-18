@@ -321,3 +321,26 @@ func TestStepPriority(t *testing.T) {
 		t.Errorf("priority body %q", b)
 	}
 }
+
+// An answer with no role at all is not the list of a client that has no role: it is a failure, and the roles are not copied as if there
+// were nothing to copy. A body that cannot be read is a failure too.
+func TestRoleMappingsWithNothingIsAFailure(t *testing.T) {
+	for name, answer := range map[string]string{
+		"an empty object": `{}`,
+		"empty lists":     `{"realmMappings":[],"clientMappings":{}}`,
+		"a null":          `null`,
+		"an empty body":   ``,
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec, a := startRecorder(t)
+			rec.answers["GET /admin/realms/master/users/sa-1/role-mappings"] = answer
+			realm, clients, err := a.RoleMappings(context.Background(), MasterRealm, "sa-1")
+			if err == nil || len(realm) != 0 || len(clients) != 0 {
+				t.Errorf("got %v, %v, %v, want an error and no role", realm, clients, err)
+			}
+			if name != "an empty body" && !errors.Is(err, errNothing) {
+				t.Errorf("got %v, want errNothing", err)
+			}
+		})
+	}
+}
