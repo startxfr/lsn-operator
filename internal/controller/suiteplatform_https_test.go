@@ -245,6 +245,140 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		Expect(httpEnabled(e)).To(BeFalse(), "HTTP did not open again")
 	})
 
+	// The two specs below put the Suite and the platform together, with no status.identityTransport written by hand: the Suite
+	// controller code (reconcileClients) says what its apps hold, its status is written as the controller writes it at the end of its
+	// pass, and the platform reads that status. Only what other controllers write is simulated: OpenShift fills the two ConfigMaps of
+	// CAs, and the app controller reports its Deployment (Available, the generation and the version of the oidc Secret that it read).
+	httpsRecorded := func(name string) *httpsEnv {
+		GinkgoHelper()
+		e := newEnv(name)
+		e.reconcileOnce()
+		certificate(e)
+		e.reconcileOnce()
+		ready(e)
+		e.reconcileOnce() // HTTPS is recorded
+		Expect(e.sp.Status.IdentityTransport).To(Equal("https"))
+		for n, key := range map[string]string{identity.TrustedCAConfigMapName: identity.TrustedCAKey, identity.ServiceCAConfigMap: identity.ServiceCAKey} {
+			cm := &corev1.ConfigMap{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: e.ns, Name: n}, cm)).To(Succeed())
+			cm.Data = map[string]string{key: selfSignedPEM()}
+			Expect(k8sClient.Update(ctx, cm)).To(Succeed())
+		}
+		return e
+	}
+	type chainSuite struct {
+		s     *lasuitev1alpha1.Suite
+		docs  *lasuitev1alpha1.Docs
+		fake  *keycloak.Fake
+		realm string
+	}
+	// newChainSuite is a Suite of the platform with a Docs app, as the Suite controller makes them, and the realm of the Suite in a fake
+	// Keycloak.
+	newChainSuite := func(e *httpsEnv, namespace, name string) *chainSuite {
+		GinkgoHelper()
+		c := &chainSuite{s: newSuite(name), fake: keycloak.NewFake()}
+		c.s.Namespace = namespace
+		if err := k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}}); err != nil {
+			Expect(apierrors.IsAlreadyExists(err)).To(BeTrue(), "%v", err)
+		}
+		c.s.Spec.PlatformRef.Name = e.sp.Name
+		Expect(k8sClient.Create(ctx, c.s)).To(Succeed())
+		DeferCleanup(func() {
+			_ = k8sClient.Get(ctx, client.ObjectKeyFromObject(c.s), c.s)
+			if controllerutil.RemoveFinalizer(c.s, lasuitev1alpha1.Finalizer) {
+				_ = k8sClient.Update(ctx, c.s)
+			}
+			_ = k8sClient.Delete(ctx, c.s)
+		})
+		Expect(identity.UsesManagedIdentity(c.s, e.sp)).To(BeTrue(), "the fixture Suite signs in through the managed Keycloak")
+		c.realm = identity.RealmName(c.s)
+		c.fake.AddRealm(c.realm, nil, []string{keycloak.AdminScope})
+		c.docs = &lasuitev1alpha1.Docs{ObjectMeta: metav1.ObjectMeta{Name: "docs", Namespace: c.s.Namespace},
+			Spec: lasuitev1alpha1.DocsSpec{AppSpec: lasuitev1alpha1.AppSpec{Version: testVersion,
+				AppSettings: lasuitev1alpha1.AppSettings{Hostname: "docs.example.com"}}}}
+		Expect(controllerutil.SetControllerReference(c.s, c.docs, k8sClient.Scheme())).To(Succeed())
+		Expect(k8sClient.Create(ctx, c.docs)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, c.docs))).To(Succeed()) })
+		return c
+	}
+	// pass is one pass of the Suite controller over the identity of the Suite, then the write of its status, as at the end of its
+	// Reconcile. It returns what the Suite says of its transport.
+	pass := func(e *httpsEnv, c *chainSuite) string {
+		GinkgoHelper()
+		_, err := suiteReconciler(allProviders).reconcileClients(ctx, c.fake, c.s, e.sp, c.realm, true, "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Status().Update(ctx, c.s)).To(Succeed())
+		return c.s.Status.IdentityTransport
+	}
+	oidcSecret := func(c *chainSuite) *corev1.Secret {
+		GinkgoHelper()
+		sec := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: c.s.Namespace, Name: c.s.Name + "-docs-oidc"}, sec)).To(Succeed())
+		return sec
+	}
+	// appRuns has the app controller report the Deployment of the app: Available, observed, and run with the version of the oidc Secret.
+	appRuns := func(c *chainSuite, version string) {
+		GinkgoHelper()
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(c.docs), c.docs)).To(Succeed())
+		c.docs.Status = lasuitev1alpha1.AppStatus{ObservedGeneration: c.docs.Generation, OIDCSecretVersion: version,
+			Conditions: []metav1.Condition{{Type: lasuitev1alpha1.ConditionAvailable, Status: metav1.ConditionTrue, Reason: "x",
+				LastTransitionTime: metav1.Now()}}}
+		Expect(k8sClient.Status().Update(ctx, c.docs)).To(Succeed())
+	}
+	blockedOf := func(e *httpsEnv) *metav1.Condition {
+		return meta.FindStatusCondition(e.sp.Status.Conditions, lasuitev1alpha1.ConditionHTTPCloseBlocked)
+	}
+
+	It("closes HTTP through the Suite controller and the platform controller, with no transport written by hand", func() {
+		e := httpsRecorded("ctl-https-chain")
+		c := newChainSuite(e, testNamespace, "chain-suite")
+
+		By("the first pass of the Suite writes the Secrets of HTTPS: its app still runs on the old ones, so the Suite says http")
+		Expect(pass(e, c)).To(Equal("http"))
+		Expect(string(oidcSecret(c).Data["internalIssuer"])).To(HavePrefix("https://"), "the Secret has the URL of HTTPS")
+		Expect(oidcSecret(c).Data).To(HaveKey("ca.crt"), "and the CA that validates it")
+		e.reconcileOnce()
+		Expect(blockedOf(e)).NotTo(BeNil(), "the platform sees that this Suite keeps HTTP open")
+		Expect(blockedOf(e).Message).To(ContainSubstring(c.s.Namespace + "/" + c.s.Name))
+		Expect(httpEnabled(e)).To(BeTrue())
+		Expect(e.sp.Status.IdentityTransport).To(Equal("https"))
+
+		By("the app runs on the Secret that the Suite wrote: the Suite says https and the platform closes HTTP")
+		appRuns(c, oidcSecret(c).ResourceVersion)
+		Expect(pass(e, c)).To(Equal("https"))
+		e.reconcileOnce()
+		Expect(httpEnabled(e)).To(BeFalse(), "no Suite keeps HTTP open any more")
+		Expect(e.sp.Status.IdentityTransport).To(Equal("httpsOnly"))
+		Expect(blockedOf(e)).To(BeNil())
+	})
+
+	It("does not open HTTP again for a Suite that is made after the closure", func() {
+		e := httpsRecorded("ctl-https-late")
+		first := newChainSuite(e, testNamespace, "late-first")
+		Expect(pass(e, first)).To(Equal("http"))
+		appRuns(first, oidcSecret(first).ResourceVersion)
+		Expect(pass(e, first)).To(Equal("https"))
+		e.reconcileOnce()
+		Expect(e.sp.Status.IdentityTransport).To(Equal("httpsOnly"))
+		Expect(httpEnabled(e)).To(BeFalse())
+
+		By("a Suite that comes later gets the URL of HTTPS from its first pass, whatever it says of its apps")
+		late := newChainSuite(e, "late-team", "late-second")
+		Expect(pass(e, late)).To(Equal("http"), "its app has not read the new Secret yet")
+		Expect(string(oidcSecret(late).Data["internalIssuer"])).To(HavePrefix("https://"), "it is never given the URL of HTTP")
+		Expect(oidcSecret(late).Data).To(HaveKey("ca.crt"))
+		for range 3 {
+			e.reconcileOnce()
+			Expect(httpEnabled(e)).To(BeFalse(), "HTTP stays closed while the new Suite has not moved")
+			Expect(e.sp.Status.IdentityTransport).To(Equal("httpsOnly"))
+			Expect(blockedOf(e)).To(BeNil(), "the closure is not recomputed")
+		}
+		appRuns(late, oidcSecret(late).ResourceVersion)
+		Expect(pass(e, late)).To(Equal("https"))
+		e.reconcileOnce()
+		Expect(httpEnabled(e)).To(BeFalse())
+	})
+
 	It("keeps HTTP open, and says which Suites keep it, until every Suite that may use the HTTP URL has moved", func() {
 		e := newEnv("ctl-https-order")
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "ctl-https-order"}, e.sp)).To(Succeed())
@@ -318,18 +452,24 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		Expect(e.sp.Status.IdentityTransport).To(Equal("httpsOnly"))
 		Expect(blocked()).To(BeNil())
 
-		By("a Suite that comes after the closure, or goes back to http, never opens it again (the review's reproduction)")
+		By("a Suite that goes back to http never opens it again (the review's reproduction; a Suite made later is in the next specs)")
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(fresh), fresh)).To(Succeed())
 		fresh.Status.IdentityTransport = "http"
 		Expect(k8sClient.Status().Update(ctx, fresh)).To(Succeed())
-		late := newSuiteOn("order-late", "", true)
-		_ = late
 		for range 2 {
 			e.reconcileOnce()
 			Expect(httpEnabled(e)).To(BeFalse(), "HTTP stays closed")
 			Expect(e.sp.Status.IdentityTransport).To(Equal("httpsOnly"))
 			Expect(blocked()).To(BeNil())
 		}
+
+		By("a HTTPCloseBlocked that was left on the platform is removed once HTTP is closed")
+		meta.SetStatusCondition(&e.sp.Status.Conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionHTTPCloseBlocked,
+			Status: metav1.ConditionTrue, Reason: lasuitev1alpha1.ReasonSuitesNotMoved, Message: "left over"})
+		Expect(k8sClient.Status().Update(ctx, e.sp)).To(Succeed())
+		e.reconcileOnce()
+		Expect(blocked()).To(BeNil())
+		Expect(httpEnabled(e)).To(BeFalse())
 	})
 
 	It("closes HTTP only once the closure is recorded: when the status cannot be written, Keycloak is left as it is", func() {
