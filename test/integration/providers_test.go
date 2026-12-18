@@ -89,12 +89,12 @@ func TestProviderInstalledAndRemoved(t *testing.T) {
 		CRDs:      mgr.GetClient(),
 	}
 	if err := (&controller.SuitePlatformReconciler{
-		Client: mgr.GetClient(), Scheme: scheme, Providers: providers,
+		Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Scheme: scheme, Providers: providers,
 		Detector: platform.Static(lasuitev1alpha1.PlatformKubernetes),
 	}).SetupWithManager(mgr); err != nil {
 		t.Fatal(err)
 	}
-	if err := (&controller.SuiteReconciler{Client: mgr.GetClient(), Scheme: scheme, Providers: providers}).
+	if err := (&controller.SuiteReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Scheme: scheme, Providers: providers}).
 		SetupWithManager(mgr); err != nil {
 		t.Fatal(err)
 	}
