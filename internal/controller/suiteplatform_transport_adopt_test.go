@@ -15,7 +15,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
-	"github.com/startxfr/lsn-operator/internal/apply"
 	"github.com/startxfr/lsn-operator/internal/identity"
 )
 
@@ -51,37 +50,33 @@ func TestWhatAPassReadsOnlyRaisesItsTransport(t *testing.T) {
 	}
 }
 
-// A Keycloak resource closes its HTTP port for the operator only when the operator did it: with the certificate of its Service, and with
-// the field set by its own field manager. An edit by anyone else is not a record.
+// A Keycloak resource closes HTTP for the operator only when the operator did it: with the certificate of its Service, and with the
+// annotation that it sets in the apply that closes the port, which names the platform. An edit by anyone else does not add it, and a
+// restore that makes the resource again keeps it.
 func TestOnlyAClosureThatTheOperatorMadeIsTakenForOne(t *testing.T) {
 	sp := &lasuitev1alpha1.SuitePlatform{ObjectMeta: metav1.ObjectMeta{Name: "adopt"}}
-	build := func(httpEnabled bool, tlsSecret, manager string, operation metav1.ManagedFieldsOperationType, fields string) *unstructured.Unstructured {
+	ours := identity.TLSServiceName(sp.Name)
+	build := func(httpEnabled bool, tlsSecret string, annotations map[string]string) *unstructured.Unstructured {
 		u := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"http": map[string]any{
 			"httpEnabled": httpEnabled, "tlsSecret": tlsSecret}}}}
-		raw := &metav1.FieldsV1{}
-		raw.SetRawString(fields)
-		u.SetManagedFields([]metav1.ManagedFieldsEntry{{Manager: manager, Operation: operation, FieldsV1: raw}})
+		u.SetAnnotations(annotations)
 		return u
 	}
-	const owned = `{"f:spec":{"f:http":{"f:httpEnabled":{},"f:tlsSecret":{}}}}`
-	const notOwned = `{"f:spec":{"f:http":{"f:tlsSecret":{}}}}`
-	ours := identity.TLSServiceName(sp.Name)
+	closedBy := func(name string) map[string]string { return map[string]string{identity.AnnotationHTTPClosedBy: name} }
 	for name, tc := range map[string]struct {
 		kc   *unstructured.Unstructured
 		want bool
 	}{
-		"closed by the operator":          {build(false, ours, apply.FieldOwner, metav1.ManagedFieldsOperationApply, owned), true},
-		"closed by someone else":          {build(false, ours, "kubectl-edit", metav1.ManagedFieldsOperationUpdate, owned), false},
-		"closed by a tool that applies":   {build(false, ours, "a-gitops-tool", metav1.ManagedFieldsOperationApply, owned), false},
-		"the operator does not own it":    {build(false, ours, apply.FieldOwner, metav1.ManagedFieldsOperationApply, notOwned), false},
-		"the certificate of another":      {build(false, "another-serving", apply.FieldOwner, metav1.ManagedFieldsOperationApply, owned), false},
-		"no certificate":                  {build(false, "", apply.FieldOwner, metav1.ManagedFieldsOperationApply, owned), false},
-		"open":                            {build(true, ours, apply.FieldOwner, metav1.ManagedFieldsOperationApply, owned), false},
-		"fields that are not JSON":        {build(false, ours, apply.FieldOwner, metav1.ManagedFieldsOperationApply, "not json"), false},
-		"fields of another shape":         {build(false, ours, apply.FieldOwner, metav1.ManagedFieldsOperationApply, `{"f:spec":"x"}`), false},
-		"no managed fields at all":        {&unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"http": map[string]any{"httpEnabled": false, "tlsSecret": ours}}}}, false},
-		"no http section":                 {&unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{}}}, false},
-		"httpEnabled that the spec lacks": {&unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"http": map[string]any{"tlsSecret": ours}}}}, false},
+		"closed by the operator of this platform": {build(false, ours, closedBy(sp.Name)), true},
+		"closed by hand, with no annotation":      {build(false, ours, nil), false},
+		"an annotation of another platform":       {build(false, ours, closedBy("another")), false},
+		"an empty annotation":                     {build(false, ours, closedBy("")), false},
+		"another annotation":                      {build(false, ours, map[string]string{"lasuite.startx.fr/database-hash": sp.Name}), false},
+		"the certificate of another":              {build(false, "another-serving", closedBy(sp.Name)), false},
+		"no certificate":                          {build(false, "", closedBy(sp.Name)), false},
+		"open, with the annotation":               {build(true, ours, closedBy(sp.Name)), false},
+		"no http section":                         {&unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{}}}, false},
+		"no httpEnabled":                          {&unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"http": map[string]any{"tlsSecret": ours}}}}, false},
 	} {
 		if got := closedByTheOperator(tc.kc, sp); got != tc.want {
 			t.Errorf("%s: %v, want %v", name, got, tc.want)

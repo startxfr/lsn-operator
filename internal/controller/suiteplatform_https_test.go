@@ -485,6 +485,36 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		Expect(httpEnabled(e)).To(BeTrue(), "the operator applies what it wants again")
 	})
 
+	It("finds the closure again after a restore that makes the Keycloak resource again, and loses the status of the Suites too", func() {
+		e := httpsRecorded("ctl-https-recreate")
+		c := newChainSuite(e, testNamespace, "recreate-suite")
+		Expect(pass(e, c)).To(Equal("http"))
+		appRuns(c, oidcSecret(c).ResourceVersion)
+		Expect(pass(e, c)).To(Equal("https"))
+		e.reconcileOnce()
+		Expect(httpEnabled(e)).To(BeFalse())
+		kc := e.keycloakResource()
+		Expect(kc.GetAnnotations()).To(HaveKeyWithValue("lasuite.startx.fr/http-closed-by", e.sp.Name), "the apply that closed the port says so")
+
+		By("a backup tool makes the resource again: its annotations come back, the managed fields do not")
+		again := kc.DeepCopy()
+		again.SetResourceVersion("")
+		again.SetUID("")
+		again.SetManagedFields(nil)
+		again.SetOwnerReferences(nil) // the platform that owned it is gone, and the new one has another UID
+		again.SetCreationTimestamp(metav1.Time{})
+		Expect(k8sClient.Delete(ctx, kc)).To(Succeed())
+		Expect(k8sClient.Create(ctx, again)).To(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(c.s), c.s)).To(Succeed())
+		c.s.Status = lasuitev1alpha1.SuiteStatus{}
+		Expect(k8sClient.Status().Update(ctx, c.s)).To(Succeed())
+		restoreWithNoStatus(e)
+		e.probe = errors.New("the Route does not answer")
+		reconcileWith(e, func(*SuitePlatformReconciler) {})
+		Expect(e.sp.Status.IdentityTransport).To(Equal("httpsOnly"), "the closure is found again from the resource")
+		Expect(httpEnabled(e)).To(BeFalse(), "HTTP is not opened again")
+	})
+
 	It("takes a Suite that says https for the proof that the platform had recorded it, when the status is lost", func() {
 		e := httpsRecorded("ctl-https-proof")
 		c := newChainSuite(e, testNamespace, "proof-suite")

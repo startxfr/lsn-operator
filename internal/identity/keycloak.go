@@ -54,6 +54,10 @@ const (
 	TransportHTTPSOnly = "httpsOnly"
 )
 
+// AnnotationHTTPClosedBy, on the Keycloak resource, is the name of the platform whose operator closed its HTTP port: it is set in the same
+// apply that sets httpEnabled to false. It is the evidence of that closure that a restore keeps, and that an edit by hand does not add.
+const AnnotationHTTPClosedBy = "lasuite.startx.fr/http-closed-by"
+
 // HTTPSRecorded tells whether the platform has recorded that its managed Keycloak is reached over HTTPS inside the cluster,
 // with its HTTP port open (https) or closed (httpsOnly).
 func HTTPSRecorded(sp *lasuitev1alpha1.SuitePlatform) bool {
@@ -288,8 +292,18 @@ func Keycloak(sp *lasuitev1alpha1.SuitePlatform, db DBConnection, trust IngressT
 	u.SetNamespace(sp.Spec.Namespace)
 	u.SetName(KeycloakName(sp.Name))
 	u.SetLabels(Labels(sp.Name))
+	annotations := map[string]string{}
 	if db.Hash != "" {
-		u.SetAnnotations(map[string]string{AnnotationDatabaseHash: db.Hash})
+		annotations[AnnotationDatabaseHash] = db.Hash
+	}
+	if tls.Secret != "" && tls.HTTPOff {
+		// Set in the same apply that closes the port: it says, on the resource itself, that the operator closed it, for this platform.
+		// A restore that makes the resource again keeps an annotation, which it does not keep of the managed fields, so that the closure
+		// is found again from it. A resource that someone closed by hand does not have it.
+		annotations[AnnotationHTTPClosedBy] = sp.Name
+	}
+	if len(annotations) > 0 {
+		u.SetAnnotations(annotations)
 	}
 	return u
 }

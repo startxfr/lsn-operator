@@ -366,3 +366,25 @@ func TestAKeycloakWithNoTrustedAddressIsNeverGivenNone(t *testing.T) {
 		}
 	}
 }
+
+// The apply that closes the HTTP port says so on the resource, for this platform: the evidence that a restore keeps. The apply that does
+// not close it carries none, so that server-side apply removes it from a resource that is applied open again.
+func TestTheApplyThatClosesHTTPNamesThePlatformOnTheResource(t *testing.T) {
+	sp := platform()
+	for name, tc := range map[string]struct {
+		tls  KeycloakTLS
+		want string
+	}{
+		"closed":                   {KeycloakTLS{Secret: "dev-keycloak-serving", HTTPOff: true}, sp.Name},
+		"open, with a certificate": {KeycloakTLS{Secret: "dev-keycloak-serving"}, ""},
+		"no certificate":           {KeycloakTLS{HTTPOff: true}, ""},
+	} {
+		u := Keycloak(sp, ManagedConnection(sp), IngressTrust{}, tc.tls)
+		if got := u.GetAnnotations()[AnnotationHTTPClosedBy]; got != tc.want {
+			t.Errorf("%s: annotation %q, want %q", name, got, tc.want)
+		}
+	}
+	if got := Keycloak(sp, DBConnection{Hash: "h"}, IngressTrust{}, KeycloakTLS{Secret: "s", HTTPOff: true}).GetAnnotations()[AnnotationDatabaseHash]; got != "h" {
+		t.Errorf("the hash of the database is lost beside it: %q", got)
+	}
+}

@@ -10,7 +10,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -27,7 +26,6 @@ import (
 	"sigs.k8s.io/yaml"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
-	"github.com/startxfr/lsn-operator/internal/apply"
 	"github.com/startxfr/lsn-operator/internal/identity"
 	"github.com/startxfr/lsn-operator/internal/infra"
 )
@@ -195,9 +193,11 @@ func (r *SuitePlatformReconciler) adoptLiveTransport(ctx context.Context, sp *la
 	return nil
 }
 
-// closedByTheOperator tells whether a Keycloak resource has its HTTP port closed by the operator: with the certificate of the Service
-// of this platform, and with httpEnabled, which is false, set by the field manager of the operator. A resource that a person edited
-// (the cluster admin, a GitOps tool, a role that edits Keycloaks) has the field under another manager, and says nothing.
+// closedByTheOperator tells whether a Keycloak resource has its HTTP port closed by the operator of this platform: httpEnabled is false,
+// the certificate is the one of the Service of this platform, and the annotation that the operator sets in the apply that closes the port
+// names this platform. A resource that a person closed by hand does not have the annotation, and says nothing; one that a restore made
+// again from a backup has it. (Whoever can write Keycloak resources in the namespace of the platform can write the annotation too: they
+// are trusted with it, as with the resource itself.)
 func closedByTheOperator(kc *unstructured.Unstructured, sp *lasuitev1alpha1.SuitePlatform) bool {
 	if on, found, _ := unstructured.NestedBool(kc.Object, "spec", "http", "httpEnabled"); !found || on {
 		return false
@@ -205,21 +205,7 @@ func closedByTheOperator(kc *unstructured.Unstructured, sp *lasuitev1alpha1.Suit
 	if secret, _, _ := unstructured.NestedString(kc.Object, "spec", "http", "tlsSecret"); secret != identity.TLSServiceName(sp.Name) {
 		return false
 	}
-	for _, f := range kc.GetManagedFields() {
-		if f.Manager != apply.FieldOwner || f.Operation != metav1.ManagedFieldsOperationApply || f.FieldsV1 == nil {
-			continue
-		}
-		var fields map[string]any
-		if json.Unmarshal(f.FieldsV1.GetRawBytes(), &fields) != nil {
-			continue
-		}
-		spec, _ := fields["f:spec"].(map[string]any)
-		http, _ := spec["f:http"].(map[string]any)
-		if _, owned := http["f:httpEnabled"]; owned {
-			return true
-		}
-	}
-	return false
+	return kc.GetAnnotations()[identity.AnnotationHTTPClosedBy] == sp.Name
 }
 
 // recordHTTPSOnly writes status.identityTransport: httpsOnly at once, with a patch of that field alone, so that the rest of the
