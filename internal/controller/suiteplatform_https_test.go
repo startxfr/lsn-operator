@@ -825,6 +825,40 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		Expect(httpEnabled(e)).To(BeFalse())
 	})
 
+	It("closes HTTP only on the proof of the Route that the API holds, and only from the version of the platform that is current", func() {
+		e := httpsRecorded("ctl-https-lag")
+		Expect(meta.IsStatusConditionTrue(e.sp.Status.Conditions, lasuitev1alpha1.ConditionKeycloakRouteAnswers)).To(BeTrue(), "the Route answered")
+		Expect(httpEnabled(e)).To(BeTrue())
+
+		By("a cache that shows a proof that the API does not hold (a restore took it away): HTTP stays open, and the transport stays https")
+		stripped := e.sp.DeepCopy()
+		meta.RemoveStatusCondition(&stripped.Status.Conditions, lasuitev1alpha1.ConditionKeycloakRouteAnswers)
+		Expect(k8sClient.Status().Update(ctx, stripped)).To(Succeed())
+		e.probe = errors.New("the Route does not answer")
+		reconcileWith(e, func(r *SuitePlatformReconciler) { r.Client, r.APIReader = lagClient{Client: r.Client, proof: true}, k8sClient })
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: e.sp.Name}, e.sp)).To(Succeed())
+		Expect(e.sp.Status.IdentityTransport).To(Equal("https"), "no closure on the proof of a cache")
+		Expect(httpEnabled(e)).To(BeTrue())
+
+		By("the proof is there again, and the copy of the platform is one version behind: the patch is refused, and nothing is recorded")
+		setRouteAnswers(e.sp)
+		Expect(k8sClient.Status().Update(ctx, e.sp)).To(Succeed())
+		behind := e.sp.DeepCopy()
+		behind.ResourceVersion = "1"
+		recorded, err := e.r.recordHTTPSOnly(ctx, behind)
+		Expect(err).To(HaveOccurred())
+		Expect(apierrors.IsConflict(err)).To(BeTrue(), "the version of the copy is not the current one")
+		Expect(recorded).To(BeFalse())
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: e.sp.Name}, e.sp)).To(Succeed())
+		Expect(e.sp.Status.IdentityTransport).To(Equal("https"))
+
+		By("with the current version and the proof, the closure follows")
+		e.probe = nil
+		reconcileWith(e, func(*SuitePlatformReconciler) {})
+		Expect(e.sp.Status.IdentityTransport).To(Equal("httpsOnly"))
+		Expect(httpEnabled(e)).To(BeFalse())
+	})
+
 	It("closes HTTP only once the closure is recorded: when the status cannot be written, Keycloak is left as it is", func() {
 		e := newEnv("ctl-https-write")
 		e.reconcileOnce()
@@ -921,6 +955,29 @@ func (c noTransportClient) Get(ctx context.Context, key client.ObjectKey, obj cl
 	}
 	if sp, ok := obj.(*lasuitev1alpha1.SuitePlatform); ok {
 		sp.Status.IdentityTransport = ""
+	}
+	return nil
+}
+
+// lagClient serves a SuitePlatform as a cache that is behind the API: with a proof of the Route that the API does not hold (proof), or
+// with the version of an older state (version).
+type lagClient struct {
+	client.Client
+	proof, version bool
+}
+
+func (c lagClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if err := c.Client.Get(ctx, key, obj, opts...); err != nil {
+		return err
+	}
+	if sp, ok := obj.(*lasuitev1alpha1.SuitePlatform); ok {
+		if c.proof {
+			meta.SetStatusCondition(&sp.Status.Conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionKeycloakRouteAnswers,
+				Status: metav1.ConditionTrue, Reason: lasuitev1alpha1.ReasonRouteAnswered})
+		}
+		if c.version {
+			sp.ResourceVersion = "1"
+		}
 	}
 	return nil
 }

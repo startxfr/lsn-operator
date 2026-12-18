@@ -116,10 +116,11 @@ func (r *SuitePlatformReconciler) keycloakTLS(ctx context.Context, sp *lasuitev1
 		if len(blocking) == 0 && routeAnswers(sp) {
 			// The closure is recorded, and the record is confirmed, before the HTTP port is closed: if the status cannot be written,
 			// nothing is changed on Keycloak, and the next pass looks again.
-			if err := r.recordHTTPSOnly(ctx, sp); err != nil {
+			recorded, err := r.recordHTTPSOnly(ctx, sp)
+			if err != nil {
 				return tls, "", "", fmt.Errorf("record that the HTTP port of Keycloak is closed: %w", err)
 			}
-			tls.HTTPOff = true
+			tls.HTTPOff = recorded
 		}
 	}
 	if sp.Status.IdentityTransport == identity.TransportHTTPSOnly {
@@ -214,16 +215,26 @@ func closedByTheOperator(kc *unstructured.Unstructured, sp *lasuitev1alpha1.Suit
 }
 
 // recordHTTPSOnly writes status.identityTransport: httpsOnly at once, with a patch of that field alone, so that the rest of the
-// status, which this pass has not finished, is left to the end of the pass. The version of the object is the one that the patch gave.
-func (r *SuitePlatformReconciler) recordHTTPSOnly(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) error {
+// status, which this pass has not finished, is left to the end of the pass. It does not record when the API does not hold the proof that
+// the Route has answered: the conditions that this pass works from come from the cache, and a cache that is behind a restore would show
+// a proof that is no longer there. The patch carries the version of the object that it was made from, so that it is refused when that
+// version is not the current one: a closure is never decided on a copy that is one step behind. The version that the patch gave is kept.
+func (r *SuitePlatformReconciler) recordHTTPSOnly(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) (bool, error) {
+	fresh := &lasuitev1alpha1.SuitePlatform{}
+	if err := r.reader().Get(ctx, client.ObjectKey{Name: sp.Name}, fresh); err != nil {
+		return false, err
+	}
+	if !routeAnswers(fresh) {
+		return false, nil
+	}
 	base, next := sp.DeepCopy(), sp.DeepCopy()
 	next.Status.IdentityTransport = identity.TransportHTTPSOnly
-	if err := r.Status().Patch(ctx, next, client.MergeFrom(base)); err != nil {
-		return err
+	if err := r.Status().Patch(ctx, next, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
+		return false, err
 	}
 	sp.Status.IdentityTransport = identity.TransportHTTPSOnly
 	sp.ResourceVersion = next.ResourceVersion
-	return nil
+	return true, nil
 }
 
 // setHTTPCloseBlocked says, in a Warning condition that does not change IdentityReady, which Suites keep the HTTP port of Keycloak
