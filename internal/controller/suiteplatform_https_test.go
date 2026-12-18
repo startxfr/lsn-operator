@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -710,6 +711,17 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		Expect(calls[0]).To(HavePrefix("https://"))
 		Expect(meta.FindStatusCondition(c.s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady).Message).NotTo(ContainSubstring("nothing is asked of Keycloak"))
 
+		By("a platform that the API does not find is not 'nothing to read': no Admin client, an error")
+		calls = nil
+		gone := suiteReconciler(allProviders)
+		gone.APIReader = &countingReader{Reader: k8sClient, err: apierrors.NewNotFound(schema.GroupResource{Group: "lasuite.startx.fr", Resource: "suiteplatforms"}, e.sp.Name)}
+		gone.NewKeycloakAdmin = r.NewKeycloakAdmin
+		goneSP := e.sp.DeepCopy()
+		goneSP.Status.IdentityTransport = ""
+		_, _, err = gone.realmAdmin(ctx, c.s, goneSP)
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
+		Expect(calls).To(BeEmpty())
+
 		By("a copy that says https is not read again, and an error of the read is an error")
 		reads := &countingReader{Reader: k8sClient}
 		r4 := suiteReconciler(allProviders)
@@ -883,6 +895,7 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: e.sp.Name}, e.sp)).To(Succeed())
 		Expect(e.sp.Status.IdentityTransport).To(Equal("https"), "no closure on the proof of a cache")
 		Expect(httpEnabled(e)).To(BeTrue())
+		Expect(e.identityMessage()).To(ContainSubstring("waiting for the API to hold the proof"), "the person who reads IdentityReady is told")
 
 		By("the proof is there again, and the copy of the platform is one version behind: the patch is refused, and nothing is recorded")
 		setRouteAnswers(e.sp)
@@ -1016,8 +1029,7 @@ func (c lagClient) Get(ctx context.Context, key client.ObjectKey, obj client.Obj
 	}
 	if sp, ok := obj.(*lasuitev1alpha1.SuitePlatform); ok {
 		if c.proof {
-			meta.SetStatusCondition(&sp.Status.Conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionKeycloakRouteAnswers,
-				Status: metav1.ConditionTrue, Reason: lasuitev1alpha1.ReasonRouteAnswered})
+			setRouteAnswers(sp)
 		}
 		if c.version {
 			sp.ResourceVersion = "1"

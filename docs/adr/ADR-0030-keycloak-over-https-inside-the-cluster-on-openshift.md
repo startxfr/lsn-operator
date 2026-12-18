@@ -142,11 +142,22 @@ Chosen option 2, and sub-option a.
      which the editor role may do. The Keycloak that it owned is then removed by garbage collection, and a new platform starts with HTTP open
      and no status; a create cannot carry a status. That is a new installation, not a way back, but a platform that is made again under the
      same name is a way to reopen HTTP, and the operator does not prevent it.
-     **The other residuals of a restore** (review of lsn-security, round 3), all of them fail closed and none of them opens HTTP:
+     **The other residuals of a restore** (review of lsn-security, rounds 3 and 4), none of which reopens the HTTP port of a Keycloak
+     that was closed:
      - A restore that strips the status of the platform **and** of its Suites while the probe of the Route fails: the Suites have no
-       status and write the HTTP URL again, without the CA, until HTTPS is proven again (the platform records `https` from the Keycloak
-       resource, but a Suite that has lost its own status has nothing to hold). A Suite could use its own oidc Secret as evidence; it
-       is not done in `v0.11`. The HTTP port is not closed during that time.
+       status and write the HTTP URL again, without the CA, until HTTPS is proven again (the platform finds `https` again from the Suites
+       that say it, and `httpsOnly` from the Keycloak resource that it closed, but a Suite that has lost its own status has nothing to
+       hold). A Suite could use its own oidc Secret as evidence; it is not done in `v0.11`. The HTTP port is not closed during that time.
+     - **A status lost while HTTP is still open**, the platform not detected as OpenShift (`spec.platform`), and no Suite that says
+       `https`: the operator applies Keycloak without the certificate again, and its Admin client goes to the HTTP URL. This needs two
+       acts of the cluster admin at once; it is the exposure that `v0.11` starts from while the HTTP port is open, not a downgrade of what
+       was reached. Do not restore a platform without its status while it is not detected as OpenShift. Evidence that survives it (a
+       second annotation, put on the Keycloak resource by the apply that follows a recorded `https`; the certificate is not evidence,
+       since the operator sets it while it only tries HTTPS) is an item of WP-0013.
+     - **A switch to an external Keycloak** (`spec.identity.keycloak.managed: false`): the Suites follow the URL of the external Keycloak,
+       which may be HTTP, and the `ca.crt` of the oidc Secrets is dropped; a Suite that says `https` no longer waits for a transport that
+       a platform that is not managed does not record. It is an act of the cluster admin.
+     - **"Never reopened" is true of this operator.** A downgrade of the operator binary to `v0.10` applies `httpEnabled: true` again.
      - A restore that brings the Keycloak resource back **with its old `ownerReference`** (a UID that no longer exists): the apply of the
        operator is refused, the platform is in error and waits (fail closed), and the garbage collector may delete the resource first.
        Strip the `ownerReferences` of the resources when you restore, or restore the `SuitePlatform` first.

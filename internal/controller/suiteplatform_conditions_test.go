@@ -53,6 +53,11 @@ func TestTheProofOfTheRouteIsTheProofOfItsHost(t *testing.T) {
 		t.Error("the proof of another host is taken for the proof of this one")
 	}
 	sp.Spec.Identity.Keycloak.Hostname = "sso.example.com"
+	sp.Status.Conditions[0].Message += " (and something else)"
+	if routeAnswers(sp) {
+		t.Error("a message that only begins like the proof is taken for it")
+	}
+	setRouteAnswers(sp)
 	sp.Status.Conditions[0].Status = metav1.ConditionFalse
 	if routeAnswers(sp) {
 		t.Error("a condition that is not True is taken for a proof")

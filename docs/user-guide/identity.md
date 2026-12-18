@@ -243,6 +243,10 @@ Suite that says `https`; until then a Suite that says `https` leaves its oidc Se
 are not deleted either, a Warning event on the Suite says that it waits, and the platform waits for its Suites: remove a finalizer by hand
 only when you know that the Suites are gone. Restore the `SuitePlatform` before its Keycloak, or strip the `ownerReferences` of the
 Keycloak resource that you restore, or the operator cannot apply it and waits.
+Do not restore a `SuitePlatform` without its status while it is not detected as OpenShift (`spec.platform`) and its HTTP port is still
+open: with no Suite that says `https` the operator applies Keycloak without its certificate again, and talks to it over HTTP, as it did
+before `v0.11`. After a switch to an external Keycloak the Suites follow its URL, which may be HTTP, and the `ca.crt` of their oidc Secrets
+is dropped. Downgrading the operator to `v0.10` opens the HTTP port again.
 
 ## The initial admin of a managed Keycloak
 
@@ -328,6 +332,10 @@ gives the values of each chart for single sign-on and global logout.
 
 ## Known limitations
 
+- **TLS verification of the OIDC calls can be turned off by a team, for its own apps**, until a release of the Suite carries the list of
+  allowed values (`allowedValues`, ADR-0029): no published release carries it yet. The operator gives the apps the CA of Keycloak; it
+  does not stop a team from setting an app value that disables the check. This is a known limit of `v0.11` (decision of 2026-12-13, kept on
+  2026-12-18).
 - A logout started at ProConnect does not reach Keycloak, so the apps keep their
   sessions; ProConnect comes in `v0.11`.
 - The Keycloak of a managed platform exposes its admin console (`/admin`) and the master

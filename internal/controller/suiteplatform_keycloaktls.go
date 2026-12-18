@@ -121,6 +121,9 @@ func (r *SuitePlatformReconciler) keycloakTLS(ctx context.Context, sp *lasuitev1
 				return tls, "", "", fmt.Errorf("record that the HTTP port of Keycloak is closed: %w", err)
 			}
 			tls.HTTPOff = recorded
+			if !recorded {
+				tls.Note = joinNotes(tls.Note, "waiting for the API to hold the proof that the Route of Keycloak answered before its HTTP port is closed")
+			}
 		}
 	}
 	if sp.Status.IdentityTransport == identity.TransportHTTPSOnly {

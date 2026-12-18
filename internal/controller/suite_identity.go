@@ -82,12 +82,14 @@ func (c *adminCache) get(cfg keycloak.Config, creds keycloak.ClientCredentials,
 // says https is not read again: the transport only goes forward, so the cache cannot be ahead of the API. The status read is
 // copied into sp; the rest of sp is left as it is.
 func (r *SuiteReconciler) freshTransport(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) error {
-	if r.APIReader == nil || identity.HTTPSRecorded(sp) {
+	if r.APIReader == nil || !sp.Spec.Identity.Keycloak.Managed || identity.HTTPSRecorded(sp) {
 		return nil
 	}
 	fresh := &lasuitev1alpha1.SuitePlatform{}
 	if err := r.APIReader.Get(ctx, client.ObjectKey{Name: sp.Name}, fresh); err != nil {
-		return client.IgnoreNotFound(err)
+		// Not found is not "nothing to read": the copy that the pass has says no transport, and an Admin client made from it would go to the
+		// HTTP URL. The pass fails, and asks again.
+		return fmt.Errorf("read SuitePlatform %s again: %w", sp.Name, err)
 	}
 	fresh.Status.DeepCopyInto(&sp.Status)
 	return nil

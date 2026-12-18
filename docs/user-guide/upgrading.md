@@ -440,6 +440,10 @@ condition `KeycloakOverHTTP` stays, and the real ProConnect provider is not conn
 `spec.identity.extraClients` keeps the HTTP URL of Keycloak, and stops working when the port is closed. Give it the HTTPS URL
 (`https://<platform>-keycloak-serving.<namespace>.svc:8443`) and the CA that signs it, or reach Keycloak by its public URL.
 
+**Until a release of the Suite carries the list of allowed values** (ADR-0029; none published does), a team can turn off the verification of
+the TLS certificate of Keycloak in the apps of its own Suite, through the values of the app. The operator cannot prevent it in `v0.11`
+(decision of 2026-12-13, kept as a documented limit on 2026-12-18).
+
 **Client addresses.** Keycloak trusts the forwarded client address only from the routers, which the operator reads from the cluster; when it
 cannot, it trusts the loopback alone and says so in `IdentityReady` (set `spec.identity.keycloak.trustedProxies`). With routers in pods, a
 pod of the cluster can forge the client address that Keycloak records.

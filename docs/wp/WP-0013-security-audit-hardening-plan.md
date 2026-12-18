@@ -299,6 +299,12 @@ Moved from `v0.11` by the user's decision of 2026-12-13:
     of the same name changes nothing); the CRD refuses a pattern, a duplicate, a 17th item and a shortened record; an excluded Suite does
     not block and another does; the condition of the Suite. Cost, estimated: about 120 lines of code and 250 of tests, and a new round
     of lsn-security.
+- [ ] D1-followups (`v0.12`, from the fourth review of lsn-security, none blocks `v0.11`): evidence that survives a status lost while HTTP
+      is open and the platform is not detected as OpenShift (a second annotation on the Keycloak resource, put by the apply that follows a
+      recorded `https`; the certificate is not evidence); IPv6 floor of `trustedProxies` raised to a /32; the identity-sync Secret of
+      Messages in the effect gate (document it in `connections.md` with `ca.crt` in the row); the default realm name that collides across
+      namespaces; the oidc Secret that holds a bundle of about 200 KB; the Keycloak resource that flaps when the CA ConfigMap goes missing
+      before `https`; the Route proof taken in the same pass as the apply of the Route.
 - [ ] D1-k8s: Keycloak over HTTPS inside the cluster on standard Kubernetes, with a certificate from the
       platform issuer; the same settings as D1-os.
 - [ ] N2: egress NetworkPolicies per `Suite` namespace (point 6 of ADR-0025), beyond N2-min.

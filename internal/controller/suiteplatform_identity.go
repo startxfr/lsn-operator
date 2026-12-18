@@ -321,18 +321,23 @@ func (r *SuitePlatformReconciler) finishKeycloak(ctx context.Context, sp *lasuit
 	return poll, nil
 }
 
+// routeAnswersMessage is the message of the condition KeycloakRouteAnswers: it names the host that answered.
+func routeAnswersMessage(sp *lasuitev1alpha1.SuitePlatform) string {
+	return "https://" + sp.Spec.Identity.Keycloak.Hostname + " answered through the router with the issuer of Keycloak"
+}
+
 // routeAnswers tells whether the Route of Keycloak has answered through the router in the life of this platform, at the host that it has
-// now: the proof of another host (spec.identity.keycloak.hostname was changed) proves nothing of this one.
+// now: the proof of another host (spec.identity.keycloak.hostname was changed) proves nothing of this one. The whole message is compared.
 func routeAnswers(sp *lasuitev1alpha1.SuitePlatform) bool {
 	c := meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionKeycloakRouteAnswers)
-	return c != nil && c.Status == metav1.ConditionTrue && strings.HasPrefix(c.Message, "https://"+sp.Spec.Identity.Keycloak.Hostname+" ")
+	return c != nil && c.Status == metav1.ConditionTrue && c.Message == routeAnswersMessage(sp)
 }
 
 // setRouteAnswers records that the Route has answered.
 func setRouteAnswers(sp *lasuitev1alpha1.SuitePlatform) {
 	meta.SetStatusCondition(&sp.Status.Conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionKeycloakRouteAnswers,
 		Status: metav1.ConditionTrue, ObservedGeneration: sp.Generation, Reason: lasuitev1alpha1.ReasonRouteAnswered,
-		Message: "https://" + sp.Spec.Identity.Keycloak.Hostname + " answered through the router with the issuer of Keycloak"})
+		Message: routeAnswersMessage(sp)})
 }
 
 // setIdentity sets the IdentityReady condition of a platform.
