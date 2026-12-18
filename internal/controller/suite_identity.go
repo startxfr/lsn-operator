@@ -76,9 +76,17 @@ func (c *adminCache) get(cfg keycloak.Config, creds keycloak.ClientCredentials,
 	return a, nil
 }
 
+// errHoldHTTPS is what realmAdmin answers while a Suite holds HTTPS (holdsHTTPS): the caller waits and asks again.
+var errHoldHTTPS = errors.New(holdHTTPSMessage)
+
 // realmAdmin returns the Admin API client of the platform's managed Keycloak, logged in
-// as the operator's client, or why it cannot yet.
-func (r *SuiteReconciler) realmAdmin(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) (keycloak.Admin, string, error) {
+// as the operator's client, or why it cannot yet. It makes none while the Suite holds HTTPS: the URL that it would give is the HTTP one, and
+// the secret of the client of the operator would go to it in clear text. The gate is here, and not in each caller, so that every caller,
+// now and later, gets it.
+func (r *SuiteReconciler) realmAdmin(ctx context.Context, s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform) (keycloak.Admin, string, error) {
+	if holdsHTTPS(s, sp) {
+		return nil, "", errHoldHTTPS
+	}
 	sec := &corev1.Secret{}
 	err := r.Get(ctx, client.ObjectKey{Namespace: sp.Spec.Namespace, Name: identity.OperatorClientSecretName(sp.Name)}, sec)
 	switch {
@@ -136,7 +144,7 @@ func (r *SuiteReconciler) reconcileIdentity(ctx context.Context, s *lasuitev1alp
 		setSuiteIdentity(s, metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady, holdHTTPSMessage)
 		return trustWait, nil
 	}
-	admin, why, err := r.realmAdmin(ctx, sp)
+	admin, why, err := r.realmAdmin(ctx, s, sp)
 	if err != nil || why != "" {
 		if why != "" {
 			setSuiteIdentity(s, metav1.ConditionFalse, lasuitev1alpha1.ReasonPlatformIdentityNotReady, why)
@@ -832,7 +840,7 @@ func (r *SuiteReconciler) deleteRealm(ctx context.Context, s *lasuitev1alpha1.Su
 	if !identity.UsesManagedIdentity(s, sp) {
 		return nil
 	}
-	admin, why, err := r.realmAdmin(ctx, sp)
+	admin, why, err := r.realmAdmin(ctx, s, sp)
 	if err != nil || why != "" {
 		return err
 	}

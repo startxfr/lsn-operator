@@ -538,6 +538,35 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		Expect(c.s.Status.IdentityTransport).To(Equal("https"))
 	})
 
+	It("makes no Admin client to delete the realm of a Suite that holds HTTPS, and waits", func() {
+		e := httpsRecorded("ctl-https-delete")
+		c := newChainSuite(e, testNamespace, "delete-suite")
+		Expect(pass(e, c)).To(Equal("http"))
+		appRuns(c, oidcSecret(c).ResourceVersion)
+		Expect(pass(e, c)).To(Equal("https"))
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: e.ns, Name: identity.OperatorClientSecretName(e.sp.Name)}, &corev1.Secret{})).To(Succeed())
+
+		var calls []string
+		reconciler := func(cl client.Client) *SuiteReconciler {
+			r := suiteReconciler(allProviders)
+			r.Client = cl
+			r.NewKeycloakAdmin = func(cfg keycloak.Config, _ keycloak.Credentials) (keycloak.Admin, error) {
+				calls = append(calls, cfg.URL)
+				return c.fake, nil
+			}
+			return r
+		}
+		By("the platform is read with no status: the finalizer waits, and no secret goes to the HTTP URL")
+		err := reconciler(noTransportClient{k8sClient}).deleteRealm(ctx, c.s)
+		Expect(err).To(MatchError(errHoldHTTPS))
+		Expect(calls).To(BeEmpty())
+
+		By("with the status that the platform has, the realm is looked at as before, over HTTPS")
+		Expect(reconciler(k8sClient).deleteRealm(ctx, c.s)).To(Succeed())
+		Expect(calls).To(HaveLen(1))
+		Expect(calls[0]).To(HavePrefix("https://"))
+	})
+
 	It("never applies Keycloak with its HTTP port open again after the closure, whatever the cache says of the platform", func() {
 		e := closedPlatform("ctl-https-stale")
 
@@ -757,6 +786,19 @@ func (c staleTransportClient) Get(ctx context.Context, key client.ObjectKey, obj
 	}
 	if sp, ok := obj.(*lasuitev1alpha1.SuitePlatform); ok && sp.Status.IdentityTransport == "httpsOnly" {
 		sp.Status.IdentityTransport = "https"
+	}
+	return nil
+}
+
+// noTransportClient serves a SuitePlatform with no transport in its status, as the platform that a restore made again.
+type noTransportClient struct{ client.Client }
+
+func (c noTransportClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if err := c.Client.Get(ctx, key, obj, opts...); err != nil {
+		return err
+	}
+	if sp, ok := obj.(*lasuitev1alpha1.SuitePlatform); ok {
+		sp.Status.IdentityTransport = ""
 	}
 	return nil
 }
