@@ -402,8 +402,10 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 	}
 	reconcileWith := func(e *httpsEnv, mutate func(*SuitePlatformReconciler)) {
 		GinkgoHelper()
-		r := *e.r
-		mutate(&r)
+		// A new reconciler with the same fields: the one of the environment holds a lock, which must not be copied.
+		r := &SuitePlatformReconciler{Client: e.r.Client, APIReader: e.r.APIReader, Scheme: e.r.Scheme, Detector: e.r.Detector,
+			Providers: e.r.Providers, Identity: e.r.Identity, RouteProbe: e.r.RouteProbe, NewKeycloakAdmin: e.r.NewKeycloakAdmin}
+		mutate(r)
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: e.sp.Name}})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: e.sp.Name}, e.sp)).To(Succeed())
