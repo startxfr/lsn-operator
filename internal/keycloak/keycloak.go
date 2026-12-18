@@ -198,8 +198,13 @@ func rootPool(cfg Config) (*x509.CertPool, error) {
 	return pool, nil
 }
 
-// refuseRedirects turns an answer of 300 to 399 into an error: the Admin API of Keycloak does not redirect, and a redirect is not an
-// answer to a request that the operator may take for done.
+// errNothing is what a call answers when Keycloak says that it went well and gives nothing of what was asked for: no id for a client that
+// was made, no secret, no user of a service account. An empty value is not a result: it would be stored.
+var errNothing = errors.New("keycloak answered with nothing where an answer was expected")
+
+// refuseRedirects turns an answer that is not a final one into an error: 300 to 399 (the Admin API of Keycloak does not redirect, and a
+// redirect is not an answer to a request that the operator may take for done), and anything under 200 (Go lets a 101 through, and a status
+// under 100 as well). It has to be the last wrapper of the transport: whatever is put around it sees only what it lets through.
 type refuseRedirects struct{ inner http.RoundTripper }
 
 func (r refuseRedirects) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -208,10 +213,10 @@ func (r refuseRedirects) RoundTrip(req *http.Request) (*http.Response, error) {
 		inner = http.DefaultTransport
 	}
 	resp, err := inner.RoundTrip(req)
-	if err == nil && resp.StatusCode >= 300 && resp.StatusCode < 400 {
+	if err == nil && (resp.StatusCode < 200 || resp.StatusCode >= 300 && resp.StatusCode < 400) {
 		status := resp.StatusCode
 		_ = resp.Body.Close()
-		return nil, fmt.Errorf("keycloak answered %d, a redirect, which the operator does not follow", status)
+		return nil, fmt.Errorf("keycloak answered %d, which is not an answer that the operator takes (a redirect is not followed)", status)
 	}
 	return resp, err
 }
@@ -328,9 +333,15 @@ func (c *client) CreateClient(ctx context.Context, realm string, oc OIDCClient) 
 	err := c.call(ctx, "create client "+oc.ClientID+" in realm "+realm, func(token string) error {
 		var err error
 		id, err = c.gc.CreateClient(ctx, token, realm, toGocloak(oc))
+		if err == nil && id == "" {
+			err = errNothing
+		}
 		return err
 	})
-	return id, err
+	if err != nil {
+		return "", err
+	}
+	return id, nil
 }
 
 func (c *client) UpdateClient(ctx context.Context, realm string, oc OIDCClient) error {
@@ -355,6 +366,9 @@ func (c *client) ClientSecret(ctx context.Context, realm, id string) (string, er
 		if err != nil {
 			return err
 		}
+		if cred == nil || gocloak.PString(cred.Value) == "" {
+			return errNothing
+		}
 		secret = gocloak.PString(cred.Value)
 		return nil
 	})
@@ -367,6 +381,9 @@ func (c *client) ServiceAccountUserID(ctx context.Context, realm, id string) (st
 		u, err := c.gc.GetClientServiceAccount(ctx, token, realm, id)
 		if err != nil {
 			return err
+		}
+		if u == nil || gocloak.PString(u.ID) == "" {
+			return errNothing
 		}
 		userID = gocloak.PString(u.ID)
 		return nil

@@ -163,7 +163,11 @@ func (k *fakeKeycloak) clientsAPI(w http.ResponseWriter, r *http.Request, rest s
 		k.scopes = append(k.scopes, parts[1]+":"+parts[3])
 		w.WriteHeader(http.StatusNoContent)
 	case r.Method == http.MethodGet && len(parts) == 3 && parts[2] == "client-secret":
-		writeJSON(w, map[string]any{"type": "secret", "value": k.clients[parts[1]]["secret"]})
+		value := k.clients[parts[1]]["secret"]
+		if value == nil || value == "" {
+			value = "a-secret-of-" + parts[1] // a client that was never given one: a real Keycloak makes its secret
+		}
+		writeJSON(w, map[string]any{"type": "secret", "value": value})
 	case r.Method == http.MethodGet && len(parts) == 3 && parts[2] == "service-account-user":
 		writeJSON(w, map[string]any{"id": "user-" + parts[1], "username": "service-account-lsn-operator"})
 	default:

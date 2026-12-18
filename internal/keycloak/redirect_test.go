@@ -136,3 +136,70 @@ func TestALoginThatGivesNoTokenIsAnError(t *testing.T) {
 		t.Error("a login with no access token succeeded")
 	}
 }
+
+// roundTrip answers every request with a status that it is given: statuses that a real server cannot be made to send are tried here.
+type roundTrip int
+
+func (r roundTrip) RoundTrip(*http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: int(r), Body: io.NopCloser(strings.NewReader("")), Header: http.Header{}}, nil
+}
+
+func TestOnlyAFinalAnswerGoesThrough(t *testing.T) {
+	for _, status := range []int{0, 99, 100, 101, 199} {
+		if _, err := (refuseRedirects{inner: roundTrip(status)}).RoundTrip(&http.Request{}); err == nil {
+			t.Errorf("%d went through", status)
+		}
+	}
+	for _, status := range []int{300, 301, 304, 307, 308, 399} {
+		if _, err := (refuseRedirects{inner: roundTrip(status)}).RoundTrip(&http.Request{}); err == nil {
+			t.Errorf("%d went through", status)
+		}
+	}
+	for _, status := range []int{200, 201, 204, 299, 400, 401, 403, 404, 409, 500, 503} {
+		resp, err := (refuseRedirects{inner: roundTrip(status)}).RoundTrip(&http.Request{})
+		if err != nil {
+			t.Errorf("%d was refused: %v", status, err)
+			continue
+		}
+		_ = resp.Body.Close()
+	}
+}
+
+// A call that Keycloak says went well, and that gives nothing of what was asked for, is an error: an empty secret or id would be stored
+// and kept.
+func TestACallThatGivesNothingIsAnError(t *testing.T) {
+	const tokenPath = "/realms/master/protocol/openid-connect/token"
+	for name, answer := range map[string]func(w http.ResponseWriter){
+		"200 with an empty object": func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{}`))
+		},
+		"204 with nothing":     func(w http.ResponseWriter) { w.WriteHeader(http.StatusNoContent) },
+		"201 with no Location": func(w http.ResponseWriter) { w.WriteHeader(http.StatusCreated) },
+	} {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == tokenPath {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"access_token":"a-token","expires_in":300}`))
+				return
+			}
+			answer(w)
+		}))
+		ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+		a, err := New(Config{URL: srv.URL, CA: ca, OnlyCA: true}, ClientCredentials{ClientID: "c", Secret: "not-a-real-secret"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := context.Background()
+		if id, err := a.CreateClient(ctx, "r", OIDCClient{ClientID: "x"}); err == nil || id != "" {
+			t.Errorf("%s: CreateClient gave %q, %v", name, id, err)
+		}
+		if secret, err := a.ClientSecret(ctx, "r", "i"); err == nil || secret != "" {
+			t.Errorf("%s: ClientSecret gave %q, %v", name, secret, err)
+		}
+		if user, err := a.ServiceAccountUserID(ctx, "r", "i"); err == nil || user != "" {
+			t.Errorf("%s: ServiceAccountUserID gave %q, %v", name, user, err)
+		}
+		srv.Close()
+	}
+}
