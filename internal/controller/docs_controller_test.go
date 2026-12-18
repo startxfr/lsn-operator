@@ -83,7 +83,7 @@ var _ = Describe("Docs controller", func() {
 		dc, err := discovery.NewDiscoveryClientForConfig(cfg)
 		Expect(err).NotTo(HaveOccurred())
 		reconciler = &DocsReconciler{
-			Client: k8sClient, Scheme: k8sClient.Scheme(), Discovery: dc,
+			Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Discovery: dc,
 			Detector:                   platform.Static(lasuitev1alpha1.PlatformKubernetes),
 			AllowedReleaseRepositories: []string{repo},
 			Fetch:                      release.Fetch, Charts: &chart.Puller{CacheDir: GinkgoT().TempDir()},

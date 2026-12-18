@@ -171,7 +171,7 @@ var _ = Describe("Drive and Messages controllers", func() {
 		repo := serveAppWith(release.AppDrive, "drive-1.2.0-startx.7.tgz", func(m string) string {
 			return strings.Replace(m, "\n  drive:\n", "\n  drive:\n    capabilities: ["+rescan.Capability+"]\n", 1)
 		})
-		r := &DriveReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Discovery: discoveryClient(),
+		r := &DriveReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Discovery: discoveryClient(),
 			Detector:                   platform.Static(lasuitev1alpha1.PlatformKubernetes),
 			AllowedReleaseRepositories: []string{repo},
 			Fetch:                      release.Fetch, Charts: &chart.Puller{CacheDir: GinkgoT().TempDir()}}
@@ -266,7 +266,7 @@ var _ = Describe("Drive and Messages controllers", func() {
 
 	It("deploys Messages until it is Available, with search and without inbound mail", func() {
 		repo := serveApp(release.AppMessages, "messages-0.1.0-startx.11.tgz")
-		r := &MessagesReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Discovery: discoveryClient(),
+		r := &MessagesReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Discovery: discoveryClient(),
 			Detector:                   platform.Static(lasuitev1alpha1.PlatformKubernetes),
 			AllowedReleaseRepositories: []string{repo},
 			Fetch:                      release.Fetch, Charts: &chart.Puller{CacheDir: GinkgoT().TempDir()}}
@@ -294,7 +294,7 @@ var _ = Describe("Drive and Messages controllers", func() {
 
 	It("receives mail through a LoadBalancer and sends it through the relay (WP-0011)", func() {
 		repo := serveApp(release.AppMessages, "messages-0.1.0-startx.11.tgz")
-		r := &MessagesReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Discovery: discoveryClient(),
+		r := &MessagesReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Discovery: discoveryClient(),
 			Detector:                   platform.Static(lasuitev1alpha1.PlatformKubernetes),
 			AllowedReleaseRepositories: []string{repo},
 			Fetch:                      release.Fetch, Charts: &chart.Puller{CacheDir: GinkgoT().TempDir()}}
@@ -408,7 +408,7 @@ var _ = Describe("Drive and Messages controllers", func() {
 
 	It("deploys the file scanner without a hostname until it is Available", func() {
 		repo := serveApp(release.AppFileScanner, "file-scanner-0.6.0-startx.4.tgz")
-		r := &FileScannerReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Discovery: discoveryClient(),
+		r := &FileScannerReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Discovery: discoveryClient(),
 			Detector:                   platform.Static(lasuitev1alpha1.PlatformKubernetes),
 			AllowedReleaseRepositories: []string{repo},
 			Fetch:                      release.Fetch, Charts: &chart.Puller{CacheDir: GinkgoT().TempDir()}}
@@ -479,7 +479,7 @@ var _ = Describe("Drive and Messages controllers", func() {
 			DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, infra))).To(Succeed()) })
 
 			repo := serveApp(release.AppFileScanner, "file-scanner-0.6.0-startx.4.tgz")
-			r := &FileScannerReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Discovery: discoveryClient(),
+			r := &FileScannerReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Discovery: discoveryClient(),
 				Detector:                   platform.Static(lasuitev1alpha1.PlatformOpenShift),
 				AllowedReleaseRepositories: []string{repo},
 				Fetch:                      release.Fetch, Charts: &chart.Puller{CacheDir: GinkgoT().TempDir()}}

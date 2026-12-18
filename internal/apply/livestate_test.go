@@ -2,6 +2,7 @@ package apply
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -31,7 +32,7 @@ func TestARolloutThatHasNotStartedIsNeverAvailableWhateverTheCacheSays(t *testin
 	ctx := context.Background()
 	own := owner(t, "app-stale")
 	res := &render.Result{Objects: []render.Object{object(t, render.PhaseMain, deployment)}}
-	mustApply(t, &Applier{Client: k8sClient}, own, res, nil)
+	mustApply(t, &Applier{Client: k8sClient, Reader: k8sClient}, own, res, nil)
 	setDeploymentAvailable(t, "web")
 	snap := &appsv1.Deployment{}
 	if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "web"}, snap); err != nil {
@@ -53,4 +54,13 @@ func TestARolloutThatHasNotStartedIsNeverAvailableWhateverTheCacheSays(t *testin
 		t.Fatalf("the test does not test what it says: generation %d (before %d), observed %d", live.Generation, snap.Generation, live.Status.ObservedGeneration)
 	}
 
+}
+
+// An applier with no reader without cache does not run: it would read the rollouts through the cache without anyone noticing.
+func TestAnApplierWithNoReaderWithoutCacheDoesNotRun(t *testing.T) {
+	own := owner(t, "app-noreader")
+	res := &render.Result{Objects: []render.Object{object(t, render.PhaseMain, deployment)}}
+	if _, err := (&Applier{Client: k8sClient}).Apply(context.Background(), own, appLabel, res, nil); !errors.Is(err, ErrNoReader) {
+		t.Errorf("got %v, want ErrNoReader", err)
+	}
 }

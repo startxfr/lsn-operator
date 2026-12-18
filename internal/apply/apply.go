@@ -13,6 +13,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -49,17 +50,12 @@ type Applier struct {
 	Client client.Client
 	// Reader reads the Deployments and StatefulSets that were just applied, without the cache: the cache can still hold the object as it
 	// was before the apply (an old generation, fully available), which would make a rollout that has not started look finished. It is
-	// the Client when nil.
+	// required: a nil Reader would fall back to the cache without anyone seeing it, so Apply refuses to run.
 	Reader client.Reader
 }
 
-// live is where the state of a rollout is read.
-func (a *Applier) live() client.Reader {
-	if a.Reader != nil {
-		return a.Reader
-	}
-	return a.Client
-}
+// ErrNoReader is what Apply answers when the Applier has no reader without cache.
+var ErrNoReader = errors.New("the applier has no reader without cache for the state of the rollouts")
 
 // Outcome of one Apply call. Apply is called again on every reconcile until Done.
 type Outcome struct {
@@ -83,6 +79,9 @@ type Outcome struct {
 // that is not complete, and prunes the previous inventory once every phase is done.
 func (a *Applier) Apply(ctx context.Context, owner client.Object, appLabel string, res *render.Result,
 	previous []lasuitev1alpha1.InventoryEntry) (Outcome, error) {
+	if a.Reader == nil {
+		return Outcome{}, ErrNoReader
+	}
 	out := Outcome{}
 	applied := map[lasuitev1alpha1.InventoryEntry]bool{}
 	// The objects come sorted by phase then weight. Each group of one phase and one weight
@@ -143,7 +142,7 @@ func (a *Applier) applyObject(ctx context.Context, owner client.Object, u *unstr
 	switch gk {
 	case deploymentKind:
 		d := &appsv1.Deployment{}
-		if err := a.live().Get(ctx, client.ObjectKeyFromObject(obj), d); err != nil {
+		if err := a.Reader.Get(ctx, client.ObjectKeyFromObject(obj), d); err != nil {
 			return "", "", err
 		}
 		if !deploymentAvailable(d) {
@@ -151,7 +150,7 @@ func (a *Applier) applyObject(ctx context.Context, owner client.Object, u *unstr
 		}
 	case statefulSetKind:
 		s := &appsv1.StatefulSet{}
-		if err := a.live().Get(ctx, client.ObjectKeyFromObject(obj), s); err != nil {
+		if err := a.Reader.Get(ctx, client.ObjectKeyFromObject(obj), s); err != nil {
 			return "", "", err
 		}
 		if !statefulSetAvailable(s) {

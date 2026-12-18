@@ -151,7 +151,7 @@ func setDeploymentAvailable(t *testing.T, name string) {
 
 func TestApplyPhasesDriftAndPrune(t *testing.T) {
 	ctx := context.Background()
-	a := &Applier{Client: k8sClient}
+	a := &Applier{Client: k8sClient, Reader: k8sClient}
 	own := owner(t, "app-phases")
 	res := &render.Result{Objects: []render.Object{
 		object(t, render.PhasePre, job("migrate", "migrate v1")),
@@ -232,7 +232,7 @@ func TestApplyPhasesDriftAndPrune(t *testing.T) {
 
 func TestApplyRecreatesAChangedJob(t *testing.T) {
 	ctx := context.Background()
-	a := &Applier{Client: k8sClient}
+	a := &Applier{Client: k8sClient, Reader: k8sClient}
 	own := owner(t, "app-jobs")
 	key := client.ObjectKey{Namespace: testNamespace, Name: "init"}
 
@@ -298,7 +298,7 @@ func mustApply(t *testing.T, a *Applier, own client.Object, res *render.Result,
 
 func TestApplyWaitsForEachWeight(t *testing.T) {
 	ctx := context.Background()
-	a := &Applier{Client: k8sClient}
+	a := &Applier{Client: k8sClient, Reader: k8sClient}
 	own := owner(t, "app-weights")
 	keys := object(t, render.PhasePre, job("keys", "keys"))
 	keys.Weight = -2
