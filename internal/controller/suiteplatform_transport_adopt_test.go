@@ -58,7 +58,9 @@ func TestOnlyAClosureThatTheOperatorMadeIsTakenForOne(t *testing.T) {
 	build := func(httpEnabled bool, tlsSecret, manager string, operation metav1.ManagedFieldsOperationType, fields string) *unstructured.Unstructured {
 		u := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"http": map[string]any{
 			"httpEnabled": httpEnabled, "tlsSecret": tlsSecret}}}}
-		u.SetManagedFields([]metav1.ManagedFieldsEntry{{Manager: manager, Operation: operation, FieldsV1: &metav1.FieldsV1{Raw: []byte(fields)}}})
+		raw := &metav1.FieldsV1{}
+		raw.SetRawString(fields)
+		u.SetManagedFields([]metav1.ManagedFieldsEntry{{Manager: manager, Operation: operation, FieldsV1: raw}})
 		return u
 	}
 	const owned = `{"f:spec":{"f:http":{"f:httpEnabled":{},"f:tlsSecret":{}}}}`

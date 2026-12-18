@@ -210,7 +210,7 @@ func closedByTheOperator(kc *unstructured.Unstructured, sp *lasuitev1alpha1.Suit
 			continue
 		}
 		var fields map[string]any
-		if json.Unmarshal(f.FieldsV1.Raw, &fields) != nil {
+		if json.Unmarshal(f.FieldsV1.GetRawBytes(), &fields) != nil {
 			continue
 		}
 		spec, _ := fields["f:spec"].(map[string]any)
