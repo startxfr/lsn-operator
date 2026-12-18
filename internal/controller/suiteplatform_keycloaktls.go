@@ -143,12 +143,12 @@ func transportRank(t string) int {
 
 // adoptLiveTransport raises the transport that this pass works from to what is already true, and never lowers it. What the API holds
 // for the platform comes first: the cache can lag behind the patch of the last pass, and a pass that read "https" after the closure
-// applied Keycloak with its HTTP port open again. The rest is evidence for a status that the API does not hold (a restore strips it),
-// and only then: a Keycloak resource that the operator itself applied with its HTTP port closed says httpsOnly, and a Suite whose
-// status says https says that the platform recorded it (only the operator writes the status of a Suite, and it says https only after
-// the platform has). Evidence is never read while the API holds a transport: a resource that someone edited must not record, for
-// good, a closure that the Suites have not been waited for. It runs before the platform is looked at, so that a platform that is not
-// detected as OpenShift any more does not go back either.
+// applied Keycloak with its HTTP port open again. Then the Keycloak resource: one that the operator closed (see closedByTheOperator) is
+// closed whatever the status says, since what is running is what counts, and an older status that a restore brings back must not
+// reopen it. Last, when the API holds no transport (a restore strips the status), a Suite whose status says https says that the
+// platform recorded it: only the operator writes the status of a Suite, and it writes https only after the platform has. That one is
+// taken on every platform: off OpenShift it makes the platform wait, which is the answer that never goes back to HTTP. It runs before
+// the platform is looked at, so that a platform that is not detected as OpenShift any more does not go back either.
 func (r *SuitePlatformReconciler) adoptLiveTransport(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) error {
 	adopt := func(t string) {
 		if transportRank(t) > transportRank(sp.Status.IdentityTransport) {
@@ -164,7 +164,7 @@ func (r *SuitePlatformReconciler) adoptLiveTransport(ctx context.Context, sp *la
 			return err
 		}
 	}
-	if sp.Status.IdentityTransport != "" || !sp.Spec.Identity.Keycloak.Managed {
+	if sp.Status.IdentityTransport == identity.TransportHTTPSOnly || !sp.Spec.Identity.Keycloak.Managed {
 		return nil
 	}
 	kc := &unstructured.Unstructured{}
@@ -179,11 +179,11 @@ func (r *SuitePlatformReconciler) adoptLiveTransport(ctx context.Context, sp *la
 	case !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err):
 		return err
 	}
-	if sp.Status.DetectedPlatform != lasuitev1alpha1.PlatformOpenShift {
-		// Off OpenShift nothing makes the certificate: a transport adopted there would wait for ever.
+	if sp.Status.IdentityTransport != "" {
 		return nil
 	}
-	// The cache is enough for a list that can only miss evidence; the platform that was read from the API above is the consistent read.
+	// The API reader above is the consistent read of the platform; the list of Suites goes through the cache, which can only miss
+	// evidence (a Suite that it does not hold yet), never invent it: a pass that misses it asks again.
 	suites := &lasuitev1alpha1.SuiteList{}
 	if err := r.List(ctx, suites); err != nil {
 		return err
