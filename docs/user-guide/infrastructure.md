@@ -207,6 +207,16 @@ The durable server holds the task queues and must not evict keys (`noeviction`, 
 failure gives `InfrastructureReady=False`, reason `ComponentCheckFailed`. TLS to an
 external Valkey is not supported yet.
 
+### Grist
+
+Grist (ADR-0031) keeps in Valkey which worker serves which document, and the sessions of its users, and Valkey has no way to give a client a part of
+a server: a client that has the password reads and writes every database of it. So Grist never shares a Valkey. Its Valkey is a third instance
+of the `Suite`, next to the cache and the durable one (`<suite>-valkey-grist`), that the operator builds in the namespace of the `Suite`
+**whatever the `valkey` component says**: with an external Valkey, Docs, Drive and Messages use it, and Grist keeps its own. It has a password of
+its own, generated once, which only that Valkey and the Secret `<suite>-grist-cache` hold; it keeps its data on a volume (a restart does not
+log the users out) and evicts nothing. With the NetworkPolicies of the platform, only the pods of Grist reach it, on port 6379: the other pods
+of the namespace do not.
+
 ## External S3
 
 You create one bucket per enabled app, and the CORS rules of the buckets that browsers
@@ -258,6 +268,14 @@ the message. When the credentials cannot read the CORS rules (no `s3:GetBucketCO
 message says so; the operator does not skip the check. An app whose bucket exists gets
 its connection Secret even while its CORS rule is missing or unreadable; uploads from the
 browser fail until the rule is there.
+
+**The bucket of Grist** is `bucket.grist`: one bucket for the documents, with **versioning enabled**, because the snapshots of a document are the
+versions of its object. The credentials need `s3:GetBucketVersioning` on it as well. The operator only reads the versioning, with the keys of the
+app: it never sets it, and it never writes the connection Secret of Grist (`<suite>-grist-object-storage`) for a bucket that is not versioned,
+or whose versioning it cannot read. `InfrastructureReady` is then `False` with the reason `BucketNotVersioned` and a message that says which of
+the two it is; since an app is created only once the infrastructure is ready, **no app of the `Suite` is created while it lasts** (what runs keeps running).
+Enable versioning on the bucket, or give the credentials the right to read it. The database and the role of Grist are `grist`
+(`database.grist` names the database on an external PostgreSQL).
 
 An S3 service behind a private CA is not supported yet.
 
