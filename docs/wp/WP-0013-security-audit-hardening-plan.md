@@ -306,9 +306,8 @@ Moved from `v0.11` by the user's decision of 2026-12-13:
       namespaces; the oidc Secret that holds a bundle of about 200 KB; the Keycloak resource that flaps when the CA ConfigMap goes missing
       before `https`; the Route proof taken in the same pass as the apply of the Route.
 - [ ] D1-swarm-followups (`v0.12`, from the review swarm of 2026-12-19 on `f388db6`; none blocks `v0.11`, ids as in the findings of that review):
-  - S-1: read the Route of the platform before the proof of the Route is recorded (`status.ingress` admitted for the router, host equal, no
-    `HostAlreadyClaimed`): the probe proves that an issuer answers at the host, not that the answer is the Route of the platform; with C3, check
-    that the Route read back is re-encrypt with the current destination CA before `https` is recorded.
+  - S-1 and C3 (the Route read back before the proof is recorded: re-encrypt to the Service with the applied CA, admitted for the host) are
+    done in `v0.11`; what is left is the generation of the Route (the router writes none) and a Route that is admitted for another router.
   - C4 and S-7: a "pending" marker, `status.identityTransport: http`, persisted before the first oidc Secret of a new Suite.
   - C1: the size and the fleet-wide roll of `ca.crt` (about 200 KB per Secret, up to four per Suite, every app rolls at once when the cluster CA
     bundle changes): measure the bundle at the SNO gate, stagger the rewrite with the turn of the Suites, read the ConfigMaps through the cache, and

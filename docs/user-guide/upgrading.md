@@ -483,7 +483,7 @@ waits for: read the `status` of the Keycloak resource `<platform>-keycloak`, its
 Rolling back to `v0.10` is possible only **until** `status.identityTransport` is set on the `SuitePlatform`: after that it opens the HTTP
 port again and cannot write the status (see 8).
 
-**What the probe needs.** HTTPS is recorded only when the operator pod can fetch
+**What the probe needs.** HTTPS is recorded only when the Route `<platform>-keycloak` re-encrypts to the Service of the certificate and the router has admitted it for the public host (`IdentityReady` says `has not admitted the Route` when another Route has the host), and when the operator pod can fetch
 `https://<hostname>/realms/master/.well-known/openid-configuration` through the router: the operator namespace needs egress, DNS for the
 public host (a split horizon that does not answer there, or a private router address that the pod does not reach, fails for ever) and a
 route to the router from the pod (a hairpin). The probe honours `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` of the operator, as OLM sets them

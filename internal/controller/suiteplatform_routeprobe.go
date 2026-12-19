@@ -16,9 +16,12 @@ import (
 	"net/http"
 	"time"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/identity"
 	"github.com/startxfr/lsn-operator/internal/infra"
 )
 
@@ -28,7 +31,10 @@ type RouteProbe func(ctx context.Context, url, issuer string, roots []byte) erro
 // routeAnswers probes https://<hostname>/realms/master/.well-known/openid-configuration through the router, trusting the system
 // roots and the CA of the router (the bundle of ingressTrust), and expects the issuer of Keycloak in the answer. It returns why it
 // did not answer, or nothing.
-func (r *SuitePlatformReconciler) routeAnswers(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform, routerCA []byte) string {
+func (r *SuitePlatformReconciler) routeAnswers(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform, serviceCA string, routerCA []byte) string {
+	if why := r.routeIsOurs(ctx, sp, serviceCA); why != "" {
+		return why
+	}
 	probe := r.RouteProbe
 	if probe == nil {
 		probe = probeRoute
@@ -40,6 +46,39 @@ func (r *SuitePlatformReconciler) routeAnswers(ctx context.Context, sp *lasuitev
 		return "https://" + host + " does not answer yet (" + routeFailure(err) + ")"
 	}
 	return ""
+}
+
+// routeIsOurs reads the Route of the platform back, without the cache, before the probe is believed: the probe proves that an issuer answers at the
+// host, not that the answer comes from this Route (a Route of another namespace may have claimed the host). The Route must re-encrypt to the
+// Service of the certificate with the CA that the operator applied, and the router must have admitted it for this host.
+func (r *SuitePlatformReconciler) routeIsOurs(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform, serviceCA string) string {
+	want := identity.Route(sp, serviceCA)
+	route := &unstructured.Unstructured{}
+	route.SetGroupVersionKind(want.GroupVersionKind())
+	host := sp.Spec.Identity.Keycloak.Hostname
+	if err := r.reader().Get(ctx, client.ObjectKeyFromObject(want), route); err != nil {
+		return "the Route of Keycloak cannot be read yet (" + routeFailure(err) + ")"
+	}
+	termination, _, _ := unstructured.NestedString(route.Object, "spec", "tls", "termination")
+	destination, _, _ := unstructured.NestedString(route.Object, "spec", "tls", "destinationCACertificate")
+	if termination != "reencrypt" || destination != serviceCA {
+		return "the Route of Keycloak does not re-encrypt to the Service of the certificate with its CA yet"
+	}
+	ingresses, _, _ := unstructured.NestedSlice(route.Object, "status", "ingress")
+	for _, i := range ingresses {
+		entry, _ := i.(map[string]any)
+		if entry["host"] != host {
+			continue
+		}
+		conds, _ := entry["conditions"].([]any)
+		for _, c := range conds {
+			cond, _ := c.(map[string]any)
+			if cond["type"] == "Admitted" && cond["status"] == "True" {
+				return ""
+			}
+		}
+	}
+	return "the router has not admitted the Route of Keycloak for " + host + " (another Route may have claimed the host)"
 }
 
 // routeFailure is a short and fixed text for the condition: the detail is in the log of the operator.

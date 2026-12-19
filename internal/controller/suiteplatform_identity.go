@@ -292,7 +292,7 @@ func (r *SuitePlatformReconciler) finishKeycloak(ctx context.Context, sp *lasuit
 		// by that: the Route must answer for the public hostname, through the router, with the issuer of Keycloak. Then HTTPS is
 		// recorded, and the Suites move. An admitted Route proves nothing on an upgrade, where the Route of v0.10 is already admitted.
 		poll = keycloakPoll
-		if why := r.routeAnswers(ctx, sp, routerCA); why != "" {
+		if why := r.routeAnswers(ctx, sp, serviceCA, routerCA); why != "" {
 			note = joinNotes(note, "waiting for the Route of Keycloak to answer through the router before the URLs move to HTTPS: "+why)
 		} else {
 			sp.Status.IdentityTransport = identity.TransportHTTPS
@@ -304,7 +304,7 @@ func (r *SuitePlatformReconciler) finishKeycloak(ctx context.Context, sp *lasuit
 		// a platform that no longer has its proof.
 		poll = keycloakPoll
 		if !routeAnswers(sp) {
-			if why := r.routeAnswers(ctx, sp, routerCA); why != "" {
+			if why := r.routeAnswers(ctx, sp, serviceCA, routerCA); why != "" {
 				note = joinNotes(note, "waiting for the Route of Keycloak to answer through the router before its HTTP port is closed: "+why)
 			} else {
 				setRouteAnswers(sp)
