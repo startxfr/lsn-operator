@@ -399,6 +399,25 @@ The tasks planned for `v0.12` from the start:
   - Structured events for the sensitive actions of the operator: bootstrap, upgrade, deletion.
   - The requirements on the cluster: etcd encryption, audit logs, network encryption (lsn-socle).
   - A penetration test before qualification.
+- [ ] H-grist-followups (`v0.12`, from the reviews of Grist T3 to T5 and of the charts, 2026-12-19; none blocks `v0.11` unless the line says so):
+  - A Secret of a managed Suite (label `app.kubernetes.io/managed-by` or the label of the `Suite`) is refused as a connection of an app that
+    has no `Suite`, for Docs, Drive, Messages and the scanner. Grist has the rule from the start (T4, S4 of lsn-security). Without it, a
+    namespace admin who can write a standalone app runs it with the database, S3 and Valkey credentials of the `Suite`.
+  - A generic check of the pod in the policy of the rendered workloads (ADR-0023), for every kind: `serviceAccountName`,
+    `automountServiceAccountToken`, `shareProcessNamespace`, `hostNetwork`, `hostPID`, `hostIPC`, the volumes that the chart plans, no exec probe
+    or lifecycle hook, no privileged container. It must keep the charts that set a service account on purpose, so it needs the allowlist of the
+    chart: that is why it is not in `v0.11`.
+  - Messages cannot carry `allowedValues` (`release.go`, until the technical domain is a field of the operator): its pass-throughs
+    (`envVars`, `extraVolumes`, annotations, security contexts) stay open to a team in `v0.11`, which is documented in ADR-0029. The quoting
+    and typing of its chart (the fix of 2026-12-19) closes the injection of a newline through a scalar, not the pass-throughs.
+  - The shared PostgreSQL cluster holds the whole `Suite` when the role or the database of Grist is not ready (the cluster is one object):
+    split the readiness of the role and the database from the cluster, as `GristInfrastructureReady` does for the bucket and the Valkey.
+  - The fuzz script of the charts (`hack/`, with the overlay mode that turns every feature on and the cases of values that land in shell or
+    in a configuration file) runs in the CI of the operator against the charts of the release, and a new chart digest does not enter a release
+    entry unless it passes it.
+  - ADR-0029 residual: the published releases `alpha.1` to `alpha.12` carry no `allowedValues` and keep the unquoted charts for ever (a published
+    release never changes). A Suite is protected by an upgrade to a release for operator `0.11` or later, not by the operator alone: say it in
+    `upgrading.md`.
 
 ## Done criteria
 
