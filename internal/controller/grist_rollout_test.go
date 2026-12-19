@@ -397,3 +397,12 @@ func TestGristRenderHashesAreTheOperatorsOwnRender(t *testing.T) {
 		t.Errorf("hashes: %v %v %v", h1, h2, h3)
 	}
 }
+
+// TestGristRefusalsAreShownFirst: the violations that are a refusal whatever the rollout come before those of the controlled objects, so that names that sort first cannot push them out of the few shown.
+func TestGristRefusalsAreShownFirst(t *testing.T) {
+	f := liveFindings{other: []string{"Pod/zz: no workload of the app controls it"}, objects: map[string]objectFindings{
+		"Pod/aa": {workload: rolloutHome, violations: []string{"Pod/aa: x", "Pod/aa: y"}}}}
+	if got := f.all(); len(got) != 3 || got[0] != "Pod/zz: no workload of the app controls it" {
+		t.Errorf("order: %v", got)
+	}
+}

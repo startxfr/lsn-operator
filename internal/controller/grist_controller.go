@@ -281,14 +281,23 @@ func (k gristApp) valuesWithRelease(ctx context.Context, r *appReconciler, a app
 	effect := grist.Effect(p)
 	return appValues{operator: operator, defaults: grist.Defaults(),
 		check: func(objs []*unstructured.Unstructured) []string { return grist.EffectViolations(objs, effect) },
-		liveCheck: func(objs []*unstructured.Unstructured, f podFacts) liveFindings {
-			found := grist.LiveFindings(objs, effect, grist.LiveFacts{Live: true, Workloads: f.workloads})
-			out := liveFindings{objects: make(map[string]objectFindings, len(found.Objects)), other: found.Other}
-			for key, o := range found.Objects {
-				out.objects[key] = objectFindings{workload: o.Workload, violations: o.Violations}
+		withRender: func(workloads []*unstructured.Unstructured) func([]*unstructured.Unstructured, podFacts) liveFindings {
+			rendered := effect
+			rendered.Rendered = workloads
+			return func(objs []*unstructured.Unstructured, f podFacts) liveFindings {
+				return gristLiveFindings(objs, rendered, f)
 			}
-			return out
 		}}, nil
+}
+
+// gristLiveFindings runs the live check of Grist and gives its findings to the reconciler.
+func gristLiveFindings(objs []*unstructured.Unstructured, effect grist.EffectParams, f podFacts) liveFindings {
+	found := grist.LiveFindings(objs, effect, grist.LiveFacts{Live: true, Workloads: f.workloads})
+	out := liveFindings{objects: make(map[string]objectFindings, len(found.Objects)), other: found.Other}
+	for key, o := range found.Objects {
+		out.objects[key] = objectFindings{workload: o.Workload, violations: o.Violations}
+	}
+	return out
 }
 
 // effectiveAdminEmail is the address of the first administrator that the pods get. On a Grist that a Suite manages, the Suite owns adminEmail: the leaf of the Grist is not read, whoever wrote it (a delegated

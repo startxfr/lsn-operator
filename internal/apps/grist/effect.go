@@ -79,6 +79,9 @@ type EffectParams struct {
 	// GristCommand and GristArgs are the only command and args that a Grist container may carry. Empty: the entrypoint of the image.
 	GristCommand []string
 	GristArgs    []string
+	// Rendered are the Deployment and the StatefulSet of the render that the objects read from the cluster are compared with, for what the render decides from the values (the replicas, the
+	// resources) and for what the chart renders as it is (the probes, the labels, the selector, the claims): review C-3 of lsn-security. Nil for the check of the render itself.
+	Rendered []*unstructured.Unstructured
 }
 
 // isGristImage: the image is one of the images that run Grist. An empty image is never one, whatever the list holds: a container with no image field would count as Grist (review S-C).
@@ -95,6 +98,9 @@ const (
 	keyTermPolicy   = "terminationMessagePolicy"
 	keyCommand      = "command"
 	keyReadiness    = "readinessProbe"
+	keyStartup      = "startupProbe"
+	keyHost         = "host"
+	keyPort         = "port"
 	kindStatefulSet = "StatefulSet"
 	kindReplicaSet  = "ReplicaSet"
 	valTrue         = "true"

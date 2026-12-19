@@ -212,12 +212,12 @@ func Values(p Params) (map[string]any, error) {
 		"adminEmail":        p.AdminEmail,
 		"database": map[string]any{
 			valSecret: conn.Database.Name,
-			valKeys: map[string]any{"host": c.KeyHost, "port": c.KeyPort, "name": c.KeyDBName, "user": c.KeyUsername,
+			valKeys: map[string]any{keyHost: c.KeyHost, keyPort: c.KeyPort, "name": c.KeyDBName, "user": c.KeyUsername,
 				"password": c.KeyPassword},
 		},
 		"cache": map[string]any{valSecret: conn.Cache.Name, "key": c.KeyURL},
 		"storage": map[string]any{
-			"host": s3host, "port": port, "useSSL": useSSL, valSecret: conn.ObjectStorage.Name,
+			keyHost: s3host, keyPort: port, "useSSL": useSSL, valSecret: conn.ObjectStorage.Name,
 			valKeys: map[string]any{"bucket": c.KeyBucket, "region": c.KeyRegion, "accessKey": c.KeyAccessKey, "secretKey": c.KeySecretKey},
 		},
 		"oidc":       oidc,

@@ -108,6 +108,9 @@ type appValues struct {
 	// liveCheck is check for the objects read from the cluster, with what the operator learned from the controllers of the Pods. It sorts the violations: those on the Pods that a
 	// workload of the app controls, by that workload, may be a rollout that the operator started; the others are a refusal. Nil: check is used, and every violation is a refusal.
 	liveCheck func(objs []*unstructured.Unstructured, facts podFacts) liveFindings
+	// withRender makes liveCheck for one render: the check then compares what the render decides (the replicas, the resources, the probes, the labels, the claims) with the render itself (review C-3
+	// of lsn-security). The reconciler calls it with the Deployments and StatefulSets of the render, before the record of the render change. Nil: liveCheck is used as it is.
+	withRender func(workloads []*unstructured.Unstructured) func(objs []*unstructured.Unstructured, facts podFacts) liveFindings
 }
 
 // liveFindings is what a check of the objects read from the cluster found: objects holds, by object (Kind/name), the violations of each Pod and ReplicaSet that a workload of the app controls, with that
@@ -122,14 +125,16 @@ type objectFindings struct {
 	violations []string
 }
 
-// all lists every violation, sorted.
+// all lists every violation: the refusals whatever the rollout first, then those of the controlled objects, each part sorted. The cut to the first few shown keeps the refusals in view: a writer who
+// chooses names that sort first cannot push them into "and N more" (review of lsn-security, nit of C).
 func (f liveFindings) all() []string {
-	out := slices.Clone(f.other)
+	out := slices.Sorted(slices.Values(f.other))
+	var objs []string
 	for _, o := range f.objects {
-		out = append(out, o.violations...)
+		objs = append(objs, o.violations...)
 	}
-	slices.Sort(out)
-	return out
+	slices.Sort(objs)
+	return append(out, objs...)
 }
 
 // podFacts is what the operator learned about the Pods and the ReplicaSets of an app from its workloads. See revisions.controller for what is matched by UID and what is the Pod's own claim.
@@ -411,6 +416,9 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 	}
 	// The change of a pod template is recorded before it is applied: Pods of the revision before are then a rollout that the operator started (design note v2, S1).
 	rendered := renderedObjects(res)
+	if vals.withRender != nil {
+		vals.liveCheck = vals.withRender(renderedWorkloads(rendered))
+	}
 	if stop := r.recordRenderChange(ctx, a, vals, rendered, setCond); stop != nil {
 		return *stop
 	}
@@ -2019,6 +2027,17 @@ func workloadKeys(objs []*unstructured.Unstructured) map[string]bool {
 	return out
 }
 
+// renderedWorkloads are copies of the Deployments and StatefulSets of a render: what a live check compares with, kept with it as long as the check is kept (formerChecks).
+func renderedWorkloads(objs []*unstructured.Unstructured) []*unstructured.Unstructured {
+	var out []*unstructured.Unstructured
+	for _, u := range objs {
+		if k := u.GetKind(); k == kindDeployment || k == kindStatefulSet {
+			out = append(out, u.DeepCopy())
+		}
+	}
+	return out
+}
+
 // podTemplateHashes is the hash of the pod template of each Deployment and StatefulSet of the operator's own render (never read back from the cluster): the JSON of the template, whose keys encoding/json
 // sorts, in SHA-256.
 func podTemplateHashes(objs []*unstructured.Unstructured) (map[string]string, error) {
@@ -2319,80 +2338,90 @@ var errTooManyPods = errors.New("the app has too many workloads, pods or replica
 // liveWorkloads reads the workloads of an app as the cluster holds them: what runs is what counts, whatever layer wrote it. It also says what the controllers of the Pods tell about them (podFacts).
 // rendered names the workloads of the render (Kind/name): only their ReplicaSets are read. A ReplicaSet of a rendered Deployment whose template is not the Deployment's and that still has replicas is
 // returned with the workloads, to be checked as a template (review condition 5 on D1).
+//
+// The objects are read as unstructured, never decoded into the Go types first: a decode drops every field that the vendored API does not know, and the check of a key that no rule lists would never see
+// it (review C-1 of lsn-security). The Go types are made from them only for what the controllers say (revisions).
 func (r *appReconciler) liveWorkloads(ctx context.Context, a appObject, appLabel string, rendered map[string]bool) ([]*unstructured.Unstructured, podFacts, error) {
 	facts := podFacts{workloads: map[string]string{}, rolling: map[string]bool{}, anomalies: anomalies{transient: map[string][]string{}}}
-	opts := []client.ListOption{client.InNamespace(a.GetNamespace()), client.MatchingLabels{lasuitev1alpha1.LabelApp: appLabel}, client.Limit(maxLivePods)}
+	ps, readsPods := r.app.(podSelector)
 	reader := client.Reader(r.Client)
 	if r.apiReader != nil {
 		reader = r.apiReader // the object that was just applied, not the cache that may not have seen it
-	}
-	var out []*unstructured.Unstructured
-	add := func(obj runtime.Object) error {
-		m, err := runtime.DefaultUnstructuredConverter.ToUnstructured(obj)
-		if err != nil {
-			return err
-		}
-		out = append(out, &unstructured.Unstructured{Object: m})
-		return nil
-	}
-	deployments := &appsv1.DeploymentList{}
-	if err := reader.List(ctx, deployments, opts...); err != nil {
-		return nil, facts, err
-	}
-	sets := &appsv1.StatefulSetList{}
-	if err := reader.List(ctx, sets, opts...); err != nil {
-		return nil, facts, err
-	}
-	if deployments.Continue != "" || sets.Continue != "" {
-		return nil, facts, errTooManyPods
-	}
-	for i := range deployments.Items {
-		d := &deployments.Items[i]
-		d.Kind = kindDeployment
-		if err := add(d); err != nil {
-			return nil, facts, err
-		}
-	}
-	for i := range sets.Items {
-		st := &sets.Items[i]
-		st.Kind = kindStatefulSet
-		if err := add(st); err != nil {
-			return nil, facts, err
-		}
-	}
-	if ps, ok := r.app.(podSelector); ok {
+	} else if readsPods {
 		// The Pods and the ReplicaSets are read with no cache: a cache would watch them, and the role of the operator has list on both and no watch (review S-G).
-		if r.apiReader == nil {
-			return nil, facts, errors.New("the pods cannot be read: the operator has no reader without a cache")
+		return nil, facts, errors.New("the pods cannot be read: the operator has no reader without a cache")
+	}
+	list := func(kind string, opts ...client.ListOption) ([]unstructured.Unstructured, error) {
+		gv := appsv1.SchemeGroupVersion
+		if kind == "Pod" {
+			gv = corev1.SchemeGroupVersion
 		}
-		pods := &corev1.PodList{}
-		if err := reader.List(ctx, pods, client.InNamespace(a.GetNamespace()), client.MatchingLabels(ps.podLabels(a)), client.Limit(maxLivePods)); err != nil {
-			return nil, facts, err
+		l := &unstructured.UnstructuredList{}
+		l.SetGroupVersionKind(gv.WithKind(kind + "List"))
+		if err := reader.List(ctx, l, append(opts, client.Limit(maxLivePods))...); err != nil {
+			return nil, err
 		}
-		if pods.Continue != "" {
-			return nil, facts, errTooManyPods
+		if l.GetContinue() != "" {
+			return nil, errTooManyPods
 		}
-		revs, older, err := r.currentRevisions(ctx, reader, a.GetNamespace(), deployments.Items, sets.Items, rendered, &facts)
+		for i := range l.Items {
+			l.Items[i].SetGroupVersionKind(gv.WithKind(kind))
+		}
+		return l.Items, nil
+	}
+	ns := client.InNamespace(a.GetNamespace())
+	byApp := client.MatchingLabels{lasuitev1alpha1.LabelApp: appLabel}
+	var out []*unstructured.Unstructured
+	var deployments []appsv1.Deployment
+	var sets []appsv1.StatefulSet
+	for _, kind := range []string{kindDeployment, kindStatefulSet} {
+		items, err := list(kind, ns, byApp)
 		if err != nil {
 			return nil, facts, err
 		}
-		for _, rs := range older {
-			rs.Kind = "ReplicaSet"
-			facts.workloads["ReplicaSet/"+rs.Name] = revs.replicaSets[rs.UID].deployment
-			if err := add(rs); err != nil {
+		for i := range items {
+			u := &items[i]
+			out = append(out, u)
+			var err error
+			if kind == kindDeployment {
+				d := appsv1.Deployment{}
+				err = runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, &d)
+				deployments = append(deployments, d)
+			} else {
+				st := appsv1.StatefulSet{}
+				err = runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, &st)
+				sets = append(sets, st)
+			}
+			if err != nil {
 				return nil, facts, err
 			}
 		}
-		for i := range pods.Items {
-			pod := &pods.Items[i]
-			pod.Kind = "Pod"
-			if w := revs.controller(pod); w != "" {
-				facts.workloads["Pod/"+pod.Name] = w
-			}
-			if err := add(pod); err != nil {
-				return nil, facts, err
-			}
+	}
+	if !readsPods {
+		return out, facts, nil
+	}
+	pods, err := list("Pod", ns, client.MatchingLabels(ps.podLabels(a)))
+	if err != nil {
+		return nil, facts, err
+	}
+	revs, older, err := r.currentRevisions(list, deployments, sets, rendered, &facts)
+	if err != nil {
+		return nil, facts, err
+	}
+	for _, rs := range older {
+		facts.workloads["ReplicaSet/"+rs.GetName()] = revs.replicaSets[rs.GetUID()].deployment
+		out = append(out, rs)
+	}
+	for i := range pods {
+		u := &pods[i]
+		pod := corev1.Pod{}
+		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, &pod); err != nil {
+			return nil, facts, err
 		}
+		if w := revs.controller(&pod); w != "" {
+			facts.workloads["Pod/"+pod.Name] = w
+		}
+		out = append(out, u)
 	}
 	return out, facts, nil
 }
@@ -2426,10 +2455,10 @@ const (
 // applying their template, and returns the ReplicaSets with another template than their Deployment's that still have replicas: they are checked as templates (review condition 5 on D1). Two ReplicaSets
 // with the current template, or one with the current template that is not the revision that the Deployment names, are no state that the Deployment controller makes once it has observed its generation:
 // a refusal then (review S4 on the design note), and a state of the rollout before.
-func (r *appReconciler) currentRevisions(ctx context.Context, reader client.Reader, namespace string, deployments []appsv1.Deployment,
-	sets []appsv1.StatefulSet, rendered map[string]bool, facts *podFacts) (revisions, []*appsv1.ReplicaSet, error) {
+func (r *appReconciler) currentRevisions(list func(kind string, opts ...client.ListOption) ([]unstructured.Unstructured, error),
+	deployments []appsv1.Deployment, sets []appsv1.StatefulSet, rendered map[string]bool, facts *podFacts) (revisions, []*unstructured.Unstructured, error) {
 	revs := revisions{replicaSets: map[types.UID]replicaSetRevision{}, sets: map[types.UID]setRevision{}}
-	var older []*appsv1.ReplicaSet
+	var older []*unstructured.Unstructured
 	for i := range sets {
 		st := &sets[i]
 		key := kindStatefulSet + "/" + st.Name
@@ -2458,17 +2487,17 @@ func (r *appReconciler) currentRevisions(ctx context.Context, reader client.Read
 		if d.Spec.Selector == nil || len(d.Spec.Selector.MatchLabels) == 0 {
 			continue
 		}
-		replicaSets := &appsv1.ReplicaSetList{}
-		if err := reader.List(ctx, replicaSets, client.InNamespace(namespace), client.MatchingLabels(d.Spec.Selector.MatchLabels), client.Limit(maxLivePods)); err != nil {
+		items, err := list("ReplicaSet", client.InNamespace(d.Namespace), client.MatchingLabels(d.Spec.Selector.MatchLabels))
+		if err != nil {
 			return revs, nil, err
-		}
-		if replicaSets.Continue != "" {
-			return revs, nil, errTooManyPods
 		}
 		revision := d.Annotations[revisionAnnotation]
 		var current []*appsv1.ReplicaSet
-		for j := range replicaSets.Items {
-			rs := &replicaSets.Items[j]
+		for j := range items {
+			rs := &appsv1.ReplicaSet{}
+			if err := runtime.DefaultUnstructuredConverter.FromUnstructured(items[j].Object, rs); err != nil {
+				return revs, nil, err
+			}
 			if ctl := metav1.GetControllerOf(rs); ctl == nil || ctl.UID != d.UID || rs.Labels[labelPodHash] == "" {
 				continue
 			}
@@ -2477,7 +2506,7 @@ func (r *appReconciler) currentRevisions(ctx context.Context, reader client.Read
 			case sameTemplate(&rs.Spec.Template, &d.Spec.Template):
 				current = append(current, rs)
 			case rsReplicas(rs) > 0:
-				older = append(older, rs)
+				older = append(older, &items[j])
 			}
 		}
 		var odd []string

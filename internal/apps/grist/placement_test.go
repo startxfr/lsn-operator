@@ -77,12 +77,25 @@ func TestGristPodFieldsThatPlaceOrReachAPodEqualTheRender(t *testing.T) {
 			}
 			firstContainer(spec)["terminationMessagePath"] = "/dev/termination-log"
 			firstContainer(spec)["ports"].([]any)[0].(map[string]any)["protocol"] = "TCP"
-			pod.SetAnnotations(map[string]string{connection.AnnotationConnectionsHash: "0123", "openshift.io/scc": "restricted-v2", "k8s.v1.cni.cncf.io/network-status": "[]",
-				"k8s.ovn.org/pod-networks": "{}"})
+			annotations := map[string]string{connection.AnnotationConnectionsHash: "0123", "k8s.v1.cni.cncf.io/network-status": "[]"}
+			if openshift {
+				annotations["openshift.io/scc"] = "restricted-v2"
+				annotations["security.openshift.io/validated-scc-subject-type"] = "user"
+				annotations["k8s.ovn.org/pod-networks"] = "{}"
+			}
+			pod.SetAnnotations(annotations)
+			firstContainer(spec)["securityContext"].(map[string]any)["procMount"] = "Default"
 		}
 		all := append(copyObjects(objects(res)), pods...)
 		if got := EffectViolations(all, Effect(p)); len(got) != 0 {
 			t.Errorf("openshift %v: what the cluster sets is refused: %v", openshift, got)
+		}
+		if !openshift {
+			// the annotations that OpenShift sets are refused on Kubernetes (review C-4)
+			pods[0].SetAnnotations(map[string]string{connection.AnnotationConnectionsHash: "0123", "openshift.io/scc": "restricted-v2"})
+			if got := strings.Join(EffectViolations(append(copyObjects(objects(res)), pods...), Effect(p)), "\n"); !strings.Contains(got, "openshift.io/scc") {
+				t.Errorf("an OpenShift annotation on Kubernetes is accepted: %s", got)
+			}
 		}
 		for _, m := range hostile {
 			for _, kind := range []string{"Deployment", "StatefulSet"} {

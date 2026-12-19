@@ -8,15 +8,19 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/yaml"
 
@@ -228,5 +232,44 @@ func TestGristReadsPodsAndReplicaSetsWithListOnly(t *testing.T) {
 	g := &lasuitev1alpha1.Grist{ObjectMeta: metav1.ObjectMeta{Name: "grist", Namespace: "acme"}}
 	if _, _, err := r.liveWorkloads(context.Background(), g, "Grist.acme.grist", map[string]bool{"Deployment/grist-home": true}); err == nil {
 		t.Error("the pods are read through the cache of the operator when no reader without a cache is given")
+	}
+}
+
+// futureReader serves lists as an API server newer than the vendored API would: each object carries a field that the Go types do not know.
+type futureReader struct{ client.Reader }
+
+func (futureReader) List(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
+	l, ok := list.(*unstructured.UnstructuredList)
+	if !ok {
+		return errors.New("the live objects must be read as unstructured")
+	}
+	kind := strings.TrimSuffix(l.GetKind(), "List")
+	if kind != "Pod" {
+		return nil
+	}
+	l.Items = []unstructured.Unstructured{{Object: map[string]any{"apiVersion": "v1", "kind": "Pod",
+		"metadata": map[string]any{"name": "grist-home-x", "namespace": "acme"},
+		"spec":     map[string]any{"futurePodField": map[string]any{"x": "y"}, "containers": []any{map[string]any{"name": "grist", "futureContainerField": "z"}}}}}}
+	return nil
+}
+
+// TestGristLiveObjectsKeepTheFieldsThatTheGoTypesDoNotKnow (review C-1 of lsn-security): the live objects are read as unstructured, so that a field that a newer API server holds and the vendored API
+// does not know reaches the check of the keys that no rule lists, instead of being dropped by a decode.
+func TestGristLiveObjectsKeepTheFieldsThatTheGoTypesDoNotKnow(t *testing.T) {
+	r := &appReconciler{apiReader: futureReader{}, app: gristApp{enabled: true}}
+	g := &lasuitev1alpha1.Grist{ObjectMeta: metav1.ObjectMeta{Name: "grist", Namespace: "acme"}}
+	live, _, err := r.liveWorkloads(context.Background(), g, "Grist.acme.grist", map[string]bool{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(live) != 1 {
+		t.Fatalf("%d objects read", len(live))
+	}
+	if _, found, _ := unstructured.NestedFieldNoCopy(live[0].Object, "spec", "futurePodField"); !found {
+		t.Error("a pod field that the Go types do not know was dropped")
+	}
+	c := live[0].Object["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)
+	if _, found := c["futureContainerField"]; !found {
+		t.Error("a container field that the Go types do not know was dropped")
 	}
 }

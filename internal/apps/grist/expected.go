@@ -156,6 +156,9 @@ func expectedObjectViolations(u *unstructured.Unstructured, p EffectParams, fact
 		return []string{where + ": a workload that the operator did not render for this app"}
 	}
 	out := rolloutViolations(where, u)
+	if r := p.renderedWorkload(role); r != nil {
+		out = append(out, workloadRenderViolations(where, u, r)...)
+	}
 	spec, _, _ := unstructured.NestedMap(u.Object, path...)
 	tmpl, _, _ := unstructured.NestedStringMap(u.Object, "spec", "template", "metadata", "annotations")
 	out = append(out, podViolations(where, spec, role, p, podCtx{annotations: tmpl})...)
@@ -175,7 +178,12 @@ func replicaSetViolations(where string, u *unstructured.Unstructured, p EffectPa
 	}
 	spec, _, _ := unstructured.NestedMap(u.Object, templatePath...)
 	tmpl, _, _ := unstructured.NestedStringMap(u.Object, "spec", "template", "metadata", "annotations")
-	return podViolations(where, spec, role, p, podCtx{annotations: tmpl})
+	out := podViolations(where, spec, role, p, podCtx{annotations: tmpl})
+	if r := p.renderedWorkload(role); r != nil {
+		labels, _, _ := unstructured.NestedStringMap(u.Object, "spec", "template", "metadata", "labels")
+		out = append(out, podLabelViolations(where, labels, r, role, "")...)
+	}
+	return out
 }
 
 // podObjectViolations checks a Pod of the app as the cluster holds it (read by its labels): what a workload controller, an admission webhook or a person made of it. It is the same check as the one of the
@@ -203,7 +211,11 @@ func podObjectViolations(where string, u *unstructured.Unstructured, p EffectPar
 		return []string{where + ": a pod of the app that the operator did not render"}
 	}
 	spec, _, _ := unstructured.NestedMap(u.Object, keySpec)
-	return podViolations(where, spec, role, p, podCtx{name: u.GetName(), annotations: u.GetAnnotations()})
+	out := podViolations(where, spec, role, p, podCtx{name: u.GetName(), annotations: u.GetAnnotations()})
+	if r := p.renderedWorkload(role); r != nil {
+		out = append(out, podLabelViolations(where, u.GetLabels(), r, role, u.GetName())...)
+	}
+	return out
 }
 
 // rolloutViolations: the fields of a workload that hold a rollout are the ones that the chart renders (the fork renders each of them, so that the apply owns them), or the value that the API server gives
@@ -371,7 +383,7 @@ func podViolations(where string, spec map[string]any, role string, p EffectParam
 		}
 	}
 	out = append(out, placementViolations(where, spec, role, e, pc)...)
-	out = append(out, annotationViolations(where, pc)...)
+	out = append(out, annotationViolations(where, pc, e.OpenShift)...)
 	out = append(out, volumeViolations(where, spec, role, e, pc)...)
 	containers, _ := spec["containers"].([]any)
 	if len(containers) != 1 {
@@ -482,16 +494,22 @@ func defaultToleration(v any) bool {
 // the operator, is refused: an annotation is how a pod asks for a network attachment, for a sidecar, for an AppArmor profile or for a device. Not verified on a real cluster (checked against the documentation of
 // each component): a key that is missing shows up as a refusal in the lab gate.
 var clusterPodAnnotations = []string{
-	"openshift.io/scc",                  // OpenShift: the SCC under which the pod was admitted
 	"k8s.v1.cni.cncf.io/network-status", // Multus: the networks attached to the pod, written by the CNI after the start
-	"k8s.ovn.org/pod-networks",          // OVN-Kubernetes: the addresses that the network plugin gave to the pod
+}
+
+// openShiftPodAnnotations are set on a Pod by OpenShift only, and accepted on OpenShift only (review C-4 of lsn-security; the SCC subject type is from the documentation of recent OpenShift releases, to be
+// confirmed read-only on the lab before the gate T12).
+var openShiftPodAnnotations = []string{
+	"openshift.io/scc", // the SCC under which the pod was admitted
+	"security.openshift.io/validated-scc-subject-type", // whose rights the SCC was validated against (user or service account)
+	"k8s.ovn.org/pod-networks",                         // OVN-Kubernetes: the addresses that the network plugin gave to the pod
 }
 
 // annotationViolations: a template carries the connections hash of the operator and nothing else; a Pod of the cluster also carries what the cluster sets (clusterPodAnnotations).
-func annotationViolations(where string, pc podCtx) []string {
+func annotationViolations(where string, pc podCtx, openshift bool) []string {
 	var out []string
 	for k := range pc.annotations {
-		if k == connectionsHashAnnotation || (pc.live() && slices.Contains(clusterPodAnnotations, k)) {
+		if k == connectionsHashAnnotation || (pc.live() && (slices.Contains(clusterPodAnnotations, k) || (openshift && slices.Contains(openShiftPodAnnotations, k)))) {
 			continue
 		}
 		out = append(out, where+": the annotation "+k+" is not one that the operator renders"+map[bool]string{true: " or that the cluster sets", false: ""}[pc.live()])
@@ -523,7 +541,6 @@ func samePodSecurity(sc map[string]any, e *Expected, live bool) bool {
 		switch {
 		case k == keyRunAsUser && !e.OpenShift && numberIs(v, KubernetesUser):
 		case k == keyRunAsGroup && numberIs(v, 0) && !e.OpenShift:
-		case k == keyFSGroup && numberIs(v, 0):
 		case live && e.OpenShift && (k == keyRunAsUser || k == keyRunAsGroup || k == keyFSGroup) && nonZero(v):
 		case live && e.OpenShift && k == "supplementalGroups" && allNonZero(v):
 		case live && e.OpenShift && k == "seLinuxOptions" && levelOnly(v):
@@ -736,6 +753,9 @@ func containerPodViolations(where string, ct map[string]any, role string, p Effe
 	}
 	out = append(out, mountViolations(who, ct, role, e)...)
 	out = append(out, envEqualViolations(who, ct, e.Env[role])...)
+	if r := p.renderedWorkload(role); r != nil {
+		out = append(out, containerRenderViolations(who, ct, renderedContainer(r))...)
+	}
 	return out
 }
 
@@ -777,7 +797,7 @@ func mountViolations(who string, ct map[string]any, role string, e *Expected) []
 
 // containerKeys are the keys of the container of Grist that the chart renders or that the API server defaults, each checked by a rule of containerPodViolations or containerViolations (resources are the
 // requests and limits of the values). Any other key that holds a value is refused (review Q7 of lsn-security).
-var containerKeys = []string{keyName, keyImage, "imagePullPolicy", "ports", "env", keyReadiness, keyLiveness, "startupProbe", "securityContext", "resources", "volumeMounts",
+var containerKeys = []string{keyName, keyImage, "imagePullPolicy", "ports", "env", keyReadiness, keyLiveness, keyStartup, "securityContext", "resources", "volumeMounts",
 	keyTermPath, keyTermPolicy, keyCommand, keyArgs}
 
 // terminationDefaults are the values that the API server gives to the fields of the termination message when a container sets none.
@@ -794,7 +814,7 @@ const (
 // header, no other path or port, no other scheme (review S-B of lsn-security).
 func probeViolations(who string, ct map[string]any) []string {
 	var out []string
-	for _, probe := range []string{keyReadiness, keyLiveness, "startupProbe"} {
+	for _, probe := range []string{keyReadiness, keyLiveness, keyStartup} {
 		pr, ok := ct[probe].(map[string]any)
 		if !ok {
 			continue
@@ -804,16 +824,29 @@ func probeViolations(who string, ct map[string]any) []string {
 				out = append(out, who+": "+probe+" uses "+handler+": only an HTTP probe is allowed")
 			}
 		}
+		for k := range pr {
+			if !slices.Contains(probeKeys, k) {
+				out = append(out, who+": "+probe+" sets "+k+": the operator renders none")
+			}
+		}
 		get, _ := pr["httpGet"].(map[string]any)
+		for k := range get {
+			if k != "path" && k != keyPort && k != "scheme" && k != keyHost && k != "httpHeaders" {
+				out = append(out, who+": the HTTP GET of "+probe+" sets "+k+": the operator renders none")
+			}
+		}
 		path, _ := get["path"].(string)
 		scheme, _ := get["scheme"].(string)
-		host, _ := get["host"].(string)
-		if get == nil || path != probePath || !portIs(get["port"], probePort) || (scheme != "" && scheme != "HTTP") || host != "" || !emptyValue(get["httpHeaders"]) {
+		host, _ := get[keyHost].(string)
+		if get == nil || path != probePath || !portIs(get[keyPort], probePort) || (scheme != "" && scheme != "HTTP") || host != "" || !emptyValue(get["httpHeaders"]) {
 			out = append(out, who+": "+probe+" is not an HTTP GET of "+probePath+" on the port "+probePort+", with no host and no header")
 		}
 	}
 	return out
 }
+
+// probeKeys are the keys of a probe that the chart renders or that the API server defaults; their values are compared with the render.
+var probeKeys = []string{"httpGet", "exec", "tcpSocket", "grpc", "initialDelaySeconds", "timeoutSeconds", "periodSeconds", "successThreshold", "failureThreshold"}
 
 func portIs(v any, name string) bool { s, ok := v.(string); return ok && s == name }
 
@@ -821,20 +854,37 @@ func asList(v any) []any { l, _ := v.([]any); return l }
 
 // containerSecurityOK: no privilege, no escalation, every capability dropped and none added, the runtime seccomp profile, no other process mount (review S-B). A live Pod skips what an SCC sets in the container: the user, the group and the SELinux options.
 func containerSecurityOK(sc map[string]any, live bool, e *Expected) bool {
+	for k := range sc {
+		if !slices.Contains(containerSecurityKeys, k) {
+			return false // a key that no rule lists (review C-2)
+		}
+	}
+	caps, _ := sc["capabilities"].(map[string]any)
+	for k := range caps {
+		if k != "add" && k != "drop" {
+			return false
+		}
+	}
+	if seccomp, _ := sc["seccompProfile"].(map[string]any); len(seccomp) != 1 {
+		return false // the type, and nothing else
+	}
+	if v, set := sc["procMount"]; set && v != "Default" {
+		return false
+	}
 	if v, ok := sc["privileged"].(bool); ok && v {
 		return false
 	}
 	if v, ok := sc["allowPrivilegeEscalation"].(bool); !ok || v {
 		return false
 	}
-	caps, _ := sc["capabilities"].(map[string]any)
+	caps, _ = sc["capabilities"].(map[string]any)
 	if len(asList(caps["add"])) > 0 || !dropsAll(caps) || !seccompIsRuntimeDefault(sc["seccompProfile"]) {
 		return false
 	}
 	if v, set := sc["runAsNonRoot"]; set && v != true {
 		return false // runAsNonRoot false lets an image run as root (review Q6)
 	}
-	fields := []string{"procMount", "windowsOptions", "appArmorProfile"}
+	fields := []string{"windowsOptions", "appArmorProfile"}
 	if !live {
 		fields = append(fields, keyRunAsUser, keyRunAsGroup, "seLinuxOptions")
 	}
@@ -857,6 +907,10 @@ func containerSecurityOK(sc map[string]any, live bool, e *Expected) bool {
 	return true
 }
 
+// containerSecurityKeys are the keys of the securityContext of a container that a rule of containerSecurityOK reads (readOnlyRootFilesystem is compared with the render).
+var containerSecurityKeys = []string{"privileged", "allowPrivilegeEscalation", "capabilities", "seccompProfile", "procMount", "windowsOptions", "appArmorProfile", keyRunAsUser, keyRunAsGroup,
+	"seLinuxOptions", "runAsNonRoot", "readOnlyRootFilesystem"}
+
 // dropsAll: the container drops ALL the capabilities (an SCC may name more in the list: that drops nothing back).
 func dropsAll(caps map[string]any) bool { return slices.Contains(stringList(caps["drop"]), "ALL") }
 
@@ -876,6 +930,11 @@ func envEqualViolations(who string, ct map[string]any, want map[string]envWant) 
 		m, _ := it.(map[string]any)
 		name, _ := m["name"].(string)
 		seen[name]++
+		for k := range m {
+			if k != keyName && k != "value" && k != "valueFrom" {
+				out = append(out, who+": the variable "+name+" sets "+k+": the operator renders none")
+			}
+		}
 		w, known := want[name]
 		switch {
 		case !known:
@@ -915,12 +974,23 @@ func envMatches(m map[string]any, w envWant) bool {
 		name, _ := ref["name"].(string)
 		key, _ := ref["key"].(string)
 		opt, _ := ref["optional"].(bool)
-		return hasFrom && len(vf) == 1 && name == w.secret && key == w.key && !opt
+		return hasFrom && len(vf) == 1 && name == w.secret && key == w.key && !opt && onlyKeys(ref, keyName, "key", "optional")
 	default:
 		ref, _ := vf["fieldRef"].(map[string]any)
 		path, _ := ref["fieldPath"].(string)
-		return hasFrom && len(vf) == 1 && path == w.fieldPath
+		version, hasVersion := ref["apiVersion"]
+		return hasFrom && len(vf) == 1 && path == w.fieldPath && onlyKeys(ref, "fieldPath", "apiVersion") && (!hasVersion || version == "v1")
 	}
+}
+
+// onlyKeys: the map holds no key but these (review C-2: the nested objects are allow-lists too).
+func onlyKeys(m map[string]any, keys ...string) bool {
+	for k := range m {
+		if !slices.Contains(keys, k) {
+			return false
+		}
+	}
+	return true
 }
 
 // SecretTargetsOf lists the Secrets that the pods of the app read (the connections, the generated Secret, the CA): what a NetworkPolicy, a review or a test reads to know the reach of the
