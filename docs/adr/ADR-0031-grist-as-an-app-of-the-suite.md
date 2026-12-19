@@ -356,6 +356,34 @@ The code of T4 was reviewed by three independent reviewers and replayed by lsn-s
 - **A Grist with no Suite** refuses a connection Secret that the operator made for a `Suite` (labels of the managed Secrets). The same fix for the other kinds is a task of WP-0013 for v0.12.
 - **Namespaces of teams.** A namespace with a `Grist` is one, for the rule that the operator writes the role Secret of the platform database only where no team admin reads Secrets.
 
+## Amendment (2026-12-20): the live check of the pods during a rollout (design note v2, reviews of lsn-security on 528c897 and 4e42d4c)
+
+What the code of grist-t4 does after the design note on P1 and the reviews of its first heads:
+
+- **Every Pod is compared with the render in full.** A Pod's role (home or doc) is the one of the workload that controls it, never its label. A Pod or a ReplicaSet that a workload of the app controls, and
+  that differs from the render, passes only inside a rollout window, and only when it equals **in full** the render of the last pass at which every pod was the render (the former check). Anything else
+  is refused at once: a foreign Pod, a Pod of a render that was never live, a Pod that no workload controls.
+- **The window is the operator's own.** Before an apply that changes the pod template of a workload, the operator writes the hash of the template of its render in the app status
+  (`status.renderRecords`). A change made while the app was Equal (`status.liveState`) opens a window for that workload alone, from the moment the apply succeeds, for 15 minutes. A change made while the app
+  was not Equal opens none. The first record of an app (new, upgraded, restored, re-created) opens none. A window start in the future is no window. A change during a window does not move it.
+- **What the cluster holds is read back as it is and compared with the render of the pass**: the Deployments, StatefulSets, older ReplicaSets, Pods, Ingresses and Routes of the app, read as unstructured
+  (a field that the Go types do not know reaches the check). Every pod, container and nested object is an allow-list of keys. Every key whose value the render decides is compared with it: replicas,
+  selector, labels, claims, resources, pull policy, probes, routing. The few keys that are read and not compared are listed in the code (`freeKeys`), each with its reason.
+- **Residuals**, for the user through lsn-main:
+  1. The former check is kept **in operator memory**, at most 256 apps (lsn-main, 2026-12-19). After an operator restart during a rollout, or an eviction, the Pods of the render before are refused until
+     the rollout ends: the app shows `PolicyRefused`, with a message that says so, and the state clears by itself. This happens at an upgrade of the operator that changes the Grist chart or its render.
+  2. Each change that the operator makes while the app is Equal opens a new window. On a standalone Grist a `grist-admin` can cause one through the spec and the allowed values, and anyone who can write a
+     connection Secret of the app can cause one, on a Suite-managed Grist too, because the hash of those Secrets is an annotation of the pods. Inside a window only Pods equal to the render before pass.
+  3. The Pods are listed, not watched: a change is seen at the next pass (30 seconds during a rollout, otherwise the resync period, 10 minutes, or an event of the app).
+  4. The window counts from the apply. A legitimate rollout slower than 15 minutes ends in `PolicyRefused` until it is complete, then heals.
+  5. Two replicas of the operator need leader election (`--leader-elect`, off by default): without it the two would interleave the records, guarded only by the version of the object.
+  6. On OpenShift the user, the group, the supplemental groups and the SELinux level of a live Pod are the SCC's: another range than the project's passes the check. The SCC admission is the guard.
+  7. The object storage endpoint is checked as an address (the dial guard's list, no zone) and as a name. A name that resolves to a metadata service cannot be stopped by a check of the name. The egress
+     NetworkPolicy of the namespace is the bound. It lists 192.0.0.192 too since 4dc89fb. A namespace with an egress policy of its own gets no policy from the operator (`EgressPolicyByAdmin`), and then
+     relies on the administrator's policies.
+- **v0.12 follow-up: keep the former check across restarts.** Two options, the choice left to v0.12: the former Params in the app status (the administrator's address only as a hash, so that requirement 9
+  and `TestGristAdminEmailIsInNoStatusConditionOrEvent` keep holding), or a ConfigMap that the operator alone writes.
+
 ## Consequences
 
 - Good: Grist reaches the Suite with the same resource, access model, policies and gate as the other apps.

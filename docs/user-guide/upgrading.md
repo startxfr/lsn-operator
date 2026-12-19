@@ -841,5 +841,7 @@ upgrade; they only read.
   error may show in the cluster in between.
 - Only operators from `v0.10` say `OperatorTooOld`. `v0.8` and `v0.9` refuse a release with a
   field they do not know as an unknown field.
+- A `Grist` that is rolling out when the operator restarts (an upgrade of the operator that changes the Grist chart or its render does it) shows `PolicyRefused` until its rollout ends: the operator keeps
+  the check of the render before in memory only, and refuses the Pods of that render when it has none. The message says so, and the state clears by itself when every Pod is the new render.
 - A release candidate of the operator counts as its release: `v0.10.0-rc.1` accepts a release that
   needs `0.10.0`.

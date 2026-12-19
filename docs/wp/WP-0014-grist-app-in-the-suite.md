@@ -91,8 +91,10 @@ and the app runs on kind and on the OpenShift lab with the edition and the login
   the known limits (no back-channel logout, no antivirus), the troubleshooting entries.
 - [ ] T12 Lab gate on the SNO (it repeats the boot key question above on the real route): a `Suite` with Grist in a test namespace, the two modes if the licence allows the second,
   with the patched image: the boot key printed or set in the pod refuses, from outside and from inside the cluster, the header `x-boot-key` on an API route (`/api/orgs`, say), `GET /BOOT`, `GET /Boot`,
-  `POST /boot/Verify-Boot-Key` and `POST /boot/login`; and the log of a fresh pod holds no `BOOT KEY` line,
-  recorded in the gate page of lsn-startx-context; then the release notes.
+  `POST /boot/Verify-Boot-Key` and `POST /boot/login`, and the paths that Grist rewrites to `/boot` before it matches its routes, which no route can refuse: `POST /o/x/boot/login`,
+  `POST /dw/x/boot/verify-boot-key` and `POST /dw/x/o/y/boot/login` (all 401); and the log of a fresh pod holds no `BOOT KEY` line. Read-only on the lab first: which annotations OpenShift sets on an
+  admitted Pod (`security.openshift.io/validated-scc-subject-type` is accepted from the documentation), whether the API server gives a container `procMount: Default`, and what a Route reads back with
+  (weight, wildcard policy, `openshift.io/host.generated`); any of them missing shows as a refusal of the live check. Recorded in the gate page of lsn-startx-context; then the release notes.
 
 ## Named tests of the boot key and the other blocking requirements
 
