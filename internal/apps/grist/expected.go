@@ -159,7 +159,8 @@ func expectedViolations(objs []*unstructured.Unstructured, p EffectParams, facts
 		seen[role] = true
 		out = append(out, rolloutViolations(where, u)...)
 		spec, _, _ := unstructured.NestedMap(u.Object, path...)
-		out = append(out, podViolations(where, spec, role, p, podCtx{})...)
+		tmpl, _, _ := unstructured.NestedStringMap(u.Object, "spec", "template", "metadata", "annotations")
+		out = append(out, podViolations(where, spec, role, p, podCtx{annotations: tmpl})...)
 		if role == roleDoc {
 			out = append(out, claimViolations(where, u)...)
 		}
@@ -177,7 +178,7 @@ func podObjectViolations(where string, u *unstructured.Unstructured, p EffectPar
 		return []string{where + ": a pod of the app that the operator did not render"}
 	}
 	spec, _, _ := unstructured.NestedMap(u.Object, "spec")
-	return podViolations(where, spec, role, p, podCtx{name: u.GetName(), previous: previous})
+	return podViolations(where, spec, role, p, podCtx{name: u.GetName(), previous: previous, annotations: u.GetAnnotations()})
 }
 
 // rolloutViolations: a workload that never finishes a rollout keeps Pods of an older revision for ever, and those are not compared with the render: a paused Deployment, a StatefulSet updated by hand (OnDelete) or
@@ -235,6 +236,8 @@ func RequireWorkloads(objs []*unstructured.Unstructured, p EffectParams) []strin
 type podCtx struct {
 	name     string
 	previous bool
+	// annotations are those of the Pod, or of the pod template of a workload.
+	annotations map[string]string
 }
 
 func (pc podCtx) live() bool { return pc.name != "" }
@@ -263,6 +266,8 @@ func podViolations(where string, spec map[string]any, role string, p EffectParam
 	if sc, _ := spec["securityContext"].(map[string]any); !samePodSecurity(sc, e, pc.live()) {
 		bad("the pod securityContext is not the one of the operator")
 	}
+	out = append(out, placementViolations(where, spec, role, e, pc)...)
+	out = append(out, annotationViolations(where, pc)...)
 	out = append(out, volumeViolations(where, spec, role, e, pc)...)
 	containers, _ := spec["containers"].([]any)
 	if len(containers) != 1 {
@@ -271,6 +276,79 @@ func podViolations(where string, spec map[string]any, role string, p EffectParam
 	}
 	ct, _ := containers[0].(map[string]any)
 	out = append(out, containerPodViolations(where, ct, role, p, pc)...)
+	return out
+}
+
+// The pod fields that place or reach a pod, and that the operator renders none of (review Q3 of lsn-security). On a Pod of the cluster the fields that the cluster itself sets are accepted, and no others: the node,
+// the two tolerations that the admission adds, the default DNS policy, the name and the subdomain that the StatefulSet gives. Not verified on a real cluster: the test reads values that are known from the
+// documentation, and the lab gate (T12) is where a missing one shows up, as a refusal.
+func placementViolations(where string, spec map[string]any, role string, e *Expected, pc podCtx) []string {
+	var out []string
+	bad := func(format string, args ...any) { out = append(out, where+": "+fmt.Sprintf(format, args...)) }
+	for _, f := range []string{"nodeSelector", "priorityClassName", "hostUsers", "topologySpreadConstraints", "os", "setHostnameAsFQDN"} {
+		if v, set := spec[f]; set && !emptyValue(v) {
+			bad("%s is set; the operator renders none", f)
+		}
+	}
+	if !pc.live() {
+		for _, f := range []string{"tolerations", "nodeName", "dnsPolicy", "hostname", "subdomain"} {
+			if v, set := spec[f]; set && !emptyValue(v) {
+				bad("%s is set; the operator renders none", f)
+			}
+		}
+		return out
+	}
+	for _, it := range asList(spec["tolerations"]) {
+		if !defaultToleration(it) {
+			bad("a toleration is not one of the two that the admission adds")
+		}
+	}
+	if v, _ := spec["dnsPolicy"].(string); v != "" && v != "ClusterFirst" {
+		bad("dnsPolicy is not the default")
+	}
+	if v, _ := spec["hostname"].(string); v != "" && v != pc.name {
+		bad("hostname is not the name of the pod")
+	}
+	want := ""
+	if role == roleDoc {
+		want = e.Name + "-doc"
+	}
+	if v, _ := spec["subdomain"].(string); v != "" && v != want {
+		bad("subdomain is not the headless Service of the doc workers")
+	}
+	return out
+}
+
+// defaultToleration: node.kubernetes.io/not-ready and node.kubernetes.io/unreachable, Exists, NoExecute, 300 seconds: what the DefaultTolerationSeconds admission plugin adds to every pod.
+func defaultToleration(v any) bool {
+	t, _ := v.(map[string]any)
+	key, _ := t["key"].(string)
+	op, _ := t["operator"].(string)
+	effect, _ := t["effect"].(string)
+	if key != "node.kubernetes.io/not-ready" && key != "node.kubernetes.io/unreachable" {
+		return false
+	}
+	return op == "Exists" && effect == "NoExecute" && numberIs(t["tolerationSeconds"], 300) && len(t) == 4
+}
+
+// clusterPodAnnotations are the annotations that the cluster sets on a Pod of the app, by the component that sets them. A Pod with another key, or a workload template with any key but the connections hash of
+// the operator, is refused: an annotation is how a pod asks for a network attachment, for a sidecar, for an AppArmor profile or for a device. Not verified on a real cluster (checked against the documentation of
+// each component): a key that is missing shows up as a refusal in the lab gate.
+var clusterPodAnnotations = []string{
+	"openshift.io/scc",                  // OpenShift: the SCC under which the pod was admitted (WP-0003 of lsn-startx-context records openshift.io/scc=lsn-opensearch on a pod of the SNO)
+	"k8s.v1.cni.cncf.io/network-status", // Multus: the networks attached to the pod, written by the CNI after the start
+	"k8s.ovn.org/pod-networks",          // OVN-Kubernetes: the addresses that the network plugin gave to the pod
+}
+
+// annotationViolations: a template carries the connections hash of the operator and nothing else; a Pod of the cluster also carries what the cluster sets (clusterPodAnnotations).
+func annotationViolations(where string, pc podCtx) []string {
+	var out []string
+	for k := range pc.annotations {
+		if k == connectionsHashAnnotation || (pc.live() && slices.Contains(clusterPodAnnotations, k)) {
+			continue
+		}
+		out = append(out, where+": the annotation "+k+" is not one that the operator renders"+map[bool]string{true: " or that the cluster sets", false: ""}[pc.live()])
+	}
 	return out
 }
 
@@ -442,12 +520,24 @@ func containerPodViolations(where string, ct map[string]any, role string, p Effe
 		}
 	}
 	out = append(out, probeViolations(who, ct)...)
-	for _, it := range asList(ct["ports"]) {
+	ports := asList(ct["ports"])
+	if len(ports) != 1 {
+		bad("the container has %d ports, want the one port http", len(ports))
+	}
+	for _, it := range ports {
 		port, _ := it.(map[string]any)
-		for _, f := range []string{"hostPort", "hostIP"} {
-			if v, set := port[f]; set && !emptyValue(v) && !numberIs(v, 0) {
-				bad("a port sets %s", f)
+		for k, v := range port {
+			switch {
+			case k == keyName && v == probePort, k == "containerPort" && numberIs(v, 8484), k == "protocol" && (v == "TCP" || v == ""):
+			case (k == "hostPort" || k == "hostIP") && (emptyValue(v) || numberIs(v, 0)):
+			default:
+				bad("the port %s is not the one that the operator renders", k)
 			}
+		}
+	}
+	for _, f := range []string{"terminationMessagePath", "terminationMessagePolicy"} {
+		if v, _ := ct[f].(string); v != "" && v != terminationDefaults[f] {
+			bad("%s is not the default", f)
 		}
 	}
 	if sc, _ := ct["securityContext"].(map[string]any); !containerSecurityOK(sc, pc.live(), e) {
@@ -499,10 +589,14 @@ func mountViolations(who string, ct map[string]any, role string, e *Expected, pr
 	return out
 }
 
+// terminationDefaults are the values that the API server gives to the fields of the termination message when a container sets none.
+var terminationDefaults = map[string]string{"terminationMessagePath": "/dev/termination-log", "terminationMessagePolicy": "File"}
+
 // probePath and probePort are the one HTTP probe of the chart: the status page of Grist, on the port named http.
 const (
-	probePath = "/status"
-	probePort = "http"
+	connectionsHashAnnotation = c.AnnotationConnectionsHash
+	probePath                 = "/status"
+	probePort                 = "http"
 )
 
 // probeViolations: a probe is an HTTP GET of the status page on the port of the container: no command, no TCP or gRPC probe, no host (the kubelet would call it: a blind request from the node), no

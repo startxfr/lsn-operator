@@ -99,7 +99,9 @@ func TestGristLivePodsAreCheckedLikeTheTemplate(t *testing.T) {
 		// What the cluster sets is not a finding: on OpenShift the user, group, fsGroup, supplemental groups and SELinux level of the SCC; everywhere the tolerations and the node.
 		allowed := map[string]func(spec, c map[string]any){
 			"tolerations and a node": func(s, _ map[string]any) {
-				s["tolerations"] = []any{map[string]any{"key": "node.kubernetes.io/not-ready", "operator": "Exists", "effect": "NoExecute"}}
+				s["tolerations"] = []any{
+					map[string]any{"key": "node.kubernetes.io/not-ready", "operator": "Exists", "effect": "NoExecute", "tolerationSeconds": int64(300)},
+					map[string]any{"key": "node.kubernetes.io/unreachable", "operator": "Exists", "effect": "NoExecute", "tolerationSeconds": int64(300)}}
 				s["nodeName"] = "node-1"
 			},
 		}
