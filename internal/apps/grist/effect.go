@@ -15,8 +15,6 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-
-	"github.com/startxfr/lsn-operator/internal/apps/connection"
 )
 
 // Environment variables of Grist that the operator owns (ADR-0031, requirements 1, 3, 5, 9, 11, 12).
@@ -83,6 +81,20 @@ type EffectParams struct {
 	GristArgs    []string
 }
 
+// sameRepository: the image is by digest and in the repository of the image of Grist, whatever its digest: the image of the revision before an upgrade of the release.
+func (p EffectParams) sameRepository(image string) bool {
+	repo, _, ok := strings.Cut(image, "@sha256:")
+	if !ok || image == "" {
+		return false
+	}
+	for _, g := range p.Images {
+		if r, _, ok := strings.Cut(g, "@sha256:"); ok && r == repo && r != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // isGristImage: the image is one of the images that run Grist. An empty image is never one, whatever the list holds: a container with no image field would count as Grist (review S-C).
 func (p EffectParams) isGristImage(image string) bool {
 	return image != "" && slices.Contains(p.Images, image)
@@ -112,19 +124,28 @@ var (
 
 var secretLike = regexp.MustCompile(`(?i)secret|password|passwd|token|(^|_)key($|_)|credential|(^|_)(redis|database|db)_url$`)
 
-// isPreviousRevision: the Pod belongs to an older revision of its workload, as the operator says on its own copy of it (a rollout under way). Its image, its variables and its mounts are those of an earlier
-// render; only what an injector or a person adds is checked (review S-D).
-func isPreviousRevision(u *unstructured.Unstructured) bool {
-	return u.GetKind() == kindPod && u.GetAnnotations()[connection.AnnotationPreviousRevision] == valTrue
+// LiveFacts is what the operator learned about the Pods that it read, from the objects that control them (never from the Pod itself, whose owner reference and labels are its writer's).
+type LiveFacts struct {
+	// Live is true when the Pods were read from the cluster: then a Pod that no workload of the app controls is a refusal.
+	Live bool
+	// Controlled holds the names of the Pods that a workload of the app controls, by UID: the ReplicaSet that its Deployment made (listed, controlled by that Deployment), or the StatefulSet itself, by an ordinal below its replicas.
+	Controlled map[string]bool
+	// Previous holds the names of the Pods of an older revision of a workload that is rolling out: they were made from an earlier render, so what a new render changes (the image digest, the host, the address of the administrator) is not compared (review P1).
+	Previous map[string]bool
 }
 
 // EffectViolations lists what the pods of the objects break. It never prints a value: a message names the object, the container and the
 // variable. A list that is empty means the effect is as the operator wants it.
 func EffectViolations(objs []*unstructured.Unstructured, p EffectParams) []string {
+	return EffectViolationsLive(objs, p, LiveFacts{})
+}
+
+// EffectViolationsLive is EffectViolations for objects that were read from the cluster, with what the operator learned from their controllers (see LiveFacts).
+func EffectViolationsLive(objs []*unstructured.Unstructured, p EffectParams, facts LiveFacts) []string {
 	var out []string
 	for _, u := range objs {
 		path, ok := podSpecPaths[u.GetKind()]
-		if !ok || isPreviousRevision(u) {
+		if !ok {
 			continue
 		}
 		spec, found, _ := unstructured.NestedMap(u.Object, path...)
@@ -132,6 +153,10 @@ func EffectViolations(objs []*unstructured.Unstructured, p EffectParams) []strin
 			continue
 		}
 		where := u.GetKind() + "/" + u.GetName()
+		previous := u.GetKind() == kindPod && facts.Previous[u.GetName()]
+		if u.GetKind() == kindPod && facts.Live && !facts.Controlled[u.GetName()] {
+			out = append(out, where+": no workload of the app controls this pod")
+		}
 		for _, list := range []string{"containers", keyInit, keyEphemeral} {
 			items, _ := spec[list].([]any)
 			for _, it := range items {
@@ -140,23 +165,23 @@ func EffectViolations(objs []*unstructured.Unstructured, p EffectParams) []strin
 					out = append(out, where+": a "+list+" entry is not an object")
 					continue
 				}
-				out = append(out, containerViolations(where, list, c, p)...)
+				out = append(out, containerViolations(where, list, c, p, previous)...)
 			}
 		}
 	}
 	if p.Expect != nil {
-		out = append(out, expectedViolations(objs, p)...)
+		out = append(out, expectedViolations(objs, p, facts)...)
 		out = append(out, RequireWorkloads(objs, p)...)
 	}
 	sort.Strings(out)
 	return out
 }
 
-func containerViolations(where, list string, c map[string]any, p EffectParams) []string {
+func containerViolations(where, list string, c map[string]any, p EffectParams, previous bool) []string {
 	name, _ := c["name"].(string)
 	who := fmt.Sprintf("%s, %s %s", where, strings.TrimSuffix(list, "s"), name)
 	image, _ := c["image"].(string)
-	isGrist := p.isGristImage(image)
+	isGrist := p.isGristImage(image) || (previous && p.sameRepository(image))
 	var out []string
 	if list == keyEphemeral {
 		out = append(out, who+": an ephemeral container is not part of the app")
@@ -171,9 +196,9 @@ func containerViolations(where, list string, c map[string]any, p EffectParams) [
 	env := envByName(c)
 	out = append(out, secretViolations(who, c)...)
 	out = append(out, expansionViolations(who, c)...)
-	out = append(out, commonEnvViolations(who, env, p)...)
+	out = append(out, commonEnvViolations(who, env, p, previous)...)
 	if isGrist {
-		out = append(out, gristEnvViolations(who, env, p)...)
+		out = append(out, gristEnvViolations(who, env, p, previous)...)
 		if !equalStrings(stringList(c["command"]), p.GristCommand) {
 			out = append(out, who+": command is not the entrypoint of the image")
 		}
@@ -276,7 +301,7 @@ func expansionViolations(who string, c map[string]any) []string {
 }
 
 // commonEnvViolations are the rules of every container of a Grist app, the helpers included.
-func commonEnvViolations(who string, env map[string][]map[string]any, p EffectParams) []string {
+func commonEnvViolations(who string, env map[string][]map[string]any, p EffectParams, previous bool) []string {
 	var out []string
 	if entries := env[EnvBootKey]; len(entries) > 0 {
 		if len(entries) != 1 || !fromSecret(entries[0], p.BootKeySecret, KeyBootKey) {
@@ -290,7 +315,7 @@ func commonEnvViolations(who string, env map[string][]map[string]any, p EffectPa
 	}
 	// A container that is not a Grist container may carry a pinned variable only with the pinned value.
 	for _, pin := range pinTable(p) {
-		if entries := env[pin.name]; len(entries) > 0 && (len(entries) != 1 || literal(entries[0]) != pin.want) {
+		if entries := env[pin.name]; len(entries) > 0 && (len(entries) != 1 || pin.differs(entries[0], previous)) {
 			out = append(out, who+": "+pin.name+" is not the value that the operator pins")
 		}
 	}
@@ -310,6 +335,14 @@ func commonEnvViolations(who string, env map[string][]map[string]any, p EffectPa
 // pin is a setting that Grist also reads from its database: the operator renders it in the env of every Grist container, with this value.
 // The environment wins over the database, and a setting that is absent from it is open to the install administrator (requirement 16).
 type pin struct{ name, want string }
+
+// mayChange: the two pins whose value follows a setting of the app (its host, the address of its administrator), so that a Pod of the revision before a change holds the old one. Every other pin is a constant.
+func (pn pin) differs(entry map[string]any, previous bool) bool {
+	v := literal(entry)
+	return v == fromMarker || (v != pn.want && (!previous || !pn.mayChange()))
+}
+
+func (pn pin) mayChange() bool { return pn.name == EnvHomeURL || pn.name == EnvAdminEmail }
 
 // pinTable is the table of ADR-0031 (requirement 16), but for the boot key, which is read from a Secret. An empty value is a pin.
 func pinTable(p EffectParams) []pin {
@@ -352,14 +385,14 @@ func PinnedNames() []string {
 
 // gristEnvViolations are the rules of the containers that run Grist: every pin is present once with its value (a name with no value and no
 // valueFrom is the empty value: an applied empty value is read back like that), and the boot key is read from the Secret of the operator.
-func gristEnvViolations(who string, env map[string][]map[string]any, p EffectParams) []string {
+func gristEnvViolations(who string, env map[string][]map[string]any, p EffectParams, previous bool) []string {
 	var out []string
 	for _, pin := range pinTable(p) {
 		entries := env[pin.name]
 		switch {
 		case len(entries) == 0:
 			out = append(out, who+": "+pin.name+" is missing; the operator pins it")
-		case len(entries) != 1 || literal(entries[0]) != pin.want:
+		case len(entries) != 1 || pin.differs(entries[0], previous):
 			out = append(out, who+": "+pin.name+" is not set once, as a literal, to the value that the operator pins")
 		}
 	}
@@ -369,9 +402,12 @@ func gristEnvViolations(who string, env map[string][]map[string]any, p EffectPar
 	return out
 }
 
+// fromMarker is what literal says for an entry that reads its value from somewhere (valueFrom): never equal to a value.
+const fromMarker = "\x00from"
+
 func literal(m map[string]any) string {
 	if _, from := m["valueFrom"]; from {
-		return "\x00from"
+		return fromMarker
 	}
 	v, _ := m["value"].(string)
 	return v

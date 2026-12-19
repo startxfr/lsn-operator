@@ -18,6 +18,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -34,6 +35,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -100,6 +102,17 @@ type appValues struct {
 	// check reads the pods of the objects, the rendered ones before the apply and the ones in the cluster after it (the effect, not only
 	// the intent), and lists what breaks the rules of the app. It never returns a value, only the name of what is wrong. Nil: no check.
 	check func(objs []*unstructured.Unstructured) []string
+	// liveCheck is check for the objects read from the cluster, with what the operator learned from the controllers of the Pods. Nil: check is used.
+	liveCheck func(objs []*unstructured.Unstructured, facts podFacts) []string
+}
+
+// podFacts is what the operator learned about the Pods of an app from the objects that control them (the ReplicaSets that its Deployments made, its StatefulSets), by Pod name. Nothing in it is read from the
+// Pod itself: its owner reference and its labels are its writer's.
+type podFacts struct {
+	// controlled: the Pods that a workload of the app controls, by UID.
+	controlled map[string]bool
+	// previous: the Pods of an older revision of a workload that is rolling out.
+	previous map[string]bool
 }
 
 // checked is the violations that the check of the app finds on the objects, none when the app has no check.
@@ -1919,11 +1932,14 @@ func (r *appReconciler) liveEffect(ctx context.Context, a appObject, appLabel st
 	if vals.check == nil {
 		return nil
 	}
-	live, err := r.liveWorkloads(ctx, a, appLabel)
+	live, facts, err := r.liveWorkloads(ctx, a, appLabel)
 	if err != nil {
 		return &step{stateDegraded, lasuitev1alpha1.ReasonApplyFailed, err.Error(), retryDelay}
 	}
 	violations := vals.check(live)
+	if vals.liveCheck != nil {
+		violations = vals.liveCheck(live, facts)
+	}
 	if len(violations) > 0 {
 		// The condition says it; an event too, so that the change is seen where the events are read (never a value: the violations name the variable or the field).
 		r.event(a, corev1.EventTypeWarning, "PodsDrifted", "%s", strings.Join(violations[:min(len(violations), 3)], "; "))
@@ -1931,8 +1947,14 @@ func (r *appReconciler) liveEffect(ctx context.Context, a appObject, appLabel st
 	return effectStep(violations, "the pods in the cluster", setCond)
 }
 
-// liveWorkloads reads the workloads of an app as the cluster holds them: what runs is what counts, whatever layer wrote it.
-func (r *appReconciler) liveWorkloads(ctx context.Context, a appObject, appLabel string) ([]*unstructured.Unstructured, error) {
+// maxLivePods bounds the Pods and the ReplicaSets that one pass reads (with the limit of the API, so that the list is never held whole): an app that has more is refused, not read in part.
+const maxLivePods = 200
+
+var errTooManyPods = errors.New("the app has too many pods or replica sets to be checked")
+
+// liveWorkloads reads the workloads of an app as the cluster holds them: what runs is what counts, whatever layer wrote it. It also says what the controllers of the Pods tell about them (podFacts).
+func (r *appReconciler) liveWorkloads(ctx context.Context, a appObject, appLabel string) ([]*unstructured.Unstructured, podFacts, error) {
+	facts := podFacts{controlled: map[string]bool{}, previous: map[string]bool{}}
 	opts := []client.ListOption{client.InNamespace(a.GetNamespace()), client.MatchingLabels{lasuitev1alpha1.LabelApp: appLabel}}
 	reader := client.Reader(r.Client)
 	if r.apiReader != nil {
@@ -1949,63 +1971,73 @@ func (r *appReconciler) liveWorkloads(ctx context.Context, a appObject, appLabel
 	}
 	deployments := &appsv1.DeploymentList{}
 	if err := reader.List(ctx, deployments, opts...); err != nil {
-		return nil, err
+		return nil, facts, err
 	}
 	for i := range deployments.Items {
 		d := &deployments.Items[i]
 		d.Kind = "Deployment"
 		if err := add(d); err != nil {
-			return nil, err
+			return nil, facts, err
 		}
 	}
 	sets := &appsv1.StatefulSetList{}
 	if err := reader.List(ctx, sets, opts...); err != nil {
-		return nil, err
+		return nil, facts, err
 	}
 	for i := range sets.Items {
 		st := &sets.Items[i]
 		st.Kind = "StatefulSet"
 		if err := add(st); err != nil {
-			return nil, err
+			return nil, facts, err
 		}
 	}
 	if ps, ok := r.app.(podSelector); ok {
 		// The Pods and the ReplicaSets are read with no cache: a cache would watch them, and the role of the operator has list on both and no watch (review S-G).
 		if r.apiReader == nil {
-			return nil, errors.New("the pods cannot be read: the operator has no reader without a cache")
+			return nil, facts, errors.New("the pods cannot be read: the operator has no reader without a cache")
 		}
 		pods := &corev1.PodList{}
-		if err := reader.List(ctx, pods, client.InNamespace(a.GetNamespace()), client.MatchingLabels(ps.podLabels(a))); err != nil {
-			return nil, err
+		if err := reader.List(ctx, pods, client.InNamespace(a.GetNamespace()), client.MatchingLabels(ps.podLabels(a)), client.Limit(maxLivePods)); err != nil {
+			return nil, facts, err
+		}
+		if pods.Continue != "" {
+			return nil, facts, errTooManyPods
 		}
 		revs, err := r.currentRevisions(ctx, reader, a.GetNamespace(), deployments.Items, sets.Items)
 		if err != nil {
-			return nil, err
+			return nil, facts, err
 		}
 		for i := range pods.Items {
 			pod := &pods.Items[i]
 			pod.Kind = "Pod"
-			// Never believe the annotation that the Pod carries: it is the operator's, set below for a Pod of a previous revision.
-			delete(pod.Annotations, conn.AnnotationPreviousRevision)
-			if revs.previous(pod) {
-				if pod.Annotations == nil {
-					pod.Annotations = map[string]string{}
-				}
-				pod.Annotations[conn.AnnotationPreviousRevision] = "true"
-			}
+			controlled, previous := revs.classify(pod)
+			facts.controlled[pod.Name], facts.previous[pod.Name] = controlled, previous
 			if err := add(pod); err != nil {
-				return nil, err
+				return nil, facts, err
 			}
 		}
 	}
-	return out, nil
+	return out, facts, nil
 }
 
-// revisions are the current revisions of the workloads of an app, as the cluster says them: the pod-template-hash of the current ReplicaSet of each Deployment, and the update revision of each StatefulSet.
-// A revision that cannot be told is absent: the Pods of that workload are then all checked in full (fail closed).
+// revisions is what the controllers of the Pods of an app say, read from the objects themselves: for a Deployment, the ReplicaSets that it controls (by UID, listed by its selector) with their hash, which of
+// them is the current revision (none when two claim it), and whether it is rolling out; for a StatefulSet, its update revision, its replicas and whether it is rolling out.
 type revisions struct {
-	deployments map[string]string // Deployment name -> pod-template-hash of its current ReplicaSet
-	sets        map[string]string // StatefulSet name -> update revision
+	replicaSets map[types.UID]replicaSetRevision
+	sets        map[types.UID]setRevision
+}
+
+type replicaSetRevision struct {
+	hash string
+	// current is true for the ReplicaSet of the current revision of its Deployment, previous for one of an older revision of a Deployment that is rolling out.
+	current, previous bool
+}
+
+type setRevision struct {
+	name     string
+	replicas int32
+	update   string
+	rolling  bool
 }
 
 const (
@@ -2014,14 +2046,19 @@ const (
 	labelSetRevision   = "controller-revision-hash"
 )
 
-// currentRevisions reads the ReplicaSets of the Deployments of the app (the Pods of a rollout belong to several of them).
+// currentRevisions reads the ReplicaSets of the Deployments of the app: those that the Deployment controls by UID, found by its selector. Two ReplicaSets that claim the current revision of a Deployment
+// leave that revision unknown: its Pods are then all checked in full.
 func (r *appReconciler) currentRevisions(ctx context.Context, reader client.Reader, namespace string, deployments []appsv1.Deployment,
 	sets []appsv1.StatefulSet) (revisions, error) {
-	revs := revisions{deployments: map[string]string{}, sets: map[string]string{}}
+	revs := revisions{replicaSets: map[types.UID]replicaSetRevision{}, sets: map[types.UID]setRevision{}}
 	for i := range sets {
-		if rev := sets[i].Status.UpdateRevision; rev != "" {
-			revs.sets[sets[i].Name] = rev
+		st := &sets[i]
+		replicas := int32(1)
+		if st.Spec.Replicas != nil {
+			replicas = *st.Spec.Replicas
 		}
+		revs.sets[st.UID] = setRevision{name: st.Name, replicas: replicas, update: st.Status.UpdateRevision,
+			rolling: st.Status.UpdateRevision != "" && (st.Status.CurrentRevision != st.Status.UpdateRevision || st.Status.UpdatedReplicas < replicas)}
 	}
 	for i := range deployments {
 		d := &deployments[i]
@@ -2030,38 +2067,72 @@ func (r *appReconciler) currentRevisions(ctx context.Context, reader client.Read
 			continue
 		}
 		replicaSets := &appsv1.ReplicaSetList{}
-		if err := reader.List(ctx, replicaSets, client.InNamespace(namespace), client.MatchingLabels(d.Spec.Selector.MatchLabels)); err != nil {
+		if err := reader.List(ctx, replicaSets, client.InNamespace(namespace), client.MatchingLabels(d.Spec.Selector.MatchLabels), client.Limit(maxLivePods)); err != nil {
 			return revs, err
 		}
+		if replicaSets.Continue != "" {
+			return revs, errTooManyPods
+		}
+		var mine []*appsv1.ReplicaSet
+		claims := 0
 		for j := range replicaSets.Items {
 			rs := &replicaSets.Items[j]
-			if ctl := metav1.GetControllerOf(rs); ctl != nil && ctl.UID == d.UID && rs.Annotations[revisionAnnotation] == want && rs.Labels[labelPodHash] != "" {
-				revs.deployments[d.Name] = rs.Labels[labelPodHash]
+			if ctl := metav1.GetControllerOf(rs); ctl == nil || ctl.UID != d.UID || rs.Labels[labelPodHash] == "" {
+				continue
 			}
+			mine = append(mine, rs)
+			if rs.Annotations[revisionAnnotation] == want {
+				claims++
+			}
+		}
+		rolling := deploymentRollingOut(d)
+		for _, rs := range mine {
+			current := rs.Annotations[revisionAnnotation] == want
+			revs.replicaSets[rs.UID] = replicaSetRevision{hash: rs.Labels[labelPodHash], current: current,
+				previous: rolling && claims == 1 && !current}
 		}
 	}
 	return revs, nil
 }
 
-// previous tells whether a Pod belongs to an older revision of its workload: its controller is a ReplicaSet of a Deployment, or a StatefulSet, of the app, whose current revision is known and is not the Pod's.
-// A Pod that no workload of the app controls, or whose workload has no known revision, is not previous: it is checked in full.
-func (v revisions) previous(pod *corev1.Pod) bool {
+// deploymentRollingOut: the Deployment has not finished its rollout and has not given up: Pods of an older revision are expected. A Deployment that is complete, or whose progress deadline passed, has none.
+func deploymentRollingOut(d *appsv1.Deployment) bool {
+	for _, c := range d.Status.Conditions {
+		if c.Type == appsv1.DeploymentProgressing && c.Reason == "ProgressDeadlineExceeded" {
+			return false
+		}
+	}
+	want := int32(1)
+	if d.Spec.Replicas != nil {
+		want = *d.Spec.Replicas
+	}
+	return d.Status.UpdatedReplicas < want || d.Status.Replicas > d.Status.UpdatedReplicas
+}
+
+// classify tells whether a workload of the app controls the Pod, by UID (the ReplicaSet that a Deployment of the app controls and that is listed, the hash of which is the Pod's; the StatefulSet itself, under a
+// name <set>-<ordinal> with the ordinal below its replicas), and whether the Pod is of an older revision of a workload that is rolling out.
+func (v revisions) classify(pod *corev1.Pod) (controlled, previous bool) {
 	ctl := metav1.GetControllerOf(pod)
 	if ctl == nil {
-		return false
+		return false, false
 	}
 	switch ctl.Kind {
 	case "ReplicaSet":
-		hash := pod.Labels[labelPodHash]
-		for name, current := range v.deployments {
-			if ctl.Name == name+"-"+hash {
-				return hash != current
-			}
+		rs, ok := v.replicaSets[ctl.UID]
+		if !ok || pod.Labels[labelPodHash] != rs.hash {
+			return false, false
 		}
+		return true, rs.previous
 	case "StatefulSet":
-		if current, ok := v.sets[ctl.Name]; ok {
-			return pod.Labels[labelSetRevision] != current
+		st, ok := v.sets[ctl.UID]
+		if !ok || !strings.HasPrefix(pod.Name, st.name+"-") {
+			return false, false
 		}
+		ordinal, err := strconv.Atoi(strings.TrimPrefix(pod.Name, st.name+"-"))
+		if err != nil || ordinal < 0 || int32(ordinal) >= st.replicas || strconv.Itoa(ordinal) != strings.TrimPrefix(pod.Name, st.name+"-") {
+			return false, false
+		}
+		return true, st.rolling && st.update != "" && pod.Labels[labelSetRevision] != st.update
 	}
-	return false
+	return false, false
 }

@@ -43,10 +43,6 @@ const (
 // rolls their pods.
 const AnnotationConnectionsHash = "lasuite.startx.fr/connections-hash"
 
-// AnnotationPreviousRevision is set by the operator, on its in-memory copy of a Pod that it reads, when the Pod belongs to a revision of its workload that is not the current one (a rollout under way). It is
-// never written to the cluster, and the operator clears it from every Pod that it reads before it sets it, so that a Pod that carries it is not believed.
-const AnnotationPreviousRevision = "lasuite.startx.fr/previous-revision"
-
 // Keys of the values that the helpers below write.
 const (
 	valueName = "name"

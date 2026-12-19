@@ -247,7 +247,10 @@ func (k gristApp) valuesWithRelease(ctx context.Context, r *appReconciler, a app
 	setGristAdmin(g)
 	effect := grist.Effect(p)
 	return appValues{operator: operator, defaults: grist.Defaults(),
-		check: func(objs []*unstructured.Unstructured) []string { return grist.EffectViolations(objs, effect) }}, nil
+		check: func(objs []*unstructured.Unstructured) []string { return grist.EffectViolations(objs, effect) },
+		liveCheck: func(objs []*unstructured.Unstructured, f podFacts) []string {
+			return grist.EffectViolationsLive(objs, effect, grist.LiveFacts{Live: true, Controlled: f.controlled, Previous: f.previous})
+		}}, nil
 }
 
 // setGristAdmin writes the condition GristAdmin: whether an administrator is configured, never who.
