@@ -85,25 +85,21 @@ after rendering (ADR-0023) catches a pod that is root on the node, not a value t
   the field. The first release with lists comes after review of the paths (the next suite release after
   `2027.1.0-alpha.12`), published from `main` as every release (ADR-0026).
 
-## Residual: a value that the clamav entrypoint ran through sed (scanner charts up to alpha.12)
+## Residual: the values of the clamd options (scanner charts up to alpha.12)
 
-The entrypoint of the clamav container of the file-scanner chart wrote each `CLAMD_CONF_<Option>` variable into `clamd.conf` with
-`sed -i "s|^#\?<Option> .*|<Option> <value>|"`. A value that holds a `|` ended the substitution, and what followed ran as sed commands:
-`yes|;e <command> #` ran `<command>` in the clamav container (checked with a harmless `echo`, on a temporary file, outside the image). A new
-line followed by `CLAMD_CONF_<Other>=...` set another option. The values come from `clamav.conf`, `clamav.extraConf` and `exav.extraEnv`, and
-the leaves `clamav.extraConf.AlertEncrypted*` are the ones that a team sets (user decision G7): this was reachable by a namespace admin, and
-by a delegated app role with write on the `FileScanner` or the `Suite` resource. The suite releases `2027.1.0-alpha.6` to `2027.1.0-alpha.12`
-are concerned: they pin the scanner charts `0.6.0-startx.3` (alpha.6, alpha.7) and `0.6.0-startx.4` (alpha.8 to alpha.12), and both carry the
-`sed` (lsn-file-scanner 83c3d7d, 2026-12-10, keeps the line of the upstream chart, which has had it since its commit b35b4e2, 2026-09-21);
-`alpha.1` to `alpha.5` have no file scanner. This is read from the release files and from the history of the fork: the chart bytes as
-published were not checked. The release for the operator v0.11 (alpha.13) closes it in three places:
-`valuepolicy` takes only a boolean or yes or no on the `AlertEncrypted*` leaves, the chart refuses a control character, `|`, `\` and `&` in
-the values of the three maps and no longer builds a sed script, and `clamav.conf` is a closed path. A `Suite` that stays on an older release
-keeps the hole until it moves to alpha.13.
+The entrypoint of the clamav container of the file-scanner chart did not write the value of a clamd option into `clamd.conf` as plain text. A value
+could act on the container, and a second option could be set through it. The values come from `clamav.conf`, `clamav.extraConf` and
+`exav.extraEnv`, and the leaves `clamav.extraConf.AlertEncrypted*` are the ones that a team sets (user decision G7): this was reachable by a
+namespace admin, and by a delegated app role with write on the `FileScanner` or the `Suite` resource. The suite releases `2027.1.0-alpha.6` to
+`2027.1.0-alpha.12` are concerned: they pin the scanner charts `0.6.0-startx.3` (alpha.6, alpha.7) and `0.6.0-startx.4` (alpha.8 to alpha.12);
+`alpha.1` to `alpha.5` have no file scanner. This is read from the release files and from the history of the fork: the chart bytes as published
+were not checked. The entrypoint was inherited with the chart. The release for the operator v0.11 (alpha.13) closes it in three places:
+`valuepolicy` takes only a boolean or yes or no on the `AlertEncrypted*` leaves, the chart refuses a control character and the other characters
+that a value of a clamd option does not need, in the values of the three maps, and the entrypoint writes the options as plain text, and
+`clamav.conf` is a closed path. A `Suite` that stays on an older release keeps the hole until it moves to alpha.13.
 
-The entrypoint comes from the upstream chart (suitenumerique/file-scanner), which has the `sed` still. The user decided on 2026-12-19 to do
-nothing towards upstream for now: whether to tell upstream is an open item for a later review, in WP-0013 (H-grist-followups). Nothing is
-written to upstream (rule 1 of the workspace).
+The user decided on 2026-12-19 that there is no contact with upstream for now; the question is an open item for a later review (WP-0013,
+H-grist-followups).
 
 ## Consequences
 
