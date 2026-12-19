@@ -26,6 +26,9 @@ import (
 // Keycloak operator and by the community operator.
 const KeycloakAPIVersion = "k8s.keycloak.org/v2beta1"
 
+// conditionTrue is the status of a condition of the Keycloak resource that holds.
+const conditionTrue = "True"
+
 // Keys of the unstructured objects that recur.
 const (
 	keySpec = "spec"
@@ -462,9 +465,9 @@ func KeycloakReady(u *unstructured.Unstructured) (bool, string) {
 	}
 	name := u.GetName()
 	switch {
-	case ready != nil && ready["status"] == "True":
+	case ready != nil && ready["status"] == conditionTrue:
 		return true, fmt.Sprintf("Keycloak %s is ready", name)
-	case errors != nil && errors["status"] == "True" && errors["message"] != "":
+	case errors != nil && errors["status"] == conditionTrue && errors["message"] != "":
 		return false, fmt.Sprintf("Keycloak %s has errors: %v", name, errors["message"])
 	case ready != nil && ready["message"] != nil && ready["message"] != "":
 		return false, fmt.Sprintf("Keycloak %s is not ready: %v", name, ready["message"])
@@ -484,7 +487,7 @@ func KeycloakRolledOut(u *unstructured.Unstructured) bool {
 		if m["type"] != "Ready" {
 			continue
 		}
-		if m["status"] != "True" {
+		if m["status"] != conditionTrue {
 			return false
 		}
 		switch g := m["observedGeneration"].(type) {
