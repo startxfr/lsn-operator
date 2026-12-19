@@ -172,6 +172,28 @@ volumes removed afterwards; the script and the client are in `hack/grist-spike/`
 9. Admin: the default e-mail, the support user and the boot key (`GRIST_BOOT_KEY`) are not set from user values and the
    admin page is not reachable through the public route.
 
+## Findings of T1, second part (2026-12-19): read in the source of the fork, not run
+
+Read in `lsn-grist-core` at `7d92ab029` (the clone of `grist-core`), without starting anything. They fix the values contract of the chart and correct two statements above.
+
+- **One bucket for the documents, with versioning: not two buckets.** The official example `docker-compose-examples/grist-with-keycloak-postgres-redis-rustfs`
+  sets one bucket (`GRIST_DOCS_MINIO_BUCKET`, with `GRIST_DOCS_MINIO_ENDPOINT`, `_PORT`, `_USE_SSL`, `_ACCESS_KEY`, `_SECRET_KEY`) and enables the versioning of that bucket
+  (`rc bucket version enable`); the snapshots of a document are versions of its object, and `GRIST_EXTERNAL_ATTACHMENTS_MODE=snapshots` keeps the attachments in the
+  same place. The "bucket for the snapshots" of the amendment above does not exist: one bucket, one set of credentials, versioning on as a prerequisite (T9). The checks
+  of D5 apply to that bucket. Variables of the AWS credential chain and a prefix (`GRIST_DOCS_S3_*`) exist too; the chart uses the `MINIO` family of the example.
+- **The database** is `TYPEORM_TYPE=postgres`, `TYPEORM_HOST`, `_PORT`, `_DATABASE`, `_USERNAME`, `_PASSWORD`; **the cache** `REDIS_URL`; **the session** `GRIST_SESSION_SECRET`.
+- **Roles.** `GRIST_SERVERS` takes `home`, `docs`, `static`, `app` (default `home,docs,static`), as the ADR says. Each doc worker needs a distinct identity:
+  `GRIST_DOC_WORKER_ID`, or an address that reaches it and no other (`APP_DOC_INTERNAL_URL`, then `APP_DOC_URL`; `DocWorkerIdentity.ts`). A StatefulSet gives each pod a stable name and address.
+- **Routing of a browser to a doc worker.** Without `GRIST_FLEET`, every doc worker must be reachable by the browser at a public URL of its own (`APP_DOC_URL`, `README.md`):
+  a route per worker, as this ADR planned. `GRIST_FLEET` lets one URL serve all the workers (the servers proxy to each other), but it needs a build that has the proxy
+  and an activation key that includes it (`FlexServer.ts` l.1510, `BootProbe.ts` l.195): it is a feature of the full edition, not of the community image.
+- **The admin.** The official example sets `GRIST_ADMIN_EMAIL`, the e-mail of the administrator. That variable is not in the list of ADR requirement 9 and the effect assertion
+  now refuses it; the first version has no administrator set by the operator. Whether a `Suite` field carries one, and who may write it, is an open question for lsn-security.
+- **Org layout.** `GRIST_SINGLE_ORG=<name>` pins the instance to one team site, `GRIST_ORG_IN_PATH=true` serves the teams under a path; `APP_HOME_URL` and `APP_UNTRUSTED_URL`
+  are the two origins. Which layout a `Suite` gets is a choice for T4; one team site per `Suite` fits the isolation of ADR-0024.
+- **Still to verify**, by running the images (T1 on a workstation or T10): the cookie domain and `SameSite` on the second origin, the real routing of a document to a worker through
+  Valkey, the health endpoint of a worker, and what a worker needs from Keycloak (the login is a job of the home servers if the roles are split; to confirm).
+
 ## Amendment (2026-12-19): the design review of lsn-security
 
 lsn-security reviewed this ADR and WP-0014 on 2026-12-19: the direction and the nine requirements are right, and the documents may be
@@ -192,8 +214,8 @@ pushed as `proposed`. The points below must be settled for the ADR to be `accept
 - A database index of its own in Valkey is not isolation: any client that has the password can `SELECT` another index, and Grist keeps in
   Valkey which worker serves which document, so write access to it redirects every document of the `Suite`. See requirement 10. The scanner
   queue of [ADR-0018](ADR-0018-filescanner-in-a-suite.md), cited above as the precedent, has the same question.
-- The bucket of the documents and the bucket of the snapshots are two buckets with two sets of credentials; the checks of D5 (the bucket
-  check, its budget, `allowedS3Endpoints`) apply to both.
+- The documents bucket is ONE bucket with versioning (the snapshots are its versions: see the findings above, which correct the earlier text of two buckets); the checks of
+  D5 (the bucket check, its budget, `allowedS3Endpoints`) apply to it.
 
 **With ADR-0029.** No published suite release has the allowlist yet, so a user value can still reach the chart: requirement 1 holds without it.
 

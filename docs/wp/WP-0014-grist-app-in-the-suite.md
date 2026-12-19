@@ -55,7 +55,7 @@ and the app runs on kind and on the OpenShift lab with the edition and the login
 - [ ] T4 Controller and `internal/apps/grist`: creation by the `Suite` ([ADR-0017](../adr/ADR-0017-suite-composition.md)),
   mapping to chart values, the allowlist of user values ([ADR-0029](../adr/ADR-0029-allowlist-of-user-values-in-the-suite-release.md)),
   conditions (`Available`, `AppsReady`), the suite release entry (chart by digest).
-- [ ] T5 Infrastructure: database and role in PostgreSQL, the two buckets (documents, snapshots) with a set of credentials each and the checks of D5 on both,
+- [ ] T5 Infrastructure: database and role in PostgreSQL, the documents bucket (one bucket, versioning on, one set of credentials, the checks of D5; see the findings of T1, second part),
   Valkey isolated per `Suite` (an instance of its own, or an ACL user with a key pattern; the same answer for the scanner queue), the
   generated Secrets (session secret, boot key: random per `Suite`, rotatable), per-`Suite` isolation ([ADR-0024](../adr/ADR-0024-per-suite-isolation-of-external-data.md)).
 - [ ] T6 Login: the Keycloak client of the app (OIDC mode, `GRIST_IN_SERVICE=true`, `GRIST_FORCE_LOGIN=true`, a verified e-mail required, the route refuses
