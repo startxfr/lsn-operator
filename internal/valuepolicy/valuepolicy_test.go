@@ -83,3 +83,63 @@ func TestTheExceptionListIsExact(t *testing.T) {
 		}
 	}
 }
+
+// The three closed paths are refused with everything under them (a release cannot allow them, and a user cannot set a leaf of them), and
+// nothing next to them is: a key that only starts like one, the same key under another parent, the exceptions of clamav.extraConf.
+func TestTheClosedPathsAreRefusedByPrefix(t *testing.T) {
+	for _, tc := range []struct {
+		path, key string
+	}{
+		{"backend.cronjobs", "cronjobs"},
+		{"backend.cronjobs.0", "cronjobs"},
+		{"backend.cronjobs.0.name", "cronjobs"},
+		{"backend.cronjobs.0.schedule", "cronjobs"},
+		{"backend.cronjobs.0.something.deeper", "cronjobs"},
+		{"malwareDetection.fileScanner.parameters", "parameters"},
+		{"malwareDetection.fileScanner.parameters.base_url", "parameters"},
+		{"malwareDetection.fileScanner.parameters.a.b.c", "parameters"},
+		{"clamav.conf", "conf"},
+		{"clamav.conf.ScanArchive", "conf"},
+		{"clamav.conf.MaxFileSize", "conf"},
+		{"clamav.conf.a.b", "conf"},
+	} {
+		if got := ClosedPath(strings.Split(tc.path, ".")); got != tc.key {
+			t.Errorf("ClosedPath(%q) = %q, want %q", tc.path, got, tc.key)
+		}
+		if got := Forbidden(strings.Split(tc.path, ".")); got == "" {
+			t.Errorf("Forbidden(%q) = %q, want a refusal", tc.path, got)
+		}
+	}
+	// another parent, a key that only starts like one, an exception: the rule is anchored at the top of the values
+	for _, p := range []string{"frontend.cronjobs", "backend.cronjobsFoo", "clamav.confFoo", "clamav.extraConf.AlertEncrypted", "a.clamav.conf",
+		"malwareDetection.fileScanner.enabled", "malwareDetection.fileScanner.parametersFoo", "backend.cronjob"} {
+		if got := ClosedPath(strings.Split(p, ".")); got != "" {
+			t.Errorf("ClosedPath(%q) = %q: not under a closed path", p, got)
+		}
+	}
+	for _, p := range []string{"backend.cronjobs", "malwareDetection.fileScanner.parameters", "clamav.conf", "backend.cronjobs.0.command", "clamav.conf.ScanArchive"} {
+		if err := CheckAllowed(p); err == nil {
+			t.Errorf("CheckAllowed(%q) = nil: a release may not allow a closed path, nor one under it", p)
+		}
+	}
+	// the exceptions stay exactly what they were
+	if CheckAllowed("clamav.extraConf.AlertEncrypted") != nil {
+		t.Error("clamav.extraConf.AlertEncrypted is an exception and must stay allowed")
+	}
+}
+
+func TestUnderClosedPathsFindsWhatTheOperatorWouldWrite(t *testing.T) {
+	values := map[string]any{
+		"backend":          map[string]any{"replicas": 2, "cronjobs": []any{map[string]any{"name": "a"}}},
+		"clamav":           map[string]any{"conf": map[string]any{"X": "y"}, "extraConf": map[string]any{"AlertEncrypted": "yes"}},
+		"malwareDetection": map[string]any{"fileScanner": map[string]any{"enabled": true, "parameters": map[string]any{"a": 1}}},
+		"frontend":         map[string]any{"cronjobs": []any{}},
+	}
+	got := strings.Join(UnderClosedPaths(values), " ")
+	if want := "backend.cronjobs clamav.conf malwareDetection.fileScanner.parameters"; got != want {
+		t.Errorf("UnderClosedPaths = %q, want %q", got, want)
+	}
+	if got := UnderClosedPaths(map[string]any{"backend": map[string]any{"replicas": 2}}); len(got) != 0 {
+		t.Errorf("UnderClosedPaths of values outside the closed paths = %v", got)
+	}
+}

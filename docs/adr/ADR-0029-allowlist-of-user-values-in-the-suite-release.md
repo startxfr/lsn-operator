@@ -45,6 +45,14 @@ after rendering (ADR-0023) catches a pod that is root on the node, not a value t
   Parse, where a release that allows such a path is refused (so `TestPublishedReleases` applies it to every release file;
   a path of one key and a path under `global` are refused too), and at run time, to every leaf that a user sets, even under a
   path that the release allows, so that a list approved once cannot open a key that a chart later gives a new meaning.
+- **Three closed paths, by prefix.** Three maps and lists that the charts copy to a manifest, or into a setting that the backend
+  reads, are closed to the users with everything under them, whatever a release lists: `backend.cronjobs` (a command to run:
+  Docs and Drive), `malwareDetection.fileScanner.parameters` (merged into the JSON of the malware detection: Docs and
+  Drive) and `clamav.conf` (the options of clamd, which the chart maps to `CLAMD_CONF_<option>`: the file scanner). The
+  keys are compared exactly from the top of the values, so `backend.cronjobs.0.command` is refused as `backend.cronjobs` is, and
+  `clamav.extraConf.AlertEncrypted*` (below) is not touched. They were found by `hack/chart-scalars-fuzz.py --passthrough-out`
+  on the three charts; `TestPassThroughPathsOfTheChartsAreClosed` fails when a new pass-through path can be allowed without a
+  reason, and a test of each app shows that nothing the operator writes (`Values()`, `Defaults()`) lies under them.
 - **One exception, in the code.** The three leaves `clamav.extraConf.AlertEncrypted`, `AlertEncryptedArchive` and
   `AlertEncryptedDoc` (user decision G7 of 2026-12-12: the team sets them per `Suite`) are allowed with a scalar value, and
   only those leaves: not `clamav.extraConf` as a whole, not another key of that map (`ScanArchive`, `MaxFileSize`), not a
