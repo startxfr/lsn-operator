@@ -307,17 +307,19 @@ func expansionViolations(who string, c map[string]any) []string {
 	var out []string
 	items, _ := c["env"].([]any)
 	// POD_NAME and POD_NAMESPACE may be expanded only when they are the fields of the Pod that the doc role defines (review R3 of lsn-security).
-	fields := map[string]string{}
+	// Each of the two is defined once, and only by its field: a second definition (a literal after the field) would be what the expansion reads (review C7).
+	fields, defined := map[string]string{}, map[string]int{}
 	for _, it := range items {
 		if m, ok := it.(map[string]any); ok {
 			n, _ := m["name"].(string)
+			defined[n]++
 			if vf, _ := m["valueFrom"].(map[string]any); vf != nil {
 				ref, _ := vf["fieldRef"].(map[string]any)
 				fields[n], _ = ref["fieldPath"].(string)
 			}
 		}
 	}
-	podFields := fields["POD_NAME"] == "metadata.name" && fields["POD_NAMESPACE"] == "metadata.namespace"
+	podFields := fields["POD_NAME"] == "metadata.name" && fields["POD_NAMESPACE"] == "metadata.namespace" && defined["POD_NAME"] == 1 && defined["POD_NAMESPACE"] == 1
 	for _, it := range items {
 		m, ok := it.(map[string]any)
 		if !ok {

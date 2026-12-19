@@ -34,10 +34,28 @@ func TestViolationsShownAreBounded(t *testing.T) {
 	if !strings.Contains(message, "the variable NNNN") {
 		t.Errorf("the message does not name the variable any more: %.100s", message)
 	}
-	// a name with a multi-byte character cut in the middle stays valid UTF-8
-	cut := boundedViolations([]string{strings.Repeat("é", 300)}, 1)[0]
-	if strings.ToValidUTF8(cut, "?") != cut {
-		t.Error("a cut violation is not valid UTF-8")
+	// a name with a multi-byte character cut in the middle stays valid UTF-8, at an even and at an odd byte
+	for _, prefix := range []string{"", "x"} {
+		cut := boundedViolations([]string{prefix + strings.Repeat("é", 300)}, 1)[0]
+		if strings.ToValidUTF8(cut, "?") != cut {
+			t.Errorf("prefix %q: a cut violation is not valid UTF-8", prefix)
+		}
+	}
+	// three violations of one Pod whose name is 253 characters long stay three texts, each with its reason (review C5)
+	pod := "Pod/" + strings.Repeat("p", 253)
+	reasons := []string{": the volume persist is missing", ": readinessProbe is missing: the operator renders it", ": enableServiceLinks is not false"}
+	three := make([]string, 0, len(reasons))
+	for _, r := range reasons {
+		three = append(three, pod+r)
+	}
+	for i, v := range boundedViolations(three, 3) {
+		if len(v) > maxViolationText || !strings.HasSuffix(v, reasons[i]) || !strings.HasPrefix(v, "Pod/ppp") {
+			t.Errorf("violation %d shown as %q", i, v)
+		}
+	}
+	// a violation within the limit is shown byte for byte, even when it is not valid UTF-8 (it is not passed through ToValidUTF8)
+	if raw := "Pod/x: \xff"; boundedViolations([]string{raw}, 1)[0] != raw {
+		t.Error("a short violation was changed")
 	}
 	_ = lasuitev1alpha1.ReasonPolicyRefused
 }

@@ -36,6 +36,26 @@ func TestGristPodExpansionNeedsThePodFields(t *testing.T) {
 			t.Errorf("%s: the expansion of POD_NAME is accepted: %s", name, got)
 		}
 	}
+	// a second definition of POD_NAME after the field: the expansion would read the literal (review C7)
+	o := copyObjects(objs)
+	spec, write := podOf(t, o, "StatefulSet")
+	c := firstContainer(spec)
+	env := c["env"].([]any)
+	i := envIndex(c, "POD_NAME")
+	c["env"] = append(env[:i+1:i+1], append([]any{map[string]any{"name": "POD_NAME", "value": "evil.example.net/x"}}, env[i+1:]...)...)
+	write(spec)
+	if got := strings.Join(EffectViolations(o, alone), "\n"); !strings.Contains(got, "holds a variable expansion") {
+		t.Errorf("POD_NAME defined twice: the expansion is accepted: %s", got)
+	}
+	// POD_NAME expanded in a variable of the doc role that is not one of the three
+	o = copyObjects(objs)
+	spec, write = podOf(t, o, "StatefulSet")
+	c = firstContainer(spec)
+	c["env"] = append(c["env"].([]any), map[string]any{"name": "GRIST_ORG_IN_PATH", "value": "$(POD_NAME)"})
+	write(spec)
+	if got := strings.Join(EffectViolations(o, alone), "\n"); !strings.Contains(got, "GRIST_ORG_IN_PATH holds a variable expansion") {
+		t.Errorf("POD_NAME expanded in another variable: accepted: %s", got)
+	}
 }
 
 // TestGristCAVolumeAndClaimAreTheOnesOfTheApp (review R4): the Secret of the CA is mounted as the chart does (the key ca.crt under its own name, the default mode), not as a whole Secret, with another key
@@ -60,6 +80,8 @@ func TestGristCAVolumeAndClaimAreTheOnesOfTheApp(t *testing.T) {
 		"another mode":                  caVolume(map[string]any{"secretName": "grist-oidc", "defaultMode": int64(511), "items": []any{map[string]any{"key": "ca.crt", "path": "ca.crt"}}}),
 		"another Secret":                caVolume(map[string]any{"secretName": "tenant-secret", "items": []any{map[string]any{"key": "ca.crt", "path": "ca.crt"}}}),
 		"an optional Secret":            caVolume(map[string]any{"secretName": "grist-oidc", "optional": true, "items": []any{map[string]any{"key": "ca.crt", "path": "ca.crt"}}}),
+		"a fractional mode (review C7)": caVolume(map[string]any{"secretName": "grist-oidc", "defaultMode": 420.5, "items": []any{map[string]any{"key": "ca.crt", "path": "ca.crt"}}}),
+		"an item with a mode":           caVolume(map[string]any{"secretName": "grist-oidc", "items": []any{map[string]any{"key": "ca.crt", "path": "ca.crt", "mode": int64(511)}}}),
 	} {
 		objs := copyObjects(objects(res))
 		spec, write := podOf(t, objs, "Deployment")

@@ -1937,15 +1937,25 @@ func renderedObjects(res *render.Result) []*unstructured.Unstructured {
 // PolicyRefused. The message names what is wrong and never a value: tenants read it.
 // maxViolationText bounds one violation as it is shown: a name that a writer made 20 000 characters long must not make an event note (limit 1024 bytes) or a condition message (limit 32 768) that the API
 // refuses, which would keep the old condition and silence the verdict (review R1 of lsn-security). n violations are shown, the others are counted.
-const maxViolationText = 200
+// A violation over the limit keeps its head (the object) and its tail (the reason), so that three violations of one object with a long name stay three different texts (review C5 of lsn-security).
+const (
+	maxViolationText = 200
+	violationHead    = 80
+	violationTail    = 110
+)
+
+// boundedViolation cuts one violation as boundedViolations shows it. A cut in the middle of a character drops its bytes; a violation within the limit is shown as it is.
+func boundedViolation(v string) string {
+	if len(v) <= maxViolationText {
+		return v
+	}
+	return strings.ToValidUTF8(v[:violationHead], "") + "..." + strings.ToValidUTF8(v[len(v)-violationTail:], "")
+}
 
 func boundedViolations(violations []string, n int) []string {
 	shown := make([]string, 0, n+1)
 	for _, v := range violations[:min(len(violations), n)] {
-		if len(v) > maxViolationText {
-			v = strings.ToValidUTF8(v[:maxViolationText], "") + "..."
-		}
-		shown = append(shown, v)
+		shown = append(shown, boundedViolation(v))
 	}
 	if len(violations) > n {
 		shown = append(shown, fmt.Sprintf("and %d more", len(violations)-n))

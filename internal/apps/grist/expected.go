@@ -466,7 +466,7 @@ func defaultToleration(v any) bool {
 // the operator, is refused: an annotation is how a pod asks for a network attachment, for a sidecar, for an AppArmor profile or for a device. Not verified on a real cluster (checked against the documentation of
 // each component): a key that is missing shows up as a refusal in the lab gate.
 var clusterPodAnnotations = []string{
-	"openshift.io/scc",                  // OpenShift: the SCC under which the pod was admitted (WP-0003 of lsn-startx-context records openshift.io/scc=lsn-opensearch on a pod of the SNO)
+	"openshift.io/scc",                  // OpenShift: the SCC under which the pod was admitted
 	"k8s.v1.cni.cncf.io/network-status", // Multus: the networks attached to the pod, written by the CNI after the start
 	"k8s.ovn.org/pod-networks",          // OVN-Kubernetes: the addresses that the network plugin gave to the pod
 }
@@ -567,7 +567,7 @@ func numberIs(v any, n int64) bool {
 	case int64:
 		return t == n
 	case float64:
-		return int64(t) == n
+		return t == float64(n) // 420.5 is no mode (review C7)
 	case int:
 		return int64(t) == n
 	}
