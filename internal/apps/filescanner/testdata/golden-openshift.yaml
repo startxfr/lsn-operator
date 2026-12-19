@@ -13,7 +13,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: file-scanner
     app.kubernetes.io/version: 0.6.0
-    helm.sh/chart: file-scanner-0.6.0-startx.4
+    helm.sh/chart: file-scanner-0.6.0-startx.5
     lasuite.startx.fr/app: FileScanner.acme.filescanner
   name: filescanner
   namespace: acme
@@ -48,7 +48,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: file-scanner
     app.kubernetes.io/version: 0.6.0
-    helm.sh/chart: file-scanner-0.6.0-startx.4
+    helm.sh/chart: file-scanner-0.6.0-startx.5
     lasuite.startx.fr/app: FileScanner.acme.filescanner
   name: filescanner
   namespace: acme
@@ -76,14 +76,23 @@ data:
     cp /etc/clamav/clamd.conf "$clamd_conf"
     cp /etc/clamav/freshclam.conf "$freshclam_conf"
 
-    # set_option <file> <option> <value>: replaces the option's line (commented or
-    # not), appends when the file has none.
+    # set_option <file> <option> <value>: drops the lines of the option (commented
+    # or not) and appends it with its value. The value is only printed, never put in
+    # a sed script: a '|' in it used to end the substitution and let the rest run as
+    # sed commands ('e' runs a command).
     set_option() {
-      if grep -q "^#\\?$2 " "$1"; then
-        sed -i "s|^#\\?$2 .*|$2 $3|" "$1"
-      else
-        printf '%s %s\n' "$2" "$3" >> "$1"
+      # grep exits 1 when it selects no line (the file held only this option: fine) and 2 on an error, such as an option name that is
+      # not a valid pattern: the file is then left as it is and the entrypoint stops, instead of being cut down to this one option.
+      rc=0
+      grep -v "^#\\?$2 " "$1" > "$1.new" || rc=$?
+      if [ "$rc" -gt 1 ]; then
+        rm -f "$1.new"
+        echo "set_option: cannot rewrite $1 for the option $2" >&2
+        return 1
       fi
+      printf '%s %s\n' "$2" "$3" >> "$1.new"
+      cat "$1.new" > "$1"
+      rm -f "$1.new"
     }
 
     # CLAMD_CONF_StreamMaxLength=2200M → "StreamMaxLength 2200M"
@@ -134,7 +143,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: file-scanner
     app.kubernetes.io/version: 0.6.0
-    helm.sh/chart: file-scanner-0.6.0-startx.4
+    helm.sh/chart: file-scanner-0.6.0-startx.5
     lasuite.startx.fr/app: FileScanner.acme.filescanner
   name: filescanner-clamav
   namespace: acme
@@ -149,7 +158,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: file-scanner
     app.kubernetes.io/version: 0.6.0
-    helm.sh/chart: file-scanner-0.6.0-startx.4
+    helm.sh/chart: file-scanner-0.6.0-startx.5
     lasuite.startx.fr/app: FileScanner.acme.filescanner
   name: filescanner
   namespace: acme
@@ -175,7 +184,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: file-scanner
     app.kubernetes.io/version: 0.6.0
-    helm.sh/chart: file-scanner-0.6.0-startx.4
+    helm.sh/chart: file-scanner-0.6.0-startx.5
     lasuite.startx.fr/app: FileScanner.acme.filescanner
   name: filescanner-clamav
   namespace: acme
@@ -201,7 +210,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: file-scanner
     app.kubernetes.io/version: 0.6.0
-    helm.sh/chart: file-scanner-0.6.0-startx.4
+    helm.sh/chart: file-scanner-0.6.0-startx.5
     lasuite.startx.fr/app: FileScanner.acme.filescanner
   name: filescanner-app
   namespace: acme
@@ -215,7 +224,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/config: 4b185662f13a0c1b8c9db90a8b018234a0772f453dc196e5366bc166ef1f8b01
+        checksum/config: db5d37043cd02d808c351e4d22f048dfa2e6da649c772ac9af57352cbfe98779
         checksum/secret: 01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b # gitleaks:allow
         lasuite.startx.fr/connections-hash: 0123abcd
       labels:
@@ -306,7 +315,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: file-scanner
     app.kubernetes.io/version: 0.6.0
-    helm.sh/chart: file-scanner-0.6.0-startx.4
+    helm.sh/chart: file-scanner-0.6.0-startx.5
     lasuite.startx.fr/app: FileScanner.acme.filescanner
   name: filescanner-clamav
   namespace: acme
@@ -320,7 +329,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/entrypoint: 23a631bfa3d69c111d135eaf0b1dba298dc353c10ce7d7313499439531d28189
+        checksum/entrypoint: ffc249da0c14df9d6689479b28542f2a1ed45d37bcd27bf02ef3959e842f967d
       labels:
         app.kubernetes.io/component: clamav
         app.kubernetes.io/instance: filescanner
@@ -440,7 +449,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: file-scanner
     app.kubernetes.io/version: 0.6.0
-    helm.sh/chart: file-scanner-0.6.0-startx.4
+    helm.sh/chart: file-scanner-0.6.0-startx.5
     lasuite.startx.fr/app: FileScanner.acme.filescanner
   name: filescanner-worker
   namespace: acme
@@ -454,7 +463,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/config: 4b185662f13a0c1b8c9db90a8b018234a0772f453dc196e5366bc166ef1f8b01
+        checksum/config: db5d37043cd02d808c351e4d22f048dfa2e6da649c772ac9af57352cbfe98779
         checksum/secret: 01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b # gitleaks:allow
         lasuite.startx.fr/connections-hash: 0123abcd
       labels:
@@ -556,7 +565,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: file-scanner
     app.kubernetes.io/version: 0.6.0
-    helm.sh/chart: file-scanner-0.6.0-startx.4
+    helm.sh/chart: file-scanner-0.6.0-startx.5
     lasuite.startx.fr/app: FileScanner.acme.filescanner
   name: filescanner-app
   namespace: acme
@@ -578,7 +587,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: file-scanner
     app.kubernetes.io/version: 0.6.0
-    helm.sh/chart: file-scanner-0.6.0-startx.4
+    helm.sh/chart: file-scanner-0.6.0-startx.5
     lasuite.startx.fr/app: FileScanner.acme.filescanner
   name: filescanner-worker
   namespace: acme

@@ -1,4 +1,4 @@
-# The Drive entry of the coming suite release 2027.1.0-alpha.9 (chart 1.2.0-startx.7 and
+# The Drive entry of the coming suite release 2027.1.0-alpha.9 (chart 1.2.0-startx.8 and
 # backend 1.2.0-startx.2, with the file-scanner webhook, ADR-0018): the
 # chart and images, plus what the operator needs to deploy Drive itself: the components
 # that receive a placement, the phases of the chart Jobs, and the Django settings that
@@ -12,8 +12,8 @@ apps:
   drive:
     chart:
       repository: oci://quay.io/startx_lsn/charts/drive
-      version: 1.2.0-startx.7
-      digest: sha256:533d94776aa90396bb545a1dddc004f550a39c4040573496b24cf9b6d80fe7ff
+      version: 1.2.0-startx.8
+      digest: sha256:46e874d0fab99fc093af3507e6f71a77b6dc01427596113231d14e56f7efa2eb
     images:
       - quay.io/startx_lsn/drive-backend:1.2.0-startx.2@sha256:bf9339350f706fdd8a9918915aa292f7433ec46cd76000bd05d7c36109bd26e6
       - docker.io/lasuite/drive-frontend:v1.2.0@sha256:bdcf6be79c90d396ede5dcfaa24de72cfb865cb8a9843c2369286f3b4e9eb6df

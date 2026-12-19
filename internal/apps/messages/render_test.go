@@ -216,7 +216,7 @@ func renderMessages(t *testing.T, params Params) *render.Result {
 // renderMessagesWith renders with more user values, merged over the test ones.
 func renderMessagesWith(t *testing.T, params Params, more map[string]any) *render.Result {
 	t.Helper()
-	ch, err := loader.Load(filepath.Join("testdata", "messages-0.1.0-startx.11.tgz"))
+	ch, err := loader.Load(filepath.Join("testdata", "messages-0.1.0-startx.12.tgz"))
 	if err != nil {
 		t.Fatal(err)
 	}

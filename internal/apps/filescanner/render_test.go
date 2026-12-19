@@ -301,7 +301,7 @@ func renderFileScanner(t *testing.T, params Params) *render.Result {
 // renderFileScannerWith renders with the given operator defaults and user values.
 func renderFileScannerWith(t *testing.T, params Params, defaults, user map[string]any) *render.Result {
 	t.Helper()
-	ch, err := loader.Load(filepath.Join("testdata", "file-scanner-0.6.0-startx.4.tgz"))
+	ch, err := loader.Load(filepath.Join("testdata", "file-scanner-0.6.0-startx.5.tgz"))
 	if err != nil {
 		t.Fatal(err)
 	}
