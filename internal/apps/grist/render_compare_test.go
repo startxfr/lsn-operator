@@ -148,6 +148,14 @@ func TestGristLiveObjectsEqualTheRender(t *testing.T) {
 			init["name"] = "init"
 			podSpec(u)["initContainers"] = []any{init}
 		}, "initContainers"},
+		{"an ephemeral container with the image and the env of Grist", "Deployment", func(u *unstructured.Unstructured) {
+			eph := map[string]any{}
+			for k, v := range container(u) {
+				eph[k] = v
+			}
+			eph["name"] = "debug"
+			podSpec(u)["ephemeralContainers"] = []any{eph}
+		}, "ephemeralContainers"},
 		{"a sidecar (restartPolicy Always) with the image and the env of Grist", kindStatefulSet, func(u *unstructured.Unstructured) {
 			side := map[string]any{"restartPolicy": "Always"}
 			for k, v := range container(u) {
