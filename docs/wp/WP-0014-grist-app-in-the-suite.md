@@ -61,7 +61,8 @@ and the app runs on kind and on the OpenShift lab with the edition and the login
 - [ ] T6 Login: the Keycloak client of the app (OIDC mode, `GRIST_IN_SERVICE=true`, `GRIST_FORCE_LOGIN=true`, a verified e-mail required, the route refuses
   `/boot` and `/admin` from outside); `forwardAuth` is refused by the CRD; the activation key
   from a Secret in the namespace of the `Suite`, refused when it is missing with `edition: full` or when something else uses it; the images by digest in both editions;
-  the full edition stops with a condition when `allowedGristFullEditionImages` is empty or does not hold the image, with no workload and no fallback; Grist is in the effect gate of D1 (`appsHoldHTTPS`) and
+  the full edition stops with a condition when `allowedGristFullEditionImages` is empty or does not hold the image, with no workload and no fallback; the match is by whole path
+  segments, and the condition names the reason only (no image, no registry: other tenants read it); Grist is in the effect gate of D1 (`appsHoldHTTPS`) and
   follows the label rule of `trustsItsOwnCA`.
 - [ ] T7 Exposure and policies: the hosts and routes ([ADR-0008](../adr/ADR-0008-platforms-and-exposure.md)); NetworkPolicies
   and the egress policy ([ADR-0019](../adr/ADR-0019-networkpolicies-of-a-suite.md)); webhooks and `REQUEST` off by default; the doc workers hold no client secret,
@@ -91,6 +92,9 @@ Each test below exists from the first commit of its task; until then it is skipp
 | `TestGristCRDCannotCarryABootKey` | T3 (active) | no property of the Grist CRD or of `Suite.spec.apps.grist`, in spec or status, can carry a boot key |
 | `TestGristImagesAreByDigest` | T3 (active) | the image fields of the app, of the Suite and of the platform list refuse a tag |
 | `TestGristFullEditionNeedsAnImageOfThePlatformList` | T6 | an empty list, or an image that is not on it, gives a condition and no workload; a tenant cannot edit the list |
+| `TestGristImageListMatchesWholePathSegments` | T6 | an image matches a registry path of the list by whole path segments: `registry/a/b` is allowed by `registry/a/`, `registry/a/bc` is not allowed by `registry/a/b/` |
+| `TestGristFullEditionConditionNamesNoImageNorRegistry` | T6 | the condition of a refused full edition names the reason only, never the image or the registry, which other tenants can read |
+| `TestGristValidationRulesAreTheSameInBothPlaces` | T3 (active) | the two CEL rules of the settings, on Grist and on Suite.spec.apps.grist, are the same text |
 | `TestGristActivationKeySecretIsUsedOnlyHere` | T6 | the key Secret is in the namespace of the Suite, used by nothing else, and in no status, condition, event, log or rendered env |
 | `TestGristActivationKeyIsNeverAValue` | T3 (active) | the activation key is a reference; its value appears in no status, condition, event, log or rendered env (`secretKeyRef` only) |
 | `TestGristEffectAssertionCoversEveryEnvPath` | T4 | env, `envFrom`, `command`, `args`, init containers, sidecars are asserted on the applied objects, for the sandbox, the boot key, the admin e-mail and the widget list |
