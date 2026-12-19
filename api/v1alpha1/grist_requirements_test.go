@@ -163,7 +163,8 @@ func TestGristImagesAreByDigest(t *testing.T) {
 	bad := []string{
 		"registry.example.com/team/grist:latest", "registry.example.com/team/grist:1.0@sha256:" + digest[:60],
 		"registry.example.com/team/grist@sha256:" + strings.ToUpper(digest), "registry.example.com/team/grist", "registry.example.com/team/grist@sha256:" + digest + " x",
-		"grist@sha256:" + digest, "/team/grist@sha256:" + digest, "",
+		"grist@sha256:" + digest, "/team/grist@sha256:" + digest, "library/grist@sha256:" + digest, "localhost/team/grist@sha256:" + digest,
+		"registry.example.com//grist@sha256:" + digest, "registry.example.com/../grist@sha256:" + digest, "registry.example.com/team/./grist@sha256:" + digest, "",
 	}
 	for name, re := range map[string]*regexp.Regexp{"Grist": app, "Suite": suite, "platform": allowedList} {
 		if !re.MatchString(good) {
@@ -181,7 +182,8 @@ func TestGristImagesAreByDigest(t *testing.T) {
 		}
 	}
 	// a bare host, a bare "a/", a path that does not end with a slash, and a path without a host must not allow a whole registry or a partial name
-	for _, no := range []string{"a/", "registry.example.com/", "registry.example.com", "registry.example.com/team", "/team/", "//", "registry.example.com//"} {
+	for _, no := range []string{"a/", "registry.example.com/", "registry.example.com", "registry.example.com/team", "/team/", "//", "registry.example.com//", "docker.io/", "library/", "localhost/team/", "registry.example.com/org/../x/",
+		"registry.example.com/org//", "registry.example.com/./", "registry.example.com/org-evil", "REGISTRY.example.com/org/"} {
 		if allowedList.MatchString(no) {
 			t.Errorf("the list of the platform accepts %q, which would allow more than a path of a registry", no)
 		}

@@ -75,7 +75,7 @@ type SuitePlatformSpec struct {
 	// image only; what replaces a signature for an image on this list is the digest that the admin records here.
 	// +kubebuilder:validation:MaxItems=32
 	// +kubebuilder:validation:items:MaxLength=400
-	// +kubebuilder:validation:items:Pattern=`^[a-z0-9][a-zA-Z0-9.:-]*/[a-zA-Z0-9._/-]+(@sha256:[0-9a-f]{64}|/)$`
+	// +kubebuilder:validation:items:Pattern=`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+(:[0-9]{1,5})?(/[a-z0-9][a-z0-9._-]*)+(@sha256:[0-9a-f]{64}|/)$`
 	// +optional
 	AllowedGristFullEditionImages []string `json:"allowedGristFullEditionImages,omitempty"`
 

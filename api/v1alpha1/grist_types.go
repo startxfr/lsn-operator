@@ -60,11 +60,11 @@ type GristSettings struct {
 	// +optional
 	Edition GristEdition `json:"edition,omitempty"`
 
-	// Image of the full edition, by digest only (a tag is refused): host/path@sha256: and 64 hexadecimal characters, the host included. Required with
+	// Image of the full edition, by digest only (a tag is refused): host/path@sha256: and 64 hexadecimal characters. The host is explicit and has a domain (so that no registry is implied), and the path has no empty or dot segment. Required with
 	// edition full, refused with community. STARTX mirrors and signs only the community image: this image comes from the registry of
 	// the user, and the licence is the user's. A Suite runs it only when the SuitePlatform lists it in allowedGristFullEditionImages.
 	// +kubebuilder:validation:MaxLength=400
-	// +kubebuilder:validation:Pattern=`^[a-z0-9][a-zA-Z0-9.:-]*/[a-zA-Z0-9._/-]+@sha256:[0-9a-f]{64}$`
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+(:[0-9]{1,5})?(/[a-z0-9][a-z0-9._-]*)+@sha256:[0-9a-f]{64}$`
 	// +optional
 	FullEditionImage string `json:"fullEditionImage,omitempty"`
 
