@@ -454,8 +454,8 @@ func volumeViolations(where string, spec map[string]any, role string, e *Expecte
 		seen[name] = true
 		switch {
 		case name == volPersist && role == roleHome && sourceOnly(v, "emptyDir"):
-		case name == volPersist && role == roleDoc && pod != "" && sourceOnly(v, "persistentVolumeClaim") && claimName(v) == volPersist+"-"+pod:
-		case name == "oidc-ca" && role == roleHome && sourceOnly(v, "secret") && (pc.previous || (e.CASecret != "" && secretVolumeName(v) == e.CASecret)):
+		case name == volPersist && role == roleDoc && pod != "" && strings.HasPrefix(pod, e.Name+"-doc-") && sourceOnly(v, "persistentVolumeClaim") && claimName(v) == volPersist+"-"+pod:
+		case name == "oidc-ca" && role == roleHome && sourceOnly(v, "secret") && caVolumeOK(v) && (pc.previous || (e.CASecret != "" && secretVolumeName(v) == e.CASecret)):
 		default:
 			out = append(out, where+": the volume "+name+" is not one that the operator renders")
 		}
@@ -467,6 +467,36 @@ func volumeViolations(where string, spec map[string]any, role string, e *Expecte
 		out = append(out, where+": the volume of the CA of Keycloak is missing")
 	}
 	return out
+}
+
+// caVolumeOK: the Secret of the CA is mounted as the chart does, the one key ca.crt under its own name, with the default mode and no more: another key mounted as ca.crt, or no list of items (which mounts the
+// whole Secret), is refused (review R4 of lsn-security).
+func caVolumeOK(v map[string]any) bool {
+	sec, _ := v["secret"].(map[string]any)
+	for k, val := range sec {
+		switch k {
+		case "secretName":
+		case "defaultMode":
+			if !numberIs(val, 420) {
+				return false
+			}
+		case "items":
+			items := asList(val)
+			if len(items) != 1 {
+				return false
+			}
+			it, _ := items[0].(map[string]any)
+			key, _ := it["key"].(string)
+			path, _ := it["path"].(string)
+			if key != c.KeyCACert || path != c.KeyCACert || len(it) != 2 {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	_, hasItems := sec["items"]
+	return hasItems
 }
 
 func claimName(v map[string]any) string {
@@ -545,7 +575,9 @@ func containerPodViolations(where string, ct map[string]any, role string, p Effe
 		bad("the container securityContext is not the unprivileged one of the operator")
 	}
 	out = append(out, mountViolations(who, ct, role, e, pc.previous)...)
-	if !pc.previous {
+	if pc.previous {
+		out = append(out, envNamesViolations(who, ct, e.Env[role])...)
+	} else {
 		out = append(out, envEqualViolations(who, ct, e.Env[role])...)
 	}
 	return out
@@ -673,6 +705,25 @@ func seccompIsRuntimeDefault(v any) bool {
 	t, _ := m["type"].(string)
 	_, hasPath := m["localhostProfile"]
 	return t == "RuntimeDefault" && !hasPath
+}
+
+// envNamesViolations is the part of the comparison of the variables that holds for a Pod of an older revision: every variable is one that the operator renders and none is set twice. A value or a
+// Secret of an earlier render is not compared (the host, the address of the administrator, the Secrets of the connections may have changed with the revision), a variable that nobody renders is refused.
+func envNamesViolations(who string, ct map[string]any, want map[string]envWant) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, it := range asList(ct["env"]) {
+		m, _ := it.(map[string]any)
+		name, _ := m["name"].(string)
+		if _, known := want[name]; !known {
+			out = append(out, who+": the variable "+name+" is not one that the operator renders")
+		}
+		if seen[name] {
+			out = append(out, who+": the variable "+name+" is set more than once")
+		}
+		seen[name] = true
+	}
+	return out
 }
 
 // envEqualViolations: the variables of the container are exactly the expected ones, each with its value, or its Secret and key, or its field, and a reference to a Secret is not optional.

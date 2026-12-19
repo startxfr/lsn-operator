@@ -270,6 +270,18 @@ var (
 func expansionViolations(who string, c map[string]any) []string {
 	var out []string
 	items, _ := c["env"].([]any)
+	// POD_NAME and POD_NAMESPACE may be expanded only when they are the fields of the Pod that the doc role defines (review R3 of lsn-security).
+	fields := map[string]string{}
+	for _, it := range items {
+		if m, ok := it.(map[string]any); ok {
+			n, _ := m["name"].(string)
+			if vf, _ := m["valueFrom"].(map[string]any); vf != nil {
+				ref, _ := vf["fieldRef"].(map[string]any)
+				fields[n], _ = ref["fieldPath"].(string)
+			}
+		}
+	}
+	podFields := fields["POD_NAME"] == "metadata.name" && fields["POD_NAMESPACE"] == "metadata.namespace"
 	for _, it := range items {
 		m, ok := it.(map[string]any)
 		if !ok {
@@ -277,7 +289,7 @@ func expansionViolations(who string, c map[string]any) []string {
 		}
 		n, _ := m["name"].(string)
 		v, _ := m["value"].(string)
-		if slices.Contains(docWorkerVariables, n) {
+		if podFields && slices.Contains(docWorkerVariables, n) {
 			v = podExpansions.Replace(v)
 		}
 		if strings.Contains(v, expansion) {
