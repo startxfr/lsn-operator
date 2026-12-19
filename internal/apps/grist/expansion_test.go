@@ -115,7 +115,7 @@ func TestGristValuesRefuseAnExpansionAndAnEndpointThatIsNoHost(t *testing.T) {
 			t.Errorf("%s: the value is in the error: %v", name, err)
 		}
 	}
-	for _, ok := range []string{"https://s3.eu-west-3.amazonaws.com", "http://minio.storage.svc:9000", "http://minio:9000", "http://10.0.0.5:9000", "https://S3.Example.COM"} {
+	for _, ok := range []string{"https://s3.eu-west-3.amazonaws.com", "http://minio.storage.svc:9000", "http://minio:9000", "http://192.0.2.5:9000", "https://S3.Example.COM"} {
 		p := testParams(false)
 		p.Storage.Endpoint = ok
 		if _, err := Values(p); err != nil {

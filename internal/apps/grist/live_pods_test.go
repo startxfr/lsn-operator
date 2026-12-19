@@ -107,12 +107,12 @@ func TestGristLivePodsAreCheckedLikeTheTemplate(t *testing.T) {
 		}
 		if openshift {
 			allowed["the pod user and groups of an SCC"] = func(s, _ map[string]any) {
-				s["securityContext"] = map[string]any{"runAsUser": int64(1000650000), "runAsGroup": int64(1000650000), "fsGroup": int64(1000650000),
-					"supplementalGroups": []any{int64(1000650000)}, "seLinuxOptions": map[string]any{"level": "s0:c26,c10"}}
+				s["securityContext"] = map[string]any{"runAsUser": int64(1000999000), "runAsGroup": int64(1000999000), "fsGroup": int64(1000999000),
+					"supplementalGroups": []any{int64(1000999000)}, "seLinuxOptions": map[string]any{"level": "s0:c99,c98"}}
 			}
 			allowed["the user and the SELinux options of an SCC in the container"] = func(_, c map[string]any) {
-				secCtx(c)["runAsUser"] = int64(1000650000)
-				secCtx(c)["seLinuxOptions"] = map[string]any{"level": "s0:c26,c10"}
+				secCtx(c)["runAsUser"] = int64(1000999000)
+				secCtx(c)["seLinuxOptions"] = map[string]any{"level": "s0:c99,c98"}
 			}
 		}
 		for name, allow := range allowed {
