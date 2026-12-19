@@ -62,6 +62,8 @@ type Params struct {
 	Hostname          string
 	UntrustedHostname string
 	WorkersDomain     string
+	// AdminEmail is the first administrator: one address, or empty for none (the pods then carry a reserved address). The status never shows it.
+	AdminEmail string
 	// SingleOrg is the one team site that the instance serves.
 	SingleOrg   string
 	OpenShift   bool
@@ -128,6 +130,9 @@ func Values(p Params) (map[string]any, error) {
 	if SameSite(p.Hostname, p.UntrustedHostname) {
 		return nil, errors.New("the untrusted hostname must be on a different site than the hostname: a subdomain would share cookies with the application")
 	}
+	if err := checkAdminEmail(p.AdminEmail); err != nil {
+		return nil, err
+	}
 	if p.SingleOrg == "" {
 		return nil, errors.New("the team site name is empty")
 	}
@@ -174,6 +179,7 @@ func Values(p Params) (map[string]any, error) {
 		"untrustedHostname": p.UntrustedHostname,
 		"workersDomain":     p.WorkersDomain,
 		"singleOrg":         p.SingleOrg,
+		"adminEmail":        p.AdminEmail,
 		"database": map[string]any{
 			valSecret: conn.Database.Name,
 			valKeys: map[string]any{"host": c.KeyHost, "port": c.KeyPort, "name": c.KeyDBName, "user": c.KeyUsername,
@@ -195,10 +201,23 @@ func Values(p Params) (map[string]any, error) {
 	return values, nil
 }
 
+var adminEmail = regexp.MustCompile(`^[a-z0-9._%+-]+@[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
+
+// checkAdminEmail repeats the rule of the schema, for a Grist resource that did not go through it (the fields of a Suite are copied). It never prints the address.
+func checkAdminEmail(a string) error {
+	if a == "" {
+		return nil
+	}
+	if len(a) > 254 || !adminEmail.MatchString(a) || strings.HasSuffix(a, ".invalid") || a == "support@getgrist.com" {
+		return errors.New("adminEmail is not one address in lower case, or it is on the reserved .invalid domain, or it is the default address of Grist")
+	}
+	return nil
+}
+
 // Defaults are the values that the operator sets below those of the suite release and the user: none for Grist.
 func Defaults() map[string]any { return map[string]any{} }
 
 // Effect returns what the pods of this Grist app must look like: the one image, the Secret of the boot key, and no envFrom.
 func Effect(p Params) EffectParams {
-	return EffectParams{Images: []string{p.Image}, BootKeySecret: GeneratedSecretName(p.Name)}
+	return EffectParams{Images: []string{p.Image}, BootKeySecret: GeneratedSecretName(p.Name), HomeURL: "https://" + p.Hostname, AdminEmail: p.AdminEmail}
 }

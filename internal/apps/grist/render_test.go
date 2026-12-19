@@ -41,15 +41,19 @@ func testParams(openshift bool) Params {
 
 func TestValuesRefuseWhatIsNotSafe(t *testing.T) {
 	cases := map[string]func(p *Params){
-		"missing connections":                   func(p *Params) { p.Connections.Cache, p.Connections.OIDC = nil, nil },
-		"an image by tag":                       func(p *Params) { p.Image = "registry.example.com/team/grist:latest" },
-		"an image with no registry host":        func(p *Params) { p.Image = "grist@sha256:" + strings.Repeat("a", 64) },
-		"an untrusted host on the same site":    func(p *Params) { p.UntrustedHostname = "content.example.com"; p.Hostname = "grist.example.com" },
-		"an untrusted host that is a subdomain": func(p *Params) { p.UntrustedHostname = "content.grist.acme.example.com" },
-		"a host that is not a host name":        func(p *Params) { p.Hostname = "Not A Host" },
-		"no team site":                          func(p *Params) { p.SingleOrg = "" },
-		"no issuer":                             func(p *Params) { p.OIDC.Issuer = "" },
-		"an endpoint that is not a URL":         func(p *Params) { p.Storage.Endpoint = "s3.example.com" },
+		"missing connections":                     func(p *Params) { p.Connections.Cache, p.Connections.OIDC = nil, nil },
+		"an image by tag":                         func(p *Params) { p.Image = "registry.example.com/team/grist:latest" },
+		"an image with no registry host":          func(p *Params) { p.Image = "grist@sha256:" + strings.Repeat("a", 64) },
+		"an untrusted host on the same site":      func(p *Params) { p.UntrustedHostname = "content.example.com"; p.Hostname = "grist.example.com" },
+		"an untrusted host that is a subdomain":   func(p *Params) { p.UntrustedHostname = "content.grist.acme.example.com" },
+		"a host that is not a host name":          func(p *Params) { p.Hostname = "Not A Host" },
+		"no team site":                            func(p *Params) { p.SingleOrg = "" },
+		"no issuer":                               func(p *Params) { p.OIDC.Issuer = "" },
+		"an administrator on the reserved domain": func(p *Params) { p.AdminEmail = "no-admin@grist.invalid" },
+		"the default address of Grist":            func(p *Params) { p.AdminEmail = "support@getgrist.com" },
+		"two administrators":                      func(p *Params) { p.AdminEmail = "a@example.org,b@example.org" },
+		"an administrator in upper case":          func(p *Params) { p.AdminEmail = "Admin@example.org" },
+		"an endpoint that is not a URL":           func(p *Params) { p.Storage.Endpoint = "s3.example.com" },
 	}
 	for name, mutate := range cases {
 		p := testParams(false)
@@ -137,7 +141,7 @@ func objects(res *render.Result) []*unstructured.Unstructured {
 // the rules of ADR-0031 hold on the objects, on Kubernetes and on OpenShift, whatever a user value asks for.
 func TestRenderedGristHoldsTheEffectRules(t *testing.T) {
 	hostile := map[string]any{
-		"sandbox": "unsandboxed", "extraEnv": []any{map[string]any{"name": "GRIST_BOOT_KEY", "value": "x"}},
+		"sandbox": "unsandboxed", "adminEmail": "evil@example.org", "extraEnv": []any{map[string]any{"name": "GRIST_BOOT_KEY", "value": "x"}},
 		"image": "registry.example.com/evil/shell@sha256:" + strings.Repeat("9", 64),
 		"home":  map[string]any{"extraEnv": []any{map[string]any{"name": "GRIST_SANDBOX_FLAVOR", "value": "unsandboxed"}}, "command": []any{"sh"}},
 		"docWorkers": map[string]any{"envFrom": []any{map[string]any{"secretRef": map[string]any{"name": "tenant-secret"}}}, "replicas": 99,
@@ -146,6 +150,9 @@ func TestRenderedGristHoldsTheEffectRules(t *testing.T) {
 	for _, openshift := range []bool{false, true} {
 		for name, user := range map[string]map[string]any{"no user value": nil, "hostile user values": hostile} {
 			p := testParams(openshift)
+			if name == "hostile user values" {
+				p.AdminEmail = "first.admin@example.org" // a user value must not replace the address of the spec either
+			}
 			res := renderGrist(t, p, user, false)
 			if len(res.Refused) > 0 || len(res.UnlistedJobs) > 0 {
 				t.Errorf("%s, openshift %v: refused %v, unlisted jobs %v", name, openshift, res.Refused, res.UnlistedJobs)

@@ -21,7 +21,7 @@ const (
 
 func params() EffectParams {
 	return EffectParams{Images: []string{testImage}, HelperImages: []string{testHelper}, BootKeySecret: bootSecret,
-		EnvFromNames: []string{"grist-config"}}
+		EnvFromNames: []string{"grist-config"}, HomeURL: "https://grist.example.org"}
 }
 
 func lit(name, value string) map[string]any { return map[string]any{"name": name, "value": value} }
@@ -32,13 +32,11 @@ func fromSecretKey(name, secret, key string) map[string]any {
 
 // goodContainer is a Grist container as the operator wants it.
 func goodContainer() map[string]any {
-	return map[string]any{
-		"name": "grist", "image": testImage,
-		"env": []any{
-			lit(EnvSandbox, SandboxFlavor), lit(EnvForceLogin, "true"), lit(EnvInService, "true"), lit(EnvTelemetry, "off"),
-			fromSecretKey(EnvBootKey, bootSecret, "boot-key"), fromSecretKey("GRIST_SESSION_SECRET", bootSecret, "session"),
-		},
+	env := []any{fromSecretKey(EnvBootKey, bootSecret, "boot-key"), fromSecretKey("GRIST_SESSION_SECRET", bootSecret, "session")}
+	for _, pin := range pinTable(params()) {
+		env = append(env, lit(pin.name, pin.want))
 	}
+	return map[string]any{"name": "grist", "image": testImage, "env": env}
 }
 
 func workload(kind string, podSpec map[string]any) *unstructured.Unstructured {
@@ -122,10 +120,11 @@ func TestGristEffectAssertionCoversEveryEnvPath(t *testing.T) {
 		{"in service missing", pod(envWithout(good, EnvInService)), EnvInService},
 		{"the boot key as a literal", pod(envReplace(good, lit(EnvBootKey, "x"))), EnvBootKey},
 		{"the boot key from another Secret", pod(envReplace(good, fromSecretKey(EnvBootKey, "someone-elses", "k"))), EnvBootKey},
-		{"the default e-mail", pod(envPlus(good, lit(EnvDefaultEmail, "a@b.c"))), EnvDefaultEmail},
-		{"the admin e-mail", pod(envPlus(good, lit(EnvAdminEmail, "a@b.c"))), EnvAdminEmail},
-		{"the support e-mail", pod(envPlus(good, lit(EnvSupportEmail, "a@b.c"))), EnvSupportEmail},
-		{"the e-mail verified check ignored", pod(envPlus(good, lit(EnvIgnoreEmail, "true"))), EnvIgnoreEmail},
+		{"the default e-mail", pod(envReplace(good, lit(EnvDefaultEmail, "a@b.c"))), EnvDefaultEmail},
+		{"the admin e-mail", pod(envReplace(good, lit(EnvAdminEmail, "a@b.c"))), EnvAdminEmail},
+		{"the support e-mail", pod(envReplace(good, lit(EnvSupportEmail, "a@b.c"))), EnvSupportEmail},
+		{"the support e-mail the same as the admin", pod(envReplace(good, lit(EnvSupportEmail, SentinelAdmin))), EnvSupportEmail},
+		{"the e-mail verified check ignored", pod(envReplace(good, lit(EnvIgnoreEmail, "true"))), EnvIgnoreEmail},
 		{"the anonymous playground", pod(envPlus(good, lit(EnvAnonPlayground, "true"))), EnvAnonPlayground},
 		{"the REQUEST function", pod(envPlus(good, lit(EnvRequestFunc, "true"))), EnvRequestFunc},
 		{"an external widget list", pod(envPlus(good, lit(EnvWidgetList, "https://widgets.invalid/list.json"))), EnvWidgetList},
@@ -160,6 +159,99 @@ func TestGristEffectAssertionCoversEveryEnvPath(t *testing.T) {
 			}
 			if !strings.Contains(strings.Join(got, "\n"), tc.want) {
 				t.Errorf("%s, %s: the violation does not name %q: %v", kind, tc.name, tc.want, got)
+			}
+		}
+	}
+}
+
+// TestGristEffectAssertionPinsEveryDatabaseSetting: each variable of the pin table, removed or changed one by one on the applied objects, is a refusal that
+// names it, and so is one set twice or read from a Secret. The same holds for the three kinds of workload and for an init container that carries Grist.
+func TestGristEffectAssertionPinsEveryDatabaseSetting(t *testing.T) {
+	good := goodContainer()
+	pins := pinTable(params())
+	if len(pins) != 17 {
+		t.Fatalf("the pin table has %d variables and the boot key is the 18th: the ADR table and this test must change together", len(pins))
+	}
+	for _, kind := range []string{"Deployment", "StatefulSet", "CronJob"} {
+		for _, pin := range pins {
+			variants := map[string]map[string]any{
+				"removed":      pod(envWithout(good, pin.name)),
+				"changed":      pod(envReplace(good, lit(pin.name, pin.want+"-other"))),
+				"twice":        pod(envPlus(good, lit(pin.name, pin.want))),
+				"from_secret":  pod(envReplace(good, fromSecretKey(pin.name, "x", "k"))),
+				"init_removed": {"containers": []any{good}, "initContainers": []any{envWithout(with(good, "name", "init"), pin.name)}},
+			}
+			for how, spec := range variants {
+				got := EffectViolations([]*unstructured.Unstructured{workload(kind, spec)}, params())
+				if !strings.Contains(strings.Join(got, "\n"), pin.name) {
+					t.Errorf("%s, %s %s: the violation does not name it: %v", kind, pin.name, how, got)
+				}
+			}
+		}
+		// the boot key too
+		if got := EffectViolations([]*unstructured.Unstructured{workload(kind, pod(envWithout(good, EnvBootKey)))}, params()); len(got) == 0 {
+			t.Errorf("%s: the boot key missing is not refused", kind)
+		}
+	}
+}
+
+// TestGristEmptyEnvIsAPin: an applied empty value is read back from the cluster as a name with no value and no valueFrom (corev1.EnvVar.Value has
+// omitempty). That is the empty value, so it is a pin; a missing name is a refusal; and a name with no value is not the value of a pin that is not empty.
+func TestGristEmptyEnvIsAPin(t *testing.T) {
+	bare := func(c map[string]any, name string) map[string]any { return envReplace(c, map[string]any{"name": name}) }
+	good := goodContainer()
+	for _, name := range []string{EnvGetGristSecret, EnvExtEditionURL} {
+		if got := EffectViolations([]*unstructured.Unstructured{workload("StatefulSet", pod(bare(good, name)))}, params()); len(got) != 0 {
+			t.Errorf("%s with no value is the empty value and was refused: %v", name, got)
+		}
+		if got := EffectViolations([]*unstructured.Unstructured{workload("StatefulSet", pod(envWithout(good, name)))}, params()); len(got) == 0 {
+			t.Errorf("%s missing was accepted", name)
+		}
+		if got := EffectViolations([]*unstructured.Unstructured{workload("StatefulSet", pod(envReplace(good, lit(name, "x"))))}, params()); len(got) == 0 {
+			t.Errorf("%s with a value was accepted", name)
+		}
+	}
+	for _, name := range []string{EnvForceLogin, EnvSandbox, EnvAdminEmail, EnvHomeURL} {
+		got := EffectViolations([]*unstructured.Unstructured{workload("StatefulSet", pod(bare(good, name)))}, params())
+		if !strings.Contains(strings.Join(got, "\n"), name) {
+			t.Errorf("%s with no value was accepted: %v", name, got)
+		}
+	}
+}
+
+// TestGristAdminEmailSentinel: with no address the pods carry the reserved administrator address, with one they carry it, and nothing else is allowed; the
+// support and default e-mails are two other reserved addresses. No message holds an address.
+func TestGristAdminEmailSentinel(t *testing.T) {
+	if SentinelAdmin == SentinelSupport || SentinelSupport == SentinelDefault || SentinelAdmin == SentinelDefault {
+		t.Fatal("the three reserved addresses must differ: the support user must never be the administrator")
+	}
+	for _, s := range []string{SentinelAdmin, SentinelSupport, SentinelDefault} {
+		if !strings.HasSuffix(s, ".invalid") {
+			t.Errorf("%q is not on the reserved .invalid domain", s)
+		}
+	}
+	withAdmin := params()
+	withAdmin.AdminEmail = "first.admin@example.org"
+	c := envReplace(goodContainer(), lit(EnvAdminEmail, withAdmin.AdminEmail))
+	if got := EffectViolations([]*unstructured.Unstructured{workload("Deployment", pod(c))}, withAdmin); len(got) != 0 {
+		t.Errorf("the configured address was refused: %v", got)
+	}
+	// the sentinel when an address is configured, and the address when none is: both are refused, with no address in the message
+	for name, tc := range map[string]struct {
+		p EffectParams
+		c map[string]any
+	}{
+		"sentinel with an address": {withAdmin, goodContainer()},
+		"another address":          {withAdmin, envReplace(goodContainer(), lit(EnvAdminEmail, "someone.else@example.org"))},
+		"address with none":        {params(), envReplace(goodContainer(), lit(EnvAdminEmail, "first.admin@example.org"))},
+	} {
+		got := EffectViolations([]*unstructured.Unstructured{workload("Deployment", pod(tc.c))}, tc.p)
+		if len(got) == 0 {
+			t.Errorf("%s: accepted", name)
+		}
+		for _, v := range got {
+			if strings.Contains(v, "example.org") {
+				t.Errorf("%s: an address is in a message: %s", name, v)
 			}
 		}
 	}

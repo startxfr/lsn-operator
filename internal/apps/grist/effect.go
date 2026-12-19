@@ -31,9 +31,24 @@ const (
 	EnvTelemetry      = "GRIST_TELEMETRY_LEVEL"
 	EnvIgnoreEmail    = "GRIST_OIDC_SP_IGNORE_EMAIL_VERIFIED"
 	EnvRequestFunc    = "GRIST_ENABLE_REQUEST_FUNCTION"
+	EnvHomeURL        = "APP_HOME_URL"
+	EnvLoginSystem    = "GRIST_LOGIN_SYSTEM_TYPE"
+	EnvServerEdition  = "GRIST_SERVER_EDITION"
+	EnvOrgCreation    = "GRIST_ORG_CREATION_ANYONE"
+	EnvPersonalOrgs   = "GRIST_PERSONAL_ORGS"
+	EnvGetGristSecret = "GRIST_GETGRISTCOM_SECRET"
+	EnvExtEditionURL  = "GRIST_EXT_FULL_EDITION_BASE_URL"
+	EnvMCP            = "GRIST_MCP_ENABLED"
 
 	// SandboxFlavor is the only sandbox of the first version: it needs no privilege ([ADR-0023]).
 	SandboxFlavor = "pyodide"
+
+	// The reserved addresses (RFC 2606, .invalid) that nobody can hold: the administrator when no address is configured, the support user
+	// and the default e-mail. They are three different addresses on purpose: the support user may add or remove everyone on a resource, so
+	// it must never be the administrator.
+	SentinelAdmin   = "no-admin@grist.invalid"
+	SentinelSupport = "no-support@grist.invalid"
+	SentinelDefault = "no-default@grist.invalid"
 )
 
 // EffectParams says what the operator expects of the pods of a Grist app. The check reads the EFFECT, the container specs of the objects as
@@ -47,6 +62,10 @@ type EffectParams struct {
 	HelperImages []string
 	// BootKeySecret is the Secret, made by the operator, that GRIST_BOOT_KEY may be read from. Empty: the variable is refused.
 	BootKeySecret string
+	// HomeURL is the https URL of the main host, the value of APP_HOME_URL: it must be the host of the route.
+	HomeURL string
+	// AdminEmail is the address of the first administrator, or empty for the reserved address.
+	AdminEmail string
 	// WidgetListURL is a pinned internal widget list. Empty: GRIST_WIDGET_LIST_URL must be absent or empty.
 	WidgetListURL string
 	// EnvFromNames are the Secrets and ConfigMaps, made by the operator, that envFrom may name. Everything else is refused: an envFrom
@@ -124,7 +143,7 @@ func containerViolations(where, list string, c map[string]any, p EffectParams) [
 	out = append(out, secretViolations(who, c)...)
 	out = append(out, commonEnvViolations(who, env, p)...)
 	if isGrist {
-		out = append(out, gristEnvViolations(who, env)...)
+		out = append(out, gristEnvViolations(who, env, p)...)
 		if !equalStrings(stringList(c["command"]), p.GristCommand) {
 			out = append(out, who+": command is not the entrypoint of the image")
 		}
@@ -193,9 +212,10 @@ func commonEnvViolations(who string, env map[string][]map[string]any, p EffectPa
 			out = append(out, who+": "+EnvBootKey+" is not read from the Secret that the operator made for it")
 		}
 	}
-	for _, n := range []string{EnvDefaultEmail, EnvSupportEmail, EnvAdminEmail, EnvIgnoreEmail} {
-		if len(env[n]) > 0 {
-			out = append(out, who+": "+n+" is set; the operator does not allow it")
+	// A container that is not a Grist container may carry a pinned variable only with the pinned value.
+	for _, pin := range pinTable(p) {
+		if entries := env[pin.name]; len(entries) > 0 && (len(entries) != 1 || literal(entries[0]) != pin.want) {
+			out = append(out, who+": "+pin.name+" is not the value that the operator pins")
 		}
 	}
 	for _, n := range []string{EnvAnonPlayground, EnvRequestFunc} {
@@ -211,16 +231,62 @@ func commonEnvViolations(who string, env map[string][]map[string]any, p EffectPa
 	return out
 }
 
-// gristEnvViolations are the rules of the containers that run Grist.
-func gristEnvViolations(who string, env map[string][]map[string]any) []string {
+// pin is a setting that Grist also reads from its database: the operator renders it in the env of every Grist container, with this value.
+// The environment wins over the database, and a setting that is absent from it is open to the install administrator (requirement 16).
+type pin struct{ name, want string }
+
+// pinTable is the table of ADR-0031 (requirement 16), but for the boot key, which is read from a Secret. An empty value is a pin.
+func pinTable(p EffectParams) []pin {
+	admin := p.AdminEmail
+	if admin == "" {
+		admin = SentinelAdmin
+	}
+	return []pin{
+		{EnvHomeURL, p.HomeURL},
+		{EnvForceLogin, "true"},
+		{EnvLoginSystem, "oidc"},
+		{EnvSandbox, SandboxFlavor},
+		{EnvServerEdition, "community"},
+		{EnvAnonPlayground, "false"},
+		{EnvInService, "true"},
+		{EnvAdminEmail, admin},
+		{EnvOrgCreation, "false"},
+		{EnvPersonalOrgs, "false"},
+		{EnvGetGristSecret, ""},
+		{EnvExtEditionURL, ""},
+		{EnvIgnoreEmail, "false"},
+		{EnvSupportEmail, SentinelSupport},
+		{EnvDefaultEmail, SentinelDefault},
+		{EnvTelemetry, "off"},
+		{EnvMCP, "false"},
+	}
+}
+
+// PinnedNames lists the variables that the operator pins, the boot key included: the table that a check of the settings list of the fork reads.
+func PinnedNames() []string {
+	out := []string{EnvBootKey}
+	for _, pin := range pinTable(EffectParams{}) {
+		out = append(out, pin.name)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// gristEnvViolations are the rules of the containers that run Grist: every pin is present once with its value (a name with no value and no
+// valueFrom is the empty value: an applied empty value is read back like that), and the boot key is read from the Secret of the operator.
+func gristEnvViolations(who string, env map[string][]map[string]any, p EffectParams) []string {
 	var out []string
-	for n, want := range map[string]string{
-		EnvSandbox: SandboxFlavor, EnvForceLogin: "true", EnvInService: "true", EnvTelemetry: "off",
-	} {
-		entries := env[n]
-		if len(entries) != 1 || literal(entries[0]) != want {
-			out = append(out, who+": "+n+" is not set once, as a literal, to the value that the operator requires")
+	for _, pin := range pinTable(p) {
+		entries := env[pin.name]
+		switch {
+		case len(entries) == 0:
+			out = append(out, who+": "+pin.name+" is missing; the operator pins it")
+		case len(entries) != 1 || literal(entries[0]) != pin.want:
+			out = append(out, who+": "+pin.name+" is not set once, as a literal, to the value that the operator pins")
 		}
+	}
+	if len(env[EnvBootKey]) == 0 {
+		out = append(out, who+": "+EnvBootKey+" is missing; it is read from the Secret that the operator made for it")
 	}
 	return out
 }
