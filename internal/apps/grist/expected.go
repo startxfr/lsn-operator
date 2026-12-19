@@ -308,6 +308,17 @@ func samePodSecurity(sc map[string]any, e *Expected, live bool) bool {
 	return true
 }
 
+// liveIdentityOK: the user or the group that the cluster gave the container: on Kubernetes the rendered one, on OpenShift one of the range of the project (not root).
+func liveIdentityOK(field string, v any, e *Expected) bool {
+	if e.OpenShift {
+		return nonZero(v)
+	}
+	return (field == keyRunAsUser && numberIs(v, KubernetesUser)) || (field == keyRunAsGroup && numberIs(v, 0))
+}
+
+// levelAllowed: SELinux options are the level that OpenShift gives, and nothing on Kubernetes.
+func levelAllowed(v any, e *Expected) bool { return e.OpenShift && levelOnly(v) }
+
 // nonZero: a number that is not 0 (root); allNonZero: a list of them.
 func nonZero(v any) bool { return !numberIs(v, 0) && isNumber(v) }
 
@@ -547,11 +558,11 @@ func containerSecurityOK(sc map[string]any, live bool, e *Expected) bool {
 	if live {
 		// what the cluster sets in the container, and no more (review Q2)
 		for _, f := range []string{keyRunAsUser, keyRunAsGroup} {
-			if v, set := sc[f]; set && !emptyValue(v) && !(e.OpenShift && nonZero(v)) && !(!e.OpenShift && f == keyRunAsUser && numberIs(v, KubernetesUser)) && !(!e.OpenShift && f == keyRunAsGroup && numberIs(v, 0)) {
+			if v, set := sc[f]; set && !emptyValue(v) && !liveIdentityOK(f, v, e) {
 				return false
 			}
 		}
-		if v, set := sc["seLinuxOptions"]; set && !emptyValue(v) && !(e.OpenShift && levelOnly(v)) {
+		if v, set := sc["seLinuxOptions"]; set && !emptyValue(v) && !levelAllowed(v, e) {
 			return false
 		}
 	}
