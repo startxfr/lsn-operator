@@ -8,6 +8,8 @@ package controller
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -16,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/yaml"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	c "github.com/startxfr/lsn-operator/internal/apps/connection"
@@ -62,7 +65,8 @@ func TestGristLivePodsOfAnOlderRevisionAreMarkedByTheOperator(t *testing.T) {
 		pod("stray", nil, map[string]string{labelPodHash: "old"}, forged),
 		pod("claims-another-owner", controlledBy("ReplicaSet", "something-else-old", "x"), map[string]string{labelPodHash: "old"}, nil),
 	}
-	r := &appReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(objs...).Build(), app: gristApp{enabled: true}}
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(objs...).Build()
+	r := &appReconciler{Client: cl, apiReader: cl, app: gristApp{enabled: true}}
 	g := &lasuitev1alpha1.Grist{ObjectMeta: metav1.ObjectMeta{Name: app, Namespace: ns}}
 	live, err := r.liveWorkloads(context.Background(), g, appLabel)
 	if err != nil {
@@ -84,7 +88,8 @@ func TestGristLivePodsOfAnOlderRevisionAreMarkedByTheOperator(t *testing.T) {
 	// A Deployment whose current ReplicaSet cannot be told: its Pods are checked in full.
 	noRevision := deployment.DeepCopy()
 	noRevision.Annotations = nil
-	r2 := &appReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(append(objs[1:], noRevision)...).Build(), app: gristApp{enabled: true}}
+	cl2 := fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(append(objs[1:], noRevision)...).Build()
+	r2 := &appReconciler{Client: cl2, apiReader: cl2, app: gristApp{enabled: true}}
 	live, err = r2.liveWorkloads(context.Background(), g, appLabel)
 	if err != nil {
 		t.Fatal(err)
@@ -93,5 +98,53 @@ func TestGristLivePodsOfAnOlderRevisionAreMarkedByTheOperator(t *testing.T) {
 		if u.GetKind() == "Pod" && u.GetName() == "home-old" && u.GetAnnotations()[c.AnnotationPreviousRevision] == "true" {
 			t.Error("a Pod of a Deployment with no known revision is taken for a previous revision")
 		}
+	}
+}
+
+// TestGristReadsPodsAndReplicaSetsWithListOnly (review S-G of lsn-security): the pods and the ReplicaSets are read by one namespaced list through the reader without a cache, so the role of the operator holds
+// list on both and no get or watch (a cache would watch them). Without that reader the check refuses to run: it never falls back to a cache that the role does not allow.
+func TestGristReadsPodsAndReplicaSetsWithListOnly(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "config", "rbac", "role.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var role struct {
+		Rules []struct {
+			APIGroups []string `json:"apiGroups"`
+			Resources []string `json:"resources"`
+			Verbs     []string `json:"verbs"`
+		} `json:"rules"`
+	}
+	if err := yaml.Unmarshal(data, &role); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string][]string{}
+	for _, rule := range role.Rules {
+		for _, res := range rule.Resources {
+			if res == "pods" || res == "replicasets" {
+				seen[res] = append(seen[res], rule.Verbs...)
+			}
+		}
+	}
+	for _, res := range []string{"pods", "replicasets"} {
+		if len(seen[res]) != 1 || seen[res][0] != "list" {
+			t.Errorf("the role holds %v on %s, want list only", seen[res], res)
+		}
+	}
+
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := appsv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := lasuitev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	r := &appReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).Build(), app: gristApp{enabled: true}}
+	g := &lasuitev1alpha1.Grist{ObjectMeta: metav1.ObjectMeta{Name: "grist", Namespace: "acme"}}
+	if _, err := r.liveWorkloads(context.Background(), g, "Grist.acme.grist"); err == nil {
+		t.Error("the pods are read through the cache of the operator when no reader without a cache is given")
 	}
 }

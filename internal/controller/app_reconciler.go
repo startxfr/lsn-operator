@@ -1971,6 +1971,10 @@ func (r *appReconciler) liveWorkloads(ctx context.Context, a appObject, appLabel
 		}
 	}
 	if ps, ok := r.app.(podSelector); ok {
+		// The Pods and the ReplicaSets are read with no cache: a cache would watch them, and the role of the operator has list on both and no watch (review S-G).
+		if r.apiReader == nil {
+			return nil, errors.New("the pods cannot be read: the operator has no reader without a cache")
+		}
 		pods := &corev1.PodList{}
 		if err := reader.List(ctx, pods, client.InNamespace(a.GetNamespace()), client.MatchingLabels(ps.podLabels(a))); err != nil {
 			return nil, err
