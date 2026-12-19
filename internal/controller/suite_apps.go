@@ -78,6 +78,22 @@ var suiteApps = []suiteApp{
 			m.Spec.AppSpec = spec
 			m.Spec.MessagesSettings = s.Spec.Apps.Messages.MessagesSettings
 		}},
+	{name: release.AppGrist, kind: gristApp{},
+		settings: func(a lasuitev1alpha1.SuiteApps) *lasuitev1alpha1.SuiteApp {
+			if a.Grist == nil {
+				return nil
+			}
+			return enabledApp(&a.Grist.SuiteApp)
+		},
+		build: func(obj appObject, s *lasuitev1alpha1.Suite, spec lasuitev1alpha1.AppSpec) {
+			g := obj.(*lasuitev1alpha1.Grist)
+			g.Spec.AppSpec = spec
+			g.Spec.GristSettings = s.Spec.Apps.Grist.GristSettings
+			if g.Spec.WorkersDomain == "" {
+				// Each doc worker has a host of its own, by default under the domain of the Suite.
+				g.Spec.WorkersDomain = s.Spec.Domain
+			}
+		}},
 	{name: release.AppFileScanner, kind: fileScannerApp{},
 		settings: func(a lasuitev1alpha1.SuiteApps) *lasuitev1alpha1.SuiteApp { return enabledApp(a.FileScanner) },
 		build: func(obj appObject, _ *lasuitev1alpha1.Suite, spec lasuitev1alpha1.AppSpec) {
@@ -555,6 +571,15 @@ func appConnections(s *lasuitev1alpha1.Suite, app string, scanning bool) lasuite
 		// Its queue in the durable Valkey, and its keys and hosts (ADR-0018).
 		return lasuitev1alpha1.AppConnections{DurableCache: ref(infra.ConnectionDurableCache),
 			Apps: ref(connectionApps)}
+	}
+	if app == release.AppGrist {
+		// Grist keeps its documents in one bucket, its sessions and the routing of its workers in a Valkey of its own (ADR-0031).
+		return lasuitev1alpha1.AppConnections{
+			Database:      ref(infra.ConnectionDatabase),
+			Cache:         ref(infra.ConnectionCache),
+			ObjectStorage: ref(infra.ConnectionObjectStorage),
+			OIDC:          ref(identity.ConnectionOIDC),
+		}
 	}
 	c := lasuitev1alpha1.AppConnections{
 		Database:      ref(infra.ConnectionDatabase),

@@ -253,6 +253,87 @@ var _ = Describe("Suite composition", func() {
 		Expect(apps.Message).To(ContainSubstring("waiting for the infrastructure and the identity"))
 	})
 
+	It("creates Grist with the fields the Suite owns, its own connections and the default workers domain, and deletes it when disabled", func() {
+		s := newSuite("cmp-grist")
+		s.Spec.Apps.Docs, s.Spec.Apps.Drive, s.Spec.Apps.Messages = nil, nil, nil
+		s.Spec.Apps.Grist = &lasuitev1alpha1.SuiteGristApp{SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true},
+			GristSettings: lasuitev1alpha1.GristSettings{UntrustedHostname: "grist-content.example.net", AdminEmail: "first.admin@example.org",
+				DocWorkers: &lasuitev1alpha1.GristDocWorkers{Replicas: 3}}}
+		Expect(k8sClient.Create(ctx, s)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, s))).To(Succeed()) })
+		for _, t := range []string{lasuitev1alpha1.ConditionInfrastructureReady, lasuitev1alpha1.ConditionIdentityReady} {
+			meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{Type: t, Status: metav1.ConditionTrue,
+				Reason: lasuitev1alpha1.ReasonReconciled})
+		}
+		r := &SuiteReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		_, _, err := r.reconcileApps(ctx, s, newSuitePlatform("prod"))
+		Expect(err).NotTo(HaveOccurred())
+		g := &lasuitev1alpha1.Grist{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "grist"}, g)).To(Succeed())
+		Expect(metav1.IsControlledBy(g, s)).To(BeTrue())
+		Expect(g.Spec.Hostname).To(Equal("grist.acme.example.com"))
+		Expect(g.Spec.UntrustedHostname).To(Equal("grist-content.example.net"))
+		Expect(g.Spec.WorkersDomain).To(Equal("acme.example.com"), "the doc workers are under the domain of the Suite by default")
+		Expect(g.Spec.AdminEmail).To(Equal("first.admin@example.org"))
+		Expect(g.Spec.DocWorkers.Replicas).To(BeNumerically("==", 3))
+		Expect(g.Spec.Connections.Database.Name).To(Equal("cmp-grist-grist-database"))
+		Expect(g.Spec.Connections.Cache.Name).To(Equal("cmp-grist-grist-cache"))
+		Expect(g.Spec.Connections.ObjectStorage.Name).To(Equal("cmp-grist-grist-object-storage"))
+		Expect(g.Spec.Connections.OIDC.Name).To(Equal("cmp-grist-grist-oidc"))
+		Expect(g.Spec.Connections.DurableCache).To(BeNil())
+		Expect(g.Spec.Connections.CollaborationDatabase).To(BeNil())
+		// the status of the Suite does not carry the address
+		status, _ := json.Marshal(s.Status)
+		Expect(string(status)).NotTo(ContainSubstring("example.org"))
+
+		By("a platform that sets no workers domain: the one of the Suite; a user value of the Suite: kept")
+		s.Spec.Apps.Grist.WorkersDomain = "workers.example.net"
+		_, _, err = r.reconcileApps(ctx, s, newSuitePlatform("prod"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(g), g)).To(Succeed())
+		Expect(g.Spec.WorkersDomain).To(Equal("workers.example.net"))
+
+		By("deleting Grist when the Suite disables it")
+		s.Spec.Apps.Grist.Enabled = false
+		_, _, err = r.reconcileApps(ctx, s, newSuitePlatform("prod"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(g), &lasuitev1alpha1.Grist{}))).To(BeTrue())
+	})
+
+	It("holds the closure of the plain HTTP of Keycloak until Grist runs with the HTTPS URL and CA (D1, effect gate)", func() {
+		s := newSuite("cmp-gate")
+		s.Spec.Apps.Docs, s.Spec.Apps.Drive, s.Spec.Apps.Messages = nil, nil, nil
+		s.Spec.Apps.Grist = &lasuitev1alpha1.SuiteGristApp{SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true},
+			GristSettings: lasuitev1alpha1.GristSettings{UntrustedHostname: "grist-content.example.net"}}
+		Expect(k8sClient.Create(ctx, s)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, s))).To(Succeed()) })
+		for _, t := range []string{lasuitev1alpha1.ConditionInfrastructureReady, lasuitev1alpha1.ConditionIdentityReady} {
+			meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{Type: t, Status: metav1.ConditionTrue,
+				Reason: lasuitev1alpha1.ReasonReconciled})
+		}
+		r := &SuiteReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		_, _, err := r.reconcileApps(ctx, s, newSuitePlatform("prod"))
+		Expect(err).NotTo(HaveOccurred())
+		oidc := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: infra.SecretName(s.Name, "grist", "oidc")}}
+		Expect(k8sClient.Create(ctx, oidc)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, oidc))).To(Succeed()) })
+		waiting, err := r.appsHoldHTTPS(ctx, s)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(waiting).To(Equal([]string{"grist"}), "a Grist that is not Available with the version of the oidc Secret holds the gate")
+
+		By("open when Grist is Available at its generation and has read this version of the Secret")
+		g := &lasuitev1alpha1.Grist{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "grist"}, g)).To(Succeed())
+		g.Status.OIDCSecretVersion = oidc.ResourceVersion
+		g.Status.ObservedGeneration = g.Generation
+		meta.SetStatusCondition(&g.Status.Conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionAvailable, Status: metav1.ConditionTrue,
+			Reason: lasuitev1alpha1.ReasonReconciled, ObservedGeneration: g.Generation})
+		Expect(k8sClient.Status().Update(ctx, g)).To(Succeed())
+		waiting, err = r.appsHoldHTTPS(ctx, s)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(waiting).To(BeEmpty())
+	})
+
 	It("never adopts an app resource that it did not create", func() {
 		s := newSuite("cmp-own")
 		s.Spec.Apps.Drive, s.Spec.Apps.Messages = nil, nil

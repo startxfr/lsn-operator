@@ -503,8 +503,8 @@ func recordVersion(s *lasuitev1alpha1.Suite, out appsOutcome) {
 }
 
 // upgradeOrder is the order in which the apps of a Suite move to a new release: the file
-// scanner that the others call, then Drive, Docs and Messages (ADR-0006).
-var upgradeOrder = []string{release.AppFileScanner, release.AppDrive, release.AppDocs, release.AppMessages}
+// scanner that the others call, then Drive, Docs and Messages (ADR-0006), then Grist, which calls none of them.
+var upgradeOrder = []string{release.AppFileScanner, release.AppDrive, release.AppDocs, release.AppMessages, release.AppGrist}
 
 // upgradeTurn says which app of a Suite may change release now.
 type upgradeTurn struct {

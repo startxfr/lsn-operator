@@ -124,6 +124,14 @@ rules:
 - apiGroups:
   - lasuite.startx.fr
   resources:
+  - grists
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - lasuite.startx.fr
+  resources:
   - messages
   verbs:
   - get
@@ -145,6 +153,12 @@ rules:
   - lasuite.startx.fr
   resources:
   - filescanners/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - lasuite.startx.fr
+  resources:
+  - grists/finalizers
   verbs:
   - update
 - apiGroups:
@@ -185,6 +199,14 @@ rules:
   - lasuite.startx.fr
   resources:
   - filescanners/status
+  verbs:
+  - get
+  - patch
+  - update
+- apiGroups:
+  - lasuite.startx.fr
+  resources:
+  - grists/status
   verbs:
   - get
   - patch

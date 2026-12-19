@@ -97,6 +97,15 @@ rules:
 - apiGroups:
   - lasuite.startx.fr
   resources:
+  - grists
+  verbs:
+  - create
+  - delete
+  - patch
+  - update
+- apiGroups:
+  - lasuite.startx.fr
+  resources:
   - messages
   verbs:
   - create

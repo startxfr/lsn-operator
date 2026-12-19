@@ -83,7 +83,7 @@ type SuiteReconciler struct {
 // +kubebuilder:rbac:groups=postgresql.cnpg.io,resources=backups,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=secrets;services,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=lasuite.startx.fr,resources=docs;drives;messages;filescanners,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=lasuite.startx.fr,resources=docs;drives;messages;filescanners;grists,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=ingresses,verbs=get;list;watch
 // +kubebuilder:rbac:groups=route.openshift.io,resources=routes,verbs=get;list;watch
@@ -314,6 +314,17 @@ func suiteHostnames(s *lasuitev1alpha1.Suite) []string {
 	}
 	host(release.AppDocs, s.Spec.Apps.Docs)
 	host(release.AppDrive, s.Spec.Apps.Drive)
+	if g := s.Spec.Apps.Grist; g != nil {
+		host(release.AppGrist, &g.SuiteApp)
+		if g.Enabled {
+			// The host of the untrusted content and the domain of the doc workers are names that the Suite uses too.
+			for _, h := range []string{g.UntrustedHostname, g.WorkersDomain} {
+				if h != "" {
+					hosts = append(hosts, h)
+				}
+			}
+		}
+	}
 	if m := s.Spec.Apps.Messages; m != nil {
 		host(release.AppMessages, &m.SuiteApp)
 	}
@@ -516,6 +527,7 @@ func (r *SuiteReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&lasuitev1alpha1.Drive{}).
 		Owns(&lasuitev1alpha1.Messages{}).
 		Owns(&lasuitev1alpha1.FileScanner{}).
+		Owns(&lasuitev1alpha1.Grist{}).
 		Owns(&corev1.Secret{}).
 		Owns(&corev1.Service{}).
 		Owns(&appsv1.StatefulSet{}).
