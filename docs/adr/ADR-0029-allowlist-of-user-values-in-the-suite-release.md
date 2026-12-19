@@ -92,9 +92,11 @@ The entrypoint of the clamav container of the file-scanner chart wrote each `CLA
 `yes|;e <command> #` ran `<command>` in the clamav container (checked with a harmless `echo`, on a temporary file, outside the image). A new
 line followed by `CLAMD_CONF_<Other>=...` set another option. The values come from `clamav.conf`, `clamav.extraConf` and `exav.extraEnv`, and
 the leaves `clamav.extraConf.AlertEncrypted*` are the ones that a team sets (user decision G7): this was reachable by a namespace admin, and
-by a delegated app role with write on the `FileScanner` or the `Suite` resource. Every published scanner chart that carries this entrypoint is
-concerned (the first STARTX entrypoint is lsn-file-scanner 83c3d7d, 2026-12-10; the upstream chart has had the same `sed` since its commit
-b35b4e2, 2026-09-21; the published charts were not each checked). The release for the operator v0.11 (alpha.13) closes it in three places:
+by a delegated app role with write on the `FileScanner` or the `Suite` resource. The suite releases `2027.1.0-alpha.6` to `2027.1.0-alpha.12`
+are concerned: they pin the scanner charts `0.6.0-startx.3` (alpha.6, alpha.7) and `0.6.0-startx.4` (alpha.8 to alpha.12), and both carry the
+`sed` (lsn-file-scanner 83c3d7d, 2026-12-10, keeps the line of the upstream chart, which has had it since its commit b35b4e2, 2026-09-21);
+`alpha.1` to `alpha.5` have no file scanner. This is read from the release files and from the history of the fork: the chart bytes as
+published were not checked. The release for the operator v0.11 (alpha.13) closes it in three places:
 `valuepolicy` takes only a boolean or yes or no on the `AlertEncrypted*` leaves, the chart refuses a control character, `|`, `\` and `&` in
 the values of the three maps and no longer builds a sed script, and `clamav.conf` is a closed path. A `Suite` that stays on an older release
 keeps the hole until it moves to alpha.13.
