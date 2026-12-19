@@ -91,12 +91,20 @@ formula() {
   python3 -I "$HERE/grist-client.py" "$SP" login >/dev/null && python3 -I "$HERE/grist-client.py" "$SP" formula
 }
 
+# the private directory is removed only if it is a folder named grist-spike, below the home or the temporary folder, and never the home itself
+spike_dir_is_safe() {
+  local p
+  p=$(realpath -m -- "$1") || return 1
+  [ "${p##*/}" = grist-spike ] || return 1
+  case $p in "$HOME"/*|/tmp/*|"${TMPDIR:-/tmp}"/*) ;; *) return 1 ;; esac
+  [ "$p" != "$HOME" ] && [ "$p" != / ]
+}
 down() {
   say "cleanup"
   podman pod rm -f "$POD" 2>&1 | tail -1
   podman rm -f kc grist grist-uid >/dev/null 2>&1
   podman volume rm -f grist-spike-persist grist-spike-persist2 2>&1 | tail -2
-  rm -rf "$SP"; echo "private directory removed"
+  if spike_dir_is_safe "$SP"; then rm -rf -- "$SP"; echo "private directory removed"; else echo "REFUSED: SPIKE_DIR must be a folder named grist-spike below the home or the temporary folder; nothing removed" >&2; fi
   podman ps -a --format '{{.Names}}' | grep -c -E 'grist|^kc$' | sed 's/^/containers left: /'
 }
 
