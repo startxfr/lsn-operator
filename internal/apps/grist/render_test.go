@@ -146,9 +146,10 @@ func objects(res *render.Result) []*unstructured.Unstructured {
 // the rules of ADR-0031 hold on the objects, on Kubernetes and on OpenShift, whatever a user value asks for.
 func TestRenderedGristHoldsTheEffectRules(t *testing.T) {
 	hostile := map[string]any{
-		"sandbox": "unsandboxed", "edition": "full", "adminEmail": "evil@example.org", "extraEnv": []any{map[string]any{"name": "GRIST_BOOT_KEY", "value": "x"}},
-		"image": "registry.example.com/evil/shell@sha256:" + strings.Repeat("9", 64),
-		"home":  map[string]any{"extraEnv": []any{map[string]any{"name": "GRIST_SANDBOX_FLAVOR", "value": "unsandboxed"}}, "command": []any{"sh"}},
+		"sandbox": "unsandboxed", "edition": "full", "adminEmail": "evil@example.org", "webhooks": "*", "nodeOptions": "--require /tmp/x", "caSecret": "tenant-secret",
+		"extraEnv": []any{map[string]any{"name": "GRIST_BOOT_KEY", "value": "x"}},
+		"image":    "registry.example.com/evil/shell@sha256:" + strings.Repeat("9", 64),
+		"home":     map[string]any{"extraEnv": []any{map[string]any{"name": "GRIST_SANDBOX_FLAVOR", "value": "unsandboxed"}}, "command": []any{"sh"}},
 		"docWorkers": map[string]any{"envFrom": []any{map[string]any{"secretRef": map[string]any{"name": "tenant-secret"}}}, "replicas": 99,
 			"image": "registry.example.com/evil/shell@sha256:" + strings.Repeat("8", 64)},
 	}

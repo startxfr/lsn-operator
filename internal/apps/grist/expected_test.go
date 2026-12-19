@@ -207,3 +207,58 @@ func TestGristEffectEqualsTheExpectedPods(t *testing.T) {
 }
 
 func listOf(v any) []any { l, _ := v.([]any); return l }
+
+// TestGristWorkersHoldNoClientSecretNorToken (WP-0014, review S5): the doc workers hold no variable that reads the Secret of the OIDC client, mount no Secret, and have no token of the cluster, on
+// Kubernetes and OpenShift, with and without a CA of Keycloak. Only the home servers hold the client. The test reads the pods as the chart renders them, and the expected set that the operator computes,
+// and a chart that gives the workers the client secret fails it.
+func TestGristWorkersHoldNoClientSecretNorToken(t *testing.T) {
+	for _, openshift := range []bool{false, true} {
+		for _, ca := range []bool{false, true} {
+			p := testParams(openshift)
+			p.OIDC.CA = ca
+			res := renderGrist(t, p, nil, false)
+			oidc := p.Connections.OIDC.Name
+			spec, _ := podOf(t, objects(res), "StatefulSet")
+			if got, ok := spec["automountServiceAccountToken"].(bool); !ok || got {
+				t.Errorf("openshift %v ca %v: the doc workers mount the token of the service account", openshift, ca)
+			}
+			c := firstContainer(spec)
+			for _, e := range c["env"].([]any) {
+				m := e.(map[string]any)
+				name, _ := m["name"].(string)
+				if strings.HasPrefix(name, "GRIST_OIDC_IDP_") || name == "NODE_EXTRA_CA_CERTS" {
+					t.Errorf("openshift %v ca %v: a doc worker has %s", openshift, ca, name)
+				}
+				vf, _ := m["valueFrom"].(map[string]any)
+				if ref, _ := vf["secretKeyRef"].(map[string]any); ref != nil && ref["name"] == oidc {
+					t.Errorf("openshift %v ca %v: a doc worker reads the Secret of the client through %s", openshift, ca, name)
+				}
+			}
+			for _, v := range listOf(spec["volumes"]) {
+				if vm, _ := v.(map[string]any); vm["secret"] != nil {
+					t.Errorf("openshift %v ca %v: a doc worker mounts a Secret", openshift, ca)
+				}
+			}
+			for _, secret := range Effect(p).Expect.SecretTargetsOf(roleDoc) {
+				if secret == oidc {
+					t.Errorf("openshift %v ca %v: the expected set of the doc workers reads the Secret of the client", openshift, ca)
+				}
+			}
+			// the home servers do hold the client (the login is their job)
+			home, _ := podOf(t, objects(res), "Deployment")
+			if _, i := envEntry(firstContainer(home), "GRIST_OIDC_IDP_CLIENT_SECRET"); i < 0 {
+				t.Errorf("openshift %v ca %v: the home servers lost the client secret", openshift, ca)
+			}
+			// a doc worker that is given the client secret is refused by the effect assertion
+			objs := copyObjects(objects(res))
+			wspec, write := podOf(t, objs, "StatefulSet")
+			wc := firstContainer(wspec)
+			wc["env"] = append(wc["env"].([]any), map[string]any{"name": "GRIST_OIDC_IDP_CLIENT_SECRET",
+				"valueFrom": map[string]any{"secretKeyRef": map[string]any{"name": oidc, "key": "clientSecret"}}})
+			write(wspec)
+			if got := EffectViolations(objs, Effect(p)); !strings.Contains(strings.Join(got, "\n"), "GRIST_OIDC_IDP_CLIENT_SECRET") {
+				t.Errorf("openshift %v ca %v: a doc worker with the client secret is not refused: %v", openshift, ca, got)
+			}
+		}
+	}
+}

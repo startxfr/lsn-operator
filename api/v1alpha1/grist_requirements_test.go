@@ -276,10 +276,6 @@ func TestGristFullEditionConditionNamesNoImageNorRegistry(t *testing.T) {
 	t.Skip("T6: the condition of a refused full edition names only the reason, never the image or the registry, which other tenants can read")
 }
 
-func TestGristWorkersHoldNoClientSecretNorToken(t *testing.T) {
-	t.Skip("T7: no Keycloak client secret and no service account token on the doc workers")
-}
-
 func TestGristBootKeyInServiceWithOIDC(t *testing.T) {
 	t.Skip("T10 and T12: the answer to the open question, in the cluster: does the boot key still give admin in service with OIDC active")
 }
