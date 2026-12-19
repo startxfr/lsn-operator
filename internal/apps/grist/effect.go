@@ -150,6 +150,7 @@ func containerViolations(where, list string, c map[string]any, p EffectParams) [
 	out = append(out, envFromViolations(who, c, p)...)
 	env := envByName(c)
 	out = append(out, secretViolations(who, c)...)
+	out = append(out, expansionViolations(who, c)...)
 	out = append(out, commonEnvViolations(who, env, p)...)
 	if isGrist {
 		out = append(out, gristEnvViolations(who, env, p)...)
@@ -207,6 +208,42 @@ func secretViolations(who string, c map[string]any) []string {
 		if _, literal := m["value"]; literal && secretLike.MatchString(n) {
 			if v, _ := m["value"].(string); v != "" {
 				out = append(out, fmt.Sprintf("%s: %s holds a literal value, it must be read from a Secret", who, n))
+			}
+		}
+	}
+	return out
+}
+
+// docWorkerVariables are the only variables that may carry an expansion, and only of POD_NAME and POD_NAMESPACE (the two fields of the Pod that the doc role defines).
+var (
+	docWorkerVariables = []string{"GRIST_DOC_WORKER_ID", "APP_DOC_URL", "APP_DOC_INTERNAL_URL"}
+	podExpansions      = strings.NewReplacer("$(POD_NAME)", "", "$(POD_NAMESPACE)", "")
+)
+
+// expansionViolations: a literal that holds $(NAME) is resolved by Kubernetes from the variables defined before it, a Secret included: through the host of an endpoint it would
+// put the boot key in a variable that is not a secret. Refused in every literal, in the command and the args, but the three variables of the doc role (review N1).
+func expansionViolations(who string, c map[string]any) []string {
+	var out []string
+	items, _ := c["env"].([]any)
+	for _, it := range items {
+		m, ok := it.(map[string]any)
+		if !ok {
+			continue
+		}
+		n, _ := m["name"].(string)
+		v, _ := m["value"].(string)
+		if slices.Contains(docWorkerVariables, n) {
+			v = podExpansions.Replace(v)
+		}
+		if strings.Contains(v, expansion) {
+			out = append(out, who+": "+n+" holds a variable expansion, which Kubernetes would resolve from another variable")
+		}
+	}
+	for _, list := range []string{"command", "args"} {
+		for _, a := range stringList(c[list]) {
+			if strings.Contains(a, expansion) {
+				out = append(out, who+": "+list+" holds a variable expansion")
+				break
 			}
 		}
 	}

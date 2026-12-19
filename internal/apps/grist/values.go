@@ -9,6 +9,7 @@ package grist
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"regexp"
 	"strings"
@@ -97,7 +98,25 @@ func MissingConnections(conn lasuitev1alpha1.AppConnections) []string {
 var (
 	digestImage = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+(:[0-9]{1,5})?(/[a-z0-9][a-z0-9._-]*)+@sha256:[0-9a-f]{64}$`)
 	hostName    = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
+	// s3Host is a DNS name of one or more labels (a Service of the cluster has some): a rendered host is never anything else than letters, digits, dots and hyphens.
+	s3Host = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$`)
 )
+
+// expansion is how Kubernetes expands a variable inside the value of an env entry or in a command: $(NAME), with the variables defined before it. A literal that the operator renders
+// must not carry one: through the host of the S3 endpoint, say, $(GRIST_BOOT_KEY) would put the boot key in a variable that the logs and the settings page print (review N1).
+const expansion = "$("
+
+// noExpansion refuses every value that the operator renders in a literal and that holds an expansion, whatever the field.
+func noExpansion(p Params) error {
+	for name, v := range map[string]string{"name": p.Name, "namespace": p.Namespace, "image": p.Image, "hostname": p.Hostname, "untrusted hostname": p.UntrustedHostname,
+		"workers domain": p.WorkersDomain, "admin address": p.AdminEmail, "team site": p.SingleOrg, "oidc issuer": p.OIDC.Issuer,
+		"object storage endpoint": p.Storage.Endpoint, "connections hash": p.ConnectionsHash} {
+		if strings.Contains(v, expansion) {
+			return fmt.Errorf("the %s holds a variable expansion, which Kubernetes would resolve in the pod", name)
+		}
+	}
+	return nil
+}
 
 // SameSite reports whether two host names are on the same site. It compares the last two labels: the public suffix list is not applied, so
 // a host under a suffix such as co.uk is taken for the same site as every other host of that suffix. That errs on the side of refusing.
@@ -118,6 +137,9 @@ func SameSite(a, b string) bool {
 func Values(p Params) (map[string]any, error) {
 	if missing := MissingConnections(p.Connections); len(missing) > 0 {
 		return nil, fmt.Errorf("missing connections: %s", strings.Join(missing, ", "))
+	}
+	if err := noExpansion(p); err != nil {
+		return nil, err
 	}
 	if !digestImage.MatchString(p.Image) {
 		return nil, errors.New("the image must be given by digest: host/path@sha256 and 64 hexadecimal characters")
@@ -223,11 +245,15 @@ func storageParts(endpoint string) (host, port string, useSSL bool, err error) {
 	if err != nil || (s3.Scheme != "http" && s3.Scheme != schemeHTTPS) || s3.Hostname() == "" {
 		return "", "", false, errors.New("the object storage endpoint is not an http or https URL")
 	}
+	host = strings.ToLower(s3.Hostname())
+	if net.ParseIP(host) == nil && !s3Host.MatchString(host) {
+		return "", "", false, errors.New("the object storage endpoint is not a host name or an address")
+	}
 	port = s3.Port()
 	if port == "" {
 		port = map[string]string{"http": "80", schemeHTTPS: "443"}[s3.Scheme]
 	}
-	return s3.Hostname(), port, s3.Scheme == schemeHTTPS, nil
+	return host, port, s3.Scheme == schemeHTTPS, nil
 }
 
 // PublicHosts are the names that a Grist app serves besides its own host, which the guardrails of the platform (allowedDomains) must check too: the host of the untrusted content, the
