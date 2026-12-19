@@ -15,8 +15,8 @@ apps:
       # ClamAV signatures seeded from the image, and clamd limits that are never reported
       # clean (AlertExceedsMax).
       repository: oci://quay.io/startx_lsn/charts/file-scanner
-      version: 0.6.0-startx.4
-      digest: sha256:4ed2859e7a1e2ebfd5a0627aa3debe4c38b21e428b1064623bdb54b7cb04568b
+      version: 0.6.0-startx.5
+      digest: sha256:e24726acb2105c92e0bcbbf06141334b985c42a71183616e5e7ec2c60267ad23
     # The app and the worker run the same upstream image; clamav/clamav is amd64 only.
     images:
       - ghcr.io/suitenumerique/file-scanner:0.6.0@sha256:9c560894c3539c0c9ca30adfaa5bfb46af2b0bf0019bea424bbb0390ed3e87e1

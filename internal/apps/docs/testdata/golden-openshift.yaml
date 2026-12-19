@@ -15,7 +15,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: docs
     app.kubernetes.io/version: latest
-    helm.sh/chart: docs-6.1.1-startx.13
+    helm.sh/chart: docs-6.1.1-startx.14
     lasuite.startx.fr/app: Docs.acme.docs
   name: docs-jwt-keys
   namespace: acme
@@ -32,7 +32,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: docs
     app.kubernetes.io/version: latest
-    helm.sh/chart: docs-6.1.1-startx.13
+    helm.sh/chart: docs-6.1.1-startx.14
     lasuite.startx.fr/app: Docs.acme.docs
   name: docs-jwt-keys
   namespace: acme
@@ -64,7 +64,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: docs
     app.kubernetes.io/version: latest
-    helm.sh/chart: docs-6.1.1-startx.13
+    helm.sh/chart: docs-6.1.1-startx.14
     lasuite.startx.fr/app: Docs.acme.docs
   name: docs-jwt-keys
   namespace: acme
@@ -90,7 +90,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: docs
     app.kubernetes.io/version: latest
-    helm.sh/chart: docs-6.1.1-startx.13
+    helm.sh/chart: docs-6.1.1-startx.14
     lasuite.startx.fr/app: Docs.acme.docs
   name: docs-jwt-keys
   namespace: acme
@@ -184,7 +184,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: docs
     app.kubernetes.io/version: latest
-    helm.sh/chart: docs-6.1.1-startx.13
+    helm.sh/chart: docs-6.1.1-startx.14
     lasuite.startx.fr/app: Docs.acme.docs
   name: docs-backend-migrate
   namespace: acme
@@ -409,7 +409,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: docs
     app.kubernetes.io/version: latest
-    helm.sh/chart: docs-6.1.1-startx.13
+    helm.sh/chart: docs-6.1.1-startx.14
     lasuite.startx.fr/app: Docs.acme.docs
   name: docs-yhub-init-db
   namespace: acme
@@ -574,7 +574,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: docs
     app.kubernetes.io/version: latest
-    helm.sh/chart: docs-6.1.1-startx.13
+    helm.sh/chart: docs-6.1.1-startx.14
     lasuite.startx.fr/app: Docs.acme.docs
   name: docs-media-proxy
   namespace: acme
@@ -590,7 +590,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: docs
     app.kubernetes.io/version: latest
-    helm.sh/chart: docs-6.1.1-startx.13
+    helm.sh/chart: docs-6.1.1-startx.14
     lasuite.startx.fr/app: Docs.acme.docs
   name: docs-backend
   namespace: acme
@@ -617,7 +617,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: docs
     app.kubernetes.io/version: latest
-    helm.sh/chart: docs-6.1.1-startx.13
+    helm.sh/chart: docs-6.1.1-startx.14
     lasuite.startx.fr/app: Docs.acme.docs
   name: docs-frontend
   namespace: acme
@@ -643,7 +643,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: docs
     app.kubernetes.io/version: latest
-    helm.sh/chart: docs-6.1.1-startx.13
+    helm.sh/chart: docs-6.1.1-startx.14
     lasuite.startx.fr/app: Docs.acme.docs
   name: docs-media-proxy
   namespace: acme
@@ -672,7 +672,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: docs
     app.kubernetes.io/version: latest
-    helm.sh/chart: docs-6.1.1-startx.13
+    helm.sh/chart: docs-6.1.1-startx.14
     lasuite.startx.fr/app: Docs.acme.docs
   name: docs-y-provider
   namespace: acme
@@ -699,7 +699,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: docs
     app.kubernetes.io/version: latest
-    helm.sh/chart: docs-6.1.1-startx.13
+    helm.sh/chart: docs-6.1.1-startx.14
     lasuite.startx.fr/app: Docs.acme.docs
   name: docs-yhub
   namespace: acme
@@ -726,7 +726,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: docs
     app.kubernetes.io/version: latest
-    helm.sh/chart: docs-6.1.1-startx.13
+    helm.sh/chart: docs-6.1.1-startx.14
     lasuite.startx.fr/app: Docs.acme.docs
   name: docs-backend
   namespace: acme
@@ -953,7 +953,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: docs
     app.kubernetes.io/version: latest
-    helm.sh/chart: docs-6.1.1-startx.13
+    helm.sh/chart: docs-6.1.1-startx.14
     lasuite.startx.fr/app: Docs.acme.docs
   name: docs-celery-worker
   namespace: acme
@@ -1198,7 +1198,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: docs
     app.kubernetes.io/version: latest
-    helm.sh/chart: docs-6.1.1-startx.13
+    helm.sh/chart: docs-6.1.1-startx.14
     lasuite.startx.fr/app: Docs.acme.docs
   name: docs-frontend
   namespace: acme
@@ -1247,7 +1247,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: docs
     app.kubernetes.io/version: latest
-    helm.sh/chart: docs-6.1.1-startx.13
+    helm.sh/chart: docs-6.1.1-startx.14
     lasuite.startx.fr/app: Docs.acme.docs
   name: docs-media-proxy
   namespace: acme
@@ -1322,7 +1322,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: docs
     app.kubernetes.io/version: latest
-    helm.sh/chart: docs-6.1.1-startx.13
+    helm.sh/chart: docs-6.1.1-startx.14
     lasuite.startx.fr/app: Docs.acme.docs
   name: docs-y-provider
   namespace: acme
@@ -1388,7 +1388,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: docs
     app.kubernetes.io/version: latest
-    helm.sh/chart: docs-6.1.1-startx.13
+    helm.sh/chart: docs-6.1.1-startx.14
     lasuite.startx.fr/app: Docs.acme.docs
   name: docs-yhub
   namespace: acme
@@ -1498,7 +1498,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: docs
     app.kubernetes.io/version: latest
-    helm.sh/chart: docs-6.1.1-startx.13
+    helm.sh/chart: docs-6.1.1-startx.14
     lasuite.startx.fr/app: Docs.acme.docs
   name: docs-backend-clearsessions
   namespace: acme
@@ -1780,7 +1780,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: docs
     app.kubernetes.io/version: latest
-    helm.sh/chart: docs-6.1.1-startx.13
+    helm.sh/chart: docs-6.1.1-startx.14
     lasuite.startx.fr/app: Docs.acme.docs
   name: docs-api
   namespace: acme
@@ -1807,7 +1807,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: docs
     app.kubernetes.io/version: latest
-    helm.sh/chart: docs-6.1.1-startx.13
+    helm.sh/chart: docs-6.1.1-startx.14
     lasuite.startx.fr/app: Docs.acme.docs
   name: docs-collab-0
   namespace: acme
@@ -1834,7 +1834,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: docs
     app.kubernetes.io/version: latest
-    helm.sh/chart: docs-6.1.1-startx.13
+    helm.sh/chart: docs-6.1.1-startx.14
     lasuite.startx.fr/app: Docs.acme.docs
   name: docs-collab-1
   namespace: acme
@@ -1861,7 +1861,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: docs
     app.kubernetes.io/version: latest
-    helm.sh/chart: docs-6.1.1-startx.13
+    helm.sh/chart: docs-6.1.1-startx.14
     lasuite.startx.fr/app: Docs.acme.docs
   name: docs-collab-2
   namespace: acme
@@ -1888,7 +1888,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: docs
     app.kubernetes.io/version: latest
-    helm.sh/chart: docs-6.1.1-startx.13
+    helm.sh/chart: docs-6.1.1-startx.14
     lasuite.startx.fr/app: Docs.acme.docs
   name: docs-collab-3
   namespace: acme
@@ -1915,7 +1915,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: docs
     app.kubernetes.io/version: latest
-    helm.sh/chart: docs-6.1.1-startx.13
+    helm.sh/chart: docs-6.1.1-startx.14
     lasuite.startx.fr/app: Docs.acme.docs
   name: docs-collab-4
   namespace: acme
@@ -1942,7 +1942,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: docs
     app.kubernetes.io/version: latest
-    helm.sh/chart: docs-6.1.1-startx.13
+    helm.sh/chart: docs-6.1.1-startx.14
     lasuite.startx.fr/app: Docs.acme.docs
   name: docs-external-api
   namespace: acme
@@ -1969,7 +1969,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: docs
     app.kubernetes.io/version: latest
-    helm.sh/chart: docs-6.1.1-startx.13
+    helm.sh/chart: docs-6.1.1-startx.14
     lasuite.startx.fr/app: Docs.acme.docs
   name: docs-media
   namespace: acme
@@ -1996,7 +1996,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: docs
     app.kubernetes.io/version: latest
-    helm.sh/chart: docs-6.1.1-startx.13
+    helm.sh/chart: docs-6.1.1-startx.14
     lasuite.startx.fr/app: Docs.acme.docs
   name: docs-ui
   namespace: acme
@@ -2025,7 +2025,7 @@ metadata:
     app.kubernetes.io/managed-by: lsn-operator
     app.kubernetes.io/name: docs
     app.kubernetes.io/version: latest
-    helm.sh/chart: docs-6.1.1-startx.13
+    helm.sh/chart: docs-6.1.1-startx.14
     lasuite.startx.fr/app: Docs.acme.docs
   name: docs-ws
   namespace: acme

@@ -1,4 +1,4 @@
-# The Docs entry of the coming suite release 2027.1.0-alpha.9: chart 6.1.1-startx.13 and
+# The Docs entry of the coming suite release 2027.1.0-alpha.9: chart 6.1.1-startx.14 and
 # backend 6.1.1-startx.3, with the file-scanner webhook (ADR-0018). Keep it in step with the
 # release. Test input only: nothing in testdata is published.
 apiVersion: release.lasuite.startx.fr/v1alpha1
@@ -11,8 +11,8 @@ apps:
       # Chart 6.1.1 with the STARTX patches (lsn-startx-context ADR-0012, ADR-0015,
       # ADR-0017).
       repository: oci://quay.io/startx_lsn/charts/docs
-      version: 6.1.1-startx.13
-      digest: sha256:ce4e4285a92f30a0b823806e7a84aac3cf40dd694ca3246d2790f31bda3560ff
+      version: 6.1.1-startx.14
+      digest: sha256:795bcb331f316c331cd5cf1e6359dd71177c463c9e6e382ae75952cbad19b4d7
     # The STARTX backend, Docs v6.1.1, the media proxy and the jwt-keys Job images
     # (multi-architecture index digests for the upstream ones).
     images:

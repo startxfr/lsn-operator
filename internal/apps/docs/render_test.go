@@ -168,7 +168,7 @@ func renderDocs(t *testing.T, openshift bool) *render.Result {
 func renderDocsWith(t *testing.T, params Params) *render.Result {
 	t.Helper()
 	openshift := params.OpenShift
-	c, err := loader.Load(filepath.Join("testdata", "docs-6.1.1-startx.13.tgz"))
+	c, err := loader.Load(filepath.Join("testdata", "docs-6.1.1-startx.14.tgz"))
 	if err != nil {
 		t.Fatal(err)
 	}
