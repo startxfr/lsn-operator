@@ -283,6 +283,33 @@ var _ = Describe("Grist controller", func() {
 		Expect(rec.Events).To(Receive(And(ContainSubstring("PodsDrifted"), Not(ContainSubstring("registry.example.com")))))
 	})
 
+	It("keeps the verdict when the names of the variables of a Pod are very long: the event and the condition are bounded and written (review R1)", func() {
+		r := reconciler(serve())
+		g := newGrist("grist-long", r.AllowedReleaseRepositories[0], nil)
+		untilAvailable(r, g)
+		home := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "grist-long-home"}, home)).To(Succeed())
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "grist-long-home-x", Namespace: testNamespace, Labels: map[string]string{
+			"app.kubernetes.io/name": "grist", "app.kubernetes.io/instance": "grist-long", "app.kubernetes.io/component": "home"}},
+			Spec: *home.Spec.Template.Spec.DeepCopy()}
+		for _, c := range []string{"A", "B", "C"} {
+			pod.Spec.Containers[0].Env = append(pod.Spec.Containers[0].Env, corev1.EnvVar{Name: strings.Repeat(c, 20000), Value: "x"})
+		}
+		Expect(k8sClient.Create(ctx, pod)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, pod))).To(Succeed()) })
+		rec := events.NewFakeRecorder(10)
+		r.Recorder = rec
+		pass(r, g)
+		pass(r, g)
+		degraded := condition(g, lasuitev1alpha1.ConditionDegraded)
+		Expect(degraded).NotTo(BeNil())
+		Expect(degraded.Reason).To(Equal(lasuitev1alpha1.ReasonPolicyRefused), "the status was not written: the verdict is silenced")
+		Expect(len(degraded.Message)).To(BeNumerically("<", 2000))
+		var note string
+		Expect(rec.Events).To(Receive(&note))
+		Expect(len(note)).To(BeNumerically("<=", 1024))
+	})
+
 	It("refuses an untrusted host that is missing, or on the site of the app, and creates no workload", func() {
 		r := reconciler(serve())
 		for name, host := range map[string]string{"grist-nohost": "", "grist-samesite": "content.example.com"} {

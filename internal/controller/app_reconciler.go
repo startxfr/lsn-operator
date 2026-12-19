@@ -1905,14 +1905,29 @@ func renderedObjects(res *render.Result) []*unstructured.Unstructured {
 
 // effectStep turns the violations of a check into the step that stops the reconcile: the condition Supported is False with the reason
 // PolicyRefused. The message names what is wrong and never a value: tenants read it.
+// maxViolationText bounds one violation as it is shown: a name that a writer made 20 000 characters long must not make an event note (limit 1024 bytes) or a condition message (limit 32 768) that the API
+// refuses, which would keep the old condition and silence the verdict (review R1 of lsn-security). n violations are shown, the others are counted.
+const maxViolationText = 200
+
+func boundedViolations(violations []string, n int) []string {
+	shown := make([]string, 0, n+1)
+	for _, v := range violations[:min(len(violations), n)] {
+		if len(v) > maxViolationText {
+			v = strings.ToValidUTF8(v[:maxViolationText], "") + "..."
+		}
+		shown = append(shown, v)
+	}
+	if len(violations) > n {
+		shown = append(shown, fmt.Sprintf("and %d more", len(violations)-n))
+	}
+	return shown
+}
+
 func effectStep(violations []string, where string, setCond func(t string, ok bool, reason, message string)) *step {
 	if len(violations) == 0 {
 		return nil
 	}
-	shown := violations
-	if len(shown) > 5 {
-		shown = append(slices.Clone(shown[:5]), fmt.Sprintf("and %d more", len(violations)-5))
-	}
+	shown := boundedViolations(violations, 5)
 	msg := "the pods of the app break the rules of the operator in " + where + ", and nothing more is applied: " + strings.Join(shown, "; ")
 	setCond(lasuitev1alpha1.ConditionSupported, false, lasuitev1alpha1.ReasonPolicyRefused, msg)
 	return &step{stateDegraded, lasuitev1alpha1.ReasonPolicyRefused, msg, retryDelay}
@@ -1942,7 +1957,7 @@ func (r *appReconciler) liveEffect(ctx context.Context, a appObject, appLabel st
 	}
 	if len(violations) > 0 {
 		// The condition says it; an event too, so that the change is seen where the events are read (never a value: the violations name the variable or the field).
-		r.event(a, corev1.EventTypeWarning, "PodsDrifted", "%s", strings.Join(violations[:min(len(violations), 3)], "; "))
+		r.event(a, corev1.EventTypeWarning, "PodsDrifted", "%s", strings.Join(boundedViolations(violations, 3), "; "))
 	}
 	return effectStep(violations, "the pods in the cluster", setCond)
 }
