@@ -288,18 +288,51 @@ func emptyValue(v any) bool {
 	return false
 }
 
-// samePodSecurity: on Kubernetes the numeric user (and nothing else but the group 0 that is the default), on OpenShift none: the SCC gives the user. A live Pod skips what the cluster sets: the user, the
-// group, the fsGroup, the SELinux options and the supplemental groups.
+// samePodSecurity: on Kubernetes the numeric user (and nothing else but the group 0 that is the default), on OpenShift none: the SCC gives the user. A live Pod holds what the cluster adds, and no more: on
+// Kubernetes exactly the rendered user and group; on OpenShift a user, a group, an fsGroup and supplemental groups that are not root's (the range of the project), and SELinux options that are a level (review Q2).
 func samePodSecurity(sc map[string]any, e *Expected, live bool) bool {
 	for k, v := range sc {
 		switch {
 		case k == keyRunAsUser && !e.OpenShift && numberIs(v, KubernetesUser):
 		case k == keyRunAsGroup && numberIs(v, 0) && !e.OpenShift:
 		case k == keyFSGroup && numberIs(v, 0):
-		case live && (k == keyRunAsUser || k == keyRunAsGroup || k == keyFSGroup || k == "seLinuxOptions" || k == "supplementalGroups"):
+		case live && e.OpenShift && (k == keyRunAsUser || k == keyRunAsGroup || k == keyFSGroup) && nonZero(v):
+		case live && e.OpenShift && k == "supplementalGroups" && allNonZero(v):
+		case live && e.OpenShift && k == "seLinuxOptions" && levelOnly(v):
 		case k == "seccompProfile" && seccompIsRuntimeDefault(v):
 		case emptyValue(v):
 		default:
+			return false
+		}
+	}
+	return true
+}
+
+// nonZero: a number that is not 0 (root); allNonZero: a list of them.
+func nonZero(v any) bool { return !numberIs(v, 0) && isNumber(v) }
+
+func isNumber(v any) bool {
+	switch v.(type) {
+	case int64, float64, int, int32:
+		return true
+	}
+	return false
+}
+
+func allNonZero(v any) bool {
+	for _, it := range asList(v) {
+		if !nonZero(it) {
+			return false
+		}
+	}
+	return true
+}
+
+// levelOnly: SELinux options that set the level of the project and nothing else (no type such as spc_t, no user, no role).
+func levelOnly(v any) bool {
+	m, _ := v.(map[string]any)
+	for k := range m {
+		if k != "level" {
 			return false
 		}
 	}
@@ -406,7 +439,7 @@ func containerPodViolations(where string, ct map[string]any, role string, p Effe
 			}
 		}
 	}
-	if sc, _ := ct["securityContext"].(map[string]any); !containerSecurityOK(sc, pc.live()) {
+	if sc, _ := ct["securityContext"].(map[string]any); !containerSecurityOK(sc, pc.live(), e) {
 		bad("the container securityContext is not the unprivileged one of the operator")
 	}
 	out = append(out, mountViolations(who, ct, role, e, pc.previous)...)
@@ -491,7 +524,7 @@ func portIs(v any, name string) bool { s, ok := v.(string); return ok && s == na
 func asList(v any) []any { l, _ := v.([]any); return l }
 
 // containerSecurityOK: no privilege, no escalation, every capability dropped and none added, the runtime seccomp profile, no other process mount (review S-B). A live Pod skips what an SCC sets in the container: the user, the group and the SELinux options.
-func containerSecurityOK(sc map[string]any, live bool) bool {
+func containerSecurityOK(sc map[string]any, live bool, e *Expected) bool {
 	if v, ok := sc["privileged"].(bool); ok && v {
 		return false
 	}
@@ -508,6 +541,17 @@ func containerSecurityOK(sc map[string]any, live bool) bool {
 	}
 	for _, f := range fields {
 		if v, set := sc[f]; set && !emptyValue(v) {
+			return false
+		}
+	}
+	if live {
+		// what the cluster sets in the container, and no more (review Q2)
+		for _, f := range []string{keyRunAsUser, keyRunAsGroup} {
+			if v, set := sc[f]; set && !emptyValue(v) && !(e.OpenShift && nonZero(v)) && !(!e.OpenShift && f == keyRunAsUser && numberIs(v, KubernetesUser)) && !(!e.OpenShift && f == keyRunAsGroup && numberIs(v, 0)) {
+				return false
+			}
+		}
+		if v, set := sc["seLinuxOptions"]; set && !emptyValue(v) && !(e.OpenShift && levelOnly(v)) {
 			return false
 		}
 	}
