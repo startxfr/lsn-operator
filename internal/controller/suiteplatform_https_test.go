@@ -129,7 +129,7 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 			Data: map[string]string{"service-ca.crt": serviceCA}})).To(Succeed())
 	}
 	// admitRoute has the router write the status of the Route of the platform: admitted for its host, or refused because another Route has it.
-	admitRoute := func(e *httpsEnv, admitted bool) {
+	admitRoute := func(e *httpsEnv, admitted bool, forHost ...string) {
 		GinkgoHelper()
 		route := &unstructured.Unstructured{}
 		route.SetAPIVersion("route.openshift.io/v1")
@@ -139,7 +139,11 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		if !admitted {
 			cond = map[string]any{"type": "Admitted", "status": "False", "reason": "HostAlreadyClaimed"}
 		}
-		Expect(unstructured.SetNestedSlice(route.Object, []any{map[string]any{"host": e.sp.Spec.Identity.Keycloak.Hostname,
+		host := e.sp.Spec.Identity.Keycloak.Hostname
+		if len(forHost) > 0 {
+			host = forHost[0]
+		}
+		Expect(unstructured.SetNestedSlice(route.Object, []any{map[string]any{"host": host,
 			"routerName": "default", "conditions": []any{cond}}}, "status", "ingress")).To(Succeed())
 		Expect(k8sClient.Update(ctx, route)).To(Succeed())
 	}
@@ -946,6 +950,12 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 			Expect(meta.IsStatusConditionTrue(e.sp.Status.Conditions, lasuitev1alpha1.ConditionKeycloakRouteAnswers)).To(BeFalse())
 			Expect(e.identityMessage()).To(ContainSubstring("has not admitted the Route"))
 		}
+		By("a router that admitted the Route for another host says nothing of this one")
+		admitRoute(e, true, "other.example.com")
+		e.reconcileOnce()
+		Expect(e.sp.Status.IdentityTransport).To(BeEmpty())
+		Expect(e.identityMessage()).To(ContainSubstring("has not admitted the Route"))
+
 		By("a Route that has not been moved to re-encryption yet is not believed either")
 		admitRoute(e, true)
 		route := &unstructured.Unstructured{}
@@ -974,7 +984,7 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		}
 		By("the Keycloak operator reports Ready for the generation before: the port is closed in the resource, and the condition stays")
 		readyAt(0)
-		e.reconcileOnce()
+		Expect(e.reconcileOnce()).To(Equal(keycloakPoll), "it looks again soon, until the pods have rolled out")
 		Expect(e.sp.Status.IdentityTransport).To(Equal("httpsOnly"))
 		Expect(httpEnabled(e)).To(BeFalse())
 		warning := meta.FindStatusCondition(e.sp.Status.Conditions, lasuitev1alpha1.ConditionKeycloakOverHTTP)
