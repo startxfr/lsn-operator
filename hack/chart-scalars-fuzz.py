@@ -227,7 +227,9 @@ class Fuzz:
                 out.append(p)
         return out
 
-    BENIGN = {"readOnly": False, "type": "emptyDir", "code": 302, "port": 80, "replicas": 1, "enabled": True, "tls": False}
+    # what a field of an item holds when it is not the one under test; a field that holds a list gets a list of the hostile value
+    BENIGN = {"readOnly": False, "type": "emptyDir", "code": 302, "port": 80, "replicas": 1, "enabled": True, "tls": False,
+              "hosts": ["a.example.com"], "paths": [{"path": "/a", "pathType": "Prefix"}], "path": "/a"}
 
     def range_sites(self):
         """The maps and lists that a template ranges over, with the fields it reads from each item: {dotted path: {fields}}."""
@@ -258,7 +260,10 @@ class Fuzz:
             val = {PAYLOAD: item} if kind == "dict" else [PAYLOAD]
             what = "key"
         else:
-            item[field] = PAYLOAD
+            if isinstance(item.get(field), list):
+                item[field] = [{k: PAYLOAD for k in item[field][0]}] if isinstance(item[field][0], dict) else [PAYLOAD]
+            else:
+                item[field] = PAYLOAD
             val = {"a": item} if kind == "dict" else [item]
             what = "item.%s" % field
         if kind == "dict":
@@ -290,12 +295,13 @@ class Fuzz:
                 node = get_path(self.vals, path)
             except (KeyError, TypeError, IndexError):
                 node = None
-            kind = "dict" if isinstance(node, dict) else "list"
             if node is not None and not isinstance(node, (dict, list)):
                 continue
-            jobs.append(("keyitem", path, (None, kind)))
-            for f in sorted(fields):
-                jobs.append(("keyitem", path, (f, kind)))
+            # a path that values.yaml does not define may be a map or a list: both are tried
+            for kind in (("dict", "list") if node is None else ("dict" if isinstance(node, dict) else "list",)):
+                jobs.append(("keyitem", path, (None, kind)))
+                for f in sorted(fields):
+                    jobs.append(("keyitem", path, (f, kind)))
         return jobs
 
     def run(self, only):
