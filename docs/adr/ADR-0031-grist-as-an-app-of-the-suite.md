@@ -11,7 +11,7 @@
   [ADR-0022](ADR-0022-threat-model-and-delegation.md), [ADR-0023](ADR-0023-policy-for-rendered-workloads.md),
   [ADR-0024](ADR-0024-per-suite-isolation-of-external-data.md), [ADR-0029](ADR-0029-allowlist-of-user-values-in-the-suite-release.md),
   [WP-0014](../wp/WP-0014-grist-app-in-the-suite.md), lsn-startx-context
-  [ADR-0028](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0028-grist-third-party-upstream-and-the-lsn-grist-fork.md)
+  [ADR-0028 (lsn-startx-context)](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0028-grist-third-party-upstream-and-the-lsn-grist-fork.md)
 
 ## Context and problem
 
@@ -61,11 +61,12 @@ or on the app resource:
 | Field | Values | Effect |
 |---|---|---|
 | `edition` | `community` (default), `full` | image `grist-oss`, or the image of the full edition that the user names by digest |
-| `auth.mode` | `oidc`, `forwardAuth` | a Keycloak client of the app and `GRIST_OIDC_IDP_*`, or an authentication proxy in front of the home servers |
+| `auth.mode` | `oidc` | a Keycloak client of the app and `GRIST_OIDC_IDP_*`. `forwardAuth` is not in the enum (see the amendment of 2026-12-19): the CRD refuses it |
 | `auth.activationKeySecretRef` | a Secret of the `Suite` namespace | required with `edition: full`; never a value in the spec |
+| `fullEditionImage` | an image reference by digest only (`@sha256:` and 64 hex characters), no tag | required with `edition: full`, refused with `community`. STARTX mirrors and signs only the community image: this image comes from the registry of the customer, and the licence is the customer's. Who may name it is an open question (amendment of 2026-12-19) |
 
 Default of `auth.mode`: `oidc`, in both editions: the spike T1 shows that the community image accepts it, with no activation
-key. `forwardAuth` stays in the API as a reserved value and is not implemented in the first version (no proxy to run). The global
+key. `forwardAuth` is not implemented in the first version (no proxy to run) and is not in the enum either (it trusts a header: see the amendment of 2026-12-19). The global
 logout of [ADR-0022](ADR-0022-threat-model-and-delegation.md) is a known limit: Grist has no back-channel logout, so
 the session of Grist ends at the next request after the logout only if the proxy or the session lifetime says so
 (documented in the user guide, not hidden).
@@ -150,7 +151,10 @@ volumes removed afterwards; the script and the client are in `hack/grist-spike/`
    differs (for instance `unsandboxed`, from a user value or a chart override) is a refusal with a condition, not a
    default that a user value can override. The assertion reads the EFFECT: the environment of the container spec of the
    Deployment and StatefulSet as applied to the cluster (and so of their pods), not only the value that the operator
-   renders, so that an override at another layer (a chart value, a kustomize patch, a later edit) does not get past.
+   renders, so that an override at another layer (a chart value, a kustomize patch, a later edit) does not get past. The assertion covers every way of putting an environment variable or a command into a pod: `env`, `envFrom`
+   (ConfigMap or Secret), `command`, `args`, init containers, sidecars and extra containers, and it does not depend on the allowlist
+   of [ADR-0029](ADR-0029-allowlist-of-user-values-in-the-suite-release.md) (no published release carries it yet). The same assertion
+   holds for the boot key, the admin e-mail and the widget list.
 2. The untrusted origin: `APP_UNTRUSTED_URL` is on a separate site, not a subdomain that shares cookies with the main
    app. Custom widgets and attachments are served there. T1 checks the cookie domain and `SameSite` of both origins.
 3. Custom widgets: `GRIST_WIDGET_LIST_URL` defaults to an external list (supply chain and egress). It is emptied, or
@@ -168,6 +172,64 @@ volumes removed afterwards; the script and the client are in `hack/grist-spike/`
 9. Admin: the default e-mail, the support user and the boot key (`GRIST_BOOT_KEY`) are not set from user values and the
    admin page is not reachable through the public route.
 
+## Amendment (2026-12-19): the design review of lsn-security
+
+lsn-security reviewed this ADR and WP-0014 on 2026-12-19: the direction and the nine requirements are right, and the documents may be
+pushed as `proposed`. The points below must be settled for the ADR to be `accepted`. Nothing here is verified in a cluster.
+
+**With D1 ([ADR-0030](ADR-0030-keycloak-over-https-inside-the-cluster-on-openshift.md)).**
+- Grist is in the effect gate of the Suite (the list of apps in `suite_trust.go`, `appsHoldHTTPS`): the closure of the plain HTTP of Keycloak
+  must not happen while a Grist pod still uses the old URL.
+- Grist reads ONE issuer URL (`GRIST_OIDC_IDP_ISSUER`). ADR-0030 has a public issuer for browsers and an internal one for pods. T1 decides:
+  the pods go through the router (a hairpin, and they need the CA of the router), or the fork `lsn-grist-core` carries an option for a second URL.
+  The decision is written here before T3 ends its review.
+- The CA mechanism of ADR-0030 is the `ca.crt` of the OIDC Secret, mounted and named by `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE`, as the ONLY
+  CA. Node reads `NODE_EXTRA_CA_CERTS`, which ADDS to the system roots. Which semantics Grist gets is written here, and a test shows that
+  Grist verifies the certificate of Keycloak with it.
+- The label rule of `trustsItsOwnCA` (d1-crd) applies to the new app.
+
+**With D5 ([ADR-0024](ADR-0024-per-suite-isolation-of-external-data.md)).**
+- A database index of its own in Valkey is not isolation: any client that has the password can `SELECT` another index, and Grist keeps in
+  Valkey which worker serves which document, so write access to it redirects every document of the `Suite`. See requirement 10. The scanner
+  queue of [ADR-0018](ADR-0018-filescanner-in-a-suite.md), cited above as the precedent, has the same question.
+- The bucket of the documents and the bucket of the snapshots are two buckets with two sets of credentials; the checks of D5 (the bucket
+  check, its budget, `allowedS3Endpoints`) apply to both.
+
+**With ADR-0029.** No published suite release has the allowlist yet, so a user value can still reach the chart: requirement 1 holds without it.
+
+**More requirements** (lsn-security, 2026-12-19):
+
+10. Valkey isolation per `Suite`: an instance of its own, or an ACL user whose key pattern isolates the `Suite` if Grist can use a key prefix.
+    T5 says which; the same answer is given for the scanner queue.
+11. No anonymous access: `GRIST_FORCE_LOGIN=true` is set by the operator (the spike sets it), T1 checks that `GRIST_ANON_PLAYGROUND` is
+    off and that no anonymous document can be created, and T10 tests that an unauthenticated request creates and reads nothing.
+12. Identity by e-mail: Grist identifies the user by the e-mail claim. `GRIST_OIDC_SP_IGNORE_EMAIL_VERIFIED` is never set, and the Keycloak
+    client requires a verified e-mail, so that a user who edits their own e-mail cannot take the account of another person.
+13. Deprovisioning: a user disabled in Keycloak keeps the Grist session until its cookie expires, and the API keys of a user survive. T1 and
+    T10 check the session lifetime and the switch of the API keys; the residual is written in the user guide next to the missing back-channel logout.
+14. Least privilege of the doc workers. With `pyodide`, formulas run in the Node process that holds the credentials (S3, PostgreSQL, Valkey): an
+    escape reaches every document of the `Suite`. So: no Keycloak client secret on the workers (the login is a job of the home servers, if Grist
+    allows the split); `automountServiceAccountToken: false` on every pod; the egress of the workers limited to S3, Valkey and PostgreSQL. This is
+    the residual of the sandbox choice, which is weaker than `gvisor`, and the user guide says so.
+15. The full edition and `forwardAuth`: the image of the full edition comes from the user, by digest only (a tag is refused by the schema), and
+    the platform may restrict the registries or require a signature ([ADR-0023](ADR-0023-policy-for-rendered-workloads.md)); `forwardAuth` is an
+    authentication that trusts a header, so the CRD does not offer it until it is implemented.
+
+**The boot key.** The blocking requirement stays. The proper fix is in the fork: `lsn-grist-core` stops printing the key in the log, or
+disables the boot login when OIDC is active (a task of the fork WP, lsn-startx-context WP-0014, not only an operator test). Whatever T10 answers
+to "does the key give admin in service with OIDC", the pod logs also go to the log aggregator of the cluster: that is a leak path, written here.
+The key is random per `Suite` and can be rotated. Until the fork is fixed, every user who can read the pod logs of the Grist namespace is treated as a
+possible administrator.
+
+**The untrusted origin** on a separate SITE is a requirement on the platform: a second domain or a wildcard host with its certificate and its DNS
+([ADR-0008](ADR-0008-platforms-and-exposure.md)). The platform provides it. When the platform has one domain only, the `Suite` refuses Grist with a
+condition; it never falls back to a subdomain.
+
+**Open question, the trust of the image of the full edition** (lsn-main, 2026-12-19, for lsn-security to rule). `fullEditionImage` receives the connection
+Secrets of the `Suite` (S3, OIDC). A tenant that can write a `Suite` would choose the image that receives them. Options: (1) any digest, as a tenant
+may write it; (2) only an image from a list on the `SuitePlatform` (registries or digests); (3) the field lives on the platform only. Not decided here.
+The licence of the full edition stays the question of the user.
+
 ## Consequences
 
 - Good: Grist reaches the Suite with the same resource, access model, policies and gate as the other apps.
@@ -176,6 +238,6 @@ volumes removed afterwards; the script and the client are in `hack/grist-spike/`
   mode would be simpler to run; it stays possible later.
 - Bad: no back-channel logout and no antivirus on attachments in the first version, both written in the user guide.
 - Bad: the full edition depends on a licence (an open question for the user, who raises it with lsn-main) and on an image that STARTX does not mirror
-  ([ADR-0028](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0028-grist-third-party-upstream-and-the-lsn-grist-fork.md) of lsn-startx-context).
+  ([ADR-0028 (lsn-startx-context)](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0028-grist-third-party-upstream-and-the-lsn-grist-fork.md) of lsn-startx-context).
 - Follow-up: [WP-0014](../wp/WP-0014-grist-app-in-the-suite.md) (T1 first: the points marked *to verify* can change this ADR);
   lsn-startx-context WP-0014 (the fork, the chart, the image).
