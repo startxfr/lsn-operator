@@ -391,3 +391,37 @@ func setPath(values map[string]any, path string, fields map[string]any) {
 	}
 	mergeInto(cur, fields)
 }
+
+// replicaKeys are the keys of the values that set a number of replicas.
+var replicaKeys = []string{"replicas", "replicaCount"}
+
+// DropReplicaCounts removes from values every key named replicas or replicaCount, at any depth (maps, and maps in lists), and
+// returns their paths, sorted. The replicas of a Suite-managed app come from the Suite only (user decision P4).
+func DropReplicaCounts(values map[string]any) []string {
+	var out []string
+	var walk func(v any, path string)
+	walk = func(v any, path string) {
+		switch x := v.(type) {
+		case map[string]any:
+			for _, k := range slices.Sorted(maps.Keys(x)) {
+				p := k
+				if path != "" {
+					p = path + "." + k
+				}
+				if slices.Contains(replicaKeys, k) {
+					delete(x, k)
+					out = append(out, p)
+					continue
+				}
+				walk(x[k], p)
+			}
+		case []any:
+			for i, item := range x {
+				walk(item, fmt.Sprintf("%s[%d]", path, i))
+			}
+		}
+	}
+	walk(values, "")
+	slices.Sort(out)
+	return out
+}

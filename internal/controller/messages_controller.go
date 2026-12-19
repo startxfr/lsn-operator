@@ -107,6 +107,9 @@ func (messagesApp) generatedSecret(name string) (string, []string, string) {
 // non-secret values of the connection Secrets, which the chart takes as values.
 func (k messagesApp) values(ctx context.Context, r *appReconciler, a appObject, generated map[string][]byte) (appValues, *step) {
 	spec := a.GetAppSpec()
+	if s := suitePymtaTLSOnly(a); s != nil {
+		return appValues{}, s
+	}
 	conn := spec.Connections
 	p := messages.Params{Name: a.GetName(), Hostname: spec.Hostname, Connections: conn}
 	if missing := messages.MissingConnections(conn); len(missing) > 0 {
@@ -202,7 +205,7 @@ func (messagesApp) inbound(ctx context.Context, r *appReconciler, m *lasuitev1al
 			notApplied = append(notApplied, "spec.inbound.loadBalancer.class (the chart has no value for it)")
 		}
 	}
-	name, err := pymtaTLSSecret(m.Spec.AppSpec)
+	name, err := pymtaTLSSecret(m)
 	if err != nil {
 		return nil, &step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, err.Error(), 0}
 	}
@@ -224,15 +227,37 @@ func (messagesApp) inbound(ctx context.Context, r *appReconciler, m *lasuitev1al
 	return notApplied, nil
 }
 
+// suitePymtaTLSOnly refuses a Messages of a Suite whose spec.values sets pymta.tls: the certificate that pymta mounts is a Secret,
+// and on a Suite-managed Messages it comes from the values of the Suite only (user decision P4, D3).
+func suitePymtaTLSOnly(a appObject) *step {
+	if !suiteControlled(a) {
+		return nil
+	}
+	v, err := objectValues("spec.values", a.GetAppSpec().Values)
+	if err != nil {
+		return &step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, err.Error(), 0}
+	}
+	if _, found, _ := unstructured.NestedFieldNoCopy(v, "pymta", "tls"); found {
+		return &step{stateDegraded, lasuitev1alpha1.ReasonPolicyRefused, "spec.values sets pymta.tls: the certificate of pymta of " +
+			"a Messages of a Suite comes from the values of the Suite only (spec.apps.messages.values), and nothing is applied", 0}
+	}
+	return nil
+}
+
 // pymtaTLSSecret is the Secret of the pymta certificate that the values give
 // (pymta.tls.enabled and pymta.tls.existingSecret), the app values winning over those of
-// the Suite. Empty when there is none.
-func pymtaTLSSecret(spec lasuitev1alpha1.AppSpec) (string, error) {
-	enabled, name := false, ""
-	for _, field := range []struct {
+// the Suite. Empty when there is none. A Messages of a Suite reads the values of the Suite only.
+func pymtaTLSSecret(a appObject) (string, error) {
+	spec := a.GetAppSpec()
+	layers := []struct {
 		path string
 		raw  *apiextensionsv1.JSON
-	}{{"spec.suiteValues", spec.SuiteValues}, {"spec.values", spec.Values}} {
+	}{{"spec.suiteValues", spec.SuiteValues}, {"spec.values", spec.Values}}
+	if suiteControlled(a) {
+		layers = layers[:1]
+	}
+	enabled, name := false, ""
+	for _, field := range layers {
 		v, err := objectValues(field.path, field.raw)
 		if err != nil {
 			return "", err
@@ -260,7 +285,7 @@ func (messagesApp) watchedSecrets(a appObject) []string {
 		names = append(names, rl.SecretRef.Name)
 	}
 	if m.Spec.Inbound != nil {
-		if name, err := pymtaTLSSecret(m.Spec.AppSpec); err == nil && name != "" {
+		if name, err := pymtaTLSSecret(m); err == nil && name != "" {
 			names = append(names, name)
 		}
 	}

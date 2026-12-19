@@ -253,6 +253,11 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 	if err != nil {
 		return step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, err.Error(), 0}
 	}
+	var droppedReplicas []string
+	if suiteControlled(a) {
+		// The replicas of a Suite-managed app come from the Suite only: its components or its values (user decision P4).
+		droppedReplicas = render.DropReplicaCounts(user)
+	}
 	suite, err := objectValues("spec.suiteValues", spec.SuiteValues)
 	if err != nil {
 		return step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, err.Error(), 0}
@@ -275,6 +280,9 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 
 	// Supported: what the operator cannot vouch for.
 	notApplied := vals.notApplied
+	for _, p := range droppedReplicas {
+		notApplied = append(slices.Clone(notApplied), "spec.values."+p+" (the replicas of an app of a Suite come from the Suite)")
+	}
 	if ignored {
 		notApplied = append(slices.Clone(notApplied), "spec.release (the Suite sets the release source of its apps)")
 	}
@@ -507,6 +515,13 @@ func connectionFields(c lasuitev1alpha1.AppConnections) []secretField {
 		}
 	}
 	return out
+}
+
+// suiteControlled tells whether the controller of an app is a Suite. Past suiteManagedStep, such an app is Suite-managed: one that
+// its Suite did not record, or whose owned fields differ, stops there.
+func suiteControlled(a appObject) bool {
+	c := metav1.GetControllerOf(a)
+	return c != nil && c.Kind == kindSuite && c.APIVersion == lasuitev1alpha1.GroupVersion.String()
 }
 
 // suiteManagedStep makes an app that a Suite controls take every owned field from that Suite (user decision P4): the fields of the

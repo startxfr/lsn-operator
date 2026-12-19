@@ -61,6 +61,12 @@ pass. The `Suite` reports it in `AppsReady`, with the name of the app and its re
   computes. If one differs, the `Suite` reports `AppConflict` with the names of the fields
   and records and applies nothing: put the fields back, or delete the resource with
   `--cascade=orphan` ([deleting](#deleting)), and the `Suite` creates its own.
+- **Replicas.** On an app of a `Suite`, a `replicas` or `replicaCount` key in `spec.values`
+  is not applied, and `Supported` names it: set the replicas in the `Suite`, in
+  `spec.apps.<app>.values` (the list of the suite release applies there too) or in
+  `components`.
+- **The certificate of pymta.** On a Messages of a `Suite`, `pymta.tls` in `spec.values`
+  stops the app (`PolicyRefused`): set it in `spec.apps.messages.values`.
 - Disabling an app deletes its resource, the objects of its chart, and the `spec.values`
   you set on it: put the values meant to last on the `Suite`. For Messages, back up the
   Secret of its keys first ([deleting](#deleting)).

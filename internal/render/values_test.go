@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -239,5 +240,24 @@ func TestDotsInKeys(t *testing.T) {
 	}
 	if got := OverriddenPaths(map[string]any{"a": map[string]any{"b": 1}}, map[string]any{"a": map[string]any{"b": 2}}); !reflect.DeepEqual(got, []string{"a.b"}) {
 		t.Errorf("overridden %v", got)
+	}
+}
+
+// TestDropReplicaCounts checks that every replicas and replicaCount key goes, at any depth and in lists, and nothing else.
+func TestDropReplicaCounts(t *testing.T) {
+	v := map[string]any{
+		"backend":      map[string]any{"replicas": 3, "celery": map[string]any{"replicas": 2}, "image": "x"},
+		"app":          map[string]any{"replicaCount": 0},
+		"workers":      []any{map[string]any{"name": "a", "replicas": 9}},
+		"replicasNote": "kept",
+	}
+	got := DropReplicaCounts(v)
+	want := []string{"app.replicaCount", "backend.celery.replicas", "backend.replicas", "workers[0].replicas"}
+	if !slices.Equal(got, want) {
+		t.Errorf("dropped %v, want %v", got, want)
+	}
+	if v["replicasNote"] != "kept" || v["backend"].(map[string]any)["image"] != "x" ||
+		len(v["app"].(map[string]any)) != 0 || len(v["workers"].([]any)[0].(map[string]any)) != 1 {
+		t.Errorf("left %v", v)
 	}
 }

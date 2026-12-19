@@ -584,6 +584,11 @@ resource of a `Suite` by hand.
   Fix it by removing or putting back the fields that it names (`kubectl edit`), or by deleting the app resource with
   `kubectl -n <namespace> delete <kind>/<name> --cascade=orphan` so that the `Suite` creates its own; **never delete a
   `Messages` with the default cascade** ([deleting](deploying-apps.md#deleting)).
+- **Replicas in `spec.values`** of an app of a `Suite` (`backend.replicas`, `app.replicaCount`...) are no longer applied:
+  the app runs the replicas of the `Suite` and `Supported` names the values that it skipped. Move them to
+  `spec.apps.<app>.values` of the `Suite` before the upgrade.
+- **`pymta.tls` in `spec.values` of a Messages of a `Suite`** stops Messages (`PolicyRefused`): move it to
+  `spec.apps.messages.values` before the upgrade.
 - **A standalone app that names a Secret of the operator** (a connection Secret of a `Suite`, an `extraClients` Secret,
   a Secret of CloudNativePG) stops (`PolicyRefused`, with the field): give it Secrets that you wrote.
 - The proof that a `Suite` made an app is its status, which no role of a team may write (the roles of

@@ -8,6 +8,7 @@ package controller
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -84,5 +85,44 @@ func TestEachKindRefusesAChangedOwnedField(t *testing.T) {
 		if !slices.Equal(got, []string{tc.want}) {
 			t.Errorf("%s: %s changed gives %v", tc.app, tc.want, got)
 		}
+	}
+}
+
+// TestASuiteMessagesTakesTheCertificateOfPymtaFromTheSuite checks D3: on a Messages of a Suite, pymta.tls in spec.values refuses
+// the render, and the Secret of the certificate is read from the values of the Suite only; a standalone Messages keeps both.
+func TestASuiteMessagesTakesTheCertificateOfPymtaFromTheSuite(t *testing.T) {
+	isController := true
+	messages := func(suite bool, suiteValues, values string) *lasuitev1alpha1.Messages {
+		m := &lasuitev1alpha1.Messages{ObjectMeta: metav1.ObjectMeta{Name: "messages", Namespace: "ns"}}
+		if suite {
+			m.OwnerReferences = []metav1.OwnerReference{{APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "Suite",
+				Name: "acme", UID: "u1", Controller: &isController}}
+		}
+		if suiteValues != "" {
+			m.Spec.SuiteValues = &apiextensionsv1.JSON{Raw: []byte(suiteValues)}
+		}
+		if values != "" {
+			m.Spec.Values = &apiextensionsv1.JSON{Raw: []byte(values)}
+		}
+		return m
+	}
+	const fromSuite = `{"pymta":{"tls":{"enabled":true,"existingSecret":"suite-cert"}}}`
+	const fromApp = `{"pymta":{"tls":{"enabled":true,"existingSecret":"stolen-cert"}}}`
+
+	if s := suitePymtaTLSOnly(messages(true, fromSuite, fromApp)); s == nil || s.reason != lasuitev1alpha1.ReasonPolicyRefused ||
+		!strings.Contains(s.message, "spec.values sets pymta.tls") {
+		t.Errorf("a Suite Messages with pymta.tls in spec.values: %+v", s)
+	}
+	if s := suitePymtaTLSOnly(messages(true, fromSuite, `{"backend":{"replicas":1}}`)); s != nil {
+		t.Errorf("a Suite Messages without pymta.tls in spec.values: %+v", s)
+	}
+	if s := suitePymtaTLSOnly(messages(false, "", fromApp)); s != nil {
+		t.Errorf("a standalone Messages: %+v", s)
+	}
+	if name, err := pymtaTLSSecret(messages(true, fromSuite, fromApp)); err != nil || name != "suite-cert" {
+		t.Errorf("a Suite Messages reads %q (%v), want the Suite's", name, err)
+	}
+	if name, err := pymtaTLSSecret(messages(false, fromSuite, fromApp)); err != nil || name != "stolen-cert" {
+		t.Errorf("a standalone Messages reads %q (%v), want its own", name, err)
 	}
 }
