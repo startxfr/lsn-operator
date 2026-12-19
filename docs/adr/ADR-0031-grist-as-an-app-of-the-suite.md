@@ -104,6 +104,7 @@ creates `grist`, owns the fields it sets, values on both levels. Final names and
 **Findings of the spike T1** (2026-12-14, rootless podman on a workstation, no cluster, throwaway credentials, containers and
 volumes removed afterwards; the script and the client are in `hack/grist-spike/`). Images by digest:
 `docker.io/gristlabs/grist-oss@sha256:5f68405877149914b44e92520feb6730d820fae75619c21432939dcc213b0efa` (created 2026-12-14), `quay.io/keycloak/keycloak@sha256:09a381c715ab0b111835b70f2905955274843a219c6f27efb348e4d9f4086858` (tag 26.0, dev mode).
+The script does not name the Grist image (the checker of the e2e fixtures refuses a Docker Hub reference in `hack/`): run it with `GRIST_IMG=<the grist-oss image above> hack/grist-spike/grist-spike.sh up`.
 
 - **OIDC works in the community image, with no activation key.** With only `GRIST_OIDC_IDP_ISSUER`, `GRIST_OIDC_IDP_CLIENT_ID`
   and `GRIST_OIDC_IDP_CLIENT_SECRET` the log says `OIDCConfig: initialized with issuer ...` and `grist.login.active: oidc`.

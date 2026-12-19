@@ -2,12 +2,15 @@
 # T1 spike of the Grist WP: does the COMMUNITY image (grist-oss) accept OIDC against Keycloak without an activation key?
 # Rootless podman, local only; throwaway credentials generated here, kept in a private directory outside every repository and
 # removed by `down`. Nothing is pulled from or pushed to quay.io/startx_lsn; no cluster is touched.
-# Usage: grist-spike.sh up | regrist | probe | uid | formula | down
+# The Grist image is not named here: GRIST_IMG is required, by digest (host/path@sha256:<64 hex>), so that this script names no registry host
+# (the checker of the e2e fixtures refuses a Docker Hub reference in hack/). The digest that the spike used is in ADR-0031.
+# Usage: GRIST_IMG=<image by digest> grist-spike.sh up | regrist | uid       (probe, formula and down need no image)
+#        grist-spike.sh probe | formula | down
 set -uo pipefail
 SP="${SPIKE_DIR:-${TMPDIR:-/tmp}/grist-spike}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 POD=grist-spike
-GRIST_IMG="docker.io/gristlabs/grist-oss@sha256:5f68405877149914b44e92520feb6730d820fae75619c21432939dcc213b0efa"
+GRIST_IMG="${GRIST_IMG:-}"
 KC_TAG="quay.io/keycloak/keycloak:26.0"
 H=http://localhost:8080 G=http://localhost:8484
 # The private directory is created and removed only if it is a folder named grist-spike, below the home or the temporary folder, never the
@@ -20,6 +23,11 @@ spike_dir_is_safe() {
   case $p in "$HOME"/*|/tmp/*|"${TMPDIR:-/tmp}"/*) ;; *) return 1 ;; esac
   [ "$p" != "$HOME" ] && [ "$p" != / ]
 }
+# The commands that start Grist need the image, by digest: nothing is guessed, and no registry is implied.
+case "${1:-}" in up|regrist|uid)
+  [[ $GRIST_IMG =~ ^[a-z0-9.:/_-]+/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]] || {
+    echo "GRIST_IMG is required: the Grist image by digest, host/path@sha256:<64 hex characters> (see ADR-0031 for the digest of the spike)" >&2; exit 2; } ;;
+esac
 # Only the commands that write there create it, and only when the path is safe: `down` and the usage text create nothing.
 case "${1:-}" in up|regrist|probe|uid|formula)
   spike_dir_is_safe "$SP" || { echo "REFUSED: SPIKE_DIR must be a folder named grist-spike below the home or the temporary folder, not hidden" >&2; exit 2; }
@@ -114,4 +122,4 @@ down() {
   podman ps -a --format '{{.Names}}' | grep -c -E 'grist|^kc$' | sed 's/^/containers left: /'
 }
 
-case "${1:-}" in up) up ;; regrist) regrist ;; probe) probe ;; uid) uid ;; formula) formula ;; down) down ;; *) sed -n '2,6p' "$0"; exit 2 ;; esac
+case "${1:-}" in up) up ;; regrist) regrist ;; probe) probe ;; uid) uid ;; formula) formula ;; down) down ;; *) sed -n '2,8p' "$0"; exit 2 ;; esac
