@@ -201,7 +201,7 @@ func RequireWorkloads(objs []*unstructured.Unstructured, p EffectParams) []strin
 		}
 		spec, _, _ := unstructured.NestedMap(u.Object, path...)
 		for _, ct := range asList(spec["containers"]) {
-			if image, _ := ct.(map[string]any)["image"].(string); slices.Contains(p.Images, image) {
+			if image, _ := ct.(map[string]any)["image"].(string); p.isGristImage(image) {
 				seen = true
 			}
 		}

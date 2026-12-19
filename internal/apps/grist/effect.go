@@ -81,6 +81,11 @@ type EffectParams struct {
 	GristArgs    []string
 }
 
+// isGristImage: the image is one of the images that run Grist. An empty image is never one, whatever the list holds: a container with no image field would count as Grist (review S-C).
+func (p EffectParams) isGristImage(image string) bool {
+	return image != "" && slices.Contains(p.Images, image)
+}
+
 const (
 	keySpec     = "spec"
 	keyTemplate = "template"
@@ -139,12 +144,15 @@ func containerViolations(where, list string, c map[string]any, p EffectParams) [
 	name, _ := c["name"].(string)
 	who := fmt.Sprintf("%s, %s %s", where, strings.TrimSuffix(list, "s"), name)
 	image, _ := c["image"].(string)
-	isGrist := slices.Contains(p.Images, image)
+	isGrist := p.isGristImage(image)
 	var out []string
 	if list == keyEphemeral {
 		out = append(out, who+": an ephemeral container is not part of the app")
 	}
-	if !isGrist && !slices.Contains(p.HelperImages, image) {
+	if image == "" {
+		out = append(out, who+": the container has no image")
+	}
+	if !isGrist && (image == "" || !slices.Contains(p.HelperImages, image)) {
 		out = append(out, who+": its image is not one of the images that the operator planned for Grist")
 	}
 	out = append(out, envFromViolations(who, c, p)...)
