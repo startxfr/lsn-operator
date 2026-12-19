@@ -159,6 +159,10 @@ team decision (lsn-startx-context rule R6).
 - The live check reads the Pods through the objects that control them, matched by UID (the ReplicaSets that the Deployment of the app controls, the StatefulSet, an ordinal below its replicas), never through the Pod's own
   reference. A Pod that no workload controls is a refusal. Pods of an older revision are expected only while a rollout is under way (a paused Deployment, a StatefulSet on OnDelete or held by a partition are refused), and are
   checked like the others but for the host, the address of the administrator, the digest of the image and the Secret of the CA. The role holds `list` on pods and on replicasets, nothing else. Not verified: on a cluster.
+- The patch of the fork for the boot key (fork WP-0014, T9; lsn-grist-core, local branch `fix/boot-key-in-service`, commit `46c11b72`, on the upstream base, not yet reviewed): `getBootKey` returns no value when the
+  installation is in service and `GRIST_LOGIN_SYSTEM_TYPE` is an external type, so the key is not printed, `/boot/verify-boot-key` and `/boot/login` refuse it (whatever the case of the path: the routing is not changed) and the
+  `x-boot-key` header, which gives an administrator on any API route (`Authorizer.ts`), is refused. It uses the two pins that the operator already makes, so there is no new variable. Not compiled and not run (no
+  `node_modules` in the clone, Node 16 on the host): it needs a machine with a recent Node, then the review of lsn-security, then the image.
 - The image that carries that patch (open task, needs the user): the mirror of the community image cannot carry a patch, so the image is built from the fork; the build, the signing and the publication of that image are
   a task of their own, with the user for the credentials of the registry; nothing is published before.
 - Open task, v0.11 review fixes: a render test that tries the values the chart does not name (an extra volume, a service account, `capabilities` and `seccompProfile` removed, a pod spec pass-through, host aliases), a route test of
