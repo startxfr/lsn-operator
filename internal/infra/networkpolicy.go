@@ -13,6 +13,8 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
+
+	"github.com/startxfr/lsn-operator/internal/release"
 )
 
 // Labels of the OpenShift namespaces that the NetworkPolicies of a Suite let in
@@ -51,6 +53,9 @@ const (
 	mpaComponent       = "mpa"
 	mpaValkeyComponent = "mpa-valkey"
 	mpaValkeyPort      = 6379
+	valkeyPolicyPort   = 6379
+	// GristValkeyComponent is the component label of the pod of the Valkey of Grist.
+	GristValkeyComponent = "grist-valkey"
 	// docsMediaProxyInternalPort is the plain-HTTP port of the Docs media proxy that the
 	// collaboration server and the document converter call.
 	docsMediaProxyInternalPort = 8081
@@ -105,6 +110,8 @@ type SuitePolicyParams struct {
 	LoadBalanced []ExposedPods
 	// Messages is the name of the Messages resource of the Suite, empty without Messages.
 	Messages string
+	// Grist is the name of the Grist resource of the Suite, empty without Grist: its pods alone reach the Valkey of Grist.
+	Grist string
 }
 
 // PolicyLabels are the labels of the NetworkPolicies of a Suite: the operator lists and
@@ -136,7 +143,7 @@ func SuitePolicies(p SuitePolicyParams) []*networkingv1.NetworkPolicy {
 
 	add("deny-ingress", all)
 	add("allow-same-namespace", metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
-		{Key: labelComponent, Operator: metav1.LabelSelectorOpNotIn, Values: []string{mediaProxyComponent, mpaValkeyComponent}},
+		{Key: labelComponent, Operator: metav1.LabelSelectorOpNotIn, Values: []string{mediaProxyComponent, mpaValkeyComponent, GristValkeyComponent}},
 	}}, networkingv1.NetworkPolicyIngressRule{From: []networkingv1.NetworkPolicyPeer{{PodSelector: &all}}})
 
 	router := routerPeers(p)
@@ -193,6 +200,16 @@ func SuitePolicies(p SuitePolicyParams) []*networkingv1.NetworkPolicy {
 			}}},
 			Ports: policyPorts(intstr.FromInt32(mpaValkeyPort)),
 		})
+	}
+	if p.Grist != "" {
+		// The Valkey of Grist holds which worker serves which document: only the pods of Grist reach it, and the other apps of the Suite
+		// do not, though they are in the same namespace. The operator and monitoring policies above are not narrower than for the other pods.
+		add("grist-valkey", metav1.LabelSelector{MatchLabels: map[string]string{labelComponent: GristValkeyComponent}},
+			networkingv1.NetworkPolicyIngressRule{
+				From: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{
+					MatchLabels: map[string]string{labelName: release.AppGrist, labelInstance: p.Grist}}}},
+				Ports: policyPorts(intstr.FromInt32(valkeyPolicyPort)),
+			})
 	}
 	if p.Docs != "" {
 		add("docs-media-proxy-internal", metav1.LabelSelector{MatchLabels: map[string]string{

@@ -9,6 +9,7 @@ package infra
 
 import (
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/release"
 )
 
 // Kinds lists every component kind, in a stable order.
@@ -109,7 +110,7 @@ func override(base, s lasuitev1alpha1.Component) lasuitev1alpha1.Component {
 
 // Needed returns the kinds that the enabled apps of a Suite use, in the order of Kinds.
 func Needed(apps lasuitev1alpha1.SuiteApps) []lasuitev1alpha1.ComponentKind {
-	data := enabled(apps.Docs) || enabled(apps.Drive) || (apps.Messages != nil && apps.Messages.Enabled)
+	data := enabled(apps.Docs) || enabled(apps.Drive) || (apps.Messages != nil && apps.Messages.Enabled) || GristEnabled(apps)
 	if !data {
 		// The file scanner alone keeps its queue in Valkey.
 		if enabled(apps.FileScanner) {
@@ -173,4 +174,18 @@ func MergePlacement(platform, suite *lasuitev1alpha1.Placement) *lasuitev1alpha1
 		return nil
 	}
 	return out.DeepCopy()
+}
+
+// AppConnectionNames are the names of the connection Secrets that the infrastructure of a Suite writes for an app that has a database, a
+// cache and a bucket of its own: the Suite gives them to the app resource as its spec.connections. The oidc Secret is the identity's.
+type AppConnectionNames struct{ Database, Cache, ObjectStorage string }
+
+// GristConnectionNames are the connection Secrets of the Grist of a Suite: <suite>-grist-database, <suite>-grist-cache (the Valkey of
+// Grist alone, never the cache of the other apps) and <suite>-grist-object-storage.
+func GristConnectionNames(suite string) AppConnectionNames {
+	return AppConnectionNames{
+		Database:      SecretName(suite, release.AppGrist, ConnectionDatabase),
+		Cache:         SecretName(suite, release.AppGrist, ConnectionCache),
+		ObjectStorage: SecretName(suite, release.AppGrist, ConnectionObjectStorage),
+	}
 }

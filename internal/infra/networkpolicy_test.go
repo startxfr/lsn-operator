@@ -71,8 +71,8 @@ func TestSuitePoliciesOpenShift(t *testing.T) {
 	}
 	same := policyByName(t, policies, "acme-allow-same-namespace")
 	if got := same.Spec.PodSelector.MatchExpressions; len(got) != 1 || got[0].Operator != metav1.LabelSelectorOpNotIn ||
-		!reflect.DeepEqual(got[0].Values, []string{"media-proxy", "mpa-valkey"}) {
-		t.Errorf("same-namespace leaves the media proxies and the Valkey of the spam filter out: %+v", got)
+		!reflect.DeepEqual(got[0].Values, []string{"media-proxy", "mpa-valkey", "grist-valkey"}) {
+		t.Errorf("same-namespace leaves the media proxies, the Valkey of the spam filter and the Valkey of Grist out: %+v", got)
 	}
 
 	router := policyByName(t, policies, "acme-router-docs-frontend")

@@ -57,12 +57,15 @@ func (r *SuiteReconciler) reconcilePolicies(ctx context.Context, s *lasuitev1alp
 		if err != nil {
 			return err
 		}
-		docs, msgs := "", ""
+		docs, msgs, grist := "", "", ""
 		if s.Spec.Apps.Docs != nil && s.Spec.Apps.Docs.Enabled {
 			docs = release.AppDocs
 		}
 		if s.Spec.Apps.Messages != nil && s.Spec.Apps.Messages.Enabled {
 			msgs = release.AppMessages
+		}
+		if infra.GristEnabled(s.Spec.Apps) {
+			grist = release.AppGrist
 		}
 		balanced, err := r.loadBalancedPods(ctx, s)
 		if err != nil {
@@ -80,6 +83,7 @@ func (r *SuiteReconciler) reconcilePolicies(ctx context.Context, s *lasuitev1alp
 			Docs:                        docs,
 			LoadBalanced:                balanced,
 			Messages:                    msgs,
+			Grist:                       grist,
 		})
 	}
 	keep := map[string]bool{egressName: true}

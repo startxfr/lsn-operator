@@ -109,6 +109,9 @@ const (
 	// ReasonBackupBucketUnreachable: the key of credentialsSecretRef does not open the bucket of the backups. It is the same text
 	// whatever the cause: the bucket does not exist, the key is refused, it is in another region.
 	ReasonBackupBucketUnreachable = "BackupBucketUnreachable"
+	// ReasonBucketNotVersioned: the documents bucket of Grist is not versioned, or its versioning cannot be read with the keys of the
+	// app. Grist is not started until it is.
+	ReasonBucketNotVersioned = "BucketNotVersioned"
 	// ReasonRouteAnswered: the Route of Keycloak answered through the router.
 	ReasonRouteAnswered = "RouteAnswered"
 	// ReasonBackupPrefix: the backups of a database are under a prefix of a bucket.

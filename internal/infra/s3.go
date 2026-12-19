@@ -60,11 +60,30 @@ type S3Target struct {
 	// RequireS3 refuses an answer that is not the answer of an S3 service: one with neither x-amz-request-id nor x-amz-bucket-region. With no
 	// list of services, the endpoint of a team can be any HTTP host of the network, and a 200 or a 404 of a web server is no bucket.
 	RequireS3 bool
+	// CheckVersioning also reads the versioning of the bucket. It is asked of the documents bucket of Grist only (ADR-0031): the
+	// snapshots of a document are the versions of its object. The operator reads it with the keys of the app; it never sets it.
+	CheckVersioning bool
 }
+
+// Versioning is what a bucket says of its versioning.
+type Versioning uint8
+
+const (
+	// VersioningNotAsked: the check did not read it.
+	VersioningNotAsked Versioning = iota
+	// VersioningEnabled: the bucket keeps the versions of its objects.
+	VersioningEnabled
+	// VersioningOff: the bucket never had versioning, or it is suspended.
+	VersioningOff
+	// VersioningUnreadable: the keys cannot read it.
+	VersioningUnreadable
+)
 
 // S3Bucket is what the operator checks on a bucket.
 type S3Bucket struct {
 	Exists bool
+	// Versioning is read when the target asks for it, and the bucket exists.
+	Versioning Versioning
 	// CORS lists the CORS rules, nil when the bucket has none.
 	CORS []CORSRule
 	// CORSError is why the CORS rules could not be read, such as a missing
@@ -135,22 +154,40 @@ func S3Inspect(ctx context.Context, t S3Target, bucket string, cors bool) (S3Buc
 	if t.RequireS3 && err == nil && !shape.s3() {
 		return S3Bucket{}, errNotS3
 	}
-	if b.Exists = exists; err != nil || !b.Exists || !cors {
+	if b.Exists = exists; err != nil || !b.Exists {
 		return b, err
 	}
+	if cors {
+		readCORS(ctx, client, bucket, &b)
+	}
+	if t.CheckVersioning {
+		// What the keys cannot read is its own answer, not a failure of the check, as for the CORS rules.
+		switch cfg, err := client.GetBucketVersioning(ctx, bucket); {
+		case err != nil:
+			b.Versioning = VersioningUnreadable
+		case cfg.Enabled():
+			b.Versioning = VersioningEnabled
+		default:
+			b.Versioning = VersioningOff
+		}
+	}
+	return b, nil
+}
+
+// readCORS reads the CORS rules of a bucket into b.
+func readCORS(ctx context.Context, client *minio.Client, bucket string, b *S3Bucket) {
 	cfg, err := client.GetBucketCors(ctx, bucket)
 	if err != nil {
 		b.CORSError = err
-		return b, nil
+		return
 	}
 	if cfg == nil {
-		return b, nil
+		return
 	}
 	for _, r := range cfg.CORSRules {
 		b.CORS = append(b.CORS, CORSRule{AllowedOrigins: r.AllowedOrigin, AllowedMethods: r.AllowedMethod,
 			AllowedHeaders: r.AllowedHeader, ExposeHeaders: r.ExposeHeader})
 	}
-	return b, nil
 }
 
 // maxResponseBody is the most that a check reads of the answer of a service that a team writes (the answers that a check needs are a

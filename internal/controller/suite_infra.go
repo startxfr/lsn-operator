@@ -52,6 +52,9 @@ type infraStatus struct {
 	// backupUnreachable is true when the failed check is that the key of the backups does not open its bucket, and nothing else
 	// failed: the reason of the condition is then BackupBucketUnreachable, in place of ComponentCheckFailed.
 	backupUnreachable bool
+	// notVersioned is true when a failed check is that the documents bucket of Grist is not versioned, or that its versioning cannot be read:
+	// with no other failed check, the reason of the condition is BucketNotVersioned.
+	notVersioned bool
 	// backup is how the backups of the PostgreSQL are placed, once it was decided this pass: the warnings about them (a prefix, a key
 	// that does not open the bucket, settings that were not applied) are set or removed only then, so that an early return (a
 	// missing Secret, a provider that is missing, a refusal) does not make them flap while the old store keeps archiving.
@@ -104,6 +107,9 @@ func (st *infraStatus) conditionOf(t string, generation int64, ok string) metav1
 		c.Reason = lasuitev1alpha1.ReasonComponentCheckFailed
 		if st.backupUnreachable && len(st.checkFailed) == 1 {
 			c.Reason = lasuitev1alpha1.ReasonBackupBucketUnreachable
+		}
+		if st.notVersioned && len(st.checkFailed) == 1 {
+			c.Reason = lasuitev1alpha1.ReasonBucketNotVersioned
 		}
 	case len(st.notReady) > 0:
 		c.Reason = lasuitev1alpha1.ReasonComponentNotReady
@@ -343,13 +349,50 @@ func (r *SuiteReconciler) externalPostgreSQL(ctx context.Context, s *lasuitev1al
 }
 
 // reconcileValkey provides the caches of the enabled apps: the Valkey cache, and the
-// durable Valkey when Docs is enabled, built in or external.
+// durable Valkey when Docs is enabled, built in or external; and the Valkey of Grist, which is a third instance
+// of its own, built in only, whose password only Grist gets (ADR-0031).
 func (r *SuiteReconciler) reconcileValkey(ctx context.Context, s *lasuitev1alpha1.Suite,
 	sp *lasuitev1alpha1.SuitePlatform, c lasuitev1alpha1.Component, st *infraStatus) error {
-	apps := infra.CacheApps(s.Spec.Apps)
 	if !infra.ValkeyNeeded(s.Spec.Apps) {
 		return nil
 	}
+	if infra.SharedValkeyNeeded(s.Spec.Apps) {
+		if err := r.reconcileSharedValkey(ctx, s, sp, c, st); err != nil {
+			return err
+		}
+	}
+	if infra.GristEnabled(s.Spec.Apps) {
+		return r.reconcileGristValkey(ctx, s, sp, c, st)
+	}
+	return nil
+}
+
+// reconcileGristValkey provides the Valkey of Grist and its connection Secret. Grist records in Valkey which worker serves which
+// document, and keeps the sessions of its users there: it has an instance of its own per Suite, built in whatever the Valkey component of
+// the Suite or of the platform says, with a password of its own that is in no other connection Secret, never a database index of the
+// cache or of the durable instance, and never an external server (the credentials of an external Valkey are one set for the whole Suite,
+// shared with the other apps).
+func (r *SuiteReconciler) reconcileGristValkey(ctx context.Context, s *lasuitev1alpha1.Suite,
+	sp *lasuitev1alpha1.SuitePlatform, c lasuitev1alpha1.Component, st *infraStatus) error {
+	// The component may be an external server: its endpoint and credentials are not read here, and the API allows no instances, storage or
+	// resources on an external component, so the built-in instance gets the defaults.
+	password, err := r.managedValkey(ctx, s, sp, c, infra.ValkeyGrist, st)
+	if err != nil {
+		return err
+	}
+	name := infra.SecretName(s.Name, release.AppGrist, infra.ConnectionCache)
+	valkeyURL := infra.ValkeyURL(infra.ValkeyHost(s.Namespace, s.Name, infra.ValkeyGrist), infra.ValkeyPort, "default", password,
+		infra.CacheDatabase(infra.ValkeyGrist, release.AppGrist))
+	if err := r.applyOwned(ctx, s, infra.CacheSecret(s.Namespace, name, s.Name, valkeyURL)); err != nil {
+		return fmt.Errorf("apply Secret %s: %w", name, err)
+	}
+	return nil
+}
+
+// reconcileSharedValkey provides the cache and the durable instances of Docs, Drive, Messages and the file scanner.
+func (r *SuiteReconciler) reconcileSharedValkey(ctx context.Context, s *lasuitev1alpha1.Suite,
+	sp *lasuitev1alpha1.SuitePlatform, c lasuitev1alpha1.Component, st *infraStatus) error {
+	apps := infra.CacheApps(s.Spec.Apps)
 	// Every app with Celery keeps its task queues in the durable instance.
 	instances := []string{infra.ValkeyCache, infra.ValkeyDurable}
 
@@ -581,7 +624,7 @@ func (r *SuiteReconciler) reconcileObjectStorage(ctx context.Context, s *lasuite
 	if inspect == nil {
 		inspect = infra.S3Inspect
 	}
-	for _, app := range infra.CacheApps(s.Spec.Apps) {
+	for _, app := range infra.StorageApps(s.Spec.Apps) {
 		bucket := settings["bucket."+app]
 		switch {
 		case bucket == "":
@@ -598,7 +641,11 @@ func (r *SuiteReconciler) reconcileObjectStorage(ctx context.Context, s *lasuite
 		}
 		var waited time.Duration
 		var own bool
-		probe := storageProbe{inspect: inspect, target: target, bucket: bucket, browser: slices.Contains(infra.BrowserUploadApps, app),
+		// The documents bucket of Grist must be versioned (its snapshots are the versions of its objects): the operator reads it with the
+		// keys of the app, and sets nothing on the bucket.
+		appTarget := target
+		appTarget.CheckVersioning = app == release.AppGrist
+		probe := storageProbe{inspect: inspect, target: appTarget, bucket: bucket, browser: slices.Contains(infra.BrowserUploadApps, app),
 			origin: "https://" + appHostname(s, app), team: team, names: names, namespace: s.Namespace, waited: &waited, own: &own, parent: ctx}
 		if !probe.browser {
 			probe.origin = ""
@@ -645,6 +692,17 @@ func (r *SuiteReconciler) reconcileObjectStorage(ctx context.Context, s *lasuite
 		case corsMissing:
 			fail("bucket %s has no CORS rule allowing PUT from %s; expected rule: %s", shown, probe.origin,
 				infra.ExpectedCORS(probe.origin))
+		}
+		if app == release.AppGrist && verdict.versioning != infra.VersioningEnabled {
+			// Only an answer that says "enabled" lets Grist start: not versioned, suspended, unreadable, or not asked all refuse.
+			st.notVersioned = true
+			if verdict.versioning == infra.VersioningUnreadable {
+				fail("cannot read the versioning of bucket %s (the credentials need s3:GetBucketVersioning)", shown)
+			} else {
+				fail("bucket %s is not versioned: Grist keeps the snapshots of its documents as the versions of their objects, "+
+					"enable versioning on the bucket", shown)
+			}
+			continue
 		}
 		name := infra.SecretName(s.Name, app, infra.ConnectionObjectStorage)
 		if err := r.applyOwned(ctx, s, infra.ObjectStorageSecret(s.Namespace, name, s.Name, bucket, target)); err != nil {

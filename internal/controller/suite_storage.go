@@ -35,9 +35,10 @@ const (
 // is there, why the call failed, and what its CORS rules say about the origin of the app. It never holds an error, a body or the
 // rules, which a server that a team writes can make as long as it likes.
 type storedBucket struct {
-	exists  bool
-	failure infra.FailureClass
-	cors    corsState
+	exists     bool
+	failure    infra.FailureClass
+	cors       corsState
+	versioning infra.Versioning
 }
 
 // checkedStorage is what the services of the external object storage said, at most once in a while for a bucket and a Secret, and
@@ -124,6 +125,9 @@ func (p storageProbe) settle(ctx context.Context, b infra.S3Bucket, err error) (
 		return storedBucket{failure: infra.ClassifyS3(err)}, probeDone
 	}
 	v := storedBucket{exists: b.Exists, cors: corsNotAsked}
+	if b.Exists && p.target.CheckVersioning {
+		v.versioning = b.Versioning
+	}
 	if !b.Exists || !p.browser {
 		return v, probeDone
 	}
@@ -145,7 +149,7 @@ func (p storageProbe) settle(ctx context.Context, b infra.S3Bucket, err error) (
 // against its own entries.
 func storageKey(namespace, secret string, p storageProbe) string {
 	return bucketKey(namespace, secret, infra.EndpointKey(p.target.Endpoint), p.bucket, strconv.FormatBool(p.browser), p.origin,
-		p.target.Region, p.target.SignatureVersion)
+		p.target.Region, p.target.SignatureVersion, strconv.FormatBool(p.target.CheckVersioning))
 }
 
 // externalEndpointRefusal says why the endpoint of an external object storage is not read, or nothing: too long, or with a user name

@@ -64,7 +64,7 @@ type AppDatabase struct {
 
 // Databases lists the databases of the enabled apps: one per app, and the collaboration
 // database of Docs, owned by the docs role. names overrides a database name per key
-// ("docs", "drive", "messages", "docs-collaboration"), for external PostgreSQL.
+// ("docs", "drive", "messages", "grist", "docs-collaboration"), for external PostgreSQL.
 func Databases(apps lasuitev1alpha1.SuiteApps, names map[string]string) []AppDatabase {
 	name := func(key, def string) string {
 		if n := names["database."+key]; n != "" {
@@ -87,6 +87,10 @@ func Databases(apps lasuitev1alpha1.SuiteApps, names map[string]string) []AppDat
 	if apps.Messages != nil && apps.Messages.Enabled {
 		out = append(out, AppDatabase{App: release.AppMessages, Connection: ConnectionDatabase,
 			Role: release.AppMessages, Database: name(release.AppMessages, release.AppMessages)})
+	}
+	if GristEnabled(apps) {
+		out = append(out, AppDatabase{App: release.AppGrist, Connection: ConnectionDatabase, Role: release.AppGrist,
+			Database: name(release.AppGrist, release.AppGrist)})
 	}
 	return out
 }

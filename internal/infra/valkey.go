@@ -25,7 +25,7 @@ import (
 	"github.com/startxfr/lsn-operator/internal/release"
 )
 
-// The two Valkey instances of a Suite (ADR-0005, ADR-0015).
+// The Valkey instances of a Suite (ADR-0005, ADR-0015, ADR-0031).
 const (
 	// ValkeyDurable keeps what must survive a restart: the Celery task queues of the apps
 	// and the live state of collaborative documents. Append-only file, no eviction.
@@ -33,6 +33,12 @@ const (
 	// ValkeyCache holds caches and sessions only, without persistence, and evicts the
 	// least recently used keys when it is full.
 	ValkeyCache = "cache"
+	// ValkeyGrist is the instance of Grist alone (ADR-0031, requirement 10). Grist records in Valkey which worker serves which document, so
+	// whoever can write there redirects every document of the Suite: Docs, Drive and Messages never get a credential of this instance, and
+	// it is not a database index of another one, nor an ACL user (a client with the password may SELECT another index). It keeps its data
+	// on a volume, as the durable instance does, because the sessions of the users of Grist are in it (connect-redis): a restart does not
+	// log everybody out. It evicts nothing: a silently evicted routing key is a document that nobody serves.
+	ValkeyGrist = "grist"
 
 	ValkeyPort           = 6379
 	DefaultValkeyStorage = "1Gi"
@@ -88,14 +94,37 @@ func CacheApps(apps lasuitev1alpha1.SuiteApps) []string {
 	return out
 }
 
+// StorageApps are the enabled apps that have a bucket of their own in the object storage, in order: the apps of the caches, then Grist.
+func StorageApps(apps lasuitev1alpha1.SuiteApps) []string {
+	out := CacheApps(apps)
+	if GristEnabled(apps) {
+		out = append(out, release.AppGrist)
+	}
+	return out
+}
+
 // ValkeyNeeded tells whether a Suite runs Valkey: for the caches of its apps, or for the
-// queue of its file scanner, which only uses the durable instance.
+// queue of its file scanner, which only uses the durable instance, or for Grist.
 func ValkeyNeeded(apps lasuitev1alpha1.SuiteApps) bool {
+	return SharedValkeyNeeded(apps) || GristEnabled(apps)
+}
+
+// SharedValkeyNeeded tells whether a Suite runs the cache and durable instances, which Docs, Drive, Messages and the file scanner share.
+// Grist is not one of them: it only uses its own instance.
+func SharedValkeyNeeded(apps lasuitev1alpha1.SuiteApps) bool {
 	return len(CacheApps(apps)) > 0 || enabled(apps.FileScanner)
 }
 
-// CacheDatabase is the database number of an app in a Valkey instance.
+// GristEnabled tells whether the Suite runs Grist.
+func GristEnabled(apps lasuitev1alpha1.SuiteApps) bool {
+	return apps.Grist != nil && apps.Grist.Enabled
+}
+
+// CacheDatabase is the database number of an app in a Valkey instance. Grist has an instance of its own and uses its database 0.
 func CacheDatabase(instance, app string) int {
+	if instance == ValkeyGrist {
+		return 0
+	}
 	if instance == ValkeyDurable {
 		return durableDatabases[app]
 	}
@@ -113,9 +142,10 @@ func ValkeyConfig(instance, password string, maxMemory int64) string {
 		"save \"\"",
 		"requirepass " + password,
 	}
-	if instance == ValkeyDurable {
+	switch instance {
+	case ValkeyDurable, ValkeyGrist:
 		lines = append(lines, "appendonly yes", "appendfsync everysec", "maxmemory-policy noeviction")
-	} else {
+	default:
 		lines = append(lines, "appendonly no", "maxmemory-policy allkeys-lru")
 	}
 	if maxMemory > 0 {
@@ -196,6 +226,10 @@ func ValkeyStatefulSet(p ValkeyParams) (*appsv1.StatefulSet, error) {
 	for k, v := range selector {
 		podLabels[k] = v
 	}
+	if p.Instance == ValkeyGrist {
+		// The policies select this instance by its component: the namespace does not reach it, only the pods of Grist do.
+		podLabels[labelComponent] = GristValkeyComponent
+	}
 	sum := sha256.Sum256([]byte(p.Config))
 
 	pod := corev1.PodSpec{
@@ -264,7 +298,7 @@ func ValkeyStatefulSet(p ValkeyParams) (*appsv1.StatefulSet, error) {
 			},
 		},
 	}
-	if p.Instance != ValkeyDurable {
+	if p.Instance != ValkeyDurable && p.Instance != ValkeyGrist {
 		sts.Spec.Template.Spec.Volumes = append(sts.Spec.Template.Spec.Volumes,
 			corev1.Volume{Name: dataVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
 		return sts, nil
