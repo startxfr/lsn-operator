@@ -259,6 +259,11 @@ func expansionViolations(who string, c map[string]any) []string {
 			out = append(out, who+": "+n+" holds a variable expansion, which Kubernetes would resolve from another variable")
 		}
 	}
+	for _, it := range asList(c["volumeMounts"]) {
+		if m, _ := it.(map[string]any); strings.Contains(fmt.Sprint(m["subPathExpr"]), expansion) {
+			out = append(out, who+": a volume mount holds a variable expansion in subPathExpr")
+		}
+	}
 	for _, list := range []string{"command", "args"} {
 		for _, a := range stringList(c[list]) {
 			if strings.Contains(a, expansion) {

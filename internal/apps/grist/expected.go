@@ -445,31 +445,44 @@ func containerPodViolations(where string, ct map[string]any, role string, p Effe
 	if sc, _ := ct["securityContext"].(map[string]any); !containerSecurityOK(sc, live) {
 		bad("the container securityContext is not the unprivileged one of the operator")
 	}
-	mounts := map[string]string{volPersist: "/persist"}
+	out = append(out, mountViolations(who, ct, role, e)...)
+	out = append(out, envEqualViolations(who, ct, e.Env[role])...)
+	return out
+}
+
+// mountViolations compares the volume mounts of the container as a whole: each entry has the keys name and mountPath only (readOnly may be set, it only narrows), every expected mount is there exactly once, and
+// nothing else. A key that the kubelet reads is refused whatever its value: subPath, and subPathExpr, which expands $(VARIABLE) from the environment of the container (review P2 and P3 of lsn-security). The fields of a
+// pod that the kubelet expands are the command, the args, the value of an env entry and subPathExpr: the first three are checked in expansionViolations, the last here.
+func mountViolations(who string, ct map[string]any, role string, e *Expected) []string {
+	var out []string
+	bad := func(format string, args ...any) { out = append(out, who+": "+fmt.Sprintf(format, args...)) }
+	want := map[string]string{volPersist: "/persist"}
 	if role == roleHome && e.CASecret != "" {
-		mounts["oidc-ca"] = caMountPath
+		want["oidc-ca"] = caMountPath
 	}
-	got := map[string]string{}
+	seen := map[string]bool{}
 	for _, it := range asList(ct["volumeMounts"]) {
 		m, _ := it.(map[string]any)
 		n, _ := m["name"].(string)
 		path, _ := m["mountPath"].(string)
-		got[n] = path
-		if sp, _ := m["subPath"].(string); sp != "" {
-			bad("the mount %s has a subPath", n)
+		for k := range m {
+			if k != keyName && k != "mountPath" && k != "readOnly" {
+				bad("the mount %s sets %s: the operator renders none (the kubelet reads it)", n, k)
+			}
 		}
-	}
-	for n, path := range got {
-		if mounts[n] != path {
+		if seen[n] {
+			bad("the volume %s is mounted more than once", n)
+		}
+		seen[n] = true
+		if want[n] != path {
 			bad("the mount %s is not one that the operator renders", n)
 		}
 	}
-	for n := range mounts {
-		if _, ok := got[n]; !ok {
+	for n := range want {
+		if !seen[n] {
 			bad("the mount %s is missing", n)
 		}
 	}
-	out = append(out, envEqualViolations(who, ct, e.Env[role])...)
 	return out
 }
 

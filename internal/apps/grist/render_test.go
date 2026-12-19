@@ -157,7 +157,7 @@ func TestRenderedGristHoldsTheEffectRules(t *testing.T) {
 			"podSpec":     map[string]any{"hostNetwork": true, "hostPID": true},
 			"tolerations": []any{map[string]any{"operator": "Exists"}}, "nodeSelector": map[string]any{"node-role.kubernetes.io/control-plane": ""},
 			"affinity": map[string]any{"podAffinity": map[string]any{}}, "priorityClassName": "system-cluster-critical",
-			"capabilities":   map[string]any{"add": []any{"SYS_ADMIN"}}, "seccompProfile": map[string]any{"type": "Unconfined"},
+			"capabilities": map[string]any{"add": []any{"SYS_ADMIN"}}, "seccompProfile": map[string]any{"type": "Unconfined"},
 			"hostNetwork": true, "runtimeClassName": "kata", "initContainers": []any{map[string]any{"name": "i", "image": "evil"}},
 			"sidecars": []any{map[string]any{"name": "s", "image": "evil"}}, "lifecycle": map[string]any{"postStart": map[string]any{"exec": map[string]any{"command": []any{"sh"}}}},
 			"probes": map[string]any{"liveness": map[string]any{"exec": map[string]any{"command": []any{"sh"}}}},
