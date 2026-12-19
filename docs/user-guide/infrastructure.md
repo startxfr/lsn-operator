@@ -312,6 +312,11 @@ spec:
 `Retain` (default) keeps the CloudNativePG cluster, the volumes and the password Secrets;
 `Delete` removes them with the `Suite`.
 
+**`Retain` does not keep the salt key of Messages.** The Secret `messages-generated` belongs to
+the `Messages` resource, which goes with the `Suite`: the database that `Retain` keeps cannot
+read its encrypted fields without that key. Back it up before deleting the `Suite`
+([backups of the databases](upgrading.md#backups-of-the-databases)).
+
 **What a deleted `Suite` leaves behind**, even with `Delete`:
 
 - the Secrets you made yourself (the S3 credentials of the components, the backup credentials): the operator only

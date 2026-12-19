@@ -417,6 +417,38 @@ backups.postgresql.cnpg.io`). The operator itself reads neither field of the `Cl
 upgrade is the `Backup` that it creates, judged by its `status.phase` and by its creation time (a completed one
 protects an upgrade that starts within 24 hours).
 
+**Back up the key of Messages with its database.** Messages encrypts some fields of its database (the DKIM private keys
+of the mail domains, the settings of the channels) with its salt key: the key `salt-key` of the Secret `<name>-generated`
+(`messages-generated` for a `Suite`). The key is not in the database, nor in any backup that the operator makes: a restored
+database without it cannot read these fields. The Secret belongs to the `Messages` resource and goes with it, when the
+`Messages` is deleted, when a `Suite` stops running Messages, and when the `Suite` is deleted, **even with
+`deletionPolicy: Retain`**, which keeps the database. A new `Messages` makes a new key, which cannot read what the old one
+encrypted. Back the Secret up when you set up the backups of the database, and keep the copy as you keep them: it is a secret
+(never in Git or in a ticket). Write it without its owner and its server fields:
+
+```sh
+kubectl -n <namespace> get secret messages-generated -o json \
+  | jq '{apiVersion, kind, type, data, metadata: {name: .metadata.name, labels: .metadata.labels}}' \
+  > messages-generated.json
+```
+
+The key is written once and never rotated, so one copy serves as long as that Messages. Restore it **before the `Messages`
+resource exists** (before the `Suite` that runs Messages, or before you enable Messages in it), as the command above wrote
+it, with no owner reference:
+
+```sh
+kubectl -n <namespace> apply -f messages-generated.json
+```
+
+The operator uses a Secret of that name as it finds it (it only adds a key that a newer operator needs) and does not give it
+an owner, so a restored key also stays when that `Messages` is deleted later. If the `Messages` was created first, it made a
+new key: put the copy in its place with `kubectl -n <namespace> replace -f messages-generated.json`, then restart the pods of
+Messages, which read the key when they start
+(`kubectl -n <namespace> rollout restart deployment -l lasuite.startx.fr/app=Messages.<namespace>.<name>`; past 63
+characters the label value is shortened with a hash: read it on a Deployment of Messages). What was
+encrypted with the new key in between cannot be read with the old one. To create a `Messages` resource again without losing
+the key, delete it with `--cascade=orphan` ([deleting](deploying-apps.md#deleting)).
+
 ## Upgrading the operator to v0.11: Keycloak over HTTPS on OpenShift
 
 On OpenShift the first pass of `v0.11` makes the certificate of the managed Keycloak and moves its URL for the operator and the apps to
