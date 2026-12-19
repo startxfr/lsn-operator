@@ -8,6 +8,7 @@ package grist
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -95,9 +96,74 @@ func TestGristRouteRefusesBoot(t *testing.T) {
 			if !found {
 				t.Errorf("openshift %v: there is no deny Service", openshift)
 			}
+			routeShape(t, fmt.Sprintf("openshift %v, %d workers", openshift, workers), objs, hosts)
 		}
 	}
-	t.Run("case variants", func(t *testing.T) {
-		t.Skip("T9 (fork WP-0014): Grist routes /BOOT, /Boot and /boot/Verify-Boot-Key like /boot (Express is case-insensitive, the routers are not), so the routes cannot refuse them; the patch of the fork makes the routing case-sensitive or turns the boot login off with OIDC. Until it is in the image, --enable-grist stays off and the lab gate tests /BOOT and /Boot")
-	})
+	// Paths that Grist serves as /boot and that no route can refuse, because the server rewrites them before it matches its routes. They are closed in the server: the patch of the fork
+	// (lsn-startx-context WP-0014 T9, fix/boot-key-in-service 95214c9aa) gives no boot key while the install is in service with an external login, whatever the path. The lab gate (lsn-operator WP-0014 T12)
+	// sends each of them with the real key and wants 401.
+	for name, why := range map[string]string{
+		"case variants (/BOOT, /Boot, /boot/Verify-Boot-Key)":           "Express matches routes case-insensitively, the routers do not",
+		"an org prefix (/o/x/boot/login)":                               "extractOrg removes /o/<org> before the boot routes are matched; with GRIST_SINGLE_ORG any org value is accepted",
+		"a doc-worker prefix (/dw/x/boot/verify-boot-key)":              "the /dw/<worker> prefix is removed first, whatever it holds",
+		"both prefixes (/dw/x/o/y/boot/login)":                          "the two rewrites above, one after the other",
+		"the X-Boot-Key header on any route (POST /api/orgs, /api/...)": "the header gives the install administrator on any API route (Authorizer)",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Skip("not refused by the routes: " + why + ". Closed in the server by the fork patch (lsn-startx-context WP-0014 T9); checked with the real key by the lab gate (lsn-operator WP-0014 T12)")
+		})
+	}
+}
+
+// routeShape (review C2 of lsn-security): the shape that makes routedTo a faithful model of the routers. An Ingress path is a Prefix (an Exact /boot would let /boot/login through), each host has
+// exactly the two rules / and /boot, a Route sends to one Service (no alternateBackends, which split the traffic) and the Services are ClusterIP.
+func routeShape(t *testing.T, where string, objs []*unstructured.Unstructured, hosts map[string]string) {
+	t.Helper()
+	rules := map[string][]string{}
+	for _, u := range objs {
+		switch u.GetKind() {
+		case "Ingress":
+			ingressRules, _, _ := unstructured.NestedSlice(u.Object, "spec", "rules")
+			for _, r := range ingressRules {
+				rm, _ := r.(map[string]any)
+				host, _ := rm["host"].(string)
+				http, _ := rm["http"].(map[string]any)
+				for _, it := range asList(http["paths"]) {
+					pm, _ := it.(map[string]any)
+					path, _ := pm["path"].(string)
+					if pt, _ := pm["pathType"].(string); pt != "Prefix" {
+						t.Errorf("%s: Ingress %s, %s%s: pathType %q, want Prefix", where, u.GetName(), host, path, pt)
+					}
+					rules[host] = append(rules[host], path)
+				}
+			}
+		case "Route":
+			host, _, _ := unstructured.NestedString(u.Object, "spec", "host")
+			path, _, _ := unstructured.NestedString(u.Object, "spec", "path")
+			if alt, found, _ := unstructured.NestedFieldNoCopy(u.Object, "spec", "alternateBackends"); found && !emptyValue(alt) {
+				t.Errorf("%s: Route %s has alternateBackends", where, u.GetName())
+			}
+			if kind, _, _ := unstructured.NestedString(u.Object, "spec", "to", "kind"); kind != "" && kind != "Service" {
+				t.Errorf("%s: Route %s sends to a %s", where, u.GetName(), kind)
+			}
+			if path == "" {
+				path = "/"
+			}
+			rules[host] = append(rules[host], path)
+		case "Service":
+			if typ, _, _ := unstructured.NestedString(u.Object, "spec", "type"); typ != "" && typ != "ClusterIP" {
+				t.Errorf("%s: Service %s is of type %s", where, u.GetName(), typ)
+			}
+		}
+	}
+	for host := range hosts {
+		got := rules[host]
+		slices.Sort(got)
+		if !slices.Equal(got, []string{"/", "/boot"}) {
+			t.Errorf("%s: %s has the rules %v, want / and /boot", where, host, got)
+		}
+	}
+	if len(rules) != len(hosts) {
+		t.Errorf("%s: the routes serve %d hosts, want %d", where, len(rules), len(hosts))
+	}
 }
