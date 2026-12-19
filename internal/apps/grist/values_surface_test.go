@@ -52,11 +52,15 @@ func TestGristReleaseDoesNotListWhatThePlatformOwns(t *testing.T) {
 	}
 }
 
-// TestGristChartRefusesTheAnnotationsOfThePlatform (review S-J): with no list in the release, a snippet of the ingress controller, the URL of an external authentication, a network attachment, a sidecar
-// injection or a security context constraint cannot be written as an annotation of the pods or of the ingress: the chart fails, naming no value.
+// TestGristChartRefusesTheAnnotationsOfThePlatform (reviews S-J and C3 of lsn-security): with no list in the release, the annotations are an allow-list of keys in the chart. A snippet of the ingress
+// controller, the URL of an external authentication, a rewrite, an alias, a redirect, a DNS record, a certificate issuer, a middleware or a plugin, a network attachment, a sidecar injection or a
+// security context constraint cannot be written as an annotation of the pods or of the ingress: the chart fails, naming no value. A value that is not a short plain token fails too.
 func TestGristChartRefusesTheAnnotationsOfThePlatform(t *testing.T) {
 	keys := []string{"nginx.ingress.kubernetes.io/server-snippet", "nginx.ingress.kubernetes.io/configuration-snippet", "nginx.ingress.kubernetes.io/auth-url", "k8s.v1.cni.cncf.io/networks",
-		"sidecar.istio.io/inject", "openshift.io/scc", "io.kubernetes.cri-o.Devices"}
+		"sidecar.istio.io/inject", "openshift.io/scc", "io.kubernetes.cri-o.Devices", "nginx.ingress.kubernetes.io/rewrite-target", "nginx.ingress.kubernetes.io/server-alias",
+		"nginx.ingress.kubernetes.io/upstream-vhost", "nginx.ingress.kubernetes.io/app-root", "nginx.ingress.kubernetes.io/permanent-redirect", "external-dns.alpha.kubernetes.io/hostname",
+		"external-dns.alpha.kubernetes.io/target", "cert-manager.io/cluster-issuer", "traefik.ingress.kubernetes.io/router.middlewares", "haproxy.router.openshift.io/rewrite-target",
+		"konghq.com/plugins"}
 	where := map[string]func(k string) map[string]any{
 		"home.podAnnotations": func(k string) map[string]any {
 			return map[string]any{"home": map[string]any{"podAnnotations": map[string]any{k: "x"}}}
@@ -75,6 +79,10 @@ func TestGristChartRefusesTheAnnotationsOfThePlatform(t *testing.T) {
 				t.Errorf("%s: the key %s is accepted", name, k)
 			}
 		}
+	}
+	// a listed key with a value that is not a plain token
+	if _, err := renderGristErr(testParams(false), map[string]any{"ingress": map[string]any{"annotations": map[string]any{"nginx.ingress.kubernetes.io/proxy-body-size": "1m; return 200"}}}, false); err == nil {
+		t.Error("a value with a snippet is accepted")
 	}
 	// a harmless annotation stays possible
 	if _, err := renderGristErr(testParams(false), map[string]any{"ingress": map[string]any{"annotations": map[string]any{"nginx.ingress.kubernetes.io/proxy-body-size": "50m"}}}, false); err != nil {
