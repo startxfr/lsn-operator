@@ -9,9 +9,10 @@ package grist
 import (
 	"errors"
 	"fmt"
-	"net"
+	"net/netip"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
@@ -246,21 +247,43 @@ func checkAdminEmail(a string) error {
 	return nil
 }
 
-// storageParts reads the S3 endpoint in the pieces that Grist takes: a host, a port and whether TLS is used.
+// storageParts reads the S3 endpoint in the pieces that Grist takes: a host, a port and whether TLS is used. For a Grist of a team the endpoint is written in a Secret by the team, and Grist calls it from the
+// cluster: an address that is the node, the metadata service or a name that a resolver reads as an address is refused, and so is anything in the URL that is not the scheme, the host and the port (review R2).
 func storageParts(endpoint string) (host, port string, useSSL bool, err error) {
+	bad := errors.New("the object storage endpoint is not an http or https URL with a host name or an address, and an optional port")
 	s3, err := url.Parse(endpoint)
 	if err != nil || (s3.Scheme != "http" && s3.Scheme != schemeHTTPS) || s3.Hostname() == "" {
-		return "", "", false, errors.New("the object storage endpoint is not an http or https URL")
+		return "", "", false, bad
+	}
+	if s3.User != nil || (s3.Path != "" && s3.Path != "/") || s3.RawQuery != "" || s3.Fragment != "" || s3.Opaque != "" || strings.HasSuffix(endpoint, "?") || strings.Contains(endpoint, "#") {
+		return "", "", false, bad
 	}
 	host = strings.ToLower(s3.Hostname())
-	if net.ParseIP(host) == nil && !s3Host.MatchString(host) {
-		return "", "", false, errors.New("the object storage endpoint is not a host name or an address")
+	if addr, perr := netip.ParseAddr(host); perr == nil {
+		if addr = addr.Unmap(); addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsUnspecified() || addr.IsMulticast() {
+			return "", "", false, errors.New("the object storage endpoint is the node, a link-local, an unspecified or a multicast address")
+		}
+	} else if !s3Host.MatchString(host) || host == "localhost" || strings.HasSuffix(host, ".localhost") || looksNumeric(host) {
+		return "", "", false, errors.New("the object storage endpoint is not a host name that a resolver reads as a name")
 	}
 	port = s3.Port()
 	if port == "" {
 		port = map[string]string{"http": "80", schemeHTTPS: "443"}[s3.Scheme]
 	}
+	if n, perr := strconv.Atoi(port); perr != nil || n < 1 || n > 65535 {
+		return "", "", false, bad
+	}
 	return host, port, s3.Scheme == schemeHTTPS, nil
+}
+
+// looksNumeric: a name whose last label is all digits or starts with 0x is read by some resolvers as an address (2852039166, 0x7f.1, 0177.0.0.1), whatever the notation.
+func looksNumeric(host string) bool {
+	labels := strings.Split(host, ".")
+	last := labels[len(labels)-1]
+	if strings.HasPrefix(last, "0x") {
+		return true
+	}
+	return strings.Trim(last, "0123456789") == ""
 }
 
 // PublicHosts are the names that a Grist app serves besides its own host, which the guardrails of the platform (allowedDomains) must check too: the host of the untrusted content, the
