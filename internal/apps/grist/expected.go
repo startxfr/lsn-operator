@@ -148,6 +148,9 @@ func expectedObjectViolations(u *unstructured.Unstructured, p EffectParams, fact
 	if u.GetKind() == kindPod {
 		return podObjectViolations(where, u, p, facts)
 	}
+	if u.GetKind() == kindReplicaSet {
+		return replicaSetViolations(where, u, p, facts)
+	}
 	role := e.workloadRole(u.GetKind(), u.GetName())
 	if role == "" {
 		return []string{where + ": a workload that the operator did not render for this app"}
@@ -162,6 +165,19 @@ func expectedObjectViolations(u *unstructured.Unstructured, p EffectParams, fact
 	return out
 }
 
+// replicaSetViolations checks the pod template of a ReplicaSet that a Deployment of the app controls (an older revision that still has replicas, read from the cluster): it is checked as the template of
+// that Deployment, in full (review condition 5 of lsn-security on D1). Its role is the one of the Deployment.
+func replicaSetViolations(where string, u *unstructured.Unstructured, p EffectParams, facts LiveFacts) []string {
+	kind, name, _ := strings.Cut(facts.Workloads[where], "/")
+	role := p.Expect.workloadRole(kind, name)
+	if role != roleHome {
+		return []string{where + ": a ReplicaSet that no Deployment of the app controls"}
+	}
+	spec, _, _ := unstructured.NestedMap(u.Object, templatePath...)
+	tmpl, _, _ := unstructured.NestedStringMap(u.Object, "spec", "template", "metadata", "annotations")
+	return podViolations(where, spec, role, p, podCtx{annotations: tmpl})
+}
+
 // podObjectViolations checks a Pod of the app as the cluster holds it (read by its labels): what a workload controller, an admission webhook or a person made of it. It is the same check as the one of the
 // template (podViolations), in its live form: the fields that the cluster itself sets are not compared (the user, the group, the fsGroup, the SELinux options and the supplemental groups that an SCC gives, the
 // tolerations and the node that the scheduler adds), and the volume persist is the claim of the doc worker, by its name. Everything else is compared, on a Pod of an older revision too: a container that an
@@ -173,7 +189,7 @@ func podObjectViolations(where string, u *unstructured.Unstructured, p EffectPar
 	label, _, _ := unstructured.NestedString(u.Object, "metadata", "labels", "app.kubernetes.io/component")
 	role := label
 	if facts.Live {
-		w := facts.Workloads[u.GetName()]
+		w := facts.Workloads[where]
 		if w == "" {
 			return nil // refused by objectViolations
 		}

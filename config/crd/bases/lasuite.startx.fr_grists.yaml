@@ -553,6 +553,11 @@ spec:
                   type: object
                 type: array
                 x-kubernetes-list-type: atomic
+              liveState:
+                description: |-
+                  LiveState is the last verdict of the check of the pods as the cluster holds them: Equal (every pod is the render),
+                  RollingOut or Refused. A change of a pod template opens a rollout window only when it was Equal.
+                type: string
               observedGeneration:
                 format: int64
                 type: integer
@@ -569,20 +574,33 @@ spec:
                   digest of its manifest. On an app that no Suite owns, a version given without a digest is
                   resolved once and then fetched by this digest, until spec.version changes.
                 type: string
-              renderChangedAt:
-                description: |-
-                  RenderChangedAt is when the operator last changed the pod template of a workload of the app while the app was
-                  Equal (every pod as the render). Pods of an older revision are a rollout only within a fixed bound after it;
-                  it is cleared when the pods are all the render again, and a change made before that does not move it.
-                format: date-time
-                type: string
-              renderHashes:
+              renderRecords:
                 additionalProperties:
-                  type: string
+                  description: RenderRecord is the operator's own change of the pod
+                    template of one workload.
+                  properties:
+                    hash:
+                      description: Hash is the SHA-256 of the pod template of the
+                        render.
+                      type: string
+                    windowPending:
+                      description: |-
+                        WindowPending is true when the operator changed the template while the pods of the app were all the render: the
+                        window starts when the apply of the change succeeds.
+                      type: boolean
+                    windowStart:
+                      description: |-
+                        WindowStart is when the apply of the changed template succeeded. Pods of the revision before are a rollout until a
+                        fixed bound after it; it is cleared when the pods are all the render again.
+                      format: date-time
+                      type: string
+                  required:
+                  - hash
+                  type: object
                 description: |-
-                  RenderHashes holds, for each workload of the app whose Pods the operator checks as the cluster holds them (Kind/name),
-                  the hash of the pod template of the operator's own render, never read back from the cluster. It is written before
-                  the apply that changes the template.
+                  RenderRecords holds, for each workload of the app whose Pods the operator checks as the cluster holds them (Kind/name),
+                  the hash of the pod template of the operator's own render (never read back from the cluster) and the rollout window
+                  that its last change opened. It is written before the apply that changes a template.
                 type: object
               url:
                 type: string

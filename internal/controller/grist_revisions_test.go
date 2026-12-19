@@ -92,7 +92,7 @@ func TestGristPodFactsComeFromTheControllersOfThePods(t *testing.T) {
 		got := map[string]string{}
 		for _, u := range live {
 			if u.GetKind() == "Pod" {
-				got[u.GetName()] = facts.workloads[u.GetName()]
+				got[u.GetName()] = facts.workloads["Pod/"+u.GetName()]
 			}
 		}
 		return got, facts
@@ -105,6 +105,12 @@ func TestGristPodFactsComeFromTheControllersOfThePods(t *testing.T) {
 			}
 		}
 	}
+	expect := func(name string, ok bool, got any) {
+		t.Helper()
+		if !ok {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
 	rsOld, rsNew := rs(app+"-home-old", "1", "old", "old", 1, "r-old", selector), rs(app+"-home-new", "2", "new", "new", 2, "r-new", selector)
 	homeOld := pod("home-old", controlledBy("ReplicaSet", rsOld.Name, "r-old"), map[string]string{labelPodHash: "old"})
 	homeNew := pod("home-new", controlledBy("ReplicaSet", rsNew.Name, "r-new"), map[string]string{labelPodHash: "new"})
@@ -114,13 +120,14 @@ func TestGristPodFactsComeFromTheControllersOfThePods(t *testing.T) {
 	// a rollout under way: every Pod is controlled, by its workload; the old ReplicaSet with replicas is a violation of the Deployment; both workloads are rolling
 	got, facts := read(rendered, deployment(true), rsOld, rsNew, sts("doc-new", "doc-old"), homeOld, homeNew, doc0, doc1)
 	check("rolling", got, map[string]string{"home-old": homeKey, "home-new": homeKey, app + "-doc-0": docKey, app + "-doc-1": docKey})
-	if !facts.rolling[homeKey] || !facts.rolling[docKey] || len(facts.replicaSets.controlled[homeKey]) != 1 || len(facts.replicaSets.other) != 0 {
+	if !facts.rolling[homeKey] || !facts.rolling[docKey] || facts.workloads["ReplicaSet/"+rsOld.Name] != homeKey || facts.workloads["ReplicaSet/"+rsNew.Name] != "" ||
+		len(facts.anomalies.other) != 0 || len(facts.anomalies.transient) != 0 {
 		t.Errorf("rolling: facts %+v", facts)
 	}
 	// complete: nothing rolls; the old ReplicaSet scaled to zero says nothing
 	rsOldZero := rs(app+"-home-old", "1", "old", "old", 0, "r-old", selector)
 	_, facts = read(rendered, deployment(false), rsOldZero, rsNew, sts("doc-new", "doc-new"))
-	if facts.rolling[homeKey] || facts.rolling[docKey] || len(facts.replicaSets.controlled) != 0 || len(facts.replicaSets.other) != 0 {
+	if facts.rolling[homeKey] || facts.rolling[docKey] || facts.workloads["ReplicaSet/"+rsOld.Name] != "" || len(facts.anomalies.other) != 0 {
 		t.Errorf("complete: facts %+v", facts)
 	}
 	// a generation that the controllers have not observed yet is rolling (review Q10)
@@ -131,17 +138,14 @@ func TestGristPodFactsComeFromTheControllersOfThePods(t *testing.T) {
 	}
 	// two ReplicaSets with the current template: a refusal once observed, a rollout fact before
 	rsTwin := rs(app+"-home-twin", "2", "twin", "new", 1, "r-twin", selector)
-	if _, facts = read(rendered, deployment(true), rsNew, rsTwin); len(facts.replicaSets.other) != 1 {
-		t.Errorf("two current: %+v", facts.replicaSets)
-	}
-	if _, facts = read(rendered, unobserved, rsNew, rsTwin); len(facts.replicaSets.other) != 0 || len(facts.replicaSets.controlled[homeKey]) != 1 {
-		t.Errorf("two current, generation not observed: %+v", facts.replicaSets)
-	}
+	_, facts = read(rendered, deployment(true), rsNew, rsTwin)
+	expect("two current", len(facts.anomalies.other) == 1, facts.anomalies)
+	_, facts = read(rendered, unobserved, rsNew, rsTwin)
+	expect("two current, generation not observed", len(facts.anomalies.other) == 0 && len(facts.anomalies.transient[homeKey]) == 1, facts.anomalies)
 	// the ReplicaSet with the current template is not the revision that the Deployment names
 	rsStale := rs(app+"-home-new", "1", "new", "new", 2, "r-new", selector)
-	if _, facts = read(rendered, deployment(false), rsStale); len(facts.replicaSets.other) != 1 {
-		t.Errorf("current template, other revision: %+v", facts.replicaSets)
-	}
+	_, facts = read(rendered, deployment(false), rsStale)
+	expect("current template, other revision", len(facts.anomalies.other) == 1, facts.anomalies)
 
 	// forged Pods
 	noSuchRS := pod("forged-1", controlledBy("ReplicaSet", app+"-home-deadbeef", "r-none"), map[string]string{labelPodHash: "deadbeef"})
@@ -168,9 +172,15 @@ func TestGristPodFactsComeFromTheControllersOfThePods(t *testing.T) {
 	// workloads that the operator did not render: their ReplicaSets are not read, and nothing they hold is controlled
 	got, facts = read(map[string]bool{}, deployment(true), rsOld, rsNew, sts("doc-new", "doc-old"), homeOld, doc0)
 	check("not rendered", got, map[string]string{"home-old": "", app + "-doc-0": ""})
-	if len(facts.rolling) != 0 || len(facts.replicaSets.controlled) != 0 {
-		t.Errorf("not rendered: facts %+v", facts)
-	}
+	expect("not rendered", len(facts.rolling) == 0 && len(facts.workloads) == 0, facts)
+
+	// a StatefulSet scaled down: its Pod above the replicas that is terminating is still its Pod, checked in full; one that is not terminating is not its Pod (review S5)
+	now := metav1.Now()
+	leaving := pod(app+"-doc-2", controlledBy("StatefulSet", app+"-doc", "s1"), nil)
+	leaving.DeletionTimestamp, leaving.Finalizers = &now, []string{"test/keep"}
+	staying := pod(app+"-doc-3", controlledBy("StatefulSet", app+"-doc", "s1"), nil)
+	got, _ = read(rendered, deployment(false), sts("doc-new", "doc-new"), leaving, staying)
+	check("scale down", got, map[string]string{app + "-doc-2": docKey, app + "-doc-3": ""})
 }
 
 // TestGristReadsPodsAndReplicaSetsWithListOnly (review S-G of lsn-security): the pods and the ReplicaSets are read by one namespaced list through the reader without a cache, so the role of the operator holds

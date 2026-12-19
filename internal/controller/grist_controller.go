@@ -148,6 +148,8 @@ type GristReconciler struct {
 
 	// releases caches fetched releases: a published release never changes.
 	releases sync.Map
+	// former keeps in memory the live check of the last Equal render of each Grist (see formerChecks).
+	former formerChecks
 }
 
 // The objects that Grist renders (Deployment, StatefulSet, Services, Routes or Ingresses, the ServiceAccount) are those of Docs: their RBAC is on DocsReconciler.
@@ -172,7 +174,7 @@ func (r *GristReconciler) SetupWithManager(mgr ctrl.Manager) error {
 func (r *GristReconciler) app() *appReconciler {
 	return &appReconciler{Client: r.Client, apiReader: r.APIReader, scheme: r.Scheme, discovery: r.Discovery,
 		detector: r.Detector, fetch: r.Fetch, charts: r.Charts, recorder: r.Recorder, access: r.Access, allowedRepositories: r.AllowedReleaseRepositories, releases: &r.releases,
-		app: gristApp{enabled: r.Enabled}}
+		formerChecks: &r.former, app: gristApp{enabled: r.Enabled}}
 }
 
 // gristApp is the appKind of Grist.
@@ -281,7 +283,11 @@ func (k gristApp) valuesWithRelease(ctx context.Context, r *appReconciler, a app
 		check: func(objs []*unstructured.Unstructured) []string { return grist.EffectViolations(objs, effect) },
 		liveCheck: func(objs []*unstructured.Unstructured, f podFacts) liveFindings {
 			found := grist.LiveFindings(objs, effect, grist.LiveFacts{Live: true, Workloads: f.workloads})
-			return liveFindings{controlled: found.Controlled, other: found.Other}
+			out := liveFindings{objects: make(map[string]objectFindings, len(found.Objects)), other: found.Other}
+			for key, o := range found.Objects {
+				out.objects[key] = objectFindings{workload: o.Workload, violations: o.Violations}
+			}
+			return out
 		}}, nil
 }
 

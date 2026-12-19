@@ -96,6 +96,7 @@ const (
 	keyCommand      = "command"
 	keyReadiness    = "readinessProbe"
 	kindStatefulSet = "StatefulSet"
+	kindReplicaSet  = "ReplicaSet"
 	valTrue         = "true"
 	keyName         = "name"
 	keyFSGroup      = "fsGroup"
@@ -118,28 +119,35 @@ var (
 
 var secretLike = regexp.MustCompile(`(?i)secret|password|passwd|token|(^|_)key($|_)|credential|(^|_)(redis|database|db)_url$`)
 
-// LiveFacts is what the operator learned about the Pods that it read, from the objects that control them (never from the Pod itself, whose owner reference and labels are its writer's).
+// LiveFacts is what the operator learned about the Pods and the ReplicaSets that it read, from the workloads of the app.
 type LiveFacts struct {
 	// Live is true when the Pods were read from the cluster: then a Pod that no workload of the app controls is a refusal.
 	Live bool
-	// Workloads names, for each Pod that a workload of the app controls by UID, that workload as Kind/name: the Deployment whose listed ReplicaSet made it, or the StatefulSet itself, by an ordinal below its
-	// replicas. The role of the Pod (home or doc) comes from it, never from the labels of the Pod (review Q5 of lsn-security).
+	// Workloads names, for each Pod and each ReplicaSet that a workload of the app controls (key Kind/name), that workload as Kind/name. A ReplicaSet is matched by UID: its controller reference names
+	// the UID of a rendered Deployment, and the Deployment's selector listed it. A Pod is matched through its own controller reference and its pod-template-hash label, which are its writer's: they name
+	// a ReplicaSet of that set (by UID, and its hash), or the rendered StatefulSet (by UID) under an ordinal below its replicas. So a Pod that claims a workload is checked as one of its Pods, in full; it
+	// never chooses the rules (the role comes from the workload, review Q5).
 	Workloads map[string]string
 }
 
-// Findings sorts what a check of the objects read from the cluster found. Controlled holds, by the workload that controls them (Kind/name), the violations of the Pods that a workload of the app controls by
-// UID, and those of its ReplicaSets that the operator reports: during a rollout that the operator started, those are Pods of the revision before, and the reconciler decides whether the rollout is still in its
-// bound. Other holds every other violation: a refusal whatever the rollout.
+// ObjectFindings are the violations of one object that a workload of the app controls, and that workload (Kind/name).
+type ObjectFindings struct {
+	Workload   string
+	Violations []string
+}
+
+// Findings sorts what a check of the objects read from the cluster found. Objects holds, by object (Kind/name), the violations of each Pod and ReplicaSet that a workload of the app controls: the reconciler
+// decides whether such an object is the render before, inside a rollout that the operator started. Other holds every other violation: a refusal whatever the rollout.
 type Findings struct {
-	Controlled map[string][]string
-	Other      []string
+	Objects map[string]ObjectFindings
+	Other   []string
 }
 
 // All lists every violation of the findings, sorted.
 func (f Findings) All() []string {
 	out := slices.Clone(f.Other)
-	for _, v := range f.Controlled {
-		out = append(out, v...)
+	for _, o := range f.Objects {
+		out = append(out, o.Violations...)
 	}
 	sort.Strings(out)
 	return out
@@ -156,26 +164,23 @@ func EffectViolationsLive(objs []*unstructured.Unstructured, p EffectParams, fac
 	return LiveFindings(objs, p, facts).All()
 }
 
-// LiveFindings checks the objects as EffectViolationsLive does, and sorts the violations (see Findings). A Pod of an older revision is compared with the current render in full: nothing is relaxed for it.
+// LiveFindings checks the objects as EffectViolationsLive does, and sorts the violations (see Findings). A Pod or a ReplicaSet of an older revision is compared with the render in full: nothing is relaxed for it.
 func LiveFindings(objs []*unstructured.Unstructured, p EffectParams, facts LiveFacts) Findings {
-	f := Findings{Controlled: map[string][]string{}}
+	f := Findings{Objects: map[string]ObjectFindings{}}
 	for _, u := range objs {
 		v := objectViolations(u, p, facts)
-		if w := facts.Workloads[u.GetName()]; u.GetKind() == kindPod && facts.Live && w != "" {
-			f.Controlled[w] = append(f.Controlled[w], v...)
+		key := u.GetKind() + "/" + u.GetName()
+		if w := facts.Workloads[key]; facts.Live && w != "" && (u.GetKind() == kindPod || u.GetKind() == kindReplicaSet) {
+			if len(v) > 0 {
+				sort.Strings(v)
+				f.Objects[key] = ObjectFindings{Workload: w, Violations: v}
+			}
 			continue
 		}
 		f.Other = append(f.Other, v...)
 	}
 	if p.Expect != nil {
 		f.Other = append(f.Other, RequireWorkloads(objs, p)...)
-	}
-	for w, v := range f.Controlled {
-		if len(v) == 0 {
-			delete(f.Controlled, w)
-			continue
-		}
-		sort.Strings(v)
 	}
 	sort.Strings(f.Other)
 	return f
@@ -193,8 +198,8 @@ func objectViolations(u *unstructured.Unstructured, p EffectParams, facts LiveFa
 	}
 	where := u.GetKind() + "/" + u.GetName()
 	var out []string
-	if u.GetKind() == kindPod && facts.Live && facts.Workloads[u.GetName()] == "" {
-		out = append(out, where+": no workload of the app controls this pod")
+	if facts.Live && (u.GetKind() == kindPod || u.GetKind() == kindReplicaSet) && facts.Workloads[where] == "" {
+		out = append(out, where+": no workload of the app controls it")
 	}
 	for _, list := range []string{"containers", keyInit, keyEphemeral} {
 		items, _ := spec[list].([]any)

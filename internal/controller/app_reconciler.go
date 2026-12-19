@@ -110,34 +110,44 @@ type appValues struct {
 	liveCheck func(objs []*unstructured.Unstructured, facts podFacts) liveFindings
 }
 
-// liveFindings is what a check of the objects read from the cluster found: controlled holds, by workload (Kind/name), the violations of the Pods and of the ReplicaSets that it controls by UID; other holds
-// every other violation.
+// liveFindings is what a check of the objects read from the cluster found: objects holds, by object (Kind/name), the violations of each Pod and ReplicaSet that a workload of the app controls, with that
+// workload; other holds every other violation.
 type liveFindings struct {
-	controlled map[string][]string
-	other      []string
+	objects map[string]objectFindings
+	other   []string
+}
+
+type objectFindings struct {
+	workload   string
+	violations []string
 }
 
 // all lists every violation, sorted.
 func (f liveFindings) all() []string {
 	out := slices.Clone(f.other)
-	for _, w := range slices.Sorted(maps.Keys(f.controlled)) {
-		out = append(out, f.controlled[w]...)
+	for _, o := range f.objects {
+		out = append(out, o.violations...)
 	}
 	slices.Sort(out)
 	return out
 }
 
-// podFacts is what the operator learned about the Pods of an app from the objects that control them (the ReplicaSets that its Deployments made, its StatefulSets), by Pod name. Nothing in it is read from the
-// Pod itself: its owner reference and its labels are its writer's.
+// podFacts is what the operator learned about the Pods and the ReplicaSets of an app from its workloads. See revisions.controller for what is matched by UID and what is the Pod's own claim.
 type podFacts struct {
-	// workloads names, for each Pod that a workload of the app controls by UID, that workload as Kind/name.
+	// workloads names, for each Pod and ReplicaSet (Kind/name) that a workload of the app controls, that workload as Kind/name.
 	workloads map[string]string
 	// rolling holds the workloads (Kind/name) that have not finished applying their pod template: the generation not observed yet (review Q10), Pods of another revision, or updated replicas below the
 	// desired ones.
 	rolling map[string]bool
-	// replicaSets holds what the ReplicaSets of the Deployments tell, as violations: controlled by Deployment (an older template that still has replicas), other for a refusal whatever the rollout (two
-	// ReplicaSets with the current template, or one that is not the revision that the Deployment names).
-	replicaSets liveFindings
+	// anomalies is what the ReplicaSets of the Deployments say that no ReplicaSet controller makes.
+	anomalies anomalies
+}
+
+// anomalies are two ReplicaSets with the current template of their Deployment, or one that is not the revision that the Deployment names: other once the Deployment observed its generation (a refusal),
+// transient by Deployment before (a state of the rollout, allowed only inside its window).
+type anomalies struct {
+	transient map[string][]string
+	other     []string
 }
 
 // checked is the violations that the check of the app finds on the objects, none when the app has no check.
@@ -223,6 +233,8 @@ type appReconciler struct {
 	app      appKind
 	// clock is the time of the reconciler; nil is time.Now. A test sets it to move a rollout past its bound.
 	clock func() time.Time
+	// formerChecks keeps the live check of the last Equal render of each app; nil keeps none (every Pod of an older revision is then refused).
+	formerChecks *formerChecks
 }
 
 // step is the outcome of one part of a reconcile: the condition to write when it stops
@@ -402,16 +414,8 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 	if stop := r.recordRenderChange(ctx, a, vals, rendered, setCond); stop != nil {
 		return *stop
 	}
-	applier := &apply.Applier{Client: r.Client, Reader: r.apiReader}
-	out, err := applier.Apply(ctx, a, appLabel, res, st.Inventory)
-	st.Inventory = out.Inventory
-	if err != nil {
-		return step{stateDegraded, lasuitev1alpha1.ReasonApplyFailed, err.Error(), retryDelay}
-	}
-	r.announcePruned(a, out.Pruned)
-	// What runs, not only what was sent: the objects as the cluster holds them, read before the wait, so that a rollout that waits does not
-	// hide a pod that another writer changed.
-	if stop := r.liveEffect(ctx, a, appLabel, vals, workloadKeys(rendered), setCond); stop != nil {
+	out, stop := r.applyAndCheck(ctx, a, appLabel, res, vals, rendered, setCond)
+	if stop != nil {
 		return *stop
 	}
 	switch {
@@ -1988,11 +1992,13 @@ func (r *appReconciler) announcePruned(a appObject, pruned []lasuitev1alpha1.Inv
 	}
 }
 
-// rolloutBound is how long after its own change of a pod template the operator takes the Pods of the revision before for a rollout (design note v2, S1). After it, the same Pods are a refusal.
-const rolloutBound = 15 * time.Minute
-
-// rollingRequeue is how often an app that is rolling out is read again.
-const rollingRequeue = 30 * time.Second
+// rolloutBound is how long after the apply of its own change of a pod template the operator takes Pods of the render before for a rollout (design note v2, S1). After it, the same Pods are a refusal.
+// clockSkew is how far in the future a recorded window start may be before it is no window at all (review M3).
+const (
+	rolloutBound   = 15 * time.Minute
+	clockSkew      = time.Minute
+	rollingRequeue = 30 * time.Second
+)
 
 // now is the clock of the reconciler; a test sets it.
 func (r *appReconciler) now() time.Time {
@@ -2036,10 +2042,13 @@ func podTemplateHashes(objs []*unstructured.Unstructured) (map[string]string, er
 	return out, nil
 }
 
-// recordRenderChange writes in the status of the app, before the apply, the hashes of the pod templates that this render applies, when one changed, and the time of the change when the app was Equal
-// until then (a change while Pods of an older revision still run does not move the time, so that changes one after the other give no longer bound). When the status cannot be written nothing is applied:
-// the Pods of the revision before would have no recorded change to be a rollout of.
-// A kind whose Pods are not read (no liveCheck) records nothing.
+// recordRenderChange writes in the status of the app, before the apply, the hash of the pod template of each workload of this render, when one changed (design note v2, S1; reviews M1, M2, M4 and S4):
+//   - the first record of an app (no record yet: a new app, the upgrade that brings this check, a restore, a resource deleted and made again) holds the hashes and opens no window;
+//   - a workload whose template changed while the app was Equal gets a pending window, which starts when the apply succeeds; when the app was not Equal (or its state is unknown) it gets none;
+//   - a window already open or pending is kept as it is: a change during a rollout gives no longer bound;
+//   - each workload has its own record, so that a change of one opens no window for the other.
+//
+// When the status cannot be written nothing is applied: a conflict is retried, any other error is a refusal.
 func (r *appReconciler) recordRenderChange(ctx context.Context, a appObject, vals appValues, rendered []*unstructured.Unstructured,
 	setCond func(t string, ok bool, reason, message string)) *step {
 	if vals.liveCheck == nil {
@@ -2050,15 +2059,32 @@ func (r *appReconciler) recordRenderChange(ctx context.Context, a appObject, val
 		return &step{stateDegraded, lasuitev1alpha1.ReasonApplyFailed, err.Error(), retryDelay}
 	}
 	st := a.GetAppStatus()
-	if maps.Equal(hashes, st.RenderHashes) {
+	first := len(st.RenderRecords) == 0
+	next := make(map[string]lasuitev1alpha1.RenderRecord, len(hashes))
+	changed := len(hashes) != len(st.RenderRecords)
+	for w, h := range hashes {
+		rec, had := st.RenderRecords[w]
+		switch {
+		case had && rec.Hash == h:
+			next[w] = rec
+			continue
+		case first:
+			next[w] = lasuitev1alpha1.RenderRecord{Hash: h}
+		case rec.WindowPending || rec.WindowStart != nil:
+			next[w] = lasuitev1alpha1.RenderRecord{Hash: h, WindowPending: rec.WindowPending, WindowStart: rec.WindowStart}
+		default:
+			next[w] = lasuitev1alpha1.RenderRecord{Hash: h, WindowPending: st.LiveState == lasuitev1alpha1.LiveEqual}
+		}
+		changed = true
+	}
+	if !changed {
 		return nil
 	}
-	if st.RenderChangedAt == nil {
-		at := metav1.NewTime(r.now())
-		st.RenderChangedAt = &at
-	}
-	st.RenderHashes = hashes
+	st.RenderRecords = next
 	if err := r.Status().Update(ctx, a); err != nil {
+		if apierrors.IsConflict(err) {
+			return &step{stateProgressing, lasuitev1alpha1.ReasonReconciling, "the app changed during the pass; it is read again", waitDelay}
+		}
 		msg := "the change of the pod template could not be recorded before the apply, and nothing is applied: " + err.Error()
 		setCond(lasuitev1alpha1.ConditionSupported, false, lasuitev1alpha1.ReasonPolicyRefused, msg)
 		return &step{stateDegraded, lasuitev1alpha1.ReasonPolicyRefused, msg, retryDelay}
@@ -2066,71 +2092,223 @@ func (r *appReconciler) recordRenderChange(ctx context.Context, a appObject, val
 	return nil
 }
 
-// liveEffect runs the check of the app on the Deployments and StatefulSets of the app as the cluster holds them, and on the Pods and ReplicaSets of a kind that reads them. Three outcomes:
-//   - Equal: no violation. The time of the last render change is cleared.
-//   - RollingOut: every violation is on a Pod or a ReplicaSet that a workload of the app controls by UID, that workload has not finished applying its template, and the operator changed a pod template less
-//     than rolloutBound ago. The app is Progressing, not Available, and no PodsDrifted event is sent.
+// openWindows starts the pending windows: the apply of the changed templates succeeded (review S4: the bound counts from the apply, not from the record).
+func (r *appReconciler) openWindows(st *lasuitev1alpha1.AppStatus) {
+	for w, rec := range st.RenderRecords {
+		if rec.WindowPending {
+			at := metav1.NewTime(r.now())
+			rec.WindowPending, rec.WindowStart = false, &at
+			st.RenderRecords[w] = rec
+		}
+	}
+}
+
+// applyAndCheck applies the render and checks the pods as the cluster holds them. When the apply fails the pods are checked too (review S1): a refusal wins over the failure, and no window is started or
+// cleared on that path.
+func (r *appReconciler) applyAndCheck(ctx context.Context, a appObject, appLabel string, res *render.Result, vals appValues, rendered []*unstructured.Unstructured,
+	setCond func(t string, ok bool, reason, message string)) (apply.Outcome, *step) {
+	st := a.GetAppStatus()
+	applier := &apply.Applier{Client: r.Client, Reader: r.apiReader}
+	out, err := applier.Apply(ctx, a, appLabel, res, st.Inventory)
+	st.Inventory = out.Inventory
+	if err != nil {
+		failed := &step{stateDegraded, lasuitev1alpha1.ReasonApplyFailed, err.Error(), retryDelay}
+		if stop := r.liveEffect(ctx, a, appLabel, vals, workloadKeys(rendered), false, setCond); stop != nil && stop.reason == lasuitev1alpha1.ReasonPolicyRefused {
+			return out, stop
+		}
+		return out, failed
+	}
+	r.openWindows(st)
+	r.announcePruned(a, out.Pruned)
+	// What runs, not only what was sent: the objects as the cluster holds them, read before the wait, so that a rollout that waits does not
+	// hide a pod that another writer changed.
+	return out, r.liveEffect(ctx, a, appLabel, vals, workloadKeys(rendered), true, setCond)
+}
+
+// liveEffect runs the check of the app on the Deployments and StatefulSets of the app as the cluster holds them, and on the Pods and the ReplicaSets of a kind that reads them. Three outcomes:
+//   - Equal: no violation. The windows are closed, and the check of this render is kept as the former check of the app (formerChecks).
+//   - RollingOut: every violating object is a Pod or a ReplicaSet that a workload of the app controls, that equals in full the render of the last Equal pass (the former check), and whose workload has an
+//     open window and has not finished applying its template. The app is Progressing, not Available, and no PodsDrifted event is sent.
 //   - Refused: anything else; the condition says PolicyRefused and a PodsDrifted event is sent.
-func (r *appReconciler) liveEffect(ctx context.Context, a appObject, appLabel string, vals appValues, rendered map[string]bool,
+//
+// applied is false on the path of a failed apply: a cluster that still holds the render of the last Equal pass is no refusal (the apply failed, the pods are as they were); anything else is checked as
+// on the other path. No window is closed, no state is written but Refused, and no former check is kept (review condition 8 on D1).
+func (r *appReconciler) liveEffect(ctx context.Context, a appObject, appLabel string, vals appValues, rendered map[string]bool, applied bool,
 	setCond func(t string, ok bool, reason, message string)) *step {
 	if vals.check == nil {
 		return nil
 	}
+	st := a.GetAppStatus()
 	live, facts, err := r.liveWorkloads(ctx, a, appLabel, rendered)
 	if err != nil {
 		if errors.Is(err, errTooManyPods) {
 			msg := "the pods of the app cannot be checked, and nothing more is applied: " + err.Error()
+			st.LiveState = lasuitev1alpha1.LiveRefused
 			setCond(lasuitev1alpha1.ConditionSupported, false, lasuitev1alpha1.ReasonPolicyRefused, msg)
 			r.event(a, corev1.EventTypeWarning, "PodsDrifted", "%s", msg)
 			return &step{stateDegraded, lasuitev1alpha1.ReasonPolicyRefused, msg, retryDelay}
 		}
 		return &step{stateDegraded, lasuitev1alpha1.ReasonApplyFailed, err.Error(), retryDelay}
 	}
-	found := liveFindings{controlled: map[string][]string{}}
+	found := liveFindings{objects: map[string]objectFindings{}}
 	if vals.liveCheck != nil {
 		found = vals.liveCheck(live, facts)
-		if found.controlled == nil {
-			found.controlled = map[string][]string{}
-		}
 	} else {
 		found.other = vals.check(live)
 	}
-	found.other = append(found.other, facts.replicaSets.other...)
-	for w, v := range facts.replicaSets.controlled {
-		found.controlled[w] = append(found.controlled[w], v...)
-	}
-	st := a.GetAppStatus()
+	found.other = append(found.other, facts.anomalies.other...)
 	violations := found.all()
+	for _, w := range slices.Sorted(maps.Keys(facts.anomalies.transient)) {
+		violations = append(violations, facts.anomalies.transient[w]...)
+	}
 	if len(violations) == 0 {
-		st.RenderChangedAt = nil
+		if applied {
+			st.LiveState = lasuitev1alpha1.LiveEqual
+			for w, rec := range st.RenderRecords {
+				rec.WindowPending, rec.WindowStart = false, nil
+				st.RenderRecords[w] = rec
+			}
+			if vals.liveCheck != nil {
+				r.formerChecks.keep(a, st.RenderRecords, vals.liveCheck)
+			}
+		}
 		return nil
 	}
-	if s := r.rollingOut(st, found, facts); s != nil {
+	if !applied && r.equalsTheFormerRender(a, st, live, facts) {
+		// The apply failed, and the cluster still holds the render of the last Equal pass: the failure is the state, not the pods.
+		return nil
+	}
+	s, note := r.rollingOut(a, st, found, facts, live)
+	if s != nil {
+		if applied {
+			st.LiveState = lasuitev1alpha1.LiveRollingOut
+		}
 		return s
 	}
+	st.LiveState = lasuitev1alpha1.LiveRefused
 	// The condition says it; an event too, so that the change is seen where the events are read (never a value: the violations name the variable or the field).
 	r.event(a, corev1.EventTypeWarning, "PodsDrifted", "%s", strings.Join(boundedViolations(violations, 3), "; "))
-	return effectStep(violations, "the pods in the cluster", setCond)
+	stop := effectStep(violations, "the pods in the cluster", setCond)
+	if note != "" {
+		stop.message = note + " " + stop.message
+		setCond(lasuitev1alpha1.ConditionSupported, false, lasuitev1alpha1.ReasonPolicyRefused, stop.message)
+	}
+	return stop
 }
 
-// rollingOut is the step of a rollout that the operator started and that is still inside its bound, or nil when the violations are not that.
-func (r *appReconciler) rollingOut(st *lasuitev1alpha1.AppStatus, found liveFindings, facts podFacts) *step {
-	if len(found.other) > 0 || len(found.controlled) == 0 || st.RenderChangedAt == nil {
-		return nil
+// equalsTheFormerRender: every object of the app as the cluster holds it is the render of the last Equal pass, in full, and the ReplicaSets say nothing odd.
+func (r *appReconciler) equalsTheFormerRender(a appObject, st *lasuitev1alpha1.AppStatus, live []*unstructured.Unstructured, facts podFacts) bool {
+	former := r.formerChecks.lookup(a, st.RenderRecords)
+	if former == nil || len(facts.anomalies.other) > 0 || len(facts.anomalies.transient) > 0 {
+		return false
 	}
-	until := st.RenderChangedAt.Add(rolloutBound)
-	if !r.now().Before(until) {
-		return nil
+	return len(former(live, facts).all()) == 0
+}
+
+// rollingOut is the step of a rollout that the operator started and that is still inside its bound, or nil and a note that says why it is not one, when the note helps a person act.
+func (r *appReconciler) rollingOut(a appObject, st *lasuitev1alpha1.AppStatus, found liveFindings, facts podFacts, live []*unstructured.Unstructured) (*step, string) {
+	if len(found.other) > 0 || (len(found.objects) == 0 && len(facts.anomalies.transient) == 0) {
+		return nil, ""
 	}
-	workloads := slices.Sorted(maps.Keys(found.controlled))
-	for _, w := range workloads {
-		if !facts.rolling[w] {
-			return nil
+	workloads := map[string]bool{}
+	for w := range facts.anomalies.transient {
+		workloads[w] = true
+	}
+	if len(found.objects) > 0 {
+		former := r.formerChecks.lookup(a, st.RenderRecords)
+		if former == nil {
+			return nil, "The operator has no record of the render before this change (it restarted, or forgot this app, during the rollout): Pods of the revision before are refused, and the state clears when the rollout ends."
+		}
+		before := former(live, facts)
+		if len(before.other) > 0 {
+			return nil, ""
+		}
+		for key, f := range found.objects {
+			if _, differs := before.objects[key]; differs {
+				return nil, "" // equal to neither the render nor the render before, in full (review condition 1 on D1)
+			}
+			workloads[f.workload] = true
 		}
 	}
-	msg := fmt.Sprintf("the operator changed the pods of %s at %s and Pods of the revision before still run; they are refused if they still run at %s",
-		strings.Join(workloads, ", "), st.RenderChangedAt.UTC().Format(time.RFC3339), until.UTC().Format(time.RFC3339))
-	return &step{stateProgressing, lasuitev1alpha1.ReasonRollingOut, msg, rollingRequeue}
+	now := r.now()
+	var until time.Time
+	for _, w := range slices.Sorted(maps.Keys(workloads)) {
+		rec, ok := st.RenderRecords[w]
+		if !ok || rec.WindowStart == nil || !facts.rolling[w] {
+			return nil, ""
+		}
+		start := rec.WindowStart.Time
+		if start.After(now.Add(clockSkew)) || !now.Before(start.Add(rolloutBound)) {
+			return nil, ""
+		}
+		if end := start.Add(rolloutBound); until.IsZero() || end.Before(until) {
+			until = end
+		}
+	}
+	msg := fmt.Sprintf("the operator changed the pods of %s; Pods of the render before still run, and they are refused if they still run at %s",
+		strings.Join(slices.Sorted(maps.Keys(workloads)), ", "), until.UTC().Format(time.RFC3339))
+	return &step{stateProgressing, lasuitev1alpha1.ReasonRollingOut, msg, rollingRequeue}, ""
+}
+
+// formerCheckLimit bounds the apps whose former check the operator keeps in memory.
+const formerCheckLimit = 256
+
+// formerChecks keeps, in memory, the live check of the render of each app at its last Equal pass: during a rollout, a Pod of the revision before passes only when it equals that render in full (review D1
+// of lsn-security). The key holds every input of the verdict: the UID of the app, its namespace and name, and the hashes of the render that the check was built from. Bounded in count; an app evicted,
+// or an operator that restarted, has no former check, and its Pods of the revision before are refused until the rollout ends (it fails closed). Nothing of it is written anywhere.
+type formerChecks struct {
+	mu      sync.Mutex
+	entries map[types.UID]formerCheck
+	order   []types.UID
+}
+
+type formerCheck struct {
+	name   string
+	hashes map[string]string
+	check  func(objs []*unstructured.Unstructured, facts podFacts) liveFindings
+}
+
+func recordHashes(records map[string]lasuitev1alpha1.RenderRecord) map[string]string {
+	out := make(map[string]string, len(records))
+	for w, rec := range records {
+		out[w] = rec.Hash
+	}
+	return out
+}
+
+// keep records the check of the render that is Equal now.
+func (f *formerChecks) keep(a appObject, records map[string]lasuitev1alpha1.RenderRecord, check func([]*unstructured.Unstructured, podFacts) liveFindings) {
+	if f == nil {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.entries == nil {
+		f.entries = map[types.UID]formerCheck{}
+	}
+	uid := a.GetUID()
+	if _, seen := f.entries[uid]; !seen {
+		if len(f.order) >= formerCheckLimit {
+			delete(f.entries, f.order[0])
+			f.order = f.order[1:]
+		}
+		f.order = append(f.order, uid)
+	}
+	f.entries[uid] = formerCheck{name: a.GetNamespace() + "/" + a.GetName(), hashes: recordHashes(records), check: check}
+}
+
+// lookup gives the former check of the app: kept for this UID and this name, built from a render other than the one recorded now. Nil when there is none.
+func (f *formerChecks) lookup(a appObject, records map[string]lasuitev1alpha1.RenderRecord) func([]*unstructured.Unstructured, podFacts) liveFindings {
+	if f == nil {
+		return nil
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	e, ok := f.entries[a.GetUID()]
+	if !ok || e.name != a.GetNamespace()+"/"+a.GetName() || maps.Equal(e.hashes, recordHashes(records)) {
+		return nil
+	}
+	return e.check
 }
 
 // maxLivePods bounds the workloads, the Pods and the ReplicaSets that one pass reads (with the limit of the API, so that a list is never held whole): an app that has more is refused, not read in part.
@@ -2139,9 +2317,10 @@ const maxLivePods = 200
 var errTooManyPods = errors.New("the app has too many workloads, pods or replica sets to be checked")
 
 // liveWorkloads reads the workloads of an app as the cluster holds them: what runs is what counts, whatever layer wrote it. It also says what the controllers of the Pods tell about them (podFacts).
-// rendered names the workloads of the render (Kind/name): only their ReplicaSets are read.
+// rendered names the workloads of the render (Kind/name): only their ReplicaSets are read. A ReplicaSet of a rendered Deployment whose template is not the Deployment's and that still has replicas is
+// returned with the workloads, to be checked as a template (review condition 5 on D1).
 func (r *appReconciler) liveWorkloads(ctx context.Context, a appObject, appLabel string, rendered map[string]bool) ([]*unstructured.Unstructured, podFacts, error) {
-	facts := podFacts{workloads: map[string]string{}, rolling: map[string]bool{}, replicaSets: liveFindings{controlled: map[string][]string{}}}
+	facts := podFacts{workloads: map[string]string{}, rolling: map[string]bool{}, anomalies: anomalies{transient: map[string][]string{}}}
 	opts := []client.ListOption{client.InNamespace(a.GetNamespace()), client.MatchingLabels{lasuitev1alpha1.LabelApp: appLabel}, client.Limit(maxLivePods)}
 	reader := client.Reader(r.Client)
 	if r.apiReader != nil {
@@ -2193,15 +2372,22 @@ func (r *appReconciler) liveWorkloads(ctx context.Context, a appObject, appLabel
 		if pods.Continue != "" {
 			return nil, facts, errTooManyPods
 		}
-		revs, err := r.currentRevisions(ctx, reader, a.GetNamespace(), deployments.Items, sets.Items, rendered, &facts)
+		revs, older, err := r.currentRevisions(ctx, reader, a.GetNamespace(), deployments.Items, sets.Items, rendered, &facts)
 		if err != nil {
 			return nil, facts, err
+		}
+		for _, rs := range older {
+			rs.Kind = "ReplicaSet"
+			facts.workloads["ReplicaSet/"+rs.Name] = revs.replicaSets[rs.UID].deployment
+			if err := add(rs); err != nil {
+				return nil, facts, err
+			}
 		}
 		for i := range pods.Items {
 			pod := &pods.Items[i]
 			pod.Kind = "Pod"
 			if w := revs.controller(pod); w != "" {
-				facts.workloads[pod.Name] = w
+				facts.workloads["Pod/"+pod.Name] = w
 			}
 			if err := add(pod); err != nil {
 				return nil, facts, err
@@ -2237,13 +2423,13 @@ const (
 )
 
 // currentRevisions reads the ReplicaSets of the rendered Deployments of the app: those that the Deployment controls by UID, found by its selector. It records in facts which workloads have not finished
-// applying their template, and what the ReplicaSets tell (review S4 of lsn-security on the design note):
-//   - a ReplicaSet with an older template that still has replicas keeps Pods of the revision before alive: a violation of its Deployment, which a rollout in its bound allows;
-//   - two ReplicaSets with the current template, or one with the current template that is not the revision that the Deployment names, are no state that the Deployment controller makes once it has
-//     observed its generation: a refusal.
+// applying their template, and returns the ReplicaSets with another template than their Deployment's that still have replicas: they are checked as templates (review condition 5 on D1). Two ReplicaSets
+// with the current template, or one with the current template that is not the revision that the Deployment names, are no state that the Deployment controller makes once it has observed its generation:
+// a refusal then (review S4 on the design note), and a state of the rollout before.
 func (r *appReconciler) currentRevisions(ctx context.Context, reader client.Reader, namespace string, deployments []appsv1.Deployment,
-	sets []appsv1.StatefulSet, rendered map[string]bool, facts *podFacts) (revisions, error) {
+	sets []appsv1.StatefulSet, rendered map[string]bool, facts *podFacts) (revisions, []*appsv1.ReplicaSet, error) {
 	revs := revisions{replicaSets: map[types.UID]replicaSetRevision{}, sets: map[types.UID]setRevision{}}
+	var older []*appsv1.ReplicaSet
 	for i := range sets {
 		st := &sets[i]
 		key := kindStatefulSet + "/" + st.Name
@@ -2274,10 +2460,10 @@ func (r *appReconciler) currentRevisions(ctx context.Context, reader client.Read
 		}
 		replicaSets := &appsv1.ReplicaSetList{}
 		if err := reader.List(ctx, replicaSets, client.InNamespace(namespace), client.MatchingLabels(d.Spec.Selector.MatchLabels), client.Limit(maxLivePods)); err != nil {
-			return revs, err
+			return revs, nil, err
 		}
 		if replicaSets.Continue != "" {
-			return revs, errTooManyPods
+			return revs, nil, errTooManyPods
 		}
 		revision := d.Annotations[revisionAnnotation]
 		var current []*appsv1.ReplicaSet
@@ -2287,12 +2473,11 @@ func (r *appReconciler) currentRevisions(ctx context.Context, reader client.Read
 				continue
 			}
 			revs.replicaSets[rs.UID] = replicaSetRevision{hash: rs.Labels[labelPodHash], deployment: key}
-			where := "ReplicaSet/" + rs.Name
 			switch {
 			case sameTemplate(&rs.Spec.Template, &d.Spec.Template):
 				current = append(current, rs)
 			case rsReplicas(rs) > 0:
-				facts.replicaSets.controlled[key] = append(facts.replicaSets.controlled[key], where+": a revision before the pod template of "+key+" still has replicas")
+				older = append(older, rs)
 			}
 		}
 		var odd []string
@@ -2303,13 +2488,13 @@ func (r *appReconciler) currentRevisions(ctx context.Context, reader client.Read
 			odd = append(odd, "ReplicaSet/"+current[0].Name+": it holds the current pod template of "+key+" and is not the revision that the Deployment names")
 		}
 		if observed {
-			facts.replicaSets.other = append(facts.replicaSets.other, odd...)
-		} else {
-			// The Deployment controller has not seen the last change yet: what its ReplicaSets say is not settled (review Q10).
-			facts.replicaSets.controlled[key] = append(facts.replicaSets.controlled[key], odd...)
+			facts.anomalies.other = append(facts.anomalies.other, odd...)
+		} else if len(odd) > 0 {
+			// The Deployment controller has not seen the last change yet: what its ReplicaSets say is not settled (review Q10). Not Equal, and a rollout only inside a window.
+			facts.anomalies.transient[key] = append(facts.anomalies.transient[key], odd...)
 		}
 	}
-	return revs, nil
+	return revs, older, nil
 }
 
 // sameTemplate: the pod template of a ReplicaSet is the one of its Deployment, but for the label pod-template-hash that the Deployment controller adds (what the controller itself compares).
@@ -2335,8 +2520,9 @@ func rsReplicas(rs *appsv1.ReplicaSet) int32 {
 	return n
 }
 
-// controller names the workload of the app that controls the Pod by UID, as Kind/name, or "": the ReplicaSet that a rendered Deployment of the app controls and that is listed, whose hash is the Pod's; the
-// StatefulSet itself, under a name <set>-<ordinal> with the ordinal below its replicas.
+// controller names the workload of the app that a Pod claims, as Kind/name, or "": its controller reference names a ReplicaSet of a rendered Deployment of the app (listed, by UID) whose hash is the Pod's
+// label, or the rendered StatefulSet (by UID) under a name <set>-<ordinal>, with the ordinal below its replicas. The reference and the label are the Pod's own: the Pod is then checked in full as a Pod of
+// that workload, never trusted. A terminating Pod of the StatefulSet (a scale down: its ordinal is no longer below the replicas) is still its Pod (review S5) and still checked in full.
 func (v revisions) controller(pod *corev1.Pod) string {
 	ctl := metav1.GetControllerOf(pod)
 	if ctl == nil {
@@ -2356,7 +2542,10 @@ func (v revisions) controller(pod *corev1.Pod) string {
 		}
 		suffix := strings.TrimPrefix(pod.Name, st.name+"-")
 		ordinal, err := strconv.Atoi(suffix)
-		if err != nil || ordinal < 0 || int32(ordinal) >= st.replicas || strconv.Itoa(ordinal) != suffix {
+		if err != nil || ordinal < 0 || strconv.Itoa(ordinal) != suffix {
+			return ""
+		}
+		if int32(ordinal) >= st.replicas && pod.DeletionTimestamp == nil {
 			return ""
 		}
 		return kindStatefulSet + "/" + st.name

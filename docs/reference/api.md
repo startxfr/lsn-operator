@@ -196,8 +196,8 @@ _Appears in:_
 | `valuesSecret` _string_ | Secret, in the namespace of the app, with the values of the last render in the key<br />values.yaml: the chart, release, Suite, user and operator values merged. |  | Optional: \{\} <br /> |
 | `oidcSecretVersion` _string_ | OIDCSecretVersion is the version (resourceVersion) of the connection Secret of the sign-in that the last render read. The<br />Suite says that its apps use the URL and the CA of the Keycloak of the platform only when this is the version that it wrote. |  | Optional: \{\} <br /> |
 | `inventory` _[InventoryEntry](#inventoryentry) array_ | Objects applied by the last successful render. Prune compares the next render with<br />it. |  | Optional: \{\} <br /> |
-| `renderHashes` _object (keys:string, values:string)_ | RenderHashes holds, for each workload of the app whose Pods the operator checks as the cluster holds them (Kind/name),<br />the hash of the pod template of the operator's own render, never read back from the cluster. It is written before<br />the apply that changes the template. |  | Optional: \{\} <br /> |
-| `renderChangedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#time-v1-meta)_ | RenderChangedAt is when the operator last changed the pod template of a workload of the app while the app was<br />Equal (every pod as the render). Pods of an older revision are a rollout only within a fixed bound after it;<br />it is cleared when the pods are all the render again, and a change made before that does not move it. |  | Optional: \{\} <br /> |
+| `renderRecords` _object (keys:string, values:[RenderRecord](#renderrecord))_ | RenderRecords holds, for each workload of the app whose Pods the operator checks as the cluster holds them (Kind/name),<br />the hash of the pod template of the operator's own render (never read back from the cluster) and the rollout window<br />that its last change opened. It is written before the apply that changes a template. |  | Optional: \{\} <br /> |
+| `liveState` _string_ | LiveState is the last verdict of the check of the pods as the cluster holds them: Equal (every pod is the render),<br />RollingOut or Refused. A change of a pod template opens a rollout window only when it was Equal. |  | Optional: \{\} <br /> |
 
 
 #### BackupRecord
@@ -991,8 +991,8 @@ _Appears in:_
 | `valuesSecret` _string_ | Secret, in the namespace of the app, with the values of the last render in the key<br />values.yaml: the chart, release, Suite, user and operator values merged. |  | Optional: \{\} <br /> |
 | `oidcSecretVersion` _string_ | OIDCSecretVersion is the version (resourceVersion) of the connection Secret of the sign-in that the last render read. The<br />Suite says that its apps use the URL and the CA of the Keycloak of the platform only when this is the version that it wrote. |  | Optional: \{\} <br /> |
 | `inventory` _[InventoryEntry](#inventoryentry) array_ | Objects applied by the last successful render. Prune compares the next render with<br />it. |  | Optional: \{\} <br /> |
-| `renderHashes` _object (keys:string, values:string)_ | RenderHashes holds, for each workload of the app whose Pods the operator checks as the cluster holds them (Kind/name),<br />the hash of the pod template of the operator's own render, never read back from the cluster. It is written before<br />the apply that changes the template. |  | Optional: \{\} <br /> |
-| `renderChangedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#time-v1-meta)_ | RenderChangedAt is when the operator last changed the pod template of a workload of the app while the app was<br />Equal (every pod as the render). Pods of an older revision are a rollout only within a fixed bound after it;<br />it is cleared when the pods are all the render again, and a change made before that does not move it. |  | Optional: \{\} <br /> |
+| `renderRecords` _object (keys:string, values:[RenderRecord](#renderrecord))_ | RenderRecords holds, for each workload of the app whose Pods the operator checks as the cluster holds them (Kind/name),<br />the hash of the pod template of the operator's own render (never read back from the cluster) and the rollout window<br />that its last change opened. It is written before the apply that changes a template. |  | Optional: \{\} <br /> |
+| `liveState` _string_ | LiveState is the last verdict of the check of the pods as the cluster holds them: Equal (every pod is the render),<br />RollingOut or Refused. A change of a pod template opens a rollout window only when it was Equal. |  | Optional: \{\} <br /> |
 | `inbound` _[MessagesInboundStatus](#messagesinboundstatus)_ | Inbound SMTP, when spec.inbound is set. |  | Optional: \{\} <br /> |
 
 
@@ -1216,6 +1216,25 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `repository` _string_ |  | oci://quay.io/startx_lsn/releases/suite | Pattern: `^oci://.+` <br />Optional: \{\} <br /> |
 | `plainHTTP` _boolean_ | PlainHTTP allows an OCI registry without TLS, such as the kind local registry. |  | Optional: \{\} <br /> |
+
+
+#### RenderRecord
+
+
+
+RenderRecord is the operator's own change of the pod template of one workload.
+
+
+
+_Appears in:_
+- [AppStatus](#appstatus)
+- [MessagesStatus](#messagesstatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `hash` _string_ | Hash is the SHA-256 of the pod template of the render. |  |  |
+| `windowPending` _boolean_ | WindowPending is true when the operator changed the template while the pods of the app were all the render: the<br />window starts when the apply of the change succeeds. |  | Optional: \{\} <br /> |
+| `windowStart` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#time-v1-meta)_ | WindowStart is when the apply of the changed template succeeded. Pods of the revision before are a rollout until a<br />fixed bound after it; it is cleared when the pods are all the render again. |  | Optional: \{\} <br /> |
 
 
 #### RoleManagement

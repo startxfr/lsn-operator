@@ -21,7 +21,7 @@ func factsFor(pods []*unstructured.Unstructured) LiveFacts {
 		if strings.Contains(p.GetName(), "-doc-") {
 			kind = kindStatefulSet
 		}
-		f.Workloads[p.GetName()] = kind + "/" + strings.TrimSuffix(p.GetName(), "-0")
+		f.Workloads["Pod/"+p.GetName()] = kind + "/" + strings.TrimSuffix(p.GetName(), "-0")
 	}
 	return f
 }
@@ -57,7 +57,7 @@ func TestGristPodsOfAnOlderRevisionAreComparedInFull(t *testing.T) {
 			envSet(c, EnvHomeURL, map[string]any{"value": "https://the-old-host.example.com"})
 			envSet(c, EnvAdminEmail, map[string]any{"value": "the.old.admin@example.org"})
 		})
-		if len(older.Other) != 0 || len(older.Controlled["Deployment/grist-home"]) == 0 {
+		if len(older.Other) != 0 || older.Objects["Pod/grist-home-0"].Workload != "Deployment/grist-home" || len(older.Objects["Pod/grist-home-0"].Violations) == 0 {
 			t.Errorf("openshift %v: a pod of an older render is not reported under its Deployment alone: %+v", openshift, older)
 		}
 		for name, mutate := range map[string]func(spec map[string]any){
@@ -117,7 +117,7 @@ func TestGristPodsOfAnOlderRevisionAreComparedInFull(t *testing.T) {
 			"another service account": func(s map[string]any) { s["serviceAccountName"] = "default" },
 			"a host port":             func(s map[string]any) { firstContainer(s)["ports"].([]any)[0].(map[string]any)["hostPort"] = int64(80) },
 		} {
-			if got := run(mutate); len(got.Controlled["Deployment/grist-home"]) == 0 {
+			if got := run(mutate); len(got.Objects["Pod/grist-home-0"].Violations) == 0 {
 				t.Errorf("openshift %v, %s: not reported on the controlled pod: %+v", openshift, name, got)
 			}
 		}
@@ -135,9 +135,9 @@ func TestGristAPodThatNoWorkloadControlsIsRefused(t *testing.T) {
 		t.Fatalf("the pods that the workloads make are refused: %v", got)
 	}
 	facts := factsFor(pods)
-	delete(facts.Workloads, pods[1].GetName())
+	delete(facts.Workloads, "Pod/"+pods[1].GetName())
 	got := LiveFindings(all, Effect(p), facts)
-	if !strings.Contains(strings.Join(got.Other, "\n"), "no workload of the app controls this pod") || len(got.Controlled) != 0 {
+	if !strings.Contains(strings.Join(got.Other, "\n"), "no workload of the app controls it") || len(got.Objects) != 0 {
 		t.Errorf("a pod that no workload controls is not a refusal of its own: %+v", got)
 	}
 }
@@ -160,7 +160,7 @@ func TestGristTheRoleOfAPodIsTheOneOfItsController(t *testing.T) {
 	// a Pod named and labelled as a doc worker, that the Deployment controls: checked as a home pod, and refused
 	pods := podsOf(t, copyObjects(objects(res)))
 	facts := factsFor(pods)
-	facts.Workloads[pods[1].GetName()] = "Deployment/grist-home"
+	facts.Workloads["Pod/"+pods[1].GetName()] = "Deployment/grist-home"
 	if got := EffectViolationsLive(append(copyObjects(objects(res)), pods...), Effect(p), facts); len(got) == 0 {
 		t.Error("a doc pod that the Deployment controls is accepted")
 	}

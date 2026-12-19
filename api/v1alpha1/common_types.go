@@ -144,6 +144,10 @@ const (
 	ReasonReconciled = "Reconciled"
 	// ReasonReconciling: the operator is working towards the desired state.
 	ReasonReconciling = "Reconciling"
+	// LiveEqual, LiveRollingOut and LiveRefused are the values of the live state of an app (AppStatus.LiveState).
+	LiveEqual      = "Equal"
+	LiveRollingOut = "RollingOut"
+	LiveRefused    = "Refused"
 	// ReasonRollingOut: the operator changed the pod template of a workload of the app, and Pods of the revision before are still
 	// running, inside the bound that the operator gives a rollout (the pods are not all the render yet; the app is not Available).
 	ReasonRollingOut = "RollingOut"
@@ -618,16 +622,29 @@ type AppStatus struct {
 	// +optional
 	// +listType=atomic
 	Inventory []InventoryEntry `json:"inventory,omitempty"`
-	// RenderHashes holds, for each workload of the app whose Pods the operator checks as the cluster holds them (Kind/name),
-	// the hash of the pod template of the operator's own render, never read back from the cluster. It is written before
-	// the apply that changes the template.
+	// RenderRecords holds, for each workload of the app whose Pods the operator checks as the cluster holds them (Kind/name),
+	// the hash of the pod template of the operator's own render (never read back from the cluster) and the rollout window
+	// that its last change opened. It is written before the apply that changes a template.
 	// +optional
-	RenderHashes map[string]string `json:"renderHashes,omitempty"`
-	// RenderChangedAt is when the operator last changed the pod template of a workload of the app while the app was
-	// Equal (every pod as the render). Pods of an older revision are a rollout only within a fixed bound after it;
-	// it is cleared when the pods are all the render again, and a change made before that does not move it.
+	RenderRecords map[string]RenderRecord `json:"renderRecords,omitempty"`
+	// LiveState is the last verdict of the check of the pods as the cluster holds them: Equal (every pod is the render),
+	// RollingOut or Refused. A change of a pod template opens a rollout window only when it was Equal.
 	// +optional
-	RenderChangedAt *metav1.Time `json:"renderChangedAt,omitempty"`
+	LiveState string `json:"liveState,omitempty"`
+}
+
+// RenderRecord is the operator's own change of the pod template of one workload.
+type RenderRecord struct {
+	// Hash is the SHA-256 of the pod template of the render.
+	Hash string `json:"hash"`
+	// WindowPending is true when the operator changed the template while the pods of the app were all the render: the
+	// window starts when the apply of the change succeeds.
+	// +optional
+	WindowPending bool `json:"windowPending,omitempty"`
+	// WindowStart is when the apply of the changed template succeeded. Pods of the revision before are a rollout until a
+	// fixed bound after it; it is cleared when the pods are all the render again.
+	// +optional
+	WindowStart *metav1.Time `json:"windowStart,omitempty"`
 }
 
 // DeletionPolicy says what happens to data when a Suite is deleted.
