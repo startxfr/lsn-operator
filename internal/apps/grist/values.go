@@ -30,6 +30,9 @@ const (
 	KeyConnectionsHashKey = "connections-hash-key"
 	generatedSecretSuffix = "-generated"
 
+	// MaxDocWorkers is the most doc workers that a Grist has: the limit of the API. PublicHosts and Values do not go beyond it, whatever resource they are given.
+	MaxDocWorkers = 20
+
 	// KubernetesUser is the numeric user of the pods on Kubernetes (the image starts as root and drops to the user grist; group 0 can write
 	// the data folder). On OpenShift the SCC gives the user and the chart sets none.
 	KubernetesUser = 12345
@@ -165,6 +168,9 @@ func Values(p Params) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if p.DocWorkers > MaxDocWorkers {
+		return nil, errors.New("docWorkers is more than the doc workers that the API allows")
+	}
 	workers := p.DocWorkers
 	if workers <= 0 {
 		workers = 1
@@ -259,6 +265,7 @@ func storageParts(endpoint string) (host, port string, useSSL bool, err error) {
 // PublicHosts are the names that a Grist app serves besides its own host, which the guardrails of the platform (allowedDomains) must check too: the host of the untrusted content, the
 // domain of the doc workers and the host of each worker, as the chart makes it (<name>-doc-<index>.<workersDomain>).
 func PublicHosts(name, untrusted, workersDomain string, workers int32) []string {
+	workers = min(workers, MaxDocWorkers)
 	hosts := []string{untrusted, workersDomain}
 	for i := int32(0); i < workers; i++ {
 		hosts = append(hosts, fmt.Sprintf("%s-doc-%d.%s", name, i, workersDomain))

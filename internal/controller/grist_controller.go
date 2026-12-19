@@ -188,9 +188,15 @@ func (k gristApp) valuesWithRelease(ctx context.Context, r *appReconciler, a app
 	}
 	// Only the community edition is run for now: edition full is refused, with the reason and nothing else (the image, the registry and
 	// the key are not named: other tenants read this condition).
-	if g.Spec.Edition == lasuitev1alpha1.GristEditionFull {
+	// Anything that is not the community edition is refused, not only the one value that exists today (review nit).
+	if g.Spec.Edition != lasuitev1alpha1.GristEditionCommunity {
 		return appValues{}, &step{stateDegraded, lasuitev1alpha1.ReasonPolicyRefused,
 			"the full edition is refused by this operator version", 0}
+	}
+	// The suite release must limit the values that a user may set for Grist: the parser requires it, and this is the same rule again where the values are made (defence in depth).
+	if !app.Restricts() {
+		return appValues{}, &step{stateDegraded, lasuitev1alpha1.ReasonReleaseUnavailable,
+			"the suite release does not list the values that a user may set for grist", 0}
 	}
 	if g.Spec.UntrustedHostname == "" {
 		return appValues{}, &step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec,

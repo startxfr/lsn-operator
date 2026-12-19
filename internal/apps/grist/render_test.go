@@ -54,6 +54,7 @@ func TestValuesRefuseWhatIsNotSafe(t *testing.T) {
 		"two administrators":                      func(p *Params) { p.AdminEmail = "a@example.org,b@example.org" },
 		"an administrator in upper case":          func(p *Params) { p.AdminEmail = "Admin@example.org" },
 		"an endpoint that is not a URL":           func(p *Params) { p.Storage.Endpoint = "s3.example.com" },
+		"more doc workers than the API allows":    func(p *Params) { p.DocWorkers = MaxDocWorkers + 1 },
 	}
 	for name, mutate := range cases {
 		p := testParams(false)
@@ -195,5 +196,12 @@ func TestRenderedGristIsTheImageOfTheOperator(t *testing.T) {
 	}
 	for _, v := range EffectViolations(objects(res), Effect(p)) {
 		t.Error(v)
+	}
+}
+
+// TestPublicHostsAreBounded: a resource that went round the API does not make a list of any length.
+func TestPublicHostsAreBounded(t *testing.T) {
+	if got := len(PublicHosts("grist", "a.example.net", "example.com", 1<<30)); got != MaxDocWorkers+2 {
+		t.Errorf("%d hosts", got)
 	}
 }

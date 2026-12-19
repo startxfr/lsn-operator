@@ -140,7 +140,7 @@ func TestGristEffectEqualsTheExpectedPods(t *testing.T) {
 		}, "securityContext")
 		add("a host port", func(_, c map[string]any) { c["ports"].([]any)[0].(map[string]any)["hostPort"] = int64(80) }, "hostPort")
 		add("host aliases", func(s, _ map[string]any) {
-			s["hostAliases"] = []any{map[string]any{"ip": "10.1.2.3", "hostnames": []any{"x"}}}
+			s["hostAliases"] = []any{map[string]any{"ip": "192.0.2.1", "hostnames": []any{"x"}}}
 		}, "hostAliases")
 		add("a runtime class", func(s, _ map[string]any) { s["runtimeClassName"] = "kata" }, "runtimeClassName")
 		add("an init container", func(s, _ map[string]any) {
