@@ -21,11 +21,13 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	conn "github.com/startxfr/lsn-operator/internal/apps/connection"
+	"github.com/startxfr/lsn-operator/internal/apps/messages"
 	"github.com/startxfr/lsn-operator/internal/identity"
 	"github.com/startxfr/lsn-operator/internal/infra"
 	"github.com/startxfr/lsn-operator/internal/release"
@@ -110,6 +112,7 @@ func (r *SuiteReconciler) reconcileApps(ctx context.Context, s *lasuitev1alpha1.
 	}
 	var statuses []lasuitev1alpha1.SuiteAppStatus
 	var conflicts, waiting []string
+	var refused []appRefusal
 	status := func(app, url, chartVersion string, ready bool) lasuitev1alpha1.SuiteAppStatus {
 		return lasuitev1alpha1.SuiteAppStatus{Name: app, URL: url, ChartVersion: chartVersion,
 			Release: appRelease(s, app), Ready: ready}
@@ -123,19 +126,16 @@ func (r *SuiteReconciler) reconcileApps(ctx context.Context, s *lasuitev1alpha1.
 		switch {
 		case err != nil && !apierrors.IsNotFound(err):
 			return 0, appsOutcome{}, err
-		case err == nil && !metav1.IsControlledBy(current, s):
-			if settings != nil {
-				conflicts = append(conflicts, fmt.Sprintf("%s %s", app.kind.kind(), app.name))
-				out.applied, out.available = false, false
+		case settings == nil:
+			// A disabled app: the resource that the Suite controls by UID goes, whoever created it, and with it the objects of its
+			// chart; its record goes too.
+			if err := r.deleteDisabledApp(ctx, s, app, current, err == nil); err != nil {
+				return 0, appsOutcome{}, err
 			}
 			continue
-		case settings == nil:
-			if err == nil {
-				// A disabled app: its resource goes, and with it the objects of its chart.
-				if err := r.Delete(ctx, current); client.IgnoreNotFound(err) != nil {
-					return 0, appsOutcome{}, err
-				}
-			}
+		case err == nil && !metav1.IsControlledBy(current, s):
+			conflicts = append(conflicts, fmt.Sprintf("%s %s exists and was not created by the Suite", app.kind.kind(), app.name))
+			out.applied, out.available = false, false
 			continue
 		case err != nil && !ready:
 			waiting = append(waiting, app.name+" (waiting for the infrastructure and the identity of the Suite)")
@@ -160,20 +160,15 @@ func (r *SuiteReconciler) reconcileApps(ctx context.Context, s *lasuitev1alpha1.
 			continue
 		}
 		out.applied = out.applied && version == suiteVersion(s)
-		desired := app.kind.newObject()
-		desired.SetName(app.name)
-		desired.SetNamespace(s.Namespace)
-		app.build(desired, s, r.appSpec(s, sp, app.name, settings, scanning[app.name], version))
-		if m, ok := desired.(*lasuitev1alpha1.Messages); ok {
-			inboundLoadBalancer(m, sp)
+		desired := suiteAppObject(s, sp, app, settings, scanning[app.name], version)
+		conflict, err := r.putApp(ctx, s, app, desired, existing, current)
+		if err != nil {
+			return 0, appsOutcome{}, err
 		}
-		if err := r.applyApp(ctx, s, desired); err != nil {
-			return 0, appsOutcome{}, fmt.Errorf("apply %s %s: %w", app.kind.kind(), app.name, err)
-		}
-		// Read it back: an apply that changed the spec makes the status of the app stale.
-		if err := r.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: app.name}, current); err != nil {
-			// Not found just after the apply: look again, never go on as if it were there.
-			return 0, appsOutcome{}, fmt.Errorf("read %s %s after the apply: %w", app.kind.kind(), app.name, err)
+		if conflict != "" {
+			conflicts = append(conflicts, conflict)
+			out.applied, out.available = false, false
+			continue
 		}
 
 		st := current.GetAppStatus()
@@ -181,13 +176,17 @@ func (r *SuiteReconciler) reconcileApps(ctx context.Context, s *lasuitev1alpha1.
 			st.ObservedGeneration == current.GetGeneration()
 		statuses = append(statuses, status(app.name, st.URL, st.ChartVersion, available))
 		if !available {
-			waiting = append(waiting, app.name)
 			out.available = false
+			if reason := refusalOf(current); reason != "" {
+				refused = append(refused, appRefusal{app.name, reason})
+				continue
+			}
+			waiting = append(waiting, app.name)
 		}
 	}
 	s.Status.Apps = statuses
 
-	cond := appsReadyCondition(s, conflicts, waiting, len(statuses), turn)
+	cond := appsReadyCondition(s, conflicts, refused, waiting, len(statuses), turn)
 	meta.SetStatusCondition(&s.Status.Conditions, cond)
 	if cond.Status != metav1.ConditionTrue {
 		return appsRecheck, out, nil
@@ -257,6 +256,7 @@ func (r *SuiteReconciler) persistStatus(ctx context.Context, s *lasuitev1alpha1.
 	written.Status.Upgrade = s.Status.Upgrade.DeepCopy()
 	written.Status.Realm = s.Status.Realm
 	written.Status.Apps = slices.Clone(s.Status.Apps)
+	written.Status.CreatedApps = maps.Clone(s.Status.CreatedApps)
 	if equality.Semantic.DeepEqual(stored, &written.Status) {
 		return nil
 	}
@@ -267,15 +267,31 @@ func (r *SuiteReconciler) persistStatus(ctx context.Context, s *lasuitev1alpha1.
 	return nil
 }
 
+// refusalReasons are the reasons of an app that refuses to apply what it was given: the Suite reports them as they are, with the
+// name of the app, so that the refusal shows where the platform looks.
+var refusalReasons = []string{lasuitev1alpha1.ReasonPolicyRefused, lasuitev1alpha1.ReasonAppConflict}
+
+// appRefusal is an app of a Suite that refuses to apply, and its reason.
+type appRefusal struct{ app, reason string }
+
 // appsReadyCondition says whether the app resources of a Suite are all there and Available,
 // and where an upgrade is.
-func appsReadyCondition(s *lasuitev1alpha1.Suite, conflicts, waiting []string, count int, turn upgradeTurn) metav1.Condition {
+func appsReadyCondition(s *lasuitev1alpha1.Suite, conflicts []string, refused []appRefusal, waiting []string, count int,
+	turn upgradeTurn) metav1.Condition {
 	cond := metav1.Condition{Type: lasuitev1alpha1.ConditionAppsReady, ObservedGeneration: s.Generation}
 	switch {
 	case len(conflicts) > 0:
 		cond.Status, cond.Reason = metav1.ConditionFalse, lasuitev1alpha1.ReasonAppConflict
-		cond.Message = strings.Join(conflicts, ", ") + " exists and was not created by the Suite, which never " +
-			"adopts it: delete it, and the Suite creates its own"
+		cond.Message = strings.Join(conflicts, "; ") + ": the Suite does not manage it. Put the fields back, or delete " +
+			"the resource with --cascade=orphan (never the default cascade for Messages, whose Secret of generated keys holds " +
+			"the salt key of its database), and the Suite creates its own"
+	case len(refused) > 0:
+		cond.Status, cond.Reason = metav1.ConditionFalse, refused[0].reason
+		names := make([]string, 0, len(refused))
+		for _, r := range refused {
+			names = append(names, r.app+" ("+r.reason+")")
+		}
+		cond.Message = "refused by the app, nothing applied: " + strings.Join(names, ", ") + "; see the conditions of the app"
 	case len(waiting) > 0:
 		cond.Status, cond.Reason = metav1.ConditionFalse, lasuitev1alpha1.ReasonAppsNotReady
 		cond.Message = "not Available yet: " + strings.Join(waiting, ", ")
@@ -301,11 +317,29 @@ func (r *SuiteReconciler) appsStep(ctx context.Context, s *lasuitev1alpha1.Suite
 	return retry, err
 }
 
-// appSpec is the part of an app resource that the Suite owns (ADR-0017).
+// suiteAppObject is the app resource that a Suite computes for one of its apps: every field that the Suite owns (ADR-0017), and
+// no spec.values. The Suite writes it, and the app reconciler renders a Suite-managed app from it, never from the owned fields of
+// the resource. scanning tells that the apps Secret of Docs or Drive points to the file scanner, and version is the suite release
+// that the app resource gets (see appVersion).
+func suiteAppObject(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform, app suiteApp,
+	settings *lasuitev1alpha1.SuiteApp, scanning bool, version string) appObject {
+	obj := app.kind.newObject()
+	obj.SetName(app.name)
+	obj.SetNamespace(s.Namespace)
+	app.build(obj, s, suiteOwnedSpec(s, sp, app.name, settings, scanning, version))
+	if m, ok := obj.(*lasuitev1alpha1.Messages); ok {
+		inboundLoadBalancer(m, sp)
+	}
+	// build copies pointers, maps and slices of the Suite and of its platform: the copy shares nothing with them, so that what
+	// is done to the app resource never reaches the Suite.
+	return obj.DeepCopyObject().(appObject)
+}
+
+// suiteOwnedSpec is the part of an app resource that the Suite owns (ADR-0017).
 //
 // scanning tells that the apps Secret of Docs or Drive points to the file scanner, and version
 // is the suite release that the app resource gets (see appVersion).
-func (r *SuiteReconciler) appSpec(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform, app string,
+func suiteOwnedSpec(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform, app string,
 	settings *lasuitev1alpha1.SuiteApp, scanning bool, version string) lasuitev1alpha1.AppSpec {
 	openshift := sp.Status.DetectedPlatform == lasuitev1alpha1.PlatformOpenShift
 	spec := lasuitev1alpha1.AppSpec{
@@ -329,6 +363,98 @@ func (r *SuiteReconciler) appSpec(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.
 	}
 	spec.Release = suiteAppRelease(sp)
 	return spec
+}
+
+// putApp applies the owned fields of an app resource of the Suite, and records it. A resource that the Suite controls and did not
+// record (made before v0.11, a crash after the create, a restore) becomes the Suite's only if every owned field is what the Suite
+// computes (record-on-equal); otherwise nothing is applied or recorded, and the conflict names the fields. A resource created in
+// this pass is the Suite's once the status that records its UID is written. current holds the resource as read after the apply.
+func (r *SuiteReconciler) putApp(ctx context.Context, s *lasuitev1alpha1.Suite, app suiteApp, desired, existing,
+	current appObject) (string, error) {
+	if existing != nil && !recordedBy(s, existing) {
+		want := desired.DeepCopyObject().(appObject)
+		if diff := suiteOwnedDiff(s, app, want, existing); len(diff) > 0 {
+			return fmt.Sprintf("%s %s differs from what the Suite writes in %s", app.kind.kind(), app.name,
+				strings.Join(diff, ", ")), nil
+		}
+		if err := r.recordApp(ctx, s, app.name, existing.GetUID()); err != nil {
+			return "", err
+		}
+	}
+	if err := r.applyApp(ctx, s, desired); err != nil {
+		return "", fmt.Errorf("apply %s %s: %w", app.kind.kind(), app.name, err)
+	}
+	// Read it back: an apply that changed the spec makes the status of the app stale.
+	if err := r.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: app.name}, current); err != nil {
+		// Not found just after the apply: look again, never go on as if it were there.
+		return "", fmt.Errorf("read %s %s after the apply: %w", app.kind.kind(), app.name, err)
+	}
+	if existing == nil {
+		if err := r.recordApp(ctx, s, app.name, current.GetUID()); err != nil {
+			return "", err
+		}
+	}
+	if err := r.writeBackOwned(ctx, s, app, desired, current); err != nil {
+		return "", fmt.Errorf("write back %s %s: %w", app.kind.kind(), app.name, err)
+	}
+	return "", nil
+}
+
+// refusalOf is the reason of an app that refuses to apply what it was given, for its current generation, or "".
+func refusalOf(a appObject) string {
+	c := meta.FindStatusCondition(a.GetAppStatus().Conditions, lasuitev1alpha1.ConditionDegraded)
+	if c != nil && c.Status == metav1.ConditionTrue && slices.Contains(refusalReasons, c.Reason) &&
+		c.ObservedGeneration == a.GetGeneration() {
+		return c.Reason
+	}
+	return ""
+}
+
+// recordApp records the UID of an app resource as the one that the Suite manages, and writes the status at once: the app counts
+// as the Suite's only once the record is stored.
+func (r *SuiteReconciler) recordApp(ctx context.Context, s *lasuitev1alpha1.Suite, name string, uid types.UID) error {
+	if !recordApp(s, name, uid) {
+		return nil
+	}
+	if err := r.persistStatus(ctx, s); err != nil {
+		return fmt.Errorf("record the app %s: %w", name, err)
+	}
+	return nil
+}
+
+// writeBackOwned puts back the owned fields of a Suite-managed app that the apply of the Suite leaves as they are: a field that
+// the Suite does not set (spec.release with no release source on the platform, a connection that it does not give, a chart, a
+// placement) and that someone else wrote. The server-side apply of the Suite only takes the fields that it sends. The spec is
+// replaced with the Suite's, spec.values kept, and the write is conditional on the version read.
+func (r *SuiteReconciler) writeBackOwned(ctx context.Context, s *lasuitev1alpha1.Suite, app suiteApp, desired, current appObject) error {
+	want := desired.DeepCopyObject().(appObject)
+	if len(suiteOwnedDiff(s, app, want, current)) == 0 {
+		return nil
+	}
+	takeSuiteSpec(current, want)
+	return r.Update(ctx, current, client.FieldOwner(suiteFieldOwner))
+}
+
+// deleteDisabledApp deletes the resource of an app that the Suite no longer enables, when the Suite controls it by UID, and
+// removes its record. A Messages takes its Secret of generated keys with it, the salt key of its database included: the event
+// names the backup of the user guide.
+func (r *SuiteReconciler) deleteDisabledApp(ctx context.Context, s *lasuitev1alpha1.Suite, app suiteApp, current appObject,
+	exists bool) error {
+	if exists && metav1.IsControlledBy(current, s) {
+		if err := r.Delete(ctx, current); client.IgnoreNotFound(err) != nil {
+			return err
+		}
+		if app.name == release.AppMessages {
+			r.warn(s, "MessagesDeleted", "Messages %s is disabled in the Suite and is deleted, with its Secret %s: the salt key of "+
+				"its database goes with it. Restore that Secret from its backup before Messages is enabled again (user guide, "+
+				"upgrading, Backups of the databases)", app.name, messages.GeneratedSecretName(app.name))
+		}
+	}
+	if _, ok := s.Status.CreatedApps[app.name]; ok {
+		delete(s.Status.CreatedApps, app.name)
+		return r.persistStatus(ctx, s)
+	}
+	return nil
 }
 
 // suiteAppRelease is the spec.release that a Suite writes on its apps: the release source of
@@ -489,7 +615,7 @@ func (r *SuiteReconciler) applyApp(ctx context.Context, s *lasuitev1alpha1.Suite
 }
 
 // followApps makes a Suite that is otherwise Available wait for its apps: Progressing
-// while one is not Available, Degraded when one has a name conflict.
+// while one is not Available, Degraded when one has a name conflict or refuses to apply.
 func followApps(s *lasuitev1alpha1.Suite) {
 	if !meta.IsStatusConditionTrue(s.Status.Conditions, lasuitev1alpha1.ConditionAvailable) {
 		return
@@ -499,7 +625,7 @@ func followApps(s *lasuitev1alpha1.Suite) {
 		return
 	}
 	state := stateProgressing
-	if c.Reason == lasuitev1alpha1.ReasonAppConflict {
+	if slices.Contains(refusalReasons, c.Reason) {
 		state = stateDegraded
 	}
 	setState(&s.Status.Conditions, s.Generation, state, c.Reason, c.Message)

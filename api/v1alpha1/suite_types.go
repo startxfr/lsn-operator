@@ -9,6 +9,7 @@ package v1alpha1
 import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // SuiteSpec is one tenant of La Suite numérique.
@@ -289,6 +290,12 @@ type SuiteStatus struct {
 	// +listType=map
 	// +listMapKey=name
 	Apps []SuiteAppStatus `json:"apps,omitempty"`
+	// CreatedApps holds, by app name, the UID of the app resource that this Suite manages: one that it created, or one that it
+	// controls whose fields owned by the Suite all equal what the Suite computes. Only an app recorded here is Suite-managed:
+	// its owned fields come from the Suite only. The operator alone writes it.
+	// +optional
+	// +kubebuilder:validation:MaxProperties=16
+	CreatedApps map[string]types.UID `json:"createdApps,omitempty"`
 }
 
 // SuiteUpgradeStatus is an upgrade that the gate let start (ADR-0021).

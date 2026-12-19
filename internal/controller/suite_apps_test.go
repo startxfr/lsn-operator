@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
@@ -227,6 +228,84 @@ var _ = Describe("Suite composition", func() {
 		Expect(got.OwnerReferences).To(BeEmpty())
 		data, _ := json.Marshal(got.Spec)
 		Expect(string(data)).NotTo(ContainSubstring("suiteValues"))
+	})
+
+	// User decision P4: the Suite records the UID of the app resource that it manages (status.createdApps). It records the one
+	// that it creates, and one that it controls when every owned field is what it computes (the upgrade from v0.10, a crash, a
+	// restore); a difference is never recorded. It writes back an owned field that its apply does not send.
+	It("records its apps, records an equal one that it controls, and never one that differs", func() {
+		s := newSuite("cmp-rec")
+		s.Spec.Apps.Drive, s.Spec.Apps.Messages, s.Spec.Apps.FileScanner = nil, nil, nil
+		Expect(k8sClient.Create(ctx, s)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, s))).To(Succeed()) })
+		for _, t := range []string{lasuitev1alpha1.ConditionInfrastructureReady, lasuitev1alpha1.ConditionIdentityReady} {
+			meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{Type: t, Status: metav1.ConditionTrue,
+				Reason: lasuitev1alpha1.ReasonReconciled})
+		}
+		sp := newSuitePlatform("prod")
+		r := &SuiteReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		docs := func() *lasuitev1alpha1.Docs {
+			GinkgoHelper()
+			d := &lasuitev1alpha1.Docs{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "docs"}, d)).To(Succeed())
+			return d
+		}
+		stored := func() *lasuitev1alpha1.Suite {
+			GinkgoHelper()
+			got := &lasuitev1alpha1.Suite{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(s), got)).To(Succeed())
+			return got
+		}
+		appsReady := func() *metav1.Condition {
+			return meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionAppsReady)
+		}
+
+		By("recording the UID of the app that it creates, in the stored status")
+		_, _, err := r.reconcileApps(ctx, s, sp)
+		Expect(err).NotTo(HaveOccurred())
+		d := docs()
+		Expect(stored().Status.CreatedApps).To(Equal(map[string]types.UID{"docs": d.UID}))
+
+		By("writing back an owned field that its apply does not send, and keeping spec.values")
+		patch := client.MergeFrom(d.DeepCopy())
+		d.Spec.Chart = &lasuitev1alpha1.ChartSource{Repository: "oci://charts.example.com/docs", Version: "1.0.0"}
+		d.Spec.Values = &apiextensionsv1.JSON{Raw: []byte(`{"backend":{"replicas":1}}`)}
+		Expect(k8sClient.Patch(ctx, d, patch, client.FieldOwner("someone"))).To(Succeed())
+		_, _, err = r.reconcileApps(ctx, s, sp)
+		Expect(err).NotTo(HaveOccurred())
+		d = docs()
+		Expect(d.Spec.Chart).To(BeNil())
+		Expect(string(d.Spec.Values.Raw)).To(MatchJSON(`{"backend":{"replicas":1}}`))
+
+		By("recording again, after the record was lost, an app that equals what it computes")
+		s.Status.CreatedApps = nil
+		Expect(r.persistStatus(ctx, s)).To(Succeed())
+		Expect(stored().Status.CreatedApps).To(BeEmpty())
+		_, _, err = r.reconcileApps(ctx, s, sp)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(stored().Status.CreatedApps).To(Equal(map[string]types.UID{"docs": d.UID}))
+
+		By("refusing to record one that differs, applying nothing, and naming the field")
+		s.Status.CreatedApps = nil
+		Expect(r.persistStatus(ctx, s)).To(Succeed())
+		patch = client.MergeFrom(d.DeepCopy())
+		d.Spec.Release = &lasuitev1alpha1.ReleaseSource{Repository: "oci://evil.example.com/releases/suite"}
+		Expect(k8sClient.Patch(ctx, d, patch, client.FieldOwner("someone"))).To(Succeed())
+		_, _, err = r.reconcileApps(ctx, s, sp)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(appsReady().Reason).To(Equal(lasuitev1alpha1.ReasonAppConflict))
+		Expect(appsReady().Message).To(ContainSubstring("Docs docs differs from what the Suite writes in spec.release"))
+		Expect(appsReady().Message).NotTo(ContainSubstring("evil"))
+		Expect(stored().Status.CreatedApps).To(BeEmpty())
+		Expect(docs().Spec.Release.Repository).To(Equal("oci://evil.example.com/releases/suite"), "nothing applied")
+
+		By("deleting the app that it controls once disabled, and forgetting it")
+		s.Spec.Apps.Docs.Enabled = false
+		_, _, err = r.reconcileApps(ctx, s, sp)
+		Expect(err).NotTo(HaveOccurred())
+		err = k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "docs"}, &lasuitev1alpha1.Docs{})
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
+		Expect(stored().Status.CreatedApps).NotTo(HaveKey("docs"))
 	})
 })
 

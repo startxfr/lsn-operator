@@ -207,6 +207,12 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 			Type: t, Status: status, ObservedGeneration: gen, Reason: reason, Message: message})
 	}
 
+	// The right to write in the namespace (ADR-0028), then the suite release and its source. A Suite-managed app takes its owned
+	// fields from its Suite there, so the URL comes after.
+	resolved, src, ignored, stop := r.releaseStep(ctx, a, setCond)
+	if stop != nil {
+		return *stop
+	}
 	if internal, ok := r.app.(internalApp); ok {
 		st.URL = internal.serviceURL(a)
 	} else {
@@ -214,12 +220,6 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 			return step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, "spec.hostname is required", 0}
 		}
 		st.URL = "https://" + spec.Hostname
-	}
-
-	// The right to write in the namespace (ADR-0028), then the suite release and its source.
-	resolved, src, ignored, stop := r.releaseStep(ctx, a, setCond)
-	if stop != nil {
-		return *stop
 	}
 	app, ok := resolved.Release.Apps[r.app.releaseApp()]
 	if !ok {
@@ -459,6 +459,91 @@ func (r *appReconciler) sourceStep(ctx context.Context, a appObject,
 	return src, ignored, owner, nil
 }
 
+// ownSecretsOnly refuses an app that no Suite manages and that names a Secret that the operator, or an operand of the operator,
+// made (madeByTheOperator): the connections of a Suite, its client Secrets, its keys. Such an app would give the Secrets of a
+// Suite to pods whose chart values its team chooses. A Secret that cannot be found is left to the step that reads it.
+func (r *appReconciler) ownSecretsOnly(ctx context.Context, a appObject,
+	setCond func(t string, ok bool, reason, message string)) *step {
+	refs := connectionFields(a.GetAppSpec().Connections)
+	if w, ok := r.app.(secretWatcher); ok {
+		for _, name := range w.watchedSecrets(a) {
+			refs = append(refs, secretField{"the Secrets of its settings", name})
+		}
+	}
+	var made []string
+	for _, ref := range refs {
+		secret := &corev1.Secret{}
+		err := r.Get(ctx, client.ObjectKey{Namespace: a.GetNamespace(), Name: ref.name}, secret)
+		switch {
+		case apierrors.IsNotFound(err):
+		case err != nil:
+			return &step{stateDegraded, lasuitev1alpha1.ReasonConnectionMissing,
+				fmt.Sprintf("%s: a Secret cannot be read", ref.field), retryDelay}
+		case madeByTheOperator(secret) && !slices.Contains(made, ref.field):
+			made = append(made, ref.field)
+		}
+	}
+	if len(made) == 0 {
+		return nil
+	}
+	msg := strings.Join(made, ", ") + " name a Secret that the operator made for a Suite: an app that no Suite manages takes " +
+		"the Secrets that its team wrote, and nothing is applied"
+	setCond(lasuitev1alpha1.ConditionSupported, false, lasuitev1alpha1.ReasonPolicyRefused, msg)
+	return &step{stateDegraded, lasuitev1alpha1.ReasonPolicyRefused, msg, retryDelay}
+}
+
+// secretField is a Secret that an app names, and the field that names it.
+type secretField struct{ field, name string }
+
+// connectionFields are the connection Secrets of an app, each with its field (spec.connections.<name>).
+func connectionFields(c lasuitev1alpha1.AppConnections) []secretField {
+	var out []secretField
+	v := reflect.ValueOf(c)
+	for i := range v.NumField() {
+		ref, ok := v.Field(i).Interface().(*corev1.LocalObjectReference)
+		name, _ := jsonField(v.Type().Field(i))
+		if ok && ref != nil && ref.Name != "" {
+			out = append(out, secretField{"spec.connections." + name, ref.Name})
+		}
+	}
+	return out
+}
+
+// suiteManagedStep makes an app that a Suite controls take every owned field from that Suite (user decision P4): the fields of the
+// resource that differ from what the Suite computes are refused, field names only, and nothing is applied until the Suite puts
+// them back; a resource that the Suite has not recorded as the one it manages waits for the record; then the spec that the Suite
+// computes replaces the owned fields in memory, so that the render never reads an owned field of the resource.
+func (r *appReconciler) suiteManagedStep(ctx context.Context, a appObject, owner *lasuitev1alpha1.Suite,
+	setCond func(t string, ok bool, reason, message string)) *step {
+	app, ok := suiteAppFor(a.GetName(), r.app.releaseApp())
+	var settings *lasuitev1alpha1.SuiteApp
+	if ok {
+		settings = app.settings(owner.Spec.Apps)
+	}
+	if settings == nil {
+		return &step{stateProgressing, lasuitev1alpha1.ReasonReconciling, fmt.Sprintf("the Suite %s controls this resource "+
+			"and does not enable it: it deletes it, and nothing is applied", owner.Name), waitDelay}
+	}
+	sp := &lasuitev1alpha1.SuitePlatform{}
+	if err := r.Get(ctx, client.ObjectKey{Name: owner.Spec.PlatformRef.Name}, sp); err != nil {
+		return &step{stateDegraded, lasuitev1alpha1.ReasonReleaseUnavailable,
+			fmt.Sprintf("the SuitePlatform %s of the Suite cannot be read", owner.Spec.PlatformRef.Name), retryDelay}
+	}
+	want := suiteAppObject(owner, sp, app, settings, false, a.GetAppSpec().Version)
+	if diff := suiteOwnedDiff(owner, app, want, a); len(diff) > 0 {
+		msg := fmt.Sprintf("%s of this app differ from what the Suite %s writes: nothing is applied until the Suite puts "+
+			"them back", strings.Join(diff, ", "), owner.Name)
+		setCond(lasuitev1alpha1.ConditionSupported, false, lasuitev1alpha1.ReasonPolicyRefused, msg)
+		return &step{stateDegraded, lasuitev1alpha1.ReasonPolicyRefused, msg, retryDelay}
+	}
+	if !recordedBy(owner, a) {
+		return &step{stateProgressing, lasuitev1alpha1.ReasonReconciling, fmt.Sprintf("the Suite %s has not recorded this "+
+			"resource as the app that it manages yet (status.createdApps): nothing is applied until it does", owner.Name), waitDelay}
+	}
+	takeSuiteSpec(a, want)
+	return nil
+}
+
 // releaseStep checks that the operator may write in the namespace of the app, and fetches the suite release of the app
 // with the source it comes from, or gives the step that stops the reconcile.
 func (r *appReconciler) releaseStep(ctx context.Context, a appObject,
@@ -469,6 +554,15 @@ func (r *appReconciler) releaseStep(ctx context.Context, a appObject,
 	}
 	// The source only reads. Nothing is fetched or applied before the namespace is checked.
 	if stop := r.accessStep(ctx, a, owner, setCond); stop != nil {
+		return nil, src, ignored, stop
+	}
+	// Then the inputs: a Suite-managed app takes its owned fields from its Suite, and an app that no Suite manages names no
+	// Secret that the operator made (user decision P4).
+	if owner != nil {
+		if stop := r.suiteManagedStep(ctx, a, owner, setCond); stop != nil {
+			return nil, src, false, stop
+		}
+	} else if stop := r.ownSecretsOnly(ctx, a, setCond); stop != nil {
 		return nil, src, ignored, stop
 	}
 	resolved, stop := r.resolveStep(ctx, a, src, owner, setCond)
@@ -1181,7 +1275,10 @@ const kindSuite = "Suite"
 // suiteChangeMatters tells whether a change of a Suite is one that its apps must see: the releases that its status names, and
 // the defaults that it gives Drive (the origin of Messages, which a change of spec.apps.messages.hostname alone moves).
 func suiteChangeMatters(before, after *lasuitev1alpha1.Suite) bool {
-	return releaseNames(before) != releaseNames(after) || !reflect.DeepEqual(driveSDKDefaults(before), driveSDKDefaults(after))
+	return releaseNames(before) != releaseNames(after) || !reflect.DeepEqual(driveSDKDefaults(before), driveSDKDefaults(after)) ||
+		before.Generation != after.Generation || !maps.Equal(before.Status.CreatedApps, after.Status.CreatedApps) ||
+		meta.IsStatusConditionTrue(before.Status.Conditions, lasuitev1alpha1.ConditionSearchReady) !=
+			meta.IsStatusConditionTrue(after.Status.Conditions, lasuitev1alpha1.ConditionSearchReady)
 }
 
 // notAllowedPrefix starts the part of the message of Supported that lists the paths that the suite release does not allow.

@@ -567,6 +567,29 @@ Two changes of the NetworkPolicies of the operator, both on the `SuitePlatform` 
   where the control plane runs on the cluster's nodes, or `egressNoMetadata: false`, which is the only way out that does
   not depend on the CNI mode, before the upgrade.
 
+## Upgrading the operator to v0.11: the inputs of the apps of a Suite
+
+From `v0.11`, every input of an app of a `Suite` that decides what its pods reach or who administers them comes from the
+`Suite` only: every field of the spec of the app resource except `spec.values`
+([created by a Suite](deploying-apps.md#created-by-a-suite)). **Action may be needed** where a team changed an app
+resource of a `Suite` by hand.
+
+- **At the upgrade**, the `Suite` records in `status.createdApps` each app resource that it controls and whose owned
+  fields all equal what it computes: in the normal case every app, on the first pass, and nothing rolls. An app resource
+  that differs (a field that someone wrote, such as `spec.release`, a chart, another connection, a placement) is not
+  recorded and not applied: the `Suite` shows `AppsReady=False`, reason `AppConflict`, with
+  *`<Kind> <name> differs from what the Suite writes in <fields>`*, and the app keeps running what it ran. Look for it
+  with
+  `kubectl get suites -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}: {.status.conditions[?(@.type=="AppsReady")].message}{"\n"}{end}'`.
+  Fix it by removing or putting back the fields that it names (`kubectl edit`), or by deleting the app resource with
+  `kubectl -n <namespace> delete <kind>/<name> --cascade=orphan` so that the `Suite` creates its own; **never delete a
+  `Messages` with the default cascade** ([deleting](deploying-apps.md#deleting)).
+- **A standalone app that names a Secret of the operator** (a connection Secret of a `Suite`, an `extraClients` Secret,
+  a Secret of CloudNativePG) stops (`PolicyRefused`, with the field): give it Secrets that you wrote.
+- The proof that a `Suite` made an app is its status, which no role of a team may write (the roles of
+  `config/rbac/delegation_roles.yaml` grant no verb on a status). A cluster that aggregates a status verb of
+  `suites/status` into a role of a team breaks it.
+
 ## Known behaviour
 
 - A `Suite` made before `v0.10` has no `status.version`: its first reconcile by `v0.10` takes its

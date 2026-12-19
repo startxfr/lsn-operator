@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
@@ -195,10 +196,13 @@ func TestAppFetchesOnlyNamedReleases(t *testing.T) {
 		if !tc.noDigests {
 			suite.Status.ReleaseDigests = digests
 		}
-		docs := &lasuitev1alpha1.Docs{ObjectMeta: metav1.ObjectMeta{Name: "docs", Namespace: "acme",
-			OwnerReferences: []metav1.OwnerReference{{APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "Suite",
-				Name: "s", UID: "u1", Controller: &isController}}}}
-		docs.Spec.Hostname, docs.Spec.Version = "docs.example.com", tc.version
+		// The app of the Suite as the Suite writes it, and recorded by it (user decision P4).
+		app, _ := suiteAppFor(release.AppDocs, release.AppDocs)
+		docs := suiteAppObject(suite, sp, app, suite.Spec.Apps.Docs, false, tc.version).(*lasuitev1alpha1.Docs)
+		docs.UID = "d1"
+		docs.OwnerReferences = []metav1.OwnerReference{{APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "Suite",
+			Name: "s", UID: "u1", Controller: &isController}}
+		suite.Status.CreatedApps = map[string]types.UID{"docs": "d1"}
 		fetched, asked := 0, ""
 		r := &appReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(sp, suite, docs).Build(),
 			app: docsApp{}, releases: &sync.Map{},

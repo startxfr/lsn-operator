@@ -43,16 +43,41 @@ changed, the fields it owns: `version`, `release`, `connections`, `openshift`, `
 `Suite.spec.apps.<app>.values`) and, for Messages, the mail settings. It never writes
 `spec.values`: that field is yours, on the resource that the `Suite` created.
 
+**The inputs of an app of a `Suite` come from the `Suite` only** (`v0.11`). Every field of the
+spec of the resource is owned by the `Suite`, except `spec.values`. The `Suite` records the
+UID of the resource that it manages in `Suite.status.createdApps`, which only the operator
+writes, and the app reconciler renders such an app from what the `Suite` computes, never from
+the owned fields of the resource. An owned field that differs on the resource (a hostname, a
+chart, a connection, `spec.release`, the mail settings, a field that the `Suite` leaves
+empty) stops the app: `Supported=False` and `Degraded`, reason `PolicyRefused`, with the
+names of the fields, and nothing is applied until the `Suite` writes them back, on its next
+pass. The `Suite` reports it in `AppsReady`, with the name of the app and its reason.
+
 - A resource of the same name that the `Suite` did not create is never taken: the
   `Suite` reports `AppsReady=False`, reason `AppConflict`, and stays Degraded until you
   delete it.
+- A resource that the `Suite` controls and has not recorded (made by an operator before
+  `v0.11`, or restored from a backup) is recorded when every owned field is what the `Suite`
+  computes. If one differs, the `Suite` reports `AppConflict` with the names of the fields
+  and records and applies nothing: put the fields back, or delete the resource with
+  `--cascade=orphan` ([deleting](#deleting)), and the `Suite` creates its own.
 - Disabling an app deletes its resource, the objects of its chart, and the `spec.values`
-  you set on it: put the values meant to last on the `Suite`.
+  you set on it: put the values meant to last on the `Suite`. For Messages, back up the
+  Secret of its keys first ([deleting](#deleting)).
 - `Suite.status.apps` gives the URL, chart version and readiness of each app;
   `AppsReady` is `True` when all are Available, and the `Suite` is Available only then.
 
 To change a field that the `Suite` owns, change the `Suite`. An edit of that field on the
-app resource is set back; a server-side apply of it fails with a field conflict.
+app resource stops the app until the `Suite` sets it back; a server-side apply of it fails
+with a field conflict.
+
+**An app that no `Suite` manages names no Secret of the operator** (`v0.11`). A standalone
+`Docs`, `Drive`, `Messages` or `FileScanner` whose connections, relay or pymta certificate
+name a Secret that the operator made (its labels, or an owner reference to a resource of
+the operator, of CloudNativePG, of OpenSearch or of Keycloak) is refused, reason
+`PolicyRefused`, with the field: the connections of a `Suite`, its client Secrets
+(`extraClients` included) and its keys are for the apps of that `Suite`. Give a standalone app
+Secrets that you wrote.
 
 ## The resource
 

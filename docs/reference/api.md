@@ -1558,6 +1558,7 @@ _Appears in:_
 | `backup` _[BackupRecord](#backuprecord)_ | Backup is where the operator made the object store of the backups of the PostgreSQL of the Suite write. It is the record of<br />the operator, in the status that a team cannot write: what it says about a prefix and about a key that was checked decides<br />what the operator does on the next pass. |  | Optional: \{\} <br /> |
 | `identityTransport` _string_ | IdentityTransport is the transport to the Keycloak of the platform that the oidc Secrets of the apps of this Suite hold: http, or<br />https once they carry its URL and its CA. The platform closes the HTTP port of its Keycloak only when every Suite that uses it<br />says https. |  | Enum: [http https] <br />Optional: \{\} <br /> |
 | `apps` _[SuiteAppStatus](#suiteappstatus) array_ |  |  | Optional: \{\} <br /> |
+| `createdApps` _object (keys:string, values:[UID](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#uid-types-pkg))_ | CreatedApps holds, by app name, the UID of the app resource that this Suite manages: one that it created, or one that it<br />controls whose fields owned by the Suite all equal what the Suite computes. Only an app recorded here is Suite-managed:<br />its owned fields come from the Suite only. The operator alone writes it. |  | MaxProperties: 16 <br />Optional: \{\} <br /> |
 
 
 #### SuiteUpgradeStatus
