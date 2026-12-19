@@ -90,6 +90,8 @@ and the app runs on kind and on the OpenShift lab with the edition and the login
 - [ ] T11 Documentation: a section in the user guide (`deploying-apps`, `identity`, `network-policies`, `upgrading`),
   the known limits (no back-channel logout, no antivirus), the troubleshooting entries.
 - [ ] T12 Lab gate on the SNO (it repeats the boot key question above on the real route): a `Suite` with Grist in a test namespace, the two modes if the licence allows the second,
+  with the patched image: the boot key printed or set in the pod refuses, from outside and from inside the cluster, the header `x-boot-key` on an API route (`/api/orgs`, say), `GET /BOOT`, `GET /Boot`,
+  `POST /boot/Verify-Boot-Key` and `POST /boot/login`; and the log of a fresh pod holds no `BOOT KEY` line,
   recorded in the gate page of lsn-startx-context; then the release notes.
 
 ## Named tests of the boot key and the other blocking requirements
@@ -162,7 +164,8 @@ team decision (lsn-startx-context rule R6).
 - The patch of the fork for the boot key (fork WP-0014, T9; lsn-grist-core, local branch `fix/boot-key-in-service`, commit `46c11b72`, on the upstream base, not yet reviewed): `getBootKey` returns no value when the
   installation is in service and `GRIST_LOGIN_SYSTEM_TYPE` is an external type, so the key is not printed, `/boot/verify-boot-key` and `/boot/login` refuse it (whatever the case of the path: the routing is not changed) and the
   `x-boot-key` header, which gives an administrator on any API route (`Authorizer.ts`), is refused. It uses the two pins that the operator already makes, so there is no new variable. Not compiled and not run (no
-  `node_modules` in the clone, Node 16 on the host): it needs a machine with a recent Node, then the review of lsn-security, then the image.
+  `node_modules` in the clone, Node 16 on the host) at first; then run on 2026-12-19 in a rootless podman container (Node 22.12.0 by digest, source read-only, build and test with no network): the 8 cases pass
+  on the patch and the 4 cases of the patch fail on its parent, with the same command; the tests of Grist for the boot key header (`resolveIdentity`) pass. Next: the review of lsn-security, then the image.
 - The image that carries that patch (open task, needs the user): the mirror of the community image cannot carry a patch, so the image is built from the fork; the build, the signing and the publication of that image are
   a task of their own, with the user for the credentials of the registry; nothing is published before.
 - Open task, v0.11 review fixes: a render test that tries the values the chart does not name (an extra volume, a service account, `capabilities` and `seccompProfile` removed, a pod spec pass-through, host aliases), a route test of
