@@ -188,6 +188,7 @@ func LiveFindings(objs []*unstructured.Unstructured, p EffectParams, facts LiveF
 	if p.Expect != nil {
 		f.Other = append(f.Other, RequireWorkloads(objs, p)...)
 	}
+	f.Other = append(f.Other, exposureViolations(objs, p)...)
 	sort.Strings(f.Other)
 	return f
 }

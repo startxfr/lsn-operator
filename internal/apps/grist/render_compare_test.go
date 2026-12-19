@@ -224,3 +224,102 @@ func TestGristEveryFreeKeyHasAReason(t *testing.T) {
 		}
 	}
 }
+
+// TestGristLiveExposureEqualsTheRender (review C3 of lsn-security): the Ingresses and Routes as the cluster holds them are the rendered ones, with the defaults of the API server and the annotation that
+// OpenShift writes. An annotation, a path, a backend or a second Service that another writer adds, and a deleted /boot route, are refused.
+func TestGristLiveExposureEqualsTheRender(t *testing.T) {
+	exposure := func(objs []*unstructured.Unstructured) []*unstructured.Unstructured {
+		var out []*unstructured.Unstructured
+		for _, u := range objs {
+			if k := u.GetKind(); k == "Ingress" || k == "Route" {
+				out = append(out, u.DeepCopy())
+			}
+		}
+		return out
+	}
+	check := func(p Params, rendered, live []*unstructured.Unstructured) string {
+		e := Effect(p)
+		e.Rendered = exposure(rendered)
+		return strings.Join(exposureViolations(live, e), "\n")
+	}
+	for _, openshift := range []bool{false, true} {
+		p := testParams(openshift)
+		base := objects(renderGrist(t, p, nil))
+		live := exposure(base)
+		for _, u := range live { // the defaults of the API server and what the cluster writes
+			if u.GetKind() == "Route" {
+				u.Object["spec"].(map[string]any)["to"].(map[string]any)["weight"] = int64(100)
+				u.Object["spec"].(map[string]any)["wildcardPolicy"] = "None"
+				u.SetAnnotations(map[string]string{"openshift.io/host.generated": "false"})
+			} else {
+				u.Object["spec"].(map[string]any)["ingressClassName"] = "default-class"
+			}
+		}
+		if got := check(p, base, live); got != "" {
+			t.Fatalf("openshift %v: the exposure as the cluster holds it is refused: %s", openshift, got)
+		}
+		kind := map[bool]string{true: "Route", false: "Ingress"}[openshift]
+		first := func(l []*unstructured.Unstructured) *unstructured.Unstructured {
+			for _, u := range l {
+				if strings.HasSuffix(u.GetName(), "-home") {
+					return u
+				}
+			}
+			return l[0]
+		}
+		for name, edit := range map[string]func(l []*unstructured.Unstructured) []*unstructured.Unstructured{
+			"a rewrite annotation": func(l []*unstructured.Unstructured) []*unstructured.Unstructured {
+				first(l).SetAnnotations(map[string]string{"nginx.ingress.kubernetes.io/rewrite-target": "/boot", "haproxy.router.openshift.io/rewrite-target": "/boot"})
+				return l
+			},
+			"another backend": func(l []*unstructured.Unstructured) []*unstructured.Unstructured {
+				u := first(l)
+				if kind == "Route" {
+					u.Object["spec"].(map[string]any)["to"].(map[string]any)["name"] = "grist-deny"
+				} else {
+					rule := u.Object["spec"].(map[string]any)["rules"].([]any)[0].(map[string]any)
+					paths := rule["http"].(map[string]any)["paths"].([]any)
+					paths[1].(map[string]any)["backend"] = map[string]any{"service": map[string]any{"name": "grist-home", "port": map[string]any{"name": "http"}}}
+				}
+				return l
+			},
+			"a second Service": func(l []*unstructured.Unstructured) []*unstructured.Unstructured {
+				u := first(l)
+				if kind == "Route" {
+					u.Object["spec"].(map[string]any)["alternateBackends"] = []any{map[string]any{"kind": "Service", "name": "tenant", "weight": int64(50)}}
+				} else {
+					rule := u.Object["spec"].(map[string]any)["rules"].([]any)[0].(map[string]any)
+					paths := rule["http"].(map[string]any)["paths"].([]any)
+					rule["http"].(map[string]any)["paths"] = append(paths, map[string]any{"path": "/api", "pathType": "Prefix",
+						"backend": map[string]any{"service": map[string]any{"name": "tenant", "port": map[string]any{"number": int64(80)}}}})
+				}
+				return l
+			},
+			"the /boot exposure deleted": func(l []*unstructured.Unstructured) []*unstructured.Unstructured {
+				if kind == "Ingress" {
+					u := first(l)
+					rule := u.Object["spec"].(map[string]any)["rules"].([]any)[0].(map[string]any)
+					rule["http"].(map[string]any)["paths"] = rule["http"].(map[string]any)["paths"].([]any)[:1]
+					return l
+				}
+				var out []*unstructured.Unstructured
+				for _, u := range l {
+					if !strings.HasSuffix(u.GetName(), "-boot") {
+						out = append(out, u)
+					}
+				}
+				return out
+			},
+			"an exposure that the operator did not render": func(l []*unstructured.Unstructured) []*unstructured.Unstructured {
+				extra := first(l).DeepCopy()
+				extra.SetName("grist-extra")
+				return append(l, extra)
+			},
+		} {
+			got := check(p, base, edit(exposure(live)))
+			if !strings.Contains(got, kind+"/") {
+				t.Errorf("openshift %v, %s: not refused: %q", openshift, name, got)
+			}
+		}
+	}
+}

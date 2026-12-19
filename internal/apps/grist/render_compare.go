@@ -28,6 +28,7 @@ var freeKeys = map[string]string{
 	"pod.securityContext.runAsUser, runAsGroup, fsGroup, supplementalGroups, seLinuxOptions.level (live Pod on OpenShift)": "the SCC admission sets them from the range of the project; the check refuses root and any SELinux type, user or role (residual: another range passes)",
 	"pod.imagePullSecrets (live Pod on OpenShift)":                                         "OpenShift adds the dockercfg Secret of the service account; the image is pulled by digest",
 	"metadata.annotations openshift.io/scc and the network status (live Pod on OpenShift)": "the cluster writes them after the admission; they change nothing in the pod",
+	"Ingress spec.ingressClassName (when the render sets none)":                            "the default class admission names the controller of the cluster; the rules, the hosts and the backends are compared",
 }
 
 // renderedWorkload is the rendered Deployment or StatefulSet of a role, nil when the check has no render (the check of the render itself).
@@ -279,4 +280,88 @@ func podLabelViolations(where string, labels map[string]string, r *unstructured.
 	}
 	slices.Sort(out)
 	return out
+}
+
+const (
+	kindIngress = "Ingress"
+	kindRoute   = "Route"
+)
+
+// exposureKinds are the kinds that expose the app: the live check reads them back and compares them with the render (review C3 of lsn-security).
+var exposureKinds = []string{kindIngress, kindRoute}
+
+// clusterExposureAnnotations are the annotations that the cluster writes on an exposure object of the app, by kind: OpenShift marks a Route whose host it made, and accepts nothing else.
+var clusterExposureAnnotations = map[string][]string{kindRoute: {"openshift.io/host.generated"}}
+
+// exposureViolations compares the Ingresses and Routes of the app as the cluster holds them with the render: each rendered one is there, none is added, each has the rendered annotations and no other
+// (but the ones that the cluster writes), and the spec that routes the requests is the rendered one, with the defaults of the API server. Another writer that adds a rewrite to an Ingress, or a path,
+// or a second backend to a Route, or deletes the Route that refuses /boot, is refused at the next pass.
+func exposureViolations(objs []*unstructured.Unstructured, p EffectParams) []string {
+	rendered := map[string]*unstructured.Unstructured{}
+	for _, r := range p.Rendered {
+		if slices.Contains(exposureKinds, r.GetKind()) {
+			rendered[r.GetKind()+"/"+r.GetName()] = r
+		}
+	}
+	if len(rendered) == 0 {
+		return nil
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, u := range objs {
+		if !slices.Contains(exposureKinds, u.GetKind()) {
+			continue
+		}
+		key := u.GetKind() + "/" + u.GetName()
+		seen[key] = true
+		r, ok := rendered[key]
+		if !ok {
+			out = append(out, key+": an exposure of the app that the operator did not render")
+			continue
+		}
+		want := r.GetAnnotations()
+		for k, v := range u.GetAnnotations() {
+			if w, ok := want[k]; (!ok || w != v) && !slices.Contains(clusterExposureAnnotations[u.GetKind()], k) {
+				out = append(out, key+": the annotation "+k+" is not one that the operator renders")
+			}
+		}
+		for k := range want {
+			if _, ok := u.GetAnnotations()[k]; !ok {
+				out = append(out, key+": the annotation "+k+" is missing")
+			}
+		}
+		if !sameValue(exposureSpec(u), exposureSpec(r)) {
+			out = append(out, key+": the routing is not the one that the operator renders")
+		}
+	}
+	for key := range rendered {
+		if !seen[key] {
+			out = append(out, key+": the exposure is missing")
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// exposureSpec is the spec of an Ingress or a Route with the defaults of the API server: a Route sends all of its weight to its one Service and has no wildcard; an Ingress with no class gets the default
+// class of the cluster from the admission, which routes it as the cluster admin chose (a free key: the class names the controller, not where the requests go).
+func exposureSpec(u *unstructured.Unstructured) any {
+	spec, _, _ := unstructured.NestedMap(u.Object, keySpec)
+	spec = maps.Clone(spec)
+	switch u.GetKind() {
+	case kindRoute:
+		if to, ok := spec["to"].(map[string]any); ok {
+			to = maps.Clone(to)
+			if _, set := to["weight"]; !set {
+				to["weight"] = int64(100)
+			}
+			spec["to"] = to
+		}
+		if _, set := spec["wildcardPolicy"]; !set {
+			spec["wildcardPolicy"] = "None"
+		}
+	case kindIngress:
+		delete(spec, "ingressClassName")
+	}
+	return spec
 }

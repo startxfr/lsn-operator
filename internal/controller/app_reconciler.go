@@ -38,6 +38,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/tools/events"
@@ -2016,22 +2017,32 @@ func (r *appReconciler) now() time.Time {
 	return time.Now()
 }
 
-// workloadKeys names the Deployments and StatefulSets of a render as Kind/name.
+// workloadKeys names the Deployments, StatefulSets, Ingresses and Routes of a render as Kind/name: the objects that the live check reads back.
 func workloadKeys(objs []*unstructured.Unstructured) map[string]bool {
 	out := map[string]bool{}
 	for _, u := range objs {
-		if k := u.GetKind(); k == kindDeployment || k == kindStatefulSet {
+		if k := u.GetKind(); k == kindDeployment || k == kindStatefulSet || k == kindIngress || k == kindRoute {
 			out[k+"/"+u.GetName()] = true
 		}
 	}
 	return out
 }
 
-// renderedWorkloads are copies of the Deployments and StatefulSets of a render: what a live check compares with, kept with it as long as the check is kept (formerChecks).
+// renderedKinds says whether the render holds an object of the kind.
+func renderedKind(rendered map[string]bool, kind string) bool {
+	for key := range rendered {
+		if strings.HasPrefix(key, kind+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// renderedWorkloads are copies of the Deployments, StatefulSets, Ingresses and Routes of a render: what a live check compares with, kept with it as long as the check is kept (formerChecks).
 func renderedWorkloads(objs []*unstructured.Unstructured) []*unstructured.Unstructured {
 	var out []*unstructured.Unstructured
 	for _, u := range objs {
-		if k := u.GetKind(); k == kindDeployment || k == kindStatefulSet {
+		if k := u.GetKind(); k == kindDeployment || k == kindStatefulSet || k == kindIngress || k == kindRoute {
 			out = append(out, u.DeepCopy())
 		}
 	}
@@ -2353,8 +2364,13 @@ func (r *appReconciler) liveWorkloads(ctx context.Context, a appObject, appLabel
 	}
 	list := func(kind string, opts ...client.ListOption) ([]unstructured.Unstructured, error) {
 		gv := appsv1.SchemeGroupVersion
-		if kind == "Pod" {
+		switch kind {
+		case "Pod":
 			gv = corev1.SchemeGroupVersion
+		case kindIngress:
+			gv = networkingv1.SchemeGroupVersion
+		case kindRoute:
+			gv = schema.GroupVersion{Group: "route.openshift.io", Version: "v1"}
 		}
 		l := &unstructured.UnstructuredList{}
 		l.SetGroupVersionKind(gv.WithKind(kind + "List"))
@@ -2399,6 +2415,20 @@ func (r *appReconciler) liveWorkloads(ctx context.Context, a appObject, appLabel
 	}
 	if !readsPods {
 		return out, facts, nil
+	}
+	// The exposure as the cluster holds it: an annotation or a path that another writer added to a live Ingress or Route is not undone by the apply until the next pass (review C3 of lsn-security).
+	// A kind is read only when the render has it: a cluster with no Route API has no Route to read.
+	for _, kind := range []string{kindIngress, kindRoute} {
+		if !renderedKind(rendered, kind) {
+			continue
+		}
+		items, err := list(kind, ns, byApp)
+		if err != nil {
+			return nil, facts, err
+		}
+		for i := range items {
+			out = append(out, &items[i])
+		}
 	}
 	pods, err := list("Pod", ns, client.MatchingLabels(ps.podLabels(a)))
 	if err != nil {
@@ -2447,6 +2477,8 @@ type setRevision struct {
 const (
 	kindDeployment     = "Deployment"
 	kindStatefulSet    = "StatefulSet"
+	kindIngress        = "Ingress"
+	kindRoute          = "Route"
 	revisionAnnotation = "deployment.kubernetes.io/revision"
 	labelPodHash       = "pod-template-hash"
 )
