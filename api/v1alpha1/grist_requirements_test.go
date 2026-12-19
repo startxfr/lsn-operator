@@ -162,7 +162,8 @@ func TestGristImagesAreByDigest(t *testing.T) {
 	good := "registry.example.com/team/grist@sha256:" + digest
 	bad := []string{
 		"registry.example.com/team/grist:latest", "registry.example.com/team/grist:1.0@sha256:" + digest[:60],
-		"registry.example.com/team/grist@sha256:" + strings.ToUpper(digest), "registry.example.com/team/grist", "grist@sha256:" + digest + " x", "",
+		"registry.example.com/team/grist@sha256:" + strings.ToUpper(digest), "registry.example.com/team/grist", "registry.example.com/team/grist@sha256:" + digest + " x",
+		"grist@sha256:" + digest, "/team/grist@sha256:" + digest, "",
 	}
 	for name, re := range map[string]*regexp.Regexp{"Grist": app, "Suite": suite, "platform": allowedList} {
 		if !re.MatchString(good) {
@@ -174,8 +175,38 @@ func TestGristImagesAreByDigest(t *testing.T) {
 			}
 		}
 	}
-	if !allowedList.MatchString("registry.example.com/team/") || allowedList.MatchString("registry.example.com/team") {
-		t.Error("the list of the platform takes a registry path that ends with a slash, and only that besides a digest")
+	for _, ok := range []string{"registry.example.com/team/", "registry.example.com:5000/team/sub/", "quay.example/x/"} {
+		if !allowedList.MatchString(ok) {
+			t.Errorf("the list of the platform refuses the registry path %q", ok)
+		}
+	}
+	// a bare host, a bare "a/", a path that does not end with a slash, and a path without a host must not allow a whole registry or a partial name
+	for _, no := range []string{"a/", "registry.example.com/", "registry.example.com", "registry.example.com/team", "/team/", "//", "registry.example.com//"} {
+		if allowedList.MatchString(no) {
+			t.Errorf("the list of the platform accepts %q, which would allow more than a path of a registry", no)
+		}
+	}
+}
+
+// TestGristValidationRulesAreTheSameInBothPlaces: the two CEL rules of the settings are written on GristSpec and on SuiteGristApp (a rule on an
+// inlined type lands on the parent), and they must stay the same text, as the settings are the same type.
+func TestGristValidationRulesAreTheSameInBothPlaces(t *testing.T) {
+	rules := func(n map[string]any) []string {
+		list := n["x-kubernetes-validations"].([]any)
+		out := make([]string, 0, len(list))
+		for _, v := range list {
+			m := v.(map[string]any)
+			out = append(out, m["rule"].(string)+" | "+m["message"].(string))
+		}
+		return out
+	}
+	g := grists(t)
+	a, b := rules(g["Grist.spec"]), rules(g["Suite.spec.apps.grist"])
+	if len(a) < 2 {
+		t.Fatalf("the settings must carry their CEL rules, found %d", len(a))
+	}
+	if !reflect.DeepEqual(a, b) {
+		t.Errorf("the validation rules differ between Grist and Suite.spec.apps.grist:\n%v\n%v", a, b)
 	}
 }
 
@@ -233,6 +264,14 @@ func TestGristFullEditionNeedsAnImageOfThePlatformList(t *testing.T) {
 
 func TestGristActivationKeySecretIsUsedOnlyHere(t *testing.T) {
 	t.Skip("T6: the activation key Secret is in the namespace of the Suite, is refused when something else uses it, and is never in a status, condition, event, log or rendered env (secretKeyRef only)")
+}
+
+func TestGristImageListMatchesWholePathSegments(t *testing.T) {
+	t.Skip("T6: an image matches a registry path of the list by whole path segments: registry/a/b is allowed by registry/a/, registry/a/bc is not allowed by registry/a/b/")
+}
+
+func TestGristFullEditionConditionNamesNoImageNorRegistry(t *testing.T) {
+	t.Skip("T6: the condition of a refused full edition names only the reason, never the image or the registry, which other tenants can read")
 }
 
 func TestGristWorkersHoldNoClientSecretNorToken(t *testing.T) {

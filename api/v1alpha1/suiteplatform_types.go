@@ -68,14 +68,14 @@ type SuitePlatformSpec struct {
 	AllowedS3Endpoints []string `json:"allowedS3Endpoints,omitempty"`
 
 	// AllowedGristFullEditionImages are the images of the full edition of Grist that the Suites of this platform may run, written by the
-	// cluster admin: an image by digest (name@sha256: and 64 hexadecimal characters), or a registry path that ends with a slash, in
-	// which an image by digest is allowed. The image receives the connection Secrets of the Suite (S3, OIDC) and the session secret, so a
+	// cluster admin: an image by digest (name@sha256: and 64 hexadecimal characters), or a registry path that ends with a slash (a host and at least one path segment, and an image must
+	// match it by whole path segments), in which an image by digest is allowed. The image receives the connection Secrets of the Suite (S3, OIDC) and the session secret, so a
 	// team does not choose it alone. Unset or empty, the full edition is refused: the Suite
 	// says so with a condition and never falls back to the community image or to another image. STARTX mirrors and signs the community
 	// image only; what replaces a signature for an image on this list is the digest that the admin records here.
 	// +kubebuilder:validation:MaxItems=32
 	// +kubebuilder:validation:items:MaxLength=400
-	// +kubebuilder:validation:items:Pattern=`^[a-z0-9][a-zA-Z0-9._:/-]*(@sha256:[0-9a-f]{64}|/)$`
+	// +kubebuilder:validation:items:Pattern=`^[a-z0-9][a-zA-Z0-9.:-]*/[a-zA-Z0-9._/-]+(@sha256:[0-9a-f]{64}|/)$`
 	// +optional
 	AllowedGristFullEditionImages []string `json:"allowedGristFullEditionImages,omitempty"`
 
