@@ -150,6 +150,15 @@ team decision (lsn-startx-context rule R6).
   with the flag off a Grist and a Suite that enables Grist create nothing and say why, and a Suite that disables Grist deletes the Grist it made, so that nothing stays deployed. The user guide (T7, T11) says that the kind
   exists in the API and is not supported until the flag is on. The flag is switched on only after the patch of the fork for the boot key (fork WP-0014, T9: case-sensitive routing, and the boot login off or the key
   never printed while OIDC is active, with a test that lsn-security can run) is reviewed and in the image.
+- The flag is not a kill switch (lsn-security, 2026-12-19): with `--enable-grist` off, a Grist that already runs is left as it is (the Suite that still enables it says why it creates nothing, and a Suite that disables Grist
+  deletes the Grist it made). To stop a Grist that runs, delete the resource or disable it in its Suite.
+- `adminEmail` on a Suite (ruling of lsn-main, 2026-12-19, within the decision of the user): on a Grist that a Suite made, the Suite owns the field. The pods get the address of the Suite whatever the leaf of the Grist holds (none in the
+  Suite: the reserved address) and the Suite sets the leaf back; a delegated administrator of the app cannot make themselves the administrator of the install. A Grist is the Suite's only if the Suite enables it, controls it by name
+  and UID and created it (its field manager alone owns the owner reference); a Grist that a user created first, with the reference of a Suite, is not adopted (`AppConflict`). The same trust in a bare owner reference exists for
+  the other kinds (release source, Secrets): WP-0013, v0.12.
+- The live check reads the Pods through the objects that control them, matched by UID (the ReplicaSets that the Deployment of the app controls, the StatefulSet, an ordinal below its replicas), never through the Pod's own
+  reference. A Pod that no workload controls is a refusal. Pods of an older revision are expected only while a rollout is under way (a paused Deployment, a StatefulSet on OnDelete or held by a partition are refused), and are
+  checked like the others but for the host, the address of the administrator, the digest of the image and the Secret of the CA. The role holds `list` on pods and on replicasets, nothing else. Not verified: on a cluster.
 - The image that carries that patch (open task, needs the user): the mirror of the community image cannot carry a patch, so the image is built from the fork; the build, the signing and the publication of that image are
   a task of their own, with the user for the credentials of the registry; nothing is published before.
 - Open task, v0.11 review fixes: a render test that tries the values the chart does not name (an extra volume, a service account, `capabilities` and `seccompProfile` removed, a pod spec pass-through, host aliases), a route test of
