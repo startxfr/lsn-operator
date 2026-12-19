@@ -264,6 +264,10 @@ func TestGristActivationKeySecretIsUsedOnlyHere(t *testing.T) {
 	t.Skip("T6: the activation key Secret is in the namespace of the Suite, is refused when something else uses it, and is never in a status, condition, event, log or rendered env (secretKeyRef only)")
 }
 
+func TestGristFullEditionIsRefusedEvenWithAListedImage(t *testing.T) {
+	t.Skip("T6: until the user confirms the licence (decision of 2026-12-19), edition full is refused with a condition that names the reason only, with an image on the list too")
+}
+
 func TestGristImageListMatchesWholePathSegments(t *testing.T) {
 	t.Skip("T6: an image matches a registry path of the list by whole path segments: registry/a/b is allowed by registry/a/, registry/a/bc is not allowed by registry/a/b/")
 }
