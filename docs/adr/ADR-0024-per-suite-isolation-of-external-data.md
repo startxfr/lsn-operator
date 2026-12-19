@@ -38,7 +38,7 @@ are never copied into a `Suite` namespace.
 |---|---|---|
 | PostgreSQL | a role and a database per app, named `<suite>-<app>` (with the namespace if needed) | the role owns its database and nothing else |
 | S3 | a bucket, or a prefix, per app | a policy limited to that bucket or prefix. Where the provider has no per-bucket identities, the platform must say so, and the `Suite` gets a Warning condition. |
-| Valkey | for Grist: an instance of its own per `Suite` ([ADR-0031](ADR-0031-grist-as-an-app-of-the-suite.md)); no ACL user and no database index. For the other apps: an ACL user per `Suite`, still open | limited to its key prefix, or to its database number |
+| Valkey | NOT an isolation: the claim of an ACL user limited to its database number is struck, because an ACL user cannot be limited to a database index (lsn-security tested it, 2026-12-19). An index separates the applications of a `Suite`; it does not isolate them: any client that has the password can `SELECT` another index. Whether a key prefix can be given to the clients of the apps is not established. Grist has an instance of its own per `Suite` ([ADR-0031](ADR-0031-grist-as-an-app-of-the-suite.md)); the other apps (the scanner queue of [ADR-0018](ADR-0018-filescanner-in-a-suite.md)) keep the shared instance as a documented limit until a decision | the password of the instance of the `Suite`; for Grist, the instance is of its own and its Secret is mounted by the Grist pods only |
 | OpenSearch | an index prefix and a user per `Suite` | limited to that prefix |
 
 **Credentials:** only the credentials of these per-`Suite` identities are written in the `Suite`

@@ -74,6 +74,8 @@ and the app runs on kind and on the OpenShift lab with the edition and the login
   `automountServiceAccountToken: false` everywhere, workers' egress to S3, Valkey and PostgreSQL only; the untrusted origin on a second site, and a condition
   (no fallback to a subdomain) when the platform has one domain only;
   the workload policy on OpenShift ([ADR-0023](../adr/ADR-0023-policy-for-rendered-workloads.md)).
+  The user guide page for Grist is part of T7, with the residual of the settings written there (the administrator of a `Suite` can set the variables that the operator
+  does not pin; the residual stays in ADR-0031 and in the notes below until the page exists).
 - [ ] T8 Access model: the delegation role for Grist next to the others ([ADR-0028, the access model](../adr/ADR-0028-access-model-rbac-enrolment-and-delegation.md)),
   and the namespace enrolment path unchanged.
 - [ ] T9 Upgrade gate: the backup of the home database, the versioning of the document bucket as a prerequisite, the
