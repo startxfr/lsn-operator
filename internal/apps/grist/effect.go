@@ -1,0 +1,264 @@
+/*
+Copyright 2026 STARTX.
+
+SPDX-License-Identifier: MIT
+*/
+
+// Package grist holds what the operator knows about Grist as an app of the Suite (ADR-0031).
+package grist
+
+import (
+	"fmt"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+)
+
+// Environment variables of Grist that the operator owns (ADR-0031, requirements 1, 3, 5, 9, 11, 12).
+const (
+	EnvSandbox        = "GRIST_SANDBOX_FLAVOR"
+	EnvBootKey        = "GRIST_BOOT_KEY"
+	EnvDefaultEmail   = "GRIST_DEFAULT_EMAIL"
+	EnvSupportEmail   = "GRIST_SUPPORT_EMAIL"
+	EnvAdminEmail     = "GRIST_ADMIN_EMAIL"
+	EnvWidgetList     = "GRIST_WIDGET_LIST_URL"
+	EnvForceLogin     = "GRIST_FORCE_LOGIN"
+	EnvAnonPlayground = "GRIST_ANON_PLAYGROUND"
+	EnvInService      = "GRIST_IN_SERVICE"
+	EnvTelemetry      = "GRIST_TELEMETRY_LEVEL"
+	EnvIgnoreEmail    = "GRIST_OIDC_SP_IGNORE_EMAIL_VERIFIED"
+	EnvRequestFunc    = "GRIST_ENABLE_REQUEST_FUNCTION"
+
+	// SandboxFlavor is the only sandbox of the first version: it needs no privilege ([ADR-0023]).
+	SandboxFlavor = "pyodide"
+)
+
+// EffectParams says what the operator expects of the pods of a Grist app. The check reads the EFFECT, the container specs of the objects as
+// they are (rendered, or read back from the cluster after the apply), whatever layer wrote them: a chart value, a user value, a patch, a
+// later edit.
+type EffectParams struct {
+	// Images are the images that run Grist, by digest: the community image, or the image of the full edition of the platform list.
+	Images []string
+	// HelperImages are the images of the containers that are not Grist (a wait for a dependency, say). A container whose image is in
+	// neither list is refused: it is a sidecar or an extra container that nothing planned.
+	HelperImages []string
+	// BootKeySecret is the Secret, made by the operator, that GRIST_BOOT_KEY may be read from. Empty: the variable is refused.
+	BootKeySecret string
+	// WidgetListURL is a pinned internal widget list. Empty: GRIST_WIDGET_LIST_URL must be absent or empty.
+	WidgetListURL string
+	// EnvFromNames are the Secrets and ConfigMaps, made by the operator, that envFrom may name. Everything else is refused: an envFrom
+	// can set any variable, the boot key and the sandbox included.
+	EnvFromNames []string
+	// GristCommand and GristArgs are the only command and args that a Grist container may carry. Empty: the entrypoint of the image.
+	GristCommand []string
+	GristArgs    []string
+}
+
+const (
+	keySpec     = "spec"
+	keyTemplate = "template"
+)
+
+var (
+	templatePath = []string{keySpec, keyTemplate, keySpec}
+	podSpecPaths = map[string][]string{
+		"Pod":         {keySpec},
+		"Deployment":  templatePath,
+		"StatefulSet": templatePath,
+		"DaemonSet":   templatePath,
+		"ReplicaSet":  templatePath,
+		"Job":         templatePath,
+		"CronJob":     {keySpec, "jobTemplate", keySpec, keyTemplate, keySpec},
+	}
+)
+
+var secretLike = regexp.MustCompile(`(?i)secret|password|passwd|token|(^|_)key($|_)|credential`)
+
+// EffectViolations lists what the pods of the objects break. It never prints a value: a message names the object, the container and the
+// variable. A list that is empty means the effect is as the operator wants it.
+func EffectViolations(objs []*unstructured.Unstructured, p EffectParams) []string {
+	var out []string
+	for _, u := range objs {
+		path, ok := podSpecPaths[u.GetKind()]
+		if !ok {
+			continue
+		}
+		spec, found, _ := unstructured.NestedMap(u.Object, path...)
+		if !found {
+			continue
+		}
+		where := u.GetKind() + "/" + u.GetName()
+		for _, list := range []string{"containers", "initContainers", "ephemeralContainers"} {
+			items, _ := spec[list].([]any)
+			for _, it := range items {
+				c, ok := it.(map[string]any)
+				if !ok {
+					out = append(out, where+": a "+list+" entry is not an object")
+					continue
+				}
+				out = append(out, containerViolations(where, list, c, p)...)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func containerViolations(where, list string, c map[string]any, p EffectParams) []string {
+	name, _ := c["name"].(string)
+	who := fmt.Sprintf("%s, %s %s", where, strings.TrimSuffix(list, "s"), name)
+	image, _ := c["image"].(string)
+	isGrist := slices.Contains(p.Images, image)
+	var out []string
+	if list == "ephemeralContainers" {
+		out = append(out, who+": an ephemeral container is not part of the app")
+	}
+	if !isGrist && !slices.Contains(p.HelperImages, image) {
+		out = append(out, who+": its image is not one of the images that the operator planned for Grist")
+	}
+	out = append(out, envFromViolations(who, c, p)...)
+	env := envByName(c)
+	out = append(out, secretViolations(who, c)...)
+	out = append(out, commonEnvViolations(who, env, p)...)
+	if isGrist {
+		out = append(out, gristEnvViolations(who, env)...)
+		if !equalStrings(stringList(c["command"]), p.GristCommand) {
+			out = append(out, who+": command is not the entrypoint of the image")
+		}
+		if !equalStrings(stringList(c["args"]), p.GristArgs) {
+			out = append(out, who+": args are not those of the operator")
+		}
+	}
+	return out
+}
+
+// envByName reads the env entries of a container; a name that appears twice is kept as a list, so that a second definition is seen.
+func envByName(c map[string]any) map[string][]map[string]any {
+	out := map[string][]map[string]any{}
+	items, _ := c["env"].([]any)
+	for _, it := range items {
+		if m, ok := it.(map[string]any); ok {
+			n, _ := m["name"].(string)
+			out[n] = append(out[n], m)
+		}
+	}
+	return out
+}
+
+func envFromViolations(who string, c map[string]any, p EffectParams) []string {
+	var out []string
+	items, _ := c["envFrom"].([]any)
+	for _, it := range items {
+		m, _ := it.(map[string]any)
+		ref := ""
+		for _, kind := range []string{"secretRef", "configMapRef"} {
+			if r, ok := m[kind].(map[string]any); ok {
+				ref, _ = r["name"].(string)
+			}
+		}
+		if ref == "" || !slices.Contains(p.EnvFromNames, ref) {
+			out = append(out, fmt.Sprintf("%s: envFrom names %q, which the operator did not make: it could set any variable", who, ref))
+		}
+	}
+	return out
+}
+
+// secretViolations: a variable named like a secret is read from a Secret, never written as a literal.
+func secretViolations(who string, c map[string]any) []string {
+	var out []string
+	items, _ := c["env"].([]any)
+	for _, it := range items {
+		m, ok := it.(map[string]any)
+		if !ok {
+			continue
+		}
+		n, _ := m["name"].(string)
+		if _, literal := m["value"]; literal && secretLike.MatchString(n) {
+			if v, _ := m["value"].(string); v != "" {
+				out = append(out, fmt.Sprintf("%s: %s holds a literal value, it must be read from a Secret", who, n))
+			}
+		}
+	}
+	return out
+}
+
+// commonEnvViolations are the rules of every container of a Grist app, the helpers included.
+func commonEnvViolations(who string, env map[string][]map[string]any, p EffectParams) []string {
+	var out []string
+	if entries := env[EnvBootKey]; len(entries) > 0 {
+		if len(entries) != 1 || !fromSecret(entries[0], p.BootKeySecret) {
+			out = append(out, who+": "+EnvBootKey+" is not read from the Secret that the operator made for it")
+		}
+	}
+	for _, n := range []string{EnvDefaultEmail, EnvSupportEmail, EnvAdminEmail, EnvIgnoreEmail} {
+		if len(env[n]) > 0 {
+			out = append(out, who+": "+n+" is set; the operator does not allow it")
+		}
+	}
+	for _, n := range []string{EnvAnonPlayground, EnvRequestFunc} {
+		if entries := env[n]; len(entries) > 0 && (len(entries) != 1 || literal(entries[0]) != "false") {
+			out = append(out, who+": "+n+" is not false")
+		}
+	}
+	if entries := env[EnvWidgetList]; len(entries) > 0 {
+		if len(entries) != 1 || literal(entries[0]) != p.WidgetListURL {
+			out = append(out, who+": "+EnvWidgetList+" is not empty or the pinned list of the operator")
+		}
+	}
+	return out
+}
+
+// gristEnvViolations are the rules of the containers that run Grist.
+func gristEnvViolations(who string, env map[string][]map[string]any) []string {
+	var out []string
+	for n, want := range map[string]string{
+		EnvSandbox: SandboxFlavor, EnvForceLogin: "true", EnvInService: "true", EnvTelemetry: "off",
+	} {
+		entries := env[n]
+		if len(entries) != 1 || literal(entries[0]) != want {
+			out = append(out, who+": "+n+" is not set once, as a literal, to the value that the operator requires")
+		}
+	}
+	return out
+}
+
+func literal(m map[string]any) string {
+	if _, from := m["valueFrom"]; from {
+		return "\x00from"
+	}
+	v, _ := m["value"].(string)
+	return v
+}
+
+func fromSecret(m map[string]any, secret string) bool {
+	if secret == "" {
+		return false
+	}
+	if _, lit := m["value"]; lit {
+		return false
+	}
+	vf, _ := m["valueFrom"].(map[string]any)
+	ref, _ := vf["secretKeyRef"].(map[string]any)
+	name, _ := ref["name"].(string)
+	return name == secret
+}
+
+func stringList(v any) []string {
+	items, _ := v.([]any)
+	out := make([]string, 0, len(items))
+	for _, it := range items {
+		s, _ := it.(string)
+		out = append(out, s)
+	}
+	return out
+}
+
+func equalStrings(a, b []string) bool {
+	if len(a) == 0 && len(b) == 0 {
+		return true
+	}
+	return slices.Equal(a, b)
+}

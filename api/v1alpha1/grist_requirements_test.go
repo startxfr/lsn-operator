@@ -240,10 +240,6 @@ func TestGristSettingsAreOneType(t *testing.T) {
 
 // The named tests below are filled by the task in their skip message (lsn-operator WP-0014, "Named tests").
 
-func TestGristEffectAssertionCoversEveryEnvPath(t *testing.T) {
-	t.Skip("T4: env, envFrom, command, args, init containers and sidecars are asserted on the applied objects, for the sandbox, the boot key, the admin e-mail and the widget list")
-}
-
 func TestGristNoResourceEventOrConditionHoldsTheBootKey(t *testing.T) {
 	t.Skip("T5: no rendered resource, event, condition or status holds the boot key; the key is random per Suite and rotatable")
 }
