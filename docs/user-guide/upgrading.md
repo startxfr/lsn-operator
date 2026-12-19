@@ -423,22 +423,32 @@ of the mail domains, the settings of the channels) with its salt key: the key `s
 database without it cannot read these fields. The Secret belongs to the `Messages` resource and goes with it, when the
 `Messages` is deleted, when a `Suite` stops running Messages, and when the `Suite` is deleted, **even with
 `deletionPolicy: Retain`**, which keeps the database. A new `Messages` makes a new key, which cannot read what the old one
-encrypted. Back the Secret up when you set up the backups of the database, and keep the copy as you keep them: it is a secret
-(never in Git or in a ticket). Write it without its owner and its server fields:
+encrypted. Back the Secret up when you set up the backups of the database, and keep the copy as you keep them, as a secret:
+mode 600, on an encrypted disk or in the backup store, never in a shared folder, never in Git or in a ticket. Write it
+straight to a file that only you can read, without its owner and its server fields, and never print it on the terminal
+(no `-o yaml` or `-o json` to the screen, no `echo` of the key):
 
 ```sh
-kubectl -n <namespace> get secret messages-generated -o json \
+(umask 077 && kubectl -n <namespace> get secret messages-generated -o json \
   | jq '{apiVersion, kind, type, data, metadata: {name: .metadata.name, labels: .metadata.labels}}' \
-  > messages-generated.json
+  > messages-generated.json)
 ```
+
+The `umask` in the subshell makes a new file mode 600 from its creation, and does not change your shell. A file that
+already exists keeps its mode: write to a new file, or run `chmod 600` on the old one first. Check the mode with
+`ls -l messages-generated.json` (`-rw-------`), never with `cat`.
 
 The key is written once and never rotated, so one copy serves as long as that Messages. Restore it **before the `Messages`
 resource exists** (before the `Suite` that runs Messages, or before you enable Messages in it), as the command above wrote
 it, with no owner reference:
 
 ```sh
-kubectl -n <namespace> apply -f messages-generated.json
+kubectl -n <namespace> create -f messages-generated.json
 ```
+
+Use `create`, not `kubectl apply`: a client-side apply copies the whole Secret, key included, into the annotation
+`kubectl.kubernetes.io/last-applied-configuration`, where anyone who can read the metadata of the Secret reads the key. If
+you must apply, use `kubectl apply --server-side`, which writes no such annotation.
 
 The operator uses a Secret of that name as it finds it (it only adds a key that a newer operator needs) and does not give it
 an owner, so a restored key also stays when that `Messages` is deleted later. If the `Messages` was created first, it made a
