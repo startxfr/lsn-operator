@@ -250,7 +250,7 @@ func (r *SuitePlatformReconciler) holdsSuites(ctx context.Context, namespace str
 		name string
 		list client.ObjectList
 	}{{"Docs", &lasuitev1alpha1.DocsList{}}, {"Drive", &lasuitev1alpha1.DriveList{}},
-		{"Messages", &lasuitev1alpha1.MessagesList{}}, {"FileScanner", &lasuitev1alpha1.FileScannerList{}}} {
+		{"Messages", &lasuitev1alpha1.MessagesList{}}, {"FileScanner", &lasuitev1alpha1.FileScannerList{}}, {"Grist", &lasuitev1alpha1.GristList{}}} {
 		if err := r.List(ctx, kind.list, client.InNamespace(namespace)); err != nil {
 			return "", err
 		}

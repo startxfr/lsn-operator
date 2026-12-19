@@ -65,3 +65,25 @@ func TestGristHostsFollowTheDomainsOfTheirPlatform(t *testing.T) {
 		}
 	}
 }
+
+// TestAGristOfATeamMakesItsNamespaceANamespaceOfTeams (review S2 of lsn-security): the operator never writes the role Secret of the platform database where the admins of a team read
+// Secrets. A namespace that holds a Grist made by a team is one, as one with a Docs, a Drive, a Messages or a FileScanner is.
+func TestAGristOfATeamMakesItsNamespaceANamespaceOfTeams(t *testing.T) {
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{lasuitev1alpha1.AddToScheme, corev1.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team"}}
+	empty := &SuitePlatformReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns).Build()}
+	if why, err := empty.holdsSuites(context.Background(), "team"); err != nil || why != "" {
+		t.Fatalf("an empty namespace: %q, %v", why, err)
+	}
+	g := &lasuitev1alpha1.Grist{ObjectMeta: metav1.ObjectMeta{Name: "grist", Namespace: "team"}}
+	with := &SuitePlatformReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns, g).Build()}
+	why, err := with.holdsSuites(context.Background(), "team")
+	if err != nil || !strings.Contains(why, "Grist") {
+		t.Errorf("a namespace with a Grist: %q, %v", why, err)
+	}
+}
