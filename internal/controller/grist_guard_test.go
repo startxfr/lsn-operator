@@ -50,7 +50,7 @@ func TestGristHostsFollowTheDomainsOfTheirPlatform(t *testing.T) {
 		g.Spec.UntrustedHostname, g.Spec.WorkersDomain = tc.untrusted, tc.workers
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "alone", Labels: map[string]string{access.LabelTenantOf: "p"}}}
 		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sp, ns).Build()
-		r := &appReconciler{Client: c, app: gristApp{}, releases: &sync.Map{},
+		r := &appReconciler{Client: c, app: gristApp{enabled: true}, releases: &sync.Map{},
 			access: &access.Checker{Reader: c, OperatorNamespace: "ops", ServiceAccount: "sa", TTL: time.Minute,
 				Review: func(context.Context, string) (bool, error) { return true, nil }},
 			fetch: func(context.Context, release.Source, string) (*release.Resolved, error) {

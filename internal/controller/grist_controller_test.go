@@ -60,7 +60,7 @@ var _ = Describe("Grist controller", func() {
 		return dc
 	}
 	reconciler := func(repo string) *GristReconciler {
-		return &GristReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Discovery: discoveryClient(),
+		return &GristReconciler{Enabled: true, Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Discovery: discoveryClient(),
 			Detector: platform.Static(lasuitev1alpha1.PlatformKubernetes), AllowedReleaseRepositories: []string{repo},
 			Fetch: release.Fetch, Charts: &chart.Puller{CacheDir: GinkgoT().TempDir()}}
 	}
@@ -135,31 +135,31 @@ var _ = Describe("Grist controller", func() {
 	// TestGristAdminEmailIsInNoStatusConditionOrEvent (WP-0014): the address is in the env of the pods only.
 	It("TestGristAdminEmailIsInNoStatusConditionOrEvent: deploys Grist until it is Available, with the administrator in the pods only", func() {
 		r := reconciler(serve())
-		g := newGrist("grist", r.AllowedReleaseRepositories[0], func(g *lasuitev1alpha1.Grist) { g.Spec.AdminEmail = adminAddress })
+		g := newGrist("grist-main", r.AllowedReleaseRepositories[0], func(g *lasuitev1alpha1.Grist) { g.Spec.AdminEmail = adminAddress })
 		untilAvailable(r, g)
 		Expect(g.Status.URL).To(Equal("https://grist.example.com"))
 		Expect(g.Status.Inventory).To(ContainElement(lasuitev1alpha1.InventoryEntry{
-			Group: "apps", Kind: "Deployment", Namespace: testNamespace, Name: "grist-home"}))
+			Group: "apps", Kind: "Deployment", Namespace: testNamespace, Name: "grist-main-home"}))
 		Expect(g.Status.Inventory).To(ContainElement(lasuitev1alpha1.InventoryEntry{
-			Group: "apps", Kind: "StatefulSet", Namespace: testNamespace, Name: "grist-doc"}))
+			Group: "apps", Kind: "StatefulSet", Namespace: testNamespace, Name: "grist-main-doc"}))
 
 		generated := &corev1.Secret{}
-		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: grist.GeneratedSecretName("grist")}, generated)).To(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: grist.GeneratedSecretName("grist-main")}, generated)).To(Succeed())
 		Expect(generated.Data).To(HaveKey(grist.KeySession))
 		Expect(generated.Data).To(HaveKey(grist.KeyBootKey))
 		Expect(generated.Data[grist.KeyBootKey]).NotTo(Equal(generated.Data[grist.KeySession]))
 
 		home := &appsv1.Deployment{}
-		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "grist-home"}, home)).To(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "grist-main-home"}, home)).To(Succeed())
 		env := envOf(home.Spec.Template.Spec.Containers[0])
 		Expect(env[grist.EnvAdminEmail].Value).To(Equal(adminAddress))
 		Expect(env[grist.EnvSupportEmail].Value).To(Equal(grist.SentinelSupport))
-		Expect(env[grist.EnvBootKey].ValueFrom.SecretKeyRef.Name).To(Equal(grist.GeneratedSecretName("grist")))
+		Expect(env[grist.EnvBootKey].ValueFrom.SecretKeyRef.Name).To(Equal(grist.GeneratedSecretName("grist-main")))
 		Expect(env[grist.EnvHomeURL].Value).To(Equal("https://grist.example.com"))
 		Expect(home.Spec.Template.Spec.AutomountServiceAccountToken).NotTo(BeNil())
 		Expect(*home.Spec.Template.Spec.AutomountServiceAccountToken).To(BeFalse())
 		docs := &appsv1.StatefulSet{}
-		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "grist-doc"}, docs)).To(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "grist-main-doc"}, docs)).To(Succeed())
 		Expect(*docs.Spec.Replicas).To(BeNumerically("==", 2))
 
 		By("the status shows that an administrator exists, never who")
@@ -177,7 +177,7 @@ var _ = Describe("Grist controller", func() {
 			Expect(e.Message + e.Reason).NotTo(ContainSubstring(adminAddress))
 		}
 		values := &corev1.Secret{}
-		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "grist-values"}, values)).To(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "grist-main-values"}, values)).To(Succeed())
 		Expect(string(values.Data["values.yaml"])).NotTo(ContainSubstring(string(generated.Data[grist.KeyBootKey])))
 	})
 
@@ -213,6 +213,23 @@ var _ = Describe("Grist controller", func() {
 		err := k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "grist-full-home"}, &appsv1.Deployment{})
 		Expect(client.IgnoreNotFound(err)).To(Succeed())
 		Expect(err).To(HaveOccurred(), "a workload exists for a refused edition")
+	})
+
+	It("refuses a Grist while the operator runs without --enable-grist: no release is read and nothing is applied", func() {
+		repo := serve()
+		r := reconciler(repo)
+		r.Enabled = false
+		r.Fetch = func(context.Context, release.Source, string) (*release.Resolved, error) {
+			Fail("the release was read for a Grist that the operator does not run")
+			return nil, nil
+		}
+		g := newGrist("grist-off", repo, nil)
+		pass(r, g)
+		degraded := condition(g, lasuitev1alpha1.ConditionDegraded)
+		Expect(degraded).NotTo(BeNil())
+		Expect(degraded.Reason).To(Equal(lasuitev1alpha1.ReasonUnsupportedKind))
+		Expect(degraded.Message).To(ContainSubstring("--enable-grist"))
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "grist-off-home"}, &appsv1.Deployment{})).NotTo(Succeed())
 	})
 
 	It("refuses an untrusted host that is missing, or on the site of the app, and creates no workload", func() {

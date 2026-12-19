@@ -265,7 +265,7 @@ var _ = Describe("Suite composition", func() {
 			meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{Type: t, Status: metav1.ConditionTrue,
 				Reason: lasuitev1alpha1.ReasonReconciled})
 		}
-		r := &SuiteReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		r := &SuiteReconciler{EnableGrist: true, Client: k8sClient, Scheme: k8sClient.Scheme()}
 		_, _, err := r.reconcileApps(ctx, s, newSuitePlatform("prod"))
 		Expect(err).NotTo(HaveOccurred())
 		g := &lasuitev1alpha1.Grist{}
@@ -300,6 +300,30 @@ var _ = Describe("Suite composition", func() {
 		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(g), &lasuitev1alpha1.Grist{}))).To(BeTrue())
 	})
 
+	It("creates nothing for Grist while the operator runs without --enable-grist, and says why", func() {
+		s := newSuite("cmp-grist-off")
+		s.Spec.Apps.Docs, s.Spec.Apps.Drive, s.Spec.Apps.Messages = nil, nil, nil
+		s.Spec.Apps.Grist = &lasuitev1alpha1.SuiteGristApp{SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true},
+			GristSettings: lasuitev1alpha1.GristSettings{UntrustedHostname: "grist-content.example.net"}}
+		Expect(k8sClient.Create(ctx, s)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, s))).To(Succeed()) })
+		for _, t := range []string{lasuitev1alpha1.ConditionInfrastructureReady, lasuitev1alpha1.ConditionIdentityReady} {
+			meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{Type: t, Status: metav1.ConditionTrue, Reason: lasuitev1alpha1.ReasonReconciled})
+		}
+		r := &SuiteReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		_, out, err := r.reconcileApps(ctx, s, newSuitePlatform("prod"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(out.available || out.applied).To(BeFalse())
+		ready := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionAppsReady)
+		Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+		Expect(ready.Message).To(ContainSubstring("--enable-grist"))
+		list := &lasuitev1alpha1.GristList{}
+		Expect(k8sClient.List(ctx, list, client.InNamespace(testNamespace))).To(Succeed())
+		for _, g := range list.Items {
+			Expect(metav1.IsControlledBy(&g, s)).To(BeFalse(), "a Grist was made for a Suite while the kind is off")
+		}
+	})
+
 	It("holds the closure of the plain HTTP of Keycloak until Grist runs with the HTTPS URL and CA (D1, effect gate)", func() {
 		s := newSuite("cmp-gate")
 		s.Spec.Apps.Docs, s.Spec.Apps.Drive, s.Spec.Apps.Messages = nil, nil, nil
@@ -311,9 +335,13 @@ var _ = Describe("Suite composition", func() {
 			meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{Type: t, Status: metav1.ConditionTrue,
 				Reason: lasuitev1alpha1.ReasonReconciled})
 		}
-		r := &SuiteReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		r := &SuiteReconciler{EnableGrist: true, Client: k8sClient, Scheme: k8sClient.Scheme()}
 		_, _, err := r.reconcileApps(ctx, s, newSuitePlatform("prod"))
 		Expect(err).NotTo(HaveOccurred())
+		// envtest runs no garbage collector: the Grist of the Suite is deleted by hand, so that no other spec finds it.
+		DeferCleanup(func() {
+			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, &lasuitev1alpha1.Grist{ObjectMeta: metav1.ObjectMeta{Name: "grist", Namespace: testNamespace}}))).To(Succeed())
+		})
 		oidc := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: infra.SecretName(s.Name, "grist", "oidc")}}
 		Expect(k8sClient.Create(ctx, oidc)).To(Succeed())
 		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, oidc))).To(Succeed()) })

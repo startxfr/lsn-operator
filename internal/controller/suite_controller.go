@@ -40,6 +40,8 @@ import (
 // SuiteReconciler reconciles a Suite object.
 type SuiteReconciler struct {
 	client.Client
+	// EnableGrist runs the Grist app (the flag --enable-grist, off by default until WP-0014 T7 and the release gate are met). Off, a Suite that enables Grist creates nothing for it and says why.
+	EnableGrist bool
 	// Access checks that the namespace of a Suite is enrolled and that the operator may write in it (ADR-0028); nil
 	// checks nothing, for the tests.
 	Access *access.Checker

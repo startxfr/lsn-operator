@@ -110,6 +110,11 @@ func (v appValues) checked(objs []*unstructured.Unstructured) []string {
 	return v.check(objs)
 }
 
+// gater is an app kind that refuses a spec before the release is read, such as a kind that this operator does not run yet.
+type gater interface {
+	gate(ctx context.Context, r *appReconciler, a appObject) *step
+}
+
 // releaseValuer is an app kind whose operator values need the entry of the suite release, such as the community image of Grist.
 type releaseValuer interface {
 	valuesWithRelease(ctx context.Context, r *appReconciler, a appObject, generated map[string][]byte,
@@ -229,6 +234,13 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 			Type: t, Status: status, ObservedGeneration: gen, Reason: reason, Message: message})
 	}
 
+	// A refusal that needs nothing of the release stops here: nothing is fetched or applied for it.
+	if g, ok := r.app.(gater); ok {
+		if refused := g.gate(ctx, r, a); refused != nil {
+			setCond(lasuitev1alpha1.ConditionSupported, false, refused.reason, refused.message)
+			return *refused
+		}
+	}
 	// The right to write in the namespace (ADR-0028), then the suite release and its source. A Suite-managed app takes its owned
 	// fields from its Suite there, so the URL comes after.
 	resolved, src, ignored, stop := r.releaseStep(ctx, a, setCond)

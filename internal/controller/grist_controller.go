@@ -29,12 +29,25 @@ import (
 	"github.com/startxfr/lsn-operator/internal/release"
 )
 
+// gristDisabled is what a Grist and a Suite that enables it are told while the operator runs without --enable-grist.
+const gristDisabled = "this operator version does not run Grist yet (the flag --enable-grist is off): nothing is applied"
+
+// gate refuses a Grist before the release is read when the operator runs without --enable-grist.
+func (k gristApp) gate(_ context.Context, _ *appReconciler, _ appObject) *step {
+	if !k.enabled {
+		return &step{stateDegraded, lasuitev1alpha1.ReasonUnsupportedKind, gristDisabled, 0}
+	}
+	return nil
+}
+
 // gristKind is the kind in the app label of the objects of a Grist resource.
 const gristKind = "Grist"
 
 // GristReconciler deploys Grist from the chart of its suite release (ADR-0006, ADR-0031).
 type GristReconciler struct {
 	client.Client
+	// Enabled is the flag --enable-grist: off, a Grist resource is refused and nothing is applied.
+	Enabled bool
 	// APIReader reads the generated Secret without cache, so that no key is generated twice; the client when nil.
 	APIReader client.Reader
 	// Access checks that the operator may write in the namespace of the app (ADR-0028); nil checks nothing.
@@ -71,11 +84,11 @@ func (r *GristReconciler) SetupWithManager(mgr ctrl.Manager) error {
 func (r *GristReconciler) app() *appReconciler {
 	return &appReconciler{Client: r.Client, apiReader: r.APIReader, scheme: r.Scheme, discovery: r.Discovery,
 		detector: r.Detector, fetch: r.Fetch, charts: r.Charts, recorder: r.Recorder, access: r.Access, allowedRepositories: r.AllowedReleaseRepositories, releases: &r.releases,
-		app: gristApp{}}
+		app: gristApp{enabled: r.Enabled}}
 }
 
 // gristApp is the appKind of Grist.
-type gristApp struct{}
+type gristApp struct{ enabled bool }
 
 func (gristApp) kind() string               { return gristKind }
 func (gristApp) releaseApp() string         { return release.AppGrist }
