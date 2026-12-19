@@ -83,9 +83,9 @@ func TestSameSite(t *testing.T) {
 
 // renderGrist renders the chart. With allowlist false the release limits no user value (ADR-0029 has no published release yet): the chart and the
 // effect assertion must hold on their own, which is what the hostile test below checks.
-func renderGrist(t *testing.T, p Params, user map[string]any, allowlist bool) *render.Result {
+func renderGrist(t *testing.T, p Params, user map[string]any) *render.Result {
 	t.Helper()
-	res, err := renderGristErr(p, user, allowlist)
+	res, err := renderGristErr(p, user, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func TestRenderedGristHoldsTheEffectRules(t *testing.T) {
 			if name == "hostile user values" {
 				p.AdminEmail = "first.admin@example.org" // a user value must not replace the address of the spec either
 			}
-			res := renderGrist(t, p, user, false)
+			res := renderGrist(t, p, user)
 			if len(res.Refused) > 0 || len(res.UnlistedJobs) > 0 {
 				t.Errorf("%s, openshift %v: refused %v, unlisted jobs %v", name, openshift, res.Refused, res.UnlistedJobs)
 			}
@@ -184,7 +184,7 @@ func TestRenderedGristHoldsTheEffectRules(t *testing.T) {
 // TestRenderedGristIsTheImageOfTheOperator: a user value cannot change the image or the number of workers that the operator gives.
 func TestRenderedGristIsTheImageOfTheOperator(t *testing.T) {
 	p := testParams(false)
-	res := renderGrist(t, p, map[string]any{"image": "evil", "docWorkers": map[string]any{"replicas": 50}}, false)
+	res := renderGrist(t, p, map[string]any{"image": "evil", "docWorkers": map[string]any{"replicas": 50}})
 	for _, o := range res.Objects {
 		if kindOf(o.Object) == "StatefulSet" {
 			replicas, _, _ := unstructured.NestedFieldNoCopy(o.Object, "spec", "replicas")

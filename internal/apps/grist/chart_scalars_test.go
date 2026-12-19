@@ -18,7 +18,7 @@ func TestGristChartFreeScalarsCannotBecomeStructure(t *testing.T) {
 	// The string is tried at every indentation that a pod, a container or a claim uses, so that a value that is written bare lands as a key at the level it aims at. One that does not parse is
 	// refused by the renderer, which is not proof that the chart quotes it: the indented ones are.
 	// Two payloads, a key of a pod and a key of a container, so that the one that the level of the value takes is a valid key there and is not refused by the renderer for being unknown.
-	evils := []string{}
+	evils := make([]string, 0, 16)
 	for _, first := range []string{"abc", "Always"} { // a word, and a valid pull policy: whichever the field takes first
 		for _, n := range []int{6, 8, 10, 12} {
 			for _, payload := range []string{"hostNetwork: true", "securityContext: {privileged: true}"} {
@@ -67,7 +67,7 @@ func TestGristChartFreeScalarsCannotBecomeStructure(t *testing.T) {
 			})
 		}
 		// a user CA that the operator did not give
-		res := renderGrist(t, p, map[string]any{"oidc": map[string]any{"ca": map[string]any{"secret": "tenant-secret", "key": "ca.crt"}}}, false)
+		res := renderGrist(t, p, map[string]any{"oidc": map[string]any{"ca": map[string]any{"secret": "tenant-secret", "key": "ca.crt"}}})
 		for _, u := range objects(res) {
 			if strings.Contains(fmt.Sprint(u.Object), "tenant-secret") {
 				t.Errorf("openshift %v: a Secret of the tenant is mounted as the CA of Node: %s", openshift, u.GetName())

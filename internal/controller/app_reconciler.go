@@ -241,11 +241,9 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 	}
 
 	// A refusal that needs nothing of the release stops here: nothing is fetched or applied for it.
-	if g, ok := r.app.(gater); ok {
-		if refused := g.gate(ctx, r, a); refused != nil {
-			setCond(lasuitev1alpha1.ConditionSupported, false, refused.reason, refused.message)
-			return *refused
-		}
+	if refused := r.refusal(ctx, a); refused != nil {
+		setCond(lasuitev1alpha1.ConditionSupported, false, refused.reason, refused.message)
+		return *refused
 	}
 	// The right to write in the namespace (ADR-0028), then the suite release and its source. A Suite-managed app takes its owned
 	// fields from its Suite there, so the URL comes after.
@@ -1905,6 +1903,14 @@ func effectStep(violations []string, where string, setCond func(t string, ok boo
 	msg := "the pods of the app break the rules of the operator in " + where + ", and nothing more is applied: " + strings.Join(shown, "; ")
 	setCond(lasuitev1alpha1.ConditionSupported, false, lasuitev1alpha1.ReasonPolicyRefused, msg)
 	return &step{stateDegraded, lasuitev1alpha1.ReasonPolicyRefused, msg, retryDelay}
+}
+
+// refusal asks an app kind that refuses a spec before the release is read, if it does.
+func (r *appReconciler) refusal(ctx context.Context, a appObject) *step {
+	if g, ok := r.app.(gater); ok {
+		return g.gate(ctx, r, a)
+	}
+	return nil
 }
 
 // liveEffect runs the check of the app on the Deployments and StatefulSets of the app as the cluster holds them.

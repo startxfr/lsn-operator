@@ -37,6 +37,13 @@ type envWant struct {
 }
 
 const (
+	// field names of a pod and of a volume that the checks read more than once
+	keyEphemeral  = "ephemeralContainers"
+	keyInit       = "initContainers"
+	volPersist    = "persist"
+	keyRunAsUser  = "runAsUser"
+	keyRunAsGroup = "runAsGroup"
+
 	roleHome = "home"
 	roleDoc  = "doc"
 	// the name of the one container of each workload
@@ -182,7 +189,7 @@ func podObjectViolations(where string, u *unstructured.Unstructured, p EffectPar
 			bad("%s is true", f)
 		}
 	}
-	for _, f := range []string{"initContainers", "ephemeralContainers", "hostAliases"} {
+	for _, f := range []string{keyInit, keyEphemeral, "hostAliases"} {
 		if v, set := spec[f]; set && !emptyValue(v) {
 			bad("%s is set; the operator renders none", f)
 		}
@@ -191,7 +198,7 @@ func podObjectViolations(where string, u *unstructured.Unstructured, p EffectPar
 		v, _ := it.(map[string]any)
 		name, _ := v["name"].(string)
 		switch {
-		case name == "persist" && (sourceOnly(v, "emptyDir") || sourceOnly(v, "persistentVolumeClaim")):
+		case name == volPersist && (sourceOnly(v, "emptyDir") || sourceOnly(v, "persistentVolumeClaim")):
 		case name == "oidc-ca" && role == roleHome && e.CASecret != "" && sourceOnly(v, "secret") && secretVolumeName(v) == e.CASecret:
 		default:
 			bad("the volume %s is not one that the operator renders", name)
@@ -258,7 +265,7 @@ func podViolations(where string, spec map[string]any, role string, p EffectParam
 			bad("%s is true", f)
 		}
 	}
-	for _, f := range []string{"hostAliases", "runtimeClassName", "dnsConfig", "overhead", "ephemeralContainers", "initContainers", "resourceClaims", "schedulingGates", "affinity"} {
+	for _, f := range []string{"hostAliases", "runtimeClassName", "dnsConfig", "overhead", keyEphemeral, keyInit, "resourceClaims", "schedulingGates", "affinity"} {
 		if v, set := spec[f]; set && !emptyValue(v) {
 			bad("%s is set; the operator renders none", f)
 		}
@@ -295,8 +302,8 @@ func emptyValue(v any) bool {
 func samePodSecurity(sc map[string]any, e *Expected) bool {
 	for k, v := range sc {
 		switch {
-		case k == "runAsUser" && !e.OpenShift && numberIs(v, KubernetesUser):
-		case k == "runAsGroup" && numberIs(v, 0) && !e.OpenShift:
+		case k == keyRunAsUser && !e.OpenShift && numberIs(v, KubernetesUser):
+		case k == keyRunAsGroup && numberIs(v, 0) && !e.OpenShift:
 		case k == "fsGroup" && numberIs(v, 0):
 		case k == "seccompProfile":
 			// the runtime default is what the chart sets on the container; at the pod level it is harmless
@@ -331,13 +338,13 @@ func volumeViolations(where string, spec map[string]any, role string, e *Expecte
 		name, _ := v["name"].(string)
 		seen[name] = true
 		switch {
-		case name == "persist" && role == roleHome && sourceOnly(v, "emptyDir"):
+		case name == volPersist && role == roleHome && sourceOnly(v, "emptyDir"):
 		case name == "oidc-ca" && role == roleHome && e.CASecret != "" && sourceOnly(v, "secret") && secretVolumeName(v) == e.CASecret:
 		default:
 			out = append(out, where+": the volume "+name+" is not one that the operator renders")
 		}
 	}
-	if role == roleHome && !seen["persist"] {
+	if role == roleHome && !seen[volPersist] {
 		out = append(out, where+": the volume persist is missing")
 	}
 	if role == roleHome && e.CASecret != "" && !seen["oidc-ca"] {
@@ -372,7 +379,7 @@ func claimViolations(where string, u *unstructured.Unstructured) []string {
 		return []string{where + ": the doc workers have " + fmt.Sprint(len(claims)) + " volume claims, want the claim persist"}
 	}
 	meta, _ := claims[0].(map[string]any)["metadata"].(map[string]any)
-	if name, _ := meta["name"].(string); name != "persist" {
+	if name, _ := meta["name"].(string); name != volPersist {
 		return []string{where + ": the volume claim is not persist"}
 	}
 	return nil
@@ -411,7 +418,7 @@ func containerPodViolations(where string, ct map[string]any, role string, p Effe
 	if sc, _ := ct["securityContext"].(map[string]any); !containerSecurityOK(sc) {
 		bad("the container securityContext is not the unprivileged one of the operator")
 	}
-	mounts := map[string]string{"persist": "/persist"}
+	mounts := map[string]string{volPersist: "/persist"}
 	if role == roleHome && e.CASecret != "" {
 		mounts["oidc-ca"] = caMountPath
 	}
@@ -453,7 +460,7 @@ func containerSecurityOK(sc map[string]any) bool {
 	if caps, _ := sc["capabilities"].(map[string]any); len(asList(caps["add"])) > 0 {
 		return false
 	}
-	for _, f := range []string{"procMount", "runAsUser", "runAsGroup", "seLinuxOptions", "windowsOptions", "appArmorProfile"} {
+	for _, f := range []string{"procMount", keyRunAsUser, keyRunAsGroup, "seLinuxOptions", "windowsOptions", "appArmorProfile"} {
 		if v, set := sc[f]; set && !emptyValue(v) {
 			return false
 		}

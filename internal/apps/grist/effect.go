@@ -115,7 +115,7 @@ func EffectViolations(objs []*unstructured.Unstructured, p EffectParams) []strin
 			continue
 		}
 		where := u.GetKind() + "/" + u.GetName()
-		for _, list := range []string{"containers", "initContainers", "ephemeralContainers"} {
+		for _, list := range []string{"containers", keyInit, keyEphemeral} {
 			items, _ := spec[list].([]any)
 			for _, it := range items {
 				c, ok := it.(map[string]any)
@@ -141,7 +141,7 @@ func containerViolations(where, list string, c map[string]any, p EffectParams) [
 	image, _ := c["image"].(string)
 	isGrist := slices.Contains(p.Images, image)
 	var out []string
-	if list == "ephemeralContainers" {
+	if list == keyEphemeral {
 		out = append(out, who+": an ephemeral container is not part of the app")
 	}
 	if !isGrist && !slices.Contains(p.HelperImages, image) {

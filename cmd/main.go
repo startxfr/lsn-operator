@@ -103,8 +103,9 @@ func main() {
 	flag.StringVar(&trustedRootPath, "sigstore-trusted-root", envOr("LSN_SIGSTORE_TRUSTED_ROOT", ""),
 		"A trusted_root.json of a Sigstore instance that replaces the public-good one embedded in the operator: "+
 			"for a private instance, or when the embedded root is too old to verify new signatures.")
-	flag.BoolVar(&enableGrist, "enable-grist", false, "Run the Grist app. Off until its NetworkPolicies and the release gate of WP-0014 are met: a Suite that enables Grist is told so "+
-		"and creates nothing, and a Grist resource is refused.")
+	flag.BoolVar(&enableGrist, "enable-grist", false,
+		"Run the Grist app. Off until its NetworkPolicies and the release gate of WP-0014 are met: "+
+			"a Suite that enables Grist is told so and creates nothing, and a Grist resource is refused.")
 	flag.BoolVar(&enableHTTP2, "enable-http2", false,
 		"If set, HTTP/2 will be enabled for the metrics and webhook servers")
 	// Production logger: JSON, info level. --zap-devel gives the development one, for local runs.

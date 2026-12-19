@@ -39,13 +39,13 @@ func firstContainer(spec map[string]any) map[string]any {
 	return spec["containers"].([]any)[0].(map[string]any)
 }
 
-func envEntry(c map[string]any, name string) (map[string]any, int) {
+func envIndex(c map[string]any, name string) int {
 	for i, e := range c["env"].([]any) {
 		if m := e.(map[string]any); m["name"] == name {
-			return m, i
+			return i
 		}
 	}
-	return nil, -1
+	return -1
 }
 
 func copyObjects(in []*unstructured.Unstructured) []*unstructured.Unstructured {
@@ -67,7 +67,7 @@ func TestGristEffectEqualsTheExpectedPods(t *testing.T) {
 	}
 	setEnv := func(name string, entry map[string]any) func(map[string]any, map[string]any) {
 		return func(_, c map[string]any) {
-			_, i := envEntry(c, name)
+			i := envIndex(c, name)
 			entry["name"] = name
 			if i < 0 {
 				c["env"] = append(c["env"].([]any), entry)
@@ -102,7 +102,7 @@ func TestGristEffectEqualsTheExpectedPods(t *testing.T) {
 		add("the bucket from another key", setEnv("GRIST_DOCS_MINIO_BUCKET", secretRef("grist-s3", "other", false)), "GRIST_DOCS_MINIO_BUCKET")
 		add("the S3 endpoint changed", setEnv("GRIST_DOCS_MINIO_ENDPOINT", map[string]any{"value": marker}), "GRIST_DOCS_MINIO_ENDPOINT")
 		add("a variable removed", func(_, c map[string]any) {
-			_, i := envEntry(c, "GRIST_DOCS_MINIO_BUCKET")
+			i := envIndex(c, "GRIST_DOCS_MINIO_BUCKET")
 			l := c["env"].([]any)
 			c["env"] = append(l[:i:i], l[i+1:]...)
 		}, "GRIST_DOCS_MINIO_BUCKET")
@@ -159,7 +159,7 @@ func TestGristEffectEqualsTheExpectedPods(t *testing.T) {
 	}
 	for _, openshift := range []bool{false, true} {
 		p := testParams(openshift)
-		res := renderGrist(t, p, nil, false)
+		res := renderGrist(t, p, nil)
 		base := objects(res)
 		if got := EffectViolations(base, Effect(p)); len(got) != 0 {
 			t.Fatalf("openshift %v: the pods as the operator renders them are refused: %v", openshift, got)
@@ -216,7 +216,7 @@ func TestGristWorkersHoldNoClientSecretNorToken(t *testing.T) {
 		for _, ca := range []bool{false, true} {
 			p := testParams(openshift)
 			p.OIDC.CA = ca
-			res := renderGrist(t, p, nil, false)
+			res := renderGrist(t, p, nil)
 			oidc := p.Connections.OIDC.Name
 			spec, _ := podOf(t, objects(res), "StatefulSet")
 			if got, ok := spec["automountServiceAccountToken"].(bool); !ok || got {
@@ -246,7 +246,7 @@ func TestGristWorkersHoldNoClientSecretNorToken(t *testing.T) {
 			}
 			// the home servers do hold the client (the login is their job)
 			home, _ := podOf(t, objects(res), "Deployment")
-			if _, i := envEntry(firstContainer(home), "GRIST_OIDC_IDP_CLIENT_SECRET"); i < 0 {
+			if envIndex(firstContainer(home), "GRIST_OIDC_IDP_CLIENT_SECRET") < 0 {
 				t.Errorf("openshift %v ca %v: the home servers lost the client secret", openshift, ca)
 			}
 			// a doc worker that is given the client secret is refused by the effect assertion
@@ -291,7 +291,7 @@ func podsOf(t *testing.T, objs []*unstructured.Unstructured) []*unstructured.Uns
 func TestGristPodsAsTheClusterHoldThemAreChecked(t *testing.T) {
 	for _, openshift := range []bool{false, true} {
 		p := testParams(openshift)
-		res := renderGrist(t, p, nil, false)
+		res := renderGrist(t, p, nil)
 		base := podsOf(t, copyObjects(objects(res)))
 		if len(base) != 2 {
 			t.Fatalf("%d pods made, want a home and a doc pod", len(base))
@@ -344,7 +344,7 @@ func TestGristPodsAsTheClusterHoldThemAreChecked(t *testing.T) {
 // TestGristACheckThatSeesNoGristContainerIsARefusal (review S6): a check that read objects with no container of Grist saw nothing of what it guards.
 func TestGristACheckThatSeesNoGristContainerIsARefusal(t *testing.T) {
 	p := testParams(false)
-	res := renderGrist(t, p, nil, false)
+	res := renderGrist(t, p, nil)
 	objs := copyObjects(objects(res))
 	for _, u := range objs {
 		if k := u.GetKind(); k == "Deployment" || k == "StatefulSet" {

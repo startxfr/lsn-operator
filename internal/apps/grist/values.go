@@ -196,9 +196,9 @@ func Values(p Params) (map[string]any, error) {
 	}
 	// The pod user is the operator's completely: on OpenShift the SCC gives it and the chart sets none (all three zero), on Kubernetes the numeric user and group 0. A user value
 	// for any of the three is overridden, not merged.
-	sc := map[string]any{"runAsUser": 0, "runAsGroup": 0, "fsGroup": 0}
+	sc := map[string]any{keyRunAsUser: 0, keyRunAsGroup: 0, "fsGroup": 0}
 	if !p.OpenShift {
-		sc["runAsUser"] = KubernetesUser
+		sc[keyRunAsUser] = KubernetesUser
 	}
 	values["securityContext"] = sc
 	return values, nil
