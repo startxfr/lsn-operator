@@ -235,5 +235,6 @@ func Defaults() map[string]any { return map[string]any{} }
 
 // Effect returns what the pods of this Grist app must look like: the one image, the Secret of the boot key, and no envFrom.
 func Effect(p Params) EffectParams {
-	return EffectParams{Images: []string{p.Image}, BootKeySecret: GeneratedSecretName(p.Name), HomeURL: "https://" + p.Hostname, AdminEmail: p.AdminEmail}
+	return EffectParams{Images: []string{p.Image}, BootKeySecret: GeneratedSecretName(p.Name), HomeURL: "https://" + p.Hostname, AdminEmail: p.AdminEmail,
+		Expect: ExpectedFor(p)}
 }

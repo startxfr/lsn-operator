@@ -34,7 +34,7 @@ func fromSecretKey(name, secret, key string) map[string]any {
 func goodContainer() map[string]any {
 	pins := pinTable(params())
 	env := make([]any, 0, len(pins)+2)
-	env = append(env, fromSecretKey(EnvBootKey, bootSecret, "boot-key"), fromSecretKey("GRIST_SESSION_SECRET", bootSecret, "session"))
+	env = append(env, fromSecretKey(EnvBootKey, bootSecret, "boot-key"), fromSecretKey("GRIST_SESSION_SECRET", bootSecret, KeySession))
 	for _, pin := range pins {
 		env = append(env, lit(pin.name, pin.want))
 	}

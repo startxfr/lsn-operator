@@ -39,6 +39,7 @@ const (
 	EnvGetGristSecret = "GRIST_GETGRISTCOM_SECRET"
 	EnvExtEditionURL  = "GRIST_EXT_FULL_EDITION_BASE_URL"
 	EnvMCP            = "GRIST_MCP_ENABLED"
+	EnvSessionSecret  = "GRIST_SESSION_SECRET"
 
 	// SandboxFlavor is the only sandbox of the first version: it needs no privilege ([ADR-0023]).
 	SandboxFlavor = "pyodide"
@@ -64,6 +65,8 @@ type EffectParams struct {
 	HelperImages []string
 	// BootKeySecret is the Secret, made by the operator, that GRIST_BOOT_KEY may be read from. Empty: the variable is refused.
 	BootKeySecret string
+	// Expect, when set, is the whole of what the pods are (ExpectedFor): the check then compares the set, and not only the rules below.
+	Expect *Expected
 	// HomeURL is the https URL of the main host, the value of APP_HOME_URL: it must be the host of the route.
 	HomeURL string
 	// AdminEmail is the address of the first administrator, or empty for the reserved address.
@@ -96,7 +99,7 @@ var (
 	}
 )
 
-var secretLike = regexp.MustCompile(`(?i)secret|password|passwd|token|(^|_)key($|_)|credential`)
+var secretLike = regexp.MustCompile(`(?i)secret|password|passwd|token|(^|_)key($|_)|credential|(^|_)(redis|database|db)_url$`)
 
 // EffectViolations lists what the pods of the objects break. It never prints a value: a message names the object, the container and the
 // variable. A list that is empty means the effect is as the operator wants it.
@@ -123,6 +126,10 @@ func EffectViolations(objs []*unstructured.Unstructured, p EffectParams) []strin
 				out = append(out, containerViolations(where, list, c, p)...)
 			}
 		}
+	}
+	if p.Expect != nil {
+		out = append(out, expectedViolations(objs, p)...)
+		out = append(out, RequireWorkloads(objs, p)...)
 	}
 	sort.Strings(out)
 	return out
@@ -210,8 +217,13 @@ func secretViolations(who string, c map[string]any) []string {
 func commonEnvViolations(who string, env map[string][]map[string]any, p EffectParams) []string {
 	var out []string
 	if entries := env[EnvBootKey]; len(entries) > 0 {
-		if len(entries) != 1 || !fromSecret(entries[0], p.BootKeySecret) {
+		if len(entries) != 1 || !fromSecret(entries[0], p.BootKeySecret, KeyBootKey) {
 			out = append(out, who+": "+EnvBootKey+" is not read from the Secret that the operator made for it")
+		}
+	}
+	if entries := env[EnvSessionSecret]; len(entries) > 0 {
+		if len(entries) != 1 || !fromSecret(entries[0], p.BootKeySecret, KeySession) {
+			out = append(out, who+": "+EnvSessionSecret+" is not read from the Secret that the operator made for it")
 		}
 	}
 	// A container that is not a Grist container may carry a pinned variable only with the pinned value.
@@ -303,7 +315,9 @@ func literal(m map[string]any) string {
 	return v
 }
 
-func fromSecret(m map[string]any, secret string) bool {
+// fromSecret: the variable is read from the key of the Secret that the operator made for it, and the reference is not optional (an optional reference to a missing key gives an
+// empty variable, which is how a key that is not the one asked for would pass).
+func fromSecret(m map[string]any, secret, key string) bool {
 	if secret == "" {
 		return false
 	}
@@ -313,7 +327,9 @@ func fromSecret(m map[string]any, secret string) bool {
 	vf, _ := m["valueFrom"].(map[string]any)
 	ref, _ := vf["secretKeyRef"].(map[string]any)
 	name, _ := ref["name"].(string)
-	return name == secret
+	k, _ := ref["key"].(string)
+	opt, _ := ref["optional"].(bool)
+	return name == secret && k == key && !opt
 }
 
 func stringList(v any) []string {
