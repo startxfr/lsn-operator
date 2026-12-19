@@ -77,7 +77,7 @@ func UnderClosedPaths(values map[string]any) []string {
 	return found
 }
 
-// exceptions are the exact leaves that a user may set although a part of their path is forbidden, with a scalar value
+// exceptions are the exact leaves that a user may set although a part of their path is forbidden, with a boolean or yes or no (ExceptionValueOK)
 // only. They are set per Suite by the team and weaken nothing the platform owns (user decision G7 of 2026-12-12: clamd
 // keeps scanning, and says that an encrypted archive is not an alert). The list is here: a release cannot extend it.
 var exceptions = [][]string{
@@ -90,6 +90,19 @@ const (
 	clamav    = "clamav"
 	extraConf = "extraConf"
 )
+
+// ExceptionValueOK tells whether a value may be set on a leaf of the exception list: a boolean, or the string yes or no. The chart maps the
+// leaf to an option of clamd.conf, which the entrypoint of the clamav container writes with the value as it is: another string would put
+// its own text in the configuration of the scanner (a new line starts another option).
+func ExceptionValueOK(v any) bool {
+	switch x := v.(type) {
+	case bool:
+		return true
+	case string:
+		return x == "yes" || x == "no"
+	}
+	return false
+}
 
 // IsException tells whether a path is one of the exact leaves of the exception list.
 func IsException(path []string) bool {

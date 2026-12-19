@@ -54,7 +54,7 @@ after rendering (ADR-0023) catches a pod that is root on the node, not a value t
   on the three charts; `TestPassThroughPathsOfTheChartsAreClosed` fails when a new pass-through path can be allowed without a
   reason, and a test of each app shows that nothing the operator writes (`Values()`, `Defaults()`) lies under them.
 - **One exception, in the code.** The three leaves `clamav.extraConf.AlertEncrypted`, `AlertEncryptedArchive` and
-  `AlertEncryptedDoc` (user decision G7 of 2026-12-12: the team sets them per `Suite`) are allowed with a scalar value, and
+  `AlertEncryptedDoc` (user decision G7 of 2026-12-12: the team sets them per `Suite`) are allowed with a boolean or the string `yes` or `no`, and nothing else (the entrypoint of the clamav container writes the value into clamd.conf as it is, so any other text would be a line of that file), and
   only those leaves: not `clamav.extraConf` as a whole, not another key of that map (`ScanArchive`, `MaxFileSize`), not a
   map or a list under them. A release cannot extend the list of exceptions.
 - **Kinds and empty values.** Under an allowed path a value keeps the kind of the value it replaces in the release or in the

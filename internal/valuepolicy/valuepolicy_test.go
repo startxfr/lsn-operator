@@ -143,3 +143,18 @@ func TestUnderClosedPathsFindsWhatTheOperatorWouldWrite(t *testing.T) {
 		t.Errorf("UnderClosedPaths of values outside the closed paths = %v", got)
 	}
 }
+
+// The leaves of the exception list take a boolean or yes or no, and nothing else: the value ends in clamd.conf.
+func TestTheExceptionLeavesTakeOnlyABooleanOrYesNo(t *testing.T) {
+	for _, v := range []any{true, false, "yes", "no"} {
+		if !ExceptionValueOK(v) {
+			t.Errorf("ExceptionValueOK(%#v) = false", v)
+		}
+	}
+	for _, v := range []any{"", "Yes", "YES", "true", "1", "no\nTCPSocket 9999\nScanArchive no", "no ", " no", "yes|;e id #", 1, 0, 1.5, nil,
+		map[string]any{}, []any{"yes"}} {
+		if ExceptionValueOK(v) {
+			t.Errorf("ExceptionValueOK(%#v) = true", v)
+		}
+	}
+}
