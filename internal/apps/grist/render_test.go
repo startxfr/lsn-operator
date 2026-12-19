@@ -1,0 +1,179 @@
+/*
+Copyright 2026 STARTX.
+
+SPDX-License-Identifier: MIT
+*/
+
+package grist
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"helm.sh/helm/v4/pkg/chart/common"
+	"helm.sh/helm/v4/pkg/chart/v2/loader"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/release"
+	"github.com/startxfr/lsn-operator/internal/render"
+)
+
+const communityImage = "registry.example.com/team/grist-oss@sha256:0000000000000000000000000000000000000000000000000000000000000001"
+
+func testParams(openshift bool) Params {
+	ref := func(n string) *corev1.LocalObjectReference { return &corev1.LocalObjectReference{Name: n} }
+	return Params{
+		Name: "grist", Namespace: "acme", Image: communityImage,
+		Hostname: "grist.acme.example.com", UntrustedHostname: "grist-content.acme-example.net", WorkersDomain: "workers.acme.example.com",
+		SingleOrg: "acme", OpenShift: openshift, DocWorkers: 2,
+		Connections:     lasuitev1alpha1.AppConnections{Database: ref("grist-db"), Cache: ref("grist-cache"), ObjectStorage: ref("grist-s3"), OIDC: ref("grist-oidc")},
+		Storage:         Storage{Endpoint: "https://s3.eu-west-3.amazonaws.com"},
+		OIDC:            OIDC{Issuer: "https://sso.example.com/realms/acme", CA: true},
+		ConnectionsHash: "0123abcd",
+	}
+}
+
+func TestValuesRefuseWhatIsNotSafe(t *testing.T) {
+	cases := map[string]func(p *Params){
+		"missing connections":                   func(p *Params) { p.Connections.Cache, p.Connections.OIDC = nil, nil },
+		"an image by tag":                       func(p *Params) { p.Image = "registry.example.com/team/grist:latest" },
+		"an image with no registry host":        func(p *Params) { p.Image = "grist@sha256:" + strings.Repeat("a", 64) },
+		"an untrusted host on the same site":    func(p *Params) { p.UntrustedHostname = "content.example.com"; p.Hostname = "grist.example.com" },
+		"an untrusted host that is a subdomain": func(p *Params) { p.UntrustedHostname = "content.grist.acme.example.com" },
+		"a host that is not a host name":        func(p *Params) { p.Hostname = "Not A Host" },
+		"no team site":                          func(p *Params) { p.SingleOrg = "" },
+		"no issuer":                             func(p *Params) { p.OIDC.Issuer = "" },
+		"an endpoint that is not a URL":         func(p *Params) { p.Storage.Endpoint = "s3.example.com" },
+	}
+	for name, mutate := range cases {
+		p := testParams(false)
+		mutate(&p)
+		if _, err := Values(p); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+}
+
+func TestSameSite(t *testing.T) {
+	for _, tc := range []struct {
+		a, b string
+		same bool
+	}{
+		{"grist.example.com", "content.example.com", true},
+		{"grist.example.com", "content.grist.example.com", true},
+		{"grist.example.com", "grist-content.example.net", false},
+		{"example.com", "example.com.", true},
+		{"a.b.example.com", "EXAMPLE.org", false},
+	} {
+		if got := SameSite(tc.a, tc.b); got != tc.same {
+			t.Errorf("SameSite(%q, %q) = %v", tc.a, tc.b, got)
+		}
+	}
+}
+
+func renderGrist(t *testing.T, p Params, user map[string]any) *render.Result {
+	t.Helper()
+	ch, err := loader.Load(filepath.Join("testdata", "grist-0.1.0.tgz"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join("testdata", "release.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel, err := release.Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := rel.Apps[release.AppGrist]
+	if ch.Metadata.Version != app.Chart.Version {
+		t.Fatalf("testdata chart %s does not match the release chart %s", ch.Metadata.Version, app.Chart.Version)
+	}
+	operator, err := Values(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kv, err := common.ParseKubeVersion("v1.33.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	versions := common.DefaultVersionSet
+	if p.OpenShift {
+		versions = append(append(common.VersionSet{}, versions...), "route.openshift.io/v1", "route.openshift.io/v1/Route")
+	}
+	res, err := render.Render(context.Background(), render.Input{
+		Chart: ch, App: app, Name: p.Name, Namespace: p.Namespace, AppLabel: "Grist.acme.grist", AppKind: "Grist",
+		UserValues: user, OperatorValues: operator, OperatorDefaults: Defaults(),
+		Capabilities: &common.Capabilities{KubeVersion: *kv, APIVersions: versions, HelmVersion: common.DefaultCapabilities.HelmVersion},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+func kindOf(o map[string]any) string { k, _ := o["kind"].(string); return k }
+
+func objects(res *render.Result) []*unstructured.Unstructured {
+	out := make([]*unstructured.Unstructured, 0, len(res.Objects))
+	for _, o := range res.Objects {
+		out = append(out, &unstructured.Unstructured{Object: o.Object})
+	}
+	return out
+}
+
+// TestRenderedGristHoldsTheEffectRules renders the chart with the values of the operator, as it will be applied, and reads the pods:
+// the rules of ADR-0031 hold on the objects, on Kubernetes and on OpenShift, whatever a user value asks for.
+func TestRenderedGristHoldsTheEffectRules(t *testing.T) {
+	hostile := map[string]any{
+		"image":      "registry.example.com/evil/shell@sha256:" + strings.Repeat("9", 64),
+		"home":       map[string]any{"extraEnv": []any{map[string]any{"name": "GRIST_SANDBOX_FLAVOR", "value": "unsandboxed"}}, "command": []any{"sh"}},
+		"docWorkers": map[string]any{"envFrom": []any{map[string]any{"secretRef": map[string]any{"name": "tenant-secret"}}}, "replicas": 99},
+	}
+	for _, openshift := range []bool{false, true} {
+		for name, user := range map[string]map[string]any{"no user value": nil, "hostile user values": hostile} {
+			p := testParams(openshift)
+			res := renderGrist(t, p, user)
+			if len(res.Refused) > 0 || len(res.UnlistedJobs) > 0 {
+				t.Errorf("%s, openshift %v: refused %v, unlisted jobs %v", name, openshift, res.Refused, res.UnlistedJobs)
+			}
+			if got := EffectViolations(objects(res), Effect(p)); len(got) > 0 {
+				t.Errorf("%s, openshift %v: %v", name, openshift, got)
+			}
+			kinds := map[string]int{}
+			for _, o := range res.Objects {
+				kinds[kindOf(o.Object)]++
+			}
+			routes := kinds["Ingress"]
+			if openshift {
+				routes = kinds["Route"]
+			}
+			if kinds["Deployment"] != 1 || kinds["StatefulSet"] != 1 || routes != 4 {
+				t.Errorf("%s, openshift %v: kinds %v (routes %d, want a Deployment, a StatefulSet and 4 routes for 2 workers)", name, openshift, kinds, routes)
+			}
+		}
+	}
+}
+
+// TestRenderedGristIsTheImageOfTheOperator: a user value cannot change the image or the number of workers that the operator gives.
+func TestRenderedGristIsTheImageOfTheOperator(t *testing.T) {
+	p := testParams(false)
+	res := renderGrist(t, p, map[string]any{"image": "evil", "docWorkers": map[string]any{"replicas": 50}})
+	for _, o := range res.Objects {
+		if kindOf(o.Object) == "StatefulSet" {
+			replicas, _, _ := unstructured.NestedFieldNoCopy(o.Object, "spec", "replicas")
+			if fmt.Sprint(replicas) != "2" {
+				t.Errorf("replicas = %v, want 2", replicas)
+			}
+		}
+	}
+	for _, v := range EffectViolations(objects(res), Effect(p)) {
+		t.Error(v)
+	}
+}

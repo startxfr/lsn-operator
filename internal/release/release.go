@@ -43,9 +43,10 @@ const (
 	AppDrive       = "drive"
 	AppMessages    = "messages"
 	AppFileScanner = "filescanner"
+	AppGrist       = "grist"
 )
 
-var knownApps = []string{AppDocs, AppDrive, AppMessages, AppFileScanner}
+var knownApps = []string{AppDocs, AppDrive, AppMessages, AppFileScanner, AppGrist}
 
 // Phase of a Job in the apply (ADR-0006).
 type Phase string

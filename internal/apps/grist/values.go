@@ -1,0 +1,204 @@
+/*
+Copyright 2026 STARTX.
+
+SPDX-License-Identifier: MIT
+*/
+
+package grist
+
+import (
+	"errors"
+	"fmt"
+	"net/url"
+	"regexp"
+	"strings"
+
+	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	c "github.com/startxfr/lsn-operator/internal/apps/connection"
+)
+
+// Keys of the Secret that the operator generates once for each Grist resource.
+const (
+	valSecret   = "secret"
+	valKeys     = "keys"
+	schemeHTTPS = "https"
+
+	KeySession = "session-secret"
+	KeyBootKey = "boot-key"
+	// KeyConnectionsHashKey is the key of the connections hash: only the operator reads it.
+	KeyConnectionsHashKey = "connections-hash-key"
+	generatedSecretSuffix = "-generated"
+
+	// KubernetesUser is the numeric user of the pods on Kubernetes (the image starts as root and drops to the user grist; group 0 can write
+	// the data folder). On OpenShift the SCC gives the user and the chart sets none.
+	KubernetesUser = 12345
+)
+
+// GeneratedSecretName is the Secret, in the Grist namespace, with the keys the operator generates once: never rotated by the operator
+// unless asked, deleted with the Grist resource.
+func GeneratedSecretName(gristName string) string { return gristName + generatedSecretSuffix }
+
+// Storage is the S3 service, in the pieces that Grist reads.
+type Storage struct {
+	Endpoint string
+}
+
+// OIDC holds the values read from the oidc connection Secret.
+type OIDC struct {
+	Issuer string
+	// CA is true when the Secret has a CA bundle for Keycloak (the key ca.crt).
+	CA bool
+}
+
+// Params is what the Grist values depend on.
+type Params struct {
+	// Name of the Grist resource, also the chart full name.
+	Name      string
+	Namespace string
+	// Image is the image that runs Grist, by digest: the community image of the suite release, or the full-edition image that the platform allows.
+	Image string
+	// Hostname serves the application; UntrustedHostname the content of widgets and attachments, on another site; WorkersDomain is the
+	// domain under which each doc worker has a host of its own.
+	Hostname          string
+	UntrustedHostname string
+	WorkersDomain     string
+	// SingleOrg is the one team site that the instance serves.
+	SingleOrg   string
+	OpenShift   bool
+	Connections lasuitev1alpha1.AppConnections
+	Storage     Storage
+	OIDC        OIDC
+	// DocWorkers is the number of doc workers; zero means one.
+	DocWorkers int32
+	// ConnectionsHash is carried by the pods, which read the connection Secrets at start.
+	ConnectionsHash string
+}
+
+// MissingConnections lists the connections that Grist needs and that the spec leaves out.
+func MissingConnections(conn lasuitev1alpha1.AppConnections) []string {
+	var missing []string
+	if conn.Database == nil {
+		missing = append(missing, "database")
+	}
+	if conn.Cache == nil {
+		missing = append(missing, "cache")
+	}
+	if conn.ObjectStorage == nil {
+		missing = append(missing, "objectStorage")
+	}
+	if conn.OIDC == nil {
+		missing = append(missing, "oidc")
+	}
+	return missing
+}
+
+var (
+	digestImage = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+(:[0-9]{1,5})?(/[a-z0-9][a-z0-9._-]*)+@sha256:[0-9a-f]{64}$`)
+	hostName    = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
+)
+
+// SameSite reports whether two host names are on the same site. It compares the last two labels: the public suffix list is not applied, so
+// a host under a suffix such as co.uk is taken for the same site as every other host of that suffix. That errs on the side of refusing.
+func SameSite(a, b string) bool {
+	last2 := func(h string) string {
+		parts := strings.Split(strings.ToLower(strings.TrimSuffix(h, ".")), ".")
+		if len(parts) > 2 {
+			parts = parts[len(parts)-2:]
+		}
+		return strings.Join(parts, ".")
+	}
+	return last2(a) == last2(b)
+}
+
+// Values returns the operator-owned values of the Grist chart. The chart holds the rules that nobody chooses (sandbox, login, telemetry, the
+// anonymous playground): they are in its templates, and the effect assertion reads them on the objects. Credentials reach the pods as
+// secretKeyRef to the connection Secrets and to the generated Secret; no value here is a secret.
+func Values(p Params) (map[string]any, error) {
+	if missing := MissingConnections(p.Connections); len(missing) > 0 {
+		return nil, fmt.Errorf("missing connections: %s", strings.Join(missing, ", "))
+	}
+	if !digestImage.MatchString(p.Image) {
+		return nil, errors.New("the image must be given by digest: host/path@sha256 and 64 hexadecimal characters")
+	}
+	for name, h := range map[string]string{"hostname": p.Hostname, "untrusted hostname": p.UntrustedHostname, "workers domain": p.WorkersDomain} {
+		if !hostName.MatchString(h) {
+			return nil, fmt.Errorf("the %s is not a host name with a domain", name)
+		}
+	}
+	if SameSite(p.Hostname, p.UntrustedHostname) {
+		return nil, errors.New("the untrusted hostname must be on a different site than the hostname: a subdomain would share cookies with the application")
+	}
+	if p.SingleOrg == "" {
+		return nil, errors.New("the team site name is empty")
+	}
+	if p.OIDC.Issuer == "" {
+		return nil, errors.New("oidc issuer is empty")
+	}
+	s3, err := url.Parse(p.Storage.Endpoint)
+	if err != nil || (s3.Scheme != "http" && s3.Scheme != schemeHTTPS) || s3.Hostname() == "" {
+		return nil, fmt.Errorf("the object storage endpoint is not an http or https URL")
+	}
+	port := s3.Port()
+	if port == "" {
+		port = map[string]string{"http": "80", schemeHTTPS: "443"}[s3.Scheme]
+	}
+	workers := p.DocWorkers
+	if workers <= 0 {
+		workers = 1
+	}
+
+	conn := p.Connections
+	gen := GeneratedSecretName(p.Name)
+	pods := map[string]any{}
+	if p.ConnectionsHash != "" {
+		pods = map[string]any{"podAnnotations": map[string]any{c.AnnotationConnectionsHash: p.ConnectionsHash}}
+	}
+	home := map[string]any{}
+	doc := map[string]any{"replicas": workers}
+	for k, v := range pods {
+		home[k], doc[k] = v, v
+	}
+	oidc := map[string]any{
+		"issuer":  p.OIDC.Issuer,
+		valSecret: conn.OIDC.Name,
+		valKeys:   map[string]any{"clientId": c.KeyClientID, "clientSecret": c.KeyClientSecret},
+	}
+	if p.OIDC.CA {
+		oidc["ca"] = map[string]any{valSecret: conn.OIDC.Name, "key": c.KeyCACert}
+	}
+	values := map[string]any{
+		"fullnameOverride":  p.Name,
+		"openshift":         p.OpenShift,
+		"image":             p.Image,
+		"hostname":          p.Hostname,
+		"untrustedHostname": p.UntrustedHostname,
+		"workersDomain":     p.WorkersDomain,
+		"singleOrg":         p.SingleOrg,
+		"database": map[string]any{
+			valSecret: conn.Database.Name,
+			valKeys: map[string]any{"host": c.KeyHost, "port": c.KeyPort, "name": c.KeyDBName, "user": c.KeyUsername,
+				"password": c.KeyPassword},
+		},
+		"cache": map[string]any{valSecret: conn.Cache.Name, "key": c.KeyURL},
+		"storage": map[string]any{
+			"host": s3.Hostname(), "port": port, "useSSL": s3.Scheme == schemeHTTPS, valSecret: conn.ObjectStorage.Name,
+			valKeys: map[string]any{"bucket": c.KeyBucket, "region": c.KeyRegion, "accessKey": c.KeyAccessKey, "secretKey": c.KeySecretKey},
+		},
+		"oidc":       oidc,
+		"generated":  map[string]any{valSecret: gen, valKeys: map[string]any{"session": KeySession, "bootKey": KeyBootKey}},
+		"home":       home,
+		"docWorkers": doc,
+	}
+	if !p.OpenShift {
+		values["securityContext"] = map[string]any{"runAsUser": KubernetesUser, "runAsGroup": 0}
+	}
+	return values, nil
+}
+
+// Defaults are the values that the operator sets below those of the suite release and the user: none for Grist.
+func Defaults() map[string]any { return map[string]any{} }
+
+// Effect returns what the pods of this Grist app must look like: the one image, the Secret of the boot key, and no envFrom.
+func Effect(p Params) EffectParams {
+	return EffectParams{Images: []string{p.Image}, BootKeySecret: GeneratedSecretName(p.Name)}
+}
