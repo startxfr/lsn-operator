@@ -308,6 +308,12 @@ Moved from `v0.11` by the user's decision of 2026-12-13:
 - [ ] D1-swarm-followups (`v0.12`, from the review swarm of 2026-12-19 on `f388db6`; none blocks `v0.11`, ids as in the findings of that review):
   - S-1 and C3 (the Route read back before the proof is recorded: re-encrypt to the Service with the applied CA, admitted for the host) are
     done in `v0.11`; what is left is the generation of the Route (the router writes none) and a Route that is admitted for another router.
+  - `trustedProxies` (CRD and `wideEnough`): refuse any range that overlaps `::/96` or `::ffff:0:0/96`; `::/32` and `::/64` pass the floor of 32 bits
+    for IPv6 and contain every IPv4-mapped address and the IPv4-compatible block (review of lsn-security, 2026-12-19). The inputs are the admin's
+    and the kubelet's.
+  - The probe of the Route and a tenant Route with the same host: with `routeAdmission.namespaceOwnership: InterNamespaceAllowed`, a Route of a
+    tenant for the same host and a more specific path can still answer the probe path while the Route of the platform is admitted (availability
+    only; the apps use the Service URL).
   - C4 and S-7: a "pending" marker, `status.identityTransport: http`, persisted before the first oidc Secret of a new Suite.
   - C1: the size and the fleet-wide roll of `ca.crt` (about 200 KB per Secret, up to four per Suite, every app rolls at once when the cluster CA
     bundle changes): measure the bundle at the SNO gate, stagger the rewrite with the turn of the Suites, read the ConfigMaps through the cache, and

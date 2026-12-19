@@ -162,6 +162,11 @@ Chosen option 2, and sub-option a.
        URL before the platform recorded `https`, and the platform closes the port before the pass ends, its apps get a closed port until its next
        pass rewrites the Secrets (the platform wakes it) and they roll. A short outage, no credential in clear, nothing reopened. A "pending"
        marker persisted before the first Secret is an item of WP-0013 for `v0.12`.
+     - **The proof of the Route is the proof of our Route, not of the host.** The operator reads the Route of the platform back (re-encrypt,
+       the CA that it applied, admitted for the host) before it believes the probe, so a Route of another namespace that claimed the host cannot
+       forge it. With `routeAdmission.namespaceOwnership: InterNamespaceAllowed`, a Route of a tenant for the same host and a more specific path
+       can still answer the probe path while ours is admitted: availability only, in the class of the host claims that existed before this
+       change (WP-0013).
      - **`KeycloakOverHTTP` measures the pods.** It goes only when the `Ready` condition of the Keycloak resource is the one of its current
        generation (`observedGeneration`), not when the apply that closes the port was accepted; a Keycloak operator that sets no generation is
        taken as current, and the probe is the check then.

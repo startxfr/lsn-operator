@@ -460,14 +460,17 @@ the TLS certificate of Keycloak in the apps of its own Suite, through the values
 4. **`additionalOptions` of the Keycloak resource is the operator's.** The operator applies the whole list (`proxy-trusted-addresses`) with
    force: an entry that you added by hand to the resource (a log level, a cache option) is replaced at the upgrade. Set the trusted
    addresses with `spec.identity.keycloak.trustedProxies`, the supported way.
-5. **A `ca.crt` in an oidc Secret that you wrote is not mounted** (`v0.10` ignored it, and so does `v0.11`). The apps mount it as the only CA of
+5. **The hostname of Keycloak must be a DNS name in lower case.** The API now validates `spec.identity.keycloak.hostname` (no scheme, port,
+   path or upper case): a `SuitePlatform` whose hostname has an upper-case letter is refused at its next update, until you write it in lower
+   case. Likewise a range of `spec.identity.keycloak.trustedProxies` of fewer than 8 bits (IPv4) or 32 bits (IPv6) is refused.
+6. **A `ca.crt` in an oidc Secret that you wrote is not mounted** (`v0.10` ignored it, and so does `v0.11`). The apps mount it as the only CA of
    their pods only when the operator wrote the Secret (its labels). For an external Keycloak whose CA is private, put the CA in the trust
    bundle of the cluster (`network.tls.trustedCASecretRef`).
-6. **Two restarts of Keycloak and one rollout of each app**, then the migration and `createsuperuser` Jobs run again at the first rollout.
+7. **Two restarts of Keycloak and one rollout of each app**, then the migration and `createsuperuser` Jobs run again at the first rollout.
    Later, the oidc Secrets change again whenever the CA bundle that OpenShift injects, or the CA of the service certificates, changes (an
    OpenShift update, for instance): **every app of every `Suite` of the platform rolls at once**, with no turn between the Suites.
-7. **The decided residual**: one `Suite` that does not move holds the HTTP port open for the whole platform (above).
-8. **A downgrade of the operator to `v0.10`** applies `httpEnabled: true` again, and cannot write the status of the `SuitePlatform` (the API
+8. **The decided residual**: one `Suite` that does not move holds the HTTP port open for the whole platform (above).
+9. **A downgrade of the operator to `v0.10`** applies `httpEnabled: true` again, and cannot write the status of the `SuitePlatform` (the API
    refuses the status that it sends without `identityTransport`, so its reconcile fails): do not downgrade after `https` is recorded.
 
 **External Keycloak: a redirect is an error.** The operator does not follow a redirect of the Admin API of a Keycloak that you run (the
@@ -481,7 +484,7 @@ while the transport is not recorded; nothing in the operator reverts it. If Keyc
 `trustedProxies`, the Keycloak operator refuses the resource, the Route is wrong), `IdentityReady` says `Keycloak has errors` or what it
 waits for: read the `status` of the Keycloak resource `<platform>-keycloak`, its pods and the Route `<platform>-keycloak`, and fix the cause.
 Rolling back to `v0.10` is possible only **until** `status.identityTransport` is set on the `SuitePlatform`: after that it opens the HTTP
-port again and cannot write the status (see 8).
+port again and cannot write the status (see 9).
 
 **What the probe needs.** HTTPS is recorded only when the Route `<platform>-keycloak` re-encrypts to the Service of the certificate and the router has admitted it for the public host (`IdentityReady` says `has not admitted the Route` when another Route has the host), and when the operator pod can fetch
 `https://<hostname>/realms/master/.well-known/openid-configuration` through the router: the operator namespace needs egress, DNS for the
