@@ -62,7 +62,9 @@ and the app runs on kind and on the OpenShift lab with the edition and the login
   `/boot` and `/admin` from outside); `forwardAuth` is refused by the CRD; the activation key
   from a Secret in the namespace of the `Suite`, refused when it is missing with `edition: full` or when something else uses it; the images by digest in both editions;
   the full edition stops with a condition when `allowedGristFullEditionImages` is empty or does not hold the image, with no workload and no fallback; the match is by whole path
-  segments, and the condition names the reason only (no image, no registry: other tenants read it); Grist is in the effect gate of D1 (`appsHoldHTTPS`) and
+  segments, and the condition names the reason only (no image, no registry: other tenants read it); the gate applies to a standalone `Grist` too (the
+  `suite-admin` role creates one without a Suite), and the effect assertion of T4 checks the image of EVERY container, init container and sidecar (a free-form value can
+  reach the image of the chart, lsn-main's review of T3); Grist is in the effect gate of D1 (`appsHoldHTTPS`) and
   follows the label rule of `trustsItsOwnCA`.
 - [ ] T7 Exposure and policies: the hosts and routes ([ADR-0008](../adr/ADR-0008-platforms-and-exposure.md)); NetworkPolicies
   and the egress policy ([ADR-0019](../adr/ADR-0019-networkpolicies-of-a-suite.md)); webhooks and `REQUEST` off by default; the doc workers hold no client secret,
