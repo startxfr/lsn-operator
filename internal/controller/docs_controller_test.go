@@ -23,8 +23,10 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/discovery"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
@@ -339,50 +341,107 @@ var _ = Describe("Docs controller", func() {
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
 	})
 
-	It("trusts the ca.crt of an oidc Secret as the only CA of its pods only when the operator wrote the Secret", func() {
-		// A Secret that a person wrote for an external Keycloak may carry a ca.crt that the apps ignored before ADR-0030: it is no trust store.
-		for name, labels := range map[string]map[string]string{
-			"ctl-ca-user":     nil,
-			"ctl-ca-operator": {"app.kubernetes.io/managed-by": "lsn-operator", "lasuite.startx.fr/suite": "acme"},
-		} {
-			d := newDocs(name)
-			secret(name+"-db", map[string]string{"host": "pg", "port": "5432", "dbname": "docs", "username": "docs", "password": "x"})
-			secret(name+"-cache", map[string]string{"url": "redis://valkey:6379/0"})
-			secret(name+"-s3", map[string]string{"endpoint": "http://minio.minio.svc.cluster.local:9000", "bucket": "docs"})
-			oidc := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name + "-oidc", Namespace: testNamespace, Labels: labels},
-				StringData: map[string]string{"issuer": "https://sso.example.com/realms/acme", "clientId": "docs", "clientSecret": "x", "ca.crt": "CA"}}
-			Expect(k8sClient.Create(ctx, oidc)).To(Succeed())
-			DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, oidc))).To(Succeed()) })
-			Expect(k8sClient.Create(ctx, d)).To(Succeed())
-			DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, d))).To(Succeed()) })
+	// The jobs of the pre phase, completed as envtest runs no Job controller, until the migrate Job of an app exists.
+	migrateJob := func(d *lasuitev1alpha1.Docs) *batchv1.Job {
+		GinkgoHelper()
+		migrate := &batchv1.Job{}
+		migrateKey := client.ObjectKey{Namespace: testNamespace, Name: d.Name + "-backend-migrate"}
+		for range 3 {
+			if k8sClient.Get(ctx, migrateKey, migrate) == nil {
+				break
+			}
+			jobs := &batchv1.JobList{}
+			appObjects(jobs, d)
+			for i := range jobs.Items {
+				completeJob(ctx, &jobs.Items[i])
+			}
 			reconcileDocs(d)
-
-			migrate := &batchv1.Job{}
-			migrateKey := client.ObjectKey{Namespace: testNamespace, Name: name + "-backend-migrate"}
-			for range 3 {
-				if k8sClient.Get(ctx, migrateKey, migrate) == nil {
-					break
-				}
-				jobs := &batchv1.JobList{}
-				appObjects(jobs, d)
-				for i := range jobs.Items {
-					completeJob(ctx, &jobs.Items[i])
-				}
-				reconcileDocs(d)
-			}
-			Expect(k8sClient.Get(ctx, migrateKey, migrate)).To(Succeed(), name)
-			env := map[string]string{}
-			for _, e := range migrate.Spec.Template.Spec.Containers[0].Env {
-				env[e.Name] = e.Value
-			}
-			if labels == nil {
-				Expect(env).NotTo(HaveKey("SSL_CERT_FILE"), name+": a Secret that the operator did not write is not a trust store")
-				Expect(env).NotTo(HaveKey("REQUESTS_CA_BUNDLE"), name)
-			} else {
-				Expect(env).To(HaveKey("SSL_CERT_FILE"), name)
-				Expect(env).To(HaveKey("REQUESTS_CA_BUNDLE"), name)
-			}
 		}
+		Expect(k8sClient.Get(ctx, migrateKey, migrate)).To(Succeed(), d.Name)
+		return migrate
+	}
+	jobEnv := func(j *batchv1.Job) map[string]string {
+		env := map[string]string{}
+		for _, e := range j.Spec.Template.Spec.Containers[0].Env {
+			env[e.Name] = e.Value
+		}
+		return env
+	}
+	oidcWithCA := func(name string, labels map[string]string) {
+		GinkgoHelper()
+		oidc := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace, Labels: labels},
+			StringData: map[string]string{"issuer": "https://sso.example.com/realms/acme", "clientId": "docs", "clientSecret": "x", "ca.crt": "CA"}}
+		Expect(k8sClient.Create(ctx, oidc)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, oidc))).To(Succeed()) })
+	}
+	operatorLabels := map[string]string{"app.kubernetes.io/managed-by": "lsn-operator", "lasuite.startx.fr/suite": "acme"}
+
+	It("does not trust the ca.crt of an oidc Secret that the operator did not write, and refuses a Secret of the operator to an app without a Suite", func() {
+		// A Secret that a person wrote for an external Keycloak may carry a ca.crt that the apps ignored before ADR-0030: it is no trust store.
+		d := newDocs("ctl-ca-user")
+		secret("ctl-ca-user-db", map[string]string{"host": "pg", "port": "5432", "dbname": "docs", "username": "docs", "password": "x"})
+		secret("ctl-ca-user-cache", map[string]string{"url": "redis://valkey:6379/0"})
+		secret("ctl-ca-user-s3", map[string]string{"endpoint": "http://minio.minio.svc.cluster.local:9000", "bucket": "docs"})
+		oidcWithCA("ctl-ca-user-oidc", nil)
+		Expect(k8sClient.Create(ctx, d)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, d))).To(Succeed()) })
+		reconcileDocs(d)
+		env := jobEnv(migrateJob(d))
+		Expect(env).NotTo(HaveKey("SSL_CERT_FILE"), "a Secret that the operator did not write is not a trust store")
+		Expect(env).NotTo(HaveKey("REQUESTS_CA_BUNDLE"))
+
+		// A Secret that the operator wrote, named by an app that no Suite manages, is refused (user decision P4, D4).
+		alone := newDocs("ctl-ca-alone")
+		secret("ctl-ca-alone-db", map[string]string{"host": "pg", "port": "5432", "dbname": "docs", "username": "docs", "password": "x"})
+		secret("ctl-ca-alone-cache", map[string]string{"url": "redis://valkey:6379/0"})
+		secret("ctl-ca-alone-s3", map[string]string{"endpoint": "http://minio.minio.svc.cluster.local:9000", "bucket": "docs"})
+		oidcWithCA("ctl-ca-alone-oidc", operatorLabels)
+		Expect(k8sClient.Create(ctx, alone)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, alone))).To(Succeed()) })
+		got := reconcileDocs(alone)
+		supported := meta.FindStatusCondition(got.Status.Conditions, lasuitev1alpha1.ConditionSupported)
+		Expect(supported).NotTo(BeNil())
+		Expect(supported.Reason).To(Equal(lasuitev1alpha1.ReasonPolicyRefused))
+		Expect(supported.Message).To(ContainSubstring("spec.connections.oidc name a Secret that the operator made"))
+		jobs := &batchv1.JobList{}
+		appObjects(jobs, alone)
+		Expect(jobs.Items).To(BeEmpty(), "nothing is applied")
+	})
+
+	It("trusts the ca.crt of the oidc Secret that the operator wrote for a Docs of a Suite", func() {
+		// A Docs that its Suite created and recorded (status.createdApps), with the fields that the Suite computes.
+		sp := newSuitePlatform("ctlca")
+		sp.Spec.Releases = lasuitev1alpha1.ReleaseSource{Repository: repo, PlainHTTP: true}
+		Expect(k8sClient.Create(ctx, sp)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, sp))).To(Succeed()) })
+		s := newSuite("ctlca")
+		s.Spec.PlatformRef.Name = sp.Name
+		s.Spec.Version = docsTestRelease
+		s.Spec.Apps = lasuitev1alpha1.SuiteApps{Docs: &lasuitev1alpha1.SuiteApp{Enabled: true}}
+		Expect(k8sClient.Create(ctx, s)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, s))).To(Succeed()) })
+		resolved, err := release.Fetch(ctx, release.Source{Repository: repo, PlainHTTP: true}, docsTestRelease)
+		Expect(err).NotTo(HaveOccurred())
+		app, _ := suiteAppFor(release.AppDocs, release.AppDocs)
+		d := suiteAppObject(s, sp, app, s.Spec.Apps.Docs, false, docsTestRelease).(*lasuitev1alpha1.Docs)
+		Expect(controllerutil.SetControllerReference(s, d, k8sClient.Scheme())).To(Succeed())
+		db := map[string]string{"host": "pg", "port": "5432", "dbname": "docs", "username": "docs", "password": "x"}
+		secret("ctlca-docs-database", db)
+		secret("ctlca-docs-collaboration-database", db)
+		secret("ctlca-docs-cache", map[string]string{"url": "redis://valkey:6379/0"})
+		secret("ctlca-docs-durable-cache", map[string]string{"url": "redis://valkey:6379/1"})
+		secret("ctlca-docs-object-storage", map[string]string{"endpoint": "http://minio.minio.svc.cluster.local:9000", "bucket": "docs"})
+		oidcWithCA("ctlca-docs-oidc", operatorLabels)
+		Expect(k8sClient.Create(ctx, d)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, d))).To(Succeed()) })
+		s.Status.Version = docsTestRelease
+		s.Status.ReleaseDigests = map[string]string{docsTestRelease: resolved.Digest}
+		s.Status.CreatedApps = map[string]types.UID{"docs": d.UID}
+		Expect(k8sClient.Status().Update(ctx, s)).To(Succeed())
+
+		env := jobEnv(migrateJob(d))
+		Expect(env).To(HaveKey("SSL_CERT_FILE"))
+		Expect(env).To(HaveKey("REQUESTS_CA_BUNDLE"))
 	})
 
 	It("rolls the pods that read the connection Secrets when one of them changes", func() {
