@@ -73,6 +73,21 @@ type GristSettings struct {
 
 	// +optional
 	DocWorkers *GristDocWorkers `json:"docWorkers,omitempty"`
+
+	// UntrustedHostname serves the content of widgets and attachments, which must not share cookies with the app: it is a host name with a
+	// domain, on another site than the hostname of the app (not a subdomain of it). The platform provides the domain, and its DNS name and
+	// certificate. Unset, Grist is refused with a condition: it never falls back to a subdomain.
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`
+	// +optional
+	UntrustedHostname string `json:"untrustedHostname,omitempty"`
+
+	// WorkersDomain is the domain under which each doc worker has a host of its own, which the browser reaches (grist-doc-0.<workersDomain>).
+	// Defaults to the domain of the Suite.
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`
+	// +optional
+	WorkersDomain string `json:"workersDomain,omitempty"`
 }
 
 // GristSpec is the desired state of a Grist app.

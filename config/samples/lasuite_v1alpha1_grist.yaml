@@ -11,6 +11,8 @@ spec:
   edition: community
   auth:
     mode: oidc
+  # The content of widgets and attachments is served from another site than the app, never a subdomain of it.
+  untrustedHostname: grist-content.example.net
   docWorkers:
     replicas: 2
   connections:

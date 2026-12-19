@@ -721,11 +721,26 @@ spec:
                             type: array
                             x-kubernetes-list-type: atomic
                         type: object
+                      untrustedHostname:
+                        description: |-
+                          UntrustedHostname serves the content of widgets and attachments, which must not share cookies with the app: it is a host name with a
+                          domain, on another site than the hostname of the app (not a subdomain of it). The platform provides the domain, and its DNS name and
+                          certificate. Unset, Grist is refused with a condition: it never falls back to a subdomain.
+                        maxLength: 253
+                        pattern: ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$
+                        type: string
                       values:
                         description: |-
                           Values merged over the chart and release defaults. Keys owned by the operator win
                           and the app reports Supported=False, reason ValuesConflict.
                         x-kubernetes-preserve-unknown-fields: true
+                      workersDomain:
+                        description: |-
+                          WorkersDomain is the domain under which each doc worker has a host of its own, which the browser reaches (grist-doc-0.<workersDomain>).
+                          Defaults to the domain of the Suite.
+                        maxLength: 253
+                        pattern: ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$
+                        type: string
                     type: object
                     x-kubernetes-validations:
                     - message: edition full needs fullEditionImage and auth.activationKeySecretRef

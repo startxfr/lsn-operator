@@ -416,6 +416,14 @@ spec:
                   spec.values, written by the user, override them; the values that the operator owns
                   override both.
                 x-kubernetes-preserve-unknown-fields: true
+              untrustedHostname:
+                description: |-
+                  UntrustedHostname serves the content of widgets and attachments, which must not share cookies with the app: it is a host name with a
+                  domain, on another site than the hostname of the app (not a subdomain of it). The platform provides the domain, and its DNS name and
+                  certificate. Unset, Grist is refused with a condition: it never falls back to a subdomain.
+                maxLength: 253
+                pattern: ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$
+                type: string
               values:
                 description: |-
                   Values merged over the chart and release defaults. Keys owned by the operator win
@@ -427,6 +435,13 @@ spec:
                   follow it with @sha256: and the digest of its manifest to pin the content. The app of a
                   Suite takes the release that its Suite gives it, as a version alone.
                 pattern: ^[0-9]{4}\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(@sha256:[0-9a-f]{64})?$
+                type: string
+              workersDomain:
+                description: |-
+                  WorkersDomain is the domain under which each doc worker has a host of its own, which the browser reaches (grist-doc-0.<workersDomain>).
+                  Defaults to the domain of the Suite.
+                maxLength: 253
+                pattern: ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$
                 type: string
             required:
             - version

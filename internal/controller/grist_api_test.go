@@ -105,6 +105,14 @@ var _ = Describe("Grist API", func() {
 		Expect(dry(grist(map[string]any{"docWorkers": map[string]any{"replicas": int64(20)}}))).To(Succeed())
 	})
 
+	It("takes the untrusted host and the workers domain as host names with a domain", func() {
+		Expect(dry(grist(map[string]any{"untrustedHostname": "grist-content.example.net", "workersDomain": "example.org"}))).To(Succeed())
+		for _, bad := range []string{"localhost", "https://content.example.net", "content.example.net/path", "Content.Example.net", "content.example.net:8443"} {
+			refused(grist(map[string]any{"untrustedHostname": bad}), "untrustedHostname")
+			refused(grist(map[string]any{"workersDomain": bad}), "workersDomain")
+		}
+	})
+
 	It("holds the same rules in Suite.spec.apps.grist", func() {
 		Expect(dry(suiteWith(map[string]any{"enabled": true, "docWorkers": map[string]any{"replicas": int64(2)}}))).To(Succeed())
 		Expect(dry(suiteWith(map[string]any{
