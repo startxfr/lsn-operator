@@ -116,7 +116,12 @@ Each test below exists from the first commit of its task; until then it is skipp
 | `TestGristAdminEmailSentinel` | T4, T6 | `adminEmail` empty gives the three sentinels, set gives the address in `GRIST_ADMIN_EMAIL`, and the schema refuses `.invalid`, `support@getgrist.com`, two addresses, a name and upper case |
 | `TestGristAdminEmailIsInNoStatusConditionOrEvent` | T4 | the address is in the pod env only; the status has the condition `GristAdmin` with `Configured` or `NoAdmin` |
 | `TestGristSettingsAreClassified` | open (CI check) | the settings list of the fork, at the pinned commit, has no variable that is not classified as pinned, refused or free; the check lives where the list can be read (the fork or `hack/` of the operator) |
-| `TestGristWorkersHoldNoClientSecretNorToken` | T7 | no client secret and no service account token on the doc workers |
+| `TestGristEffectEqualsTheExpectedPods` | T4 (active) | 76 changes to the rendered pods (38 on each workload, Kubernetes and OpenShift) are refused with the right name and no value; 8 weakened versions of the checker fail it |
+| `TestGristChartFreeScalarsCannotBecomeStructure` | T4 (active) | a newline-bearing string in each of 32 free values, at the indentation of a pod, a container and a claim, is refused by the chart or leaves the pods as the operator wants them |
+| `TestGristPodsAsTheClusterHoldThemAreChecked` | T4 (active) | the Pods read by their labels: an injected, init or ephemeral container, a host path volume, a token, host network, another service account or a variable is refused |
+| `TestGristHostsFollowTheDomainsOfTheirPlatform` | T4 (active) | the hostname, the untrusted host and the domain of the workers are checked against `allowedDomains` |
+| `TestGristEntryNeedsAListOfValues` | T4 (active) | a Grist entry of a suite release without `allowedValues` is refused; `[]` is accepted |
+| `TestGristWorkersHoldNoClientSecretNorToken` | T4 (active; the part of T7 that the chart gives) | no client secret and no service account token on the doc workers |
 | `TestGristBootKeyInServiceWithOIDC` | T10, T12 | the answer to the open question, in the cluster |
 
 ## Done criteria

@@ -327,6 +327,26 @@ set, in the instance of their own `Suite`, every variable that the operator does
 operator, against the pinned fork commit); (b) a patch in the fork that makes Grist ignore the settings of its database, or refuse unknown keys on `/api/install/prefs` (a later task of the fork WP, next to the fix of the boot key). The patch removes
 the risk that a customer administrator widens their own instance; until it lands, `adminEmail` is trusted with the settings that are not pinned.
 
+## Amendment (2026-12-19, second): the review of the code of T4 by lsn-security
+
+The code of T4 was reviewed by three independent reviewers and replayed by lsn-security (NOT OK on the first head, five must-fix and six should-fix). What the code now does, and what the ADR therefore says:
+
+- **The assertion on the pods is a set, not a deny-list.** `ExpectedFor(Params)` writes the pods from the Params (the home Deployment and the doc StatefulSet, one container each, every variable with its literal, its
+  key of a Secret or its field, the volumes, the mounts, the pod user), and the check refuses any difference, on the rendered objects before the apply, on the Deployments and StatefulSets as the cluster holds them
+  right after it (before the wait for the rollout), and on the Pods read by their labels. A container that an injector added, a second service account, a token, a host namespace, a hook, an exec probe, a volume
+  of a host path, an optional reference to a Secret or the key of another entry is refused with a message that names the variable or the field and never a value. A check that saw no container of Grist, or only
+  one of the two workloads, is a refusal. The 18 variables of the pin table stay, as the part of this set that the environment variables of the database make necessary.
+- **Free scalars of the chart.** The chart quotes and types every value that reaches a template (names, hosts, sizes, numbers, the pull policy), so that no value with a newline becomes structure of a pod, a claim or a route.
+  The operator owns the whole `oidc.ca` map and the three fields of the pod user (on OpenShift all zero, the SCC gives the user).
+- **The hosts.** The guardrails of the platform (`allowedDomains`) read the hostname, the untrusted host, the domain of the doc workers and the host of each worker.
+- **The release.** A Grist entry in a suite release must list `allowedValues` (`[]` for none); a release without it is refused. This is for Grist only: Messages cannot carry a list until v0.12 (ADR-0029), and the other
+  apps keep "absent means no limit".
+- **The kind is off.** The manager flag `--enable-grist` is false by default until the NetworkPolicies of T7 and the release gate are met: a `Grist` resource is refused (`UnsupportedKind`, before the release is read) and
+  a `Suite` that enables Grist creates nothing for it and says so in `AppsReady`. A `Suite` that enables Grist while the operator runs it, and has no `oidc` Secret, holds the closure of the plain HTTP of Keycloak
+  (ADR-0030): the gate of D1 waits for the Grist that the `Suite` owns. The user guide says so (T7).
+- **A Grist with no Suite** refuses a connection Secret that the operator made for a `Suite` (labels of the managed Secrets). The same fix for the other kinds is a task of WP-0013 for v0.12.
+- **Namespaces of teams.** A namespace with a `Grist` is one, for the rule that the operator writes the role Secret of the platform database only where no team admin reads Secrets.
+
 ## Consequences
 
 - Good: Grist reaches the Suite with the same resource, access model, policies and gate as the other apps.
