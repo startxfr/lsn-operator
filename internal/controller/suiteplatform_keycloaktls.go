@@ -37,8 +37,8 @@ import (
 // openShiftNetwork is the network configuration of an OpenShift cluster, which names the cluster network.
 var openShiftNetwork = schema.GroupVersionKind{Group: "config.openshift.io", Version: "v1", Kind: "Network"}
 
-// maxTrustedProxies is how many ranges the operator gives Keycloak: more than the CRD lets an admin write, so that a cluster with many
-// nodes is aggregated, and never makes the Keycloak resource, and its pods, change at every node that comes or goes.
+// maxTrustedProxies is how many ranges the operator gives Keycloak: the same number as the CRD lets an admin write. A cluster that names
+// more fails closed, so that the Keycloak resource, and its pods, do not change at every node that comes or goes.
 const maxTrustedProxies = 32
 
 // keycloakTLS makes the certificate of a managed Keycloak on OpenShift ready (ADR-0030): the Service of our own whose annotation
@@ -295,8 +295,13 @@ const (
 	routerName      = "default"
 )
 
-// minProxyBits is the shortest prefix of a range that Keycloak is given to trust: a wider range is every address.
-const minProxyBits = 8
+// minProxyBits is the shortest prefix of a range that Keycloak is given to trust: a wider range is every address. A prefix of 8 bits is
+// a range of IPv4, and a lot of IPv6: the minimum is by family.
+const (
+	minProxyBits   = 8
+	minProxyBits6  = 32
+	mappedPrefixes = 96
+)
 
 // trustedProxies are the addresses that Keycloak trusts to send X-Forwarded-For: those of the routers, as the cluster says them,
 // never everything. A router on the host network of the nodes has their addresses: the machine network of the installation when the
@@ -392,12 +397,28 @@ func (r *SuitePlatformReconciler) trustedProxies(ctx context.Context, sp *lasuit
 // maxNodesRead is how many Nodes one read of the addresses takes: a cluster with more fails closed, with a note.
 const maxNodesRead = 500
 
-// wideEnough returns the range if it has the shortest prefix that may be trusted, nothing otherwise.
+// wideEnough returns the range if it has the shortest prefix that may be trusted for its family, nothing otherwise. An IPv4 range that is
+// written as IPv6 (::ffff:a.b.c.d/n) is measured as the IPv4 range that it is, so that ::ffff:0:0/96 is every IPv4 address and is refused.
 func wideEnough(cidr string) []string {
-	if p, err := netip.ParsePrefix(cidr); err == nil && p.Bits() >= minProxyBits {
-		return []string{p.Masked().String()}
+	p, err := netip.ParsePrefix(cidr)
+	if err != nil {
+		return nil
 	}
-	return nil
+	bits := p.Bits()
+	switch {
+	case p.Addr().Is4In6():
+		bits -= mappedPrefixes
+		if bits < minProxyBits {
+			return nil
+		}
+	case p.Addr().Is4():
+		if bits < minProxyBits {
+			return nil
+		}
+	case bits < minProxyBits6:
+		return nil
+	}
+	return []string{p.Masked().String()}
 }
 
 // machineNetworks are the networks of the machines that the installation of the cluster was given, from its install-config.

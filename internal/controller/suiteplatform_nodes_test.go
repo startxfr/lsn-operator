@@ -195,3 +195,17 @@ func TestTheErrorsOfTheReadOfTheNodes(t *testing.T) {
 		t.Error("another error of the read of the nodes did not stop the pass")
 	}
 }
+
+// A range is wide enough by its family: 8 bits is a range of IPv4, and a lot of IPv6. An IPv4 range written as IPv6 is measured as IPv4.
+func TestARangeIsWideEnoughByItsFamily(t *testing.T) {
+	for cidr, want := range map[string]bool{
+		"10.0.0.0/8": true, "10.0.0.0/7": false, "192.168.1.0/24": true,
+		"2001:db8::/32": true, "2000::/8": false, "fd00::/31": false, "fd00::/48": true,
+		"::ffff:10.0.0.0/104": true, "::ffff:0:0/96": false, "::ffff:10.0.0.0/100": false,
+		"not a cidr": false,
+	} {
+		if got := len(wideEnough(cidr)) == 1; got != want {
+			t.Errorf("%s: wide enough %v, want %v", cidr, got, want)
+		}
+	}
+}

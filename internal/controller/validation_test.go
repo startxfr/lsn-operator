@@ -137,15 +137,29 @@ var _ = Describe("v1alpha1 validation", func() {
 			Expect(k8sClient.Status().Update(ctx, p)).To(Succeed())
 		})
 
-		It("refuses a trusted proxy that is not a CIDR of 8 bits or more, from any family (N2)", func() {
-			for _, bad := range []string{"0.0.0.0/0", "10.0.0.0/7", "::/0", "fc00::/7", "10.0.0.1", "not a cidr", "10.0.0.0/33"} {
+		It("refuses a trusted proxy that is not a CIDR of 8 bits or more (IPv4) or 32 bits or more (IPv6), and an IPv4 range written as IPv6 is refused (N2, S-5)", func() {
+			for _, bad := range []string{"0.0.0.0/0", "10.0.0.0/7", "::/0", "fc00::/7", "10.0.0.1", "not a cidr", "10.0.0.0/33",
+				"2000::/8", "fd00::/8", "2001:db8::/31", "::ffff:0:0/96", "::ffff:10.0.0.0/100", "::ffff:10.0.0.0/104"} {
 				p := newSuitePlatform("val-proxy-bad")
 				p.Spec.Identity.Keycloak.TrustedProxies = []string{"192.168.10.0/24", bad}
 				err := k8sClient.Create(ctx, p)
 				expectInvalid(err, "trustedProxies")
 			}
 			p := newSuitePlatform("val-proxy-ok")
-			p.Spec.Identity.Keycloak.TrustedProxies = []string{"10.0.0.0/8", "192.168.10.0/24", "2001:db8::/32", "fd00::/8"}
+			p.Spec.Identity.Keycloak.TrustedProxies = []string{"10.0.0.0/8", "192.168.10.0/24", "2001:db8::/32", "fd00::/32"}
+			Expect(k8sClient.Create(ctx, p)).To(Succeed())
+			cleanup(p)
+		})
+
+		It("refuses a hostname of Keycloak that is not a DNS name (S-4)", func() {
+			for _, bad := range []string{"a.b/c", "x.example.com/p?", "https://sso.example.com", "sso.example.com:8443", "a@b.example.com",
+				"sso.example.com#x", "-sso.example.com", "Sso.Example.com", "sso..example.com", "sso example.com"} {
+				p := newSuitePlatform("val-host-bad")
+				p.Spec.Identity.Keycloak.Hostname = bad
+				expectInvalid(k8sClient.Create(ctx, p), "hostname")
+			}
+			p := newSuitePlatform("val-host-ok")
+			p.Spec.Identity.Keycloak.Hostname = "sso-1.apps.example.com"
 			Expect(k8sClient.Create(ctx, p)).To(Succeed())
 			cleanup(p)
 		})

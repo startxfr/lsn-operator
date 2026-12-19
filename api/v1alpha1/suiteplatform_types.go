@@ -113,6 +113,9 @@ type KeycloakSpec struct {
 	// +kubebuilder:default=true
 	// +optional
 	Managed bool `json:"managed"`
+	// The public host name of Keycloak: a DNS name, with no scheme, port, path or query, since the operator makes URLs of it.
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
 	// +optional
 	Hostname string `json:"hostname,omitempty"`
 	// +kubebuilder:default=1
@@ -130,10 +133,10 @@ type KeycloakSpec struct {
 	// host network of the nodes, and the pod network too otherwise (a pod of a tenant can then send a client address that Keycloak
 	// believes). When the cluster does not say, only 127.0.0.1/32 is trusted. The public address of the Keycloak and its URLs do
 	// not depend on it: it only decides which client address is recorded in the brute-force detection and the logs. A range of
-	// fewer than 8 bits is refused.
+	// fewer than 8 bits is refused for IPv4 and fewer than 32 for IPv6; an IPv4 range written as IPv6 (::ffff:0:0/96) is refused.
 	// +kubebuilder:validation:MaxItems=32
 	// +kubebuilder:validation:items:MaxLength=64
-	// +kubebuilder:validation:items:XValidation:rule="isCIDR(self) && cidr(self).prefixLength() >= 8",message="must be a CIDR of 8 bits or more"
+	// +kubebuilder:validation:items:XValidation:rule="isCIDR(self) && cidr(self).prefixLength() >= (cidr(self).ip().family() == 4 ? 8 : 32)",message="must be a CIDR of 8 bits or more for IPv4, and of 32 bits or more for IPv6 (an IPv4 range written as IPv6 is refused)"
 	// +optional
 	TrustedProxies []string `json:"trustedProxies,omitempty"`
 }
