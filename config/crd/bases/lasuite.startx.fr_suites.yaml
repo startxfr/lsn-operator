@@ -523,6 +523,20 @@ spec:
                     description: SuiteGristApp enables Grist and tunes it. Its settings
                       are the type of the Grist resource.
                     properties:
+                      adminEmail:
+                        description: |-
+                          AdminEmail is the e-mail address of the first administrator of the Grist instance: one address, in lower case, at most 254
+                          characters. The operator hands it to the pods as GRIST_ADMIN_EMAIL; the status shows only whether one is configured, never the
+                          address. Unset, the instance has no administrator: the pods get a reserved address that no user can hold. The reserved top-level
+                          domain .invalid and the default address of the upstream project are refused. The administrator signs in with an address that the
+                          identity provider has verified, and may change every setting that the operator does not pin.
+                        maxLength: 254
+                        pattern: ^[a-z0-9._%+-]+@[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$
+                        type: string
+                        x-kubernetes-validations:
+                        - message: adminEmail must not be on the reserved .invalid
+                            domain nor the default address of Grist
+                          rule: '!self.endsWith(''.invalid'') && self != ''support@getgrist.com'''
                       auth:
                         description: GristAuth is the login of a Grist app.
                         properties:

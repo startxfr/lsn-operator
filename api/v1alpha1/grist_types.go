@@ -74,6 +74,17 @@ type GristSettings struct {
 	// +optional
 	DocWorkers *GristDocWorkers `json:"docWorkers,omitempty"`
 
+	// AdminEmail is the e-mail address of the first administrator of the Grist instance: one address, in lower case, at most 254
+	// characters. The operator hands it to the pods as GRIST_ADMIN_EMAIL; the status shows only whether one is configured, never the
+	// address. Unset, the instance has no administrator: the pods get a reserved address that no user can hold. The reserved top-level
+	// domain .invalid and the default address of the upstream project are refused. The administrator signs in with an address that the
+	// identity provider has verified, and may change every setting that the operator does not pin.
+	// +kubebuilder:validation:MaxLength=254
+	// +kubebuilder:validation:Pattern=`^[a-z0-9._%+-]+@[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`
+	// +kubebuilder:validation:XValidation:rule="!self.endsWith('.invalid') && self != 'support@getgrist.com'",message="adminEmail must not be on the reserved .invalid domain nor the default address of Grist"
+	// +optional
+	AdminEmail string `json:"adminEmail,omitempty"`
+
 	// UntrustedHostname serves the content of widgets and attachments, which must not share cookies with the app: it is a host name with a
 	// domain, on another site than the hostname of the app (not a subdomain of it). The platform provides the domain, and its DNS name and
 	// certificate. Unset, Grist is refused with a condition: it never falls back to a subdomain.

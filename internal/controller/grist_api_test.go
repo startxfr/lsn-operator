@@ -113,6 +113,16 @@ var _ = Describe("Grist API", func() {
 		}
 	})
 
+	It("takes one address as the first administrator and refuses a list or a name", func() {
+		Expect(dry(grist(map[string]any{"adminEmail": "first.admin+grist@example.org"}))).To(Succeed())
+		for _, bad := range []string{"admin", "a@b", "a@example.org, b@example.org", "a@example.org;b@example.org", "Name <a@example.org>", " a@example.org", "a b@example.org", "@example.org",
+			"First.Admin@example.org", "no-admin@grist.invalid", "support@getgrist.com"} {
+			refused(grist(map[string]any{"adminEmail": bad}), "adminEmail")
+		}
+		Expect(dry(suiteWith(map[string]any{"enabled": true, "adminEmail": "first.admin@example.org"}))).To(Succeed())
+		refused(suiteWith(map[string]any{"enabled": true, "adminEmail": "a@example.org,b@example.org"}), "adminEmail")
+	})
+
 	It("holds the same rules in Suite.spec.apps.grist", func() {
 		Expect(dry(suiteWith(map[string]any{"enabled": true, "docWorkers": map[string]any{"replicas": int64(2)}}))).To(Succeed())
 		Expect(dry(suiteWith(map[string]any{
