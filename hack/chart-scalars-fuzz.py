@@ -23,7 +23,9 @@ be tested: --base gives a values file that turns them on, merged over values.yam
 
 Usage:
   hack/chart-scalars-fuzz.py CHART_DIR [--base VALUES.yaml] [--out RESULT.json] [--passthrough-out PATHS.txt]
-                                       [--only PREVIOUS.json] [--jobs N] [--check]
+                                       [--only PREVIOUS.json] [--jobs N] [--keys] [--check]
+  --keys          also set a hostile map key, and a hostile field of an item, on every map and list that a template ranges over
+                  (the names of volumes and workers, the hosts and paths of an ingress...): KEYITEM-INJECTION, KEYITEM-YAMLBREAK
   --check         exit 1 when a value is written as raw text (INJECTION, or YAMLBREAK of a scalar)
   --only          test again only the paths that a previous RESULT.json flagged (after a fix)
 Needs helm 3 and python3 with PyYAML. Offline: nothing is downloaded, nothing outside CHART_DIR and the temporary files is
@@ -129,9 +131,11 @@ def where(stdout, finder):
 
 
 class Fuzz:
-    def __init__(self, chart, base, jobs):
+    def __init__(self, chart, base, jobs, keys=False):
         self.chart = chart
         self.jobs = jobs
+        self.keys = keys
+        self.fields = set()
         self.vals = yaml.safe_load(open(os.path.join(chart, "values.yaml"))) or {}
         if base:
             merge(self.vals, yaml.safe_load(open(base)) or {})
@@ -222,11 +226,84 @@ class Fuzz:
                 out.append(p)
         return out
 
+    BENIGN = {"readOnly": False, "type": "emptyDir", "code": 302, "port": 80, "replicas": 1, "enabled": True, "tls": False}
+
+    def range_sites(self):
+        """The maps and lists that a template ranges over, with the fields it reads from each item: {dotted path: {fields}}."""
+        sites = {}
+        for root, _, files in os.walk(os.path.join(self.chart, "templates")):
+            for fn in sorted(files):
+                lines = open(os.path.join(root, fn)).read().splitlines()
+                for i, line in enumerate(lines):
+                    m = re.search(r"range[^}]*?\$?\.Values\.([A-Za-z0-9_.]+)", line)
+                    if not m:
+                        continue
+                    block = re.sub(r"\$?\.Values\.[A-Za-z0-9_.]+|\$\.(Chart|Release|Capabilities|Template)\.[A-Za-z0-9_.]+", " ", "\n".join(lines[i + 1:i + 16]))
+                    fields = {f for f in re.findall(r"(?<![\w}\"])(?:\$\w+)?\.([A-Za-z]\w*)", block)}
+                    sites.setdefault(m.group(1), set()).update(fields - {"Values", "Chart", "Release"})
+        return sites
+
+    def keyitem(self, path, field, kind):
+        """One hostile map key (field is None), or one hostile field of an item of a map or a list, the other fields being harmless."""
+        fields = sorted(self.fields)
+        item = {f: self.BENIGN.get(f, "a") for f in fields}
+        o = copy.deepcopy(self.vals)
+        try:
+            node = get_path(o, path)
+        except (KeyError, TypeError, IndexError):
+            node = None
+        name = ".".join(path)
+        if field is None:
+            val = {PAYLOAD: item} if kind == "dict" else [PAYLOAD]
+            what = "key"
+        else:
+            item[field] = PAYLOAD
+            val = {"a": item} if kind == "dict" else [item]
+            what = "item.%s" % field
+        if kind == "dict":
+            new = dict(node) if isinstance(node, dict) else {}
+            new.update(val)
+        else:
+            new = (list(node) if isinstance(node, list) else []) + val
+        try:
+            set_path(o, path, new)
+        except (KeyError, TypeError, IndexError):
+            return None
+        r = self.render(o)
+        label = "%s[%s]" % (name, what)
+        if r.returncode != 0:
+            kind_ = self.failure(r)
+            return {"path": label, "kind": "KEYITEM-" + kind_ if kind_ == "YAMLBREAK" else "keyitem-" + kind_, "detail": (r.stderr.strip().splitlines() or [""])[-1][:160]}
+        hits = where(r.stdout, lambda d: find_key(d, INJECTED_KEY))
+        if hits:
+            return {"path": label, "kind": "KEYITEM-INJECTION", "detail": "; ".join(hits[:3])}
+        return {"path": label, "kind": "keyitem-quoted" if "LSNX" in r.stdout else "keyitem-unused", "detail": ""}
+
+    def keyitem_jobs(self):
+        sites = self.range_sites()
+        self.fields = set().union(*sites.values()) if sites else set()
+        jobs = []
+        for dotted, fields in sorted(sites.items()):
+            path = tuple(dotted.split("."))
+            try:
+                node = get_path(self.vals, path)
+            except (KeyError, TypeError, IndexError):
+                node = None
+            kind = "dict" if isinstance(node, dict) else "list"
+            if node is not None and not isinstance(node, (dict, list)):
+                continue
+            jobs.append(("keyitem", path, (None, kind)))
+            for f in sorted(fields):
+                jobs.append(("keyitem", path, (f, kind)))
+        return jobs
+
     def run(self, only):
         jobs = [("scalar", p, c) for p, v, c in leaves(self.vals)]
         jobs += [("pass", p, n) for p, n in containers(self.vals) if p]
         for p in self.hidden_paths():
             jobs += [("hidden-scalar", p, True), ("hidden-pass", p, False)]
+        if self.keys:
+            jobs += self.keyitem_jobs()
         if only:
             keep = {r["path"] for r in json.load(open(only)) if r["kind"] not in ("unused", "rendered-quoted", "hidden-unused", "hidden-quoted")}
             jobs = [j for j in jobs if ".".join(str(x) for x in j[1]) in keep]
@@ -238,6 +315,8 @@ class Fuzz:
                     return self.scalar(path, arg)
                 if kind == "pass":
                     return self.passthrough(path, arg)
+                if kind == "keyitem":
+                    return self.keyitem(path, arg[0], arg[1])
                 return self.hidden(path, arg)
             except subprocess.TimeoutExpired:
                 return {"path": ".".join(str(x) for x in path), "kind": "error", "detail": "helm template timed out"}
@@ -246,7 +325,7 @@ class Fuzz:
             return [r for r in ex.map(work, jobs) if r]
 
 
-FAILS = ("INJECTION", "YAMLBREAK", "hidden-INJECTION")
+FAILS = ("INJECTION", "YAMLBREAK", "hidden-INJECTION", "KEYITEM-INJECTION", "KEYITEM-YAMLBREAK")
 
 
 def main():
@@ -258,10 +337,11 @@ def main():
     ap.add_argument("--only")
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--check", action="store_true")
+    ap.add_argument("--keys", action="store_true")
     a = ap.parse_args()
     if not os.path.isfile(os.path.join(a.chart, "values.yaml")):
         sys.exit("%s has no values.yaml" % a.chart)
-    results = Fuzz(a.chart, a.base, a.jobs).run(a.only)
+    results = Fuzz(a.chart, a.base, a.jobs, a.keys).run(a.only)
     if a.out:
         json.dump(results, open(a.out, "w"), indent=1)
     if a.passthrough_out:

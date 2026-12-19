@@ -77,4 +77,35 @@ data:
 expect "a map copied into a JSON string is a pass-through too" 0 "" "INJECTION" "$tmp/jsonmap" --check --passthrough-out "$tmp/pass2.txt"
 if grep -qx params "$tmp/pass2.txt"; then echo "ok   ... as params"; else echo "FAIL the pass-through list has no 'params'"; cat "$tmp/pass2.txt"; failed=1; fi
 
+chart keys 'name: web
+sizes: {}
+mounts: []' 'apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Values.name | quote }}
+data:
+  {{- range $k, $v := .Values.sizes }}
+  {{ $k }}: {{ $v | quote }}
+  {{- end }}
+  {{- range .Values.mounts }}
+  mount: {{ .path }}
+  {{- end }}'
+expect "the keys and the items of a loop are not tried without --keys" 0 "" "KEYITEM" "$tmp/keys" --check
+expect "a map key written as raw YAML is found with --keys" 1 "sizes[key]" "" "$tmp/keys" --keys --check
+expect "... and so is a field of a list item" 1 "mounts[item.path]" "" "$tmp/keys" --keys --check
+chart keys-ok 'name: web
+sizes: {}
+mounts: []' 'apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Values.name | quote }}
+data:
+  {{- range $k, $v := .Values.sizes }}
+  {{ $k | quote }}: {{ $v | quote }}
+  {{- end }}
+  {{- range .Values.mounts }}
+  mount: {{ .path | quote }}
+  {{- end }}'
+expect "keys and items that the chart quotes pass" 0 "" "KEYITEM-INJECTION" "$tmp/keys-ok" --keys --check
+
 exit $failed
