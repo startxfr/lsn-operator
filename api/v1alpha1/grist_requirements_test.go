@@ -240,15 +240,9 @@ func TestGristSettingsAreOneType(t *testing.T) {
 	}
 }
 
-// The named tests below are filled by the task in their skip message (lsn-operator WP-0014, "Named tests").
-
-func TestGristNoResourceEventOrConditionHoldsTheBootKey(t *testing.T) {
-	t.Skip("T5: no rendered resource, event, condition or status holds the boot key; the key is random per Suite and rotatable")
-}
-
-func TestGristValkeyIsolatedPerSuite(t *testing.T) {
-	t.Skip("T5: a client of one Suite cannot reach the Valkey data of another; a Suite with an external Valkey component still gets Grist on its own instance (ruling of lsn-security, 2026-12-20)")
-}
+// The named tests below are filled by the task in their skip message (lsn-operator WP-0014, "Named tests"). TestGristNoResourceEventOrConditionHoldsTheBootKey and
+// TestGristValkeyIsolatedPerSuite (T5) read the applied objects, so they are specs of the controller envtest: internal/controller/grist_infra_test.go.
+// TestGristRouteRefusesBoot (T6) is real, in internal/apps/grist/route_test.go.
 
 func TestGristForceLoginAndNoAnonymous(t *testing.T) {
 	t.Skip("T6 and T10: GRIST_FORCE_LOGIN is true and an anonymous request creates and reads nothing")
