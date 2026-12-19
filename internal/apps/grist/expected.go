@@ -290,8 +290,12 @@ func placementViolations(where string, spec map[string]any, role string, e *Expe
 			bad("%s is set; the operator renders none", f)
 		}
 	}
+	// The API server gives a workload and a Pod the default DNS policy; a workload read from the cluster has it too.
+	if v, _ := spec["dnsPolicy"].(string); v != "" && v != "ClusterFirst" {
+		bad("dnsPolicy is not the default")
+	}
 	if !pc.live() {
-		for _, f := range []string{"tolerations", "nodeName", "dnsPolicy", "hostname", "subdomain"} {
+		for _, f := range []string{"tolerations", "nodeName", "hostname", "subdomain"} {
 			if v, set := spec[f]; set && !emptyValue(v) {
 				bad("%s is set; the operator renders none", f)
 			}
@@ -302,9 +306,6 @@ func placementViolations(where string, spec map[string]any, role string, e *Expe
 		if !defaultToleration(it) {
 			bad("a toleration is not one of the two that the admission adds")
 		}
-	}
-	if v, _ := spec["dnsPolicy"].(string); v != "" && v != "ClusterFirst" {
-		bad("dnsPolicy is not the default")
 	}
 	if v, _ := spec["hostname"].(string); v != "" && v != pc.name {
 		bad("hostname is not the name of the pod")

@@ -49,6 +49,19 @@ func TestGristPodFieldsThatPlaceOrReachAPodEqualTheRender(t *testing.T) {
 	for _, openshift := range []bool{false, true} {
 		p := testParams(openshift)
 		res := renderGrist(t, p, nil)
+		// what the API server gives a workload that is read back is accepted: the default DNS policy, the defaults of the termination message and the protocol of the port
+		read := copyObjects(objects(res))
+		for _, kind := range []string{"Deployment", "StatefulSet"} {
+			spec, write := podOf(t, read, kind)
+			spec["dnsPolicy"] = "ClusterFirst"
+			firstContainer(spec)["terminationMessagePath"] = "/dev/termination-log"
+			firstContainer(spec)["terminationMessagePolicy"] = "File"
+			firstContainer(spec)["ports"].([]any)[0].(map[string]any)["protocol"] = "TCP"
+			write(spec)
+		}
+		if got := EffectViolations(read, Effect(p)); len(got) != 0 {
+			t.Errorf("openshift %v: the defaults of the API server on a workload are refused: %v", openshift, got)
+		}
 		// what the cluster sets is accepted on a Pod
 		pods := podsOf(t, copyObjects(objects(res)))
 		for i, pod := range pods {
