@@ -25,6 +25,10 @@ const (
 	// ConditionInfrastructureReady: the components of a Suite are ready and their
 	// connection Secrets are written.
 	ConditionInfrastructureReady = "InfrastructureReady"
+	// ConditionGristInfrastructureReady: the Valkey and the documents bucket of Grist are ready, and its connection Secrets are written. It holds
+	// Grist only: a Suite that enables Grist on a running Suite keeps the other apps as they are, whatever this condition says (reason
+	// BucketNotVersioned when the bucket is not versioned).
+	ConditionGristInfrastructureReady = "GristInfrastructureReady"
 	// ConditionSearchReady: the OpenSearch of the Messages of a Suite is ready and its
 	// search connection Secret is written. Messages runs without search, so it does not
 	// gate Available.

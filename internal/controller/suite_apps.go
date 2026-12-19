@@ -104,6 +104,11 @@ var suiteApps = []suiteApp{
 		}},
 }
 
+// gristInfrastructureReady tells whether the Valkey and the bucket of Grist are ready: Grist is not created before.
+func gristInfrastructureReady(s *lasuitev1alpha1.Suite) bool {
+	return meta.IsStatusConditionTrue(s.Status.Conditions, lasuitev1alpha1.ConditionGristInfrastructureReady)
+}
+
 func enabledApp(a *lasuitev1alpha1.SuiteApp) *lasuitev1alpha1.SuiteApp {
 	if a == nil || !a.Enabled {
 		return nil
@@ -168,6 +173,11 @@ func (r *SuiteReconciler) reconcileApps(ctx context.Context, s *lasuitev1alpha1.
 			continue
 		case err != nil && !ready:
 			waiting = append(waiting, app.name+" (waiting for the infrastructure and the identity of the Suite)")
+			out.applied, out.available = false, false
+			continue
+		case err != nil && app.name == release.AppGrist && !gristInfrastructureReady(s):
+			// Only Grist waits for its own infrastructure: the other apps are created and kept as they are.
+			waiting = append(waiting, app.name+" (waiting for its Valkey and its documents bucket: see GristInfrastructureReady)")
 			out.applied, out.available = false, false
 			continue
 		}

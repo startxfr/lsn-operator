@@ -128,7 +128,7 @@ func (st *infraStatus) conditionOf(t string, generation int64, ok string) metav1
 func (r *SuiteReconciler) reconcileInfra(ctx context.Context, s *lasuitev1alpha1.Suite,
 	sp *lasuitev1alpha1.SuitePlatform, providerProblems map[lasuitev1alpha1.ComponentKind]string) (time.Duration, error) {
 	comps := infra.Effective(sp.Spec.Components, s.Spec.Components)
-	st, search := &infraStatus{}, &infraStatus{}
+	st, search, gr := &infraStatus{}, &infraStatus{}, &infraStatus{}
 	// The probes of the services that a team names, in this pass, share a budget of time: a service that does not answer never holds
 	// the worker for more than that.
 	ctx = withProbeBudget(ctx, probePassBudget)
@@ -150,9 +150,9 @@ func (r *SuiteReconciler) reconcileInfra(ctx context.Context, s *lasuitev1alpha1
 		case lasuitev1alpha1.ComponentPostgreSQL:
 			err = r.reconcilePostgreSQL(ctx, s, sp, comps[kind], st)
 		case lasuitev1alpha1.ComponentValkey:
-			err = r.reconcileValkey(ctx, s, sp, comps[kind], st)
+			err = r.reconcileValkey(ctx, s, sp, comps[kind], st, gr)
 		case lasuitev1alpha1.ComponentObjectStorage:
-			err = r.reconcileObjectStorage(ctx, s, sp, comps[kind], st)
+			err = r.reconcileObjectStorage(ctx, s, sp, comps[kind], st, gr)
 		}
 		if err != nil {
 			return 0, err
@@ -169,6 +169,13 @@ func (r *SuiteReconciler) reconcileInfra(ctx context.Context, s *lasuitev1alpha1
 	case st.backupChecked:
 		removeBackupConditions(&s.Status.Conditions)
 	}
+	// The part of the infrastructure that only Grist needs (its Valkey and its bucket) is told apart: it holds Grist, not the other apps.
+	if infra.GristEnabled(s.Spec.Apps) {
+		meta.SetStatusCondition(&s.Status.Conditions, gr.conditionOf(lasuitev1alpha1.ConditionGristInfrastructureReady,
+			s.Generation, "the Valkey and the documents bucket of Grist are ready and its connection Secrets are written"))
+	} else {
+		meta.RemoveStatusCondition(&s.Status.Conditions, lasuitev1alpha1.ConditionGristInfrastructureReady)
+	}
 	if messagesEnabled(s) {
 		meta.SetStatusCondition(&s.Status.Conditions, search.conditionOf(lasuitev1alpha1.ConditionSearchReady,
 			s.Generation, "OpenSearch is ready and the search connection Secret is written"))
@@ -179,16 +186,16 @@ func (r *SuiteReconciler) reconcileInfra(ctx context.Context, s *lasuitev1alpha1
 	// answers costs a worker a pass every five minutes in the end, not every few seconds; a pass with no cut gives the delay back.
 	// What a service that waits for its own time says (st.retry) still comes first.
 	delay := infraWaitDelay
-	if st.ready() && search.ready() {
+	if st.ready() && search.ready() && gr.ready() {
 		delay = infraResyncDelay
 	}
 	suiteKey := s.Namespace + "/" + s.Name
-	if st.cuts+search.cuts > 0 {
+	if st.cuts+search.cuts+gr.cuts > 0 {
 		delay = cuts.next(suiteKey)
 	} else {
 		cuts.reset(suiteKey)
 	}
-	return sooner(delay, st.retry), nil
+	return sooner(delay, sooner(st.retry, gr.retry)), nil
 }
 
 // reconcilePostgreSQL provides the databases of the enabled apps: a CloudNativePG cluster
@@ -352,7 +359,7 @@ func (r *SuiteReconciler) externalPostgreSQL(ctx context.Context, s *lasuitev1al
 // durable Valkey when Docs is enabled, built in or external; and the Valkey of Grist, which is a third instance
 // of its own, built in only, whose password only Grist gets (ADR-0031).
 func (r *SuiteReconciler) reconcileValkey(ctx context.Context, s *lasuitev1alpha1.Suite,
-	sp *lasuitev1alpha1.SuitePlatform, c lasuitev1alpha1.Component, st *infraStatus) error {
+	sp *lasuitev1alpha1.SuitePlatform, c lasuitev1alpha1.Component, st, gr *infraStatus) error {
 	if !infra.ValkeyNeeded(s.Spec.Apps) {
 		return nil
 	}
@@ -362,7 +369,7 @@ func (r *SuiteReconciler) reconcileValkey(ctx context.Context, s *lasuitev1alpha
 		}
 	}
 	if infra.GristEnabled(s.Spec.Apps) {
-		return r.reconcileGristValkey(ctx, s, sp, c, st)
+		return r.reconcileGristValkey(ctx, s, sp, c, gr)
 	}
 	return nil
 }
@@ -572,7 +579,7 @@ func (r *SuiteReconciler) externalValkey(ctx context.Context, s *lasuitev1alpha1
 // objectStorage connection Secrets. Managed object storage is not implemented: its
 // provider is reported missing before this point.
 func (r *SuiteReconciler) reconcileObjectStorage(ctx context.Context, s *lasuitev1alpha1.Suite,
-	sp *lasuitev1alpha1.SuitePlatform, c lasuitev1alpha1.Component, st *infraStatus) error {
+	sp *lasuitev1alpha1.SuitePlatform, c lasuitev1alpha1.Component, st, gr *infraStatus) error {
 	if c.Managed {
 		return nil
 	}
@@ -625,13 +632,22 @@ func (r *SuiteReconciler) reconcileObjectStorage(ctx context.Context, s *lasuite
 		inspect = infra.S3Inspect
 	}
 	for _, app := range infra.StorageApps(s.Spec.Apps) {
+		// What is wrong with the bucket of Grist holds Grist, and nothing else: it is told in GristInfrastructureReady, not in the
+		// condition of the Suite, so that enabling Grist on a running Suite never stops the apps that are there.
+		sink := st
+		if app == release.AppGrist {
+			sink = gr
+		}
+		failIn := func(format string, args ...any) {
+			sink.checkFailed = append(sink.checkFailed, "objectStorage: "+fmt.Sprintf(format, args...))
+		}
 		bucket := settings["bucket."+app]
 		switch {
 		case bucket == "":
-			fail("settings has no bucket.%s", app)
+			failIn("settings has no bucket.%s", app)
 			continue
 		case len(bucket) > infra.MaxBucketName:
-			fail("settings bucket.%s is too long: a bucket has at most %d characters", app, infra.MaxBucketName)
+			failIn("settings bucket.%s is too long: a bucket has at most %d characters", app, infra.MaxBucketName)
 			continue
 		case bucket != strings.ToLower(bucket):
 			// Refused before any call, as the bucket of the backups is (infra.BackupLocation), and with no value: S3 names have no
@@ -666,42 +682,34 @@ func (r *SuiteReconciler) reconcileObjectStorage(ctx context.Context, s *lasuite
 			}
 		}
 		if state == answerStale {
-			st.retry = sooner(st.retry, wait+time.Second)
+			sink.retry = sooner(sink.retry, wait+time.Second)
 		}
 		if state == answerNone && waited > 0 {
-			st.bucketWaits(bucket, waited, own, listed)
+			sink.bucketWaits(bucket, waited, own, listed)
 			continue
 		}
 		if state == answerNone {
 			// No answer and none asked: the pass had no time, or the call of another worker is under way. It counts as a cut: the delay
 			// grows while it goes on (cutDelays), where a wait that is given (waited) has its own.
-			st.cuts++
-			st.notReady = append(st.notReady, fmt.Sprintf("objectStorage: bucket %s is read again in a moment", infra.Shorten(bucket, 64)))
+			sink.cuts++
+			sink.notReady = append(sink.notReady, fmt.Sprintf("objectStorage: bucket %s is read again in a moment", infra.Shorten(bucket, 64)))
 			continue
 		}
 		// One form of the name in every text: a long name read in full in one and cut in another would tell a failure from a bucket that is
 		// not there, which is what the one text of an open list is for.
 		shown := infra.Shorten(bucket, 64)
 		if text := bucketProblem(verdict, shown, listed); text != "" {
-			fail("%s", text)
+			failIn("%s", text)
 			continue
 		}
 		switch verdict.cors {
 		case corsUnreadable:
-			fail("cannot read the CORS rules of bucket %s (the credentials need s3:GetBucketCORS)", shown)
+			failIn("cannot read the CORS rules of bucket %s (the credentials need s3:GetBucketCORS)", shown)
 		case corsMissing:
-			fail("bucket %s has no CORS rule allowing PUT from %s; expected rule: %s", shown, probe.origin,
+			failIn("bucket %s has no CORS rule allowing PUT from %s; expected rule: %s", shown, probe.origin,
 				infra.ExpectedCORS(probe.origin))
 		}
-		if app == release.AppGrist && verdict.versioning != infra.VersioningEnabled {
-			// Only an answer that says "enabled" lets Grist start: not versioned, suspended, unreadable, or not asked all refuse.
-			st.notVersioned = true
-			if verdict.versioning == infra.VersioningUnreadable {
-				fail("cannot read the versioning of bucket %s (the credentials need s3:GetBucketVersioning)", shown)
-			} else {
-				fail("bucket %s is not versioned: Grist keeps the snapshots of its documents as the versions of their objects, "+
-					"enable versioning on the bucket", shown)
-			}
+		if app == release.AppGrist && refuseUnversioned(sink, verdict.versioning, shown) {
 			continue
 		}
 		name := infra.SecretName(s.Name, app, infra.ConnectionObjectStorage)
@@ -710,6 +718,22 @@ func (r *SuiteReconciler) reconcileObjectStorage(ctx context.Context, s *lasuite
 		}
 	}
 	return nil
+}
+
+// refuseUnversioned tells whether the documents bucket of Grist is refused for its versioning, and says why in sink. Only an answer that says
+// "enabled" lets Grist start: not versioned, suspended, unreadable, or not asked all refuse.
+func refuseUnversioned(sink *infraStatus, versioning infra.Versioning, bucket string) bool {
+	if versioning == infra.VersioningEnabled {
+		return false
+	}
+	sink.notVersioned = true
+	text := fmt.Sprintf("bucket %s is not versioned: Grist keeps the snapshots of its documents as the versions of their objects, "+
+		"enable versioning on the bucket", bucket)
+	if versioning == infra.VersioningUnreadable {
+		text = fmt.Sprintf("cannot read the versioning of bucket %s (the credentials need s3:GetBucketVersioning)", bucket)
+	}
+	sink.checkFailed = append(sink.checkFailed, "objectStorage: "+text)
+	return true
 }
 
 // bucketProblem is what a team reads of a bucket that cannot be used: with a list of services, the class of the failure or that the bucket

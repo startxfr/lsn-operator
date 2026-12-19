@@ -305,7 +305,9 @@ func ValkeyStatefulSet(p ValkeyParams) (*appsv1.StatefulSet, error) {
 	}
 	size := resource.MustParse(DefaultValkeyStorage)
 	pvc := corev1.PersistentVolumeClaimSpec{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}}
-	if p.Component.Storage != nil {
+	// The volume of the Valkey of Grist is the operator's: a size and a storage class that a team writes for the volume of the durable instance
+	// are not given to it (the sessions of the users of Grist are in it, and the volume is small).
+	if p.Component.Storage != nil && p.Instance != ValkeyGrist {
 		if p.Component.Storage.Size != nil {
 			size = p.Component.Storage.Size.DeepCopy()
 		}
