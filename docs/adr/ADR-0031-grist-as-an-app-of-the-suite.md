@@ -1,6 +1,6 @@
 # ADR-0031: Grist as an app of the Suite
 
-- Status: proposed
+- Status: accepted (2026-12-19)
 - Date: 2026-12-14
 - Deciders: STARTX La Suite numérique team; user decisions of 2026-12-14 (marked below), the rest proposed by
   lsn-assist for lsn-main and lsn-security to review
@@ -261,6 +261,16 @@ a registry path that ends with a slash in which an image by digest is allowed. A
 The options (1) any digest and (3) the field on the platform only were not taken: (3) would remove the choice that the user gave the customer on 2026-12-14.
 The licence of the full edition stays the question of the user.
 
+**Decision of the user on the full edition, 2026-12-19** ("field present, controller disabled"). `edition: full` stays in the API, and it is already in the schema. The controller REFUSES it
+with a condition that names the reason only (no image, no registry), until the user tells lsn-main that the licence of that use is confirmed with Grist Labs. The user did not rule on the licence
+itself, and this ADR does not say that it is confirmed. So the path of the full edition is a refusal with a test, not a workload; the gate of the image list above stays and is tested too, and the
+refusal holds even when the image is on the list (`TestGristFullEditionIsRefusedEvenWithAListedImage`, T6).
+
+**Open question, the first administrator** (2026-12-19). `GRIST_ADMIN_EMAIL` is not set by the operator (the effect assertion refuses it), so a `Suite` has no administrator until someone becomes one. The lean of
+lsn-main, which binds nobody: the operator sets no administrator e-mail in `v0.11`, and the first administrator is the person who reads the boot key in the pod log of the namespace of the `Suite`, over a port-forward,
+while the route stays closed. The alternatives are a field that carries an e-mail (who may write it, and how it is recorded in the status without the boot key) and the first sign-in of a listed e-mail. lsn-security rules
+first, then the user. This is NOT decided here.
+
 ## Consequences
 
 - Good: Grist reaches the Suite with the same resource, access model, policies and gate as the other apps.
@@ -268,7 +278,7 @@ The licence of the full edition stays the question of the user.
 - Bad: the separate topology is the heaviest: three kinds of pods, two hosts, a route per worker. The one-process
   mode would be simpler to run; it stays possible later.
 - Bad: no back-channel logout and no antivirus on attachments in the first version, both written in the user guide.
-- Bad: the full edition depends on a licence (an open question for the user, who raises it with lsn-main) and on an image that STARTX does not mirror
+- Bad: the full edition depends on a licence (an open question for the user, who raises it with lsn-main; until it is confirmed the controller refuses the full edition) and on an image that STARTX does not mirror
   ([ADR-0028 (lsn-startx-context)](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0028-grist-third-party-upstream-and-the-lsn-grist-fork.md) of lsn-startx-context).
 - Follow-up: [WP-0014](../wp/WP-0014-grist-app-in-the-suite.md) (T1 first: the points marked *to verify* can change this ADR);
   lsn-startx-context WP-0014 (the fork, the chart, the image).
