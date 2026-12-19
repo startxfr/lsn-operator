@@ -304,7 +304,7 @@ func TestSuitePoliciesEgressNoMetadata(t *testing.T) {
 	}
 	// The link-local range is not blocked as a whole: 169.254.20.10 is the node-local DNS cache.
 	want := map[string]string{
-		"0.0.0.0/0": "169.254.169.254/32 169.254.169.252/32 168.63.129.16/32 100.100.100.200/32",
+		"0.0.0.0/0": "169.254.169.254/32 169.254.169.252/32 168.63.129.16/32 100.100.100.200/32 192.0.0.192/32", // lsn-allow-ip: the metadata addresses of the clouds
 		"::/0":      "fd00:ec2::254/128 fd20:ce::254/128 fe80::a9fe:a9fe/128",
 	}
 	if !reflect.DeepEqual(blocked, want) {
