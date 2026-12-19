@@ -27,7 +27,7 @@ func withManagers(g *lasuitev1alpha1.Grist, managers ...string) *lasuitev1alpha1
 			op = metav1.ManagedFieldsOperationApply
 		}
 		g.ManagedFields = append(g.ManagedFields, metav1.ManagedFieldsEntry{Manager: m, Operation: op, APIVersion: lasuitev1alpha1.GroupVersion.String(),
-			FieldsType: "FieldsV1", FieldsV1: &metav1.FieldsV1{Raw: []byte(`{"f:metadata":{"f:ownerReferences":{"k:{\"uid\":\"u-with\"}":{}}}}`)}})
+			FieldsType: "FieldsV1", FieldsV1: metav1.NewFieldsV1(`{"f:metadata":{"f:ownerReferences":{"k:{\"uid\":\"u-with\"}":{}}}}`)})
 	}
 	return g
 }

@@ -106,7 +106,7 @@ func createdBySuite(a appObject) bool {
 		var fields struct {
 			Metadata map[string]json.RawMessage `json:"f:metadata"`
 		}
-		if json.Unmarshal(mf.FieldsV1.Raw, &fields) != nil {
+		if json.Unmarshal(mf.FieldsV1.GetRawBytes(), &fields) != nil {
 			continue
 		}
 		if _, ok := fields.Metadata["f:ownerReferences"]; !ok {
