@@ -17,12 +17,14 @@
 #   release pins: read it again when a chart version changes.
 # - Messages is not restricted yet: a release cannot carry allowedValues for it (the technical
 #   domain is a host, and the pymta certificate is read before the filter, ADR-0029).
-# - The charts, images, values and capabilities are those of alpha.12.
-# TODO before publishing (lsn-main and the user): the four charts below are the references of
-#   alpha.12, which write some values as raw YAML. Publish the fixed charts (a push of devel of
-#   each fork runs its startx-chart-oci workflow), then put in each `chart:` the version
-#   <upstream>-startx.<run number> and the digest of the job summary of that run. Do not publish
-#   this release with the old references: TestReleasesForV011TakeTheFixedCharts (internal/release) refuses it.
+# - The images, values and capabilities are those of alpha.12. The four charts are the fixed charts
+#   of the forks, which print every scalar that a team may set with a type check or quoted, so that
+#   no value is read as raw YAML: docs 6.1.1-startx.14, drive 1.2.0-startx.8, messages
+#   0.1.0-startx.12, file-scanner 0.6.0-startx.5 (version and digest of the job summary of each
+#   startx-chart-oci run, checked against the registry). At the upgrade from alpha.12, the file
+#   scanner pods restart once: clamav (its entrypoint changes), app and worker (the checksum of
+#   their ConfigMap holds the chart version). Docs, Drive and Messages change only the
+#   helm.sh/chart label of their objects, not their pod templates: no pod rolls.
 apiVersion: release.lasuite.startx.fr/v1alpha1
 kind: SuiteRelease
 version: 2027.1.0-alpha.13
@@ -89,10 +91,9 @@ apps:
     chart:
       # Chart 6.1.1 with the STARTX patches (lsn-startx-context ADR-0012, ADR-0015,
       # ADR-0017), and the file-scanner backend (lsn-operator ADR-0018).
-      # TODO(publish): the fixed chart of the fork (version and digest of its workflow run), not 6.1.1-startx.13.
       repository: oci://quay.io/startx_lsn/charts/docs
-      version: 6.1.1-startx.13
-      digest: sha256:ce4e4285a92f30a0b823806e7a84aac3cf40dd694ca3246d2790f31bda3560ff
+      version: 6.1.1-startx.14
+      digest: sha256:795bcb331f316c331cd5cf1e6359dd71177c463c9e6e382ae75952cbad19b4d7
     # The STARTX backend (Docs v6.1.1 with the file-scanner webhook, and a file without a
     # verdict kept instead of deleted, with rescan_unknown_attachments), the media proxy and
     # the jwt-keys Job images
@@ -190,10 +191,9 @@ apps:
     chart:
       # Chart 1.2.0 with the STARTX patches (C2 and C4 of WP-0013, OIDC_OP_URL, CronJob
       # names of 52 characters at most, the file-scanner backend of ADR-0018).
-      # TODO(publish): the fixed chart of the fork (version and digest of its workflow run), not 1.2.0-startx.7.
       repository: oci://quay.io/startx_lsn/charts/drive
-      version: 1.2.0-startx.7
-      digest: sha256:533d94776aa90396bb545a1dddc004f550a39c4040573496b24cf9b6d80fe7ff
+      version: 1.2.0-startx.8
+      digest: sha256:46e874d0fab99fc093af3507e6f71a77b6dc01427596113231d14e56f7efa2eb
     images:
       - quay.io/startx_lsn/drive-backend:1.2.0-startx.4@sha256:a4cd969fd6a459cd36565d202dc436a968151a90bdff026bd81857aecc816882
       - docker.io/lasuite/drive-frontend:v1.2.0@sha256:bdcf6be79c90d396ede5dcfaa24de72cfb865cb8a9843c2369286f3b4e9eb6df
@@ -244,10 +244,9 @@ apps:
     chart:
       # Chart 0.1.0 with the STARTX patches (C3 and C4 of WP-0013, OIDC_OP_URL, CronJob
       # names of 52 characters at most).
-      # TODO(publish): the fixed chart of the fork (version and digest of its workflow run), not 0.1.0-startx.11.
       repository: oci://quay.io/startx_lsn/charts/messages
-      version: 0.1.0-startx.11
-      digest: sha256:e50fa6797b2deabca13de380c42c3411c93e05217cba15dd1cd8a9387a005dc5
+      version: 0.1.0-startx.12
+      digest: sha256:4bbe03198e42ee829a15091be2ea888b70d787b6cb7f3ad2a6fca40110a51771
     images:
       - quay.io/startx_lsn/messages-backend:0.10.0-startx.4@sha256:632e5b5765ad443f730f2646e2ca138773f880a5205ebb81917b6e774b1b7011
       - ghcr.io/suitenumerique/messages-frontend:main@sha256:8f7a73c3366cb59b111f09aae2a149aa201675bbbbff7f76d0e99ba75a8c6208
@@ -322,10 +321,9 @@ apps:
       # key and the broker read from one key of a Secret each, image digests, and the
       # ClamAV signatures seeded from the image, and clamd limits that are never reported
       # clean (AlertExceedsMax).
-      # TODO(publish): the fixed chart of the fork (version and digest of its workflow run), not 0.6.0-startx.4.
       repository: oci://quay.io/startx_lsn/charts/file-scanner
-      version: 0.6.0-startx.4
-      digest: sha256:4ed2859e7a1e2ebfd5a0627aa3debe4c38b21e428b1064623bdb54b7cb04568b
+      version: 0.6.0-startx.5
+      digest: sha256:e24726acb2105c92e0bcbbf06141334b985c42a71183616e5e7ec2c60267ad23
     # The app and the worker run the same upstream image; clamav/clamav is amd64 only.
     images:
       - ghcr.io/suitenumerique/file-scanner:0.6.0@sha256:9c560894c3539c0c9ca30adfaa5bfb46af2b0bf0019bea424bbb0390ed3e87e1
