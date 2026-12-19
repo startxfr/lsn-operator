@@ -47,16 +47,18 @@ and the app runs on kind and on the OpenShift lab with the edition and the login
   untrusted-content origin, values that the allowlist can name. No forward-auth proxy in the first version (OIDC works in the
   community image).
 - [ ] T3 API: the kind `Grist`, `Suite.spec.apps.grist` (`enabled`, `edition`, `auth.mode`,
-  `auth.activationKeySecretRef`, `fullEditionImage` by digest, `docWorkers.replicas`, `values`), CRD and RBAC rules, samples, a conversion test.
+  `auth.activationKeySecretRef`, `fullEditionImage` by digest, `docWorkers.replicas`, `values`; then, on 2026-12-19, `untrustedHostname`, `workersDomain` and `adminEmail`), CRD and RBAC rules, samples, a conversion test.
   `forwardAuth` is not in the enum (the CRD refuses it). `SuitePlatform.spec.allowedGristFullEditionImages` is added in the same commit (decision of lsn-security,
   2026-12-19: only an image of this list, empty means the full edition is refused). Active tests from the first commit: `TestGristCRDCannotCarryABootKey` and
   `TestGristActivationKeyIsNeverAValue` (the schema walk of the boot key requirement); named tests skipped until their task, each with the task in the
   skip message: see "Named tests" below.
 - [ ] T4 Controller and `internal/apps/grist`: creation by the `Suite` ([ADR-0017](../adr/ADR-0017-suite-composition.md)),
   mapping to chart values, the allowlist of user values ([ADR-0029](../adr/ADR-0029-allowlist-of-user-values-in-the-suite-release.md)),
-  conditions (`Available`, `AppsReady`), the suite release entry (chart by digest).
-- [ ] T5 Infrastructure: database and role in PostgreSQL, the documents bucket (one bucket, versioning on, one set of credentials, the checks of D5; see the findings of T1, second part),
-  Valkey isolated per `Suite` (an instance of its own, or an ACL user with a key pattern; the same answer for the scanner queue), the
+  conditions (`Available`, `AppsReady`, `GristAdmin` with the reason `Configured` or `NoAdmin`), the suite release entry (chart by digest). The operator pins the 17 settings of the pin table
+  of ADR-0031 in the env of every container (requirement 16), with the sentinels for the admin, support and default e-mails when `adminEmail` is unset; the effect assertion refuses a missing or a
+  different value, and treats an empty `value` as present. The untrusted host must be on another site than the host of the app, or Grist is refused with a condition.
+- [ ] T5 Infrastructure: database and role in PostgreSQL, the documents bucket (one bucket, one set of credentials, the checks of D5; the operator CHECKS the versioning and sets `BucketNotVersioned`, it never enables it; see the findings of T1, second part),
+  Valkey of its own per `Suite` for Grist (ruling of lsn-security, 2026-12-19: an instance in the namespace of the `Suite`, no ACL user, no database index on the cache or durable instance, no external Valkey in v0.11, the password in a Secret mounted by the Grist pods and that Valkey only, `--requirepass`, a NetworkPolicy for the Grist pods only on 6379; the same question stays open for the scanner queue), the
   generated Secrets (session secret, boot key: random per `Suite`, rotatable), per-`Suite` isolation ([ADR-0024](../adr/ADR-0024-per-suite-isolation-of-external-data.md)).
 - [ ] T6 Login: the Keycloak client of the app (OIDC mode, `GRIST_IN_SERVICE=true`, `GRIST_FORCE_LOGIN=true`, a verified e-mail required, the route refuses
   `/boot` and `/admin` from outside); `forwardAuth` is refused by the CRD; the activation key
@@ -104,8 +106,13 @@ Each test below exists from the first commit of its task; until then it is skipp
 | `TestGristEffectAssertionCoversEveryEnvPath` | T4 | env, `envFrom`, `command`, `args`, init containers, sidecars are asserted on the applied objects, for the sandbox, the boot key, the admin e-mail and the widget list |
 | `TestGristNoResourceEventOrConditionHoldsTheBootKey` | T5 | no rendered resource, event, condition or status holds the key |
 | `TestGristRouteRefusesBoot` | T6 | the public route refuses `/boot` and what is under it |
-| `TestGristValkeyIsolatedPerSuite` | T5 | a client of one `Suite` cannot reach the Valkey data of another |
+| `TestGristValkeyIsolatedPerSuite` | T5 | the five cases of lsn-security: a client of one `Suite` cannot reach the Valkey data of another, nor can a pod of another app of the same `Suite`; a mutation of the isolation fails it |
 | `TestGristForceLoginAndNoAnonymous` | T6, T10 | `GRIST_FORCE_LOGIN=true`, and an anonymous request creates and reads nothing |
+| `TestGristEffectAssertionPinsEveryDatabaseSetting` | T4 | each of the 17 settings of the pin table, removed or changed one by one on the applied objects (and in `envFrom`, init containers), gives a refusal |
+| `TestGristEmptyEnvIsAPin` | T4 | a name with no `value` and no `valueFrom` is an empty value (present); a missing name is a refusal, both ways |
+| `TestGristAdminEmailSentinel` | T4, T6 | `adminEmail` empty gives the three sentinels, set gives the address in `GRIST_ADMIN_EMAIL`, and the schema refuses `.invalid`, `support@getgrist.com`, two addresses, a name and upper case |
+| `TestGristAdminEmailIsInNoStatusConditionOrEvent` | T4 | the address is in the pod env only; the status has the condition `GristAdmin` with `Configured` or `NoAdmin` |
+| `TestGristSettingsAreClassified` | open (CI check) | the settings list of the fork, at the pinned commit, has no variable that is not classified as pinned, refused or free; the check lives where the list can be read (the fork or `hack/` of the operator) |
 | `TestGristWorkersHoldNoClientSecretNorToken` | T7 | no client secret and no service account token on the doc workers |
 | `TestGristBootKeyInServiceWithOIDC` | T10, T12 | the answer to the open question, in the cluster |
 
@@ -130,6 +137,9 @@ team decision (lsn-startx-context rule R6).
 
 ## Notes
 
+- Residual, accepted by the user on 2026-12-19 and NOT closed: the administrator of a `Suite` (`adminEmail`, the customer) can set, in their own instance, every Grist variable that the operator
+  does not pin (about 80 are read through `appSettings`). It is documented in the user guide. lsn-security recommended it on the condition that the pins and the CI check
+  `TestGristSettingsAreClassified` are done: both are open tasks. The patch in the fork that ignores the database settings is a later task of the fork WP (lsn-startx-context WP-0014).
 - Release gate (lsn-security, 2026-12-19): T3 puts the kind `Grist` and `Suite.spec.apps.grist` in the API, and until T4 nothing acts on them. `v0.11` is not
   released with the kind and no controller. If the release has to go before T4, the field is hidden, or the `Suite` says that Grist is not supported by this
   operator version.

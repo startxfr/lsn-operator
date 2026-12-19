@@ -38,7 +38,7 @@ are never copied into a `Suite` namespace.
 |---|---|---|
 | PostgreSQL | a role and a database per app, named `<suite>-<app>` (with the namespace if needed) | the role owns its database and nothing else |
 | S3 | a bucket, or a prefix, per app | a policy limited to that bucket or prefix. Where the provider has no per-bucket identities, the platform must say so, and the `Suite` gets a Warning condition. |
-| Valkey | an ACL user per `Suite` | limited to its key prefix, or to its database number |
+| Valkey | for Grist: an instance of its own per `Suite` ([ADR-0031](ADR-0031-grist-as-an-app-of-the-suite.md)); no ACL user and no database index. For the other apps: an ACL user per `Suite`, still open | limited to its key prefix, or to its database number |
 | OpenSearch | an index prefix and a user per `Suite` | limited to that prefix |
 
 **Credentials:** only the credentials of these per-`Suite` identities are written in the `Suite`
