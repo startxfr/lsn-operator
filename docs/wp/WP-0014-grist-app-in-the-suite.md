@@ -126,6 +126,10 @@ team decision (lsn-startx-context rule R6).
 
 ## Notes
 
+- Release gate (lsn-security, 2026-12-19): T3 puts the kind `Grist` and `Suite.spec.apps.grist` in the API, and until T4 nothing acts on them. `v0.11` is not
+  released with the kind and no controller. If the release has to go before T4, the field is hidden, or the `Suite` says that Grist is not supported by this
+  operator version.
+
 - Risk to the date: the whole WP is in `v0.11`, which also carries D5, D1 and the access model. The user accepted the
   delay; lsn-main sets the cut-off.
 - The separate topology (the user's choice) is the most demanding one: a route to each doc worker and a second host
