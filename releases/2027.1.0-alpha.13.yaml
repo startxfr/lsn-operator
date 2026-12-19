@@ -5,7 +5,9 @@
 #   hold nothing that runs: the replicas, the PodDisruptionBudgets, the sizes of the containers
 #   (resources.limits and requests, cpu and memory: the chart copies them with toYaml and the API
 #   server checks the quantities), and for the file scanner the three encrypted-archive options of
-#   clamd that a team owns (user decision G7). Not listed, on purpose: any name, class, policy,
+#   clamd that a team owns (user decision G7: only a boolean or yes/no, ADR-0029). Not listed, on
+#   purpose: clamav.replicaCount and exav.replicaCount (0 would switch the scanning engine off;
+#   the replicas of app and worker stay, per lsn-security), and: any name, class, policy,
 #   host, path, size of a volume, user or group (priorityClassName, imagePullPolicy, className,
 #   secretName, storageClassName, runAsUser, fsGroup...), any map or list that the chart copies as
 #   it is (envVars, annotations, extraVolumes, sidecars...), backend.cronjobs,
@@ -292,8 +294,6 @@ apps:
     allowedValues:
       - app.replicaCount
       - worker.replicaCount
-      - clamav.replicaCount
-      - exav.replicaCount
       - app.podDisruptionBudget.enabled
       - app.podDisruptionBudget.minAvailable
       - worker.podDisruptionBudget.enabled
