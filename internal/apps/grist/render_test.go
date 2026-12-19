@@ -85,32 +85,40 @@ func TestSameSite(t *testing.T) {
 // effect assertion must hold on their own, which is what the hostile test below checks.
 func renderGrist(t *testing.T, p Params, user map[string]any, allowlist bool) *render.Result {
 	t.Helper()
-	ch, err := loader.Load(filepath.Join("testdata", "grist-0.1.0.tgz"))
+	res, err := renderGristErr(p, user, allowlist)
 	if err != nil {
 		t.Fatal(err)
+	}
+	return res
+}
+
+func renderGristErr(p Params, user map[string]any, allowlist bool) (*render.Result, error) {
+	ch, err := loader.Load(filepath.Join("testdata", "grist-0.1.0.tgz"))
+	if err != nil {
+		return nil, err
 	}
 	data, err := os.ReadFile(filepath.Join("testdata", "release.yaml"))
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	rel, err := release.Parse(data)
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	app := rel.Apps[release.AppGrist]
 	if !allowlist {
 		app.AllowedValues = nil
 	}
 	if ch.Metadata.Version != app.Chart.Version {
-		t.Fatalf("testdata chart %s does not match the release chart %s", ch.Metadata.Version, app.Chart.Version)
+		return nil, fmt.Errorf("testdata chart %s does not match the release chart %s", ch.Metadata.Version, app.Chart.Version)
 	}
 	operator, err := Values(p)
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	kv, err := common.ParseKubeVersion("v1.33.1")
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	versions := common.DefaultVersionSet
 	if p.OpenShift {
@@ -121,10 +129,7 @@ func renderGrist(t *testing.T, p Params, user map[string]any, allowlist bool) *r
 		UserValues: user, OperatorValues: operator, OperatorDefaults: Defaults(),
 		Capabilities: &common.Capabilities{KubeVersion: *kv, APIVersions: versions, HelmVersion: common.DefaultCapabilities.HelmVersion},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return res
+	return res, err
 }
 
 func kindOf(o map[string]any) string { k, _ := o["kind"].(string); return k }
@@ -164,12 +169,12 @@ func TestRenderedGristHoldsTheEffectRules(t *testing.T) {
 			for _, o := range res.Objects {
 				kinds[kindOf(o.Object)]++
 			}
-			routes := kinds["Ingress"]
+			routes, want := kinds["Ingress"], 4
 			if openshift {
-				routes = kinds["Route"]
+				routes, want = kinds["Route"], 8 // a route for / and one for /boot on each of the 4 hosts
 			}
-			if kinds["Deployment"] != 1 || kinds["StatefulSet"] != 1 || routes != 4 {
-				t.Errorf("%s, openshift %v: kinds %v (routes %d, want a Deployment, a StatefulSet and 4 routes for 2 workers)", name, openshift, kinds, routes)
+			if kinds["Deployment"] != 1 || kinds["StatefulSet"] != 1 || routes != want {
+				t.Errorf("%s, openshift %v: kinds %v (routes %d, want a Deployment, a StatefulSet and %d routes for 2 workers)", name, openshift, kinds, routes, want)
 			}
 		}
 	}

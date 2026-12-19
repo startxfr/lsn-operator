@@ -139,13 +139,9 @@ func Values(p Params) (map[string]any, error) {
 	if p.OIDC.Issuer == "" {
 		return nil, errors.New("oidc issuer is empty")
 	}
-	s3, err := url.Parse(p.Storage.Endpoint)
-	if err != nil || (s3.Scheme != "http" && s3.Scheme != schemeHTTPS) || s3.Hostname() == "" {
-		return nil, fmt.Errorf("the object storage endpoint is not an http or https URL")
-	}
-	port := s3.Port()
-	if port == "" {
-		port = map[string]string{"http": "80", schemeHTTPS: "443"}[s3.Scheme]
+	s3host, port, useSSL, err := storageParts(p.Storage.Endpoint)
+	if err != nil {
+		return nil, err
 	}
 	workers := p.DocWorkers
 	if workers <= 0 {
@@ -163,13 +159,16 @@ func Values(p Params) (map[string]any, error) {
 	for k, v := range pods {
 		home[k], doc[k] = v, v
 	}
+	// The whole ca map is the operator's, with a CA or without: a user value for oidc.ca would mount a Secret of the tenant as the CA of Node (review M2).
+	ca := map[string]any{valSecret: "", "key": c.KeyCACert}
+	if p.OIDC.CA {
+		ca[valSecret] = conn.OIDC.Name
+	}
 	oidc := map[string]any{
 		"issuer":  p.OIDC.Issuer,
 		valSecret: conn.OIDC.Name,
 		valKeys:   map[string]any{"clientId": c.KeyClientID, "clientSecret": c.KeyClientSecret},
-	}
-	if p.OIDC.CA {
-		oidc["ca"] = map[string]any{valSecret: conn.OIDC.Name, "key": c.KeyCACert}
+		"ca":      ca,
 	}
 	values := map[string]any{
 		"fullnameOverride":  p.Name,
@@ -187,7 +186,7 @@ func Values(p Params) (map[string]any, error) {
 		},
 		"cache": map[string]any{valSecret: conn.Cache.Name, "key": c.KeyURL},
 		"storage": map[string]any{
-			"host": s3.Hostname(), "port": port, "useSSL": s3.Scheme == schemeHTTPS, valSecret: conn.ObjectStorage.Name,
+			"host": s3host, "port": port, "useSSL": useSSL, valSecret: conn.ObjectStorage.Name,
 			valKeys: map[string]any{"bucket": c.KeyBucket, "region": c.KeyRegion, "accessKey": c.KeyAccessKey, "secretKey": c.KeySecretKey},
 		},
 		"oidc":       oidc,
@@ -195,9 +194,13 @@ func Values(p Params) (map[string]any, error) {
 		"home":       home,
 		"docWorkers": doc,
 	}
+	// The pod user is the operator's completely: on OpenShift the SCC gives it and the chart sets none (all three zero), on Kubernetes the numeric user and group 0. A user value
+	// for any of the three is overridden, not merged.
+	sc := map[string]any{"runAsUser": 0, "runAsGroup": 0, "fsGroup": 0}
 	if !p.OpenShift {
-		values["securityContext"] = map[string]any{"runAsUser": KubernetesUser, "runAsGroup": 0}
+		sc["runAsUser"] = KubernetesUser
 	}
+	values["securityContext"] = sc
 	return values, nil
 }
 
@@ -212,6 +215,19 @@ func checkAdminEmail(a string) error {
 		return errors.New("adminEmail is not one address in lower case, or it is on the reserved .invalid domain, or it is the default address of Grist")
 	}
 	return nil
+}
+
+// storageParts reads the S3 endpoint in the pieces that Grist takes: a host, a port and whether TLS is used.
+func storageParts(endpoint string) (host, port string, useSSL bool, err error) {
+	s3, err := url.Parse(endpoint)
+	if err != nil || (s3.Scheme != "http" && s3.Scheme != schemeHTTPS) || s3.Hostname() == "" {
+		return "", "", false, errors.New("the object storage endpoint is not an http or https URL")
+	}
+	port = s3.Port()
+	if port == "" {
+		port = map[string]string{"http": "80", schemeHTTPS: "443"}[s3.Scheme]
+	}
+	return s3.Hostname(), port, s3.Scheme == schemeHTTPS, nil
 }
 
 // Defaults are the values that the operator sets below those of the suite release and the user: none for Grist.
