@@ -436,13 +436,61 @@ unblocks it, withdrawing its enrolment does not. This is a known limit of `v0.11
 condition `KeycloakOverHTTP` stays, and the real ProConnect provider is not connected. The cluster admin deletes the Suite that
 `HTTPCloseBlocked` names, or has its team fix it; an override is planned for `v0.12`. Once it is closed, it stays closed, whatever Suite comes later.
 
-**Before it is closed, move what the operator cannot see.** An application that you installed by hand and that uses a client of
-`spec.identity.extraClients` keeps the HTTP URL of Keycloak, and stops working when the port is closed. Give it the HTTPS URL
-(`https://<platform>-keycloak-serving.<namespace>.svc:8443`) and the CA that signs it, or reach Keycloak by its public URL.
+**What the operator cannot see moves before the closure, not at it.** From the moment the platform records `https` (not at the closure), the
+operator writes the HTTPS URL and the `ca.crt` in every connection Secret of the Suite: the oidc Secrets of the apps, the Secrets of
+`spec.identity.extraClients`, and the identity-sync Secret of Messages. An application that you installed by hand and that reads one of them
+(`envFrom` or a mount) gets the new URL at its next restart, which can be days before the port is closed, and it fails unless it trusts the
+CA that it now finds in `ca.crt`. A standalone Docs, Drive or Messages resource with no `Suite`, and an oidc Secret that you wrote, keeps
+`http://<platform>-keycloak-service:8080` and **stops working when the port is closed**. Before you upgrade, give each of them the HTTPS URL
+(`https://<platform>-keycloak-serving.<namespace>.svc:8443`) and the CA that signs it (`ca.crt` of the Secret), or have them reach Keycloak by
+its public URL. Nothing in the operator warns you about them: `HTTPCloseBlocked` names only the Suites.
 
 **Until a release of the Suite carries the list of allowed values** (ADR-0029; none published does), a team can turn off the verification of
 the TLS certificate of Keycloak in the apps of its own Suite, through the values of the app. The operator cannot prevent it in `v0.11`
 (decision of 2026-12-13, kept as a documented limit on 2026-12-18).
+
+**Action may be needed** (read before you upgrade the operator to `v0.11` on OpenShift):
+1. **Red Hat build of Keycloak 26.6.9 or later.** The operator does not read the version or the schema of the Keycloak resource that it
+   applies, and an older CRD drops, without an error, the fields that it does not have (`additionalOptions`, `hostname.strict`,
+   `networkPolicy`): Keycloak would then trust every forwarded client address and the management port would keep its default policy.
+2. **Enrol the namespaces first** (see above). A `Suite` in a namespace that is not enrolled never moves: it holds the HTTP port open with no
+   time limit (`HTTPCloseBlocked` names it; withdrawing the enrolment does not unblock it, deleting the `Suite` does). The most likely cause
+   of a `Suite` that blocks on an upgrade is this one, before a realm in conflict, an app that does not roll out, or a CA that is refused.
+3. **Hand-installed consumers** of a connection Secret (above).
+4. **`additionalOptions` of the Keycloak resource is the operator's.** The operator applies the whole list (`proxy-trusted-addresses`) with
+   force: an entry that you added by hand to the resource (a log level, a cache option) is replaced at the upgrade. Set the trusted
+   addresses with `spec.identity.keycloak.trustedProxies`, the supported way.
+5. **A `ca.crt` in an oidc Secret that you wrote is not mounted** (`v0.10` ignored it, and so does `v0.11`). The apps mount it as the only CA of
+   their pods only when the operator wrote the Secret (its labels). For an external Keycloak whose CA is private, put the CA in the trust
+   bundle of the cluster (`network.tls.trustedCASecretRef`).
+6. **Two restarts of Keycloak and one rollout of each app**, then the migration and `createsuperuser` Jobs run again at the first rollout.
+   Later, the oidc Secrets change again whenever the CA bundle that OpenShift injects, or the CA of the service certificates, changes (an
+   OpenShift update, for instance): **every app of every `Suite` of the platform rolls at once**, with no turn between the Suites.
+7. **The decided residual**: one `Suite` that does not move holds the HTTP port open for the whole platform (above).
+8. **A downgrade of the operator to `v0.10`** applies `httpEnabled: true` again, and cannot write the status of the `SuitePlatform` (the API
+   refuses the status that it sends without `identityTransport`, so its reconcile fails): do not downgrade after `https` is recorded.
+
+**External Keycloak: a redirect is an error.** The operator does not follow a redirect of the Admin API of a Keycloak that you run (the
+`Authorization` header and the password would follow it, possibly to HTTP). A URL that answers `301`, `302` or `307`, an HTTP address that
+redirects to HTTPS or an address with a missing path, worked with `v0.10`: from `v0.11` every call fails with `a redirect is not followed`
+in `IdentityReady`. Give the final URL in `spec.identity.keycloak.external.url`.
+
+**Before HTTPS is recorded.** The first pass of `v0.11` is the first time that HTTPS is tried on the cluster: it changes the certificate, the
+hostname settings, `additionalOptions`, the policy of the network and the Route (edge to re-encrypt) in one apply, and keeps applying them
+while the transport is not recorded; nothing in the operator reverts it. If Keycloak does not come up (it crash-loops on a bad
+`trustedProxies`, the Keycloak operator refuses the resource, the Route is wrong), `IdentityReady` says `Keycloak has errors` or what it
+waits for: read the `status` of the Keycloak resource `<platform>-keycloak`, its pods and the Route `<platform>-keycloak`, and fix the cause.
+Rolling back to `v0.10` is possible only **until** `status.identityTransport` is set on the `SuitePlatform`: after that it opens the HTTP
+port again and cannot write the status (see 8).
+
+**What the probe needs.** HTTPS is recorded only when the operator pod can fetch
+`https://<hostname>/realms/master/.well-known/openid-configuration` through the router: the operator namespace needs egress, DNS for the
+public host (a split horizon that does not answer there, or a private router address that the pod does not reach, fails for ever) and a
+route to the router from the pod (a hairpin). The probe honours `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` of the operator, as OLM sets them
+cluster-wide: add the public host of Keycloak to `NO_PROXY`, or the probe goes through a proxy whose CA it does not trust. While it fails,
+Keycloak runs with TLS and its HTTP port, the apps stay on HTTP, and `IdentityReady` says why in a note (`True`, with
+`waiting for the Route of Keycloak to answer`); `HTTPCloseBlocked` is not set, since no `Suite` blocks. A `Suite` made while this happens
+can write its first oidc Secrets with the HTTP URL before the platform records `https`; its next pass rewrites them.
 
 **Client addresses.** Keycloak trusts the forwarded client address only from the routers, which the operator reads from the cluster; when it
 cannot, it trusts the loopback alone and says so in `IdentityReady` (set `spec.identity.keycloak.trustedProxies`). With routers in pods, a

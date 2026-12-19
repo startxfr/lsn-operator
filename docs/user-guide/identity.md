@@ -169,8 +169,8 @@ the next check. When the Suite is deleted, `deletionPolicy: Delete` deletes its 
 On OpenShift the operator and the apps reach a managed Keycloak over HTTPS, inside the cluster too
 ([ADR-0030](../adr/ADR-0030-keycloak-over-https-inside-the-cluster-on-openshift.md)). It needs the Red Hat build of Keycloak 26.6 or later
 (the fields were checked against 26.6.9; see [compatibility](../compatibility.md)). On Kubernetes this is planned for `v0.12`: until
-then the `SuitePlatform` shows the condition `KeycloakOverHTTP`. The real ProConnect provider is refused for a Keycloak whose HTTP port is
-open (the rule is for the ProConnect work, [WP-0008](../wp/WP-0008-proconnect.md): nothing connects it today).
+then the `SuitePlatform` shows the condition `KeycloakOverHTTP`. The real ProConnect provider will be refused for a Keycloak whose HTTP
+port is open (the rule is for the ProConnect work, [WP-0008](../wp/WP-0008-proconnect.md): there is no code for it, and nothing connects it today).
 
 What the operator makes, with no setting from you:
 
@@ -199,10 +199,20 @@ What the operator makes, with no setting from you:
   override for the cluster admin is planned for `v0.12`. Look at the `IdentityReady` condition of
   the named Suite and fix it (a realm that exists and the operator did not make, an app that does not roll out, a CA that is refused), or
   delete the Suite if it is no longer used. `KeycloakOverHTTP` stays until the port is closed.
-- **Apps that the operator cannot see.** A client of `extraClients`, used by an application that you installed by hand, is not in this
-  check: that application keeps using the HTTP URL of Keycloak, and **it stops working when the port is closed**. Move it to the URL and the CA
-  of HTTPS (`https://<platform>-keycloak-serving.<namespace>.svc:8443`, with the CA of the service certificates and of the cluster) before
-  the closure, which you can follow with `HTTPCloseBlocked`.
+- **Apps that the operator cannot see.** A client of `extraClients`, the identity-sync Secret of Messages and an application that you
+  installed by hand get the HTTPS URL and the CA bundle (`ca.crt`) **as soon as the platform records `https`**, not at the closure: a
+  consumer that reads the Secret must mount `ca.crt` (or use the public URL) before it restarts. A standalone app resource with an oidc
+  Secret that you wrote keeps the HTTP URL (`http://<platform>-keycloak-service:8080`) and **stops working when the port is closed**. Move
+  them to `https://<platform>-keycloak-serving.<namespace>.svc:8443`, with the CA of the service certificates and of the cluster, before the
+  closure; `HTTPCloseBlocked` does not name them.
+- **The condition `KeycloakOverHTTP` goes when the pods have rolled out**, not when the port is closed in the resource: the Keycloak operator may
+  still report `Ready` for the generation before while old pods serve the port. The platform looks again every 30 seconds until the `Ready`
+  condition is the one of the current generation. A Keycloak operator that sets no `observedGeneration` is taken as current, and the probe of
+  the operator is the check then.
+- **A `Suite` that is created while the platform records `https` can write its first oidc Secrets with the HTTP URL** (its status is written
+  at the end of its first pass, and the platform counts a `Suite` with no status as new): if the platform closes the port in that window, the
+  apps of that `Suite` get a closed port until its next pass, which rewrites the Secrets and rolls the apps. It heals by itself, sends no
+  credential in clear, and is a known limit of `v0.11` (a "pending" marker is planned for `v0.12`).
 - The oidc Secret of each app gets a CA bundle (`ca.crt`): the trusted bundle that OpenShift injects (the system roots), the CA of the
   service certificates, and `network.tls.trustedCASecretRef`. They are read in the namespace of the platform only (the operator makes
   the ConfigMap `lsn-trusted-ca` there, which OpenShift fills), never in a namespace of a Suite, where whoever can edit ConfigMaps could add a

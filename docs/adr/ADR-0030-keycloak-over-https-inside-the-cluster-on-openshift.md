@@ -157,6 +157,14 @@ Chosen option 2, and sub-option a.
      - **A switch to an external Keycloak** (`spec.identity.keycloak.managed: false`): the Suites follow the URL of the external Keycloak,
        which may be HTTP, and the `ca.crt` of the oidc Secrets is dropped; a Suite that says `https` no longer waits for a transport that
        a platform that is not managed does not record. It is an act of the cluster admin.
+     - **A Suite that is made while the platform records `https`** (review swarm, C4 and S-7): its status, with `IdentityReady`, is written at
+       the end of its first pass, and a Suite that has none counts as new and blocks nothing. If its first pass wrote oidc Secrets with the HTTP
+       URL before the platform recorded `https`, and the platform closes the port before the pass ends, its apps get a closed port until its next
+       pass rewrites the Secrets (the platform wakes it) and they roll. A short outage, no credential in clear, nothing reopened. A "pending"
+       marker persisted before the first Secret is an item of WP-0013 for `v0.12`.
+     - **`KeycloakOverHTTP` measures the pods.** It goes only when the `Ready` condition of the Keycloak resource is the one of its current
+       generation (`observedGeneration`), not when the apply that closes the port was accepted; a Keycloak operator that sets no generation is
+       taken as current, and the probe is the check then.
      - **"Never reopened" is true of this operator.** A downgrade of the operator binary to `v0.10` applies `httpEnabled: true` again.
      - A restore that brings the Keycloak resource back **with its old `ownerReference`** (a UID that no longer exists): the apply of the
        operator is refused, the platform is in error and waits (fail closed), and the garbage collector may delete the resource first.
