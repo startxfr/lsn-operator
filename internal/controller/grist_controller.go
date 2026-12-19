@@ -47,11 +47,11 @@ func (k gristApp) gate(ctx context.Context, r *appReconciler, a appObject) *step
 // what a Suite carries, so an app of a team that names one would read the database, the bucket or the client of a Suite. A new kind must not add that flaw: such a Secret is refused here, and the
 // same change for the other kinds is noted in WP-0013. A Grist of a Suite is not asked: its Suite wrote the Secrets.
 func (gristApp) ownSecretsOnly(ctx context.Context, r *appReconciler, g *lasuitev1alpha1.Grist) *step {
-	suite, err := r.owningSuite(ctx, g)
+	made, err := r.madeBySuite(ctx, g)
 	if err != nil {
 		return &step{stateDegraded, lasuitev1alpha1.ReasonSuiteUnreadable, "the Suite of the app cannot be read", retryDelay}
 	}
-	if suite != nil {
+	if made {
 		return nil
 	}
 	conn := g.Spec.Connections
@@ -71,6 +71,26 @@ func (gristApp) ownSecretsOnly(ctx context.Context, r *appReconciler, g *lasuite
 		}
 	}
 	return nil
+}
+
+// madeBySuite tells whether a Suite of the namespace made this app: the Suite enables it (the same name and kind) AND the app is controlled by that Suite, by name and UID. The owner reference alone
+// decides nothing: its user writes it, and a Grist that names a Suite that does not enable it would skip the check of the Secrets (review N2 of lsn-security). The same reading as the release source.
+func (r *appReconciler) madeBySuite(ctx context.Context, a appObject) (bool, error) {
+	suites := &lasuitev1alpha1.SuiteList{}
+	if err := r.List(ctx, suites, client.InNamespace(a.GetNamespace())); err != nil {
+		return false, err
+	}
+	owner := metav1.GetControllerOf(a)
+	if owner == nil || owner.Kind != kindSuite || owner.APIVersion != lasuitev1alpha1.GroupVersion.String() {
+		return false, nil
+	}
+	for i := range suites.Items {
+		s := &suites.Items[i]
+		if s.DeletionTimestamp.IsZero() && s.Name == owner.Name && s.UID == owner.UID && r.enables(s, a) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // podLabels are the labels that the pods of a Grist carry (the chart selector, without the component): the pods are read as the cluster holds them.
