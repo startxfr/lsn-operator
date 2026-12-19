@@ -306,3 +306,41 @@ func TestReleasesForV011ListTheValues(t *testing.T) {
 		}
 	}
 }
+
+// rawYAMLCharts are the manifest digests of the charts of alpha.12, which write some free values of the user as raw YAML, shell or
+// nginx configuration (a newline in a replica count adds a field to a Deployment). The fixed charts have other digests.
+var rawYAMLCharts = map[string]string{
+	"sha256:ce4e4285a92f30a0b823806e7a84aac3cf40dd694ca3246d2790f31bda3560ff": "docs 6.1.1-startx.13",
+	"sha256:533d94776aa90396bb545a1dddc004f550a39c4040573496b24cf9b6d80fe7ff": "drive 1.2.0-startx.7",
+	"sha256:e50fa6797b2deabca13de380c42c3411c93e05217cba15dd1cd8a9387a005dc5": "messages 0.1.0-startx.11",
+	"sha256:4ed2859e7a1e2ebfd5a0627aa3debe4c38b21e428b1064623bdb54b7cb04568b": "file-scanner 0.6.0-startx.4",
+}
+
+// TestReleasesForV011TakeTheFixedCharts refuses a release for operator v0.11 that still pins a chart of alpha.12: its list of values
+// (ADR-0029) closes the pass-through keys, but a scalar that the chart prints raw is not one of them. It is red until the references
+// of the four charts are those of the fixed charts, published by the forks.
+func TestReleasesForV011TakeTheFixedCharts(t *testing.T) {
+	files, err := filepath.Glob("../../releases/*.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := Parse(data)
+		if err != nil {
+			t.Fatalf("%s: %v", f, err)
+		}
+		var major, minor int
+		if _, err := fmt.Sscanf(r.MinOperatorVersion, "%d.%d", &major, &minor); err != nil || major == 0 && minor < 11 {
+			continue
+		}
+		for name, app := range r.Apps {
+			if which, old := rawYAMLCharts[app.Chart.Digest]; old {
+				t.Errorf("%s: the app %s pins %s, which writes free values as raw YAML: publish the fixed chart of the fork and pin it", f, name, which)
+			}
+		}
+	}
+}
