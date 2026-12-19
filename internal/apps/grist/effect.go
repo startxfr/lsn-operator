@@ -89,6 +89,10 @@ func (p EffectParams) isGristImage(image string) bool {
 }
 
 const (
+	kindPod     = "Pod"
+	valTrue     = "true"
+	keyName     = "name"
+	keyFSGroup  = "fsGroup"
 	keySpec     = "spec"
 	keyTemplate = "template"
 )
@@ -96,7 +100,7 @@ const (
 var (
 	templatePath = []string{keySpec, keyTemplate, keySpec}
 	podSpecPaths = map[string][]string{
-		"Pod":         {keySpec},
+		kindPod:       {keySpec},
 		"Deployment":  templatePath,
 		"StatefulSet": templatePath,
 		"DaemonSet":   templatePath,
@@ -111,7 +115,7 @@ var secretLike = regexp.MustCompile(`(?i)secret|password|passwd|token|(^|_)key($
 // isPreviousRevision: the Pod belongs to an older revision of its workload, as the operator says on its own copy of it (a rollout under way). Its image, its variables and its mounts are those of an earlier
 // render; only what an injector or a person adds is checked (review S-D).
 func isPreviousRevision(u *unstructured.Unstructured) bool {
-	return u.GetKind() == "Pod" && u.GetAnnotations()[connection.AnnotationPreviousRevision] == "true"
+	return u.GetKind() == kindPod && u.GetAnnotations()[connection.AnnotationPreviousRevision] == valTrue
 }
 
 // EffectViolations lists what the pods of the objects break. It never prints a value: a message names the object, the container and the

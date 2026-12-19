@@ -50,7 +50,6 @@ import (
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	"github.com/startxfr/lsn-operator/internal/access"
 	"github.com/startxfr/lsn-operator/internal/apply"
-	c "github.com/startxfr/lsn-operator/internal/apps/connection"
 	conn "github.com/startxfr/lsn-operator/internal/apps/connection"
 	"github.com/startxfr/lsn-operator/internal/apps/grist"
 	"github.com/startxfr/lsn-operator/internal/apps/messages"
@@ -1987,12 +1986,12 @@ func (r *appReconciler) liveWorkloads(ctx context.Context, a appObject, appLabel
 			pod := &pods.Items[i]
 			pod.Kind = "Pod"
 			// Never believe the annotation that the Pod carries: it is the operator's, set below for a Pod of a previous revision.
-			delete(pod.Annotations, c.AnnotationPreviousRevision)
+			delete(pod.Annotations, conn.AnnotationPreviousRevision)
 			if revs.previous(pod) {
 				if pod.Annotations == nil {
 					pod.Annotations = map[string]string{}
 				}
-				pod.Annotations[c.AnnotationPreviousRevision] = "true"
+				pod.Annotations[conn.AnnotationPreviousRevision] = "true"
 			}
 			if err := add(pod); err != nil {
 				return nil, err

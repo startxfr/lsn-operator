@@ -20,6 +20,7 @@ import (
 
 // Keys of the Secret that the operator generates once for each Grist resource.
 const (
+	keyHostname = "hostname"
 	valSecret   = "secret"
 	valKeys     = "keys"
 	schemeHTTPS = "https"
@@ -111,7 +112,7 @@ const expansion = "$("
 
 // noExpansion refuses every value that the operator renders in a literal and that holds an expansion, whatever the field.
 func noExpansion(p Params) error {
-	for name, v := range map[string]string{"name": p.Name, "namespace": p.Namespace, "image": p.Image, "hostname": p.Hostname, "untrusted hostname": p.UntrustedHostname,
+	for name, v := range map[string]string{keyName: p.Name, "namespace": p.Namespace, "image": p.Image, keyHostname: p.Hostname, "untrusted hostname": p.UntrustedHostname,
 		"workers domain": p.WorkersDomain, "admin address": p.AdminEmail, "team site": p.SingleOrg, "oidc issuer": p.OIDC.Issuer,
 		"object storage endpoint": p.Storage.Endpoint, "connections hash": p.ConnectionsHash} {
 		if strings.Contains(v, expansion) {
@@ -202,7 +203,7 @@ func Values(p Params) (map[string]any, error) {
 		"fullnameOverride":  p.Name,
 		"openshift":         p.OpenShift,
 		"image":             p.Image,
-		"hostname":          p.Hostname,
+		keyHostname:         p.Hostname,
 		"untrustedHostname": p.UntrustedHostname,
 		"workersDomain":     p.WorkersDomain,
 		"singleOrg":         p.SingleOrg,
@@ -224,7 +225,7 @@ func Values(p Params) (map[string]any, error) {
 	}
 	// The pod user is the operator's completely: on OpenShift the SCC gives it and the chart sets none (all three zero), on Kubernetes the numeric user and group 0. A user value
 	// for any of the three is overridden, not merged.
-	sc := map[string]any{keyRunAsUser: 0, keyRunAsGroup: 0, "fsGroup": 0}
+	sc := map[string]any{keyRunAsUser: 0, keyRunAsGroup: 0, keyFSGroup: 0}
 	if !p.OpenShift {
 		sc[keyRunAsUser] = KubernetesUser
 	}

@@ -151,7 +151,7 @@ func expectedViolations(objs []*unstructured.Unstructured, p EffectParams) []str
 			out = append(out, previousRevisionViolations(where, u, p)...)
 			continue
 		}
-		if u.GetKind() == "Pod" {
+		if u.GetKind() == kindPod {
 			out = append(out, podObjectViolations(where, u, p)...)
 			continue
 		}
@@ -216,7 +216,7 @@ func previousRevisionViolations(where string, u *unstructured.Unstructured, p Ef
 		v, _ := it.(map[string]any)
 		name, _ := v["name"].(string)
 		for k := range v {
-			if k != "name" && k != "emptyDir" && k != "persistentVolumeClaim" && k != "secret" {
+			if k != keyName && k != "emptyDir" && k != "persistentVolumeClaim" && k != "secret" {
 				bad("the volume %s is not an empty directory, a claim or a Secret", name)
 			}
 		}
@@ -332,8 +332,8 @@ func samePodSecurity(sc map[string]any, e *Expected, live bool) bool {
 		switch {
 		case k == keyRunAsUser && !e.OpenShift && numberIs(v, KubernetesUser):
 		case k == keyRunAsGroup && numberIs(v, 0) && !e.OpenShift:
-		case k == "fsGroup" && numberIs(v, 0):
-		case live && (k == keyRunAsUser || k == keyRunAsGroup || k == "fsGroup" || k == "seLinuxOptions" || k == "supplementalGroups"):
+		case k == keyFSGroup && numberIs(v, 0):
+		case live && (k == keyRunAsUser || k == keyRunAsGroup || k == keyFSGroup || k == "seLinuxOptions" || k == "supplementalGroups"):
 		case k == "seccompProfile" && seccompIsRuntimeDefault(v):
 		case emptyValue(v):
 		default:
@@ -383,8 +383,8 @@ func volumeViolations(where string, spec map[string]any, role string, e *Expecte
 }
 
 func claimName(v map[string]any) string {
-	c, _ := v["persistentVolumeClaim"].(map[string]any)
-	n, _ := c["claimName"].(string)
+	claim, _ := v["persistentVolumeClaim"].(map[string]any)
+	n, _ := claim["claimName"].(string)
 	return n
 }
 
@@ -394,7 +394,7 @@ func sourceOnly(v map[string]any, source string) bool {
 		return false
 	}
 	for k := range v {
-		if k != "name" && k != source {
+		if k != keyName && k != source {
 			return false
 		}
 	}
