@@ -17,6 +17,7 @@ import (
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	c "github.com/startxfr/lsn-operator/internal/apps/connection"
+	"github.com/startxfr/lsn-operator/internal/infra"
 )
 
 // Keys of the Secret that the operator generates once for each Grist resource.
@@ -260,20 +261,40 @@ func storageParts(endpoint string) (host, port string, useSSL bool, err error) {
 	}
 	host = strings.ToLower(s3.Hostname())
 	if addr, perr := netip.ParseAddr(host); perr == nil {
-		if addr = addr.Unmap(); addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsUnspecified() || addr.IsMulticast() {
-			return "", "", false, errors.New("the object storage endpoint is the node, a link-local, an unspecified or a multicast address")
+		// A zone would be rendered in the host, and the dial guard of the operator reads an address without it: refused. Every address that the operator never dials is refused too (the metadata
+		// services of the clouds, the NAT64, 6to4 and IPv4-compatible forms of them, review C4 of lsn-security).
+		if addr.Zone() != "" {
+			return "", "", false, errors.New("the object storage endpoint is an address with a zone")
 		}
-	} else if !s3Host.MatchString(host) || host == "localhost" || strings.HasSuffix(host, ".localhost") || looksNumeric(host) {
+		if addr = addr.Unmap(); infra.Forbidden(addr) || addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsUnspecified() || addr.IsMulticast() {
+			return "", "", false, errors.New("the object storage endpoint is the node, a metadata service, a link-local, an unspecified or a multicast address")
+		}
+	} else if !s3Host.MatchString(host) || !hostLengthOK(host) || host == "localhost" || strings.HasSuffix(host, ".localhost") || looksNumeric(host) {
 		return "", "", false, errors.New("the object storage endpoint is not a host name that a resolver reads as a name")
 	}
 	port = s3.Port()
 	if port == "" {
 		port = map[string]string{"http": "80", schemeHTTPS: "443"}[s3.Scheme]
 	}
-	if n, perr := strconv.Atoi(port); perr != nil || n < 1 || n > 65535 {
+	n, perr := strconv.Atoi(port)
+	if perr != nil || n < 1 || n > 65535 {
 		return "", "", false, bad
 	}
-	return host, port, s3.Scheme == schemeHTTPS, nil
+	// The port is rendered as the number reads, never as it was typed (":0000080" is 80, review C7).
+	return host, strconv.Itoa(n), s3.Scheme == schemeHTTPS, nil
+}
+
+// hostLengthOK: a DNS name of 253 characters at most, and labels of 63 at most (review C7).
+func hostLengthOK(host string) bool {
+	if len(host) > 253 {
+		return false
+	}
+	for label := range strings.SplitSeq(host, ".") {
+		if len(label) > 63 {
+			return false
+		}
+	}
+	return true
 }
 
 // looksNumeric: a name whose last label is all digits or starts with 0x is read by some resolvers as an address (2852039166, 0x7f.1, 0177.0.0.1), whatever the notation.
