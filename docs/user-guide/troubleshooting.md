@@ -189,6 +189,26 @@ When you bring the client (path A of [getting started](getting-started.md), case
   volumes and password Secrets behind. Delete them by hand, or set `deletionPolicy: Delete`
   before deleting the `Suite`. See [deletion](infrastructure.md#deletion).
 - Delete the app resources before the `Suite` that provides their Secrets.
+- A `Suite` that runs Messages: back up the Secret `messages-generated` first
+  ([backups of the databases](upgrading.md#backups-of-the-databases)). Deleting the `Suite`
+  deletes its `Messages` resource, and that Secret with it, even with `deletionPolicy: Retain`:
+  a database that is kept needs that key to read its encrypted fields.
+
+### Messages lost its salt key
+
+A `Messages` resource deleted with the default cascade takes its Secret `<name>-generated`
+with it, and the `Messages` made again (by you or by its `Suite`) has a new salt key: the
+fields that the old key encrypted in the database (the DKIM private keys of the domains, the
+settings of the channels) cannot be read. The operator cannot get the old key back.
+
+- With a copy of the Secret: put it back and restart the pods of Messages, as
+  [backups of the databases](upgrading.md#backups-of-the-databases) says. What was encrypted
+  with the new key in between is lost.
+- Without a copy: the encrypted fields are lost. Make the DKIM keys of the domains again (and
+  publish the new public keys in the DNS), and set the settings of the channels again.
+
+To create a `Messages` again without this, delete it with `--cascade=orphan`
+([deleting](deploying-apps.md#deleting)).
 
 ### The apply is refused at creation
 

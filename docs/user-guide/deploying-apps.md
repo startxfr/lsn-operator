@@ -225,6 +225,23 @@ The objects of the app, its generated Secret and its CA ConfigMap are owned by t
 resource and go with it. The connection Secrets, the database and the bucket belong to the
 `Suite` or to you, and stay.
 
+> **Warning: never delete a `Messages` resource with the default cascade.** Its Secret
+> `<name>-generated` goes with it, and that Secret holds the salt key that encrypts fields of
+> the database of Messages (the DKIM private keys, the settings of the channels): the database
+> stays, but a new `Messages` makes a new key and cannot read these fields. Delete it with
+>
+> ```sh
+> kubectl -n acme delete messages messages --cascade=orphan
+> ```
+>
+> The objects of the app and the Secret stay, without an owner, and the pods keep running. A
+> `Messages` of the same name, created again by you or by its `Suite`, takes over the objects
+> that it renders (the operator applies them again) and uses the same key. To remove Messages for good, first
+> back up the Secret with the database
+> ([backups of the databases](upgrading.md#backups-of-the-databases)). Deleting a `Suite` that
+> runs Messages, or disabling Messages in it, deletes the `Messages` resource with the default
+> cascade, whatever the `deletionPolicy`: back the Secret up before.
+
 ## App notes
 
 The charts follow one contract of values for OpenShift, the OIDC providers,
