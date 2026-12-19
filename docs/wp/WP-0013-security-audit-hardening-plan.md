@@ -403,6 +403,10 @@ The tasks planned for `v0.12` from the start:
   - A Secret of a managed Suite (label `app.kubernetes.io/managed-by` or the label of the `Suite`) is refused as a connection of an app that
     has no `Suite`, for Docs, Drive, Messages and the scanner. Grist has the rule from the start (T4, S4 of lsn-security). Without it, a
     namespace admin who can write a standalone app runs it with the database, S3 and Valkey credentials of the `Suite`.
+  - A forged owner reference: the release source and the check of the connection Secrets trust `metav1.GetControllerOf` for Docs, Drive,
+    Messages and the scanner, and the writer of an app resource can write a controller reference that names an existing `Suite` and its UID
+    (the UID is readable on the `Suite`). Grist requires the `Suite` to enable it AND to control it by name and UID (T4, N2 of lsn-security);
+    apply the same rule to the other kinds.
   - A generic check of the pod in the policy of the rendered workloads (ADR-0023), for every kind: `serviceAccountName`,
     `automountServiceAccountToken`, `shareProcessNamespace`, `hostNetwork`, `hostPID`, `hostIPC`, the volumes that the chart plans, no exec probe
     or lifecycle hook, no privileged container. It must keep the charts that set a service account on purpose, so it needs the allowlist of the
