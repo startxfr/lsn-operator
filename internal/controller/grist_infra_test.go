@@ -249,7 +249,12 @@ var _ = Describe("Grist infrastructure", func() {
 
 	It("provides the database, the Valkey and the bucket of Grist, and nothing of the other apps", func() {
 		e := newEnv("gr-shape", nil)
-		run(e)
+		s := run(e)
+		// The Valkey of Grist that is not ready yet is told in the condition of Grist, and not in the one of the Suite.
+		gristCondition := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionGristInfrastructureReady)
+		Expect(gristCondition).NotTo(BeNil())
+		Expect(gristCondition.Message).To(ContainSubstring("valkey: " + infra.ValkeyName("gr-shape", infra.ValkeyGrist)))
+		Expect(meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady).Message).NotTo(ContainSubstring("valkey"))
 
 		db := secret(e.namespace, "gr-shape-grist-database")
 		Expect(string(db.Data["dbname"])).To(Equal("grist"))

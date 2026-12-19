@@ -14,7 +14,9 @@ import (
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
@@ -247,5 +249,27 @@ func TestS3InspectReadsTheVersioningOfTheBucket(t *testing.T) {
 	target.Endpoint = missing.URL
 	if b, err := S3Inspect(ctx, target, "bucket-gone", false); err != nil || b.Exists || b.Versioning != VersioningNotAsked {
 		t.Errorf("missing bucket: %+v, %v", b, err)
+	}
+}
+
+// The volume of the Valkey of Grist is the operator's: the size and the storage class that a team writes for the volume of the durable instance
+// are given to the durable instance only.
+func TestTheVolumeOfTheValkeyOfGristIsTheOperators(t *testing.T) {
+	size := resource.MustParse("20Gi")
+	component := lasuitev1alpha1.Component{Storage: &lasuitev1alpha1.DatabaseStorage{Size: &size, StorageClassName: "fast"}}
+	for instance, want := range map[string]string{ValkeyDurable: "20Gi", ValkeyGrist: DefaultValkeyStorage} {
+		sts, err := ValkeyStatefulSet(ValkeyParams{Namespace: "ns", Suite: "acme", Instance: instance, Image: "img", Component: component,
+			Config: ValkeyConfig(instance, "p", 0)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pvc := sts.Spec.VolumeClaimTemplates[0].Spec
+		got := pvc.Resources.Requests[corev1.ResourceStorage]
+		if got.String() != want {
+			t.Errorf("%s: volume of %s, want %s", instance, got.String(), want)
+		}
+		if (pvc.StorageClassName != nil) != (instance == ValkeyDurable) {
+			t.Errorf("%s: storage class %v", instance, pvc.StorageClassName)
+		}
 	}
 }
