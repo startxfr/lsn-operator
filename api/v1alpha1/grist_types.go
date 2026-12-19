@@ -140,3 +140,12 @@ type GristList struct {
 func init() {
 	register(&Grist{}, &GristList{})
 }
+
+const (
+	// ConditionGristAdmin says whether a first administrator is configured. It never holds the address.
+	ConditionGristAdmin = "GristAdmin"
+	// ReasonAdminConfigured: spec.adminEmail is set, and the pods carry it.
+	ReasonAdminConfigured = "Configured"
+	// ReasonNoAdmin: no administrator is configured, the pods carry a reserved address that nobody can hold.
+	ReasonNoAdmin = "NoAdmin"
+)

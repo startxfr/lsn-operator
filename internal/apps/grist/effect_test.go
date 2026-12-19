@@ -32,8 +32,10 @@ func fromSecretKey(name, secret, key string) map[string]any {
 
 // goodContainer is a Grist container as the operator wants it.
 func goodContainer() map[string]any {
-	env := []any{fromSecretKey(EnvBootKey, bootSecret, "boot-key"), fromSecretKey("GRIST_SESSION_SECRET", bootSecret, "session")}
-	for _, pin := range pinTable(params()) {
+	pins := pinTable(params())
+	env := make([]any, 0, len(pins)+2)
+	env = append(env, fromSecretKey(EnvBootKey, bootSecret, "boot-key"), fromSecretKey("GRIST_SESSION_SECRET", bootSecret, "session"))
+	for _, pin := range pins {
 		env = append(env, lit(pin.name, pin.want))
 	}
 	return map[string]any{"name": "grist", "image": testImage, "env": env}

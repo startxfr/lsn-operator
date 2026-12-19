@@ -1,0 +1,182 @@
+/*
+Copyright 2026 STARTX.
+
+SPDX-License-Identifier: MIT
+*/
+
+package controller
+
+import (
+	"context"
+	"strings"
+	"sync"
+
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/tools/events"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/access"
+	c "github.com/startxfr/lsn-operator/internal/apps/connection"
+	"github.com/startxfr/lsn-operator/internal/apps/grist"
+	"github.com/startxfr/lsn-operator/internal/chart"
+	"github.com/startxfr/lsn-operator/internal/platform"
+	"github.com/startxfr/lsn-operator/internal/release"
+)
+
+// gristKind is the kind in the app label of the objects of a Grist resource.
+const gristKind = "Grist"
+
+// GristReconciler deploys Grist from the chart of its suite release (ADR-0006, ADR-0031).
+type GristReconciler struct {
+	client.Client
+	// APIReader reads the generated Secret without cache, so that no key is generated twice; the client when nil.
+	APIReader client.Reader
+	// Access checks that the operator may write in the namespace of the app (ADR-0028); nil checks nothing.
+	Access *access.Checker
+	// AllowedReleaseRepositories are the release repositories, besides the default one, that an app without a Suite may name.
+	AllowedReleaseRepositories []string
+	Scheme                     *runtime.Scheme
+	Discovery                  discovery.DiscoveryInterface
+	Detector                   platform.Detector
+	Fetch                      ReleaseFetcher
+	Charts                     *chart.Puller
+	Recorder                   events.EventRecorder
+
+	// releases caches fetched releases: a published release never changes.
+	releases sync.Map
+}
+
+// The objects that Grist renders (Deployment, StatefulSet, Services, Routes or Ingresses, the ServiceAccount) are those of Docs: their RBAC is on DocsReconciler.
+// +kubebuilder:rbac:groups=lasuite.startx.fr,resources=grists,verbs=get;list;watch;update;patch
+// +kubebuilder:rbac:groups=lasuite.startx.fr,resources=grists/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=lasuite.startx.fr,resources=grists/finalizers,verbs=update
+
+// Reconcile renders and applies the Grist chart of the suite release.
+func (r *GristReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	return retryOnConflict(r.app().reconcile(ctx, req))
+}
+
+// SetupWithManager sets up the controller with the Manager.
+func (r *GristReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	return r.app().setup(mgr, "grist")
+}
+
+// app is the generic app reconciler of Grist.
+func (r *GristReconciler) app() *appReconciler {
+	return &appReconciler{Client: r.Client, apiReader: r.APIReader, scheme: r.Scheme, discovery: r.Discovery,
+		detector: r.Detector, fetch: r.Fetch, charts: r.Charts, recorder: r.Recorder, access: r.Access, allowedRepositories: r.AllowedReleaseRepositories, releases: &r.releases,
+		app: gristApp{}}
+}
+
+// gristApp is the appKind of Grist.
+type gristApp struct{}
+
+func (gristApp) kind() string               { return gristKind }
+func (gristApp) releaseApp() string         { return release.AppGrist }
+func (gristApp) newObject() appObject       { return &lasuitev1alpha1.Grist{} }
+func (gristApp) newList() client.ObjectList { return &lasuitev1alpha1.GristList{} }
+
+func (gristApp) listItems(list client.ObjectList) []client.Object {
+	items := list.(*lasuitev1alpha1.GristList).Items
+	out := make([]client.Object, 0, len(items))
+	for i := range items {
+		out = append(out, &items[i])
+	}
+	return out
+}
+
+func (gristApp) generatedSecret(name string) (string, []string, string) {
+	return grist.GeneratedSecretName(name),
+		[]string{grist.KeySession, grist.KeyBootKey, grist.KeyConnectionsHashKey}, grist.KeyConnectionsHashKey
+}
+
+// values is not used: the image of the community edition comes from the entry of the suite release, which valuesWithRelease reads.
+func (k gristApp) values(ctx context.Context, r *appReconciler, a appObject, generated map[string][]byte) (appValues, *step) {
+	return k.valuesWithRelease(ctx, r, a, generated, release.App{})
+}
+
+// valuesWithRelease reads what the Grist values need from the cluster and from the release: the platform, the non-secret values of the
+// connection Secrets, and the image.
+func (k gristApp) valuesWithRelease(ctx context.Context, r *appReconciler, a appObject, generated map[string][]byte,
+	app release.App) (appValues, *step) {
+	g := a.(*lasuitev1alpha1.Grist)
+	spec := g.GetAppSpec()
+	conn := spec.Connections
+	if missing := grist.MissingConnections(conn); len(missing) > 0 {
+		return appValues{}, &step{stateDegraded, lasuitev1alpha1.ReasonConnectionMissing,
+			"spec.connections needs " + strings.Join(missing, ", "), 0}
+	}
+	// Only the community edition is run for now: edition full is refused, with the reason and nothing else (the image, the registry and
+	// the key are not named: other tenants read this condition).
+	if g.Spec.Edition == lasuitev1alpha1.GristEditionFull {
+		return appValues{}, &step{stateDegraded, lasuitev1alpha1.ReasonPolicyRefused,
+			"the full edition is refused by this operator version", 0}
+	}
+	if g.Spec.UntrustedHostname == "" {
+		return appValues{}, &step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec,
+			"spec.untrustedHostname is required: the content of widgets is served from another site than the app, never from a subdomain of it", 0}
+	}
+	if g.Spec.WorkersDomain == "" {
+		return appValues{}, &step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, "spec.workersDomain is required", 0}
+	}
+	if len(app.Images) != 1 {
+		return appValues{}, &step{stateDegraded, lasuitev1alpha1.ReasonReleaseUnavailable,
+			"the suite release must list one image for grist", 0}
+	}
+	openshift, s := r.openShift(ctx, a)
+	if s != nil {
+		return appValues{}, s
+	}
+	p := grist.Params{
+		Name: a.GetName(), Namespace: a.GetNamespace(), Image: app.Images[0], OpenShift: openshift,
+		Hostname: spec.Hostname, UntrustedHostname: g.Spec.UntrustedHostname, WorkersDomain: g.Spec.WorkersDomain,
+		SingleOrg: a.GetNamespace(), AdminEmail: g.Spec.AdminEmail, Connections: conn,
+	}
+	if g.Spec.DocWorkers != nil {
+		p.DocWorkers = g.Spec.DocWorkers.Replicas
+	}
+	var s3 string
+	if s := r.readKeys(ctx, a, conn.ObjectStorage, map[string]*string{c.KeyEndpoint: &s3}); s != nil {
+		return appValues{}, s
+	}
+	p.Storage = grist.Storage{Endpoint: s3}
+	// The CA bundle for Keycloak is there when the platform reaches it over HTTPS (ADR-0030).
+	var oidcCA string
+	oidcSecret, s := r.readKeysOf(ctx, a, conn.OIDC, map[string]*string{c.KeyIssuer: &p.OIDC.Issuer, c.KeyCACert: &oidcCA}, c.KeyCACert)
+	if s != nil {
+		return appValues{}, s
+	}
+	p.OIDC.CA = oidcCA != "" && trustsItsOwnCA(oidcSecret)
+	_, _, hashKey := k.generatedSecret(a.GetName())
+	hash, err := r.connectionsHash(ctx, a, generated[hashKey])
+	if err != nil {
+		return appValues{}, &step{stateDegraded, lasuitev1alpha1.ReasonConnectionMissing, err.Error(), retryDelay}
+	}
+	p.ConnectionsHash = hash
+
+	operator, err := grist.Values(p)
+	if err != nil {
+		return appValues{}, &step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, err.Error(), 0}
+	}
+	setGristAdmin(g)
+	effect := grist.Effect(p)
+	return appValues{operator: operator, defaults: grist.Defaults(),
+		check: func(objs []*unstructured.Unstructured) []string { return grist.EffectViolations(objs, effect) }}, nil
+}
+
+// setGristAdmin writes the condition GristAdmin: whether an administrator is configured, never who.
+func setGristAdmin(g *lasuitev1alpha1.Grist) {
+	cond := metav1.Condition{Type: lasuitev1alpha1.ConditionGristAdmin, Status: metav1.ConditionTrue, ObservedGeneration: g.Generation,
+		Reason: lasuitev1alpha1.ReasonAdminConfigured, Message: "an administrator address is configured"}
+	if g.Spec.AdminEmail == "" {
+		cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, lasuitev1alpha1.ReasonNoAdmin,
+			"no administrator is configured: nobody can administer the instance"
+	}
+	meta.SetStatusCondition(&g.Status.Conditions, cond)
+}

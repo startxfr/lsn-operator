@@ -96,6 +96,23 @@ type appValues struct {
 	// notApplied lists the fields of the spec that the operator does not apply yet: they
 	// make Supported False with the reason NotApplied.
 	notApplied []string
+	// check reads the pods of the objects, the rendered ones before the apply and the ones in the cluster after it (the effect, not only
+	// the intent), and lists what breaks the rules of the app. It never returns a value, only the name of what is wrong. Nil: no check.
+	check func(objs []*unstructured.Unstructured) []string
+}
+
+// checked is the violations that the check of the app finds on the objects, none when the app has no check.
+func (v appValues) checked(objs []*unstructured.Unstructured) []string {
+	if v.check == nil {
+		return nil
+	}
+	return v.check(objs)
+}
+
+// releaseValuer is an app kind whose operator values need the entry of the suite release, such as the community image of Grist.
+type releaseValuer interface {
+	valuesWithRelease(ctx context.Context, r *appReconciler, a appObject, generated map[string][]byte,
+		app release.App) (appValues, *step)
 }
 
 // secretWatcher is an app kind that reads Secrets beyond its connections, such as the
@@ -246,7 +263,7 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 	if stop != nil {
 		return *stop
 	}
-	vals, s := r.values(ctx, a, generated)
+	vals, s := r.values(ctx, a, generated, app)
 	if s != nil {
 		return *s
 	}
@@ -296,6 +313,9 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 	if stop := refusedStep(res, setCond); stop != nil {
 		return *stop
 	}
+	if stop := effectStep(vals.checked(renderedObjects(res)), "the rendered pods", setCond); stop != nil {
+		return *stop
+	}
 	if err := addRescan(res, a, appLabel, r.app.releaseApp(), app, vals.fileScanner); err != nil {
 		return step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, err.Error(), 0}
 	}
@@ -328,6 +348,11 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 	}
 	for _, e := range out.Pruned {
 		r.event(a, corev1.EventTypeNormal, "Pruned", "%s %s is no longer rendered; deleted", e.Kind, e.Name)
+	}
+	// What runs, not only what was sent: the objects as the cluster holds them, read before the wait, so that a rollout that waits does not
+	// hide a pod that another writer changed.
+	if stop := r.liveEffect(ctx, a, appLabel, vals, setCond); stop != nil {
+		return *stop
 	}
 	switch {
 	case out.Failed != "":
@@ -1741,10 +1766,14 @@ func (r *appReconciler) owningSuite(ctx context.Context, a appObject) (*lasuitev
 }
 
 // values builds the values of the app (appKind.values), after clientsRefused: a refused Suite says why before the
-// connection Secrets are read, not that a Secret of the team is missing.
-func (r *appReconciler) values(ctx context.Context, a appObject, generated map[string][]byte) (appValues, *step) {
+// connection Secrets are read, not that a Secret of the team is missing. A kind that needs the entry of the suite release
+// gets it.
+func (r *appReconciler) values(ctx context.Context, a appObject, generated map[string][]byte, app release.App) (appValues, *step) {
 	if s := r.clientsRefused(ctx, a); s != nil {
 		return appValues{}, s
+	}
+	if rv, ok := r.app.(releaseValuer); ok {
+		return rv.valuesWithRelease(ctx, r, a, generated, app)
 	}
 	return r.app.values(ctx, r, a, generated)
 }
@@ -1826,3 +1855,81 @@ func suiteChangeMatters(before, after *lasuitev1alpha1.Suite) bool {
 
 // notAllowedPrefix starts the part of the message of Supported that lists the paths that the suite release does not allow.
 const notAllowedPrefix = "values that the suite release does not allow are ignored: "
+
+// renderedObjects are the rendered objects, as unstructured objects, for a check of their pods.
+func renderedObjects(res *render.Result) []*unstructured.Unstructured {
+	out := make([]*unstructured.Unstructured, 0, len(res.Objects))
+	for _, o := range res.Objects {
+		out = append(out, &unstructured.Unstructured{Object: o.Object})
+	}
+	return out
+}
+
+// effectStep turns the violations of a check into the step that stops the reconcile: the condition Supported is False with the reason
+// PolicyRefused. The message names what is wrong and never a value: tenants read it.
+func effectStep(violations []string, where string, setCond func(t string, ok bool, reason, message string)) *step {
+	if len(violations) == 0 {
+		return nil
+	}
+	shown := violations
+	if len(shown) > 5 {
+		shown = append(slices.Clone(shown[:5]), fmt.Sprintf("and %d more", len(violations)-5))
+	}
+	msg := "the pods of the app break the rules of the operator in " + where + ", and nothing more is applied: " + strings.Join(shown, "; ")
+	setCond(lasuitev1alpha1.ConditionSupported, false, lasuitev1alpha1.ReasonPolicyRefused, msg)
+	return &step{stateDegraded, lasuitev1alpha1.ReasonPolicyRefused, msg, retryDelay}
+}
+
+// liveEffect runs the check of the app on the Deployments and StatefulSets of the app as the cluster holds them.
+func (r *appReconciler) liveEffect(ctx context.Context, a appObject, appLabel string, vals appValues,
+	setCond func(t string, ok bool, reason, message string)) *step {
+	if vals.check == nil {
+		return nil
+	}
+	live, err := r.liveWorkloads(ctx, a, appLabel)
+	if err != nil {
+		return &step{stateDegraded, lasuitev1alpha1.ReasonApplyFailed, err.Error(), retryDelay}
+	}
+	return effectStep(vals.check(live), "the pods in the cluster", setCond)
+}
+
+// liveWorkloads reads the workloads of an app as the cluster holds them: what runs is what counts, whatever layer wrote it.
+func (r *appReconciler) liveWorkloads(ctx context.Context, a appObject, appLabel string) ([]*unstructured.Unstructured, error) {
+	opts := []client.ListOption{client.InNamespace(a.GetNamespace()), client.MatchingLabels{lasuitev1alpha1.LabelApp: appLabel}}
+	reader := client.Reader(r.Client)
+	if r.apiReader != nil {
+		reader = r.apiReader // the object that was just applied, not the cache that may not have seen it
+	}
+	var out []*unstructured.Unstructured
+	add := func(obj runtime.Object) error {
+		m, err := runtime.DefaultUnstructuredConverter.ToUnstructured(obj)
+		if err != nil {
+			return err
+		}
+		out = append(out, &unstructured.Unstructured{Object: m})
+		return nil
+	}
+	deployments := &appsv1.DeploymentList{}
+	if err := reader.List(ctx, deployments, opts...); err != nil {
+		return nil, err
+	}
+	for i := range deployments.Items {
+		d := &deployments.Items[i]
+		d.Kind = "Deployment"
+		if err := add(d); err != nil {
+			return nil, err
+		}
+	}
+	sets := &appsv1.StatefulSetList{}
+	if err := reader.List(ctx, sets, opts...); err != nil {
+		return nil, err
+	}
+	for i := range sets.Items {
+		st := &sets.Items[i]
+		st.Kind = "StatefulSet"
+		if err := add(st); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}

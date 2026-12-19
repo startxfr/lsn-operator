@@ -307,6 +307,21 @@ func main() {
 		setupLog.Error(err, "unable to create controller", "controller", "Drive")
 		os.Exit(1)
 	}
+	if err := (&controller.GristReconciler{
+		Access:                     enrolment,
+		AllowedReleaseRepositories: allowed,
+		Client:                     mgr.GetClient(),
+		APIReader:                  mgr.GetAPIReader(),
+		Scheme:                     mgr.GetScheme(),
+		Discovery:                  cachedDiscovery,
+		Detector:                   platform.DiscoveryDetector{Discovery: discoveryClient},
+		Fetch:                      fetch,
+		Charts:                     &chart.Puller{CacheDir: cacheDir},
+		Recorder:                   mgr.GetEventRecorder("lsn-operator"),
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "Grist")
+		os.Exit(1)
+	}
 	if err := (&controller.MessagesReconciler{
 		Access:                     enrolment,
 		AllowedReleaseRepositories: allowed,

@@ -3,7 +3,7 @@
 # digests below are made up.
 apiVersion: release.lasuite.startx.fr/v1alpha1
 kind: SuiteRelease
-version: 2027.1.0-alpha.13
+version: 2027.1.0-alpha.9
 minOperatorVersion: 0.11.0
 apps:
   grist:

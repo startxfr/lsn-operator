@@ -283,7 +283,3 @@ func TestGristWorkersHoldNoClientSecretNorToken(t *testing.T) {
 func TestGristBootKeyInServiceWithOIDC(t *testing.T) {
 	t.Skip("T10 and T12: the answer to the open question, in the cluster: does the boot key still give admin in service with OIDC active")
 }
-
-func TestGristAdminEmailIsInNoStatusConditionOrEvent(t *testing.T) {
-	t.Skip("T4: the address of spec.adminEmail is in the pod env only; the status shows the condition GristAdmin with the reason Configured or NoAdmin, and no event, condition or log holds the address")
-}

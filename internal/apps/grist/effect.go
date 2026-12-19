@@ -43,6 +43,8 @@ const (
 	// SandboxFlavor is the only sandbox of the first version: it needs no privilege ([ADR-0023]).
 	SandboxFlavor = "pyodide"
 
+	valFalse = "false"
+
 	// The reserved addresses (RFC 2606, .invalid) that nobody can hold: the administrator when no address is configured, the support user
 	// and the default e-mail. They are three different addresses on purpose: the support user may add or remove everyone on a resource, so
 	// it must never be the administrator.
@@ -219,7 +221,7 @@ func commonEnvViolations(who string, env map[string][]map[string]any, p EffectPa
 		}
 	}
 	for _, n := range []string{EnvAnonPlayground, EnvRequestFunc} {
-		if entries := env[n]; len(entries) > 0 && (len(entries) != 1 || literal(entries[0]) != "false") {
+		if entries := env[n]; len(entries) > 0 && (len(entries) != 1 || literal(entries[0]) != valFalse) {
 			out = append(out, who+": "+n+" is not false")
 		}
 	}
@@ -247,25 +249,27 @@ func pinTable(p EffectParams) []pin {
 		{EnvLoginSystem, "oidc"},
 		{EnvSandbox, SandboxFlavor},
 		{EnvServerEdition, "community"},
-		{EnvAnonPlayground, "false"},
+		{EnvAnonPlayground, valFalse},
 		{EnvInService, "true"},
 		{EnvAdminEmail, admin},
-		{EnvOrgCreation, "false"},
-		{EnvPersonalOrgs, "false"},
+		{EnvOrgCreation, valFalse},
+		{EnvPersonalOrgs, valFalse},
 		{EnvGetGristSecret, ""},
 		{EnvExtEditionURL, ""},
-		{EnvIgnoreEmail, "false"},
+		{EnvIgnoreEmail, valFalse},
 		{EnvSupportEmail, SentinelSupport},
 		{EnvDefaultEmail, SentinelDefault},
 		{EnvTelemetry, "off"},
-		{EnvMCP, "false"},
+		{EnvMCP, valFalse},
 	}
 }
 
 // PinnedNames lists the variables that the operator pins, the boot key included: the table that a check of the settings list of the fork reads.
 func PinnedNames() []string {
-	out := []string{EnvBootKey}
-	for _, pin := range pinTable(EffectParams{}) {
+	pins := pinTable(EffectParams{})
+	out := make([]string, 0, len(pins)+1)
+	out = append(out, EnvBootKey)
+	for _, pin := range pins {
 		out = append(out, pin.name)
 	}
 	sort.Strings(out)
