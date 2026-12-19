@@ -41,7 +41,7 @@ func TestGristLivePodsOfAnOlderRevisionAreMarkedByTheOperator(t *testing.T) {
 		Annotations: map[string]string{revisionAnnotation: "2"}}, Spec: appsv1.DeploymentSpec{Selector: &metav1.LabelSelector{MatchLabels: selector}}}
 	rs := func(name, revision, hash string) *appsv1.ReplicaSet {
 		return &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, OwnerReferences: controlledBy("Deployment", deployment.Name, "d1"),
-			Labels: map[string]string{labelPodHash: hash, "app.kubernetes.io/name": "grist", "app.kubernetes.io/instance": app, "app.kubernetes.io/component": "home"},
+			Labels:      map[string]string{labelPodHash: hash, "app.kubernetes.io/name": "grist", "app.kubernetes.io/instance": app, "app.kubernetes.io/component": "home"},
 			Annotations: map[string]string{revisionAnnotation: revision}}}
 	}
 	sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: app + "-doc", Namespace: ns, UID: "s1", Labels: map[string]string{lasuitev1alpha1.LabelApp: appLabel}},

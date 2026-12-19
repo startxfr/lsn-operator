@@ -89,3 +89,56 @@ func TestGristOwnSecretsOnlyDoesNotTrustAnOwnerReference(t *testing.T) {
 		})
 	}
 }
+
+// TestGristRefusesEverySecretThatTheOperatorOrItsOperandsMade (review S-E of lsn-security): a Secret of the operator is recognised by its labels, and by an owner reference to an object of the operator or of
+// CloudNativePG, which survives the labels that its writer strips. All eight references of the connections are read, the ones that Grist does not use too (they are hashed into the pods).
+func TestGristRefusesEverySecretThatTheOperatorOrItsOperandsMade(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := lasuitev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	owner := func(apiVersion, kind string, controller bool) []metav1.OwnerReference {
+		return []metav1.OwnerReference{{APIVersion: apiVersion, Kind: kind, Name: "x", UID: "u", Controller: &controller}}
+	}
+	secrets := map[string]*corev1.Secret{
+		"plain":                      {},
+		"made-by-label":              {ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{lasuitev1alpha1.LabelManagedBy: lasuitev1alpha1.ManagedByValue}}},
+		"suite-label":                {ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{infra.LabelSuite: "acme"}}},
+		"suite-owner":                {ObjectMeta: metav1.ObjectMeta{OwnerReferences: owner(lasuitev1alpha1.GroupVersion.String(), "Suite", true)}},
+		"suite-owner-not-controller": {ObjectMeta: metav1.ObjectMeta{OwnerReferences: owner(lasuitev1alpha1.GroupVersion.String(), "Suite", false)}},
+		"suite-kind-other-group":     {ObjectMeta: metav1.ObjectMeta{OwnerReferences: owner("example.com/v1", "Suite", true)}},
+		"app-owner":                  {ObjectMeta: metav1.ObjectMeta{OwnerReferences: owner(lasuitev1alpha1.GroupVersion.String(), "Docs", true)}},
+		"cnpg-owner":                 {ObjectMeta: metav1.ObjectMeta{OwnerReferences: owner("postgresql.cnpg.io/v1", "Cluster", true)}},
+		"external":                   {ObjectMeta: metav1.ObjectMeta{OwnerReferences: owner("external-secrets.io/v1", "ExternalSecret", true)}},
+	}
+	refused := map[string]bool{"made-by-label": true, "suite-label": true, "suite-owner": true, "suite-owner-not-controller": true, "suite-kind-other-group": true, "app-owner": true,
+		"cnpg-owner": true}
+	setters := map[string]func(c *lasuitev1alpha1.AppConnections, ref *corev1.LocalObjectReference){
+		"database":              func(c *lasuitev1alpha1.AppConnections, r *corev1.LocalObjectReference) { c.Database = r },
+		"collaborationDatabase": func(c *lasuitev1alpha1.AppConnections, r *corev1.LocalObjectReference) { c.CollaborationDatabase = r },
+		"cache":                 func(c *lasuitev1alpha1.AppConnections, r *corev1.LocalObjectReference) { c.Cache = r },
+		"durableCache":          func(c *lasuitev1alpha1.AppConnections, r *corev1.LocalObjectReference) { c.DurableCache = r },
+		"objectStorage":         func(c *lasuitev1alpha1.AppConnections, r *corev1.LocalObjectReference) { c.ObjectStorage = r },
+		"search":                func(c *lasuitev1alpha1.AppConnections, r *corev1.LocalObjectReference) { c.Search = r },
+		"oidc":                  func(c *lasuitev1alpha1.AppConnections, r *corev1.LocalObjectReference) { c.OIDC = r },
+		"apps":                  func(c *lasuitev1alpha1.AppConnections, r *corev1.LocalObjectReference) { c.Apps = r },
+	}
+	for sname, secret := range secrets {
+		secret.Name, secret.Namespace = sname, "acme"
+		for field, set := range setters {
+			r := &appReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret.DeepCopy()).Build(), app: gristApp{enabled: true}}
+			g := &lasuitev1alpha1.Grist{ObjectMeta: metav1.ObjectMeta{Name: "grist", Namespace: "acme"}}
+			set(&g.Spec.Connections, &corev1.LocalObjectReference{Name: sname})
+			s := gristApp{enabled: true}.ownSecretsOnly(context.Background(), r, g)
+			if refused[sname] && (s == nil || s.reason != lasuitev1alpha1.ReasonPolicyRefused) {
+				t.Errorf("%s as %s: taken by a Grist of a team", sname, field)
+			}
+			if !refused[sname] && s != nil {
+				t.Errorf("%s as %s: refused: %+v", sname, field, s)
+			}
+		}
+	}
+}

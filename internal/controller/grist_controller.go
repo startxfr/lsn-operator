@@ -27,7 +27,6 @@ import (
 	c "github.com/startxfr/lsn-operator/internal/apps/connection"
 	"github.com/startxfr/lsn-operator/internal/apps/grist"
 	"github.com/startxfr/lsn-operator/internal/chart"
-	"github.com/startxfr/lsn-operator/internal/infra"
 	"github.com/startxfr/lsn-operator/internal/platform"
 	"github.com/startxfr/lsn-operator/internal/release"
 )
@@ -55,7 +54,8 @@ func (gristApp) ownSecretsOnly(ctx context.Context, r *appReconciler, g *lasuite
 		return nil
 	}
 	conn := g.Spec.Connections
-	for _, ref := range []*corev1.LocalObjectReference{conn.Database, conn.Cache, conn.ObjectStorage, conn.OIDC} {
+	// Every reference of the connections, the ones that Grist does not read included: they are hashed into the pods too.
+	for _, ref := range []*corev1.LocalObjectReference{conn.Database, conn.CollaborationDatabase, conn.Cache, conn.DurableCache, conn.ObjectStorage, conn.Search, conn.OIDC, conn.Apps} {
 		if ref == nil {
 			continue
 		}
@@ -65,7 +65,7 @@ func (gristApp) ownSecretsOnly(ctx context.Context, r *appReconciler, g *lasuite
 			// readKeys says that it is missing, where the keys are read
 		case err != nil:
 			return &step{stateDegraded, lasuitev1alpha1.ReasonConnectionMissing, "a connection Secret cannot be read", retryDelay}
-		case secret.Labels[lasuitev1alpha1.LabelManagedBy] == lasuitev1alpha1.ManagedByValue || secret.Labels[infra.LabelSuite] != "":
+		case madeByTheOperator(secret):
 			return &step{stateDegraded, lasuitev1alpha1.ReasonPolicyRefused,
 				"a connection Secret was made by the operator for a Suite: an app without a Suite takes the Secrets that its team wrote", 0}
 		}
