@@ -144,12 +144,11 @@ func (r *SuiteReconciler) reconcileApps(ctx context.Context, s *lasuitev1alpha1.
 	out := appsOutcome{applied: true, available: true}
 	for _, app := range suiteApps {
 		settings := app.settings(s.Spec.Apps)
-		if app.name == release.AppGrist && !r.EnableGrist {
-			// The kind is off in this operator: a Suite that enables it creates nothing for it and says why; a Grist that exists is left alone.
-			if settings != nil {
-				waiting = append(waiting, app.name+" ("+gristDisabled+")")
-				out.applied, out.available = false, false
-			}
+		if app.name == release.AppGrist && !r.EnableGrist && settings != nil {
+			// The kind is off in this operator: a Suite that enables it creates nothing for it and says why. A Suite that does not enable it goes on below: a Grist that it made is
+			// deleted, whatever the flag says, so that nothing stays deployed (review S-F).
+			waiting = append(waiting, app.name+" ("+gristDisabled+")")
+			out.applied, out.available = false, false
 			continue
 		}
 		current := app.kind.newObject()

@@ -408,6 +408,28 @@ func TestSuiteHosts(t *testing.T) {
 	}
 }
 
+// TestSuiteHostsNameEveryHostOfGrist (review S-F of lsn-security): Grist serves the untrusted content, the domain of the doc workers, and one host for each doc worker, which the guardrails of the platform
+// must check too. The domain of the workers is the one of the Suite when it is not set, and a Suite that does not enable Grist names none of them.
+func TestSuiteHostsNameEveryHostOfGrist(t *testing.T) {
+	s := &lasuitev1alpha1.Suite{}
+	s.Spec.Domain = "acme.example.com"
+	s.Spec.Apps.Grist = &lasuitev1alpha1.SuiteGristApp{SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true},
+		GristSettings: lasuitev1alpha1.GristSettings{UntrustedHostname: "grist-content.example.net", DocWorkers: &lasuitev1alpha1.GristDocWorkers{Replicas: 2}}}
+	want := []string{"acme.example.com", "grist.acme.example.com", "grist-content.example.net", "acme.example.com", "grist-doc-0.acme.example.com", "grist-doc-1.acme.example.com"}
+	if got := suiteHosts(s); !reflect.DeepEqual(got, want) {
+		t.Errorf("hosts = %v, want %v", got, want)
+	}
+	s.Spec.Apps.Grist.WorkersDomain, s.Spec.Apps.Grist.DocWorkers = "workers.example.net", nil
+	want = []string{"acme.example.com", "grist.acme.example.com", "grist-content.example.net", "workers.example.net", "grist-doc-0.workers.example.net"}
+	if got := suiteHosts(s); !reflect.DeepEqual(got, want) {
+		t.Errorf("hosts with a workers domain and one worker = %v, want %v", got, want)
+	}
+	s.Spec.Apps.Grist.Enabled = false
+	if got := suiteHosts(s); !reflect.DeepEqual(got, []string{"acme.example.com"}) {
+		t.Errorf("a Suite that does not enable Grist names hosts of it: %v", got)
+	}
+}
+
 // TestASuiteInThePlatformNamespaceIsRefused checks S8 with the namespace that carries no label: the namespace is the
 // spec.namespace of a SuitePlatform, and that is enough (lsn-security).
 func TestASuiteInThePlatformNamespaceIsRefused(t *testing.T) {

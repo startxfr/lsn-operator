@@ -32,6 +32,7 @@ import (
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	"github.com/startxfr/lsn-operator/internal/access"
+	"github.com/startxfr/lsn-operator/internal/apps/grist"
 	"github.com/startxfr/lsn-operator/internal/infra"
 	"github.com/startxfr/lsn-operator/internal/platform"
 	"github.com/startxfr/lsn-operator/internal/release"
@@ -319,8 +320,15 @@ func suiteHostnames(s *lasuitev1alpha1.Suite) []string {
 	if g := s.Spec.Apps.Grist; g != nil {
 		host(release.AppGrist, &g.SuiteApp)
 		if g.Enabled {
-			// The host of the untrusted content and the domain of the doc workers are names that the Suite uses too.
-			for _, h := range []string{g.UntrustedHostname, g.WorkersDomain} {
+			// Every name that Grist serves: the untrusted content, the domain of the doc workers (the domain of the Suite by default) and the host of each worker, as the app resource has them (review S-F).
+			workersDomain, workers := g.WorkersDomain, int32(1)
+			if workersDomain == "" {
+				workersDomain = s.Spec.Domain
+			}
+			if g.DocWorkers != nil && g.DocWorkers.Replicas > 0 {
+				workers = g.DocWorkers.Replicas
+			}
+			for _, h := range grist.PublicHosts(release.AppGrist, g.UntrustedHostname, workersDomain, workers) {
 				if h != "" {
 					hosts = append(hosts, h)
 				}

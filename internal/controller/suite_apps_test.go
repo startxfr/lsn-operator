@@ -324,6 +324,36 @@ var _ = Describe("Suite composition", func() {
 		}
 	})
 
+	It("deletes a Grist that the Suite made when it disables Grist, while the operator runs without --enable-grist (review S-F)", func() {
+		s := newSuite("cmp-grist-off2")
+		s.Spec.Apps.Docs, s.Spec.Apps.Drive, s.Spec.Apps.Messages = nil, nil, nil
+		s.Spec.Apps.Grist = &lasuitev1alpha1.SuiteGristApp{SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true},
+			GristSettings: lasuitev1alpha1.GristSettings{UntrustedHostname: "grist-content.example.net"}}
+		Expect(k8sClient.Create(ctx, s)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, s))).To(Succeed()) })
+		for _, t := range []string{lasuitev1alpha1.ConditionInfrastructureReady, lasuitev1alpha1.ConditionIdentityReady} {
+			meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{Type: t, Status: metav1.ConditionTrue, Reason: lasuitev1alpha1.ReasonReconciled})
+		}
+		on := &SuiteReconciler{EnableGrist: true, Client: k8sClient, Scheme: k8sClient.Scheme()}
+		_, _, err := on.reconcileApps(ctx, s, newSuitePlatform("prod"))
+		Expect(err).NotTo(HaveOccurred())
+		g := &lasuitev1alpha1.Grist{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "grist"}, g)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, g))).To(Succeed()) })
+
+		By("the flag is off and the Suite still enables Grist: the Grist is left as it is, and the Suite says why")
+		off := &SuiteReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		_, _, err = off.reconcileApps(ctx, s, newSuitePlatform("prod"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(g), &lasuitev1alpha1.Grist{})).To(Succeed())
+
+		By("the flag is off and the Suite disables Grist: the Grist goes, nothing stays deployed")
+		s.Spec.Apps.Grist.Enabled = false
+		_, _, err = off.reconcileApps(ctx, s, newSuitePlatform("prod"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(g), &lasuitev1alpha1.Grist{}))).To(BeTrue())
+	})
+
 	It("holds the closure of the plain HTTP of Keycloak until Grist runs with the HTTPS URL and CA (D1, effect gate)", func() {
 		s := newSuite("cmp-gate")
 		s.Spec.Apps.Docs, s.Spec.Apps.Drive, s.Spec.Apps.Messages = nil, nil, nil
