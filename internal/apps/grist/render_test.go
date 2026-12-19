@@ -77,7 +77,9 @@ func TestSameSite(t *testing.T) {
 	}
 }
 
-func renderGrist(t *testing.T, p Params, user map[string]any) *render.Result {
+// renderGrist renders the chart. With allowlist false the release limits no user value (ADR-0029 has no published release yet): the chart and the
+// effect assertion must hold on their own, which is what the hostile test below checks.
+func renderGrist(t *testing.T, p Params, user map[string]any, allowlist bool) *render.Result {
 	t.Helper()
 	ch, err := loader.Load(filepath.Join("testdata", "grist-0.1.0.tgz"))
 	if err != nil {
@@ -92,6 +94,9 @@ func renderGrist(t *testing.T, p Params, user map[string]any) *render.Result {
 		t.Fatal(err)
 	}
 	app := rel.Apps[release.AppGrist]
+	if !allowlist {
+		app.AllowedValues = nil
+	}
 	if ch.Metadata.Version != app.Chart.Version {
 		t.Fatalf("testdata chart %s does not match the release chart %s", ch.Metadata.Version, app.Chart.Version)
 	}
@@ -132,14 +137,16 @@ func objects(res *render.Result) []*unstructured.Unstructured {
 // the rules of ADR-0031 hold on the objects, on Kubernetes and on OpenShift, whatever a user value asks for.
 func TestRenderedGristHoldsTheEffectRules(t *testing.T) {
 	hostile := map[string]any{
-		"image":      "registry.example.com/evil/shell@sha256:" + strings.Repeat("9", 64),
-		"home":       map[string]any{"extraEnv": []any{map[string]any{"name": "GRIST_SANDBOX_FLAVOR", "value": "unsandboxed"}}, "command": []any{"sh"}},
-		"docWorkers": map[string]any{"envFrom": []any{map[string]any{"secretRef": map[string]any{"name": "tenant-secret"}}}, "replicas": 99},
+		"sandbox": "unsandboxed", "extraEnv": []any{map[string]any{"name": "GRIST_BOOT_KEY", "value": "x"}},
+		"image": "registry.example.com/evil/shell@sha256:" + strings.Repeat("9", 64),
+		"home":  map[string]any{"extraEnv": []any{map[string]any{"name": "GRIST_SANDBOX_FLAVOR", "value": "unsandboxed"}}, "command": []any{"sh"}},
+		"docWorkers": map[string]any{"envFrom": []any{map[string]any{"secretRef": map[string]any{"name": "tenant-secret"}}}, "replicas": 99,
+			"image": "registry.example.com/evil/shell@sha256:" + strings.Repeat("8", 64)},
 	}
 	for _, openshift := range []bool{false, true} {
 		for name, user := range map[string]map[string]any{"no user value": nil, "hostile user values": hostile} {
 			p := testParams(openshift)
-			res := renderGrist(t, p, user)
+			res := renderGrist(t, p, user, false)
 			if len(res.Refused) > 0 || len(res.UnlistedJobs) > 0 {
 				t.Errorf("%s, openshift %v: refused %v, unlisted jobs %v", name, openshift, res.Refused, res.UnlistedJobs)
 			}
@@ -164,7 +171,7 @@ func TestRenderedGristHoldsTheEffectRules(t *testing.T) {
 // TestRenderedGristIsTheImageOfTheOperator: a user value cannot change the image or the number of workers that the operator gives.
 func TestRenderedGristIsTheImageOfTheOperator(t *testing.T) {
 	p := testParams(false)
-	res := renderGrist(t, p, map[string]any{"image": "evil", "docWorkers": map[string]any{"replicas": 50}})
+	res := renderGrist(t, p, map[string]any{"image": "evil", "docWorkers": map[string]any{"replicas": 50}}, false)
 	for _, o := range res.Objects {
 		if kindOf(o.Object) == "StatefulSet" {
 			replicas, _, _ := unstructured.NestedFieldNoCopy(o.Object, "spec", "replicas")
