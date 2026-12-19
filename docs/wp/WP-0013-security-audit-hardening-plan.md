@@ -410,6 +410,12 @@ The tasks planned for `v0.12` from the start:
   - Open, for a later review: whether and how to contact the upstream project of the file scanner chart about the clamav entrypoint fixed
     on 2026-12-19 (ADR-0029, residual of the clamav entrypoint). The user decided on 2026-12-19: no contact with upstream for now. Never
     from a session.
+  - The Messages generated Secret (`<name>-generated`) holds `salt-key`, the key of the encrypted fields of Messages (DKIM private keys,
+    channel settings), and its controller is the Messages resource: a delete of that resource with the default cascade, or a database
+    restore on a new or recreated Messages, makes the operator generate a new key and the encrypted fields cannot be read any more. The
+    backups of ADR-0021 cover PostgreSQL only. User decision of 2026-12-19: documentation only in `v0.11` (back up the Secret with the
+    database, restore it first without owner references, `--cascade=orphan`); in `v0.12` the keys that must outlive the app resource are not
+    owned by it (a Secret held by the `Suite`, or no owner and kept on delete), with a test that deleting a Messages keeps `salt-key`.
   - Nits of the chart reviews of 2026-12-19, for a commit after the publication of the fixed charts: the `fail` messages of Docs, Drive and the
     scanner print the refused value (cut it, or print none, as Messages does); `dnsName` accepts dots, so a `fullnameOverride` with a dot passes
     the chart and fails at apply for a Service; `exav.extraEnv` refuses `|`, `&` and a backslash where they do no harm (over-strict); Messages
