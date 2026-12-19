@@ -323,3 +323,27 @@ func TestGristLiveExposureEqualsTheRender(t *testing.T) {
 		}
 	}
 }
+
+// TestGristAMapThatIsNotStringsFailsClosed: annotations or labels that do not read as a map of strings (GetAnnotations would give an empty map, and the check would see nothing) are refused, and a claim
+// list whose entry is not an object does not panic.
+func TestGristAMapThatIsNotStringsFailsClosed(t *testing.T) {
+	p := testParams(false)
+	base := objects(renderGrist(t, p, nil))
+	pods := podsOf(t, copyObjects(base))
+	pods[0].Object["metadata"].(map[string]any)["annotations"] = map[string]any{"k8s.v1.cni.cncf.io/networks": map[string]any{"x": "y"}}
+	if got := strings.Join(EffectViolations(append(copyObjects(base), pods...), liveEffect(p, base)), "\n"); !strings.Contains(got, "not a map of strings") {
+		t.Errorf("annotations that are not strings are accepted: %s", got)
+	}
+	objs := copyObjects(base)
+	for _, u := range objs {
+		if u.GetKind() == "Deployment" {
+			u.Object["spec"].(map[string]any)["template"].(map[string]any)["metadata"].(map[string]any)["annotations"] = map[string]any{"a": int64(1)}
+		}
+		if u.GetKind() == kindStatefulSet {
+			u.Object["spec"].(map[string]any)["volumeClaimTemplates"] = []any{"not an object"}
+		}
+	}
+	if got := strings.Join(EffectViolations(objs, Effect(p)), "\n"); !strings.Contains(got, "not a map of strings") || !strings.Contains(got, "volume claim") {
+		t.Errorf("a template with annotations that are not strings, or a claim that is not an object, is accepted: %s", got)
+	}
+}

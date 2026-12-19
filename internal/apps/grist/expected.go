@@ -160,7 +160,10 @@ func expectedObjectViolations(u *unstructured.Unstructured, p EffectParams, fact
 		out = append(out, workloadRenderViolations(where, u, r)...)
 	}
 	spec, _, _ := unstructured.NestedMap(u.Object, path...)
-	tmpl, _, _ := unstructured.NestedStringMap(u.Object, "spec", "template", "metadata", "annotations")
+	tmpl, ok := stringMap(u.Object, "spec", "template", "metadata", "annotations")
+	if !ok {
+		out = append(out, where+": the annotations of the pod template are not a map of strings")
+	}
 	out = append(out, podViolations(where, spec, role, p, podCtx{annotations: tmpl})...)
 	if role == roleDoc {
 		out = append(out, claimViolations(where, u)...)
@@ -177,10 +180,13 @@ func replicaSetViolations(where string, u *unstructured.Unstructured, p EffectPa
 		return []string{where + ": a ReplicaSet that no Deployment of the app controls"}
 	}
 	spec, _, _ := unstructured.NestedMap(u.Object, templatePath...)
-	tmpl, _, _ := unstructured.NestedStringMap(u.Object, "spec", "template", "metadata", "annotations")
+	tmpl, okA := stringMap(u.Object, "spec", "template", "metadata", "annotations")
+	labels, okL := stringMap(u.Object, "spec", "template", "metadata", "labels")
 	out := podViolations(where, spec, role, p, podCtx{annotations: tmpl})
+	if !okA || !okL {
+		out = append(out, where+": the annotations or the labels of the pod template are not a map of strings")
+	}
 	if r := p.renderedWorkload(role); r != nil {
-		labels, _, _ := unstructured.NestedStringMap(u.Object, "spec", "template", "metadata", "labels")
 		out = append(out, podLabelViolations(where, labels, r, role, "")...)
 	}
 	return out
@@ -211,9 +217,14 @@ func podObjectViolations(where string, u *unstructured.Unstructured, p EffectPar
 		return []string{where + ": a pod of the app that the operator did not render"}
 	}
 	spec, _, _ := unstructured.NestedMap(u.Object, keySpec)
-	out := podViolations(where, spec, role, p, podCtx{name: u.GetName(), annotations: u.GetAnnotations()})
+	annotations, okA := stringMap(u.Object, "metadata", "annotations")
+	labels, okL := stringMap(u.Object, "metadata", "labels")
+	out := podViolations(where, spec, role, p, podCtx{name: u.GetName(), annotations: annotations})
+	if !okA || !okL {
+		out = append(out, where+": the annotations or the labels of the pod are not a map of strings")
+	}
 	if r := p.renderedWorkload(role); r != nil {
-		out = append(out, podLabelViolations(where, u.GetLabels(), r, role, u.GetName())...)
+		out = append(out, podLabelViolations(where, labels, r, role, u.GetName())...)
 	}
 	return out
 }
@@ -665,6 +676,13 @@ func caVolumeOK(v map[string]any) bool {
 	return hasItems
 }
 
+// stringMap reads a map of strings (annotations, labels); ok is false when the field holds anything else, which the caller refuses: unstructured.Unstructured.GetAnnotations gives an empty map then,
+// and a check that reads it would see nothing (review of lsn-security: a read error fails closed).
+func stringMap(obj map[string]any, path ...string) (map[string]string, bool) {
+	m, _, err := unstructured.NestedStringMap(obj, path...)
+	return m, err == nil
+}
+
 // claimOnly: the volume is the claim of that name, with no readOnly (an empty directory has no medium and no size limit either: the volume persist is exactly what the chart renders, review Q7).
 func claimOnly(v map[string]any, want string) bool {
 	claim, _ := v["persistentVolumeClaim"].(map[string]any)
@@ -697,7 +715,8 @@ func claimViolations(where string, u *unstructured.Unstructured) []string {
 	if len(claims) != 1 {
 		return []string{where + ": the doc workers have " + fmt.Sprint(len(claims)) + " volume claims, want the claim persist"}
 	}
-	meta, _ := claims[0].(map[string]any)["metadata"].(map[string]any)
+	claim, _ := claims[0].(map[string]any)
+	meta, _ := claim["metadata"].(map[string]any)
 	if name, _ := meta["name"].(string); name != volPersist {
 		return []string{where + ": the volume claim is not persist"}
 	}

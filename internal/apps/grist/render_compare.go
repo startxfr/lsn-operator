@@ -320,13 +320,17 @@ func exposureViolations(objs []*unstructured.Unstructured, p EffectParams) []str
 			continue
 		}
 		want := r.GetAnnotations()
-		for k, v := range u.GetAnnotations() {
+		have, ok := stringMap(u.Object, "metadata", "annotations")
+		if !ok {
+			out = append(out, key+": the annotations are not a map of strings")
+		}
+		for k, v := range have {
 			if w, ok := want[k]; (!ok || w != v) && !slices.Contains(clusterExposureAnnotations[u.GetKind()], k) {
 				out = append(out, key+": the annotation "+k+" is not one that the operator renders")
 			}
 		}
 		for k := range want {
-			if _, ok := u.GetAnnotations()[k]; !ok {
+			if _, ok := have[k]; !ok {
 				out = append(out, key+": the annotation "+k+" is missing")
 			}
 		}
