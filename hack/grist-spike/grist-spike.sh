@@ -10,7 +10,21 @@ POD=grist-spike
 GRIST_IMG="docker.io/gristlabs/grist-oss@sha256:5f68405877149914b44e92520feb6730d820fae75619c21432939dcc213b0efa"
 KC_TAG="quay.io/keycloak/keycloak:26.0"
 H=http://localhost:8080 G=http://localhost:8484
-mkdir -p "$SP"; chmod 700 "$SP"
+# The private directory is created and removed only if it is a folder named grist-spike, below the home or the temporary folder, never the
+# home itself and never a hidden folder (such as ~/.ssh/grist-spike).
+spike_dir_is_safe() {
+  local p
+  p=$(realpath -m -- "$1") || return 1
+  [ "${p##*/}" = grist-spike ] || return 1
+  case $p in "$HOME"/.*|"${TMPDIR:-/tmp}"/.*) return 1 ;; esac
+  case $p in "$HOME"/*|/tmp/*|"${TMPDIR:-/tmp}"/*) ;; *) return 1 ;; esac
+  [ "$p" != "$HOME" ] && [ "$p" != / ]
+}
+# Only the commands that write there create it, and only when the path is safe: `down` and the usage text create nothing.
+case "${1:-}" in up|regrist|probe|uid|formula)
+  spike_dir_is_safe "$SP" || { echo "REFUSED: SPIKE_DIR must be a folder named grist-spike below the home or the temporary folder, not hidden" >&2; exit 2; }
+  mkdir -p "$SP"; chmod 700 "$SP" ;;
+esac
 say() { printf '\n== %s\n' "$*"; }
 sec() { [[ -s "$SP/$1" ]] || { umask 077; openssl rand -hex 16 >"$SP/$1"; }; cat "$SP/$1"; }
 
@@ -91,14 +105,6 @@ formula() {
   python3 -I "$HERE/grist-client.py" "$SP" login >/dev/null && python3 -I "$HERE/grist-client.py" "$SP" formula
 }
 
-# the private directory is removed only if it is a folder named grist-spike, below the home or the temporary folder, and never the home itself
-spike_dir_is_safe() {
-  local p
-  p=$(realpath -m -- "$1") || return 1
-  [ "${p##*/}" = grist-spike ] || return 1
-  case $p in "$HOME"/*|/tmp/*|"${TMPDIR:-/tmp}"/*) ;; *) return 1 ;; esac
-  [ "$p" != "$HOME" ] && [ "$p" != / ]
-}
 down() {
   say "cleanup"
   podman pod rm -f "$POD" 2>&1 | tail -1
