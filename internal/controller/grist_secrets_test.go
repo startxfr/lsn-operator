@@ -50,7 +50,11 @@ func TestGristOwnSecretsOnlyDoesNotTrustAnOwnerReference(t *testing.T) {
 	// The secret that the operator made for a Suite, as the Secrets of its infrastructure carry the labels.
 	made := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "suite-db", Namespace: "acme",
 		Labels: map[string]string{lasuitev1alpha1.LabelManagedBy: lasuitev1alpha1.ManagedByValue, infra.LabelSuite: "with"}}}
-	r := &appReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(withGrist, withoutGrist, made).Build(), app: gristApp{enabled: true}}
+	// a Suite that is going away: it enables Grist, and its Grist is not its own any more
+	now := metav1.Now()
+	going := withGrist.DeepCopy()
+	going.Name, going.UID, going.DeletionTimestamp, going.Finalizers = "going", "u-going", &now, []string{"lasuite.startx.fr/test"}
+	r := &appReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(withGrist, withoutGrist, made, going).Build(), app: gristApp{enabled: true}}
 
 	grist := func(name string, owner *metav1.OwnerReference) *lasuitev1alpha1.Grist {
 		g := &lasuitev1alpha1.Grist{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "acme"}}
@@ -87,6 +91,16 @@ func TestGristOwnSecretsOnlyDoesNotTrustAnOwnerReference(t *testing.T) {
 		{"an owner of another API group with the name and the UID of the Suite", func() *lasuitev1alpha1.Grist {
 			g := grist("grist", &metav1.OwnerReference{Name: "with", UID: "u-with"})
 			g.OwnerReferences[0].APIVersion = "example.com/v1"
+			return g
+		}(), true},
+		{"the Suite is being deleted (review R5)", func() *lasuitev1alpha1.Grist {
+			g := withManagers(grist("grist", &metav1.OwnerReference{Name: "going", UID: "u-going"}), suiteFieldOwner)
+			return g
+		}(), true},
+		{"the controller has the name of another Suite", withManagers(grist("grist", &metav1.OwnerReference{Name: "without", UID: "u-with"}), suiteFieldOwner), true},
+		{"an owner whose apiVersion does not parse", func() *lasuitev1alpha1.Grist {
+			g := withManagers(grist("grist", &metav1.OwnerReference{Name: "with", UID: "u-with"}), suiteFieldOwner)
+			g.OwnerReferences[0].APIVersion = "a/b/c"
 			return g
 		}(), true},
 		{"the right reference, but the Suite did not create the Grist (review Q1)", grist("grist", &metav1.OwnerReference{Name: "with", UID: "u-with"}), true},
