@@ -636,20 +636,35 @@ func (r *appReconciler) release(ctx context.Context, src release.Source, referen
 // A missing key stops the reconcile unless it is optional.
 func (r *appReconciler) readKeys(ctx context.Context, a appObject, ref *corev1.LocalObjectReference,
 	keys map[string]*string, optional ...string) *step {
+	_, s := r.readKeysOf(ctx, a, ref, keys, optional...)
+	return s
+}
+
+// readKeysOf is readKeys that gives the Secret that it read too, for what depends on who wrote it.
+func (r *appReconciler) readKeysOf(ctx context.Context, a appObject, ref *corev1.LocalObjectReference,
+	keys map[string]*string, optional ...string) (*corev1.Secret, *step) {
 	secret := &corev1.Secret{}
 	if err := r.Get(ctx, client.ObjectKey{Namespace: a.GetNamespace(), Name: ref.Name}, secret); err != nil {
-		return &step{stateDegraded, lasuitev1alpha1.ReasonConnectionMissing,
+		return nil, &step{stateDegraded, lasuitev1alpha1.ReasonConnectionMissing,
 			fmt.Sprintf("Secret %s: %v", ref.Name, err), retryDelay}
 	}
 	for _, k := range slices.Sorted(maps.Keys(keys)) {
 		v, ok := secret.Data[k]
 		if !ok && !slices.Contains(optional, k) {
-			return &step{stateDegraded, lasuitev1alpha1.ReasonConnectionMissing,
+			return nil, &step{stateDegraded, lasuitev1alpha1.ReasonConnectionMissing,
 				fmt.Sprintf("Secret %s has no key %s", ref.Name, k), 0}
 		}
 		*keys[k] = string(v)
 	}
-	return nil
+	return secret, nil
+}
+
+// trustsItsOwnCA tells whether the apps use the ca.crt of an oidc connection Secret as the CA that they trust: only when the Secret is one
+// that the operator wrote (the labels that it puts on the Secrets of a Suite). A Secret that a person wrote, for an external Keycloak, may
+// carry a ca.crt that the apps ignored before ADR-0030, and that is not the whole trust store of a pod: it is not mounted.
+func trustsItsOwnCA(secret *corev1.Secret) bool {
+	return secret != nil && len(secret.Data[infra.KeyCACert]) > 0 &&
+		secret.Labels[lasuitev1alpha1.LabelManagedBy] == lasuitev1alpha1.ManagedByValue && secret.Labels[infra.LabelSuite] != ""
 }
 
 // fileScanner tells whether the apps Secret of the app points to a file scanner

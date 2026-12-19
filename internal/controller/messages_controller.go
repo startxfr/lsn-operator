@@ -135,12 +135,13 @@ func (k messagesApp) values(ctx context.Context, r *appReconciler, a appObject, 
 	}
 	// The CA bundle for Keycloak is there when the platform reaches it over HTTPS (ADR-0030).
 	var oidcCA string
-	if s := r.readKeys(ctx, a, conn.OIDC, map[string]*string{
+	oidcSecret, s := r.readKeysOf(ctx, a, conn.OIDC, map[string]*string{
 		c.KeyIssuer: &p.OIDC.Issuer, c.KeyIntIssuer: &p.OIDC.InternalIssuer, c.KeyCACert: &oidcCA},
-		c.KeyIntIssuer, c.KeyCACert); s != nil {
+		c.KeyIntIssuer, c.KeyCACert)
+	if s != nil {
 		return appValues{}, s
 	}
-	p.OIDC.CA = oidcCA != ""
+	p.OIDC.CA = oidcCA != "" && trustsItsOwnCA(oidcSecret)
 	if conn.Search != nil {
 		if s := r.readKeys(ctx, a, conn.Search, map[string]*string{c.KeyIndexPrefix: &p.IndexPrefix}); s != nil {
 			return appValues{}, s

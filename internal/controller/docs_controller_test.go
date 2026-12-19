@@ -339,6 +339,52 @@ var _ = Describe("Docs controller", func() {
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
 	})
 
+	It("trusts the ca.crt of an oidc Secret as the only CA of its pods only when the operator wrote the Secret", func() {
+		// A Secret that a person wrote for an external Keycloak may carry a ca.crt that the apps ignored before ADR-0030: it is no trust store.
+		for name, labels := range map[string]map[string]string{
+			"ctl-ca-user":     nil,
+			"ctl-ca-operator": {"app.kubernetes.io/managed-by": "lsn-operator", "lasuite.startx.fr/suite": "acme"},
+		} {
+			d := newDocs(name)
+			secret(name+"-db", map[string]string{"host": "pg", "port": "5432", "dbname": "docs", "username": "docs", "password": "x"})
+			secret(name+"-cache", map[string]string{"url": "redis://valkey:6379/0"})
+			secret(name+"-s3", map[string]string{"endpoint": "http://minio.minio.svc.cluster.local:9000", "bucket": "docs"})
+			oidc := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name + "-oidc", Namespace: testNamespace, Labels: labels},
+				StringData: map[string]string{"issuer": "https://sso.example.com/realms/acme", "clientId": "docs", "clientSecret": "x", "ca.crt": "CA"}}
+			Expect(k8sClient.Create(ctx, oidc)).To(Succeed())
+			DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, oidc))).To(Succeed()) })
+			Expect(k8sClient.Create(ctx, d)).To(Succeed())
+			DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, d))).To(Succeed()) })
+			reconcileDocs(d)
+
+			migrate := &batchv1.Job{}
+			migrateKey := client.ObjectKey{Namespace: testNamespace, Name: name + "-backend-migrate"}
+			for range 3 {
+				if k8sClient.Get(ctx, migrateKey, migrate) == nil {
+					break
+				}
+				jobs := &batchv1.JobList{}
+				appObjects(jobs, d)
+				for i := range jobs.Items {
+					completeJob(ctx, &jobs.Items[i])
+				}
+				reconcileDocs(d)
+			}
+			Expect(k8sClient.Get(ctx, migrateKey, migrate)).To(Succeed(), name)
+			env := map[string]string{}
+			for _, e := range migrate.Spec.Template.Spec.Containers[0].Env {
+				env[e.Name] = e.Value
+			}
+			if labels == nil {
+				Expect(env).NotTo(HaveKey("SSL_CERT_FILE"), name+": a Secret that the operator did not write is not a trust store")
+				Expect(env).NotTo(HaveKey("REQUESTS_CA_BUNDLE"), name)
+			} else {
+				Expect(env).To(HaveKey("SSL_CERT_FILE"), name)
+				Expect(env).To(HaveKey("REQUESTS_CA_BUNDLE"), name)
+			}
+		}
+	})
+
 	It("rolls the pods that read the connection Secrets when one of them changes", func() {
 		d := newDocs("ctl-roll")
 		secret("ctl-roll-db", map[string]string{"host": "pg", "port": "5432", "dbname": "docs", "username": "docs", "password": "x"})
