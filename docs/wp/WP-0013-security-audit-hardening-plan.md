@@ -407,6 +407,14 @@ The tasks planned for `v0.12` from the start:
     Messages and the scanner, and the writer of an app resource can write a controller reference that names an existing `Suite` and its UID
     (the UID is readable on the `Suite`). Grist requires the `Suite` to enable it AND to control it by name and UID (T4, N2 of lsn-security);
     apply the same rule to the other kinds.
+  - Open, for a later review: whether and how to contact the upstream project of the file scanner chart about the clamav entrypoint fixed
+    on 2026-12-19 (ADR-0029, residual of the clamav entrypoint). The user decided on 2026-12-19: no contact with upstream for now. Never
+    from a session.
+  - Nits of the chart reviews of 2026-12-19, for a commit after the publication of the fixed charts: the `fail` messages of Docs, Drive and the
+    scanner print the refused value (cut it, or print none, as Messages does); `dnsName` accepts dots, so a `fullnameOverride` with a dot passes
+    the chart and fails at apply for a Service; `exav.extraEnv` refuses `|`, `&` and a backslash where they do no harm (over-strict); Messages
+    `workers.*.concurrency` is not typed; the fuzz script of the charts needs a single-quote payload and a report of a value that lands inside a
+    larger string.
   - A generic check of the pod in the policy of the rendered workloads (ADR-0023), for every kind: `serviceAccountName`,
     `automountServiceAccountToken`, `shareProcessNamespace`, `hostNetwork`, `hostPID`, `hostIPC`, the volumes that the chart plans, no exec probe
     or lifecycle hook, no privileged container. It must keep the charts that set a service account on purpose, so it needs the allowlist of the
