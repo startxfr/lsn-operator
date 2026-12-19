@@ -350,6 +350,9 @@ Moved from `v0.11` by the user's decision of 2026-12-13:
   - F9: remove `KeycloakRouteAnswers` in `removeTransportConditions`, with a test of the managed, external, managed round trip.
   - F10: test the status update of a `v0.10` binary against the CRD (stripped status).
   - F12: the status of ADR-0030 (accepted when the SNO gate has passed) and the wording of the rollouts that come after the first.
+- [ ] Grist-infra-followup (`v0.12`, T5 of WP-0014): the PostgreSQL cluster of a Suite is one object, so while the role or the database of Grist is not
+      ready, `InfrastructureReady` of the whole Suite is `False` and the apps that are not created yet wait (Valkey and bucket of Grist are told apart in
+      `GristInfrastructureReady`, the cluster is not). Split what is Grist's in the readiness of the cluster, or give Grist a cluster of its own.
 - [ ] D1-k8s: Keycloak over HTTPS inside the cluster on standard Kubernetes, with a certificate from the
       platform issuer; the same settings as D1-os.
 - [ ] N2: egress NetworkPolicies per `Suite` namespace (point 6 of ADR-0025), beyond N2-min.
