@@ -45,8 +45,16 @@ after rendering (ADR-0023) catches a pod that is root on the node, not a value t
   Parse, where a release that allows such a path is refused (so `TestPublishedReleases` applies it to every release file;
   a path of one key and a path under `global` are refused too), and at run time, to every leaf that a user sets, even under a
   path that the release allows, so that a list approved once cannot open a key that a chart later gives a new meaning.
+- **Three closed paths, by prefix.** Three maps and lists that the charts copy to a manifest, or into a setting that the backend
+  reads, are closed to the users with everything under them, whatever a release lists: `backend.cronjobs` (a command to run:
+  Docs and Drive), `malwareDetection.fileScanner.parameters` (merged into the JSON of the malware detection: Docs and
+  Drive) and `clamav.conf` (the options of clamd, which the chart maps to `CLAMD_CONF_<option>`: the file scanner). The
+  keys are compared exactly from the top of the values, so `backend.cronjobs.0.command` is refused as `backend.cronjobs` is, and
+  `clamav.extraConf.AlertEncrypted*` (below) is not touched. They were found by `hack/chart-scalars-fuzz.py --passthrough-out`
+  on the three charts; `TestPassThroughPathsOfTheChartsAreClosed` fails when a new pass-through path can be allowed without a
+  reason, and a test of each app shows that nothing the operator writes (`Values()`, `Defaults()`) lies under them.
 - **One exception, in the code.** The three leaves `clamav.extraConf.AlertEncrypted`, `AlertEncryptedArchive` and
-  `AlertEncryptedDoc` (user decision G7 of 2026-12-12: the team sets them per `Suite`) are allowed with a scalar value, and
+  `AlertEncryptedDoc` (user decision G7 of 2026-12-12: the team sets them per `Suite`) are allowed with a boolean or the string `yes` or `no`, and nothing else (the entrypoint of the clamav container writes the value into clamd.conf as it is, so any other text would be a line of that file), and
   only those leaves: not `clamav.extraConf` as a whole, not another key of that map (`ScanArchive`, `MaxFileSize`), not a
   map or a list under them. A release cannot extend the list of exceptions.
 - **Kinds and empty values.** Under an allowed path a value keeps the kind of the value it replaces in the release or in the
@@ -76,6 +84,22 @@ after rendering (ADR-0023) catches a pod that is root on the node, not a value t
   operator before this one refuses it as unknown. The release sets `minOperatorVersion` to the operator that brings
   the field. The first release with lists comes after review of the paths (the next suite release after
   `2027.1.0-alpha.12`), published from `main` as every release (ADR-0026).
+
+## Residual: the values of the clamd options (scanner charts up to alpha.12)
+
+The entrypoint of the clamav container of the file-scanner chart did not write the value of a clamd option into `clamd.conf` as plain text. A value
+could act on the container, and a second option could be set through it. The values come from `clamav.conf`, `clamav.extraConf` and
+`exav.extraEnv`, and the leaves `clamav.extraConf.AlertEncrypted*` are the ones that a team sets (user decision G7): this was reachable by a
+namespace admin, and by a delegated app role with write on the `FileScanner` or the `Suite` resource. The suite releases `2027.1.0-alpha.6` to
+`2027.1.0-alpha.12` are concerned: they pin the scanner charts `0.6.0-startx.3` (alpha.6, alpha.7) and `0.6.0-startx.4` (alpha.8 to alpha.12);
+`alpha.1` to `alpha.5` have no file scanner. This is read from the release files and from the history of the fork: the chart bytes as published
+were not checked. The entrypoint was inherited with the chart. The release for the operator v0.11 (alpha.13) closes it in three places:
+`valuepolicy` takes only a boolean or yes or no on the `AlertEncrypted*` leaves, the chart refuses a control character and the other characters
+that a value of a clamd option does not need, in the values of the three maps, and the entrypoint writes the options as plain text, and
+`clamav.conf` is a closed path. A `Suite` that stays on an older release keeps the hole until it moves to alpha.13.
+
+The user decided on 2026-12-19 that there is no contact with upstream for now; the question is an open item for a later review (WP-0013,
+H-grist-followups).
 
 ## Consequences
 

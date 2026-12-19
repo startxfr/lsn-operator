@@ -116,7 +116,7 @@ func DropNotAllowed(user map[string]any, allowed []string, existing map[string]a
 		case v == nil:
 		case valuepolicy.Forbidden(p) != "":
 		case insideList(p, v):
-		case valuepolicy.IsException(p) && !isScalar(v):
+		case valuepolicy.IsException(p) && !valuepolicy.ExceptionValueOK(v):
 		case found && old != nil && kindOf(old) != kindOf(v):
 		case replacesAScalar(existing, p):
 		default:
@@ -187,14 +187,6 @@ func kindOf(v any) string {
 	default:
 		return "number"
 	}
-}
-
-func isScalar(v any) bool {
-	switch kindOf(v) {
-	case "string", "bool", "number":
-		return true
-	}
-	return false
 }
 
 // valueAt reads the value at a path.

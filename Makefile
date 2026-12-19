@@ -434,6 +434,10 @@ check-e2e-fixtures: ## Fail when a Docker Hub image comes back in the tests, the
 	hack/check-e2e-fixtures.sh
 	hack/check-e2e-fixtures-test.sh
 
+.PHONY: check-chart-scalars
+check-chart-scalars: ## Test hack/chart-scalars-fuzz.py, which finds the values of a Helm chart that are written as raw YAML (needs helm and PyYAML, skips without).
+	hack/chart-scalars-fuzz-test.sh
+
 .PHONY: check-api-text
 check-api-text: ## Fail when a CRD or the CSV cites an ADR.
 	@if grep -rnE 'ADR-[0-9]' $(API_TEXT_PATHS); then \

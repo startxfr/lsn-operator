@@ -28,7 +28,56 @@ var forbiddenParts = []string{"image", "env", "container", "sidecar", "securityc
 	"service", "toleration", "nodeselector", "nodename", "affinity", "topologyspread", "priorityclass", "runtimeclass", "dns",
 	"lifecycle", "privileged", "capabilit", "runas", "domain", "ingress", "egress", "existing"}
 
-// exceptions are the exact leaves that a user may set although a part of their path is forbidden, with a scalar value
+// closedPaths are the maps and lists that a chart copies to a manifest, or to a setting that the backend reads, as they are, and that
+// no user may set, whatever a suite release lists: the cron jobs (a command to run), the parameters of the malware detection (merged
+// into the JSON that the backend reads), and the options of clamd (the scanning, which the team may only turn down for an encrypted
+// archive, by the exceptions below). A path is closed with everything under it: backend.cronjobs.0.command is refused as
+// backend.cronjobs is. The keys are compared exactly, from the top of the values. The charts of the forks: Docs and Drive for the
+// first two, the file scanner for the third.
+var closedPaths = [][]string{
+	{"backend", "cronjobs"},
+	{"malwareDetection", "fileScanner", "parameters"},
+	{clamav, "conf"},
+}
+
+// ClosedPath returns the last key of the closed path that a path is, or is under, or "" when it is under none.
+func ClosedPath(path []string) string {
+	for _, c := range closedPaths {
+		if len(path) >= len(c) && slices.Equal(path[:len(c)], c) {
+			return c[len(c)-1]
+		}
+	}
+	return ""
+}
+
+// UnderClosedPaths lists the paths of values, written with dots, that are or lie under a closed path. The operator writes values of its
+// own (the defaults, the connections): a test of each app gives it what the operator writes, to show that closing a path cannot break
+// what the operator renders.
+func UnderClosedPaths(values map[string]any) []string {
+	var found []string
+	var walk func(node any, path []string)
+	walk = func(node any, path []string) {
+		if ClosedPath(path) != "" {
+			found = append(found, strings.Join(path, "."))
+			return
+		}
+		switch n := node.(type) {
+		case map[string]any:
+			for k, v := range n {
+				walk(v, append(slices.Clone(path), k))
+			}
+		case []any:
+			for i, v := range n {
+				walk(v, append(slices.Clone(path), fmt.Sprint(i)))
+			}
+		}
+	}
+	walk(values, nil)
+	slices.Sort(found)
+	return found
+}
+
+// exceptions are the exact leaves that a user may set although a part of their path is forbidden, with a boolean or yes or no (ExceptionValueOK)
 // only. They are set per Suite by the team and weaken nothing the platform owns (user decision G7 of 2026-12-12: clamd
 // keeps scanning, and says that an encrypted archive is not an alert). The list is here: a release cannot extend it.
 var exceptions = [][]string{
@@ -42,6 +91,19 @@ const (
 	extraConf = "extraConf"
 )
 
+// ExceptionValueOK tells whether a value may be set on a leaf of the exception list: a boolean, or the string yes or no. The chart maps the
+// leaf to an option of clamd.conf, which the entrypoint of the clamav container writes with the value as it is: another string would put
+// its own text in the configuration of the scanner (a new line starts another option).
+func ExceptionValueOK(v any) bool {
+	switch x := v.(type) {
+	case bool:
+		return true
+	case string:
+		return x == "yes" || x == "no"
+	}
+	return false
+}
+
 // IsException tells whether a path is one of the exact leaves of the exception list.
 func IsException(path []string) bool {
 	return slices.ContainsFunc(exceptions, func(e []string) bool { return slices.Equal(e, path) })
@@ -52,6 +114,9 @@ func IsException(path []string) bool {
 func Forbidden(path []string) string {
 	if IsException(path) {
 		return ""
+	}
+	if key := ClosedPath(path); key != "" {
+		return key
 	}
 	for i, key := range path {
 		lower := strings.ToLower(key)

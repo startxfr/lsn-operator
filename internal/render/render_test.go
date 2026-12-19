@@ -396,6 +396,14 @@ func TestTheKeysThatAreNeverAllowedAreDroppedAtRunTime(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(res.NotAllowed, []string{"clamav.extraConf.AlertEncrypted.x"}) {
 		t.Errorf("err %v, NotAllowed %v", err, res.NotAllowed)
 	}
+	// The value ends in clamd.conf: a string that is neither yes nor no is dropped, the new line that starts another option too.
+	for name, value := range map[string]any{"a new line": "no\nTCPSocket 9999\nScanArchive no", "another word": "maybe", "a number": 1, "a separator": "yes|;e id #"} {
+		user = map[string]any{"clamav": map[string]any{"extraConf": map[string]any{"AlertEncrypted": value}}}
+		res, err = Render(context.Background(), Input{Chart: c, App: app, Name: "demo", Namespace: "ns", UserValues: user})
+		if err != nil || !reflect.DeepEqual(res.NotAllowed, []string{"clamav.extraConf.AlertEncrypted"}) {
+			t.Errorf("%s: err %v, NotAllowed %v", name, err, res.NotAllowed)
+		}
+	}
 	// An empty map or a list at the leaf of the exception is not a scalar either.
 	for name, value := range map[string]any{"an empty map": map[string]any{}, "a list": []any{"yes"}} {
 		user = map[string]any{"clamav": map[string]any{"extraConf": map[string]any{"AlertEncrypted": value}}}
