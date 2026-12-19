@@ -63,7 +63,7 @@ or on the app resource:
 | `edition` | `community` (default), `full` | image `grist-oss`, or the image of the full edition that the user names by digest |
 | `auth.mode` | `oidc` | a Keycloak client of the app and `GRIST_OIDC_IDP_*`. `forwardAuth` is not in the enum (see the amendment of 2026-12-19): the CRD refuses it |
 | `auth.activationKeySecretRef` | a Secret of the `Suite` namespace | required with `edition: full`; never a value in the spec |
-| `fullEditionImage` | an image reference by digest only (`@sha256:` and 64 hex characters), no tag | required with `edition: full`, refused with `community`. STARTX mirrors and signs only the community image: this image comes from the registry of the customer, and the licence is the customer's. Who may name it is an open question (amendment of 2026-12-19) |
+| `fullEditionImage` | an image reference by digest only (`@sha256:` and 64 hex characters), no tag | required with `edition: full`, refused with `community`. STARTX mirrors and signs only the community image: this image comes from the registry of the customer, and the licence is the customer's. Only an image of the list of the platform is allowed (decision of 2026-12-19, below) |
 
 Default of `auth.mode`: `oidc`, in both editions: the spike T1 shows that the community image accepts it, with no activation
 key. `forwardAuth` is not implemented in the first version (no proxy to run) and is not in the enum either (it trusts a header: see the amendment of 2026-12-19). The global
@@ -225,9 +225,18 @@ possible administrator.
 ([ADR-0008](ADR-0008-platforms-and-exposure.md)). The platform provides it. When the platform has one domain only, the `Suite` refuses Grist with a
 condition; it never falls back to a subdomain.
 
-**Open question, the trust of the image of the full edition** (lsn-main, 2026-12-19, for lsn-security to rule). `fullEditionImage` receives the connection
-Secrets of the `Suite` (S3, OIDC). A tenant that can write a `Suite` would choose the image that receives them. Options: (1) any digest, as a tenant
-may write it; (2) only an image from a list on the `SuitePlatform` (registries or digests); (3) the field lives on the platform only. Not decided here.
+**Decision, the trust of the image of the full edition** (lsn-main raised it, lsn-security ruled on 2026-12-19). `fullEditionImage` receives the
+connection Secrets of the `Suite` (S3, OIDC) and the session secret, and runs under the workload policy and the egress of the platform, so a tenant that can
+write a `Suite` must not introduce an image that the platform has not chosen. Option (2) is taken: only an image from a list on the `SuitePlatform`,
+`spec.allowedGristFullEditionImages`, written by the cluster admin (the platform is cluster-scoped, so the access model already covers it): images by digest, or
+a registry path that ends with a slash in which an image by digest is allowed. A tag is refused everywhere (the schema).
+- With an empty or unset list, `edition: full` stops with a condition that names the missing list. It never falls back to the community image and never
+  accepts any digest. A `Suite` that names a digest that is not on the list gets the condition and no workload (T6, `TestGristFullEditionNeedsAnImageOfThePlatformList`).
+- Whether upstream signs its images is not verified (T1). What replaces a signature for an image of this list is the digest that the platform admin
+  records in it. Where the workload policy of [ADR-0023](ADR-0023-policy-for-rendered-workloads.md) can check a signature, it applies.
+- The activation key Secret is in the namespace of the `Suite`; the operator refuses that the same Secret serves anything else, and the key is never in a log, a
+  status, a condition, an event or a rendered env (`secretKeyRef` only: `TestGristActivationKeySecretIsUsedOnlyHere`, T6).
+The options (1) any digest and (3) the field on the platform only were not taken: (3) would remove the choice that the user gave the customer on 2026-12-14.
 The licence of the full edition stays the question of the user.
 
 ## Consequences

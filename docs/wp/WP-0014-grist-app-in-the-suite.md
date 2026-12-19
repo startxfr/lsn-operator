@@ -48,7 +48,8 @@ and the app runs on kind and on the OpenShift lab with the edition and the login
   community image).
 - [ ] T3 API: the kind `Grist`, `Suite.spec.apps.grist` (`enabled`, `edition`, `auth.mode`,
   `auth.activationKeySecretRef`, `fullEditionImage` by digest, `docWorkers.replicas`, `values`), CRD and RBAC rules, samples, a conversion test.
-  `forwardAuth` is not in the enum (the CRD refuses it). Active tests from the first commit: `TestGristCRDCannotCarryABootKey` and
+  `forwardAuth` is not in the enum (the CRD refuses it). `SuitePlatform.spec.allowedGristFullEditionImages` is added in the same commit (decision of lsn-security,
+  2026-12-19: only an image of this list, empty means the full edition is refused). Active tests from the first commit: `TestGristCRDCannotCarryABootKey` and
   `TestGristActivationKeyIsNeverAValue` (the schema walk of the boot key requirement); named tests skipped until their task, each with the task in the
   skip message: see "Named tests" below.
 - [ ] T4 Controller and `internal/apps/grist`: creation by the `Suite` ([ADR-0017](../adr/ADR-0017-suite-composition.md)),
@@ -59,7 +60,8 @@ and the app runs on kind and on the OpenShift lab with the edition and the login
   generated Secrets (session secret, boot key: random per `Suite`, rotatable), per-`Suite` isolation ([ADR-0024](../adr/ADR-0024-per-suite-isolation-of-external-data.md)).
 - [ ] T6 Login: the Keycloak client of the app (OIDC mode, `GRIST_IN_SERVICE=true`, `GRIST_FORCE_LOGIN=true`, a verified e-mail required, the route refuses
   `/boot` and `/admin` from outside); `forwardAuth` is refused by the CRD; the activation key
-  from a Secret, refused when it is missing with `edition: full`; the images by digest in both editions; Grist is in the effect gate of D1 (`appsHoldHTTPS`) and
+  from a Secret in the namespace of the `Suite`, refused when it is missing with `edition: full` or when something else uses it; the images by digest in both editions;
+  the full edition stops with a condition when `allowedGristFullEditionImages` is empty or does not hold the image, with no workload and no fallback; Grist is in the effect gate of D1 (`appsHoldHTTPS`) and
   follows the label rule of `trustsItsOwnCA`.
 - [ ] T7 Exposure and policies: the hosts and routes ([ADR-0008](../adr/ADR-0008-platforms-and-exposure.md)); NetworkPolicies
   and the egress policy ([ADR-0019](../adr/ADR-0019-networkpolicies-of-a-suite.md)); webhooks and `REQUEST` off by default; the doc workers hold no client secret,
@@ -87,6 +89,9 @@ Each test below exists from the first commit of its task; until then it is skipp
 | Test | Task | What it proves |
 |---|---|---|
 | `TestGristCRDCannotCarryABootKey` | T3 (active) | no property of the Grist CRD or of `Suite.spec.apps.grist`, in spec or status, can carry a boot key |
+| `TestGristImagesAreByDigest` | T3 (active) | the image fields of the app, of the Suite and of the platform list refuse a tag |
+| `TestGristFullEditionNeedsAnImageOfThePlatformList` | T6 | an empty list, or an image that is not on it, gives a condition and no workload; a tenant cannot edit the list |
+| `TestGristActivationKeySecretIsUsedOnlyHere` | T6 | the key Secret is in the namespace of the Suite, used by nothing else, and in no status, condition, event, log or rendered env |
 | `TestGristActivationKeyIsNeverAValue` | T3 (active) | the activation key is a reference; its value appears in no status, condition, event, log or rendered env (`secretKeyRef` only) |
 | `TestGristEffectAssertionCoversEveryEnvPath` | T4 | env, `envFrom`, `command`, `args`, init containers, sidecars are asserted on the applied objects, for the sandbox, the boot key, the admin e-mail and the widget list |
 | `TestGristNoResourceEventOrConditionHoldsTheBootKey` | T5 | no rendered resource, event, condition or status holds the key |
