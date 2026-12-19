@@ -131,7 +131,7 @@ The script does not name the Grist image (the checker of the e2e fixtures refuse
   outside, and the decision for `/admin` is taken with a test (it needs an administrator identity); (2) the pod log is a secret: the
   delegation roles that read pod logs are named in the user guide, and the key is never copied into an event, a condition or a
   status; (3) a test proves both (a request to `/boot` on the public route is refused; no rendered resource, event or condition holds
-  the key). `GRIST_BOOT_KEY` set from a Secret does not change the log: the configuration echo prints it.
+  the key). `GRIST_BOOT_KEY` set from a Secret does not change the log: the configuration echo prints it. The key is also accepted as the header `x-boot-key` on every API route (T9, 2026-12-19, see requirement 9).
 - **Random UID.** The image starts as root and drops to the user `grist`; with `--user 12345:0 --cap-drop ALL --security-opt
   no-new-privileges` and a `/persist` that group 0 can write, it starts and serves (`restricted-v2` compatible in principle; not tried
   on OpenShift). The chart must not set `runAsUser`. Port 8484; no health check in the image (`/status` answers `200`).
@@ -182,6 +182,10 @@ The script does not name the Grist image (the checker of the e2e fixtures refuse
    patch of the fork that makes the routing case-sensitive and/or stops printing the key or disables the boot login while OIDC is active (fork WP-0014, T9) blocks the switch-on of
    `--enable-grist`: until it is reviewed and the image that STARTX mirrors or builds carries it, the flag stays off in every shipped manifest, bundle and sample, and the lab gate (T12) tests `/BOOT` and `/Boot`.
    T10 has two tests: the admin API refuses (`403`) a signed-in user who is not the administrator, and `/admin` gives an anonymous caller nothing useful.
+   **The route rule never protected the admin API from the boot key**: read in the source of the fork (T9, 2026-12-19), the header `x-boot-key` gives the install administrator on ANY API route
+   (`Authorizer.ts` l.328 to 335), not only under `/boot`. Until the patch of the fork is in the image, whoever can read the pod log, or the environment of the pod, is the install administrator through that header, whatever the
+   routes say. The patch (fork WP-0014, T9) makes the boot key unusable once the installation is in service with an external login system: no value is read, so the key is not printed, `/boot/verify-boot-key`,
+   `/boot/login` and the header all refuse it (the case of the path no longer matters). This is why `--enable-grist` stays off until the patch is in the image that STARTX runs.
 
 ## Findings of T1, second part (2026-12-19): read in the source of the fork, not run
 
