@@ -173,8 +173,10 @@ The script does not name the Grist image (the checker of the e2e fixtures refuse
 8. Supply chain: the community image is mirrored and pinned by digest; the image of the full edition is pinned by
    digest by its user. T1 records whether upstream signs the images; if it does not, the ADR says what replaces the
    verification.
-9. Admin: the default e-mail, the support user and the boot key (`GRIST_BOOT_KEY`) are not set from user values and the
-   admin page is not reachable through the public route.
+9. Admin: the default e-mail, the support user and the boot key (`GRIST_BOOT_KEY`) are not set from user values. Decision of the user, 2026-12-19 (it
+   replaces "the admin page is not reachable through the public route"): the public routes refuse `/boot` and everything under it, on every host, the doc workers' hosts included;
+   `/admin` stays reachable, because the administrator named by `adminEmail` administers the instance there. It needs an OIDC sign-in with that address, verified by Keycloak (requirement 12);
+   with no `adminEmail` nobody can enter it (the reserved address). Whether `/admin` also answers for another signed-in user is checked in T10, not assumed.
 
 ## Findings of T1, second part (2026-12-19): read in the source of the fork, not run
 
@@ -287,7 +289,7 @@ only the condition `GristAdmin` with the reason `Configured` or `NoAdmin`, never
 an e-mail that Keycloak has verified. The effect assertion allows only that value or the sentinel (`TestGristAdminEmailSentinel`). The person who writes `adminEmail` is the customer of the `Suite`, see the residual below.
 
 **Decision, Valkey** (ruling of lsn-security, 2026-12-19; it is a ruling, not a proposal). Grist always has a Valkey instance of its own per `Suite`, in the namespace of the `Suite`: not an ACL user, not a database index on the
-cache or the durable instance, and no external Valkey in `v0.11` (an external one is refused with a message in `InfrastructureReady`). The password comes from a Secret that only the Grist pods and that Valkey mount, and
+cache or the durable instance, and the external Valkey of a platform is never used for Grist (a `Suite` that has an external Valkey component gets Grist on its built-in instance anyway; the other apps keep the external one). The password comes from a Secret that only the Grist pods and that Valkey mount, and
 `--requirepass` is on. A NetworkPolicy lets the Grist pods only reach port 6379 of it. The row "an ACL user per `Suite`, limited to its key prefix, or to its database number" of the table of
 [ADR-0024](ADR-0024-per-suite-isolation-of-external-data.md) is struck for Grist, and the five test cases of lsn-security go into `TestGristValkeyIsolatedPerSuite` (T5).
 

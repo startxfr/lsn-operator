@@ -60,8 +60,9 @@ and the app runs on kind and on the OpenShift lab with the edition and the login
 - [ ] T5 Infrastructure: database and role in PostgreSQL, the documents bucket (one bucket, one set of credentials, the checks of D5; the operator CHECKS the versioning and sets `BucketNotVersioned`, it never enables it; see the findings of T1, second part),
   Valkey of its own per `Suite` for Grist (ruling of lsn-security, 2026-12-19: an instance in the namespace of the `Suite`, no ACL user, no database index on the cache or durable instance, no external Valkey in v0.11, the password in a Secret mounted by the Grist pods and that Valkey only, `--requirepass`, a NetworkPolicy for the Grist pods only on 6379; the same question stays open for the scanner queue), the
   generated Secrets (session secret, boot key: random per `Suite`, rotatable), per-`Suite` isolation ([ADR-0024](../adr/ADR-0024-per-suite-isolation-of-external-data.md)).
-- [ ] T6 Login: the Keycloak client of the app (OIDC mode, `GRIST_IN_SERVICE=true`, `GRIST_FORCE_LOGIN=true`, a verified e-mail required, the route refuses
-  `/boot` and `/admin` from outside); `forwardAuth` is refused by the CRD; the activation key
+- [ ] T6 Login: the Keycloak client of the app (OIDC mode, `GRIST_IN_SERVICE=true`, `GRIST_FORCE_LOGIN=true`, a verified e-mail required, the public routes refuse
+  `/boot` on every host (the user, 2026-12-19: `/admin` stays reachable for the administrator of `adminEmail`); a Grist with no Suite has no platform and so no list of images:
+  the full edition is refused for that reason); `forwardAuth` is refused by the CRD; the activation key
   from a Secret in the namespace of the `Suite`, refused when it is missing with `edition: full` or when something else uses it; the images by digest in both editions;
   the full edition is REFUSED by the controller with a condition that names the reason only, until the user tells lsn-main that the licence is confirmed with Grist Labs (decision of
   2026-12-19): a refusal with a test, not a workload, and it holds even when the image is on `allowedGristFullEditionImages`; before that gate, the list is empty or lacks the image, with no workload and no fallback; the match is by whole path
@@ -98,18 +99,18 @@ Each test below exists from the first commit of its task; until then it is skipp
 |---|---|---|
 | `TestGristCRDCannotCarryABootKey` | T3 (active) | no property of the Grist CRD or of `Suite.spec.apps.grist`, in spec or status, can carry a boot key |
 | `TestGristImagesAreByDigest` | T3 (active) | the image fields of the app, of the Suite and of the platform list refuse a tag |
-| `TestGristFullEditionNeedsAnImageOfThePlatformList` | T6 | an empty list, or an image that is not on it, gives a condition and no workload; a tenant cannot edit the list |
-| `TestGristImageListMatchesWholePathSegments` | T6 | an image matches a registry path of the list by whole path segments: `registry/a/b` is allowed by `registry/a/`, `registry/a/bc` is not allowed by `registry/a/b/` |
-| `TestGristFullEditionConditionNamesNoImageNorRegistry` | T6 | the condition of a refused full edition names the reason only, never the image or the registry, which other tenants can read |
+| `TestGristFullEditionNeedsAnImageOfThePlatformList` | T6 (active, envtest) | an empty list, or an image that is not on it, gives a condition and no workload; a tenant cannot edit the list |
+| `TestGristImageListMatchesWholePathSegments` | T6 (active) | an image matches a registry path of the list by whole path segments: `registry/a/b` is allowed by `registry/a/`, `registry/a/bc` is not allowed by `registry/a/b/` |
+| `TestGristFullEditionConditionNamesNoImageNorRegistry` | T6 (active) | the condition of a refused full edition names the reason only, never the image or the registry, which other tenants can read |
 | `TestGristValidationRulesAreTheSameInBothPlaces` | T3 (active) | the two CEL rules of the settings, on Grist and on Suite.spec.apps.grist, are the same text |
-| `TestGristFullEditionIsRefusedEvenWithAListedImage` | T6 | until the user confirms the licence, edition full is refused with a condition that names the reason only, with an image on the list too |
-| `TestGristActivationKeySecretIsUsedOnlyHere` | T6 | the key Secret is in the namespace of the Suite, used by nothing else, and in no status, condition, event, log or rendered env |
+| `TestGristFullEditionIsRefusedEvenWithAListedImage` | T6 (active) | until the user confirms the licence, edition full is refused with a condition that names the reason only, with an image on the list too |
+| `TestGristActivationKeySecretIsUsedOnlyHere` | T6 (active, envtest) | the key Secret is in the namespace of the Suite, used by nothing else, and in no status, condition, event, log or rendered env |
 | `TestGristActivationKeyIsNeverAValue` | T3 (active) | the activation key is a reference; its value appears in no status, condition, event, log or rendered env (`secretKeyRef` only) |
 | `TestGristEffectAssertionCoversEveryEnvPath` | T4 | env, `envFrom`, `command`, `args`, init containers, sidecars are asserted on the applied objects, for the sandbox, the boot key, the admin e-mail and the widget list |
 | `TestGristNoResourceEventOrConditionHoldsTheBootKey` | T5 | no rendered resource, event, condition or status holds the key |
-| `TestGristRouteRefusesBoot` | T6 | the public route refuses `/boot` and what is under it |
+| `TestGristRouteRefusesBoot` | T6 (active) | the public route refuses `/boot` and what is under it |
 | `TestGristValkeyIsolatedPerSuite` | T5 | the five cases of lsn-security: a client of one `Suite` cannot reach the Valkey data of another, nor can a pod of another app of the same `Suite`; a mutation of the isolation fails it |
-| `TestGristForceLoginAndNoAnonymous` | T6, T10 | `GRIST_FORCE_LOGIN=true`, and an anonymous request creates and reads nothing |
+| `TestGristForceLoginAndNoAnonymous` | T6 (active), T10 | `GRIST_FORCE_LOGIN=true`, and an anonymous request creates and reads nothing |
 | `TestGristEffectAssertionPinsEveryDatabaseSetting` | T4 | each of the 18 variables of the pin table, removed or changed one by one on the applied objects (and in `envFrom`, init containers), gives a refusal |
 | `TestGristEmptyEnvIsAPin` | T4 | a name with no `value` and no `valueFrom` is an empty value (present); a missing name is a refusal, both ways |
 | `TestGristAdminEmailSentinel` | T4, T6 | `adminEmail` empty gives the three sentinels, set gives the address in `GRIST_ADMIN_EMAIL`, and the schema refuses `.invalid`, `support@getgrist.com`, two addresses, a name and upper case |
