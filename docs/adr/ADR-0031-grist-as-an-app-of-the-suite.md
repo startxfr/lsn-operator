@@ -288,7 +288,7 @@ cache or the durable instance, and no external Valkey in `v0.11` (an external on
 `--requirepass` is on. A NetworkPolicy lets the Grist pods only reach port 6379 of it. The row "an ACL user per `Suite`, limited to its key prefix, or to its database number" of the table of
 [ADR-0024](ADR-0024-per-suite-isolation-of-external-data.md) is struck for Grist, and the five test cases of lsn-security go into `TestGristValkeyIsolatedPerSuite` (T5).
 
-**The pin table** (requirement 16; the 12 settings that the database can persist, of `gristSettings.ts` l.46 to 71, and five more of lsn-security). Every value is in the env of every Grist container:
+**The pin table** (requirement 16; the 12 settings that the database can persist, of `gristSettings.ts` l.46 to 71, and six more of lsn-security: 18 variables in all). Every value is in the env of every Grist container:
 
 | Variable | Value |
 |---|---|

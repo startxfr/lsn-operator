@@ -54,7 +54,7 @@ and the app runs on kind and on the OpenShift lab with the edition and the login
   skip message: see "Named tests" below.
 - [ ] T4 Controller and `internal/apps/grist`: creation by the `Suite` ([ADR-0017](../adr/ADR-0017-suite-composition.md)),
   mapping to chart values, the allowlist of user values ([ADR-0029](../adr/ADR-0029-allowlist-of-user-values-in-the-suite-release.md)),
-  conditions (`Available`, `AppsReady`, `GristAdmin` with the reason `Configured` or `NoAdmin`), the suite release entry (chart by digest). The operator pins the 17 settings of the pin table
+  conditions (`Available`, `AppsReady`, `GristAdmin` with the reason `Configured` or `NoAdmin`), the suite release entry (chart by digest). The operator pins the 18 variables of the pin table
   of ADR-0031 in the env of every container (requirement 16), with the sentinels for the admin, support and default e-mails when `adminEmail` is unset; the effect assertion refuses a missing or a
   different value, and treats an empty `value` as present. The untrusted host must be on another site than the host of the app, or Grist is refused with a condition.
 - [ ] T5 Infrastructure: database and role in PostgreSQL, the documents bucket (one bucket, one set of credentials, the checks of D5; the operator CHECKS the versioning and sets `BucketNotVersioned`, it never enables it; see the findings of T1, second part),
@@ -108,7 +108,7 @@ Each test below exists from the first commit of its task; until then it is skipp
 | `TestGristRouteRefusesBoot` | T6 | the public route refuses `/boot` and what is under it |
 | `TestGristValkeyIsolatedPerSuite` | T5 | the five cases of lsn-security: a client of one `Suite` cannot reach the Valkey data of another, nor can a pod of another app of the same `Suite`; a mutation of the isolation fails it |
 | `TestGristForceLoginAndNoAnonymous` | T6, T10 | `GRIST_FORCE_LOGIN=true`, and an anonymous request creates and reads nothing |
-| `TestGristEffectAssertionPinsEveryDatabaseSetting` | T4 | each of the 17 settings of the pin table, removed or changed one by one on the applied objects (and in `envFrom`, init containers), gives a refusal |
+| `TestGristEffectAssertionPinsEveryDatabaseSetting` | T4 | each of the 18 variables of the pin table, removed or changed one by one on the applied objects (and in `envFrom`, init containers), gives a refusal |
 | `TestGristEmptyEnvIsAPin` | T4 | a name with no `value` and no `valueFrom` is an empty value (present); a missing name is a refusal, both ways |
 | `TestGristAdminEmailSentinel` | T4, T6 | `adminEmail` empty gives the three sentinels, set gives the address in `GRIST_ADMIN_EMAIL`, and the schema refuses `.invalid`, `support@getgrist.com`, two addresses, a name and upper case |
 | `TestGristAdminEmailIsInNoStatusConditionOrEvent` | T4 | the address is in the pod env only; the status has the condition `GristAdmin` with `Configured` or `NoAdmin` |
