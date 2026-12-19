@@ -73,6 +73,11 @@ func (gristApp) ownSecretsOnly(ctx context.Context, r *appReconciler, g *lasuite
 	return nil
 }
 
+// podLabels are the labels that the pods of a Grist carry (the chart selector, without the component): the pods are read as the cluster holds them.
+func (gristApp) podLabels(a appObject) map[string]string {
+	return map[string]string{"app.kubernetes.io/name": "grist", "app.kubernetes.io/instance": a.GetName()}
+}
+
 // gristKind is the kind in the app label of the objects of a Grist resource.
 const gristKind = "Grist"
 
@@ -99,6 +104,8 @@ type GristReconciler struct {
 }
 
 // The objects that Grist renders (Deployment, StatefulSet, Services, Routes or Ingresses, the ServiceAccount) are those of Docs: their RBAC is on DocsReconciler.
+// The pods of the app are read as the cluster holds them (the effect check): a read, which the manager role gives cluster-wide like the other reads.
+// +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
 // +kubebuilder:rbac:groups=lasuite.startx.fr,resources=grists,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=lasuite.startx.fr,resources=grists/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=lasuite.startx.fr,resources=grists/finalizers,verbs=update

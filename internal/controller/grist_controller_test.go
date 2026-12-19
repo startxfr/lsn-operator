@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -256,6 +257,30 @@ var _ = Describe("Grist controller", func() {
 		Expect(degraded.Message).To(ContainSubstring("made by the operator for a Suite"))
 		Expect(degraded.Message).NotTo(ContainSubstring(db.Name))
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "grist-borrow-2-home"}, &appsv1.Deployment{})).NotTo(Succeed())
+	})
+
+	It("reads the Pods by their labels: a container that an injector added is refused, with a Warning event and no value in the message (review S6)", func() {
+		r := reconciler(serve())
+		g := newGrist("grist-pods", r.AllowedReleaseRepositories[0], nil)
+		untilAvailable(r, g)
+		home := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "grist-pods-home"}, home)).To(Succeed())
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "grist-pods-home-x", Namespace: testNamespace, Labels: map[string]string{
+			"app.kubernetes.io/name": "grist", "app.kubernetes.io/instance": "grist-pods", "app.kubernetes.io/component": "home"}},
+			Spec: *home.Spec.Template.Spec.DeepCopy()}
+		pod.Spec.Containers = append(pod.Spec.Containers, corev1.Container{Name: "istio-proxy", Image: "registry.example.com/mesh/proxy@sha256:" + strings.Repeat("a", 64)})
+		Expect(k8sClient.Create(ctx, pod)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, pod))).To(Succeed()) })
+		rec := events.NewFakeRecorder(10)
+		r.Recorder = rec
+		pass(r, g)
+		pass(r, g)
+		degraded := condition(g, lasuitev1alpha1.ConditionDegraded)
+		Expect(degraded).NotTo(BeNil())
+		Expect(degraded.Reason).To(Equal(lasuitev1alpha1.ReasonPolicyRefused))
+		Expect(degraded.Message).To(ContainSubstring("Pod/grist-pods-home-x"))
+		Expect(degraded.Message).NotTo(ContainSubstring("registry.example.com"))
+		Expect(rec.Events).To(Receive(And(ContainSubstring("PodsDrifted"), Not(ContainSubstring("registry.example.com")))))
 	})
 
 	It("refuses an untrusted host that is missing, or on the site of the app, and creates no workload", func() {

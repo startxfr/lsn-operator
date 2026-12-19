@@ -110,6 +110,12 @@ func (v appValues) checked(objs []*unstructured.Unstructured) []string {
 	return v.check(objs)
 }
 
+// podSelector is an app kind whose pods are read too, as the cluster holds them: the labels that its pods carry. A pod is what an admission webhook or a person may have changed after the
+// workload said what it wanted (a container injected, a volume added), which the Deployment does not show.
+type podSelector interface {
+	podLabels(a appObject) map[string]string
+}
+
 // gater is an app kind that refuses a spec before the release is read, such as a kind that this operator does not run yet.
 type gater interface {
 	gate(ctx context.Context, r *appReconciler, a appObject) *step
@@ -1911,7 +1917,12 @@ func (r *appReconciler) liveEffect(ctx context.Context, a appObject, appLabel st
 	if err != nil {
 		return &step{stateDegraded, lasuitev1alpha1.ReasonApplyFailed, err.Error(), retryDelay}
 	}
-	return effectStep(vals.check(live), "the pods in the cluster", setCond)
+	violations := vals.check(live)
+	if len(violations) > 0 {
+		// The condition says it; an event too, so that the change is seen where the events are read (never a value: the violations name the variable or the field).
+		r.event(a, corev1.EventTypeWarning, "PodsDrifted", "%s", strings.Join(violations[:min(len(violations), 3)], "; "))
+	}
+	return effectStep(violations, "the pods in the cluster", setCond)
 }
 
 // liveWorkloads reads the workloads of an app as the cluster holds them: what runs is what counts, whatever layer wrote it.
@@ -1950,6 +1961,19 @@ func (r *appReconciler) liveWorkloads(ctx context.Context, a appObject, appLabel
 		st.Kind = "StatefulSet"
 		if err := add(st); err != nil {
 			return nil, err
+		}
+	}
+	if ps, ok := r.app.(podSelector); ok {
+		pods := &corev1.PodList{}
+		if err := reader.List(ctx, pods, client.InNamespace(a.GetNamespace()), client.MatchingLabels(ps.podLabels(a))); err != nil {
+			return nil, err
+		}
+		for i := range pods.Items {
+			pod := &pods.Items[i]
+			pod.Kind = "Pod"
+			if err := add(pod); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return out, nil

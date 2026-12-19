@@ -262,3 +262,98 @@ func TestGristWorkersHoldNoClientSecretNorToken(t *testing.T) {
 		}
 	}
 }
+
+// podsOf makes the Pods that the workloads would run, as a Pod of the cluster has them: the template of the workload, its labels, and what a cluster adds.
+func podsOf(t *testing.T, objs []*unstructured.Unstructured) []*unstructured.Unstructured {
+	t.Helper()
+	var pods []*unstructured.Unstructured
+	for _, kind := range []string{"Deployment", "StatefulSet"} {
+		spec, _ := podOf(t, objs, kind)
+		for _, u := range objs {
+			if u.GetKind() != kind {
+				continue
+			}
+			labels, _, _ := unstructured.NestedStringMap(u.Object, "spec", "template", "metadata", "labels")
+			pod := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Pod", "metadata": map[string]any{"name": u.GetName() + "-0"}}}
+			pod.SetLabels(labels)
+			pod.Object["spec"] = spec
+			if kind == "StatefulSet" { // the claim of the StatefulSet is a volume of its pods
+				spec["volumes"] = append(listOf(spec["volumes"]), map[string]any{"name": "persist", "persistentVolumeClaim": map[string]any{"claimName": "persist-" + u.GetName() + "-0"}})
+			}
+			pods = append(pods, pod)
+		}
+	}
+	return pods
+}
+
+// TestGristPodsAsTheClusterHoldThemAreChecked (review S6): the Pods are read too, since an admission webhook or a person changes a pod after its workload said what it wanted. The pods of the
+// workloads pass; an injected container, an init container, a volume, a variable, another service account or a token are refused, and a pod with no label of the app is not the operator's.
+func TestGristPodsAsTheClusterHoldThemAreChecked(t *testing.T) {
+	for _, openshift := range []bool{false, true} {
+		p := testParams(openshift)
+		res := renderGrist(t, p, nil, false)
+		base := podsOf(t, copyObjects(objects(res)))
+		if len(base) != 2 {
+			t.Fatalf("%d pods made, want a home and a doc pod", len(base))
+		}
+		// the workloads and the pods together, as the live check reads them
+		all := append(copyObjects(objects(res)), base...)
+		if got := EffectViolations(all, Effect(p)); len(got) != 0 {
+			t.Fatalf("openshift %v: the workloads and their pods are refused: %v", openshift, got)
+		}
+		for name, mutate := range map[string]func(pod map[string]any){
+			"an injected container": func(s map[string]any) {
+				s["containers"] = append(s["containers"].([]any), map[string]any{"name": "istio-proxy", "image": "registry.example.com/mesh/proxy@sha256:" + strings.Repeat("a", 64)})
+			},
+			"an init container": func(s map[string]any) {
+				s["initContainers"] = []any{map[string]any{"name": "init-iptables", "image": "registry.example.com/mesh/init@sha256:" + strings.Repeat("a", 64)}}
+			},
+			"an ephemeral container": func(s map[string]any) {
+				s["ephemeralContainers"] = []any{map[string]any{"name": "debugger", "image": "registry.example.com/debug/shell@sha256:" + strings.Repeat("a", 64)}}
+			},
+			"a volume of a host path": func(s map[string]any) {
+				s["volumes"] = append(listOf(s["volumes"]), map[string]any{"name": "host", "hostPath": map[string]any{"path": "/"}})
+			},
+			"a token":                 func(s map[string]any) { s["automountServiceAccountToken"] = true },
+			"host network":            func(s map[string]any) { s["hostNetwork"] = true },
+			"another service account": func(s map[string]any) { s["serviceAccountName"] = "default" },
+			"a variable": func(s map[string]any) {
+				c := firstContainer(s)
+				c["env"] = append(c["env"].([]any), map[string]any{"name": "LD_PRELOAD", "value": marker})
+			},
+		} {
+			pods := podsOf(t, copyObjects(objects(res)))
+			spec := pods[0].Object["spec"].(map[string]any)
+			mutate(spec)
+			got := strings.Join(EffectViolations(pods, Effect(p)), "\n")
+			if got == "" {
+				t.Errorf("openshift %v, %s: a pod that was changed after its workload is accepted", openshift, name)
+			}
+			if strings.Contains(got, marker) {
+				t.Errorf("openshift %v, %s: a value is in a message", openshift, name)
+			}
+		}
+		stray := podsOf(t, copyObjects(objects(res)))[0]
+		stray.SetLabels(map[string]string{"app.kubernetes.io/component": "other"})
+		if got := EffectViolations([]*unstructured.Unstructured{stray}, Effect(p)); !strings.Contains(strings.Join(got, "\n"), "did not render") {
+			t.Errorf("openshift %v: a pod of the app that is not a home or a doc pod is accepted: %v", openshift, got)
+		}
+	}
+}
+
+// TestGristACheckThatSeesNoGristContainerIsARefusal (review S6): a check that read objects with no container of Grist saw nothing of what it guards.
+func TestGristACheckThatSeesNoGristContainerIsARefusal(t *testing.T) {
+	p := testParams(false)
+	res := renderGrist(t, p, nil, false)
+	objs := copyObjects(objects(res))
+	for _, u := range objs {
+		if k := u.GetKind(); k == "Deployment" || k == "StatefulSet" {
+			spec, _ := podOf(t, []*unstructured.Unstructured{u}, k)
+			firstContainer(spec)["image"] = "registry.example.com/team/other@sha256:" + strings.Repeat("c", 64)
+			_ = unstructured.SetNestedMap(u.Object, spec, "spec", "template", "spec")
+		}
+	}
+	if got := strings.Join(EffectViolations(objs, Effect(p)), "\n"); !strings.Contains(got, "no container with the image of Grist") {
+		t.Errorf("a check that saw no container of Grist passes: %s", got)
+	}
+}

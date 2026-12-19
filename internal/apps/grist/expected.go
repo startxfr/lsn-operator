@@ -8,6 +8,7 @@ package grist
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -139,6 +140,10 @@ func expectedViolations(objs []*unstructured.Unstructured, p EffectParams) []str
 			continue
 		}
 		where := u.GetKind() + "/" + u.GetName()
+		if u.GetKind() == "Pod" {
+			out = append(out, podObjectViolations(where, u, p)...)
+			continue
+		}
 		role := e.workloadRole(u.GetKind(), u.GetName())
 		if role == "" {
 			out = append(out, where+": a workload that the operator did not render for this app")
@@ -154,6 +159,57 @@ func expectedViolations(objs []*unstructured.Unstructured, p EffectParams) []str
 	return out
 }
 
+// podObjectViolations checks a Pod of the app as the cluster holds it (read by its labels): what a workload controller, an admission webhook or a person made of it. A Pod has what the
+// cluster adds (the user that an SCC gives, the node), so the securityContext fields and the mounts of the template are not compared; the containers, the images, the variables, the volumes
+// and the host namespaces are, and a container that an injector added, or an init or ephemeral container, is a refusal.
+func podObjectViolations(where string, u *unstructured.Unstructured, p EffectParams) []string {
+	e := p.Expect
+	role, _, _ := unstructured.NestedString(u.Object, "metadata", "labels", "app.kubernetes.io/component")
+	if role != roleHome && role != roleDoc {
+		return []string{where + ": a pod of the app that the operator did not render"}
+	}
+	spec, _, _ := unstructured.NestedMap(u.Object, "spec")
+	var out []string
+	bad := func(format string, args ...any) { out = append(out, where+": "+fmt.Sprintf(format, args...)) }
+	if got, _ := spec["serviceAccountName"].(string); got != e.Name {
+		bad("serviceAccountName is not the service account of the app")
+	}
+	if got, ok := spec["automountServiceAccountToken"].(bool); !ok || got {
+		bad("automountServiceAccountToken is not false: the pod holds no token of the cluster")
+	}
+	for _, f := range []string{"hostNetwork", "hostPID", "hostIPC", "shareProcessNamespace"} {
+		if v, ok := spec[f].(bool); ok && v {
+			bad("%s is true", f)
+		}
+	}
+	for _, f := range []string{"initContainers", "ephemeralContainers", "hostAliases"} {
+		if v, set := spec[f]; set && !emptyValue(v) {
+			bad("%s is set; the operator renders none", f)
+		}
+	}
+	for _, it := range asList(spec["volumes"]) {
+		v, _ := it.(map[string]any)
+		name, _ := v["name"].(string)
+		switch {
+		case name == "persist" && (sourceOnly(v, "emptyDir") || sourceOnly(v, "persistentVolumeClaim")):
+		case name == "oidc-ca" && role == roleHome && e.CASecret != "" && sourceOnly(v, "secret") && secretVolumeName(v) == e.CASecret:
+		default:
+			bad("the volume %s is not one that the operator renders", name)
+		}
+	}
+	containers := asList(spec["containers"])
+	if len(containers) != 1 {
+		bad("the pod has %d containers, want the one container of Grist", len(containers))
+		return out
+	}
+	ct, _ := containers[0].(map[string]any)
+	if name, _ := ct["name"].(string); name != containerName {
+		bad("the container is not named %s", containerName)
+	}
+	out = append(out, envEqualViolations(where+", container "+containerName, ct, e.Env[role])...)
+	return out
+}
+
 // RequireWorkloads lists the workloads of the app that are missing from the objects, so that a check that sees a part of the app does not pass: the home servers and the doc workers
 // must both be there.
 func RequireWorkloads(objs []*unstructured.Unstructured, p EffectParams) []string {
@@ -166,6 +222,23 @@ func RequireWorkloads(objs []*unstructured.Unstructured, p EffectParams) []strin
 		if !have[w] {
 			out = append(out, w+": the workload is missing")
 		}
+	}
+	// A check that saw no container of Grist saw nothing of what it guards.
+	seen := false
+	for _, u := range objs {
+		path, ok := podSpecPaths[u.GetKind()]
+		if !ok {
+			continue
+		}
+		spec, _, _ := unstructured.NestedMap(u.Object, path...)
+		for _, ct := range asList(spec["containers"]) {
+			if image, _ := ct.(map[string]any)["image"].(string); slices.Contains(p.Images, image) {
+				seen = true
+			}
+		}
+	}
+	if !seen {
+		out = append(out, "no container with the image of Grist was found: the check saw nothing")
 	}
 	return out
 }
