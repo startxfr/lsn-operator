@@ -82,7 +82,8 @@ and the app runs on kind and on the OpenShift lab with the edition and the login
 - [ ] T9 Upgrade gate: the backup of the home database, the versioning of the document bucket as a prerequisite, the
   orderly stop of the doc workers before a new version ([ADR-0021](../adr/ADR-0021-upgrade-gate-and-backup-before-upgrade.md)).
 - [ ] T10 Tests: unit and envtest for the controller, a render test of the chart, an e2e on kind (create a `Suite`
-  with Grist, open a document, edit it through two workers), and a negative test per login mode.
+  with Grist, open a document, edit it through two workers), and a negative test per login mode. Two tests for `/admin` (requirement 9 of ADR-0031): the admin API refuses (`403`) a signed-in user
+  who is not the administrator of `adminEmail`, and `/admin` gives an anonymous caller nothing useful; the route test of `/boot` tries `/boot`, `/BOOT` and `/Boot`.
   Open question to answer there first (lsn-main, 2026-12-14): **does the boot key still work when the instance is in service with OIDC
   active?** (a `POST` to `/boot/verify-boot-key` with the key printed in the pod log, from inside the cluster, then from the route.)
   The answer decides how strict the `/boot` rule must be and whether the key has to be made unusable; it is recorded in ADR-0031.
@@ -145,6 +146,15 @@ team decision (lsn-startx-context rule R6).
 
 ## Notes
 
+- Ships off (lsn-security, 2026-12-19): Grist is in the API and in the controller behind `--enable-grist`, off by default. It stays off in every shipped manifest, bundle and sample (a check greps `config/` and the bundle),
+  with the flag off a Grist and a Suite that enables Grist create nothing and say why, and a Suite that disables Grist deletes the Grist it made, so that nothing stays deployed. The user guide (T7, T11) says that the kind
+  exists in the API and is not supported until the flag is on. The flag is switched on only after the patch of the fork for the boot key (fork WP-0014, T9: case-sensitive routing, and the boot login off or the key
+  never printed while OIDC is active, with a test that lsn-security can run) is reviewed and in the image.
+- The image that carries that patch (open task, needs the user): the mirror of the community image cannot carry a patch, so the image is built from the fork; the build, the signing and the publication of that image are
+  a task of their own, with the user for the credentials of the registry; nothing is published before.
+- Open task, v0.11 review fixes: a render test that tries the values the chart does not name (an extra volume, a service account, `capabilities` and `seccompProfile` removed, a pod spec pass-through, host aliases), a route test of
+  `/boot` that is not skipped (the `boot_to_home` mutant must fail it), and a test that the suite release does not list `home.tolerations`, `home.nodeSelector`, `home.priorityClassName`, `home.podAnnotations`, `docWorkers.*`,
+  `ingress.annotations` and `ingress.className`, with the chart refusing the annotation keys of a snippet (reviews S-H and S-J of lsn-security).
 - Residual, accepted by the user on 2026-12-19 and NOT closed: the administrator of a `Suite` (`adminEmail`, the customer) can set, in their own instance, every Grist variable that the operator
   does not pin (about 80 are read through `appSettings`). It is documented in the user guide. lsn-security recommended it on the condition that the pins and the CI check
   `TestGristSettingsAreClassified` are done: both are open tasks. The patch in the fork that ignores the database settings is a later task of the fork WP (lsn-startx-context WP-0014).

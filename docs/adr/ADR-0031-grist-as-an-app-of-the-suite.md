@@ -174,9 +174,14 @@ The script does not name the Grist image (the checker of the e2e fixtures refuse
    digest by its user. T1 records whether upstream signs the images; if it does not, the ADR says what replaces the
    verification.
 9. Admin: the default e-mail, the support user and the boot key (`GRIST_BOOT_KEY`) are not set from user values. Decision of the user, 2026-12-19 (it
-   replaces "the admin page is not reachable through the public route"): the public routes refuse `/boot` and everything under it, on every host, the doc workers' hosts included;
-   `/admin` stays reachable, because the administrator named by `adminEmail` administers the instance there. It needs an OIDC sign-in with that address, verified by Keycloak (requirement 12);
-   with no `adminEmail` nobody can enter it (the reserved address). Whether `/admin` also answers for another signed-in user is checked in T10, not assumed.
+   replaces "the admin page is not reachable through the public route"): the public routes refuse `/boot` and everything under it, on every host, the doc workers' hosts included, and
+   `/admin` stays reachable through the public route, with the administrator of the Suite as its user (`adminEmail`). Three things protect the admin API: Grist itself (it answers `403` to
+   a user who is not an administrator), the OIDC force login (an anonymous caller gets the sign-in, and `/admin` gives an anonymous caller nothing useful), and `adminEmail` (the one address
+   that is an administrator; with none, the reserved address, and nobody can enter it). **The boot key is the one path that bypasses all three**: a boot-key login makes an administrator, and the
+   route rule of the chart is case-sensitive while Grist (Express) is not (`/BOOT`, `/Boot` and `/boot/Verify-Boot-Key` answered `200` in a test of lsn-security, 2026-12-19). That is why the
+   patch of the fork that makes the routing case-sensitive and/or stops printing the key or disables the boot login while OIDC is active (fork WP-0014, T9) blocks the switch-on of
+   `--enable-grist`: until it is reviewed and the image that STARTX mirrors or builds carries it, the flag stays off in every shipped manifest, bundle and sample, and the lab gate (T12) tests `/BOOT` and `/Boot`.
+   T10 has two tests: the admin API refuses (`403`) a signed-in user who is not the administrator, and `/admin` gives an anonymous caller nothing useful.
 
 ## Findings of T1, second part (2026-12-19): read in the source of the fork, not run
 
