@@ -916,6 +916,31 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		Expect(httpEnabled(e)).To(BeFalse())
 	})
 
+	It("keeps KeycloakOverHTTP until the pods of the closure have rolled out, and removes it then (S-2, F11)", func() {
+		e := httpsRecorded("ctl-https-rolled")
+		Expect(meta.FindStatusCondition(e.sp.Status.Conditions, lasuitev1alpha1.ConditionKeycloakOverHTTP)).NotTo(BeNil())
+		readyAt := func(generation int64) {
+			GinkgoHelper()
+			kc := e.keycloakResource()
+			Expect(unstructured.SetNestedSlice(kc.Object, []any{map[string]any{"type": "Ready", "status": "True", "observedGeneration": generation}},
+				"status", "conditions")).To(Succeed())
+			Expect(k8sClient.Status().Update(ctx, kc)).To(Succeed())
+		}
+		By("the Keycloak operator reports Ready for the generation before: the port is closed in the resource, and the condition stays")
+		readyAt(0)
+		e.reconcileOnce()
+		Expect(e.sp.Status.IdentityTransport).To(Equal("httpsOnly"))
+		Expect(httpEnabled(e)).To(BeFalse())
+		warning := meta.FindStatusCondition(e.sp.Status.Conditions, lasuitev1alpha1.ConditionKeycloakOverHTTP)
+		Expect(warning).NotTo(BeNil(), "the pods may still serve HTTP: the condition measures the pods, not the apply")
+		Expect(warning.Message).To(ContainSubstring("closing"))
+
+		By("Ready for the current generation: the condition goes")
+		readyAt(e.keycloakResource().GetGeneration())
+		e.reconcileOnce()
+		Expect(meta.FindStatusCondition(e.sp.Status.Conditions, lasuitev1alpha1.ConditionKeycloakOverHTTP)).To(BeNil())
+	})
+
 	It("closes HTTP only once the closure is recorded: when the status cannot be written, Keycloak is left as it is", func() {
 		e := newEnv("ctl-https-write")
 		e.reconcileOnce()

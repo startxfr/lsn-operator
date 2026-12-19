@@ -256,7 +256,7 @@ func (r *SuitePlatformReconciler) reconcileKeycloak(ctx context.Context, sp *las
 		return 0, err
 	}
 	ready, msg := identity.KeycloakReady(observed)
-	setTransportCondition(sp)
+	setTransportCondition(sp, identity.KeycloakRolledOut(observed))
 	if waiting != "" {
 		setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady, waiting)
 		return keycloakPoll, nil
@@ -315,7 +315,11 @@ func (r *SuitePlatformReconciler) finishKeycloak(ctx context.Context, sp *lasuit
 	if tls.Note != "" {
 		note = joinNotes(note, tls.Note)
 	}
-	setTransportCondition(sp)
+	rolledOut := identity.KeycloakRolledOut(observed)
+	if identity.OverHTTPS(sp) && !rolledOut {
+		poll = keycloakPoll // the pods have not all rolled out: look again soon
+	}
+	setTransportCondition(sp, rolledOut)
 	setIdentity(sp, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled,
 		msg+"; the lsn-operator client works"+withNote(note))
 	return poll, nil
@@ -544,9 +548,20 @@ func (r *SuitePlatformReconciler) reconcileDatabaseBackup(ctx context.Context,
 
 // setTransportCondition says, in a Warning condition that does not change Available, that the managed Keycloak can still be reached
 // over HTTP inside the cluster: it is so outside OpenShift until D1-k8s, and on OpenShift until its HTTP port is closed, which is
-// recorded as httpsOnly. It is removed once the port is closed, and never set for a Keycloak that the customer runs.
-func setTransportCondition(sp *lasuitev1alpha1.SuitePlatform) {
+// recorded as httpsOnly. It is removed once the port is closed and the pods have rolled out (rolledOut: the resource that the pass read is
+// ready for its current generation, identity.KeycloakRolledOut), since the HTTP port is closed in the resource first, and open on the pods
+// until they have rolled. It is never set for a Keycloak that the customer runs.
+func setTransportCondition(sp *lasuitev1alpha1.SuitePlatform, rolledOut bool) {
 	if identity.OverHTTPS(sp) {
+		if !rolledOut {
+			// The port is closed in the resource, and the pods of the generation before may still serve it: the condition stays, on the
+			// effect (the pods that have rolled) and not on the intent (the apply that was accepted).
+			if c := meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionKeycloakOverHTTP); c != nil {
+				c.Message = "the HTTP port of Keycloak is closed in its resource, and its pods have not all rolled out yet: it can still be " +
+					"reached over HTTP until they have (closing)"
+			}
+			return
+		}
 		meta.RemoveStatusCondition(&sp.Status.Conditions, lasuitev1alpha1.ConditionKeycloakOverHTTP)
 		return
 	}

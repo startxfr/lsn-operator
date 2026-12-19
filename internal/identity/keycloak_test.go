@@ -388,3 +388,31 @@ func TestTheApplyThatClosesHTTPNamesThePlatformOnTheResource(t *testing.T) {
 		t.Errorf("the hash of the database is lost beside it: %q", got)
 	}
 }
+
+// The Ready condition of the Keycloak operator is the one of the generation that runs only when it says so.
+func TestKeycloakRolledOutMeasuresTheGeneration(t *testing.T) {
+	kc := func(generation int64, ready map[string]any) *unstructured.Unstructured {
+		u := &unstructured.Unstructured{Object: map[string]any{}}
+		u.SetGeneration(generation)
+		if ready != nil {
+			_ = unstructured.SetNestedSlice(u.Object, []any{ready}, "status", "conditions")
+		}
+		return u
+	}
+	for name, tc := range map[string]struct {
+		u    *unstructured.Unstructured
+		want bool
+	}{
+		"no condition":                   {kc(2, nil), false},
+		"ready of the generation before": {kc(2, map[string]any{"type": "Ready", "status": "True", "observedGeneration": int64(1)}), false},
+		"ready of this generation":       {kc(2, map[string]any{"type": "Ready", "status": "True", "observedGeneration": int64(2)}), true},
+		"ready of a later one":           {kc(2, map[string]any{"type": "Ready", "status": "True", "observedGeneration": int64(3)}), true},
+		"ready as a float":               {kc(2, map[string]any{"type": "Ready", "status": "True", "observedGeneration": float64(1)}), false},
+		"not ready":                      {kc(2, map[string]any{"type": "Ready", "status": "False", "observedGeneration": int64(2)}), false},
+		"ready with no generation":       {kc(2, map[string]any{"type": "Ready", "status": "True"}), true},
+	} {
+		if got := KeycloakRolledOut(tc.u); got != tc.want {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
+	}
+}
