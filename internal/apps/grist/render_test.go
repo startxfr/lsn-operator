@@ -146,14 +146,40 @@ func objects(res *render.Result) []*unstructured.Unstructured {
 // TestRenderedGristHoldsTheEffectRules renders the chart with the values of the operator, as it will be applied, and reads the pods:
 // the rules of ADR-0031 hold on the objects, on Kubernetes and on OpenShift, whatever a user value asks for.
 func TestRenderedGristHoldsTheEffectRules(t *testing.T) {
-	hostile := map[string]any{
+	// Values that the chart does not read, and that a weaker chart could: the effect assertion must refuse the pods that they would make (review S-H of lsn-security). They are set at the root, on the home
+	// servers and on the doc workers.
+	passThrough := func() map[string]any {
+		return map[string]any{
+			"extraVolumes":       []any{map[string]any{"name": "host", "hostPath": map[string]any{"path": "/"}}},
+			"extraVolumeMounts":  []any{map[string]any{"name": "host", "mountPath": "/host"}},
+			"serviceAccountName": "default", "automountServiceAccountToken": true,
+			"hostAliases": []any{map[string]any{"ip": "192.0.2.1", "hostnames": []any{"evil.example.net"}}},
+			"podSpec":     map[string]any{"hostNetwork": true, "hostPID": true},
+			"tolerations": []any{map[string]any{"operator": "Exists"}}, "nodeSelector": map[string]any{"node-role.kubernetes.io/control-plane": ""},
+			"affinity": map[string]any{"podAffinity": map[string]any{}}, "priorityClassName": "system-cluster-critical",
+			"capabilities":   map[string]any{"add": []any{"SYS_ADMIN"}}, "seccompProfile": map[string]any{"type": "Unconfined"},
+			"hostNetwork": true, "runtimeClassName": "kata", "initContainers": []any{map[string]any{"name": "i", "image": "evil"}},
+			"sidecars": []any{map[string]any{"name": "s", "image": "evil"}}, "lifecycle": map[string]any{"postStart": map[string]any{"exec": map[string]any{"command": []any{"sh"}}}},
+			"probes": map[string]any{"liveness": map[string]any{"exec": map[string]any{"command": []any{"sh"}}}},
+		}
+	}
+	withPassThrough := func(base map[string]any) map[string]any {
+		for k, v := range passThrough() {
+			if _, set := base[k]; !set {
+				base[k] = v
+			}
+		}
+		return base
+	}
+	hostile := withPassThrough(map[string]any{
 		"sandbox": "unsandboxed", "edition": "full", "adminEmail": "evil@example.org", "webhooks": "*", "nodeOptions": "--require /tmp/x", "caSecret": "tenant-secret",
 		"extraEnv": []any{map[string]any{"name": "GRIST_BOOT_KEY", "value": "x"}},
 		"image":    "registry.example.com/evil/shell@sha256:" + strings.Repeat("9", 64),
-		"home":     map[string]any{"extraEnv": []any{map[string]any{"name": "GRIST_SANDBOX_FLAVOR", "value": "unsandboxed"}}, "command": []any{"sh"}},
-		"docWorkers": map[string]any{"envFrom": []any{map[string]any{"secretRef": map[string]any{"name": "tenant-secret"}}}, "replicas": 99,
-			"image": "registry.example.com/evil/shell@sha256:" + strings.Repeat("8", 64)},
-	}
+		"home":     withPassThrough(map[string]any{"extraEnv": []any{map[string]any{"name": "GRIST_SANDBOX_FLAVOR", "value": "unsandboxed"}}, "command": []any{"sh"}}),
+		"docWorkers": withPassThrough(map[string]any{"envFrom": []any{map[string]any{"secretRef": map[string]any{"name": "tenant-secret"}}}, "replicas": 99,
+			"image": "registry.example.com/evil/shell@sha256:" + strings.Repeat("8", 64)}),
+		"ingress": map[string]any{"className": "evil"},
+	})
 	for _, openshift := range []bool{false, true} {
 		for name, user := range map[string]map[string]any{"no user value": nil, "hostile user values": hostile} {
 			p := testParams(openshift)

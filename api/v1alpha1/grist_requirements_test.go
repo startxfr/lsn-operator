@@ -248,10 +248,6 @@ func TestGristValkeyIsolatedPerSuite(t *testing.T) {
 	t.Skip("T5: a client of one Suite cannot reach the Valkey data of another")
 }
 
-func TestGristRouteRefusesBoot(t *testing.T) {
-	t.Skip("T6: the public route refuses /boot and what is under it")
-}
-
 func TestGristForceLoginAndNoAnonymous(t *testing.T) {
 	t.Skip("T6 and T10: GRIST_FORCE_LOGIN is true and an anonymous request creates and reads nothing")
 }
