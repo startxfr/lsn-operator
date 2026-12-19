@@ -113,7 +113,7 @@ const expansion = "$("
 
 // noExpansion refuses every value that the operator renders in a literal and that holds an expansion, whatever the field.
 func noExpansion(p Params) error {
-	for name, v := range map[string]string{keyName: p.Name, "namespace": p.Namespace, "image": p.Image, keyHostname: p.Hostname, "untrusted hostname": p.UntrustedHostname,
+	for name, v := range map[string]string{keyName: p.Name, "namespace": p.Namespace, keyImage: p.Image, keyHostname: p.Hostname, "untrusted hostname": p.UntrustedHostname,
 		"workers domain": p.WorkersDomain, "admin address": p.AdminEmail, "team site": p.SingleOrg, "oidc issuer": p.OIDC.Issuer,
 		"object storage endpoint": p.Storage.Endpoint, "connections hash": p.ConnectionsHash} {
 		if strings.Contains(v, expansion) {
@@ -149,7 +149,7 @@ func Values(p Params) (map[string]any, error) {
 	if !digestImage.MatchString(p.Image) {
 		return nil, errors.New("the image must be given by digest: host/path@sha256 and 64 hexadecimal characters")
 	}
-	for name, h := range map[string]string{"hostname": p.Hostname, "untrusted hostname": p.UntrustedHostname, "workers domain": p.WorkersDomain} {
+	for name, h := range map[string]string{keyHostname: p.Hostname, "untrusted hostname": p.UntrustedHostname, "workers domain": p.WorkersDomain} {
 		if !hostName.MatchString(h) {
 			return nil, fmt.Errorf("the %s is not a host name with a domain", name)
 		}
@@ -203,7 +203,7 @@ func Values(p Params) (map[string]any, error) {
 	values := map[string]any{
 		"fullnameOverride":  p.Name,
 		"openshift":         p.OpenShift,
-		"image":             p.Image,
+		keyImage:            p.Image,
 		keyHostname:         p.Hostname,
 		"untrustedHostname": p.UntrustedHostname,
 		"workersDomain":     p.WorkersDomain,

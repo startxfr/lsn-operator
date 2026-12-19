@@ -181,20 +181,93 @@ func podObjectViolations(where string, u *unstructured.Unstructured, p EffectPar
 	return podViolations(where, spec, role, p, podCtx{name: u.GetName(), previous: previous, annotations: u.GetAnnotations()})
 }
 
-// rolloutViolations: a workload that never finishes a rollout keeps Pods of an older revision for ever, and those are not compared with the render: a paused Deployment, a StatefulSet updated by hand (OnDelete) or
-// held by a partition is refused (review P1 of lsn-security).
+// rolloutViolations: the fields of a workload that hold a rollout are the ones that the chart renders (the fork renders each of them, so that the apply owns them), or the value that the API server gives
+// when the field is absent. A workload that never finishes a rollout keeps Pods of an older revision for ever: a paused Deployment, a StatefulSet updated by hand (OnDelete) or held by a partition, a minimum
+// ready time or a progress deadline that keeps a rollout open, an update strategy that keeps every old Pod (reviews P1 and Q10 of lsn-security). The workload spec itself is an allow-list too: a key that is
+// not listed here is refused.
 func rolloutViolations(where string, u *unstructured.Unstructured) []string {
 	var out []string
-	if paused, _, _ := unstructured.NestedBool(u.Object, "spec", "paused"); paused {
-		out = append(out, where+": the rollout is paused: an old revision would stay for ever")
-	}
-	if t, _, _ := unstructured.NestedString(u.Object, "spec", "updateStrategy", "type"); t == "OnDelete" {
-		out = append(out, where+": updateStrategy is OnDelete: an old revision would stay for ever")
-	}
-	if part, found, _ := unstructured.NestedFieldNoCopy(u.Object, "spec", "updateStrategy", "rollingUpdate", "partition"); found && !numberIs(part, 0) {
-		out = append(out, where+": the update is held by a partition: an old revision would stay for ever")
+	bad := func(format string, args ...any) { out = append(out, where+": "+fmt.Sprintf(format, args...)) }
+	spec, _, _ := unstructured.NestedMap(u.Object, keySpec)
+	isSet := u.GetKind() == kindStatefulSet
+	for k, v := range spec {
+		switch k {
+		case "replicas", "selector", keyTemplate:
+		case "revisionHistoryLimit":
+			if !numberIs(v, 10) {
+				bad("revisionHistoryLimit is not the one that the operator renders")
+			}
+		case "minReadySeconds":
+			if !numberIs(v, 0) {
+				bad("minReadySeconds is set: a rollout would stay open")
+			}
+		case "paused":
+			if b, _ := v.(bool); b {
+				bad("the rollout is paused: an old revision would stay for ever")
+			}
+		case "progressDeadlineSeconds":
+			if isSet || !numberIs(v, 600) {
+				bad("progressDeadlineSeconds is not the one that the operator renders")
+			}
+		case "strategy":
+			if isSet || !deploymentStrategyOK(v) {
+				bad("the strategy is not the rolling update that the operator renders")
+			}
+		case "updateStrategy":
+			if !isSet || !setStrategyOK(v) {
+				bad("updateStrategy is not the rolling update with no partition that the operator renders: an old revision would stay for ever")
+			}
+		case "serviceName", "podManagementPolicy", "persistentVolumeClaimRetentionPolicy", "volumeClaimTemplates":
+			if !isSet || !setFieldOK(k, v, u.GetName()) {
+				bad("%s is not the one that the operator renders", k)
+			}
+		default:
+			if !emptyValue(v) {
+				bad("%s is set; the operator renders none", k)
+			}
+		}
 	}
 	return out
+}
+
+// deploymentStrategyOK: RollingUpdate, a surge and an unavailability of 25 %, as the chart renders them (and as the API server would default them).
+func deploymentStrategyOK(v any) bool {
+	m, _ := v.(map[string]any)
+	ru, _ := m["rollingUpdate"].(map[string]any)
+	return len(m) == 2 && m["type"] == "RollingUpdate" && len(ru) == 2 && ru["maxSurge"] == "25%" && ru["maxUnavailable"] == "25%"
+}
+
+// setStrategyOK: RollingUpdate with the partition 0 and one unavailable Pod, as the chart renders them; each may be absent, its default (the API server drops maxUnavailable where the feature gate
+// MaxUnavailableStatefulSet is off). Nothing else: a partition keeps old Pods, a larger unavailability takes the doc workers down together.
+func setStrategyOK(v any) bool {
+	m, _ := v.(map[string]any)
+	if m["type"] != "RollingUpdate" || len(m) > 2 {
+		return false
+	}
+	ru, set := m["rollingUpdate"].(map[string]any)
+	if !set {
+		return len(m) == 1
+	}
+	for k, v := range ru {
+		if (k != "partition" || !numberIs(v, 0)) && (k != "maxUnavailable" || !numberIs(v, 1)) {
+			return false
+		}
+	}
+	return true
+}
+
+// setFieldOK checks the fields of the StatefulSet of the doc workers that the chart renders: its headless Service, the parallel start, the claims kept when it is deleted or scaled down.
+func setFieldOK(k string, v any, name string) bool {
+	switch k {
+	case "serviceName":
+		return v == name
+	case "podManagementPolicy":
+		return v == "Parallel"
+	case "persistentVolumeClaimRetentionPolicy":
+		m, _ := v.(map[string]any)
+		return len(m) == 2 && m["whenDeleted"] == "Retain" && m["whenScaled"] == "Retain"
+	}
+	return true // volumeClaimTemplates: claimViolations
 }
 
 // RequireWorkloads lists the workloads of the app that are missing from the objects, so that a check that sees a part of the app does not pass: the home servers and the doc workers
@@ -220,7 +293,7 @@ func RequireWorkloads(objs []*unstructured.Unstructured, p EffectParams) []strin
 		spec, _, _ := unstructured.NestedMap(u.Object, path...)
 		for _, ct := range asList(spec["containers"]) {
 			cm, _ := ct.(map[string]any)
-			if image, _ := cm["image"].(string); p.isGristImage(image) {
+			if image, _ := cm[keyImage].(string); p.isGristImage(image) {
 				seen = true
 			}
 		}
@@ -266,6 +339,14 @@ func podViolations(where string, spec map[string]any, role string, p EffectParam
 	if sc, _ := spec["securityContext"].(map[string]any); !samePodSecurity(sc, e, pc.live()) {
 		bad("the pod securityContext is not the one of the operator")
 	}
+	if v, ok := spec["enableServiceLinks"].(bool); !ok || v {
+		bad("enableServiceLinks is not false: every Service of the namespace would add variables to the environment of Grist")
+	}
+	for k, v := range spec {
+		if !podKeyOK(k, v, e, pc) {
+			bad("%s is set; the operator renders none", k)
+		}
+	}
 	out = append(out, placementViolations(where, spec, role, e, pc)...)
 	out = append(out, annotationViolations(where, pc)...)
 	out = append(out, volumeViolations(where, spec, role, e, pc)...)
@@ -277,6 +358,48 @@ func podViolations(where string, spec map[string]any, role string, p EffectParam
 	ct, _ := containers[0].(map[string]any)
 	out = append(out, containerPodViolations(where, ct, role, p, pc)...)
 	return out
+}
+
+// podKeyChecked are the keys of a pod spec that another rule of podViolations checks. podKeyOK lists every other key that the chart renders or that the cluster sets on a Pod, each with its only accepted
+// value; any key that is in neither list is refused when it holds a value (review Q7 of lsn-security: an allow-list, so that a field added to the API later is refused until someone lists it). Not verified on a
+// real cluster: the values that the cluster sets are known from the documentation, and the lab gate (T12) is where a missing one shows up, as a refusal.
+var podKeyChecked = []string{"serviceAccountName", "automountServiceAccountToken", "securityContext", "enableServiceLinks", "containers", "volumes", "hostNetwork", "hostPID", "hostIPC",
+	"shareProcessNamespace", "hostAliases", "runtimeClassName", "dnsConfig", "overhead", keyEphemeral, keyInit, "resourceClaims", "schedulingGates", "affinity", "nodeSelector", "priorityClassName",
+	"hostUsers", "topologySpreadConstraints", "os", "setHostnameAsFQDN", "dnsPolicy", "tolerations", "nodeName", keyHostname, "subdomain"}
+
+func podKeyOK(k string, v any, e *Expected, pc podCtx) bool {
+	if slices.Contains(podKeyChecked, k) || emptyValue(v) || v == false {
+		return true
+	}
+	switch k {
+	case "restartPolicy":
+		return v == "Always"
+	case "schedulerName":
+		return v == "default-scheduler"
+	case "terminationGracePeriodSeconds":
+		return numberIs(v, 30)
+	case "serviceAccount": // the deprecated alias that the API server fills in
+		return v == e.Name
+	case "priority": // the Priority admission plugin, for a pod with no priority class
+		return pc.live() && numberIs(v, 0)
+	case "preemptionPolicy":
+		return pc.live() && v == "PreemptLowerPriority"
+	case "imagePullSecrets": // OpenShift adds the dockercfg Secret of the service account of the pod, and only that one
+		return pc.live() && e.OpenShift && dockercfgOnly(v, e.Name)
+	}
+	return false
+}
+
+// dockercfgOnly: the one pull Secret that OpenShift makes for a service account, <account>-dockercfg-<suffix>.
+func dockercfgOnly(v any, account string) bool {
+	list := asList(v)
+	if len(list) != 1 {
+		return false
+	}
+	m, _ := list[0].(map[string]any)
+	name, _ := m[keyName].(string)
+	suffix := strings.TrimPrefix(name, account+"-dockercfg-")
+	return len(m) == 1 && suffix != name && suffix != "" && !strings.ContainsAny(suffix, "-.")
 }
 
 // The pod fields that place or reach a pod, and that the operator renders none of (review Q3 of lsn-security). On a Pod of the cluster the fields that the cluster itself sets are accepted, and no others: the node,
@@ -295,7 +418,7 @@ func placementViolations(where string, spec map[string]any, role string, e *Expe
 		bad("dnsPolicy is not the default")
 	}
 	if !pc.live() {
-		for _, f := range []string{"tolerations", "nodeName", "hostname", "subdomain"} {
+		for _, f := range []string{"tolerations", "nodeName", keyHostname, "subdomain"} {
 			if v, set := spec[f]; set && !emptyValue(v) {
 				bad("%s is set; the operator renders none", f)
 			}
@@ -307,7 +430,7 @@ func placementViolations(where string, spec map[string]any, role string, e *Expe
 			bad("a toleration is not one of the two that the admission adds")
 		}
 	}
-	if v, _ := spec["hostname"].(string); v != "" && v != pc.name {
+	if v, _ := spec[keyHostname].(string); v != "" && v != pc.name {
 		bad("hostname is not the name of the pod")
 	}
 	want := ""
@@ -370,6 +493,9 @@ func emptyValue(v any) bool {
 // samePodSecurity: on Kubernetes the numeric user (and nothing else but the group 0 that is the default), on OpenShift none: the SCC gives the user. A live Pod holds what the cluster adds, and no more: on
 // Kubernetes exactly the rendered user and group; on OpenShift a user, a group, an fsGroup and supplemental groups that are not root's (the range of the project), and SELinux options that are a level (review Q2).
 func samePodSecurity(sc map[string]any, e *Expected, live bool) bool {
+	if !e.OpenShift && !numberIs(sc[keyRunAsUser], KubernetesUser) {
+		return false // the numeric user is required: the image starts as root (review Q6 of lsn-security)
+	}
 	for k, v := range sc {
 		switch {
 		case k == keyRunAsUser && !e.OpenShift && numberIs(v, KubernetesUser):
@@ -453,8 +579,8 @@ func volumeViolations(where string, spec map[string]any, role string, e *Expecte
 		name, _ := v["name"].(string)
 		seen[name] = true
 		switch {
-		case name == volPersist && role == roleHome && sourceOnly(v, "emptyDir"):
-		case name == volPersist && role == roleDoc && pod != "" && strings.HasPrefix(pod, e.Name+"-doc-") && sourceOnly(v, "persistentVolumeClaim") && claimName(v) == volPersist+"-"+pod:
+		case name == volPersist && role == roleHome && sourceOnly(v, "emptyDir") && emptyValue(v["emptyDir"]):
+		case name == volPersist && role == roleDoc && pod != "" && strings.HasPrefix(pod, e.Name+"-doc-") && sourceOnly(v, "persistentVolumeClaim") && claimOnly(v, volPersist+"-"+pod):
 		case name == "oidc-ca" && role == roleHome && sourceOnly(v, "secret") && caVolumeOK(v) && (pc.previous || (e.CASecret != "" && secretVolumeName(v) == e.CASecret)):
 		default:
 			out = append(out, where+": the volume "+name+" is not one that the operator renders")
@@ -499,10 +625,11 @@ func caVolumeOK(v map[string]any) bool {
 	return hasItems
 }
 
-func claimName(v map[string]any) string {
+// claimOnly: the volume is the claim of that name, with no readOnly (an empty directory has no medium and no size limit either: the volume persist is exactly what the chart renders, review Q7).
+func claimOnly(v map[string]any, want string) bool {
 	claim, _ := v["persistentVolumeClaim"].(map[string]any)
 	n, _ := claim["claimName"].(string)
-	return n
+	return n == want && len(claim) == 1
 }
 
 // sourceOnly: the volume has no source but this one (a name, and the one source).
@@ -545,9 +672,19 @@ func containerPodViolations(where string, ct map[string]any, role string, p Effe
 	if name, _ := ct["name"].(string); name != containerName {
 		bad("the container is not named %s", containerName)
 	}
-	for _, f := range []string{"lifecycle", "envFrom", "command", "args", "workingDir", "stdin", "tty", "volumeDevices", "resizePolicy", "restartPolicy"} {
+	for _, f := range []string{"lifecycle", "envFrom", keyCommand, keyArgs, "workingDir", "stdin", "tty", "volumeDevices", "resizePolicy", "restartPolicy"} {
 		if v, set := ct[f]; set && !emptyValue(v) && v != false {
 			bad("%s is set; the operator renders none", f)
+		}
+	}
+	for k, v := range ct {
+		if !slices.Contains(containerKeys, k) && !emptyValue(v) && v != false {
+			bad("%s is set; the operator renders none", k)
+		}
+	}
+	for _, probe := range []string{keyReadiness, keyLiveness} {
+		if _, ok := ct[probe].(map[string]any); !ok {
+			bad("%s is missing: the operator renders it", probe)
 		}
 	}
 	out = append(out, probeViolations(who, ct)...)
@@ -566,7 +703,7 @@ func containerPodViolations(where string, ct map[string]any, role string, p Effe
 			}
 		}
 	}
-	for _, f := range []string{"terminationMessagePath", "terminationMessagePolicy"} {
+	for _, f := range []string{keyTermPath, keyTermPolicy} {
 		if v, _ := ct[f].(string); v != "" && v != terminationDefaults[f] {
 			bad("%s is not the default", f)
 		}
@@ -622,8 +759,13 @@ func mountViolations(who string, ct map[string]any, role string, e *Expected, pr
 	return out
 }
 
+// containerKeys are the keys of the container of Grist that the chart renders or that the API server defaults, each checked by a rule of containerPodViolations or containerViolations (resources are the
+// requests and limits of the values). Any other key that holds a value is refused (review Q7 of lsn-security).
+var containerKeys = []string{keyName, keyImage, "imagePullPolicy", "ports", "env", keyReadiness, keyLiveness, "startupProbe", "securityContext", "resources", "volumeMounts",
+	keyTermPath, keyTermPolicy, keyCommand, keyArgs}
+
 // terminationDefaults are the values that the API server gives to the fields of the termination message when a container sets none.
-var terminationDefaults = map[string]string{"terminationMessagePath": "/dev/termination-log", "terminationMessagePolicy": "File"}
+var terminationDefaults = map[string]string{keyTermPath: "/dev/termination-log", keyTermPolicy: "File"}
 
 // probePath and probePort are the one HTTP probe of the chart: the status page of Grist, on the port named http.
 const (
@@ -636,7 +778,7 @@ const (
 // header, no other path or port, no other scheme (review S-B of lsn-security).
 func probeViolations(who string, ct map[string]any) []string {
 	var out []string
-	for _, probe := range []string{"readinessProbe", "livenessProbe", "startupProbe"} {
+	for _, probe := range []string{keyReadiness, keyLiveness, "startupProbe"} {
 		pr, ok := ct[probe].(map[string]any)
 		if !ok {
 			continue
@@ -672,6 +814,9 @@ func containerSecurityOK(sc map[string]any, live bool, e *Expected) bool {
 	caps, _ := sc["capabilities"].(map[string]any)
 	if len(asList(caps["add"])) > 0 || !dropsAll(caps) || !seccompIsRuntimeDefault(sc["seccompProfile"]) {
 		return false
+	}
+	if v, set := sc["runAsNonRoot"]; set && v != true {
+		return false // runAsNonRoot false lets an image run as root (review Q6)
 	}
 	fields := []string{"procMount", "windowsOptions", "appArmorProfile"}
 	if !live {

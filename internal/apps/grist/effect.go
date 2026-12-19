@@ -101,12 +101,20 @@ func (p EffectParams) isGristImage(image string) bool {
 }
 
 const (
-	kindPod     = "Pod"
-	valTrue     = "true"
-	keyName     = "name"
-	keyFSGroup  = "fsGroup"
-	keySpec     = "spec"
-	keyTemplate = "template"
+	kindPod         = "Pod"
+	keyArgs         = "args"
+	keyImage        = "image"
+	keyLiveness     = "livenessProbe"
+	keyTermPath     = "terminationMessagePath"
+	keyTermPolicy   = "terminationMessagePolicy"
+	keyCommand      = "command"
+	keyReadiness    = "readinessProbe"
+	kindStatefulSet = "StatefulSet"
+	valTrue         = "true"
+	keyName         = "name"
+	keyFSGroup      = "fsGroup"
+	keySpec         = "spec"
+	keyTemplate     = "template"
 )
 
 var (
@@ -180,7 +188,7 @@ func EffectViolationsLive(objs []*unstructured.Unstructured, p EffectParams, fac
 func containerViolations(where, list string, c map[string]any, p EffectParams, previous bool) []string {
 	name, _ := c["name"].(string)
 	who := fmt.Sprintf("%s, %s %s", where, strings.TrimSuffix(list, "s"), name)
-	image, _ := c["image"].(string)
+	image, _ := c[keyImage].(string)
 	isGrist := p.isGristImage(image) || (previous && p.sameRepository(image))
 	var out []string
 	if list == keyEphemeral {
@@ -199,10 +207,10 @@ func containerViolations(where, list string, c map[string]any, p EffectParams, p
 	out = append(out, commonEnvViolations(who, env, p, previous)...)
 	if isGrist {
 		out = append(out, gristEnvViolations(who, env, p, previous)...)
-		if !equalStrings(stringList(c["command"]), p.GristCommand) {
+		if !equalStrings(stringList(c[keyCommand]), p.GristCommand) {
 			out = append(out, who+": command is not the entrypoint of the image")
 		}
-		if !equalStrings(stringList(c["args"]), p.GristArgs) {
+		if !equalStrings(stringList(c[keyArgs]), p.GristArgs) {
 			out = append(out, who+": args are not those of the operator")
 		}
 	}
@@ -301,7 +309,7 @@ func expansionViolations(who string, c map[string]any) []string {
 			out = append(out, who+": a volume mount holds a variable expansion in subPathExpr")
 		}
 	}
-	for _, list := range []string{"command", "args"} {
+	for _, list := range []string{keyCommand, keyArgs} {
 		for _, a := range stringList(c[list]) {
 			if strings.Contains(a, expansion) {
 				out = append(out, who+": "+list+" holds a variable expansion")
