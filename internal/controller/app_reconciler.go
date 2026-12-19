@@ -51,6 +51,7 @@ import (
 	"github.com/startxfr/lsn-operator/internal/access"
 	"github.com/startxfr/lsn-operator/internal/apply"
 	conn "github.com/startxfr/lsn-operator/internal/apps/connection"
+	"github.com/startxfr/lsn-operator/internal/apps/grist"
 	"github.com/startxfr/lsn-operator/internal/apps/messages"
 	"github.com/startxfr/lsn-operator/internal/apps/rescan"
 	"github.com/startxfr/lsn-operator/internal/chart"
@@ -949,6 +950,14 @@ func (r *appReconciler) guardApp(ctx context.Context, a appObject, owner *lasuit
 		if m.Spec.TechnicalDomain != "" {
 			hosts = append(hosts, m.Spec.TechnicalDomain)
 		}
+	}
+	if g, ok := a.(*lasuitev1alpha1.Grist); ok {
+		// Every name that Grist serves: the untrusted content, the domain of the workers and the host of each worker (review M5).
+		workers := int32(1)
+		if g.Spec.DocWorkers != nil && g.Spec.DocWorkers.Replicas > 0 {
+			workers = g.Spec.DocWorkers.Replicas
+		}
+		hosts = append(hosts, grist.PublicHosts(g.Name, g.Spec.UntrustedHostname, g.Spec.WorkersDomain, workers)...)
 	}
 	return access.Guardrails(sp, a.GetNamespace(), ns.Labels, hosts...), nil
 }

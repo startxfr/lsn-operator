@@ -230,6 +230,16 @@ func storageParts(endpoint string) (host, port string, useSSL bool, err error) {
 	return s3.Hostname(), port, s3.Scheme == schemeHTTPS, nil
 }
 
+// PublicHosts are the names that a Grist app serves besides its own host, which the guardrails of the platform (allowedDomains) must check too: the host of the untrusted content, the
+// domain of the doc workers and the host of each worker, as the chart makes it (<name>-doc-<index>.<workersDomain>).
+func PublicHosts(name, untrusted, workersDomain string, workers int32) []string {
+	hosts := []string{untrusted, workersDomain}
+	for i := int32(0); i < workers; i++ {
+		hosts = append(hosts, fmt.Sprintf("%s-doc-%d.%s", name, i, workersDomain))
+	}
+	return hosts
+}
+
 // Defaults are the values that the operator sets below those of the suite release and the user: none for Grist.
 func Defaults() map[string]any { return map[string]any{} }
 
