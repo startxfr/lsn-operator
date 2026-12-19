@@ -8,6 +8,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"sync"
 
@@ -46,11 +47,11 @@ func (k gristApp) gate(ctx context.Context, r *appReconciler, a appObject) *step
 // what a Suite carries, so an app of a team that names one would read the database, the bucket or the client of a Suite. A new kind must not add that flaw: such a Secret is refused here, and the
 // same change for the other kinds is noted in WP-0013. A Grist of a Suite is not asked: its Suite wrote the Secrets.
 func (gristApp) ownSecretsOnly(ctx context.Context, r *appReconciler, g *lasuitev1alpha1.Grist) *step {
-	made, err := r.madeBySuite(ctx, g)
+	suite, err := r.suiteOf(ctx, g)
 	if err != nil {
 		return &step{stateDegraded, lasuitev1alpha1.ReasonSuiteUnreadable, "the Suite of the app cannot be read", retryDelay}
 	}
-	if made {
+	if suite != nil {
 		return nil
 	}
 	conn := g.Spec.Connections
@@ -73,24 +74,50 @@ func (gristApp) ownSecretsOnly(ctx context.Context, r *appReconciler, g *lasuite
 	return nil
 }
 
-// madeBySuite tells whether a Suite of the namespace made this app: the Suite enables it (the same name and kind) AND the app is controlled by that Suite, by name and UID. The owner reference alone
-// decides nothing: its user writes it, and a Grist that names a Suite that does not enable it would skip the check of the Secrets (review N2 of lsn-security). The same reading as the release source.
-func (r *appReconciler) madeBySuite(ctx context.Context, a appObject) (bool, error) {
+// suiteOf is the Suite of the namespace that made this app, nil when none did: the Suite enables it (the same name and kind), controls it by name and UID, AND created it, which its field manager's ownership of
+// the owner reference shows (createdBySuite). The owner reference alone decides nothing: its user writes it (review N2 of lsn-security), and a user who created the app first and wrote the reference of a
+// Suite would otherwise be adopted by it (review Q1).
+func (r *appReconciler) suiteOf(ctx context.Context, a appObject) (*lasuitev1alpha1.Suite, error) {
 	suites := &lasuitev1alpha1.SuiteList{}
 	if err := r.List(ctx, suites, client.InNamespace(a.GetNamespace())); err != nil {
-		return false, err
+		return nil, err
 	}
 	owner := metav1.GetControllerOf(a)
-	if owner == nil || owner.Kind != kindSuite || owner.APIVersion != lasuitev1alpha1.GroupVersion.String() {
-		return false, nil
+	if owner == nil || owner.Kind != kindSuite || owner.APIVersion != lasuitev1alpha1.GroupVersion.String() || !createdBySuite(a) {
+		return nil, nil
 	}
 	for i := range suites.Items {
 		s := &suites.Items[i]
 		if s.DeletionTimestamp.IsZero() && s.Name == owner.Name && s.UID == owner.UID && r.enables(s, a) {
-			return true, nil
+			return s, nil
 		}
 	}
-	return false, nil
+	return nil, nil
+}
+
+// createdBySuite tells whether the owner reference of an object is the work of the field manager of the Suites and of nobody else: an object that a user created first and that carries the reference of a Suite
+// has it owned by that user's manager (or shared with it), and is not the Suite's.
+func createdBySuite(a appObject) bool {
+	owners := 0
+	for _, mf := range a.GetManagedFields() {
+		if mf.FieldsV1 == nil {
+			continue
+		}
+		var fields struct {
+			Metadata map[string]json.RawMessage `json:"f:metadata"`
+		}
+		if json.Unmarshal(mf.FieldsV1.Raw, &fields) != nil {
+			continue
+		}
+		if _, ok := fields.Metadata["f:ownerReferences"]; !ok {
+			continue
+		}
+		if mf.Manager != suiteFieldOwner || mf.Operation != metav1.ManagedFieldsOperationApply {
+			return false
+		}
+		owners++
+	}
+	return owners > 0
 }
 
 // podLabels are the labels that the pods of a Grist carry (the chart selector, without the component): the pods are read as the cluster holds them.
@@ -213,10 +240,14 @@ func (k gristApp) valuesWithRelease(ctx context.Context, r *appReconciler, a app
 	if s != nil {
 		return appValues{}, s
 	}
+	adminEmail, st := effectiveAdminEmail(ctx, r, g)
+	if st != nil {
+		return appValues{}, st
+	}
 	p := grist.Params{
 		Name: a.GetName(), Namespace: a.GetNamespace(), Image: app.Images[0], OpenShift: openshift,
 		Hostname: spec.Hostname, UntrustedHostname: g.Spec.UntrustedHostname, WorkersDomain: g.Spec.WorkersDomain,
-		SingleOrg: a.GetNamespace(), AdminEmail: g.Spec.AdminEmail, Connections: conn,
+		SingleOrg: a.GetNamespace(), AdminEmail: adminEmail, Connections: conn,
 	}
 	if g.Spec.DocWorkers != nil {
 		p.DocWorkers = g.Spec.DocWorkers.Replicas
@@ -244,7 +275,7 @@ func (k gristApp) valuesWithRelease(ctx context.Context, r *appReconciler, a app
 	if err != nil {
 		return appValues{}, &step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, err.Error(), 0}
 	}
-	setGristAdmin(g)
+	setGristAdmin(g, adminEmail)
 	effect := grist.Effect(p)
 	return appValues{operator: operator, defaults: grist.Defaults(),
 		check: func(objs []*unstructured.Unstructured) []string { return grist.EffectViolations(objs, effect) },
@@ -253,11 +284,25 @@ func (k gristApp) valuesWithRelease(ctx context.Context, r *appReconciler, a app
 		}}, nil
 }
 
+// effectiveAdminEmail is the address of the first administrator that the pods get. On a Grist that a Suite manages, the Suite owns adminEmail: the leaf of the Grist is not read, whoever wrote it (a delegated
+// administrator of the app cannot make themselves the administrator of the install, review Q1); when the Suite sets none, the pods get the reserved address. A Grist with no Suite keeps its own, written by
+// the administrator of its namespace.
+func effectiveAdminEmail(ctx context.Context, r *appReconciler, g *lasuitev1alpha1.Grist) (string, *step) {
+	suite, err := r.suiteOf(ctx, g)
+	if err != nil {
+		return "", &step{stateDegraded, lasuitev1alpha1.ReasonSuiteUnreadable, "the Suite of the app cannot be read", retryDelay}
+	}
+	if suite != nil && suite.Spec.Apps.Grist != nil {
+		return suite.Spec.Apps.Grist.AdminEmail, nil
+	}
+	return g.Spec.AdminEmail, nil
+}
+
 // setGristAdmin writes the condition GristAdmin: whether an administrator is configured, never who.
-func setGristAdmin(g *lasuitev1alpha1.Grist) {
+func setGristAdmin(g *lasuitev1alpha1.Grist, adminEmail string) {
 	cond := metav1.Condition{Type: lasuitev1alpha1.ConditionGristAdmin, Status: metav1.ConditionTrue, ObservedGeneration: g.Generation,
 		Reason: lasuitev1alpha1.ReasonAdminConfigured, Message: "an administrator address is configured"}
-	if g.Spec.AdminEmail == "" {
+	if adminEmail == "" {
 		cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, lasuitev1alpha1.ReasonNoAdmin,
 			"no administrator is configured: nobody can administer the instance"
 	}

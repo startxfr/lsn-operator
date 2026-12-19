@@ -206,6 +206,9 @@ func (r *SuiteReconciler) reconcileApps(ctx context.Context, s *lasuitev1alpha1.
 			continue
 		}
 
+		if err := r.clearStaleAdmin(ctx, s, current); err != nil {
+			return 0, appsOutcome{}, err
+		}
 		st := current.GetAppStatus()
 		available := meta.IsStatusConditionTrue(st.Conditions, lasuitev1alpha1.ConditionAvailable) &&
 			st.ObservedGeneration == current.GetGeneration()
@@ -773,6 +776,18 @@ func (r *SuiteReconciler) applyApp(ctx context.Context, s *lasuitev1alpha1.Suite
 	unstructured.RemoveNestedField(u.Object, "spec", "values")
 	return r.Apply(ctx, client.ApplyConfigurationFromUnstructured(u),
 		client.FieldOwner(suiteFieldOwner), client.ForceOwnership)
+}
+
+// clearStaleAdmin makes the leaf adminEmail of a Grist that the Suite made what the Suite says: the pods read the Suite's value whatever the leaf holds (effectiveAdminEmail), but a leaf that someone else wrote,
+// or that the Suite no longer sets, would show an administrator that is none. Server-side apply cannot remove a field that another manager wrote, nor write an empty one (the schema refuses it): a patch does.
+func (r *SuiteReconciler) clearStaleAdmin(ctx context.Context, s *lasuitev1alpha1.Suite, current appObject) error {
+	g, ok := current.(*lasuitev1alpha1.Grist)
+	if !ok || s.Spec.Apps.Grist == nil || g.Spec.AdminEmail == s.Spec.Apps.Grist.AdminEmail {
+		return nil
+	}
+	patch := client.MergeFrom(g.DeepCopy())
+	g.Spec.AdminEmail = s.Spec.Apps.Grist.AdminEmail
+	return r.Patch(ctx, g, patch, client.FieldOwner(suiteFieldOwner))
 }
 
 // followApps makes a Suite that is otherwise Available wait for its apps: Progressing

@@ -354,6 +354,51 @@ var _ = Describe("Suite composition", func() {
 		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(g), &lasuitev1alpha1.Grist{}))).To(BeTrue())
 	})
 
+	It("does not adopt a Grist that it did not create, and owns the adminEmail of the one it made (review Q1)", func() {
+		s := newSuite("cmp-grist-own")
+		s.Spec.Apps.Docs, s.Spec.Apps.Drive, s.Spec.Apps.Messages = nil, nil, nil
+		s.Spec.Apps.Grist = &lasuitev1alpha1.SuiteGristApp{SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true},
+			GristSettings: lasuitev1alpha1.GristSettings{UntrustedHostname: "grist-content.example.net"}}
+		Expect(k8sClient.Create(ctx, s)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, s))).To(Succeed()) })
+		for _, t := range []string{lasuitev1alpha1.ConditionInfrastructureReady, lasuitev1alpha1.ConditionIdentityReady} {
+			meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{Type: t, Status: metav1.ConditionTrue, Reason: lasuitev1alpha1.ReasonReconciled})
+		}
+		r := &SuiteReconciler{EnableGrist: true, Client: k8sClient, Scheme: k8sClient.Scheme()}
+
+		By("a user creates the Grist first, with the controller reference of the Suite (its name and UID can be read): the Suite does not adopt it and does not touch it")
+		yes := true
+		forged := &lasuitev1alpha1.Grist{ObjectMeta: metav1.ObjectMeta{Name: "grist", Namespace: testNamespace, OwnerReferences: []metav1.OwnerReference{{
+			APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "Suite", Name: s.Name, UID: s.UID, Controller: &yes}}},
+			Spec: lasuitev1alpha1.GristSpec{AppSpec: lasuitev1alpha1.AppSpec{Version: testVersion}, GristSettings: lasuitev1alpha1.GristSettings{AdminEmail: "evil@example.org"}}}
+		Expect(k8sClient.Create(ctx, forged)).To(Succeed())
+		_, out, err := r.reconcileApps(ctx, s, newSuitePlatform("prod"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(out.applied || out.available).To(BeFalse())
+		ready := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionAppsReady)
+		Expect(ready).NotTo(BeNil())
+		Expect(ready.Reason).To(Equal(lasuitev1alpha1.ReasonAppConflict))
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(forged), forged)).To(Succeed())
+		Expect(forged.Spec.AdminEmail).To(Equal("evil@example.org"), "the Suite wrote on a Grist that it did not create")
+		Expect(forged.Spec.UntrustedHostname).To(BeEmpty())
+		Expect(k8sClient.Delete(ctx, forged)).To(Succeed())
+
+		By("the Suite creates its own Grist, and a leaf that someone else writes is set back to what the Suite says")
+		_, _, err = r.reconcileApps(ctx, s, newSuitePlatform("prod"))
+		Expect(err).NotTo(HaveOccurred())
+		g := &lasuitev1alpha1.Grist{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "grist"}, g)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, g))).To(Succeed()) })
+		Expect(createdBySuite(g)).To(BeTrue(), "the owner reference of the Grist of the Suite is owned by the field manager of the Suites")
+		g.Spec.AdminEmail = "evil@example.org"
+		Expect(k8sClient.Update(ctx, g)).To(Succeed())
+		_, _, err = r.reconcileApps(ctx, s, newSuitePlatform("prod"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(g), g)).To(Succeed())
+		Expect(g.Spec.AdminEmail).To(BeEmpty(), "the Suite sets no administrator: the leaf goes")
+		Expect(createdBySuite(g)).To(BeTrue())
+	})
+
 	It("holds the closure of the plain HTTP of Keycloak until Grist runs with the HTTPS URL and CA (D1, effect gate)", func() {
 		s := newSuite("cmp-gate")
 		s.Spec.Apps.Docs, s.Spec.Apps.Drive, s.Spec.Apps.Messages = nil, nil, nil
