@@ -144,6 +144,9 @@ const (
 	ReasonReconciled = "Reconciled"
 	// ReasonReconciling: the operator is working towards the desired state.
 	ReasonReconciling = "Reconciling"
+	// ReasonRollingOut: the operator changed the pod template of a workload of the app, and Pods of the revision before are still
+	// running, inside the bound that the operator gives a rollout (the pods are not all the render yet; the app is not Available).
+	ReasonRollingOut = "RollingOut"
 	// ReasonDeleting: the object is being deleted.
 	ReasonDeleting = "Deleting"
 	// ReasonInUse: a SuitePlatform cannot be deleted while Suites reference it.
@@ -615,6 +618,16 @@ type AppStatus struct {
 	// +optional
 	// +listType=atomic
 	Inventory []InventoryEntry `json:"inventory,omitempty"`
+	// RenderHashes holds, for each workload of the app whose Pods the operator checks as the cluster holds them (Kind/name),
+	// the hash of the pod template of the operator's own render, never read back from the cluster. It is written before
+	// the apply that changes the template.
+	// +optional
+	RenderHashes map[string]string `json:"renderHashes,omitempty"`
+	// RenderChangedAt is when the operator last changed the pod template of a workload of the app while the app was
+	// Equal (every pod as the render). Pods of an older revision are a rollout only within a fixed bound after it;
+	// it is cleared when the pods are all the render again, and a change made before that does not move it.
+	// +optional
+	RenderChangedAt *metav1.Time `json:"renderChangedAt,omitempty"`
 }
 
 // DeletionPolicy says what happens to data when a Suite is deleted.

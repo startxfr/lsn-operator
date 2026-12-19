@@ -136,49 +136,58 @@ func (e *Expected) workloadRole(kind, name string) string {
 	return ""
 }
 
-// expectedViolations checks the pod of every workload of the app against Expected. Messages name the object, the container, the variable or the field, never a value.
-func expectedViolations(objs []*unstructured.Unstructured, p EffectParams, facts LiveFacts) []string {
+// expectedObjectViolations checks the pod of one object of the app against Expected: a workload by its template, a Pod as the cluster holds it. Messages name the object, the container, the variable or the
+// field, never a value.
+func expectedObjectViolations(u *unstructured.Unstructured, p EffectParams, facts LiveFacts) []string {
 	e := p.Expect
-	var out []string
-	seen := map[string]bool{}
-	for _, u := range objs {
-		path, isPodKind := podSpecPaths[u.GetKind()]
-		if !isPodKind {
-			continue
-		}
-		where := u.GetKind() + "/" + u.GetName()
-		if u.GetKind() == kindPod {
-			out = append(out, podObjectViolations(where, u, p, facts.Previous[u.GetName()])...)
-			continue
-		}
-		role := e.workloadRole(u.GetKind(), u.GetName())
-		if role == "" {
-			out = append(out, where+": a workload that the operator did not render for this app")
-			continue
-		}
-		seen[role] = true
-		out = append(out, rolloutViolations(where, u)...)
-		spec, _, _ := unstructured.NestedMap(u.Object, path...)
-		tmpl, _, _ := unstructured.NestedStringMap(u.Object, "spec", "template", "metadata", "annotations")
-		out = append(out, podViolations(where, spec, role, p, podCtx{annotations: tmpl})...)
-		if role == roleDoc {
-			out = append(out, claimViolations(where, u)...)
-		}
+	path, isPodKind := podSpecPaths[u.GetKind()]
+	if !isPodKind {
+		return nil
+	}
+	where := u.GetKind() + "/" + u.GetName()
+	if u.GetKind() == kindPod {
+		return podObjectViolations(where, u, p, facts)
+	}
+	role := e.workloadRole(u.GetKind(), u.GetName())
+	if role == "" {
+		return []string{where + ": a workload that the operator did not render for this app"}
+	}
+	out := rolloutViolations(where, u)
+	spec, _, _ := unstructured.NestedMap(u.Object, path...)
+	tmpl, _, _ := unstructured.NestedStringMap(u.Object, "spec", "template", "metadata", "annotations")
+	out = append(out, podViolations(where, spec, role, p, podCtx{annotations: tmpl})...)
+	if role == roleDoc {
+		out = append(out, claimViolations(where, u)...)
 	}
 	return out
 }
 
 // podObjectViolations checks a Pod of the app as the cluster holds it (read by its labels): what a workload controller, an admission webhook or a person made of it. It is the same check as the one of the
 // template (podViolations), in its live form: the fields that the cluster itself sets are not compared (the user, the group, the fsGroup, the SELinux options and the supplemental groups that an SCC gives, the
-// tolerations and the node that the scheduler adds), and the volume persist is the claim of the doc worker, by its name. Everything else is compared: a container that an injector added, a privileged one, a
-// capability, a hook, a probe, a host port, a mount, a sub path, a claim of another app (review S-A of lsn-security).
-func podObjectViolations(where string, u *unstructured.Unstructured, p EffectParams, previous bool) []string {
-	role, _, _ := unstructured.NestedString(u.Object, "metadata", "labels", "app.kubernetes.io/component")
+// tolerations and the node that the scheduler adds), and the volume persist is the claim of the doc worker, by its name. Everything else is compared, on a Pod of an older revision too: a container that an
+// injector added, a privileged one, a capability, a hook, a probe, a host port, a mount, a sub path, a claim of another app (review S-A of lsn-security).
+//
+// The role of a live Pod is the one of the workload that controls it by UID (facts), never its label (review Q5): a Pod that no workload controls is already refused, and a component label that is not that
+// role is refused too. Objects that were not read from the cluster (a test) take the role from the label.
+func podObjectViolations(where string, u *unstructured.Unstructured, p EffectParams, facts LiveFacts) []string {
+	label, _, _ := unstructured.NestedString(u.Object, "metadata", "labels", "app.kubernetes.io/component")
+	role := label
+	if facts.Live {
+		w := facts.Workloads[u.GetName()]
+		if w == "" {
+			return nil // refused by objectViolations
+		}
+		kind, name, _ := strings.Cut(w, "/")
+		role = p.Expect.workloadRole(kind, name)
+		if role != label {
+			return []string{where + ": the component label of the pod is not the role of the workload that controls it"}
+		}
+	}
 	if role != roleHome && role != roleDoc {
 		return []string{where + ": a pod of the app that the operator did not render"}
 	}
-	spec, _, _ := unstructured.NestedMap(u.Object, "spec")
-	return podViolations(where, spec, role, p, podCtx{name: u.GetName(), previous: previous, annotations: u.GetAnnotations()})
+	spec, _, _ := unstructured.NestedMap(u.Object, keySpec)
+	return podViolations(where, spec, role, p, podCtx{name: u.GetName(), annotations: u.GetAnnotations()})
 }
 
 // rolloutViolations: the fields of a workload that hold a rollout are the ones that the chart renders (the fork renders each of them, so that the apply owns them), or the value that the API server gives
@@ -304,11 +313,9 @@ func RequireWorkloads(objs []*unstructured.Unstructured, p EffectParams) []strin
 	return out
 }
 
-// podCtx says that the pod spec is the one of a Pod that the cluster made (name): the fields that the cluster sets are skipped (see podObjectViolations). previous is a Pod of an older revision of a workload
-// that is rolling out: what a new render changes (the variables that follow the settings, the name of the Secret of the CA, the optional CA mount) is not compared, and everything else is.
+// podCtx says that the pod spec is the one of a Pod that the cluster made (name): the fields that the cluster sets are skipped (see podObjectViolations).
 type podCtx struct {
-	name     string
-	previous bool
+	name string
 	// annotations are those of the Pod, or of the pod template of a workload.
 	annotations map[string]string
 }
@@ -581,7 +588,7 @@ func volumeViolations(where string, spec map[string]any, role string, e *Expecte
 		switch {
 		case name == volPersist && role == roleHome && sourceOnly(v, "emptyDir") && emptyValue(v["emptyDir"]):
 		case name == volPersist && role == roleDoc && pod != "" && strings.HasPrefix(pod, e.Name+"-doc-") && sourceOnly(v, "persistentVolumeClaim") && claimOnly(v, volPersist+"-"+pod):
-		case name == "oidc-ca" && role == roleHome && sourceOnly(v, "secret") && caVolumeOK(v) && (pc.previous || (e.CASecret != "" && secretVolumeName(v) == e.CASecret)):
+		case name == "oidc-ca" && role == roleHome && sourceOnly(v, "secret") && caVolumeOK(v) && e.CASecret != "" && secretVolumeName(v) == e.CASecret:
 		default:
 			out = append(out, where+": the volume "+name+" is not one that the operator renders")
 		}
@@ -589,7 +596,7 @@ func volumeViolations(where string, spec map[string]any, role string, e *Expecte
 	if (role == roleHome || pod != "") && !seen[volPersist] {
 		out = append(out, where+": the volume persist is missing")
 	}
-	if role == roleHome && e.CASecret != "" && !seen["oidc-ca"] && !pc.previous {
+	if role == roleHome && e.CASecret != "" && !seen["oidc-ca"] {
 		out = append(out, where+": the volume of the CA of Keycloak is missing")
 	}
 	return out
@@ -711,27 +718,20 @@ func containerPodViolations(where string, ct map[string]any, role string, p Effe
 	if sc, _ := ct["securityContext"].(map[string]any); !containerSecurityOK(sc, pc.live(), e) {
 		bad("the container securityContext is not the unprivileged one of the operator")
 	}
-	out = append(out, mountViolations(who, ct, role, e, pc.previous)...)
-	if pc.previous {
-		out = append(out, envNamesViolations(who, ct, e.Env[role])...)
-	} else {
-		out = append(out, envEqualViolations(who, ct, e.Env[role])...)
-	}
+	out = append(out, mountViolations(who, ct, role, e)...)
+	out = append(out, envEqualViolations(who, ct, e.Env[role])...)
 	return out
 }
 
 // mountViolations compares the volume mounts of the container as a whole: each entry has the keys name and mountPath only (readOnly may be set, it only narrows), every expected mount is there exactly once, and
 // nothing else. A key that the kubelet reads is refused whatever its value: subPath, and subPathExpr, which expands $(VARIABLE) from the environment of the container (review P2 and P3 of lsn-security). The fields of a
 // pod that the kubelet expands are the command, the args, the value of an env entry and subPathExpr: the first three are checked in expansionViolations, the last here.
-func mountViolations(who string, ct map[string]any, role string, e *Expected, previous bool) []string {
+func mountViolations(who string, ct map[string]any, role string, e *Expected) []string {
 	var out []string
 	bad := func(format string, args ...any) { out = append(out, who+": "+fmt.Sprintf(format, args...)) }
 	want := map[string]string{volPersist: "/persist"}
 	if role == roleHome && e.CASecret != "" {
 		want["oidc-ca"] = caMountPath
-	}
-	if previous && role == roleHome {
-		want["oidc-ca"] = caMountPath // a revision from before the CA was set or removed
 	}
 	seen := map[string]bool{}
 	for _, it := range asList(ct["volumeMounts"]) {
@@ -752,7 +752,7 @@ func mountViolations(who string, ct map[string]any, role string, e *Expected, pr
 		}
 	}
 	for n := range want {
-		if !seen[n] && (!previous || n != "oidc-ca") {
+		if !seen[n] {
 			bad("the mount %s is missing", n)
 		}
 	}
@@ -850,25 +850,6 @@ func seccompIsRuntimeDefault(v any) bool {
 	t, _ := m["type"].(string)
 	_, hasPath := m["localhostProfile"]
 	return t == "RuntimeDefault" && !hasPath
-}
-
-// envNamesViolations is the part of the comparison of the variables that holds for a Pod of an older revision: every variable is one that the operator renders and none is set twice. A value or a
-// Secret of an earlier render is not compared (the host, the address of the administrator, the Secrets of the connections may have changed with the revision), a variable that nobody renders is refused.
-func envNamesViolations(who string, ct map[string]any, want map[string]envWant) []string {
-	var out []string
-	seen := map[string]bool{}
-	for _, it := range asList(ct["env"]) {
-		m, _ := it.(map[string]any)
-		name, _ := m["name"].(string)
-		if _, known := want[name]; !known {
-			out = append(out, who+": the variable "+name+" is not one that the operator renders")
-		}
-		if seen[name] {
-			out = append(out, who+": the variable "+name+" is set more than once")
-		}
-		seen[name] = true
-	}
-	return out
 }
 
 // envEqualViolations: the variables of the container are exactly the expected ones, each with its value, or its Secret and key, or its field, and a reference to a Secret is not optional.

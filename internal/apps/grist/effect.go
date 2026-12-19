@@ -81,20 +81,6 @@ type EffectParams struct {
 	GristArgs    []string
 }
 
-// sameRepository: the image is by digest and in the repository of the image of Grist, whatever its digest: the image of the revision before an upgrade of the release.
-func (p EffectParams) sameRepository(image string) bool {
-	repo, _, ok := strings.Cut(image, "@sha256:")
-	if !ok || image == "" {
-		return false
-	}
-	for _, g := range p.Images {
-		if r, _, ok := strings.Cut(g, "@sha256:"); ok && r == repo && r != "" {
-			return true
-		}
-	}
-	return false
-}
-
 // isGristImage: the image is one of the images that run Grist. An empty image is never one, whatever the list holds: a container with no image field would count as Grist (review S-C).
 func (p EffectParams) isGristImage(image string) bool {
 	return image != "" && slices.Contains(p.Images, image)
@@ -136,10 +122,27 @@ var secretLike = regexp.MustCompile(`(?i)secret|password|passwd|token|(^|_)key($
 type LiveFacts struct {
 	// Live is true when the Pods were read from the cluster: then a Pod that no workload of the app controls is a refusal.
 	Live bool
-	// Controlled holds the names of the Pods that a workload of the app controls, by UID: the ReplicaSet that its Deployment made (listed, controlled by that Deployment), or the StatefulSet itself, by an ordinal below its replicas.
-	Controlled map[string]bool
-	// Previous holds the names of the Pods of an older revision of a workload that is rolling out: they were made from an earlier render, so what a new render changes (the image digest, the host, the address of the administrator) is not compared (review P1).
-	Previous map[string]bool
+	// Workloads names, for each Pod that a workload of the app controls by UID, that workload as Kind/name: the Deployment whose listed ReplicaSet made it, or the StatefulSet itself, by an ordinal below its
+	// replicas. The role of the Pod (home or doc) comes from it, never from the labels of the Pod (review Q5 of lsn-security).
+	Workloads map[string]string
+}
+
+// Findings sorts what a check of the objects read from the cluster found. Controlled holds, by the workload that controls them (Kind/name), the violations of the Pods that a workload of the app controls by
+// UID, and those of its ReplicaSets that the operator reports: during a rollout that the operator started, those are Pods of the revision before, and the reconciler decides whether the rollout is still in its
+// bound. Other holds every other violation: a refusal whatever the rollout.
+type Findings struct {
+	Controlled map[string][]string
+	Other      []string
+}
+
+// All lists every violation of the findings, sorted.
+func (f Findings) All() []string {
+	out := slices.Clone(f.Other)
+	for _, v := range f.Controlled {
+		out = append(out, v...)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // EffectViolations lists what the pods of the objects break. It never prints a value: a message names the object, the container and the
@@ -150,46 +153,71 @@ func EffectViolations(objs []*unstructured.Unstructured, p EffectParams) []strin
 
 // EffectViolationsLive is EffectViolations for objects that were read from the cluster, with what the operator learned from their controllers (see LiveFacts).
 func EffectViolationsLive(objs []*unstructured.Unstructured, p EffectParams, facts LiveFacts) []string {
-	var out []string
+	return LiveFindings(objs, p, facts).All()
+}
+
+// LiveFindings checks the objects as EffectViolationsLive does, and sorts the violations (see Findings). A Pod of an older revision is compared with the current render in full: nothing is relaxed for it.
+func LiveFindings(objs []*unstructured.Unstructured, p EffectParams, facts LiveFacts) Findings {
+	f := Findings{Controlled: map[string][]string{}}
 	for _, u := range objs {
-		path, ok := podSpecPaths[u.GetKind()]
-		if !ok {
+		v := objectViolations(u, p, facts)
+		if w := facts.Workloads[u.GetName()]; u.GetKind() == kindPod && facts.Live && w != "" {
+			f.Controlled[w] = append(f.Controlled[w], v...)
 			continue
 		}
-		spec, found, _ := unstructured.NestedMap(u.Object, path...)
-		if !found {
+		f.Other = append(f.Other, v...)
+	}
+	if p.Expect != nil {
+		f.Other = append(f.Other, RequireWorkloads(objs, p)...)
+	}
+	for w, v := range f.Controlled {
+		if len(v) == 0 {
+			delete(f.Controlled, w)
 			continue
 		}
-		where := u.GetKind() + "/" + u.GetName()
-		previous := u.GetKind() == kindPod && facts.Previous[u.GetName()]
-		if u.GetKind() == kindPod && facts.Live && !facts.Controlled[u.GetName()] {
-			out = append(out, where+": no workload of the app controls this pod")
-		}
-		for _, list := range []string{"containers", keyInit, keyEphemeral} {
-			items, _ := spec[list].([]any)
-			for _, it := range items {
-				c, ok := it.(map[string]any)
-				if !ok {
-					out = append(out, where+": a "+list+" entry is not an object")
-					continue
-				}
-				out = append(out, containerViolations(where, list, c, p, previous)...)
+		sort.Strings(v)
+	}
+	sort.Strings(f.Other)
+	return f
+}
+
+// objectViolations checks one object: every container of its pod spec, and the pod spec against Expected.
+func objectViolations(u *unstructured.Unstructured, p EffectParams, facts LiveFacts) []string {
+	path, ok := podSpecPaths[u.GetKind()]
+	if !ok {
+		return nil
+	}
+	spec, found, _ := unstructured.NestedMap(u.Object, path...)
+	if !found {
+		return nil
+	}
+	where := u.GetKind() + "/" + u.GetName()
+	var out []string
+	if u.GetKind() == kindPod && facts.Live && facts.Workloads[u.GetName()] == "" {
+		out = append(out, where+": no workload of the app controls this pod")
+	}
+	for _, list := range []string{"containers", keyInit, keyEphemeral} {
+		items, _ := spec[list].([]any)
+		for _, it := range items {
+			c, ok := it.(map[string]any)
+			if !ok {
+				out = append(out, where+": a "+list+" entry is not an object")
+				continue
 			}
+			out = append(out, containerViolations(where, list, c, p)...)
 		}
 	}
 	if p.Expect != nil {
-		out = append(out, expectedViolations(objs, p, facts)...)
-		out = append(out, RequireWorkloads(objs, p)...)
+		out = append(out, expectedObjectViolations(u, p, facts)...)
 	}
-	sort.Strings(out)
 	return out
 }
 
-func containerViolations(where, list string, c map[string]any, p EffectParams, previous bool) []string {
+func containerViolations(where, list string, c map[string]any, p EffectParams) []string {
 	name, _ := c["name"].(string)
 	who := fmt.Sprintf("%s, %s %s", where, strings.TrimSuffix(list, "s"), name)
 	image, _ := c[keyImage].(string)
-	isGrist := p.isGristImage(image) || (previous && p.sameRepository(image))
+	isGrist := p.isGristImage(image)
 	var out []string
 	if list == keyEphemeral {
 		out = append(out, who+": an ephemeral container is not part of the app")
@@ -204,9 +232,9 @@ func containerViolations(where, list string, c map[string]any, p EffectParams, p
 	env := envByName(c)
 	out = append(out, secretViolations(who, c)...)
 	out = append(out, expansionViolations(who, c)...)
-	out = append(out, commonEnvViolations(who, env, p, previous)...)
+	out = append(out, commonEnvViolations(who, env, p)...)
 	if isGrist {
-		out = append(out, gristEnvViolations(who, env, p, previous)...)
+		out = append(out, gristEnvViolations(who, env, p)...)
 		if !equalStrings(stringList(c[keyCommand]), p.GristCommand) {
 			out = append(out, who+": command is not the entrypoint of the image")
 		}
@@ -321,7 +349,7 @@ func expansionViolations(who string, c map[string]any) []string {
 }
 
 // commonEnvViolations are the rules of every container of a Grist app, the helpers included.
-func commonEnvViolations(who string, env map[string][]map[string]any, p EffectParams, previous bool) []string {
+func commonEnvViolations(who string, env map[string][]map[string]any, p EffectParams) []string {
 	var out []string
 	if entries := env[EnvBootKey]; len(entries) > 0 {
 		if len(entries) != 1 || !fromSecret(entries[0], p.BootKeySecret, KeyBootKey) {
@@ -335,7 +363,7 @@ func commonEnvViolations(who string, env map[string][]map[string]any, p EffectPa
 	}
 	// A container that is not a Grist container may carry a pinned variable only with the pinned value.
 	for _, pin := range pinTable(p) {
-		if entries := env[pin.name]; len(entries) > 0 && (len(entries) != 1 || pin.differs(entries[0], previous)) {
+		if entries := env[pin.name]; len(entries) > 0 && (len(entries) != 1 || pin.differs(entries[0])) {
 			out = append(out, who+": "+pin.name+" is not the value that the operator pins")
 		}
 	}
@@ -356,13 +384,11 @@ func commonEnvViolations(who string, env map[string][]map[string]any, p EffectPa
 // The environment wins over the database, and a setting that is absent from it is open to the install administrator (requirement 16).
 type pin struct{ name, want string }
 
-// mayChange: the two pins whose value follows a setting of the app (its host, the address of its administrator), so that a Pod of the revision before a change holds the old one. Every other pin is a constant.
-func (pn pin) differs(entry map[string]any, previous bool) bool {
+// differs: the entry is not the pinned literal (an entry that reads its value from somewhere never is).
+func (pn pin) differs(entry map[string]any) bool {
 	v := literal(entry)
-	return v == fromMarker || (v != pn.want && (!previous || !pn.mayChange()))
+	return v == fromMarker || v != pn.want
 }
-
-func (pn pin) mayChange() bool { return pn.name == EnvHomeURL || pn.name == EnvAdminEmail }
 
 // pinTable is the table of ADR-0031 (requirement 16), but for the boot key, which is read from a Secret. An empty value is a pin.
 func pinTable(p EffectParams) []pin {
@@ -405,14 +431,14 @@ func PinnedNames() []string {
 
 // gristEnvViolations are the rules of the containers that run Grist: every pin is present once with its value (a name with no value and no
 // valueFrom is the empty value: an applied empty value is read back like that), and the boot key is read from the Secret of the operator.
-func gristEnvViolations(who string, env map[string][]map[string]any, p EffectParams, previous bool) []string {
+func gristEnvViolations(who string, env map[string][]map[string]any, p EffectParams) []string {
 	var out []string
 	for _, pin := range pinTable(p) {
 		entries := env[pin.name]
 		switch {
 		case len(entries) == 0:
 			out = append(out, who+": "+pin.name+" is missing; the operator pins it")
-		case len(entries) != 1 || pin.differs(entries[0], previous):
+		case len(entries) != 1 || pin.differs(entries[0]):
 			out = append(out, who+": "+pin.name+" is not set once, as a literal, to the value that the operator pins")
 		}
 	}

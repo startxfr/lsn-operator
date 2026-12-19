@@ -23,10 +23,10 @@ import (
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 )
 
-// TestGristPodFactsComeFromTheControllersOfThePods (reviews S-D, P1 and Q4 of lsn-security): a Pod is controlled, and of an older revision, only by what the objects of the cluster say, matched by UID: a ReplicaSet that
-// was listed by the selector of the Deployment of the app and that this Deployment controls, a StatefulSet of the app with an ordinal below its replicas. The Pod's own owner reference and labels decide
-// nothing: forged Pods, a ReplicaSet that nobody listed, a Deployment that is not rolling out and two ReplicaSets that claim the current revision all give a Pod that is controlled or not, and never "previous"
-// when the rollout is not real.
+// TestGristPodFactsComeFromTheControllersOfThePods (reviews S-D, P1, Q4, Q5 and Q10 of lsn-security, design note v2 S4): which workload controls a Pod comes only from what the objects of the cluster say,
+// matched by UID: a ReplicaSet that was listed by the selector of a rendered Deployment of the app and that this Deployment controls, a rendered StatefulSet of the app with an ordinal below its replicas.
+// The Pod's own owner reference and labels decide nothing. The ReplicaSets tell more: one with an older template that still has replicas is a violation of its Deployment (a rollout in its bound allows
+// it), and two with the current template, or one with the current template that the revision of the Deployment does not name, is a refusal once the Deployment observed its generation.
 func TestGristPodFactsComeFromTheControllersOfThePods(t *testing.T) {
 	scheme := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{appsv1.AddToScheme, corev1.AddToScheme, lasuitev1alpha1.AddToScheme} {
@@ -36,32 +36,43 @@ func TestGristPodFactsComeFromTheControllersOfThePods(t *testing.T) {
 	}
 	const ns, app = "acme", "grist"
 	appLabel := "Grist." + ns + "." + app
+	homeKey, docKey := "Deployment/"+app+"-home", "StatefulSet/"+app+"-doc"
+	rendered := map[string]bool{homeKey: true, docKey: true}
 	selector := map[string]string{"app.kubernetes.io/name": "grist", "app.kubernetes.io/instance": app, "app.kubernetes.io/component": "home"}
 	yes := true
 	controlledBy := func(kind, name string, uid types.UID) []metav1.OwnerReference {
 		return []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: kind, Name: name, UID: uid, Controller: &yes}}
 	}
+	template := func(image string) corev1.PodTemplateSpec {
+		return corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: selector}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "grist", Image: image}}}}
+	}
 	two := int32(2)
 	deployment := func(rolling bool) *appsv1.Deployment {
-		d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: app + "-home", Namespace: ns, UID: "d1", Labels: map[string]string{lasuitev1alpha1.LabelApp: appLabel},
-			Annotations: map[string]string{revisionAnnotation: "2"}}, Spec: appsv1.DeploymentSpec{Replicas: &two, Selector: &metav1.LabelSelector{MatchLabels: selector}},
-			Status: appsv1.DeploymentStatus{Replicas: 2, UpdatedReplicas: 2}}
+		d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: app + "-home", Namespace: ns, UID: "d1", Generation: 3, Labels: map[string]string{lasuitev1alpha1.LabelApp: appLabel},
+			Annotations: map[string]string{revisionAnnotation: "2"}}, Spec: appsv1.DeploymentSpec{Replicas: &two, Selector: &metav1.LabelSelector{MatchLabels: selector}, Template: template("new")},
+			Status: appsv1.DeploymentStatus{ObservedGeneration: 3, Replicas: 2, UpdatedReplicas: 2}}
 		if rolling {
-			d.Status = appsv1.DeploymentStatus{Replicas: 3, UpdatedReplicas: 1}
+			d.Status = appsv1.DeploymentStatus{ObservedGeneration: 3, Replicas: 3, UpdatedReplicas: 1}
 		}
 		return d
 	}
-	rs := func(name, revision, hash string, uid types.UID, labels map[string]string) *appsv1.ReplicaSet {
+	rs := func(name, revision, hash, image string, replicas int32, uid types.UID, labels map[string]string) *appsv1.ReplicaSet {
 		l := map[string]string{labelPodHash: hash}
 		for k, v := range labels {
 			l[k] = v
 		}
+		tmpl := template(image)
+		tmpl.Labels = map[string]string{labelPodHash: hash}
+		for k, v := range selector {
+			tmpl.Labels[k] = v
+		}
 		return &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, UID: uid, OwnerReferences: controlledBy("Deployment", app+"-home", "d1"), Labels: l,
-			Annotations: map[string]string{revisionAnnotation: revision}}}
+			Annotations: map[string]string{revisionAnnotation: revision}}, Spec: appsv1.ReplicaSetSpec{Replicas: &replicas, Template: tmpl}}
 	}
 	sts := func(update, current string) *appsv1.StatefulSet {
-		return &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: app + "-doc", Namespace: ns, UID: "s1", Labels: map[string]string{lasuitev1alpha1.LabelApp: appLabel}},
-			Spec: appsv1.StatefulSetSpec{Replicas: &two}, Status: appsv1.StatefulSetStatus{UpdateRevision: update, CurrentRevision: current, UpdatedReplicas: map[bool]int32{true: 2, false: 1}[update == current]}}
+		return &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: app + "-doc", Namespace: ns, UID: "s1", Generation: 1, Labels: map[string]string{lasuitev1alpha1.LabelApp: appLabel}},
+			Spec: appsv1.StatefulSetSpec{Replicas: &two}, Status: appsv1.StatefulSetStatus{ObservedGeneration: 1, UpdateRevision: update, CurrentRevision: current,
+				UpdatedReplicas: map[bool]int32{true: 2, false: 1}[update == current]}}
 	}
 	pod := func(name string, owner []metav1.OwnerReference, labels map[string]string) *corev1.Pod {
 		l := map[string]string{"app.kubernetes.io/name": "grist", "app.kubernetes.io/instance": app}
@@ -70,71 +81,96 @@ func TestGristPodFactsComeFromTheControllersOfThePods(t *testing.T) {
 		}
 		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, OwnerReferences: owner, Labels: l}}
 	}
-	run := func(objs ...runtime.Object) map[string][2]bool {
+	read := func(render map[string]bool, objs ...runtime.Object) (map[string]string, podFacts) {
 		cl := fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(objs...).Build()
 		r := &appReconciler{Client: cl, apiReader: cl, app: gristApp{enabled: true}}
 		g := &lasuitev1alpha1.Grist{ObjectMeta: metav1.ObjectMeta{Name: app, Namespace: ns}}
-		live, facts, err := r.liveWorkloads(context.Background(), g, appLabel)
+		live, facts, err := r.liveWorkloads(context.Background(), g, appLabel, render)
 		if err != nil {
 			t.Fatal(err)
 		}
-		got := map[string][2]bool{}
+		got := map[string]string{}
 		for _, u := range live {
 			if u.GetKind() == "Pod" {
-				got[u.GetName()] = [2]bool{facts.controlled[u.GetName()], facts.previous[u.GetName()]}
+				got[u.GetName()] = facts.workloads[u.GetName()]
 			}
 		}
-		return got
+		return got, facts
 	}
-	check := func(name string, got map[string][2]bool, want map[string][2]bool) {
+	check := func(name string, got map[string]string, want map[string]string) {
 		t.Helper()
 		for pod, w := range want {
 			if g, seen := got[pod]; !seen || g != w {
-				t.Errorf("%s, %s: [controlled previous] = %v (read %v), want %v", name, pod, g, seen, w)
+				t.Errorf("%s, %s: controlled by %q (read %v), want %q", name, pod, g, seen, w)
 			}
 		}
 	}
-	rsOld, rsNew := rs(app+"-home-old", "1", "old", "r-old", selector), rs(app+"-home-new", "2", "new", "r-new", selector)
+	rsOld, rsNew := rs(app+"-home-old", "1", "old", "old", 1, "r-old", selector), rs(app+"-home-new", "2", "new", "new", 2, "r-new", selector)
 	homeOld := pod("home-old", controlledBy("ReplicaSet", rsOld.Name, "r-old"), map[string]string{labelPodHash: "old"})
 	homeNew := pod("home-new", controlledBy("ReplicaSet", rsNew.Name, "r-new"), map[string]string{labelPodHash: "new"})
-	docOld := pod(app+"-doc-0", controlledBy("StatefulSet", app+"-doc", "s1"), map[string]string{labelSetRevision: "doc-old"})
-	docNew := pod(app+"-doc-1", controlledBy("StatefulSet", app+"-doc", "s1"), map[string]string{labelSetRevision: "doc-new"})
+	doc0 := pod(app+"-doc-0", controlledBy("StatefulSet", app+"-doc", "s1"), nil)
+	doc1 := pod(app+"-doc-1", controlledBy("StatefulSet", app+"-doc", "s1"), nil)
 
-	// a rollout under way: the old Pods are of a previous revision, the new ones are not
-	check("rolling", run(deployment(true), rsOld, rsNew, sts("doc-new", "doc-old"), homeOld, homeNew, docOld, docNew), map[string][2]bool{
-		"home-old": {true, true}, "home-new": {true, false}, app + "-doc-0": {true, true}, app + "-doc-1": {true, false}})
-	// no rollout under way: an old revision is not expected, every Pod is checked in full
-	check("complete", run(deployment(false), rsOld, rsNew, sts("doc-new", "doc-new"), homeOld, homeNew, docOld, docNew), map[string][2]bool{
-		"home-old": {true, false}, "home-new": {true, false}, app + "-doc-0": {true, false}, app + "-doc-1": {true, false}})
-	// a Deployment that gave up
-	given := deployment(true)
-	given.Status.Conditions = []appsv1.DeploymentCondition{{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse, Reason: "ProgressDeadlineExceeded"}}
-	check("deadline", run(given, rsOld, rsNew, homeOld, homeNew), map[string][2]bool{"home-old": {true, false}, "home-new": {true, false}})
-	// two ReplicaSets that claim the current revision: the revision is unknown, nothing is previous
-	rsTwin := rs(app+"-home-twin", "2", "twin", "r-twin", selector)
-	check("two current", run(deployment(true), rsOld, rsNew, rsTwin, homeOld, homeNew), map[string][2]bool{"home-old": {true, false}, "home-new": {true, false}})
+	// a rollout under way: every Pod is controlled, by its workload; the old ReplicaSet with replicas is a violation of the Deployment; both workloads are rolling
+	got, facts := read(rendered, deployment(true), rsOld, rsNew, sts("doc-new", "doc-old"), homeOld, homeNew, doc0, doc1)
+	check("rolling", got, map[string]string{"home-old": homeKey, "home-new": homeKey, app + "-doc-0": docKey, app + "-doc-1": docKey})
+	if !facts.rolling[homeKey] || !facts.rolling[docKey] || len(facts.replicaSets.controlled[homeKey]) != 1 || len(facts.replicaSets.other) != 0 {
+		t.Errorf("rolling: facts %+v", facts)
+	}
+	// complete: nothing rolls; the old ReplicaSet scaled to zero says nothing
+	rsOldZero := rs(app+"-home-old", "1", "old", "old", 0, "r-old", selector)
+	_, facts = read(rendered, deployment(false), rsOldZero, rsNew, sts("doc-new", "doc-new"))
+	if facts.rolling[homeKey] || facts.rolling[docKey] || len(facts.replicaSets.controlled) != 0 || len(facts.replicaSets.other) != 0 {
+		t.Errorf("complete: facts %+v", facts)
+	}
+	// a generation that the controllers have not observed yet is rolling (review Q10)
+	unobserved, set := deployment(false), sts("doc-new", "doc-new")
+	unobserved.Status.ObservedGeneration, set.Status.ObservedGeneration = 2, 0
+	if _, facts = read(rendered, unobserved, set); !facts.rolling[homeKey] || !facts.rolling[docKey] {
+		t.Errorf("unobserved generation: not rolling: %+v", facts.rolling)
+	}
+	// two ReplicaSets with the current template: a refusal once observed, a rollout fact before
+	rsTwin := rs(app+"-home-twin", "2", "twin", "new", 1, "r-twin", selector)
+	if _, facts = read(rendered, deployment(true), rsNew, rsTwin); len(facts.replicaSets.other) != 1 {
+		t.Errorf("two current: %+v", facts.replicaSets)
+	}
+	if _, facts = read(rendered, unobserved, rsNew, rsTwin); len(facts.replicaSets.other) != 0 || len(facts.replicaSets.controlled[homeKey]) != 1 {
+		t.Errorf("two current, generation not observed: %+v", facts.replicaSets)
+	}
+	// the ReplicaSet with the current template is not the revision that the Deployment names
+	rsStale := rs(app+"-home-new", "1", "new", "new", 2, "r-new", selector)
+	if _, facts = read(rendered, deployment(false), rsStale); len(facts.replicaSets.other) != 1 {
+		t.Errorf("current template, other revision: %+v", facts.replicaSets)
+	}
 
 	// forged Pods
 	noSuchRS := pod("forged-1", controlledBy("ReplicaSet", app+"-home-deadbeef", "r-none"), map[string]string{labelPodHash: "deadbeef"})
 	wrongUID := pod("forged-2", controlledBy("ReplicaSet", rsOld.Name, "another-uid"), map[string]string{labelPodHash: "old"})
 	wrongHash := pod("forged-3", controlledBy("ReplicaSet", rsOld.Name, "r-old"), map[string]string{labelPodHash: "new"})
-	stsWrongUID := pod(app+"-doc-0-forged", controlledBy("StatefulSet", app+"-doc", "someone-elses"), map[string]string{labelSetRevision: "doc-old"})
-	stsOrdinal := pod(app+"-doc-7", controlledBy("StatefulSet", app+"-doc", "s1"), map[string]string{labelSetRevision: "doc-old"})
-	stsName := pod(app+"-doc-x", controlledBy("StatefulSet", app+"-doc", "s1"), map[string]string{labelSetRevision: "doc-old"})
-	stsLeading := pod(app+"-doc-01", controlledBy("StatefulSet", app+"-doc", "s1"), map[string]string{labelSetRevision: "doc-old"})
+	stsWrongUID := pod(app+"-doc-0-forged", controlledBy("StatefulSet", app+"-doc", "someone-elses"), nil)
+	stsOrdinal := pod(app+"-doc-7", controlledBy("StatefulSet", app+"-doc", "s1"), nil)
+	stsName := pod(app+"-doc-x", controlledBy("StatefulSet", app+"-doc", "s1"), nil)
+	stsLeading := pod(app+"-doc-01", controlledBy("StatefulSet", app+"-doc", "s1"), nil)
 	bare := pod("forged-4", nil, map[string]string{labelPodHash: "old", "statefulset.kubernetes.io/pod-name": app + "-doc-0"})
-	check("forged", run(deployment(true), rsOld, rsNew, sts("doc-new", "doc-old"), noSuchRS, wrongUID, wrongHash, stsWrongUID, stsOrdinal, stsName, stsLeading, bare),
-		map[string][2]bool{"forged-1": {false, false}, "forged-2": {false, false}, "forged-3": {false, false}, app + "-doc-0-forged": {false, false}, app + "-doc-7": {false, false},
-			app + "-doc-x": {false, false}, app + "-doc-01": {false, false}, "forged-4": {false, false}})
+	got, _ = read(rendered, deployment(true), rsOld, rsNew, sts("doc-new", "doc-old"), noSuchRS, wrongUID, wrongHash, stsWrongUID, stsOrdinal, stsName, stsLeading, bare)
+	check("forged", got, map[string]string{"forged-1": "", "forged-2": "", "forged-3": "", app + "-doc-0-forged": "", app + "-doc-7": "", app + "-doc-x": "", app + "-doc-01": "", "forged-4": ""})
 
-	// a ReplicaSet that the Deployment does not list (its labels are not the selector's), named like the Deployment's, and one that carries a controller reference to another UID
-	evil := rs(app+"-home-evil", "1", "evil", "r-evil", map[string]string{"app.kubernetes.io/name": "other"})
+	// a ReplicaSet that the Deployment does not list (its labels are not the selector's), and one that carries a controller reference to another UID
+	evil := rs(app+"-home-evil", "1", "evil", "evil", 1, "r-evil", map[string]string{"app.kubernetes.io/name": "other"})
 	delete(evil.Labels, "app.kubernetes.io/component")
-	other := rs(app+"-home-other", "1", "other", "r-other", selector)
+	other := rs(app+"-home-other", "1", "other", "other", 1, "r-other", selector)
 	other.OwnerReferences = controlledBy("Deployment", app+"-home", "not-the-deployment")
 	podEvil := pod("forged-5", controlledBy("ReplicaSet", evil.Name, "r-evil"), map[string]string{labelPodHash: "evil"})
 	podOther := pod("forged-6", controlledBy("ReplicaSet", other.Name, "r-other"), map[string]string{labelPodHash: "other"})
-	check("not listed", run(deployment(true), rsOld, rsNew, evil, other, podEvil, podOther), map[string][2]bool{"forged-5": {false, false}, "forged-6": {false, false}})
+	got, _ = read(rendered, deployment(true), rsOld, rsNew, evil, other, podEvil, podOther)
+	check("not listed", got, map[string]string{"forged-5": "", "forged-6": ""})
+
+	// workloads that the operator did not render: their ReplicaSets are not read, and nothing they hold is controlled
+	got, facts = read(map[string]bool{}, deployment(true), rsOld, rsNew, sts("doc-new", "doc-old"), homeOld, doc0)
+	check("not rendered", got, map[string]string{"home-old": "", app + "-doc-0": ""})
+	if len(facts.rolling) != 0 || len(facts.replicaSets.controlled) != 0 {
+		t.Errorf("not rendered: facts %+v", facts)
+	}
 }
 
 // TestGristReadsPodsAndReplicaSetsWithListOnly (review S-G of lsn-security): the pods and the ReplicaSets are read by one namespaced list through the reader without a cache, so the role of the operator holds
@@ -180,7 +216,7 @@ func TestGristReadsPodsAndReplicaSetsWithListOnly(t *testing.T) {
 	}
 	r := &appReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).Build(), app: gristApp{enabled: true}}
 	g := &lasuitev1alpha1.Grist{ObjectMeta: metav1.ObjectMeta{Name: "grist", Namespace: "acme"}}
-	if _, _, err := r.liveWorkloads(context.Background(), g, "Grist.acme.grist"); err == nil {
+	if _, _, err := r.liveWorkloads(context.Background(), g, "Grist.acme.grist", map[string]bool{"Deployment/grist-home": true}); err == nil {
 		t.Error("the pods are read through the cache of the operator when no reader without a cache is given")
 	}
 }

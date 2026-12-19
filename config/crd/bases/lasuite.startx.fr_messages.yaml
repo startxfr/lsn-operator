@@ -564,6 +564,21 @@ spec:
                   digest of its manifest. On an app that no Suite owns, a version given without a digest is
                   resolved once and then fetched by this digest, until spec.version changes.
                 type: string
+              renderChangedAt:
+                description: |-
+                  RenderChangedAt is when the operator last changed the pod template of a workload of the app while the app was
+                  Equal (every pod as the render). Pods of an older revision are a rollout only within a fixed bound after it;
+                  it is cleared when the pods are all the render again, and a change made before that does not move it.
+                format: date-time
+                type: string
+              renderHashes:
+                additionalProperties:
+                  type: string
+                description: |-
+                  RenderHashes holds, for each workload of the app whose Pods the operator checks as the cluster holds them (Kind/name),
+                  the hash of the pod template of the operator's own render, never read back from the cluster. It is written before
+                  the apply that changes the template.
+                type: object
               url:
                 type: string
               valuesSecret:

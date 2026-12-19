@@ -279,8 +279,9 @@ func (k gristApp) valuesWithRelease(ctx context.Context, r *appReconciler, a app
 	effect := grist.Effect(p)
 	return appValues{operator: operator, defaults: grist.Defaults(),
 		check: func(objs []*unstructured.Unstructured) []string { return grist.EffectViolations(objs, effect) },
-		liveCheck: func(objs []*unstructured.Unstructured, f podFacts) []string {
-			return grist.EffectViolationsLive(objs, effect, grist.LiveFacts{Live: true, Controlled: f.controlled, Previous: f.previous})
+		liveCheck: func(objs []*unstructured.Unstructured, f podFacts) liveFindings {
+			found := grist.LiveFindings(objs, effect, grist.LiveFacts{Live: true, Workloads: f.workloads})
+			return liveFindings{controlled: found.Controlled, other: found.Other}
 		}}, nil
 }
 

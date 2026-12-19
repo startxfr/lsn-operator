@@ -105,7 +105,8 @@ func TestGristCRDCannotCarryABootKey(t *testing.T) {
 		got = append(got, name)
 	}
 	sort.Strings(got)
-	want := []string{"chartVersion", "conditions", "inventory", "observedGeneration", "oidcSecretVersion", "releaseDigest", "releaseVersion", "url", "valuesSecret"}
+	// renderChangedAt and renderHashes (design note v2, S1): a time, and the SHA-256 of the pod templates of the render, which hold the Secret names and never a value of a Secret.
+	want := []string{"chartVersion", "conditions", "inventory", "observedGeneration", "oidcSecretVersion", "releaseDigest", "releaseVersion", "renderChangedAt", "renderHashes", "url", "valuesSecret"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("the status of a Grist changed: %v, want %v; a new field must be reviewed against the boot key requirement", got, want)
 	}

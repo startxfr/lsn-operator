@@ -75,16 +75,10 @@ func TestGristContainerFieldsThatTheChartNeverSets(t *testing.T) {
 			if len(onPods) > 0 && !onPods[0] {
 				return
 			}
-			for _, previous := range []bool{false, true} {
-				pods := podsOf(t, copyObjects(objects(res)))
-				apply(pods[0].Object["spec"].(map[string]any))
-				facts := factsFor(pods)
-				if previous {
-					facts = factsFor(pods, pods[0].GetName())
-				}
-				if got := strings.Join(EffectViolationsLive(append(copyObjects(objects(res)), pods...), Effect(p), facts), "\n"); !strings.Contains(got, "Pod/") {
-					t.Errorf("openshift %v, previous %v, %s: accepted on the Pod: %s", openshift, previous, name, got)
-				}
+			pods := podsOf(t, copyObjects(objects(res)))
+			apply(pods[0].Object["spec"].(map[string]any))
+			if got := strings.Join(EffectViolationsLive(append(copyObjects(objects(res)), pods...), Effect(p), factsFor(pods)), "\n"); !strings.Contains(got, "Pod/") {
+				t.Errorf("openshift %v, %s: accepted on the Pod: %s", openshift, name, got)
 			}
 		}
 		for name, f := range podLevel {

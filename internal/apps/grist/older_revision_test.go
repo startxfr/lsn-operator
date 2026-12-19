@@ -13,14 +13,15 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-// factsFor says, as the operator does from the objects that control the Pods, that every Pod is controlled and that the Pods whose names are given belong to an older revision.
-func factsFor(pods []*unstructured.Unstructured, previous ...string) LiveFacts {
-	f := LiveFacts{Live: true, Controlled: map[string]bool{}, Previous: map[string]bool{}}
+// factsFor says, as the operator does from the objects that control the Pods, which workload controls each Pod made by podsOf (the home pod by the Deployment, the doc pod by the StatefulSet).
+func factsFor(pods []*unstructured.Unstructured) LiveFacts {
+	f := LiveFacts{Live: true, Workloads: map[string]string{}}
 	for _, p := range pods {
-		f.Controlled[p.GetName()] = true
-	}
-	for _, n := range previous {
-		f.Previous[n] = true
+		kind := "Deployment"
+		if strings.Contains(p.GetName(), "-doc-") {
+			kind = kindStatefulSet
+		}
+		f.Workloads[p.GetName()] = kind + "/" + strings.TrimSuffix(p.GetName(), "-0")
 	}
 	return f
 }
@@ -35,28 +36,29 @@ func envSet(c map[string]any, name string, entry map[string]any) {
 	c["env"] = append(env, entry)
 }
 
-// TestGristPodsOfAPreviousRevisionAreStillChecked (reviews S-D and P1 of lsn-security): during a rollout the old Pods differ from the new render, which is no finding: the image of an earlier digest of the same
-// repository, the host and the address of the administrator that were changed, another Secret for the CA. Everything else is checked as for any Pod: the images, the commands, envFrom, the pinned variables,
-// the secret-like and expanded values, the hooks and the probes, the security context, the volumes and the mounts. A forged Pod that the operator took for an older revision gets none of the freedom that
-// the old revision has beyond those few values.
-func TestGristPodsOfAPreviousRevisionAreStillChecked(t *testing.T) {
+// TestGristPodsOfAnOlderRevisionAreComparedInFull (review P1 of lsn-security, design note v2): nothing is relaxed for a Pod of an older revision any more. An older render (another digest, the host and the
+// address of the administrator that changed) is reported like any difference, under the workload that controls the Pod (Findings.Controlled): the reconciler decides from its own render change whether
+// that is a rollout in its bound. Every other change is reported the same way, and a Pod that no workload controls is in Other, a refusal whatever the rollout.
+func TestGristPodsOfAnOlderRevisionAreComparedInFull(t *testing.T) {
 	for _, openshift := range []bool{false, true} {
 		p := testParams(openshift)
 		res := renderGrist(t, p, nil)
-		run := func(mutate func(spec map[string]any)) []string {
+		run := func(mutate func(spec map[string]any)) Findings {
 			pods := podsOf(t, copyObjects(objects(res)))
 			mutate(pods[0].Object["spec"].(map[string]any))
-			return EffectViolationsLive(append(copyObjects(objects(res)), pods...), Effect(p), factsFor(pods, pods[0].GetName()))
+			return LiveFindings(append(copyObjects(objects(res)), pods...), Effect(p), factsFor(pods))
 		}
-		// an older render
-		if got := run(func(spec map[string]any) {
+		if got := run(func(map[string]any) {}); len(got.All()) != 0 {
+			t.Fatalf("openshift %v: the pods of the render are refused: %v", openshift, got.All())
+		}
+		older := run(func(spec map[string]any) {
 			c := firstContainer(spec)
 			c["image"] = "registry.example.com/team/grist-oss@sha256:" + strings.Repeat("9", 64)
 			envSet(c, EnvHomeURL, map[string]any{"value": "https://the-old-host.example.com"})
 			envSet(c, EnvAdminEmail, map[string]any{"value": "the.old.admin@example.org"})
-			envSet(c, "GRIST_SINGLE_ORG", map[string]any{"value": "old"}) // not a pin: not compared on a previous Pod
-		}); len(got) != 0 {
-			t.Errorf("openshift %v: a pod of an older render is refused: %v", openshift, got)
+		})
+		if len(older.Other) != 0 || len(older.Controlled["Deployment/grist-home"]) == 0 {
+			t.Errorf("openshift %v: a pod of an older render is not reported under its Deployment alone: %+v", openshift, older)
 		}
 		for name, mutate := range map[string]func(spec map[string]any){
 			"a tag image of another registry": func(s map[string]any) { firstContainer(s)["image"] = "registry.example.net/evil/grist:latest" },
@@ -115,15 +117,9 @@ func TestGristPodsOfAPreviousRevisionAreStillChecked(t *testing.T) {
 			"another service account": func(s map[string]any) { s["serviceAccountName"] = "default" },
 			"a host port":             func(s map[string]any) { firstContainer(s)["ports"].([]any)[0].(map[string]any)["hostPort"] = int64(80) },
 		} {
-			if got := run(mutate); len(got) == 0 {
-				t.Errorf("openshift %v, %s: a pod of a previous revision with it is accepted", openshift, name)
+			if got := run(mutate); len(got.Controlled["Deployment/grist-home"]) == 0 {
+				t.Errorf("openshift %v, %s: not reported on the controlled pod: %+v", openshift, name, got)
 			}
-		}
-		// the same older render, not marked previous: refused (the facts are what makes the difference)
-		pods := podsOf(t, copyObjects(objects(res)))
-		firstContainer(pods[0].Object["spec"].(map[string]any))["image"] = "registry.example.com/team/grist-oss@sha256:" + strings.Repeat("9", 64)
-		if got := EffectViolationsLive(append(copyObjects(objects(res)), pods...), Effect(p), factsFor(pods)); len(got) == 0 {
-			t.Errorf("openshift %v: an image that is not the planned one is accepted on a pod of the current revision", openshift)
 		}
 	}
 }
@@ -139,14 +135,39 @@ func TestGristAPodThatNoWorkloadControlsIsRefused(t *testing.T) {
 		t.Fatalf("the pods that the workloads make are refused: %v", got)
 	}
 	facts := factsFor(pods)
-	delete(facts.Controlled, pods[1].GetName())
-	if got := strings.Join(EffectViolationsLive(all, Effect(p), facts), "\n"); !strings.Contains(got, "no workload of the app controls this pod") {
-		t.Errorf("a pod that no workload controls is accepted: %s", got)
+	delete(facts.Workloads, pods[1].GetName())
+	got := LiveFindings(all, Effect(p), facts)
+	if !strings.Contains(strings.Join(got.Other, "\n"), "no workload of the app controls this pod") || len(got.Controlled) != 0 {
+		t.Errorf("a pod that no workload controls is not a refusal of its own: %+v", got)
 	}
 }
 
-// TestGristARolloutThatNeverEndsIsRefused (review P1): a paused Deployment, a StatefulSet updated by hand and a StatefulSet held by a partition keep an old revision alive for ever, and the Pods of an old
-// revision are not compared with the render: the workload is a refusal.
+// TestGristTheRoleOfAPodIsTheOneOfItsController (review Q5): the role of a live Pod comes from the workload that controls it, by UID. A doc pod relabelled home, or a home pod relabelled doc, is refused,
+// and its own label never chooses the rules that it is checked against.
+func TestGristTheRoleOfAPodIsTheOneOfItsController(t *testing.T) {
+	p := testParams(false)
+	res := renderGrist(t, p, nil)
+	for i, role := range []string{"doc", "home"} {
+		pods := podsOf(t, copyObjects(objects(res)))
+		labels := pods[i].GetLabels()
+		labels["app.kubernetes.io/component"] = role
+		pods[i].SetLabels(labels)
+		got := strings.Join(EffectViolationsLive(append(copyObjects(objects(res)), pods...), Effect(p), factsFor(pods)), "\n")
+		if !strings.Contains(got, "is not the role of the workload that controls it") {
+			t.Errorf("pod %d relabelled %s: accepted: %s", i, role, got)
+		}
+	}
+	// a Pod named and labelled as a doc worker, that the Deployment controls: checked as a home pod, and refused
+	pods := podsOf(t, copyObjects(objects(res)))
+	facts := factsFor(pods)
+	facts.Workloads[pods[1].GetName()] = "Deployment/grist-home"
+	if got := EffectViolationsLive(append(copyObjects(objects(res)), pods...), Effect(p), facts); len(got) == 0 {
+		t.Error("a doc pod that the Deployment controls is accepted")
+	}
+}
+
+// TestGristARolloutThatNeverEndsIsRefused (review P1): a paused Deployment, a StatefulSet updated by hand and a StatefulSet held by a partition keep an old revision alive for ever: the workload is a
+// refusal.
 func TestGristARolloutThatNeverEndsIsRefused(t *testing.T) {
 	p := testParams(false)
 	res := renderGrist(t, p, nil)
