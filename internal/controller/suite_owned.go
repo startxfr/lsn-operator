@@ -7,11 +7,13 @@ SPDX-License-Identifier: MIT
 package controller
 
 import (
+	"encoding/json"
 	"reflect"
 	"slices"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -61,14 +63,17 @@ func recordApp(s *lasuitev1alpha1.Suite, name string, uid types.UID) bool {
 }
 
 // suiteOwnedDiff lists, by JSON path, the owned fields of the spec of have that are not what the Suite computes (want, from
-// suiteAppObject). Field names only, never a value. Two owned inputs are not one value, and are aligned on have when have holds what
-// the Suite could have written:
+// suiteAppObject). Field names only, never a value. Two owned inputs are not one value, and are aligned on have, for the comparison
+// only, when have holds what the Suite could have written:
 //   - spec.version: a release that the Suite stands by for this app (trustedRelease), since the Suite moves its apps one at a time;
 //   - the connections that the Suite gives according to its state, not its spec (the apps Secret of Docs and Drive once the file
-//     scanner is up, the search Secret of Messages once SearchReady): absent, or exactly the name that the Suite writes.
+//     scanner is up, the search Secret of Messages once SearchReady): absent, or exactly the name that the Suite writes, so that the
+//     moment between a change of that state and the next apply of the Suite is not a refusal. The render never takes them from the
+//     resource: it takes want, computed from the state (suiteManagedStep).
 //
-// want is changed in place.
+// want is not changed.
 func suiteOwnedDiff(s *lasuitev1alpha1.Suite, app suiteApp, want, have appObject) []string {
+	want = want.DeepCopyObject().(appObject)
 	w, h := want.GetAppSpec(), have.GetAppSpec()
 	if trustedRelease(s, app.name, h.Version) {
 		w.Version = h.Version
@@ -107,11 +112,91 @@ func fieldsDiff(path string, want, have reflect.Value) []string {
 		case name == "" || slices.Contains(freeAppFields, name) && path == "spec":
 		case f.Type.Kind() == reflect.Struct:
 			out = append(out, fieldsDiff(path+"."+name, want.Field(i), have.Field(i))...)
+		case f.Type == reflect.TypeFor[*apiextensionsv1.JSON]():
+			// Free-form values are compared as JSON, not as bytes: the API server may write the same object another way.
+			if !jsonEqual(want.Field(i).Interface().(*apiextensionsv1.JSON), have.Field(i).Interface().(*apiextensionsv1.JSON)) {
+				out = append(out, path+"."+name)
+			}
 		case !equality.Semantic.DeepEqual(want.Field(i).Interface(), have.Field(i).Interface()):
 			out = append(out, path+"."+name)
 		}
 	}
 	return out
+}
+
+// jsonEqual tells whether two free-form values hold the same JSON; nil, empty and null are the same, and a value that does not
+// parse is equal only to the same bytes.
+func jsonEqual(a, b *apiextensionsv1.JSON) bool {
+	parse := func(j *apiextensionsv1.JSON) (any, bool) {
+		if j == nil || len(j.Raw) == 0 {
+			return nil, true
+		}
+		var v any
+		return v, json.Unmarshal(j.Raw, &v) == nil
+	}
+	av, aok := parse(a)
+	bv, bok := parse(b)
+	if !aok || !bok {
+		return aok == bok && a != nil && b != nil && string(a.Raw) == string(b.Raw)
+	}
+	return reflect.DeepEqual(av, bv)
+}
+
+// recordableDiff is suiteOwnedDiff for the record of a resource that the Suite controls and has not recorded (record-on-equal). It
+// also accepts what the operator v0.10 wrote: the Drive picker values of Messages in spec.suiteValues of Drive (driveSDKValues of
+// v0.10.0, now defaults of the operator), so that the Drive of a Suite that runs Messages is recorded at the upgrade.
+func recordableDiff(s *lasuitev1alpha1.Suite, app suiteApp, want, have appObject) []string {
+	diff := suiteOwnedDiff(s, app, want, have)
+	if app.name == release.AppDrive && slices.Equal(diff, []string{"spec.suiteValues"}) &&
+		jsonEqual(have.GetAppSpec().SuiteValues, v010DriveSDKValues(s, want.GetAppSpec().SuiteValues)) {
+		return nil
+	}
+	return diff
+}
+
+// v010DriveSDKValues is what the operator v0.10 wrote in spec.suiteValues of the Drive of a Suite that also runs Messages
+// (driveSDKValues of v0.10.0): the values of the Suite, with backend.envVars SDK_ENABLED and SDK_CORS_ALLOWED_ORIGINS added
+// where the values did not set them.
+func v010DriveSDKValues(s *lasuitev1alpha1.Suite, values *apiextensionsv1.JSON) *apiextensionsv1.JSON {
+	m := s.Spec.Apps.Messages
+	if m == nil || !m.Enabled {
+		return values
+	}
+	host := m.Hostname
+	if host == "" {
+		host = release.AppMessages + "." + s.Spec.Domain
+	}
+	v := map[string]any{}
+	if values != nil && len(values.Raw) > 0 {
+		if err := json.Unmarshal(values.Raw, &v); err != nil || v == nil {
+			return values
+		}
+	}
+	child := func(parent map[string]any, key string) (map[string]any, bool) {
+		if parent[key] == nil {
+			parent[key] = map[string]any{}
+		}
+		c, ok := parent[key].(map[string]any)
+		return c, ok
+	}
+	backend, ok := child(v, "backend")
+	if !ok {
+		return values
+	}
+	env, ok := child(backend, "envVars")
+	if !ok {
+		return values
+	}
+	for k, val := range map[string]string{"SDK_ENABLED": "true", "SDK_CORS_ALLOWED_ORIGINS": "https://" + host} {
+		if _, set := env[k]; !set {
+			env[k] = val
+		}
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return values
+	}
+	return &apiextensionsv1.JSON{Raw: raw}
 }
 
 // jsonField is the JSON name of a struct field, or inline for an embedded one. An unexported field or a "-" has no name.

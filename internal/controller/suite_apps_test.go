@@ -377,7 +377,12 @@ var _ = Describe("Suite upgrade", func() {
 		Expect(versions()).To(Equal(map[string]string{"filescanner": a10, "drive": a9, "docs": a9}))
 		Expect(meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionAppsReady).Message).
 			To(HavePrefix("upgrading to " + a10 + ": FileScanner (1 of 3)"))
+		// The record of the apps is lost in the middle of the upgrade (an operator v0.11 that takes over, a restore): the apps
+		// that wait for their turn are recorded again as they wait, not only the one that moves.
+		s.Status.CreatedApps = nil
 		step()
+		Expect(s.Status.CreatedApps).To(HaveKey("docs"), "Docs waits for its turn and is recorded")
+		Expect(s.Status.CreatedApps).To(HaveKey("drive"), "Drive waits for its turn and is recorded")
 		Expect(versions()["drive"]).To(Equal(a9))
 		Expect(s.Status.Version).To(Equal(a9), "an upgrade half done is not the release the Suite runs")
 
@@ -560,7 +565,8 @@ var _ = Describe("Suite upgrade", func() {
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "filescanner"}, fs)).To(Succeed())
 		fs.Spec.Version = a10
 		Expect(k8sClient.Update(ctx, fs)).To(Succeed())
-		s.Status.Apps, s.Status.Upgrade = nil, nil
+		// An earlier operator wrote no record of the app resources either (status.createdApps, v0.11).
+		s.Status.Apps, s.Status.Upgrade, s.Status.CreatedApps = nil, nil, nil
 		s.Spec.Version = a10
 		r.setRelease(s, false, lasuitev1alpha1.ReasonUpgradeBackupPending, "the backup flow holds")
 		_, err := r.appsStep(ctx, s, sp)
@@ -570,6 +576,9 @@ var _ = Describe("Suite upgrade", func() {
 		Expect(appRelease(s, "filescanner")).To(Equal(a10), "and records it, so that the app may apply it")
 		Expect(appRelease(s, "drive")).To(Equal(a9))
 		Expect(appRelease(s, "docs")).To(Equal(a9), "an app that waits for its turn is recorded too")
+		Expect(s.Status.CreatedApps).To(HaveKey("docs"), "the apps that an earlier operator made are recorded (record-on-equal)")
+		Expect(s.Status.CreatedApps).To(HaveKey("drive"))
+		Expect(s.Status.CreatedApps).To(HaveKey("filescanner"))
 
 		By("putting back the target, written by a user on an app that waits, before the backup is done")
 		docs := &lasuitev1alpha1.Docs{}

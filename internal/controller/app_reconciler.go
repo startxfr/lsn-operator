@@ -517,6 +517,26 @@ func connectionFields(c lasuitev1alpha1.AppConnections) []secretField {
 	return out
 }
 
+// suiteScanning tells whether the Suite points Docs or Drive to its file scanner: the Suite enables the scanner and its apps Secret
+// for the app, which the Suite writes once the scanner is Available and deletes when it is disabled, exists.
+func (r *appReconciler) suiteScanning(ctx context.Context, a appObject, owner *lasuitev1alpha1.Suite, app suiteApp) (bool, *step) {
+	if app.name != release.AppDocs && app.name != release.AppDrive || enabledApp(owner.Spec.Apps.FileScanner) == nil {
+		return false, nil
+	}
+	name := infra.SecretName(owner.Name, app.name, connectionApps)
+	secret := &corev1.Secret{}
+	err := r.Get(ctx, client.ObjectKey{Namespace: a.GetNamespace(), Name: name}, secret)
+	switch {
+	case apierrors.IsNotFound(err):
+		return false, nil
+	case err != nil:
+		return false, &step{stateDegraded, lasuitev1alpha1.ReasonConnectionMissing, "the apps Secret of the Suite cannot be read",
+			retryDelay}
+	}
+	// Only the Secret that the operator wrote: one of that name that someone else made is not the Suite's word.
+	return madeByTheOperator(secret), nil
+}
+
 // suiteControlled tells whether the controller of an app is a Suite. Past suiteManagedStep, such an app is Suite-managed: one that
 // its Suite did not record, or whose owned fields differ, stops there.
 func suiteControlled(a appObject) bool {
@@ -544,8 +564,19 @@ func (r *appReconciler) suiteManagedStep(ctx context.Context, a appObject, owner
 		return &step{stateDegraded, lasuitev1alpha1.ReasonReleaseUnavailable,
 			fmt.Sprintf("the SuitePlatform %s of the Suite cannot be read", owner.Spec.PlatformRef.Name), retryDelay}
 	}
-	want := suiteAppObject(owner, sp, app, settings, false, a.GetAppSpec().Version)
+	// The connections that follow the state of the Suite come from that state, never from the resource: the apps Secret of Docs
+	// and Drive exists once the Suite points them to its file scanner, and search follows SearchReady of the Suite.
+	scanning, stop := r.suiteScanning(ctx, a, owner, app)
+	if stop != nil {
+		return stop
+	}
+	want := suiteAppObject(owner, sp, app, settings, scanning, a.GetAppSpec().Version)
 	if diff := suiteOwnedDiff(owner, app, want, a); len(diff) > 0 {
+		if owner.Status.ObservedGeneration < owner.Generation {
+			// The Suite changed and has not written its apps yet: nothing is applied, and it is not a refusal.
+			return &step{stateProgressing, lasuitev1alpha1.ReasonReconciling, fmt.Sprintf("waiting for the Suite %s to write "+
+				"the fields of its new spec", owner.Name), waitDelay}
+		}
 		msg := fmt.Sprintf("%s of this app differ from what the Suite %s writes: nothing is applied until the Suite puts "+
 			"them back", strings.Join(diff, ", "), owner.Name)
 		setCond(lasuitev1alpha1.ConditionSupported, false, lasuitev1alpha1.ReasonPolicyRefused, msg)

@@ -20,6 +20,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
@@ -57,6 +58,11 @@ func setNonZero(t *testing.T, v reflect.Value) {
 	case reflect.Int, reflect.Int32, reflect.Int64:
 		v.SetInt(7)
 	case reflect.Pointer:
+		if v.Type() == reflect.TypeFor[*apiextensionsv1.JSON]() {
+			// Free-form values compare as JSON: an empty one is no value.
+			v.Set(reflect.ValueOf(&apiextensionsv1.JSON{Raw: []byte(`{"x":1}`)}))
+			return
+		}
 		v.Set(reflect.New(v.Type().Elem()))
 	case reflect.Slice:
 		v.Set(reflect.MakeSlice(v.Type(), 1, 1))
@@ -275,5 +281,109 @@ func TestASuiteManagedAppTakesItsInputsFromItsSuite(t *testing.T) {
 		if fetched != (tc.reason == "") {
 			t.Errorf("%s: fetched %v", tc.name, fetched)
 		}
+	}
+}
+
+// TestAV010DriveIsRecordedAtTheUpgrade checks finding 1 of the independent review: the operator v0.10 wrote the Drive picker
+// values of Messages in spec.suiteValues of Drive. Such a Drive is recorded by the Suite (record-on-equal), and anything more is
+// still a difference.
+func TestAV010DriveIsRecordedAtTheUpgrade(t *testing.T) {
+	s, sp := kindsSuite()
+	s.Spec.Apps.Drive.Values = &apiextensionsv1.JSON{Raw: []byte(`{"backend":{"replicas":2}}`)}
+	app, _ := suiteAppFor(release.AppDrive, release.AppDrive)
+	want := suiteAppObject(s, sp, app, s.Spec.Apps.Drive, false, a9)
+	have := want.DeepCopyObject().(appObject)
+	have.GetAppSpec().SuiteValues = v010DriveSDKValues(s, want.GetAppSpec().SuiteValues)
+	if d := suiteOwnedDiff(s, app, want, have); !slices.Equal(d, []string{"spec.suiteValues"}) {
+		t.Fatalf("the v0.10 Drive is not a difference of spec.suiteValues: %v", d)
+	}
+	if d := recordableDiff(s, app, want, have); len(d) != 0 {
+		t.Errorf("the v0.10 Drive is not recorded: %v", d)
+	}
+	have.GetAppSpec().SuiteValues = &apiextensionsv1.JSON{Raw: []byte(
+		`{"backend":{"replicas":2,"envVars":{"SDK_ENABLED":"true","SDK_CORS_ALLOWED_ORIGINS":"https://evil.example.com"}}}`)}
+	if d := recordableDiff(s, app, want, have); !slices.Equal(d, []string{"spec.suiteValues"}) {
+		t.Errorf("another origin is recorded: %v", d)
+	}
+	docs, _ := suiteAppFor(release.AppDocs, release.AppDocs)
+	wantDocs := suiteAppObject(s, sp, docs, s.Spec.Apps.Docs, false, a9)
+	haveDocs := wantDocs.DeepCopyObject().(appObject)
+	haveDocs.GetAppSpec().SuiteValues = v010DriveSDKValues(s, nil)
+	if d := recordableDiff(s, docs, wantDocs, haveDocs); !slices.Equal(d, []string{"spec.suiteValues"}) {
+		t.Errorf("the equivalence of Drive is taken for Docs: %v", d)
+	}
+}
+
+// TestFreeFormValuesAreComparedAsJSON checks that the same values written another way are not a difference.
+func TestFreeFormValuesAreComparedAsJSON(t *testing.T) {
+	j := func(s string) *apiextensionsv1.JSON { return &apiextensionsv1.JSON{Raw: []byte(s)} }
+	for _, tc := range []struct {
+		a, b *apiextensionsv1.JSON
+		want bool
+	}{
+		{j(`{"a":1,"b":{"c":true}}`), j(`{ "b": {"c": true}, "a": 1 }`), true},
+		{nil, j(``), true},
+		{nil, j(`null`), true},
+		{j(`{"a":1}`), j(`{"a":2}`), false},
+		{nil, j(`{}`), false},
+		{j(`{`), j(`{`), true},
+		{j(`{`), j(`{}`), false},
+	} {
+		if got := jsonEqual(tc.a, tc.b); got != tc.want {
+			t.Errorf("%v %v: %v", tc.a, tc.b, got)
+		}
+	}
+}
+
+// TestTheScanningOfASuiteAppComesFromTheSuite checks finding 2 of the independent review: a Docs of a Suite whose
+// spec.connections.apps was removed renders with the apps Secret that the Suite wrote, and one that a team named is a refusal;
+// and a difference while the Suite has not written its new spec is a wait, not a refusal.
+func TestTheScanningOfASuiteAppComesFromTheSuite(t *testing.T) {
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{lasuitev1alpha1.AddToScheme, corev1.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, sp := kindsSuite()
+	s.Status.CreatedApps = map[string]types.UID{"docs": "d1"}
+	app, _ := suiteAppFor(release.AppDocs, release.AppDocs)
+	apps := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "acme-docs-apps", Namespace: "ns",
+		Labels: map[string]string{lasuitev1alpha1.LabelManagedBy: lasuitev1alpha1.ManagedByValue}}}
+	resource := func(change func(*lasuitev1alpha1.AppSpec)) *lasuitev1alpha1.Docs {
+		d := suiteAppObject(s, sp, app, s.Spec.Apps.Docs, true, a9).(*lasuitev1alpha1.Docs)
+		d.UID = "d1"
+		change(&d.Spec.AppSpec)
+		return d
+	}
+	run := func(suite *lasuitev1alpha1.Suite, d *lasuitev1alpha1.Docs, objs ...client.Object) *step {
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(append(objs, sp)...).Build()
+		r := &appReconciler{Client: c, app: docsApp{}}
+		return r.suiteManagedStep(context.Background(), d, suite, func(string, bool, string, string) {})
+	}
+
+	removed := resource(func(a *lasuitev1alpha1.AppSpec) { a.Connections.Apps = nil })
+	if st := run(s, removed, apps); st != nil {
+		t.Fatalf("removed: %+v", st)
+	}
+	if removed.Spec.Connections.Apps == nil || removed.Spec.Connections.Apps.Name != "acme-docs-apps" {
+		t.Errorf("a removed apps connection is rendered as removed: %+v", removed.Spec.Connections.Apps)
+	}
+	if st := run(s, resource(func(a *lasuitev1alpha1.AppSpec) { a.Connections.Apps = nil }), apps.DeepCopy()); st != nil {
+		t.Errorf("an apps Secret of the operator: %+v", st)
+	}
+	before := resource(func(*lasuitev1alpha1.AppSpec) {})
+	if st := run(s, before); st != nil || before.Spec.Connections.Apps != nil {
+		t.Errorf("no apps Secret yet: %+v, apps %+v", st, before.Spec.Connections.Apps)
+	}
+	other := resource(func(a *lasuitev1alpha1.AppSpec) { a.Connections.Apps = &corev1.LocalObjectReference{Name: "mine"} })
+	if st := run(s, other, apps); st == nil || st.reason != lasuitev1alpha1.ReasonPolicyRefused {
+		t.Errorf("an apps Secret of the team: %+v", st)
+	}
+	changed := s.DeepCopy()
+	changed.Generation, changed.Status.ObservedGeneration = 3, 2
+	moved := resource(func(a *lasuitev1alpha1.AppSpec) { a.Hostname = "old.example.com" })
+	if st := run(changed, moved, apps); st == nil || st.state != stateProgressing {
+		t.Errorf("a Suite that has not written its new spec: %+v", st)
 	}
 }

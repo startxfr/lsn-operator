@@ -152,7 +152,16 @@ func (r *SuiteReconciler) reconcileApps(ctx context.Context, s *lasuitev1alpha1.
 			return 0, appsOutcome{}, err
 		}
 		if wait {
-			// Not its turn: the apps move to the new release one at a time, in order.
+			// Not its turn: the apps move to the new release one at a time, in order. A resource that the Suite has not recorded
+			// is recorded now if it is equal, so that its reconciler goes on (drift, rolls) while it waits.
+			if existing != nil && !recordedBy(s, existing) {
+				waitingAt := suiteAppObject(s, sp, app, settings, scanning[app.name], existing.GetAppSpec().Version)
+				if diff := recordableDiff(s, app, waitingAt, existing); len(diff) > 0 {
+					conflicts = append(conflicts, appDiffers(app, diff))
+				} else if err := r.recordApp(ctx, s, app.name, existing.GetUID()); err != nil {
+					return 0, appsOutcome{}, err
+				}
+			}
 			st := current.GetAppStatus()
 			statuses = append(statuses, status(app.name, st.URL, st.ChartVersion, false))
 			waiting = append(waiting, app.name)
@@ -372,10 +381,8 @@ func suiteOwnedSpec(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform,
 func (r *SuiteReconciler) putApp(ctx context.Context, s *lasuitev1alpha1.Suite, app suiteApp, desired, existing,
 	current appObject) (string, error) {
 	if existing != nil && !recordedBy(s, existing) {
-		want := desired.DeepCopyObject().(appObject)
-		if diff := suiteOwnedDiff(s, app, want, existing); len(diff) > 0 {
-			return fmt.Sprintf("%s %s differs from what the Suite writes in %s", app.kind.kind(), app.name,
-				strings.Join(diff, ", ")), nil
+		if diff := recordableDiff(s, app, desired, existing); len(diff) > 0 {
+			return appDiffers(app, diff), nil
 		}
 		if err := r.recordApp(ctx, s, app.name, existing.GetUID()); err != nil {
 			return "", err
@@ -384,8 +391,13 @@ func (r *SuiteReconciler) putApp(ctx context.Context, s *lasuitev1alpha1.Suite, 
 	if err := r.applyApp(ctx, s, desired); err != nil {
 		return "", fmt.Errorf("apply %s %s: %w", app.kind.kind(), app.name, err)
 	}
-	// Read it back: an apply that changed the spec makes the status of the app stale.
-	if err := r.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: app.name}, current); err != nil {
+	// Read it back, without the cache: an apply that changed the spec makes the status of the app stale, and the record and the
+	// write back need the resource as it is now.
+	reader := client.Reader(r.Client)
+	if r.APIReader != nil {
+		reader = r.APIReader
+	}
+	if err := reader.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: app.name}, current); err != nil {
 		// Not found just after the apply: look again, never go on as if it were there.
 		return "", fmt.Errorf("read %s %s after the apply: %w", app.kind.kind(), app.name, err)
 	}
@@ -398,6 +410,11 @@ func (r *SuiteReconciler) putApp(ctx context.Context, s *lasuitev1alpha1.Suite, 
 		return "", fmt.Errorf("write back %s %s: %w", app.kind.kind(), app.name, err)
 	}
 	return "", nil
+}
+
+// appDiffers is the AppConflict entry of a resource that the Suite controls and does not record: the fields only, never a value.
+func appDiffers(app suiteApp, diff []string) string {
+	return fmt.Sprintf("%s %s differs from what the Suite writes in %s", app.kind.kind(), app.name, strings.Join(diff, ", "))
 }
 
 // refusalOf is the reason of an app that refuses to apply what it was given, for its current generation, or "".

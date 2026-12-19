@@ -22,14 +22,15 @@ import (
 // kindsSuite is a Suite that runs the four kinds, Messages with a relay, inbound mail and mail domains.
 func kindsSuite() (*lasuitev1alpha1.Suite, *lasuitev1alpha1.SuitePlatform) {
 	s := &lasuitev1alpha1.Suite{ObjectMeta: metav1.ObjectMeta{Name: "acme", Namespace: "ns", UID: "u1"},
-		Spec: lasuitev1alpha1.SuiteSpec{Domain: "example.com", Version: a9, Apps: lasuitev1alpha1.SuiteApps{
-			Docs: &lasuitev1alpha1.SuiteApp{Enabled: true}, Drive: &lasuitev1alpha1.SuiteApp{Enabled: true},
-			FileScanner: &lasuitev1alpha1.SuiteApp{Enabled: true},
-			Messages: &lasuitev1alpha1.SuiteMessagesApp{SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true},
-				MessagesSettings: lasuitev1alpha1.MessagesSettings{MailDomains: []string{"example.com"},
-					Relay: &lasuitev1alpha1.SMTPRelay{Host: "smtp.example.com", Port: 587,
-						SecretRef: &corev1.LocalObjectReference{Name: "relay"}},
-					Inbound: &lasuitev1alpha1.SMTPInbound{}}}}},
+		Spec: lasuitev1alpha1.SuiteSpec{PlatformRef: lasuitev1alpha1.PlatformReference{Name: "p"}, Domain: "example.com",
+			Version: a9, Apps: lasuitev1alpha1.SuiteApps{
+				Docs: &lasuitev1alpha1.SuiteApp{Enabled: true}, Drive: &lasuitev1alpha1.SuiteApp{Enabled: true},
+				FileScanner: &lasuitev1alpha1.SuiteApp{Enabled: true},
+				Messages: &lasuitev1alpha1.SuiteMessagesApp{SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true},
+					MessagesSettings: lasuitev1alpha1.MessagesSettings{MailDomains: []string{"example.com"},
+						Relay: &lasuitev1alpha1.SMTPRelay{Host: "smtp.example.com", Port: 587,
+							SecretRef: &corev1.LocalObjectReference{Name: "relay"}},
+						Inbound: &lasuitev1alpha1.SMTPInbound{}}}}},
 		Status: lasuitev1alpha1.SuiteStatus{Version: a9}}
 	sp := &lasuitev1alpha1.SuitePlatform{ObjectMeta: metav1.ObjectMeta{Name: "p"},
 		Spec: lasuitev1alpha1.SuitePlatformSpec{Releases: lasuitev1alpha1.ReleaseSource{Repository: "oci://registry.example.com/releases/suite"}}}
