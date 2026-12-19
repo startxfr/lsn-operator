@@ -399,7 +399,10 @@ The tasks planned for `v0.12` from the start:
   - Structured events for the sensitive actions of the operator: bootstrap, upgrade, deletion.
   - The requirements on the cluster: etcd encryption, audit logs, network encryption (lsn-socle).
   - A penetration test before qualification.
-- [ ] H-grist-followups (`v0.12`, from the reviews of Grist T3 to T5 and of the charts, 2026-12-19; none blocks `v0.11` unless the line says so):
+- [ ] H-suite-owns-reach (`v0.11`, user decision of 2026-12-19 on P4 of the Grist T4 review, for ALL kinds): on an app that a `Suite`
+      manages, the inputs that decide what the pods reach or who administers them come from the `Suite` only (connections, the replicas and
+      workers, chart, release version, placement, admin fields); a standalone app keeps its own. The design note of lsn-assist and lsn-operator
+      (P1 and P4) is the plan; it becomes ADR text with the code. It closes, in `v0.11`, the two items below, first written for `v0.12`:
   - A Secret of a managed Suite (label `app.kubernetes.io/managed-by` or the label of the `Suite`) is refused as a connection of an app that
     has no `Suite`, for Docs, Drive, Messages and the scanner. Grist has the rule from the start (T4, S4 of lsn-security). Without it, a
     namespace admin who can write a standalone app runs it with the database, S3 and Valkey credentials of the `Suite`.
@@ -407,6 +410,7 @@ The tasks planned for `v0.12` from the start:
     Messages and the scanner, and the writer of an app resource can write a controller reference that names an existing `Suite` and its UID
     (the UID is readable on the `Suite`). Grist requires the `Suite` to enable it AND to control it by name and UID (T4, N2 of lsn-security);
     apply the same rule to the other kinds.
+- [ ] H-grist-followups (`v0.12`, from the reviews of Grist T3 to T5 and of the charts, 2026-12-19; none blocks `v0.11` unless the line says so):
   - Open, for a later review: whether and how to contact the upstream project of the file scanner chart about the clamav entrypoint fixed
     on 2026-12-19 (ADR-0029, residual of the clamav entrypoint). The user decided on 2026-12-19: no contact with upstream for now. Never
     from a session.
