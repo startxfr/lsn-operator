@@ -21,6 +21,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/tools/events"
@@ -311,7 +312,7 @@ var _ = Describe("Grist infrastructure", func() {
 		Expect(secret(e.namespace, "gr-mixed-docs-database").Data["password"]).NotTo(Equal(secret(e.namespace, "gr-mixed-grist-database").Data["password"]))
 	})
 
-	It("starts no Grist without a versioned bucket: it says BucketNotVersioned, and writes no Secret for the bucket", func() {
+	It("starts no Grist without a versioned bucket: GristInfrastructureReady says BucketNotVersioned, and the condition of the other apps does not", func() {
 		e := newEnv("gr-version", nil)
 		for _, tc := range []struct {
 			versioning infra.Versioning
@@ -324,19 +325,85 @@ var _ = Describe("Grist infrastructure", func() {
 			resetBucketChecks()
 			e.versioning = tc.versioning
 			s := run(e)
-			c := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady, metav1.ConditionFalse,
+			c := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionGristInfrastructureReady, metav1.ConditionFalse,
 				lasuitev1alpha1.ReasonBucketNotVersioned)
 			Expect(c.Message).To(ContainSubstring(tc.text))
 			Expect(c.Message).NotTo(ContainSubstring("s3-secret-key"))
+			infraReady := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady)
+			Expect(infraReady).NotTo(BeNil())
+			Expect(infraReady.Reason).NotTo(Equal(lasuitev1alpha1.ReasonBucketNotVersioned))
+			Expect(infraReady.Message).NotTo(ContainSubstring("acme-grist"), "the bucket of Grist does not hold the Suite")
 			absent(&corev1.Secret{}, e.namespace, "gr-version-grist-object-storage")
 		}
-		By("a versioned bucket gives the Secret, and the reason is the one of the other components")
+		By("a versioned bucket gives the Secret, and the reason is no more BucketNotVersioned")
 		resetBucketChecks()
 		e.versioning = infra.VersioningEnabled
 		s := run(e)
 		secret(e.namespace, "gr-version-grist-object-storage")
-		c := meta_FindInfra(s)
-		Expect(c.Reason).NotTo(Equal(lasuitev1alpha1.ReasonBucketNotVersioned))
+		Expect(meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionGristInfrastructureReady).Reason).
+			NotTo(Equal(lasuitev1alpha1.ReasonBucketNotVersioned))
+	})
+
+	It("keeps the other apps as they are when Grist is enabled on an unversioned bucket: Docs is created, and kept untouched, and Grist is not created", func() {
+		const ns = "grist-gate"
+		Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}))).To(Succeed())
+		s := newSuite("gr-gate")
+		s.Namespace = ns
+		s.Spec.Apps = lasuitev1alpha1.SuiteApps{Docs: &lasuitev1alpha1.SuiteApp{Enabled: true},
+			Grist: &lasuitev1alpha1.SuiteGristApp{SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true}}}
+		Expect(k8sClient.Create(ctx, s)).To(Succeed())
+		DeferCleanup(func() {
+			_ = k8sClient.Delete(ctx, &lasuitev1alpha1.Docs{ObjectMeta: metav1.ObjectMeta{Name: "docs", Namespace: ns}})
+			_ = k8sClient.Delete(ctx, &lasuitev1alpha1.Grist{ObjectMeta: metav1.ObjectMeta{Name: "grist", Namespace: ns}})
+			_ = k8sClient.Delete(ctx, s)
+		})
+		set := func(t string, status metav1.ConditionStatus, reason string) {
+			meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{Type: t, Status: status, Reason: reason})
+		}
+		set(lasuitev1alpha1.ConditionInfrastructureReady, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled)
+		set(lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled)
+		set(lasuitev1alpha1.ConditionGristInfrastructureReady, metav1.ConditionFalse, lasuitev1alpha1.ReasonBucketNotVersioned)
+		r := &SuiteReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		gone := func(obj client.Object, name string) bool {
+			return apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, obj))
+		}
+
+		_, _, err := r.reconcileApps(ctx, s, newSuitePlatform("prod"))
+		Expect(err).NotTo(HaveOccurred())
+		docs := &lasuitev1alpha1.Docs{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: "docs"}, docs)).To(Succeed(), "Docs is created, Grist waits for its own bucket")
+		Expect(gone(&lasuitev1alpha1.Grist{}, "grist")).To(BeTrue(), "no Grist is created")
+		apps := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionAppsReady)
+		Expect(apps).NotTo(BeNil())
+		Expect(apps.Message).To(ContainSubstring("grist (waiting for its Valkey and its documents bucket"))
+		Expect(apps.Message).NotTo(ContainSubstring("docs (waiting"))
+
+		By("Docs ready, then Grist still waits: Docs keeps its generation and its ready state")
+		st := docs.GetAppStatus()
+		st.ObservedGeneration = docs.Generation
+		setState(&st.Conditions, docs.Generation, stateAvailable, lasuitev1alpha1.ReasonReconciled, "")
+		Expect(k8sClient.Status().Update(ctx, docs)).To(Succeed())
+		generation := docs.Generation
+		_, _, err = r.reconcileApps(ctx, s, newSuitePlatform("prod"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(docs), docs)).To(Succeed())
+		Expect(docs.Generation).To(Equal(generation), "Docs is not changed")
+		Expect(meta.IsStatusConditionTrue(docs.GetAppStatus().Conditions, lasuitev1alpha1.ConditionAvailable)).To(BeTrue())
+		Expect(gone(&lasuitev1alpha1.Grist{}, "grist")).To(BeTrue())
+		var docsStatus *lasuitev1alpha1.SuiteAppStatus
+		for i := range s.Status.Apps {
+			if s.Status.Apps[i].Name == "docs" {
+				docsStatus = &s.Status.Apps[i]
+			}
+		}
+		Expect(docsStatus).NotTo(BeNil())
+		Expect(docsStatus.Ready).To(BeTrue(), "Docs stays ready in the status of the Suite")
+
+		By("once the bucket is versioned, Grist is created")
+		set(lasuitev1alpha1.ConditionGristInfrastructureReady, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled)
+		_, _, err = r.reconcileApps(ctx, s, newSuitePlatform("prod"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(gone(&lasuitev1alpha1.Grist{}, "grist")).To(BeFalse())
 	})
 
 	Describe("TestGristValkeyIsolatedPerSuite", func() {
@@ -495,13 +562,3 @@ var _ = Describe("Grist infrastructure", func() {
 		})
 	})
 })
-
-// meta_FindInfra is the InfrastructureReady condition of a Suite.
-func meta_FindInfra(s *lasuitev1alpha1.Suite) *metav1.Condition {
-	for i := range s.Status.Conditions {
-		if s.Status.Conditions[i].Type == lasuitev1alpha1.ConditionInfrastructureReady {
-			return &s.Status.Conditions[i]
-		}
-	}
-	return &metav1.Condition{}
-}

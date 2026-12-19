@@ -185,12 +185,12 @@ func TestAPutOffStorageCheckKeepsTheLastAnswer(t *testing.T) {
 	first := make(chan *infraStatus, 1)
 	go func() {
 		st := &infraStatus{}
-		_ = r.reconcileObjectStorage(ctx, s, sp, component, st)
+		_ = r.reconcileObjectStorage(ctx, s, sp, component, st, &infraStatus{})
 		first <- st
 	}()
 	<-started
 	st := &infraStatus{}
-	_ = r.reconcileObjectStorage(ctx, s, sp, component, st)
+	_ = r.reconcileObjectStorage(ctx, s, sp, component, st, &infraStatus{})
 	if st.cuts != 1 || len(st.notReady) != 1 || len(st.checkFailed) != 0 {
 		t.Errorf("nothing known and the call under way: %d cuts, %v, %v: want pending", st.cuts, st.notReady, st.checkFailed)
 	}
@@ -203,12 +203,12 @@ func TestAPutOffStorageCheckKeepsTheLastAnswer(t *testing.T) {
 	release, started = make(chan struct{}), make(chan struct{}, 1)
 	go func() {
 		st := &infraStatus{}
-		_ = r.reconcileObjectStorage(ctx, s, sp, component, st)
+		_ = r.reconcileObjectStorage(ctx, s, sp, component, st, &infraStatus{})
 		first <- st
 	}()
 	<-started
 	st = &infraStatus{}
-	_ = r.reconcileObjectStorage(ctx, s, sp, component, st)
+	_ = r.reconcileObjectStorage(ctx, s, sp, component, st, &infraStatus{})
 	if st.cuts != 0 || len(st.notReady) != 0 || len(st.checkFailed) != 1 {
 		t.Errorf("the last answer known and the call under way: %d cuts, %v, %v: want the answer that was last known", st.cuts, st.notReady, st.checkFailed)
 	}

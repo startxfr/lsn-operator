@@ -105,14 +105,14 @@ func TestTheStorageOfATeamDoesNotWaitForTheCallUnderWay(t *testing.T) {
 	firstDone := make(chan *infraStatus, 1)
 	go func() {
 		st := &infraStatus{}
-		_ = r.reconcileObjectStorage(ctx, s, sp, component, st)
+		_ = r.reconcileObjectStorage(ctx, s, sp, component, st, &infraStatus{})
 		firstDone <- st
 	}()
 	<-started
 	secondDone := make(chan *infraStatus, 1)
 	go func() {
 		st := &infraStatus{}
-		_ = r.reconcileObjectStorage(ctx, s, sp, component, st)
+		_ = r.reconcileObjectStorage(ctx, s, sp, component, st, &infraStatus{})
 		secondDone <- st
 	}()
 	select {
