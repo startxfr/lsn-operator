@@ -1,0 +1,116 @@
+/*
+Copyright 2026 STARTX.
+
+SPDX-License-Identifier: MIT
+*/
+
+package v1alpha1
+
+import (
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// GristEdition is the edition of Grist that an app runs.
+// +kubebuilder:validation:Enum=community;full
+type GristEdition string
+
+const (
+	// GristEditionCommunity is the community image (grist-oss), mirrored and signed by STARTX. It accepts the OIDC login.
+	GristEditionCommunity GristEdition = "community"
+	// GristEditionFull is the image of the full edition, which the user names by digest and pulls from their own registry.
+	GristEditionFull GristEdition = "full"
+)
+
+// GristAuthMode is the way a user signs in to Grist.
+// +kubebuilder:validation:Enum=oidc
+type GristAuthMode string
+
+const (
+	// GristAuthOIDC signs in through a Keycloak client of the app (GRIST_OIDC_IDP_*). It is the only mode: a header-trust
+	// login (forward auth) is not offered until it is implemented, and the schema refuses it.
+	GristAuthOIDC GristAuthMode = "oidc"
+)
+
+// GristAuth is the login of a Grist app.
+type GristAuth struct {
+	// +kubebuilder:default=oidc
+	// +optional
+	Mode GristAuthMode `json:"mode,omitempty"`
+
+	// Secret of the namespace of the app that holds the activation key of the full edition. Only the name is written here,
+	// never the key: the operator hands it to the pods as a secretKeyRef. Required with edition full, refused with community.
+	// +optional
+	ActivationKeySecretRef *corev1.LocalObjectReference `json:"activationKeySecretRef,omitempty"`
+}
+
+// GristDocWorkers tunes the doc workers, the pods that open the documents (a StatefulSet, one stable identity each).
+type GristDocWorkers struct {
+	// +kubebuilder:default=1
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=20
+	// +optional
+	Replicas int32 `json:"replicas,omitempty"`
+}
+
+// GristSettings are the Grist specific settings, in a Grist resource and in Suite.spec.apps.grist. They are one Go type, so the
+// two places cannot drift apart.
+type GristSettings struct {
+	// +kubebuilder:default=community
+	// +optional
+	Edition GristEdition `json:"edition,omitempty"`
+
+	// Image of the full edition, by digest only (a tag is refused): name@sha256: and 64 hexadecimal characters. Required with
+	// edition full, refused with community. STARTX mirrors and signs only the community image: this image comes from the registry of
+	// the user, and the licence is the user's. A Suite runs it only when the SuitePlatform lists it in allowedGristFullEditionImages.
+	// +kubebuilder:validation:MaxLength=400
+	// +kubebuilder:validation:Pattern=`^[a-z0-9][a-zA-Z0-9._:/-]*@sha256:[0-9a-f]{64}$`
+	// +optional
+	FullEditionImage string `json:"fullEditionImage,omitempty"`
+
+	// +optional
+	Auth *GristAuth `json:"auth,omitempty"`
+
+	// +optional
+	DocWorkers *GristDocWorkers `json:"docWorkers,omitempty"`
+}
+
+// GristSpec is the desired state of a Grist app.
+// +kubebuilder:validation:XValidation:rule="self.edition != 'full' || (has(self.fullEditionImage) && has(self.auth) && has(self.auth.activationKeySecretRef))",message="edition full needs fullEditionImage and auth.activationKeySecretRef"
+// +kubebuilder:validation:XValidation:rule="self.edition == 'full' || (!has(self.fullEditionImage) && !(has(self.auth) && has(self.auth.activationKeySecretRef)))",message="fullEditionImage and auth.activationKeySecretRef are for edition full only"
+type GristSpec struct {
+	AppSpec `json:",inline"`
+
+	GristSettings `json:",inline"`
+}
+
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:printcolumn:name="Version",type=string,JSONPath=`.spec.version`
+// +kubebuilder:printcolumn:name="Edition",type=string,JSONPath=`.spec.edition`
+// +kubebuilder:printcolumn:name="URL",type=string,JSONPath=`.status.url`
+// +kubebuilder:printcolumn:name="Available",type=string,JSONPath=`.status.conditions[?(@.type=="Available")].status`
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
+
+// Grist deploys Grist, the collaborative spreadsheet and database app. A Suite creates it; it can also be created on its own with
+// hand-written connection Secrets.
+type Grist struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   GristSpec `json:"spec"`
+	Status AppStatus `json:"status,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+
+// GristList contains a list of Grist.
+type GristList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []Grist `json:"items"`
+}
+
+func init() {
+	register(&Grist{}, &GristList{})
+}

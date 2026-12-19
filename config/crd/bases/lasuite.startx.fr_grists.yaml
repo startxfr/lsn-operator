@@ -1,0 +1,557 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: grists.lasuite.startx.fr
+spec:
+  group: lasuite.startx.fr
+  names:
+    kind: Grist
+    listKind: GristList
+    plural: grists
+    singular: grist
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.version
+      name: Version
+      type: string
+    - jsonPath: .spec.edition
+      name: Edition
+      type: string
+    - jsonPath: .status.url
+      name: URL
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Available")].status
+      name: Available
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          Grist deploys Grist, the collaborative spreadsheet and database app. A Suite creates it; it can also be created on its own with
+          hand-written connection Secrets.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: GristSpec is the desired state of a Grist app.
+            properties:
+              auth:
+                description: GristAuth is the login of a Grist app.
+                properties:
+                  activationKeySecretRef:
+                    description: |-
+                      Secret of the namespace of the app that holds the activation key of the full edition. Only the name is written here,
+                      never the key: the operator hands it to the pods as a secretKeyRef. Required with edition full, refused with community.
+                    properties:
+                      name:
+                        default: ""
+                        description: |-
+                          Name of the referent.
+                          This field is effectively required, but due to backwards compatibility is
+                          allowed to be empty. Instances of this type with an empty value here are
+                          almost certainly wrong.
+                          More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                        type: string
+                    type: object
+                    x-kubernetes-map-type: atomic
+                  mode:
+                    default: oidc
+                    description: GristAuthMode is the way a user signs in to Grist.
+                    enum:
+                    - oidc
+                    type: string
+                type: object
+              chart:
+                description: |-
+                  ChartSource overrides the chart of an app. An app with an override reports
+                  Supported=False, reason ChartOverride.
+                properties:
+                  name:
+                    type: string
+                  plainHTTP:
+                    description: PlainHTTP allows an OCI registry without TLS, such
+                      as the kind local registry.
+                    type: boolean
+                  repository:
+                    description: Repository, oci:// or https://.
+                    pattern: ^(oci|https?)://.+
+                    type: string
+                  version:
+                    minLength: 1
+                    type: string
+                required:
+                - repository
+                - version
+                type: object
+              components:
+                additionalProperties:
+                  description: AppComponent tunes one component of an app chart, such
+                    as backend or frontend.
+                  properties:
+                    placement:
+                      description: |-
+                        AppPlacement is the placement of an app or an app component. It has no
+                        affinity or topology spread constraints: those come from the Suite or the SuitePlatform,
+                        which keeps the CRDs small.
+                      properties:
+                        nodeSelector:
+                          additionalProperties:
+                            type: string
+                          type: object
+                        priorityClassName:
+                          type: string
+                        tolerations:
+                          items:
+                            description: |-
+                              The pod this Toleration is attached to tolerates any taint that matches
+                              the triple <key,value,effect> using the matching operator <operator>.
+                            properties:
+                              effect:
+                                description: |-
+                                  Effect indicates the taint effect to match. Empty means match all taint effects.
+                                  When specified, allowed values are NoSchedule, PreferNoSchedule and NoExecute.
+                                type: string
+                              key:
+                                description: |-
+                                  Key is the taint key that the toleration applies to. Empty means match all taint keys.
+                                  If the key is empty, operator must be Exists; this combination means to match all values and all keys.
+                                type: string
+                              operator:
+                                description: |-
+                                  Operator represents a key's relationship to the value.
+                                  Valid operators are Exists, Equal, Lt, and Gt. Defaults to Equal.
+                                  Exists is equivalent to wildcard for value, so that a pod can
+                                  tolerate all taints of a particular category.
+                                  Lt and Gt perform numeric comparisons (requires feature gate TaintTolerationComparisonOperators).
+                                type: string
+                              tolerationSeconds:
+                                description: |-
+                                  TolerationSeconds represents the period of time the toleration (which must be
+                                  of effect NoExecute, otherwise this field is ignored) tolerates the taint. By default,
+                                  it is not set, which means tolerate the taint forever (do not evict). Zero and
+                                  negative values will be treated as 0 (evict immediately) by the system.
+                                format: int64
+                                type: integer
+                              value:
+                                description: |-
+                                  Value is the taint value the toleration matches to.
+                                  If the operator is Exists, the value should be empty, otherwise just a regular string.
+                                type: string
+                            type: object
+                          type: array
+                          x-kubernetes-list-type: atomic
+                      type: object
+                  type: object
+                description: Per chart component settings, keyed by the component
+                  name of the suite release.
+                type: object
+              connections:
+                description: |-
+                  AppConnections refers to the connection Secrets of an app, in the app namespace. The
+                  Suite writes them; an app resource used on its own refers to Secrets written by hand.
+                  Their keys do not depend on the app:
+                    - database: host, port, dbname, username, password, and optionally sslmode (a libpq
+                      sslmode) and ca.crt (the CA of the server certificate);
+                    - cache and durableCache: url;
+                    - objectStorage: endpoint, region, bucket, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY,
+                      and optionally signatureVersion;
+                    - oidc: issuer, clientId, clientSecret, and optionally internalIssuer.
+                properties:
+                  apps:
+                    description: URLs and keys of the other apps (Drive for Messages,
+                      FileScanner for Docs and Drive).
+                    properties:
+                      name:
+                        default: ""
+                        description: |-
+                          Name of the referent.
+                          This field is effectively required, but due to backwards compatibility is
+                          allowed to be empty. Instances of this type with an empty value here are
+                          almost certainly wrong.
+                          More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                        type: string
+                    type: object
+                    x-kubernetes-map-type: atomic
+                  cache:
+                    description: |-
+                      LocalObjectReference contains enough information to let you locate the
+                      referenced object inside the same namespace.
+                    properties:
+                      name:
+                        default: ""
+                        description: |-
+                          Name of the referent.
+                          This field is effectively required, but due to backwards compatibility is
+                          allowed to be empty. Instances of this type with an empty value here are
+                          almost certainly wrong.
+                          More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                        type: string
+                    type: object
+                    x-kubernetes-map-type: atomic
+                  collaborationDatabase:
+                    description: |-
+                      Database of the Docs collaboration server (yhub), same keys as database. Defaults to
+                      the database <dbname>_yhub on the database server, with the database credentials,
+                      which then need the CREATEDB privilege.
+                    properties:
+                      name:
+                        default: ""
+                        description: |-
+                          Name of the referent.
+                          This field is effectively required, but due to backwards compatibility is
+                          allowed to be empty. Instances of this type with an empty value here are
+                          almost certainly wrong.
+                          More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                        type: string
+                    type: object
+                    x-kubernetes-map-type: atomic
+                  database:
+                    description: |-
+                      LocalObjectReference contains enough information to let you locate the
+                      referenced object inside the same namespace.
+                    properties:
+                      name:
+                        default: ""
+                        description: |-
+                          Name of the referent.
+                          This field is effectively required, but due to backwards compatibility is
+                          allowed to be empty. Instances of this type with an empty value here are
+                          almost certainly wrong.
+                          More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                        type: string
+                    type: object
+                    x-kubernetes-map-type: atomic
+                  durableCache:
+                    description: |-
+                      Durable Valkey: the Celery task queues of the app, and for Docs the live state of
+                      its collaboration server (yhub). Defaults to cache, which loses the queued tasks
+                      when it restarts if it keeps no data.
+                    properties:
+                      name:
+                        default: ""
+                        description: |-
+                          Name of the referent.
+                          This field is effectively required, but due to backwards compatibility is
+                          allowed to be empty. Instances of this type with an empty value here are
+                          almost certainly wrong.
+                          More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                        type: string
+                    type: object
+                    x-kubernetes-map-type: atomic
+                  objectStorage:
+                    description: |-
+                      LocalObjectReference contains enough information to let you locate the
+                      referenced object inside the same namespace.
+                    properties:
+                      name:
+                        default: ""
+                        description: |-
+                          Name of the referent.
+                          This field is effectively required, but due to backwards compatibility is
+                          allowed to be empty. Instances of this type with an empty value here are
+                          almost certainly wrong.
+                          More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                        type: string
+                    type: object
+                    x-kubernetes-map-type: atomic
+                  oidc:
+                    description: |-
+                      LocalObjectReference contains enough information to let you locate the
+                      referenced object inside the same namespace.
+                    properties:
+                      name:
+                        default: ""
+                        description: |-
+                          Name of the referent.
+                          This field is effectively required, but due to backwards compatibility is
+                          allowed to be empty. Instances of this type with an empty value here are
+                          almost certainly wrong.
+                          More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                        type: string
+                    type: object
+                    x-kubernetes-map-type: atomic
+                  search:
+                    description: |-
+                      LocalObjectReference contains enough information to let you locate the
+                      referenced object inside the same namespace.
+                    properties:
+                      name:
+                        default: ""
+                        description: |-
+                          Name of the referent.
+                          This field is effectively required, but due to backwards compatibility is
+                          allowed to be empty. Instances of this type with an empty value here are
+                          almost certainly wrong.
+                          More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                        type: string
+                    type: object
+                    x-kubernetes-map-type: atomic
+                type: object
+              docWorkers:
+                description: GristDocWorkers tunes the doc workers, the pods that
+                  open the documents (a StatefulSet, one stable identity each).
+                properties:
+                  replicas:
+                    default: 1
+                    format: int32
+                    maximum: 20
+                    minimum: 1
+                    type: integer
+                type: object
+              edition:
+                default: community
+                description: GristEdition is the edition of Grist that an app runs.
+                enum:
+                - community
+                - full
+                type: string
+              fullEditionImage:
+                description: |-
+                  Image of the full edition, by digest only (a tag is refused): name@sha256: and 64 hexadecimal characters. Required with
+                  edition full, refused with community. STARTX mirrors and signs only the community image: this image comes from the registry of
+                  the user, and the licence is the user's. A Suite runs it only when the SuitePlatform lists it in allowedGristFullEditionImages.
+                maxLength: 400
+                pattern: ^[a-z0-9][a-zA-Z0-9._:/-]*@sha256:[0-9a-f]{64}$
+                type: string
+              hostname:
+                description: Hostname of the app. Defaults to <app>.<Suite.spec.domain>.
+                type: string
+              openshift:
+                description: |-
+                  Render for OpenShift (Routes) or Kubernetes (Ingresses). Set by the Suite from the
+                  platform detection; always explicit.
+                type: boolean
+              placement:
+                description: |-
+                  AppPlacement is the placement of an app or an app component. It has no
+                  affinity or topology spread constraints: those come from the Suite or the SuitePlatform,
+                  which keeps the CRDs small.
+                properties:
+                  nodeSelector:
+                    additionalProperties:
+                      type: string
+                    type: object
+                  priorityClassName:
+                    type: string
+                  tolerations:
+                    items:
+                      description: |-
+                        The pod this Toleration is attached to tolerates any taint that matches
+                        the triple <key,value,effect> using the matching operator <operator>.
+                      properties:
+                        effect:
+                          description: |-
+                            Effect indicates the taint effect to match. Empty means match all taint effects.
+                            When specified, allowed values are NoSchedule, PreferNoSchedule and NoExecute.
+                          type: string
+                        key:
+                          description: |-
+                            Key is the taint key that the toleration applies to. Empty means match all taint keys.
+                            If the key is empty, operator must be Exists; this combination means to match all values and all keys.
+                          type: string
+                        operator:
+                          description: |-
+                            Operator represents a key's relationship to the value.
+                            Valid operators are Exists, Equal, Lt, and Gt. Defaults to Equal.
+                            Exists is equivalent to wildcard for value, so that a pod can
+                            tolerate all taints of a particular category.
+                            Lt and Gt perform numeric comparisons (requires feature gate TaintTolerationComparisonOperators).
+                          type: string
+                        tolerationSeconds:
+                          description: |-
+                            TolerationSeconds represents the period of time the toleration (which must be
+                            of effect NoExecute, otherwise this field is ignored) tolerates the taint. By default,
+                            it is not set, which means tolerate the taint forever (do not evict). Zero and
+                            negative values will be treated as 0 (evict immediately) by the system.
+                          format: int64
+                          type: integer
+                        value:
+                          description: |-
+                            Value is the taint value the toleration matches to.
+                            If the operator is Exists, the value should be empty, otherwise just a regular string.
+                          type: string
+                      type: object
+                    type: array
+                    x-kubernetes-list-type: atomic
+                type: object
+              release:
+                description: |-
+                  Where the suite release is found. Defaults to DefaultReleaseRepository. From v0.7
+                  the Suite fills it from SuitePlatform.spec.releases.
+                properties:
+                  plainHTTP:
+                    description: PlainHTTP allows an OCI registry without TLS, such
+                      as the kind local registry.
+                    type: boolean
+                  repository:
+                    default: oci://quay.io/startx_lsn/releases/suite
+                    pattern: ^oci://.+
+                    type: string
+                type: object
+              suiteValues:
+                description: |-
+                  Values of the app from Suite.spec.apps.<app>.values, written by the Suite only.
+                  spec.values, written by the user, override them; the values that the operator owns
+                  override both.
+                x-kubernetes-preserve-unknown-fields: true
+              values:
+                description: |-
+                  Values merged over the chart and release defaults. Keys owned by the operator win
+                  and the app reports Supported=False, reason ValuesConflict.
+                x-kubernetes-preserve-unknown-fields: true
+              version:
+                description: |-
+                  Suite release whose chart, images and defaults the app uses. On an app that no Suite owns,
+                  follow it with @sha256: and the digest of its manifest to pin the content. The app of a
+                  Suite takes the release that its Suite gives it, as a version alone.
+                pattern: ^[0-9]{4}\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(@sha256:[0-9a-f]{64})?$
+                type: string
+            required:
+            - version
+            type: object
+            x-kubernetes-validations:
+            - message: edition full needs fullEditionImage and auth.activationKeySecretRef
+              rule: self.edition != 'full' || (has(self.fullEditionImage) && has(self.auth)
+                && has(self.auth.activationKeySecretRef))
+            - message: fullEditionImage and auth.activationKeySecretRef are for edition
+                full only
+              rule: self.edition == 'full' || (!has(self.fullEditionImage) && !(has(self.auth)
+                && has(self.auth.activationKeySecretRef)))
+          status:
+            description: AppStatus is the common status of the app resources.
+            properties:
+              chartVersion:
+                type: string
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              inventory:
+                description: |-
+                  Objects applied by the last successful render. Prune compares the next render with
+                  it.
+                items:
+                  description: InventoryEntry is an object applied for an app.
+                  properties:
+                    group:
+                      type: string
+                    kind:
+                      type: string
+                    name:
+                      type: string
+                    namespace:
+                      type: string
+                  required:
+                  - kind
+                  - name
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
+              observedGeneration:
+                format: int64
+                type: integer
+              oidcSecretVersion:
+                description: |-
+                  OIDCSecretVersion is the version (resourceVersion) of the connection Secret of the sign-in that the last render read. The
+                  Suite says that its apps use the URL and the CA of the Keycloak of the platform only when this is the version that it wrote.
+                type: string
+              releaseDigest:
+                type: string
+              releaseVersion:
+                description: |-
+                  ReleaseVersion and ReleaseDigest name the suite release that the app applied last, and the
+                  digest of its manifest. On an app that no Suite owns, a version given without a digest is
+                  resolved once and then fetched by this digest, until spec.version changes.
+                type: string
+              url:
+                type: string
+              valuesSecret:
+                description: |-
+                  Secret, in the namespace of the app, with the values of the last render in the key
+                  values.yaml: the chart, release, Suite, user and operator values merged.
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

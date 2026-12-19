@@ -32,3 +32,9 @@ func (f *FileScanner) GetAppSpec() *AppSpec { return &f.Spec.AppSpec }
 
 // GetAppStatus returns the status of the app.
 func (f *FileScanner) GetAppStatus() *AppStatus { return &f.Status }
+
+// GetAppSpec returns the common spec of the app.
+func (g *Grist) GetAppSpec() *AppSpec { return &g.Spec.AppSpec }
+
+// GetAppStatus returns the status of the app.
+func (g *Grist) GetAppStatus() *AppStatus { return &g.Status }

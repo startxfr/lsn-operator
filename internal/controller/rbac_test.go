@@ -87,12 +87,13 @@ func TestDelegationRoles(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantKinds := map[string][]string{
-		"suite-admin":       {"suites", "docs", "drives", "messages", "filescanners"},
+		"suite-admin":       {"suites", "docs", "drives", "messages", "filescanners", "grists"},
 		"docs-admin":        {"docs"},
 		"drive-admin":       {"drives"},
 		"messages-admin":    {"messages"},
 		"filescanner-admin": {"filescanners"},
-		"viewer":            {"suites", "docs", "drives", "messages", "filescanners"},
+		"grist-admin":       {"grists"},
+		"viewer":            {"suites", "docs", "drives", "messages", "filescanners", "grists"},
 	}
 	seen := map[string]bool{}
 	for _, doc := range strings.Split(string(data), "\n---\n") {

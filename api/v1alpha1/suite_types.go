@@ -192,7 +192,7 @@ type ExternalOIDC struct {
 	IssuerURL string `json:"issuerURL"`
 }
 
-// SuiteApps lists the apps of a Suite. Wave 1: Docs, Drive, Messages, FileScanner.
+// SuiteApps lists the apps of a Suite. Wave 1: Docs, Drive, Messages, FileScanner; then Grist.
 type SuiteApps struct {
 	// +optional
 	Docs *SuiteApp `json:"docs,omitempty"`
@@ -202,6 +202,8 @@ type SuiteApps struct {
 	Messages *SuiteMessagesApp `json:"messages,omitempty"`
 	// +optional
 	FileScanner *SuiteApp `json:"fileScanner,omitempty"`
+	// +optional
+	Grist *SuiteGristApp `json:"grist,omitempty"`
 }
 
 // SuiteApp enables an app and tunes it.
@@ -218,6 +220,15 @@ type SuiteMessagesApp struct {
 	SuiteApp `json:",inline"`
 
 	MessagesSettings `json:",inline"`
+}
+
+// SuiteGristApp enables Grist and tunes it. Its settings are the type of the Grist resource.
+// +kubebuilder:validation:XValidation:rule="self.edition != 'full' || (has(self.fullEditionImage) && has(self.auth) && has(self.auth.activationKeySecretRef))",message="edition full needs fullEditionImage and auth.activationKeySecretRef"
+// +kubebuilder:validation:XValidation:rule="self.edition == 'full' || (!has(self.fullEditionImage) && !(has(self.auth) && has(self.auth.activationKeySecretRef)))",message="fullEditionImage and auth.activationKeySecretRef are for edition full only"
+type SuiteGristApp struct {
+	SuiteApp `json:",inline"`
+
+	GristSettings `json:",inline"`
 }
 
 // SuiteAppStatus summarises one app of a Suite.

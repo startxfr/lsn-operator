@@ -61,7 +61,7 @@ spec:
             properties:
               apps:
                 description: 'SuiteApps lists the apps of a Suite. Wave 1: Docs, Drive,
-                  Messages, FileScanner.'
+                  Messages, FileScanner; then Grist.'
                 properties:
                   docs:
                     description: SuiteApp enables an app and tunes it.
@@ -519,6 +519,222 @@ spec:
                           and the app reports Supported=False, reason ValuesConflict.
                         x-kubernetes-preserve-unknown-fields: true
                     type: object
+                  grist:
+                    description: SuiteGristApp enables Grist and tunes it. Its settings
+                      are the type of the Grist resource.
+                    properties:
+                      auth:
+                        description: GristAuth is the login of a Grist app.
+                        properties:
+                          activationKeySecretRef:
+                            description: |-
+                              Secret of the namespace of the app that holds the activation key of the full edition. Only the name is written here,
+                              never the key: the operator hands it to the pods as a secretKeyRef. Required with edition full, refused with community.
+                            properties:
+                              name:
+                                default: ""
+                                description: |-
+                                  Name of the referent.
+                                  This field is effectively required, but due to backwards compatibility is
+                                  allowed to be empty. Instances of this type with an empty value here are
+                                  almost certainly wrong.
+                                  More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                                type: string
+                            type: object
+                            x-kubernetes-map-type: atomic
+                          mode:
+                            default: oidc
+                            description: GristAuthMode is the way a user signs in
+                              to Grist.
+                            enum:
+                            - oidc
+                            type: string
+                        type: object
+                      chart:
+                        description: |-
+                          ChartSource overrides the chart of an app. An app with an override reports
+                          Supported=False, reason ChartOverride.
+                        properties:
+                          name:
+                            type: string
+                          plainHTTP:
+                            description: PlainHTTP allows an OCI registry without
+                              TLS, such as the kind local registry.
+                            type: boolean
+                          repository:
+                            description: Repository, oci:// or https://.
+                            pattern: ^(oci|https?)://.+
+                            type: string
+                          version:
+                            minLength: 1
+                            type: string
+                        required:
+                        - repository
+                        - version
+                        type: object
+                      components:
+                        additionalProperties:
+                          description: AppComponent tunes one component of an app
+                            chart, such as backend or frontend.
+                          properties:
+                            placement:
+                              description: |-
+                                AppPlacement is the placement of an app or an app component. It has no
+                                affinity or topology spread constraints: those come from the Suite or the SuitePlatform,
+                                which keeps the CRDs small.
+                              properties:
+                                nodeSelector:
+                                  additionalProperties:
+                                    type: string
+                                  type: object
+                                priorityClassName:
+                                  type: string
+                                tolerations:
+                                  items:
+                                    description: |-
+                                      The pod this Toleration is attached to tolerates any taint that matches
+                                      the triple <key,value,effect> using the matching operator <operator>.
+                                    properties:
+                                      effect:
+                                        description: |-
+                                          Effect indicates the taint effect to match. Empty means match all taint effects.
+                                          When specified, allowed values are NoSchedule, PreferNoSchedule and NoExecute.
+                                        type: string
+                                      key:
+                                        description: |-
+                                          Key is the taint key that the toleration applies to. Empty means match all taint keys.
+                                          If the key is empty, operator must be Exists; this combination means to match all values and all keys.
+                                        type: string
+                                      operator:
+                                        description: |-
+                                          Operator represents a key's relationship to the value.
+                                          Valid operators are Exists, Equal, Lt, and Gt. Defaults to Equal.
+                                          Exists is equivalent to wildcard for value, so that a pod can
+                                          tolerate all taints of a particular category.
+                                          Lt and Gt perform numeric comparisons (requires feature gate TaintTolerationComparisonOperators).
+                                        type: string
+                                      tolerationSeconds:
+                                        description: |-
+                                          TolerationSeconds represents the period of time the toleration (which must be
+                                          of effect NoExecute, otherwise this field is ignored) tolerates the taint. By default,
+                                          it is not set, which means tolerate the taint forever (do not evict). Zero and
+                                          negative values will be treated as 0 (evict immediately) by the system.
+                                        format: int64
+                                        type: integer
+                                      value:
+                                        description: |-
+                                          Value is the taint value the toleration matches to.
+                                          If the operator is Exists, the value should be empty, otherwise just a regular string.
+                                        type: string
+                                    type: object
+                                  type: array
+                                  x-kubernetes-list-type: atomic
+                              type: object
+                          type: object
+                        description: Per chart component settings, keyed by the component
+                          name of the suite release.
+                        type: object
+                      docWorkers:
+                        description: GristDocWorkers tunes the doc workers, the pods
+                          that open the documents (a StatefulSet, one stable identity
+                          each).
+                        properties:
+                          replicas:
+                            default: 1
+                            format: int32
+                            maximum: 20
+                            minimum: 1
+                            type: integer
+                        type: object
+                      edition:
+                        default: community
+                        description: GristEdition is the edition of Grist that an
+                          app runs.
+                        enum:
+                        - community
+                        - full
+                        type: string
+                      enabled:
+                        default: false
+                        type: boolean
+                      fullEditionImage:
+                        description: |-
+                          Image of the full edition, by digest only (a tag is refused): name@sha256: and 64 hexadecimal characters. Required with
+                          edition full, refused with community. STARTX mirrors and signs only the community image: this image comes from the registry of
+                          the user, and the licence is the user's. A Suite runs it only when the SuitePlatform lists it in allowedGristFullEditionImages.
+                        maxLength: 400
+                        pattern: ^[a-z0-9][a-zA-Z0-9._:/-]*@sha256:[0-9a-f]{64}$
+                        type: string
+                      hostname:
+                        description: Hostname of the app. Defaults to <app>.<Suite.spec.domain>.
+                        type: string
+                      placement:
+                        description: |-
+                          AppPlacement is the placement of an app or an app component. It has no
+                          affinity or topology spread constraints: those come from the Suite or the SuitePlatform,
+                          which keeps the CRDs small.
+                        properties:
+                          nodeSelector:
+                            additionalProperties:
+                              type: string
+                            type: object
+                          priorityClassName:
+                            type: string
+                          tolerations:
+                            items:
+                              description: |-
+                                The pod this Toleration is attached to tolerates any taint that matches
+                                the triple <key,value,effect> using the matching operator <operator>.
+                              properties:
+                                effect:
+                                  description: |-
+                                    Effect indicates the taint effect to match. Empty means match all taint effects.
+                                    When specified, allowed values are NoSchedule, PreferNoSchedule and NoExecute.
+                                  type: string
+                                key:
+                                  description: |-
+                                    Key is the taint key that the toleration applies to. Empty means match all taint keys.
+                                    If the key is empty, operator must be Exists; this combination means to match all values and all keys.
+                                  type: string
+                                operator:
+                                  description: |-
+                                    Operator represents a key's relationship to the value.
+                                    Valid operators are Exists, Equal, Lt, and Gt. Defaults to Equal.
+                                    Exists is equivalent to wildcard for value, so that a pod can
+                                    tolerate all taints of a particular category.
+                                    Lt and Gt perform numeric comparisons (requires feature gate TaintTolerationComparisonOperators).
+                                  type: string
+                                tolerationSeconds:
+                                  description: |-
+                                    TolerationSeconds represents the period of time the toleration (which must be
+                                    of effect NoExecute, otherwise this field is ignored) tolerates the taint. By default,
+                                    it is not set, which means tolerate the taint forever (do not evict). Zero and
+                                    negative values will be treated as 0 (evict immediately) by the system.
+                                  format: int64
+                                  type: integer
+                                value:
+                                  description: |-
+                                    Value is the taint value the toleration matches to.
+                                    If the operator is Exists, the value should be empty, otherwise just a regular string.
+                                  type: string
+                              type: object
+                            type: array
+                            x-kubernetes-list-type: atomic
+                        type: object
+                      values:
+                        description: |-
+                          Values merged over the chart and release defaults. Keys owned by the operator win
+                          and the app reports Supported=False, reason ValuesConflict.
+                        x-kubernetes-preserve-unknown-fields: true
+                    type: object
+                    x-kubernetes-validations:
+                    - message: edition full needs fullEditionImage and auth.activationKeySecretRef
+                      rule: self.edition != 'full' || (has(self.fullEditionImage)
+                        && has(self.auth) && has(self.auth.activationKeySecretRef))
+                    - message: fullEditionImage and auth.activationKeySecretRef are
+                        for edition full only
+                      rule: self.edition == 'full' || (!has(self.fullEditionImage)
+                        && !(has(self.auth) && has(self.auth.activationKeySecretRef)))
                   messages:
                     description: SuiteMessagesApp enables Messages and tunes it.
                     properties:

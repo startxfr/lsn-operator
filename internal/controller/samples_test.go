@@ -43,7 +43,7 @@ var _ = Describe("Samples and e2e test data", func() {
 	It("accepts every sample", func() {
 		files, err := filepath.Glob(filepath.Join("..", "..", "config", "samples", "lasuite_*.yaml"))
 		Expect(err).NotTo(HaveOccurred())
-		Expect(files).To(HaveLen(6))
+		Expect(files).To(HaveLen(7))
 		for _, f := range files {
 			obj := load(f)
 			Expect(k8sClient.Create(ctx, obj)).To(Succeed(), f)

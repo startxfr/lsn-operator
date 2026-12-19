@@ -139,7 +139,7 @@ if ((all)); then
     [[ -n "$ns" ]] && { comments+=("# namespace $ns: holds a CloudNativePG cluster that a SuitePlatform references"); add "$ns" "-" bind; }
   done <<<"$cnpg_namespaces"
   # The namespaces of the apps that no Suite owns: the operator writes there too.
-  app_namespaces="$(kubectl get docs.lasuite.startx.fr,drives.lasuite.startx.fr,messages.lasuite.startx.fr,filescanners.lasuite.startx.fr \
+  app_namespaces="$(kubectl get docs.lasuite.startx.fr,drives.lasuite.startx.fr,messages.lasuite.startx.fr,filescanners.lasuite.startx.fr,grists.lasuite.startx.fr \
     --all-namespaces -o jsonpath='{range .items[*]}{.metadata.namespace}{"\n"}{end}' | sort -u)"
   while read -r ns; do
     [[ -n "$ns" ]] && { comments+=("# namespace $ns: holds an app without a Suite"); add "$ns" "-" bind; }

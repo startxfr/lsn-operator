@@ -20,7 +20,8 @@ import (
 // Every call is appended to calls.log, with the standard input of "apply".
 const fakeKubectl = `#!/usr/bin/env bash
 d="$(dirname "$0")"
-APPS_QUERY=docs.lasuite.startx.fr,drives.lasuite.startx.fr,messages.lasuite.startx.fr,filescanners.lasuite.startx.fr
+APPS_QUERY=docs.lasuite.startx.fr,drives.lasuite.startx.fr,messages.lasuite.startx.fr
+APPS_QUERY=$APPS_QUERY,filescanners.lasuite.startx.fr,grists.lasuite.startx.fr
 echo "$*" >>"$d/calls.log"
 if [[ -f "$d/warn" && "$1 $2" == "get namespace" ]]; then echo "Warning: a warning of the API server" >&2; fi
 if [[ -f "$d/fail" ]] && [[ "$2" == "$(cat "$d/fail")" ]]; then
@@ -246,7 +247,8 @@ func TestAllCoversTheCNPGClusterAndTheAppsWithoutASuite(t *testing.T) {
 // TestAFailingQueryStopsTheScript checks that --all does not go on with a partial list when kubectl fails (lsn-main
 // R8): the command of a process substitution is not seen by set -e, so each query is read into a variable first.
 func TestAFailingQueryStopsTheScript(t *testing.T) {
-	apps := "docs.lasuite.startx.fr,drives.lasuite.startx.fr,messages.lasuite.startx.fr,filescanners.lasuite.startx.fr"
+	apps := "docs.lasuite.startx.fr,drives.lasuite.startx.fr,messages.lasuite.startx.fr," +
+		"filescanners.lasuite.startx.fr,grists.lasuite.startx.fr"
 	for _, query := range []string{"suites.lasuite.startx.fr", "suiteplatforms.lasuite.startx.fr", apps} {
 		files := map[string]string{"namespaces": "", "platforms": "lasuite-platform\n", "suites": "team-a main docs\n",
 			"fail": query}

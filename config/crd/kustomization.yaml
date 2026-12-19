@@ -8,6 +8,7 @@ resources:
 - bases/lasuite.startx.fr_drives.yaml
 - bases/lasuite.startx.fr_messages.yaml
 - bases/lasuite.startx.fr_filescanners.yaml
+- bases/lasuite.startx.fr_grists.yaml
 # +kubebuilder:scaffold:crdkustomizeresource
 
 patches:

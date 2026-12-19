@@ -14,6 +14,7 @@ Package v1alpha1 contains API Schema definitions for the lasuite v1alpha1 API gr
 - [Docs](#docs)
 - [Drive](#drive)
 - [FileScanner](#filescanner)
+- [Grist](#grist)
 - [Messages](#messages)
 - [Suite](#suite)
 - [SuitePlatform](#suiteplatform)
@@ -34,8 +35,10 @@ _Appears in:_
 - [DocsSpec](#docsspec)
 - [DriveSpec](#drivespec)
 - [FileScannerSpec](#filescannerspec)
+- [GristSpec](#gristspec)
 - [MessagesSpec](#messagesspec)
 - [SuiteApp](#suiteapp)
+- [SuiteGristApp](#suitegristapp)
 - [SuiteMessagesApp](#suitemessagesapp)
 
 | Field | Description | Default | Validation |
@@ -64,6 +67,7 @@ _Appears in:_
 - [DocsSpec](#docsspec)
 - [DriveSpec](#drivespec)
 - [FileScannerSpec](#filescannerspec)
+- [GristSpec](#gristspec)
 - [MessagesSpec](#messagesspec)
 
 | Field | Description | Default | Validation |
@@ -95,8 +99,10 @@ _Appears in:_
 - [DocsSpec](#docsspec)
 - [DriveSpec](#drivespec)
 - [FileScannerSpec](#filescannerspec)
+- [GristSpec](#gristspec)
 - [MessagesSpec](#messagesspec)
 - [SuiteApp](#suiteapp)
+- [SuiteGristApp](#suitegristapp)
 - [SuiteMessagesApp](#suitemessagesapp)
 
 | Field | Description | Default | Validation |
@@ -120,8 +126,10 @@ _Appears in:_
 - [DocsSpec](#docsspec)
 - [DriveSpec](#drivespec)
 - [FileScannerSpec](#filescannerspec)
+- [GristSpec](#gristspec)
 - [MessagesSpec](#messagesspec)
 - [SuiteApp](#suiteapp)
+- [SuiteGristApp](#suitegristapp)
 - [SuiteMessagesApp](#suitemessagesapp)
 
 | Field | Description | Default | Validation |
@@ -137,7 +145,7 @@ _Appears in:_
 
 
 
-AppSpec is the common spec of the app resources (Docs, Drive, Messages, FileScanner).
+AppSpec is the common spec of the app resources (Docs, Drive, Messages, FileScanner, Grist).
 
 
 
@@ -145,6 +153,7 @@ _Appears in:_
 - [DocsSpec](#docsspec)
 - [DriveSpec](#drivespec)
 - [FileScannerSpec](#filescannerspec)
+- [GristSpec](#gristspec)
 - [MessagesSpec](#messagesspec)
 
 | Field | Description | Default | Validation |
@@ -173,6 +182,7 @@ _Appears in:_
 - [Docs](#docs)
 - [Drive](#drive)
 - [FileScanner](#filescanner)
+- [Grist](#grist)
 - [MessagesStatus](#messagesstatus)
 
 | Field | Description | Default | Validation |
@@ -243,8 +253,10 @@ _Appears in:_
 - [DocsSpec](#docsspec)
 - [DriveSpec](#drivespec)
 - [FileScannerSpec](#filescannerspec)
+- [GristSpec](#gristspec)
 - [MessagesSpec](#messagesspec)
 - [SuiteApp](#suiteapp)
+- [SuiteGristApp](#suitegristapp)
 - [SuiteMessagesApp](#suitemessagesapp)
 
 | Field | Description | Default | Validation |
@@ -595,6 +607,152 @@ _Appears in:_
 | `connections` _[AppConnections](#appconnections)_ |  |  | Optional: \{\} <br /> |
 | `suiteValues` _[JSON](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#json-v1-apiextensions-k8s-io)_ | Values of the app from Suite.spec.apps.\<app>.values, written by the Suite only.<br />spec.values, written by the user, override them; the values that the operator owns<br />override both. |  | Optional: \{\} <br /> |
 | `openshift` _boolean_ | Render for OpenShift (Routes) or Kubernetes (Ingresses). Set by the Suite from the<br />platform detection; always explicit. |  | Optional: \{\} <br /> |
+
+
+#### Grist
+
+
+
+Grist deploys Grist, the collaborative spreadsheet and database app. A Suite creates it; it can also be created on its own with
+hand-written connection Secrets.
+
+
+
+
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `apiVersion` _string_ | `lasuite.startx.fr/v1alpha1` | | |
+| `kind` _string_ | `Grist` | | |
+| `kind` _string_ | Kind is a string value representing the REST resource this object represents.<br />Servers may infer this from the endpoint the client submits requests to.<br />Cannot be updated.<br />In CamelCase.<br />More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds |  | Optional: \{\} <br /> |
+| `apiVersion` _string_ | APIVersion defines the versioned schema of this representation of an object.<br />Servers should convert recognized schemas to the latest internal value, and<br />may reject unrecognized values.<br />More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources |  | Optional: \{\} <br /> |
+| `metadata` _[ObjectMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#objectmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  |  |
+| `spec` _[GristSpec](#gristspec)_ |  |  |  |
+| `status` _[AppStatus](#appstatus)_ |  |  |  |
+
+
+#### GristAuth
+
+
+
+GristAuth is the login of a Grist app.
+
+
+
+_Appears in:_
+- [GristSettings](#gristsettings)
+- [GristSpec](#gristspec)
+- [SuiteGristApp](#suitegristapp)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `mode` _[GristAuthMode](#gristauthmode)_ |  | oidc | Enum: [oidc] <br />Optional: \{\} <br /> |
+| `activationKeySecretRef` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#localobjectreference-v1-core)_ | Secret of the namespace of the app that holds the activation key of the full edition. Only the name is written here,<br />never the key: the operator hands it to the pods as a secretKeyRef. Required with edition full, refused with community. |  | Optional: \{\} <br /> |
+
+
+#### GristAuthMode
+
+_Underlying type:_ _string_
+
+GristAuthMode is the way a user signs in to Grist.
+
+_Validation:_
+- Enum: [oidc]
+
+_Appears in:_
+- [GristAuth](#gristauth)
+
+| Field | Description |
+| --- | --- |
+| `oidc` | GristAuthOIDC signs in through a Keycloak client of the app (GRIST_OIDC_IDP_*). It is the only mode: a header-trust<br />login (forward auth) is not offered until it is implemented, and the schema refuses it.<br /> |
+
+
+#### GristDocWorkers
+
+
+
+GristDocWorkers tunes the doc workers, the pods that open the documents (a StatefulSet, one stable identity each).
+
+
+
+_Appears in:_
+- [GristSettings](#gristsettings)
+- [GristSpec](#gristspec)
+- [SuiteGristApp](#suitegristapp)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `replicas` _integer_ |  | 1 | Maximum: 20 <br />Minimum: 1 <br />Optional: \{\} <br /> |
+
+
+#### GristEdition
+
+_Underlying type:_ _string_
+
+GristEdition is the edition of Grist that an app runs.
+
+_Validation:_
+- Enum: [community full]
+
+_Appears in:_
+- [GristSettings](#gristsettings)
+- [GristSpec](#gristspec)
+- [SuiteGristApp](#suitegristapp)
+
+| Field | Description |
+| --- | --- |
+| `community` | GristEditionCommunity is the community image (grist-oss), mirrored and signed by STARTX. It accepts the OIDC login.<br /> |
+| `full` | GristEditionFull is the image of the full edition, which the user names by digest and pulls from their own registry.<br /> |
+
+
+#### GristSettings
+
+
+
+GristSettings are the Grist specific settings, in a Grist resource and in Suite.spec.apps.grist. They are one Go type, so the
+two places cannot drift apart.
+
+
+
+_Appears in:_
+- [GristSpec](#gristspec)
+- [SuiteGristApp](#suitegristapp)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `edition` _[GristEdition](#gristedition)_ |  | community | Enum: [community full] <br />Optional: \{\} <br /> |
+| `fullEditionImage` _string_ | Image of the full edition, by digest only (a tag is refused): name@sha256: and 64 hexadecimal characters. Required with<br />edition full, refused with community. STARTX mirrors and signs only the community image: this image comes from the registry of<br />the user, and the licence is the user's. A Suite runs it only when the SuitePlatform lists it in allowedGristFullEditionImages. |  | MaxLength: 400 <br />Pattern: `^[a-z0-9][a-zA-Z0-9._:/-]*@sha256:[0-9a-f]\{64\}$` <br />Optional: \{\} <br /> |
+| `auth` _[GristAuth](#gristauth)_ |  |  | Optional: \{\} <br /> |
+| `docWorkers` _[GristDocWorkers](#gristdocworkers)_ |  |  | Optional: \{\} <br /> |
+
+
+#### GristSpec
+
+
+
+GristSpec is the desired state of a Grist app.
+
+
+
+_Appears in:_
+- [Grist](#grist)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `hostname` _string_ | Hostname of the app. Defaults to \<app>.\<Suite.spec.domain>. |  | Optional: \{\} <br /> |
+| `chart` _[ChartSource](#chartsource)_ |  |  | Optional: \{\} <br /> |
+| `values` _[JSON](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#json-v1-apiextensions-k8s-io)_ | Values merged over the chart and release defaults. Keys owned by the operator win<br />and the app reports Supported=False, reason ValuesConflict. |  | Optional: \{\} <br /> |
+| `placement` _[AppPlacement](#appplacement)_ |  |  | Optional: \{\} <br /> |
+| `components` _object (keys:string, values:[AppComponent](#appcomponent))_ | Per chart component settings, keyed by the component name of the suite release. |  | Optional: \{\} <br /> |
+| `version` _string_ | Suite release whose chart, images and defaults the app uses. On an app that no Suite owns,<br />follow it with @sha256: and the digest of its manifest to pin the content. The app of a<br />Suite takes the release that its Suite gives it, as a version alone. |  | Pattern: `^[0-9]\{4\}\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(@sha256:[0-9a-f]\{64\})?$` <br /> |
+| `release` _[ReleaseSource](#releasesource)_ | Where the suite release is found. Defaults to DefaultReleaseRepository. From v0.7<br />the Suite fills it from SuitePlatform.spec.releases. |  | Optional: \{\} <br /> |
+| `connections` _[AppConnections](#appconnections)_ |  |  | Optional: \{\} <br /> |
+| `suiteValues` _[JSON](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#json-v1-apiextensions-k8s-io)_ | Values of the app from Suite.spec.apps.\<app>.values, written by the Suite only.<br />spec.values, written by the user, override them; the values that the operator owns<br />override both. |  | Optional: \{\} <br /> |
+| `openshift` _boolean_ | Render for OpenShift (Routes) or Kubernetes (Ingresses). Set by the Suite from the<br />platform detection; always explicit. |  | Optional: \{\} <br /> |
+| `edition` _[GristEdition](#gristedition)_ |  | community | Enum: [community full] <br />Optional: \{\} <br /> |
+| `fullEditionImage` _string_ | Image of the full edition, by digest only (a tag is refused): name@sha256: and 64 hexadecimal characters. Required with<br />edition full, refused with community. STARTX mirrors and signs only the community image: this image comes from the registry of<br />the user, and the licence is the user's. A Suite runs it only when the SuitePlatform lists it in allowedGristFullEditionImages. |  | MaxLength: 400 <br />Pattern: `^[a-z0-9][a-zA-Z0-9._:/-]*@sha256:[0-9a-f]\{64\}$` <br />Optional: \{\} <br /> |
+| `auth` _[GristAuth](#gristauth)_ |  |  | Optional: \{\} <br /> |
+| `docWorkers` _[GristDocWorkers](#gristdocworkers)_ |  |  | Optional: \{\} <br /> |
 
 
 #### IdentityMode
@@ -1037,6 +1195,7 @@ _Appears in:_
 - [DocsSpec](#docsspec)
 - [DriveSpec](#drivespec)
 - [FileScannerSpec](#filescannerspec)
+- [GristSpec](#gristspec)
 - [MessagesSpec](#messagesspec)
 - [SuitePlatformSpec](#suiteplatformspec)
 
@@ -1139,6 +1298,7 @@ SuiteApp enables an app and tunes it.
 
 _Appears in:_
 - [SuiteApps](#suiteapps)
+- [SuiteGristApp](#suitegristapp)
 - [SuiteMessagesApp](#suitemessagesapp)
 
 | Field | Description | Default | Validation |
@@ -1175,7 +1335,7 @@ _Appears in:_
 
 
 
-SuiteApps lists the apps of a Suite. Wave 1: Docs, Drive, Messages, FileScanner.
+SuiteApps lists the apps of a Suite. Wave 1: Docs, Drive, Messages, FileScanner; then Grist.
 
 
 
@@ -1188,6 +1348,7 @@ _Appears in:_
 | `drive` _[SuiteApp](#suiteapp)_ |  |  | Optional: \{\} <br /> |
 | `messages` _[SuiteMessagesApp](#suitemessagesapp)_ |  |  | Optional: \{\} <br /> |
 | `fileScanner` _[SuiteApp](#suiteapp)_ |  |  | Optional: \{\} <br /> |
+| `grist` _[SuiteGristApp](#suitegristapp)_ |  |  | Optional: \{\} <br /> |
 
 
 #### SuiteClients
@@ -1207,6 +1368,31 @@ _Appears in:_
 | `docs` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#localobjectreference-v1-core)_ |  |  | Optional: \{\} <br /> |
 | `drive` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#localobjectreference-v1-core)_ |  |  | Optional: \{\} <br /> |
 | `messages` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#localobjectreference-v1-core)_ |  |  | Optional: \{\} <br /> |
+
+
+#### SuiteGristApp
+
+
+
+SuiteGristApp enables Grist and tunes it. Its settings are the type of the Grist resource.
+
+
+
+_Appears in:_
+- [SuiteApps](#suiteapps)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `enabled` _boolean_ |  | false | Optional: \{\} <br /> |
+| `hostname` _string_ | Hostname of the app. Defaults to \<app>.\<Suite.spec.domain>. |  | Optional: \{\} <br /> |
+| `chart` _[ChartSource](#chartsource)_ |  |  | Optional: \{\} <br /> |
+| `values` _[JSON](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#json-v1-apiextensions-k8s-io)_ | Values merged over the chart and release defaults. Keys owned by the operator win<br />and the app reports Supported=False, reason ValuesConflict. |  | Optional: \{\} <br /> |
+| `placement` _[AppPlacement](#appplacement)_ |  |  | Optional: \{\} <br /> |
+| `components` _object (keys:string, values:[AppComponent](#appcomponent))_ | Per chart component settings, keyed by the component name of the suite release. |  | Optional: \{\} <br /> |
+| `edition` _[GristEdition](#gristedition)_ |  | community | Enum: [community full] <br />Optional: \{\} <br /> |
+| `fullEditionImage` _string_ | Image of the full edition, by digest only (a tag is refused): name@sha256: and 64 hexadecimal characters. Required with<br />edition full, refused with community. STARTX mirrors and signs only the community image: this image comes from the registry of<br />the user, and the licence is the user's. A Suite runs it only when the SuitePlatform lists it in allowedGristFullEditionImages. |  | MaxLength: 400 <br />Pattern: `^[a-z0-9][a-zA-Z0-9._:/-]*@sha256:[0-9a-f]\{64\}$` <br />Optional: \{\} <br /> |
+| `auth` _[GristAuth](#gristauth)_ |  |  | Optional: \{\} <br /> |
+| `docWorkers` _[GristDocWorkers](#gristdocworkers)_ |  |  | Optional: \{\} <br /> |
 
 
 #### SuiteIdentity
@@ -1301,6 +1487,7 @@ _Appears in:_
 | `components` _[Component](#component) array_ | Default component providers for every Suite of this platform. |  | Optional: \{\} <br /> |
 | `network` _[PlatformNetwork](#platformnetwork)_ |  |  | Optional: \{\} <br /> |
 | `allowedS3Endpoints` _string array_ | S3-compatible services, as URLs such as https://s3.example.com or http://minio.storage.svc:9000, that the Suites of this<br />platform may use for the backups of their databases and for their external object storage. With the list, only these services<br />are allowed, AWS S3 included: list https://s3.amazonaws.com, which covers its regional hosts. The operator calls these services<br />itself, to check a bucket with the key of a Suite, so a team that names another service is refused and no request is made to<br />it. Unset, the backups go to AWS only, and the external object storage of a Suite must name a host with a domain, or a service of<br />the namespace of the Suite: a service of another namespace, such as an in-cluster store, must be listed. A team that names a<br />service that the list does not cover reads one text for any failure, never a host or a port. The addresses of the loopback, the link-local and the multicast ranges are never called. The backups of the Keycloak<br />database of the platform are written by the cluster admin and are not concerned. |  | MaxItems: 32 <br />items:Pattern: `^https?://[^/\s]+/?$` <br />Optional: \{\} <br /> |
+| `allowedGristFullEditionImages` _string array_ | AllowedGristFullEditionImages are the images of the full edition of Grist that the Suites of this platform may run, written by the<br />cluster admin: an image by digest (name@sha256: and 64 hexadecimal characters), or a registry path that ends with a slash, in<br />which an image by digest is allowed. The image receives the connection Secrets of the Suite (S3, OIDC) and the session secret, so a<br />team does not choose it alone. Unset or empty, the full edition is refused: the Suite<br />says so with a condition and never falls back to the community image or to another image. STARTX mirrors and signs the community<br />image only; what replaces a signature for an image on this list is the digest that the admin records here. |  | MaxItems: 32 <br />items:MaxLength: 400 <br />items:Pattern: `^[a-z0-9][a-zA-Z0-9._:/-]*(@sha256:[0-9a-f]\{64\}\|/)$` <br />Optional: \{\} <br /> |
 | `allowedNamespaces` _string array_ | AllowedNamespaces and NamespaceSelector say which namespaces may hold the Suites of this platform, in addition to<br />the enrolment of the namespace by the cluster admin. A namespace is allowed when it is named, or when it carries<br />every label of the selector. With neither set, the enrolment is the only rule. |  | MaxItems: 64 <br />Optional: \{\} <br /> |
 | `namespaceSelector` _object (keys:string, values:string)_ |  |  | MaxProperties: 8 <br />Optional: \{\} <br /> |
 | `allowedDomains` _string array_ | AllowedDomains are the domains that the Suites of this platform may use: example.com, or *.example.com for a<br />subdomain of it. With none set, a Suite may use any domain and the platform reports PlatformOpen. |  | MaxItems: 64 <br />Optional: \{\} <br /> |

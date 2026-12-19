@@ -527,7 +527,7 @@ type AppSettings struct {
 	Components map[string]AppComponent `json:"components,omitempty"`
 }
 
-// AppSpec is the common spec of the app resources (Docs, Drive, Messages, FileScanner).
+// AppSpec is the common spec of the app resources (Docs, Drive, Messages, FileScanner, Grist).
 type AppSpec struct {
 	AppSettings `json:",inline"`
 

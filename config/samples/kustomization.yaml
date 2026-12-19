@@ -6,4 +6,5 @@ resources:
 - lasuite_v1alpha1_drive.yaml
 - lasuite_v1alpha1_messages.yaml
 - lasuite_v1alpha1_filescanner.yaml
+- lasuite_v1alpha1_grist.yaml
 # +kubebuilder:scaffold:manifestskustomizesamples

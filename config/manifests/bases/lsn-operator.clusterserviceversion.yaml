@@ -49,6 +49,13 @@ spec:
       name: filescanners.lasuite.startx.fr
       version: v1alpha1
     - description: |-
+        Grist deploys Grist, the collaborative spreadsheet and database app. A Suite creates it; it can also be created on its own with
+        hand-written connection Secrets.
+      displayName: Grist
+      kind: Grist
+      name: grists.lasuite.startx.fr
+      version: v1alpha1
+    - description: |-
         Messages deploys Messages, the mail app. A Suite creates it; it can also be created on its own with
         hand-written connection Secrets.
       displayName: Messages
