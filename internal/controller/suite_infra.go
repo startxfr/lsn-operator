@@ -132,7 +132,7 @@ func (r *SuiteReconciler) reconcileInfra(ctx context.Context, s *lasuitev1alpha1
 	// The probes of the services that a team names, in this pass, share a budget of time: a service that does not answer never holds
 	// the worker for more than that.
 	ctx = withProbeBudget(ctx, probePassBudget)
-	for _, kind := range infra.Needed(s.Spec.Apps) {
+	for _, kind := range infra.Needed(r.infraApps(s)) {
 		if kind == lasuitev1alpha1.ComponentOpenSearch {
 			if msg := providerProblems[kind]; msg != "" {
 				search.providerMissing = append(search.providerMissing, msg)
@@ -158,7 +158,7 @@ func (r *SuiteReconciler) reconcileInfra(ctx context.Context, s *lasuitev1alpha1
 			return 0, err
 		}
 	}
-	if !slices.Contains(infra.Needed(s.Spec.Apps), lasuitev1alpha1.ComponentPostgreSQL) {
+	if !slices.Contains(infra.Needed(r.infraApps(s)), lasuitev1alpha1.ComponentPostgreSQL) {
 		// No app needs the database: nothing is backed up, and nothing is recorded about it.
 		s.Status.Backup, st.backupChecked = nil, true
 	}
@@ -170,7 +170,7 @@ func (r *SuiteReconciler) reconcileInfra(ctx context.Context, s *lasuitev1alpha1
 		removeBackupConditions(&s.Status.Conditions)
 	}
 	// The part of the infrastructure that only Grist needs (its Valkey and its bucket) is told apart: it holds Grist, not the other apps.
-	if infra.GristEnabled(s.Spec.Apps) {
+	if infra.GristEnabled(r.infraApps(s)) {
 		meta.SetStatusCondition(&s.Status.Conditions, gr.conditionOf(lasuitev1alpha1.ConditionGristInfrastructureReady,
 			s.Generation, "the Valkey and the documents bucket of Grist are ready and its connection Secrets are written"))
 	} else {
@@ -207,7 +207,7 @@ func (r *SuiteReconciler) reconcilePostgreSQL(ctx context.Context, s *lasuitev1a
 		s.Status.Backup = nil
 		return r.externalPostgreSQL(ctx, s, sp, c, st)
 	}
-	dbs := infra.Databases(s.Spec.Apps, nil)
+	dbs := infra.Databases(r.infraApps(s), nil)
 	host := infra.ClusterHost(s.Namespace, s.Name)
 
 	// The apps verify the server against the CA of the cluster, once CloudNativePG made it.
@@ -331,7 +331,7 @@ func (r *SuiteReconciler) externalPostgreSQL(ctx context.Context, s *lasuitev1al
 		login = infra.PostgreSQLLogin
 	}
 	// The logins of the pass are under the deadline of the pass: a server that answers slowly to each of them does not hold the worker.
-	for _, db := range infra.Databases(s.Spec.Apps, c.External.Settings) {
+	for _, db := range infra.Databases(r.infraApps(s), c.External.Settings) {
 		outcome, text := st.externalCheckWith(ctx, s.Namespace, "postgresql", fmt.Sprintf("%s:%d/%s/%s", endpoint.Host, endpoint.Port, user, db.Database),
 			verdictInputs(endpoint.Host, fmt.Sprint(endpoint.Port), db.Database, user, password, tlsCfg.Mode, string(tlsCfg.CA)),
 			ns == s.Namespace, func(c context.Context) error {
@@ -360,15 +360,15 @@ func (r *SuiteReconciler) externalPostgreSQL(ctx context.Context, s *lasuitev1al
 // of its own, built in only, whose password only Grist gets (ADR-0031).
 func (r *SuiteReconciler) reconcileValkey(ctx context.Context, s *lasuitev1alpha1.Suite,
 	sp *lasuitev1alpha1.SuitePlatform, c lasuitev1alpha1.Component, st, gr *infraStatus) error {
-	if !infra.ValkeyNeeded(s.Spec.Apps) {
+	if !infra.ValkeyNeeded(r.infraApps(s)) {
 		return nil
 	}
-	if infra.SharedValkeyNeeded(s.Spec.Apps) {
+	if infra.SharedValkeyNeeded(r.infraApps(s)) {
 		if err := r.reconcileSharedValkey(ctx, s, sp, c, st); err != nil {
 			return err
 		}
 	}
-	if infra.GristEnabled(s.Spec.Apps) {
+	if infra.GristEnabled(r.infraApps(s)) {
 		return r.reconcileGristValkey(ctx, s, sp, c, gr)
 	}
 	return nil
@@ -399,7 +399,7 @@ func (r *SuiteReconciler) reconcileGristValkey(ctx context.Context, s *lasuitev1
 // reconcileSharedValkey provides the cache and the durable instances of Docs, Drive, Messages and the file scanner.
 func (r *SuiteReconciler) reconcileSharedValkey(ctx context.Context, s *lasuitev1alpha1.Suite,
 	sp *lasuitev1alpha1.SuitePlatform, c lasuitev1alpha1.Component, st *infraStatus) error {
-	apps := infra.CacheApps(s.Spec.Apps)
+	apps := infra.CacheApps(r.infraApps(s))
 	// Every app with Celery keeps its task queues in the durable instance.
 	instances := []string{infra.ValkeyCache, infra.ValkeyDurable}
 
@@ -631,7 +631,7 @@ func (r *SuiteReconciler) reconcileObjectStorage(ctx context.Context, s *lasuite
 	if inspect == nil {
 		inspect = infra.S3Inspect
 	}
-	for _, app := range infra.StorageApps(s.Spec.Apps) {
+	for _, app := range infra.StorageApps(r.infraApps(s)) {
 		// What is wrong with the bucket of Grist holds Grist, and nothing else: it is told in GristInfrastructureReady, not in the
 		// condition of the Suite, so that enabling Grist on a running Suite never stops the apps that are there.
 		sink := st

@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -32,6 +33,7 @@ import (
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	"github.com/startxfr/lsn-operator/internal/infra"
 	"github.com/startxfr/lsn-operator/internal/platform"
+	"github.com/startxfr/lsn-operator/internal/release"
 )
 
 // podSpecSecrets are the Secrets that a pod spec reads: volumes (Secret and projected), environment variables, envFrom, and the pull Secrets.
@@ -368,7 +370,7 @@ var _ = Describe("Grist infrastructure", func() {
 		set(lasuitev1alpha1.ConditionInfrastructureReady, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled)
 		set(lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled)
 		set(lasuitev1alpha1.ConditionGristInfrastructureReady, metav1.ConditionFalse, lasuitev1alpha1.ReasonBucketNotVersioned)
-		r := &SuiteReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		r := &SuiteReconciler{EnableGrist: true, Client: k8sClient, Scheme: k8sClient.Scheme()}
 		gone := func(obj client.Object, name string) bool {
 			return apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, obj))
 		}
@@ -567,3 +569,21 @@ var _ = Describe("Grist infrastructure", func() {
 		})
 	})
 })
+
+// A Suite that enables Grist on an operator that does not run it (--enable-grist is off) gets no database, no Valkey and no bucket
+// for it: the infrastructure is made for the apps the operator will start.
+func TestTheInfrastructureIsMadeForGristOnlyWhenTheKindIsOn(t *testing.T) {
+	s := &lasuitev1alpha1.Suite{Spec: lasuitev1alpha1.SuiteSpec{Apps: lasuitev1alpha1.SuiteApps{
+		Grist: &lasuitev1alpha1.SuiteGristApp{SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true}}}}}
+	off, on := &SuiteReconciler{}, &SuiteReconciler{EnableGrist: true}
+	if infra.GristEnabled(off.infraApps(s)) || infra.ValkeyNeeded(off.infraApps(s)) || len(infra.StorageApps(off.infraApps(s))) != 0 ||
+		len(infra.Databases(off.infraApps(s), nil)) != 0 {
+		t.Errorf("the kind is off: infraApps = %+v still holds Grist", off.infraApps(s))
+	}
+	if !infra.GristEnabled(on.infraApps(s)) || !infra.ValkeyNeeded(on.infraApps(s)) || !slices.Contains(infra.StorageApps(on.infraApps(s)), release.AppGrist) {
+		t.Errorf("the kind is on: infraApps = %+v lost Grist", on.infraApps(s))
+	}
+	if s.Spec.Apps.Grist == nil {
+		t.Error("infraApps changed the spec of the Suite")
+	}
+}

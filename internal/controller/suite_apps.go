@@ -105,6 +105,18 @@ var suiteApps = []suiteApp{
 }
 
 // gristInfrastructureReady tells whether the Valkey and the bucket of Grist are ready: Grist is not created before.
+// creationWaitsFor says what the creation of the resource of an app waits for, or "" when it does not wait: the infrastructure and the
+// identity of the Suite, and for Grist alone its own Valkey and documents bucket (the other apps are created and kept as they are).
+func creationWaitsFor(app string, ready bool, s *lasuitev1alpha1.Suite) string {
+	switch {
+	case !ready:
+		return "the infrastructure and the identity of the Suite"
+	case app == release.AppGrist && !gristInfrastructureReady(s):
+		return "its Valkey and its documents bucket: see GristInfrastructureReady"
+	}
+	return ""
+}
+
 func gristInfrastructureReady(s *lasuitev1alpha1.Suite) bool {
 	return meta.IsStatusConditionTrue(s.Status.Conditions, lasuitev1alpha1.ConditionGristInfrastructureReady)
 }
@@ -171,13 +183,8 @@ func (r *SuiteReconciler) reconcileApps(ctx context.Context, s *lasuitev1alpha1.
 			conflicts = append(conflicts, fmt.Sprintf("%s %s exists and was not created by the Suite", app.kind.kind(), app.name))
 			out.applied, out.available = false, false
 			continue
-		case err != nil && !ready:
-			waiting = append(waiting, app.name+" (waiting for the infrastructure and the identity of the Suite)")
-			out.applied, out.available = false, false
-			continue
-		case err != nil && app.name == release.AppGrist && !gristInfrastructureReady(s):
-			// Only Grist waits for its own infrastructure: the other apps are created and kept as they are.
-			waiting = append(waiting, app.name+" (waiting for its Valkey and its documents bucket: see GristInfrastructureReady)")
+		case err != nil && creationWaitsFor(app.name, ready, s) != "":
+			waiting = append(waiting, app.name+" (waiting for "+creationWaitsFor(app.name, ready, s)+")")
 			out.applied, out.available = false, false
 			continue
 		}
