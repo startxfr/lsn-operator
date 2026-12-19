@@ -50,6 +50,7 @@ import (
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	"github.com/startxfr/lsn-operator/internal/access"
 	"github.com/startxfr/lsn-operator/internal/apply"
+	c "github.com/startxfr/lsn-operator/internal/apps/connection"
 	conn "github.com/startxfr/lsn-operator/internal/apps/connection"
 	"github.com/startxfr/lsn-operator/internal/apps/grist"
 	"github.com/startxfr/lsn-operator/internal/apps/messages"
@@ -1974,13 +1975,90 @@ func (r *appReconciler) liveWorkloads(ctx context.Context, a appObject, appLabel
 		if err := reader.List(ctx, pods, client.InNamespace(a.GetNamespace()), client.MatchingLabels(ps.podLabels(a))); err != nil {
 			return nil, err
 		}
+		revs, err := r.currentRevisions(ctx, reader, a.GetNamespace(), deployments.Items, sets.Items)
+		if err != nil {
+			return nil, err
+		}
 		for i := range pods.Items {
 			pod := &pods.Items[i]
 			pod.Kind = "Pod"
+			// Never believe the annotation that the Pod carries: it is the operator's, set below for a Pod of a previous revision.
+			delete(pod.Annotations, c.AnnotationPreviousRevision)
+			if revs.previous(pod) {
+				if pod.Annotations == nil {
+					pod.Annotations = map[string]string{}
+				}
+				pod.Annotations[c.AnnotationPreviousRevision] = "true"
+			}
 			if err := add(pod); err != nil {
 				return nil, err
 			}
 		}
 	}
 	return out, nil
+}
+
+// revisions are the current revisions of the workloads of an app, as the cluster says them: the pod-template-hash of the current ReplicaSet of each Deployment, and the update revision of each StatefulSet.
+// A revision that cannot be told is absent: the Pods of that workload are then all checked in full (fail closed).
+type revisions struct {
+	deployments map[string]string // Deployment name -> pod-template-hash of its current ReplicaSet
+	sets        map[string]string // StatefulSet name -> update revision
+}
+
+const (
+	revisionAnnotation = "deployment.kubernetes.io/revision"
+	labelPodHash       = "pod-template-hash"
+	labelSetRevision   = "controller-revision-hash"
+)
+
+// currentRevisions reads the ReplicaSets of the Deployments of the app (the Pods of a rollout belong to several of them).
+func (r *appReconciler) currentRevisions(ctx context.Context, reader client.Reader, namespace string, deployments []appsv1.Deployment,
+	sets []appsv1.StatefulSet) (revisions, error) {
+	revs := revisions{deployments: map[string]string{}, sets: map[string]string{}}
+	for i := range sets {
+		if rev := sets[i].Status.UpdateRevision; rev != "" {
+			revs.sets[sets[i].Name] = rev
+		}
+	}
+	for i := range deployments {
+		d := &deployments[i]
+		want := d.Annotations[revisionAnnotation]
+		if want == "" || d.Spec.Selector == nil || len(d.Spec.Selector.MatchLabels) == 0 {
+			continue
+		}
+		replicaSets := &appsv1.ReplicaSetList{}
+		if err := reader.List(ctx, replicaSets, client.InNamespace(namespace), client.MatchingLabels(d.Spec.Selector.MatchLabels)); err != nil {
+			return revs, err
+		}
+		for j := range replicaSets.Items {
+			rs := &replicaSets.Items[j]
+			if ctl := metav1.GetControllerOf(rs); ctl != nil && ctl.UID == d.UID && rs.Annotations[revisionAnnotation] == want && rs.Labels[labelPodHash] != "" {
+				revs.deployments[d.Name] = rs.Labels[labelPodHash]
+			}
+		}
+	}
+	return revs, nil
+}
+
+// previous tells whether a Pod belongs to an older revision of its workload: its controller is a ReplicaSet of a Deployment, or a StatefulSet, of the app, whose current revision is known and is not the Pod's.
+// A Pod that no workload of the app controls, or whose workload has no known revision, is not previous: it is checked in full.
+func (v revisions) previous(pod *corev1.Pod) bool {
+	ctl := metav1.GetControllerOf(pod)
+	if ctl == nil {
+		return false
+	}
+	switch ctl.Kind {
+	case "ReplicaSet":
+		hash := pod.Labels[labelPodHash]
+		for name, current := range v.deployments {
+			if ctl.Name == name+"-"+hash {
+				return hash != current
+			}
+		}
+	case "StatefulSet":
+		if current, ok := v.sets[ctl.Name]; ok {
+			return pod.Labels[labelSetRevision] != current
+		}
+	}
+	return false
 }

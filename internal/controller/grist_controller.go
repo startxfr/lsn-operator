@@ -126,6 +126,7 @@ type GristReconciler struct {
 // The objects that Grist renders (Deployment, StatefulSet, Services, Routes or Ingresses, the ServiceAccount) are those of Docs: their RBAC is on DocsReconciler.
 // The pods of the app are read as the cluster holds them (the effect check): a read, which the manager role gives cluster-wide like the other reads.
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
+// +kubebuilder:rbac:groups=apps,resources=replicasets,verbs=list
 // +kubebuilder:rbac:groups=lasuite.startx.fr,resources=grists,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=lasuite.startx.fr,resources=grists/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=lasuite.startx.fr,resources=grists/finalizers,verbs=update

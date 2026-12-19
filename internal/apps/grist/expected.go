@@ -147,6 +147,10 @@ func expectedViolations(objs []*unstructured.Unstructured, p EffectParams) []str
 			continue
 		}
 		where := u.GetKind() + "/" + u.GetName()
+		if isPreviousRevision(u) {
+			out = append(out, previousRevisionViolations(where, u, p)...)
+			continue
+		}
 		if u.GetKind() == "Pod" {
 			out = append(out, podObjectViolations(where, u, p)...)
 			continue
@@ -177,6 +181,66 @@ func podObjectViolations(where string, u *unstructured.Unstructured, p EffectPar
 	}
 	spec, _, _ := unstructured.NestedMap(u.Object, "spec")
 	return podViolations(where, spec, role, p, u.GetName())
+}
+
+// previousRevisionViolations checks a Pod of an older revision of its workload, which a rollout has not replaced yet: it was made from an earlier render, so its image, its variables and its mounts are
+// not compared (that would refuse every rollout, and hide the reason of a stuck one). What no render ever made is refused: another container, an init or ephemeral container, a privileged container, an
+// added capability, the host namespaces, a host path, a token, another service account (review S-D of lsn-security).
+func previousRevisionViolations(where string, u *unstructured.Unstructured, p EffectParams) []string {
+	role, _, _ := unstructured.NestedString(u.Object, "metadata", "labels", "app.kubernetes.io/component")
+	if role != roleHome && role != roleDoc {
+		return []string{where + ": a pod of the app that the operator did not render"}
+	}
+	spec, _, _ := unstructured.NestedMap(u.Object, "spec")
+	var out []string
+	bad := func(format string, args ...any) {
+		out = append(out, where+" (previous revision): "+fmt.Sprintf(format, args...))
+	}
+	if got, _ := spec["serviceAccountName"].(string); got != p.Expect.Name {
+		bad("serviceAccountName is not the service account of the app")
+	}
+	if got, ok := spec["automountServiceAccountToken"].(bool); !ok || got {
+		bad("automountServiceAccountToken is not false")
+	}
+	for _, f := range []string{"hostNetwork", "hostPID", "hostIPC", "shareProcessNamespace"} {
+		if v, ok := spec[f].(bool); ok && v {
+			bad("%s is true", f)
+		}
+	}
+	for _, f := range []string{keyInit, keyEphemeral, "hostAliases"} {
+		if v, set := spec[f]; set && !emptyValue(v) {
+			bad("%s is set; the operator renders none", f)
+		}
+	}
+	for _, it := range asList(spec["volumes"]) {
+		v, _ := it.(map[string]any)
+		name, _ := v["name"].(string)
+		for k := range v {
+			if k != "name" && k != "emptyDir" && k != "persistentVolumeClaim" && k != "secret" {
+				bad("the volume %s is not an empty directory, a claim or a Secret", name)
+			}
+		}
+	}
+	containers := asList(spec["containers"])
+	if len(containers) != 1 {
+		bad("the pod has %d containers, want the one container of Grist", len(containers))
+		return out
+	}
+	ct, _ := containers[0].(map[string]any)
+	if name, _ := ct["name"].(string); name != containerName {
+		bad("the container is not named %s", containerName)
+	}
+	sc, _ := ct["securityContext"].(map[string]any)
+	caps, _ := sc["capabilities"].(map[string]any)
+	if v, _ := sc["privileged"].(bool); v || len(asList(caps["add"])) > 0 {
+		bad("the container is privileged or adds a capability")
+	}
+	for _, it := range asList(ct["ports"]) {
+		if port, _ := it.(map[string]any); !emptyValue(port["hostPort"]) && !numberIs(port["hostPort"], 0) {
+			bad("a port sets hostPort")
+		}
+	}
+	return out
 }
 
 // RequireWorkloads lists the workloads of the app that are missing from the objects, so that a check that sees a part of the app does not pass: the home servers and the doc workers

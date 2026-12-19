@@ -15,6 +15,8 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/startxfr/lsn-operator/internal/apps/connection"
 )
 
 // Environment variables of Grist that the operator owns (ADR-0031, requirements 1, 3, 5, 9, 11, 12).
@@ -106,13 +108,19 @@ var (
 
 var secretLike = regexp.MustCompile(`(?i)secret|password|passwd|token|(^|_)key($|_)|credential|(^|_)(redis|database|db)_url$`)
 
+// isPreviousRevision: the Pod belongs to an older revision of its workload, as the operator says on its own copy of it (a rollout under way). Its image, its variables and its mounts are those of an earlier
+// render; only what an injector or a person adds is checked (review S-D).
+func isPreviousRevision(u *unstructured.Unstructured) bool {
+	return u.GetKind() == "Pod" && u.GetAnnotations()[connection.AnnotationPreviousRevision] == "true"
+}
+
 // EffectViolations lists what the pods of the objects break. It never prints a value: a message names the object, the container and the
 // variable. A list that is empty means the effect is as the operator wants it.
 func EffectViolations(objs []*unstructured.Unstructured, p EffectParams) []string {
 	var out []string
 	for _, u := range objs {
 		path, ok := podSpecPaths[u.GetKind()]
-		if !ok {
+		if !ok || isPreviousRevision(u) {
 			continue
 		}
 		spec, found, _ := unstructured.NestedMap(u.Object, path...)
