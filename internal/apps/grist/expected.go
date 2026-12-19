@@ -158,7 +158,7 @@ func expectedViolations(objs []*unstructured.Unstructured, p EffectParams) []str
 		}
 		seen[role] = true
 		spec, _, _ := unstructured.NestedMap(u.Object, path...)
-		out = append(out, podViolations(where, spec, role, p)...)
+		out = append(out, podViolations(where, spec, role, p, "")...)
 		if role == roleDoc {
 			out = append(out, claimViolations(where, u)...)
 		}
@@ -166,55 +166,17 @@ func expectedViolations(objs []*unstructured.Unstructured, p EffectParams) []str
 	return out
 }
 
-// podObjectViolations checks a Pod of the app as the cluster holds it (read by its labels): what a workload controller, an admission webhook or a person made of it. A Pod has what the
-// cluster adds (the user that an SCC gives, the node), so the securityContext fields and the mounts of the template are not compared; the containers, the images, the variables, the volumes
-// and the host namespaces are, and a container that an injector added, or an init or ephemeral container, is a refusal.
+// podObjectViolations checks a Pod of the app as the cluster holds it (read by its labels): what a workload controller, an admission webhook or a person made of it. It is the same check as the one of the
+// template (podViolations), in its live form: the fields that the cluster itself sets are not compared (the user, the group, the fsGroup, the SELinux options and the supplemental groups that an SCC gives, the
+// tolerations and the node that the scheduler adds), and the volume persist is the claim of the doc worker, by its name. Everything else is compared: a container that an injector added, a privileged one, a
+// capability, a hook, a probe, a host port, a mount, a sub path, a claim of another app (review S-A of lsn-security).
 func podObjectViolations(where string, u *unstructured.Unstructured, p EffectParams) []string {
-	e := p.Expect
 	role, _, _ := unstructured.NestedString(u.Object, "metadata", "labels", "app.kubernetes.io/component")
 	if role != roleHome && role != roleDoc {
 		return []string{where + ": a pod of the app that the operator did not render"}
 	}
 	spec, _, _ := unstructured.NestedMap(u.Object, "spec")
-	var out []string
-	bad := func(format string, args ...any) { out = append(out, where+": "+fmt.Sprintf(format, args...)) }
-	if got, _ := spec["serviceAccountName"].(string); got != e.Name {
-		bad("serviceAccountName is not the service account of the app")
-	}
-	if got, ok := spec["automountServiceAccountToken"].(bool); !ok || got {
-		bad("automountServiceAccountToken is not false: the pod holds no token of the cluster")
-	}
-	for _, f := range []string{"hostNetwork", "hostPID", "hostIPC", "shareProcessNamespace"} {
-		if v, ok := spec[f].(bool); ok && v {
-			bad("%s is true", f)
-		}
-	}
-	for _, f := range []string{keyInit, keyEphemeral, "hostAliases"} {
-		if v, set := spec[f]; set && !emptyValue(v) {
-			bad("%s is set; the operator renders none", f)
-		}
-	}
-	for _, it := range asList(spec["volumes"]) {
-		v, _ := it.(map[string]any)
-		name, _ := v["name"].(string)
-		switch {
-		case name == volPersist && (sourceOnly(v, "emptyDir") || sourceOnly(v, "persistentVolumeClaim")):
-		case name == "oidc-ca" && role == roleHome && e.CASecret != "" && sourceOnly(v, "secret") && secretVolumeName(v) == e.CASecret:
-		default:
-			bad("the volume %s is not one that the operator renders", name)
-		}
-	}
-	containers := asList(spec["containers"])
-	if len(containers) != 1 {
-		bad("the pod has %d containers, want the one container of Grist", len(containers))
-		return out
-	}
-	ct, _ := containers[0].(map[string]any)
-	if name, _ := ct["name"].(string); name != containerName {
-		bad("the container is not named %s", containerName)
-	}
-	out = append(out, envEqualViolations(where+", container "+containerName, ct, e.Env[role])...)
-	return out
+	return podViolations(where, spec, role, p, u.GetName())
 }
 
 // RequireWorkloads lists the workloads of the app that are missing from the objects, so that a check that sees a part of the app does not pass: the home servers and the doc workers
@@ -250,7 +212,8 @@ func RequireWorkloads(objs []*unstructured.Unstructured, p EffectParams) []strin
 	return out
 }
 
-func podViolations(where string, spec map[string]any, role string, p EffectParams) []string {
+// podViolations checks the pod spec of a workload (live is the name of a Pod that the cluster made: then the fields that the cluster sets are skipped, see podObjectViolations).
+func podViolations(where string, spec map[string]any, role string, p EffectParams, live string) []string {
 	e := p.Expect
 	var out []string
 	bad := func(format string, args ...any) { out = append(out, where+": "+fmt.Sprintf(format, args...)) }
@@ -270,17 +233,17 @@ func podViolations(where string, spec map[string]any, role string, p EffectParam
 			bad("%s is set; the operator renders none", f)
 		}
 	}
-	if sc, _ := spec["securityContext"].(map[string]any); !samePodSecurity(sc, e) {
+	if sc, _ := spec["securityContext"].(map[string]any); !samePodSecurity(sc, e, live != "") {
 		bad("the pod securityContext is not the one of the operator")
 	}
-	out = append(out, volumeViolations(where, spec, role, e)...)
+	out = append(out, volumeViolations(where, spec, role, e, live)...)
 	containers, _ := spec["containers"].([]any)
 	if len(containers) != 1 {
 		bad("the pod has %d containers, want the one container of Grist", len(containers))
 		return out
 	}
 	ct, _ := containers[0].(map[string]any)
-	out = append(out, containerPodViolations(where, ct, role, p)...)
+	out = append(out, containerPodViolations(where, ct, role, p, live != "")...)
 	return out
 }
 
@@ -298,13 +261,15 @@ func emptyValue(v any) bool {
 	return false
 }
 
-// samePodSecurity: on Kubernetes the numeric user (and nothing else but the group 0 that is the default), on OpenShift none: the SCC gives the user.
-func samePodSecurity(sc map[string]any, e *Expected) bool {
+// samePodSecurity: on Kubernetes the numeric user (and nothing else but the group 0 that is the default), on OpenShift none: the SCC gives the user. A live Pod skips what the cluster sets: the user, the
+// group, the fsGroup, the SELinux options and the supplemental groups.
+func samePodSecurity(sc map[string]any, e *Expected, live bool) bool {
 	for k, v := range sc {
 		switch {
 		case k == keyRunAsUser && !e.OpenShift && numberIs(v, KubernetesUser):
 		case k == keyRunAsGroup && numberIs(v, 0) && !e.OpenShift:
 		case k == "fsGroup" && numberIs(v, 0):
+		case live && (k == keyRunAsUser || k == keyRunAsGroup || k == "fsGroup" || k == "seLinuxOptions" || k == "supplementalGroups"):
 		case k == "seccompProfile":
 			// the runtime default is what the chart sets on the container; at the pod level it is harmless
 		case emptyValue(v):
@@ -327,9 +292,9 @@ func numberIs(v any, n int64) bool {
 	return false
 }
 
-// volumeViolations: the volumes are exactly persist (an empty directory for the home servers, the claim of the StatefulSet for the doc workers, which is not in the pod template) and, when
-// there is a CA, the CA of Keycloak from the Secret that the operator names.
-func volumeViolations(where string, spec map[string]any, role string, e *Expected) []string {
+// volumeViolations: the volumes are exactly persist (an empty directory for the home servers; for the doc workers the claim of the StatefulSet, which is not in the pod template, and which a live Pod
+// holds by the name persist-<pod>) and, when there is a CA, the CA of Keycloak from the Secret that the operator names. pod is the name of a live Pod, empty for a template.
+func volumeViolations(where string, spec map[string]any, role string, e *Expected, pod string) []string {
 	var out []string
 	vols, _ := spec["volumes"].([]any)
 	seen := map[string]bool{}
@@ -339,18 +304,25 @@ func volumeViolations(where string, spec map[string]any, role string, e *Expecte
 		seen[name] = true
 		switch {
 		case name == volPersist && role == roleHome && sourceOnly(v, "emptyDir"):
+		case name == volPersist && role == roleDoc && pod != "" && sourceOnly(v, "persistentVolumeClaim") && claimName(v) == volPersist+"-"+pod:
 		case name == "oidc-ca" && role == roleHome && e.CASecret != "" && sourceOnly(v, "secret") && secretVolumeName(v) == e.CASecret:
 		default:
 			out = append(out, where+": the volume "+name+" is not one that the operator renders")
 		}
 	}
-	if role == roleHome && !seen[volPersist] {
+	if (role == roleHome || pod != "") && !seen[volPersist] {
 		out = append(out, where+": the volume persist is missing")
 	}
 	if role == roleHome && e.CASecret != "" && !seen["oidc-ca"] {
 		out = append(out, where+": the volume of the CA of Keycloak is missing")
 	}
 	return out
+}
+
+func claimName(v map[string]any) string {
+	c, _ := v["persistentVolumeClaim"].(map[string]any)
+	n, _ := c["claimName"].(string)
+	return n
 }
 
 // sourceOnly: the volume has no source but this one (a name, and the one source).
@@ -385,7 +357,7 @@ func claimViolations(where string, u *unstructured.Unstructured) []string {
 	return nil
 }
 
-func containerPodViolations(where string, ct map[string]any, role string, p EffectParams) []string {
+func containerPodViolations(where string, ct map[string]any, role string, p EffectParams, live bool) []string {
 	e := p.Expect
 	who := where + ", container " + containerName
 	var out []string
@@ -415,7 +387,7 @@ func containerPodViolations(where string, ct map[string]any, role string, p Effe
 			}
 		}
 	}
-	if sc, _ := ct["securityContext"].(map[string]any); !containerSecurityOK(sc) {
+	if sc, _ := ct["securityContext"].(map[string]any); !containerSecurityOK(sc, live) {
 		bad("the container securityContext is not the unprivileged one of the operator")
 	}
 	mounts := map[string]string{volPersist: "/persist"}
@@ -448,9 +420,8 @@ func containerPodViolations(where string, ct map[string]any, role string, p Effe
 
 func asList(v any) []any { l, _ := v.([]any); return l }
 
-// containerSecurityOK: no privilege, no added capability, no escalation. The chart also drops every capability and sets the runtime seccomp profile; those are not asserted one by one
-// (a pod that keeps a capability that the container did not use is not a finding), but a privileged container or an added capability is.
-func containerSecurityOK(sc map[string]any) bool {
+// containerSecurityOK: no privilege, no added capability, no escalation, no other process mount. A live Pod skips what an SCC sets in the container: the user, the group and the SELinux options.
+func containerSecurityOK(sc map[string]any, live bool) bool {
 	if v, ok := sc["privileged"].(bool); ok && v {
 		return false
 	}
@@ -460,7 +431,11 @@ func containerSecurityOK(sc map[string]any) bool {
 	if caps, _ := sc["capabilities"].(map[string]any); len(asList(caps["add"])) > 0 {
 		return false
 	}
-	for _, f := range []string{"procMount", keyRunAsUser, keyRunAsGroup, "seLinuxOptions", "windowsOptions", "appArmorProfile"} {
+	fields := []string{"procMount", "windowsOptions", "appArmorProfile"}
+	if !live {
+		fields = append(fields, keyRunAsUser, keyRunAsGroup, "seLinuxOptions")
+	}
+	for _, f := range fields {
 		if v, set := sc[f]; set && !emptyValue(v) {
 			return false
 		}
