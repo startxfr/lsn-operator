@@ -23,9 +23,10 @@ be tested: --base gives a values file that turns them on, merged over values.yam
 
 Usage:
   hack/chart-scalars-fuzz.py CHART_DIR [--base VALUES.yaml] [--out RESULT.json] [--passthrough-out PATHS.txt]
-                                       [--only PREVIOUS.json] [--jobs N] [--keys] [--check]
+                                       [--only PREVIOUS.json] [--jobs N] [--keys | --keys-only] [--check]
   --keys          also set a hostile map key, and a hostile field of an item, on every map and list that a template ranges over
                   (the names of volumes and workers, the hosts and paths of an ingress...): KEYITEM-INJECTION, KEYITEM-YAMLBREAK
+  --keys-only     run only that part (the rest has been run before)
   --check         exit 1 when a value is written as raw text (INJECTION, or YAMLBREAK of a scalar)
   --only          test again only the paths that a previous RESULT.json flagged (after a fix)
 Needs helm 3 and python3 with PyYAML. Offline: nothing is downloaded, nothing outside CHART_DIR and the temporary files is
@@ -298,10 +299,12 @@ class Fuzz:
         return jobs
 
     def run(self, only):
-        jobs = [("scalar", p, c) for p, v, c in leaves(self.vals)]
-        jobs += [("pass", p, n) for p, n in containers(self.vals) if p]
-        for p in self.hidden_paths():
-            jobs += [("hidden-scalar", p, True), ("hidden-pass", p, False)]
+        jobs = []
+        if self.keys != "only":
+            jobs = [("scalar", p, c) for p, v, c in leaves(self.vals)]
+            jobs += [("pass", p, n) for p, n in containers(self.vals) if p]
+            for p in self.hidden_paths():
+                jobs += [("hidden-scalar", p, True), ("hidden-pass", p, False)]
         if self.keys:
             jobs += self.keyitem_jobs()
         if only:
@@ -338,10 +341,11 @@ def main():
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--keys", action="store_true")
+    ap.add_argument("--keys-only", action="store_true")
     a = ap.parse_args()
     if not os.path.isfile(os.path.join(a.chart, "values.yaml")):
         sys.exit("%s has no values.yaml" % a.chart)
-    results = Fuzz(a.chart, a.base, a.jobs, a.keys).run(a.only)
+    results = Fuzz(a.chart, a.base, a.jobs, "only" if a.keys_only else a.keys).run(a.only)
     if a.out:
         json.dump(results, open(a.out, "w"), indent=1)
     if a.passthrough_out:
