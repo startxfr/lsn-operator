@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -25,6 +27,7 @@ import (
 	c "github.com/startxfr/lsn-operator/internal/apps/connection"
 	"github.com/startxfr/lsn-operator/internal/apps/grist"
 	"github.com/startxfr/lsn-operator/internal/chart"
+	"github.com/startxfr/lsn-operator/internal/infra"
 	"github.com/startxfr/lsn-operator/internal/platform"
 	"github.com/startxfr/lsn-operator/internal/release"
 )
@@ -33,9 +36,39 @@ import (
 const gristDisabled = "this operator version does not run Grist yet (the flag --enable-grist is off): nothing is applied"
 
 // gate refuses a Grist before the release is read when the operator runs without --enable-grist.
-func (k gristApp) gate(_ context.Context, _ *appReconciler, _ appObject) *step {
+func (k gristApp) gate(ctx context.Context, r *appReconciler, a appObject) *step {
 	if !k.enabled {
 		return &step{stateDegraded, lasuitev1alpha1.ReasonUnsupportedKind, gristDisabled, 0}
+	}
+	return k.ownSecretsOnly(ctx, r, a.(*lasuitev1alpha1.Grist))
+}
+
+// ownSecretsOnly refuses, for a Grist without a Suite, a connection Secret that the operator made for a Suite (review S4 of lsn-security): the labels of the Secrets that the operator writes are
+// what a Suite carries, so an app of a team that names one would read the database, the bucket or the client of a Suite. A new kind must not add that flaw: such a Secret is refused here, and the
+// same change for the other kinds is noted in WP-0013. A Grist of a Suite is not asked: its Suite wrote the Secrets.
+func (gristApp) ownSecretsOnly(ctx context.Context, r *appReconciler, g *lasuitev1alpha1.Grist) *step {
+	suite, err := r.owningSuite(ctx, g)
+	if err != nil {
+		return &step{stateDegraded, lasuitev1alpha1.ReasonSuiteUnreadable, "the Suite of the app cannot be read", retryDelay}
+	}
+	if suite != nil {
+		return nil
+	}
+	conn := g.Spec.Connections
+	for _, ref := range []*corev1.LocalObjectReference{conn.Database, conn.Cache, conn.ObjectStorage, conn.OIDC} {
+		if ref == nil {
+			continue
+		}
+		secret := &corev1.Secret{}
+		switch err := r.Get(ctx, client.ObjectKey{Namespace: g.Namespace, Name: ref.Name}, secret); {
+		case apierrors.IsNotFound(err):
+			// readKeys says that it is missing, where the keys are read
+		case err != nil:
+			return &step{stateDegraded, lasuitev1alpha1.ReasonConnectionMissing, "a connection Secret cannot be read", retryDelay}
+		case secret.Labels[lasuitev1alpha1.LabelManagedBy] == lasuitev1alpha1.ManagedByValue || secret.Labels[infra.LabelSuite] != "":
+			return &step{stateDegraded, lasuitev1alpha1.ReasonPolicyRefused,
+				"a connection Secret was made by the operator for a Suite: an app without a Suite takes the Secrets that its team wrote", 0}
+		}
 	}
 	return nil
 }

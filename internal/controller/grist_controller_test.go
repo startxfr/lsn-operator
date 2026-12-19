@@ -27,6 +27,7 @@ import (
 	"github.com/startxfr/lsn-operator/internal/apply"
 	"github.com/startxfr/lsn-operator/internal/apps/grist"
 	"github.com/startxfr/lsn-operator/internal/chart"
+	"github.com/startxfr/lsn-operator/internal/infra"
 	"github.com/startxfr/lsn-operator/internal/platform"
 	"github.com/startxfr/lsn-operator/internal/release"
 )
@@ -230,6 +231,31 @@ var _ = Describe("Grist controller", func() {
 		Expect(degraded.Reason).To(Equal(lasuitev1alpha1.ReasonUnsupportedKind))
 		Expect(degraded.Message).To(ContainSubstring("--enable-grist"))
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "grist-off-home"}, &appsv1.Deployment{})).NotTo(Succeed())
+	})
+
+	It("refuses, for a Grist without a Suite, a connection Secret that the operator made for a Suite (review S4)", func() {
+		repo := serve()
+		r := reconciler(repo)
+		g := newGrist("grist-borrow", repo, nil)
+		pass(r, g)
+		if d := condition(g, lasuitev1alpha1.ConditionDegraded); d != nil {
+			Expect(d.Status).To(Equal(metav1.ConditionFalse), "a Secret that the team wrote is taken: %v", d.Message)
+		}
+
+		By("another Grist names a Secret carrying the labels of the Secrets of a Suite: nothing is applied for it")
+		other := newGrist("grist-borrow-2", repo, nil)
+		db := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: other.Spec.Connections.Database.Name}, db)).To(Succeed())
+		db.Labels = map[string]string{lasuitev1alpha1.LabelManagedBy: lasuitev1alpha1.ManagedByValue, infra.LabelSuite: "acme"}
+		Expect(k8sClient.Update(ctx, db)).To(Succeed())
+		pass(r, other)
+		pass(r, other)
+		degraded := condition(other, lasuitev1alpha1.ConditionDegraded)
+		Expect(degraded).NotTo(BeNil())
+		Expect(degraded.Reason).To(Equal(lasuitev1alpha1.ReasonPolicyRefused))
+		Expect(degraded.Message).To(ContainSubstring("made by the operator for a Suite"))
+		Expect(degraded.Message).NotTo(ContainSubstring(db.Name))
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "grist-borrow-2-home"}, &appsv1.Deployment{})).NotTo(Succeed())
 	})
 
 	It("refuses an untrusted host that is missing, or on the site of the app, and creates no workload", func() {
