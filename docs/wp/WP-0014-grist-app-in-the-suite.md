@@ -61,7 +61,8 @@ and the app runs on kind and on the OpenShift lab with the edition and the login
 - [ ] T6 Login: the Keycloak client of the app (OIDC mode, `GRIST_IN_SERVICE=true`, `GRIST_FORCE_LOGIN=true`, a verified e-mail required, the route refuses
   `/boot` and `/admin` from outside); `forwardAuth` is refused by the CRD; the activation key
   from a Secret in the namespace of the `Suite`, refused when it is missing with `edition: full` or when something else uses it; the images by digest in both editions;
-  the full edition stops with a condition when `allowedGristFullEditionImages` is empty or does not hold the image, with no workload and no fallback; the match is by whole path
+  the full edition is REFUSED by the controller with a condition that names the reason only, until the user tells lsn-main that the licence is confirmed with Grist Labs (decision of
+  2026-12-19): a refusal with a test, not a workload, and it holds even when the image is on `allowedGristFullEditionImages`; before that gate, the list is empty or lacks the image, with no workload and no fallback; the match is by whole path
   segments, and the condition names the reason only (no image, no registry: other tenants read it); the gate applies to a standalone `Grist` too (the
   `suite-admin` role creates one without a Suite), and the effect assertion of T4 checks the image of EVERY container, init container and sidecar (a free-form value can
   reach the image of the chart, lsn-main's review of T3); Grist is in the effect gate of D1 (`appsHoldHTTPS`) and
@@ -97,6 +98,7 @@ Each test below exists from the first commit of its task; until then it is skipp
 | `TestGristImageListMatchesWholePathSegments` | T6 | an image matches a registry path of the list by whole path segments: `registry/a/b` is allowed by `registry/a/`, `registry/a/bc` is not allowed by `registry/a/b/` |
 | `TestGristFullEditionConditionNamesNoImageNorRegistry` | T6 | the condition of a refused full edition names the reason only, never the image or the registry, which other tenants can read |
 | `TestGristValidationRulesAreTheSameInBothPlaces` | T3 (active) | the two CEL rules of the settings, on Grist and on Suite.spec.apps.grist, are the same text |
+| `TestGristFullEditionIsRefusedEvenWithAListedImage` | T6 | until the user confirms the licence, edition full is refused with a condition that names the reason only, with an image on the list too |
 | `TestGristActivationKeySecretIsUsedOnlyHere` | T6 | the key Secret is in the namespace of the Suite, used by nothing else, and in no status, condition, event, log or rendered env |
 | `TestGristActivationKeyIsNeverAValue` | T3 (active) | the activation key is a reference; its value appears in no status, condition, event, log or rendered env (`secretKeyRef` only) |
 | `TestGristEffectAssertionCoversEveryEnvPath` | T4 | env, `envFrom`, `command`, `args`, init containers, sidecars are asserted on the applied objects, for the sandbox, the boot key, the admin e-mail and the widget list |
@@ -111,7 +113,7 @@ Each test below exists from the first commit of its task; until then it is skipp
 
 - A `Suite` with `apps.grist.enabled: true` reaches `Available` on kind and on the SNO; a document is created, edited
   and still there after a doc worker restarts.
-- Both login modes are tested; with `edition: full` and no activation key the `Suite` says why it does not start.
+- The login is tested (OIDC; `forwardAuth` is refused by the schema); with `edition: full` the `Suite` says why it does not start: the licence, until the user confirms it (decision of 2026-12-19), then a missing key or image.
 - The NetworkPolicy tests pass; a webhook to a domain that is not allowed fails; no pod runs privileged.
 - BLOCKING (the boot key, finding of T1): the public route refuses `/boot` and what is under it; no rendered resource, event, condition
   or status holds the boot key; the log is documented as holding it; a test proves each.
