@@ -344,3 +344,31 @@ func TestReleasesForV011TakeTheFixedCharts(t *testing.T) {
 		}
 	}
 }
+
+// TestGristEntryNeedsAListOfValues (review S1 of lsn-security): a release that carries Grist must say which values a user may set, [] for none. An entry without the field would
+// leave every user value free for the kind that holds the keys of the Suite, so it is refused (fail closed); the other apps keep "absent means no limit".
+func TestGristEntryNeedsAListOfValues(t *testing.T) {
+	data, err := os.ReadFile("../apps/grist/testdata/release.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid := string(data)
+	if _, err := Parse(data); err != nil {
+		t.Fatalf("the test release of Grist is refused: %v", err)
+	}
+	i := strings.Index(valid, "    allowedValues:\n")
+	j := strings.Index(valid, "    components:\n")
+	if i < 0 || j < i {
+		t.Fatal("the test release of Grist has no allowedValues block to cut")
+	}
+	without := valid[:i] + valid[j:]
+	if _, err := Parse([]byte(without)); err == nil || !strings.Contains(err.Error(), "apps.grist.allowedValues is required") {
+		t.Errorf("a Grist entry without allowedValues: error = %v", err)
+	}
+	if _, err := Parse([]byte(valid[:i] + "    allowedValues: []\n" + valid[j:])); err != nil {
+		t.Errorf("an empty list (no user value) must be accepted: %v", err)
+	}
+	if _, err := Parse([]byte(valid[:i] + "    allowedValues:\n" + valid[j:])); err == nil {
+		t.Error("a null allowedValues was accepted")
+	}
+}

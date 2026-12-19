@@ -53,7 +53,9 @@ func TestGristHostsFollowTheDomainsOfTheirPlatform(t *testing.T) {
 		r := &appReconciler{Client: c, app: gristApp{}, releases: &sync.Map{},
 			access: &access.Checker{Reader: c, OperatorNamespace: "ops", ServiceAccount: "sa", TTL: time.Minute,
 				Review: func(context.Context, string) (bool, error) { return true, nil }},
-			fetch: func(context.Context, release.Source, string) (*release.Resolved, error) { return nil, errors.New("stop here") }}
+			fetch: func(context.Context, release.Source, string) (*release.Resolved, error) {
+				return nil, errors.New("stop here")
+			}}
 		got := r.run(context.Background(), g)
 		if refused := got.reason == lasuitev1alpha1.ReasonDomainNotAllowed; refused != tc.refused {
 			t.Errorf("%s: reason %q (%s), want refused = %v", tc.name, got.reason, got.message, tc.refused)

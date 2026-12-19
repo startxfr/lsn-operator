@@ -238,6 +238,10 @@ func (r *SuiteRelease) Validate() error {
 			errs = append(errs, errors.New("apps.messages.allowedValues is not supported yet: Messages cannot be restricted "+
 				"until the technical domain is an operator field and the pymta certificate is read after the filter (ADR-0029)"))
 		}
+		if name == AppGrist && app.AllowedValues == nil {
+			// A new kind starts closed: a Grist entry that lists nothing would leave every user value free, and the chart reaches pods that hold the keys of the Suite.
+			errs = append(errs, errors.New("apps.grist.allowedValues is required: list the values that a user may set, or [] for none (the release limits nothing otherwise)"))
+		}
 		errs = append(errs, app.validate("apps."+name)...)
 	}
 	return errors.Join(errs...)
