@@ -270,8 +270,7 @@ func samePodSecurity(sc map[string]any, e *Expected, live bool) bool {
 		case k == keyRunAsGroup && numberIs(v, 0) && !e.OpenShift:
 		case k == "fsGroup" && numberIs(v, 0):
 		case live && (k == keyRunAsUser || k == keyRunAsGroup || k == "fsGroup" || k == "seLinuxOptions" || k == "supplementalGroups"):
-		case k == "seccompProfile":
-			// the runtime default is what the chart sets on the container; at the pod level it is harmless
+		case k == "seccompProfile" && seccompIsRuntimeDefault(v):
 		case emptyValue(v):
 		default:
 			return false
@@ -370,15 +369,7 @@ func containerPodViolations(where string, ct map[string]any, role string, p Effe
 			bad("%s is set; the operator renders none", f)
 		}
 	}
-	for _, probe := range []string{"readinessProbe", "livenessProbe", "startupProbe"} {
-		if pr, ok := ct[probe].(map[string]any); ok {
-			for _, handler := range []string{"exec", "tcpSocket", "grpc"} {
-				if _, set := pr[handler]; set {
-					bad("%s uses %s: only an HTTP probe is allowed", probe, handler)
-				}
-			}
-		}
-	}
+	out = append(out, probeViolations(who, ct)...)
 	for _, it := range asList(ct["ports"]) {
 		port, _ := it.(map[string]any)
 		for _, f := range []string{"hostPort", "hostIP"} {
@@ -418,9 +409,42 @@ func containerPodViolations(where string, ct map[string]any, role string, p Effe
 	return out
 }
 
+// probePath and probePort are the one HTTP probe of the chart: the status page of Grist, on the port named http.
+const (
+	probePath = "/status"
+	probePort = "http"
+)
+
+// probeViolations: a probe is an HTTP GET of the status page on the port of the container: no command, no TCP or gRPC probe, no host (the kubelet would call it: a blind request from the node), no
+// header, no other path or port, no other scheme (review S-B of lsn-security).
+func probeViolations(who string, ct map[string]any) []string {
+	var out []string
+	for _, probe := range []string{"readinessProbe", "livenessProbe", "startupProbe"} {
+		pr, ok := ct[probe].(map[string]any)
+		if !ok {
+			continue
+		}
+		for _, handler := range []string{"exec", "tcpSocket", "grpc"} {
+			if _, set := pr[handler]; set {
+				out = append(out, who+": "+probe+" uses "+handler+": only an HTTP probe is allowed")
+			}
+		}
+		get, _ := pr["httpGet"].(map[string]any)
+		path, _ := get["path"].(string)
+		scheme, _ := get["scheme"].(string)
+		host, _ := get["host"].(string)
+		if get == nil || path != probePath || !portIs(get["port"], probePort) || (scheme != "" && scheme != "HTTP") || host != "" || !emptyValue(get["httpHeaders"]) {
+			out = append(out, who+": "+probe+" is not an HTTP GET of "+probePath+" on the port "+probePort+", with no host and no header")
+		}
+	}
+	return out
+}
+
+func portIs(v any, name string) bool { s, ok := v.(string); return ok && s == name }
+
 func asList(v any) []any { l, _ := v.([]any); return l }
 
-// containerSecurityOK: no privilege, no added capability, no escalation, no other process mount. A live Pod skips what an SCC sets in the container: the user, the group and the SELinux options.
+// containerSecurityOK: no privilege, no escalation, every capability dropped and none added, the runtime seccomp profile, no other process mount (review S-B). A live Pod skips what an SCC sets in the container: the user, the group and the SELinux options.
 func containerSecurityOK(sc map[string]any, live bool) bool {
 	if v, ok := sc["privileged"].(bool); ok && v {
 		return false
@@ -428,7 +452,8 @@ func containerSecurityOK(sc map[string]any, live bool) bool {
 	if v, ok := sc["allowPrivilegeEscalation"].(bool); !ok || v {
 		return false
 	}
-	if caps, _ := sc["capabilities"].(map[string]any); len(asList(caps["add"])) > 0 {
+	caps, _ := sc["capabilities"].(map[string]any)
+	if len(asList(caps["add"])) > 0 || !dropsAll(caps) || !seccompIsRuntimeDefault(sc["seccompProfile"]) {
 		return false
 	}
 	fields := []string{"procMount", "windowsOptions", "appArmorProfile"}
@@ -441,6 +466,17 @@ func containerSecurityOK(sc map[string]any, live bool) bool {
 		}
 	}
 	return true
+}
+
+// dropsAll: the container drops ALL the capabilities (an SCC may name more in the list: that drops nothing back).
+func dropsAll(caps map[string]any) bool { return slices.Contains(stringList(caps["drop"]), "ALL") }
+
+// seccompIsRuntimeDefault: the profile of the container runtime, the one that the chart sets. Unconfined and a profile of the node are refused.
+func seccompIsRuntimeDefault(v any) bool {
+	m, _ := v.(map[string]any)
+	t, _ := m["type"].(string)
+	_, hasPath := m["localhostProfile"]
+	return t == "RuntimeDefault" && !hasPath
 }
 
 // envEqualViolations: the variables of the container are exactly the expected ones, each with its value, or its Secret and key, or its field, and a reference to a Secret is not optional.
