@@ -356,10 +356,11 @@ func TestGristEntryNeedsAListOfValues(t *testing.T) {
 	if _, err := Parse(data); err != nil {
 		t.Fatalf("the test release of Grist is refused: %v", err)
 	}
+	// The allowedValues block ends the Grist entry, which ends the file (the entry has no components: no placement for Grist in v0.11).
 	i := strings.Index(valid, "    allowedValues:\n")
-	j := strings.Index(valid, "    components:\n")
-	if i < 0 || j < i {
-		t.Fatal("the test release of Grist has no allowedValues block to cut")
+	j := len(valid)
+	if i < 0 || strings.Contains(valid[i:], "\n    components:") {
+		t.Fatal("the test release of Grist has no allowedValues block to cut, or the block does not end it")
 	}
 	without := valid[:i] + valid[j:]
 	if _, err := Parse([]byte(without)); err == nil || !strings.Contains(err.Error(), "apps.grist.allowedValues is required") {
