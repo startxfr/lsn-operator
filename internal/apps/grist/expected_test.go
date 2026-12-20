@@ -276,6 +276,9 @@ func podsOf(t *testing.T, objs []*unstructured.Unstructured) []*unstructured.Uns
 			labels, _, _ := unstructured.NestedStringMap(u.Object, "spec", "template", "metadata", "labels")
 			pod := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Pod", "metadata": map[string]any{"name": u.GetName() + "-0"}}}
 			pod.SetLabels(labels)
+			if annotations, _, _ := unstructured.NestedStringMap(u.Object, "spec", "template", "metadata", "annotations"); len(annotations) > 0 {
+				pod.SetAnnotations(annotations) // a Pod carries the annotations of its template: the connections hash is compared (review C-3)
+			}
 			pod.Object["spec"] = spec
 			if kind == "StatefulSet" { // the claim of the StatefulSet is a volume of its pods
 				spec["volumes"] = append(listOf(spec["volumes"]), map[string]any{"name": "persist", "persistentVolumeClaim": map[string]any{"claimName": "persist-" + u.GetName() + "-0"}})

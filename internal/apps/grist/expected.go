@@ -8,6 +8,7 @@ package grist
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -165,6 +166,7 @@ func expectedObjectViolations(u *unstructured.Unstructured, p EffectParams, fact
 		out = append(out, where+": the annotations of the pod template are not a map of strings")
 	}
 	out = append(out, podViolations(where, spec, role, p, podCtx{annotations: tmpl})...)
+	out = append(out, templateMetadataViolations(where, u)...)
 	if role == roleDoc {
 		out = append(out, claimViolations(where, u)...)
 	}
@@ -183,11 +185,25 @@ func replicaSetViolations(where string, u *unstructured.Unstructured, p EffectPa
 	tmpl, okA := stringMap(u.Object, "spec", "template", "metadata", "annotations")
 	labels, okL := stringMap(u.Object, "spec", "template", "metadata", "labels")
 	out := podViolations(where, spec, role, p, podCtx{annotations: tmpl})
+	out = append(out, templateMetadataViolations(where, u)...)
 	if !okA || !okL {
 		out = append(out, where+": the annotations or the labels of the pod template are not a map of strings")
 	}
 	if r := p.renderedWorkload(role); r != nil {
 		out = append(out, podLabelViolations(where, labels, r, role, "")...)
+	}
+	return out
+}
+
+// templateMetadataViolations: the metadata of a pod template holds the labels and the annotations, which other rules compare, and nothing else (review C-3 of lsn-security): a finalizer or an owner
+// reference in a template would be copied to every Pod.
+func templateMetadataViolations(where string, u *unstructured.Unstructured) []string {
+	meta, _, _ := unstructured.NestedMap(u.Object, keySpec, keyTemplate, "metadata")
+	var out []string
+	for _, k := range slices.Sorted(maps.Keys(meta)) {
+		if k != "labels" && k != "annotations" && !emptyValue(meta[k]) {
+			out = append(out, where+": the pod template has metadata."+k+"; the operator renders only labels and annotations")
+		}
 	}
 	return out
 }
@@ -395,6 +411,7 @@ func podViolations(where string, spec map[string]any, role string, p EffectParam
 	}
 	out = append(out, placementViolations(where, spec, role, e, pc)...)
 	out = append(out, annotationViolations(where, pc, e.OpenShift)...)
+	out = append(out, connectionsHashViolations(where, pc, p.renderedWorkload(role))...)
 	out = append(out, volumeViolations(where, spec, role, e, pc)...)
 	containers, _ := spec["containers"].([]any)
 	if len(containers) != 1 {
@@ -414,8 +431,8 @@ var podKeyChecked = []string{"serviceAccountName", "automountServiceAccountToken
 	"hostUsers", "topologySpreadConstraints", "os", "setHostnameAsFQDN", "dnsPolicy", "tolerations", "nodeName", keyHostname, "subdomain"}
 
 func podKeyOK(k string, v any, e *Expected, pc podCtx) bool {
-	if slices.Contains(podKeyChecked, k) || emptyValue(v) || v == false {
-		return true
+	if slices.Contains(podKeyChecked, k) || emptyValue(v) {
+		return true // false is accepted only for the keys that a rule checks (review C-2 of lsn-security): a later field whose false weakens the pod is refused
 	}
 	switch k {
 	case "restartPolicy":
@@ -526,6 +543,19 @@ func annotationViolations(where string, pc podCtx, openshift bool) []string {
 		out = append(out, where+": the annotation "+k+" is not one that the operator renders"+map[bool]string{true: " or that the cluster sets", false: ""}[pc.live()])
 	}
 	return out
+}
+
+// connectionsHashViolations: the connections hash of a Pod or a template is the value of the render (review C-3 of lsn-security), not only a key that is allowed. With no render (the check of the
+// render itself) there is nothing to compare with.
+func connectionsHashViolations(where string, pc podCtx, r *unstructured.Unstructured) []string {
+	if r == nil {
+		return nil
+	}
+	want, _, _ := unstructured.NestedString(r.Object, keySpec, keyTemplate, "metadata", "annotations", connectionsHashAnnotation)
+	if got, set := pc.annotations[connectionsHashAnnotation]; set != (want != "") || got != want {
+		return []string{where + ": the connections hash is not the one of the render"}
+	}
+	return nil
 }
 
 func emptyValue(v any) bool {
@@ -737,7 +767,7 @@ func containerPodViolations(where string, ct map[string]any, role string, p Effe
 		}
 	}
 	for k, v := range ct {
-		if !slices.Contains(containerKeys, k) && !emptyValue(v) && v != false {
+		if !slices.Contains(containerKeys, k) && !emptyValue(v) { // false too, but for the keys listed above (review C-2)
 			bad("%s is set; the operator renders none", k)
 		}
 	}
@@ -773,7 +803,7 @@ func containerPodViolations(where string, ct map[string]any, role string, p Effe
 	out = append(out, mountViolations(who, ct, role, e)...)
 	out = append(out, envEqualViolations(who, ct, e.Env[role])...)
 	if r := p.renderedWorkload(role); r != nil {
-		out = append(out, containerRenderViolations(who, ct, renderedContainer(r))...)
+		out = append(out, containerRenderViolations(who, ct, renderedContainer(r), pc.live())...)
 	}
 	return out
 }

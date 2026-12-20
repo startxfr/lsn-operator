@@ -12,6 +12,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -24,7 +25,17 @@ import (
 // freeKeys are the keys that the check reads and does not compare with the render or with a fixed value, each with why that is safe.
 var freeKeys = map[string]string{
 	"container.volumeMounts[].readOnly": "it only narrows what the container can do with a volume that the check already limits to persist and the CA",
-	"pod.nodeName (live Pod)":           "the scheduler sets it; the placement keys that choose it (nodeSelector, affinity, tolerations) are compared",
+	"pod.nodeName (live Pod)": "the scheduler sets it, and the placement keys that choose it (nodeSelector, affinity, tolerations) are compared. Residual (review S-A1): a Pod that a person " +
+		"makes with a forged controller reference may name any node and skip the scheduler; the check cannot tell it from the scheduler (the kubelet sets PodScheduled too). What is at stake is " +
+		"the placement, never the content of the container, which is compared in full",
+	"pod-template-hash and controller-revision-hash label values (Pod, ReplicaSet template)": "the workload controller writes them; the hash of a Pod of a Deployment must be the one " +
+		"of the ReplicaSet that controls it (revisions.controller), and the revision of a Pod of a StatefulSet selects nothing that the operator renders",
+	"Pod metadata.finalizers and owner references other than the controller (live Pod)": "they can only delay or cause the deletion of the Pod, which its workload makes again; what " +
+		"runs is compared in full",
+	"workload metadata.labels (Deployment, StatefulSet)": "Services and NetworkPolicies select Pods, not workloads; the selector and the labels of the pod template are compared",
+	"pod.securityContext.seccompProfile RuntimeDefault":  "the same profile as the one that every container must hold (the container check requires RuntimeDefault)",
+	"metadata.annotations k8s.ovn.org/pod-networks value and the dockercfg pull Secret name (live Pod on OpenShift)": "OVN-Kubernetes and OpenShift write them. Residual (review " +
+		"S-A1): a Pod that a person makes may carry its own value, so its address or the name of its pull Secret; the image is pulled by digest and the container is compared in full",
 	"pod.securityContext.runAsUser, runAsGroup, fsGroup, supplementalGroups, seLinuxOptions.level (live Pod on OpenShift)": "the SCC admission sets them from the range of the project; the check refuses root and any SELinux type, user or role (residual: another range passes)",
 	"pod.imagePullSecrets (live Pod on OpenShift)":                                         "OpenShift adds the dockercfg Secret of the service account; the image is pulled by digest",
 	"metadata.annotations openshift.io/scc and the network status (live Pod on OpenShift)": "the cluster writes them after the admission; they change nothing in the pod",
@@ -196,6 +207,32 @@ func sameResources(got, want any) bool {
 	return true
 }
 
+// withRequestsFromLimits is the resources of a container as the API server stores them on a Pod (not on a template): each resource with a limit and no request gets the limit as its request (review C-1
+// of lsn-security). A LimitRange of the namespace that adds requests or limits is not followed: the Pods are then refused (it fails closed; see the user guide).
+func withRequestsFromLimits(v any) any {
+	res, ok := v.(map[string]any)
+	if !ok {
+		return v
+	}
+	limits, _ := res["limits"].(map[string]any)
+	if len(limits) == 0 {
+		return v
+	}
+	out := maps.Clone(res)
+	requests, _ := res["requests"].(map[string]any)
+	filled := maps.Clone(requests)
+	if filled == nil {
+		filled = map[string]any{}
+	}
+	for name, q := range limits {
+		if _, set := filled[name]; !set {
+			filled[name] = q
+		}
+	}
+	out["requests"] = filled
+	return out
+}
+
 // probeDefaults are the values that the API server gives the fields of a probe that the render leaves out.
 var probeDefaults = map[string]any{"timeoutSeconds": int64(1), "periodSeconds": int64(10), "successThreshold": int64(1), "failureThreshold": int64(3)}
 
@@ -223,14 +260,18 @@ func withProbeDefaults(v any) any {
 
 // containerRenderViolations compares the container of Grist with the one of the render: the resources, the pull policy, the three probes (with the defaults of the API server) and the read-only root
 // file system.
-func containerRenderViolations(who string, ct, rct map[string]any) []string {
+func containerRenderViolations(who string, ct, rct map[string]any, live bool) []string {
 	if rct == nil {
 		return []string{who + ": the render has no container of Grist to compare with"}
 	}
 	var out []string
 	bad := func(format string, args ...any) { out = append(out, who+": "+fmt.Sprintf(format, args...)) }
-	if res, set := ct["resources"]; (set && !emptyValue(res)) || !emptyValue(rct["resources"]) {
-		if !sameResources(res, rct["resources"]) {
+	want := rct["resources"]
+	if live {
+		want = withRequestsFromLimits(want) // what the API server makes of the render on a Pod (review C-1)
+	}
+	if res, set := ct["resources"]; (set && !emptyValue(res)) || !emptyValue(want) {
+		if !sameResources(res, want) {
 			bad("resources are not the ones that the operator renders")
 		}
 	}
@@ -250,6 +291,14 @@ func containerRenderViolations(who string, ct, rct map[string]any) []string {
 	return out
 }
 
+// cutLast cuts s around the last sep.
+func cutLast(s, sep string) (before, after string, found bool) {
+	if i := strings.LastIndex(s, sep); i >= 0 {
+		return s[:i], s[i+len(sep):], true
+	}
+	return s, "", false
+}
+
 // clusterPodLabels are the labels that a workload controller adds to its Pods, by role: the hash of the ReplicaSet; the revision, the name and the index of a Pod of a StatefulSet.
 var clusterPodLabels = map[string][]string{
 	roleHome: {"pod-template-hash"},
@@ -266,6 +315,9 @@ func podLabelViolations(where string, labels map[string]string, r *unstructured.
 		case slices.Contains(clusterPodLabels[role], k):
 			if k == "statefulset.kubernetes.io/pod-name" && v != pod {
 				out = append(out, where+": the label "+k+" is not the name of the pod")
+			}
+			if _, ordinal, _ := cutLast(pod, "-"); k == "apps.kubernetes.io/pod-index" && (pod == "" || v != ordinal) {
+				out = append(out, where+": the label "+k+" is not the index of the pod")
 			}
 		default:
 			if w, ok := want[k]; !ok || w != v {
