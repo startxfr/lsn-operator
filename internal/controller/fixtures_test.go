@@ -14,6 +14,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -185,4 +186,30 @@ func suiteOIDC(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform, clie
 		data[k] = v
 	}
 	return data
+}
+
+// staleClaim makes a claim of the doc workers of a Grist, as the StatefulSet of an earlier Grist of that name left it, and deletes it at the end of the spec
+// (the protection finalizer of envtest removed, so that it goes).
+func staleClaim(ctx context.Context, name string) *corev1.PersistentVolumeClaim {
+	GinkgoHelper()
+	claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace},
+		Spec: corev1.PersistentVolumeClaimSpec{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+			Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}}}}
+	Expect(k8sClient.Create(ctx, claim)).To(Succeed())
+	DeferCleanup(func() { removeClaim(ctx, claim) })
+	return claim
+}
+
+// removeClaim deletes a claim for good: envtest runs no controller that would release its protection finalizer.
+func removeClaim(ctx context.Context, claim *corev1.PersistentVolumeClaim) {
+	GinkgoHelper()
+	Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, claim))).To(Succeed())
+	current := &corev1.PersistentVolumeClaim{}
+	if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(claim), current); err == nil {
+		current.Finalizers = nil
+		Expect(client.IgnoreNotFound(k8sClient.Update(ctx, current))).To(Succeed())
+	}
+	Eventually(func() bool {
+		return apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(claim), &corev1.PersistentVolumeClaim{}))
+	}).Should(BeTrue())
 }

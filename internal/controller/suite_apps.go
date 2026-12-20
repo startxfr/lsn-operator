@@ -437,6 +437,18 @@ func (r *SuiteReconciler) putApp(ctx context.Context, s *lasuitev1alpha1.Suite, 
 			return "", err
 		}
 	}
+	if existing == nil && app.name == release.AppGrist {
+		// A new Grist would mount the claims that an earlier one of this name left (whenDeleted: Retain): any of them is not its
+		// own. Nothing is created, and nothing is deleted (decision of lsn-main on residual 19 of ADR-0031).
+		claims, err := staleGristClaims(ctx, r.reader(), s.Namespace, app.name, time.Time{})
+		if err != nil {
+			return "", fmt.Errorf("read the claims of %s %s: %w", app.kind.kind(), app.name, err)
+		}
+		if len(claims) > 0 {
+			return fmt.Sprintf("%s %s is not created: the claims %s exist, which its doc workers would mount and which it did not "+
+				"make: delete them, and the Suite creates its Grist", app.kind.kind(), app.name, claimsNamed(claims)), nil
+		}
+	}
 	if existing == nil {
 		// Create, never apply: an apply would take over a resource of that name that the cache has not seen yet (a standalone
 		// app of a team) and the record would call it the Suite's. AlreadyExists stops the pass, and the next one reads it,

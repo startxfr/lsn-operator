@@ -8,8 +8,10 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -32,6 +34,9 @@ import (
 )
 
 // gristDisabled is what a Grist and a Suite that enables it are told while the operator runs without --enable-grist.
+// suiteUnreadable is the message of a pass that cannot read the Suites of the namespace.
+const suiteUnreadable = "the Suite of the app cannot be read"
+
 const gristDisabled = "this operator version does not run Grist yet (the flag --enable-grist is off): nothing is applied"
 
 // gate refuses a Grist before the release is read when the operator runs without --enable-grist.
@@ -39,7 +44,61 @@ func (k gristApp) gate(ctx context.Context, r *appReconciler, a appObject) *step
 	if !k.enabled {
 		return &step{stateDegraded, lasuitev1alpha1.ReasonUnsupportedKind, gristDisabled, 0}
 	}
-	return k.ownSecretsOnly(ctx, r, a.(*lasuitev1alpha1.Grist))
+	if s := k.ownSecretsOnly(ctx, r, a.(*lasuitev1alpha1.Grist)); s != nil {
+		return s
+	}
+	return k.noStaleClaims(ctx, r, a)
+}
+
+// maxDocWorkers is the largest number of doc workers that a Grist may ask for (the CRD maximum of spec.docWorkers.replicas): the
+// ordinals of the claims that its StatefulSet may mount.
+const maxDocWorkers = 20
+
+// staleGristClaims gives the claims that the StatefulSet of the doc workers of a Grist of this name would mount, persist-<name>-doc-<i>
+// for every ordinal that a Grist may reach, read by name with no cache, that were made before the given time (the creation of the
+// Grist; the zero time for a Grist that does not exist yet: every claim). A claim older than its Grist is the one of an earlier Grist,
+// possibly of a team, with the local copies that it wrote (decision of the user, 2026-12-20, on residual 19 of ADR-0031).
+func staleGristClaims(ctx context.Context, reader client.Reader, namespace, name string, made time.Time) ([]string, error) {
+	var out []string
+	for i := range maxDocWorkers {
+		claim := &corev1.PersistentVolumeClaim{}
+		key := client.ObjectKey{Namespace: namespace, Name: fmt.Sprintf("persist-%s-doc-%d", name, i)}
+		err := reader.Get(ctx, key, claim)
+		switch {
+		case err == nil && (made.IsZero() || claim.CreationTimestamp.Time.Before(made)):
+			out = append(out, key.Name)
+		case err != nil && !apierrors.IsNotFound(err):
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// claimsNamed is the text of stale claims for a condition: three names at most, and how many in all.
+func claimsNamed(claims []string) string {
+	if len(claims) <= 3 {
+		return strings.Join(claims, ", ")
+	}
+	return fmt.Sprintf("%s and %d more", strings.Join(claims[:3], ", "), len(claims)-3)
+}
+
+// noStaleClaims refuses a Grist, the Suite's or a team's, while a claim that its doc workers would mount is older than the Grist resource:
+// the claims that its own StatefulSet makes come after it. The operator deletes nothing; the exit is to delete the claims.
+func (gristApp) noStaleClaims(ctx context.Context, r *appReconciler, a appObject) *step {
+	reader := client.Reader(r.Client)
+	if r.apiReader != nil {
+		reader = r.apiReader
+	}
+	claims, err := staleGristClaims(ctx, reader, a.GetNamespace(), a.GetName(), a.GetCreationTimestamp().Time)
+	if err != nil {
+		return &step{stateDegraded, lasuitev1alpha1.ReasonApplyFailed, "the claims of the doc workers cannot be read", retryDelay}
+	}
+	if len(claims) == 0 {
+		return nil
+	}
+	return &step{stateDegraded, lasuitev1alpha1.ReasonAppConflict, "the claims " + claimsNamed(claims) + " are older than this " +
+		"Grist and its doc workers would mount them (an earlier Grist of this name left them): delete them, and nothing is applied " +
+		"until then", 0}
 }
 
 // ownSecretsOnly refuses, for a Grist without a Suite, a connection Secret that the operator made for a Suite (review S4 of lsn-security): the labels of the Secrets that the operator writes are
@@ -48,10 +107,20 @@ func (k gristApp) gate(ctx context.Context, r *appReconciler, a appObject) *step
 func (gristApp) ownSecretsOnly(ctx context.Context, r *appReconciler, g *lasuitev1alpha1.Grist) *step {
 	suite, err := r.suiteOf(ctx, g)
 	if err != nil {
-		return &step{stateDegraded, lasuitev1alpha1.ReasonSuiteUnreadable, "the Suite of the app cannot be read", retryDelay}
+		return &step{stateDegraded, lasuitev1alpha1.ReasonSuiteUnreadable, suiteUnreadable, retryDelay}
 	}
 	if suite != nil {
 		return nil
+	}
+	awaited, err := r.awaitedBySuite(ctx, g)
+	if err != nil {
+		return &step{stateDegraded, lasuitev1alpha1.ReasonSuiteUnreadable, suiteUnreadable, retryDelay}
+	}
+	if awaited != "" {
+		// Between the create of the Suite and its record, the Secrets of the Suite are not refused: the pass waits (review A-2 of
+		// lsn-security), as the release step does. A Grist that the Suite will never record waits too, and the Suite says AppConflict.
+		return &step{stateProgressing, lasuitev1alpha1.ReasonReconciling, fmt.Sprintf("the Suite %s has not recorded this Grist "+
+			"as the app that it manages (status.createdApps): nothing is applied until it does", awaited), waitDelay}
 	}
 	conn := g.Spec.Connections
 	// Every reference of the connections, the ones that Grist does not read included: they are hashed into the pods too.
@@ -95,6 +164,26 @@ func (r *appReconciler) suiteOf(ctx context.Context, a appObject) (*lasuitev1alp
 	return nil, nil
 }
 
+// awaitedBySuite names the Suite of the namespace that the controller reference of the app names, by name and UID, that enables it and
+// has not recorded it; "" when there is none.
+func (r *appReconciler) awaitedBySuite(ctx context.Context, a appObject) (string, error) {
+	owner := metav1.GetControllerOf(a)
+	if owner == nil || owner.Kind != kindSuite || owner.APIVersion != lasuitev1alpha1.GroupVersion.String() {
+		return "", nil
+	}
+	suites := &lasuitev1alpha1.SuiteList{}
+	if err := r.List(ctx, suites, client.InNamespace(a.GetNamespace())); err != nil {
+		return "", err
+	}
+	for i := range suites.Items {
+		s := &suites.Items[i]
+		if s.DeletionTimestamp.IsZero() && s.Name == owner.Name && s.UID == owner.UID && r.enables(s, a) && !recordedBy(s, a) {
+			return s.Name, nil
+		}
+	}
+	return "", nil
+}
+
 // podLabels are the labels that the pods of a Grist carry (the chart selector, without the component): the pods are read as the cluster holds them.
 func (gristApp) podLabels(a appObject) map[string]string {
 	return map[string]string{"app.kubernetes.io/name": "grist", "app.kubernetes.io/instance": a.GetName()}
@@ -130,6 +219,8 @@ type GristReconciler struct {
 // The objects that Grist renders (Deployment, StatefulSet, Services, Routes or Ingresses, the ServiceAccount) are those of Docs: their RBAC is on DocsReconciler.
 // The pods of the app are read as the cluster holds them (the effect check): one namespaced list through the API reader, with no cache and no watch, so the role gets list on pods and nothing else (review S-G).
 // +kubebuilder:rbac:groups="",resources=pods,verbs=list
+// The claims that a new Grist would mount are looked up by name, with no cache (staleGristClaims): get on claims, nothing else.
+// +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get
 // +kubebuilder:rbac:groups=apps,resources=replicasets,verbs=list
 // +kubebuilder:rbac:groups=lasuite.startx.fr,resources=grists,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=lasuite.startx.fr,resources=grists/status,verbs=get;update;patch
@@ -307,7 +398,7 @@ func gristPlacementAsked(s lasuitev1alpha1.AppSettings) bool {
 func effectiveAdminEmail(ctx context.Context, r *appReconciler, g *lasuitev1alpha1.Grist) (string, *step) {
 	suite, err := r.suiteOf(ctx, g)
 	if err != nil {
-		return "", &step{stateDegraded, lasuitev1alpha1.ReasonSuiteUnreadable, "the Suite of the app cannot be read", retryDelay}
+		return "", &step{stateDegraded, lasuitev1alpha1.ReasonSuiteUnreadable, suiteUnreadable, retryDelay}
 	}
 	if suite != nil && suite.Spec.Apps.Grist != nil {
 		return suite.Spec.Apps.Grist.AdminEmail, nil

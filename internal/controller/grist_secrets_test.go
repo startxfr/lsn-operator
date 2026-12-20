@@ -8,6 +8,7 @@ package controller
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -94,7 +95,7 @@ func TestGristOwnSecretsOnlyDoesNotTrustAnOwnerReference(t *testing.T) {
 			g.OwnerReferences[0].APIVersion = "a/b/c"
 			return g
 		}(), true},
-		{"the right reference, but the Suite did not record the Grist (review Q1; P4 record)", func() *lasuitev1alpha1.Grist {
+		{"the right reference, but the Suite did not record the Grist (review Q1; P4 record): it waits, nothing is taken (review A-2)", func() *lasuitev1alpha1.Grist {
 			g := grist("grist", &metav1.OwnerReference{Name: "with", UID: "u-with"})
 			g.UID = "made-by-a-user"
 			return g
@@ -103,8 +104,12 @@ func TestGristOwnSecretsOnlyDoesNotTrustAnOwnerReference(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := gristApp{enabled: true}.ownSecretsOnly(context.Background(), r, tc.g)
-			if tc.refused && (s == nil || s.reason != lasuitev1alpha1.ReasonPolicyRefused) {
-				t.Fatalf("the Secret of a Suite is taken: %+v", s)
+			want := lasuitev1alpha1.ReasonPolicyRefused
+			if strings.Contains(tc.name, "it waits") {
+				want = lasuitev1alpha1.ReasonReconciling
+			}
+			if tc.refused && (s == nil || s.reason != want) {
+				t.Fatalf("the Secret of a Suite is taken, or the stop is not %s: %+v", want, s)
 			}
 			if !tc.refused && s != nil {
 				t.Fatalf("refused: %+v", s)

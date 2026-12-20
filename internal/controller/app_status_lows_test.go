@@ -12,7 +12,9 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -266,5 +268,47 @@ func TestAGristWhoseRecordFailsIsDeleted(t *testing.T) {
 	}
 	if !grist.recordsOnlyWhatItCreates() {
 		t.Error("Grist is recorded on equal")
+	}
+}
+
+// staleGristClaims (decision of lsn-main on residual 19): every ordinal that a Grist may reach is looked up by name, a claim of another name is not
+// one of them, and an error other than NotFound is returned; the ordinals are those that the CRD allows.
+func TestStaleGristClaimsAreTheOnesANewGristWouldMount(t *testing.T) {
+	claim := func(name string) *corev1.PersistentVolumeClaim {
+		return &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "acme"}}
+	}
+	cl := fake.NewClientBuilder().WithScheme(rolloutScheme(t)).WithObjects(claim("persist-grist-doc-0"), claim("persist-grist-doc-19"),
+		claim("persist-grist-doc-20"), claim("persist-other-doc-0"), claim("data-grist-doc-1")).Build()
+	got, err := staleGristClaims(context.Background(), cl, "acme", "grist", time.Time{})
+	if err != nil || strings.Join(got, ",") != "persist-grist-doc-0,persist-grist-doc-19" {
+		t.Errorf("claims %v, err %v", got, err)
+	}
+	if got, err := staleGristClaims(context.Background(), cl, "acme", "none", time.Time{}); err != nil || len(got) != 0 {
+		t.Errorf("no claim: %v %v", got, err)
+	}
+	failing := interceptor.NewClient(cl, interceptor.Funcs{Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+		return errors.New("the API server is gone")
+	}})
+	if _, err := staleGristClaims(context.Background(), failing, "acme", "grist", time.Time{}); err == nil {
+		t.Error("an error of the read is not returned")
+	}
+	// With the time of the Grist: a claim made before it is stale, one made after it (by its own StatefulSet) is not.
+	grist := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	dated := func(name string, at time.Time) *corev1.PersistentVolumeClaim {
+		c := claim(name)
+		c.CreationTimestamp = metav1.NewTime(at)
+		return c
+	}
+	cl2 := fake.NewClientBuilder().WithScheme(rolloutScheme(t)).WithObjects(dated("persist-grist-doc-0", grist.Add(-time.Hour)),
+		dated("persist-grist-doc-1", grist.Add(time.Minute)), dated("persist-grist-doc-2", grist)).Build()
+	if got, err := staleGristClaims(context.Background(), cl2, "acme", "grist", grist); err != nil || strings.Join(got, ",") != "persist-grist-doc-0" {
+		t.Errorf("claims older than the Grist: %v, err %v", got, err)
+	}
+	raw, err := os.ReadFile("../../config/crd/bases/lasuite.startx.fr_grists.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "maximum: 20") || maxDocWorkers != 20 {
+		t.Error("maxDocWorkers is not the CRD maximum of spec.docWorkers.replicas")
 	}
 }

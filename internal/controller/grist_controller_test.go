@@ -11,12 +11,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/discovery"
@@ -253,6 +255,30 @@ var _ = Describe("Grist controller", func() {
 		Expect(k8sClient.Update(ctx, pod)).To(Succeed())
 		pass(r, g)
 		Expect(g.Status.LiveState).To(Equal(lasuitev1alpha1.LiveRefused), "%v", g.Status.Conditions)
+	})
+
+	It("refuses a Grist while a claim of its doc workers is older than it; the claims that its own StatefulSet makes never block it (residual 19)", func() {
+		r := reconciler(serve())
+		left := staleClaim(ctx, "persist-grist-claims-doc-0")
+		time.Sleep(1100 * time.Millisecond) // creation times have a precision of one second: the claim is older than the Grist
+		g := newGrist("grist-claims", r.AllowedReleaseRepositories[0], nil)
+		pass(r, g)
+		pass(r, g)
+		degraded := condition(g, lasuitev1alpha1.ConditionDegraded)
+		Expect(degraded).NotTo(BeNil())
+		Expect(degraded.Reason).To(Equal(lasuitev1alpha1.ReasonAppConflict))
+		Expect(degraded.Message).To(ContainSubstring("the claims persist-grist-claims-doc-0 are older than this Grist"))
+		err := k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "grist-claims-doc"}, &appsv1.StatefulSet{})
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "a StatefulSet was applied over stale claims: %v", err)
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(left), &corev1.PersistentVolumeClaim{})).To(Succeed(), "the operator deletes no claim")
+
+		By("the claims deleted: the Grist runs; then the claims that its own StatefulSet makes do not block it")
+		removeClaim(ctx, left)
+		untilAvailable(r, g)
+		staleClaim(ctx, "persist-grist-claims-doc-0")
+		staleClaim(ctx, "persist-grist-claims-doc-1")
+		pass(r, g)
+		Expect(meta.IsStatusConditionTrue(g.Status.Conditions, lasuitev1alpha1.ConditionAvailable)).To(BeTrue(), "%v", g.Status.Conditions)
 	})
 
 	It("refuses a placement, on the Grist or on a component, and a release that gives Grist components: a reason and no workload (no placement in v0.11)", func() {

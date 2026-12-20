@@ -370,6 +370,38 @@ var _ = Describe("Suite composition", func() {
 		Expect(s.Status.CreatedApps).NotTo(HaveKey("grist"))
 	})
 
+	It("does not create a Grist while claims that an earlier Grist left exist, and creates it once they are deleted (residual 19)", func() {
+		s := newSuite("cmp-grist-claims")
+		s.Spec.Apps.Docs, s.Spec.Apps.Drive, s.Spec.Apps.Messages = nil, nil, nil
+		s.Spec.Apps.Grist = &lasuitev1alpha1.SuiteGristApp{SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true},
+			GristSettings: lasuitev1alpha1.GristSettings{UntrustedHostname: "grist-content.example.net"}}
+		Expect(k8sClient.Create(ctx, s)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, s))).To(Succeed()) })
+		for _, t := range []string{lasuitev1alpha1.ConditionInfrastructureReady, lasuitev1alpha1.ConditionIdentityReady} {
+			meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{Type: t, Status: metav1.ConditionTrue, Reason: lasuitev1alpha1.ReasonReconciled})
+		}
+		DeferCleanup(func() {
+			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, &lasuitev1alpha1.Grist{ObjectMeta: metav1.ObjectMeta{Name: "grist", Namespace: testNamespace}}))).To(Succeed())
+		})
+		left := staleClaim(ctx, "persist-grist-doc-1")
+		r := &SuiteReconciler{EnableGrist: true, Client: k8sClient, Scheme: k8sClient.Scheme()}
+		_, _, err := r.reconcileApps(ctx, s, newSuitePlatform("prod"))
+		Expect(err).NotTo(HaveOccurred())
+		c := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionAppsReady)
+		Expect(c.Reason).To(Equal(lasuitev1alpha1.ReasonAppConflict))
+		Expect(c.Message).To(ContainSubstring("Grist grist is not created: the claims persist-grist-doc-1 exist"))
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "grist"}, &lasuitev1alpha1.Grist{}))).To(BeTrue())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(left), &corev1.PersistentVolumeClaim{})).To(Succeed(), "the operator deletes no claim")
+
+		By("the claims deleted: the Suite creates and records its Grist")
+		removeClaim(ctx, left)
+		_, _, err = r.reconcileApps(ctx, s, newSuitePlatform("prod"))
+		Expect(err).NotTo(HaveOccurred())
+		g := &lasuitev1alpha1.Grist{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "grist"}, g)).To(Succeed())
+		Expect(s.Status.CreatedApps).To(HaveKeyWithValue("grist", g.UID))
+	})
+
 	It("creates nothing for Grist while the operator runs without --enable-grist, and says why", func() {
 		s := newSuite("cmp-grist-off")
 		s.Spec.Apps.Docs, s.Spec.Apps.Drive, s.Spec.Apps.Messages = nil, nil, nil
@@ -424,7 +456,7 @@ var _ = Describe("Suite composition", func() {
 		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(g), &lasuitev1alpha1.Grist{}))).To(BeTrue())
 	})
 
-	It("does not adopt a Grist that it did not create, and owns the adminEmail of the one it made (review Q1)", func() {
+	It("does not write on a Grist that it did not create and whose fields differ (review Q1; the equal case: \"records a Grist only when it creates it\"), and owns the adminEmail of the one it made", func() {
 		s := newSuite("cmp-grist-own")
 		s.Spec.Apps.Docs, s.Spec.Apps.Drive, s.Spec.Apps.Messages = nil, nil, nil
 		s.Spec.Apps.Grist = &lasuitev1alpha1.SuiteGristApp{SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true},
