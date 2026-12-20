@@ -320,7 +320,8 @@ func setStrategyOK(v any) bool {
 	return true
 }
 
-// setFieldOK checks the fields of the StatefulSet of the doc workers that the chart renders: its headless Service, the parallel start, the claims kept when it is deleted or scaled down.
+// setFieldOK checks the fields of the StatefulSet of the doc workers that the chart renders: its headless Service, the parallel start, the claims deleted with it and kept
+// over a scale down (decision of the user on residual 19 of ADR-0031: a claim that outlived its Grist would be mounted by the next one of that name).
 func setFieldOK(k string, v any, name string) bool {
 	switch k {
 	case "serviceName":
@@ -329,7 +330,7 @@ func setFieldOK(k string, v any, name string) bool {
 		return v == "Parallel"
 	case "persistentVolumeClaimRetentionPolicy":
 		m, _ := v.(map[string]any)
-		return len(m) == 2 && m["whenDeleted"] == "Retain" && m["whenScaled"] == "Retain"
+		return len(m) == 2 && m["whenDeleted"] == "Delete" && m["whenScaled"] == "Retain"
 	}
 	return true // volumeClaimTemplates: claimViolations
 }

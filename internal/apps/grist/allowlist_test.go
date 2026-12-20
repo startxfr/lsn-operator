@@ -174,8 +174,11 @@ func TestGristRolloutFieldsAreTheRender(t *testing.T) {
 		}, "updateStrategy"},
 		{"StatefulSet", "a minimum ready time", func(s map[string]any) { s["minReadySeconds"] = int64(60) }, "minReadySeconds"},
 		{"StatefulSet", "ordered start", func(s map[string]any) { s["podManagementPolicy"] = "OrderedReady" }, "podManagementPolicy"},
-		{"StatefulSet", "claims deleted with the set", func(s map[string]any) {
-			s["persistentVolumeClaimRetentionPolicy"] = map[string]any{"whenDeleted": "Delete", "whenScaled": "Retain"}
+		{"StatefulSet", "claims kept when the set is deleted (residual 19)", func(s map[string]any) {
+			s["persistentVolumeClaimRetentionPolicy"] = map[string]any{"whenDeleted": "Retain", "whenScaled": "Retain"}
+		}, "persistentVolumeClaimRetentionPolicy"},
+		{"StatefulSet", "claims deleted over a scale down", func(s map[string]any) {
+			s["persistentVolumeClaimRetentionPolicy"] = map[string]any{"whenDeleted": "Delete", "whenScaled": "Delete"}
 		}, "persistentVolumeClaimRetentionPolicy"},
 		{"StatefulSet", "another headless Service", func(s map[string]any) { s["serviceName"] = "other" }, "serviceName"},
 		{"StatefulSet", "ordinals that start elsewhere", func(s map[string]any) { s["ordinals"] = map[string]any{"start": int64(5)} }, "ordinals"},
