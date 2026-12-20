@@ -17,8 +17,9 @@ import (
 
 // fakeKubectl answers the reads of the script from files of the directory: namespaces (one "name label" per line, label
 // may be "-"), suites ("namespace platform name" per line), platforms (the namespaces of the SuitePlatforms), apps
-// ("plural namespace [apiVersion of a Suite owner]" per line) and missing (the plurals of the app kinds the cluster
-// does not serve, one per line, as a v0.10 cluster has no grists).
+// ("plural namespace [apiVersions of its Suite owners]" per line), missing (the plurals of the app kinds whose CRD the
+// cluster does not have, one per line, as a v0.10 cluster has no grists) and undiscovered (the plurals whose CRD exists
+// but whose discovery fails: kubectl gives the same error as for a kind it does not know).
 // Every call is appended to calls.log, with the standard input of "apply".
 const fakeKubectl = `#!/usr/bin/env bash
 d="$(dirname "$0")"
@@ -48,11 +49,18 @@ case "$1 $2" in
   "get docs.lasuite.startx.fr" | "get drives.lasuite.startx.fr" | "get messages.lasuite.startx.fr" | \
   "get filescanners.lasuite.startx.fr" | "get grists.lasuite.startx.fr")
     kind="${2%%.*}"
-    if grep -qx "$kind" "$d/missing" 2>/dev/null; then
+    if grep -qx "$kind" "$d/missing" "$d/undiscovered" 2>/dev/null; then
       echo "error: the server doesn't have a resource type \"$kind\"" >&2
       exit 1
     fi
-    awk -v k="$kind" '$1 == k { print $2 " " $3 }' "$d/apps" 2>/dev/null || true
+    awk -v k="$kind" '$1 == k { $1 = ""; sub(/^ /, ""); print }' "$d/apps" 2>/dev/null || true
+    ;;
+  "get customresourcedefinition")
+    if grep -qx "${3%%.*}" "$d/missing" 2>/dev/null; then
+      echo "Error from server (NotFound): customresourcedefinitions.apiextensions.k8s.io \"$3\" not found" >&2
+      exit 1
+    fi
+    echo "customresourcedefinition.apiextensions.k8s.io/$3"
     ;;
   "apply --server-side") echo "--- applied:" >>"$d/calls.log"; cat >>"$d/calls.log" ;;
 esac
@@ -76,6 +84,10 @@ func run(t *testing.T, files map[string]string, args ...string) result {
 	}
 	script, err := filepath.Abs("../onboard-namespace.sh")
 	if err != nil {
+		t.Fatal(err)
+	}
+	// Opened, not only run by bash: go test then keys its cache on the script, and a change of it reruns the tests.
+	if _, err := os.ReadFile(script); err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command("bash", append([]string{script}, args...)...)
@@ -256,6 +268,7 @@ func TestAllCoversTheCNPGClusterAndTheAppsWithoutASuite(t *testing.T) {
 // R8): the command of a process substitution is not seen by set -e, so each query is read into a variable first.
 func TestAFailingQueryStopsTheScript(t *testing.T) {
 	for _, query := range []string{"suites.lasuite.startx.fr", "suiteplatforms.lasuite.startx.fr",
+		"customresourcedefinition",
 		"docs.lasuite.startx.fr", "drives.lasuite.startx.fr", "messages.lasuite.startx.fr",
 		"filescanners.lasuite.startx.fr", "grists.lasuite.startx.fr"} {
 		files := map[string]string{"namespaces": "", "platforms": "lasuite-platform\n", "suites": "team-a main docs\n",
@@ -307,10 +320,16 @@ func TestAllSkipsAKindTheClusterDoesNotServe(t *testing.T) {
 	if !strings.Contains(r.out, "namespace: alone") || strings.Contains(r.out, "never") {
 		t.Errorf("the docs of alone are enrolled, nothing comes from the grists:\n%s", r.out)
 	}
-	for _, kind := range []string{"docs", "drives", "messages", "filescanners", "grists"} {
+	if !strings.Contains(r.out, "# the cluster has no CRD grists.lasuite.startx.fr: no app of that kind is listed") {
+		t.Errorf("the kind that is skipped is not shown to the admin:\n%s", r.out)
+	}
+	for _, kind := range []string{"docs", "drives", "messages", "filescanners"} {
 		if !strings.Contains(r.calls, "get "+kind+".lasuite.startx.fr --all-namespaces") {
 			t.Errorf("the %s were not asked for:\n%s", kind, r.calls)
 		}
+	}
+	if strings.Contains(r.calls, "get grists.lasuite.startx.fr") {
+		t.Errorf("a kind without a CRD was asked for:\n%s", r.calls)
 	}
 	// A cluster without any app kind (the CRDs not installed yet) still enrols the Suites and the platforms.
 	files["missing"] = "docs\ndrives\nmessages\nfilescanners\ngrists\n"
@@ -324,22 +343,34 @@ func TestAllSkipsAKindTheClusterDoesNotServe(t *testing.T) {
 	}
 }
 
+// TestAFailedDiscoveryIsNotAMissingKind checks that the error of kubectl get on a kind it cannot map, which a failed
+// discovery of the group also gives (an API server that answers 503 for lasuite.startx.fr/v1alpha1 while OLM updates
+// the CRDs), stops the script: only a NotFound of the CRD means that the cluster has no such kind (review of 9326732).
+func TestAFailedDiscoveryIsNotAMissingKind(t *testing.T) {
+	files := map[string]string{"namespaces": "", "platforms": "lasuite-platform\n", "suites": "team-a main docs\n",
+		"apps": "docs alone\n", "undiscovered": "docs\n"}
+	r := run(t, files, "--apply", "--operator-namespace", "ops", "--all")
+	if r.code == 0 || strings.Contains(r.calls, "apply --server-side") || strings.Contains(r.calls, "create namespace") {
+		t.Errorf("exit %d, calls %s, output %s", r.code, r.calls, r.out)
+	}
+}
+
 // TestAllNamesOnlyTheNamespacesOfAppsWithoutASuite checks the comment of the pairs (lsn-main F2 of the v0.11.0-rc.1
 // gate): a namespace whose apps are all owned by a Suite is a Suite namespace, not one that "holds an app without a
 // Suite". An owner of another group, or of another kind, is not a Suite.
 func TestAllNamesOnlyTheNamespacesOfAppsWithoutASuite(t *testing.T) {
 	files := map[string]string{"namespaces": "", "platforms": "lasuite-platform\n",
 		"suites": "team-a main docs\nteam-b main drive\n",
-		"apps": "docs team-a lasuite.startx.fr/v1alpha1\ndrives team-a lasuite.startx.fr/v1alpha1\n" +
+		"apps": "docs team-a lasuite.startx.fr/v1alpha1\ndrives team-a example.com/v1 lasuite.startx.fr/v1alpha1\n" +
 			"docs team-b lasuite.startx.fr/v1alpha1\ndrives team-b\n" +
-			"docs alone\ndrives alone\ndocs other example.com/v1\ndrives other\n" +
-			"docs leaving lasuite.startx.fr/v1alpha1\n"}
+			"docs alone\ndrives alone\ndocs other example.com/v1\ndrives other example.com/v1\n" +
+			"docs leaving lasuite.startx.fr/v1alpha1\ndocs mixed\ndrives mixed example.com/v1\n"}
 	r := run(t, files, "--operator-namespace", "ops", "--all")
 	if r.code != 0 {
 		t.Fatalf("exit %d: %s", r.code, r.out)
 	}
-	if strings.Contains(r.out, "# namespace team-a: holds an app without a Suite") {
-		t.Errorf("team-a holds only apps of its Suite:\n%s", r.out)
+	if strings.Contains(r.out, "# namespace team-a: holds") {
+		t.Errorf("team-a holds only apps of its Suite, one of them with a second owner first:\n%s", r.out)
 	}
 	for _, want := range []string{"# namespace team-b: holds an app without a Suite",
 		"# namespace other: holds an app without a Suite", "namespace: other"} {
@@ -347,15 +378,17 @@ func TestAllNamesOnlyTheNamespacesOfAppsWithoutASuite(t *testing.T) {
 			t.Errorf("output lacks %q:\n%s", want, r.out)
 		}
 	}
-	for _, ns := range []string{"alone", "other"} {
+	for _, ns := range []string{"alone", "other", "mixed"} {
 		if n := strings.Count(r.out, "# namespace "+ns+": holds an app without a Suite"); n != 1 {
 			t.Errorf("%s is named %d times:\n%s", ns, n, r.out)
 		}
 	}
-	// An app whose Suite is gone (deleted, the app not collected yet) is still in a namespace where the operator writes,
-	// to finish it: the namespace is bound, without the comment of an app without a Suite.
-	if !strings.Contains(r.out, "namespace: leaving") || strings.Contains(r.out, "# namespace leaving:") {
-		t.Errorf("leaving: bound and not named as holding an app without a Suite:\n%s", r.out)
+	// An app whose Suite is not listed (deleted, the app not collected yet) is still in a namespace where the operator
+	// writes, to finish it: the namespace is bound, and the comment says why.
+	if !strings.Contains(r.out, "namespace: leaving") ||
+		!strings.Contains(r.out, "# namespace leaving: holds an app of a Suite that is not listed (being deleted?)") ||
+		strings.Contains(r.out, "# namespace leaving: holds an app without a Suite") {
+		t.Errorf("leaving: bound, with the comment of an app whose Suite is not listed:\n%s", r.out)
 	}
 	// The namespace of a Suite keeps its label: an app does not turn it into a namespace without a platform.
 	if strings.Count(r.out, "name: team-b\n") != 1 {
