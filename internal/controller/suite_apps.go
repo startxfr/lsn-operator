@@ -184,11 +184,13 @@ func (r *SuiteReconciler) reconcileApps(ctx context.Context, s *lasuitev1alpha1.
 			// Not its turn: the apps move to the new release one at a time, in order. A resource that the Suite has not recorded
 			// is recorded now if it is equal, so that its reconciler goes on (drift, rolls) while it waits.
 			if existing != nil && !recordedBy(s, existing) {
-				waitingAt := suiteAppObject(s, sp, app, settings, scanning[app.name], existing.GetAppSpec().Version)
-				if diff := recordableDiff(s, app, waitingAt, existing); len(diff) > 0 {
-					conflicts = append(conflicts, appDiffers(app, diff))
-				} else if err := r.recordApp(ctx, s, app.name, existing.GetUID()); err != nil {
+				conflict, err := r.recordWaiting(ctx, s, app, suiteAppObject(s, sp, app, settings, scanning[app.name],
+					existing.GetAppSpec().Version), existing)
+				if err != nil {
 					return 0, appsOutcome{}, err
+				}
+				if conflict != "" {
+					conflicts = append(conflicts, conflict)
 				}
 			}
 			st := current.GetAppStatus()
@@ -425,6 +427,9 @@ func (r *SuiteReconciler) putApp(ctx context.Context, s *lasuitev1alpha1.Suite, 
 		}
 	}
 	if existing != nil && !recordedBy(s, existing) {
+		if app.recordsOnlyWhatItCreates() {
+			return notCreatedBySuite(app), nil
+		}
 		if diff := recordableDiff(s, app, desired, existing); len(diff) > 0 {
 			return appDiffers(app, diff), nil
 		}
@@ -779,6 +784,33 @@ func (r *SuiteReconciler) applyApp(ctx context.Context, s *lasuitev1alpha1.Suite
 	unstructured.RemoveNestedField(u.Object, "spec", "values")
 	return r.Apply(ctx, client.ApplyConfigurationFromUnstructured(u),
 		client.FieldOwner(suiteFieldOwner), client.ForceOwnership)
+}
+
+// recordWaiting records an app that waits for its turn and that the Suite has not recorded, when it is equal to what the Suite
+// writes, so that its reconciler goes on (drift, rolls) while it waits; or gives the conflict that stops it.
+func (r *SuiteReconciler) recordWaiting(ctx context.Context, s *lasuitev1alpha1.Suite, app suiteApp, waitingAt, existing appObject) (string, error) {
+	if app.recordsOnlyWhatItCreates() {
+		return notCreatedBySuite(app), nil
+	}
+	if diff := recordableDiff(s, app, waitingAt, existing); len(diff) > 0 {
+		return appDiffers(app, diff), nil
+	}
+	return "", r.recordApp(ctx, s, app.name, existing.GetUID())
+}
+
+// recordsOnlyWhatItCreates: the Suite records an app of this kind only when it created it itself, in the pass that creates it
+// (createApp), never one that it finds equal (record-on-equal). Grist (decision of lsn-main on the review of lsn-security,
+// 2026-12-20): no Grist of an earlier operator exists to take over, and a Grist that a team ran before (its generated Secret, the
+// claims of its doc workers, the last check of its pods) must not become the Suite's.
+func (a suiteApp) recordsOnlyWhatItCreates() bool {
+	return a.name == release.AppGrist
+}
+
+// notCreatedBySuite is the conflict of an app that the Suite controls and did not record, of a kind that it records only when it
+// creates it: the exit is to delete it, and the Suite creates its own.
+func notCreatedBySuite(app suiteApp) string {
+	return fmt.Sprintf("%s %s is not the one that the Suite created (it is not recorded in status.createdApps): delete it, and the "+
+		"Suite creates its own; the data in its bucket and its database stays", app.kind.kind(), app.name)
 }
 
 // gristIsOff: the Suite enables Grist while the kind is off in this operator (--enable-grist).

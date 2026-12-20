@@ -312,6 +312,64 @@ var _ = Describe("Suite composition", func() {
 		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(g), &lasuitev1alpha1.Grist{}))).To(BeTrue())
 	})
 
+	It("records a Grist only when it creates it: a Grist made again with the spec and the controller reference of the Suite is an AppConflict, never recorded (no record-on-equal for Grist)", func() {
+		s := newSuite("cmp-grist-rec")
+		s.Spec.Apps.Docs, s.Spec.Apps.Drive, s.Spec.Apps.Messages = nil, nil, nil
+		s.Spec.Apps.Grist = &lasuitev1alpha1.SuiteGristApp{SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true},
+			GristSettings: lasuitev1alpha1.GristSettings{UntrustedHostname: "grist-content.example.net"}}
+		Expect(k8sClient.Create(ctx, s)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, s))).To(Succeed()) })
+		for _, t := range []string{lasuitev1alpha1.ConditionInfrastructureReady, lasuitev1alpha1.ConditionIdentityReady} {
+			meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{Type: t, Status: metav1.ConditionTrue, Reason: lasuitev1alpha1.ReasonReconciled})
+		}
+		r := &SuiteReconciler{EnableGrist: true, Client: k8sClient, Scheme: k8sClient.Scheme()}
+		pass := func() *metav1.Condition {
+			GinkgoHelper()
+			_, _, err := r.reconcileApps(ctx, s, newSuitePlatform("prod"))
+			Expect(err).NotTo(HaveOccurred())
+			return meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionAppsReady)
+		}
+		read := func() *lasuitev1alpha1.Grist {
+			GinkgoHelper()
+			g := &lasuitev1alpha1.Grist{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "grist"}, g)).To(Succeed())
+			return g
+		}
+		DeferCleanup(func() {
+			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, &lasuitev1alpha1.Grist{ObjectMeta: metav1.ObjectMeta{Name: "grist", Namespace: testNamespace}}))).To(Succeed())
+		})
+		pass()
+		created := read()
+		Expect(s.Status.CreatedApps).To(HaveKeyWithValue("grist", created.UID), "the Suite records the Grist that it creates")
+
+		By("a restore: the Grist is made again by hand, with the spec and the controller reference of the Suite")
+		again := &lasuitev1alpha1.Grist{ObjectMeta: metav1.ObjectMeta{Name: "grist", Namespace: testNamespace, Labels: created.Labels,
+			OwnerReferences: created.OwnerReferences}, Spec: *created.Spec.DeepCopy()}
+		Expect(k8sClient.Delete(ctx, created)).To(Succeed())
+		Expect(k8sClient.Create(ctx, again)).To(Succeed())
+		for range 2 {
+			c := pass()
+			Expect(c.Reason).To(Equal(lasuitev1alpha1.ReasonAppConflict))
+			Expect(c.Message).To(ContainSubstring("Grist grist is not the one that the Suite created"))
+			Expect(c.Message).To(ContainSubstring("delete it, and the Suite creates its own"))
+			Expect(s.Status.CreatedApps["grist"]).NotTo(Equal(again.UID), "a Grist that the Suite did not create is never recorded")
+		}
+
+		By("the exit: delete it, and the Suite creates its own")
+		Expect(k8sClient.Delete(ctx, again)).To(Succeed())
+		pass()
+		mine := read()
+		Expect(mine.UID).NotTo(Equal(again.UID))
+		Expect(s.Status.CreatedApps).To(HaveKeyWithValue("grist", mine.UID))
+
+		By("the crash between the create and the record: the record of the Grist that the Suite created is gone")
+		delete(s.Status.CreatedApps, "grist")
+		Expect(k8sClient.Status().Update(ctx, s)).To(Succeed())
+		c := pass()
+		Expect(c.Reason).To(Equal(lasuitev1alpha1.ReasonAppConflict), "not taken back on equal either: the exit is the same")
+		Expect(s.Status.CreatedApps).NotTo(HaveKey("grist"))
+	})
+
 	It("creates nothing for Grist while the operator runs without --enable-grist, and says why", func() {
 		s := newSuite("cmp-grist-off")
 		s.Spec.Apps.Docs, s.Spec.Apps.Drive, s.Spec.Apps.Messages = nil, nil, nil

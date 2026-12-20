@@ -236,3 +236,35 @@ func TestAppCRDConditionsAreAMapList(t *testing.T) {
 		}
 	}
 }
+
+// No record-on-equal for Grist (lsn-main, 2026-12-20): when the record of a Grist that the Suite has just created fails, the created Grist is deleted, so
+// that the next pass creates it again and records it; it is never left for a later record on equal.
+func TestAGristWhoseRecordFailsIsDeleted(t *testing.T) {
+	s := &lasuitev1alpha1.Suite{ObjectMeta: metav1.ObjectMeta{Name: "suite", Namespace: "acme", UID: "u-suite"}}
+	base := fake.NewClientBuilder().WithScheme(rolloutScheme(t)).WithObjects(s).WithStatusSubresource(s).Build()
+	if err := base.Get(context.Background(), client.ObjectKeyFromObject(s), s); err != nil {
+		t.Fatal(err)
+	}
+	cl := interceptor.NewClient(base, interceptor.Funcs{
+		SubResourceUpdate: func(context.Context, client.Client, string, client.Object, ...client.SubResourceUpdateOption) error {
+			return errors.New("the API server is gone")
+		}})
+	r := &SuiteReconciler{Client: cl, APIReader: cl, Scheme: base.Scheme()}
+	var grist suiteApp
+	for _, a := range suiteApps {
+		if a.name == "grist" {
+			grist = a
+		}
+	}
+	// The fake client gives no UID on create; the API server does.
+	g := &lasuitev1alpha1.Grist{ObjectMeta: metav1.ObjectMeta{Name: "grist", Namespace: "acme", UID: "u-grist"}}
+	if err := r.createApp(context.Background(), s, grist, g); err == nil {
+		t.Fatal("the failed record is not returned")
+	}
+	if err := base.Get(context.Background(), client.ObjectKeyFromObject(g), &lasuitev1alpha1.Grist{}); err == nil {
+		t.Error("the Grist whose record failed is still there")
+	}
+	if !grist.recordsOnlyWhatItCreates() {
+		t.Error("Grist is recorded on equal")
+	}
+}
