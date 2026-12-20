@@ -19,7 +19,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -33,7 +32,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -58,7 +56,6 @@ import (
 	"github.com/startxfr/lsn-operator/internal/platform"
 	"github.com/startxfr/lsn-operator/internal/release"
 	"github.com/startxfr/lsn-operator/internal/render"
-	"github.com/startxfr/lsn-operator/internal/valuepolicy"
 )
 
 const (
@@ -253,7 +250,7 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 	if s != nil {
 		return *s
 	}
-	suite, user, droppedReplicas, s := userValues(a, r.app.releaseApp(), app)
+	suite, user, droppedReplicas, s := userValues(a, r.app.releaseApp())
 	if s != nil {
 		return *s
 	}
@@ -262,14 +259,24 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 		return step{stateDegraded, lasuitev1alpha1.ReasonApplyFailed, err.Error(), retryDelay}
 	}
 
+	app, refuse, s := builtinList(a, r.app.releaseApp(), app)
+	if s != nil {
+		return *s
+	}
 	appLabel := apply.AppLabelValue(r.app.kind(), a.GetNamespace(), a.GetName())
 	res, err := render.Render(ctx, render.Input{
 		Chart: ch, App: app, Name: a.GetName(), Namespace: a.GetNamespace(), AppLabel: appLabel, AppKind: r.app.kind(),
 		SuiteValues: suite, UserValues: user, OperatorValues: vals.operator, OperatorDefaults: vals.defaults,
 		Placements:   placements(app, spec.AppSettings),
-		Capabilities: caps,
+		Capabilities: caps, RefuseNotAllowed: refuse,
 	})
-	if err != nil {
+	var notAllowed *render.NotAllowedError
+	switch {
+	case errors.As(err, &notAllowed):
+		return step{stateDegraded, lasuitev1alpha1.ReasonPolicyRefused, fmt.Sprintf("values that the list of %s (held by "+
+			"the operator for a release without one) does not allow: %s; nothing is applied", release.BuiltinReleaseVersion,
+			strings.Join(namedFirst(notAllowed.Paths), ", ")), 0}
+	case err != nil:
 		return step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, err.Error(), 0}
 	}
 
@@ -284,7 +291,7 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 	}
 	reason, unsupported := unsupportedSpec(spec, res, notApplied)
 	r.announceNotAllowed(a, res)
-	r.valuesRestricted(a, app, suite, user, setCond)
+	r.valuesRestricted(a, app, refuse, suite, user, setCond)
 	if stop := refusedStep(res, setCond); stop != nil {
 		return *stop
 	}
@@ -579,7 +586,7 @@ func prefixed(prefix string, items []string) []string {
 // dropped and returned (they come from the Suite only: its components or its values, user decision P4), spec.values may not
 // erase a map of the values of the Suite (suiteMapsKept), and the values must pass the checks that stand in for a list where
 // the release has none (listedValues).
-func userValues(a appObject, releaseApp string, app release.App) (suite, user map[string]any, droppedReplicas []string,
+func userValues(a appObject, releaseApp string) (suite, user map[string]any, droppedReplicas []string,
 	stop *step) {
 	spec := a.GetAppSpec()
 	user, err := objectValues("spec.values", spec.Values)
@@ -596,7 +603,7 @@ func userValues(a appObject, releaseApp string, app release.App) (suite, user ma
 	if stop := suiteMapsKept(a, suite, user); stop != nil {
 		return nil, nil, nil, stop
 	}
-	if stop := listedValues(a, releaseApp, app, suite, user); stop != nil {
+	if stop := listedValues(a, releaseApp, suite, user); stop != nil {
 		return nil, nil, nil, stop
 	}
 	if releaseApp == release.AppMessages {
@@ -607,22 +614,17 @@ func userValues(a appObject, releaseApp string, app release.App) (suite, user ma
 	return suite, user, droppedReplicas, nil
 }
 
-// listedValues refuses, on a Suite-managed app, the values that no list allows. Messages: the list of the operator, on the values
-// of the Suite and on spec.values (messages.RefusedValues). Docs, Drive and the file scanner on a release that has no list for
-// them (before 2027.1.0-alpha.13): every leaf of spec.values that the operator never lets a user set (valuepolicy.Forbidden),
-// not the values of the Suite. Both are user decisions of 2026-12-20, asked directly by lsn-main. An app that no Suite manages
-// is refused earlier without a list (standaloneRestricted).
-func listedValues(a appObject, releaseApp string, app release.App, suite, user map[string]any) *step {
+// listedValues refuses, on a Suite-managed Messages, the values that the list of the operator does not allow, on the values of the
+// Suite and on spec.values (messages.RefusedValues; user decision of 2026-12-20, asked directly by lsn-main). Docs, Drive and the
+// file scanner on a release without a list take the list that the operator holds, in the render (builtinList).
+func listedValues(a appObject, releaseApp string, suite, user map[string]any) *step {
 	if !suiteControlled(a) {
 		return nil
 	}
 	var refused []string
-	switch {
-	case releaseApp == release.AppMessages:
+	if releaseApp == release.AppMessages {
 		refused = append(prefixed("spec.apps.messages.values of the Suite: ", messages.RefusedValues(suite, true)),
 			prefixed("spec.values.", messages.RefusedValues(user, false))...)
-	case !app.Restricts():
-		refused = prefixed("spec.values.", forbiddenLeaves(user, releaseApp))
 	}
 	if len(refused) == 0 {
 		return nil
@@ -631,38 +633,22 @@ func listedValues(a appObject, releaseApp string, app release.App, suite, user m
 		strings.Join(namedFirst(refused), ", ") + "; nothing is applied", 0}
 }
 
-// forbiddenLeaves returns, sorted, the dotted paths of the leaves of values (a null, a scalar, a list, an empty map) that a Suite
-// app on a release without a list may not set in spec.values: one that holds a key that a user may never set (valuepolicy.Forbidden)
-// or a key that names where a part of the app connects (namesAReach: the media proxy of Docs sends its signed requests to
-// mediaProxy.s3.address); any list, whose items a chart may turn into containers with their own command (lsn-security A-M1); and,
-// on the file scanner, its config (which the chart loads as the environment of the scanner) and the switches of its engines
-// (scannerClosed: the scanning must stay on, user decision G7).
-func forbiddenLeaves(values map[string]any, releaseApp string) []string {
-	var out []string
-	var walk func(node any, path []string)
-	walk = func(node any, path []string) {
-		if m, ok := node.(map[string]any); ok && len(m) > 0 {
-			for _, k := range slices.Sorted(maps.Keys(m)) {
-				walk(m[k], append(slices.Clone(path), k))
-			}
-			return
-		}
-		if len(path) == 0 {
-			return
-		}
-		_, isList := node.([]any)
-		if isList || valuepolicy.Forbidden(path) != "" || namesAReach(path) ||
-			releaseApp == release.AppFileScanner && scannerClosed(path) {
-			out = append(out, strings.Join(path, "."))
-		}
+// builtinList gives a Suite-managed Docs, Drive or file scanner whose release has no list of allowed values the list that the
+// operator holds (release.BuiltinAllowedValues, those of 2027.1.0-alpha.13), on the values of the Suite and on spec.values, and
+// asks the render to refuse a value off it rather than drop it (user decision of 2026-12-20, asked directly by lsn-main). A release
+// that has its own list keeps it, Messages has its own (listedValues), and an app that no Suite manages is refused earlier without
+// a list (standaloneRestricted). A kind that the operator holds no list for is refused.
+func builtinList(a appObject, releaseApp string, app release.App) (release.App, bool, *step) {
+	if !suiteControlled(a) || app.Restricts() || releaseApp == release.AppMessages {
+		return app, false, nil
 	}
-	walk(values, nil)
-	return out
-}
-
-// scannerClosed tells whether a path of the values of the file scanner is its config, or the switch of one of its engines.
-func scannerClosed(path []string) bool {
-	return path[0] == "config" || len(path) == 2 && path[1] == "enabled" && (path[0] == "clamav" || path[0] == "exav")
+	list, ok := release.BuiltinAllowedValues(releaseApp)
+	if !ok {
+		return app, false, &step{stateDegraded, lasuitev1alpha1.ReasonPolicyRefused, "the suite release has no list of " +
+			"allowed values for " + releaseApp + ", and the operator holds none: nothing is applied", 0}
+	}
+	app.AllowedValues = list
+	return app, true, nil
 }
 
 // suiteMapsKept refuses a Suite-managed app whose spec.values sets null, a scalar or a list where the values of the Suite hold
@@ -803,56 +789,6 @@ func (r *appReconciler) nameOfASuiteApp(ctx context.Context, a appObject) *step 
 		}
 	}
 	return nil
-}
-
-// forbiddenReachWords are the last words of a key that names where a part of an app connects, beyond those of valuepolicy: an app
-// of a Suite on a release without a list may not set them in spec.values. A key names a reach when its last word is one of them
-// (mediaProxy.s3.address, webhookURL, serverAddress, s3_endpoint), never because one is inside another word (securityContext holds
-// "uri") or comes before another (ipAddressFamily is a family).
-var forbiddenReachWords = []string{"url", "urls", "uri", "uris", "address", "addresses", "endpoint", "endpoints"}
-
-// namesAReach tells whether a key of path ends with one of forbiddenReachWords.
-func namesAReach(path []string) bool {
-	for _, key := range path {
-		if words := keyWords(key); len(words) > 0 && slices.Contains(forbiddenReachWords, words[len(words)-1]) {
-			return true
-		}
-	}
-	return false
-}
-
-// keyWords splits a key into its words, lower case: at a change from a lower case letter or a digit to an upper case one
-// (serverAddress), at the last capital of a run of capitals before a lower case letter (URLPath: url, path), and at any
-// character that is not a letter or a digit (snake_case, kebab-case).
-func keyWords(key string) []string {
-	runes := []rune(key)
-	var words []string
-	cur := make([]rune, 0, len(runes))
-	flush := func() {
-		if len(cur) > 0 {
-			words = append(words, strings.ToLower(string(cur)))
-			cur = cur[:0]
-		}
-	}
-	for i, c := range runes {
-		switch {
-		case !unicode.IsLetter(c) && !unicode.IsDigit(c):
-			flush()
-			continue
-		case unicode.IsUpper(c) && i > 0:
-			prev := runes[i-1]
-			nextLower := i+1 < len(runes) && unicode.IsLower(runes[i+1])
-			// The plural of a run of capitals (URLs) ends it, it does not start a word: an s alone before the end of the key or
-			// before the next capital.
-			plural := nextLower && runes[i+1] == 's' && (i+2 == len(runes) || !unicode.IsLower(runes[i+2]))
-			if unicode.IsLower(prev) || unicode.IsDigit(prev) || unicode.IsUpper(prev) && nextLower && !plural {
-				flush()
-			}
-		}
-		cur = append(cur, c)
-	}
-	flush()
-	return words
 }
 
 // standaloneRestricted refuses an app that no Suite manages when its release entry has no list of allowed values: without it, its
@@ -1204,14 +1140,21 @@ func (r *appReconciler) takeGenerated(ctx context.Context, a appObject, secret *
 	return r.Update(ctx, secret)
 }
 
-// dropAdoptGenerated removes AnnotationAdoptGenerated from an app. A separate object: the patch reads the object back from the
-// server, and a would lose the spec that the Suite gives it in this pass (takeSuiteSpec) and its status so far.
+// dropAdoptGenerated removes AnnotationAdoptGenerated from an app, on the version of the app that the pass read (an optimistic
+// lock: an admin who removed it meanwhile is not overruled, the pass reads again). A separate object: the patch reads the object
+// back from the server, and a would lose the spec that the Suite gives it in this pass (takeSuiteSpec) and its status so far; a
+// takes its new resource version only, so that the status of the pass is still written.
 func (r *appReconciler) dropAdoptGenerated(ctx context.Context, a appObject) error {
-	target := r.app.newObject()
-	target.SetName(a.GetName())
-	target.SetNamespace(a.GetNamespace())
-	patch := []byte(`{"metadata":{"annotations":{"` + lasuitev1alpha1.AnnotationAdoptGenerated + `":null}}}`)
-	return r.Patch(ctx, target, client.RawPatch(types.MergePatchType, patch))
+	original := a.DeepCopyObject().(appObject)
+	target := a.DeepCopyObject().(appObject)
+	annotations := maps.Clone(target.GetAnnotations())
+	delete(annotations, lasuitev1alpha1.AnnotationAdoptGenerated)
+	target.SetAnnotations(annotations)
+	if err := r.Patch(ctx, target, client.MergeFromWithOptions(original, client.MergeFromWithOptimisticLock{})); err != nil {
+		return err
+	}
+	a.SetResourceVersion(target.GetResourceVersion())
+	return nil
 }
 
 // ensureGeneratedSecret creates the Secret of generated keys once, and adds a key that a
@@ -1579,27 +1522,26 @@ func whose(owner *lasuitev1alpha1.Suite) string {
 
 // valuesRestricted sets the condition that says whether the suite release limits the values of the user (ADR-0029).
 // It is absent while the user sets no value, so that an app without values shows nothing.
-func (r *appReconciler) valuesRestricted(a appObject, app release.App, suite, user map[string]any,
+func (r *appReconciler) valuesRestricted(a appObject, app release.App, builtin bool, suite, user map[string]any,
 	setCond func(t string, ok bool, reason, message string)) {
 	st := a.GetAppStatus()
 	if len(render.UserValuePaths(suite))+len(render.UserValuePaths(user)) == 0 {
 		meta.RemoveStatusCondition(&st.Conditions, lasuitev1alpha1.ConditionValuesRestricted)
 		return
 	}
-	if app.Restricts() {
+	switch {
+	case builtin:
+		setCond(lasuitev1alpha1.ConditionValuesRestricted, true, lasuitev1alpha1.ReasonValueAllowlist,
+			"the user values were checked against the list of "+release.BuiltinReleaseVersion+", which the operator holds for a "+
+				"release without one")
+		return
+	case app.Restricts():
 		setCond(lasuitev1alpha1.ConditionValuesRestricted, true, lasuitev1alpha1.ReasonValueAllowlist,
 			"the user values were checked against the list of the suite release")
 		return
-	}
-	switch {
 	case suiteControlled(a) && r.app.releaseApp() == release.AppMessages:
 		setCond(lasuitev1alpha1.ConditionValuesRestricted, true, lasuitev1alpha1.ReasonValueAllowlist,
 			"the user values were checked against the list of the operator for Messages")
-		return
-	case suiteControlled(a):
-		setCond(lasuitev1alpha1.ConditionValuesRestricted, false, lasuitev1alpha1.ReasonNoValueAllowlist,
-			"this suite release does not limit the values that a user may set: those that a user may never set are refused "+
-				"in spec.values, the others are accepted; a later release carries the list")
 		return
 	}
 	setCond(lasuitev1alpha1.ConditionValuesRestricted, false, lasuitev1alpha1.ReasonNoValueAllowlist,

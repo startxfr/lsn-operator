@@ -102,7 +102,10 @@ var kindOrder = []string{
 
 // Input is what one render needs.
 type Input struct {
-	Chart *chartv2.Chart
+	// RefuseNotAllowed makes a value that the list of App does not allow an error (NotAllowedError) instead of a dropped value:
+	// the list that the operator holds for an app of a Suite on a release without one (release.BuiltinAllowedValues).
+	RefuseNotAllowed bool
+	Chart            *chartv2.Chart
 	// App is the entry of the app in the suite release.
 	App release.App
 	// Name is the release name given to the chart: the app resource name.
@@ -203,10 +206,17 @@ func Render(ctx context.Context, in Input) (*Result, error) {
 			existing = map[string]any{}
 		}
 		mergeInto(existing, deepCopy(base))
-		notAllowed = append(DropNotAllowed(suiteValues, in.App.AllowedValues, existing),
-			DropNotAllowed(userValues, in.App.AllowedValues, existing)...)
+		notAllowed = append(prefixedPaths("the values of the Suite: ", DropNotAllowed(suiteValues, in.App.AllowedValues, existing)),
+			prefixedPaths("spec.values.", DropNotAllowed(userValues, in.App.AllowedValues, existing))...)
 		slices.Sort(notAllowed)
 		notAllowed = slices.Compact(notAllowed)
+		if in.RefuseNotAllowed && len(notAllowed) > 0 {
+			// Refused before the chart renders: a value off the list may make the templates fail, or worse.
+			return nil, &NotAllowedError{Paths: notAllowed}
+		}
+		if !in.RefuseNotAllowed {
+			notAllowed = unprefixed(notAllowed)
+		}
 	}
 	// Each of the two loses the paths that the operator owns before the merge: a value of the app resource there must not take
 	// with it, in the merge, what the Suite set under that path.
@@ -496,4 +506,34 @@ func unsoundBinding(o *unstructured.Unstructured, roles, accounts map[string]boo
 		}
 	}
 	return ""
+}
+
+// NotAllowedError lists the values that the list of an app does not allow, when the render refuses them (Input.RefuseNotAllowed):
+// the paths, sorted, never a value.
+type NotAllowedError struct{ Paths []string }
+
+func (e *NotAllowedError) Error() string {
+	return "values that the list does not allow: " + strings.Join(e.Paths, ", ")
+}
+
+// prefixedPaths puts prefix before each path.
+func prefixedPaths(prefix string, paths []string) []string {
+	out := make([]string, len(paths))
+	for i, p := range paths {
+		out[i] = prefix + p
+	}
+	return out
+}
+
+// unprefixed takes back the prefixes of prefixedPaths: a dropped value is reported by its path alone, as before.
+func unprefixed(paths []string) []string {
+	out := make([]string, 0, len(paths))
+	for _, p := range paths {
+		p = strings.TrimPrefix(strings.TrimPrefix(p, "the values of the Suite: "), "spec.values.")
+		if !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	slices.Sort(out)
+	return out
 }

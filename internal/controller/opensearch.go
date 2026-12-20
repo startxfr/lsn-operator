@@ -67,12 +67,20 @@ func generatedSecret(ctx context.Context, c client.Client, reader client.Reader,
 	err := reader.Get(ctx, key, s)
 	if err == nil && !metav1.IsControlledBy(s, owner) {
 		// Only a password that the operator made: one that someone else wrote is known to them. A Secret that a Suite of this
-		// name released with deletionPolicy Retain (no controller, the label of the Suite) keeps the password of the kept cluster:
-		// it is taken back as it is (infrastructure.md).
+		// name released with deletionPolicy Retain (no controller, the label of the Suite) keeps the password of the kept cluster,
+		// and nothing else: it is taken back with the rules of takeBackSecret, its whole content replaced but that password
+		// (infrastructure.md, the known limit of Retain).
 		_, isSuite := owner.(*lasuitev1alpha1.Suite)
-		if !isSuite || metav1.GetControllerOf(s) != nil || s.Labels[infra.LabelSuite] != owner.GetName() {
+		if !isSuite || metav1.GetControllerOf(s) != nil || s.Labels[infra.LabelSuite] != owner.GetName() ||
+			len(s.Data[generated]) == 0 || s.Type != "" && s.Type != corev1.SecretTypeOpaque || s.Immutable != nil && *s.Immutable {
 			return nil, &secretNotControlledError{name: key.Name}
 		}
+		data := map[string][]byte{generated: s.Data[generated]}
+		for k, v := range fixed {
+			data[k] = []byte(v)
+		}
+		s.Labels, s.Annotations, s.OwnerReferences, s.Finalizers = labels, nil, nil, nil
+		s.Data, s.StringData = data, nil
 		if err := controllerutil.SetControllerReference(owner, s, scheme); err != nil {
 			return nil, err
 		}
@@ -383,27 +391,28 @@ func (r *SuiteReconciler) externalOpenSearch(ctx context.Context, s *lasuitev1al
 	return r.applyOwned(ctx, s, infra.SearchSecret(s.Namespace, s.Name, rawURL, prefix, nil))
 }
 
-// madeBySuite tells whether an object of the platform namespace carries the labels of the Suite that made it: an object that
-// is absent, or that this Suite did not make, is not deleted (lsn-security S1).
-func (r *SuiteReconciler) madeBySuite(ctx context.Context, obj *unstructured.Unstructured, s *lasuitev1alpha1.Suite) (bool, error) {
+// madeBySuite returns an object of the platform namespace as read when it carries the labels of the Suite that made it, or nil:
+// an object that is absent, or that this Suite did not make, is not deleted (lsn-security S1).
+func (r *SuiteReconciler) madeBySuite(ctx context.Context, obj *unstructured.Unstructured,
+	s *lasuitev1alpha1.Suite) (*unstructured.Unstructured, error) {
 	have := &unstructured.Unstructured{}
 	have.SetGroupVersionKind(obj.GroupVersionKind())
 	err := r.Get(ctx, client.ObjectKeyFromObject(obj), have)
 	switch {
 	case apierrors.IsNotFound(err) || meta.IsNoMatchError(err):
-		return false, nil
+		return nil, nil
 	case err != nil:
-		return false, err
+		return nil, err
 	}
 	want := infra.Labels(s.Name)
 	for k, v := range want {
 		if have.GetLabels()[k] != v {
 			logf.FromContext(ctx).Info("the object was not made by this Suite, it stays", "kind", obj.GetKind(),
 				"namespace", obj.GetNamespace(), "name", obj.GetName())
-			return false, nil
+			return nil, nil
 		}
 	}
-	return true, nil
+	return have, nil
 }
 
 // deleteOpenSearchAccess deletes the user, role and binding of a Suite in the shared
@@ -424,12 +433,15 @@ func (r *SuiteReconciler) deleteOpenSearchAccess(ctx context.Context, s *lasuite
 	secret.SetName(infra.OpenSearchUserSecretName(s.Namespace, s.Name))
 	var left []string
 	for _, obj := range append(objs, secret) {
-		if made, err := r.madeBySuite(ctx, obj, s); err != nil {
+		have, err := r.madeBySuite(ctx, obj, s)
+		if err != nil {
 			return err
-		} else if !made {
+		} else if have == nil {
 			continue
 		}
-		err := r.Delete(ctx, obj)
+		// That very object: one made again under that name since the read is not deleted.
+		uid := have.GetUID()
+		err = r.Delete(ctx, obj, client.Preconditions{UID: &uid})
 		if apierrors.IsForbidden(err) {
 			// The operator writes in the platform namespace only while the cluster admin keeps it enrolled
 			// (ADR-0028). Without the right, a Suite must not stay stuck in deletion for these objects: the cluster

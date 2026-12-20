@@ -86,12 +86,10 @@ pass. The `Suite` reports it in `AppsReady`, with the name of the app and its re
   the mail domains and the technical domain (`technicalDomain`) are fields of
   `spec.apps.messages`.
 - **Docs, Drive and the file scanner on a release without a list** (before
-  `2027.1.0-alpha.13`, user decision of 2026-12-20): a leaf of `spec.values` that holds a key
-  that a user may never set (an image, a variable, a volume, a Secret, a host, an annotation...),
-  a key whose last word is `url`, `uri`, `address` or `endpoint`, any list, and on the file
-  scanner its `config` and `clamav.enabled` or `exav.enabled`, stops the app
-  (`PolicyRefused`); the values of the `Suite` are not checked this way. From
-  `alpha.13` the list of the release applies to both, and drops what it does not allow.
+  `2027.1.0-alpha.13`, user decision of 2026-12-20): the operator holds the lists of
+  `alpha.13` and applies them, to the values of the `Suite` and to `spec.values`; a value off
+  the list stops the app (`PolicyRefused`, the paths named). From `alpha.13` the list of the
+  release applies to both, and drops what it does not allow.
 - Disabling an app deletes its resource, the objects of its chart, and the `spec.values`
   you set on it: put the values meant to last on the `Suite`. For Messages, back up the
   Secret of its keys first ([deleting](#deleting)).

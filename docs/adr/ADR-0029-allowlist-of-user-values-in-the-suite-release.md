@@ -123,9 +123,9 @@ H-grist-followups).
   certificate only and not made by the operator. The technical domain, a host that no list can take, became a field of the
   `Suite` and of `Messages` (`technicalDomain`), which the operator writes.
 - From `v0.11` (user decision of 2026-12-20, asked directly by lsn-main): on an app of a `Suite` whose release has no list
-  for it (Docs, Drive and the file scanner before `2027.1.0-alpha.13`), a leaf of `spec.values` for which
-  `valuepolicy.Forbidden` holds is refused (`PolicyRefused`, nothing applied), and so is a key whose last word names where a
-  part connects (`url`, `uri`, `address`, `endpoint`), any list (`backend.celeryWorkers` of Drive runs a command of its own,
-  now a closed path as `backend.cronjobs`), and on the file scanner its `config` (its environment) and the switches of its
-  engines. The values of the `Suite` are not checked
-  this way: the upgrade to `v0.11` stays possible on `alpha.12`.
+  for it (Docs, Drive and the file scanner on `2027.1.0-alpha.1` to `alpha.12`), the operator applies the lists of
+  `2027.1.0-alpha.13`, which it holds (`release.BuiltinAllowedValues`, a test keeps them equal to the published file), to the
+  values of the `Suite` and to `spec.values`, and refuses a value off them (`PolicyRefused`, nothing applied) instead of
+  dropping it. It replaces a deny-list that three reviews in a row found gaps in (`malwareDetection.fileScanner.jwtIssuer`,
+  which the charts embed raw in a JSON variable that Kubernetes expands, was the last). A release with its own list keeps
+  it. `backend.celeryWorkers` of Drive is a closed path, as `backend.cronjobs`.

@@ -388,7 +388,7 @@ spec:
 		Eventually(func() (string, error) { return kubectl(ns("logs", "deployment/messages-mpa", "--tail=500")...) }).
 			WithTimeout(time.Minute).WithPolling(interval).Should(ContainSubstring(messageID))
 
-		By("sending a message out through the relay, with its credentials")
+		By("sending a message out through the relay, which has no credentials in the e2e")
 		outbound := "e2e outbound " + time.Now().UTC().Format("150405")
 		out, err = kubectl("-n", identityNamespace, "exec", "deployment/messages-backend", "--",
 			// From an address without a mailbox: send_mail of Messages 0.10.0 fails on a

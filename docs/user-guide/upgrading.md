@@ -644,14 +644,16 @@ resource of a `Suite` by hand.
   3. The `Suite` writes the field on its Messages, and Messages is applied again with the same domain.
 - **`null`, a scalar or a list in `spec.values` where `spec.apps.<app>.values` of the `Suite` holds a map**
   (`backend: null`) stops the app (`PolicyRefused`): set the keys under it instead.
-- **Values that a user may never set, on an app of a `Suite` whose release has no list** (Docs, Drive and the file
-  scanner on `2027.1.0-alpha.1` to `alpha.12`; user decision of 2026-12-20): a leaf of `spec.values` that holds such a key
-  (an image, a variable, a volume, a Secret, a host, an annotation, a security context, a command...), a key whose last
-  word is `url`, `uri`, `address` or `endpoint`, any list (a chart may turn its items into containers with their own
-  command, such as `backend.celeryWorkers` of Drive), and on the file scanner its `config` (its environment) and
-  `clamav.enabled` or `exav.enabled`, stops the app (`PolicyRefused`, the paths named) until you remove it. The values of the `Suite` are not checked this way. The upgrade
-  to `v0.11` stays possible on `alpha.12`: audit `spec.values` of the apps of each `Suite` before it
-  (`kubectl get docs,drives,filescanners -A -o jsonpath='{range .items[*]}{.kind} {.metadata.namespace}/{.metadata.name}: {.spec.values}{"\n"}{end}'`).
+- **The list of `2027.1.0-alpha.13` on an app of a `Suite` whose release has none** (Docs, Drive and the file scanner on
+  `2027.1.0-alpha.1` to `alpha.12`; user decision of 2026-12-20): the operator holds the lists of `alpha.13` and applies
+  them to these apps, on `spec.apps.<app>.values` of the `Suite` and on `spec.values` alike. A value off the list (the
+  replicas, the PodDisruptionBudgets, the resources and, for the file scanner, the three `AlertEncrypted*` options) stops
+  the app (`PolicyRefused`, the paths named, nothing applied); a release that has its own list keeps it, and drops what it
+  does not allow. Apps of `v0.10` on these releases had no such limit: a value such as `malwareDetection.fileScanner.jwtIssuer`,
+  which the charts put raw inside a JSON variable that Kubernetes expands, could reach the scanner and the secrets of the
+  app. Before the upgrade, read the values of each app of each `Suite`, the `Suite`'s and the app's
+  (`kubectl get docs,drives,filescanners -A -o jsonpath='{range .items[*]}{.kind} {.metadata.namespace}/{.metadata.name}: {.spec.suiteValues} {.spec.values}{"\n"}{end}'`),
+  and move what is off the list away, or move the `Suite` to `alpha.13` after the upgrade.
 - **Standalone apps on a release without a list of allowed values stop** (user decision of 2026-12-20). An app that no
   `Suite` manages is refused (`PolicyRefused`, nothing applied) when its suite release has no `allowedValues` for it:
   Docs, Drive and the file scanner need `2027.1.0-alpha.13` or later, and **a standalone Messages stops being applied

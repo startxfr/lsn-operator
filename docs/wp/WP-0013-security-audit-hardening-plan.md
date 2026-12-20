@@ -429,10 +429,12 @@ The tasks planned for `v0.12` from the start:
     restored `<name>-generated` is taken only once a namespace admin sets two annotations, `lasuite.startx.fr/generated-for` on the
     Secret and `lasuite.startx.fr/adopt-generated` on the Messages; a Secret restored the `v0.10` way stops its Messages at the upgrade
     until both are set (user guide, backups of the databases). Docs, Drive and the file scanner never take a generated Secret that they
-    do not control: delete it, and new keys are generated." Known residual, also in the notes (C-1 of lsn-security, accepted by lsn-main
-    for `v0.11`): the e2e test no longer proves the authentication of Messages to its relay (its sink has no STARTTLS, and the TLS level of
-    the relay is not settable); the controller specs cover the credentials (`MTA_OUT_RELAY_PASSWORD` from the Secret of the relay), and the
-    lab gate (E9) proves the authentication.
+    do not control: delete it, and new keys are generated. A Docs, Drive or file scanner of a Suite on a release before alpha.13 takes the
+    list of alpha.13, held by the operator, on the values of the Suite and on spec.values: a value off it stops the app. Apps of v0.10 on
+    these releases had no such limit: a value such as malwareDetection.fileScanner.jwtIssuer could reach the scanner and the secrets of
+    the app. Known residual: the e2e test no longer proves the authentication of Messages to its relay (its sink has no STARTTLS, and the
+    TLS level of the relay is not settable); the controller specs cover the credentials, and the lab gate (E9) must prove the
+    authentication." (C-1 of lsn-security, accepted by lsn-main for `v0.11`.)
 - [ ] H-standalone-messages (`v0.12`, user decision of 2026-12-20, asked directly by lsn-main): a standalone Messages stays refused in
       `v0.11`, even with the fixed list of the operator, which serves Suite-managed Messages only (standaloneRestricted looks at the list
       of the release). Reopen: let the operator's list serve a standalone Messages too, or carry a list for Messages in the releases.
@@ -440,16 +442,24 @@ The tasks planned for `v0.12` from the start:
       greeting) and `smtp.tlsSecurityLevel` are not settable in `v0.11` (the list of Messages). Derive the greeting name from the MX name
       of the `Suite`, and decide whether the TLS level of the relay gets a field (a relay with a self-signed certificate).
 - [ ] H-retain-marker (`v0.12`, L4 of reviewer B, review of p4-core fbe7acac): a Secret released with `Retain` is recognised by its label,
-      which anyone who can create a Secret can forge, and the planted password is kept at the take back (Valkey proven, PostgreSQL roles by
-      the same path). Controllers that make ownerless Secrets with user-chosen labels widen it (External Secrets `creationPolicy: Orphan`,
+      which anyone who can create a Secret can forge, and the planted password is kept at the take back (Valkey proven, PostgreSQL roles and
+      the admin and user Secrets of a dedicated OpenSearch by the same path). Controllers that make ownerless Secrets with user-chosen labels widen it (External Secrets `creationPolicy: Orphan`,
       Argo CD Applications, a team's Helm release). Mark the released Secrets with something no team can forge (an HMAC by `releaseInfra`
       with a key that the operator holds).
 - [ ] H-ca-reads (`v0.12`, I2 of reviewer B, review of p4-core fbe7acac, older code): the CA Secret of CloudNativePG (`suite_infra.go`) and
-      the CA of a dedicated OpenSearch (`opensearch.go`) are read by name without a check that the operator, or the operand, controls them.
-      Read them through the controller check, as the other Secrets of the `Suite` since `v0.11`.
+      the CA of a dedicated OpenSearch (`opensearch.go`) are read by name without a check that the operator, or the operand, controls them,
+      and become the CA that the apps trust. Check that the CloudNativePG `Cluster`, or the `OpenSearchCluster`, controls them (F5 of
+      reviewer B, review of e630e6f5).
+- [ ] H-values-secret (`v0.12`, F7 of reviewer B, review of e630e6f5): `writeValuesSecret` applies `<app>-values` by name with
+      ForceOwnership and no check of its controller or UID: keys and annotations planted in a Secret of that name are kept. The values hold
+      references, not secret values, except what the user typed. Apply it through the controller check of the Secrets of the `Suite`.
 - [ ] H-planted-connection-effect (`v0.12`, I1 of reviewer B): `SecretNotControlled` stops the pass of the `Suite`, but an app that already
       runs for the current generation keeps rendering from the connection Secret that it reads by name, the planted one included. Make the
       app side check that the `Suite` controls each connection Secret that it reads.
+- [ ] H-json-env-in-charts (`v0.12`, lsn-security reviewer A of e630e6f5, user decision of 2026-12-20 asked directly by lsn-main): the fork
+      charts of Docs and Drive put `malwareDetection.fileScanner.jwtIssuer` raw inside the JSON of `MALWARE_DETECTION_PARAMETERS`, through
+      `$(MALWARE_DETECTION_FILESCANNER_ISSUER)`, which Kubernetes expands: pass it, and every string embedded in a JSON variable, through
+      `toJson`, never `$(VAR)` expansion inside JSON. Consider also refusing any user value that holds `$(` (env, command and args expand it).
 - [ ] H-owned-kinds-takeover (`v0.12`, N3 of reviewer A, review of p4-core of 2026-12-20): the check that the `Suite` controls an object before
       it applies over it covers the Secrets only. The ConfigMap `<suite>-opensearch-ca`, the Valkey Service and StatefulSet, the
       NetworkPolicies and the CloudNativePG Cluster and Database are still taken with ForceOwnership when they have no controller. Writing them

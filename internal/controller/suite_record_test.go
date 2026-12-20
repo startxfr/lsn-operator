@@ -25,7 +25,9 @@ import (
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	"github.com/startxfr/lsn-operator/internal/apps/filescanner"
+	"github.com/startxfr/lsn-operator/internal/identity"
 	"github.com/startxfr/lsn-operator/internal/infra"
+	"github.com/startxfr/lsn-operator/internal/keycloak"
 	"github.com/startxfr/lsn-operator/internal/release"
 )
 
@@ -689,6 +691,33 @@ func TestATakeThatFailsLeavesNoHalfBehind(t *testing.T) {
 	if after.Annotations[lasuitev1alpha1.AnnotationAdoptGenerated] != "" {
 		t.Errorf("a stale half stays on the app")
 	}
+	// The pass goes on with the version that the patch made: its status is still written (F3 of reviewer B, e630e6f5).
+	if m.ResourceVersion != after.ResourceVersion {
+		t.Errorf("the app of the pass keeps version %s, the server has %s", m.ResourceVersion, after.ResourceVersion)
+	}
+
+	// The admin took the half on the app back after the pass read it: the take does not overrule it (F2).
+	m, sec = newPair()
+	c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(m, sec).Build()
+	r = &appReconciler{Client: c, apiReader: c, scheme: scheme, app: messagesApp{}}
+	read := &lasuitev1alpha1.Messages{}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(m), read); err != nil {
+		t.Fatal(err)
+	}
+	revoked := read.DeepCopy()
+	revoked.Annotations = nil
+	if err := c.Update(context.Background(), revoked); err != nil {
+		t.Fatal(err)
+	}
+	if _, stop := r.generatedStep(context.Background(), read); stop == nil {
+		t.Errorf("a half that the admin took back: taken anyway")
+	}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(sec), got); err != nil {
+		t.Fatal(err)
+	}
+	if metav1.GetControllerOf(got) != nil {
+		t.Errorf("the Secret was taken on a half that the admin took back")
+	}
 }
 
 // TestTheSuiteUsesNoPasswordOrHostThatSomeoneElseWrote checks M2 and L1 of reviewer B (fbe7acac): the password Secret of a
@@ -705,14 +734,39 @@ func TestTheSuiteUsesNoPasswordOrHostThatSomeoneElseWrote(t *testing.T) {
 		got != nil {
 		t.Errorf("a planted password: %v", err)
 	}
-	// Released by a Suite of that name with Retain: the password of the kept cluster is taken back.
+	// Released by a Suite of that name with Retain: the password of the kept cluster is taken back, and nothing else
+	// (F1 of reviewer B, review of e630e6f5): the rest of its content is the Suite's.
 	released := planted.DeepCopy()
 	released.ResourceVersion = ""
-	released.Labels = map[string]string{infra.LabelSuite: s.Name}
+	released.Labels = map[string]string{infra.LabelSuite: s.Name, "planted": "x"}
+	released.Annotations = map[string]string{"planted": "x"}
+	released.Finalizers = []string{"example.com/planted"}
+	released.Data["PLANTED"], released.Data["username"] = []byte("x"), []byte("eve")
 	c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(s, released).Build()
-	if got, err := generatedSecret(context.Background(), c, c, scheme, s, key, nil, nil); err != nil ||
+	labels := map[string]string{infra.LabelSuite: s.Name}
+	if got, err := generatedSecret(context.Background(), c, c, scheme, s, key, labels, map[string]string{"username": "admin"}); err != nil ||
 		string(got) != "known-to-team" {
 		t.Errorf("a released password: %v", err)
+	}
+	taken := &corev1.Secret{}
+	if err := c.Get(context.Background(), key, taken); err != nil {
+		t.Fatal(err)
+	}
+	if !metav1.IsControlledBy(taken, s) || len(taken.Data) != 2 || string(taken.Data["username"]) != "admin" ||
+		len(taken.Annotations) != 0 || len(taken.Finalizers) != 0 || taken.Labels["planted"] != "" {
+		t.Errorf("taken back with what was planted: keys %d, annotations %v, finalizers %v, labels %v", len(taken.Data),
+			taken.Annotations, taken.Finalizers, taken.Labels)
+	}
+	// Released, without a password: refused before anything is taken.
+	empty := planted.DeepCopy()
+	empty.ResourceVersion, empty.Data = "", nil
+	empty.Labels = map[string]string{infra.LabelSuite: s.Name}
+	c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(s, empty).Build()
+	if _, err := generatedSecret(context.Background(), c, c, scheme, s, key, labels, nil); !errors.As(err, &notControlled) {
+		t.Errorf("a released Secret without a password: %v", err)
+	}
+	if err := c.Get(context.Background(), key, taken); err != nil || metav1.GetControllerOf(taken) != nil {
+		t.Errorf("taken before the check of its password: %v", err)
 	}
 
 	host := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "acme-docs-object-storage", Namespace: "ns"},
@@ -745,3 +799,78 @@ func TestTheGuardOfAnAppChecksTheTechnicalDomain(t *testing.T) {
 		t.Errorf("a technical domain outside allowedDomains: %v %v", refusal, err)
 	}
 }
+
+// TestASecretPlantedBetweenTheReadAndTheWriteIsNotTaken checks F4 of reviewer B (e630e6f5): the reads of the Suite find no Secret,
+// someone makes one at that moment, and the Suite creates rather than applies: the create fails, the Secret stays as it was.
+func TestASecretPlantedBetweenTheReadAndTheWriteIsNotTaken(t *testing.T) {
+	scheme := recordScheme(t)
+	s, _ := kindsSuite()
+	planted := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "acme-docs-database", Namespace: "ns"},
+		Data: map[string][]byte{"password": []byte("team"), "PLANTED": []byte("x")}}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(s, planted).WithInterceptorFuncs(interceptor.Funcs{
+		Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*corev1.Secret); ok && key.Name == planted.Name {
+				return apierrors.NewNotFound(schema.GroupResource{Resource: "secrets"}, key.Name)
+			}
+			return cl.Get(ctx, key, obj, opts...)
+		}}).Build()
+	r := &SuiteReconciler{Client: c, APIReader: c, Scheme: scheme}
+	err := r.applyOwned(context.Background(), s, &corev1.Secret{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
+		ObjectMeta: metav1.ObjectMeta{Name: planted.Name, Namespace: "ns"}, Data: map[string][]byte{"password": []byte("suite")}})
+	if !apierrors.IsAlreadyExists(err) {
+		t.Errorf("a Secret made between the read and the write: %v, want AlreadyExists", err)
+	}
+	// The reads of the test go around the Get that hides it: a List.
+	list := &corev1.SecretList{}
+	if err := c.List(context.Background(), list, client.InNamespace("ns")); err != nil || len(list.Items) != 1 {
+		t.Fatalf("Secrets: %v %d", err, len(list.Items))
+	}
+	got := list.Items[0]
+	if metav1.GetControllerOf(&got) != nil || string(got.Data["password"]) != "team" || string(got.Data["PLANTED"]) != "x" {
+		t.Errorf("the Secret made between the read and the write was taken: controller %v, keys %d", metav1.GetControllerOf(&got),
+			len(got.Data))
+	}
+}
+
+// TestAClientThatGoesTakesOnlyItsOwnSecret checks C-2 of reviewer C (e630e6f5): the client Secret of a client that the Suite no
+// longer has is deleted only when the Suite controls it.
+func TestAClientThatGoesTakesOnlyItsOwnSecret(t *testing.T) {
+	scheme := recordScheme(t)
+	s, _ := kindsSuite()
+	isController := true
+	for _, tc := range []struct {
+		name    string
+		owners  []metav1.OwnerReference
+		deleted bool
+	}{
+		{name: "of the Suite", owners: []metav1.OwnerReference{{APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "Suite",
+			Name: s.Name, UID: s.UID, Controller: &isController}}, deleted: true},
+		{name: "of someone else"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sec := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "acme-old-oidc", Namespace: "ns", OwnerReferences: tc.owners}}
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(s, sec).Build()
+			r := &SuiteReconciler{Client: c, APIReader: c, Scheme: scheme}
+			admin := keycloak.NewFake()
+			if err := admin.CreateRealm(context.Background(), keycloak.Realm{Name: "realm"}); err != nil {
+				t.Fatal(err)
+			}
+			client := keycloak.OIDCClient{ClientID: "old", Attributes: map[string]string{keycloak.ManagedAttribute: identity.Owner(s)}}
+			id, err := admin.CreateClient(context.Background(), "realm", client)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client.ID = id
+			if err := r.deleteUnwantedClients(context.Background(), admin, s, "realm", []keycloak.OIDCClient{client},
+				map[string]bool{}); err != nil {
+				t.Fatal(err)
+			}
+			err = c.Get(context.Background(), client2key(sec), &corev1.Secret{})
+			if gone := apierrors.IsNotFound(err); gone != tc.deleted {
+				t.Errorf("deleted %v, want %v (%v)", gone, tc.deleted, err)
+			}
+		})
+	}
+}
+
+func client2key(o client.Object) client.ObjectKey { return client.ObjectKeyFromObject(o) }

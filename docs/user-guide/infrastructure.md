@@ -321,8 +321,9 @@ read its encrypted fields without that key. Back it up before deleting the `Suit
 and the label `lasuite.startx.fr/suite` of that `Suite`; the `Suite` of that name made again takes it back and replaces its
 whole content. Known limit: a Secret released with `Retain` is recognised by its label, so anyone who can create a Secret of
 that name and label before the new `Suite` can make the `Suite` take it; the `Suite` then replaces its whole content with
-what it writes, which keeps the values that it reads from the Secret first (the password of a kept database, which `Retain`
-must keep). A controller that makes Secrets without an owner and with labels that a user chooses (External Secrets with
+what it writes, which keeps the values that it reads from the Secret first (the password of a kept database, of the
+Valkey, and of the admin and the user of a dedicated OpenSearch, which `Retain` must keep): whoever plants such a Secret
+before the new `Suite` chooses those passwords. A controller that makes Secrets without an owner and with labels that a user chooses (External Secrets with
 `creationPolicy: Orphan`, an Argo CD `Application`, the Helm release of a team) widens who can make such a Secret. An
 unforgeable mark of the Secrets that `Retain` releases is planned for `v0.12`. Any
 other Secret of a name that the `Suite` uses, which it does not control, stops it with `Degraded`, reason

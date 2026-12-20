@@ -466,6 +466,62 @@ var _ = Describe("Docs controller", func() {
 		Expect(degraded.Message).To(ContainSubstring("spec.values.backend"))
 	})
 
+	It("gives a Docs of a Suite on a release without a list the list of the operator, the values of the Suite included", func() {
+		// The user decision of 2026-12-20 (asked directly by lsn-main): a value that the list of alpha.13 does not allow is
+		// refused, in the values of the Suite as in spec.values; here the issuer of the scanner, which the chart puts raw in JSON.
+		sp := newSuitePlatform("ctlnl")
+		sp.Spec.Releases = lasuitev1alpha1.ReleaseSource{Repository: repo, PlainHTTP: true}
+		Expect(k8sClient.Create(ctx, sp)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, sp))).To(Succeed()) })
+		s := newSuite("ctlnl")
+		s.Spec.PlatformRef.Name = sp.Name
+		s.Spec.Version = docsTestReleaseNoList
+		s.Spec.Apps = lasuitev1alpha1.SuiteApps{Docs: &lasuitev1alpha1.SuiteApp{Enabled: true, AppSettings: lasuitev1alpha1.AppSettings{
+			Values: &apiextensionsv1.JSON{Raw: []byte(`{"malwareDetection":{"fileScanner":{"jwtIssuer":"x"}}}`)}}}}
+		Expect(k8sClient.Create(ctx, s)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, s))).To(Succeed()) })
+		resolved, err := release.Fetch(ctx, release.Source{Repository: repo, PlainHTTP: true}, docsTestReleaseNoList)
+		Expect(err).NotTo(HaveOccurred())
+		app, _ := suiteAppFor(release.AppDocs, release.AppDocs)
+		d := suiteAppObject(s, sp, app, s.Spec.Apps.Docs, false, docsTestReleaseNoList).(*lasuitev1alpha1.Docs)
+		Expect(controllerutil.SetControllerReference(s, d, k8sClient.Scheme())).To(Succeed())
+		db := map[string]string{"host": "pg", "port": "5432", "dbname": "docs", "username": "docs", "password": "x"}
+		secret("ctlnl-docs-database", db)
+		secret("ctlnl-docs-collaboration-database", db)
+		secret("ctlnl-docs-cache", map[string]string{"url": "redis://valkey:6379/0"})
+		secret("ctlnl-docs-durable-cache", map[string]string{"url": "redis://valkey:6379/1"})
+		secret("ctlnl-docs-object-storage", map[string]string{"endpoint": "http://minio.minio.svc.cluster.local:9000", "bucket": "docs"})
+		secret("ctlnl-docs-oidc", map[string]string{"issuer": "https://sso.example.com/realms/acme", "clientId": "docs", "clientSecret": "x"})
+		Expect(k8sClient.Create(ctx, d)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, d))).To(Succeed()) })
+		s.Status.Version = docsTestReleaseNoList
+		s.Status.ReleaseDigests = map[string]string{docsTestReleaseNoList: resolved.Digest}
+		s.Status.CreatedApps = map[string]types.UID{"docs": d.UID}
+		Expect(k8sClient.Status().Update(ctx, s)).To(Succeed())
+
+		got := reconcileDocs(d)
+		degraded := meta.FindStatusCondition(got.Status.Conditions, lasuitev1alpha1.ConditionDegraded)
+		Expect(degraded).NotTo(BeNil())
+		Expect(degraded.Reason).To(Equal(lasuitev1alpha1.ReasonPolicyRefused))
+		Expect(degraded.Message).To(ContainSubstring("the values of the Suite: malwareDetection.fileScanner.jwtIssuer"))
+		Expect(got.Status.Inventory).To(BeEmpty(), "nothing is applied")
+
+		By("applying the values of the lab Suites, which the list allows")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(s), s)).To(Succeed())
+		s.Spec.Apps.Docs.Values = &apiextensionsv1.JSON{Raw: []byte(
+			`{"backend":{"replicas":1},"frontend":{"replicas":1},"yProvider":{"replicas":1},"yhub":{"replicas":1}}`)}
+		Expect(k8sClient.Update(ctx, s)).To(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(d), d)).To(Succeed())
+		takeSuiteSpec(d, suiteAppObject(s, sp, app, s.Spec.Apps.Docs, false, docsTestReleaseNoList))
+		Expect(k8sClient.Update(ctx, d)).To(Succeed())
+		s.Status.ObservedGeneration = s.Generation
+		Expect(k8sClient.Status().Update(ctx, s)).To(Succeed())
+		got = reconcileDocs(d)
+		Expect(meta.IsStatusConditionTrue(got.Status.Conditions, lasuitev1alpha1.ConditionDegraded)).To(BeFalse(),
+			"%v", got.Status.Conditions)
+		Expect(got.Status.Inventory).NotTo(BeEmpty())
+	})
+
 	It("rolls the pods that read the connection Secrets when one of them changes", func() {
 		d := newDocs("ctl-roll")
 		secret("ctl-roll-db", map[string]string{"host": "pg", "port": "5432", "dbname": "docs", "username": "docs", "password": "x"})

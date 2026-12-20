@@ -25,6 +25,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/client-go/util/csaupgrade"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
@@ -770,6 +772,7 @@ func (r *SuiteReconciler) deleteOwnSecret(ctx context.Context, s *lasuitev1alpha
 // does not survive. The values that the Suite reads from it first and writes again (the password of a kept database, which
 // Retain must keep) are kept, as infrastructure.md says.
 func (r *SuiteReconciler) applyOwned(ctx context.Context, s *lasuitev1alpha1.Suite, obj client.Object) error {
+	absent := false
 	if isSecret(obj) {
 		existing, released, err := r.ownSecret(ctx, s, obj.GetName())
 		if err != nil {
@@ -783,9 +786,13 @@ func (r *SuiteReconciler) applyOwned(ctx context.Context, s *lasuitev1alpha1.Sui
 			// UID that is not the one of the object, so a Secret made again since the read is not written (envtest).
 			obj.SetUID(existing.UID)
 		}
+		absent = existing == nil
 	}
 	if err := controllerutil.SetControllerReference(s, obj, r.Scheme); err != nil {
 		return err
+	}
+	if absent {
+		return r.createOwnedSecret(ctx, obj)
 	}
 	u, ok := obj.(*unstructured.Unstructured)
 	if !ok {
@@ -799,6 +806,21 @@ func (r *SuiteReconciler) applyOwned(ctx context.Context, s *lasuitev1alpha1.Sui
 	}
 	return r.Apply(ctx, client.ApplyConfigurationFromUnstructured(u),
 		client.FieldOwner(apply.FieldOwner), client.ForceOwnership)
+}
+
+// createOwnedSecret creates a Secret of the Suite that neither the cache nor the API server had: a create, never an apply, so that a
+// Secret that someone made between the read and the write is not taken over (AlreadyExists stops the pass, and the next one reads
+// it). The fields of the create are then handed to the apply manager of the operator, as if an apply had made them: the next
+// applies drop a key that the Suite no longer writes (csaupgrade), which a create manager would otherwise keep.
+func (r *SuiteReconciler) createOwnedSecret(ctx context.Context, obj client.Object) error {
+	if err := r.Create(ctx, obj, client.FieldOwner(apply.FieldOwner)); err != nil {
+		return fmt.Errorf("create Secret %s: %w", obj.GetName(), err)
+	}
+	patch, err := csaupgrade.UpgradeManagedFieldsPatch(obj, sets.New(apply.FieldOwner), apply.FieldOwner)
+	if err != nil || patch == nil {
+		return err
+	}
+	return r.Patch(ctx, obj, client.RawPatch(types.JSONPatchType, patch))
 }
 
 // dropEmpty removes the null creation timestamps that the conversion of a typed object

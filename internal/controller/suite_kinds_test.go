@@ -271,72 +271,60 @@ func TestTheValuesOfASuiteAppPassAListOrTheChecksThatStandInForIt(t *testing.T) 
 	lab := m(`{"backend":{"replicas":1},"workers":{"pools":{"default":{"concurrency":2}}}}`)
 	withDomain := m(`{"config":{"technicalDomain":"mail.example.com"},"backend":{"replicas":1}}`)
 	messagesApp := obj(&lasuitev1alpha1.Messages{}, true)
-	if s := listedValues(messagesApp, release.AppMessages, release.App{}, lab, nil); s != nil {
+	if s := listedValues(messagesApp, release.AppMessages, lab, nil); s != nil {
 		t.Errorf("the values of the lab Suites: %+v", s)
 	}
-	s := listedValues(messagesApp, release.AppMessages, release.App{}, withDomain, nil)
+	s := listedValues(messagesApp, release.AppMessages, withDomain, nil)
 	if s == nil || s.reason != lasuitev1alpha1.ReasonPolicyRefused || !strings.Contains(s.message, "config.technicalDomain") {
 		t.Errorf("a technical domain in the values of the Suite, after the upgrade: %+v", s)
 	}
-	if s := listedValues(messagesApp, release.AppMessages, release.App{}, lab, m(`{"backend":{"image":{"tag":"x"}}}`)); s == nil {
+	if s := listedValues(messagesApp, release.AppMessages, lab, m(`{"backend":{"image":{"tag":"x"}}}`)); s == nil {
 		t.Errorf("an image in spec.values of a Suite Messages: not refused")
 	}
 
+	// Docs, Drive and the file scanner of a Suite on a release without a list take the list that the operator holds, refused
+	// in the render (builtinList); listedValues checks Messages only.
 	docsApp := obj(&lasuitev1alpha1.Docs{}, true)
-	noList := release.App{}
-	for _, raw := range []string{
-		`{"backend":{"image":{"repository":"evil.example.org/x"}}}`,
-		`{"backend":{"envVars":{"X":{"secretKeyRef":{"name":"acme-messages-database","key":"password"}}}}}`,
-		`{"backend":{"envFrom":[{"secretRef":{"name":"acme-keycloak"}}]}}`,
-		`{"backend":{"extraVolumes":[{"name":"v","secret":{"secretName":"x"}}]}}`,
-		`{"backend":{"existingSecret":"x"}}`,
-		`{"ingress":{"host":"other.example.com"}}`,
-		`{"mediaProxy":{"s3":{"address":"s3.example.org"}}}`,
-		`{"backend":{"oidcEndpoint":"https://idp.example.org"}}`,
-	} {
-		if s := listedValues(docsApp, release.AppDocs, noList, nil, m(raw)); s == nil || s.reason != lasuitev1alpha1.ReasonPolicyRefused {
-			t.Errorf("%s on a Suite Docs of a release without a list: %+v", raw, s)
+	if s := listedValues(docsApp, release.AppDocs, m(`{"backend":{"image":{"tag":"x"}}}`),
+		m(`{"backend":{"image":{"tag":"x"}}}`)); s != nil {
+		t.Errorf("listedValues on a Docs: %+v", s)
+	}
+}
+
+// TestASuiteAppWithoutAListTakesTheListOfTheOperator checks the user decision of 2026-12-20 (asked directly by lsn-main): a
+// Suite-managed Docs, Drive or file scanner whose release has no list takes the list of alpha.13 that the operator holds, and
+// refuses what it does not allow; a release with its own list keeps it, Messages keeps its own, a standalone app is refused
+// earlier.
+func TestASuiteAppWithoutAListTakesTheListOfTheOperator(t *testing.T) {
+	isController := true
+	owned := []metav1.OwnerReference{{APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "Suite", Name: "acme", UID: "u1",
+		Controller: &isController}}
+	suiteApp := func(a appObject) appObject { a.SetOwnerReferences(owned); return a }
+	for _, tc := range []struct {
+		app  appObject
+		kind string
+	}{{suiteApp(&lasuitev1alpha1.Docs{}), release.AppDocs}, {suiteApp(&lasuitev1alpha1.Drive{}), release.AppDrive},
+		{suiteApp(&lasuitev1alpha1.FileScanner{}), release.AppFileScanner}} {
+		got, refuse, s := builtinList(tc.app, tc.kind, release.App{})
+		want, _ := release.BuiltinAllowedValues(tc.kind)
+		if s != nil || !refuse || !slices.Equal(got.AllowedValues, want) {
+			t.Errorf("%s of a Suite without a list: %v %v %+v", tc.kind, refuse, got.AllowedValues, s)
 		}
 	}
-	if s := listedValues(docsApp, release.AppDocs, noList, nil, m(`{"backend":{"replicas":3,"resources":{"limits":{"cpu":"1"}}}}`)); s != nil {
-		t.Errorf("the size of a Suite Docs: %+v", s)
+	own := release.App{AllowedValues: []string{"backend.replicas"}}
+	if got, refuse, _ := builtinList(suiteApp(&lasuitev1alpha1.Docs{}), release.AppDocs, own); refuse ||
+		!slices.Equal(got.AllowedValues, own.AllowedValues) {
+		t.Errorf("a release with its own list: %v %v", refuse, got.AllowedValues)
 	}
-	// Lists: a chart may turn their items into containers with their own command (lsn-security A-M1).
-	driveApp := obj(&lasuitev1alpha1.Drive{}, true)
-	for _, raw := range []string{
-		`{"backend":{"celeryWorkers":[{"name":"x","replicas":1,"command":["sh","-c"],"args":["true"]}]}}`,
-		`{"backend":{"somethingNew":[{"name":"x"}]}}`,
-		`{"backend":{"celeryWorkers":{"x":{"command":"sh"}}}}`,
-	} {
-		if s := listedValues(driveApp, release.AppDrive, noList, nil, m(raw)); s == nil {
-			t.Errorf("%s on a Suite Drive of a release without a list: not refused", raw)
-		}
+	if _, refuse, s := builtinList(suiteApp(&lasuitev1alpha1.Messages{}), release.AppMessages, release.App{}); refuse || s != nil {
+		t.Errorf("Messages: %v %+v", refuse, s)
 	}
-	// The config of the file scanner is its environment, and its engines stay on (lsn-security A-S2).
-	scannerApp := obj(&lasuitev1alpha1.FileScanner{}, true)
-	for _, raw := range []string{
-		`{"config":{"DEFAULT_SCANNERS":"{\"malware\": []}"}}`, `{"config":{"HTTPS_PROXY":"http://proxy.example.org"}}`,
-		`{"config":{"APP_CONFIG":"Test"}}`, `{"config":{}}`, `{"clamav":{"enabled":false}}`, `{"exav":{"enabled":false}}`,
-	} {
-		if s := listedValues(scannerApp, release.AppFileScanner, noList, nil, m(raw)); s == nil {
-			t.Errorf("%s on a Suite scanner of a release without a list: not refused", raw)
-		}
+	if _, refuse, s := builtinList(&lasuitev1alpha1.Docs{}, release.AppDocs, release.App{}); refuse || s != nil {
+		t.Errorf("a standalone Docs: %v %+v", refuse, s)
 	}
-	if s := listedValues(scannerApp, release.AppFileScanner, noList, nil, m(`{"app":{"resources":{"limits":{"memory":"1Gi"}}}}`)); s != nil {
-		t.Errorf("the size of a Suite scanner: %+v", s)
-	}
-	if s := listedValues(docsApp, release.AppDocs, noList, nil, m(`{"config":{"anything":1}}`)); s != nil {
-		t.Errorf("config is closed on the scanner only: %+v", s)
-	}
-	if s := listedValues(docsApp, release.AppDocs, noList, m(`{"backend":{"image":{"tag":"x"}}}`), nil); s != nil {
-		t.Errorf("the values of the Suite are not checked here: %+v", s)
-	}
-	listed := release.App{AllowedValues: []string{"backend.replicas"}}
-	if s := listedValues(docsApp, release.AppDocs, listed, nil, m(`{"backend":{"image":{"tag":"x"}}}`)); s != nil {
-		t.Errorf("a release with a list drops what it does not allow, and does not refuse: %+v", s)
-	}
-	if s := listedValues(obj(&lasuitev1alpha1.Docs{}, false), release.AppDocs, noList, nil, m(`{"backend":{"image":{"tag":"x"}}}`)); s != nil {
-		t.Errorf("a standalone app is refused earlier, by standaloneRestricted: %+v", s)
+	if _, _, s := builtinList(suiteApp(&lasuitev1alpha1.Grist{}), "grist", release.App{}); s == nil ||
+		s.reason != lasuitev1alpha1.ReasonPolicyRefused {
+		t.Errorf("a kind that the operator holds no list for: %+v", s)
 	}
 }
 
@@ -362,28 +350,5 @@ func TestPymtaMountsOnlyACertificate(t *testing.T) {
 		if r := pymtaCertificateRefused(cert(change)); r == "" {
 			t.Errorf("%s: accepted", name)
 		}
-	}
-}
-
-// TestAReachIsAWordOfTheKey checks should-fix 1 of lsn-main on d365238d: a key names where a part connects when its last word is
-// one of the reach words, never when the word is inside another word or before another.
-func TestAReachIsAWordOfTheKey(t *testing.T) {
-	for _, key := range []string{"address", "webhookURL", "serverAddress", "s3_endpoint", "callback-uri", "apiUrls", "ipAddress",
-		"webhookURLs"} {
-		if !namesAReach([]string{"backend", key}) {
-			t.Errorf("%s: not a reach", key)
-		}
-	}
-	for _, key := range []string{"securityContext", "podSecurityContext", "readOnlyRootFilesystem", "runAsUser", "curl",
-		"ipAddressFamily", "macAddressing", "durations", "URLPath"} {
-		if namesAReach([]string{"backend", key}) {
-			t.Errorf("%s: taken for a reach", key)
-		}
-	}
-	if got := keyWords("URLPathForMy2Servers"); !slices.Equal(got, []string{"url", "path", "for", "my2", "servers"}) {
-		t.Errorf("words %v", got)
-	}
-	if got := keyWords("webhookURLsAndURLSettings"); !slices.Equal(got, []string{"webhook", "urls", "and", "url", "settings"}) {
-		t.Errorf("words %v", got)
 	}
 }

@@ -64,7 +64,7 @@ func TestValuesRestrictedCondition(t *testing.T) {
 		}
 		// A condition left from an earlier reconcile is removed when the user takes the values away.
 		setCond(lasuitev1alpha1.ConditionValuesRestricted, false, lasuitev1alpha1.ReasonNoValueAllowlist, "old")
-		(&appReconciler{}).valuesRestricted(d, tc.app, tc.suite, tc.user, setCond)
+		(&appReconciler{}).valuesRestricted(d, tc.app, false, tc.suite, tc.user, setCond)
 		c := meta.FindStatusCondition(d.Status.Conditions, lasuitev1alpha1.ConditionValuesRestricted)
 		switch {
 		case tc.wantNoReport && c != nil:

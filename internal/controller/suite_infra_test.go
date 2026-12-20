@@ -23,13 +23,12 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
-	"github.com/startxfr/lsn-operator/internal/apply"
 	"github.com/startxfr/lsn-operator/internal/infra"
 	"github.com/startxfr/lsn-operator/internal/platform"
 )
@@ -140,31 +139,93 @@ var _ = Describe("Suite infrastructure", func() {
 		}
 	}
 
-	It("applies a Secret of the Suite only to the object that it read: the API server refuses another UID (L3 of lsn-security)", func() {
-		key := setup("inf-uid", nil)
+	It("creates a Secret of the Suite that is absent, and later applies drop a key that it no longer writes (F4 of lsn-security)", func() {
+		key := setup("inf-new", nil)
 		r := suiteReconciler(allProviders)
 		s := &lasuitev1alpha1.Suite{}
 		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
-		// The Secret that the Suite read and controls, then made again by someone else under the same name.
+		write := func(data map[string][]byte) error {
+			return r.applyOwned(ctx, s, &corev1.Secret{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
+				ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "inf-new-probe", Labels: map[string]string{"a": "b"}},
+				Type:       corev1.SecretTypeOpaque, Data: data})
+		}
+		Expect(write(map[string][]byte{"url": []byte("u"), "ca.crt": []byte("ca")})).To(Succeed())
+		DeferCleanup(func() {
+			_ = k8sClient.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "inf-new-probe"}})
+		})
+		got := secret("inf-new-probe")
+		Expect(metav1.IsControlledBy(got, s)).To(BeTrue())
+		for _, f := range got.ManagedFields {
+			Expect(f.Operation).To(Equal(metav1.ManagedFieldsOperationApply), "the fields of the create belong to the apply manager: %s", f.Manager)
+		}
+		Expect(write(map[string][]byte{"url": []byte("u2")})).To(Succeed())
+		got = secret("inf-new-probe")
+		Expect(got.Data).To(HaveKeyWithValue("url", []byte("u2")))
+		Expect(got.Data).NotTo(HaveKey("ca.crt"), "a key that the Suite no longer writes goes")
+	})
+
+	It("creates, never applies, a Secret that it did not find: one made at that moment is not taken (F4 of lsn-security)", func() {
+		key := setup("inf-race", nil)
+		s := &lasuitev1alpha1.Suite{}
+		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+		planted := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "inf-race-probe"},
+			StringData: map[string]string{"password": "team", "PLANTED": "x"}}
+		Expect(k8sClient.Create(ctx, planted)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, planted) })
+		// The reads of the reconciler found nothing: the Secret was made between the read and the write.
+		watching, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+		Expect(err).NotTo(HaveOccurred())
+		blind := interceptor.NewClient(watching, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch,
+			key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*corev1.Secret); ok && key.Name == "inf-race-probe" {
+				return apierrors.NewNotFound(corev1.Resource("secrets"), key.Name)
+			}
+			return c.Get(ctx, key, obj, opts...)
+		}})
+		r := suiteReconciler(allProviders)
+		r.Client, r.APIReader = blind, blind
+		err = r.applyOwned(ctx, s, &corev1.Secret{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
+			ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "inf-race-probe"},
+			Data:       map[string][]byte{"password": []byte("suite")}})
+		Expect(apierrors.IsAlreadyExists(errors.Unwrap(err))).To(BeTrue(), "%v", err)
+		got := secret("inf-race-probe")
+		Expect(metav1.GetControllerOf(got)).To(BeNil())
+		Expect(string(got.Data["password"])).To(Equal("team"))
+		Expect(got.Data).To(HaveKey("PLANTED"))
+	})
+
+	It("applies a Secret of the Suite only to the object that it read: the API server refuses another UID (L3 of lsn-security)", func() {
+		key := setup("inf-uid", nil)
+		s := &lasuitev1alpha1.Suite{}
+		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+		// The Secret that the Suite controls, read, then made again by someone else under the same name.
 		mine := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "inf-uid-probe"},
 			StringData: map[string]string{"password": "suite"}}
 		Expect(controllerutil.SetControllerReference(s, mine, k8sClient.Scheme())).To(Succeed())
 		Expect(k8sClient.Create(ctx, mine)).To(Succeed())
-		read := mine.UID
+		stale := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(mine), stale)).To(Succeed())
 		Expect(k8sClient.Delete(ctx, mine)).To(Succeed())
 		again := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "inf-uid-probe"},
 			StringData: map[string]string{"password": "team", "PLANTED": "x"}}
 		Expect(k8sClient.Create(ctx, again)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, again) })
-		desired := &corev1.Secret{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
-			ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "inf-uid-probe", UID: read},
-			Data:       map[string][]byte{"password": []byte("suite")}}
-		Expect(controllerutil.SetControllerReference(s, desired, k8sClient.Scheme())).To(Succeed())
-		m, err := runtime.DefaultUnstructuredConverter.ToUnstructured(desired)
+		// The reads of the reconciler still see the Secret of the Suite: a cache that lags.
+		watching, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
 		Expect(err).NotTo(HaveOccurred())
-		u := &unstructured.Unstructured{Object: m}
-		dropEmpty(u.Object)
-		err = r.Apply(ctx, client.ApplyConfigurationFromUnstructured(u), client.FieldOwner(apply.FieldOwner), client.ForceOwnership)
+		lagging := interceptor.NewClient(watching, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch,
+			key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if sec, ok := obj.(*corev1.Secret); ok && key.Name == "inf-uid-probe" {
+				stale.DeepCopyInto(sec)
+				return nil
+			}
+			return c.Get(ctx, key, obj, opts...)
+		}})
+		r := suiteReconciler(allProviders)
+		r.Client, r.APIReader = lagging, lagging
+		err = r.applyOwned(ctx, s, &corev1.Secret{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
+			ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "inf-uid-probe"},
+			Data:       map[string][]byte{"password": []byte("suite")}})
 		Expect(err).To(HaveOccurred(), "an apply with the UID of the object read does not reach another object of that name")
 		got := secret("inf-uid-probe")
 		Expect(metav1.GetControllerOf(got)).To(BeNil())
