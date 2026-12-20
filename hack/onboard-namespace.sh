@@ -84,6 +84,27 @@ enrolled() { nslabel "$1" 'lasuite\.startx\.fr/tenant-of'; }
 # platformof <namespace>: the SuitePlatform whose namespace it is, empty when it is not one.
 platformof() { nslabel "$1" 'lasuite\.startx\.fr/platform'; }
 
+# appsof <plural>: one line "<namespace> <apiVersion of its Suite owner>" per app of that kind, the second field empty for
+# an app that no Suite owns. Empty when the cluster does not serve the kind: its CRD comes with a later bundle, and the
+# namespaces are enrolled before the operator moves (a v0.10 cluster has no grists). Any other error of kubectl stops the
+# script, since an empty answer would leave a namespace out.
+appsof() {
+  local out err status=0
+  err="$(mktemp)"
+  out="$(kubectl get "$1.lasuite.startx.fr" --all-namespaces \
+    -o jsonpath='{range .items[*]}{.metadata.namespace} {.metadata.ownerReferences[?(@.kind=="Suite")].apiVersion}{"\n"}{end}' \
+    2>"$err")" || status=$?
+  if ((status == 0)); then
+    printf '%s\n' "$out"
+  elif ! grep -q "the server doesn't have a resource type" "$err"; then
+    local reason
+    reason="$(cat "$err")"
+    rm -f "$err"
+    die "cannot list the $1: $reason"
+  fi
+  rm -f "$err"
+}
+
 # plan: lines "<namespace> <platform> <kind>": kind tenant (a namespace of Suites, the platform it is enrolled for),
 # platform (the namespace of a SuitePlatform) or bind (a namespace where the operator writes, with no platform: the apps
 # without a Suite, the namespace of a referenced CloudNativePG cluster).
@@ -138,12 +159,24 @@ if ((all)); then
   while read -r ns; do
     [[ -n "$ns" ]] && { comments+=("# namespace $ns: holds a CloudNativePG cluster that a SuitePlatform references"); add "$ns" "-" bind; }
   done <<<"$cnpg_namespaces"
-  # The namespaces of the apps that no Suite owns: the operator writes there too.
-  app_namespaces="$(kubectl get docs.lasuite.startx.fr,drives.lasuite.startx.fr,messages.lasuite.startx.fr,filescanners.lasuite.startx.fr,grists.lasuite.startx.fr \
-    --all-namespaces -o jsonpath='{range .items[*]}{.metadata.namespace}{"\n"}{end}' | sort -u)"
-  while read -r ns; do
-    [[ -n "$ns" ]] && { comments+=("# namespace $ns: holds an app without a Suite"); add "$ns" "-" bind; }
-  done <<<"$app_namespaces"
+  # The namespaces of the apps: the operator writes there too. An app that a Suite owns is in the namespace of that
+  # Suite, which is planned already; the comment names only the namespaces that hold an app without a Suite.
+  apps=""
+  for kind in docs drives messages filescanners grists; do
+    # A statement of its own: a die inside a command substitution leaves only the subshell, the assignment stops here.
+    found="$(appsof "$kind")"
+    apps+="$found"$'\n'
+  done
+  apps="$(sort -u <<<"$apps")"
+  declare -A unowned=()
+  while read -r ns owner; do
+    [[ -n "$ns" ]] || continue
+    if [[ "$owner" != lasuite.startx.fr/* && -z "${unowned[$ns]:-}" ]]; then
+      unowned[$ns]=1
+      comments+=("# namespace $ns: holds an app without a Suite")
+    fi
+    add "$ns" "-" bind
+  done <<<"$apps"
 else
   [[ ${#namespaces[@]} -gt 0 ]] || die "give namespaces, or --all" 2
   if [[ "$mode" == tenant && -z "$platform" ]]; then

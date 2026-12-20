@@ -16,12 +16,12 @@ import (
 )
 
 // fakeKubectl answers the reads of the script from files of the directory: namespaces (one "name label" per line, label
-// may be "-"), suites ("namespace platform name" per line), platforms (the namespaces of the SuitePlatforms).
+// may be "-"), suites ("namespace platform name" per line), platforms (the namespaces of the SuitePlatforms), apps
+// ("plural namespace [apiVersion of a Suite owner]" per line) and missing (the plurals of the app kinds the cluster
+// does not serve, one per line, as a v0.10 cluster has no grists).
 // Every call is appended to calls.log, with the standard input of "apply".
 const fakeKubectl = `#!/usr/bin/env bash
 d="$(dirname "$0")"
-APPS_QUERY=docs.lasuite.startx.fr,drives.lasuite.startx.fr,messages.lasuite.startx.fr
-APPS_QUERY=$APPS_QUERY,filescanners.lasuite.startx.fr,grists.lasuite.startx.fr
 echo "$*" >>"$d/calls.log"
 if [[ -f "$d/warn" && "$1 $2" == "get namespace" ]]; then echo "Warning: a warning of the API server" >&2; fi
 if [[ -f "$d/fail" ]] && [[ "$2" == "$(cat "$d/fail")" ]]; then
@@ -45,7 +45,15 @@ case "$1 $2" in
       *) cat "$d/platforms" ;;
     esac
     ;;
-  "get ${APPS_QUERY}") cat "$d/apps" 2>/dev/null || true ;;
+  "get docs.lasuite.startx.fr" | "get drives.lasuite.startx.fr" | "get messages.lasuite.startx.fr" | \
+  "get filescanners.lasuite.startx.fr" | "get grists.lasuite.startx.fr")
+    kind="${2%%.*}"
+    if grep -qx "$kind" "$d/missing" 2>/dev/null; then
+      echo "error: the server doesn't have a resource type \"$kind\"" >&2
+      exit 1
+    fi
+    awk -v k="$kind" '$1 == k { print $2 " " $3 }' "$d/apps" 2>/dev/null || true
+    ;;
   "apply --server-side") echo "--- applied:" >>"$d/calls.log"; cat >>"$d/calls.log" ;;
 esac
 `
@@ -224,7 +232,7 @@ func TestRefusesAPlatformNamespaceForSuitesAndTheOtherWayRound(t *testing.T) {
 
 func TestAllCoversTheCNPGClusterAndTheAppsWithoutASuite(t *testing.T) {
 	files := map[string]string{"namespaces": "", "platforms": "lasuite-platform\n", "suites": "team-a main docs\n",
-		"cnpgrefs": "customer-db\n\n", "apps": "alone\nalone\nteam-a\n"}
+		"cnpgrefs": "customer-db\n\n", "apps": "docs alone\ndrives alone\ndocs team-a\n"}
 	r := run(t, files, "--operator-namespace", "ops", "--all")
 	if r.code != 0 {
 		t.Fatalf("exit %d: %s", r.code, r.out)
@@ -247,9 +255,9 @@ func TestAllCoversTheCNPGClusterAndTheAppsWithoutASuite(t *testing.T) {
 // TestAFailingQueryStopsTheScript checks that --all does not go on with a partial list when kubectl fails (lsn-main
 // R8): the command of a process substitution is not seen by set -e, so each query is read into a variable first.
 func TestAFailingQueryStopsTheScript(t *testing.T) {
-	apps := "docs.lasuite.startx.fr,drives.lasuite.startx.fr,messages.lasuite.startx.fr," +
-		"filescanners.lasuite.startx.fr,grists.lasuite.startx.fr"
-	for _, query := range []string{"suites.lasuite.startx.fr", "suiteplatforms.lasuite.startx.fr", apps} {
+	for _, query := range []string{"suites.lasuite.startx.fr", "suiteplatforms.lasuite.startx.fr",
+		"docs.lasuite.startx.fr", "drives.lasuite.startx.fr", "messages.lasuite.startx.fr",
+		"filescanners.lasuite.startx.fr", "grists.lasuite.startx.fr"} {
 		files := map[string]string{"namespaces": "", "platforms": "lasuite-platform\n", "suites": "team-a main docs\n",
 			"fail": query}
 		r := run(t, files, "--apply", "--operator-namespace", "ops", "--all")
@@ -283,5 +291,74 @@ func TestAWarningOfKubectlIsNotPartOfTheLabel(t *testing.T) {
 		"--apply", "--operator-namespace", "ops", "--platform", "main", "team-a")
 	if r.code != 0 || strings.Contains(r.calls, "label namespace") {
 		t.Errorf("exit %d, output %q, calls %s", r.code, r.out, r.calls)
+	}
+}
+
+// TestAllSkipsAKindTheClusterDoesNotServe checks that --all runs on a v0.10 cluster, which has no grists (lsn-main F1
+// of the v0.11.0-rc.1 gate): the upgrade guide enrols the namespaces before the operator moves, so a kind whose CRD
+// comes with the new bundle counts as empty, and the other kinds are still read.
+func TestAllSkipsAKindTheClusterDoesNotServe(t *testing.T) {
+	files := map[string]string{"namespaces": "", "platforms": "lasuite-platform\n", "suites": "team-a main docs\n",
+		"apps": "docs alone\ngrists never\n", "missing": "grists\n"}
+	r := run(t, files, "--operator-namespace", "ops", "--all")
+	if r.code != 0 {
+		t.Fatalf("exit %d: %s", r.code, r.out)
+	}
+	if !strings.Contains(r.out, "namespace: alone") || strings.Contains(r.out, "never") {
+		t.Errorf("the docs of alone are enrolled, nothing comes from the grists:\n%s", r.out)
+	}
+	for _, kind := range []string{"docs", "drives", "messages", "filescanners", "grists"} {
+		if !strings.Contains(r.calls, "get "+kind+".lasuite.startx.fr --all-namespaces") {
+			t.Errorf("the %s were not asked for:\n%s", kind, r.calls)
+		}
+	}
+	// A cluster without any app kind (the CRDs not installed yet) still enrols the Suites and the platforms.
+	files["missing"] = "docs\ndrives\nmessages\nfilescanners\ngrists\n"
+	r = run(t, files, "--operator-namespace", "ops", "--all")
+	if r.code != 0 || !strings.Contains(r.out, "namespace: team-a") ||
+		!strings.Contains(r.out, "namespace: lasuite-platform") {
+		t.Errorf("no app kind: exit %d, output %s", r.code, r.out)
+	}
+	if strings.Contains(r.out, "namespace: alone") {
+		t.Errorf("an app of a kind that is not served was listed:\n%s", r.out)
+	}
+}
+
+// TestAllNamesOnlyTheNamespacesOfAppsWithoutASuite checks the comment of the pairs (lsn-main F2 of the v0.11.0-rc.1
+// gate): a namespace whose apps are all owned by a Suite is a Suite namespace, not one that "holds an app without a
+// Suite". An owner of another group, or of another kind, is not a Suite.
+func TestAllNamesOnlyTheNamespacesOfAppsWithoutASuite(t *testing.T) {
+	files := map[string]string{"namespaces": "", "platforms": "lasuite-platform\n",
+		"suites": "team-a main docs\nteam-b main drive\n",
+		"apps": "docs team-a lasuite.startx.fr/v1alpha1\ndrives team-a lasuite.startx.fr/v1alpha1\n" +
+			"docs team-b lasuite.startx.fr/v1alpha1\ndrives team-b\n" +
+			"docs alone\ndrives alone\ndocs other example.com/v1\ndrives other\n" +
+			"docs leaving lasuite.startx.fr/v1alpha1\n"}
+	r := run(t, files, "--operator-namespace", "ops", "--all")
+	if r.code != 0 {
+		t.Fatalf("exit %d: %s", r.code, r.out)
+	}
+	if strings.Contains(r.out, "# namespace team-a: holds an app without a Suite") {
+		t.Errorf("team-a holds only apps of its Suite:\n%s", r.out)
+	}
+	for _, want := range []string{"# namespace team-b: holds an app without a Suite",
+		"# namespace other: holds an app without a Suite", "namespace: other"} {
+		if !strings.Contains(r.out, want) {
+			t.Errorf("output lacks %q:\n%s", want, r.out)
+		}
+	}
+	for _, ns := range []string{"alone", "other"} {
+		if n := strings.Count(r.out, "# namespace "+ns+": holds an app without a Suite"); n != 1 {
+			t.Errorf("%s is named %d times:\n%s", ns, n, r.out)
+		}
+	}
+	// An app whose Suite is gone (deleted, the app not collected yet) is still in a namespace where the operator writes,
+	// to finish it: the namespace is bound, without the comment of an app without a Suite.
+	if !strings.Contains(r.out, "namespace: leaving") || strings.Contains(r.out, "# namespace leaving:") {
+		t.Errorf("leaving: bound and not named as holding an app without a Suite:\n%s", r.out)
+	}
+	// The namespace of a Suite keeps its label: an app does not turn it into a namespace without a platform.
+	if strings.Count(r.out, "name: team-b\n") != 1 {
+		t.Errorf("team-b appears more than once:\n%s", r.out)
 	}
 }

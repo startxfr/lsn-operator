@@ -124,7 +124,8 @@ signature check. The app of a `Suite` always uses the repository of the platform
 Enrol before you upgrade the operator, or every `Suite` reports `NamespaceNotEnrolled`
 (nothing is changed or deleted). `--all` takes the platform of a namespace from the `Suite`s that the teams wrote
 there, so **check each namespace-to-platform pair that it prints before `--apply`**; it refuses a namespace whose
-`Suite`s name two platforms:
+`Suite`s name two platforms. It runs on the `v0.10` cluster: an app kind that the cluster does not serve yet (`Grist`
+comes with the `v0.11` bundle) counts as empty, and any other error of `kubectl` stops it:
 
 ```sh
 hack/onboard-namespace.sh --operator-namespace <operator-namespace> --all           # review the manifests: Suites,
