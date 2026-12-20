@@ -217,6 +217,44 @@ var _ = Describe("Grist controller", func() {
 		Expect(err).To(HaveOccurred(), "a workload exists for a refused edition")
 	})
 
+	It("takes the Pods of the render before for a rollout with the real check, while the workloads already carry the new render (review B0)", func() {
+		r := reconciler(serve())
+		g := newGrist("grist-roll", r.AllowedReleaseRepositories[0], func(g *lasuitev1alpha1.Grist) { g.Spec.AdminEmail = "first.admin@example.org" })
+		untilAvailable(r, g)
+		home := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "grist-roll-home"}, home)).To(Succeed())
+		// The ReplicaSet and the Pod that the Deployment controller would make for this render (envtest runs no controller).
+		tmpl := home.Spec.Template.DeepCopy()
+		tmpl.Labels["pod-template-hash"] = "a1b2c3"
+		one := int32(1)
+		rs := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: "grist-roll-home-a1b2c3", Namespace: testNamespace, Labels: tmpl.Labels,
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(home, appsv1.SchemeGroupVersion.WithKind("Deployment"))}},
+			Spec: appsv1.ReplicaSetSpec{Replicas: &one, Selector: &metav1.LabelSelector{MatchLabels: tmpl.Labels}, Template: *tmpl}}
+		Expect(k8sClient.Create(ctx, rs)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, rs))).To(Succeed()) })
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "grist-roll-home-a1b2c3-x", Namespace: testNamespace, Labels: tmpl.Labels, Annotations: tmpl.Annotations,
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(rs, appsv1.SchemeGroupVersion.WithKind("ReplicaSet"))}}, Spec: *tmpl.Spec.DeepCopy()}
+		Expect(k8sClient.Create(ctx, pod)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, pod))).To(Succeed()) })
+		pass(r, g)
+		Expect(g.Status.LiveState).To(Equal(lasuitev1alpha1.LiveEqual), "%v", g.Status.Conditions)
+
+		By("the operator's own change of the pod template: the Pod and the ReplicaSet of the render before are a rollout")
+		g.Spec.AdminEmail = "second.admin@example.org"
+		Expect(k8sClient.Update(ctx, g)).To(Succeed())
+		pass(r, g)
+		Expect(g.Status.LiveState).To(Equal(lasuitev1alpha1.LiveRollingOut), "%v", g.Status.Conditions)
+		Expect(condition(g, lasuitev1alpha1.ConditionProgressing).Reason).To(Equal(lasuitev1alpha1.ReasonRollingOut))
+		Expect(g.Status.RenderRecords["Deployment/grist-roll-home"].WindowStart).NotTo(BeNil())
+
+		By("a Pod of the render before that another writer changed: refused at once")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), pod)).To(Succeed())
+		pod.Labels["team.example.com/extra"] = "x"
+		Expect(k8sClient.Update(ctx, pod)).To(Succeed())
+		pass(r, g)
+		Expect(g.Status.LiveState).To(Equal(lasuitev1alpha1.LiveRefused), "%v", g.Status.Conditions)
+	})
+
 	It("refuses a placement, on the Grist or on a component, and a release that gives Grist components: a reason and no workload (no placement in v0.11)", func() {
 		refused := func(r reconcile.Reconciler, g *lasuitev1alpha1.Grist, reason, text string) {
 			GinkgoHelper()

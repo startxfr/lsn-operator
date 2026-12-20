@@ -641,8 +641,9 @@ type RenderRecord struct {
 	// window starts when the apply of the change succeeds.
 	// +optional
 	WindowPending bool `json:"windowPending,omitempty"`
-	// WindowStart is when the apply of the changed template succeeded. Pods of the revision before are a rollout until a
-	// fixed bound after it; it is cleared when the pods are all the render again.
+	// WindowStart is when the apply of the changed template succeeded, at the latest two minutes after the record. While
+	// the window is pending it is the time of the record. Pods of the revision before are a rollout until a fixed bound
+	// after it; it is cleared when the pods are all the render again.
 	// +optional
 	WindowStart *metav1.Time `json:"windowStart,omitempty"`
 }

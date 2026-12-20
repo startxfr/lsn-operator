@@ -23,6 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -49,6 +50,12 @@ type rolloutFixture struct {
 	pods   map[string]simPod
 	other  []string
 	failOn func() error // the error of the status write, nil for none
+	// churn is a team member who writes the Grist (an annotation) before every status write of the operator (review M-A1): a write with an optimistic lock would conflict each time.
+	churn  bool
+	writes int
+	// loseFinal fails the final status write of each pass (reviewer B): what the next pass reads is the object as the earlier writes left it.
+	loseFinal bool
+	final     bool
 }
 
 func rolloutScheme(t *testing.T) *runtime.Scheme {
@@ -78,12 +85,16 @@ func newRolloutFixture(t *testing.T, rolling bool) *rolloutFixture {
 	g := &lasuitev1alpha1.Grist{ObjectMeta: metav1.ObjectMeta{Name: "grist", Namespace: "acme"}}
 	f.cl = fake.NewClientBuilder().WithScheme(rolloutScheme(t)).WithObjects(d, st, g).WithStatusSubresource(g).WithInterceptorFuncs(interceptor.Funcs{
 		SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
-			if f.failOn != nil {
-				if err := f.failOn(); err != nil {
-					return err
-				}
+			if err := f.beforeWrite(ctx, c); err != nil {
+				return err
 			}
 			return c.SubResource(sub).Update(ctx, obj, opts...)
+		},
+		SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			if err := f.beforeWrite(ctx, c); err != nil {
+				return err
+			}
+			return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
 		}}).Build()
 	f.r = &appReconciler{Client: f.cl, apiReader: f.cl, app: gristApp{enabled: true}, clock: func() time.Time { return f.clock }, formerChecks: &formerChecks{}}
 	f.g = g
@@ -91,6 +102,53 @@ func newRolloutFixture(t *testing.T, rolling bool) *rolloutFixture {
 		t.Fatal(err)
 	}
 	return f
+}
+
+// beforeWrite runs before each status write: the injected error, and the writer of the team.
+func (f *rolloutFixture) beforeWrite(ctx context.Context, c client.Client) error {
+	f.writes++
+	if f.loseFinal && f.final {
+		return errors.New("the final write is lost")
+	}
+	if f.failOn != nil {
+		if err := f.failOn(); err != nil {
+			return err
+		}
+	}
+	if f.churn {
+		g := &lasuitev1alpha1.Grist{}
+		if err := c.Get(ctx, client.ObjectKeyFromObject(f.g), g); err != nil {
+			return err
+		}
+		g.SetAnnotations(map[string]string{"team.example.com/touch": fmt.Sprint(f.writes)})
+		if err := c.Update(ctx, g); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// reload reads the app as the API server stores it: what the next pass reads.
+func (f *rolloutFixture) reload() {
+	f.t.Helper()
+	g := &lasuitev1alpha1.Grist{}
+	if err := f.cl.Get(context.Background(), client.ObjectKeyFromObject(f.g), g); err != nil {
+		f.t.Fatal(err)
+	}
+	f.g = g
+}
+
+// ctrlRequest is the request of a reconcile.
+func ctrlRequest(namespace, name string) ctrl.Request {
+	return ctrl.Request{NamespacedName: types.NamespacedName{Namespace: namespace, Name: name}}
+}
+
+// persist stores a status that a test wrote by hand.
+func (f *rolloutFixture) persist() {
+	f.t.Helper()
+	if err := f.cl.Status().Update(context.Background(), f.g); err != nil {
+		f.t.Fatal(err)
+	}
 }
 
 // check is the live check of the render of each workload.
@@ -120,12 +178,25 @@ func (f *rolloutFixture) pass(home, doc string, applyFails ...bool) string {
 	}
 	setCond := func(string, bool, string, string) {}
 	vals := appValues{check: func([]*unstructured.Unstructured) []string { return nil }, liveCheck: f.check(renders)}
-	if s := f.r.recordRenderChange(context.Background(), f.g, vals, rendered, setCond); s != nil {
+	// As reconcile() does: the pass starts from the object as stored, and its status is written at the end; a failed final write leaves the stored object as it was.
+	f.reload()
+	base := f.g.DeepCopyObject().(client.Object)
+	defer func() {
+		f.final = true
+		defer func() { f.final = false }()
+		if err := f.r.patchStatus(context.Background(), f.g, base); err != nil {
+			f.reload()
+		}
+	}()
+	// As run() does: the live state of the pass before decides the window, and the pass starts with an unknown state.
+	wasEqual := f.g.Status.LiveState == lasuitev1alpha1.LiveEqual
+	f.g.Status.LiveState = ""
+	if s := f.r.recordRenderChange(context.Background(), f.g, vals, rendered, wasEqual, setCond); s != nil {
 		return s.reason
 	}
 	applied := len(applyFails) == 0 || !applyFails[0]
 	if applied {
-		f.r.openWindows(&f.g.Status)
+		f.r.startWindows(context.Background(), f.g)
 	}
 	s := f.r.liveEffect(context.Background(), f.g, "Grist.acme.grist", vals, workloadKeys(rendered), applied, setCond)
 	if !applied {
@@ -249,6 +320,7 @@ func TestGristARolloutIsBoundedFromTheOperatorsOwnChange(t *testing.T) {
 		f.set("home-1", rolloutHome, "a")
 		f.pass("a", "a")
 		f.g.Status.LiveState = "something"
+		f.persist()
 		f.want("a change from an unknown state", f.pass("b", "a"), wantRefused)
 	})
 	t.Run("a window start in the future is no window (M3)", func(t *testing.T) {
@@ -260,6 +332,7 @@ func TestGristARolloutIsBoundedFromTheOperatorsOwnChange(t *testing.T) {
 		future := metav1.NewTime(f.clock.Add(6 * time.Hour))
 		rec.WindowStart = &future
 		f.g.Status.RenderRecords[rolloutHome] = rec
+		f.persist()
 		f.want("a start six hours ahead", f.pass("b", "a"), wantRefused)
 	})
 	t.Run("a window is per workload (M4)", func(t *testing.T) {
@@ -288,12 +361,18 @@ func TestGristARolloutIsBoundedFromTheOperatorsOwnChange(t *testing.T) {
 		f := newRolloutFixture(t, true)
 		f.set("home-1", rolloutHome, "a")
 		f.pass("a", "a")
+		recorded := f.clock
 		f.want("the apply of b fails", f.pass("b", "a", true), lasuitev1alpha1.ReasonApplyFailed)
-		if rec := f.g.Status.RenderRecords[rolloutHome]; !rec.WindowPending || rec.WindowStart != nil {
-			t.Fatalf("after a failed apply: %+v", rec)
+		if rec := f.g.Status.RenderRecords[rolloutHome]; !rec.WindowPending || rec.WindowStart == nil || !rec.WindowStart.Time.Equal(recorded) {
+			t.Fatalf("after a failed apply: the record is not pending with the time of the record: %+v", rec)
 		}
-		f.clock = f.clock.Add(16 * time.Minute)
-		f.want("the apply succeeds 16 minutes later", f.pass("b", "a"), wantRolling)
+		f.clock = recorded.Add(time.Minute)
+		f.want("the apply succeeds a minute later: the window starts at the apply", f.pass("b", "a"), wantRolling)
+		if start := f.g.Status.RenderRecords[rolloutHome].WindowStart; start == nil || !start.Time.Equal(recorded.Add(time.Minute)) {
+			t.Fatalf("the window does not start at the apply: %v", start)
+		}
+		f.clock = recorded.Add(15*time.Minute + 59*time.Second)
+		f.want("inside the bound from the apply", f.pass("b", "a"), wantRolling)
 		f.set("home-1", rolloutHome, "b")
 		f.want("the apply fails again, the Pods are the render", f.pass("b", "a", true), lasuitev1alpha1.ReasonApplyFailed)
 		if f.g.Status.RenderRecords[rolloutHome].WindowStart == nil || f.g.Status.LiveState == lasuitev1alpha1.LiveEqual {
@@ -320,7 +399,14 @@ func TestGristARolloutIsBoundedFromTheOperatorsOwnChange(t *testing.T) {
 		f.set("home-1", rolloutHome, "a")
 		f.pass("a", "a")
 		f.want("rolling", f.pass("b", "a"), wantRolling)
-		f.g.UID, f.g.Status = types.UID("another"), lasuitev1alpha1.AppStatus{}
+		if err := f.cl.Delete(context.Background(), f.g); err != nil {
+			t.Fatal(err)
+		}
+		again := &lasuitev1alpha1.Grist{ObjectMeta: metav1.ObjectMeta{Name: f.g.Name, Namespace: f.g.Namespace, UID: types.UID("another")}}
+		if err := f.cl.Create(context.Background(), again); err != nil {
+			t.Fatal(err)
+		}
+		f.g = again
 		f.want("the same Pods under the new resource", f.pass("b", "a"), wantRefused)
 	})
 	t.Run("an uncontrolled Pod inside a window is refused; a workload that finished gives no window", func(t *testing.T) {
@@ -369,7 +455,9 @@ func TestGristFormerChecksAreBoundedAndKeyed(t *testing.T) {
 		t.Error("another name finds it")
 	}
 	for i := range formerCheckLimit {
-		f.keep(app(fmt.Sprintf("n%d", i), "grist"), rec("a"), check)
+		other := app(fmt.Sprintf("n%d", i), "grist")
+		other.Namespace = fmt.Sprintf("team-%d", i) // one app per namespace: the bound of the whole cache, not the one of a namespace
+		f.keep(other, rec("a"), check)
 	}
 	if len(f.entries) != formerCheckLimit || len(f.order) != formerCheckLimit || f.lookup(app("u1", "grist"), rec("b")) != nil {
 		t.Errorf("the cache holds %d entries, the first one still found: %v", len(f.entries), f.lookup(app("u1", "grist"), rec("b")) != nil)

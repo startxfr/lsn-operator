@@ -1234,7 +1234,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `hash` _string_ | Hash is the SHA-256 of the pod template of the render. |  |  |
 | `windowPending` _boolean_ | WindowPending is true when the operator changed the template while the pods of the app were all the render: the<br />window starts when the apply of the change succeeds. |  | Optional: \{\} <br /> |
-| `windowStart` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#time-v1-meta)_ | WindowStart is when the apply of the changed template succeeded. Pods of the revision before are a rollout until a<br />fixed bound after it; it is cleared when the pods are all the render again. |  | Optional: \{\} <br /> |
+| `windowStart` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#time-v1-meta)_ | WindowStart is when the apply of the changed template succeeded, at the latest two minutes after the record. While<br />the window is pending it is the time of the record. Pods of the revision before are a rollout until a fixed bound<br />after it; it is cleared when the pods are all the render again. |  | Optional: \{\} <br /> |
 
 
 #### RoleManagement

@@ -255,11 +255,15 @@ type step struct {
 func (r *appReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	a := r.app.newObject()
 	if err := r.Get(ctx, req.NamespacedName, a); err != nil {
+		if apierrors.IsNotFound(err) {
+			r.formerChecks.forget(req.Namespace, req.Name) // a deleted app keeps no place in the cache (review B3)
+		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if !a.GetDeletionTimestamp().IsZero() {
 		// The rendered objects and the generated Secret are owned: the garbage collector
 		// deletes them.
+		r.formerChecks.forget(req.Namespace, req.Name)
 		return ctrl.Result{}, nil
 	}
 
@@ -268,6 +272,7 @@ func (r *appReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	base := a.DeepCopyObject().(client.Object)
 	beforeConditions := slices.Clone(st.Conditions)
 	s := r.run(ctx, a)
 	st.ObservedGeneration = a.GetGeneration()
@@ -278,11 +283,20 @@ func (r *appReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		return ctrl.Result{}, err
 	}
 	if after != before {
-		if err := r.Status().Update(ctx, a); err != nil {
+		if err := r.patchStatus(ctx, a, base); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
 	return ctrl.Result{RequeueAfter: s.requeue}, nil
+}
+
+// patchStatus stores the status of the app as a merge patch from base, with no optimistic lock (review M-A1 of lsn-security), so that a write of the object by another writer (an annotation, ten times
+// a second) does not drop the verdict of the pass, a refusal included, or the start of a window. This is acceptable only because the operator alone writes the status of its apps: no delegated or
+// tenant role holds a verb on a status (config/rbac/delegation_roles.yaml, no aggregation), and a pass of an app runs one at a time. A cluster that grants a status verb to a tenant role breaks it,
+// as it breaks the record of a Suite-managed app (ADR-0031, amendment of 2026-12-20, second).
+func (r *appReconciler) patchStatus(ctx context.Context, a appObject, base client.Object) error {
+	base.SetResourceVersion(a.GetResourceVersion())
+	return r.Status().Patch(ctx, a, client.MergeFrom(base))
 }
 
 // run does the reconcile and returns the state to report. It also writes the
@@ -297,6 +311,11 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 		meta.SetStatusCondition(&st.Conditions, metav1.Condition{
 			Type: t, Status: status, ObservedGeneration: gen, Reason: reason, Message: message})
 	}
+
+	// The live state is the verdict of this pass only (review B5): a pass that stops before the live check, or whose read of the pods fails, leaves it unknown, so that a later change opens no window
+	// from an old Equal. Whether the last pass was Equal is kept for the record of this pass.
+	wasEqual := st.LiveState == lasuitev1alpha1.LiveEqual
+	st.LiveState = ""
 
 	// A refusal that needs nothing of the release stops here: nothing is fetched or applied for it.
 	if refused := r.refusal(ctx, a); refused != nil {
@@ -420,7 +439,7 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 	if vals.withRender != nil {
 		vals.liveCheck = vals.withRender(renderedWorkloads(rendered))
 	}
-	if stop := r.recordRenderChange(ctx, a, vals, rendered, setCond); stop != nil {
+	if stop := r.recordRenderChange(ctx, a, vals, rendered, wasEqual, setCond); stop != nil {
 		return *stop
 	}
 	out, stop := r.applyAndCheck(ctx, a, appLabel, res, vals, rendered, setCond)
@@ -2007,6 +2026,9 @@ const (
 	rolloutBound   = 15 * time.Minute
 	clockSkew      = time.Minute
 	rollingRequeue = 30 * time.Second
+	// applyAllowance bounds how long after the record of a change its window may start (review B1): a window starts at the successful apply, never later than this after the record, even when the
+	// status write that stores the start is lost and a later pass starts it again.
+	applyAllowance = 2 * time.Minute
 )
 
 // now is the clock of the reconciler; a test sets it.
@@ -2074,12 +2096,13 @@ func podTemplateHashes(objs []*unstructured.Unstructured) (map[string]string, er
 
 // recordRenderChange writes in the status of the app, before the apply, the hash of the pod template of each workload of this render, when one changed (design note v2, S1; reviews M1, M2, M4 and S4):
 //   - the first record of an app (no record yet: a new app, the upgrade that brings this check, a restore, a resource deleted and made again) holds the hashes and opens no window;
-//   - a workload whose template changed while the app was Equal gets a pending window, which starts when the apply succeeds; when the app was not Equal (or its state is unknown) it gets none;
+//   - a workload whose template changed while the app was Equal at the pass before gets a pending window, which starts when the apply succeeds and at the latest applyAllowance after the record (the
+//     record time is kept in WindowStart while the window is pending); when the app was not Equal (or its state is unknown) it gets none;
 //   - a window already open or pending is kept as it is: a change during a rollout gives no longer bound;
 //   - each workload has its own record, so that a change of one opens no window for the other.
 //
 // When the status cannot be written nothing is applied: a conflict is retried, any other error is a refusal.
-func (r *appReconciler) recordRenderChange(ctx context.Context, a appObject, vals appValues, rendered []*unstructured.Unstructured,
+func (r *appReconciler) recordRenderChange(ctx context.Context, a appObject, vals appValues, rendered []*unstructured.Unstructured, wasEqual bool,
 	setCond func(t string, ok bool, reason, message string)) *step {
 	if vals.liveCheck == nil {
 		return nil
@@ -2102,16 +2125,20 @@ func (r *appReconciler) recordRenderChange(ctx context.Context, a appObject, val
 			next[w] = lasuitev1alpha1.RenderRecord{Hash: h}
 		case rec.WindowPending || rec.WindowStart != nil:
 			next[w] = lasuitev1alpha1.RenderRecord{Hash: h, WindowPending: rec.WindowPending, WindowStart: rec.WindowStart}
+		case wasEqual:
+			at := metav1.NewTime(r.now())
+			next[w] = lasuitev1alpha1.RenderRecord{Hash: h, WindowPending: true, WindowStart: &at}
 		default:
-			next[w] = lasuitev1alpha1.RenderRecord{Hash: h, WindowPending: st.LiveState == lasuitev1alpha1.LiveEqual}
+			next[w] = lasuitev1alpha1.RenderRecord{Hash: h}
 		}
 		changed = true
 	}
 	if !changed {
 		return nil
 	}
+	base := a.DeepCopyObject().(client.Object)
 	st.RenderRecords = next
-	if err := r.Status().Update(ctx, a); err != nil {
+	if err := r.patchStatus(ctx, a, base); err != nil {
 		if apierrors.IsConflict(err) {
 			return &step{stateProgressing, lasuitev1alpha1.ReasonReconciling, "the app changed during the pass; it is read again", waitDelay}
 		}
@@ -2122,15 +2149,42 @@ func (r *appReconciler) recordRenderChange(ctx context.Context, a appObject, val
 	return nil
 }
 
-// openWindows starts the pending windows: the apply of the changed templates succeeded (review S4: the bound counts from the apply, not from the record).
-func (r *appReconciler) openWindows(st *lasuitev1alpha1.AppStatus) {
-	for w, rec := range st.RenderRecords {
-		if rec.WindowPending {
-			at := metav1.NewTime(r.now())
-			rec.WindowPending, rec.WindowStart = false, &at
-			st.RenderRecords[w] = rec
-		}
+// startWindows starts the pending windows after a successful apply, and stores the start at once with a write of its own (review M-A1): a window that is not stored is not open. When the write fails
+// the records stay pending, so that this pass takes no Pod for a rollout, and the next pass starts them again, within applyAllowance of the record.
+func (r *appReconciler) startWindows(ctx context.Context, a appObject) {
+	st := a.GetAppStatus()
+	pending := maps.Clone(st.RenderRecords)
+	base := a.DeepCopyObject().(client.Object)
+	if !r.openWindows(st) {
+		return
 	}
+	if err := r.patchStatus(ctx, a, base); err != nil {
+		st.RenderRecords = pending
+		logf.FromContext(ctx).Error(err, "the start of a rollout window could not be stored; no window is open in this pass")
+	}
+}
+
+// openWindows starts the pending windows: the apply of the changed templates succeeded (review S4: the bound counts from the apply, not from the record). The start is never later than applyAllowance
+// after the record (review B1): when the status write that stores it is lost, the next pass starts the window again from the record, not from its own apply. A pending window with no record time is
+// dropped (it fails closed).
+func (r *appReconciler) openWindows(st *lasuitev1alpha1.AppStatus) bool {
+	opened := false
+	for w, rec := range st.RenderRecords {
+		if !rec.WindowPending {
+			continue
+		}
+		opened = true
+		rec.WindowPending = false
+		if rec.WindowStart != nil {
+			at := r.now()
+			if latest := rec.WindowStart.Add(applyAllowance); at.After(latest) {
+				at = latest
+			}
+			rec.WindowStart = &metav1.Time{Time: at}
+		}
+		st.RenderRecords[w] = rec
+	}
+	return opened
 }
 
 // applyAndCheck applies the render and checks the pods as the cluster holds them. When the apply fails the pods are checked too (review S1): a refusal wins over the failure, and no window is started or
@@ -2148,7 +2202,7 @@ func (r *appReconciler) applyAndCheck(ctx context.Context, a appObject, appLabel
 		}
 		return out, failed
 	}
-	r.openWindows(st)
+	r.startWindows(ctx, a)
 	r.announcePruned(a, out.Pruned)
 	// What runs, not only what was sent: the objects as the cluster holds them, read before the wait, so that a rollout that waits does not
 	// hide a pod that another writer changed.
@@ -2247,12 +2301,14 @@ func (r *appReconciler) rollingOut(a appObject, st *lasuitev1alpha1.AppStatus, f
 	if len(found.objects) > 0 {
 		former := r.formerChecks.lookup(a, st.RenderRecords)
 		if former == nil {
+			if !windowFor(st, found) {
+				return nil, "" // no window: a drift, not a rollout that the operator forgot (review B2)
+			}
 			return nil, "The operator has no record of the render before this change (it restarted, or forgot this app, during the rollout): Pods of the revision before are refused, and the state clears when the rollout ends."
 		}
+		// The former check judges only the objects that differ from the render: the Pods and the older ReplicaSets that a workload of the app controls, each in full (review B0). Its other findings are
+		// about the workloads and the routes as the cluster holds them, which carry the render of this pass and were checked against it (found.other is empty here).
 		before := former(live, facts)
-		if len(before.other) > 0 {
-			return nil, ""
-		}
 		for key, f := range found.objects {
 			if _, differs := before.objects[key]; differs {
 				return nil, "" // equal to neither the render nor the render before, in full (review condition 1 on D1)
@@ -2264,7 +2320,7 @@ func (r *appReconciler) rollingOut(a appObject, st *lasuitev1alpha1.AppStatus, f
 	var until time.Time
 	for _, w := range slices.Sorted(maps.Keys(workloads)) {
 		rec, ok := st.RenderRecords[w]
-		if !ok || rec.WindowStart == nil || !facts.rolling[w] {
+		if !ok || rec.WindowPending || rec.WindowStart == nil || !facts.rolling[w] {
 			return nil, ""
 		}
 		start := rec.WindowStart.Time
@@ -2280,8 +2336,22 @@ func (r *appReconciler) rollingOut(a appObject, st *lasuitev1alpha1.AppStatus, f
 	return &step{stateProgressing, lasuitev1alpha1.ReasonRollingOut, msg, rollingRequeue}, ""
 }
 
-// formerCheckLimit bounds the apps whose former check the operator keeps in memory.
-const formerCheckLimit = 256
+// windowFor tells whether a workload of a differing object has a window open or pending.
+func windowFor(st *lasuitev1alpha1.AppStatus, found liveFindings) bool {
+	for _, f := range found.objects {
+		if rec, ok := st.RenderRecords[f.workload]; ok && (rec.WindowPending || rec.WindowStart != nil) {
+			return true
+		}
+	}
+	return false
+}
+
+// formerCheckLimit bounds the apps whose former check the operator keeps in memory, and formerChecksPerNamespace the ones of one namespace among them (review B3): the apps of one team cannot evict
+// the former checks of the others.
+const (
+	formerCheckLimit         = 256
+	formerChecksPerNamespace = 8
+)
 
 // formerChecks keeps, in memory, the live check of the render of each app at its last Equal pass: during a rollout, a Pod of the revision before passes only when it equals that render in full (review D1
 // of lsn-security). The key holds every input of the verdict: the UID of the app, its namespace and name, and the hashes of the render that the check was built from. Bounded in count; an app evicted,
@@ -2293,9 +2363,10 @@ type formerChecks struct {
 }
 
 type formerCheck struct {
-	name   string
-	hashes map[string]string
-	check  func(objs []*unstructured.Unstructured, facts podFacts) liveFindings
+	name      string
+	namespace string
+	hashes    map[string]string
+	check     func(objs []*unstructured.Unstructured, facts podFacts) liveFindings
 }
 
 func recordHashes(records map[string]lasuitev1alpha1.RenderRecord) map[string]string {
@@ -2316,15 +2387,49 @@ func (f *formerChecks) keep(a appObject, records map[string]lasuitev1alpha1.Rend
 	if f.entries == nil {
 		f.entries = map[types.UID]formerCheck{}
 	}
-	uid := a.GetUID()
-	if _, seen := f.entries[uid]; !seen {
-		if len(f.order) >= formerCheckLimit {
-			delete(f.entries, f.order[0])
-			f.order = f.order[1:]
+	uid, ns := a.GetUID(), a.GetNamespace()
+	if _, seen := f.entries[uid]; seen {
+		f.drop(uid) // kept again: it moves to the end, the most recently used (review B3)
+	} else {
+		inNamespace := 0
+		for _, u := range f.order {
+			if f.entries[u].namespace == ns {
+				inNamespace++
+			}
 		}
-		f.order = append(f.order, uid)
+		if inNamespace >= formerChecksPerNamespace {
+			for _, u := range f.order {
+				if f.entries[u].namespace == ns {
+					f.drop(u) // the least recently used of the same namespace
+					break
+				}
+			}
+		} else if len(f.order) >= formerCheckLimit {
+			f.drop(f.order[0])
+		}
 	}
-	f.entries[uid] = formerCheck{name: a.GetNamespace() + "/" + a.GetName(), hashes: recordHashes(records), check: check}
+	f.order = append(f.order, uid)
+	f.entries[uid] = formerCheck{name: ns + "/" + a.GetName(), namespace: ns, hashes: recordHashes(records), check: check}
+}
+
+// drop removes an entry; the lock is held.
+func (f *formerChecks) drop(uid types.UID) {
+	delete(f.entries, uid)
+	f.order = slices.DeleteFunc(f.order, func(u types.UID) bool { return u == uid })
+}
+
+// forget removes the entries of an app that is deleted or being deleted, by its namespace and name.
+func (f *formerChecks) forget(namespace, name string) {
+	if f == nil {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, u := range slices.Clone(f.order) {
+		if f.entries[u].name == namespace+"/"+name {
+			f.drop(u)
+		}
+	}
 }
 
 // lookup gives the former check of the app: kept for this UID and this name, built from a render other than the one recorded now. Nil when there is none.
@@ -2450,10 +2555,19 @@ func (r *appReconciler) liveWorkloads(ctx context.Context, a appObject, appLabel
 		}
 		if w := revs.controller(&pod); w != "" {
 			facts.workloads["Pod/"+pod.Name] = w
+			markTerminating(&facts, &pod, w)
 		}
 		out = append(out, u)
 	}
 	return out, facts, nil
+}
+
+// markTerminating: a terminating Pod is still listed after the Deployment counts it out of its replicas (review B4), so its workload has not finished rolling out. The Pod is still checked in full, and
+// passes only as a Pod of the render before, inside an open window.
+func markTerminating(facts *podFacts, pod *corev1.Pod, workload string) {
+	if pod.DeletionTimestamp != nil {
+		facts.rolling[workload] = true
+	}
 }
 
 // revisions is what the controllers of the Pods of an app say, read from the objects themselves: for a Deployment, the ReplicaSets that it controls (by UID, listed by its selector) with their hash; for a
