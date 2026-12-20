@@ -259,6 +259,7 @@ var _ = Describe("Suite composition", func() {
 		s.Spec.Apps.Grist = &lasuitev1alpha1.SuiteGristApp{SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true},
 			GristSettings: lasuitev1alpha1.GristSettings{UntrustedHostname: "grist-content.example.net", AdminEmail: "first.admin@example.org",
 				DocWorkers: &lasuitev1alpha1.GristDocWorkers{Replicas: 3}}}
+		s.Spec.Placement = &lasuitev1alpha1.Placement{NodeSelector: map[string]string{"pool": "apps"}, PriorityClassName: "suite-apps"}
 		Expect(k8sClient.Create(ctx, s)).To(Succeed())
 		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, s))).To(Succeed()) })
 		for _, t := range []string{lasuitev1alpha1.ConditionInfrastructureReady, lasuitev1alpha1.ConditionIdentityReady} {
@@ -282,6 +283,7 @@ var _ = Describe("Suite composition", func() {
 		Expect(g.Spec.Connections.OIDC.Name).To(Equal("cmp-grist-grist-oidc"))
 		Expect(g.Spec.Connections.DurableCache).To(BeNil())
 		Expect(g.Spec.Connections.CollaborationDatabase).To(BeNil())
+		Expect(g.Spec.Placement).To(BeNil(), "the placement of the Suite is not given to Grist (no placement in v0.11)")
 		// the status of the Suite does not carry the address
 		status, _ := json.Marshal(s.Status)
 		Expect(string(status)).NotTo(ContainSubstring("example.org"))
@@ -292,6 +294,16 @@ var _ = Describe("Suite composition", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(g), g)).To(Succeed())
 		Expect(g.Spec.WorkersDomain).To(Equal("workers.example.net"))
+
+		By("a placement asked on the Grist entry of the Suite: passed on, for the Grist to refuse it")
+		s.Spec.Apps.Grist.Placement = &lasuitev1alpha1.AppPlacement{NodeSelector: map[string]string{"pool": "grist"}}
+		_, _, err = r.reconcileApps(ctx, s, newSuitePlatform("prod"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(g), g)).To(Succeed())
+		Expect(g.Spec.Placement).NotTo(BeNil())
+		Expect(g.Spec.Placement.NodeSelector).To(Equal(map[string]string{"pool": "grist"}))
+		Expect(g.Spec.Placement.PriorityClassName).To(BeEmpty(), "the priority class of the Suite is not inherited")
+		s.Spec.Apps.Grist.Placement = nil
 
 		By("deleting Grist when the Suite disables it")
 		s.Spec.Apps.Grist.Enabled = false

@@ -134,20 +134,23 @@ func TestGristPodFieldsThatPlaceOrReachAPodEqualTheRender(t *testing.T) {
 	}
 }
 
-// TestGristEffectRefusesThePlacementThatAUserValueWouldAdd (review S-J and Q3): with no published release that limits the values, the chart takes home.tolerations, home.nodeSelector and
-// home.priorityClassName, and the effect assertion is what refuses them.
-func TestGristEffectRefusesThePlacementThatAUserValueWouldAdd(t *testing.T) {
-	user := map[string]any{
-		"tolerations": []any{map[string]any{"operator": "Exists"}}, "nodeSelector": map[string]any{"node-role.kubernetes.io/control-plane": ""}, "priorityClassName": "system-cluster-critical",
+// TestGristChartRefusesAPlacement (decision of 2026-12-20: no placement for Grist in v0.11): with no published release that limits the values, a user value could ask for a placement; the
+// chart has none, and every placement key under home or docWorkers fails the render instead of being ignored. The effect assertion still refuses a placement on a live object (above).
+func TestGristChartRefusesAPlacement(t *testing.T) {
+	keys := map[string]any{
+		"tolerations": []any{map[string]any{"operator": "Exists"}}, "nodeSelector": map[string]any{"node-role.kubernetes.io/control-plane": ""},
+		"priorityClassName": "system-cluster-critical", "affinity": map[string]any{"nodeAffinity": map[string]any{}}, "nodeName": "n1", "runtimeClassName": "kata",
+		"topologySpreadConstraints": []any{map[string]any{"maxSkew": 1}}, "schedulingGates": []any{map[string]any{"name": "g"}},
 	}
-	for _, openshift := range []bool{false, true} {
-		p := testParams(openshift)
-		res := renderGrist(t, p, map[string]any{"home": user, "docWorkers": user})
-		got := strings.Join(EffectViolations(objects(res), Effect(p)), "\n")
-		for _, want := range []string{"tolerations is set", "nodeSelector is set", "priorityClassName is set"} {
-			if !strings.Contains(got, want) {
-				t.Errorf("openshift %v: %q is not refused: %s", openshift, want, got)
+	for _, role := range []string{"home", "docWorkers"} {
+		for k, v := range keys {
+			_, err := renderGristErr(testParams(false), map[string]any{role: map[string]any{k: v}}, false)
+			if err == nil || !strings.Contains(err.Error(), k+" is not supported: this chart has no placement") {
+				t.Errorf("%s.%s: the render is not refused: %v", role, k, err)
 			}
 		}
+	}
+	if _, err := renderGristErr(testParams(false), nil, false); err != nil {
+		t.Fatalf("no placement: %v", err)
 	}
 }

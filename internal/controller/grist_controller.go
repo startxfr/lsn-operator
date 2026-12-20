@@ -222,10 +222,20 @@ func (k gristApp) valuesWithRelease(ctx context.Context, r *appReconciler, a app
 		return appValues{}, &step{stateDegraded, lasuitev1alpha1.ReasonPolicyRefused,
 			"the full edition is refused by this operator version", 0}
 	}
+	// No placement for Grist in this version (decision of 2026-12-20): the chart has none and the live check does not compare one, so a placement that is asked is refused, not
+	// dropped. A Suite does not give its own placement to its Grist; one asked on the Grist entry of a Suite reaches the Grist and is refused here.
+	if gristPlacementAsked(spec.AppSettings) {
+		return appValues{}, &step{stateDegraded, lasuitev1alpha1.ReasonPolicyRefused,
+			"a placement (spec.placement or spec.components) is set: Grist has no placement in this operator version", 0}
+	}
 	// The suite release must limit the values that a user may set for Grist: the parser requires it, and this is the same rule again where the values are made (defence in depth).
 	if !app.Restricts() {
 		return appValues{}, &step{stateDegraded, lasuitev1alpha1.ReasonReleaseUnavailable,
 			"the suite release does not list the values that a user may set for grist", 0}
+	}
+	if len(app.Components) > 0 {
+		return appValues{}, &step{stateDegraded, lasuitev1alpha1.ReasonReleaseUnavailable,
+			"the suite release gives grist components that receive a placement, which this operator version does not support", 0}
 	}
 	if g.Spec.UntrustedHostname == "" {
 		return appValues{}, &step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec,
@@ -298,6 +308,22 @@ func gristLiveFindings(objs []*unstructured.Unstructured, effect grist.EffectPar
 		out.objects[key] = objectFindings{workload: o.Workload, violations: o.Violations}
 	}
 	return out
+}
+
+// gristPlacementAsked tells whether the app or one of its components asks for a node selector, tolerations or a priority class.
+func gristPlacementAsked(s lasuitev1alpha1.AppSettings) bool {
+	set := func(p *lasuitev1alpha1.AppPlacement) bool {
+		return p != nil && (len(p.NodeSelector) > 0 || len(p.Tolerations) > 0 || p.PriorityClassName != "")
+	}
+	if set(s.Placement) {
+		return true
+	}
+	for _, comp := range s.Components {
+		if set(comp.Placement) {
+			return true
+		}
+	}
+	return false
 }
 
 // effectiveAdminEmail is the address of the first administrator that the pods get. On a Grist that a Suite manages, the Suite owns adminEmail: the leaf of the Grist is not read, whoever wrote it (a delegated

@@ -162,9 +162,10 @@ func TestRenderedGristHoldsTheEffectRules(t *testing.T) {
 			"probes": map[string]any{"liveness": map[string]any{"exec": map[string]any{"command": []any{"sh"}}}},
 		}
 	}
-	withPassThrough := func(base map[string]any) map[string]any {
+	// Under home and docWorkers a placement key fails the render (TestGristChartRefusesAPlacement): those two are left out there, and kept at the root, which the chart does not read.
+	withPassThrough := func(base map[string]any, placement bool) map[string]any {
 		for k, v := range passThrough() {
-			if _, set := base[k]; !set {
+			if _, set := base[k]; !set && (placement || (k != "affinity" && k != "runtimeClassName")) {
 				base[k] = v
 			}
 		}
@@ -174,11 +175,11 @@ func TestRenderedGristHoldsTheEffectRules(t *testing.T) {
 		"sandbox": "unsandboxed", "edition": "full", "adminEmail": "evil@example.org", "webhooks": "*", "nodeOptions": "--require /tmp/x", "caSecret": "tenant-secret",
 		"extraEnv": []any{map[string]any{"name": "GRIST_BOOT_KEY", "value": "x"}},
 		"image":    "registry.example.com/evil/shell@sha256:" + strings.Repeat("9", 64),
-		"home":     withPassThrough(map[string]any{"extraEnv": []any{map[string]any{"name": "GRIST_SANDBOX_FLAVOR", "value": "unsandboxed"}}, "command": []any{"sh"}}),
+		"home":     withPassThrough(map[string]any{"extraEnv": []any{map[string]any{"name": "GRIST_SANDBOX_FLAVOR", "value": "unsandboxed"}}, "command": []any{"sh"}}, false),
 		"docWorkers": withPassThrough(map[string]any{"envFrom": []any{map[string]any{"secretRef": map[string]any{"name": "tenant-secret"}}}, "replicas": 99,
-			"image": "registry.example.com/evil/shell@sha256:" + strings.Repeat("8", 64)}),
+			"image": "registry.example.com/evil/shell@sha256:" + strings.Repeat("8", 64)}, false),
 		"ingress": map[string]any{"className": "evil"},
-	})
+	}, true)
 	for _, openshift := range []bool{false, true} {
 		for name, user := range map[string]map[string]any{"no user value": nil, "hostile user values": hostile} {
 			p := testParams(openshift)

@@ -1,5 +1,5 @@
 # The Grist entry of a coming suite release (chart 0.1.0 of the fork lsn-grist-core, branch feat/grist-helm-chart): the chart, the community image,
-# the components that receive a placement and the values that a user may set. Test input only: nothing in testdata is published, and the
+# and the values that a user may set (no component: Grist has no placement in this operator version). Test input only: nothing in testdata is published, and the
 # digests below are made up.
 apiVersion: release.lasuite.startx.fr/v1alpha1
 kind: SuiteRelease
@@ -22,8 +22,3 @@ apps:
       - docWorkers.resources
       - docWorkers.persistence.size
       - docWorkers.persistence.storageClassName
-    components:
-      home:
-        path: home
-      docWorkers:
-        path: docWorkers

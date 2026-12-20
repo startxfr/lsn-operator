@@ -88,6 +88,9 @@ var suiteApps = []suiteApp{
 		build: func(obj appObject, s *lasuitev1alpha1.Suite, spec lasuitev1alpha1.AppSpec) {
 			g := obj.(*lasuitev1alpha1.Grist)
 			g.Spec.AppSpec = spec
+			// The placement of the platform and of the Suite is not given to Grist (no placement in this version); one asked on the Grist entry is
+			// passed on, so that the Grist refuses it and says why.
+			g.Spec.Placement = s.Spec.Apps.Grist.Placement.DeepCopy()
 			g.Spec.GristSettings = s.Spec.Apps.Grist.GristSettings
 			if g.Spec.WorkersDomain == "" {
 				// Each doc worker has a host of its own, by default under the domain of the Suite.

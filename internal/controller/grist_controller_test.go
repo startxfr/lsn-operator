@@ -217,6 +217,37 @@ var _ = Describe("Grist controller", func() {
 		Expect(err).To(HaveOccurred(), "a workload exists for a refused edition")
 	})
 
+	It("refuses a placement, on the Grist or on a component, and a release that gives Grist components: a reason and no workload (no placement in v0.11)", func() {
+		refused := func(r reconcile.Reconciler, g *lasuitev1alpha1.Grist, reason, text string) {
+			GinkgoHelper()
+			pass(r, g)
+			pass(r, g)
+			degraded := condition(g, lasuitev1alpha1.ConditionDegraded)
+			Expect(degraded).NotTo(BeNil())
+			Expect(degraded.Reason).To(Equal(reason))
+			Expect(degraded.Message).To(ContainSubstring(text))
+			Expect(degraded.Message).NotTo(ContainSubstring("pool-x"), "the condition names no value of the placement")
+			err := k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: g.Name + "-home"}, &appsv1.Deployment{})
+			Expect(client.IgnoreNotFound(err)).To(Succeed())
+			Expect(err).To(HaveOccurred(), "a workload exists for a refused placement")
+		}
+		r := reconciler(serve())
+		refused(r, newGrist("grist-place-app", r.AllowedReleaseRepositories[0], func(g *lasuitev1alpha1.Grist) {
+			g.Spec.Placement = &lasuitev1alpha1.AppPlacement{NodeSelector: map[string]string{"pool": "pool-x"}}
+		}), lasuitev1alpha1.ReasonPolicyRefused, "Grist has no placement in this operator version")
+		refused(r, newGrist("grist-place-comp", r.AllowedReleaseRepositories[0], func(g *lasuitev1alpha1.Grist) {
+			g.Spec.Components = map[string]lasuitev1alpha1.AppComponent{"docWorkers": {Placement: &lasuitev1alpha1.AppPlacement{PriorityClassName: "pool-x"}}}
+		}), lasuitev1alpha1.ReasonPolicyRefused, "Grist has no placement in this operator version")
+
+		By("a release that gives Grist components")
+		withComponents := reconciler(serveAppWith(release.AppGrist, "grist-0.1.0.tgz", func(m string) string {
+			Expect(strings.HasSuffix(m, "      - docWorkers.persistence.storageClassName\n")).To(BeTrue(), "the Grist entry ends the test release")
+			return m + "    components:\n      home:\n        path: home\n"
+		}))
+		refused(withComponents, newGrist("grist-place-rel", withComponents.AllowedReleaseRepositories[0], nil), lasuitev1alpha1.ReasonReleaseUnavailable,
+			"grist components that receive a placement")
+	})
+
 	It("refuses a Grist while the operator runs without --enable-grist: no release is read and nothing is applied", func() {
 		repo := serve()
 		r := reconciler(repo)
