@@ -376,7 +376,8 @@ What the code of grist-t4 does after the design note on P1 and the reviews of it
      connection Secret of the app can cause one, on a Suite-managed Grist too, because the hash of those Secrets is an annotation of the pods. Inside a window only Pods equal to the render before pass.
   3. The Pods are listed, not watched: a change is seen at the next pass (30 seconds during a rollout, otherwise the resync period, 10 minutes, or an event of the app).
   4. The window counts from the apply. A legitimate rollout slower than 15 minutes ends in `PolicyRefused` until it is complete, then heals.
-  5. Two replicas of the operator need leader election (`--leader-elect`, off by default): without it the two would interleave the records, guarded only by the version of the object.
+  5. Two replicas of the operator need leader election. The shipped manifest runs one replica with `--leader-elect`; the flag is off by default in the binary. Without it two replicas would interleave
+     the records and, since the status is written without an optimistic lock (third amendment), overwrite each other's records and verdicts.
   6. On OpenShift the user, the group, the supplemental groups and the SELinux level of a live Pod are the SCC's: another range than the project's passes the check. The SCC admission is the guard.
   7. The object storage endpoint is checked as an address (the dial guard's list, no zone) and as a name. A name that resolves to a metadata service cannot be stopped by a check of the name. The egress
      NetworkPolicy of the namespace is the bound. Adding 192.0.0.192 (Oracle Cloud Classic; OCI uses 169.254.169.254, already listed) changes the policy of every namespace, so it left the Grist
@@ -387,7 +388,7 @@ What the code of grist-t4 does after the design note on P1 and the reviews of it
 ## Amendment (2026-12-20, second): no placement for Grist in v0.11, and what the record of a Suite-managed app relies on
 
 - **No placement for Grist in v0.11** (decision of the user, 2026-12-20, review C-4 of lsn-security). The live check does not compare a placement with the render, so the operator gives none:
-  - the chart has no node selector, toleration or priority class (fork commit 6706d4d87), and a placement key under `home` or `docWorkers` fails the render;
+  - the chart has no node selector, toleration or priority class (fork commit 6706d4d87; the chart of the tests pins 359feca1f, which only rewords the README), and a placement key under `home` or `docWorkers` fails the render;
   - a `Grist` with `spec.placement`, or a placement under `spec.components`, is refused (`PolicyRefused`) and nothing is applied; a suite release that gives Grist components is refused
     (`ReleaseUnavailable`);
   - **a Suite does not apply its placement, or the platform's, to its Grist**: the Grist pods go where the scheduler puts them. A placement asked on the Grist entry of a Suite is passed on, and the
@@ -407,7 +408,7 @@ What changed in the live check, and the residuals that it leaves:
   in full, against the render of the last Equal pass, and nothing else is (review B0).
 - **The verdict and the window are stored whatever another writer does** (reviews B1 and M-A1). The operator writes the status of an app with merge patches that carry no optimistic lock: a team that
   writes its Grist many times a second no longer makes the operator's write fail, so a refusal is stored and a window start is stored. This is sound only because the operator alone writes that
-  status (see the second amendment: a status verb granted to a tenant role breaks it). The start of a window is stored by a write of its own right after the apply; if it fails, no window is open in
+  status (see the second amendment: a status verb granted to a tenant role breaks it), and because one replica works at a time (leader election, residual 5). The start of a window is stored by a write of its own right after the apply; if it fails, no window is open in
   that pass. A pending window keeps the time of its record, and starts at the apply but never later than two minutes after the record: the bound is at most 17 minutes after the record.
 - **The live state is the verdict of the current pass** (review B5): a pass that stops before the live check, or whose read of the pods fails, leaves it unknown, and a change made then opens no window.
 - **The cache of the former checks** keeps the most recently used apps, at most 8 per namespace among the 256, and forgets a deleted app (review B3). A terminating Pod keeps its workload rolling, so
@@ -419,8 +420,9 @@ Residuals, for the user through lsn-main (in addition to those of the first amen
 
 8. **A Pod that a person makes, with a forged controller reference** (review S-A1). Its content must equal the render in full, but the check cannot tell its node from one that the scheduler chose:
    the kubelet marks every Pod as scheduled, including one whose `nodeName` was written at its creation. What is at stake is the placement (a node that the scheduler would not have chosen, the taints
-   skipped), never the content of the container. On OpenShift, the value of the annotation `k8s.ovn.org/pod-networks` and the name of a `grist-dockercfg-*` pull Secret are the same case: the network
-   identity of that Pod, never what runs in it (the image is pulled by digest). Making a Pod needs the right to create Pods, which no delegated role has.
+   skipped), never the content of the container. On OpenShift, the value of the annotation `k8s.ovn.org/pod-networks` and the name of a `grist-dockercfg-*` pull Secret are the same case: they may set the network
+   identity of that Pod, never what runs in it (the image is pulled by digest). Making a Pod needs the right to create Pods: no delegated role of the operator has it, but the built-in `admin` and `edit` roles (an OpenShift
+   project admin) do. Whether OVN-Kubernetes takes a value of the annotation written at the creation of a Pod is not verified ("may"); a read-only check is in T12.
 9. **The check is a sample** (review S-A2). The Pods are listed at each pass, not watched: a Pod that runs only between two passes (up to the resync period, 10 minutes, after an Equal pass) is not seen,
    and a team that can start a pass knows when the next one comes. Each Pod that is seen is checked in full.
 10. **Transient refusals** (review B6), all of which clear by themselves: an apply that fails half way (the workloads that changed and the ones that did not); a workload renamed by a new chart (its old
@@ -431,6 +433,18 @@ Residuals, for the user through lsn-main (in addition to those of the first amen
 13. **An OpenShift project node selector** adds `spec.nodeSelector` to every Pod of the project: the Pods are refused. To be checked read-only on the lab before the gate T12.
 14. **Load**: a team that writes its Grist many times a second starts as many passes. The writes of the operator no longer fail, but each pass applies and lists. A filter on the events of the app (a
     predicate on the generation) is a v0.12 item for every kind (lsn-operator WP-0013).
+
+## Amendment (2026-12-20, fourth): the review of af81613 by lsn-security (round 8)
+
+- **A status write is a difference with what is stored** (reviews R8-1 to R8-3). Each write reads the status as stored, without a cache, and sends the difference with the status of the pass, so a
+  field that the pass cleared after an earlier write of the same pass is sent as a null. The write is sent from a copy: the answer of the server never replaces what the pass holds (the inventory of
+  the apply, the URL, the conditions, the generation that it rendered). The pass of a kind whose pods are checked starts from the object as stored, never from the cache (review R8-4).
+- **A refusal is stored even when the object is padded** (review SZ). A team can make a growing status write fail by padding its object up to the size limit of the API server. When the write of a
+  refusal fails, the refusal is written again in a compact form (the live state, the records, the inventory, and conditions with one short message); when that fails too, a `VerdictNotStored`
+  Warning event and the operator log say so, and the pass is retried.
+- Residuals:
+  15. A refusal that cannot be stored even in the compact form shows only as the `PodsDrifted` and `VerdictNotStored` events, until the padding is removed.
+  16. An operator replica that has lost its leader lease but has not stopped yet can still write one status (leader election, residual 5): the next pass of the new leader writes the verdict again.
 
 ## Consequences
 

@@ -277,8 +277,8 @@ spec:
         priorityClassName: lasuite-collaboration
 ```
 
-Grist (behind `--enable-grist`) has no placement in this version: a `Grist` with `placement` or
-`components` is refused (`PolicyRefused`), and a `Suite` does not apply its placement, or the
+Grist (behind `--enable-grist`) has no placement in this version: a `Grist` whose `placement`, or the
+`placement` of one of its `components`, sets a `nodeSelector`, `tolerations` or a `priorityClassName` is refused (`PolicyRefused`), and a `Suite` does not apply its placement, or the
 platform's, to its Grist, whose pods go where the scheduler puts them. Placement for Grist comes
 in v0.12 ([ADR-0031](../adr/ADR-0031-grist-as-an-app-of-the-suite.md)). The operator compares the
 running Grist pods with what it renders: a `LimitRange` of the namespace that adds requests or
