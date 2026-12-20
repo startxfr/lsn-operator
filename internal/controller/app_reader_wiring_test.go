@@ -23,6 +23,7 @@ func TestEveryAppControllerGivesItsAPIReaderToTheReconcilerOfItsApp(t *testing.T
 		"drive":       (&DriveReconciler{APIReader: reader}).app(),
 		"messages":    (&MessagesReconciler{APIReader: reader}).app(),
 		"filescanner": (&FileScannerReconciler{APIReader: reader}).app(),
+		"grist":       (&GristReconciler{APIReader: reader}).app(),
 	} {
 		if got.apiReader != reader {
 			t.Errorf("%s: the reconciler of the app has no API reader", name)
@@ -37,6 +38,7 @@ func TestAnAppControllerWithNoAPIReaderDoesNotStart(t *testing.T) {
 		"drive":       (&DriveReconciler{}).SetupWithManager(nil),
 		"messages":    (&MessagesReconciler{}).SetupWithManager(nil),
 		"filescanner": (&FileScannerReconciler{}).SetupWithManager(nil),
+		"grist":       (&GristReconciler{}).SetupWithManager(nil),
 		"suite":       (&SuiteReconciler{}).SetupWithManager(nil),
 		"platform":    (&SuitePlatformReconciler{}).SetupWithManager(nil),
 	} {

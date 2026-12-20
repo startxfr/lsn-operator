@@ -20,6 +20,9 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 )
@@ -244,12 +247,21 @@ func TestGristATerminatingPodIsStillARollout(t *testing.T) {
 	}
 }
 
-// SZ: a team pads its Grist up to the size limit, and the status write of a refusal fails (not a conflict). The refusal is written again in a compact form; when that fails too, a Warning event says
-// that the verdict is not stored.
-func TestGristARefusalIsStoredWhenTheStatusWriteIsTooLarge(t *testing.T) {
+// SZ (round 9): the final write fails; the stored Equal is withdrawn by a write that only shrinks (unknown live state, Available False), and a Warning event says that the verdict is not
+// stored; when the withdrawal fails too, the event says that the stored status still says Equal. The size itself is simulated in ra9_review_test.go.
+func TestGristAStatusThatCannotBeWrittenWithdrawsTheStoredVerdict(t *testing.T) {
 	tooLarge := errors.New("etcdserver: request is too large")
-	t.Run("the compact refusal is stored", func(t *testing.T) {
+	eventsOf := func(rec *events.FakeRecorder) string {
+		var out []string
+		for len(rec.Events) > 0 {
+			out = append(out, <-rec.Events)
+		}
+		return strings.Join(out, "\n")
+	}
+	t.Run("the stored verdict is withdrawn", func(t *testing.T) {
 		f := newRolloutFixture(t, false)
+		rec := events.NewFakeRecorder(10)
+		f.r.recorder = rec
 		f.set("home-1", rolloutHome, "a")
 		f.want("Equal", f.pass("a", "a"), wantEqual)
 		f.set("home-1", rolloutHome, "a", "evil", rolloutHome, "x")
@@ -263,14 +275,14 @@ func TestGristARefusalIsStoredWhenTheStatusWriteIsTooLarge(t *testing.T) {
 		}
 		f.want("a foreign Pod", f.pass("a", "a"), wantRefused)
 		f.reload()
-		if !failed || f.g.Status.LiveState != lasuitev1alpha1.LiveRefused {
-			t.Fatalf("the refusal is not stored (write failed: %v): %q", failed, f.g.Status.LiveState)
+		if !failed || f.g.Status.LiveState != "" || meta.IsStatusConditionTrue(f.g.Status.Conditions, lasuitev1alpha1.ConditionAvailable) {
+			t.Fatalf("the stored verdict is not withdrawn (write failed: %v): %q", failed, f.g.Status.LiveState)
 		}
-		if c := meta.FindStatusCondition(f.g.Status.Conditions, lasuitev1alpha1.ConditionDegraded); c == nil || c.Reason != lasuitev1alpha1.ReasonPolicyRefused {
-			t.Errorf("the compact status does not say PolicyRefused: %+v", c)
+		if got := eventsOf(rec); !strings.Contains(got, "VerdictNotStored") || !strings.Contains(got, "unknown") {
+			t.Errorf("events: %s", got)
 		}
 	})
-	t.Run("nothing can be stored: a Warning event says so", func(t *testing.T) {
+	t.Run("nothing can be written: the event says that the stored status is stale", func(t *testing.T) {
 		f := newRolloutFixture(t, false)
 		rec := events.NewFakeRecorder(10)
 		f.r.recorder = rec
@@ -284,16 +296,43 @@ func TestGristARefusalIsStoredWhenTheStatusWriteIsTooLarge(t *testing.T) {
 			return nil
 		}
 		f.want("a foreign Pod", f.pass("a", "a"), wantRefused)
-		found := false
-		for len(rec.Events) > 0 {
-			if e := <-rec.Events; strings.Contains(e, "VerdictNotStored") {
-				found = true
-			}
-		}
-		if !found {
-			t.Error("no VerdictNotStored event")
+		if got := eventsOf(rec); !strings.Contains(got, "VerdictNotStored") || !strings.Contains(got, "still says") {
+			t.Errorf("events: %s", got)
 		}
 	})
+}
+
+// shrinkVerdict only removes or shortens: its JSON is never longer than the stored status, whatever the stored reasons and messages.
+func TestGristTheWithdrawalOfAVerdictOnlyShrinks(t *testing.T) {
+	for _, reason := range []string{"Reconciled", "Ok", "RollingOut"} {
+		g := &lasuitev1alpha1.Grist{ObjectMeta: metav1.ObjectMeta{Name: "g", Namespace: "acme", UID: "u"}}
+		g.Status.LiveState = lasuitev1alpha1.LiveEqual
+		setState(&g.Status.Conditions, 1, stateAvailable, reason, "")
+		before, _ := statusJSON(g)
+		shrunk := shrinkVerdict(g)
+		after, _ := statusJSON(shrunk)
+		if len(after) > len(before) {
+			t.Errorf("reason %s: the withdrawal grows the status: %d > %d bytes", reason, len(after), len(before))
+		}
+		if shrunk.GetAppStatus().LiveState != "" || meta.IsStatusConditionTrue(shrunk.GetAppStatus().Conditions, lasuitev1alpha1.ConditionAvailable) {
+			t.Errorf("reason %s: the verdict is not withdrawn: %+v", reason, shrunk.GetAppStatus())
+		}
+	}
+}
+
+// C-F3: nothing is written when the status of the pass is the stored one.
+func TestGristNoStatusWriteWhenNothingChanged(t *testing.T) {
+	f := newRolloutFixture(t, false)
+	f.set("home-1", rolloutHome, "a")
+	f.want("Equal", f.pass("a", "a"), wantEqual)
+	f.reload()
+	writes := f.writes
+	if err := f.r.patchStatus(context.Background(), f.g); err != nil {
+		t.Fatal(err)
+	}
+	if f.writes != writes {
+		t.Errorf("an unchanged status was written (%d writes)", f.writes-writes)
+	}
 }
 
 // R8-1 (reviewer A): the answer of a status write never replaces what the pass holds in memory: a team that writes the Grist during the pass (its metadata, or its spec, which moves the generation)
@@ -323,5 +362,31 @@ func TestGristAStatusWriteKeepsTheObjectOfThePass(t *testing.T) {
 	}
 	if f.g.Status.URL != "https://set.in.memory.example.com" || f.g.Status.LiveState != "" {
 		t.Errorf("the write of the record replaced the status of the pass: %q %q", f.g.Status.URL, f.g.Status.LiveState)
+	}
+}
+
+// A5: the body of a status write names the UID of the app it was computed for.
+func TestGristAStatusWriteNamesTheUIDOfTheApp(t *testing.T) {
+	g := &lasuitev1alpha1.Grist{ObjectMeta: metav1.ObjectMeta{Name: "grist", Namespace: "acme", UID: "uid-1"}}
+	var body string
+	cl := fake.NewClientBuilder().WithScheme(rolloutScheme(t)).WithObjects(g).WithStatusSubresource(g).WithInterceptorFuncs(interceptor.Funcs{
+		SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			data, err := patch.Data(obj)
+			body = string(data)
+			if err != nil {
+				return err
+			}
+			return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+		}}).Build()
+	r := &appReconciler{Client: cl, apiReader: cl, app: gristApp{enabled: true}}
+	if err := cl.Get(context.Background(), client.ObjectKeyFromObject(g), g); err != nil {
+		t.Fatal(err)
+	}
+	g.Status.URL = "https://grist.example.com"
+	if err := r.patchStatus(context.Background(), g); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(body, `"uid":"uid-1"`) || strings.Contains(body, "resourceVersion") {
+		t.Errorf("the body does not name the UID, or carries a resource version: %s", body)
 	}
 }

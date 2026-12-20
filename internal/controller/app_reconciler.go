@@ -255,9 +255,10 @@ type step struct {
 func (r *appReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	a := r.app.newObject()
 	reader := client.Reader(r.Client)
-	if _, live := r.app.(podSelector); live && r.apiReader != nil {
-		// A kind whose pods are checked starts its pass from the object as stored, never from a cache older than its last record or verdict (review R8-4 of lsn-security): its status
-		// writes carry no lock, so a pass from an older status would write its records and its verdict over newer ones.
+	if r.apiReader != nil {
+		// Every kind starts its pass from the object as stored, never from a cache that has not seen its last status write (reviews R8-4 and B9-1 of lsn-security): the status writes carry
+		// no lock and are a difference with the stored status, so a pass from an older object would write back the fields that it did not compute again (the inventory, the release pin,
+		// the records, the verdict).
 		reader = r.apiReader
 	}
 	if err := reader.Get(ctx, req.NamespacedName, a); err != nil {
@@ -285,32 +286,89 @@ func (r *appReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	return ctrl.Result{RequeueAfter: s.requeue}, nil
 }
 
-// storeStatus is the final status write of a pass. A refusal must be stored (review SZ of lsn-security): a team can make a growing status write fail by padding its object up to the size limit, so
-// when the write of a refusal fails the refusal is written again in a compact form; if that fails too, a Warning event and the log say that the verdict is not stored.
+// storeStatus is the final status write of a pass. When it fails, the stored status may still say that the pods are the render (Equal, RollingOut or Available) while this pass found otherwise
+// or could not look: a team can make the write fail by padding its object up to the size limit of the API server (reviews SZ, A1 to A3 and C-F1 of lsn-security). The stored verdict is then
+// withdrawn by a write that only removes or shortens (shrinkVerdict), so that it cannot be refused for size while the stored object fits; a Warning event VerdictNotStored says that the verdict of
+// the pass is not stored (also when the write failed for another reason), and whether the stored one could be withdrawn.
 func (r *appReconciler) storeStatus(ctx context.Context, a appObject) error {
 	err := r.patchStatus(ctx, a)
-	if err == nil || a.GetAppStatus().LiveState != lasuitev1alpha1.LiveRefused {
+	if err == nil {
+		return nil
+	}
+	logf.FromContext(ctx).Error(err, "the status of the app could not be written")
+	stored := r.app.newObject()
+	if gerr := r.statusReader().Get(ctx, client.ObjectKeyFromObject(a), stored); gerr != nil || stored.GetUID() != a.GetUID() || !staleVerdict(stored, a) {
+		if gerr != nil || passRefuses(a) {
+			r.event(a, corev1.EventTypeWarning, "VerdictNotStored", "the status of the pass could not be written")
+		}
 		return err
 	}
-	logf.FromContext(ctx).Error(err, "the status of the app could not be written; a compact refusal is written instead")
-	if cerr := r.patchStatus(ctx, compactRefusal(a)); cerr != nil {
-		r.event(a, corev1.EventTypeWarning, "VerdictNotStored", "the pods are refused, and the refusal could not be stored in the status")
-		logf.FromContext(ctx).Error(cerr, "the refusal of the pods could not be stored")
-		return cerr
+	if serr := r.patchStatus(ctx, shrinkVerdict(stored)); serr != nil {
+		r.event(a, corev1.EventTypeWarning, "VerdictNotStored", "the status could not be written, and the status that is stored still says that the pods are the render")
+		logf.FromContext(ctx).Error(serr, "the stored verdict could not be withdrawn")
+		return err
 	}
-	return nil
+	r.event(a, corev1.EventTypeWarning, "VerdictNotStored", "the status could not be written; the stored status now says that the state of the pods is unknown")
+	return err
 }
 
-// compactRefusal is a copy of the app whose status is the refusal of its pods in the smallest form: the live state, the records and the observed generation as they are, the inventory kept (prune
-// reads it), and conditions with a fixed short message.
-func compactRefusal(a appObject) appObject {
-	c := a.DeepCopyObject().(appObject)
-	st := c.GetAppStatus()
-	for i := range st.Conditions {
-		st.Conditions[i].Message = ""
+// staleVerdict: the stored status says that the pods are the render (Equal or RollingOut, or Available), and the pass does not say the same.
+func staleVerdict(stored, pass appObject) bool {
+	s, p := stored.GetAppStatus(), pass.GetAppStatus()
+	good := s.LiveState == lasuitev1alpha1.LiveEqual || s.LiveState == lasuitev1alpha1.LiveRollingOut
+	return (good && p.LiveState != s.LiveState) || (available(s) && !available(p))
+}
+
+func available(st *lasuitev1alpha1.AppStatus) bool {
+	return meta.IsStatusConditionTrue(st.Conditions, lasuitev1alpha1.ConditionAvailable)
+}
+
+// passRefuses tells whether the pass refuses: the pods are refused, or the pass refused before the apply (a record that could not be written, review B9-3).
+func passRefuses(a appObject) bool {
+	st := a.GetAppStatus()
+	if st.LiveState == lasuitev1alpha1.LiveRefused {
+		return true
 	}
-	setState(&st.Conditions, c.GetGeneration(), stateDegraded, lasuitev1alpha1.ReasonPolicyRefused, "the pods are refused; see the events")
+	c := meta.FindStatusCondition(st.Conditions, lasuitev1alpha1.ConditionDegraded)
+	return c != nil && c.Status == metav1.ConditionTrue && c.Reason == lasuitev1alpha1.ReasonPolicyRefused
+}
+
+// shrinkVerdict is the stored status with its verdict withdrawn, by removing or shortening only (review A3): the live state removed (unknown, never Equal), every condition message emptied,
+// Available False and Degraded True with a reason no longer than the stored one; nothing added, the records, the inventory and the rest as stored. Its JSON is never longer than the stored one.
+func shrinkVerdict(stored appObject) appObject {
+	c := stored.DeepCopyObject().(appObject)
+	st := c.GetAppStatus()
+	st.LiveState = ""
+	for i := range st.Conditions {
+		cond := &st.Conditions[i]
+		cond.Message = ""
+		switch {
+		case cond.Type == lasuitev1alpha1.ConditionAvailable && cond.Status == metav1.ConditionTrue:
+			cond.Status, cond.Reason = metav1.ConditionFalse, shorterReason(cond.Reason)
+		case cond.Type == lasuitev1alpha1.ConditionDegraded && cond.Status == metav1.ConditionFalse:
+			cond.Status, cond.Reason = metav1.ConditionTrue, shorterReason(cond.Reason)
+		}
+	}
 	return c
+}
+
+// shorterReason is the reason Unknown when it is not longer than the reason it replaces, else that reason.
+func shorterReason(stored string) string {
+	if len(reasonUnknown) <= len(stored) {
+		return reasonUnknown
+	}
+	return stored
+}
+
+// reasonUnknown is the reason of a stored verdict that was withdrawn.
+const reasonUnknown = "Unknown"
+
+// statusReader reads the status as stored: the API reader, else the client.
+func (r *appReconciler) statusReader() client.Reader {
+	if r.apiReader != nil {
+		return r.apiReader
+	}
+	return r.Client
 }
 
 // patchStatus stores the status of the app as a merge patch from base, with no optimistic lock (review M-A1 of lsn-security), so that a write of the object by another writer (an annotation, ten times
@@ -323,12 +381,8 @@ func compactRefusal(a appObject) appObject {
 // earlier write of the same pass is sent as a null. The patch is sent from a copy: the answer of the server never replaces what the pass holds in memory (the inventory of the apply, the URL, the
 // conditions, the generation); only the resource version is taken back. Nothing is written when the status is already the stored one.
 func (r *appReconciler) patchStatus(ctx context.Context, a appObject) error {
-	reader := client.Reader(r.Client)
-	if r.apiReader != nil {
-		reader = r.apiReader
-	}
 	stored := r.app.newObject()
-	if err := reader.Get(ctx, client.ObjectKeyFromObject(a), stored); err != nil {
+	if err := r.statusReader().Get(ctx, client.ObjectKeyFromObject(a), stored); err != nil {
 		return err
 	}
 	if stored.GetUID() != a.GetUID() {
@@ -350,6 +404,8 @@ func (r *appReconciler) patchStatus(ctx context.Context, a appObject) error {
 	if err != nil {
 		return err
 	}
+	// The UID of the app is in the body (review A5): the read above checked it, and the body names the object that the difference was computed for.
+	base.SetUID("")
 	if err := r.Status().Patch(ctx, obj, client.MergeFrom(base)); err != nil {
 		return err
 	}
