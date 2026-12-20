@@ -79,8 +79,9 @@ func serveAppWith(app, chartFile string, edit func(manifest string) string) stri
 	manifest := strings.Replace(string(data), entry.Chart.Repository, "oci://"+reg.Host()+"/charts/"+name, 1)
 	manifest = strings.Replace(manifest, entry.Chart.Digest, chartDesc.Digest.String(), 1)
 	// An app that no Suite manages runs only from a release that lists its allowed values (user decision of 2026-12-20 on P4).
-	// Messages cannot have a list: its specs run it in a Suite.
-	if app != release.AppMessages {
+	// Messages cannot have a list: its specs run it in a Suite. The test release of Grist carries its own list (review S1), which
+	// is the one that its specs test.
+	if app != release.AppMessages && app != release.AppGrist {
 		manifest = withAllowedValues(manifest, app)
 	}
 	if edit != nil {
