@@ -379,10 +379,25 @@ What the code of grist-t4 does after the design note on P1 and the reviews of it
   5. Two replicas of the operator need leader election (`--leader-elect`, off by default): without it the two would interleave the records, guarded only by the version of the object.
   6. On OpenShift the user, the group, the supplemental groups and the SELinux level of a live Pod are the SCC's: another range than the project's passes the check. The SCC admission is the guard.
   7. The object storage endpoint is checked as an address (the dial guard's list, no zone) and as a name. A name that resolves to a metadata service cannot be stopped by a check of the name. The egress
-     NetworkPolicy of the namespace is the bound. It lists 192.0.0.192 too since 4dc89fb. A namespace with an egress policy of its own gets no policy from the operator (`EgressPolicyByAdmin`), and then
-     relies on the administrator's policies.
+     NetworkPolicy of the namespace is the bound. Adding 192.0.0.192 (Oracle Cloud Classic; OCI uses 169.254.169.254, already listed) changes the policy of every namespace, so it left the Grist
+     branch and is reviewed apart in lsn-operator. A namespace with an egress policy of its own gets no policy from the operator (`EgressPolicyByAdmin`), and then relies on the administrator's policies.
 - **v0.12 follow-up: keep the former check across restarts.** Two options, the choice left to v0.12: the former Params in the app status (the administrator's address only as a hash, so that requirement 9
   and `TestGristAdminEmailIsInNoStatusConditionOrEvent` keep holding), or a ConfigMap that the operator alone writes.
+
+## Amendment (2026-12-20, second): no placement for Grist in v0.11, and what the record of a Suite-managed app relies on
+
+- **No placement for Grist in v0.11** (decision of the user, 2026-12-20, review C-4 of lsn-security). The live check does not compare a placement with the render, so the operator gives none:
+  - the chart has no node selector, toleration or priority class (fork commit 6706d4d87), and a placement key under `home` or `docWorkers` fails the render;
+  - a `Grist` with `spec.placement`, or a placement under `spec.components`, is refused (`PolicyRefused`) and nothing is applied; a suite release that gives Grist components is refused
+    (`ReleaseUnavailable`);
+  - **a Suite does not apply its placement, or the platform's, to its Grist**: the Grist pods go where the scheduler puts them. A placement asked on the Grist entry of a Suite is passed on, and the
+    Grist refuses it and says why.
+  Placement for Grist comes in v0.12, compared with the render like the rest of the pod.
+- **The record of a Suite-managed app** (design note P4, decision D1: record on equal). An app counts as the Suite's when the fields that the Suite owns equal the spec that the Suite computes, and only
+  once the status of the Suite that records it has been written. That proof holds because no tenant can write that status: the delegated roles (`config/rbac/delegation_roles.yaml`) grant no verb on a
+  status, and none of them aggregates into another role. **A cluster that grants a status verb on the Suite or app kinds to a tenant role, directly or through an aggregated ClusterRole (for example one
+  labelled to aggregate into the built-in `admin` or `edit`), breaks this proof**: a tenant could then write the record and make the Suite trust an app that it did not write. The administrator must not
+  grant it; `docs/user-guide/upgrading.md` points here.
 
 ## Consequences
 
