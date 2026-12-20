@@ -227,7 +227,7 @@ func TestRb9DocsReconcileFromStaleCache(t *testing.T) {
 	if err := cl.Status().Update(ctx, d); err != nil {
 		t.Fatal(err)
 	}
-	r := &appReconciler{Client: rb9StaleDocs{Client: cl, stale: stale}, apiReader: cl, app: docsApp{}}
+	r := &appReconciler{Client: rb9StaleDocs{Client: cl, stale: stale}, apiReader: cl, app: docsApp{}, fetch: noRelease}
 	if _, err := r.reconcile(ctx, ctrlRequest("acme", "docs")); err != nil {
 		t.Fatal(err)
 	}

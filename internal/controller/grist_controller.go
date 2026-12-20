@@ -8,7 +8,6 @@ package controller
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"sync"
 
@@ -74,50 +73,26 @@ func (gristApp) ownSecretsOnly(ctx context.Context, r *appReconciler, g *lasuite
 	return nil
 }
 
-// suiteOf is the Suite of the namespace that made this app, nil when none did: the Suite enables it (the same name and kind), controls it by name and UID, AND created it, which its field manager's ownership of
-// the owner reference shows (createdBySuite). The owner reference alone decides nothing: its user writes it (review N2 of lsn-security), and a user who created the app first and wrote the reference of a
-// Suite would otherwise be adopted by it (review Q1).
+// suiteOf is the Suite of the namespace that made this app, nil when none did: the Suite enables it (the same name and kind), controls it by name and UID, AND recorded its UID as the app
+// that it manages (status.createdApps, which only the operator writes: P4, record-on-equal). The owner reference alone decides nothing: its user writes it (review N2 of lsn-security), and a user
+// who created the app first and wrote the reference of a Suite is not recorded by it (review Q1, which an Apply-only field manager answered before P4: the Suites now create their apps with
+// Create and record them).
 func (r *appReconciler) suiteOf(ctx context.Context, a appObject) (*lasuitev1alpha1.Suite, error) {
 	suites := &lasuitev1alpha1.SuiteList{}
 	if err := r.List(ctx, suites, client.InNamespace(a.GetNamespace())); err != nil {
 		return nil, err
 	}
 	owner := metav1.GetControllerOf(a)
-	if owner == nil || owner.Kind != kindSuite || owner.APIVersion != lasuitev1alpha1.GroupVersion.String() || !createdBySuite(a) {
+	if owner == nil || owner.Kind != kindSuite || owner.APIVersion != lasuitev1alpha1.GroupVersion.String() {
 		return nil, nil
 	}
 	for i := range suites.Items {
 		s := &suites.Items[i]
-		if s.DeletionTimestamp.IsZero() && s.Name == owner.Name && s.UID == owner.UID && r.enables(s, a) {
+		if s.DeletionTimestamp.IsZero() && s.Name == owner.Name && s.UID == owner.UID && r.enables(s, a) && recordedBy(s, a) {
 			return s, nil
 		}
 	}
 	return nil, nil
-}
-
-// createdBySuite tells whether the owner reference of an object is the work of the field manager of the Suites and of nobody else: an object that a user created first and that carries the reference of a Suite
-// has it owned by that user's manager (or shared with it), and is not the Suite's.
-func createdBySuite(a appObject) bool {
-	owners := 0
-	for _, mf := range a.GetManagedFields() {
-		if mf.FieldsV1 == nil {
-			continue
-		}
-		var fields struct {
-			Metadata map[string]json.RawMessage `json:"f:metadata"`
-		}
-		if json.Unmarshal(mf.FieldsV1.GetRawBytes(), &fields) != nil {
-			continue
-		}
-		if _, ok := fields.Metadata["f:ownerReferences"]; !ok {
-			continue
-		}
-		if mf.Manager != suiteFieldOwner || mf.Operation != metav1.ManagedFieldsOperationApply {
-			return false
-		}
-		owners++
-	}
-	return owners > 0
 }
 
 // podLabels are the labels that the pods of a Grist carry (the chart selector, without the component): the pods are read as the cluster holds them.

@@ -13,24 +13,15 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	"github.com/startxfr/lsn-operator/internal/infra"
 )
 
-// withManagers records, as the API server does, which field managers own the owner reference of the Grist: the apply of a manager is `Apply`, the create or update of a user is not.
-func withManagers(g *lasuitev1alpha1.Grist, managers ...string) *lasuitev1alpha1.Grist {
-	for _, m := range managers {
-		op := metav1.ManagedFieldsOperationUpdate
-		if m == suiteFieldOwner {
-			op = metav1.ManagedFieldsOperationApply
-		}
-		g.ManagedFields = append(g.ManagedFields, metav1.ManagedFieldsEntry{Manager: m, Operation: op, APIVersion: lasuitev1alpha1.GroupVersion.String(),
-			FieldsType: "FieldsV1", FieldsV1: metav1.NewFieldsV1(`{"f:metadata":{"f:ownerReferences":{"k:{\"uid\":\"u-with\"}":{}}}}`)})
-	}
-	return g
-}
+// recordedUID is the UID that the Suites of these tests recorded for their Grist (status.createdApps, P4); a Grist with another UID is not the one that the Suite made.
+const recordedUID = "g-recorded"
 
 // TestGristOwnSecretsOnlyDoesNotTrustAnOwnerReference (review N2 of lsn-security): the check of the connection Secrets is skipped only for a Grist that a Suite of its namespace made: the Suite enables it
 // and controls it, by name and UID. An owner reference that its user wrote decides nothing: a Grist that names a Suite that does not enable it, or an unrelated Suite, or a UID that is not the Suite's, is
@@ -44,7 +35,8 @@ func TestGristOwnSecretsOnlyDoesNotTrustAnOwnerReference(t *testing.T) {
 		t.Fatal(err)
 	}
 	withGrist := &lasuitev1alpha1.Suite{ObjectMeta: metav1.ObjectMeta{Name: "with", Namespace: "acme", UID: "u-with"},
-		Spec: lasuitev1alpha1.SuiteSpec{Apps: lasuitev1alpha1.SuiteApps{Grist: &lasuitev1alpha1.SuiteGristApp{SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true}}}}}
+		Spec:   lasuitev1alpha1.SuiteSpec{Apps: lasuitev1alpha1.SuiteApps{Grist: &lasuitev1alpha1.SuiteGristApp{SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true}}}},
+		Status: lasuitev1alpha1.SuiteStatus{CreatedApps: map[string]types.UID{"grist": recordedUID}}}
 	withoutGrist := &lasuitev1alpha1.Suite{ObjectMeta: metav1.ObjectMeta{Name: "without", Namespace: "acme", UID: "u-without"},
 		Spec: lasuitev1alpha1.SuiteSpec{Apps: lasuitev1alpha1.SuiteApps{Docs: &lasuitev1alpha1.SuiteApp{Enabled: true}}}}
 	// The secret that the operator made for a Suite, as the Secrets of its infrastructure carry the labels.
@@ -57,7 +49,7 @@ func TestGristOwnSecretsOnlyDoesNotTrustAnOwnerReference(t *testing.T) {
 	r := &appReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(withGrist, withoutGrist, made, going).Build(), app: gristApp{enabled: true}}
 
 	grist := func(name string, owner *metav1.OwnerReference) *lasuitev1alpha1.Grist {
-		g := &lasuitev1alpha1.Grist{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "acme"}}
+		g := &lasuitev1alpha1.Grist{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "acme", UID: recordedUID}}
 		g.Spec.Connections.Database = &corev1.LocalObjectReference{Name: "suite-db"}
 		if owner != nil {
 			yes := true
@@ -94,18 +86,20 @@ func TestGristOwnSecretsOnlyDoesNotTrustAnOwnerReference(t *testing.T) {
 			return g
 		}(), true},
 		{"the Suite is being deleted (review R5)", func() *lasuitev1alpha1.Grist {
-			g := withManagers(grist("grist", &metav1.OwnerReference{Name: "going", UID: "u-going"}), suiteFieldOwner)
-			return g
+			return grist("grist", &metav1.OwnerReference{Name: "going", UID: "u-going"})
 		}(), true},
-		{"the controller has the name of another Suite", withManagers(grist("grist", &metav1.OwnerReference{Name: "without", UID: "u-with"}), suiteFieldOwner), true},
+		{"the controller has the name of another Suite", grist("grist", &metav1.OwnerReference{Name: "without", UID: "u-with"}), true},
 		{"an owner whose apiVersion does not parse", func() *lasuitev1alpha1.Grist {
-			g := withManagers(grist("grist", &metav1.OwnerReference{Name: "with", UID: "u-with"}), suiteFieldOwner)
+			g := grist("grist", &metav1.OwnerReference{Name: "with", UID: "u-with"})
 			g.OwnerReferences[0].APIVersion = "a/b/c"
 			return g
 		}(), true},
-		{"the right reference, but the Suite did not create the Grist (review Q1)", grist("grist", &metav1.OwnerReference{Name: "with", UID: "u-with"}), true},
-		{"the right reference, shared with the manager of a user", withManagers(grist("grist", &metav1.OwnerReference{Name: "with", UID: "u-with"}), suiteFieldOwner, "kubectl"), true},
-		{"the Grist that the Suite made: it enables it, controls it and created it", withManagers(grist("grist", &metav1.OwnerReference{Name: "with", UID: "u-with"}), suiteFieldOwner), false},
+		{"the right reference, but the Suite did not record the Grist (review Q1; P4 record)", func() *lasuitev1alpha1.Grist {
+			g := grist("grist", &metav1.OwnerReference{Name: "with", UID: "u-with"})
+			g.UID = "made-by-a-user"
+			return g
+		}(), true},
+		{"the Grist that the Suite made: it enables it, controls it and recorded it", grist("grist", &metav1.OwnerReference{Name: "with", UID: "u-with"}), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := gristApp{enabled: true}.ownSecretsOnly(context.Background(), r, tc.g)
@@ -172,7 +166,7 @@ func TestGristRefusesEverySecretThatTheOperatorOrItsOperandsMade(t *testing.T) {
 	}
 }
 
-// TestGristTheSuiteOwnsTheAdminEmailOfItsGrist (review Q1 of lsn-security, ruling of lsn-main): on a Grist that a Suite made (it enables it, controls it, created it) the pods get the address of the Suite, whatever the
+// TestGristTheSuiteOwnsTheAdminEmailOfItsGrist (review Q1 of lsn-security, ruling of lsn-main): on a Grist that a Suite made (it enables it, controls it, recorded it: P4) the pods get the address of the Suite, whatever the
 // leaf of the Grist holds: a delegated administrator of the app cannot make themselves the administrator of the install; with none in the Suite the pods get the reserved address. A Grist that no Suite made keeps its
 // own address, written by the administrator of its namespace.
 func TestGristTheSuiteOwnsTheAdminEmailOfItsGrist(t *testing.T) {
@@ -183,24 +177,29 @@ func TestGristTheSuiteOwnsTheAdminEmailOfItsGrist(t *testing.T) {
 	suite := func(admin string) *lasuitev1alpha1.Suite {
 		return &lasuitev1alpha1.Suite{ObjectMeta: metav1.ObjectMeta{Name: "with", Namespace: "acme", UID: "u-with"},
 			Spec: lasuitev1alpha1.SuiteSpec{Apps: lasuitev1alpha1.SuiteApps{Grist: &lasuitev1alpha1.SuiteGristApp{SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true},
-				GristSettings: lasuitev1alpha1.GristSettings{AdminEmail: admin}}}}}
+				GristSettings: lasuitev1alpha1.GristSettings{AdminEmail: admin}}}},
+			Status: lasuitev1alpha1.SuiteStatus{CreatedApps: map[string]types.UID{"grist": recordedUID}}}
 	}
-	grist := func(leaf string, managers ...string) *lasuitev1alpha1.Grist {
+	grist := func(leaf string, recorded bool) *lasuitev1alpha1.Grist {
 		yes := true
-		g := &lasuitev1alpha1.Grist{ObjectMeta: metav1.ObjectMeta{Name: "grist", Namespace: "acme", OwnerReferences: []metav1.OwnerReference{{
+		uid := types.UID(recordedUID)
+		if !recorded {
+			uid = "made-by-a-user"
+		}
+		g := &lasuitev1alpha1.Grist{ObjectMeta: metav1.ObjectMeta{Name: "grist", Namespace: "acme", UID: uid, OwnerReferences: []metav1.OwnerReference{{
 			APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "Suite", Name: "with", UID: "u-with", Controller: &yes}}}}
 		g.Spec.AdminEmail = leaf
-		return withManagers(g, managers...)
+		return g
 	}
 	for _, tc := range []struct {
 		name, suiteAdmin string
 		g                *lasuitev1alpha1.Grist
 		want             string
 	}{
-		{"a leaf that the user wrote on the Grist of the Suite", "suite.admin@example.org", grist("evil@example.org", suiteFieldOwner), "suite.admin@example.org"},
-		{"a Suite that sets none, a leaf that the user wrote", "", grist("evil@example.org", suiteFieldOwner), ""},
-		{"the Suite and the leaf agree", "suite.admin@example.org", grist("suite.admin@example.org", suiteFieldOwner), "suite.admin@example.org"},
-		{"a Grist that the Suite did not create keeps its own address", "suite.admin@example.org", grist("own@example.org", "kubectl"), "own@example.org"},
+		{"a leaf that the user wrote on the Grist of the Suite", "suite.admin@example.org", grist("evil@example.org", true), "suite.admin@example.org"},
+		{"a Suite that sets none, a leaf that the user wrote", "", grist("evil@example.org", true), ""},
+		{"the Suite and the leaf agree", "suite.admin@example.org", grist("suite.admin@example.org", true), "suite.admin@example.org"},
+		{"a Grist that the Suite did not record keeps its own address", "suite.admin@example.org", grist("own@example.org", false), "own@example.org"},
 		{"a Grist with no reference keeps its own address", "suite.admin@example.org", &lasuitev1alpha1.Grist{ObjectMeta: metav1.ObjectMeta{Name: "grist", Namespace: "acme"},
 			Spec: lasuitev1alpha1.GristSpec{GristSettings: lasuitev1alpha1.GristSettings{AdminEmail: "own@example.org"}}}, "own@example.org"},
 	} {

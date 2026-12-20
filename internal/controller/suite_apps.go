@@ -147,7 +147,7 @@ func (r *SuiteReconciler) reconcileApps(ctx context.Context, s *lasuitev1alpha1.
 	out := appsOutcome{applied: true, available: true}
 	for _, app := range suiteApps {
 		settings := app.settings(s.Spec.Apps)
-		if app.name == release.AppGrist && !r.EnableGrist && settings != nil {
+		if r.gristIsOff(app, settings) {
 			// The kind is off in this operator: a Suite that enables it creates nothing for it and says why. A Suite that does not enable it goes on below: a Grist that it made is
 			// deleted, whatever the flag says, so that nothing stays deployed (review S-F).
 			waiting = append(waiting, app.name+" ("+gristDisabled+")")
@@ -779,6 +779,11 @@ func (r *SuiteReconciler) applyApp(ctx context.Context, s *lasuitev1alpha1.Suite
 	unstructured.RemoveNestedField(u.Object, "spec", "values")
 	return r.Apply(ctx, client.ApplyConfigurationFromUnstructured(u),
 		client.FieldOwner(suiteFieldOwner), client.ForceOwnership)
+}
+
+// gristIsOff: the Suite enables Grist while the kind is off in this operator (--enable-grist).
+func (r *SuiteReconciler) gristIsOff(app suiteApp, settings *lasuitev1alpha1.SuiteApp) bool {
+	return app.name == release.AppGrist && !r.EnableGrist && settings != nil
 }
 
 // clearStaleAdmin makes the leaf adminEmail of a Grist that the Suite made what the Suite says: the pods read the Suite's value whatever the leaf holds (effectiveAdminEmail), but a leaf that someone else wrote,

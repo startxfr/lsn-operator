@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/release"
 )
 
 const (
@@ -94,7 +95,9 @@ func newRolloutFixture(t *testing.T, rolling bool) *rolloutFixture {
 			}
 			return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
 		}}).Build()
-	f.r = &appReconciler{Client: f.cl, apiReader: f.cl, app: gristApp{enabled: true}, clock: func() time.Time { return f.clock }, formerChecks: &formerChecks{}}
+	f.r = &appReconciler{Client: f.cl, apiReader: f.cl, app: gristApp{enabled: true}, clock: func() time.Time { return f.clock }, formerChecks: &formerChecks{},
+		// No release in this fixture: a reconcile() stops early, in the release step (since P4 it comes before the check of the host).
+		fetch: noRelease}
 	f.g = g
 	if err := f.cl.Get(context.Background(), client.ObjectKeyFromObject(g), g); err != nil {
 		t.Fatal(err)
@@ -134,6 +137,12 @@ func (f *rolloutFixture) reload() {
 		f.t.Fatal(err)
 	}
 	f.g = g
+}
+
+// noRelease is the release fetcher of the fixtures that hold no suite release: a reconcile() stops early, in the release step (since P4 it comes before
+// the check of the host).
+func noRelease(context.Context, release.Source, string) (*release.Resolved, error) {
+	return nil, errors.New("no suite release in this fixture")
 }
 
 // ctrlRequest is the request of a reconcile.

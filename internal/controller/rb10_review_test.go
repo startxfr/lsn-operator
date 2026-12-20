@@ -133,7 +133,7 @@ func TestRb10NonGristReconcileFromStaleCacheKeepsEveryField(t *testing.T) {
 	for _, c := range rb10Cases() {
 		t.Run(c.name, func(t *testing.T) {
 			cl, stale := rb10Setup(t, c)
-			r := &appReconciler{Client: rb10Stale{Client: cl, stale: stale}, apiReader: cl, app: c.kind}
+			r := &appReconciler{Client: rb10Stale{Client: cl, stale: stale}, apiReader: cl, app: c.kind, fetch: noRelease}
 			if _, err := r.reconcile(context.Background(), ctrlRequest("acme", c.name)); err != nil {
 				t.Fatal(err)
 			}
@@ -180,7 +180,7 @@ func TestRb10NonGristTransientWriteFailureShrinks(t *testing.T) {
 					return cc.SubResource(sub).Patch(ctx, obj, patch, opts...)
 				}})
 			rec := events.NewFakeRecorder(10)
-			r := &appReconciler{Client: wrapped, apiReader: cl, app: c.kind, recorder: rec}
+			r := &appReconciler{Client: wrapped, apiReader: cl, app: c.kind, recorder: rec, fetch: noRelease}
 			_, err := r.reconcile(context.Background(), ctrlRequest("acme", c.name))
 			t.Logf("reconcile error: %v", err)
 			if err == nil {
@@ -227,7 +227,7 @@ func TestRb10DeletedDuringPassEvent(t *testing.T) {
 			return cc.Get(ctx, key, obj, opts...)
 		}})
 	rec := events.NewFakeRecorder(10)
-	r := &appReconciler{Client: wrapped, apiReader: reader, app: c.kind, recorder: rec}
+	r := &appReconciler{Client: wrapped, apiReader: reader, app: c.kind, recorder: rec, fetch: noRelease}
 	_, err := r.reconcile(context.Background(), ctrlRequest("acme", c.name))
 	t.Logf("reconcile error: %v (reads of the app: %d)", err, reads)
 	for len(rec.Events) > 0 {
@@ -261,7 +261,7 @@ func TestRb10WithdrawalRemovesAvailable(t *testing.T) {
 			}
 			return cc.SubResource(sub).Patch(ctx, obj, patch, opts...)
 		}})
-	r := &appReconciler{Client: wrapped, apiReader: cl, app: c.kind, recorder: events.NewFakeRecorder(10)}
+	r := &appReconciler{Client: wrapped, apiReader: cl, app: c.kind, recorder: events.NewFakeRecorder(10), fetch: noRelease}
 	_, _ = r.reconcile(ctx, ctrlRequest("acme", c.name))
 	av := meta.FindStatusCondition(rb10Read(t, cl, c).GetAppStatus().Conditions, lasuitev1alpha1.ConditionAvailable)
 	if av != nil {

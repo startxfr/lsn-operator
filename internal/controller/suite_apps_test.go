@@ -401,14 +401,14 @@ var _ = Describe("Suite composition", func() {
 		g := &lasuitev1alpha1.Grist{}
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "grist"}, g)).To(Succeed())
 		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, g))).To(Succeed()) })
-		Expect(createdBySuite(g)).To(BeTrue(), "the owner reference of the Grist of the Suite is owned by the field manager of the Suites")
+		Expect(recordedBy(s, g)).To(BeTrue(), "the Suite recorded its Grist (status.createdApps)")
 		g.Spec.AdminEmail = "evil@example.org"
 		Expect(k8sClient.Update(ctx, g)).To(Succeed())
 		_, _, err = r.reconcileApps(ctx, s, newSuitePlatform("prod"))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(g), g)).To(Succeed())
 		Expect(g.Spec.AdminEmail).To(BeEmpty(), "the Suite sets no administrator: the leaf goes")
-		Expect(createdBySuite(g)).To(BeTrue())
+		Expect(recordedBy(s, g)).To(BeTrue())
 	})
 
 	It("holds the closure of the plain HTTP of Keycloak until Grist runs with the HTTPS URL and CA (D1, effect gate)", func() {

@@ -521,9 +521,7 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 	if stop != nil {
 		return *stop
 	}
-	if internal, ok := r.app.(internalApp); ok {
-		st.URL = internal.serviceURL(a)
-	} else if stop := publicURL(spec, st); stop != nil {
+	if stop := r.setURL(a); stop != nil {
 		return *stop
 	}
 	app, ok := resolved.Release.Apps[r.app.releaseApp()]
@@ -586,15 +584,7 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 	}
 
 	// Supported: what the operator cannot vouch for.
-	notApplied := vals.notApplied
-	if len(droppedReplicas) > 0 {
-		notApplied = append(slices.Clone(notApplied), strings.Join(namedFirst(prefixed("spec.values.", droppedReplicas)), ", ")+
-			" (the replicas of an app of a Suite come from the Suite)")
-	}
-	if ignored {
-		notApplied = append(slices.Clone(notApplied), "spec.release (the Suite sets the release source of its apps)")
-	}
-	reason, unsupported := unsupportedSpec(spec, res, notApplied)
+	reason, unsupported := unsupportedSpec(spec, res, notAppliedOf(vals.notApplied, droppedReplicas, ignored))
 	r.announceNotAllowed(a, res)
 	r.valuesRestricted(a, app, refuse, suite, user, setCond)
 	if stop := refusedStep(res, setCond); stop != nil {
@@ -1903,6 +1893,20 @@ func connectionSecrets(c lasuitev1alpha1.AppConnections) []string {
 	return names
 }
 
+// notAppliedOf is what the operator does not apply of the spec: the fields of the app kind, the replicas that a Suite app takes from its Suite, and
+// spec.release on an app of a Suite.
+func notAppliedOf(kindFields, droppedReplicas []string, ignored bool) []string {
+	notApplied := kindFields
+	if len(droppedReplicas) > 0 {
+		notApplied = append(slices.Clone(notApplied), strings.Join(namedFirst(prefixed("spec.values.", droppedReplicas)), ", ")+
+			" (the replicas of an app of a Suite come from the Suite)")
+	}
+	if ignored {
+		notApplied = append(slices.Clone(notApplied), "spec.release (the Suite sets the release source of its apps)")
+	}
+	return notApplied
+}
+
 // unsupportedSpec lists what the operator cannot vouch for in an app spec and its render,
 // with the reason of the Supported condition.
 func unsupportedSpec(spec *lasuitev1alpha1.AppSpec, res *render.Result, notApplied []string) (string, []string) {
@@ -2002,6 +2006,16 @@ func whose(owner *lasuitev1alpha1.Suite) string {
 		return "the Suite " + owner.Name + " names"
 	}
 	return "the namespace is enrolled for"
+}
+
+// setURL writes the URL of the app in its status: the Service of an internal app, else its host, which is required and must be a lowercase DNS name (publicURL).
+func (r *appReconciler) setURL(a appObject) *step {
+	st := a.GetAppStatus()
+	if internal, ok := r.app.(internalApp); ok {
+		st.URL = internal.serviceURL(a)
+		return nil
+	}
+	return publicURL(a.GetAppSpec(), st)
 }
 
 // valuesRestricted sets the condition that says whether the suite release limits the values of the user (ADR-0029).
