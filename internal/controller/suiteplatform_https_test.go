@@ -258,8 +258,18 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		e.reconcileOnce()
 		Expect(httpEnabled(e)).To(BeFalse())
 		Expect(sp.Status.IdentityTransport).To(Equal("httpsOnly"))
-		Expect(meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionKeycloakOverHTTP)).To(BeNil())
 		Expect(meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionHTTPCloseBlocked)).To(BeNil())
+		// The Ready of the Keycloak operator names no generation here: it does not tell which pods it measures (G1).
+		closing := meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionKeycloakOverHTTP)
+		Expect(closing).NotTo(BeNil(), "the pods that serve HTTP may still run")
+		Expect(closing.Message).To(ContainSubstring("closing"))
+		By("removing KeycloakOverHTTP once the Keycloak operator reports Ready for the generation that closed the port")
+		closed := e.keycloakResource()
+		Expect(unstructured.SetNestedSlice(closed.Object, []any{map[string]any{"type": "Ready", "status": "True",
+			"observedGeneration": closed.GetGeneration()}}, "status", "conditions")).To(Succeed())
+		Expect(k8sClient.Status().Update(ctx, closed)).To(Succeed())
+		e.reconcileOnce()
+		Expect(meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionKeycloakOverHTTP)).To(BeNil())
 
 		By("never going back to HTTP when the certificate goes: the platform waits and says so")
 		Expect(k8sClient.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: e.ns, Name: "ctl-https-keycloak-serving"}})).
@@ -997,6 +1007,41 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		Expect(meta.FindStatusCondition(e.sp.Status.Conditions, lasuitev1alpha1.ConditionKeycloakOverHTTP)).To(BeNil())
 	})
 
+	It("measures the rollout on the resource as the apply left it, not on a cache one generation behind (G1)", func() {
+		// On the SNO gate of v0.11.0-rc.1, KeycloakOverHTTP went 20 to 30 s before the pods that served HTTP were replaced: the pass
+		// that closed the port read the Keycloak resource from the cache, which still held the generation before, Ready for it.
+		e := httpsRecorded("ctl-https-g1")
+		readyAt := func(generation int64) {
+			GinkgoHelper()
+			kc := e.keycloakResource()
+			Expect(unstructured.SetNestedSlice(kc.Object, []any{map[string]any{"type": "Ready", "status": "True", "observedGeneration": generation}},
+				"status", "conditions")).To(Succeed())
+			Expect(k8sClient.Status().Update(ctx, kc)).To(Succeed())
+		}
+		open := e.keycloakResource().GetGeneration()
+		readyAt(open)
+		stale := e.keycloakResource() // the pods that serve HTTP, Ready for their generation
+		DeferCleanup(func() { e.r.Client, e.r.APIReader = k8sClient, nil })
+
+		By("the cache and the reader both lag the apply that closes the port: the condition stays, closing")
+		e.r.Client = staleKeycloak{Client: k8sClient, stale: stale}
+		e.r.APIReader = staleKeycloak{Client: k8sClient, stale: stale}
+		Expect(e.reconcileOnce()).To(Equal(keycloakPoll), "it looks again soon, until the pods have rolled out")
+		Expect(e.sp.Status.IdentityTransport).To(Equal("httpsOnly"))
+		Expect(httpEnabled(e)).To(BeFalse())
+		Expect(e.keycloakResource().GetGeneration()).To(BeNumerically(">", open))
+		warning := meta.FindStatusCondition(e.sp.Status.Conditions, lasuitev1alpha1.ConditionKeycloakOverHTTP)
+		Expect(warning).NotTo(BeNil(), "a resource older than the apply measures the pods that serve HTTP")
+		Expect(warning.Message).To(ContainSubstring("closing"))
+
+		By("the API server has the pods of the closure ready, the cache still lags: the condition goes in that pass")
+		e.r.APIReader = k8sClient
+		readyAt(e.keycloakResource().GetGeneration())
+		e.reconcileOnce()
+		Expect(meta.FindStatusCondition(e.sp.Status.Conditions, lasuitev1alpha1.ConditionKeycloakOverHTTP)).To(BeNil(),
+			"the resource is read from the API server, not from the cache")
+	})
+
 	It("closes HTTP only once the closure is recorded: when the status cannot be written, Keycloak is left as it is", func() {
 		e := newEnv("ctl-https-write")
 		e.reconcileOnce()
@@ -1132,4 +1177,19 @@ func (c *countingReader) Get(ctx context.Context, key client.ObjectKey, obj clie
 		return c.err
 	}
 	return c.Reader.Get(ctx, key, obj, opts...)
+}
+
+// staleKeycloak serves the Keycloak resource as it was (stale) to every Get, as a cache that lags the apply would, and passes the rest.
+type staleKeycloak struct {
+	client.Client
+	stale *unstructured.Unstructured
+}
+
+func (c staleKeycloak) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if u, ok := obj.(*unstructured.Unstructured); ok && u.GetKind() == "Keycloak" && key.Name == c.stale.GetName() &&
+		key.Namespace == c.stale.GetNamespace() {
+		c.stale.DeepCopyInto(u)
+		return nil
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
 }

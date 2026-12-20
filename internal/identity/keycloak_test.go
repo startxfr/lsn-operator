@@ -409,7 +409,7 @@ func TestKeycloakRolledOutMeasuresTheGeneration(t *testing.T) {
 		"ready of a later one":           {kc(2, map[string]any{"type": "Ready", "status": "True", "observedGeneration": int64(3)}), true},
 		"ready as a float":               {kc(2, map[string]any{"type": "Ready", "status": "True", "observedGeneration": float64(1)}), false},
 		"not ready":                      {kc(2, map[string]any{"type": "Ready", "status": "False", "observedGeneration": int64(2)}), false},
-		"ready with no generation":       {kc(2, map[string]any{"type": "Ready", "status": "True"}), true},
+		"ready with no generation":       {kc(2, map[string]any{"type": "Ready", "status": "True"}), false},
 	} {
 		if got := KeycloakRolledOut(tc.u); got != tc.want {
 			t.Errorf("%s: %v, want %v", name, got, tc.want)

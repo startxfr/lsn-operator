@@ -477,9 +477,9 @@ func KeycloakReady(u *unstructured.Unstructured) (bool, string) {
 }
 
 // KeycloakRolledOut tells whether the Ready condition of the Keycloak resource is the one of its current generation: the Keycloak operator
-// may still report Ready for the generation before, while the pods of that generation run. A condition that carries no generation (an
-// operator that does not set it) is taken for current: the probe of the operator, which is made over the port that it is about, is the check
-// then.
+// may still report Ready for the generation before, while the pods of that generation run. A condition that carries no generation is not
+// taken for current: it cannot tell which pods it measures, and the warning that waits on it stays (the Keycloak operator that the operator
+// supports sets it).
 func KeycloakRolledOut(u *unstructured.Unstructured) bool {
 	conds, _, _ := unstructured.NestedSlice(u.Object, "status", "conditions")
 	for _, c := range conds {
@@ -496,7 +496,7 @@ func KeycloakRolledOut(u *unstructured.Unstructured) bool {
 		case float64:
 			return int64(g) >= u.GetGeneration()
 		}
-		return true
+		return false
 	}
 	return false
 }

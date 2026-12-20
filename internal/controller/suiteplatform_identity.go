@@ -250,13 +250,19 @@ func (r *SuitePlatformReconciler) reconcileKeycloak(ctx context.Context, sp *las
 		return 0, fmt.Errorf("apply the Keycloak %s: %w", exposure.GetKind(), err)
 	}
 
+	// The apply wrote back the resource as the API server has it: the generation that closes the HTTP port, when this pass closed it.
+	// The resource is read from the API server, not from the cache, which may still hold the generation before, Ready for it: the pods
+	// it measures would be the ones that serve HTTP (G1 of the v0.11.0-rc.1 gate). keycloakRolledOut also refuses a resource older than
+	// the apply, should a reader lag all the same.
+	applied := kc.GetGeneration()
 	observed := &unstructured.Unstructured{}
 	observed.SetGroupVersionKind(kc.GroupVersionKind())
-	if err := r.Get(ctx, client.ObjectKeyFromObject(kc), observed); err != nil {
+	if err := r.reader().Get(ctx, client.ObjectKeyFromObject(kc), observed); err != nil {
 		return 0, err
 	}
 	ready, msg := identity.KeycloakReady(observed)
-	setTransportCondition(sp, identity.KeycloakRolledOut(observed))
+	rolledOut := keycloakRolledOut(observed, applied)
+	setTransportCondition(sp, rolledOut)
 	if waiting != "" {
 		setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady, waiting)
 		return keycloakPoll, nil
@@ -265,12 +271,18 @@ func (r *SuitePlatformReconciler) reconcileKeycloak(ctx context.Context, sp *las
 		setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady, msg)
 		return keycloakPoll, nil
 	}
-	return r.finishKeycloak(ctx, sp, observed, tls, serviceCA, trust.Bundle, msg)
+	return r.finishKeycloak(ctx, sp, observed, rolledOut, tls, serviceCA, trust.Bundle, msg)
+}
+
+// keycloakRolledOut tells whether the pods of the Keycloak resource have rolled out for the generation that the pass applied, at least:
+// observed is not older than the apply, and its Ready condition is of its own generation (identity.KeycloakRolledOut).
+func keycloakRolledOut(observed *unstructured.Unstructured, applied int64) bool {
+	return observed.GetGeneration() >= applied && identity.KeycloakRolledOut(observed)
 }
 
 // finishKeycloak bootstraps the operator's client on a Keycloak that is ready, records HTTPS when it works, and sets IdentityReady.
 func (r *SuitePlatformReconciler) finishKeycloak(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform, observed *unstructured.Unstructured,
-	tls identity.KeycloakTLS, serviceCA string, routerCA []byte, msg string) (time.Duration, error) {
+	rolledOut bool, tls identity.KeycloakTLS, serviceCA string, routerCA []byte, msg string) (time.Duration, error) {
 	target := managedTarget(sp, observed)
 	if tls.Secret != "" {
 		// Over HTTPS to the Service of the certificate, trusting only the CA of OpenShift for its Services. While the platform has
@@ -315,7 +327,6 @@ func (r *SuitePlatformReconciler) finishKeycloak(ctx context.Context, sp *lasuit
 	if tls.Note != "" {
 		note = joinNotes(note, tls.Note)
 	}
-	rolledOut := identity.KeycloakRolledOut(observed)
 	if identity.OverHTTPS(sp) && !rolledOut {
 		poll = keycloakPoll // the pods have not all rolled out: look again soon
 	}
@@ -548,8 +559,8 @@ func (r *SuitePlatformReconciler) reconcileDatabaseBackup(ctx context.Context,
 
 // setTransportCondition says, in a Warning condition that does not change Available, that the managed Keycloak can still be reached
 // over HTTP inside the cluster: it is so outside OpenShift until D1-k8s, and on OpenShift until its HTTP port is closed, which is
-// recorded as httpsOnly. It is removed once the port is closed and the pods have rolled out (rolledOut: the resource that the pass read is
-// ready for its current generation, identity.KeycloakRolledOut), since the HTTP port is closed in the resource first, and open on the pods
+// recorded as httpsOnly. It is removed once the port is closed and the pods have rolled out (rolledOut: the resource, read from the API
+// server after the apply, is ready for its current generation, keycloakRolledOut), since the HTTP port is closed in the resource first, and open on the pods
 // until they have rolled. It is never set for a Keycloak that the customer runs.
 func setTransportCondition(sp *lasuitev1alpha1.SuitePlatform, rolledOut bool) {
 	if identity.OverHTTPS(sp) {
