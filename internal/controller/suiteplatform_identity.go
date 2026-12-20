@@ -263,8 +263,8 @@ func (r *SuitePlatformReconciler) reconcileKeycloak(ctx context.Context, sp *las
 		return 0, err
 	}
 	ready, msg := identity.KeycloakReady(observed)
-	rolledOut := identity.OverHTTPS(sp) && keycloakRolledOut(observed, applied) && r.keycloakPodsServeNoHTTP(ctx, observed)
-	setTransportCondition(sp, rolledOut)
+	rolledOut, notYet := r.keycloakClosed(ctx, sp, observed, applied)
+	setTransportCondition(sp, rolledOut, notYet)
 	if waiting != "" {
 		setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady, waiting)
 		return keycloakPoll, nil
@@ -273,20 +273,28 @@ func (r *SuitePlatformReconciler) reconcileKeycloak(ctx context.Context, sp *las
 		setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady, msg)
 		return keycloakPoll, nil
 	}
-	return r.finishKeycloak(ctx, sp, observed, rolledOut, tls, serviceCA, trust.Bundle, msg)
+	return r.finishKeycloak(ctx, sp, observed, rolledOut, notYet, tls, serviceCA, trust.Bundle, msg)
 }
 
-// keycloakPodsServeNoHTTP reads the StatefulSet that the Keycloak operator runs for the Keycloak resource, of its name in the platform
-// namespace, and tells whether its pods no longer serve HTTP (identity.KeycloakPodsServeNoHTTP). It is read with the APIReader: a
-// StatefulSet is typed, and r.Get would read the cache, which may hold it from before the roll. Not found, Forbidden, any error: the
-// pods are not known to be closed, and the condition that waits on them stays.
-func (r *SuitePlatformReconciler) keycloakPodsServeNoHTTP(ctx context.Context, observed *unstructured.Unstructured) bool {
+// keycloakClosed tells whether the managed Keycloak no longer serves HTTP once its port is closed (httpsOnly), and otherwise why
+// not, for the condition that waits on it: the Keycloak resource is Ready for the generation that the pass applied
+// (keycloakRolledOut), and the StatefulSet that the Keycloak operator runs for it, of its name in the platform namespace, has rolled
+// out pods with HTTP off (identity.KeycloakPodsServeNoHTTP). The StatefulSet is read with the APIReader: it is typed, and r.Get
+// would read the cache, which may hold it from before the roll. Not found, Forbidden, any error: the pods are not known to be closed,
+// and the condition stays, with the reason of the API server only.
+func (r *SuitePlatformReconciler) keycloakClosed(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform, observed *unstructured.Unstructured,
+	applied int64) (bool, string) {
+	if !identity.OverHTTPS(sp) {
+		return false, ""
+	}
+	if !keycloakRolledOut(observed, applied) {
+		return false, fmt.Sprintf("the Keycloak resource %s is not reported Ready for its generation %d yet", observed.GetName(), observed.GetGeneration())
+	}
 	sts := &appsv1.StatefulSet{}
 	if err := r.reader().Get(ctx, client.ObjectKey{Namespace: observed.GetNamespace(), Name: observed.GetName()}, sts); err != nil {
-		return false
+		return false, fmt.Sprintf("the StatefulSet %s cannot be read (%s)", observed.GetName(), apierrors.ReasonForError(err))
 	}
-	closed, _ := identity.KeycloakPodsServeNoHTTP(observed, sts)
-	return closed
+	return identity.KeycloakPodsServeNoHTTP(observed, sts)
 }
 
 // keycloakRolledOut tells whether the pods of the Keycloak resource have rolled out for the generation that the pass applied, at least:
@@ -297,7 +305,7 @@ func keycloakRolledOut(observed *unstructured.Unstructured, applied int64) bool 
 
 // finishKeycloak bootstraps the operator's client on a Keycloak that is ready, records HTTPS when it works, and sets IdentityReady.
 func (r *SuitePlatformReconciler) finishKeycloak(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform, observed *unstructured.Unstructured,
-	rolledOut bool, tls identity.KeycloakTLS, serviceCA string, routerCA []byte, msg string) (time.Duration, error) {
+	rolledOut bool, notYet string, tls identity.KeycloakTLS, serviceCA string, routerCA []byte, msg string) (time.Duration, error) {
 	target := managedTarget(sp, observed)
 	if tls.Secret != "" {
 		// Over HTTPS to the Service of the certificate, trusting only the CA of OpenShift for its Services. While the platform has
@@ -345,7 +353,7 @@ func (r *SuitePlatformReconciler) finishKeycloak(ctx context.Context, sp *lasuit
 	if identity.OverHTTPS(sp) && !rolledOut {
 		poll = keycloakPoll // the pods have not all rolled out: look again soon
 	}
-	setTransportCondition(sp, rolledOut)
+	setTransportCondition(sp, rolledOut, notYet)
 	setIdentity(sp, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled,
 		msg+"; the lsn-operator client works"+withNote(note))
 	return poll, nil
@@ -577,7 +585,8 @@ func (r *SuitePlatformReconciler) reconcileDatabaseBackup(ctx context.Context,
 // recorded as httpsOnly. It is removed once the port is closed and the pods have rolled out (rolledOut: the resource, read from the API
 // server after the apply, is ready for its current generation, keycloakRolledOut), since the HTTP port is closed in the resource first, and open on the pods
 // until they have rolled. It is never set for a Keycloak that the customer runs.
-func setTransportCondition(sp *lasuitev1alpha1.SuitePlatform, rolledOut bool) {
+// notYet says why the pods are not known to be closed, in the message of the condition: names and reasons only, never a value.
+func setTransportCondition(sp *lasuitev1alpha1.SuitePlatform, rolledOut bool, notYet string) {
 	if identity.OverHTTPS(sp) {
 		if !rolledOut {
 			// The port is closed in the resource, and the pods of the generation before may still serve it: the condition stays, on the
@@ -585,6 +594,9 @@ func setTransportCondition(sp *lasuitev1alpha1.SuitePlatform, rolledOut bool) {
 			if c := meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionKeycloakOverHTTP); c != nil {
 				c.Message = "the HTTP port of Keycloak is closed in its resource, and its pods have not all rolled out yet: it can still be " +
 					"reached over HTTP until they have (closing)"
+				if notYet != "" {
+					c.Message += ": " + notYet
+				}
 			}
 			return
 		}

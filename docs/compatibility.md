@@ -56,10 +56,12 @@ monitoring namespaces alone, and the gate on an OpenShift cluster probes plain H
 
 - `v0.11.0-rc.2`: the second candidate of `v0.11`, with the fixes of the gate of `rc.1`, same suite release and charts.
   `hack/onboard-namespace.sh --all` runs on a `v0.10` cluster (an app kind whose CRD the cluster does not have yet is
-  skipped and named); `KeycloakOverHTTP` goes only when the StatefulSet of Keycloak has rolled out pods with HTTP off;
-  an empty map where the chart holds a map passes every list of values, and a refusal names the field of the `Suite`;
-  the Valkey StatefulSet is read back from the API server and the readiness of CloudNativePG is tied to its generation;
-  Valkey is 8.1.13. The notes of `rc.1` still hold.
+  skipped and named); `KeycloakOverHTTP` goes only when the StatefulSet that the Keycloak operator runs for the Keycloak
+  resource has rolled out pods with HTTP off (it relies on `KC_HTTP_ENABLED`, as the Red Hat build of Keycloak 26.6 writes
+  it); an empty map where the chart holds a map passes every list of values, and a refusal names the field of the `Suite`;
+  the Valkey StatefulSet is read back from the API server, and the readiness of CloudNativePG is tied to its generation
+  when CloudNativePG reports it; the built-in Valkey of the `Suite`s is 8.1.13 (Messages keeps the Valkey of its suite
+  release). The notes of `rc.1` still hold.
 
 - `v0.11.0-rc.1`: the first candidate of `v0.11`, for an upgrade from `v0.10.0`, with the suite release
   `2027.1.0-alpha.13`. **Before the upgrade**: enrol the namespaces (ADR-0028), move every `Suite` to a release signed

@@ -160,8 +160,8 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		admitRoute(e, true)
 	}
 	// keycloakPods plays the Keycloak operator and the StatefulSet controller for the pods of Keycloak: the StatefulSet of the Keycloak
-	// resource, controlled by it, with KC_HTTP_ENABLED set to http in its template, its one replica updated, ready and available, and the
-	// revisions given (the pods have rolled out when current is update).
+	// resource, owned by it as RHBK 26.6.9 writes it (no controller, no blockOwnerDeletion), with KC_HTTP_ENABLED set to http in its
+	// template, its one replica updated, ready and available, and the revisions given (the pods have rolled out when current is update).
 	keycloakPods := func(e *httpsEnv, http, current, update string) {
 		GinkgoHelper()
 		kc := e.keycloakResource()
@@ -172,7 +172,9 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 			sts.Spec.Template.Labels = labels
 			sts.Spec.Template.Spec.Containers = []corev1.Container{{Name: "keycloak", Image: "keycloak",
 				Env: []corev1.EnvVar{{Name: "KC_HTTP_ENABLED", Value: http}}}}
-			return controllerutil.SetControllerReference(kc, sts, k8sClient.Scheme())
+			sts.OwnerReferences = []metav1.OwnerReference{{APIVersion: kc.GetAPIVersion(), Kind: kc.GetKind(), Name: kc.GetName(),
+				UID: kc.GetUID()}}
+			return nil
 		})
 		Expect(err).NotTo(HaveOccurred())
 		sts.Status = appsv1.StatefulSetStatus{ObservedGeneration: sts.Generation, Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1,
@@ -1100,7 +1102,7 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		e.reconcileOnce()
 		closing("the old revision runs")
 
-		By("a StatefulSet of the name that another object controls is not the one of Keycloak")
+		By("a StatefulSet of the name that the Keycloak resource does not own is not the one of Keycloak")
 		sts := &appsv1.StatefulSet{}
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: e.ns, Name: e.keycloakResource().GetName()}, sts)).To(Succeed())
 		sts.OwnerReferences = nil
@@ -1109,7 +1111,27 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		sts.Status.ObservedGeneration = sts.Generation
 		Expect(k8sClient.Status().Update(ctx, sts)).To(Succeed())
 		e.reconcileOnce()
-		closing("a StatefulSet that the Keycloak resource does not control")
+		closing("a StatefulSet that the Keycloak resource does not own")
+		Expect(meta.FindStatusCondition(e.sp.Status.Conditions, lasuitev1alpha1.ConditionKeycloakOverHTTP).Message).
+			To(ContainSubstring("is not owned by the Keycloak resource alone"), "the condition says why")
+
+		By("no StatefulSet, or one that the operator may not read: the condition stays, with the reason of the API server")
+		Expect(k8sClient.Delete(ctx, sts)).To(Succeed())
+		e.reconcileOnce()
+		closing("no StatefulSet")
+		Expect(meta.FindStatusCondition(e.sp.Status.Conditions, lasuitev1alpha1.ConditionKeycloakOverHTTP).Message).
+			To(ContainSubstring("cannot be read (NotFound)"))
+		keycloakPods(e, "false", "closed", "closed")
+		e.r.APIReader = forbiddenStatefulSets{Client: k8sClient}
+		e.reconcileOnce()
+		closing("a StatefulSet that the operator may not read")
+		Expect(meta.FindStatusCondition(e.sp.Status.Conditions, lasuitev1alpha1.ConditionKeycloakOverHTTP).Message).
+			To(ContainSubstring("cannot be read (Forbidden)"))
+		e.r.APIReader = nil
+		sts = &appsv1.StatefulSet{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: e.ns, Name: e.keycloakResource().GetName()}, sts)).To(Succeed())
+		sts.OwnerReferences = nil
+		Expect(k8sClient.Update(ctx, sts)).To(Succeed())
 
 		By("rolled out, with HTTP off, while the cache still holds the StatefulSet from before: the condition goes, read from the API server")
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(sts), sts)).To(Succeed())
@@ -1280,4 +1302,14 @@ func (c *countingReader) Get(ctx context.Context, key client.ObjectKey, obj clie
 		return c.err
 	}
 	return c.Reader.Get(ctx, key, obj, opts...)
+}
+
+// forbiddenStatefulSets answers Forbidden to every Get of a StatefulSet, as an API server would to an operator without the right.
+type forbiddenStatefulSets struct{ client.Client }
+
+func (c forbiddenStatefulSets) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*appsv1.StatefulSet); ok {
+		return apierrors.NewForbidden(schema.GroupResource{Group: "apps", Resource: "statefulsets"}, key.Name, errors.New("no right"))
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
 }

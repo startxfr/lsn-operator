@@ -20,14 +20,16 @@ All notable changes to lsn-operator. The format follows
 >
 > - `hack/onboard-namespace.sh --all` runs on a `v0.10` cluster: it failed there on the app kind that only `v0.11`
 >   brings. A kind whose CRD the cluster does not have yet is skipped and named; any other error stops the script.
->   Its comments name only the namespaces that hold an app without a `Suite`.
-> - `KeycloakOverHTTP` goes only when the StatefulSet of Keycloak has rolled out pods with HTTP off: it went 20 to
->   30 seconds before the pods that served HTTP were replaced.
+>   Its comment "holds an app without a `Suite`" is printed only for a namespace that holds such an app.
+> - `KeycloakOverHTTP` goes only when the StatefulSet that the Keycloak operator runs for the Keycloak resource (owned by
+>   it) has rolled out pods with HTTP off: it went 20 to 30 seconds before the pods that served HTTP were replaced. While
+>   it waits, its message says why.
 > - An empty map that sets nothing (`{}` where the chart or the release holds a map at that path) passes every list
 >   of values; a refusal names the field of the `Suite` it comes from.
 > - The readiness of the Valkey of a `Suite` is read from the API server, and the readiness of a CloudNativePG cluster
 >   is tied to its generation when CloudNativePG reports it.
-> - Valkey 8.1.13 (a security release of Valkey 8.1).
+> - The built-in Valkey of the `Suite`s is 8.1.13 (a security release of Valkey 8.1). Messages keeps the Valkey that its
+>   suite release pins.
 >
 > **Before you upgrade the operator.**
 >
@@ -115,6 +117,9 @@ All notable changes to lsn-operator. The format follows
 > - The e2e test no longer proves the authentication of Messages to its relay (its sink has no STARTTLS, and the
 >   TLS level of the relay is not settable); the controller specs cover the credentials, and the lab gate must prove
 >   the authentication.
+> - `KeycloakOverHTTP` relies on the Keycloak operator giving `http-enabled` to the Keycloak container as the variable
+>   `KC_HTTP_ENABLED`, as the Red Hat build of Keycloak 26.6 does: a Keycloak operator that gives it otherwise keeps the
+>   condition on (closing), with its reason.
 > - The Docs backend image of `2027.1.0-alpha.13` carries a known issue in its joserfc library; the operator does not
 >   enable the resource-server routes that use it, and the next Docs image fixes it.
 
@@ -286,6 +291,7 @@ All notable changes to lsn-operator. The format follows
 - **identity**: Measure the Keycloak rollout on the resource the apply left, from the API server
 - **controller**: Read the Valkey StatefulSet back from the API server, and tie CNPG Ready to its generation
 - **identity**: Keep KeycloakOverHTTP until the StatefulSet of Keycloak has rolled out pods with HTTP off
+- **identity**: Accept the ownerReference that RHBK writes on the StatefulSet of Keycloak, and say why the condition waits
 - **hack**: Let onboard-namespace --all run on a v0.10 cluster
 - **hack**: Decide a missing app kind from its CRD in onboard-namespace
 - **hack**: Read an absent namespace or CRD with --ignore-not-found in onboard-namespace

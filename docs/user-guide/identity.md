@@ -209,8 +209,11 @@ What the operator makes, with no setting from you:
   still report `Ready` for the generation before while old pods serve the port. The platform looks again every 30 seconds until the `Ready`
   condition is the one of the current generation **and** the StatefulSet that the Keycloak operator runs for it has rolled out pods
   with HTTP off (`KC_HTTP_ENABLED=false` in its template, every replica updated, ready and available, one revision): the Keycloak
-  operator may report `Ready` for the new generation before its StatefulSet rolls. A `Ready` condition that names no
-  `observedGeneration`, or a StatefulSet that cannot be read or that the Keycloak resource does not control, keeps the condition.
+  operator may report `Ready` for the new generation before its StatefulSet rolls. The StatefulSet must be owned by the
+  Keycloak resource (its UID; the Keycloak operator does not mark itself as its controller), and no other object may claim to
+  control it. A `Ready` condition that names no `observedGeneration`, a StatefulSet that cannot be read or that the Keycloak
+  resource does not own, or a Keycloak operator that does not give HTTP to the container as `KC_HTTP_ENABLED` (the Red Hat
+  build of Keycloak 26.6 does) keeps the condition, and its message says why.
 - **A `Suite` that is created while the platform records `https` can write its first oidc Secrets with the HTTP URL** (its status is written
   at the end of its first pass, and the platform counts a `Suite` with no status as new): if the platform closes the port in that window, the
   apps of that `Suite` get a closed port until its next pass, which rewrites the Secrets and rolls the apps. It heals by itself, sends no

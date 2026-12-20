@@ -18,7 +18,6 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
@@ -512,19 +511,15 @@ const keycloakHTTPEnv = "KC_HTTP_ENABLED"
 // KeycloakPodsServeNoHTTP tells whether the pods of a Keycloak resource no longer serve HTTP, from the StatefulSet that the Keycloak
 // operator runs for it, or why not: the Ready condition of the resource is not enough, as the Keycloak operator may report it for the
 // new generation before its StatefulSet rolls (G1 of the v0.11.0-rc.1 gate). It holds when:
-//   - the StatefulSet is controlled by that very Keycloak resource (its UID): the platform namespace is written by the cluster admin,
+//   - the StatefulSet is owned by that very Keycloak resource (ownedByKeycloak): the platform namespace is written by the cluster admin,
 //     the Keycloak operator and this operator only, never by a team (ADR-0028), and anything else there is not taken as the pods of
 //     Keycloak;
 //   - its Keycloak container has HTTP off in its template (keycloakHTTPEnv is "false");
 //   - it has rolled that template out: its status is of its generation, every replica is updated, ready and available, and the current
 //     revision is the update revision.
 func KeycloakPodsServeNoHTTP(kc *unstructured.Unstructured, sts *appsv1.StatefulSet) (bool, string) {
-	owner := metav1.GetControllerOf(sts)
-	if owner == nil || owner.Kind != "Keycloak" || owner.UID != kc.GetUID() {
-		return false, fmt.Sprintf("the StatefulSet %s is not controlled by the Keycloak resource", sts.Name)
-	}
-	if gv, err := schema.ParseGroupVersion(owner.APIVersion); err != nil || gv.Group != schema.FromAPIVersionAndKind(KeycloakAPIVersion, "Keycloak").Group {
-		return false, fmt.Sprintf("the StatefulSet %s is not controlled by the Keycloak resource", sts.Name)
+	if !ownedByKeycloak(sts, kc) {
+		return false, fmt.Sprintf("the StatefulSet %s is not owned by the Keycloak resource alone", sts.Name)
 	}
 	httpOff := false
 	for _, c := range sts.Spec.Template.Spec.Containers {
@@ -550,6 +545,33 @@ func KeycloakPodsServeNoHTTP(kc *unstructured.Unstructured, sts *appsv1.Stateful
 		return false, fmt.Sprintf("the StatefulSet %s has not rolled out its pods with HTTP off yet", sts.Name)
 	}
 	return true, ""
+}
+
+// ownedByKeycloak tells whether a StatefulSet belongs to a Keycloak resource: one of its ownerReferences is of the group of the
+// Keycloak resources (any version), of kind Keycloak, of the name of the resource and of its UID, which binds it (assigned by the
+// API server; the name and the kind are cross-checks), and no other ownerReference claims to control it. The controller flag of
+// the reference is not required: the Keycloak operator does not set it. Read on the SNO lab at the v0.11.0-rc.1 gate, RHBK 26.6.9
+// (the StatefulSets of two platforms): one ownerReference, k8s.keycloak.org/v2beta1 Keycloak, the UID of the resource, controller
+// and blockOwnerDeletion unset. Upstream, the Keycloak operator's KeycloakDeploymentDependentResource is a plain dependent
+// resource of the Java Operator SDK, whose KubernetesDependentResource.addReferenceHandlingMetadata calls fabric8's
+// HasMetadata.addOwnerReference, which sets neither. A future version that sets controller passes as well.
+func ownedByKeycloak(sts *appsv1.StatefulSet, kc *unstructured.Unstructured) bool {
+	if kc.GetUID() == "" {
+		return false
+	}
+	group := schema.FromAPIVersionAndKind(KeycloakAPIVersion, "Keycloak").Group
+	owned := false
+	for _, ref := range sts.OwnerReferences {
+		gv, err := schema.ParseGroupVersion(ref.APIVersion)
+		if err == nil && gv.Group == group && ref.Kind == "Keycloak" && ref.Name == kc.GetName() && ref.UID == kc.GetUID() {
+			owned = true
+			continue
+		}
+		if ref.Controller != nil && *ref.Controller {
+			return false // another object claims to control it
+		}
+	}
+	return owned
 }
 
 // plain turns a Kubernetes API value into the maps and slices of an unstructured object.
