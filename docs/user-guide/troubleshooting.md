@@ -261,6 +261,29 @@ nobody needs), check the pods of the app against what the operator renders
 `PodsDrifted` events for the names of the refused pods), and delete a pod that the
 operator did not make. The next pass writes the status again. See ADR-0031, residual 15.
 
+### A Grist of a Suite is an `AppConflict` (restored, or made again by hand)
+
+A Suite records only the Grist that it creates itself (ADR-0031, fifth amendment). A Grist resource restored from a backup, made again by
+hand, or left by a crash of the operator between its create and its record, is not recorded: the `AppsReady` condition of the Suite is
+`AppConflict`, with the message "Grist grist is not the one that the Suite created ... delete it, and the Suite creates its own", and the
+Grist applies nothing. The exit:
+
+```sh
+kubectl -n acme delete grist grist
+kubectl -n acme delete $(kubectl -n acme get pvc -o name | grep '^persistentvolumeclaim/persist-grist-doc-')
+```
+
+In that order. The first command deletes the Grist resource and the objects of its chart (its pods, its Services and routes, and the
+claims that its own StatefulSet made). The second deletes the claims of that name that are left, for instance from a Grist of an
+earlier operator version, which kept them: a new Grist refuses a claim older than itself. The claims hold the local copies of the
+documents that the workers had open; the documents themselves are in the bucket and the database of the Suite, which are not deleted.
+At its next pass the Suite creates its own Grist, records it, and that Grist reads the same bucket and database.
+
+### A Grist is an `AppConflict` over claims that are older than it
+
+The message names claims `persist-<name>-doc-<i>` that a Grist of the same name left, or that someone made. The Grist applies nothing,
+and the Suite does not create its Grist while they exist. Delete them (the second command above), and the next pass goes on.
+
 ## Still stuck
 
 Collect the conditions of the three resources, the events of the namespace and the

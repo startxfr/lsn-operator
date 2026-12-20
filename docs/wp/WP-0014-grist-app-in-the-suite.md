@@ -96,7 +96,8 @@ and the app runs on kind and on the OpenShift lab with the edition and the login
   `POST /dw/x/boot/verify-boot-key` and `POST /dw/x/o/y/boot/login` (all 401); and the log of a fresh pod holds no `BOOT KEY` line. Read-only on the lab first: which annotations OpenShift sets on an
   admitted Pod (`security.openshift.io/validated-scc-subject-type` is accepted from the documentation), whether the API server gives a container `procMount: Default`, and what a Route reads back with
   (weight, wildcard policy, `openshift.io/host.generated`); any of them missing shows as a refusal of the live check. Also read-only: whether OVN-Kubernetes takes a
-  `k8s.ovn.org/pod-networks` value written at the creation of a Pod (ADR-0031 residual 8). Recorded in the gate page of lsn-startx-context; then the release notes.
+  `k8s.ovn.org/pod-networks` value written at the creation of a Pod (ADR-0031 residual 8). And the image that ships carries the patch of the fork for the boot key
+  (95214c9aa): an HTTP request with the header `x-boot-key` on an API route is refused (ADR-0031 residual 20). Recorded in the gate page of lsn-startx-context; then the release notes.
 
 ## Named tests of the boot key and the other blocking requirements
 
@@ -162,8 +163,8 @@ reads source for these patterns only; any other way to compute the value is for 
   deletes the Grist it made). To stop a Grist that runs, delete the resource or disable it in its Suite.
 - `adminEmail` on a Suite (ruling of lsn-main, 2026-12-19, within the decision of the user): on a Grist that a Suite made, the Suite owns the field. The pods get the address of the Suite whatever the leaf of the Grist holds (none in the
   Suite: the reserved address) and the Suite sets the leaf back; a delegated administrator of the app cannot make themselves the administrator of the install. A Grist is the Suite's only if the Suite enables it, controls it by name
-  and UID and created it (its field manager alone owns the owner reference); a Grist that a user created first, with the reference of a Suite, is not adopted (`AppConflict`). The same trust in a bare owner reference exists for
-  the other kinds (release source, Secrets): WP-0013, v0.12.
+  and UID and recorded its UID in `status.createdApps` (P4), which it does only for the Grist that it creates itself: Grist has no record-on-equal (ADR-0031, fifth amendment). A Grist that a user created first, with the
+  reference of a Suite, is an `AppConflict` and is never recorded.
 - The live check reads the Pods through the objects that control them, matched by UID (the ReplicaSets that the Deployment of the app controls, the StatefulSet, an ordinal below its replicas), never through the Pod's own
   reference. A Pod that no workload controls is a refusal. Pods of an older revision are expected only while a rollout is under way (a paused Deployment, a StatefulSet on OnDelete or held by a partition are refused), and are
   checked like the others but for the host, the address of the administrator, the digest of the image and the Secret of the CA. The role holds `list` on pods and on replicasets, nothing else. Not verified: on a cluster.

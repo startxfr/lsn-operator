@@ -466,6 +466,43 @@ Residuals, for the user through lsn-main (in addition to those of the first amen
   17. An app that another writer holds in deletion by a finalizer (a team that has delete on its app and adds its own finalizer): no pass runs, its owned Pods keep running and are no
       longer checked. Its verdict is withdrawn once (no Available, a `VerdictWithdrawn` Warning event); the platform administrator finds who holds the finalizer.
 
+## Amendment (2026-12-20, fifth): grist-t4 on P4, and no record-on-equal for Grist
+
+grist-t4 is rebased onto the operator devel that holds P4 (the Suite owns the reach fields of its apps, creates them with Create and
+records their UIDs in `status.createdApps`, which only the operator writes; record-on-equal takes over the apps of an earlier operator).
+
+- **The Suite of a Grist is the one that recorded it.** The check of the connection Secrets and the address of the administrator take a
+  Grist as a Suite's when the Suite enables it, controls it by name and UID, and recorded its UID. The rule of review Q1 (an owner
+  reference written only by an apply of the Suites' field manager) is gone: P4 creates the apps with Create.
+- **No record-on-equal for Grist** (decision of lsn-main on the review of lsn-security). A Suite records a Grist only when it creates it
+  itself, in that pass; when the record fails, the created Grist is deleted and the next pass creates it again. Any other Grist that the
+  Suite controls and has not recorded is an `AppConflict`, whose message gives the exit: delete it, and the Suite creates its own. Why: no
+  Grist of an earlier operator exists to take over (no release before v0.11 has the kind), and a Grist that a team ran before, then
+  pointed at the Suite with a forged controller reference, would otherwise become the Suite's with what it left (its generated Secret,
+  the claims of its doc workers, the last check of its pods).
+- Residual 18: a restore of a Grist resource from a backup, or a crash of the operator between the create and the record, gives that
+  `AppConflict`; the exit is the same (delete the Grist resource and the claims of its doc workers; its documents are in the bucket and
+  the database of the Suite, which stay). The troubleshooting guide gives the commands.
+- **The claims of the doc workers** (decision of the user, 2026-12-20, on what was residual 19). A claim that outlived an earlier Grist
+  of the same name, possibly a team's, would be mounted by the next one, and Grist uses a local copy when the cache of the routing has
+  no checksum for it and the object storage holds no newer version (HostedStorageManager of the fork, `_claimDocument`). Two answers:
+  - the claims go with their Grist: the chart renders `whenDeleted: Delete` (`whenScaled: Retain`; fork commit 879b59c3c) and the live
+    check requires it. A deletion loses only the edits that a worker had not pushed to the object storage when its pod stopped: it
+    pushes after `GRIST_BACKUP_DELAY_SECS` (15 s) and when it closes, within the grace period of 30 s;
+  - a defence for the claims made before that, or by hand: a Grist, the Suite's or a team's, is an `AppConflict` while a claim
+    `persist-<name>-doc-<i>` (every ordinal up to 20, the maximum) is older than the Grist resource, and the Suite creates no Grist while
+    such a claim exists. The operator deletes nothing: the exit is to delete the claims. The operator reads the claims by name (RBAC:
+    `get` on `persistentvolumeclaims`, nothing else).
+- Between the create of a Grist by its Suite and the record, the check of the connection Secrets waits instead of refusing the Secrets
+  of the Suite (review A-2).
+- Residual 19 (narrowed): a team with the right to create claims (the built-in `admin` or `edit`, not a delegated role of the operator)
+  can still make a claim of that name after its Grist exists, so newer than it: it is mounted only when an ordinal above the current
+  replicas is reached by a scale up, and it holds what the team wrote. Grist reads a local copy only under the conditions above.
+- Residual 20, the boot key: the boot key is always set (a Secret of the operator, mounted by the pods of the home servers only). The
+  patch of the fork (95214c9aa: case-sensitive routing, the boot login off) is the control, and the gate T12 checks, with an HTTP
+  request, that the image that ships carries it. What stays is a boot key in a Secret, readable by whoever reads the Secrets of the
+  namespace.
+
 ## Consequences
 
 - Good: Grist reaches the Suite with the same resource, access model, policies and gate as the other apps.
