@@ -15,9 +15,11 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 )
@@ -239,5 +241,87 @@ func TestGristATerminatingPodIsStillARollout(t *testing.T) {
 	markTerminating(&facts, live, rolloutHome)
 	if facts.rolling[rolloutHome] {
 		t.Error("a Pod that is not terminating makes its workload rolling")
+	}
+}
+
+// SZ: a team pads its Grist up to the size limit, and the status write of a refusal fails (not a conflict). The refusal is written again in a compact form; when that fails too, a Warning event says
+// that the verdict is not stored.
+func TestGristARefusalIsStoredWhenTheStatusWriteIsTooLarge(t *testing.T) {
+	tooLarge := errors.New("etcdserver: request is too large")
+	t.Run("the compact refusal is stored", func(t *testing.T) {
+		f := newRolloutFixture(t, false)
+		f.set("home-1", rolloutHome, "a")
+		f.want("Equal", f.pass("a", "a"), wantEqual)
+		f.set("home-1", rolloutHome, "a", "evil", rolloutHome, "x")
+		failed := false
+		f.failOn = func() error {
+			if f.final && !failed {
+				failed = true
+				return tooLarge
+			}
+			return nil
+		}
+		f.want("a foreign Pod", f.pass("a", "a"), wantRefused)
+		f.reload()
+		if !failed || f.g.Status.LiveState != lasuitev1alpha1.LiveRefused {
+			t.Fatalf("the refusal is not stored (write failed: %v): %q", failed, f.g.Status.LiveState)
+		}
+		if c := meta.FindStatusCondition(f.g.Status.Conditions, lasuitev1alpha1.ConditionDegraded); c == nil || c.Reason != lasuitev1alpha1.ReasonPolicyRefused {
+			t.Errorf("the compact status does not say PolicyRefused: %+v", c)
+		}
+	})
+	t.Run("nothing can be stored: a Warning event says so", func(t *testing.T) {
+		f := newRolloutFixture(t, false)
+		rec := events.NewFakeRecorder(10)
+		f.r.recorder = rec
+		f.set("home-1", rolloutHome, "a")
+		f.want("Equal", f.pass("a", "a"), wantEqual)
+		f.set("home-1", rolloutHome, "a", "evil", rolloutHome, "x")
+		f.failOn = func() error {
+			if f.final {
+				return tooLarge
+			}
+			return nil
+		}
+		f.want("a foreign Pod", f.pass("a", "a"), wantRefused)
+		found := false
+		for len(rec.Events) > 0 {
+			if e := <-rec.Events; strings.Contains(e, "VerdictNotStored") {
+				found = true
+			}
+		}
+		if !found {
+			t.Error("no VerdictNotStored event")
+		}
+	})
+}
+
+// R8-1 (reviewer A): the answer of a status write never replaces what the pass holds in memory: a team that writes the Grist during the pass (its metadata, or its spec, which moves the generation)
+// is not taken into the object of the pass, so the observed generation names the spec that the pass rendered.
+func TestGristAStatusWriteKeepsTheObjectOfThePass(t *testing.T) {
+	f := newRolloutFixture(t, true)
+	f.set("home-1", rolloutHome, "a")
+	f.want("Equal", f.pass("a", "a"), wantEqual)
+	f.reload()
+	read := f.g.DeepCopy()
+	f.churn = true
+	f.g.Status.LiveState = ""
+	f.g.Status.URL = "https://set.in.memory.example.com"
+	vals := appValues{check: func([]*unstructured.Unstructured) []string { return nil }, liveCheck: f.check(map[string]string{rolloutHome: "b", rolloutDoc: "a"})}
+	tmpl := func(h string) map[string]any {
+		return map[string]any{"metadata": map[string]any{"labels": map[string]any{"h": h}}}
+	}
+	rendered := []*unstructured.Unstructured{
+		{Object: map[string]any{"kind": "Deployment", "metadata": map[string]any{"name": "grist-home"}, "spec": map[string]any{"template": tmpl("b")}}},
+		{Object: map[string]any{"kind": "StatefulSet", "metadata": map[string]any{"name": "grist-doc"}, "spec": map[string]any{"template": tmpl("a")}}},
+	}
+	if s := f.r.recordRenderChange(context.Background(), f.g, vals, rendered, true, func(string, bool, string, string) {}); s != nil {
+		t.Fatal(s.reason)
+	}
+	if f.g.GetAnnotations()["team.example.com/touch"] != "" || f.g.Generation != read.Generation {
+		t.Errorf("the write of the record took the object of the server into the pass: annotations %v, generation %d (read %d)", f.g.GetAnnotations(), f.g.Generation, read.Generation)
+	}
+	if f.g.Status.URL != "https://set.in.memory.example.com" || f.g.Status.LiveState != "" {
+		t.Errorf("the write of the record replaced the status of the pass: %q %q", f.g.Status.URL, f.g.Status.LiveState)
 	}
 }

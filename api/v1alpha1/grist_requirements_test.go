@@ -247,7 +247,7 @@ func TestGristNoResourceEventOrConditionHoldsTheBootKey(t *testing.T) {
 }
 
 func TestGristValkeyIsolatedPerSuite(t *testing.T) {
-	t.Skip("T5: a client of one Suite cannot reach the Valkey data of another")
+	t.Skip("T5: a client of one Suite cannot reach the Valkey data of another; a Suite with an external Valkey component still gets Grist on its own instance (ruling of lsn-security, 2026-12-20)")
 }
 
 func TestGristForceLoginAndNoAnonymous(t *testing.T) {

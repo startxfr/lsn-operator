@@ -17,11 +17,9 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -180,11 +178,10 @@ func (f *rolloutFixture) pass(home, doc string, applyFails ...bool) string {
 	vals := appValues{check: func([]*unstructured.Unstructured) []string { return nil }, liveCheck: f.check(renders)}
 	// As reconcile() does: the pass starts from the object as stored, and its status is written at the end; a failed final write leaves the stored object as it was.
 	f.reload()
-	base := f.g.DeepCopyObject().(client.Object)
 	defer func() {
 		f.final = true
 		defer func() { f.final = false }()
-		if err := f.r.patchStatus(context.Background(), f.g, base); err != nil {
+		if err := f.r.storeStatus(context.Background(), f.g); err != nil {
 			f.reload()
 		}
 	}()
@@ -420,14 +417,10 @@ func TestGristARolloutIsBoundedFromTheOperatorsOwnChange(t *testing.T) {
 		g.pass("a", "a")
 		g.want("not rolling", g.pass("b", "a"), wantRefused)
 	})
-	t.Run("the status write of the record: a conflict is retried, another error applies nothing and refuses", func(t *testing.T) {
+	t.Run("the status write of the record fails: nothing is applied, and the pass refuses", func(t *testing.T) {
 		f := newRolloutFixture(t, true)
 		f.set("home-1", rolloutHome, "a")
 		f.pass("a", "a")
-		f.failOn = func() error {
-			return apierrors.NewConflict(schema.GroupResource{Group: "lasuite.startx.fr", Resource: "grists"}, "grist", errors.New("changed"))
-		}
-		f.want("a conflict", f.pass("b", "a"), lasuitev1alpha1.ReasonReconciling)
 		f.failOn = func() error { return errors.New("the API server is gone") }
 		f.want("another error", f.pass("c", "a"), wantRefused)
 	})

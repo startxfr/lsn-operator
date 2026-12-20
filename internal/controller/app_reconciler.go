@@ -254,7 +254,13 @@ type step struct {
 
 func (r *appReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	a := r.app.newObject()
-	if err := r.Get(ctx, req.NamespacedName, a); err != nil {
+	reader := client.Reader(r.Client)
+	if _, live := r.app.(podSelector); live && r.apiReader != nil {
+		// A kind whose pods are checked starts its pass from the object as stored, never from a cache older than its last record or verdict (review R8-4 of lsn-security): its status
+		// writes carry no lock, so a pass from an older status would write its records and its verdict over newer ones.
+		reader = r.apiReader
+	}
+	if err := reader.Get(ctx, req.NamespacedName, a); err != nil {
 		if apierrors.IsNotFound(err) {
 			r.formerChecks.forget(req.Namespace, req.Name) // a deleted app keeps no place in the cache (review B3)
 		}
@@ -268,35 +274,109 @@ func (r *appReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	}
 
 	st := a.GetAppStatus()
-	before, err := statusJSON(a)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	base := a.DeepCopyObject().(client.Object)
 	beforeConditions := slices.Clone(st.Conditions)
 	s := r.run(ctx, a)
 	st.ObservedGeneration = a.GetGeneration()
 	setState(&st.Conditions, a.GetGeneration(), s.state, s.reason, s.message)
 	st.Conditions = settleConditions(beforeConditions, st.Conditions)
-	after, err := statusJSON(a)
-	if err != nil {
+	if err := r.storeStatus(ctx, a); err != nil {
 		return ctrl.Result{}, err
-	}
-	if after != before {
-		if err := r.patchStatus(ctx, a, base); err != nil {
-			return ctrl.Result{}, err
-		}
 	}
 	return ctrl.Result{RequeueAfter: s.requeue}, nil
 }
 
+// storeStatus is the final status write of a pass. A refusal must be stored (review SZ of lsn-security): a team can make a growing status write fail by padding its object up to the size limit, so
+// when the write of a refusal fails the refusal is written again in a compact form; if that fails too, a Warning event and the log say that the verdict is not stored.
+func (r *appReconciler) storeStatus(ctx context.Context, a appObject) error {
+	err := r.patchStatus(ctx, a)
+	if err == nil || a.GetAppStatus().LiveState != lasuitev1alpha1.LiveRefused {
+		return err
+	}
+	logf.FromContext(ctx).Error(err, "the status of the app could not be written; a compact refusal is written instead")
+	if cerr := r.patchStatus(ctx, compactRefusal(a)); cerr != nil {
+		r.event(a, corev1.EventTypeWarning, "VerdictNotStored", "the pods are refused, and the refusal could not be stored in the status")
+		logf.FromContext(ctx).Error(cerr, "the refusal of the pods could not be stored")
+		return cerr
+	}
+	return nil
+}
+
+// compactRefusal is a copy of the app whose status is the refusal of its pods in the smallest form: the live state, the records and the observed generation as they are, the inventory kept (prune
+// reads it), and conditions with a fixed short message.
+func compactRefusal(a appObject) appObject {
+	c := a.DeepCopyObject().(appObject)
+	st := c.GetAppStatus()
+	for i := range st.Conditions {
+		st.Conditions[i].Message = ""
+	}
+	setState(&st.Conditions, c.GetGeneration(), stateDegraded, lasuitev1alpha1.ReasonPolicyRefused, "the pods are refused; see the events")
+	return c
+}
+
 // patchStatus stores the status of the app as a merge patch from base, with no optimistic lock (review M-A1 of lsn-security), so that a write of the object by another writer (an annotation, ten times
 // a second) does not drop the verdict of the pass, a refusal included, or the start of a window. This is acceptable only because the operator alone writes the status of its apps: no delegated or
-// tenant role holds a verb on a status (config/rbac/delegation_roles.yaml, no aggregation), and a pass of an app runs one at a time. A cluster that grants a status verb to a tenant role breaks it,
-// as it breaks the record of a Suite-managed app (ADR-0031, amendment of 2026-12-20, second).
-func (r *appReconciler) patchStatus(ctx context.Context, a appObject, base client.Object) error {
-	base.SetResourceVersion(a.GetResourceVersion())
-	return r.Status().Patch(ctx, a, client.MergeFrom(base))
+// tenant role holds a verb on a status (config/rbac/delegation_roles.yaml, no aggregation), and a pass of an app runs one at a time: one worker per key in a
+// process, and one process at a time by leader election (the shipped manifest runs one replica with --leader-elect; two replicas without it overwrite each other's records and verdicts, ADR-0031
+// residual 5). A cluster that grants a status verb to a tenant role breaks it, as it breaks the record of a Suite-managed app (ADR-0031, amendment of 2026-12-20, second).
+//
+// The patch is the difference between the status of the pass, in memory, and the status as stored, read without a cache just before (review R8-1 and R8-3): a field that the pass cleared after an
+// earlier write of the same pass is sent as a null. The patch is sent from a copy: the answer of the server never replaces what the pass holds in memory (the inventory of the apply, the URL, the
+// conditions, the generation); only the resource version is taken back. Nothing is written when the status is already the stored one.
+func (r *appReconciler) patchStatus(ctx context.Context, a appObject) error {
+	reader := client.Reader(r.Client)
+	if r.apiReader != nil {
+		reader = r.apiReader
+	}
+	stored := r.app.newObject()
+	if err := reader.Get(ctx, client.ObjectKeyFromObject(a), stored); err != nil {
+		return err
+	}
+	if stored.GetUID() != a.GetUID() {
+		return fmt.Errorf("%s was deleted and made again during the pass", a.GetName())
+	}
+	want, err := statusJSON(a)
+	if err != nil {
+		return err
+	}
+	have, err := statusJSON(stored)
+	if err != nil {
+		return err
+	}
+	if want == have {
+		return nil
+	}
+	obj := a.DeepCopyObject().(appObject)
+	base, err := r.withStatusOf(obj, stored)
+	if err != nil {
+		return err
+	}
+	if err := r.Status().Patch(ctx, obj, client.MergeFrom(base)); err != nil {
+		return err
+	}
+	a.SetResourceVersion(obj.GetResourceVersion())
+	return nil
+}
+
+// withStatusOf is obj with the status of from: the base of a patch that changes the status only.
+func (r *appReconciler) withStatusOf(obj, from appObject) (appObject, error) {
+	u, err := runtime.DefaultUnstructuredConverter.ToUnstructured(obj)
+	if err != nil {
+		return nil, err
+	}
+	f, err := runtime.DefaultUnstructuredConverter.ToUnstructured(from)
+	if err != nil {
+		return nil, err
+	}
+	if status, ok := f["status"]; ok {
+		u["status"] = status
+	} else {
+		delete(u, "status")
+	}
+	out := r.app.newObject()
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u, out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // run does the reconcile and returns the state to report. It also writes the
@@ -2101,7 +2181,7 @@ func podTemplateHashes(objs []*unstructured.Unstructured) (map[string]string, er
 //   - a window already open or pending is kept as it is: a change during a rollout gives no longer bound;
 //   - each workload has its own record, so that a change of one opens no window for the other.
 //
-// When the status cannot be written nothing is applied: a conflict is retried, any other error is a refusal.
+// When the status cannot be written nothing is applied, and the pass is a refusal (the write carries no lock: there is no conflict to retry).
 func (r *appReconciler) recordRenderChange(ctx context.Context, a appObject, vals appValues, rendered []*unstructured.Unstructured, wasEqual bool,
 	setCond func(t string, ok bool, reason, message string)) *step {
 	if vals.liveCheck == nil {
@@ -2136,12 +2216,8 @@ func (r *appReconciler) recordRenderChange(ctx context.Context, a appObject, val
 	if !changed {
 		return nil
 	}
-	base := a.DeepCopyObject().(client.Object)
 	st.RenderRecords = next
-	if err := r.patchStatus(ctx, a, base); err != nil {
-		if apierrors.IsConflict(err) {
-			return &step{stateProgressing, lasuitev1alpha1.ReasonReconciling, "the app changed during the pass; it is read again", waitDelay}
-		}
+	if err := r.patchStatus(ctx, a); err != nil {
 		msg := "the change of the pod template could not be recorded before the apply, and nothing is applied: " + err.Error()
 		setCond(lasuitev1alpha1.ConditionSupported, false, lasuitev1alpha1.ReasonPolicyRefused, msg)
 		return &step{stateDegraded, lasuitev1alpha1.ReasonPolicyRefused, msg, retryDelay}
@@ -2154,11 +2230,10 @@ func (r *appReconciler) recordRenderChange(ctx context.Context, a appObject, val
 func (r *appReconciler) startWindows(ctx context.Context, a appObject) {
 	st := a.GetAppStatus()
 	pending := maps.Clone(st.RenderRecords)
-	base := a.DeepCopyObject().(client.Object)
 	if !r.openWindows(st) {
 		return
 	}
-	if err := r.patchStatus(ctx, a, base); err != nil {
+	if err := r.patchStatus(ctx, a); err != nil {
 		st.RenderRecords = pending
 		logf.FromContext(ctx).Error(err, "the start of a rollout window could not be stored; no window is open in this pass")
 	}
