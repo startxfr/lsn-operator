@@ -623,7 +623,12 @@ resource of a `Suite` by hand.
   1. Upgrade the operator. A `Suite` whose `spec.apps.messages.values` still holds `config.technicalDomain` has its
      Messages refused (`PolicyRefused`, naming the path): nothing is applied, and the Messages that runs keeps running,
      neither uninstalled nor scaled down.
-  2. Move the value, in one edit:
+  2. **Wait** until the Messages shows `Degraded`, reason `PolicyRefused`, naming `config.technicalDomain`
+     (`kubectl -n <namespace> get messages messages -o jsonpath='{.status.conditions[?(@.type=="Degraded")].message}'`), or
+     until the `Suite` has recorded it (`kubectl -n <namespace> get suite <suite> -o jsonpath='{.status.createdApps.messages}'`
+     prints a UID). Moving the value before that makes the Messages differ from what the `Suite` writes before it is
+     recorded: an `AppConflict`, whose only exit is a delete with `--cascade=orphan` and the two annotations of the restore.
+     Then move the value, in one edit:
 
      ```sh
      DOMAIN=$(kubectl -n <namespace> get suite <suite> -o jsonpath='{.spec.apps.messages.values.config.technicalDomain}')
@@ -632,14 +637,19 @@ resource of a `Suite` by hand.
        {\"op\":\"remove\",\"path\":\"/spec/apps/messages/values/config/technicalDomain\"}]"
      ```
 
-     If `config` is then empty, remove it too (`{"op":"remove","path":"/spec/apps/messages/values/config"}`).
+     An empty `config` that is left is accepted. When the platform has `allowedDomains`, the technical domain must be
+     inside them: otherwise the whole `Suite` is refused (`DomainNotAllowed`) once the field is set; check it first.
+     A `Suite` kept in Git (Argo CD, a file applied by a pipeline) changes in its source, in the same order: a patch of the
+     live object alone is reverted by the next sync.
   3. The `Suite` writes the field on its Messages, and Messages is applied again with the same domain.
 - **`null`, a scalar or a list in `spec.values` where `spec.apps.<app>.values` of the `Suite` holds a map**
   (`backend: null`) stops the app (`PolicyRefused`): set the keys under it instead.
 - **Values that a user may never set, on an app of a `Suite` whose release has no list** (Docs, Drive and the file
   scanner on `2027.1.0-alpha.1` to `alpha.12`; user decision of 2026-12-20): a leaf of `spec.values` that holds such a key
-  (an image, a variable, a volume, a Secret, a host, an annotation, a security context, a command...) stops the app
-  (`PolicyRefused`, the paths named) until you remove it. The values of the `Suite` are not checked this way. The upgrade
+  (an image, a variable, a volume, a Secret, a host, an annotation, a security context, a command...), a key whose last
+  word is `url`, `uri`, `address` or `endpoint`, any list (a chart may turn its items into containers with their own
+  command, such as `backend.celeryWorkers` of Drive), and on the file scanner its `config` (its environment) and
+  `clamav.enabled` or `exav.enabled`, stops the app (`PolicyRefused`, the paths named) until you remove it. The values of the `Suite` are not checked this way. The upgrade
   to `v0.11` stays possible on `alpha.12`: audit `spec.values` of the apps of each `Suite` before it
   (`kubectl get docs,drives,filescanners -A -o jsonpath='{range .items[*]}{.kind} {.metadata.namespace}/{.metadata.name}: {.spec.values}{"\n"}{end}'`).
 - **Standalone apps on a release without a list of allowed values stop** (user decision of 2026-12-20). An app that no
@@ -661,6 +671,10 @@ resource of a `Suite` by hand.
   field): give it Secrets that you wrote. The check reads those fields, not `spec.values`. A standalone app named like an
   app that a `Suite` of the namespace enables stops as well, whatever its kind, and so does one whose
   `<name>-generated` Secret it does not control.
+- **Before the upgrade, list the Secrets of the `Suites` that no `Suite` controls**: `v0.11` neither uses nor takes them over
+  (`SecretNotControlled`), except those that a `Suite` released with `deletionPolicy: Retain`:
+  `kubectl get secrets -A -l lasuite.startx.fr/suite -o custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,SUITE:.metadata.labels.lasuite\.startx\.fr/suite,CONTROLLER:.metadata.ownerReferences[?(@.controller==true)].kind`
+  (`<none>` under `CONTROLLER`): find who made each one, and delete it unless a deleted `Suite` released it with `Retain`.
 - **A Secret that a `Suite` writes or reads and does not control** (made by someone else under the name of a connection
   Secret, of the keys of the file scanner or of a client Secret of the `Suite`) is neither used nor taken over: the
   `Suite` shows `Degraded`, reason `SecretNotControlled`, naming the Secret, does not record its generation as observed,

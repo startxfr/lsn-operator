@@ -106,7 +106,7 @@ func RefusedValues(values map[string]any, suite bool) []string {
 	walk = func(node any, path []string) {
 		if m, ok := node.(map[string]any); ok {
 			if len(m) == 0 {
-				if !underListed(path) {
+				if !underListed(path, suite) {
 					out = append(out, strings.Join(path, "."))
 				}
 				return
@@ -138,8 +138,9 @@ func RefusedValues(values map[string]any, suite bool) []string {
 	return out
 }
 
-// underListed tells whether a listed path goes under path (an empty parent, such as backend: {}).
-func underListed(path []string) bool {
+// underListed tells whether a listed path goes under path (an empty parent, such as backend: {}); suite counts the paths that the
+// values of the Suite only may set.
+func underListed(path []string, suite bool) bool {
 	if len(path) == 0 {
 		return true
 	}
@@ -147,6 +148,13 @@ func underListed(path []string) bool {
 	for p := range allowedValues {
 		if strings.HasPrefix(p, prefix) {
 			return true
+		}
+	}
+	if suite {
+		for p := range suiteOnlyValues {
+			if strings.HasPrefix(p, prefix) {
+				return true
+			}
 		}
 	}
 	return false

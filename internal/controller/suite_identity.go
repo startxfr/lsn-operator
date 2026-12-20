@@ -357,18 +357,9 @@ func (r *SuiteReconciler) deleteUnwantedClients(ctx context.Context, admin keycl
 			return err
 		}
 		logf.FromContext(ctx).Info("deleted a client that the Suite no longer has", "realm", realm, "client", c.ClientID)
-		sec := &corev1.Secret{}
-		err := r.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: clientSecretName(s, c.ClientID)}, sec)
-		switch {
-		case apierrors.IsNotFound(err):
-			continue
-		case err != nil:
+		// Only the Secret that the Suite controls, that very object (deleteOwnSecret).
+		if err := r.deleteOwnSecret(ctx, s, clientSecretName(s, c.ClientID)); err != nil {
 			return err
-		}
-		if metav1.IsControlledBy(sec, s) {
-			if err := r.Delete(ctx, sec); client.IgnoreNotFound(err) != nil {
-				return err
-			}
 		}
 	}
 	return nil

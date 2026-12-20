@@ -558,8 +558,8 @@ func namedFirst(items []string) []string {
 		if i == maxNamedPaths {
 			return append(out, fmt.Sprintf("and %d more", len(items)-maxNamedPaths))
 		}
-		if len(it) > maxNamedLength {
-			it = it[:maxNamedLength] + "..."
+		if r := []rune(it); len(r) > maxNamedLength {
+			it = string(r[:maxNamedLength]) + "..."
 		}
 		out = append(out, it)
 	}
@@ -622,7 +622,7 @@ func listedValues(a appObject, releaseApp string, app release.App, suite, user m
 		refused = append(prefixed("spec.apps.messages.values of the Suite: ", messages.RefusedValues(suite, true)),
 			prefixed("spec.values.", messages.RefusedValues(user, false))...)
 	case !app.Restricts():
-		refused = prefixed("spec.values.", forbiddenLeaves(user))
+		refused = prefixed("spec.values.", forbiddenLeaves(user, releaseApp))
 	}
 	if len(refused) == 0 {
 		return nil
@@ -631,10 +631,13 @@ func listedValues(a appObject, releaseApp string, app release.App, suite, user m
 		strings.Join(namedFirst(refused), ", ") + "; nothing is applied", 0}
 }
 
-// forbiddenLeaves returns, sorted, the dotted paths of the leaves of values (a null, a scalar, a list, an empty map) that hold a
-// key that a user may never set (valuepolicy.Forbidden), or a key that names where a part of the app connects
-// (forbiddenReachParts: the media proxy of Docs sends its signed requests to mediaProxy.s3.address).
-func forbiddenLeaves(values map[string]any) []string {
+// forbiddenLeaves returns, sorted, the dotted paths of the leaves of values (a null, a scalar, a list, an empty map) that a Suite
+// app on a release without a list may not set in spec.values: one that holds a key that a user may never set (valuepolicy.Forbidden)
+// or a key that names where a part of the app connects (namesAReach: the media proxy of Docs sends its signed requests to
+// mediaProxy.s3.address); any list, whose items a chart may turn into containers with their own command (lsn-security A-M1); and,
+// on the file scanner, its config (which the chart loads as the environment of the scanner) and the switches of its engines
+// (scannerClosed: the scanning must stay on, user decision G7).
+func forbiddenLeaves(values map[string]any, releaseApp string) []string {
 	var out []string
 	var walk func(node any, path []string)
 	walk = func(node any, path []string) {
@@ -644,12 +647,22 @@ func forbiddenLeaves(values map[string]any) []string {
 			}
 			return
 		}
-		if len(path) > 0 && (valuepolicy.Forbidden(path) != "" || namesAReach(path)) {
+		if len(path) == 0 {
+			return
+		}
+		_, isList := node.([]any)
+		if isList || valuepolicy.Forbidden(path) != "" || namesAReach(path) ||
+			releaseApp == release.AppFileScanner && scannerClosed(path) {
 			out = append(out, strings.Join(path, "."))
 		}
 	}
 	walk(values, nil)
 	return out
+}
+
+// scannerClosed tells whether a path of the values of the file scanner is its config, or the switch of one of its engines.
+func scannerClosed(path []string) bool {
+	return path[0] == "config" || len(path) == 2 && path[1] == "enabled" && (path[0] == "clamav" || path[0] == "exav")
 }
 
 // suiteMapsKept refuses a Suite-managed app whose spec.values sets null, a scalar or a list where the values of the Suite hold
@@ -829,7 +842,10 @@ func keyWords(key string) []string {
 		case unicode.IsUpper(c) && i > 0:
 			prev := runes[i-1]
 			nextLower := i+1 < len(runes) && unicode.IsLower(runes[i+1])
-			if unicode.IsLower(prev) || unicode.IsDigit(prev) || unicode.IsUpper(prev) && nextLower {
+			// The plural of a run of capitals (URLs) ends it, it does not start a word: an s alone before the end of the key or
+			// before the next capital.
+			plural := nextLower && runes[i+1] == 's' && (i+2 == len(runes) || !unicode.IsLower(runes[i+2]))
+			if unicode.IsLower(prev) || unicode.IsDigit(prev) || unicode.IsUpper(prev) && nextLower && !plural {
 				flush()
 			}
 		}
@@ -920,6 +936,9 @@ func (r *appReconciler) guardApp(ctx context.Context, a appObject, owner *lasuit
 	hosts := []string{a.GetAppSpec().Hostname}
 	if m, ok := a.(*lasuitev1alpha1.Messages); ok {
 		hosts = append(hosts, m.Spec.MailDomains...)
+		if m.Spec.TechnicalDomain != "" {
+			hosts = append(hosts, m.Spec.TechnicalDomain)
+		}
 	}
 	return access.Guardrails(sp, a.GetNamespace(), ns.Labels, hosts...), nil
 }
@@ -1175,12 +1194,19 @@ func (r *appReconciler) takeGenerated(ctx context.Context, a appObject, secret *
 	if err := controllerutil.SetControllerReference(a, secret, r.scheme); err != nil {
 		return fmt.Errorf("%w: Secret %s: %w", errGeneratedNotOwned, secret.Name, err)
 	}
-	delete(secret.Annotations, lasuitev1alpha1.AnnotationGeneratedFor)
-	if err := r.Update(ctx, secret); err != nil {
+	// The half on the app goes first: if the take of the Secret fails after it, nothing is taken and a namespace admin must
+	// name both halves again. The other order could leave a taken Secret with the half on the app, which a Secret writer alone
+	// could then complete again.
+	if err := r.dropAdoptGenerated(ctx, a); err != nil {
 		return err
 	}
-	// A separate object: the patch reads the object back from the server, and a would lose the spec that the Suite gives it in
-	// this pass (takeSuiteSpec) and its status so far.
+	delete(secret.Annotations, lasuitev1alpha1.AnnotationGeneratedFor)
+	return r.Update(ctx, secret)
+}
+
+// dropAdoptGenerated removes AnnotationAdoptGenerated from an app. A separate object: the patch reads the object back from the
+// server, and a would lose the spec that the Suite gives it in this pass (takeSuiteSpec) and its status so far.
+func (r *appReconciler) dropAdoptGenerated(ctx context.Context, a appObject) error {
 	target := r.app.newObject()
 	target.SetName(a.GetName())
 	target.SetNamespace(a.GetNamespace())
@@ -1205,8 +1231,15 @@ func (r *appReconciler) ensureGeneratedSecret(ctx context.Context, a appObject) 
 		return nil, err
 	}
 	exists := err == nil
-	if exists && !metav1.IsControlledBy(secret, a) {
+	switch {
+	case exists && !metav1.IsControlledBy(secret, a):
 		if err := r.takeGenerated(ctx, a, secret); err != nil {
+			return nil, err
+		}
+	case exists && a.GetAnnotations()[lasuitev1alpha1.AnnotationAdoptGenerated] != "":
+		// A half of a restore left on an app whose Secret is already its own: it would let a Secret writer alone complete a
+		// restore later.
+		if err := r.dropAdoptGenerated(ctx, a); err != nil {
 			return nil, err
 		}
 	}

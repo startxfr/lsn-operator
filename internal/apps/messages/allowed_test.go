@@ -90,6 +90,12 @@ func TestTheListOfMessagesLetsTheSizeThrough(t *testing.T) {
 	if got := RefusedValues(suite, true); len(got) != 0 {
 		t.Errorf("the certificate of pymta in the values of the Suite: refused %v", got)
 	}
+	if got := RefusedValues(values(t, `{"pymta":{"tls":{}}}`), true); len(got) != 0 {
+		t.Errorf("an empty parent of the certificate in the values of the Suite: refused %v", got)
+	}
+	if got := RefusedValues(values(t, `{"pymta":{"tls":{}}}`), false); len(got) == 0 {
+		t.Errorf("an empty parent of the certificate in spec.values: not refused")
+	}
 	if got := RefusedValues(values(t, `{"pymta":{"tls":{"existingSecret":"Bad_Name"}}}`), true); len(got) != 1 {
 		t.Errorf("a name that is not a Secret name: %v", got)
 	}

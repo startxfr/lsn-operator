@@ -301,6 +301,33 @@ func TestTheValuesOfASuiteAppPassAListOrTheChecksThatStandInForIt(t *testing.T) 
 	if s := listedValues(docsApp, release.AppDocs, noList, nil, m(`{"backend":{"replicas":3,"resources":{"limits":{"cpu":"1"}}}}`)); s != nil {
 		t.Errorf("the size of a Suite Docs: %+v", s)
 	}
+	// Lists: a chart may turn their items into containers with their own command (lsn-security A-M1).
+	driveApp := obj(&lasuitev1alpha1.Drive{}, true)
+	for _, raw := range []string{
+		`{"backend":{"celeryWorkers":[{"name":"x","replicas":1,"command":["sh","-c"],"args":["true"]}]}}`,
+		`{"backend":{"somethingNew":[{"name":"x"}]}}`,
+		`{"backend":{"celeryWorkers":{"x":{"command":"sh"}}}}`,
+	} {
+		if s := listedValues(driveApp, release.AppDrive, noList, nil, m(raw)); s == nil {
+			t.Errorf("%s on a Suite Drive of a release without a list: not refused", raw)
+		}
+	}
+	// The config of the file scanner is its environment, and its engines stay on (lsn-security A-S2).
+	scannerApp := obj(&lasuitev1alpha1.FileScanner{}, true)
+	for _, raw := range []string{
+		`{"config":{"DEFAULT_SCANNERS":"{\"malware\": []}"}}`, `{"config":{"HTTPS_PROXY":"http://proxy.example.org"}}`,
+		`{"config":{"APP_CONFIG":"Test"}}`, `{"config":{}}`, `{"clamav":{"enabled":false}}`, `{"exav":{"enabled":false}}`,
+	} {
+		if s := listedValues(scannerApp, release.AppFileScanner, noList, nil, m(raw)); s == nil {
+			t.Errorf("%s on a Suite scanner of a release without a list: not refused", raw)
+		}
+	}
+	if s := listedValues(scannerApp, release.AppFileScanner, noList, nil, m(`{"app":{"resources":{"limits":{"memory":"1Gi"}}}}`)); s != nil {
+		t.Errorf("the size of a Suite scanner: %+v", s)
+	}
+	if s := listedValues(docsApp, release.AppDocs, noList, nil, m(`{"config":{"anything":1}}`)); s != nil {
+		t.Errorf("config is closed on the scanner only: %+v", s)
+	}
 	if s := listedValues(docsApp, release.AppDocs, noList, m(`{"backend":{"image":{"tag":"x"}}}`), nil); s != nil {
 		t.Errorf("the values of the Suite are not checked here: %+v", s)
 	}
@@ -341,7 +368,8 @@ func TestPymtaMountsOnlyACertificate(t *testing.T) {
 // TestAReachIsAWordOfTheKey checks should-fix 1 of lsn-main on d365238d: a key names where a part connects when its last word is
 // one of the reach words, never when the word is inside another word or before another.
 func TestAReachIsAWordOfTheKey(t *testing.T) {
-	for _, key := range []string{"address", "webhookURL", "serverAddress", "s3_endpoint", "callback-uri", "apiUrls", "ipAddress"} {
+	for _, key := range []string{"address", "webhookURL", "serverAddress", "s3_endpoint", "callback-uri", "apiUrls", "ipAddress",
+		"webhookURLs"} {
 		if !namesAReach([]string{"backend", key}) {
 			t.Errorf("%s: not a reach", key)
 		}
@@ -353,6 +381,9 @@ func TestAReachIsAWordOfTheKey(t *testing.T) {
 		}
 	}
 	if got := keyWords("URLPathForMy2Servers"); !slices.Equal(got, []string{"url", "path", "for", "my2", "servers"}) {
+		t.Errorf("words %v", got)
+	}
+	if got := keyWords("webhookURLsAndURLSettings"); !slices.Equal(got, []string{"webhook", "urls", "and", "url", "settings"}) {
 		t.Errorf("words %v", got)
 	}
 }

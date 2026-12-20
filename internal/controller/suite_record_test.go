@@ -394,6 +394,7 @@ func TestTheSuiteTakesOverNoSecretOfSomeoneElse(t *testing.T) {
 	released.ResourceVersion = ""
 	released.Labels = map[string]string{infra.LabelSuite: s.Name}
 	released.Data = map[string][]byte{"password": []byte("team"), "PLANTED": []byte("x")}
+	released.Finalizers = []string{"example.com/planted"}
 	other := released.DeepCopy()
 	other.Labels[infra.LabelSuite] = "another"
 	for _, tc := range []struct {
@@ -412,7 +413,7 @@ func TestTheSuiteTakesOverNoSecretOfSomeoneElse(t *testing.T) {
 		if err := c.Get(context.Background(), client.ObjectKeyFromObject(tc.secret), got); err != nil {
 			t.Fatal(err)
 		}
-		if !metav1.IsControlledBy(got, s) || len(got.Data) != 1 || string(got.Data["password"]) != "suite" {
+		if !metav1.IsControlledBy(got, s) || len(got.Data) != 1 || string(got.Data["password"]) != "suite" || len(got.Finalizers) != 0 {
 			t.Errorf("taken back without replacing its content: keys %d, controlled %v", len(got.Data), metav1.IsControlledBy(got, s))
 		}
 	}
@@ -637,5 +638,110 @@ func TestAPlantedSecretDoesNotKeepADisabledAppRunning(t *testing.T) {
 	}
 	if err := c.Get(context.Background(), client.ObjectKeyFromObject(docs), &lasuitev1alpha1.Docs{}); !apierrors.IsNotFound(err) {
 		t.Errorf("the disabled Docs is still there: %v", err)
+	}
+}
+
+// TestATakeThatFailsLeavesNoHalfBehind checks M1 of reviewer B (fbe7acac): the half of a restore on the Messages goes before the
+// Secret is taken, so a take that fails leaves nothing that one role could complete; and a half left on an app whose Secret is
+// already its own is removed.
+func TestATakeThatFailsLeavesNoHalfBehind(t *testing.T) {
+	scheme := recordScheme(t)
+	newPair := func() (*lasuitev1alpha1.Messages, *corev1.Secret) {
+		m := &lasuitev1alpha1.Messages{ObjectMeta: metav1.ObjectMeta{Name: "messages", Namespace: "ns", UID: "a2",
+			Annotations: map[string]string{lasuitev1alpha1.AnnotationAdoptGenerated: "s1"}}}
+		s := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "messages-generated", Namespace: "ns", UID: "s1",
+			Annotations: map[string]string{lasuitev1alpha1.AnnotationGeneratedFor: "a2"}}, Data: map[string][]byte{"k": []byte("v")}}
+		return m, s
+	}
+	// The patch of the app fails: the Secret is not taken.
+	m, sec := newPair()
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(m, sec).WithInterceptorFuncs(interceptor.Funcs{
+		Patch: func(context.Context, client.WithWatch, client.Object, client.Patch, ...client.PatchOption) error {
+			return apierrors.NewInternalError(context.DeadlineExceeded)
+		}}).Build()
+	r := &appReconciler{Client: c, apiReader: c, scheme: scheme, app: messagesApp{}}
+	if _, stop := r.generatedStep(context.Background(), m); stop == nil {
+		t.Fatal("a failed patch of the app: taken anyway")
+	}
+	got := &corev1.Secret{}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(sec), got); err != nil {
+		t.Fatal(err)
+	}
+	if metav1.GetControllerOf(got) != nil {
+		t.Errorf("the Secret was taken although the half on the app is still there")
+	}
+
+	// The Secret is the app's already, the half on the app stays from an old restore: it is removed.
+	m, sec = newPair()
+	isController := true
+	sec.Annotations = nil
+	sec.OwnerReferences = []metav1.OwnerReference{{APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "Messages",
+		Name: "messages", UID: "a2", Controller: &isController}}
+	c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(m, sec).Build()
+	r = &appReconciler{Client: c, apiReader: c, scheme: scheme, app: messagesApp{}}
+	if _, stop := r.generatedStep(context.Background(), m); stop != nil {
+		t.Fatalf("its own Secret: %+v", stop)
+	}
+	after := &lasuitev1alpha1.Messages{}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(m), after); err != nil {
+		t.Fatal(err)
+	}
+	if after.Annotations[lasuitev1alpha1.AnnotationAdoptGenerated] != "" {
+		t.Errorf("a stale half stays on the app")
+	}
+}
+
+// TestTheSuiteUsesNoPasswordOrHostThatSomeoneElseWrote checks M2 and L1 of reviewer B (fbe7acac): the password Secret of a
+// dedicated OpenSearch and the object storage Secret that gives the scanner its hosts count only when the Suite controls them.
+func TestTheSuiteUsesNoPasswordOrHostThatSomeoneElseWrote(t *testing.T) {
+	scheme := recordScheme(t)
+	s, _ := kindsSuite()
+	planted := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "acme-search-admin", Namespace: "ns"},
+		Data: map[string][]byte{"password": []byte("known-to-team")}}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(s, planted).Build()
+	var notControlled *secretNotControlledError
+	key := client.ObjectKeyFromObject(planted)
+	if got, err := generatedSecret(context.Background(), c, c, scheme, s, key, nil, nil); !errors.As(err, &notControlled) ||
+		got != nil {
+		t.Errorf("a planted password: %v", err)
+	}
+	// Released by a Suite of that name with Retain: the password of the kept cluster is taken back.
+	released := planted.DeepCopy()
+	released.ResourceVersion = ""
+	released.Labels = map[string]string{infra.LabelSuite: s.Name}
+	c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(s, released).Build()
+	if got, err := generatedSecret(context.Background(), c, c, scheme, s, key, nil, nil); err != nil ||
+		string(got) != "known-to-team" {
+		t.Errorf("a released password: %v", err)
+	}
+
+	host := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "acme-docs-object-storage", Namespace: "ns"},
+		Data: map[string][]byte{"endpoint": []byte("https://planted.example.org")}}
+	c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(s, host).Build()
+	r := &SuiteReconciler{Client: c, Scheme: scheme}
+	if hosts, err := r.objectStorageHosts(context.Background(), s, []string{"docs"}); err != nil || len(hosts) != 0 {
+		t.Errorf("the host of a Secret of someone else: %v %v", hosts, err)
+	}
+}
+
+// TestTheGuardOfAnAppChecksTheTechnicalDomain checks A-S3 of lsn-security (fbe7acac): the guardrails of the platform, read again for
+// each app, take the technical domain of a Messages with its hostname and its mail domains.
+func TestTheGuardOfAnAppChecksTheTechnicalDomain(t *testing.T) {
+	scheme := recordScheme(t)
+	s, sp := kindsSuite()
+	sp.Spec.AllowedDomains = []string{"example.com", "*.example.com"}
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns"}}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sp, ns).Build()
+	r := &appReconciler{Client: c, app: messagesApp{}}
+	m := &lasuitev1alpha1.Messages{ObjectMeta: metav1.ObjectMeta{Name: "messages", Namespace: "ns"}}
+	m.Spec.Hostname = "messages.example.com"
+	m.Spec.TechnicalDomain = "mail.example.com"
+	if refusal, err := r.guardApp(context.Background(), m, s, func(string, bool, string, string) {}); err != nil || refusal != nil {
+		t.Errorf("an allowed technical domain: %v %v", refusal, err)
+	}
+	m.Spec.TechnicalDomain = "mail.example.org"
+	refusal, err := r.guardApp(context.Background(), m, s, func(string, bool, string, string) {})
+	if err != nil || refusal == nil || refusal.Reason != lasuitev1alpha1.ReasonDomainNotAllowed {
+		t.Errorf("a technical domain outside allowedDomains: %v %v", refusal, err)
 	}
 }

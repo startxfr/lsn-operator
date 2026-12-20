@@ -29,13 +29,15 @@ var forbiddenParts = []string{"image", "env", "container", "sidecar", "securityc
 	"lifecycle", "privileged", "capabilit", "runas", "domain", "ingress", "egress", "existing"}
 
 // closedPaths are the maps and lists that a chart copies to a manifest, or to a setting that the backend reads, as they are, and that
-// no user may set, whatever a suite release lists: the cron jobs (a command to run), the parameters of the malware detection (merged
+// no user may set, whatever a suite release lists: the cron jobs and the celery workers of Drive (a command to run, lsn-security A-M1 of
+// 2026-12-20), the parameters of the malware detection (merged
 // into the JSON that the backend reads), and the options of clamd (the scanning, which the team may only turn down for an encrypted
 // archive, by the exceptions below). A path is closed with everything under it: backend.cronjobs.0.command is refused as
 // backend.cronjobs is. The keys are compared exactly, from the top of the values. The charts of the forks: Docs and Drive for the
 // first two, the file scanner for the third.
 var closedPaths = [][]string{
 	{"backend", "cronjobs"},
+	{"backend", "celeryWorkers"},
 	{"malwareDetection", "fileScanner", "parameters"},
 	{clamav, "conf"},
 }

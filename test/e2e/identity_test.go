@@ -160,10 +160,6 @@ spec:
 		platformNamespace(identityPlatformNamespace)
 		_, err := kubectl("create", "namespace", identityMailNamespace)
 		Expect(err).NotTo(HaveOccurred())
-		// Test credentials of the SMTP sink that stands for the relay: not a secret.
-		_, err = kubectl(ns("create", "secret", "generic", "e2e-relay",
-			"--from-literal=username=e2e-relay-user", "--from-literal=password=e2e-relay-password")...)
-		Expect(err).NotTo(HaveOccurred())
 	})
 
 	AfterEach(func() {
@@ -402,7 +398,8 @@ spec:
 		Expect(err).NotTo(HaveOccurred(), out)
 		Eventually(func() (string, error) { return kubectl(mns("logs", "deployment/smtp-sink")...) }).
 			WithTimeout(2 * time.Minute).WithPolling(interval).
-			Should(ContainSubstring("RECEIVED auth=e2e-relay-user from=noreply@mail.e2e.test " +
+			// The relay of the test has no credentials (testdata/identity/suite.yaml): no AUTH.
+			Should(ContainSubstring("RECEIVED auth= from=noreply@mail.e2e.test " +
 				"to=someone@outside.e2e.test subject=" + outbound))
 	})
 

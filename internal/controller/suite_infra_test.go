@@ -23,11 +23,13 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/apply"
 	"github.com/startxfr/lsn-operator/internal/infra"
 	"github.com/startxfr/lsn-operator/internal/platform"
 )
@@ -138,15 +140,57 @@ var _ = Describe("Suite infrastructure", func() {
 		}
 	}
 
+	It("applies a Secret of the Suite only to the object that it read: the API server refuses another UID (L3 of lsn-security)", func() {
+		key := setup("inf-uid", nil)
+		r := suiteReconciler(allProviders)
+		s := &lasuitev1alpha1.Suite{}
+		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+		// The Secret that the Suite read and controls, then made again by someone else under the same name.
+		mine := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "inf-uid-probe"},
+			StringData: map[string]string{"password": "suite"}}
+		Expect(controllerutil.SetControllerReference(s, mine, k8sClient.Scheme())).To(Succeed())
+		Expect(k8sClient.Create(ctx, mine)).To(Succeed())
+		read := mine.UID
+		Expect(k8sClient.Delete(ctx, mine)).To(Succeed())
+		again := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "inf-uid-probe"},
+			StringData: map[string]string{"password": "team", "PLANTED": "x"}}
+		Expect(k8sClient.Create(ctx, again)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, again) })
+		desired := &corev1.Secret{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
+			ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "inf-uid-probe", UID: read},
+			Data:       map[string][]byte{"password": []byte("suite")}}
+		Expect(controllerutil.SetControllerReference(s, desired, k8sClient.Scheme())).To(Succeed())
+		m, err := runtime.DefaultUnstructuredConverter.ToUnstructured(desired)
+		Expect(err).NotTo(HaveOccurred())
+		u := &unstructured.Unstructured{Object: m}
+		dropEmpty(u.Object)
+		err = r.Apply(ctx, client.ApplyConfigurationFromUnstructured(u), client.FieldOwner(apply.FieldOwner), client.ForceOwnership)
+		Expect(err).To(HaveOccurred(), "an apply with the UID of the object read does not reach another object of that name")
+		got := secret("inf-uid-probe")
+		Expect(metav1.GetControllerOf(got)).To(BeNil())
+		Expect(string(got.Data["password"])).To(Equal("team"))
+	})
+
 	It("says that a Secret planted under the name of one of its connection Secrets stops it, and takes it over never (F1 of lsn-security)", func() {
 		// Someone who may create Secrets planted the database Secret of Docs before the Suite wrote it.
 		planted := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "inf-sq-docs-database"},
 			StringData: map[string]string{"password": "planted"}}
 		Expect(k8sClient.Create(ctx, planted)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, planted) })
-		key := setup("inf-sq", nil)
+		key := setup("inf-sq", func(s *lasuitev1alpha1.Suite) { s.Spec.Apps.Drive = nil })
+		// A Drive that the Suite made and no longer enables: it goes, though the step that met the planted Secret is the
+		// infrastructure, before the apps (C-5 of lsn-security).
+		owner := &lasuitev1alpha1.Suite{}
+		Expect(k8sClient.Get(ctx, key, owner)).To(Succeed())
+		disabled := &lasuitev1alpha1.Drive{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "drive"}}
+		disabled.Spec.Hostname, disabled.Spec.Version = "drive.acme.example.com", owner.Spec.Version
+		Expect(controllerutil.SetControllerReference(owner, disabled, k8sClient.Scheme())).To(Succeed())
+		Expect(k8sClient.Create(ctx, disabled)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, disabled) })
 		r := suiteReconciler(allProviders)
 		s := run(r, key)
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(disabled), &lasuitev1alpha1.Drive{}))).
+			To(BeTrue(), "the disabled Drive is deleted")
 		degraded := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionDegraded, metav1.ConditionTrue,
 			lasuitev1alpha1.ReasonSecretNotControlled)
 		Expect(degraded.Message).To(ContainSubstring("inf-sq-docs-database"))

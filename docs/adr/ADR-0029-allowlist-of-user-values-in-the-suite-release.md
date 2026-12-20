@@ -69,10 +69,10 @@ after rendering (ADR-0023) catches a pod that is root on the node, not a value t
   charts has one today, and a chart that gets one needs its defaults added to the comparison first.
 - **A null is refused.** A bare `allowedValues:` reads as neither "no limit" (absent) nor "no value" (`[]`), so a release with
   it is refused at Parse.
-- **Messages is not restricted yet.** The labs set `messages.values.config.technicalDomain` (a host, so forbidden), and the
-  pymta certificate (`pymta.tls.*`) is read from the raw values, not after the filter. Parse refuses a release that lists
-  the values of Messages, whoever serves it, until the technical domain comes from a field that the operator owns, and the
-  certificate is read after the filter; under a list the pymta TLS settings would be unavailable.
+- **Messages carries no list in the releases.** Parse refuses a release that lists the values of Messages, whoever serves
+  it. From `v0.11` the operator holds the list of Messages itself (the consequences below), the technical domain is a field
+  (`technicalDomain`), and the certificate of pymta (`pymta.tls.*`, the values of the `Suite` only) is checked by the
+  operator: a list in the releases can come later.
 - **Each drop is said.** `Supported=False`, reason `ValueNotAllowed`, lists the paths, and a Warning event `ValueNotAllowed`
   does the same when the set of ignored paths changes.
 - **Each list is reviewed** against the `values.yaml` of the exact chart version that the release pins, and again when the
@@ -124,5 +124,8 @@ H-grist-followups).
   `Suite` and of `Messages` (`technicalDomain`), which the operator writes.
 - From `v0.11` (user decision of 2026-12-20, asked directly by lsn-main): on an app of a `Suite` whose release has no list
   for it (Docs, Drive and the file scanner before `2027.1.0-alpha.13`), a leaf of `spec.values` for which
-  `valuepolicy.Forbidden` holds is refused (`PolicyRefused`, nothing applied). The values of the `Suite` are not checked
+  `valuepolicy.Forbidden` holds is refused (`PolicyRefused`, nothing applied), and so is a key whose last word names where a
+  part connects (`url`, `uri`, `address`, `endpoint`), any list (`backend.celeryWorkers` of Drive runs a command of its own,
+  now a closed path as `backend.cronjobs`), and on the file scanner its `config` (its environment) and the switches of its
+  engines. The values of the `Suite` are not checked
   this way: the upgrade to `v0.11` stays possible on `alpha.12`.

@@ -79,13 +79,18 @@ pass. The `Suite` reports it in `AppsReady`, with the name of the app and its re
   Secret, the mail settings, a parent set to `null`) stops Messages (`PolicyRefused`, the paths
   named), and nothing is applied. The one exception, in the values of the `Suite` only:
   `pymta.tls.enabled` and `pymta.tls.existingSecret`, a Secret of type `kubernetes.io/tls`
-  with `tls.crt` and `tls.key` only, which the operator did not make. The relay, inbound mail,
+  with `tls.crt` and `tls.key` only, which the operator did not make. Known limits: the check
+  is made at each pass, and a Secret of that name deleted and made again between two passes
+  reaches pymta through the kubelet before the next check; a serving certificate that
+  OpenShift makes for a Service is not "made by the operator", and may be named. The relay, inbound mail,
   the mail domains and the technical domain (`technicalDomain`) are fields of
   `spec.apps.messages`.
 - **Docs, Drive and the file scanner on a release without a list** (before
   `2027.1.0-alpha.13`, user decision of 2026-12-20): a leaf of `spec.values` that holds a key
-  that a user may never set (an image, a variable, a volume, a Secret, a host, an annotation...)
-  stops the app (`PolicyRefused`); the values of the `Suite` are not checked this way. From
+  that a user may never set (an image, a variable, a volume, a Secret, a host, an annotation...),
+  a key whose last word is `url`, `uri`, `address` or `endpoint`, any list, and on the file
+  scanner its `config` and `clamav.enabled` or `exav.enabled`, stops the app
+  (`PolicyRefused`); the values of the `Suite` are not checked this way. From
   `alpha.13` the list of the release applies to both, and drops what it does not allow.
 - Disabling an app deletes its resource, the objects of its chart, and the `spec.values`
   you set on it: put the values meant to last on the `Suite`. For Messages, back up the

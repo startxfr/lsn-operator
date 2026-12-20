@@ -167,9 +167,10 @@ const SessionEngine = "django.contrib.sessions.backends.cached_db"
 // runAsNonRoot refuses. A fixed non-root user, which the chart supports as it supports the
 // random one of OpenShift, makes them start; OpenShift ignores it.
 //
-// A relay with credentials gets smtp.tlsSecurityLevel secure (from v0.11 the values of Messages may not change it): the chart default, may, sends
-// the password over an unverified TLS, or in clear when the relay offers no STARTTLS. A
-// relay with a self-signed certificate sets may in the values, and accepts that risk.
+// A relay with credentials gets smtp.tlsSecurityLevel secure: the chart default, may, sends
+// the password over an unverified TLS, or in clear when the relay offers no STARTTLS. From
+// v0.11 the values of Messages may not change it (the list of the operator): a relay with a
+// self-signed certificate cannot be used with credentials (WP-0013 H-messages-mail-fields).
 func Defaults(relay *Relay) map[string]any {
 	d := map[string]any{
 		"oidc": map[string]any{"silentLogin": true, "sessionEngine": SessionEngine},

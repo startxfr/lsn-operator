@@ -91,6 +91,8 @@ func TestTheClosedPathsAreRefusedByPrefix(t *testing.T) {
 		path, key string
 	}{
 		{"backend.cronjobs", "cronjobs"},
+		{"backend.celeryWorkers", "celeryWorkers"},
+		{"backend.celeryWorkers.0.replicas", "celeryWorkers"},
 		{"backend.cronjobs.0", "cronjobs"},
 		{"backend.cronjobs.0.name", "cronjobs"},
 		{"backend.cronjobs.0.schedule", "cronjobs"},

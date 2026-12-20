@@ -778,6 +778,11 @@ func (r *SuiteReconciler) applyOwned(ctx context.Context, s *lasuitev1alpha1.Sui
 		if released {
 			return r.takeBackSecret(ctx, s, existing, obj)
 		}
+		if existing != nil {
+			// The apply goes by name: the UID of the object read makes it apply to that object only. The API server refuses a
+			// UID that is not the one of the object, so a Secret made again since the read is not written (envtest).
+			obj.SetUID(existing.UID)
+		}
 	}
 	if err := controllerutil.SetControllerReference(s, obj, r.Scheme); err != nil {
 		return err
@@ -1021,7 +1026,7 @@ func (r *SuiteReconciler) takeBackSecret(ctx context.Context, s *lasuitev1alpha1
 	}
 	existing.Labels, existing.Annotations = want.Labels, want.Annotations
 	existing.Data, existing.StringData = want.Data, want.StringData
-	existing.OwnerReferences = nil
+	existing.OwnerReferences, existing.Finalizers = nil, nil
 	if err := controllerutil.SetControllerReference(s, existing, r.Scheme); err != nil {
 		return err
 	}

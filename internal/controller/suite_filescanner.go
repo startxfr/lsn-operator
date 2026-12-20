@@ -205,6 +205,10 @@ func (r *SuiteReconciler) objectStorageHosts(ctx context.Context, s *lasuitev1al
 		} else if err != nil {
 			return nil, err
 		}
+		if !metav1.IsControlledBy(secret, s) {
+			// A host that someone else wrote is not one that the scanner may fetch from.
+			continue
+		}
 		u, err := url.Parse(string(secret.Data[conn.KeyEndpoint]))
 		if err != nil || u.Hostname() == "" {
 			continue

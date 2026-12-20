@@ -57,18 +57,37 @@ func applyControlled(ctx context.Context, c client.Client, scheme *runtime.Schem
 	return c.Apply(ctx, client.ApplyConfigurationFromUnstructured(u), client.FieldOwner(apply.FieldOwner), client.ForceOwnership)
 }
 
-// generatedSecret returns a key of a Secret, read without cache, and creates the Secret
+// generatedSecret returns the key password of a Secret, read without cache, and creates the Secret
 // with a generated value, controlled by owner, when it does not exist: the value is never
 // generated twice.
 func generatedSecret(ctx context.Context, c client.Client, reader client.Reader, scheme *runtime.Scheme, owner client.Object,
-	key client.ObjectKey, labels map[string]string, fixed map[string]string, generated string) ([]byte, error) {
+	key client.ObjectKey, labels map[string]string, fixed map[string]string) ([]byte, error) {
+	const generated = "password"
 	s := &corev1.Secret{}
 	err := reader.Get(ctx, key, s)
+	if err == nil && !metav1.IsControlledBy(s, owner) {
+		// Only a password that the operator made: one that someone else wrote is known to them. A Secret that a Suite of this
+		// name released with deletionPolicy Retain (no controller, the label of the Suite) keeps the password of the kept cluster:
+		// it is taken back as it is (infrastructure.md).
+		_, isSuite := owner.(*lasuitev1alpha1.Suite)
+		if !isSuite || metav1.GetControllerOf(s) != nil || s.Labels[infra.LabelSuite] != owner.GetName() {
+			return nil, &secretNotControlledError{name: key.Name}
+		}
+		if err := controllerutil.SetControllerReference(owner, s, scheme); err != nil {
+			return nil, err
+		}
+		if err := c.Update(ctx, s); err != nil {
+			return nil, err
+		}
+	}
 	switch {
 	case err == nil && len(s.Data[generated]) > 0:
 		return s.Data[generated], nil
 	case err != nil && !apierrors.IsNotFound(err):
 		return nil, err
+	case err == nil:
+		// Ours, without the key: it is not made twice, the Suite stops and says so.
+		return nil, fmt.Errorf("the Secret %s has no %s", key.Name, generated)
 	}
 	value := infra.Password()
 	data := map[string][]byte{generated: []byte(value)}
@@ -98,7 +117,7 @@ func ensureOpenSearchCluster(ctx context.Context, c client.Client, reader client
 	}
 	key := client.ObjectKey{Namespace: spec.Namespace, Name: infra.OpenSearchAdminSecretName(spec.Name)}
 	if _, err := generatedSecret(ctx, c, reader, scheme, owner, key, spec.Labels,
-		map[string]string{"username": openSearchAdminUser}, "password"); err != nil {
+		map[string]string{"username": openSearchAdminUser}); err != nil {
 		return "", fmt.Errorf("the admin Secret of OpenSearch %s: %w", spec.Name, err)
 	}
 	obj, err := infra.OpenSearchClusterObject(spec)
@@ -257,7 +276,7 @@ func (r *SuiteReconciler) reconcileOpenSearch(ctx context.Context, s *lasuitev1a
 	user := infra.OpenSearchUserName(s.Namespace, s.Name)
 	password, err := generatedSecret(ctx, r.Client, r.reader(), r.Scheme, owner,
 		client.ObjectKey{Namespace: namespace, Name: infra.OpenSearchUserSecretName(s.Namespace, s.Name)},
-		infra.Labels(s.Name), nil, "password")
+		infra.Labels(s.Name), nil)
 	if err != nil {
 		return fmt.Errorf("the OpenSearch password of the Suite: %w", err)
 	}

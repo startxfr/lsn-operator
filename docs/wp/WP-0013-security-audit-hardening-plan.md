@@ -436,6 +436,17 @@ The tasks planned for `v0.12` from the start:
 - [ ] H-messages-mail-fields (`v0.12`, user decision of 2026-12-20, asked directly by lsn-main): `pymta.hostname` (the name in the SMTP
       greeting) and `smtp.tlsSecurityLevel` are not settable in `v0.11` (the list of Messages). Derive the greeting name from the MX name
       of the `Suite`, and decide whether the TLS level of the relay gets a field (a relay with a self-signed certificate).
+- [ ] H-retain-marker (`v0.12`, L4 of reviewer B, review of p4-core fbe7acac): a Secret released with `Retain` is recognised by its label,
+      which anyone who can create a Secret can forge, and the planted password is kept at the take back (Valkey proven, PostgreSQL roles by
+      the same path). Controllers that make ownerless Secrets with user-chosen labels widen it (External Secrets `creationPolicy: Orphan`,
+      Argo CD Applications, a team's Helm release). Mark the released Secrets with something no team can forge (an HMAC by `releaseInfra`
+      with a key that the operator holds).
+- [ ] H-ca-reads (`v0.12`, I2 of reviewer B, review of p4-core fbe7acac, older code): the CA Secret of CloudNativePG (`suite_infra.go`) and
+      the CA of a dedicated OpenSearch (`opensearch.go`) are read by name without a check that the operator, or the operand, controls them.
+      Read them through the controller check, as the other Secrets of the `Suite` since `v0.11`.
+- [ ] H-planted-connection-effect (`v0.12`, I1 of reviewer B): `SecretNotControlled` stops the pass of the `Suite`, but an app that already
+      runs for the current generation keeps rendering from the connection Secret that it reads by name, the planted one included. Make the
+      app side check that the `Suite` controls each connection Secret that it reads.
 - [ ] H-owned-kinds-takeover (`v0.12`, N3 of reviewer A, review of p4-core of 2026-12-20): the check that the `Suite` controls an object before
       it applies over it covers the Secrets only. The ConfigMap `<suite>-opensearch-ca`, the Valkey Service and StatefulSet, the
       NetworkPolicies and the CloudNativePG Cluster and Database are still taken with ForceOwnership when they have no controller. Writing them
@@ -470,7 +481,7 @@ The tasks planned for `v0.12` from the start:
   - Nits of the chart reviews of 2026-12-19, for a commit after the publication of the fixed charts: the `fail` messages of Docs, Drive and the
     scanner print the refused value (cut it, or print none, as Messages does); `dnsName` accepts dots, so a `fullnameOverride` with a dot passes
     the chart and fails at apply for a Service; `exav.extraEnv` refuses `|`, `&` and a backslash where they do no harm (over-strict); Messages
-    `workers.*.concurrency` is not typed; the fuzz script of the charts needs a single-quote payload and a report of a value that lands inside a
+    `workers.*.concurrency` is not typed by the chart (from `v0.11` the operator types it, in its list of Messages); the fuzz script of the charts needs a single-quote payload and a report of a value that lands inside a
     larger string.
   - A generic check of the pod in the policy of the rendered workloads (ADR-0023), for every kind: `serviceAccountName`,
     `automountServiceAccountToken`, `shareProcessNamespace`, `hostNetwork`, `hostPID`, `hostIPC`, the volumes that the chart plans, no exec probe
