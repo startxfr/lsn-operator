@@ -32,7 +32,11 @@ fi
 case "$1 $2" in
   "get namespace")
     line="$(grep -m1 "^$3 " "$d/namespaces" || true)"
-    if [[ -z "$line" ]]; then echo "Error from server (NotFound): namespaces \"$3\" not found" >&2; exit 1; fi
+    if [[ -z "$line" ]]; then
+      [[ "$*" == *--ignore-not-found* ]] && exit 0
+      echo "Error from server (NotFound): namespaces \"$3\" not found" >&2
+      exit 1
+    fi
     read -r _ tenant platform <<<"$line"
     case "$*" in
       *tenant-of*) [[ "${tenant:--}" == "-" ]] || printf '%s' "$tenant" ;;
@@ -57,6 +61,7 @@ case "$1 $2" in
     ;;
   "get customresourcedefinition")
     if grep -qx "${3%%.*}" "$d/missing" 2>/dev/null; then
+      [[ "$*" == *--ignore-not-found* ]] && exit 0
       echo "Error from server (NotFound): customresourcedefinitions.apiextensions.k8s.io \"$3\" not found" >&2
       exit 1
     fi

@@ -63,21 +63,14 @@ done
 
 system() { [[ "$1" == default || "$1" == openshift || "$1" == kube-* || "$1" == openshift-* || "$1" == "$operator_ns" ]]; }
 
-# nslabel <namespace> <escaped label>: the value of a label of a namespace. Empty when the namespace does not exist; any other
-# error of kubectl stops the script, since an empty answer would pass for "not enrolled".
+# nslabel <namespace> <escaped label>: the value of a label of a namespace. Empty when the namespace does not exist
+# (--ignore-not-found: the server answered that it is not there); any error of kubectl stops the script, since an empty
+# answer would pass for "not enrolled". Only the standard output is read: a warning of kubectl is never a value.
 nslabel() {
-  local out err status=0
-  err="$(mktemp)"
-  out="$(kubectl get namespace "$1" -o "jsonpath={.metadata.labels.$2}" 2>"$err")" || status=$?
-  if ((status == 0)); then
-    printf '%s' "$out"
-  elif ! grep -q NotFound "$err"; then
-    local reason
-    reason="$(cat "$err")"
-    rm -f "$err"
-    die "cannot read the namespace $1: $reason"
-  fi
-  rm -f "$err"
+  local out
+  out="$(kubectl get namespace "$1" --ignore-not-found -o "jsonpath={.metadata.labels.$2}")" ||
+    die "cannot read the namespace $1 (the error of kubectl is above)"
+  printf '%s' "$out"
 }
 # enrolled <namespace>: the platform a namespace is enrolled for, empty when it is not.
 enrolled() { nslabel "$1" 'lasuite\.startx\.fr/tenant-of'; }
@@ -85,22 +78,14 @@ enrolled() { nslabel "$1" 'lasuite\.startx\.fr/tenant-of'; }
 platformof() { nslabel "$1" 'lasuite\.startx\.fr/platform'; }
 
 # hascrd <plural>: the name of the CRD of an app kind, empty when the cluster has none: it comes with a later bundle, and
-# the namespaces are enrolled before the operator moves (a v0.10 cluster has no grists). Only a NotFound of the CRD, an
-# answer of the server, means "none": the error of kubectl get on a kind it cannot map is also what a failed discovery
-# gives, so it is never taken for an absent kind. Any other error stops the script.
+# the namespaces are enrolled before the operator moves (a v0.10 cluster has no grists). Only the answer of the server
+# that the CRD is not there (--ignore-not-found, an empty output) means "none": the error of kubectl get on a kind it
+# cannot map is also what a failed discovery gives, so it is never taken for an absent kind. Any error stops the script.
 hascrd() {
-  local out err status=0
-  err="$(mktemp)"
-  out="$(kubectl get customresourcedefinition "$1.lasuite.startx.fr" -o name 2>"$err")" || status=$?
-  if ((status == 0)); then
-    printf '%s' "$out"
-  elif ! grep -q NotFound "$err"; then
-    local reason
-    reason="$(cat "$err")"
-    rm -f "$err"
-    die "cannot read the CRD $1.lasuite.startx.fr: $reason"
-  fi
-  rm -f "$err"
+  local out
+  out="$(kubectl get customresourcedefinition "$1.lasuite.startx.fr" --ignore-not-found -o name)" ||
+    die "cannot read the CRD $1.lasuite.startx.fr (the error of kubectl is above)"
+  printf '%s' "$out"
 }
 
 # plan: lines "<namespace> <platform> <kind>": kind tenant (a namespace of Suites, the platform it is enrolled for),
