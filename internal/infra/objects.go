@@ -23,8 +23,8 @@ const (
 		"@sha256:2826260e4d4183ea9040b75a81d8771fe0609c4d24011a3c2702c9727aa50446"
 	// EnvPostgreSQLImage overrides PostgreSQLImage.
 	EnvPostgreSQLImage = "RELATED_IMAGE_POSTGRESQL"
-	ValkeyImage        = "docker.io/valkey/valkey:8.1.12-alpine" +
-		"@sha256:c3b7a10e8080c9de0c61791a78c791b293fa440e791d7b67bcd2be968f3446a7"
+	ValkeyImage        = "docker.io/valkey/valkey:8.1.13-alpine" +
+		"@sha256:bed06242130285d540e3ab29a3a4128b72a05aeef0753d89320d5c1bd9a3998f"
 	// EnvValkeyImage overrides ValkeyImage.
 	EnvValkeyImage = "RELATED_IMAGE_VALKEY"
 )
