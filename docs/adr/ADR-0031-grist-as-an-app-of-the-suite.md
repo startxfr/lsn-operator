@@ -399,6 +399,39 @@ What the code of grist-t4 does after the design note on P1 and the reviews of it
   labelled to aggregate into the built-in `admin` or `edit`), breaks this proof**: a tenant could then write the record and make the Suite trust an app that it did not write. The administrator must not
   grant it; `docs/user-guide/upgrading.md` points here.
 
+## Amendment (2026-12-20, third): the review of 399d8b1 by lsn-security (round 7)
+
+What changed in the live check, and the residuals that it leaves:
+
+- **The former check judges only what differs.** During a rollout the Deployment and the StatefulSet already carry the new render: the Pods and the older ReplicaSets that differ from it are checked, each
+  in full, against the render of the last Equal pass, and nothing else is (review B0).
+- **The verdict and the window are stored whatever another writer does** (reviews B1 and M-A1). The operator writes the status of an app with merge patches that carry no optimistic lock: a team that
+  writes its Grist many times a second no longer makes the operator's write fail, so a refusal is stored and a window start is stored. This is sound only because the operator alone writes that
+  status (see the second amendment: a status verb granted to a tenant role breaks it). The start of a window is stored by a write of its own right after the apply; if it fails, no window is open in
+  that pass. A pending window keeps the time of its record, and starts at the apply but never later than two minutes after the record: the bound is at most 17 minutes after the record.
+- **The live state is the verdict of the current pass** (review B5): a pass that stops before the live check, or whose read of the pods fails, leaves it unknown, and a change made then opens no window.
+- **The cache of the former checks** keeps the most recently used apps, at most 8 per namespace among the 256, and forgets a deleted app (review B3). A terminating Pod keeps its workload rolling, so
+  that the end of a Deployment rollout is no refusal (review B4). The note "the operator restarted or forgot this app" is given only when a window is open or pending (review B2).
+- **Allow-lists** (review C): a resource with limits only is compared as the API server stores it on a Pod (each limit is also the request); false is accepted only for the keys that a rule lists; the
+  value of the connections hash, the metadata of a pod template and the index label of a doc worker are compared.
+
+Residuals, for the user through lsn-main (in addition to those of the first amendment):
+
+8. **A Pod that a person makes, with a forged controller reference** (review S-A1). Its content must equal the render in full, but the check cannot tell its node from one that the scheduler chose:
+   the kubelet marks every Pod as scheduled, including one whose `nodeName` was written at its creation. What is at stake is the placement (a node that the scheduler would not have chosen, the taints
+   skipped), never the content of the container. On OpenShift, the value of the annotation `k8s.ovn.org/pod-networks` and the name of a `grist-dockercfg-*` pull Secret are the same case: the network
+   identity of that Pod, never what runs in it (the image is pulled by digest). Making a Pod needs the right to create Pods, which no delegated role has.
+9. **The check is a sample** (review S-A2). The Pods are listed at each pass, not watched: a Pod that runs only between two passes (up to the resync period, 10 minutes, after an Equal pass) is not seen,
+   and a team that can start a pass knows when the next one comes. Each Pod that is seen is checked in full.
+10. **Transient refusals** (review B6), all of which clear by themselves: an apply that fails half way (the workloads that changed and the ones that did not); a workload renamed by a new chart (its old
+    Pods are controlled by no workload of the render until they are gone); a StatefulSet scaled down between the update of its replicas and the deletion of its Pod.
+11. **A LimitRange of the namespace** that adds requests or limits to the Pods makes them differ from the render: they are refused (it fails closed). Set the resources of Grist in the values instead.
+12. **An apply that the team makes fail** (for example its own controller reference on a rendered Service) keeps the app on `ApplyFailed` while the cluster holds the last Equal render, never
+    `PolicyRefused`; an operator fix (a new image) is then not applied until the team removes the cause.
+13. **An OpenShift project node selector** adds `spec.nodeSelector` to every Pod of the project: the Pods are refused. To be checked read-only on the lab before the gate T12.
+14. **Load**: a team that writes its Grist many times a second starts as many passes. The writes of the operator no longer fail, but each pass applies and lists. A filter on the events of the app (a
+    predicate on the generation) is a v0.12 item for every kind (lsn-operator WP-0013).
+
 ## Consequences
 
 - Good: Grist reaches the Suite with the same resource, access model, policies and gate as the other apps.
