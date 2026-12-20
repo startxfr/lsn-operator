@@ -365,17 +365,15 @@ func (r *appReconciler) withdrawOnDeletion(ctx context.Context, a appObject) err
 	return nil
 }
 
-// withdrawAfterPanic withdraws the stored verdict of an app whose pass panicked, best effort: the pods are not checked until the cause is fixed.
+// withdrawAfterPanic withdraws the stored verdict of an app whose pass panicked, best effort: the pods are not checked until the cause is fixed. It writes nothing but that removal (no
+// event, no other status), and a panic of its own is dropped, so that the panic of the pass is the one that goes on (review of lsn-security on 419b1db).
 func (r *appReconciler) withdrawAfterPanic(ctx context.Context, a appObject) {
+	defer func() { _ = recover() }()
 	stored := r.app.newObject()
 	if err := r.statusReader().Get(ctx, client.ObjectKeyFromObject(a), stored); err != nil || stored.GetUID() != a.GetUID() || !claimsTheRender(stored.GetAppStatus()) {
 		return
 	}
-	if err := r.patchStatus(ctx, withdrawVerdict(stored)); err != nil {
-		r.event(a, corev1.EventTypeWarning, "StaleVerdictKept", "the pass failed and the status could not be written: the status that is stored still says that the pods are the render")
-		return
-	}
-	r.event(a, corev1.EventTypeWarning, "VerdictNotStored", "the pass failed: the stored status no longer says that the pods are the render")
+	_ = r.patchStatus(ctx, withdrawVerdict(stored))
 }
 
 // staleVerdict: the stored status says that the pods are the render (Equal or RollingOut, or Available), and the pass does not say the same.

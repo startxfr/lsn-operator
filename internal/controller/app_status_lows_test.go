@@ -191,9 +191,30 @@ func TestAPassThatPanicsWithdrawsTheVerdict(t *testing.T) {
 	if f.g.Status.LiveState != "" || meta.FindStatusCondition(f.g.Status.Conditions, lasuitev1alpha1.ConditionAvailable) != nil {
 		t.Errorf("a pass that panicked left the verdict: %q %+v", f.g.Status.LiveState, f.g.Status.Conditions)
 	}
-	if evs := strings.Join(drainEvents(rec), "\n"); !strings.Contains(evs, "VerdictNotStored the pass failed") {
-		t.Errorf("events: %q", evs)
+	if evs := drainEvents(rec); len(evs) != 0 {
+		t.Errorf("the recovery wrote more than the removal: events %q", evs)
 	}
+
+	// The withdrawal itself panics: the panic of the pass is the one that goes on.
+	f.g.Status.LiveState = lasuitev1alpha1.LiveEqual
+	f.persist()
+	reads := 0
+	f.r.apiReader = interceptor.NewClient(f.cl.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			reads++
+			if reads > 1 {
+				panic("a second bug")
+			}
+			return c.Get(ctx, key, obj, opts...)
+		}})
+	func() {
+		defer func() {
+			if p := recover(); p != "a bug" {
+				t.Errorf("the panic that goes on is %v, want the one of the pass", p)
+			}
+		}()
+		_, _ = f.r.reconcile(context.Background(), ctrlRequest(f.g.Namespace, f.g.Name))
+	}()
 }
 
 // A-2: the conditions of every app CRD are a list of type map keyed by type, which the withdrawal by removals relies on.
