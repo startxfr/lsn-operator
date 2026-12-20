@@ -351,7 +351,8 @@ var _ = Describe("Suite composition", func() {
 			c := pass()
 			Expect(c.Reason).To(Equal(lasuitev1alpha1.ReasonAppConflict))
 			Expect(c.Message).To(ContainSubstring("Grist grist is not the one that the Suite created"))
-			Expect(c.Message).To(ContainSubstring("delete it, and the Suite creates its own"))
+			Expect(c.Message).To(ContainSubstring("delete it with the default cascade"))
+			Expect(c.Message).NotTo(ContainSubstring("--cascade=orphan (never"), "the generic exit is not given for a Grist (review A-1)")
 			Expect(s.Status.CreatedApps["grist"]).NotTo(Equal(again.UID), "a Grist that the Suite did not create is never recorded")
 		}
 

@@ -177,6 +177,9 @@ func TestGristRolloutFieldsAreTheRender(t *testing.T) {
 		{"StatefulSet", "claims kept when the set is deleted (residual 19)", func(s map[string]any) {
 			s["persistentVolumeClaimRetentionPolicy"] = map[string]any{"whenDeleted": "Retain", "whenScaled": "Retain"}
 		}, "persistentVolumeClaimRetentionPolicy"},
+		{"StatefulSet", "no retention policy at all (an API server that drops it: review A-3)", func(s map[string]any) {
+			delete(s, "persistentVolumeClaimRetentionPolicy")
+		}, "persistentVolumeClaimRetentionPolicy"},
 		{"StatefulSet", "claims deleted over a scale down", func(s map[string]any) {
 			s["persistentVolumeClaimRetentionPolicy"] = map[string]any{"whenDeleted": "Delete", "whenScaled": "Delete"}
 		}, "persistentVolumeClaimRetentionPolicy"},

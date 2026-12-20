@@ -314,6 +314,31 @@ func (r *SuiteReconciler) persistStatus(ctx context.Context, s *lasuitev1alpha1.
 // name of the app, so that the refusal shows where the platform looks.
 var refusalReasons = []string{lasuitev1alpha1.ReasonPolicyRefused, lasuitev1alpha1.ReasonAppConflict}
 
+// genericConflictExit is the exit of a conflict of an app that the Suite can take back.
+const genericConflictExit = ": the Suite does not manage it. Put the fields back, or delete the resource with --cascade=orphan (never the " +
+	"default cascade for Messages, whose Secret of generated keys holds the salt key of its database), and the Suite creates its own; the " +
+	"new app takes the Secret <name>-generated left behind only once a namespace admin sets lasuite.startx.fr/generated-for on it to the " +
+	"UID of the new app (user guide)"
+
+// conflictMessage joins the conflicts of the apps; the generic exit is added to those that do not carry their own (the conflicts of
+// Grist, whose exit is not that one: review A-1 of lsn-security).
+func conflictMessage(conflicts []string) string {
+	var generic, own []string
+	for _, c := range conflicts {
+		if strings.HasPrefix(c, gristKind+" ") && (strings.Contains(c, " is not the one that the Suite created") ||
+			strings.Contains(c, " is not created: the claims ")) {
+			own = append(own, c)
+		} else {
+			generic = append(generic, c)
+		}
+	}
+	var parts []string
+	if len(generic) > 0 {
+		parts = append(parts, strings.Join(generic, "; ")+genericConflictExit)
+	}
+	return strings.Join(append(parts, own...), "; ")
+}
+
 // appRefusal is an app of a Suite that refuses to apply, and its reason.
 type appRefusal struct{ app, reason string }
 
@@ -325,10 +350,7 @@ func appsReadyCondition(s *lasuitev1alpha1.Suite, conflicts []string, refused []
 	switch {
 	case len(conflicts) > 0:
 		cond.Status, cond.Reason = metav1.ConditionFalse, lasuitev1alpha1.ReasonAppConflict
-		cond.Message = strings.Join(conflicts, "; ") + ": the Suite does not manage it. Put the fields back, or delete " +
-			"the resource with --cascade=orphan (never the default cascade for Messages, whose Secret of generated keys holds " +
-			"the salt key of its database), and the Suite creates its own; the new app takes the Secret <name>-generated left " +
-			"behind only once a namespace admin sets lasuite.startx.fr/generated-for on it to the UID of the new app (user guide)"
+		cond.Message = conflictMessage(conflicts)
 	case len(refused) > 0:
 		cond.Status, cond.Reason = metav1.ConditionFalse, refused[0].reason
 		names := make([]string, 0, len(refused))
@@ -438,15 +460,17 @@ func (r *SuiteReconciler) putApp(ctx context.Context, s *lasuitev1alpha1.Suite, 
 		}
 	}
 	if existing == nil && app.name == release.AppGrist {
-		// A new Grist would mount the claims that an earlier one of this name left (whenDeleted: Retain): any of them is not its
-		// own. Nothing is created, and nothing is deleted (decision of lsn-main on residual 19 of ADR-0031).
+		// A new Grist would mount the claims of that name that are there before it (made by hand, restored, or left by a chart
+		// that kept them): any of them is not its own. Nothing is created, and nothing is deleted (decision of the user on residual
+		// 19 of ADR-0031).
 		claims, err := staleGristClaims(ctx, r.reader(), s.Namespace, app.name, time.Time{})
 		if err != nil {
 			return "", fmt.Errorf("read the claims of %s %s: %w", app.kind.kind(), app.name, err)
 		}
 		if len(claims) > 0 {
 			return fmt.Sprintf("%s %s is not created: the claims %s exist, which its doc workers would mount and which it did not "+
-				"make: delete them, and the Suite creates its Grist", app.kind.kind(), app.name, claimsNamed(claims)), nil
+				"make; they belong to no Grist resource: delete these claims (user guide, troubleshooting), and the Suite creates its "+
+				"Grist", app.kind.kind(), app.name, claimsNamed(claims)), nil
 		}
 	}
 	if existing == nil {
@@ -821,8 +845,9 @@ func (a suiteApp) recordsOnlyWhatItCreates() bool {
 // notCreatedBySuite is the conflict of an app that the Suite controls and did not record, of a kind that it records only when it
 // creates it: the exit is to delete it, and the Suite creates its own.
 func notCreatedBySuite(app suiteApp) string {
-	return fmt.Sprintf("%s %s is not the one that the Suite created (it is not recorded in status.createdApps): delete it, and the "+
-		"Suite creates its own; the data in its bucket and its database stays", app.kind.kind(), app.name)
+	return fmt.Sprintf("%s %s is not the one that the Suite created (it is not recorded in status.createdApps): delete it with the "+
+		"default cascade (not --cascade=orphan, which would leave its StatefulSet and its claims), then the claims of its doc workers "+
+		"that are left, and the Suite creates its own; the data in its bucket and its database stays", app.kind.kind(), app.name)
 }
 
 // gristIsOff: the Suite enables Grist while the kind is off in this operator (--enable-grist).

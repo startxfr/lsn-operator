@@ -18,6 +18,7 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -310,5 +311,94 @@ func TestStaleGristClaimsAreTheOnesANewGristWouldMount(t *testing.T) {
 	}
 	if !strings.Contains(string(raw), "maximum: 20") || maxDocWorkers != 20 {
 		t.Error("maxDocWorkers is not the CRD maximum of spec.docWorkers.replicas")
+	}
+}
+
+// Review of 78d5f3e (round 15): the refusal over stale claims is requeued and fails closed, the guard of the waiting branch, the identity filters of
+// awaitedBySuite, and the exits of the conflicts of Grist.
+func TestTheGristClaimRefusalIsRequeuedAndFailsClosed(t *testing.T) {
+	made := metav1.NewTime(time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC))
+	g := &lasuitev1alpha1.Grist{ObjectMeta: metav1.ObjectMeta{Name: "grist", Namespace: "acme", UID: "u", CreationTimestamp: made}}
+	old := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "persist-grist-doc-0", Namespace: "acme",
+		CreationTimestamp: metav1.NewTime(made.Add(-time.Hour))}}
+	cl := fake.NewClientBuilder().WithScheme(rolloutScheme(t)).WithObjects(old).Build()
+	r := &appReconciler{Client: cl, apiReader: cl, app: gristApp{enabled: true}}
+	s := gristApp{enabled: true}.noStaleClaims(context.Background(), r, g)
+	if s == nil || s.reason != lasuitev1alpha1.ReasonAppConflict || s.requeue != retryDelay {
+		t.Errorf("an older claim: %+v, want AppConflict requeued after %s (the claims are not watched: B-F1)", s, retryDelay)
+	}
+	failing := interceptor.NewClient(cl, interceptor.Funcs{Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+		return errors.New("the API server is gone")
+	}})
+	r = &appReconciler{Client: failing, apiReader: failing, app: gristApp{enabled: true}}
+	if s := (gristApp{enabled: true}).noStaleClaims(context.Background(), r, g); s == nil || s.state != stateDegraded {
+		t.Errorf("a read error of the claims lets the Grist go on: %+v (C-T3)", s)
+	}
+	suite := &SuiteReconciler{Client: failing, APIReader: failing, Scheme: cl.Scheme()}
+	var gristEntry suiteApp
+	for _, a := range suiteApps {
+		if a.name == "grist" {
+			gristEntry = a
+		}
+	}
+	st := &lasuitev1alpha1.Suite{ObjectMeta: metav1.ObjectMeta{Name: "suite", Namespace: "acme", UID: "us"}}
+	if _, err := suite.putApp(context.Background(), st, gristEntry, &lasuitev1alpha1.Grist{ObjectMeta: metav1.ObjectMeta{Name: "grist", Namespace: "acme"}},
+		nil, &lasuitev1alpha1.Grist{}); err == nil {
+		t.Error("the Suite creates a Grist when it cannot read the claims (C-T3)")
+	}
+	// C-T1: the waiting branch never records a Grist that the Suite did not create.
+	conflict, err := suite.recordWaiting(context.Background(), st, gristEntry, g, g)
+	if err != nil || !strings.Contains(conflict, "is not the one that the Suite created") || st.Status.CreatedApps["grist"] != "" {
+		t.Errorf("recordWaiting on a Grist: %q, %v, record %v", conflict, err, st.Status.CreatedApps)
+	}
+}
+
+func TestAwaitedBySuiteNamesOnlyTheSuiteOfTheControllerReference(t *testing.T) {
+	enables := func(name, uid string, deleting bool) *lasuitev1alpha1.Suite {
+		s := &lasuitev1alpha1.Suite{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "acme", UID: types.UID(uid)},
+			Spec: lasuitev1alpha1.SuiteSpec{Apps: lasuitev1alpha1.SuiteApps{Grist: &lasuitev1alpha1.SuiteGristApp{SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true}}}}}
+		if deleting {
+			now := metav1.Now()
+			s.DeletionTimestamp, s.Finalizers = &now, []string{"example.com/hold"}
+		}
+		return s
+	}
+	cl := fake.NewClientBuilder().WithScheme(rolloutScheme(t)).WithObjects(enables("with", "u-with", false), enables("going", "u-going", true)).Build()
+	r := &appReconciler{Client: cl, apiReader: cl, app: gristApp{enabled: true}}
+	yes := true
+	grist := func(edit func(o *metav1.OwnerReference)) *lasuitev1alpha1.Grist {
+		o := metav1.OwnerReference{APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "Suite", Name: "with", UID: "u-with", Controller: &yes}
+		if edit != nil {
+			edit(&o)
+		}
+		return &lasuitev1alpha1.Grist{ObjectMeta: metav1.ObjectMeta{Name: "grist", Namespace: "acme", UID: "g", OwnerReferences: []metav1.OwnerReference{o}}}
+	}
+	for name, c := range map[string]struct {
+		g    *lasuitev1alpha1.Grist
+		want string
+	}{
+		"the Suite that enables it":      {grist(nil), "with"},
+		"another UID":                    {grist(func(o *metav1.OwnerReference) { o.UID = "u-other" }), ""},
+		"another name":                   {grist(func(o *metav1.OwnerReference) { o.Name = "without" }), ""},
+		"a Suite being deleted":          {grist(func(o *metav1.OwnerReference) { o.Name, o.UID = "going", "u-going" }), ""},
+		"another kind":                   {grist(func(o *metav1.OwnerReference) { o.Kind = "Docs" }), ""},
+		"another API group":              {grist(func(o *metav1.OwnerReference) { o.APIVersion = "example.com/v1" }), ""},
+		"an owner that is no controller": {grist(func(o *metav1.OwnerReference) { no := false; o.Controller = &no }), ""},
+	} {
+		got, err := r.awaitedBySuite(context.Background(), c.g)
+		if err != nil || got != c.want {
+			t.Errorf("%s: %q, %v, want %q", name, got, err, c.want)
+		}
+	}
+}
+
+func TestTheConflictsOfGristCarryTheirOwnExit(t *testing.T) {
+	grist := notCreatedBySuite(suiteApp{name: "grist", kind: gristApp{}})
+	if m := conflictMessage([]string{grist}); strings.Contains(m, "--cascade=orphan (never") || strings.Contains(m, "generated-for") {
+		t.Errorf("the generic exit is given for a Grist: %s", m)
+	}
+	m := conflictMessage([]string{"Docs docs exists and was not created by the Suite", grist})
+	if strings.Count(m, "--cascade=orphan (never") != 1 || !strings.Contains(m, "delete it with the default cascade") {
+		t.Errorf("mixed conflicts: %s", m)
 	}
 }

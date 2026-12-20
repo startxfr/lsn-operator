@@ -291,6 +291,10 @@ func rolloutViolations(where string, u *unstructured.Unstructured) []string {
 			}
 		}
 	}
+	if _, ok := spec["persistentVolumeClaimRetentionPolicy"]; isSet && !ok {
+		// A cluster that drops the field (an old API server, a feature gate off) would keep the claims when the Grist goes (review A-3).
+		bad("persistentVolumeClaimRetentionPolicy is missing: the claims of the doc workers would outlive their Grist")
+	}
 	return out
 }
 

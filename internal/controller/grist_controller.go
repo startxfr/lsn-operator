@@ -51,8 +51,8 @@ func (k gristApp) gate(ctx context.Context, r *appReconciler, a appObject) *step
 }
 
 // maxDocWorkers is the largest number of doc workers that a Grist may ask for (the CRD maximum of spec.docWorkers.replicas): the
-// ordinals of the claims that its StatefulSet may mount.
-const maxDocWorkers = 20
+// ordinals 0 to 19 of the claims that its StatefulSet may mount.
+const maxDocWorkers = grist.MaxDocWorkers
 
 // staleGristClaims gives the claims that the StatefulSet of the doc workers of a Grist of this name would mount, persist-<name>-doc-<i>
 // for every ordinal that a Grist may reach, read by name with no cache, that were made before the given time (the creation of the
@@ -96,9 +96,11 @@ func (gristApp) noStaleClaims(ctx context.Context, r *appReconciler, a appObject
 	if len(claims) == 0 {
 		return nil
 	}
+	// Requeued: the claims are not watched, and their deletion must end the refusal (review B-F1).
 	return &step{stateDegraded, lasuitev1alpha1.ReasonAppConflict, "the claims " + claimsNamed(claims) + " are older than this " +
-		"Grist and its doc workers would mount them (an earlier Grist of this name left them): delete them, and nothing is applied " +
-		"until then", 0}
+		"Grist and its doc workers would mount them (an earlier Grist of this name left them, or they were restored before it): " +
+		"nothing is applied until they are deleted; delete them once no pod of this Grist runs, as they may hold edits that a " +
+		"worker has not pushed to the object storage yet", retryDelay}
 }
 
 // ownSecretsOnly refuses, for a Grist without a Suite, a connection Secret that the operator made for a Suite (review S4 of lsn-security): the labels of the Secrets that the operator writes are
