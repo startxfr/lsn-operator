@@ -259,8 +259,17 @@ func TestDropReplicaCounts(t *testing.T) {
 		t.Errorf("dropped %v, want %v", got, want)
 	}
 	if v["replicasNote"] != "kept" || v["backend"].(map[string]any)["image"] != "x" ||
-		len(v["app"].(map[string]any)) != 0 || len(v["workers"].([]any)[0].(map[string]any)) != 1 {
+		len(v["workers"].([]any)[0].(map[string]any)) != 1 {
 		t.Errorf("left %v", v)
+	}
+	// app held its replicaCount only: the drop leaves no empty app (A-1 of lsn-security, 5458afff).
+	if _, ok := v["app"]; ok {
+		t.Errorf("an empty parent is left: %v", v)
+	}
+	only := map[string]any{"backend": map[string]any{"replicas": 2, "celery": map[string]any{"replicas": 1}}, "empty": map[string]any{}}
+	DropReplicaCounts(only)
+	if len(only) != 1 || only["empty"] == nil {
+		t.Errorf("after the drop: %v, want the map that was empty before only", only)
 	}
 }
 

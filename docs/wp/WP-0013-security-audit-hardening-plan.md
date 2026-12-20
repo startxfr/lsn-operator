@@ -423,14 +423,14 @@ The tasks planned for `v0.12` from the start:
     the operator (replicas, concurrency, resources, PodDisruptionBudgets, a few bounds), in the values of the Suite and in spec.values;
     anything else stops it until removed. Its technical domain is now a field, `spec.apps.messages.technicalDomain`: after the upgrade,
     move `config.technicalDomain` out of the values into that field (user guide, upgrading); until then Messages is refused and keeps
-    running as it was. On a Docs, Drive or file scanner of a Suite on a release before alpha.13, a value of `spec.values` that names an
-    image, a variable, a volume, a Secret, a host or the like stops the app: audit `spec.values` before the upgrade. A Secret planted under
+    running as it was. A Secret planted under
     a name that a Suite uses now shows as `Degraded`, reason `SecretNotControlled`. The restore of the salt key of Messages changes: a
     restored `<name>-generated` is taken only once a namespace admin sets two annotations, `lasuite.startx.fr/generated-for` on the
     Secret and `lasuite.startx.fr/adopt-generated` on the Messages; a Secret restored the `v0.10` way stops its Messages at the upgrade
     until both are set (user guide, backups of the databases). Docs, Drive and the file scanner never take a generated Secret that they
     do not control: delete it, and new keys are generated. A Docs, Drive or file scanner of a Suite on a release before alpha.13 takes the
-    list of alpha.13, held by the operator, on the values of the Suite and on spec.values: a value off it stops the app. Apps of v0.10 on
+    list of alpha.13, held by the operator, on the values of the Suite and on spec.values alike: a value off it stops the app; audit both
+    before the upgrade (user guide, upgrading). Apps of v0.10 on
     these releases had no such limit: a value such as malwareDetection.fileScanner.jwtIssuer could reach the scanner and the secrets of
     the app. Known residual: the e2e test no longer proves the authentication of Messages to its relay (its sink has no STARTTLS, and the
     TLS level of the relay is not settable); the controller specs cover the credentials, and the lab gate (E9) must prove the
@@ -460,6 +460,18 @@ The tasks planned for `v0.12` from the start:
       charts of Docs and Drive put `malwareDetection.fileScanner.jwtIssuer` raw inside the JSON of `MALWARE_DETECTION_PARAMETERS`, through
       `$(MALWARE_DETECTION_FILESCANNER_ISSUER)`, which Kubernetes expands: pass it, and every string embedded in a JSON variable, through
       `toJson`, never `$(VAR)` expansion inside JSON. Consider also refusing any user value that holds `$(` (env, command and args expand it).
+- [ ] H-list-lows (`v0.12`, lows of the review of lsn-security of p4-core 5458afff): A-3, the `minAvailable` of the
+      PodDisruptionBudgets of the file scanner in the list of alpha.13 has no upper bound (a value above the replicas blocks the drain of
+      the nodes; a bound in the release or in the operator); a map or a string under a listed `resources` leaf is accepted (inert: the
+      chart copies it with toYaml, the API server checks the quantity). B-N2, a Conflict of `dropAdoptGenerated` is reported as
+      `ApplyFailed` with the raw message (a reason of its own). The Warning event of the values that a release drops names a value of
+      the Suite at the key `spec.values` after `unprefixed` (cosmetic).
+- [ ] H-list-lows-2 (`v0.12`, lows of the review of lsn-security of p4-followups 7629c43f): C-4, replicas inside list items
+      leave `[{}]`, which the list then refuses (only outside lists are replicas dropped, not refused); C-6, stale comments of
+      `NoValueAllowlist` (`common_types.go`, `app_reconciler.go`): every app now has a list; A-L2, the charts of Docs in alpha.1 to
+      alpha.5 and of Drive in alpha.3 to alpha.5 that git history no longer holds were not checked against the built-in lists (they are
+      served by digest); a step error other than `SecretNotControlled` sets `observedGeneration` with no condition; keys planted under
+      another field manager name survive the applies of the Suite (they matter only to a reader of the whole Secret, envFrom).
 - [ ] H-owned-kinds-takeover (`v0.12`, N3 of reviewer A, review of p4-core of 2026-12-20): the check that the `Suite` controls an object before
       it applies over it covers the Secrets only. The ConfigMap `<suite>-opensearch-ca`, the Valkey Service and StatefulSet, the
       NetworkPolicies and the CloudNativePG Cluster and Database are still taken with ForceOwnership when they have no controller. Writing them

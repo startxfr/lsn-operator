@@ -642,6 +642,11 @@ func builtinList(a appObject, releaseApp string, app release.App) (release.App, 
 	if !suiteControlled(a) || app.Restricts() || releaseApp == release.AppMessages {
 		return app, false, nil
 	}
+	if !builtinListServes(releaseApp, app.Chart.Digest) {
+		return app, false, &step{stateDegraded, lasuitev1alpha1.ReasonPolicyRefused, "the suite release has no list of " +
+			"allowed values for " + releaseApp + ", and the lists that the operator holds serve the charts of 2027.1.0-alpha.1 " +
+			"to alpha.12 only: nothing is applied", 0}
+	}
 	list, ok := release.BuiltinAllowedValues(releaseApp)
 	if !ok {
 		return app, false, &step{stateDegraded, lasuitev1alpha1.ReasonPolicyRefused, "the suite release has no list of " +
@@ -790,6 +795,9 @@ func (r *appReconciler) nameOfASuiteApp(ctx context.Context, a appObject) *step 
 	}
 	return nil
 }
+
+// builtinListServes is release.BuiltinListServes; the specs that push a chart of their own to a test registry stand in for it.
+var builtinListServes = release.BuiltinListServes
 
 // standaloneRestricted refuses an app that no Suite manages when its release entry has no list of allowed values: without it, its
 // spec.values could mount or name any Secret of the namespace, those of a Suite included, whatever ownSecretsOnly checks (user

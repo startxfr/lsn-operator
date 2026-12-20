@@ -292,23 +292,38 @@ func TestTheValuesOfASuiteAppPassAListOrTheChecksThatStandInForIt(t *testing.T) 
 }
 
 // TestASuiteAppWithoutAListTakesTheListOfTheOperator checks the user decision of 2026-12-20 (asked directly by lsn-main): a
-// Suite-managed Docs, Drive or file scanner whose release has no list takes the list of alpha.13 that the operator holds, and
-// refuses what it does not allow; a release with its own list keeps it, Messages keeps its own, a standalone app is refused
-// earlier.
+// Suite-managed Docs, Drive or file scanner whose release has no list takes the list of alpha.13 that the operator holds, for a
+// chart that 2027.1.0-alpha.1 to alpha.12 pins only, and refuses what it does not allow; a release with its own list keeps it,
+// Messages keeps its own, a standalone app is refused earlier.
 func TestASuiteAppWithoutAListTakesTheListOfTheOperator(t *testing.T) {
 	isController := true
 	owned := []metav1.OwnerReference{{APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "Suite", Name: "acme", UID: "u1",
 		Controller: &isController}}
 	suiteApp := func(a appObject) appObject { a.SetOwnerReferences(owned); return a }
+	// The charts that 2027.1.0-alpha.12 pins.
+	alpha12 := map[string]string{
+		release.AppDocs:        "sha256:ce4e4285a92f30a0b823806e7a84aac3cf40dd694ca3246d2790f31bda3560ff",
+		release.AppDrive:       "sha256:533d94776aa90396bb545a1dddc004f550a39c4040573496b24cf9b6d80fe7ff",
+		release.AppFileScanner: "sha256:4ed2859e7a1e2ebfd5a0627aa3debe4c38b21e428b1064623bdb54b7cb04568b",
+	}
+	pinned := func(app string) release.App { return release.App{Chart: release.Chart{Digest: alpha12[app]}} }
 	for _, tc := range []struct {
 		app  appObject
 		kind string
 	}{{suiteApp(&lasuitev1alpha1.Docs{}), release.AppDocs}, {suiteApp(&lasuitev1alpha1.Drive{}), release.AppDrive},
 		{suiteApp(&lasuitev1alpha1.FileScanner{}), release.AppFileScanner}} {
-		got, refuse, s := builtinList(tc.app, tc.kind, release.App{})
+		got, refuse, s := builtinList(tc.app, tc.kind, pinned(tc.kind))
 		want, _ := release.BuiltinAllowedValues(tc.kind)
 		if s != nil || !refuse || !slices.Equal(got.AllowedValues, want) {
 			t.Errorf("%s of a Suite without a list: %v %v %+v", tc.kind, refuse, got.AllowedValues, s)
+		}
+	}
+	// Another chart, whatever the release calls itself: refused (A-L1 of lsn-security, 7629c43f).
+	for _, digest := range []string{"", "sha256:0000000000000000000000000000000000000000000000000000000000000000", alpha12[release.AppDrive]} {
+		app := release.App{Chart: release.Chart{Digest: digest}}
+		if _, refuse, s := builtinList(suiteApp(&lasuitev1alpha1.Docs{}), release.AppDocs, app); refuse || s == nil ||
+			s.reason != lasuitev1alpha1.ReasonPolicyRefused {
+			t.Errorf("a Docs of a Suite on a chart %q without a list: served %v, step %+v", digest, refuse, s)
 		}
 	}
 	own := release.App{AllowedValues: []string{"backend.replicas"}}
@@ -319,7 +334,7 @@ func TestASuiteAppWithoutAListTakesTheListOfTheOperator(t *testing.T) {
 	if _, refuse, s := builtinList(suiteApp(&lasuitev1alpha1.Messages{}), release.AppMessages, release.App{}); refuse || s != nil {
 		t.Errorf("Messages: %v %+v", refuse, s)
 	}
-	if _, refuse, s := builtinList(&lasuitev1alpha1.Docs{}, release.AppDocs, release.App{}); refuse || s != nil {
+	if _, refuse, s := builtinList(&lasuitev1alpha1.Docs{}, release.AppDocs, pinned(release.AppDocs)); refuse || s != nil {
 		t.Errorf("a standalone Docs: %v %+v", refuse, s)
 	}
 	if _, _, s := builtinList(suiteApp(&lasuitev1alpha1.Grist{}), "grist", release.App{}); s == nil ||

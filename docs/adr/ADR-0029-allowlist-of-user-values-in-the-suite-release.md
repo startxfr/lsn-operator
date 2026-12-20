@@ -128,4 +128,5 @@ H-grist-followups).
   values of the `Suite` and to `spec.values`, and refuses a value off them (`PolicyRefused`, nothing applied) instead of
   dropping it. It replaces a deny-list that three reviews in a row found gaps in (`malwareDetection.fileScanner.jwtIssuer`,
   which the charts embed raw in a JSON variable that Kubernetes expands, was the last). A release with its own list keeps
-  it. `backend.celeryWorkers` of Drive is a closed path, as `backend.cronjobs`.
+  it. The lists serve only the charts that the releases before them pin (`alpha.1` to `alpha.12`, by digest, whose charts
+  they were checked against): a release without a list that pins another chart is refused, whatever its version. `backend.celeryWorkers` of Drive is a closed path, as `backend.cronjobs`.

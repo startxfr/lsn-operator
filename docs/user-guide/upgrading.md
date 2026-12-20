@@ -646,10 +646,12 @@ resource of a `Suite` by hand.
   (`backend: null`) stops the app (`PolicyRefused`): set the keys under it instead.
 - **The list of `2027.1.0-alpha.13` on an app of a `Suite` whose release has none** (Docs, Drive and the file scanner on
   `2027.1.0-alpha.1` to `alpha.12`; user decision of 2026-12-20): the operator holds the lists of `alpha.13` and applies
-  them to these apps, on `spec.apps.<app>.values` of the `Suite` and on `spec.values` alike. A value off the list (the
-  replicas, the PodDisruptionBudgets, the resources and, for the file scanner, the three `AlertEncrypted*` options) stops
-  the app (`PolicyRefused`, the paths named, nothing applied); a release that has its own list keeps it, and drops what it
-  does not allow. Apps of `v0.10` on these releases had no such limit: a value such as `malwareDetection.fileScanner.jwtIssuer`,
+  them to these apps, on `spec.apps.<app>.values` of the `Suite` and on `spec.values` alike. The lists hold the replicas,
+  the PodDisruptionBudgets, the resources and, for the file scanner, the three `AlertEncrypted*` options; any other value
+  stops the app (`PolicyRefused`, the paths named, nothing applied). Replicas in `spec.values` are dropped, not refused (they
+  come from the `Suite`), outside lists. A release that has its own list keeps it, and drops what it does not allow. The
+  lists serve the charts that `alpha.1` to `alpha.12` pin only, by their digest: a release without a list that pins another
+  chart is refused. Apps of `v0.10` on these releases had no such limit: a value such as `malwareDetection.fileScanner.jwtIssuer`,
   which the charts put raw inside a JSON variable that Kubernetes expands, could reach the scanner and the secrets of the
   app. Before the upgrade, read the values of each app of each `Suite`, the `Suite`'s and the app's
   (`kubectl get docs,drives,filescanners -A -o jsonpath='{range .items[*]}{.kind} {.metadata.namespace}/{.metadata.name}: {.spec.suiteValues} {.spec.values}{"\n"}{end}'`),
