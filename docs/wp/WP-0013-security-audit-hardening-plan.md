@@ -418,8 +418,19 @@ The tasks planned for `v0.12` from the start:
     app runs only from a release entry with a list of allowed values (no standalone Messages in `v0.11`).
   - Release notes of `v0.11`: "Standalone apps (no `Suite`) run only from a suite release that lists their allowed values: Docs, Drive
     and the file scanner need `2027.1.0-alpha.13` or later, and a standalone Messages is no longer applied; run it in a `Suite`. List
-    them before the upgrade (user guide, upgrading)." Known residual, also in the notes: on a Messages of a `Suite`, `spec.values` can
-    still mount or point to other files and variables than the `Suite`'s, until Messages has a list (`v0.12`).
+    them before the upgrade (user guide, upgrading)."
+  - Release notes of `v0.11`, the user decisions of 2026-12-20 asked directly by lsn-main: "Messages takes only the values of a list held by
+    the operator (replicas, concurrency, resources, PodDisruptionBudgets, a few bounds), in the values of the Suite and in spec.values;
+    anything else stops it until removed. Its technical domain is now a field, `spec.apps.messages.technicalDomain`: after the upgrade,
+    move `config.technicalDomain` out of the values into that field (user guide, upgrading); until then Messages is refused and keeps
+    running as it was. On a Docs, Drive or file scanner of a Suite on a release before alpha.13, a value of `spec.values` that names an
+    image, a variable, a volume, a Secret, a host or the like stops the app: audit `spec.values` before the upgrade. A Secret planted under
+    a name that a Suite uses now shows as `Degraded`, reason `SecretNotControlled`."
+- [ ] H-owned-kinds-takeover (`v0.12`, N3 of reviewer A, review of p4-core of 2026-12-20): the check that the `Suite` controls an object before
+      it applies over it covers the Secrets only. The ConfigMap `<suite>-opensearch-ca`, the Valkey Service and StatefulSet, the
+      NetworkPolicies and the CloudNativePG Cluster and Database are still taken with ForceOwnership when they have no controller. Writing them
+      needs rights that the delegation roles do not grant. Extend the check to every kind that `applyOwned` writes (with the `Retain`
+      exception for the kinds that `releaseInfra` releases).
 - [ ] H-app-pass-load (`v0.12`, text of lsn-assist, asked by lsn-main, round 7 of grist-t4, M-A1 part 3): the app controllers start a pass on
       every update of an app, metadata included (`For()` has no predicate). A team member with patch on an app kind (grist-admin,
       suite-admin, the admin role of a kind) can start passes many times a second; each pass applies and lists. Since grist-t4 round 7 the
@@ -427,6 +438,13 @@ The tasks planned for `v0.12` from the start:
       kind. Option: a predicate on `For()` that passes generation changes, plus the label and annotation changes the reconciler reads (if
       any), with a periodic resync kept. Check first that no reconcile path relies on a metadata-only event. Source: ADR-0031, third
       amendment of 2026-12-20, residual 14.
+- [ ] H-app-object-padding (`v0.12`, text of lsn-assist, from lsn-security round 9 on grist-t4, reviewer A, SZ): a team can pad an app object
+      (spec.values, spec.suiteValues, annotations, managedFields) up to the size limit of the API server, so that the operator's status
+      writes that grow are refused. Since grist-t4 round 9 the operator withdraws a stale verdict with a write that only shrinks, and sends a
+      VerdictNotStored event; but while the padding stays, the refusal itself is not in the status, and if even the withdrawal fails the status
+      keeps the last verdict (ADR-0031 residual 15). Options: a size bound on spec.values and suiteValues in the CRDs (maxProperties or
+      x-kubernetes-validations on the serialised size), a ValidatingAdmissionPolicy that bounds the annotations of the app kinds, or keep the
+      verdict where the team cannot write (an object of the operator in another namespace). Applies to every app kind.
 - [ ] H-grist-followups (`v0.12`, from the reviews of Grist T3 to T5 and of the charts, 2026-12-19; none blocks `v0.11` unless the line says so):
   - Open, for a later review: whether and how to contact the upstream project of the file scanner chart about the clamav entrypoint fixed
     on 2026-12-19 (ADR-0029, residual of the clamav entrypoint). The user decided on 2026-12-19: no contact with upstream for now. Never

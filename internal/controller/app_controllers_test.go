@@ -392,7 +392,7 @@ var _ = Describe("Drive and Messages controllers", func() {
 		Expect(alone.Status.Inventory).To(BeEmpty())
 
 		By("deploying the Messages of a Suite")
-		m, _, _ := suiteMessages("ctl-messages", repo, true, nil)
+		m, suite, sp := suiteMessages("ctl-messages", repo, true, nil)
 		st := untilAvailable(r, m, messagesKind)
 		Expect(st.URL).To(Equal("https://messages.acme.example.com"))
 		Expect(st.Inventory).To(ContainElement(lasuitev1alpha1.InventoryEntry{
@@ -408,6 +408,40 @@ var _ = Describe("Drive and Messages controllers", func() {
 		Expect(e).To(HaveKeyWithValue("OPENSEARCH_INDEX_PREFIX", "acme_acme_"))
 		Expect(e).To(HaveKeyWithValue("DB_HOST", "pg"))
 		Expect(e).To(HaveKeyWithValue("PGSSLMODE", "verify-full"))
+
+		By("refusing, after the upgrade to v0.11, a technical domain left in the values of the Suite, and touching nothing that runs")
+		label := client.MatchingLabels{lasuitev1alpha1.LabelApp: apply.AppLabelValue(messagesKind, testNamespace, "messages")}
+		running := func() map[string]string {
+			GinkgoHelper()
+			out := map[string]string{}
+			deployments := &appsv1.DeploymentList{}
+			Expect(k8sClient.List(ctx, deployments, client.InNamespace(testNamespace), label)).To(Succeed())
+			for _, d := range deployments.Items {
+				out[d.Name] = fmt.Sprintf("%d/%d/%s", *d.Spec.Replicas, d.Generation, d.ResourceVersion)
+			}
+			return out
+		}
+		before := running()
+		Expect(before).NotTo(BeEmpty())
+		changeSuite(m, suite, sp, func(s *lasuitev1alpha1.Suite) {
+			s.Spec.Apps.Messages.Values = &apiextensionsv1.JSON{Raw: []byte(`{"config":{"technicalDomain":"mail.acme.example.com"}}`)}
+		})
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(m)})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
+		degraded = meta.FindStatusCondition(m.Status.Conditions, lasuitev1alpha1.ConditionDegraded)
+		Expect(degraded).NotTo(BeNil())
+		Expect(degraded.Reason).To(Equal(lasuitev1alpha1.ReasonPolicyRefused))
+		Expect(degraded.Message).To(ContainSubstring("config.technicalDomain"))
+		Expect(running()).To(Equal(before), "no Deployment is deleted, scaled or changed while the values are refused")
+
+		By("taking the technical domain from the field of the Suite once it is moved there")
+		changeSuite(m, suite, sp, func(s *lasuitev1alpha1.Suite) {
+			s.Spec.Apps.Messages.Values = nil
+			s.Spec.Apps.Messages.TechnicalDomain = "mail.acme.example.com"
+		})
+		untilAvailable(r, m, messagesKind)
+		Expect(env("messages-backend")).To(HaveKeyWithValue("MESSAGES_TECHNICAL_DOMAIN", "mail.acme.example.com"))
 	})
 
 	It("receives mail through a LoadBalancer and sends it through the relay (WP-0011)", func() {
@@ -511,6 +545,18 @@ var _ = Describe("Drive and Messages controllers", func() {
 		Expect(k8sClient.Update(ctx, tlsSecret)).To(Succeed())
 		reconcileOnce()
 		Expect(pymtaHash()).To(Equal(fmt.Sprintf("%x", sha256.Sum256([]byte("CERT2")))))
+
+		By("refusing a certificate Secret that holds another key: pymta mounts the whole Secret")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(tlsSecret), tlsSecret)).To(Succeed())
+		tlsSecret.Data["password"] = []byte("other")
+		Expect(k8sClient.Update(ctx, tlsSecret)).To(Succeed())
+		got = reconcileOnce()
+		degraded = meta.FindStatusCondition(got.Status.Conditions, lasuitev1alpha1.ConditionDegraded)
+		Expect(degraded.Reason).To(Equal(lasuitev1alpha1.ReasonPolicyRefused))
+		Expect(degraded.Message).To(ContainSubstring("holds other keys"))
+		Expect(degraded.Message).NotTo(ContainSubstring("other\""))
+		delete(tlsSecret.Data, "password")
+		Expect(k8sClient.Update(ctx, tlsSecret)).To(Succeed())
 
 		By("removing the inbound Service and its status when inbound mail is turned off")
 		changeSuite(m, s, sp, func(s *lasuitev1alpha1.Suite) { s.Spec.Apps.Messages.Inbound = nil })

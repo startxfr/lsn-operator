@@ -32,6 +32,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -49,12 +50,14 @@ import (
 	"github.com/startxfr/lsn-operator/internal/access"
 	"github.com/startxfr/lsn-operator/internal/apply"
 	conn "github.com/startxfr/lsn-operator/internal/apps/connection"
+	"github.com/startxfr/lsn-operator/internal/apps/messages"
 	"github.com/startxfr/lsn-operator/internal/apps/rescan"
 	"github.com/startxfr/lsn-operator/internal/chart"
 	"github.com/startxfr/lsn-operator/internal/infra"
 	"github.com/startxfr/lsn-operator/internal/platform"
 	"github.com/startxfr/lsn-operator/internal/release"
 	"github.com/startxfr/lsn-operator/internal/render"
+	"github.com/startxfr/lsn-operator/internal/valuepolicy"
 )
 
 const (
@@ -249,7 +252,7 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 	if s != nil {
 		return *s
 	}
-	suite, user, droppedReplicas, s := userValues(a)
+	suite, user, droppedReplicas, s := userValues(a, r.app.releaseApp(), app)
 	if s != nil {
 		return *s
 	}
@@ -562,9 +565,11 @@ func prefixed(prefix string, items []string) []string {
 }
 
 // userValues reads the values of the Suite and of the app resource. On a Suite-managed app, the replicas of spec.values are
-// dropped and returned (they come from the Suite only: its components or its values, user decision P4), and spec.values may not
-// erase a map of the values of the Suite (suiteMapsKept).
-func userValues(a appObject) (suite, user map[string]any, droppedReplicas []string, stop *step) {
+// dropped and returned (they come from the Suite only: its components or its values, user decision P4), spec.values may not
+// erase a map of the values of the Suite (suiteMapsKept), and the values must pass the checks that stand in for a list where
+// the release has none (listedValues).
+func userValues(a appObject, releaseApp string, app release.App) (suite, user map[string]any, droppedReplicas []string,
+	stop *step) {
 	spec := a.GetAppSpec()
 	user, err := objectValues("spec.values", spec.Values)
 	if err != nil {
@@ -577,7 +582,54 @@ func userValues(a appObject) (suite, user map[string]any, droppedReplicas []stri
 	if err != nil {
 		return nil, nil, nil, &step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, err.Error(), 0}
 	}
-	return suite, user, droppedReplicas, suiteMapsKept(a, suite, user)
+	if stop := suiteMapsKept(a, suite, user); stop != nil {
+		return nil, nil, nil, stop
+	}
+	return suite, user, droppedReplicas, listedValues(a, releaseApp, app, suite, user)
+}
+
+// listedValues refuses, on a Suite-managed app, the values that no list allows. Messages: the list of the operator, on the values
+// of the Suite and on spec.values (messages.RefusedValues). Docs, Drive and the file scanner on a release that has no list for
+// them (before 2027.1.0-alpha.13): every leaf of spec.values that the operator never lets a user set (valuepolicy.Forbidden),
+// not the values of the Suite. Both are user decisions of 2026-12-20, asked directly by lsn-main. An app that no Suite manages
+// is refused earlier without a list (standaloneRestricted).
+func listedValues(a appObject, releaseApp string, app release.App, suite, user map[string]any) *step {
+	if !suiteControlled(a) {
+		return nil
+	}
+	var refused []string
+	switch {
+	case releaseApp == release.AppMessages:
+		refused = append(prefixed("spec.apps.messages.values of the Suite: ", messages.RefusedValues(suite, true)),
+			prefixed("spec.values.", messages.RefusedValues(user, false))...)
+	case !app.Restricts():
+		refused = prefixed("spec.values.", forbiddenLeaves(user))
+	}
+	if len(refused) == 0 {
+		return nil
+	}
+	return &step{stateDegraded, lasuitev1alpha1.ReasonPolicyRefused, "values that no list allows: " +
+		strings.Join(namedFirst(refused), ", ") + "; nothing is applied", 0}
+}
+
+// forbiddenLeaves returns, sorted, the dotted paths of the leaves of values (a null, a scalar, a list, an empty map) that hold a
+// key that a user may never set (valuepolicy.Forbidden), or that a key with a dot would hide.
+func forbiddenLeaves(values map[string]any) []string {
+	var out []string
+	var walk func(node any, path []string)
+	walk = func(node any, path []string) {
+		if m, ok := node.(map[string]any); ok && len(m) > 0 {
+			for _, k := range slices.Sorted(maps.Keys(m)) {
+				walk(m[k], append(slices.Clone(path), k))
+			}
+			return
+		}
+		if len(path) > 0 && valuepolicy.Forbidden(path) != "" {
+			out = append(out, strings.Join(path, "."))
+		}
+	}
+	walk(values, nil)
+	return out
 }
 
 // suiteMapsKept refuses a Suite-managed app whose spec.values sets null, a scalar or a list where the values of the Suite hold
@@ -1028,11 +1080,45 @@ func (r *appReconciler) generatedStep(ctx context.Context, a appObject) (map[str
 // errGeneratedNotOwned: the Secret of generated keys of an app exists and the app does not control it.
 var errGeneratedNotOwned = errors.New("the Secret of the generated keys is not this app's")
 
+// takeGenerated decides on an existing Secret of generated keys that the app a does not control. Such a Secret holds keys that
+// someone else chose or knows (the Secret of the app of a Suite, read by a standalone app of the same name; one planted by
+// whoever may create Secrets). Docs, Drive and the file scanner never take it: their keys sign sessions and tokens, and new
+// ones only log the users out. A Messages takes it only on the two halves of a restore, which one role alone cannot write: the
+// Secret names the UID of the Messages (AnnotationGeneratedFor), the Messages names the UID of the Secret
+// (AnnotationAdoptGenerated), and no other object controls the Secret. Both annotations are removed once it is taken.
+func (r *appReconciler) takeGenerated(ctx context.Context, a appObject, secret *corev1.Secret) error {
+	if c := metav1.GetControllerOf(secret); c != nil {
+		// Another object controls it (an app of another kind with this name, kept by a Suite or a team): no annotation helps.
+		return fmt.Errorf("%w: Secret %s is controlled by %s %s, not by %s %s: delete that %s, or give this app another name",
+			errGeneratedNotOwned, secret.Name, c.Kind, c.Name, r.app.kind(), a.GetName(), c.Kind)
+	}
+	if r.app.releaseApp() != release.AppMessages {
+		return fmt.Errorf("%w: Secret %s exists and %s %s does not control it: delete it, and new keys are generated",
+			errGeneratedNotOwned, secret.Name, r.app.kind(), a.GetName())
+	}
+	if a.GetUID() == "" || secret.UID == "" ||
+		secret.Annotations[lasuitev1alpha1.AnnotationGeneratedFor] != string(a.GetUID()) ||
+		a.GetAnnotations()[lasuitev1alpha1.AnnotationAdoptGenerated] != string(secret.UID) {
+		return fmt.Errorf("%w: Secret %s exists and %s %s does not control it; to restore it, set %s on the Secret to the UID "+
+			"of the app and %s on the app to the UID of the Secret (a Secret that no other object controls), or delete it",
+			errGeneratedNotOwned, secret.Name, r.app.kind(), a.GetName(), lasuitev1alpha1.AnnotationGeneratedFor,
+			lasuitev1alpha1.AnnotationAdoptGenerated)
+	}
+	if err := controllerutil.SetControllerReference(a, secret, r.scheme); err != nil {
+		return fmt.Errorf("%w: Secret %s: %w", errGeneratedNotOwned, secret.Name, err)
+	}
+	delete(secret.Annotations, lasuitev1alpha1.AnnotationGeneratedFor)
+	if err := r.Update(ctx, secret); err != nil {
+		return err
+	}
+	patch := []byte(`{"metadata":{"annotations":{"` + lasuitev1alpha1.AnnotationAdoptGenerated + `":null}}}`)
+	return r.Patch(ctx, a, client.RawPatch(types.MergePatchType, patch))
+}
+
 // ensureGeneratedSecret creates the Secret of generated keys once, and adds a key that a
 // newer operator needs to an existing Secret. A key is never rotated. It returns the
 // keys, read without cache so that none is generated twice. An existing Secret that the app
-// does not control is refused (errGeneratedNotOwned), unless it names the app by UID in
-// AnnotationGeneratedFor.
+// does not control is refused (errGeneratedNotOwned), unless takeGenerated takes it.
 func (r *appReconciler) ensureGeneratedSecret(ctx context.Context, a appObject) (map[string][]byte, error) {
 	name, keys, _ := r.app.generatedSecret(a.GetName())
 	key := client.ObjectKey{Namespace: a.GetNamespace(), Name: name}
@@ -1047,20 +1133,7 @@ func (r *appReconciler) ensureGeneratedSecret(ctx context.Context, a appObject) 
 	}
 	exists := err == nil
 	if exists && !metav1.IsControlledBy(secret, a) {
-		// A Secret of that name that this app does not control holds keys that someone else chose or knows (the Secret of the app of
-		// a Suite, read by a standalone app of the same name; the Secret that a team app left behind). It is taken only when an
-		// admin of the namespace names this very app on it, by UID, and no other object controls it.
-		if secret.Annotations[lasuitev1alpha1.AnnotationGeneratedFor] != string(a.GetUID()) || a.GetUID() == "" ||
-			metav1.GetControllerOf(secret) != nil {
-			return nil, fmt.Errorf("%w: Secret %s exists and %s %s does not control it; restore it with the annotation %s set to "+
-				"the UID of the app, or delete it", errGeneratedNotOwned, name, r.app.kind(),
-				a.GetName(), lasuitev1alpha1.AnnotationGeneratedFor)
-		}
-		if err := controllerutil.SetControllerReference(a, secret, r.scheme); err != nil {
-			return nil, fmt.Errorf("%w: Secret %s: %w", errGeneratedNotOwned, name, err)
-		}
-		delete(secret.Annotations, lasuitev1alpha1.AnnotationGeneratedFor)
-		if err := r.Update(ctx, secret); err != nil {
+		if err := r.takeGenerated(ctx, a, secret); err != nil {
 			return nil, err
 		}
 	}

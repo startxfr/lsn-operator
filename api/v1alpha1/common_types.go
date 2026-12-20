@@ -187,6 +187,9 @@ const (
 	// ReasonAppConflict: a resource with the name of an app of the Suite exists and was not
 	// created by the Suite, which never adopts it (ADR-0017).
 	ReasonAppConflict = "AppConflict"
+	// ReasonSecretNotControlled: a Secret that the Suite writes or reads exists under its name and the Suite does not control
+	// it, so the Suite does not use it; the message names the Secret. Nothing after it in the pass is applied.
+	ReasonSecretNotControlled = "SecretNotControlled"
 	// ReasonAppsNotReady: an app of the Suite is not Available yet; the message names it.
 	ReasonAppsNotReady = "AppsNotReady"
 	// ReasonRealmDrift: an object of the realm differs from what the operator declares in
@@ -300,6 +303,10 @@ const (
 	// Messages). The operator then sets the app as its controller. Only someone who may write Secrets in the namespace sets it;
 	// the roles of the teams grant no verb on Secrets.
 	AnnotationGeneratedFor = "lasuite.startx.fr/generated-for"
+	// AnnotationAdoptGenerated, on a Messages, names the UID of the Secret of generated keys that it may take: the second half
+	// of the restore of its salt key, with AnnotationGeneratedFor on the Secret. Messages only: Docs, Drive and the file scanner
+	// never take a Secret of generated keys that they do not control; delete it and new keys are generated.
+	AnnotationAdoptGenerated = "lasuite.startx.fr/adopt-generated"
 )
 
 // DefaultReleaseRepository holds the suite releases when an app sets no release

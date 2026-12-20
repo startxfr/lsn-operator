@@ -473,12 +473,14 @@ func (r *SuiteReconciler) writeClientSecret(ctx context.Context, admin keycloak.
 	if !refresh {
 		// A Secret that exists is kept, unless what it says about where Keycloak is changed: the transport (the URL and the CA),
 		// which is when the apps must be given the new one.
-		have := &corev1.Secret{}
-		err := r.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: desired("").Name}, have)
-		if !apierrors.IsNotFound(err) {
-			if err != nil || !identity.WhereChanged(have.Data, desired("").Data) {
-				return err
-			}
+		// Only one that the Suite controls: a client Secret that someone else wrote is never kept, and one that a Suite of this
+		// name released with Retain is written again from Keycloak.
+		have, released, err := r.ownSecret(ctx, s, desired("").Name)
+		if err != nil {
+			return err
+		}
+		if have != nil && !released && !identity.WhereChanged(have.Data, desired("").Data) {
+			return nil
 		}
 	}
 	secret, err := admin.ClientSecret(ctx, realm, id)

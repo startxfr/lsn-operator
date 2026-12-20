@@ -317,6 +317,13 @@ the `Messages` resource, which goes with the `Suite`: the database that `Retain`
 read its encrypted fields without that key. Back it up before deleting the `Suite`
 ([backups of the databases](upgrading.md#backups-of-the-databases)).
 
+**How the `Suite` made again takes back its Secrets.** A Secret that a `Suite` released with `Retain` has no controller
+and the label `lasuite.startx.fr/suite` of that `Suite`; the `Suite` of that name made again takes it back and replaces its
+whole content. Known limit: a Secret released with `Retain` is recognised by its label, so anyone who can create a Secret of
+that name and label before the new `Suite` can make the `Suite` take it; the `Suite` then replaces its whole content. Any
+other Secret of a name that the `Suite` uses, which it does not control, stops it with `Degraded`, reason
+`SecretNotControlled`, naming the Secret.
+
 **What a deleted `Suite` leaves behind**, even with `Delete`:
 
 - the Secrets you made yourself (the S3 credentials of the components, the backup credentials): the operator only

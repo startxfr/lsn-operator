@@ -68,17 +68,25 @@ pass. The `Suite` reports it in `AppsReady`, with the name of the app and its re
 - **A map of the `Suite` cannot be erased.** On an app of a `Suite`, `spec.values` that sets
   `null`, a scalar or a list where `spec.apps.<app>.values` holds a map (`backend: null`)
   stops the app (`PolicyRefused`, with the paths): set the keys under it instead.
-- **The certificate of pymta and the relay.** On a Messages of a `Suite`, `pymta.tls`,
-  anything under `smtp.relay`, or `smtp.tlsSecurityLevel` in `spec.values` (or a `pymta` or
-  `smtp` that is not a map), and a variable `MTA_OUT_*` in `envVars` or in the `envVars` of a
-  component, stop the app (`PolicyRefused`): they come from the `Suite`
-  (`spec.apps.messages`, and its values).
-- **What `spec.values` of Messages can still do** (until `v0.12`). Messages has no list of
-  allowed values yet, so on a Messages of a `Suite`, `spec.values` can still mount or point
-  to other files and variables than the `Suite`'s (`pymta.extraVolumes`, `pymta.envVars`,
-  `envVars`, and the rest of its chart), and the `envVars` of a component can override a
-  variable that the operator sets (such as `PGSSLMODE`). Docs, Drive and the file scanner are limited by the
-  list of their suite release.
+- **The values of Messages: the list of the operator** (user decision of 2026-12-20). The
+  suite releases carry no list for Messages, so the operator holds one, for the values of the
+  `Suite` and for `spec.values` alike: the replicas (`frontend`, `backend`, `workers.pools.*`
+  from 0 to 20; `pymta` and `mpa` from 1 to 20), the concurrency of the workers (1 to 64),
+  `resources.limits` and `resources.requests` (`cpu` up to 64, `memory` up to 256Gi) of each
+  part, `<part>.pdb.enabled`, `config.maxIncomingEmailSize`, `pymta.maxConcurrentData`,
+  `jobs.ttlSecondsAfterFinished` and `jobs.backoffLimit`. The operator checks each kind
+  itself (a string is not a number). Any other value (an image, a variable, a volume, a
+  Secret, the mail settings, a parent set to `null`) stops Messages (`PolicyRefused`, the paths
+  named), and nothing is applied. The one exception, in the values of the `Suite` only:
+  `pymta.tls.enabled` and `pymta.tls.existingSecret`, a Secret of type `kubernetes.io/tls`
+  with `tls.crt` and `tls.key` only, which the operator did not make. The relay, inbound mail,
+  the mail domains and the technical domain (`technicalDomain`) are fields of
+  `spec.apps.messages`.
+- **Docs, Drive and the file scanner on a release without a list** (before
+  `2027.1.0-alpha.13`, user decision of 2026-12-20): a leaf of `spec.values` that holds a key
+  that a user may never set (an image, a variable, a volume, a Secret, a host, an annotation...)
+  stops the app (`PolicyRefused`); the values of the `Suite` are not checked this way. From
+  `alpha.13` the list of the release applies to both, and drops what it does not allow.
 - Disabling an app deletes its resource, the objects of its chart, and the `spec.values`
   you set on it: put the values meant to last on the `Suite`. For Messages, back up the
   Secret of its keys first ([deleting](#deleting)).
@@ -111,13 +119,15 @@ Secrets that you wrote. A connection Secret that does not exist stops it too
   namespace enables (`docs`, `drive`, `messages`, `filescanner`), whatever its kind: it is
   refused (`PolicyRefused`).
 - **Its Secret of generated keys.** An app takes an existing `<name>-generated` Secret only
-  when it controls it. A Secret that it does not control (restored from a backup, or left by
-  an app deleted with `--cascade=orphan`) stops it (`PolicyRefused`) until a namespace admin
-  who may write Secrets sets the annotation `lasuite.startx.fr/generated-for` on it to the
-  UID of the app (`kubectl get <kind> <name> -o jsonpath='{.metadata.uid}'`), on a Secret that
-  no other object controls (a delete with `--cascade=orphan` and the restore of the user
-  guide leave none); the operator then takes it and removes the annotation. The roles of the teams grant no verb on Secrets.
-  Or delete it, and new keys are generated (never for Messages, whose salt key is in it).
+  when it controls it. Docs, Drive and the file scanner never take another one: delete it, and
+  new keys are generated (the users log in again; no data is lost). A Messages takes one only on
+  the two halves of a restore: `lasuite.startx.fr/generated-for` on the Secret set to the UID of
+  the Messages, and `lasuite.startx.fr/adopt-generated` on the Messages set to the UID of the
+  Secret, on a Secret that no other object controls
+  ([backups of the databases](upgrading.md#backups-of-the-databases)). Only a namespace admin
+  who may write Secrets and the Messages sets both: the roles of the teams grant no verb on
+  Secrets. A Secret that another object controls (an app of another kind with that name) is
+  refused with the name of that object: delete it.
 
 ## The resource
 
@@ -303,7 +313,9 @@ resource and go with it. The connection Secrets, the database and the bucket bel
 >
 > The objects of the app and the Secret stay, without an owner, and the pods keep running. A
 > `Messages` of the same name, created again by you or by its `Suite`, takes over the objects
-> that it renders (the operator applies them again) and uses the same key. To remove Messages for good, first
+> that it renders (the operator applies them again), and waits (`PolicyRefused`) until a
+> namespace admin hands it the Secret and its key with the two annotations of the restore
+> ([backups of the databases](upgrading.md#backups-of-the-databases)). To remove Messages for good, first
 > back up the Secret with the database
 > ([backups of the databases](upgrading.md#backups-of-the-databases)). Deleting a `Suite` that
 > runs Messages, or disabling Messages in it, deletes the `Messages` resource with the default

@@ -929,6 +929,7 @@ _Appears in:_
 | `mailDomains` _string array_ | Mail domains served by this Messages instance. |  | Optional: \{\} <br /> |
 | `relay` _[SMTPRelay](#smtprelay)_ | Outbound relay. |  | Optional: \{\} <br /> |
 | `inbound` _[SMTPInbound](#smtpinbound)_ | Inbound mail from outside, through a Service of type LoadBalancer with<br />externalTrafficPolicy Local. Off when unset. |  | Optional: \{\} <br /> |
+| `technicalDomain` _string_ | TechnicalDomain is the technical mail domain of Messages (config.technicalDomain of its<br />chart), a DNS name. The operator writes it: from v0.11 the values of Messages may not set<br />it (the list of allowed values of Messages, user decision of 2026-12-20). |  | MaxLength: 253 <br />Pattern: `^[a-z0-9]([-a-z0-9.]\{0,251\}[a-z0-9])?$` <br />Optional: \{\} <br /> |
 
 
 #### MessagesSpec
@@ -957,6 +958,7 @@ _Appears in:_
 | `mailDomains` _string array_ | Mail domains served by this Messages instance. |  | Optional: \{\} <br /> |
 | `relay` _[SMTPRelay](#smtprelay)_ | Outbound relay. |  | Optional: \{\} <br /> |
 | `inbound` _[SMTPInbound](#smtpinbound)_ | Inbound mail from outside, through a Service of type LoadBalancer with<br />externalTrafficPolicy Local. Off when unset. |  | Optional: \{\} <br /> |
+| `technicalDomain` _string_ | TechnicalDomain is the technical mail domain of Messages (config.technicalDomain of its<br />chart), a DNS name. The operator writes it: from v0.11 the values of Messages may not set<br />it (the list of allowed values of Messages, user decision of 2026-12-20). |  | MaxLength: 253 <br />Pattern: `^[a-z0-9]([-a-z0-9.]\{0,251\}[a-z0-9])?$` <br />Optional: \{\} <br /> |
 
 
 #### MessagesStatus
@@ -1442,6 +1444,7 @@ _Appears in:_
 | `mailDomains` _string array_ | Mail domains served by this Messages instance. |  | Optional: \{\} <br /> |
 | `relay` _[SMTPRelay](#smtprelay)_ | Outbound relay. |  | Optional: \{\} <br /> |
 | `inbound` _[SMTPInbound](#smtpinbound)_ | Inbound mail from outside, through a Service of type LoadBalancer with<br />externalTrafficPolicy Local. Off when unset. |  | Optional: \{\} <br /> |
+| `technicalDomain` _string_ | TechnicalDomain is the technical mail domain of Messages (config.technicalDomain of its<br />chart), a DNS name. The operator writes it: from v0.11 the values of Messages may not set<br />it (the list of allowed values of Messages, user decision of 2026-12-20). |  | MaxLength: 253 <br />Pattern: `^[a-z0-9]([-a-z0-9.]\{0,251\}[a-z0-9])?$` <br />Optional: \{\} <br /> |
 
 
 #### SuitePlatform

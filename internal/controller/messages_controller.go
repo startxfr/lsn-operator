@@ -153,6 +153,7 @@ func (k messagesApp) values(ctx context.Context, r *appReconciler, a appObject, 
 		}
 	}
 	m := a.(*lasuitev1alpha1.Messages)
+	p.TechnicalDomain = m.Spec.TechnicalDomain
 	var relaySecret []string
 	if rl := m.Spec.Relay; rl != nil {
 		p.Relay = &messages.Relay{Host: rl.Host, Port: rl.Port}
@@ -219,6 +220,13 @@ func (messagesApp) inbound(ctx context.Context, r *appReconciler, m *lasuitev1al
 		return nil, &step{stateDegraded, lasuitev1alpha1.ReasonConnectionMissing,
 			fmt.Sprintf("Secret %s of pymta.tls.existingSecret: %v", name, apierrors.ReasonForError(err)), retryDelay}
 	}
+	// pymta mounts the whole Secret: it must be a certificate and nothing else, which the operator did not make for something
+	// else (a connection of the Suite, a key of the operator). The values of the Suite name it (user decision D3 of 2026-12-19,
+	// the one exception to the list of Messages).
+	if refused := pymtaCertificateRefused(secret); refused != "" {
+		return nil, &step{stateDegraded, lasuitev1alpha1.ReasonPolicyRefused,
+			fmt.Sprintf("Secret %s of pymta.tls.existingSecret %s; nothing is applied", name, refused), 0}
+	}
 	crt, ok := secret.Data[corev1.TLSCertKey]
 	if !ok || len(crt) == 0 {
 		return nil, &step{stateDegraded, lasuitev1alpha1.ReasonConnectionMissing,
@@ -227,6 +235,23 @@ func (messagesApp) inbound(ctx context.Context, r *appReconciler, m *lasuitev1al
 	sum := sha256.Sum256(crt)
 	p.PymtaTLSHash = hex.EncodeToString(sum[:])
 	return notApplied, nil
+}
+
+// pymtaCertificateRefused says why pymta may not mount a Secret as its certificate, or returns "": it must be of type
+// kubernetes.io/tls, hold tls.crt and tls.key and no other key, and not be made by the operator or one of its operands.
+func pymtaCertificateRefused(secret *corev1.Secret) string {
+	switch {
+	case secret.Type != corev1.SecretTypeTLS:
+		return "is not of type " + string(corev1.SecretTypeTLS)
+	case madeByTheOperator(secret):
+		return "was made by the operator for something else"
+	}
+	for k := range secret.Data {
+		if k != corev1.TLSCertKey && k != corev1.TLSPrivateKeyKey {
+			return "holds other keys than " + corev1.TLSCertKey + " and " + corev1.TLSPrivateKeyKey
+		}
+	}
+	return ""
 }
 
 // suiteMailPaths are the values of a Messages that decide where its mail goes and with which certificate: the certificate that

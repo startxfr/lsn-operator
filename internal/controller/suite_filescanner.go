@@ -67,7 +67,7 @@ func (r *SuiteReconciler) writeFileScannerSecrets(ctx context.Context, s *lasuit
 	if enabledApp(s.Spec.Apps.FileScanner) == nil {
 		for _, name := range []string{scannerApps, infra.SecretName(s.Name, release.AppDocs, connectionApps),
 			infra.SecretName(s.Name, release.AppDrive, connectionApps)} {
-			if err := r.deleteSecret(ctx, s.Namespace, name); err != nil {
+			if err := r.deleteSecret(ctx, s, name); err != nil {
 				return nil, err
 			}
 		}
@@ -114,7 +114,7 @@ func (r *SuiteReconciler) writeFileScannerSecrets(ctx context.Context, s *lasuit
 	for _, app := range scannerConsumers {
 		name := infra.SecretName(s.Name, app, connectionApps)
 		if !slices.Contains(consumers, app) {
-			if err := r.deleteSecret(ctx, s.Namespace, name); err != nil {
+			if err := r.deleteSecret(ctx, s, name); err != nil {
 				return nil, err
 			}
 			continue
@@ -147,19 +147,19 @@ func (r *SuiteReconciler) writeFileScannerSecrets(ctx context.Context, s *lasuit
 func (r *SuiteReconciler) fileScannerKeys(ctx context.Context, s *lasuitev1alpha1.Suite,
 	consumers []string) (map[string][]byte, error) {
 	name := filescanner.KeysSecretName(s.Name)
-	var reader client.Reader = r.Client
-	if r.APIReader != nil {
-		reader = r.APIReader
-	}
-	current := &corev1.Secret{}
-	if err := reader.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: name}, current); client.IgnoreNotFound(err) != nil {
+	// Only the keys of a Secret that the Suite controls: keys that someone else wrote would let them sign verdicts. A Secret that
+	// a Suite of this name released with Retain gets new keys.
+	current, released, err := r.ownSecret(ctx, s, name)
+	if err != nil {
 		return nil, err
 	}
 	data := map[string][]byte{}
-	for k, v := range current.Data {
-		data[k] = v
+	if current != nil && !released {
+		for k, v := range current.Data {
+			data[k] = v
+		}
 	}
-	missing := false
+	missing := released
 	generate := func(key string, gen func() (string, error)) error {
 		if len(data[key]) > 0 {
 			return nil
@@ -241,7 +241,6 @@ func (r *SuiteReconciler) connectionSecret(s *lasuitev1alpha1.Suite, name string
 }
 
 // deleteSecret deletes a Secret, if there is one.
-func (r *SuiteReconciler) deleteSecret(ctx context.Context, namespace, name string) error {
-	old := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}
-	return client.IgnoreNotFound(r.Delete(ctx, old))
+func (r *SuiteReconciler) deleteSecret(ctx context.Context, s *lasuitev1alpha1.Suite, name string) error {
+	return r.deleteOwnSecret(ctx, s, name)
 }

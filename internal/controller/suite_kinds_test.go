@@ -7,6 +7,7 @@ SPDX-License-Identifier: MIT
 package controller
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -234,5 +235,95 @@ func TestAStandaloneAppNeedsTheListOfItsRelease(t *testing.T) {
 	}
 	if s := standaloneRestricted(empty, release.AppDrive); s == nil {
 		t.Errorf("an app that the release does not list: accepted")
+	}
+}
+
+// TestTheValuesOfASuiteAppPassAListOrTheChecksThatStandInForIt checks the user decisions of 2026-12-20 (asked directly by
+// lsn-main): a Suite-managed Messages takes only the values of the list of the operator, in the values of the Suite and in
+// spec.values; a Suite-managed Docs, Drive or scanner on a release without a list loses no value but is refused on every leaf of
+// spec.values that a user may never set, the values of the Suite not checked.
+func TestTheValuesOfASuiteAppPassAListOrTheChecksThatStandInForIt(t *testing.T) {
+	isController := true
+	owned := []metav1.OwnerReference{{APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "Suite", Name: "acme", UID: "u1",
+		Controller: &isController}}
+	obj := func(a appObject, suite bool) appObject {
+		if suite {
+			a.SetOwnerReferences(owned)
+		}
+		return a
+	}
+	m := func(raw string) map[string]any {
+		t.Helper()
+		var v map[string]any
+		if err := json.Unmarshal([]byte(raw), &v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	lab := m(`{"backend":{"replicas":1},"workers":{"pools":{"default":{"concurrency":2}}}}`)
+	withDomain := m(`{"config":{"technicalDomain":"mail.example.com"},"backend":{"replicas":1}}`)
+	messagesApp := obj(&lasuitev1alpha1.Messages{}, true)
+	if s := listedValues(messagesApp, release.AppMessages, release.App{}, lab, nil); s != nil {
+		t.Errorf("the values of the lab Suites: %+v", s)
+	}
+	s := listedValues(messagesApp, release.AppMessages, release.App{}, withDomain, nil)
+	if s == nil || s.reason != lasuitev1alpha1.ReasonPolicyRefused || !strings.Contains(s.message, "config.technicalDomain") {
+		t.Errorf("a technical domain in the values of the Suite, after the upgrade: %+v", s)
+	}
+	if s := listedValues(messagesApp, release.AppMessages, release.App{}, lab, m(`{"backend":{"image":{"tag":"x"}}}`)); s == nil {
+		t.Errorf("an image in spec.values of a Suite Messages: not refused")
+	}
+
+	docsApp := obj(&lasuitev1alpha1.Docs{}, true)
+	noList := release.App{}
+	for _, raw := range []string{
+		`{"backend":{"image":{"repository":"evil.example.org/x"}}}`,
+		`{"backend":{"envVars":{"X":{"secretKeyRef":{"name":"acme-messages-database","key":"password"}}}}}`,
+		`{"backend":{"envFrom":[{"secretRef":{"name":"acme-keycloak"}}]}}`,
+		`{"backend":{"extraVolumes":[{"name":"v","secret":{"secretName":"x"}}]}}`,
+		`{"backend":{"existingSecret":"x"}}`,
+		`{"ingress":{"host":"other.example.com"}}`,
+	} {
+		if s := listedValues(docsApp, release.AppDocs, noList, nil, m(raw)); s == nil || s.reason != lasuitev1alpha1.ReasonPolicyRefused {
+			t.Errorf("%s on a Suite Docs of a release without a list: %+v", raw, s)
+		}
+	}
+	if s := listedValues(docsApp, release.AppDocs, noList, nil, m(`{"backend":{"replicas":3,"resources":{"limits":{"cpu":"1"}}}}`)); s != nil {
+		t.Errorf("the size of a Suite Docs: %+v", s)
+	}
+	if s := listedValues(docsApp, release.AppDocs, noList, m(`{"backend":{"image":{"tag":"x"}}}`), nil); s != nil {
+		t.Errorf("the values of the Suite are not checked here: %+v", s)
+	}
+	listed := release.App{AllowedValues: []string{"backend.replicas"}}
+	if s := listedValues(docsApp, release.AppDocs, listed, nil, m(`{"backend":{"image":{"tag":"x"}}}`)); s != nil {
+		t.Errorf("a release with a list drops what it does not allow, and does not refuse: %+v", s)
+	}
+	if s := listedValues(obj(&lasuitev1alpha1.Docs{}, false), release.AppDocs, noList, nil, m(`{"backend":{"image":{"tag":"x"}}}`)); s != nil {
+		t.Errorf("a standalone app is refused earlier, by standaloneRestricted: %+v", s)
+	}
+}
+
+// TestPymtaMountsOnlyACertificate checks the exception of the list of Messages (D3): the Secret that the values of the Suite name
+// for pymta must be a certificate, and nothing that the operator made.
+func TestPymtaMountsOnlyACertificate(t *testing.T) {
+	cert := func(change func(*corev1.Secret)) *corev1.Secret {
+		s := &corev1.Secret{Type: corev1.SecretTypeTLS, Data: map[string][]byte{"tls.crt": []byte("c"), "tls.key": []byte("k")}}
+		change(s)
+		return s
+	}
+	if r := pymtaCertificateRefused(cert(func(*corev1.Secret) {})); r != "" {
+		t.Errorf("a certificate: %s", r)
+	}
+	for name, change := range map[string]func(*corev1.Secret){
+		"opaque":      func(s *corev1.Secret) { s.Type = corev1.SecretTypeOpaque },
+		"another key": func(s *corev1.Secret) { s.Data["password"] = []byte("p") },
+		"of the operator": func(s *corev1.Secret) {
+			s.Labels = map[string]string{lasuitev1alpha1.LabelManagedBy: lasuitev1alpha1.ManagedByValue}
+		},
+		"a ca.crt with it": func(s *corev1.Secret) { s.Data["ca.crt"] = []byte("ca") },
+	} {
+		if r := pymtaCertificateRefused(cert(change)); r == "" {
+			t.Errorf("%s: accepted", name)
+		}
 	}
 }

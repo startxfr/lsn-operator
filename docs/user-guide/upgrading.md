@@ -438,26 +438,37 @@ The `umask` in the subshell makes a new file mode 600 from its creation, and doe
 already exists keeps its mode: write to a new file, or run `chmod 600` on the old one first. Check the mode with
 `ls -l messages-generated.json` (`-rw-------`), never with `cat`.
 
-The key is written once and never rotated, so one copy serves as long as that Messages. Restore it **before the `Messages`
-resource exists** (before the `Suite` that runs Messages, or before you enable Messages in it), as the command above wrote
-it, with no owner reference:
+The key is written once and never rotated, so one copy serves as long as that Messages. From `v0.11` a `Messages` takes a
+Secret of generated keys only when it controls it, or on the two halves of a restore, which only a namespace admin who may
+write Secrets and the `Messages` can set (the roles of the teams grant no verb on Secrets):
 
-```sh
-kubectl -n <namespace> create -f messages-generated.json
-```
+1. **Put the copy back, with no owner.** If a `Messages` of that name runs with a new key, first delete it with
+   `kubectl -n <namespace> delete messages <name> --cascade=orphan` (its `Suite` creates it again): its Secret is left with
+   no owner. Then `kubectl -n <namespace> replace -f messages-generated.json` (or `create -f` when there is no Secret of
+   that name). Use `create` or `replace`, not `kubectl apply`: a client-side apply copies the whole Secret, key included,
+   into the annotation `kubectl.kubernetes.io/last-applied-configuration`, where anyone who can read the metadata of the
+   Secret reads the key; if you must apply, use `kubectl apply --server-side`.
+2. **The `Messages` waits.** It shows `Degraded`, reason `PolicyRefused`: the Secret is not its own. Nothing is applied in
+   the meantime.
+3. **Name each half to the other**, by UID:
 
-Use `create`, not `kubectl apply`: a client-side apply copies the whole Secret, key included, into the annotation
-`kubectl.kubernetes.io/last-applied-configuration`, where anyone who can read the metadata of the Secret reads the key. If
-you must apply, use `kubectl apply --server-side`, which writes no such annotation.
+   ```sh
+   UID_M=$(kubectl -n <namespace> get messages <name> -o jsonpath='{.metadata.uid}')
+   kubectl -n <namespace> annotate secret messages-generated lasuite.startx.fr/generated-for="$UID_M"
+   UID_S=$(kubectl -n <namespace> get secret messages-generated -o jsonpath='{.metadata.uid}')
+   kubectl -n <namespace> annotate messages <name> lasuite.startx.fr/adopt-generated="$UID_S"
+   ```
 
-The operator uses a Secret of that name as it finds it (it only adds a key that a newer operator needs) and does not give it
-an owner, so a restored key also stays when that `Messages` is deleted later. If the `Messages` was created first, it made a
-new key: put the copy in its place with `kubectl -n <namespace> replace -f messages-generated.json`, then restart the pods of
-Messages, which read the key when they start
-(`kubectl -n <namespace> rollout restart deployment -l lasuite.startx.fr/app=Messages.<namespace>.<name>`; past 63
-characters the label value is shortened with a hash: read it on a Deployment of Messages). What was
-encrypted with the new key in between cannot be read with the old one. To create a `Messages` resource again without losing
-the key, delete it with `--cascade=orphan` ([deleting](deploying-apps.md#deleting)).
+4. The operator takes the Secret (the `Messages` becomes its controller) and removes both annotations. Restart the pods of
+   Messages, which read the key when they start
+   (`kubectl -n <namespace> rollout restart deployment -l lasuite.startx.fr/app=Messages.<namespace>.<name>`; past 63
+   characters the label value is shortened with a hash: read it on a Deployment of Messages).
+
+What a new key encrypted in between cannot be read with the old one. **The Secret that a `Messages` takes is controlled by it
+and goes with it** when the `Messages` is deleted with the default cascade: keep the copy, and delete a `Messages` only with
+`--cascade=orphan` ([deleting](deploying-apps.md#deleting)). Docs, Drive and the file scanner never take a Secret of
+generated keys that they do not control: delete it, and new keys are generated (their keys sign sessions and tokens: the users
+log in again, no data is lost).
 
 ## Upgrading the operator to v0.11: Keycloak over HTTPS on OpenShift
 
@@ -584,9 +595,9 @@ resource of a `Suite` by hand.
   Fix it by removing or putting back the fields that it names (`kubectl edit`), or by deleting the app resource with
   `kubectl -n <namespace> delete <kind>/<name> --cascade=orphan` so that the `Suite` creates its own; **never delete a
   `Messages` with the default cascade** ([deleting](deploying-apps.md#deleting)). The new app does not take the
-  `<name>-generated` Secret that the old one left until a namespace admin sets `lasuite.startx.fr/generated-for` on it to
-  the UID of the new app ([its Secret of generated keys](deploying-apps.md#created-by-a-suite)): do it for Messages, whose
-  salt key is in it.
+  `<name>-generated` Secret that the old one left: a new Docs, Drive or file scanner waits until you delete it (new keys
+  are generated), a new Messages until a namespace admin sets the two annotations of the restore
+  ([backups of the databases](#backups-of-the-databases)); do it for Messages, whose salt key is in it.
 - **An app that the `Suite` has not written for its current spec at the upgrade** (the `Suite` was changed, and `v0.10`
   had not applied it yet) differs from what `v0.11` computes, and is an `AppConflict` like any other: the operator cannot
   tell that the `Suite` wrote it. Apply the change of the `Suite` with `v0.10` before the upgrade (wait for
@@ -594,30 +605,64 @@ resource of a `Suite` by hand.
 - **Replicas in `spec.values`** of an app of a `Suite` (`backend.replicas`, `app.replicaCount`...) are no longer applied:
   the app runs the replicas of the `Suite` and `Supported` names the values that it skipped. Move them to
   `spec.apps.<app>.values` of the `Suite` before the upgrade.
-- **`pymta.tls`, `smtp.relay` or `smtp.tlsSecurityLevel` in `spec.values` of a Messages of a `Suite`**, a `pymta` or
-  `smtp` that is not a map, or a variable `MTA_OUT_*` in `envVars` (top level or of a component), stops Messages
-  (`PolicyRefused`): move them to `spec.apps.messages` (and its values) before the upgrade. Other keys of `spec.values` of Messages are not limited until it has a list of allowed values (`v0.12`):
-  they can still mount or point to other files and variables than the `Suite`'s.
+- **Messages takes only the values of the list of the operator** (user decision of 2026-12-20), in
+  `spec.apps.messages.values` of the `Suite` and in `spec.values` alike, whatever its release: the replicas, the
+  concurrency of the workers, the resources (CPU up to 64, memory up to 256Gi), the PodDisruptionBudgets and a few bounds
+  ([created by a Suite](deploying-apps.md#created-by-a-suite)). Any other value stops Messages (`PolicyRefused`, the paths
+  named), nothing is applied, and what runs is not touched. The one exception, in the values of the `Suite` only:
+  `pymta.tls.enabled` and `pymta.tls.existingSecret`, which must name a Secret of type `kubernetes.io/tls` with `tls.crt`
+  and `tls.key` only, not made by the operator. Before the upgrade, read the values of each Messages
+  (`kubectl get messages -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}: {.spec.suiteValues} {.spec.values}{"\n"}{end}'`)
+  and plan to move what is off the list into fields of the `Suite` (the relay, inbound mail, the technical domain below).
+- **The technical domain of Messages becomes a field** (user decision of 2026-12-20): `spec.apps.messages.technicalDomain`
+  of the `Suite` (`spec.technicalDomain` of a `Messages`), a DNS name, replaces `config.technicalDomain` in the values.
+  The CRD of `v0.10` drops a field that it does not know, so the value moves **after** the upgrade, in this order:
+  1. Upgrade the operator. A `Suite` whose `spec.apps.messages.values` still holds `config.technicalDomain` has its
+     Messages refused (`PolicyRefused`, naming the path): nothing is applied, and the Messages that runs keeps running,
+     neither uninstalled nor scaled down.
+  2. Move the value, in one edit:
+
+     ```sh
+     DOMAIN=$(kubectl -n <namespace> get suite <suite> -o jsonpath='{.spec.apps.messages.values.config.technicalDomain}')
+     kubectl -n <namespace> patch suite <suite> --type=json -p "[
+       {\"op\":\"add\",\"path\":\"/spec/apps/messages/technicalDomain\",\"value\":\"$DOMAIN\"},
+       {\"op\":\"remove\",\"path\":\"/spec/apps/messages/values/config/technicalDomain\"}]"
+     ```
+
+     If `config` is then empty, remove it too (`{"op":"remove","path":"/spec/apps/messages/values/config"}`).
+  3. The `Suite` writes the field on its Messages, and Messages is applied again with the same domain.
 - **`null`, a scalar or a list in `spec.values` where `spec.apps.<app>.values` of the `Suite` holds a map**
   (`backend: null`) stops the app (`PolicyRefused`): set the keys under it instead.
+- **Values that a user may never set, on an app of a `Suite` whose release has no list** (Docs, Drive and the file
+  scanner on `2027.1.0-alpha.1` to `alpha.12`; user decision of 2026-12-20): a leaf of `spec.values` that holds such a key
+  (an image, a variable, a volume, a Secret, a host, an annotation, a security context, a command...) stops the app
+  (`PolicyRefused`, the paths named) until you remove it. The values of the `Suite` are not checked this way. The upgrade
+  to `v0.11` stays possible on `alpha.12`: audit `spec.values` of the apps of each `Suite` before it
+  (`kubectl get docs,drives,filescanners -A -o jsonpath='{range .items[*]}{.kind} {.metadata.namespace}/{.metadata.name}: {.spec.values}{"\n"}{end}'`).
 - **Standalone apps on a release without a list of allowed values stop** (user decision of 2026-12-20). An app that no
   `Suite` manages is refused (`PolicyRefused`, nothing applied) when its suite release has no `allowedValues` for it:
   Docs, Drive and the file scanner need `2027.1.0-alpha.13` or later, and **a standalone Messages stops being applied
-  in every release**: what runs keeps running, but no change reaches it. Before the upgrade, list the standalone apps and
-  their release with
+  in every release**. A refused app keeps running what was rendered before, but no change reaches it: before the
+  upgrade, list the standalone apps and their release with
   `kubectl get docs,drives,messages,filescanners -A -o custom-columns=KIND:.kind,NAMESPACE:.metadata.namespace,NAME:.metadata.name,CONTROLLER:.metadata.ownerReferences[?(@.controller==true)].kind,VERSION:.spec.version`
-  (an empty `CONTROLLER` is standalone): move a Docs, Drive or file scanner to `2027.1.0-alpha.13`, and a Messages into a
-  `Suite`.
+  (`<none>` under `CONTROLLER` is standalone), and audit their `spec.values` (`extraVolumes`, `valueFrom`, `envFrom`,
+  `existingSecret`): delete an app that mounts or names a Secret that is not its own. **After the upgrade** (`alpha.13`
+  needs operator `0.11.0`), move a standalone Docs, Drive or file scanner to `2027.1.0-alpha.13`. A standalone Messages
+  moves into a `Suite`, which is a migration: back up its Secret of generated keys
+  ([backups of the databases](#backups-of-the-databases)), delete it with `--cascade=orphan`, enable Messages in the
+  `Suite` under the same name (the `Suite` gives it its own connections), and hand it its Secret with the two annotations
+  of the restore. Until then the `Suite` shows `AppConflict` if the old `Messages` is still there.
 - **A standalone app that names a Secret of the operator** in its connections, its relay or its pymta certificate (a
   connection Secret of a `Suite`, an `extraClients` Secret, a Secret of CloudNativePG) stops (`PolicyRefused`, with the
   field): give it Secrets that you wrote. The check reads those fields, not `spec.values`. A standalone app named like an
   app that a `Suite` of the namespace enables stops as well, whatever its kind, and so does one whose
   `<name>-generated` Secret it does not control.
-- **A Secret that a `Suite` writes and does not control** (made by someone else under the name of a connection Secret of
-  the `Suite`) is not taken over: the reconcile of the `Suite` fails with an error that names it. Delete it. The Secrets
-  that a `Suite` released with `deletionPolicy: Retain` (no owner, the label `lasuite.startx.fr/suite` of that `Suite`)
-  are taken back by the `Suite` of that name made again, as before
-  ([infrastructure](infrastructure.md)).
+- **A Secret that a `Suite` writes or reads and does not control** (made by someone else under the name of a connection
+  Secret, of the keys of the file scanner or of a client Secret of the `Suite`) is neither used nor taken over: the
+  `Suite` shows `Degraded`, reason `SecretNotControlled`, naming the Secret, does not record its generation as observed,
+  and its apps wait; the apps that it no longer enables are still deleted. Delete that Secret. The Secrets that a `Suite`
+  released with `deletionPolicy: Retain` (no controller, the label `lasuite.startx.fr/suite` of that `Suite`) are taken
+  back by the `Suite` of that name made again, with their whole content replaced ([infrastructure](infrastructure.md)).
 - The proof that a `Suite` made an app is its status, which no role of a team may write (the roles of
   `config/rbac/delegation_roles.yaml` grant no verb on a status). A cluster that aggregates a status verb of
   `suites/status` into a role of a team breaks it.

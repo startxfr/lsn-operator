@@ -40,7 +40,9 @@ func GeneratedSecretName(messagesName string) string {
 
 // Keys of the chart values that come back in several blocks.
 const (
-	valueEnabled        = "enabled"
+	valueEnabled = "enabled"
+	// valueSpamFilter is the spam filter (rspamd) in the values of the chart.
+	valueSpamFilter     = "mpa"
 	valueExistingSecret = "existingSecret"
 	valueURLKey         = "urlKey"
 	valueHost           = "host"
@@ -105,6 +107,9 @@ type Params struct {
 	PymtaTLSHash string
 	// Relay is the outbound relay; nil keeps the outbound mode of the chart.
 	Relay *Relay
+	// TechnicalDomain is the technical mail domain (config.technicalDomain), from the spec of the resource; empty keeps the
+	// default of the chart.
+	TechnicalDomain string
 }
 
 // Relay is the outbound SMTP relay.
@@ -168,7 +173,7 @@ const SessionEngine = "django.contrib.sessions.backends.cached_db"
 func Defaults(relay *Relay) map[string]any {
 	d := map[string]any{
 		"oidc": map[string]any{"silentLogin": true, "sessionEngine": SessionEngine},
-		"mpa": map[string]any{"securityContext": map[string]any{
+		valueSpamFilter: map[string]any{"securityContext": map[string]any{
 			"runAsUser": int64(MPAUser), "runAsGroup": int64(MPAUser)}},
 	}
 	if relay != nil && relay.Secret != "" {
@@ -305,8 +310,11 @@ func Values(p Params) (map[string]any, error) {
 			valueExistingSecret: conn.OIDC.Name,
 			"secretKeys":        map[string]any{"clientId": c.KeyClientID, "clientSecret": c.KeyClientSecret},
 		},
-		"pymta": pymtaValues(p),
-		"mpa":   map[string]any{valueEnabled: p.Inbound},
+		"pymta":         pymtaValues(p),
+		valueSpamFilter: map[string]any{valueEnabled: p.Inbound},
+	}
+	if p.TechnicalDomain != "" {
+		values["config"] = map[string]any{"technicalDomain": p.TechnicalDomain}
 	}
 	if p.Relay != nil {
 		if p.Relay.Host == "" {

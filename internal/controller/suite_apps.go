@@ -100,6 +100,10 @@ func (r *SuiteReconciler) reconcileApps(ctx context.Context, s *lasuitev1alpha1.
 	sp *lasuitev1alpha1.SuitePlatform) (time.Duration, appsOutcome, error) {
 	ready := meta.IsStatusConditionTrue(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady) &&
 		meta.IsStatusConditionTrue(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady)
+	// The apps that the Suite no longer enables go first: a Secret that the Suite cannot write must not keep them running.
+	if err := r.deleteDisabledApps(ctx, s); err != nil {
+		return 0, appsOutcome{}, err
+	}
 	if err := r.writeAppsSecrets(ctx, s); err != nil {
 		return 0, appsOutcome{}, fmt.Errorf("write the apps Secret: %w", err)
 	}
@@ -128,11 +132,7 @@ func (r *SuiteReconciler) reconcileApps(ctx context.Context, s *lasuitev1alpha1.
 		case err != nil && !apierrors.IsNotFound(err):
 			return 0, appsOutcome{}, err
 		case settings == nil:
-			// A disabled app: the resource that the Suite controls by UID goes, whoever created it, and with it the objects of its
-			// chart; its record goes too.
-			if err := r.deleteDisabledApp(ctx, s, app, current, err == nil); err != nil {
-				return 0, appsOutcome{}, err
-			}
+			// Deleted by deleteDisabledApps.
 			continue
 		case err == nil && !metav1.IsControlledBy(current, s):
 			conflicts = append(conflicts, fmt.Sprintf("%s %s exists and was not created by the Suite", app.kind.kind(), app.name))
@@ -382,6 +382,17 @@ func suiteOwnedSpec(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform,
 // this pass is the Suite's once the status that records its UID is written. current holds the resource as read after the apply.
 func (r *SuiteReconciler) putApp(ctx context.Context, s *lasuitev1alpha1.Suite, app suiteApp, desired, existing,
 	current appObject) (string, error) {
+	if existing != nil {
+		// The record and the apply go by name: the object read from the cache must still be the one there, or a team app made
+		// again under that name since would be recorded or taken over. A difference stops the pass, and the next one reads again.
+		live := app.kind.newObject()
+		if err := r.reader().Get(ctx, client.ObjectKeyFromObject(existing), live); err != nil {
+			return "", fmt.Errorf("read %s %s before the apply: %w", app.kind.kind(), app.name, err)
+		}
+		if live.GetUID() != existing.GetUID() {
+			return "", fmt.Errorf("%s %s was replaced since it was read: the pass reads it again", app.kind.kind(), app.name)
+		}
+	}
 	if existing != nil && !recordedBy(s, existing) {
 		if diff := recordableDiff(s, app, desired, existing); len(diff) > 0 {
 			return appDiffers(app, diff), nil
@@ -464,11 +475,35 @@ func (r *SuiteReconciler) writeBackOwned(ctx context.Context, s *lasuitev1alpha1
 	return r.Update(ctx, current, client.FieldOwner(suiteFieldOwner))
 }
 
+// deleteDisabledApps deletes the resources of the apps that the Suite does not enable (deleteDisabledApp).
+func (r *SuiteReconciler) deleteDisabledApps(ctx context.Context, s *lasuitev1alpha1.Suite) error {
+	for _, app := range suiteApps {
+		if app.settings(s.Spec.Apps) != nil {
+			continue
+		}
+		current := app.kind.newObject()
+		err := r.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: app.name}, current)
+		if err != nil && !apierrors.IsNotFound(err) {
+			return err
+		}
+		// A disabled app: the resource that the Suite controls by UID goes, whoever created it, and with it the objects of its
+		// chart; its record goes too.
+		if err := r.deleteDisabledApp(ctx, s, app, current, err == nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // deleteDisabledApp deletes the resource of an app that the Suite no longer enables, when the Suite controls it by UID, and
 // removes its record. A Messages takes its Secret of generated keys with it, the salt key of its database included: the event
 // names the backup of the user guide.
 func (r *SuiteReconciler) deleteDisabledApp(ctx context.Context, s *lasuitev1alpha1.Suite, app suiteApp, current appObject,
 	exists bool) error {
+	if exists && metav1.IsControlledBy(current, s) && !current.GetDeletionTimestamp().IsZero() {
+		// Already being deleted (a finalizer of someone else holds it): no second delete, and no second event.
+		return r.forgetApp(ctx, s, app.name)
+	}
 	if exists && metav1.IsControlledBy(current, s) {
 		// The read may be stale: the delete holds only for the very object that was read, by UID and resource version. Another
 		// object of that name (a standalone Messages made since, with its salt key) is a Conflict, and the pass reads again.
@@ -569,8 +604,7 @@ func (r *SuiteReconciler) writeAppsSecrets(ctx context.Context, s *lasuitev1alph
 	name := infra.SecretName(s.Name, release.AppMessages, connectionApps)
 	drive := enabledApp(s.Spec.Apps.Drive)
 	if s.Spec.Apps.Messages == nil || !s.Spec.Apps.Messages.Enabled || drive == nil {
-		old := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: s.Namespace, Name: name}}
-		return client.IgnoreNotFound(r.Delete(ctx, old))
+		return r.deleteOwnSecret(ctx, s, name)
 	}
 	host := drive.Hostname
 	if host == "" {

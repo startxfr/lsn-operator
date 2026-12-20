@@ -8,6 +8,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -23,6 +24,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/apps/filescanner"
 	"github.com/startxfr/lsn-operator/internal/infra"
 	"github.com/startxfr/lsn-operator/internal/release"
 )
@@ -39,6 +41,9 @@ func recordScheme(t *testing.T) *runtime.Scheme {
 	}
 	return scheme
 }
+
+// The fake client enforces the resource-version precondition of a delete, not the UID one (controller-runtime v0.25.3): the tests
+// below prove the resource-version part; the UID part, which controller-runtime sends to the API server, is verified by reading.
 
 // TestADisabledAppIsDeletedOnlyAsItWasRead checks R1: the cache holds the old Messages of the Suite (m1), and the object of that
 // name is now a standalone Messages of a team (m2). The delete holds for m1 only: m2 and its salt key stay, and no event says that
@@ -228,40 +233,63 @@ func TestARecordedV010DriveWaitsForItsTurn(t *testing.T) {
 	}
 }
 
-// TestAGeneratedSecretIsTakenOnlyByItsApp checks S2 of reviewer A: an app takes an existing <name>-generated Secret only when it
-// controls it, or when an admin names its UID in AnnotationGeneratedFor; it then becomes its controller.
+// TestAGeneratedSecretIsTakenOnlyByItsApp checks S2 of reviewer A and F2 of reviewer B: an app takes an existing <name>-generated
+// Secret only when it controls it. Docs, Drive and the scanner never take another; a Messages takes one only on the two halves of
+// a restore (the Secret names the UID of the Messages, the Messages names the UID of the Secret, and no other object controls it).
 func TestAGeneratedSecretIsTakenOnlyByItsApp(t *testing.T) {
 	scheme := recordScheme(t)
-	d := &lasuitev1alpha1.Docs{ObjectMeta: metav1.ObjectMeta{Name: "docs", Namespace: "ns", UID: "d2"}}
-	d.SetGroupVersionKind(lasuitev1alpha1.GroupVersion.WithKind("Docs"))
 	isController := true
-	owned := func(uid types.UID) []metav1.OwnerReference {
-		return []metav1.OwnerReference{{APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "Docs", Name: "docs", UID: uid,
+	owned := func(kind string, uid types.UID) []metav1.OwnerReference {
+		return []metav1.OwnerReference{{APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: kind, Name: "app", UID: uid,
 			Controller: &isController}}
 	}
+	forApp := map[string]string{lasuitev1alpha1.AnnotationGeneratedFor: "a2"}
 	for _, tc := range []struct {
 		name        string
+		messages    bool
 		owners      []metav1.OwnerReference
 		annotations map[string]string
+		adopt       string
 		taken       bool
 	}{
-		{name: "controlled by the app", owners: owned("d2"), taken: true},
-		{name: "of no app (a team, a restore)"},
-		{name: "of the app of a Suite of the same name", owners: owned("d1")},
-		{name: "named for another app", annotations: map[string]string{lasuitev1alpha1.AnnotationGeneratedFor: "d1"}},
-		{name: "named for this app", annotations: map[string]string{lasuitev1alpha1.AnnotationGeneratedFor: "d2"}, taken: true},
-		{name: "named for this app, controlled by another", owners: owned("d1"),
-			annotations: map[string]string{lasuitev1alpha1.AnnotationGeneratedFor: "d2"}},
+		{name: "Docs, controlled by the app", owners: owned("Docs", "a2"), taken: true},
+		{name: "Docs, of no app"},
+		{name: "Docs, of the app of a Suite of the same name", owners: owned("Docs", "a1")},
+		{name: "Docs, with both halves of a restore", annotations: forApp, adopt: "s1"},
+		{name: "Messages, controlled by the app", messages: true, owners: owned("Messages", "a2"), taken: true},
+		{name: "Messages, of no app", messages: true},
+		{name: "Messages, the Secret half only", messages: true, annotations: forApp},
+		{name: "Messages, the app half only", messages: true, adopt: "s1"},
+		{name: "Messages, another Secret named by the app", messages: true, annotations: forApp, adopt: "s9"},
+		{name: "Messages, the Secret names another app", messages: true,
+			annotations: map[string]string{lasuitev1alpha1.AnnotationGeneratedFor: "a1"}, adopt: "s1"},
+		{name: "Messages, both halves", messages: true, annotations: forApp, adopt: "s1", taken: true},
+		{name: "Messages, both halves, controlled by another", messages: true, owners: owned("Messages", "a1"),
+			annotations: forApp, adopt: "s1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "docs-generated", Namespace: "ns",
+			var a appObject
+			var kind appKind
+			if tc.messages {
+				a, kind = &lasuitev1alpha1.Messages{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "ns", UID: "a2"}}, messagesApp{}
+			} else {
+				a, kind = &lasuitev1alpha1.Docs{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "ns", UID: "a2"}}, docsApp{}
+			}
+			if tc.adopt != "" {
+				a.SetAnnotations(map[string]string{lasuitev1alpha1.AnnotationAdoptGenerated: tc.adopt})
+			}
+			name, _, _ := kind.generatedSecret("app")
+			secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "ns", UID: "s1",
 				OwnerReferences: tc.owners, Annotations: tc.annotations}, Data: map[string][]byte{"k": []byte("known")}}
-			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(d, secret).Build()
-			r := &appReconciler{Client: c, apiReader: c, scheme: scheme, app: docsApp{}}
-			data, stop := r.generatedStep(context.Background(), d)
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(a, secret).Build()
+			r := &appReconciler{Client: c, apiReader: c, scheme: scheme, app: kind}
+			data, stop := r.generatedStep(context.Background(), a)
 			if !tc.taken {
 				if stop == nil || stop.reason != lasuitev1alpha1.ReasonPolicyRefused || data != nil {
 					t.Fatalf("taken: %+v", stop)
+				}
+				if strings.Contains(stop.message, "known") {
+					t.Errorf("the message holds a value: %s", stop.message)
 				}
 				return
 			}
@@ -272,8 +300,15 @@ func TestAGeneratedSecretIsTakenOnlyByItsApp(t *testing.T) {
 			if err := c.Get(context.Background(), client.ObjectKeyFromObject(secret), got); err != nil {
 				t.Fatal(err)
 			}
-			if !metav1.IsControlledBy(got, d) || got.Annotations[lasuitev1alpha1.AnnotationGeneratedFor] != "" {
+			if !metav1.IsControlledBy(got, a) || got.Annotations[lasuitev1alpha1.AnnotationGeneratedFor] != "" {
 				t.Errorf("after the take: owners %v, annotations %v", got.OwnerReferences, got.Annotations)
+			}
+			after := a.DeepCopyObject().(appObject)
+			if err := c.Get(context.Background(), client.ObjectKeyFromObject(a), after); err != nil {
+				t.Fatal(err)
+			}
+			if after.GetAnnotations()[lasuitev1alpha1.AnnotationAdoptGenerated] != "" {
+				t.Errorf("the app keeps %s", lasuitev1alpha1.AnnotationAdoptGenerated)
 			}
 		})
 	}
@@ -341,10 +376,19 @@ func TestTheSuiteTakesOverNoSecretOfSomeoneElse(t *testing.T) {
 		t.Errorf("the Suite cannot apply its own Secret: %v", err)
 	}
 
-	// Released by a Suite of that name with deletionPolicy Retain: no controller, the label of the Suite. Taken back.
+	var notControlled *secretNotControlledError
+	c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(s, foreign.DeepCopy()).Build()
+	r = &SuiteReconciler{Client: c, Scheme: scheme}
+	if err := r.applyOwned(context.Background(), s, desired.DeepCopy()); !errors.As(err, &notControlled) {
+		t.Errorf("the refusal is not a secretNotControlledError, which the Suite reports in its conditions: %v", err)
+	}
+
+	// Released by a Suite of that name with deletionPolicy Retain: no controller, the label of the Suite. Taken back with its
+	// whole content replaced (F2 of lsn-security): a key planted in it does not survive.
 	released := foreign.DeepCopy()
 	released.ResourceVersion = ""
 	released.Labels = map[string]string{infra.LabelSuite: s.Name}
+	released.Data = map[string][]byte{"password": []byte("team"), "PLANTED": []byte("x")}
 	other := released.DeepCopy()
 	other.Labels[infra.LabelSuite] = "another"
 	for _, tc := range []struct {
@@ -356,6 +400,58 @@ func TestTheSuiteTakesOverNoSecretOfSomeoneElse(t *testing.T) {
 		if err := r.applyOwned(context.Background(), s, desired.DeepCopy()); (err == nil) != tc.taken {
 			t.Errorf("a Secret labelled for the Suite %s: %v", tc.secret.Labels[infra.LabelSuite], err)
 		}
+		if !tc.taken {
+			continue
+		}
+		got := &corev1.Secret{}
+		if err := c.Get(context.Background(), client.ObjectKeyFromObject(tc.secret), got); err != nil {
+			t.Fatal(err)
+		}
+		if !metav1.IsControlledBy(got, s) || len(got.Data) != 1 || string(got.Data["password"]) != "suite" {
+			t.Errorf("taken back without replacing its content: keys %d, controlled %v", len(got.Data), metav1.IsControlledBy(got, s))
+		}
+	}
+}
+
+// TestTheSuiteReadsAndDeletesOnlyItsOwnSecrets checks F3 of lsn-security: the keys of the file scanner and the apps Secret are
+// used or deleted only when the Suite controls them.
+func TestTheSuiteReadsAndDeletesOnlyItsOwnSecrets(t *testing.T) {
+	scheme := recordScheme(t)
+	s, _ := kindsSuite()
+	// Every key is there: the Suite would write nothing, and would use the planted seeds as they are.
+	planted := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: filescanner.KeysSecretName(s.Name), Namespace: "ns"},
+		Data: map[string][]byte{filescanner.KeysSigningKey: []byte("known"), filescanner.KeysSigningKID: []byte("k"),
+			filescanner.AppKey("docs"): []byte("known")}}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(s, planted).Build()
+	r := &SuiteReconciler{Client: c, Scheme: scheme}
+	var notControlled *secretNotControlledError
+	if data, err := r.fileScannerKeys(context.Background(), s, []string{"docs"}); !errors.As(err, &notControlled) || data != nil {
+		t.Errorf("the planted keys of the file scanner: %v", err)
+	}
+
+	// The apps Secret of Messages, of someone else, while the Suite runs no Drive: left alone.
+	s.Spec.Apps.Drive = nil
+	foreign := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "acme-messages-apps", Namespace: "ns"}}
+	c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(s, foreign).Build()
+	r = &SuiteReconciler{Client: c, Scheme: scheme}
+	if err := r.writeAppsSecrets(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(foreign), &corev1.Secret{}); err != nil {
+		t.Errorf("a Secret of someone else was deleted: %v", err)
+	}
+	// Its own goes.
+	isController := true
+	own := foreign.DeepCopy()
+	own.OwnerReferences = []metav1.OwnerReference{{APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "Suite", Name: s.Name,
+		UID: s.UID, Controller: &isController}}
+	c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(s, own).Build()
+	r = &SuiteReconciler{Client: c, Scheme: scheme}
+	if err := r.writeAppsSecrets(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(own), &corev1.Secret{}); !apierrors.IsNotFound(err) {
+		t.Errorf("its own apps Secret is still there: %v", err)
 	}
 }
 
@@ -435,5 +531,106 @@ func TestACreatedAppThatCannotBeRecordedGoes(t *testing.T) {
 	err := c.Get(ctx, client.ObjectKey{Namespace: "ns", Name: "docs"}, &lasuitev1alpha1.Docs{})
 	if !apierrors.IsNotFound(err) {
 		t.Errorf("the unrecorded Docs is still there: %v", err)
+	}
+}
+
+// TestTheSuiteAppliesOnlyToTheAppThatItRead checks F4 of reviewer B: the cache holds the Docs of the Suite, the live object of that
+// name is a Docs that a team made again since. The pass stops before it records or applies anything.
+func TestTheSuiteAppliesOnlyToTheAppThatItRead(t *testing.T) {
+	scheme := recordScheme(t)
+	s, sp := kindsSuite()
+	s.ResourceVersion = ""
+	app, _ := suiteAppFor(release.AppDocs, release.AppDocs)
+	team := &lasuitev1alpha1.Docs{ObjectMeta: metav1.ObjectMeta{Name: "docs", Namespace: "ns", UID: "team2"}}
+	team.Spec.Hostname = "team.example.com"
+	var applies int
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(s, sp, team).WithStatusSubresource(s).
+		WithInterceptorFuncs(createOnly(&applies)).Build()
+	r := &SuiteReconciler{Client: c, APIReader: c, Scheme: scheme}
+	ctx := context.Background()
+	if err := c.Get(ctx, client.ObjectKeyFromObject(s), s); err != nil {
+		t.Fatal(err)
+	}
+	stale := suiteAppObject(s, sp, app, s.Spec.Apps.Docs, false, a9).(*lasuitev1alpha1.Docs)
+	stale.UID = "d1"
+	isController := true
+	stale.OwnerReferences = []metav1.OwnerReference{{APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "Suite",
+		Name: s.Name, UID: s.UID, Controller: &isController}}
+	desired := suiteAppObject(s, sp, app, s.Spec.Apps.Docs, false, a9)
+	if _, err := r.putApp(ctx, s, app, desired, stale, app.kind.newObject()); err == nil {
+		t.Error("a stale read of the app: no error")
+	}
+	got := &lasuitev1alpha1.Docs{}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(team), got); err != nil {
+		t.Fatal(err)
+	}
+	if applies != 0 || metav1.IsControlledBy(got, s) || got.Spec.Hostname != "team.example.com" || len(s.Status.CreatedApps) != 0 {
+		t.Errorf("the team's Docs was touched: %d applies, controlled %v, record %v", applies, metav1.IsControlledBy(got, s),
+			s.Status.CreatedApps)
+	}
+}
+
+// TestADisabledAppThatIsGoingIsNotDeletedTwice checks F6 of reviewer B: a disabled app that a finalizer of someone else holds is
+// deleted once; the next passes only forget its record, and say nothing more.
+func TestADisabledAppThatIsGoingIsNotDeletedTwice(t *testing.T) {
+	scheme := recordScheme(t)
+	s, _ := kindsSuite()
+	s.Spec.Apps.Messages = nil
+	s.Status.CreatedApps = map[string]types.UID{"messages": "m1"}
+	isController := true
+	now := metav1.Now()
+	going := &lasuitev1alpha1.Messages{ObjectMeta: metav1.ObjectMeta{Name: "messages", Namespace: "ns", UID: "m1",
+		DeletionTimestamp: &now, Finalizers: []string{"example.com/hold"},
+		OwnerReferences: []metav1.OwnerReference{{APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "Suite",
+			Name: s.Name, UID: s.UID, Controller: &isController}}}}
+	deletes := 0
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(s, going).WithStatusSubresource(s).
+		WithInterceptorFuncs(interceptor.Funcs{Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object,
+			opts ...client.DeleteOption) error {
+			deletes++
+			return cl.Delete(ctx, obj, opts...)
+		}}).Build()
+	recorder := events.NewFakeRecorder(4)
+	r := &SuiteReconciler{Client: c, Scheme: scheme, Recorder: recorder}
+	read := &lasuitev1alpha1.Messages{}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(going), read); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(s), s); err != nil {
+		t.Fatal(err)
+	}
+	app, _ := suiteAppFor(release.AppMessages, release.AppMessages)
+	if err := r.deleteDisabledApp(context.Background(), s, app, read, true); err != nil {
+		t.Fatal(err)
+	}
+	if deletes != 0 || len(recorder.Events) != 0 || len(s.Status.CreatedApps) != 0 {
+		t.Errorf("%d deletes, %d events, record %v", deletes, len(recorder.Events), s.Status.CreatedApps)
+	}
+}
+
+// TestAPlantedSecretDoesNotKeepADisabledAppRunning checks F1 of reviewer B: a Secret planted under the name of the apps Secret of
+// Messages stops the step of the apps with an error that the Suite reports, and the app that the Suite no longer enables is still
+// deleted.
+func TestAPlantedSecretDoesNotKeepADisabledAppRunning(t *testing.T) {
+	scheme := recordScheme(t)
+	s, sp := kindsSuite()
+	s.Spec.Apps.Docs = nil
+	isController := true
+	docs := &lasuitev1alpha1.Docs{ObjectMeta: metav1.ObjectMeta{Name: "docs", Namespace: "ns", UID: "d1",
+		OwnerReferences: []metav1.OwnerReference{{APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "Suite",
+			Name: s.Name, UID: s.UID, Controller: &isController}}}}
+	planted := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "acme-messages-apps", Namespace: "ns"}}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(s, sp, docs, planted).WithStatusSubresource(s).Build()
+	r := &SuiteReconciler{Client: c, APIReader: c, Scheme: scheme}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(s), s); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := r.reconcileApps(context.Background(), s, sp)
+	var notControlled *secretNotControlledError
+	if !errors.As(err, &notControlled) || notControlled.name != "acme-messages-apps" {
+		t.Errorf("the planted apps Secret: %v", err)
+	}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(docs), &lasuitev1alpha1.Docs{}); !apierrors.IsNotFound(err) {
+		t.Errorf("the disabled Docs is still there: %v", err)
 	}
 }

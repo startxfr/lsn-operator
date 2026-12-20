@@ -9,6 +9,8 @@ package render
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -291,5 +293,47 @@ func TestReplacedMaps(t *testing.T) {
 	}
 	if got := ReplacedMaps(nil, user); len(got) != 0 {
 		t.Errorf("without Suite values: %v", got)
+	}
+}
+
+// TestTheListsOfAlpha13DropAParentSetToNull checks S2 of reviewer C (2026-12-20): a parent of a listed path set to null, a
+// scalar or a list (workers.pools.default: null, which would remove a Deployment) is not a listed path, and the list of the
+// release drops it, for every app that has a list in 2027.1.0-alpha.13.
+func TestTheListsOfAlpha13DropAParentSetToNull(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "releases", "2027.1.0-alpha.13.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel, err := release.Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checked := 0
+	for name, app := range rel.Apps {
+		if !app.Restricts() {
+			continue
+		}
+		for _, p := range app.AllowedValues {
+			keys := strings.Split(p, ".")
+			for i := 1; i < len(keys); i++ {
+				for _, v := range []any{nil, "x", []any{}} {
+					user := map[string]any{}
+					cur := user
+					for _, k := range keys[:i-1] {
+						next := map[string]any{}
+						cur[k] = next
+						cur = next
+					}
+					cur[keys[i-1]] = v
+					if dropped := DropNotAllowed(user, app.AllowedValues, map[string]any{}); len(dropped) == 0 {
+						t.Errorf("%s: %s set to %v is not dropped", name, strings.Join(keys[:i], "."), v)
+					}
+					checked++
+				}
+			}
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no list in alpha.13")
 	}
 }

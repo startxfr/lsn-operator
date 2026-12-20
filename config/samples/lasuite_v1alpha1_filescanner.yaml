@@ -4,7 +4,7 @@ metadata:
   labels:
     app.kubernetes.io/name: lsn-operator
     app.kubernetes.io/managed-by: kustomize
-  name: filescanner
+  name: team-filescanner
 spec:
   # The first suite release with the file scanner (ADR-0018).
   version: "2027.1.0-alpha.13"

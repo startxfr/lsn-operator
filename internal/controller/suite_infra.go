@@ -9,6 +9,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"slices"
@@ -710,27 +711,70 @@ func (r *SuiteReconciler) secretKey(ctx context.Context, namespace, name, key st
 	return secret.Data[key], nil
 }
 
+// secretNotControlledError: a Secret that the Suite writes or reads exists under its name, and the Suite does not control it.
+// The Suite reports it in its conditions (ReasonSecretNotControlled), never only in the log: a Secret planted under a name that
+// the Suite will use is a security signal.
+type secretNotControlledError struct{ name string }
+
+func (e *secretNotControlledError) Error() string {
+	return fmt.Sprintf("the Secret %s exists and the Suite does not control it: the Suite neither uses nor takes it over; "+
+		"delete it", e.name)
+}
+
+// ownSecret reads a Secret that the Suite writes, through the cache then, on a miss, without it. It returns nil when there is
+// none; released tells a Secret that a Suite of this name released with deletionPolicy Retain (releaseInfra: no controller, the
+// label of the Suite), which the Suite takes back by replacing its whole content. Any other Secret that the Suite does not
+// control is a secretNotControlledError.
+func (r *SuiteReconciler) ownSecret(ctx context.Context, s *lasuitev1alpha1.Suite, name string) (*corev1.Secret, bool, error) {
+	existing := &corev1.Secret{}
+	key := client.ObjectKey{Namespace: s.Namespace, Name: name}
+	err := r.Get(ctx, key, existing)
+	if apierrors.IsNotFound(err) {
+		// The cache may not have seen a Secret made a moment ago.
+		err = r.reader().Get(ctx, key, existing)
+	}
+	switch {
+	case apierrors.IsNotFound(err):
+		return nil, false, nil
+	case err != nil:
+		return nil, false, err
+	case metav1.IsControlledBy(existing, s):
+		return existing, false, nil
+	case metav1.GetControllerOf(existing) == nil && existing.Labels[infra.LabelSuite] == s.Name:
+		return existing, true, nil
+	}
+	return nil, false, &secretNotControlledError{name: name}
+}
+
+// deleteOwnSecret deletes a Secret that the Suite no longer needs, only when the Suite controls it, and only that very object
+// (its UID). A Secret of that name that the Suite does not control is left alone.
+func (r *SuiteReconciler) deleteOwnSecret(ctx context.Context, s *lasuitev1alpha1.Suite, name string) error {
+	existing, released, err := r.ownSecret(ctx, s, name)
+	var notControlled *secretNotControlledError
+	switch {
+	case errors.As(err, &notControlled):
+		return nil
+	case err != nil:
+		return err
+	case existing == nil || released:
+		return nil
+	}
+	uid := existing.UID
+	return client.IgnoreNotFound(r.Delete(ctx, existing, client.Preconditions{UID: &uid}))
+}
+
 // applyOwned server-side applies an object of the Suite, controlled by the Suite. A Secret of that name that the Suite does not
-// control is not taken over: its readers were chosen by whoever made it (a standalone app that names it), and the Suite would
-// write its credentials there. The one exception is a Secret that a Suite of this name released with deletionPolicy Retain
-// (releaseInfra): no controller, and the label of the Suite; the Suite made again takes it back (infrastructure.md).
+// control is not taken over (secretNotControlledError): its readers were chosen by whoever made it (a standalone app that names
+// it), and the Suite would write its credentials there. A Secret that a Suite of this name released with deletionPolicy Retain is
+// taken back with its whole content replaced, never applied over: a key planted in it does not survive (infrastructure.md).
 func (r *SuiteReconciler) applyOwned(ctx context.Context, s *lasuitev1alpha1.Suite, obj client.Object) error {
 	if isSecret(obj) {
-		existing := &corev1.Secret{}
-		key := client.ObjectKey{Namespace: obj.GetNamespace(), Name: obj.GetName()}
-		err := r.Get(ctx, key, existing)
-		if apierrors.IsNotFound(err) {
-			// The cache may not have seen a Secret made a moment ago.
-			err = r.reader().Get(ctx, key, existing)
-		}
-		released := err == nil && metav1.GetControllerOf(existing) == nil && existing.Labels[infra.LabelSuite] == s.Name
-		switch {
-		case apierrors.IsNotFound(err):
-		case err != nil:
+		existing, released, err := r.ownSecret(ctx, s, obj.GetName())
+		if err != nil {
 			return err
-		case !metav1.IsControlledBy(existing, s) && !released:
-			return fmt.Errorf("the Secret %s exists and the Suite %s does not control it: the Suite does not take it over; delete it",
-				obj.GetName(), s.Name)
+		}
+		if released {
+			return r.takeBackSecret(ctx, s, existing, obj)
 		}
 	}
 	if err := controllerutil.SetControllerReference(s, obj, r.Scheme); err != nil {
@@ -948,6 +992,30 @@ func (st *infraStatus) bucketWaits(bucket string, waited time.Duration, own, lis
 		st.notReady = append(st.notReady, fmt.Sprintf("objectStorage: bucket %s is not asked again before this time; %s", name,
 			nextCheckText(externalBackoff.at().Add(waited))))
 	}
+}
+
+// takeBackSecret replaces the whole content of a Secret that a Suite of this name released with deletionPolicy Retain with what
+// the Suite writes, and makes the Suite its controller. The next pass applies it as any other.
+func (r *SuiteReconciler) takeBackSecret(ctx context.Context, s *lasuitev1alpha1.Suite, existing *corev1.Secret,
+	obj client.Object) error {
+	want := &corev1.Secret{}
+	if u, ok := obj.(*unstructured.Unstructured); ok {
+		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, want); err != nil {
+			return err
+		}
+	} else if typed, ok := obj.(*corev1.Secret); ok {
+		want = typed.DeepCopy()
+	}
+	if want.Type != "" && want.Type != existing.Type {
+		return &secretNotControlledError{name: existing.Name}
+	}
+	existing.Labels, existing.Annotations = want.Labels, want.Annotations
+	existing.Data, existing.StringData = want.Data, want.StringData
+	existing.OwnerReferences = nil
+	if err := controllerutil.SetControllerReference(s, existing, r.Scheme); err != nil {
+		return err
+	}
+	return r.Update(ctx, existing, client.FieldOwner(apply.FieldOwner))
 }
 
 // isSecret tells whether obj is a Secret, typed or unstructured.

@@ -115,7 +115,14 @@ H-grist-followups).
   `Suite` of the namespace, and it could pick an old release to escape the list. Standalone Docs, Drive and file scanner
   need `2027.1.0-alpha.13` or later; no standalone Messages runs until Messages can carry a list. An unreadable release
   or a missing entry refuses too.
-- Residual until Messages has a list (`v0.12`): on a Messages of a `Suite`, `spec.values` can still mount or point to
-  other files and variables than the `Suite`'s (`pymta.extraVolumes`, `pymta.envVars`, `envVars`), and the `envVars` of
-  a component can override a variable that the operator sets (such as `PGSSLMODE`); only `pymta.tls`, `smtp.relay`,
-  `smtp.tlsSecurityLevel` and the variables `MTA_OUT_*` of the relay are refused there.
+- From `v0.11` (user decision of 2026-12-20, asked directly by lsn-main): the release carries no list for Messages, and
+  the operator's own list stands in for it, on the values of the `Suite` and on `spec.values`, whatever the release: the
+  replicas, the concurrency of the workers, the resources, the PodDisruptionBudgets and a few bounds, each checked for its
+  kind by the operator; anything else is refused (`PolicyRefused`, nothing applied). The one exception is the certificate
+  of pymta (`pymta.tls.enabled` and `pymta.tls.existingSecret`, the values of the `Suite` only), whose Secret must be a
+  certificate only and not made by the operator. The technical domain, a host that no list can take, became a field of the
+  `Suite` and of `Messages` (`technicalDomain`), which the operator writes.
+- From `v0.11` (user decision of 2026-12-20, asked directly by lsn-main): on an app of a `Suite` whose release has no list
+  for it (Docs, Drive and the file scanner before `2027.1.0-alpha.13`), a leaf of `spec.values` for which
+  `valuepolicy.Forbidden` holds is refused (`PolicyRefused`, nothing applied). The values of the `Suite` are not checked
+  this way: the upgrade to `v0.11` stays possible on `alpha.12`.

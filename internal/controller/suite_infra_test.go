@@ -138,6 +138,25 @@ var _ = Describe("Suite infrastructure", func() {
 		}
 	}
 
+	It("says that a Secret planted under the name of one of its connection Secrets stops it, and takes it over never (F1 of lsn-security)", func() {
+		// Someone who may create Secrets planted the database Secret of Docs before the Suite wrote it.
+		planted := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "inf-sq-docs-database"},
+			StringData: map[string]string{"password": "planted"}}
+		Expect(k8sClient.Create(ctx, planted)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, planted) })
+		key := setup("inf-sq", nil)
+		r := suiteReconciler(allProviders)
+		s := run(r, key)
+		degraded := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionDegraded, metav1.ConditionTrue,
+			lasuitev1alpha1.ReasonSecretNotControlled)
+		Expect(degraded.Message).To(ContainSubstring("inf-sq-docs-database"))
+		Expect(degraded.Message).NotTo(ContainSubstring("planted"))
+		Expect(s.Status.ObservedGeneration).To(BeNumerically("<", s.Generation), "the generation is not observed")
+		got := secret("inf-sq-docs-database")
+		Expect(metav1.GetControllerOf(got)).To(BeNil())
+		Expect(string(got.Data["password"])).To(Equal("planted"), "the Suite wrote nothing into it")
+	})
+
 	It("creates a CloudNativePG cluster, a role and a database per app, and their Secrets", func() {
 		key := setup("inf-pg", func(s *lasuitev1alpha1.Suite) {
 			s.Spec.Placement = &lasuitev1alpha1.Placement{

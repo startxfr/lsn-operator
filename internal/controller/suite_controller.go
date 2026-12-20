@@ -197,7 +197,20 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		result.RequeueAfter = sooner(result.RequeueAfter, egressRetry)
 	}
 	result.RequeueAfter = sooner(result.RequeueAfter, gateRetry)
-	s.Status.ObservedGeneration = s.Generation
+	// A Secret planted under a name that the Suite uses stops the pass where it is met: the Suite says so in its conditions, and
+	// does not record the generation as observed, so that its apps keep waiting for it (suiteWroteItsApps).
+	var notControlled *secretNotControlledError
+	if errors.As(stepErr, &notControlled) {
+		setState(&s.Status.Conditions, s.Generation, stateDegraded, lasuitev1alpha1.ReasonSecretNotControlled,
+			notControlled.Error())
+		result.RequeueAfter, stepErr = sooner(result.RequeueAfter, namespaceRetryDelay), nil
+		// Whatever step met it (the infrastructure, the identity or the apps), the apps that the Suite no longer enables go.
+		if sp != nil && sp.DeletionTimestamp.IsZero() {
+			stepErr = r.deleteDisabledApps(ctx, s)
+		}
+	} else {
+		s.Status.ObservedGeneration = s.Generation
+	}
 	pruneDigests(s)
 	// The status is written only when it changed: a pass that finds nothing new, such as one that meets
 	// the same lasting refusal, changes nothing and does not wake the watch of its own object.

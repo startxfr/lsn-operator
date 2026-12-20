@@ -4,7 +4,7 @@ resources:
 - lasuite_v1alpha1_suite.yaml
 - lasuite_v1alpha1_docs.yaml
 - lasuite_v1alpha1_drive.yaml
-- lasuite_v1alpha1_messages.yaml
+# lasuite_v1alpha1_messages.yaml is not listed: from v0.11 a Messages runs only in a Suite (the sample Suite enables one).
 - lasuite_v1alpha1_filescanner.yaml
 - lasuite_v1alpha1_grist.yaml
 # +kubebuilder:scaffold:manifestskustomizesamples
