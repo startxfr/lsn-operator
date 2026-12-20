@@ -527,7 +527,7 @@ var _ = Describe("Docs controller", func() {
 		degraded = meta.FindStatusCondition(got.Status.Conditions, lasuitev1alpha1.ConditionDegraded)
 		Expect(degraded).NotTo(BeNil())
 		Expect(degraded.Reason).To(Equal(lasuitev1alpha1.ReasonPolicyRefused))
-		Expect(degraded.Message).To(ContainSubstring("the values of the Suite: malwareDetection.fileScanner.jwtIssuer"))
+		Expect(degraded.Message).To(ContainSubstring("spec.apps.docs.values of the Suite: malwareDetection.fileScanner.jwtIssuer"))
 		Expect(got.Status.Inventory).To(BeEmpty(), "nothing is applied")
 
 		By("applying the values of the lab Suites, which the list allows")

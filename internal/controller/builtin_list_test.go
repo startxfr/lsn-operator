@@ -12,6 +12,7 @@ import (
 	"errors"
 	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -104,5 +105,34 @@ func TestTheIssuerOfTheScannerIsRefused(t *testing.T) {
 				t.Errorf("the refusal holds a value: %v", err)
 			}
 		}
+	}
+}
+
+// TestAnEmptyMapOverAMapOfTheChartIsNoValue checks F3 of the v0.11.0-rc.1 gate (lsn-main): backend.envVars: {}, a leftover of
+// a hand patch in the values of the allinone Suite, stopped its Drive on a release without a list, and the whole Suite with it.
+// Over the map of the chart it sets nothing: the render takes it as no value. An empty list replaces the list of the chart,
+// and stays refused, named by the field of the Suite it comes from (F3b).
+func TestAnEmptyMapOverAMapOfTheChartIsNoValue(t *testing.T) {
+	ch, err := loader.Load(publishedCharts[release.AppDrive])
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, _ := release.BuiltinAllowedValues(release.AppDrive)
+	in := func(suite, user string) render.Input {
+		return render.Input{Chart: ch, App: release.App{AllowedValues: list}, Name: "drive", Namespace: "acme", AppLabel: "x",
+			RefuseNotAllowed: true, SuiteValuesField: suiteValuesField(release.AppDrive),
+			SuiteValues: decode(t, suite), UserValues: decode(t, user)}
+	}
+	if _, err := render.Render(context.Background(), in(`{"backend":{"envVars":{}}}`, `{"backend":{"envVars":{}}}`)); err != nil {
+		t.Errorf("an empty backend.envVars: %v", err)
+	}
+	_, err = render.Render(context.Background(), in(`{"backend":{"envVars":[]}}`, `{}`))
+	var notAllowed *render.NotAllowedError
+	if !errors.As(err, &notAllowed) ||
+		!slices.Contains(notAllowed.Paths, "spec.apps.drive.values of the Suite: backend.envVars") {
+		t.Errorf("an empty list over the map of the chart: %v", err)
+	}
+	if got := suiteValuesField(release.AppFileScanner); got != "spec.apps.fileScanner.values" {
+		t.Errorf("the field of the file scanner: %s", got)
 	}
 }

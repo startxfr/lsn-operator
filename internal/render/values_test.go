@@ -346,3 +346,58 @@ func TestTheListsOfAlpha13DropAParentSetToNull(t *testing.T) {
 		t.Fatal("no list in alpha.13")
 	}
 }
+
+// TestDropEmptyMaps checks F3 of the v0.11.0-rc.1 gate (lsn-main): an empty map over a map of the chart sets nothing, and is
+// no value for any list (backend.envVars: {} left by a hand patch stopped a whole Suite); anywhere else it is a value.
+func TestDropEmptyMaps(t *testing.T) {
+	existing := map[string]any{
+		"backend": map[string]any{
+			"envVars": map[string]any{"A": "1"},
+			"django":  map[string]any{"envVars": map[string]any{}},
+			"args":    []any{"--secure"},
+			"image":   "repo:tag",
+			"probe":   nil,
+		},
+		"list": []any{"a"},
+	}
+	user := map[string]any{
+		"backend": map[string]any{
+			// Over a map: nothing, and the parents that this empties go with them.
+			"envVars": map[string]any{},
+			"django":  map[string]any{"envVars": map[string]any{}},
+			// Over a list, a scalar, null or nothing: a value, kept for the list to judge.
+			"args":    map[string]any{},
+			"image":   map[string]any{},
+			"probe":   map[string]any{},
+			"missing": map[string]any{},
+		},
+		// An empty list replaces the list of the chart: kept.
+		"list": []any{},
+	}
+	dropped := DropEmptyMaps(user, existing)
+	if want := []string{"backend.django.envVars", "backend.envVars"}; !reflect.DeepEqual(dropped, want) {
+		t.Errorf("dropped %v, want %v", dropped, want)
+	}
+	want := []string{"backend.args", "backend.image", "backend.missing", "backend.probe", "list"}
+	if got := UserValuePaths(user); !reflect.DeepEqual(got, want) {
+		t.Errorf("kept %v, want %v", got, want)
+	}
+	if _, ok := user["backend"].(map[string]any)["django"]; ok {
+		t.Errorf("the parent that the drop emptied is left: %v", user)
+	}
+	// Nothing in existing: nothing dropped.
+	if got := DropEmptyMaps(map[string]any{"a": map[string]any{}}, nil); len(got) != 0 {
+		t.Errorf("without existing values: dropped %v", got)
+	}
+
+	// DropNotAllowed drops the first ones unreported, whatever the list, and refuses the others.
+	user = map[string]any{"backend": map[string]any{"envVars": map[string]any{}, "args": map[string]any{}},
+		"list": []any{}}
+	if got := DropNotAllowed(user, []string{"backend.replicas"}, existing); !reflect.DeepEqual(got,
+		[]string{"backend.args", "list"}) {
+		t.Errorf("DropNotAllowed refused %v, want backend.args and list", got)
+	}
+	if len(user) != 0 {
+		t.Errorf("left %v", user)
+	}
+}

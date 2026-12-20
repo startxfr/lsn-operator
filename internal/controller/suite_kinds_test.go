@@ -271,22 +271,33 @@ func TestTheValuesOfASuiteAppPassAListOrTheChecksThatStandInForIt(t *testing.T) 
 	lab := m(`{"backend":{"replicas":1},"workers":{"pools":{"default":{"concurrency":2}}}}`)
 	withDomain := m(`{"config":{"technicalDomain":"mail.example.com"},"backend":{"replicas":1}}`)
 	messagesApp := obj(&lasuitev1alpha1.Messages{}, true)
-	if s := listedValues(messagesApp, release.AppMessages, lab, nil); s != nil {
+	if s := listedValues(messagesApp, release.AppMessages, lab, nil, nil); s != nil {
 		t.Errorf("the values of the lab Suites: %+v", s)
 	}
-	s := listedValues(messagesApp, release.AppMessages, withDomain, nil)
+	s := listedValues(messagesApp, release.AppMessages, withDomain, nil, nil)
 	if s == nil || s.reason != lasuitev1alpha1.ReasonPolicyRefused || !strings.Contains(s.message, "config.technicalDomain") {
 		t.Errorf("a technical domain in the values of the Suite, after the upgrade: %+v", s)
 	}
-	if s := listedValues(messagesApp, release.AppMessages, lab, m(`{"backend":{"image":{"tag":"x"}}}`)); s == nil {
+	if s := listedValues(messagesApp, release.AppMessages, lab, m(`{"backend":{"image":{"tag":"x"}}}`), nil); s == nil {
 		t.Errorf("an image in spec.values of a Suite Messages: not refused")
+	}
+	// F3 of the v0.11.0-rc.1 gate: an empty map over a map of the chart sets nothing and passes; over nothing it is refused,
+	// named by the field of the Suite (F3b).
+	chart := m(`{"backend":{"envVars":{"A":"1"}}}`)
+	if s := listedValues(messagesApp, release.AppMessages, m(`{"backend":{"envVars":{}}}`), m(`{"backend":{"envVars":{}}}`),
+		chart); s != nil {
+		t.Errorf("an empty backend.envVars over the map of the chart: %+v", s)
+	}
+	s = listedValues(messagesApp, release.AppMessages, m(`{"backend":{"envVars":{}}}`), nil, nil)
+	if s == nil || !strings.Contains(s.message, "spec.apps.messages.values of the Suite: backend.envVars") {
+		t.Errorf("an empty backend.envVars where the chart has none: %+v", s)
 	}
 
 	// Docs, Drive and the file scanner of a Suite on a release without a list take the list that the operator holds, refused
 	// in the render (builtinList); listedValues checks Messages only.
 	docsApp := obj(&lasuitev1alpha1.Docs{}, true)
 	if s := listedValues(docsApp, release.AppDocs, m(`{"backend":{"image":{"tag":"x"}}}`),
-		m(`{"backend":{"image":{"tag":"x"}}}`)); s != nil {
+		m(`{"backend":{"image":{"tag":"x"}}}`), nil); s != nil {
 		t.Errorf("listedValues on a Docs: %+v", s)
 	}
 }

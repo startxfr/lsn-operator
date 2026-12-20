@@ -118,6 +118,9 @@ type Input struct {
 	AppKind string
 	// SuiteValues are spec.suiteValues of the app: the values of its Suite (ADR-0017).
 	SuiteValues map[string]any
+	// SuiteValuesField names the field of the Suite that SuiteValues come from, such as spec.apps.drive.values, in the paths
+	// of NotAllowedError. Empty means "the values".
+	SuiteValuesField string
 	// UserValues are spec.values of the app. They override SuiteValues.
 	UserValues map[string]any
 	// OperatorValues are the values the operator owns: connections, hostnames, platform.
@@ -206,7 +209,11 @@ func Render(ctx context.Context, in Input) (*Result, error) {
 			existing = map[string]any{}
 		}
 		mergeInto(existing, deepCopy(base))
-		notAllowed = append(prefixedPaths("the values of the Suite: ", DropNotAllowed(suiteValues, in.App.AllowedValues, existing)),
+		suitePrefix := "the values of the Suite: "
+		if in.SuiteValuesField != "" {
+			suitePrefix = in.SuiteValuesField + " of the Suite: "
+		}
+		notAllowed = append(prefixedPaths(suitePrefix, DropNotAllowed(suiteValues, in.App.AllowedValues, existing)),
 			prefixedPaths("spec.values.", DropNotAllowed(userValues, in.App.AllowedValues, existing))...)
 		slices.Sort(notAllowed)
 		notAllowed = slices.Compact(notAllowed)
@@ -215,7 +222,7 @@ func Render(ctx context.Context, in Input) (*Result, error) {
 			return nil, &NotAllowedError{Paths: notAllowed}
 		}
 		if !in.RefuseNotAllowed {
-			notAllowed = unprefixed(notAllowed)
+			notAllowed = unprefixed(notAllowed, suitePrefix)
 		}
 	}
 	// Each of the two loses the paths that the operator owns before the merge: a value of the app resource there must not take
@@ -526,10 +533,10 @@ func prefixedPaths(prefix string, paths []string) []string {
 }
 
 // unprefixed takes back the prefixes of prefixedPaths: a dropped value is reported by its path alone, as before.
-func unprefixed(paths []string) []string {
+func unprefixed(paths []string, suitePrefix string) []string {
 	out := make([]string, 0, len(paths))
 	for _, p := range paths {
-		p = strings.TrimPrefix(strings.TrimPrefix(p, "the values of the Suite: "), "spec.values.")
+		p = strings.TrimPrefix(strings.TrimPrefix(p, suitePrefix), "spec.values.")
 		if !slices.Contains(out, p) {
 			out = append(out, p)
 		}

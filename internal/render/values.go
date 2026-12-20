@@ -105,7 +105,8 @@ func (p keyPath) within(q keyPath) bool { return len(p) >= len(q) && slices.Equa
 // paths, sorted. Paths are compared key by key. A leaf is dropped when:
 //   - its path is not in allowed, which allows itself and every path under it. A leaf above an allowed path, such as a
 //     whole map set as a string, is not allowed: the user names the keys the release names. An empty map is a leaf, and
-//     null too (Helm deletes the chart default with it);
+//     null too (Helm deletes the chart default with it), except an empty map over a map of existing, which sets nothing
+//     and is removed first, unreported (DropEmptyMaps);
 //   - it holds a key that a user may never set, listed or not (internal/valuepolicy, except its exact leaves);
 //   - it does not keep the kind of the value it replaces in existing (the values of the release and the chart): a
 //     string where the chart has a map, a map where it has a boolean. The exact leaves of the exception list take a
@@ -113,6 +114,8 @@ func (p keyPath) within(q keyPath) bool { return len(p) >= len(q) && slices.Equa
 //
 // The parents that this empties are removed with them, so that nothing is left of a dropped value.
 func DropNotAllowed(user map[string]any, allowed []string, existing map[string]any) []string {
+	// An empty map over a map sets nothing: it is no value, listed or not (DropEmptyMaps).
+	DropEmptyMaps(user, existing)
 	ok := make([]keyPath, 0, len(allowed))
 	for _, a := range allowed {
 		ok = append(ok, splitPath(a))
@@ -139,6 +142,44 @@ func DropNotAllowed(user map[string]any, allowed []string, existing map[string]a
 	}
 	slices.Sort(dropped)
 	return dropped
+}
+
+// DropEmptyMaps removes from the user values, in place, every empty map at a path where existing (the values of the chart
+// and of the release) holds a map, with the parents that this empties, and returns those paths, sorted. Merged over a map,
+// an empty map sets nothing, in the merge of the operator and in the coalesce of Helm under it: such a map, a leftover of an
+// edit (backend.envVars: {}), is no value for any list, and stopping an app for it would stop it for nothing. Anywhere
+// else it stays a value and goes through the list: over a list, a scalar or null it replaces them (an empty map over a
+// list of arguments drops them), and where the chart has nothing it adds a key that a template may test. An empty list is
+// never dropped: it replaces the list of the chart.
+func DropEmptyMaps(user, existing map[string]any) []string {
+	var dropped []string
+	for _, p := range leaves(user, nil, false) {
+		v, _ := valueAt(user, p)
+		if m, isMap := v.(map[string]any); !isMap || len(m) > 0 {
+			continue
+		}
+		if old, found := valueAt(existing, p); !found {
+			continue
+		} else if _, isMap := old.(map[string]any); !isMap {
+			continue
+		}
+		dropped = append(dropped, p.String())
+		deletePath(user, p)
+		pruneEmptyParents(user, p)
+	}
+	slices.Sort(dropped)
+	return dropped
+}
+
+// ExistingValues are the values that a user value replaces, without the operator defaults: the defaults of the chart with
+// the values of the release over them. The inputs are not modified.
+func ExistingValues(chartValues, releaseValues map[string]any) map[string]any {
+	existing := deepCopy(chartValues)
+	if existing == nil {
+		existing = map[string]any{}
+	}
+	mergeInto(existing, deepCopy(releaseValues))
+	return existing
 }
 
 // replacesAScalar tells whether some proper prefix of a path holds, in the existing values, something that is not a map: a

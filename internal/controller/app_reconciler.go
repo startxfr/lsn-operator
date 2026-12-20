@@ -250,7 +250,7 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 	if s != nil {
 		return *s
 	}
-	suite, user, droppedReplicas, s := userValues(a, r.app.releaseApp())
+	suite, user, droppedReplicas, s := userValues(a, r.app.releaseApp(), render.ExistingValues(ch.Values, app.Values))
 	if s != nil {
 		return *s
 	}
@@ -266,7 +266,8 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 	appLabel := apply.AppLabelValue(r.app.kind(), a.GetNamespace(), a.GetName())
 	res, err := render.Render(ctx, render.Input{
 		Chart: ch, App: app, Name: a.GetName(), Namespace: a.GetNamespace(), AppLabel: appLabel, AppKind: r.app.kind(),
-		SuiteValues: suite, UserValues: user, OperatorValues: vals.operator, OperatorDefaults: vals.defaults,
+		SuiteValues: suite, SuiteValuesField: suiteValuesField(r.app.releaseApp()), UserValues: user,
+		OperatorValues: vals.operator, OperatorDefaults: vals.defaults,
 		Placements:   placements(app, spec.AppSettings),
 		Capabilities: caps, RefuseNotAllowed: refuse,
 	})
@@ -585,8 +586,8 @@ func prefixed(prefix string, items []string) []string {
 // userValues reads the values of the Suite and of the app resource. On a Suite-managed app, the replicas of spec.values are
 // dropped and returned (they come from the Suite only: its components or its values, user decision P4), spec.values may not
 // erase a map of the values of the Suite (suiteMapsKept), and the values must pass the checks that stand in for a list where
-// the release has none (listedValues).
-func userValues(a appObject, releaseApp string) (suite, user map[string]any, droppedReplicas []string,
+// the release has none (listedValues). existing are the values of the chart and of the release, that the user values replace.
+func userValues(a appObject, releaseApp string, existing map[string]any) (suite, user map[string]any, droppedReplicas []string,
 	stop *step) {
 	spec := a.GetAppSpec()
 	user, err := objectValues("spec.values", spec.Values)
@@ -603,7 +604,7 @@ func userValues(a appObject, releaseApp string) (suite, user map[string]any, dro
 	if stop := suiteMapsKept(a, suite, user); stop != nil {
 		return nil, nil, nil, stop
 	}
-	if stop := listedValues(a, releaseApp, suite, user); stop != nil {
+	if stop := listedValues(a, releaseApp, suite, user, existing); stop != nil {
 		return nil, nil, nil, stop
 	}
 	if releaseApp == release.AppMessages {
@@ -616,14 +617,18 @@ func userValues(a appObject, releaseApp string) (suite, user map[string]any, dro
 
 // listedValues refuses, on a Suite-managed Messages, the values that the list of the operator does not allow, on the values of the
 // Suite and on spec.values (messages.RefusedValues; user decision of 2026-12-20, asked directly by lsn-main). Docs, Drive and the
-// file scanner on a release without a list take the list that the operator holds, in the render (builtinList).
-func listedValues(a appObject, releaseApp string, suite, user map[string]any) *step {
+// file scanner on a release without a list take the list that the operator holds, in the render (builtinList). An empty map
+// over a map of existing (the values of the chart and of the release) sets nothing and is removed first, as for every list
+// (render.DropEmptyMaps).
+func listedValues(a appObject, releaseApp string, suite, user, existing map[string]any) *step {
 	if !suiteControlled(a) {
 		return nil
 	}
 	var refused []string
 	if releaseApp == release.AppMessages {
-		refused = append(prefixed("spec.apps.messages.values of the Suite: ", messages.RefusedValues(suite, true)),
+		render.DropEmptyMaps(suite, existing)
+		render.DropEmptyMaps(user, existing)
+		refused = append(prefixed(suiteValuesField(releaseApp)+" of the Suite: ", messages.RefusedValues(suite, true)),
 			prefixed("spec.values.", messages.RefusedValues(user, false))...)
 	}
 	if len(refused) == 0 {
@@ -631,6 +636,15 @@ func listedValues(a appObject, releaseApp string, suite, user map[string]any) *s
 	}
 	return &step{stateDegraded, lasuitev1alpha1.ReasonPolicyRefused, "values that no list allows: " +
 		strings.Join(namedFirst(refused), ", ") + "; nothing is applied", 0}
+}
+
+// suiteValuesField names the field of a Suite that holds the values of one of its apps, such as spec.apps.drive.values.
+func suiteValuesField(releaseApp string) string {
+	key := releaseApp
+	if releaseApp == release.AppFileScanner {
+		key = "fileScanner"
+	}
+	return "spec.apps." + key + ".values"
 }
 
 // builtinList gives a Suite-managed Docs, Drive or file scanner whose release has no list of allowed values the list that the
