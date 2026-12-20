@@ -240,7 +240,7 @@ func TestRb10DeletedDuringPassEvent(t *testing.T) {
 }
 
 // Withdrawal and LastTransitionTime (review L1, adapted to round 10): the withdrawal removes Available, so no old transition time can stay with a False status; the next pass writes a new one.
-func TestRb10ShrinkKeepsTransitionTime(t *testing.T) {
+func TestRb10WithdrawalRemovesAvailable(t *testing.T) {
 	c := rb10Cases()[0]
 	cl, _ := rb10Setup(t, c)
 	ctx := context.Background()

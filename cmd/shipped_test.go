@@ -126,6 +126,9 @@ func checkMainDeclaresGristOff(t *testing.T) {
 	if !c.wired["Enabled"] || !c.wired["EnableGrist"] {
 		t.Errorf("the Grist and Suite reconcilers do not both take enableGrist: %v", c.wired)
 	}
+	if c.variables != 1 {
+		t.Errorf("main.go declares enableGrist %d times, want once (a second one would shadow the flag)", c.variables)
+	}
 }
 
 // mainCheck reads main.go node by node for checkMainDeclaresGristOff.
@@ -133,6 +136,7 @@ type mainCheck struct {
 	t                  *testing.T
 	file               *ast.File
 	declared, literals int
+	variables          int
 	wired              map[string]bool
 }
 
@@ -148,6 +152,12 @@ func (c *mainCheck) visit(n ast.Node) bool {
 		c.call(x)
 	case *ast.AssignStmt:
 		c.assignment(x)
+	case *ast.ValueSpec:
+		for _, n := range x.Names {
+			if n.Name == "enableGrist" {
+				c.variables++
+			}
+		}
 	case *ast.UnaryExpr:
 		if id, ok := x.X.(*ast.Ident); ok && x.Op == token.AND && id.Name == "enableGrist" && !declaredBy(c.file, x) {
 			c.t.Error("main.go takes the address of enableGrist outside its flag")
@@ -192,12 +202,12 @@ func (c *mainCheck) field(x *ast.KeyValueExpr) {
 	c.wired[key.Name] = true
 }
 
-// call: no flag.Set, and the declaration of the flag with the default false.
+// call: no flag.Set, flag.CommandLine.Set or flag.VisitAll (review C-L2), and the declaration of the flag
+// with the default false.
 func (c *mainCheck) call(x *ast.CallExpr) {
-	if sel, ok := x.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Set" {
-		if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "flag" {
-			c.t.Error("main.go calls flag.Set: a flag could be set after the command line")
-		}
+	sel, ok := x.Fun.(*ast.SelectorExpr)
+	if ok && (sel.Sel.Name == "Set" || sel.Sel.Name == "VisitAll") && fromFlag(sel.X) {
+		c.t.Errorf("main.go calls %s on the flags: a flag could be set after the command line", sel.Sel.Name)
 	}
 	if !isGristFlag(x) {
 		return
@@ -214,10 +224,25 @@ func (c *mainCheck) assignment(x *ast.AssignStmt) {
 		if id, ok := lhs.(*ast.Ident); ok && id.Name == "enableGrist" {
 			c.t.Error("main.go assigns enableGrist: only the flag may set it")
 		}
+		if idx, ok := lhs.(*ast.IndexExpr); ok {
+			lhs = idx.X // os.Args[1] = ... (review C-L2)
+		}
 		if sel, ok := lhs.(*ast.SelectorExpr); ok && sel.Sel.Name == "Args" {
 			c.t.Error("main.go writes os.Args: the command line could be given a flag")
 		}
+		if id, ok := lhs.(*ast.Ident); ok && id.Name == "enableGrist" && x.Tok == token.DEFINE {
+			c.variables++
+		}
 	}
+}
+
+// fromFlag: the package flag, or flag.CommandLine.
+func fromFlag(e ast.Expr) bool {
+	if sel, ok := e.(*ast.SelectorExpr); ok && sel.Sel.Name == "CommandLine" {
+		e = sel.X
+	}
+	pkg, ok := e.(*ast.Ident)
+	return ok && pkg.Name == "flag"
 }
 
 // isGristFlag: the call flag.BoolVar(&enableGrist, "enable-grist", ...).

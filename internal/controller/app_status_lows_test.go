@@ -1,0 +1,217 @@
+/*
+Copyright 2026 STARTX.
+
+SPDX-License-Identifier: MIT
+*/
+
+package controller
+
+import (
+	"context"
+	"errors"
+	"os"
+	"strings"
+	"testing"
+
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/events"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	sigsyaml "sigs.k8s.io/yaml"
+
+	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+)
+
+// The lows of the R11 review of lsn-security on e744060: the withdrawal on deletion for each kind of verdict and each kind of finalizer, the event of a failed re-read, the withdrawal
+// after a panic, and the list type of the conditions of every app CRD.
+
+func drainEvents(rec *events.FakeRecorder) []string {
+	var out []string
+	for len(rec.Events) > 0 {
+		out = append(out, <-rec.Events)
+	}
+	return out
+}
+
+// deletingApp stores an app with the given status and finalizers, deletes it (it stays, held by its finalizers) and returns a reconciler on it.
+func deletingApp(t *testing.T, obj appObject, kind appKind, finalizers []string, patchErr error) (*appReconciler, client.Client, *events.FakeRecorder) {
+	t.Helper()
+	status := obj.GetAppStatus().DeepCopy()
+	obj.SetFinalizers(finalizers)
+	base := fake.NewClientBuilder().WithScheme(rolloutScheme(t)).WithObjects(obj).WithStatusSubresource(obj).Build()
+	ctx := context.Background()
+	if err := base.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+		t.Fatal(err)
+	}
+	*obj.GetAppStatus() = *status
+	if err := base.Status().Update(ctx, obj); err != nil {
+		t.Fatal(err)
+	}
+	if err := base.Delete(ctx, obj); err != nil {
+		t.Fatal(err)
+	}
+	cl := interceptor.NewClient(base, interceptor.Funcs{
+		SubResourcePatch: func(ctx context.Context, c client.Client, sub string, o client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			if patchErr != nil {
+				return patchErr
+			}
+			return c.SubResource(sub).Patch(ctx, o, patch, opts...)
+		}})
+	rec := events.NewFakeRecorder(10)
+	return &appReconciler{Client: cl, apiReader: cl, app: kind, recorder: rec}, base, rec
+}
+
+// C-L1, B-L1, C-L3: which verdicts are withdrawn when the app is being deleted, with which event.
+func TestAVerdictIsWithdrawnOnDeletionForEachKindOfVerdict(t *testing.T) {
+	available := func(st *lasuitev1alpha1.AppStatus, yes bool) {
+		s := stateDegraded
+		if yes {
+			s = stateAvailable
+		}
+		setState(&st.Conditions, 1, s, "R", "")
+	}
+	docs := func(avail bool) appObject {
+		d := &lasuitev1alpha1.Docs{ObjectMeta: metav1.ObjectMeta{Name: "docs", Namespace: "acme"}}
+		available(&d.Status, avail)
+		return d
+	}
+	grist := func(live string, avail bool) appObject {
+		g := &lasuitev1alpha1.Grist{ObjectMeta: metav1.ObjectMeta{Name: "grist", Namespace: "acme"}}
+		g.Status.LiveState = live
+		available(&g.Status, avail)
+		return g
+	}
+	const team, fg = "team.example.com/hold", metav1.FinalizerDeleteDependents
+	for name, c := range map[string]struct {
+		obj        appObject
+		kind       appKind
+		finalizers []string
+		patchErr   error
+		withdrawn  bool
+		event      string
+	}{
+		"a kind with no live check, Available only": {docs(true), docsApp{}, []string{team}, nil, true, "Warning VerdictWithdrawn"},
+		"Grist RollingOut and not Available":        {grist(lasuitev1alpha1.LiveRollingOut, false), gristApp{enabled: true}, []string{team}, nil, true, "Warning VerdictWithdrawn"},
+		"Grist Refused and not Available":           {grist(lasuitev1alpha1.LiveRefused, false), gristApp{enabled: true}, []string{team}, nil, false, ""},
+		"a foreground deletion":                     {grist(lasuitev1alpha1.LiveEqual, true), gristApp{enabled: true}, []string{fg}, nil, true, "Normal VerdictWithdrawn"},
+		"the withdrawal cannot be written":          {docs(true), docsApp{}, []string{team}, errors.New("the API server is gone"), false, "Warning StaleVerdictKept"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, base, rec := deletingApp(t, c.obj, c.kind, c.finalizers, c.patchErr)
+			_, err := r.reconcile(context.Background(), ctrlRequest("acme", c.obj.GetName()))
+			if (err != nil) != (c.patchErr != nil) {
+				t.Errorf("reconcile: %v", err)
+			}
+			stored := c.kind.newObject()
+			if err := base.Get(context.Background(), client.ObjectKeyFromObject(c.obj), stored); err != nil {
+				t.Fatal(err)
+			}
+			st := stored.GetAppStatus()
+			gone := st.LiveState == "" && meta.FindStatusCondition(st.Conditions, lasuitev1alpha1.ConditionAvailable) == nil
+			if gone != c.withdrawn {
+				t.Errorf("withdrawn %v, want %v: %+v", gone, c.withdrawn, st)
+			}
+			evs := strings.Join(drainEvents(rec), "\n")
+			if (c.event == "") != (evs == "") || !strings.Contains(evs, c.event) {
+				t.Errorf("events %q, want %q", evs, c.event)
+			}
+		})
+	}
+}
+
+// B-L3: when the status can be neither written nor read again, StaleVerdictKept is sent only if the status said that the pods are the render when the pass began.
+func TestAFailedReReadWarnsOnlyWhenTheStatusClaimedTheRender(t *testing.T) {
+	for _, claimed := range []bool{true, false} {
+		g := &lasuitev1alpha1.Grist{ObjectMeta: metav1.ObjectMeta{Name: "grist", Namespace: "acme", UID: "u"}}
+		base := fake.NewClientBuilder().WithScheme(rolloutScheme(t)).WithObjects(g).WithStatusSubresource(g).Build()
+		gone := errors.New("the API server is gone")
+		reads := 0
+		cl := interceptor.NewClient(base, interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				reads++
+				if reads > 1 {
+					return gone
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+			SubResourcePatch: func(context.Context, client.Client, string, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
+				return gone
+			}})
+		rec := events.NewFakeRecorder(10)
+		r := &appReconciler{Client: cl, apiReader: cl, app: gristApp{enabled: true}, recorder: rec}
+		g.Status.LiveState = lasuitev1alpha1.LiveRefused
+		ctx := context.WithValue(context.Background(), claimedAtStartKey{}, claimed)
+		if err := r.storeStatus(ctx, g); err == nil {
+			t.Fatal("the failed write is not returned")
+		}
+		evs := strings.Join(drainEvents(rec), "\n")
+		if strings.Contains(evs, "StaleVerdictKept") != claimed {
+			t.Errorf("claimed at start %v: events %q", claimed, evs)
+		}
+	}
+}
+
+// A-4: a pass that panics withdraws the stored verdict before the panic goes on.
+func TestAPassThatPanicsWithdrawsTheVerdict(t *testing.T) {
+	f := newRolloutFixture(t, false)
+	f.set("home-1", rolloutHome, "a")
+	f.want("Equal", f.pass("a", "a"), wantEqual)
+	f.reload()
+	setState(&f.g.Status.Conditions, f.g.Generation, stateAvailable, lasuitev1alpha1.ReasonReconciled, "")
+	f.persist()
+	f.reload()
+	f.g.Spec.Hostname = "grist.example.com" // the pass then reads the cluster through the client, which panics
+	if err := f.cl.Update(context.Background(), f.g); err != nil {
+		t.Fatal(err)
+	}
+	rec := events.NewFakeRecorder(10)
+	f.r.recorder = rec
+	f.r.Client = interceptor.NewClient(f.cl.(client.WithWatch), interceptor.Funcs{
+		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+			panic("a bug")
+		},
+		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+			panic("a bug")
+		},
+		SubResourcePatch: func(ctx context.Context, _ client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			return f.cl.SubResource(sub).Patch(ctx, obj, patch, opts...)
+		}})
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("the panic did not go on")
+			}
+		}()
+		_, _ = f.r.reconcile(context.Background(), ctrlRequest(f.g.Namespace, f.g.Name))
+	}()
+	f.reload()
+	if f.g.Status.LiveState != "" || meta.FindStatusCondition(f.g.Status.Conditions, lasuitev1alpha1.ConditionAvailable) != nil {
+		t.Errorf("a pass that panicked left the verdict: %q %+v", f.g.Status.LiveState, f.g.Status.Conditions)
+	}
+	if evs := strings.Join(drainEvents(rec), "\n"); !strings.Contains(evs, "VerdictNotStored the pass failed") {
+		t.Errorf("events: %q", evs)
+	}
+}
+
+// A-2: the conditions of every app CRD are a list of type map keyed by type, which the withdrawal by removals relies on.
+func TestAppCRDConditionsAreAMapList(t *testing.T) {
+	for _, plural := range []string{"docs", "drives", "messages", "filescanners", "grists"} {
+		raw, err := os.ReadFile("../../config/crd/bases/lasuite.startx.fr_" + plural + ".yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		crd := &apiextensionsv1.CustomResourceDefinition{}
+		if err := sigsyaml.Unmarshal(raw, crd); err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range crd.Spec.Versions {
+			c := v.Schema.OpenAPIV3Schema.Properties["status"].Properties["conditions"]
+			if c.XListType == nil || *c.XListType != "map" || len(c.XListMapKeys) != 1 || c.XListMapKeys[0] != "type" {
+				t.Errorf("%s %s: status.conditions is not a list of type map keyed by type", plural, v.Name)
+			}
+		}
+	}
+}

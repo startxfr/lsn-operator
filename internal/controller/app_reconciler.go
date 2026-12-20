@@ -271,18 +271,18 @@ func (r *appReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		// The rendered objects and the generated Secret are owned: the garbage collector
 		// deletes them.
 		r.formerChecks.forget(req.Namespace, req.Name)
-		// No pass runs while the app is being deleted, which a finalizer of another writer can make last (review F2 of lsn-security): a verdict that says that the pods are the render
-		// would stay with nobody checking them. It is withdrawn once, by removals only.
-		if claimsTheRender(a.GetAppStatus()) {
-			if err := r.patchStatus(ctx, withdrawVerdict(a)); err != nil {
-				return ctrl.Result{}, client.IgnoreNotFound(err)
-			}
-			r.event(a, corev1.EventTypeWarning, "VerdictWithdrawn", "the app is being deleted: its pods are no longer checked")
-		}
-		return ctrl.Result{}, nil
+		return ctrl.Result{}, r.withdrawOnDeletion(ctx, a)
 	}
+	// A pass that panics withdraws the stored verdict before the panic goes on (review A-4 of lsn-security): no pass checks the pods until the cause is fixed.
+	defer func() {
+		if p := recover(); p != nil {
+			r.withdrawAfterPanic(ctx, a)
+			panic(p)
+		}
+	}()
 
 	st := a.GetAppStatus()
+	ctx = context.WithValue(ctx, claimedAtStartKey{}, claimsTheRender(st))
 	beforeConditions := slices.Clone(st.Conditions)
 	s := r.run(ctx, a)
 	st.ObservedGeneration = a.GetGeneration()
@@ -310,8 +310,10 @@ func (r *appReconciler) storeStatus(ctx context.Context, a appObject) error {
 		return nil // the app was deleted during the pass: no status to write, no event on a deleted object (review L3)
 	}
 	if gerr != nil {
-		// Nothing was withdrawn: the stored status may still say that the pods are the render.
-		r.event(a, corev1.EventTypeWarning, "StaleVerdictKept", "the status could not be written nor read again: the status that is stored may still say that the pods are the render")
+		// Nothing was withdrawn: the stored status may still say that the pods are the render, if it said so when the pass began (no event otherwise: review B-L3, the outages of the API).
+		if claimedAtStart(ctx) {
+			r.event(a, corev1.EventTypeWarning, "StaleVerdictKept", "the status could not be written nor read again: the status that is stored may still say that the pods are the render")
+		}
 		return err
 	}
 	if !staleVerdict(stored, a) {
@@ -328,6 +330,52 @@ func (r *appReconciler) storeStatus(ctx context.Context, a appObject) error {
 	}
 	r.event(a, corev1.EventTypeWarning, "VerdictNotStored", "the status could not be written; the stored status no longer says that the pods are the render")
 	return err
+}
+
+// claimedAtStartKey keys, in the context of a pass, whether the status read at its start said that the pods are the render.
+type claimedAtStartKey struct{}
+
+// claimedAtStart: what the status said when the pass began; true when unknown (an event too many rather than one too few).
+func claimedAtStart(ctx context.Context) bool {
+	claimed, ok := ctx.Value(claimedAtStartKey{}).(bool)
+	return claimed || !ok
+}
+
+// withdrawOnDeletion: no pass runs while the app is being deleted, which a finalizer of another writer can make last (review F2 of lsn-security): a verdict that says that the pods are the
+// render would stay with nobody checking them. It is withdrawn once, by removals only. The event is Normal when the only finalizers are those of a foreground or orphan deletion, which end by
+// themselves (review B-L1), and a Warning when another writer holds the app; when the withdrawal cannot be written, StaleVerdictKept says so (review C-L3).
+func (r *appReconciler) withdrawOnDeletion(ctx context.Context, a appObject) error {
+	if !claimsTheRender(a.GetAppStatus()) {
+		return nil
+	}
+	if err := r.patchStatus(ctx, withdrawVerdict(a)); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		r.event(a, corev1.EventTypeWarning, "StaleVerdictKept", "the app is being deleted and its status could not be written: the status that is stored still says that the pods are the render")
+		return err
+	}
+	kind := corev1.EventTypeNormal
+	for _, f := range a.GetFinalizers() {
+		if f != metav1.FinalizerDeleteDependents && f != metav1.FinalizerOrphanDependents {
+			kind = corev1.EventTypeWarning
+		}
+	}
+	r.event(a, kind, "VerdictWithdrawn", "the app is being deleted: its pods are no longer checked")
+	return nil
+}
+
+// withdrawAfterPanic withdraws the stored verdict of an app whose pass panicked, best effort: the pods are not checked until the cause is fixed.
+func (r *appReconciler) withdrawAfterPanic(ctx context.Context, a appObject) {
+	stored := r.app.newObject()
+	if err := r.statusReader().Get(ctx, client.ObjectKeyFromObject(a), stored); err != nil || stored.GetUID() != a.GetUID() || !claimsTheRender(stored.GetAppStatus()) {
+		return
+	}
+	if err := r.patchStatus(ctx, withdrawVerdict(stored)); err != nil {
+		r.event(a, corev1.EventTypeWarning, "StaleVerdictKept", "the pass failed and the status could not be written: the status that is stored still says that the pods are the render")
+		return
+	}
+	r.event(a, corev1.EventTypeWarning, "VerdictNotStored", "the pass failed: the stored status no longer says that the pods are the render")
 }
 
 // staleVerdict: the stored status says that the pods are the render (Equal or RollingOut, or Available), and the pass does not say the same.
@@ -358,7 +406,9 @@ func passRefuses(a appObject) bool {
 
 // withdrawVerdict is the stored status with its verdict withdrawn by removals only (reviews A3 and F1 of lsn-security): the live state and the three state conditions (Available, Progressing,
 // Degraded) are removed, and no value is changed or added. A removal adds no entry to the managedFields of the object, which a team can rewrite so that a change of a value would add one and grow
-// the object past the size limit; and it is never longer than the stored status. Every reader of Available takes an absent condition as not available (meta.IsStatusConditionTrue).
+// the object past the size limit; and it is never longer than the stored status. Every reader of Available takes an absent condition as not available (meta.IsStatusConditionTrue). The
+// conditions of every app CRD are a list of type map keyed by type (TestAppCRDConditionsAreAMapList, review A-2): with an atomic list, the field manager would add an entry for the whole
+// list on a removal (the object would still shrink).
 func withdrawVerdict(stored appObject) appObject {
 	c := stored.DeepCopyObject().(appObject)
 	st := c.GetAppStatus()

@@ -121,9 +121,9 @@ func ra10TeamWrite(t *testing.T, fm *managedfields.FieldManager, live, sent *uns
 	return out.(*unstructured.Unstructured)
 }
 
-// TestRa10WithdrawalGrowsThroughManagedFields: the status of the withdrawal is never longer, but the object that etcd stores holds managedFields
-// too, and the team writes them. A team that drops the entry of the operator (a valid list, not the reset [{}]) makes the withdrawal add one.
-func TestRa10WithdrawalGrowsThroughManagedFields(t *testing.T) {
+// TestRa10WithdrawalDoesNotGrowThroughManagedFields (renamed in R11: it now asserts the opposite of its first name): the object that etcd stores
+// holds managedFields too, and the team writes them. Even when the team drops the entry of the operator, the withdrawal by removals shrinks the object.
+func TestRa10WithdrawalDoesNotGrowThroughManagedFields(t *testing.T) {
 	f := newRolloutFixture(t, false)
 	f.set("home-1", rolloutHome, "a", "doc-0", rolloutDoc, "a")
 	if r, err := f.ra9Pass("a"); r != lasuitev1alpha1.ReasonReconciled || err != nil {
