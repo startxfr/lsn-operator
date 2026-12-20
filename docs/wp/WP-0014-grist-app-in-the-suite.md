@@ -58,7 +58,8 @@ and the app runs on kind and on the OpenShift lab with the edition and the login
   of ADR-0031 in the env of every container (requirement 16), with the sentinels for the admin, support and default e-mails when `adminEmail` is unset; the effect assertion refuses a missing or a
   different value, and treats an empty `value` as present. The untrusted host must be on another site than the host of the app, or Grist is refused with a condition.
 - [ ] T5 Infrastructure: database and role in PostgreSQL, the documents bucket (one bucket, one set of credentials, the checks of D5; the operator CHECKS the versioning and sets `BucketNotVersioned`, it never enables it; see the findings of T1, second part),
-  Valkey of its own per `Suite` for Grist (ruling of lsn-security, 2026-12-19: an instance in the namespace of the `Suite`, no ACL user, no database index on the cache or durable instance; the external Valkey of a platform is never used for Grist, which always gets its own instance per `Suite`, confirmed by lsn-security on 2026-12-20, the password in a Secret mounted by the Grist pods and that Valkey only, `--requirepass`, a NetworkPolicy for the Grist pods only on 6379; the same question stays open for the scanner queue), the
+  Valkey of its own per `Suite` for Grist (ruling of lsn-security, 2026-12-19: an instance in the namespace of the `Suite`, no ACL user, no database index on the cache or durable instance, the password in a Secret mounted by the Grist pods and that Valkey only, `--requirepass`, a NetworkPolicy for the Grist pods only on 6379; the same question stays open for the scanner queue). The external Valkey of a platform is never used for Grist, which always gets its own
+  instance per `Suite` (ruling confirmed by lsn-security on 2026-12-20). T5 also covers the
   generated Secrets (session secret, boot key: random per `Suite`, rotatable), per-`Suite` isolation ([ADR-0024](../adr/ADR-0024-per-suite-isolation-of-external-data.md)).
 - [ ] T6 Login: the Keycloak client of the app (OIDC mode, `GRIST_IN_SERVICE=true`, `GRIST_FORCE_LOGIN=true`, a verified e-mail required, the public routes refuse
   `/boot` on every host (the user, 2026-12-19: `/admin` stays reachable for the administrator of `adminEmail`); a Grist with no Suite has no platform and so no list of images:
@@ -151,7 +152,7 @@ team decision (lsn-startx-context rule R6).
 
 ## Notes
 
-- Ships off (lsn-security, 2026-12-19): Grist is in the API and in the controller behind `--enable-grist`, off by default. It stays off in every shipped manifest, bundle and sample (`TestGristIsOffInEveryShippedManifest` reads `config/` and `bundle/`: no `--enable-grist`),
+- Ships off (lsn-security, 2026-12-19): Grist is in the API and in the controller behind `--enable-grist`, off by default. It stays off in every shipped manifest, bundle and sample (`TestGristIsOffInEveryShippedManifest`: `main.go` declares the flag once with the default false and never sets it otherwise, read with go/ast; `config/`, `catalog/`, `.github/`, `releases/`, `hack/`, the `Dockerfile`, the `Makefile` and `bundle/` when it exists hold no `--enable-grist`, YAML decoded),
   with the flag off a Grist and a Suite that enables Grist create nothing and say why, and a Suite that disables Grist deletes the Grist it made, so that nothing stays deployed. The user guide (T7, T11) says that the kind
   exists in the API and is not supported until the flag is on. The flag is switched on only after the patch of the fork for the boot key (fork WP-0014, T9: case-sensitive routing, and the boot login off or the key
   never printed while OIDC is active, with a test that lsn-security can run) is reviewed and in the image.

@@ -439,12 +439,20 @@ Residuals, for the user through lsn-main (in addition to those of the first amen
 - **A status write is a difference with what is stored** (reviews R8-1 to R8-3). Each write reads the status as stored, without a cache, and sends the difference with the status of the pass, so a
   field that the pass cleared after an earlier write of the same pass is sent as a null. The write is sent from a copy: the answer of the server never replaces what the pass holds (the inventory of
   the apply, the URL, the conditions, the generation that it rendered). The pass of a kind whose pods are checked starts from the object as stored, never from the cache (review R8-4).
-- **A refusal is stored even when the object is padded** (review SZ). A team can make a growing status write fail by padding its object up to the size limit of the API server. When the write of a
-  refusal fails, the refusal is written again in a compact form (the live state, the records, the inventory, and conditions with one short message); when that fails too, a `VerdictNotStored`
-  Warning event and the operator log say so, and the pass is retried.
+- **A stale verdict is withdrawn when the status cannot be written** (reviews SZ, A1 to A3 and C-F1 of round 9, which replace the compact refusal of round 8). A team can make a growing
+  status write fail by padding its object up to the size limit of the API server. When the final write of a pass fails and the stored status still says that the pods are the render (the live
+  state Equal or RollingOut, or Available), while the pass found otherwise or could not look (a refusal, an early stop, a record that could not be written), the operator withdraws that verdict
+  with a write that only removes or shortens: the live state removed (unknown, never Equal), every condition message emptied, Available False and Degraded True with the reason `Unknown` when it is
+  not longer than the stored one; nothing is added, the records and the inventory stay as stored. Such a write is never larger than what is stored. A `VerdictNotStored` Warning event says that
+  the verdict of the pass is not stored, and whether the stored one was withdrawn; it is also sent when the write failed for another reason than the size. Every kind starts its pass from the
+  object as stored, read without a cache (review B9-1), and the body of each status write names the UID of the app (review A5).
 - Residuals:
-  15. A refusal that cannot be stored even in the compact form shows only as the `PodsDrifted` and `VerdictNotStored` events, until the padding is removed.
-  16. An operator replica that has lost its leader lease but has not stopped yet can still write one status (leader election, residual 5): the next pass of the new leader writes the verdict again.
+  15. The refusal itself (the names of the refused Pods, the reason) is not in the status while the padding stays, which the team controls: the status says that the state is unknown and the app
+      not available, and the details are only in the `PodsDrifted` and `VerdictNotStored` events. If even the withdrawal cannot be written (the stored object no longer fits, or the API server
+      refuses the write for another reason), the status keeps showing the last stored verdict, possibly Equal and Available, which misleads the Suite and its readers until the next write that
+      succeeds; the `VerdictNotStored` event says so. A size bound on `spec.values` and `suiteValues` and an admission policy on annotations are a v0.12 item (lsn-operator WP-0013).
+  16. An operator replica that has lost its leader lease but has not stopped yet can still run a whole pass of an app: its record, its window, its final write and an apply (leader election,
+      residual 5). The next pass of the new leader writes its own verdict again.
 
 ## Consequences
 
