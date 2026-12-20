@@ -447,6 +447,55 @@ var _ = Describe("Suite infrastructure", func() {
 		Expect(string(secret("inf-pg-docs-database").Data["password"])).To(Equal(password), "the password is generated once")
 	})
 
+	It("judges its PostgreSQL and its Valkey on what the API server holds after the apply, not on a cache one generation behind (S2, S3)", func() {
+		key := setup("inf-lag", nil)
+		r := suiteReconciler(allProviders)
+		run(r, key)
+		cluster := cnpg("Cluster", "inf-lag-postgresql")
+		setStatus(cluster, map[string]any{
+			"phase": "Cluster in healthy state",
+			"conditions": []any{map[string]any{"type": "Ready", "status": "True", "reason": "ClusterIsReady", "message": "ok",
+				"lastTransitionTime": "2026-12-09T00:00:00Z", "observedGeneration": cluster.GetGeneration()}},
+			"managedRolesStatus": map[string]any{"byStatus": map[string]any{"reconciled": []any{"docs", "drive", "messages"}}},
+		})
+		for _, db := range []string{"docs", "docs-yhub", "drive", "messages"} {
+			setStatus(cnpg("Database", "inf-lag-"+db), map[string]any{"applied": true})
+		}
+		ca := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "inf-lag-postgresql-ca"},
+			Data: map[string][]byte{"ca.crt": []byte("CA CERTIFICATE"), "ca.key": []byte("CA KEY")}}
+		Expect(k8sClient.Create(ctx, ca)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ca) })
+		valkeyReady("inf-lag")
+		s := run(r, key)
+		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady,
+			metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled)
+
+		By("the cache holds them ready as they were, and the API server has a newer generation of each")
+		stale := make([]client.Object, 0, 3)
+		stale = append(stale, cnpg("Cluster", "inf-lag-postgresql"))
+		edited := cnpg("Cluster", "inf-lag-postgresql")
+		Expect(unstructured.SetNestedField(edited.Object, "edited", "spec", "description")).To(Succeed())
+		Expect(k8sClient.Update(ctx, edited)).To(Succeed())
+		for _, instance := range []string{infra.ValkeyCache, infra.ValkeyDurable} {
+			sts := &appsv1.StatefulSet{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: infra.ValkeyName("inf-lag", instance)}, sts)).
+				To(Succeed())
+			stale = append(stale, sts.DeepCopy())
+			if sts.Spec.Template.Annotations == nil {
+				sts.Spec.Template.Annotations = map[string]string{}
+			}
+			sts.Spec.Template.Annotations["test.example.com/edited"] = "yes"
+			Expect(k8sClient.Update(ctx, sts)).To(Succeed())
+		}
+		r.Client = laggingCache{Client: k8sClient, stale: stale}
+		r.APIReader = k8sClient
+		s = run(r, key)
+		c := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady,
+			metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady)
+		Expect(c.Message).To(ContainSubstring("postgresql: PostgreSQL cluster inf-lag-postgresql: CloudNativePG has not reported on its generation"))
+		Expect(c.Message).To(ContainSubstring("valkey: inf-lag-valkey-"))
+	})
+
 	It("backs up its PostgreSQL through the Barman Cloud plugin, and stops when it is not there", func() {
 		backup := &lasuitev1alpha1.DatabaseBackup{DestinationPath: "s3://inf-bk-backups", EndpointURL: "https://s3.example.com",
 			CredentialsSecretRef: corev1.LocalObjectReference{Name: "inf-bk-creds"}}

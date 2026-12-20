@@ -79,9 +79,10 @@ func (r *SuitePlatformReconciler) reconcileIdentity(ctx context.Context, sp *las
 	if err := r.applyOwned(ctx, sp, cluster); err != nil {
 		return "", 0, fmt.Errorf("apply the Keycloak database cluster: %w", err)
 	}
+	// Read back from the API server after the apply, not from the cache (S3 of the G1 audit of lsn-security).
 	observed := &unstructured.Unstructured{}
 	observed.SetGroupVersionKind(infra.CNPGCluster)
-	if err := r.Get(ctx, client.ObjectKeyFromObject(cluster), observed); err != nil {
+	if err := r.reader().Get(ctx, client.ObjectKeyFromObject(cluster), observed); err != nil {
 		return "", 0, err
 	}
 	if ok, why := infra.ClusterReady(observed, nil); !ok {

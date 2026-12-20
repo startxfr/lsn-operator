@@ -292,9 +292,11 @@ func (r *SuiteReconciler) reconcileOpenSearch(ctx context.Context, s *lasuitev1a
 		if err := applyControlled(ctx, r.Client, r.Scheme, owner, obj); err != nil {
 			return fmt.Errorf("apply the OpenSearch %s %s: %w", obj.GetKind(), obj.GetName(), err)
 		}
+		// Read back from the API server after the apply, not from the cache (S4 of the G1 audit of lsn-security). The state that it
+		// reads says that the OpenSearch operator made the object once, not that it applied the last change (OpenSearchObjectReady).
 		got := &unstructured.Unstructured{}
 		got.SetGroupVersionKind(obj.GroupVersionKind())
-		if err := r.Get(ctx, client.ObjectKeyFromObject(obj), got); err != nil {
+		if err := r.reader().Get(ctx, client.ObjectKeyFromObject(obj), got); err != nil {
 			return err
 		}
 		if ok, why := infra.OpenSearchObjectReady(got); !ok {

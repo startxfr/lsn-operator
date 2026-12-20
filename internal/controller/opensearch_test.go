@@ -18,6 +18,7 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -185,6 +186,23 @@ var _ = Describe("OpenSearch", func() {
 		ca := &corev1.ConfigMap{}
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "os-shared-opensearch-ca"}, ca)).To(Succeed())
 		Expect(ca.Data).To(Equal(map[string]string{"ca.crt": "OPENSEARCH CA"}), "never the CA key")
+
+		By("reading its role back from the API server, not from a cache that still holds it as created (S4)")
+		stale := get(infra.OpenSearchRole, ns, "default.os-shared")
+		pending := stale.DeepCopy()
+		pending.Object["status"] = map[string]any{}
+		Expect(k8sClient.Status().Update(ctx, pending)).To(Succeed())
+		r.Client = laggingCache{Client: k8sClient, stale: []client.Object{stale}}
+		r.APIReader = k8sClient
+		s = run(r, key)
+		searchReady := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionSearchReady)
+		Expect(searchReady).NotTo(BeNil())
+		Expect(searchReady.Status).To(Equal(metav1.ConditionFalse))
+		Expect(searchReady.Message).To(ContainSubstring("OpenSearch Role default.os-shared: pending"))
+		r.Client, r.APIReader = k8sClient, nil
+		created := get(infra.OpenSearchRole, ns, "default.os-shared")
+		created.Object["status"] = map[string]any{"state": "CREATED"}
+		Expect(k8sClient.Status().Update(ctx, created)).To(Succeed())
 
 		By("deleting the access of the Suite with the Suite, and keeping the cluster")
 		Expect(k8sClient.Delete(ctx, s)).To(Succeed())

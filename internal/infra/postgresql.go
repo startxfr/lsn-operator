@@ -247,15 +247,22 @@ func PostgreSQLDatabase(namespace, suite string, db AppDatabase) *unstructured.U
 }
 
 // ClusterReady tells whether a CloudNativePG Cluster is ready with every role applied,
-// and otherwise why not.
+// and otherwise why not. A Ready condition that names an observedGeneration older than the
+// generation of the Cluster is the one of the spec before: not ready. When CloudNativePG
+// names no generation, the condition cannot be tied to one and is taken as it is.
 func ClusterReady(u *unstructured.Unstructured, roles []string) (bool, string) {
 	conds, _, _ := unstructured.NestedSlice(u.Object, "status", "conditions")
 	ready := false
 	for _, c := range conds {
 		m, _ := c.(map[string]any)
-		if m["type"] == "Ready" && m["status"] == "True" {
-			ready = true
+		if m["type"] != "Ready" || m["status"] != "True" {
+			continue
 		}
+		if observed, named := conditionGeneration(m); named && observed < u.GetGeneration() {
+			return false, fmt.Sprintf("PostgreSQL cluster %s: CloudNativePG has not reported on its generation %d yet",
+				u.GetName(), u.GetGeneration())
+		}
+		ready = true
 	}
 	if !ready {
 		phase, _, _ := unstructured.NestedString(u.Object, "status", "phase")
@@ -403,4 +410,15 @@ func contains(list []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// conditionGeneration reads the observedGeneration of a condition of an unstructured object, and whether it names one.
+func conditionGeneration(c map[string]any) (int64, bool) {
+	switch g := c["observedGeneration"].(type) {
+	case int64:
+		return g, true
+	case float64:
+		return int64(g), true
+	}
+	return 0, false
 }

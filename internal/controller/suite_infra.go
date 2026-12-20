@@ -247,9 +247,10 @@ func (r *SuiteReconciler) reconcilePostgreSQL(ctx context.Context, s *lasuitev1a
 		}
 	}
 
+	// Read back from the API server after the apply, not from the cache (S3 of the G1 audit of lsn-security).
 	observed := &unstructured.Unstructured{}
 	observed.SetGroupVersionKind(infra.CNPGCluster)
-	if err := r.Get(ctx, client.ObjectKeyFromObject(cluster), observed); err != nil {
+	if err := r.reader().Get(ctx, client.ObjectKeyFromObject(cluster), observed); err != nil {
 		return err
 	}
 	if ok, msg := infra.ClusterReady(observed, infra.Roles(dbs)); !ok {
@@ -445,10 +446,12 @@ func (r *SuiteReconciler) managedValkey(ctx context.Context, s *lasuitev1alpha1.
 	if err := r.applyOwned(ctx, s, sts); err != nil {
 		return "", fmt.Errorf("apply StatefulSet %s: %w", name, err)
 	}
-	err = r.Get(ctx, client.ObjectKeyFromObject(sts), observed)
+	// Read back from the API server, not from the cache: a cached copy from before the apply is ready for the generation before, and
+	// would say so (S2 of the G1 audit of lsn-security).
+	err = r.reader().Get(ctx, client.ObjectKeyFromObject(sts), observed)
 	switch {
 	case apierrors.IsNotFound(err):
-		// Just created: the cache has not seen it yet.
+		// Just created, and not served yet.
 		st.notReady = append(st.notReady, fmt.Sprintf("valkey: %s: starting", name))
 		return password, nil
 	case err != nil:

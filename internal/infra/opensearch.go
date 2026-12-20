@@ -201,7 +201,9 @@ func OpenSearchReady(u *unstructured.Unstructured) (bool, string) {
 }
 
 // OpenSearchObjectReady tells whether the OpenSearch operator created a user, a role or a
-// binding, or why not.
+// binding, or why not. Its state stays CREATED across updates, and the OpenSearch operator
+// names no generation for these objects: ready says that the object was made once, not that
+// the last change of the operator is in force in OpenSearch. Nothing reports more than that.
 func OpenSearchObjectReady(u *unstructured.Unstructured) (bool, string) {
 	state, _, _ := unstructured.NestedString(u.Object, "status", "state")
 	if state == openSearchCreated {

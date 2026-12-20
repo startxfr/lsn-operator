@@ -1024,8 +1024,8 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		DeferCleanup(func() { e.r.Client, e.r.APIReader = k8sClient, nil })
 
 		By("the cache and the reader both lag the apply that closes the port: the condition stays, closing")
-		e.r.Client = staleKeycloak{Client: k8sClient, stale: stale}
-		e.r.APIReader = staleKeycloak{Client: k8sClient, stale: stale}
+		e.r.Client = laggingCache{Client: k8sClient, stale: []client.Object{stale}}
+		e.r.APIReader = laggingCache{Client: k8sClient, stale: []client.Object{stale}}
 		Expect(e.reconcileOnce()).To(Equal(keycloakPoll), "it looks again soon, until the pods have rolled out")
 		Expect(e.sp.Status.IdentityTransport).To(Equal("httpsOnly"))
 		Expect(httpEnabled(e)).To(BeFalse())
@@ -1040,6 +1040,29 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		e.reconcileOnce()
 		Expect(meta.FindStatusCondition(e.sp.Status.Conditions, lasuitev1alpha1.ConditionKeycloakOverHTTP)).To(BeNil(),
 			"the resource is read from the API server, not from the cache")
+	})
+
+	It("judges the Keycloak database on what the API server holds after the apply, not on a cache one generation behind (S3)", func() {
+		e := httpsRecorded("ctl-https-dblag")
+		db := &unstructured.Unstructured{}
+		db.SetGroupVersionKind(infra.CNPGCluster)
+		dbKey := client.ObjectKey{Namespace: e.ns, Name: e.sp.Name + "-keycloak-db"}
+		Expect(k8sClient.Get(ctx, dbKey, db)).To(Succeed())
+		Expect(unstructured.SetNestedSlice(db.Object, []any{map[string]any{"type": "Ready", "status": "True",
+			"observedGeneration": db.GetGeneration()}}, "status", "conditions")).To(Succeed())
+		Expect(k8sClient.Status().Update(ctx, db)).To(Succeed())
+		Expect(k8sClient.Get(ctx, dbKey, db)).To(Succeed())
+		stale := db.DeepCopy() // ready for its generation
+		Expect(unstructured.SetNestedField(db.Object, "edited", "spec", "description")).To(Succeed())
+		Expect(k8sClient.Update(ctx, db)).To(Succeed()) // a newer generation, that CloudNativePG has not reported on
+		DeferCleanup(func() { e.r.Client, e.r.APIReader = k8sClient, nil })
+		e.r.Client = laggingCache{Client: k8sClient, stale: []client.Object{stale}}
+		e.r.APIReader = k8sClient
+		e.reconcileOnce()
+		c := meta.FindStatusCondition(e.sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady)
+		Expect(c).NotTo(BeNil())
+		Expect(c.Message).To(ContainSubstring("the Keycloak database is not ready"))
+		Expect(c.Message).To(ContainSubstring("CloudNativePG has not reported on its generation"))
 	})
 
 	It("closes HTTP only once the closure is recorded: when the status cannot be written, Keycloak is left as it is", func() {
@@ -1177,19 +1200,4 @@ func (c *countingReader) Get(ctx context.Context, key client.ObjectKey, obj clie
 		return c.err
 	}
 	return c.Reader.Get(ctx, key, obj, opts...)
-}
-
-// staleKeycloak serves the Keycloak resource as it was (stale) to every Get, as a cache that lags the apply would, and passes the rest.
-type staleKeycloak struct {
-	client.Client
-	stale *unstructured.Unstructured
-}
-
-func (c staleKeycloak) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-	if u, ok := obj.(*unstructured.Unstructured); ok && u.GetKind() == "Keycloak" && key.Name == c.stale.GetName() &&
-		key.Namespace == c.stale.GetNamespace() {
-		c.stale.DeepCopyInto(u)
-		return nil
-	}
-	return c.Client.Get(ctx, key, obj, opts...)
 }
