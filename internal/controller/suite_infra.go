@@ -794,6 +794,11 @@ func (r *SuiteReconciler) applyOwned(ctx context.Context, s *lasuitev1alpha1.Sui
 	if absent {
 		return r.createOwnedSecret(ctx, obj)
 	}
+	return r.serverSideApply(ctx, obj)
+}
+
+// serverSideApply applies obj with the field manager of the operator, taking the fields it sends.
+func (r *SuiteReconciler) serverSideApply(ctx context.Context, obj client.Object) error {
 	u, ok := obj.(*unstructured.Unstructured)
 	if !ok {
 		m, err := runtime.DefaultUnstructuredConverter.ToUnstructured(obj)
@@ -813,14 +818,23 @@ func (r *SuiteReconciler) applyOwned(ctx context.Context, s *lasuitev1alpha1.Sui
 // it). The fields of the create are then handed to the apply manager of the operator, as if an apply had made them: the next
 // applies drop a key that the Suite no longer writes (csaupgrade), which a create manager would otherwise keep.
 func (r *SuiteReconciler) createOwnedSecret(ctx context.Context, obj client.Object) error {
+	want := obj.DeepCopyObject().(client.Object)
 	if err := r.Create(ctx, obj, client.FieldOwner(apply.FieldOwner)); err != nil {
 		return fmt.Errorf("create Secret %s: %w", obj.GetName(), err)
 	}
 	patch, err := csaupgrade.UpgradeManagedFieldsPatch(obj, sets.New(apply.FieldOwner), apply.FieldOwner)
-	if err != nil || patch == nil {
+	if err != nil {
 		return err
 	}
-	return r.Patch(ctx, obj, client.RawPatch(types.JSONPatchType, patch))
+	if patch != nil {
+		if err := r.Patch(ctx, obj, client.RawPatch(types.JSONPatchType, patch)); err != nil {
+			return err
+		}
+	}
+	// One apply of what the Suite writes, on that very object: the pass ends with the Secret as the next applies leave it, so
+	// that they change nothing (its resource version is what the apps record, suite_trust.go).
+	want.SetUID(obj.GetUID())
+	return r.serverSideApply(ctx, want)
 }
 
 // dropEmpty removes the null creation timestamps that the conversion of a typed object
