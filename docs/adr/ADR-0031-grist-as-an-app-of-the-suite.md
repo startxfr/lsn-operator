@@ -450,7 +450,8 @@ Residuals, for the user through lsn-main (in addition to those of the first amen
   15. The refusal itself (the names of the refused Pods, the reason) is not in the status while the padding stays, which the team controls: the status says that the state is unknown and the app
       not available, and the details are only in the `PodsDrifted` and `VerdictNotStored` events. If even the withdrawal cannot be written (the stored object no longer fits, or the API server
       refuses the write for another reason), the status keeps showing the last stored verdict, possibly Equal and Available, which misleads the Suite and its readers until the next write that
-      succeeds; the `VerdictNotStored` event says so. A size bound on `spec.values` and `suiteValues` and an admission policy on annotations are a v0.12 item (lsn-operator WP-0013).
+      succeeds; the `VerdictNotStored` event (an object of its own, which the padding does not affect) is then the only signal. The troubleshooting guide tells the platform administrator to
+      watch it. The passes go on meanwhile: each applies the render before its live check, so only a change of a pod template whose record cannot be written is held back. A size bound on `spec.values` and `suiteValues` and an admission policy on annotations are a v0.12 item (lsn-operator WP-0013).
   16. An operator replica that has lost its leader lease but has not stopped yet can still run a whole pass of an app: its record, its window, its final write and an apply (leader election,
       residual 5). The next pass of the new leader writes its own verdict again.
 

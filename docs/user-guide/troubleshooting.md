@@ -222,6 +222,32 @@ The API server refuses the object with a message from the validation rules, for 
 characters`. The message names the rule; fix the manifest. The rules are part of the CRD:
 `kubectl explain suite.spec.components`.
 
+### A `VerdictNotStored` event
+
+The operator could not write the status of an app. It sends a Warning event
+`VerdictNotStored` on the app, and the status no longer tells the truth:
+
+- "the stored status now says that the state of the pods is unknown": the operator
+  withdrew the last verdict; the app shows `Available=False`, reason `Unknown`, with
+  no message. The details of the refusal are only in the `PodsDrifted` events.
+- "the status that is stored still says that the pods are the render": the status may
+  still say `Available=True`. **This event is then the only signal** that something is
+  wrong; do not trust the status of the app until it goes away.
+
+The usual cause is an object padded up to the size limit of the API server (large
+`spec.values`, annotations). Watch these events across the cluster:
+
+```sh
+kubectl get events -A --field-selector reason=VerdictNotStored
+kubectl get events -A --field-selector reason=PodsDrifted
+```
+
+Then, in the namespace of the app: remove the padding (the values or annotations that
+nobody needs), check the pods of the app against what the operator renders
+(`kubectl -n acme get pods -l app.kubernetes.io/instance=<app> -o yaml`, and the
+`PodsDrifted` events for the names of the refused pods), and delete a pod that the
+operator did not make. The next pass writes the status again. See ADR-0031, residual 15.
+
 ## Still stuck
 
 Collect the conditions of the three resources, the events of the namespace and the
