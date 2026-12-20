@@ -466,6 +466,12 @@ The tasks planned for `v0.12` from the start:
       chart copies it with toYaml, the API server checks the quantity). B-N2, a Conflict of `dropAdoptGenerated` is reported as
       `ApplyFailed` with the raw message (a reason of its own). The Warning event of the values that a release drops names a value of
       the Suite at the key `spec.values` after `unprefixed` (cosmetic).
+- [ ] H-list-lows-2 (`v0.12`, lows of the review of lsn-security of p4-followups 7629c43f): C-4, replicas inside list items
+      leave `[{}]`, which the list then refuses (only outside lists are replicas dropped, not refused); C-6, stale comments of
+      `NoValueAllowlist` (`common_types.go`, `app_reconciler.go`): every app now has a list; A-L2, the charts of Docs in alpha.1 to
+      alpha.5 and of Drive in alpha.3 to alpha.5 that git history no longer holds were not checked against the built-in lists (they are
+      served by digest); a step error other than `SecretNotControlled` sets `observedGeneration` with no condition; keys planted under
+      another field manager name survive the applies of the Suite (they matter only to a reader of the whole Secret, envFrom).
 - [ ] H-owned-kinds-takeover (`v0.12`, N3 of reviewer A, review of p4-core of 2026-12-20): the check that the `Suite` controls an object before
       it applies over it covers the Secrets only. The ConfigMap `<suite>-opensearch-ca`, the Valkey Service and StatefulSet, the
       NetworkPolicies and the CloudNativePG Cluster and Database are still taken with ForceOwnership when they have no controller. Writing them

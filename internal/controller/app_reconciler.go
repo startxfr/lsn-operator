@@ -259,7 +259,7 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 		return step{stateDegraded, lasuitev1alpha1.ReasonApplyFailed, err.Error(), retryDelay}
 	}
 
-	app, refuse, s := builtinList(a, r.app.releaseApp(), resolved.Release.Version, app)
+	app, refuse, s := builtinList(a, r.app.releaseApp(), app)
 	if s != nil {
 		return *s
 	}
@@ -638,14 +638,14 @@ func listedValues(a appObject, releaseApp string, suite, user map[string]any) *s
 // asks the render to refuse a value off it rather than drop it (user decision of 2026-12-20, asked directly by lsn-main). A release
 // that has its own list keeps it, Messages has its own (listedValues), and an app that no Suite manages is refused earlier without
 // a list (standaloneRestricted). A kind that the operator holds no list for is refused.
-func builtinList(a appObject, releaseApp, version string, app release.App) (release.App, bool, *step) {
+func builtinList(a appObject, releaseApp string, app release.App) (release.App, bool, *step) {
 	if !suiteControlled(a) || app.Restricts() || releaseApp == release.AppMessages {
 		return app, false, nil
 	}
-	if !release.BuiltinListServes(version) {
-		return app, false, &step{stateDegraded, lasuitev1alpha1.ReasonPolicyRefused, "the suite release " + version + " has no " +
-			"list of allowed values for " + releaseApp + ", and the lists that the operator holds serve 2027.1.0-alpha.1 to " +
-			"alpha.12 only: nothing is applied", 0}
+	if !builtinListServes(releaseApp, app.Chart.Digest) {
+		return app, false, &step{stateDegraded, lasuitev1alpha1.ReasonPolicyRefused, "the suite release has no list of " +
+			"allowed values for " + releaseApp + ", and the lists that the operator holds serve the charts of 2027.1.0-alpha.1 " +
+			"to alpha.12 only: nothing is applied", 0}
 	}
 	list, ok := release.BuiltinAllowedValues(releaseApp)
 	if !ok {
@@ -795,6 +795,9 @@ func (r *appReconciler) nameOfASuiteApp(ctx context.Context, a appObject) *step 
 	}
 	return nil
 }
+
+// builtinListServes is release.BuiltinListServes; the specs that push a chart of their own to a test registry stand in for it.
+var builtinListServes = release.BuiltinListServes
 
 // standaloneRestricted refuses an app that no Suite manages when its release entry has no list of allowed values: without it, its
 // spec.values could mount or name any Secret of the namespace, those of a Suite included, whatever ownSecretsOnly checks (user

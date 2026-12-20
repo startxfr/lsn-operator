@@ -60,6 +60,9 @@ var _ = Describe("Docs controller", func() {
 	var (
 		reconciler *DocsReconciler
 		repo       string
+		// alpha12Digest is the digest of the alpha.12 chart in the registry of the test, which is not the digest that alpha.12
+		// pins on Quay: the specs that need the built-in lists to serve it say so (builtinListServes).
+		alpha12Digest string
 	)
 
 	BeforeEach(func() {
@@ -90,6 +93,7 @@ var _ = Describe("Docs controller", func() {
 		unlisted := strings.ReplaceAll(manifest, docsTestRelease, docsTestReleaseNoList)
 		unlisted = strings.Replace(unlisted, "version: "+docsTestChart, "version: "+docsAlpha12Chart, 1)
 		unlisted = strings.Replace(unlisted, chartDesc.Digest.String(), alpha12Desc.Digest.String(), 1)
+		alpha12Digest = alpha12Desc.Digest.String()
 		reg.Push(GinkgoT(), docsTestReleaseNoList, release.ArtifactType, "", nil, release.LayerMediaType, []byte(unlisted))
 		manifest = withAllowedValues(manifest, release.AppDocs)
 		// The same release without the re-scan capability, as before alpha.10.
@@ -508,8 +512,19 @@ var _ = Describe("Docs controller", func() {
 		s.Status.CreatedApps = map[string]types.UID{"docs": d.UID}
 		Expect(k8sClient.Status().Update(ctx, s)).To(Succeed())
 
+		By("refusing the chart of the test registry, which no release without a list pins (C-2 of lsn-security, 7629c43f)")
 		got := reconcileDocs(d)
 		degraded := meta.FindStatusCondition(got.Status.Conditions, lasuitev1alpha1.ConditionDegraded)
+		Expect(degraded).NotTo(BeNil())
+		Expect(degraded.Reason).To(Equal(lasuitev1alpha1.ReasonPolicyRefused))
+		Expect(degraded.Message).To(ContainSubstring("serve the charts of 2027.1.0-alpha.1 to alpha.12 only"))
+
+		By("serving it as the chart of alpha.12 that it is: the issuer of the scanner is refused")
+		served := builtinListServes
+		builtinListServes = func(app, digest string) bool { return app == release.AppDocs && digest == alpha12Digest }
+		DeferCleanup(func() { builtinListServes = served })
+		got = reconcileDocs(d)
+		degraded = meta.FindStatusCondition(got.Status.Conditions, lasuitev1alpha1.ConditionDegraded)
 		Expect(degraded).NotTo(BeNil())
 		Expect(degraded.Reason).To(Equal(lasuitev1alpha1.ReasonPolicyRefused))
 		Expect(degraded.Message).To(ContainSubstring("the values of the Suite: malwareDetection.fileScanner.jwtIssuer"))

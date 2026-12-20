@@ -23,6 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -196,6 +197,37 @@ var _ = Describe("Suite infrastructure", func() {
 			Expect(r.applyOwned(ctx, s, probe("inf-hand-new", map[string][]byte{"url": []byte("u")}))).To(Succeed())
 			Expect(secret("inf-hand-new").ResourceVersion).To(Equal(version), "the apps record this version (suite_trust.go)")
 		}
+	})
+
+	It("ends the create of a Secret with an apply to that very object: one made again meanwhile is not taken (C-1 of lsn-security)", func() {
+		key := setup("inf-swap", nil)
+		s := &lasuitev1alpha1.Suite{}
+		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+		// Between the create and the last apply, someone deletes the new Secret and makes one of their own under its name.
+		watching, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+		Expect(err).NotTo(HaveOccurred())
+		planted := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "inf-swap-probe"},
+			StringData: map[string]string{"password": "team", "PLANTED": "x"}}
+		swapping := interceptor.NewClient(watching, interceptor.Funcs{Patch: func(ctx context.Context, c client.WithWatch,
+			obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			if obj.GetName() == "inf-swap-probe" && patch.Type() == types.JSONPatchType {
+				Expect(c.Delete(ctx, obj)).To(Succeed())
+				Expect(c.Create(ctx, planted)).To(Succeed())
+				return nil
+			}
+			return c.Patch(ctx, obj, patch, opts...)
+		}})
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, planted) })
+		r := suiteReconciler(allProviders)
+		r.Client, r.APIReader = swapping, swapping
+		err = r.applyOwned(ctx, s, &corev1.Secret{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
+			ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "inf-swap-probe"}, Type: corev1.SecretTypeOpaque,
+			Data: map[string][]byte{"password": []byte("suite")}})
+		Expect(err).To(HaveOccurred(), "the last apply carries the UID of the Secret that the Suite created")
+		got := secret("inf-swap-probe")
+		Expect(metav1.GetControllerOf(got)).To(BeNil())
+		Expect(string(got.Data["password"])).To(Equal("team"))
+		Expect(got.Data).To(HaveKey("PLANTED"))
 	})
 
 	It("creates, never applies, a Secret that it did not find: one made at that moment is not taken (F4 of lsn-security)", func() {

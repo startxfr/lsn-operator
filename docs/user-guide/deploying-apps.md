@@ -87,8 +87,9 @@ pass. The `Suite` reports it in `AppsReady`, with the name of the app and its re
   `spec.apps.messages`.
 - **Docs, Drive and the file scanner on a release without a list** (before
   `2027.1.0-alpha.13`, user decision of 2026-12-20): the operator holds the lists of
-  `alpha.13` and applies them, to the values of the `Suite` and to `spec.values`; a value off
-  the list stops the app (`PolicyRefused`, the paths named). From `alpha.13` the list of the
+  `alpha.13` and applies them, to the values of the `Suite` and to `spec.values`, for the
+  charts that `alpha.1` to `alpha.12` pin only (a release without a list that pins another
+  chart is refused); a value off the list stops the app (`PolicyRefused`, the paths named). From `alpha.13` the list of the
   release applies to both, and drops what it does not allow.
 - Disabling an app deletes its resource, the objects of its chart, and the `spec.values`
   you set on it: put the values meant to last on the `Suite`. For Messages, back up the
@@ -225,7 +226,7 @@ values of the `Suite`, the `spec.values` of the app, and the values that the ope
 operator owns is ignored, and the resource reports `Supported=False`, reason
 `ValuesConflict`, listing the keys. Typical use: replicas and resources.
 
-A suite release can also list the keys that a user may set (`allowedValues`, [ADR-0029](../adr/ADR-0029-allowlist-of-user-values-in-the-suite-release.md)). A key that it does not list is ignored, and the resource reports `Supported=False`, reason `ValueNotAllowed`, listing the keys. The condition `ValuesRestricted` says which list applies. From `v0.11` no app runs without one: an app that no `Suite` manages needs a release with a list (from `2027.1.0-alpha.13`); an app of a `Suite` on a release without one takes the list of `alpha.13` that the operator holds, and a key off it stops the app (`PolicyRefused`) instead of being ignored; Messages takes the list of the operator.
+A suite release can also list the keys that a user may set (`allowedValues`, [ADR-0029](../adr/ADR-0029-allowlist-of-user-values-in-the-suite-release.md)). A key that it does not list is ignored, and the resource reports `Supported=False`, reason `ValueNotAllowed`, listing the keys. The condition `ValuesRestricted` says which list applies. From `v0.11` no app runs without one: an app that no `Suite` manages needs a release with a list (from `2027.1.0-alpha.13`); an app of a `Suite` on a release without one takes the list of `alpha.13` that the operator holds (for the charts that `alpha.1` to `alpha.12` pin only; a release without a list that pins another chart is refused), and a key off it stops the app (`PolicyRefused`) instead of being ignored; Messages takes the list of the operator.
 
 The operator also sets defaults that your values and the suite release override. For Docs,
 from the suite release that pins a Docs chart with these values: `oidc.silentLogin: true`
