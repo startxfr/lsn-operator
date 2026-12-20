@@ -429,7 +429,10 @@ The tasks planned for `v0.12` from the start:
     restored `<name>-generated` is taken only once a namespace admin sets two annotations, `lasuite.startx.fr/generated-for` on the
     Secret and `lasuite.startx.fr/adopt-generated` on the Messages; a Secret restored the `v0.10` way stops its Messages at the upgrade
     until both are set (user guide, backups of the databases). Docs, Drive and the file scanner never take a generated Secret that they
-    do not control: delete it, and new keys are generated."
+    do not control: delete it, and new keys are generated." Known residual, also in the notes (C-1 of lsn-security, accepted by lsn-main
+    for `v0.11`): the e2e test no longer proves the authentication of Messages to its relay (its sink has no STARTTLS, and the TLS level of
+    the relay is not settable); the controller specs cover the credentials (`MTA_OUT_RELAY_PASSWORD` from the Secret of the relay), and the
+    lab gate (E9) proves the authentication.
 - [ ] H-standalone-messages (`v0.12`, user decision of 2026-12-20, asked directly by lsn-main): a standalone Messages stays refused in
       `v0.11`, even with the fixed list of the operator, which serves Suite-managed Messages only (standaloneRestricted looks at the list
       of the release). Reopen: let the operator's list serve a standalone Messages too, or carry a list for Messages in the releases.
