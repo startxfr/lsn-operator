@@ -450,12 +450,12 @@ write Secrets and the `Messages` can set (the roles of the teams grant no verb o
    Secret reads the key; if you must apply, use `kubectl apply --server-side`.
 2. **The `Messages` waits.** It shows `Degraded`, reason `PolicyRefused`: the Secret is not its own. Nothing is applied in
    the meantime.
-3. **Name each half to the other**, by UID:
+3. **Name each half to the other**, by UID (`<name>` is `messages` for a `Suite`):
 
    ```sh
    UID_M=$(kubectl -n <namespace> get messages <name> -o jsonpath='{.metadata.uid}')
-   kubectl -n <namespace> annotate secret messages-generated lasuite.startx.fr/generated-for="$UID_M"
-   UID_S=$(kubectl -n <namespace> get secret messages-generated -o jsonpath='{.metadata.uid}')
+   kubectl -n <namespace> annotate secret <name>-generated lasuite.startx.fr/generated-for="$UID_M"
+   UID_S=$(kubectl -n <namespace> get secret <name>-generated -o jsonpath='{.metadata.uid}')
    kubectl -n <namespace> annotate messages <name> lasuite.startx.fr/adopt-generated="$UID_S"
    ```
 
@@ -463,6 +463,9 @@ write Secrets and the `Messages` can set (the roles of the teams grant no verb o
    Messages, which read the key when they start
    (`kubectl -n <namespace> rollout restart deployment -l lasuite.startx.fr/app=Messages.<namespace>.<name>`; past 63
    characters the label value is shortened with a hash: read it on a Deployment of Messages).
+
+**A Secret restored by the procedure of `v0.10`** (no owner, used as found) stops its Messages at the upgrade to `v0.11`
+(`PolicyRefused`): set the two annotations of step 3 once after the upgrade.
 
 What a new key encrypted in between cannot be read with the old one. **The Secret that a `Messages` takes is controlled by it
 and goes with it** when the `Messages` is deleted with the default cascade: keep the copy, and delete a `Messages` only with
@@ -649,9 +652,10 @@ resource of a `Suite` by hand.
   `existingSecret`): delete an app that mounts or names a Secret that is not its own. **After the upgrade** (`alpha.13`
   needs operator `0.11.0`), move a standalone Docs, Drive or file scanner to `2027.1.0-alpha.13`. A standalone Messages
   moves into a `Suite`, which is a migration: back up its Secret of generated keys
-  ([backups of the databases](#backups-of-the-databases)), delete it with `--cascade=orphan`, enable Messages in the
-  `Suite` under the same name (the `Suite` gives it its own connections), and hand it its Secret with the two annotations
-  of the restore. Until then the `Suite` shows `AppConflict` if the old `Messages` is still there.
+  ([backups of the databases](#backups-of-the-databases)) and, if the standalone was not named `messages`, change
+  `metadata.name` in the backup to `messages-generated` (the Messages of a `Suite` is always `messages`); delete it with
+  `--cascade=orphan`, enable Messages in the `Suite` (the `Suite` gives it its own connections), and hand it its Secret
+  with the two annotations of the restore. Until then the `Suite` shows `AppConflict` if the old `Messages` is still there.
 - **A standalone app that names a Secret of the operator** in its connections, its relay or its pymta certificate (a
   connection Secret of a `Suite`, an `extraClients` Secret, a Secret of CloudNativePG) stops (`PolicyRefused`, with the
   field): give it Secrets that you wrote. The check reads those fields, not `spec.values`. A standalone app named like an

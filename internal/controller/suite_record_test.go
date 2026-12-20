@@ -283,7 +283,12 @@ func TestAGeneratedSecretIsTakenOnlyByItsApp(t *testing.T) {
 				OwnerReferences: tc.owners, Annotations: tc.annotations}, Data: map[string][]byte{"k": []byte("known")}}
 			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(a, secret).Build()
 			r := &appReconciler{Client: c, apiReader: c, scheme: scheme, app: kind}
+			// What the pass set in memory (the spec that the Suite gives) must survive the take (S5 of the review of e1634845).
+			a.GetAppSpec().Hostname = "in-memory.example.com"
 			data, stop := r.generatedStep(context.Background(), a)
+			if a.GetAppSpec().Hostname != "in-memory.example.com" {
+				t.Errorf("the take read the app back over the spec of the pass")
+			}
 			if !tc.taken {
 				if stop == nil || stop.reason != lasuitev1alpha1.ReasonPolicyRefused || data != nil {
 					t.Fatalf("taken: %+v", stop)

@@ -547,12 +547,22 @@ func (r *appReconciler) suiteScanning(ctx context.Context, a appObject, owner *l
 // condition message is bounded.
 const maxNamedPaths = 10
 
-// namedFirst keeps the first maxNamedPaths items and says how many more there are.
+// maxNamedLength bounds each path that a condition names: a key is chosen by whoever writes the app.
+const maxNamedLength = 200
+
+// namedFirst keeps the first maxNamedPaths items, each cut at maxNamedLength, and says how many more there are.
 func namedFirst(items []string) []string {
-	if len(items) <= maxNamedPaths {
-		return items
+	out := make([]string, 0, min(len(items), maxNamedPaths)+1)
+	for i, it := range items {
+		if i == maxNamedPaths {
+			return append(out, fmt.Sprintf("and %d more", len(items)-maxNamedPaths))
+		}
+		if len(it) > maxNamedLength {
+			it = it[:maxNamedLength] + "..."
+		}
+		out = append(out, it)
 	}
-	return append(slices.Clone(items[:maxNamedPaths]), fmt.Sprintf("and %d more", len(items)-maxNamedPaths))
+	return out
 }
 
 // prefixed puts prefix before each item.
@@ -585,7 +595,15 @@ func userValues(a appObject, releaseApp string, app release.App) (suite, user ma
 	if stop := suiteMapsKept(a, suite, user); stop != nil {
 		return nil, nil, nil, stop
 	}
-	return suite, user, droppedReplicas, listedValues(a, releaseApp, app, suite, user)
+	if stop := listedValues(a, releaseApp, app, suite, user); stop != nil {
+		return nil, nil, nil, stop
+	}
+	if releaseApp == release.AppMessages {
+		// Its chart prints some numbers with toString: a whole number must not reach it as a float64.
+		messages.WholeNumbers(suite)
+		messages.WholeNumbers(user)
+	}
+	return suite, user, droppedReplicas, nil
 }
 
 // listedValues refuses, on a Suite-managed app, the values that no list allows. Messages: the list of the operator, on the values
@@ -613,7 +631,8 @@ func listedValues(a appObject, releaseApp string, app release.App, suite, user m
 }
 
 // forbiddenLeaves returns, sorted, the dotted paths of the leaves of values (a null, a scalar, a list, an empty map) that hold a
-// key that a user may never set (valuepolicy.Forbidden), or that a key with a dot would hide.
+// key that a user may never set (valuepolicy.Forbidden), or a key that names where a part of the app connects
+// (forbiddenReachParts: the media proxy of Docs sends its signed requests to mediaProxy.s3.address).
 func forbiddenLeaves(values map[string]any) []string {
 	var out []string
 	var walk func(node any, path []string)
@@ -624,7 +643,7 @@ func forbiddenLeaves(values map[string]any) []string {
 			}
 			return
 		}
-		if len(path) > 0 && valuepolicy.Forbidden(path) != "" {
+		if len(path) > 0 && (valuepolicy.Forbidden(path) != "" || namesAReach(path)) {
 			out = append(out, strings.Join(path, "."))
 		}
 	}
@@ -770,6 +789,23 @@ func (r *appReconciler) nameOfASuiteApp(ctx context.Context, a appObject) *step 
 		}
 	}
 	return nil
+}
+
+// forbiddenReachParts are the parts of a key that names where a part of an app connects, beyond those of valuepolicy: an app of a
+// Suite on a release without a list may not set them in spec.values.
+var forbiddenReachParts = []string{"address", "url", "endpoint", "uri"}
+
+// namesAReach tells whether a key of path holds one of forbiddenReachParts.
+func namesAReach(path []string) bool {
+	for _, key := range path {
+		lower := strings.ToLower(key)
+		for _, part := range forbiddenReachParts {
+			if strings.Contains(lower, part) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // standaloneRestricted refuses an app that no Suite manages when its release entry has no list of allowed values: without it, its
@@ -1111,8 +1147,13 @@ func (r *appReconciler) takeGenerated(ctx context.Context, a appObject, secret *
 	if err := r.Update(ctx, secret); err != nil {
 		return err
 	}
+	// A separate object: the patch reads the object back from the server, and a would lose the spec that the Suite gives it in
+	// this pass (takeSuiteSpec) and its status so far.
+	target := r.app.newObject()
+	target.SetName(a.GetName())
+	target.SetNamespace(a.GetNamespace())
 	patch := []byte(`{"metadata":{"annotations":{"` + lasuitev1alpha1.AnnotationAdoptGenerated + `":null}}}`)
-	return r.Patch(ctx, a, client.RawPatch(types.MergePatchType, patch))
+	return r.Patch(ctx, target, client.RawPatch(types.MergePatchType, patch))
 }
 
 // ensureGeneratedSecret creates the Secret of generated keys once, and adds a key that a
@@ -1483,6 +1524,17 @@ func (r *appReconciler) valuesRestricted(a appObject, app release.App, suite, us
 	if app.Restricts() {
 		setCond(lasuitev1alpha1.ConditionValuesRestricted, true, lasuitev1alpha1.ReasonValueAllowlist,
 			"the user values were checked against the list of the suite release")
+		return
+	}
+	switch {
+	case suiteControlled(a) && r.app.releaseApp() == release.AppMessages:
+		setCond(lasuitev1alpha1.ConditionValuesRestricted, true, lasuitev1alpha1.ReasonValueAllowlist,
+			"the user values were checked against the list of the operator for Messages")
+		return
+	case suiteControlled(a):
+		setCond(lasuitev1alpha1.ConditionValuesRestricted, false, lasuitev1alpha1.ReasonNoValueAllowlist,
+			"this suite release does not limit the values that a user may set: those that a user may never set are refused "+
+				"in spec.values, the others are accepted; a later release carries the list")
 		return
 	}
 	setCond(lasuitev1alpha1.ConditionValuesRestricted, false, lasuitev1alpha1.ReasonNoValueAllowlist,

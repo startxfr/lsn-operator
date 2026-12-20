@@ -444,7 +444,9 @@ The tasks planned for `v0.12` from the start:
       VerdictNotStored event; but while the padding stays, the refusal itself is not in the status, and if even the withdrawal fails the status
       keeps the last verdict (ADR-0031 residual 15). Options: a size bound on spec.values and suiteValues in the CRDs (maxProperties or
       x-kubernetes-validations on the serialised size), a ValidatingAdmissionPolicy that bounds the annotations of the app kinds, or keep the
-      verdict where the team cannot write (an object of the operator in another namespace). Applies to every app kind.
+      verdict where the team cannot write (an object of the operator in another namespace). Applies to every app kind. Each pass also
+      makes uncached GETs of the whole app object: 2 normally, up to 4 when a status write fails. A padded object therefore amplifies into
+      API load; a size bound on the object bounds that too (lsn-security, round 10, review L4).
 - [ ] H-grist-followups (`v0.12`, from the reviews of Grist T3 to T5 and of the charts, 2026-12-19; none blocks `v0.11` unless the line says so):
   - Open, for a later review: whether and how to contact the upstream project of the file scanner chart about the clamav entrypoint fixed
     on 2026-12-19 (ADR-0029, residual of the clamav entrypoint). The user decided on 2026-12-19: no contact with upstream for now. Never

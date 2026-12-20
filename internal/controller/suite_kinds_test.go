@@ -147,6 +147,14 @@ func TestASuiteMessagesTakesTheCertificateOfPymtaFromTheSuite(t *testing.T) {
 	if name, err := pymtaTLSSecret(messages(false, fromSuite, fromApp)); err != nil || name != "stolen-cert" {
 		t.Errorf("a standalone Messages reads %q (%v), want its own", name, err)
 	}
+	// The chart mounts existingSecret whenever it is set, enabled or not: the operator checks it then too.
+	if name, err := pymtaTLSSecret(messages(true, `{"pymta":{"tls":{"existingSecret":"acme-docs-database"}}}`, "")); err != nil ||
+		name != "acme-docs-database" {
+		t.Errorf("an existingSecret without enabled reads %q (%v), want it checked", name, err)
+	}
+	if name, err := pymtaTLSSecret(messages(true, `{"pymta":{"tls":{"enabled":false}}}`, "")); err != nil || name != "" {
+		t.Errorf("no certificate: %q (%v)", name, err)
+	}
 }
 
 // TestASuiteAppKeepsTheMapsOfTheSuite checks that spec.values of a Suite-managed app cannot erase a map of the values of the
@@ -283,6 +291,8 @@ func TestTheValuesOfASuiteAppPassAListOrTheChecksThatStandInForIt(t *testing.T) 
 		`{"backend":{"extraVolumes":[{"name":"v","secret":{"secretName":"x"}}]}}`,
 		`{"backend":{"existingSecret":"x"}}`,
 		`{"ingress":{"host":"other.example.com"}}`,
+		`{"mediaProxy":{"s3":{"address":"s3.example.org"}}}`,
+		`{"backend":{"oidcEndpoint":"https://idp.example.org"}}`,
 	} {
 		if s := listedValues(docsApp, release.AppDocs, noList, nil, m(raw)); s == nil || s.reason != lasuitev1alpha1.ReasonPolicyRefused {
 			t.Errorf("%s on a Suite Docs of a release without a list: %+v", raw, s)

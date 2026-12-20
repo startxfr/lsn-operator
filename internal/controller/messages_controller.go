@@ -337,6 +337,7 @@ func setsPath(values map[string]any, path []string) string {
 // pymtaTLSSecret is the Secret of the pymta certificate that the values give
 // (pymta.tls.enabled and pymta.tls.existingSecret), the app values winning over those of
 // the Suite. Empty when there is none. A Messages of a Suite reads the values of the Suite only.
+// The chart mounts pymta.tls.existingSecret whenever it is set, enabled or not: so does this.
 func pymtaTLSSecret(a appObject) (string, error) {
 	spec := a.GetAppSpec()
 	layers := []struct {
@@ -360,7 +361,7 @@ func pymtaTLSSecret(a appObject) (string, error) {
 			name = n
 		}
 	}
-	if !enabled {
+	if name == "" && !enabled {
 		return "", nil
 	}
 	return name, nil

@@ -206,7 +206,10 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		result.RequeueAfter, stepErr = sooner(result.RequeueAfter, namespaceRetryDelay), nil
 		// Whatever step met it (the infrastructure, the identity or the apps), the apps that the Suite no longer enables go.
 		if sp != nil && sp.DeletionTimestamp.IsZero() {
-			stepErr = r.deleteDisabledApps(ctx, s)
+			// A Conflict (a cache that has not seen the delete of the step of the apps yet) is read again on the next pass.
+			if err := r.deleteDisabledApps(ctx, s); !apierrors.IsConflict(err) {
+				stepErr = err
+			}
 		}
 	} else {
 		s.Status.ObservedGeneration = s.Generation
@@ -250,7 +253,7 @@ func (r *SuiteReconciler) guardrails(ctx context.Context, s *lasuitev1alpha1.Sui
 }
 
 // suiteHosts are the hosts that a Suite names: its domain, the hostname of each enabled app (the one it sets, or the one
-// the Suite derives, <app>.<domain>; the file scanner has none) and the mail domains of Messages.
+// the Suite derives, <app>.<domain>; the file scanner has none), and the mail domains and the technical domain of Messages.
 func suiteHosts(s *lasuitev1alpha1.Suite) []string {
 	hosts := []string{s.Spec.Domain}
 	host := func(app string, settings *lasuitev1alpha1.SuiteApp) {
@@ -269,6 +272,9 @@ func suiteHosts(s *lasuitev1alpha1.Suite) []string {
 		host(release.AppMessages, &m.SuiteApp)
 		if m.Enabled {
 			hosts = append(hosts, m.MailDomains...)
+			if m.TechnicalDomain != "" {
+				hosts = append(hosts, m.TechnicalDomain)
+			}
 		}
 	}
 	return hosts

@@ -8,6 +8,7 @@ package messages
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -124,5 +125,19 @@ func TestEveryListedLeafIsASizeNeverAReach(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestWholeNumbersPrintAsTheyAre(t *testing.T) {
+	v := values(t, `{"config":{"maxIncomingEmailSize":10485760},"backend":{"replicas":2,"ratio":0.5},"list":[1,{"n":3}]}`)
+	WholeNumbers(v)
+	if got := fmt.Sprintf("%v", v["config"].(map[string]any)["maxIncomingEmailSize"]); got != "10485760" {
+		t.Errorf("printed %s", got)
+	}
+	if _, ok := v["backend"].(map[string]any)["ratio"].(float64); !ok {
+		t.Errorf("a fraction is kept as it is")
+	}
+	if _, ok := v["list"].([]any)[1].(map[string]any)["n"].(int64); !ok {
+		t.Errorf("a number in a list: %T", v["list"].([]any)[1].(map[string]any)["n"])
 	}
 }

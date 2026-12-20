@@ -374,12 +374,14 @@ spec:
         host: email-smtp.eu-north-1.amazonaws.com   # your relay
         port: 587                                   # the default
         secretRef: {name: messages-relay}           # keys username and password
+      technicalDomain: mail.example.com
       values:
-        config: {technicalDomain: mail.example.com}
         pymta:
-          hostname: mx.mail.example.com             # the name in the SMTP greeting
-          tls: {enabled: true, existingSecret: messages-pymta-tls}
+          tls: {enabled: true, existingSecret: messages-pymta-tls}   # a kubernetes.io/tls Secret, tls.crt and tls.key only
 ```
+
+From `v0.11` the name of pymta in the SMTP greeting (`pymta.hostname`) is not in the list of
+the values of Messages: pymta uses the default of its chart. A field for it is an open item.
 
 - **The address.** The `Messages` resource stays `Progressing` with *inbound SMTP: no
   LoadBalancer address yet* until the LoadBalancer gives the Service an address, then
@@ -426,10 +428,10 @@ a Mail Manager ingress point of type AUTH).
   `secretRef`, the operator sets `smtp.tlsSecurityLevel: secure` as a default: STARTTLS is
   mandatory, and the certificate chain and the host name are checked before the credentials
   are sent. The chart default, `may`, uses STARTTLS without checking the certificate, and
-  sends the credentials in clear when the relay offers no STARTTLS. To accept a relay with
-  a self-signed certificate, set `smtp.tlsSecurityLevel: may` in the values of Messages:
-  that exposes the password to anyone on the path. Without a `secretRef`, the chart default
-  applies.
+  sends the credentials in clear when the relay offers no STARTTLS. From `v0.11` the values
+  of Messages may not set `smtp.tlsSecurityLevel` (the list of the operator): a relay with a
+  self-signed certificate cannot be used with credentials. Without a `secretRef`, the chart
+  default applies.
 - **Accepted is not delivered.** Messages marks a message sent once the relay accepts it.
   What the relay does next is not seen: a relay that drops a message it cannot send loses
   it silently. Amazon SES Mail Manager does so when the failure policy of the rule is

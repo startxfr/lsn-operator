@@ -32,7 +32,7 @@ type MessagesSettings struct {
 	// chart), a DNS name. The operator writes it: from v0.11 the values of Messages may not set
 	// it (the list of allowed values of Messages, user decision of 2026-12-20).
 	// +kubebuilder:validation:MaxLength=253
-	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$`
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$`
 	// +optional
 	TechnicalDomain string `json:"technicalDomain,omitempty"`
 }

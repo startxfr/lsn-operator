@@ -386,7 +386,7 @@ func TestAppsFollowTheDomainsOfTheirPlatform(t *testing.T) {
 }
 
 // TestSuiteHosts checks every host that a Suite names (lsn-main R4, R5): its domain, the hostname that each enabled app has or
-// gets by default, and the mail domains of Messages; the file scanner has none.
+// gets by default, and the mail domains and the technical domain of Messages; the file scanner has none.
 func TestSuiteHosts(t *testing.T) {
 	s := &lasuitev1alpha1.Suite{}
 	s.Spec.Domain = "acme.example.com"
@@ -396,8 +396,9 @@ func TestSuiteHosts(t *testing.T) {
 	s.Spec.Apps.Messages = &lasuitev1alpha1.SuiteMessagesApp{}
 	s.Spec.Apps.Messages.Enabled = true
 	s.Spec.Apps.Messages.MailDomains = []string{"mail.acme.example.com"}
+	s.Spec.Apps.Messages.TechnicalDomain = "tech.acme.example.com"
 	want := []string{"acme.example.com", "docs.acme.example.com", "files.other.org", "messages.acme.example.com",
-		"mail.acme.example.com"}
+		"mail.acme.example.com", "tech.acme.example.com"}
 	if got := suiteHosts(s); !reflect.DeepEqual(got, want) {
 		t.Errorf("hosts = %v, want %v", got, want)
 	}

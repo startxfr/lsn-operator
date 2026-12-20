@@ -185,8 +185,9 @@ func (l leaf) accepts(v any) bool {
 		}
 		return q.Sign() >= 0 && q.Cmp(limit) <= 0
 	case leafSecretName:
+		// Empty is the default of the chart: no Secret.
 		s, ok := v.(string)
-		return ok && secretName.MatchString(s)
+		return ok && (s == "" || secretName.MatchString(s))
 	}
 	return false
 }
@@ -206,4 +207,29 @@ func (l leaf) describe() string {
 		return "the name of a Secret"
 	}
 	return "not allowed"
+}
+
+// WholeNumbers turns, in place, every JSON number of values that has no fraction into an int64. The values come from JSON as
+// float64, and the chart prints some of them with toString, which writes a float64 of a million or more in the exponent form
+// (1.048576e+07): an int64 prints as it is.
+func WholeNumbers(values map[string]any) {
+	var walk func(node any) any
+	walk = func(node any) any {
+		switch x := node.(type) {
+		case map[string]any:
+			for k, v := range x {
+				x[k] = walk(v)
+			}
+		case []any:
+			for i, v := range x {
+				x[i] = walk(v)
+			}
+		case float64:
+			if x == math.Trunc(x) && math.Abs(x) < 1<<53 {
+				return int64(x)
+			}
+		}
+		return node
+	}
+	walk(values)
 }

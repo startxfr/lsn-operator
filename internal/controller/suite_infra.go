@@ -766,7 +766,9 @@ func (r *SuiteReconciler) deleteOwnSecret(ctx context.Context, s *lasuitev1alpha
 // applyOwned server-side applies an object of the Suite, controlled by the Suite. A Secret of that name that the Suite does not
 // control is not taken over (secretNotControlledError): its readers were chosen by whoever made it (a standalone app that names
 // it), and the Suite would write its credentials there. A Secret that a Suite of this name released with deletionPolicy Retain is
-// taken back with its whole content replaced, never applied over: a key planted in it does not survive (infrastructure.md).
+// taken back with its whole content replaced by what the Suite writes, never applied over: a key that the Suite does not write
+// does not survive. The values that the Suite reads from it first and writes again (the password of a kept database, which
+// Retain must keep) are kept, as infrastructure.md says.
 func (r *SuiteReconciler) applyOwned(ctx context.Context, s *lasuitev1alpha1.Suite, obj client.Object) error {
 	if isSecret(obj) {
 		existing, released, err := r.ownSecret(ctx, s, obj.GetName())
@@ -1006,7 +1008,15 @@ func (r *SuiteReconciler) takeBackSecret(ctx context.Context, s *lasuitev1alpha1
 	} else if typed, ok := obj.(*corev1.Secret); ok {
 		want = typed.DeepCopy()
 	}
-	if want.Type != "" && want.Type != existing.Type {
+	wantType, haveType := want.Type, existing.Type
+	if wantType == "" {
+		wantType = corev1.SecretTypeOpaque
+	}
+	if haveType == "" {
+		haveType = corev1.SecretTypeOpaque
+	}
+	// A type or an immutable Secret that an update cannot change: not the Secret that the Suite released.
+	if wantType != haveType || existing.Immutable != nil && *existing.Immutable {
 		return &secretNotControlledError{name: existing.Name}
 	}
 	existing.Labels, existing.Annotations = want.Labels, want.Annotations

@@ -98,6 +98,23 @@ var _ = Describe("Suite realm", func() {
 		return s, result.RequeueAfter
 	}
 
+	It("reports a client Secret planted under the name of its own, and uses never its client secret (S3 of the review of e1634845)", func() {
+		planted := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "rlm-plant-docs-oidc"},
+			StringData: map[string]string{"clientId": "docs", "clientSecret": "planted"}}
+		Expect(k8sClient.Create(ctx, planted)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, planted) })
+		key, _, r := setup("rlm-plant", true)
+		s, _ := reconcileSuite(r, key)
+		c := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionDegraded, metav1.ConditionTrue,
+			lasuitev1alpha1.ReasonSecretNotControlled)
+		Expect(c.Message).To(ContainSubstring("rlm-plant-docs-oidc"))
+		Expect(c.Message).NotTo(ContainSubstring("planted\""))
+		got := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(planted), got)).To(Succeed())
+		Expect(metav1.GetControllerOf(got)).To(BeNil())
+		Expect(string(got.Data["clientSecret"])).To(Equal("planted"), "the Suite wrote nothing into it")
+	})
+
 	It("waits for the identity of its platform, and is not Available meanwhile", func() {
 		key, fake, r := setup("rlm-wait", false)
 		s, _ := reconcileSuite(r, key)

@@ -607,7 +607,13 @@ func (r *SuiteReconciler) realmClaimants(ctx context.Context, s *lasuitev1alpha1
 
 // realmProblem reports a failed Admin API call in IdentityReady, to look at again later
 // rather than at once: a Keycloak error is not a reconcile error.
+// A Secret planted under the name of a client Secret is not a problem of the Admin API: it goes up, and the Suite reports it
+// as SecretNotControlled.
 func (r *SuiteReconciler) realmProblem(s *lasuitev1alpha1.Suite, what string, err error) (time.Duration, error) {
+	var notControlled *secretNotControlledError
+	if errors.As(err, &notControlled) {
+		return 0, err
+	}
 	setSuiteIdentity(s, metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady, what+": "+err.Error())
 	return keycloakPoll, nil
 }

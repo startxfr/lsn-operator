@@ -320,7 +320,9 @@ read its encrypted fields without that key. Back it up before deleting the `Suit
 **How the `Suite` made again takes back its Secrets.** A Secret that a `Suite` released with `Retain` has no controller
 and the label `lasuite.startx.fr/suite` of that `Suite`; the `Suite` of that name made again takes it back and replaces its
 whole content. Known limit: a Secret released with `Retain` is recognised by its label, so anyone who can create a Secret of
-that name and label before the new `Suite` can make the `Suite` take it; the `Suite` then replaces its whole content. Any
+that name and label before the new `Suite` can make the `Suite` take it; the `Suite` then replaces its whole content with
+what it writes, which keeps the values that it reads from the Secret first (the password of a kept database, which `Retain`
+must keep). Any
 other Secret of a name that the `Suite` uses, which it does not control, stops it with `Degraded`, reason
 `SecretNotControlled`, naming the Secret.
 

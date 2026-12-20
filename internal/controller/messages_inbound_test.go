@@ -37,8 +37,11 @@ func TestMessagesWatchedSecrets(t *testing.T) {
 			suite: tls, want: []string{"from-suite"}},
 		{name: "the app values win", settings: lasuitev1alpha1.MessagesSettings{Inbound: &lasuitev1alpha1.SMTPInbound{}, Relay: relay},
 			suite: tls, values: user, want: []string{"relay", "from-user"}},
-		{name: "TLS turned off by the app", settings: lasuitev1alpha1.MessagesSettings{Inbound: &lasuitev1alpha1.SMTPInbound{}},
-			suite: tls, values: off},
+		// The chart mounts existingSecret whenever it is set, enabled or not: it stays watched (and checked).
+		{name: "TLS turned off by the app, the Secret still named", settings: lasuitev1alpha1.MessagesSettings{
+			Inbound: &lasuitev1alpha1.SMTPInbound{}}, suite: tls, values: off, want: []string{"from-suite"}},
+		{name: "TLS off and no Secret", settings: lasuitev1alpha1.MessagesSettings{Inbound: &lasuitev1alpha1.SMTPInbound{}},
+			suite: off},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := &lasuitev1alpha1.Messages{Spec: lasuitev1alpha1.MessagesSpec{MessagesSettings: tc.settings}}
