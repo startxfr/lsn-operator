@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -791,27 +792,58 @@ func (r *appReconciler) nameOfASuiteApp(ctx context.Context, a appObject) *step 
 	return nil
 }
 
-// forbiddenReachParts are the parts of a key that names where a part of an app connects, beyond those of valuepolicy: an app of a
-// Suite on a release without a list may not set them in spec.values.
-var forbiddenReachParts = []string{"address", "url", "endpoint", "uri"}
+// forbiddenReachWords are the last words of a key that names where a part of an app connects, beyond those of valuepolicy: an app
+// of a Suite on a release without a list may not set them in spec.values. A key names a reach when its last word is one of them
+// (mediaProxy.s3.address, webhookURL, serverAddress, s3_endpoint), never because one is inside another word (securityContext holds
+// "uri") or comes before another (ipAddressFamily is a family).
+var forbiddenReachWords = []string{"url", "urls", "uri", "uris", "address", "addresses", "endpoint", "endpoints"}
 
-// namesAReach tells whether a key of path holds one of forbiddenReachParts.
+// namesAReach tells whether a key of path ends with one of forbiddenReachWords.
 func namesAReach(path []string) bool {
 	for _, key := range path {
-		lower := strings.ToLower(key)
-		for _, part := range forbiddenReachParts {
-			if strings.Contains(lower, part) {
-				return true
-			}
+		if words := keyWords(key); len(words) > 0 && slices.Contains(forbiddenReachWords, words[len(words)-1]) {
+			return true
 		}
 	}
 	return false
 }
 
+// keyWords splits a key into its words, lower case: at a change from a lower case letter or a digit to an upper case one
+// (serverAddress), at the last capital of a run of capitals before a lower case letter (URLPath: url, path), and at any
+// character that is not a letter or a digit (snake_case, kebab-case).
+func keyWords(key string) []string {
+	runes := []rune(key)
+	var words []string
+	cur := make([]rune, 0, len(runes))
+	flush := func() {
+		if len(cur) > 0 {
+			words = append(words, strings.ToLower(string(cur)))
+			cur = cur[:0]
+		}
+	}
+	for i, c := range runes {
+		switch {
+		case !unicode.IsLetter(c) && !unicode.IsDigit(c):
+			flush()
+			continue
+		case unicode.IsUpper(c) && i > 0:
+			prev := runes[i-1]
+			nextLower := i+1 < len(runes) && unicode.IsLower(runes[i+1])
+			if unicode.IsLower(prev) || unicode.IsDigit(prev) || unicode.IsUpper(prev) && nextLower {
+				flush()
+			}
+		}
+		cur = append(cur, c)
+	}
+	flush()
+	return words
+}
+
 // standaloneRestricted refuses an app that no Suite manages when its release entry has no list of allowed values: without it, its
 // spec.values could mount or name any Secret of the namespace, those of a Suite included, whatever ownSecretsOnly checks (user
-// decision of 2026-12-20, P4 M1, asked directly by lsn-main). Docs, Drive and the file scanner need a release from alpha.13 on;
-// Messages has no list yet, so no standalone Messages runs. An unreadable release or a missing entry refuses as well.
+// decision of 2026-12-20, P4 M1, asked directly by lsn-main). Docs, Drive and the file scanner need a release from alpha.13 on.
+// Messages has no list in its release; the operator's fixed list serves Suite-managed Messages only (user decision 2026-12-20,
+// asked directly by lsn-main); reopened in v0.12. An unreadable release or a missing entry refuses as well.
 func standaloneRestricted(resolved *release.Resolved, app string) *step {
 	if resolved == nil || resolved.Release == nil {
 		return &step{stateDegraded, lasuitev1alpha1.ReasonPolicyRefused, "the suite release of the app cannot be read, and an " +

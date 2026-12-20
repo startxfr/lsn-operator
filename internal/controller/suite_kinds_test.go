@@ -337,3 +337,22 @@ func TestPymtaMountsOnlyACertificate(t *testing.T) {
 		}
 	}
 }
+
+// TestAReachIsAWordOfTheKey checks should-fix 1 of lsn-main on d365238d: a key names where a part connects when its last word is
+// one of the reach words, never when the word is inside another word or before another.
+func TestAReachIsAWordOfTheKey(t *testing.T) {
+	for _, key := range []string{"address", "webhookURL", "serverAddress", "s3_endpoint", "callback-uri", "apiUrls", "ipAddress"} {
+		if !namesAReach([]string{"backend", key}) {
+			t.Errorf("%s: not a reach", key)
+		}
+	}
+	for _, key := range []string{"securityContext", "podSecurityContext", "readOnlyRootFilesystem", "runAsUser", "curl",
+		"ipAddressFamily", "macAddressing", "durations", "URLPath"} {
+		if namesAReach([]string{"backend", key}) {
+			t.Errorf("%s: taken for a reach", key)
+		}
+	}
+	if got := keyWords("URLPathForMy2Servers"); !slices.Equal(got, []string{"url", "path", "for", "my2", "servers"}) {
+		t.Errorf("words %v", got)
+	}
+}

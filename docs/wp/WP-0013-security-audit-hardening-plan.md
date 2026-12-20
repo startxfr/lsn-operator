@@ -425,7 +425,17 @@ The tasks planned for `v0.12` from the start:
     move `config.technicalDomain` out of the values into that field (user guide, upgrading); until then Messages is refused and keeps
     running as it was. On a Docs, Drive or file scanner of a Suite on a release before alpha.13, a value of `spec.values` that names an
     image, a variable, a volume, a Secret, a host or the like stops the app: audit `spec.values` before the upgrade. A Secret planted under
-    a name that a Suite uses now shows as `Degraded`, reason `SecretNotControlled`."
+    a name that a Suite uses now shows as `Degraded`, reason `SecretNotControlled`. The restore of the salt key of Messages changes: a
+    restored `<name>-generated` is taken only once a namespace admin sets two annotations, `lasuite.startx.fr/generated-for` on the
+    Secret and `lasuite.startx.fr/adopt-generated` on the Messages; a Secret restored the `v0.10` way stops its Messages at the upgrade
+    until both are set (user guide, backups of the databases). Docs, Drive and the file scanner never take a generated Secret that they
+    do not control: delete it, and new keys are generated."
+- [ ] H-standalone-messages (`v0.12`, user decision of 2026-12-20, asked directly by lsn-main): a standalone Messages stays refused in
+      `v0.11`, even with the fixed list of the operator, which serves Suite-managed Messages only (standaloneRestricted looks at the list
+      of the release). Reopen: let the operator's list serve a standalone Messages too, or carry a list for Messages in the releases.
+- [ ] H-messages-mail-fields (`v0.12`, user decision of 2026-12-20, asked directly by lsn-main): `pymta.hostname` (the name in the SMTP
+      greeting) and `smtp.tlsSecurityLevel` are not settable in `v0.11` (the list of Messages). Derive the greeting name from the MX name
+      of the `Suite`, and decide whether the TLS level of the relay gets a field (a relay with a self-signed certificate).
 - [ ] H-owned-kinds-takeover (`v0.12`, N3 of reviewer A, review of p4-core of 2026-12-20): the check that the `Suite` controls an object before
       it applies over it covers the Secrets only. The ConfigMap `<suite>-opensearch-ca`, the Valkey Service and StatefulSet, the
       NetworkPolicies and the CloudNativePG Cluster and Database are still taken with ForceOwnership when they have no controller. Writing them
