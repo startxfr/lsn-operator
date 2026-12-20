@@ -15,6 +15,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -278,11 +279,11 @@ func TestGristAStatusThatCannotBeWrittenWithdrawsTheStoredVerdict(t *testing.T) 
 		if !failed || f.g.Status.LiveState != "" || meta.IsStatusConditionTrue(f.g.Status.Conditions, lasuitev1alpha1.ConditionAvailable) {
 			t.Fatalf("the stored verdict is not withdrawn (write failed: %v): %q", failed, f.g.Status.LiveState)
 		}
-		if got := eventsOf(rec); !strings.Contains(got, "VerdictNotStored") || !strings.Contains(got, "unknown") {
+		if got := eventsOf(rec); !strings.Contains(got, "VerdictNotStored") || !strings.Contains(got, "no longer says") {
 			t.Errorf("events: %s", got)
 		}
 	})
-	t.Run("nothing can be written: the event says that the stored status is stale", func(t *testing.T) {
+	t.Run("nothing can be written: an event of its own reason says that the stored status is stale (review L2)", func(t *testing.T) {
 		f := newRolloutFixture(t, false)
 		rec := events.NewFakeRecorder(10)
 		f.r.recorder = rec
@@ -296,28 +297,160 @@ func TestGristAStatusThatCannotBeWrittenWithdrawsTheStoredVerdict(t *testing.T) 
 			return nil
 		}
 		f.want("a foreign Pod", f.pass("a", "a"), wantRefused)
-		if got := eventsOf(rec); !strings.Contains(got, "VerdictNotStored") || !strings.Contains(got, "still says") {
+		if got := eventsOf(rec); !strings.Contains(got, "StaleVerdictKept") {
 			t.Errorf("events: %s", got)
 		}
 	})
 }
 
-// shrinkVerdict only removes or shortens: its JSON is never longer than the stored status, whatever the stored reasons and messages.
-func TestGristTheWithdrawalOfAVerdictOnlyShrinks(t *testing.T) {
-	for _, reason := range []string{"Reconciled", "Ok", "RollingOut"} {
+// withdrawVerdict only removes (reviews F1, C-F2, C-F3): the live state and the three state conditions go, and every other field stays byte for byte, the records and the inventory included (prune
+// reads the inventory). Also with an empty live state and Available True (a kind with no live check).
+func TestGristTheWithdrawalOfAVerdictOnlyRemoves(t *testing.T) {
+	at := metav1.NewTime(time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC))
+	for name, live := range map[string]string{"Equal": lasuitev1alpha1.LiveEqual, "RollingOut": lasuitev1alpha1.LiveRollingOut, "no live state": ""} {
 		g := &lasuitev1alpha1.Grist{ObjectMeta: metav1.ObjectMeta{Name: "g", Namespace: "acme", UID: "u"}}
-		g.Status.LiveState = lasuitev1alpha1.LiveEqual
-		setState(&g.Status.Conditions, 1, stateAvailable, reason, "")
-		before, _ := statusJSON(g)
-		shrunk := shrinkVerdict(g)
-		after, _ := statusJSON(shrunk)
-		if len(after) > len(before) {
-			t.Errorf("reason %s: the withdrawal grows the status: %d > %d bytes", reason, len(after), len(before))
+		st := &g.Status
+		st.LiveState, st.URL, st.ChartVersion, st.ObservedGeneration = live, "https://grist.example.com", "0.1.0", 4
+		st.Inventory = []lasuitev1alpha1.InventoryEntry{{Kind: "Deployment", Namespace: "acme", Name: "grist-home"}, {Kind: "Route", Namespace: "acme", Name: "grist"}}
+		st.RenderRecords = map[string]lasuitev1alpha1.RenderRecord{rolloutHome: {Hash: "h", WindowStart: &at}, rolloutDoc: {Hash: "d", WindowPending: true, WindowStart: &at}}
+		setState(&st.Conditions, 4, stateAvailable, lasuitev1alpha1.ReasonReconciled, "all good")
+		meta.SetStatusCondition(&st.Conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionReleaseResolved, Status: metav1.ConditionTrue, Reason: "Resolved", Message: "a release"})
+		want := g.Status.DeepCopy()
+		want.LiveState = ""
+		for _, c := range []string{lasuitev1alpha1.ConditionAvailable, lasuitev1alpha1.ConditionProgressing, lasuitev1alpha1.ConditionDegraded} {
+			meta.RemoveStatusCondition(&want.Conditions, c)
 		}
-		if shrunk.GetAppStatus().LiveState != "" || meta.IsStatusConditionTrue(shrunk.GetAppStatus().Conditions, lasuitev1alpha1.ConditionAvailable) {
-			t.Errorf("reason %s: the verdict is not withdrawn: %+v", reason, shrunk.GetAppStatus())
+		before, _ := statusJSON(g)
+		w := withdrawVerdict(g)
+		after, _ := statusJSON(w)
+		if got := w.GetAppStatus(); !equality.Semantic.DeepEqual(got, want) {
+			t.Errorf("%s: the withdrawal changed more than the verdict:\n got %+v\nwant %+v", name, got, want)
+		}
+		if len(after) >= len(before) {
+			t.Errorf("%s: the withdrawal does not shrink the status: %d >= %d bytes", name, len(after), len(before))
+		}
+		if g.Status.LiveState != live || !meta.IsStatusConditionTrue(g.Status.Conditions, lasuitev1alpha1.ConditionAvailable) {
+			t.Errorf("%s: the withdrawal changed the object it was given", name)
 		}
 	}
+}
+
+// staleVerdict (review C-F4): each branch, the Available-only one (a kind with no live check) and a stored RollingOut included.
+func TestGristAStaleVerdictIsOneThatSaysMoreThanThePass(t *testing.T) {
+	app := func(live string, availableNow bool) *lasuitev1alpha1.Grist {
+		g := &lasuitev1alpha1.Grist{}
+		g.Status.LiveState = live
+		s := stateDegraded
+		if availableNow {
+			s = stateAvailable
+		}
+		setState(&g.Status.Conditions, 1, s, "R", "")
+		return g
+	}
+	for name, c := range map[string]struct {
+		stored, pass *lasuitev1alpha1.Grist
+		want         bool
+	}{
+		"stored Equal, pass Refused":                           {app(lasuitev1alpha1.LiveEqual, true), app(lasuitev1alpha1.LiveRefused, false), true},
+		"stored RollingOut, pass unknown":                      {app(lasuitev1alpha1.LiveRollingOut, false), app("", false), true},
+		"no live check: stored Available, pass not available":  {app("", true), app("", false), true},
+		"stored Equal, pass Equal":                             {app(lasuitev1alpha1.LiveEqual, true), app(lasuitev1alpha1.LiveEqual, true), false},
+		"stored Refused, pass unknown":                         {app(lasuitev1alpha1.LiveRefused, false), app("", false), false},
+		"no live check: stored not available, pass not either": {app("", false), app("", false), false},
+	} {
+		if got := staleVerdict(c.stored, c.pass); got != c.want {
+			t.Errorf("%s: %v, want %v", name, got, c.want)
+		}
+	}
+}
+
+// storeStatus (reviews C-F1 and C-F4): the event of each case, and no withdrawal on an app made again during the pass.
+func TestGristTheEventsOfAStatusThatCannotBeWritten(t *testing.T) {
+	tooLarge := errors.New("etcdserver: request is too large")
+	drain := func(rec *events.FakeRecorder) string {
+		var out []string
+		for len(rec.Events) > 0 {
+			out = append(out, <-rec.Events)
+		}
+		return strings.Join(out, "\n")
+	}
+	t.Run("the stored status already refuses: VerdictNotStored, nothing withdrawn", func(t *testing.T) {
+		f := newRolloutFixture(t, false)
+		f.set("home-1", rolloutHome, "a", "evil", rolloutHome, "x")
+		f.want("a foreign Pod", f.pass("a", "a"), wantRefused)
+		rec := events.NewFakeRecorder(10)
+		f.r.recorder = rec
+		f.reload()
+		f.g.Status.URL = "https://changed.example.com" // a status that differs from the stored one, and still refuses
+		f.failOn = func() error { return tooLarge }
+		if err := f.r.storeStatus(context.Background(), f.g); err == nil {
+			t.Fatal("the failed write is not returned")
+		}
+		f.failOn = nil
+		f.reload()
+		if f.g.Status.LiveState != lasuitev1alpha1.LiveRefused {
+			t.Errorf("a stored refusal was withdrawn: %q", f.g.Status.LiveState)
+		}
+		if got := drain(rec); !strings.Contains(got, "VerdictNotStored the status of the pass could not be written; the status that is stored does not say") {
+			t.Errorf("events: %s", got)
+		}
+	})
+	t.Run("the stored status cannot be read again: StaleVerdictKept", func(t *testing.T) {
+		f := newRolloutFixture(t, false)
+		f.set("home-1", rolloutHome, "a")
+		f.want("Equal", f.pass("a", "a"), wantEqual)
+		rec := events.NewFakeRecorder(10)
+		f.r.recorder = rec
+		reads := 0
+		f.r.apiReader = interceptor.NewClient(f.cl.(client.WithWatch), interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*lasuitev1alpha1.Grist); ok && f.final {
+					reads++
+					if reads > 1 {
+						return errors.New("the API server is gone")
+					}
+				}
+				return c.Get(ctx, key, obj, opts...)
+			}})
+		f.failOn = func() error {
+			if f.final {
+				return tooLarge
+			}
+			return nil
+		}
+		f.set("home-1", rolloutHome, "a", "evil", rolloutHome, "x")
+		f.want("a foreign Pod", f.pass("a", "a"), wantRefused)
+		if got := drain(rec); !strings.Contains(got, "StaleVerdictKept the status could not be written nor read again") {
+			t.Errorf("events: %s", got)
+		}
+	})
+	t.Run("an app made again during the pass: nothing withdrawn, no event", func(t *testing.T) {
+		g := &lasuitev1alpha1.Grist{ObjectMeta: metav1.ObjectMeta{Name: "grist", Namespace: "acme", UID: "new"}}
+		g.Status.LiveState = lasuitev1alpha1.LiveEqual
+		cl := fake.NewClientBuilder().WithScheme(rolloutScheme(t)).WithObjects(g).WithStatusSubresource(g).Build()
+		stored := &lasuitev1alpha1.Grist{}
+		if err := cl.Get(context.Background(), client.ObjectKeyFromObject(g), stored); err != nil {
+			t.Fatal(err)
+		}
+		stored.Status.LiveState = lasuitev1alpha1.LiveEqual
+		if err := cl.Status().Update(context.Background(), stored); err != nil {
+			t.Fatal(err)
+		}
+		rec := events.NewFakeRecorder(10)
+		r := &appReconciler{Client: cl, apiReader: cl, app: gristApp{enabled: true}, recorder: rec}
+		old := stored.DeepCopy()
+		old.UID = "old"
+		old.Status.LiveState = lasuitev1alpha1.LiveRefused
+		if err := r.storeStatus(context.Background(), old); err != nil {
+			t.Fatalf("the pass of a deleted app returns an error: %v", err)
+		}
+		if err := cl.Get(context.Background(), client.ObjectKeyFromObject(g), stored); err != nil {
+			t.Fatal(err)
+		}
+		if stored.Status.LiveState != lasuitev1alpha1.LiveEqual || len(rec.Events) != 0 {
+			t.Errorf("the status of the new app was changed (%q) or an event was sent (%d)", stored.Status.LiveState, len(rec.Events))
+		}
+	})
 }
 
 // C-F3: nothing is written when the status of the pass is the stored one.
@@ -388,5 +521,44 @@ func TestGristAStatusWriteNamesTheUIDOfTheApp(t *testing.T) {
 	}
 	if !strings.Contains(body, `"uid":"uid-1"`) || strings.Contains(body, "resourceVersion") {
 		t.Errorf("the body does not name the UID, or carries a resource version: %s", body)
+	}
+}
+
+// F2 (reviewer A, round 10): a team adds its own finalizer and deletes the app: no pass runs while it is being deleted, so the verdict that it is Available and Equal is withdrawn once, by removals
+// only, with an event.
+func TestGristAVerdictIsWithdrawnWhileTheAppIsBeingDeleted(t *testing.T) {
+	f := newRolloutFixture(t, false)
+	rec := events.NewFakeRecorder(10)
+	f.r.recorder = rec
+	f.set("home-1", rolloutHome, "a")
+	f.want("Equal", f.pass("a", "a"), wantEqual)
+	f.reload()
+	setState(&f.g.Status.Conditions, f.g.Generation, stateAvailable, lasuitev1alpha1.ReasonReconciled, "")
+	f.persist()
+	f.reload()
+	f.g.Finalizers = []string{"team.example.com/hold"}
+	if err := f.cl.Update(context.Background(), f.g); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.cl.Delete(context.Background(), f.g); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := f.r.reconcile(context.Background(), ctrlRequest(f.g.Namespace, f.g.Name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.reload()
+	if f.g.Status.LiveState != "" || meta.FindStatusCondition(f.g.Status.Conditions, lasuitev1alpha1.ConditionAvailable) != nil {
+		t.Errorf("an app being deleted keeps its verdict: %q %+v", f.g.Status.LiveState, f.g.Status.Conditions)
+	}
+	n := 0
+	for len(rec.Events) > 0 {
+		if strings.Contains(<-rec.Events, "VerdictWithdrawn") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("%d VerdictWithdrawn events, want one", n)
 	}
 }

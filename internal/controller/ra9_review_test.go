@@ -153,8 +153,8 @@ func (f *rolloutFixture) ra9Limited(slack int) *[]string {
 }
 
 // A1: the team pads its Grist to a few bytes under the limit, changes a value that goes into a pod template (the record write grows by the
-// window fields) and runs a foreign Pod. The record write fails: nothing is applied, the pass is a PolicyRefused step, but its live state is
-// unknown, not Refused, so storeStatus tries no compact write and sends no event. The stored verdict stays Equal and Available True.
+// window fields) and runs a foreign Pod. The record write fails: nothing is applied, and the pass is a PolicyRefused step with an unknown live
+// state. Since round 9 (d5e05ec) the final write fails too and the stored Equal is withdrawn: no live state, no Available, a VerdictNotStored event.
 func TestRa9RecordWriteTooLargeLeavesEqualStored(t *testing.T) {
 	f := newRolloutFixture(t, true)
 	rec := events.NewFakeRecorder(100)
@@ -178,14 +178,14 @@ func TestRa9RecordWriteTooLargeLeavesEqualStored(t *testing.T) {
 	t.Logf("events: %v", evs)
 	f.reload()
 	t.Logf("stored: liveState %q, Available %s", f.g.Status.LiveState, ra9Available(f.g))
-	if f.g.Status.LiveState == lasuitev1alpha1.LiveEqual {
-		t.Errorf("a foreign Pod runs, the pods are never checked, and the stored verdict stays %q (Available %s); events: %d", f.g.Status.LiveState, ra9Available(f.g), len(evs))
+	if f.g.Status.LiveState != "" || ra9Available(f.g) != "none" || !strings.Contains(strings.Join(evs, " "), "VerdictNotStored") {
+		t.Errorf("a foreign Pod runs, the pods are never checked: stored %q, Available %s, events %v (want no live state, no Available, VerdictNotStored)", f.g.Status.LiveState, ra9Available(f.g), evs)
 	}
 }
 
 // A2: the team pads its Grist and makes the pass stop before the live check (here spec.hostname, the stop that reconcile() reaches on this
-// fixture; any early stop works). reconcile() is run for real. The final write grows (the message, three times), fails, and the stored verdict
-// stays Equal, Available True, while a foreign Pod runs; no event.
+// fixture; any early stop works). reconcile() is run for real. The final write grows (the message, three times) and fails; since round 9 the
+// stored Equal is withdrawn (no live state, no Available) and a VerdictNotStored event is sent.
 func TestRa9EarlyStopTooLargeLeavesEqualStored(t *testing.T) {
 	f := newRolloutFixture(t, true)
 	rec := events.NewFakeRecorder(100)
@@ -205,8 +205,8 @@ func TestRa9EarlyStopTooLargeLeavesEqualStored(t *testing.T) {
 	evs := ra9Events(rec)
 	f.reload()
 	t.Logf("stored: liveState %q, Available %s; events %v", f.g.Status.LiveState, ra9Available(f.g), evs)
-	if f.g.Status.LiveState == lasuitev1alpha1.LiveEqual {
-		t.Errorf("the pass stopped before the live check and could not write: the stored verdict stays %q (Available %s); events: %d", f.g.Status.LiveState, ra9Available(f.g), len(evs))
+	if f.g.Status.LiveState != "" || ra9Available(f.g) != "none" || !strings.Contains(strings.Join(evs, " "), "VerdictNotStored") {
+		t.Errorf("the pass stopped before the live check and could not write: stored %q, Available %s, events %v (want no live state, no Available, VerdictNotStored)", f.g.Status.LiveState, ra9Available(f.g), evs)
 	}
 }
 

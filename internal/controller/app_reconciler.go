@@ -271,6 +271,14 @@ func (r *appReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		// The rendered objects and the generated Secret are owned: the garbage collector
 		// deletes them.
 		r.formerChecks.forget(req.Namespace, req.Name)
+		// No pass runs while the app is being deleted, which a finalizer of another writer can make last (review F2 of lsn-security): a verdict that says that the pods are the render
+		// would stay with nobody checking them. It is withdrawn once, by removals only.
+		if claimsTheRender(a.GetAppStatus()) {
+			if err := r.patchStatus(ctx, withdrawVerdict(a)); err != nil {
+				return ctrl.Result{}, client.IgnoreNotFound(err)
+			}
+			r.event(a, corev1.EventTypeWarning, "VerdictWithdrawn", "the app is being deleted: its pods are no longer checked")
+		}
 		return ctrl.Result{}, nil
 	}
 
@@ -288,7 +296,7 @@ func (r *appReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 
 // storeStatus is the final status write of a pass. When it fails, the stored status may still say that the pods are the render (Equal, RollingOut or Available) while this pass found otherwise
 // or could not look: a team can make the write fail by padding its object up to the size limit of the API server (reviews SZ, A1 to A3 and C-F1 of lsn-security). The stored verdict is then
-// withdrawn by a write that only removes or shortens (shrinkVerdict), so that it cannot be refused for size while the stored object fits; a Warning event VerdictNotStored says that the verdict of
+// withdrawn by a write that only removes (withdrawVerdict), so that it cannot be refused for size while the stored object fits; a Warning event VerdictNotStored says that the verdict of
 // the pass is not stored (also when the write failed for another reason), and whether the stored one could be withdrawn.
 func (r *appReconciler) storeStatus(ctx context.Context, a appObject) error {
 	err := r.patchStatus(ctx, a)
@@ -297,18 +305,28 @@ func (r *appReconciler) storeStatus(ctx context.Context, a appObject) error {
 	}
 	logf.FromContext(ctx).Error(err, "the status of the app could not be written")
 	stored := r.app.newObject()
-	if gerr := r.statusReader().Get(ctx, client.ObjectKeyFromObject(a), stored); gerr != nil || stored.GetUID() != a.GetUID() || !staleVerdict(stored, a) {
-		if gerr != nil || passRefuses(a) {
-			r.event(a, corev1.EventTypeWarning, "VerdictNotStored", "the status of the pass could not be written")
+	gerr := r.statusReader().Get(ctx, client.ObjectKeyFromObject(a), stored)
+	if apierrors.IsNotFound(gerr) || (gerr == nil && stored.GetUID() != a.GetUID()) {
+		return nil // the app was deleted during the pass: no status to write, no event on a deleted object (review L3)
+	}
+	if gerr != nil {
+		// Nothing was withdrawn: the stored status may still say that the pods are the render.
+		r.event(a, corev1.EventTypeWarning, "StaleVerdictKept", "the status could not be written nor read again: the status that is stored may still say that the pods are the render")
+		return err
+	}
+	if !staleVerdict(stored, a) {
+		if passRefuses(a) {
+			r.event(a, corev1.EventTypeWarning, "VerdictNotStored", "the status of the pass could not be written; the status that is stored does not say that the pods are the render")
 		}
 		return err
 	}
-	if serr := r.patchStatus(ctx, shrinkVerdict(stored)); serr != nil {
-		r.event(a, corev1.EventTypeWarning, "VerdictNotStored", "the status could not be written, and the status that is stored still says that the pods are the render")
+	if serr := r.patchStatus(ctx, withdrawVerdict(stored)); serr != nil {
+		// A reason of its own (review L2): the events of one reason fold into one series, and this case must not hide in the series of the others.
+		r.event(a, corev1.EventTypeWarning, "StaleVerdictKept", "the status could not be written, and the status that is stored still says that the pods are the render")
 		logf.FromContext(ctx).Error(serr, "the stored verdict could not be withdrawn")
 		return err
 	}
-	r.event(a, corev1.EventTypeWarning, "VerdictNotStored", "the status could not be written; the stored status now says that the state of the pods is unknown")
+	r.event(a, corev1.EventTypeWarning, "VerdictNotStored", "the status could not be written; the stored status no longer says that the pods are the render")
 	return err
 }
 
@@ -317,6 +335,11 @@ func staleVerdict(stored, pass appObject) bool {
 	s, p := stored.GetAppStatus(), pass.GetAppStatus()
 	good := s.LiveState == lasuitev1alpha1.LiveEqual || s.LiveState == lasuitev1alpha1.LiveRollingOut
 	return (good && p.LiveState != s.LiveState) || (available(s) && !available(p))
+}
+
+// claimsTheRender: the status says that the pods are the render (Equal or RollingOut), or that the app is Available.
+func claimsTheRender(st *lasuitev1alpha1.AppStatus) bool {
+	return st.LiveState == lasuitev1alpha1.LiveEqual || st.LiveState == lasuitev1alpha1.LiveRollingOut || available(st)
 }
 
 func available(st *lasuitev1alpha1.AppStatus) bool {
@@ -333,35 +356,18 @@ func passRefuses(a appObject) bool {
 	return c != nil && c.Status == metav1.ConditionTrue && c.Reason == lasuitev1alpha1.ReasonPolicyRefused
 }
 
-// shrinkVerdict is the stored status with its verdict withdrawn, by removing or shortening only (review A3): the live state removed (unknown, never Equal), every condition message emptied,
-// Available False and Degraded True with a reason no longer than the stored one; nothing added, the records, the inventory and the rest as stored. Its JSON is never longer than the stored one.
-func shrinkVerdict(stored appObject) appObject {
+// withdrawVerdict is the stored status with its verdict withdrawn by removals only (reviews A3 and F1 of lsn-security): the live state and the three state conditions (Available, Progressing,
+// Degraded) are removed, and no value is changed or added. A removal adds no entry to the managedFields of the object, which a team can rewrite so that a change of a value would add one and grow
+// the object past the size limit; and it is never longer than the stored status. Every reader of Available takes an absent condition as not available (meta.IsStatusConditionTrue).
+func withdrawVerdict(stored appObject) appObject {
 	c := stored.DeepCopyObject().(appObject)
 	st := c.GetAppStatus()
 	st.LiveState = ""
-	for i := range st.Conditions {
-		cond := &st.Conditions[i]
-		cond.Message = ""
-		switch {
-		case cond.Type == lasuitev1alpha1.ConditionAvailable && cond.Status == metav1.ConditionTrue:
-			cond.Status, cond.Reason = metav1.ConditionFalse, shorterReason(cond.Reason)
-		case cond.Type == lasuitev1alpha1.ConditionDegraded && cond.Status == metav1.ConditionFalse:
-			cond.Status, cond.Reason = metav1.ConditionTrue, shorterReason(cond.Reason)
-		}
+	for _, t := range []string{lasuitev1alpha1.ConditionAvailable, lasuitev1alpha1.ConditionProgressing, lasuitev1alpha1.ConditionDegraded} {
+		meta.RemoveStatusCondition(&st.Conditions, t)
 	}
 	return c
 }
-
-// shorterReason is the reason Unknown when it is not longer than the reason it replaces, else that reason.
-func shorterReason(stored string) string {
-	if len(reasonUnknown) <= len(stored) {
-		return reasonUnknown
-	}
-	return stored
-}
-
-// reasonUnknown is the reason of a stored verdict that was withdrawn.
-const reasonUnknown = "Unknown"
 
 // statusReader reads the status as stored: the API reader, else the client.
 func (r *appReconciler) statusReader() client.Reader {
@@ -404,7 +410,10 @@ func (r *appReconciler) patchStatus(ctx context.Context, a appObject) error {
 	if err != nil {
 		return err
 	}
-	// The UID of the app is in the body (review A5): the read above checked it, and the body names the object that the difference was computed for.
+	// The UID of the app is in the body (review A5), for whoever reads the patch; a real API server ignores it on a status write (no precondition on a PATCH, and the status strategy of a
+	// custom resource keeps the stored metadata: reviews I1 and F3). The only protection against an app deleted and made again during the pass is the check of the UID on the read just
+	// above, which leaves a window of a few milliseconds; a status written then on the new object is the status of the old one, and the former checks are kept by UID, so the new object has none
+	// and its Pods of an older revision are refused (it fails closed); its next pass writes its own status.
 	base.SetUID("")
 	if err := r.Status().Patch(ctx, obj, client.MergeFrom(base)); err != nil {
 		return err

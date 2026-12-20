@@ -27,7 +27,8 @@ const gristFlag = "enable-grist"
 
 // TestGristIsOffInEveryShippedManifest (lsn-operator WP-0014, "Ships off"; reviews D-2 and C-F2 of
 // lsn-security): the Grist kind is in the API and in the controller behind --enable-grist, off by default.
-// main.go declares the flag with the default false and never sets the variable otherwise (read with go/ast),
+// main.go declares the flag with the default false and never sets the variable otherwise (read with go/ast:
+// one literal, no flag.Set, no write to os.Args, no flag built from two strings, the reconcilers take the variable),
 // and no file of the release path turns it on: the manifests, samples and catalog, the workflows, the suite
 // releases, hack/ (the release scripts), the Dockerfile and the Makefile, and bundle/ when make bundle ran.
 // A YAML file is also decoded, so that an escaped spelling is read as the string it is.
@@ -55,6 +56,7 @@ func TestGristIsOffInEveryShippedManifest(t *testing.T) {
 		check(filepath.Join("..", file))
 	}
 	for _, dir := range []string{"config", "catalog", "bundle", ".github", "releases", "hack"} {
+		before := read
 		err := filepath.WalkDir(filepath.Join("..", dir), func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
@@ -64,13 +66,13 @@ func TestGristIsOffInEveryShippedManifest(t *testing.T) {
 			}
 			return nil
 		})
-		// bundle/ exists only once make bundle ran.
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		switch {
+		case dir == "bundle" && errors.Is(err, fs.ErrNotExist): // bundle/ exists only once make bundle ran
+		case err != nil:
 			t.Fatal(err)
+		case read == before:
+			t.Errorf("%s/ holds no file: the shipped files were not found", dir)
 		}
-	}
-	if read < 30 {
-		t.Fatalf("only %d files read: the shipped files were not found", read)
 	}
 }
 
@@ -116,36 +118,105 @@ func checkMainDeclaresGristOff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	declared := 0
-	ast.Inspect(file, func(n ast.Node) bool {
-		switch x := n.(type) {
-		case *ast.BasicLit:
-			if x.Kind == token.STRING && strings.Contains(x.Value, gristFlag) && x.Value != `"`+gristFlag+`"` {
-				t.Errorf("main.go spells the flag in another string: %s", x.Value)
-			}
-		case *ast.CallExpr:
-			if !isGristFlag(x) {
-				return true
-			}
-			declared++
-			if off, ok := x.Args[2].(*ast.Ident); !ok || off.Name != "false" {
-				t.Error("--enable-grist is not declared with the default false")
-			}
-		case *ast.AssignStmt:
-			for _, lhs := range x.Lhs {
-				if id, ok := lhs.(*ast.Ident); ok && id.Name == "enableGrist" {
-					t.Error("main.go assigns enableGrist: only the flag may set it")
-				}
-			}
-		case *ast.UnaryExpr:
-			if id, ok := x.X.(*ast.Ident); ok && x.Op == token.AND && id.Name == "enableGrist" && !declaredBy(file, x) {
-				t.Error("main.go takes the address of enableGrist outside its flag")
-			}
+	c := &mainCheck{t: t, file: file, wired: map[string]bool{}}
+	ast.Inspect(file, c.visit)
+	if c.declared != 1 || c.literals != 1 {
+		t.Errorf("main.go declares --enable-grist %d times and spells it %d times, want once each", c.declared, c.literals)
+	}
+	if !c.wired["Enabled"] || !c.wired["EnableGrist"] {
+		t.Errorf("the Grist and Suite reconcilers do not both take enableGrist: %v", c.wired)
+	}
+}
+
+// mainCheck reads main.go node by node for checkMainDeclaresGristOff.
+type mainCheck struct {
+	t                  *testing.T
+	file               *ast.File
+	declared, literals int
+	wired              map[string]bool
+}
+
+func (c *mainCheck) visit(n ast.Node) bool {
+	switch x := n.(type) {
+	case *ast.BasicLit:
+		c.literal(x)
+	case *ast.BinaryExpr:
+		c.concatenation(x)
+	case *ast.KeyValueExpr:
+		c.field(x)
+	case *ast.CallExpr:
+		c.call(x)
+	case *ast.AssignStmt:
+		c.assignment(x)
+	case *ast.UnaryExpr:
+		if id, ok := x.X.(*ast.Ident); ok && x.Op == token.AND && id.Name == "enableGrist" && !declaredBy(c.file, x) {
+			c.t.Error("main.go takes the address of enableGrist outside its flag")
 		}
-		return true
-	})
-	if declared != 1 {
-		t.Errorf("main.go declares --enable-grist %d times, want once", declared)
+	}
+	return true
+}
+
+// literal: the flag is spelled once, as itself.
+func (c *mainCheck) literal(x *ast.BasicLit) {
+	if x.Kind != token.STRING || !strings.Contains(x.Value, gristFlag) {
+		return
+	}
+	c.literals++
+	if x.Value != `"`+gristFlag+`"` {
+		c.t.Errorf("main.go spells the flag in another string: %s", x.Value)
+	}
+}
+
+// concatenation: "--enable-" + "grist", two string literals that make the flag together.
+func (c *mainCheck) concatenation(x *ast.BinaryExpr) {
+	l, okL := x.X.(*ast.BasicLit)
+	r, okR := x.Y.(*ast.BasicLit)
+	if !okL || !okR || x.Op != token.ADD {
+		return
+	}
+	if strings.Contains(strings.Trim(l.Value, `"`)+strings.Trim(r.Value, `"`), gristFlag) {
+		c.t.Errorf("main.go builds the flag from two strings: %s + %s", l.Value, r.Value)
+	}
+}
+
+// field: the reconcilers take the flag variable, never a constant.
+func (c *mainCheck) field(x *ast.KeyValueExpr) {
+	key, ok := x.Key.(*ast.Ident)
+	if !ok || (key.Name != "Enabled" && key.Name != "EnableGrist") {
+		return
+	}
+	if v, ok := x.Value.(*ast.Ident); !ok || v.Name != "enableGrist" {
+		c.t.Errorf("main.go sets %s to something else than enableGrist", key.Name)
+		return
+	}
+	c.wired[key.Name] = true
+}
+
+// call: no flag.Set, and the declaration of the flag with the default false.
+func (c *mainCheck) call(x *ast.CallExpr) {
+	if sel, ok := x.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Set" {
+		if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "flag" {
+			c.t.Error("main.go calls flag.Set: a flag could be set after the command line")
+		}
+	}
+	if !isGristFlag(x) {
+		return
+	}
+	c.declared++
+	if off, ok := x.Args[2].(*ast.Ident); !ok || off.Name != "false" {
+		c.t.Error("--enable-grist is not declared with the default false")
+	}
+}
+
+// assignment: neither enableGrist nor os.Args is written.
+func (c *mainCheck) assignment(x *ast.AssignStmt) {
+	for _, lhs := range x.Lhs {
+		if id, ok := lhs.(*ast.Ident); ok && id.Name == "enableGrist" {
+			c.t.Error("main.go assigns enableGrist: only the flag may set it")
+		}
+		if sel, ok := lhs.(*ast.SelectorExpr); ok && sel.Sel.Name == "Args" {
+			c.t.Error("main.go writes os.Args: the command line could be given a flag")
+		}
 	}
 }
 
