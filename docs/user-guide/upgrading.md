@@ -656,6 +656,12 @@ resource of a `Suite` by hand.
   app. Before the upgrade, read the values of each app of each `Suite`, the `Suite`'s and the app's
   (`kubectl get docs,drives,filescanners -A -o jsonpath='{range .items[*]}{.kind} {.metadata.namespace}/{.metadata.name}: {.spec.suiteValues} {.spec.values}{"\n"}{end}'`),
   and move what is off the list away, or move the `Suite` to `alpha.13` after the upgrade.
+- **An empty map (`{}`) that sets nothing passes every list** (the built-in lists, the list of a release, the list of
+  Messages; on `spec.apps.<app>.values` of the `Suite` and on `spec.values`): an empty map where the values of the chart or
+  of the release hold a map at that path, at any depth (`backend: {envVars: {}}`, a leftover of an edit), is no value and is
+  dropped. Anywhere else it is a value and goes through the list: over a list or a scalar it would replace it, and where
+  nothing is set it adds a key. A map with a key is never dropped, and `[]` and `null` under a key off the list are still
+  refused. A refusal names the field it comes from: `spec.apps.drive.values of the Suite: backend.envVars`.
 - **Standalone apps on a release without a list of allowed values stop** (user decision of 2026-12-20). An app that no
   `Suite` manages is refused (`PolicyRefused`, nothing applied) when its suite release has no `allowedValues` for it:
   Docs, Drive and the file scanner need `2027.1.0-alpha.13` or later, and **a standalone Messages stops being applied
