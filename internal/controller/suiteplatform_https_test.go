@@ -1113,7 +1113,7 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		e.reconcileOnce()
 		closing("a StatefulSet that the Keycloak resource does not own")
 		Expect(meta.FindStatusCondition(e.sp.Status.Conditions, lasuitev1alpha1.ConditionKeycloakOverHTTP).Message).
-			To(ContainSubstring("is not owned by the Keycloak resource alone"), "the condition says why")
+			To(ContainSubstring("is not owned by the Keycloak resource, or another object controls it"), "the condition says why")
 
 		By("no StatefulSet, or one that the operator may not read: the condition stays, with the reason of the API server")
 		Expect(k8sClient.Delete(ctx, sts)).To(Succeed())

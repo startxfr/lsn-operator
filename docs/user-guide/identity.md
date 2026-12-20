@@ -213,7 +213,13 @@ What the operator makes, with no setting from you:
   Keycloak resource (its UID; the Keycloak operator does not mark itself as its controller), and no other object may claim to
   control it. A `Ready` condition that names no `observedGeneration`, a StatefulSet that cannot be read or that the Keycloak
   resource does not own, or a Keycloak operator that does not give HTTP to the container as `KC_HTTP_ENABLED` (the Red Hat
-  build of Keycloak 26.6 does) keeps the condition, and its message says why.
+  build of Keycloak 26.6 does) keeps the condition, and its message says why. Known limits:
+  - once `KeycloakOverHTTP` is gone it is not made again: a move of the platform away from a managed Keycloak and back, a
+    restore or a write of the status removes it for good, and a later change of the template back to HTTP raises no warning;
+  - it waits for ever when the StatefulSet uses `OnDelete` or a partition above 0, or when the `Ready` condition of the
+    Keycloak resource names no `observedGeneration` (the Red Hat build of Keycloak 26.6.9 has neither);
+  - it reads the variable only: an `--http-enabled` argument that a cluster admin adds through `spec.unsupported.podTemplate`
+    of the Keycloak resource is not seen.
 - **A `Suite` that is created while the platform records `https` can write its first oidc Secrets with the HTTP URL** (its status is written
   at the end of its first pass, and the platform counts a `Suite` with no status as new): if the platform closes the port in that window, the
   apps of that `Suite` get a closed port until its next pass, which rewrites the Secrets and rolls the apps. It heals by itself, sends no

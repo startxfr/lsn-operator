@@ -250,7 +250,7 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 	if s != nil {
 		return *s
 	}
-	suite, user, droppedReplicas, s := userValues(a, r.app.releaseApp(), render.ExistingValues(ch.Values, app.Values))
+	suite, user, droppedReplicas, s := userValues(a, r.app.releaseApp(), replacedValues(ch.Values, app))
 	if s != nil {
 		return *s
 	}
@@ -613,6 +613,12 @@ func userValues(a appObject, releaseApp string, existing map[string]any) (suite,
 		messages.WholeNumbers(user)
 	}
 	return suite, user, droppedReplicas, nil
+}
+
+// replacedValues are the values that a user value of an app replaces, for the lists that read them before the render (the
+// list of Messages): the defaults of its chart with the values of its release entry over them (render.ExistingValues).
+func replacedValues(chartValues map[string]any, app release.App) map[string]any {
+	return render.ExistingValues(chartValues, app.Values)
 }
 
 // listedValues refuses, on a Suite-managed Messages, the values that the list of the operator does not allow, on the values of the

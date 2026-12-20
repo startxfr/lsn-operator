@@ -93,6 +93,20 @@ func TestKeycloakPodsServeNoHTTPMeasuresTheStatefulSet(t *testing.T) {
 			t.Errorf("%s: taken as closed", name)
 		}
 	}
+	// Two entries of the variable: the last one wins, as in the kubelet.
+	twice := func(first, last string) *appsv1.StatefulSet {
+		s := closed()
+		c := &s.Spec.Template.Spec.Containers[1]
+		c.Env = append(c.Env, corev1.EnvVar{Name: "KC_HTTP_ENABLED", Value: last})
+		c.Env[1].Value = first
+		return s
+	}
+	if ok, why := KeycloakPodsServeNoHTTP(kc, twice("true", "false")); !ok {
+		t.Errorf("true then false: refused: %s", why)
+	}
+	if ok, _ := KeycloakPodsServeNoHTTP(kc, twice("false", "true")); ok {
+		t.Error("false then true: taken as closed")
+	}
 	// One replica when the StatefulSet names none.
 	s := closed()
 	s.Spec.Replicas = nil

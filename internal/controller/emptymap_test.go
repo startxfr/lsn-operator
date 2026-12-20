@@ -113,3 +113,27 @@ func TestExistingValuesPutTheReleaseOverTheChart(t *testing.T) {
 		t.Errorf("no values: %v", got)
 	}
 }
+
+// TestTheMessagesListReadsTheReleaseOverTheChart checks the values that the list of Messages compares an empty map with
+// (replacedValues, the call of the reconciler): those of the release entry over those of the chart. A map of the release
+// over a list of the chart makes an empty map there no value; a list of the release over a map of the chart makes it a
+// value, refused.
+func TestTheMessagesListReadsTheReleaseOverTheChart(t *testing.T) {
+	chart := map[string]any{"backend": map[string]any{"args": []any{"--x"}, "envVars": map[string]any{"A": "1"}}}
+	app := release.App{Values: map[string]any{"backend": map[string]any{"args": map[string]any{"k": "v"},
+		"envVars": []any{"x"}}}}
+	isController := true
+	messages := func(values string) *lasuitev1alpha1.Messages {
+		m := &lasuitev1alpha1.Messages{}
+		m.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "Suite",
+			Name: "acme", UID: "u1", Controller: &isController}})
+		m.Spec.Values = &apiextensionsv1.JSON{Raw: []byte(values)}
+		return m
+	}
+	if _, _, _, stop := userValues(messages(`{"backend":{"args":{}}}`), release.AppMessages, replacedValues(chart, app)); stop != nil {
+		t.Errorf("an empty map where the release holds a map over a list of the chart: refused %+v", stop)
+	}
+	if _, _, _, stop := userValues(messages(`{"backend":{"envVars":{}}}`), release.AppMessages, replacedValues(chart, app)); stop == nil {
+		t.Error("an empty map where the release holds a list over a map of the chart: accepted")
+	}
+}

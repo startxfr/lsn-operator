@@ -519,7 +519,7 @@ const keycloakHTTPEnv = "KC_HTTP_ENABLED"
 //     revision is the update revision.
 func KeycloakPodsServeNoHTTP(kc *unstructured.Unstructured, sts *appsv1.StatefulSet) (bool, string) {
 	if !ownedByKeycloak(sts, kc) {
-		return false, fmt.Sprintf("the StatefulSet %s is not owned by the Keycloak resource alone", sts.Name)
+		return false, fmt.Sprintf("the StatefulSet %s is not owned by the Keycloak resource, or another object controls it", sts.Name)
 	}
 	httpOff := false
 	for _, c := range sts.Spec.Template.Spec.Containers {
