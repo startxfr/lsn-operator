@@ -222,23 +222,34 @@ The API server refuses the object with a message from the validation rules, for 
 characters`. The message names the rule; fix the manifest. The rules are part of the CRD:
 `kubectl explain suite.spec.components`.
 
-### A `VerdictNotStored` event
+### A `VerdictNotStored`, `StaleVerdictKept` or `VerdictWithdrawn` event
 
-The operator could not write the status of an app. It sends a Warning event
-`VerdictNotStored` on the app, and the status no longer tells the truth:
+The operator could not write the status of an app (after a refusal of its pods, a pass
+that stopped early, or a change that could not be recorded), or stopped checking it. It
+sends a Warning event on the app, and the operator log records the failed write:
 
-- "the stored status now says that the state of the pods is unknown": the operator
-  withdrew the last verdict; the app shows `Available=False`, reason `Unknown`, with
-  no message. The details of the refusal are only in the `PodsDrifted` events.
-- "the status that is stored still says that the pods are the render": the status may
-  still say `Available=True`. **This event is then the only signal** that something is
-  wrong; do not trust the status of the app until it goes away.
+- `VerdictNotStored`, "the stored status no longer says that the pods are the render": the
+  operator withdrew the last verdict: the app has no `Available` condition (read it as not
+  available) and no live state. The details of a refusal are only in the `PodsDrifted`
+  events.
+- `VerdictNotStored`, "the status that is stored does not say that the pods are the
+  render": the stored status already said not available; the new refusal is only in the
+  events.
+- `StaleVerdictKept`: the withdrawal could not be written, or the status could not be read
+  again (then nothing was withdrawn). The status may still say `Available=True`. **This
+  event is then the only signal** that something is wrong; do not trust the status of the
+  app until it goes away.
+- `VerdictWithdrawn`: the app is being deleted (a finalizer keeps it): its pods are no
+  longer checked, and its status no longer says that they are the render. Find who holds
+  the finalizer (`kubectl -n acme get <kind> <app> -o jsonpath='{.metadata.finalizers}'`).
 
 The usual cause is an object padded up to the size limit of the API server (large
 `spec.values`, annotations). Watch these events across the cluster:
 
 ```sh
 kubectl get events -A --field-selector reason=VerdictNotStored
+kubectl get events -A --field-selector reason=StaleVerdictKept
+kubectl get events -A --field-selector reason=VerdictWithdrawn
 kubectl get events -A --field-selector reason=PodsDrifted
 ```
 

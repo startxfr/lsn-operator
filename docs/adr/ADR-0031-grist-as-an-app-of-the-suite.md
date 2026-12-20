@@ -442,15 +442,22 @@ Residuals, for the user through lsn-main (in addition to those of the first amen
 - **A stale verdict is withdrawn when the status cannot be written** (reviews SZ, A1 to A3 and C-F1 of round 9, which replace the compact refusal of round 8). A team can make a growing
   status write fail by padding its object up to the size limit of the API server. When the final write of a pass fails and the stored status still says that the pods are the render (the live
   state Equal or RollingOut, or Available), while the pass found otherwise or could not look (a refusal, an early stop, a record that could not be written), the operator withdraws that verdict
-  with a write that only removes or shortens: the live state removed (unknown, never Equal), every condition message emptied, Available False and Degraded True with the reason `Unknown` when it is
-  not longer than the stored one; nothing is added, the records and the inventory stay as stored. Such a write is never larger than what is stored. A `VerdictNotStored` Warning event says that
-  the verdict of the pass is not stored, and whether the stored one was withdrawn; it is also sent when the write failed for another reason than the size. Every kind starts its pass from the
-  object as stored, read without a cache (review B9-1), and the body of each status write names the UID of the app (review A5).
+  with a write that only removes (round 10, review F1: a change of a value would add an entry to the managedFields of the object, which the team can rewrite, and grow it): the live state and the
+  three state conditions (Available, Progressing, Degraded) are removed; nothing is changed or added, the records and the inventory stay as stored. Such a write shrinks the status, and, measured
+  offline with the field manager of apimachinery and the schema of the CRD, the whole object too, managedFields included, even when the team removed the operator's entry from them (review F1). Every reader of Available takes an absent condition as not available. When the app is being deleted (a finalizer of another writer can keep it so), no pass runs: the
+  verdict is withdrawn once the same way, with a `VerdictWithdrawn` event (review F2). Each case has a Warning event, and the operator log records the failed write:
+  `VerdictNotStored` when the stored verdict was withdrawn, or when the stored status already did not say that the pods are the render while the pass refuses; `StaleVerdictKept`, a reason
+  of its own so that it does not fold into the series of the others, when the withdrawal failed or the stored status could not be read again (nothing was withdrawn: it may still say Available).
+  They are also sent when the write failed for another reason than the size; none is sent for an app deleted during the pass. Every kind starts its pass from the
+  object as stored, read without a cache (review B9-1), and the body of each status write names the UID of the app (review A5). A real API server ignores that UID on a status write (reviews I1 and F3): the only protection
+  against an app deleted and made again during a pass is the check of the UID on the read just before the write, a window of milliseconds; the former checks are kept by UID, so the new app
+  fails closed.
 - Residuals:
-  15. The refusal itself (the names of the refused Pods, the reason) is not in the status while the padding stays, which the team controls: the status says that the state is unknown and the app
-      not available, and the details are only in the `PodsDrifted` and `VerdictNotStored` events. If even the withdrawal cannot be written (the stored object no longer fits, or the API server
+  15. The refusal itself (the names of the refused Pods, the reason) is not in the status while the padding stays, which the team controls: the status has no live state and no Available
+      condition, and the details are only in the `PodsDrifted` and `VerdictNotStored` events. The inventory of a pass whose final write fails is not stored either: an object that that pass
+      applied is not pruned when a later render drops it (it is owned by the app and goes with it; leakage and quota, not a bypass of the check). If even the withdrawal cannot be written (the stored object no longer fits, or the API server
       refuses the write for another reason), the status keeps showing the last stored verdict, possibly Equal and Available, which misleads the Suite and its readers until the next write that
-      succeeds; the `VerdictNotStored` event (an object of its own, which the padding does not affect) is then the only signal. The troubleshooting guide tells the platform administrator to
+      succeeds; the `StaleVerdictKept` event (an object of its own, which the padding does not affect) is then the only signal. The troubleshooting guide tells the platform administrator to
       watch it. The passes go on meanwhile: each applies the render before its live check, so only a change of a pod template whose record cannot be written is held back. A size bound on `spec.values` and `suiteValues` and an admission policy on annotations are a v0.12 item (lsn-operator WP-0013).
   16. An operator replica that has lost its leader lease but has not stopped yet can still run a whole pass of an app: its record, its window, its final write and an apply (leader election,
       residual 5). The next pass of the new leader writes its own verdict again.
