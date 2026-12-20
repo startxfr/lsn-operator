@@ -229,8 +229,9 @@ that stopped early, or a change that could not be recorded), or stopped checking
 sends a Warning event on the app, and the operator log records the failed write:
 
 - `VerdictNotStored`, "the stored status no longer says that the pods are the render": the
-  operator withdrew the last verdict: the app has no `Available` condition (read it as not
-  available) and no live state. The details of a refusal are only in the `PodsDrifted`
+  operator withdrew the last verdict: the app has no `Available`, `Progressing` or
+  `Degraded` condition (read it as not available; the Available column of `kubectl get` is
+  empty) and no live state. The details of a refusal are only in the `PodsDrifted`
   events.
 - `VerdictNotStored`, "the status that is stored does not say that the pods are the
   render": the stored status already said not available; the new refusal is only in the
@@ -239,8 +240,9 @@ sends a Warning event on the app, and the operator log records the failed write:
   again (then nothing was withdrawn). The status may still say `Available=True`. **This
   event is then the only signal** that something is wrong; do not trust the status of the
   app until it goes away.
-- `VerdictWithdrawn`: the app is being deleted (a finalizer keeps it): its pods are no
-  longer checked, and its status no longer says that they are the render. Find who holds
+- `VerdictWithdrawn`: the app is being deleted: its pods are no longer checked, and its
+  status no longer says that they are the render. A Normal event for a foreground deletion,
+  which ends by itself; a Warning when another finalizer keeps the app. Find who holds
   the finalizer (`kubectl -n acme get <kind> <app> -o jsonpath='{.metadata.finalizers}'`).
 
 The usual cause is an object padded up to the size limit of the API server (large

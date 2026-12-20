@@ -152,8 +152,9 @@ team decision (lsn-startx-context rule R6).
 
 ## Notes
 
-- Ships off (lsn-security, 2026-12-19): Grist is in the API and in the controller behind `--enable-grist`, off by default. It stays off in every shipped manifest, bundle and sample (`TestGristIsOffInEveryShippedManifest`: `main.go`, read with go/ast, spells the flag once, declares it with the default false, never assigns the variable, calls no `flag.Set`, writes no
-`os.Args`, builds no flag from two strings, and gives the variable to both reconcilers; the check reads source, so a value computed another way is for the review to catch; `config/`, `catalog/`, `.github/`, `releases/`, `hack/`, the `Dockerfile`, the `Makefile` and `bundle/` when it exists hold no `--enable-grist`, YAML decoded),
+- Ships off (lsn-security, 2026-12-19): Grist is in the API and in the controller behind `--enable-grist`, off by default. It stays off in every shipped manifest, bundle and sample (`TestGristIsOffInEveryShippedManifest`: `main.go`, read with go/ast, spells the flag once, declares it and the variable once with the default false, and gives the variable to both
+reconcilers; it refuses an assignment to the variable or to `os.Args` (or one of its items), a call of `Set` or `VisitAll` on the flags, and a flag built from two string literals. The check
+reads source for these patterns only; any other way to compute the value is for the review to catch; `config/`, `catalog/`, `.github/`, `releases/`, `hack/`, the `Dockerfile`, the `Makefile` and `bundle/` when it exists hold no `--enable-grist`, YAML decoded),
   with the flag off a Grist and a Suite that enables Grist create nothing and say why, and a Suite that disables Grist deletes the Grist it made, so that nothing stays deployed. The user guide (T7, T11) says that the kind
   exists in the API and is not supported until the flag is on. The flag is switched on only after the patch of the fork for the boot key (fork WP-0014, T9: case-sensitive routing, and the boot login off or the key
   never printed while OIDC is active, with a test that lsn-security can run) is reviewed and in the image.
