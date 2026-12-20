@@ -16,8 +16,11 @@ import (
 	"slices"
 	"strings"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 )
@@ -499,6 +502,54 @@ func KeycloakRolledOut(u *unstructured.Unstructured) bool {
 		return false
 	}
 	return false
+}
+
+// keycloakHTTPEnv is the variable through which the Keycloak operator gives spec.http.httpEnabled to the Keycloak container. RHBK
+// writes it explicitly, "false" when the port is closed (read on the SNO lab at the v0.11.0-rc.1 gate, the StatefulSet of a platform
+// whose port was closed): a value other than "false", a value from a reference, or no value at all is taken as open.
+const keycloakHTTPEnv = "KC_HTTP_ENABLED"
+
+// KeycloakPodsServeNoHTTP tells whether the pods of a Keycloak resource no longer serve HTTP, from the StatefulSet that the Keycloak
+// operator runs for it, or why not: the Ready condition of the resource is not enough, as the Keycloak operator may report it for the
+// new generation before its StatefulSet rolls (G1 of the v0.11.0-rc.1 gate). It holds when:
+//   - the StatefulSet is controlled by that very Keycloak resource (its UID): the platform namespace is written by the cluster admin,
+//     the Keycloak operator and this operator only, never by a team (ADR-0028), and anything else there is not taken as the pods of
+//     Keycloak;
+//   - its Keycloak container has HTTP off in its template (keycloakHTTPEnv is "false");
+//   - it has rolled that template out: its status is of its generation, every replica is updated, ready and available, and the current
+//     revision is the update revision.
+func KeycloakPodsServeNoHTTP(kc *unstructured.Unstructured, sts *appsv1.StatefulSet) (bool, string) {
+	owner := metav1.GetControllerOf(sts)
+	if owner == nil || owner.Kind != "Keycloak" || owner.UID != kc.GetUID() {
+		return false, fmt.Sprintf("the StatefulSet %s is not controlled by the Keycloak resource", sts.Name)
+	}
+	if gv, err := schema.ParseGroupVersion(owner.APIVersion); err != nil || gv.Group != schema.FromAPIVersionAndKind(KeycloakAPIVersion, "Keycloak").Group {
+		return false, fmt.Sprintf("the StatefulSet %s is not controlled by the Keycloak resource", sts.Name)
+	}
+	httpOff := false
+	for _, c := range sts.Spec.Template.Spec.Containers {
+		if c.Name != "keycloak" {
+			continue
+		}
+		for _, e := range c.Env {
+			if e.Name == keycloakHTTPEnv {
+				httpOff = e.ValueFrom == nil && e.Value == "false"
+			}
+		}
+	}
+	if !httpOff {
+		return false, fmt.Sprintf("the pods of the StatefulSet %s are not made with HTTP off yet", sts.Name)
+	}
+	want := int32(1)
+	if sts.Spec.Replicas != nil {
+		want = *sts.Spec.Replicas
+	}
+	st := sts.Status
+	if st.ObservedGeneration < sts.Generation || st.Replicas != want || st.UpdatedReplicas != want || st.ReadyReplicas != want ||
+		st.AvailableReplicas != want || st.UpdateRevision == "" || st.CurrentRevision != st.UpdateRevision {
+		return false, fmt.Sprintf("the StatefulSet %s has not rolled out its pods with HTTP off yet", sts.Name)
+	}
+	return true, ""
 }
 
 // plain turns a Kubernetes API value into the maps and slices of an unstructured object.

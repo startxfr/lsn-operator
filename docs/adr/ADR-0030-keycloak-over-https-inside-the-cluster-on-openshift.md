@@ -168,9 +168,12 @@ Chosen option 2, and sub-option a.
        can still answer the probe path while ours is admitted: availability only, in the class of the host claims that existed before this
        change (WP-0013).
      - **`KeycloakOverHTTP` measures the pods.** It goes only when the `Ready` condition of the Keycloak resource is the one of its current
-       generation (`observedGeneration`), not when the apply that closes the port was accepted. The resource is read from the API server
-       after the apply, never older than the generation it returned (the cache lagged by one generation on the `v0.11.0-rc.1` gate), and
-       a `Ready` that names no generation is not taken as current: the condition stays.
+       generation (`observedGeneration`), not when the apply that closes the port was accepted, **and** when the StatefulSet that the
+       Keycloak operator runs for it, controlled by that resource, has rolled out pods with HTTP off (`KC_HTTP_ENABLED` is `false` in its
+       template, its status of its generation, every replica updated, ready and available, one revision). On the `v0.11.0-rc.1` gate the
+       condition went 20 to 30 s early: the probable cause, consistent with the watcher log and not verified, is a `Ready` that the
+       Keycloak operator reported for the new generation before its StatefulSet rolled. A `Ready` that names no generation, a
+       StatefulSet that cannot be read or that another object controls: the condition stays.
      - **"Never reopened" is true of this operator.** A downgrade of the operator binary to `v0.10` applies `httpEnabled: true` again.
      - A restore that brings the Keycloak resource back **with its old `ownerReference`** (a UID that no longer exists): the apply of the
        operator is refused, the platform is in error and waits (fail closed), and the garbage collector may delete the resource first.

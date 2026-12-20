@@ -14,6 +14,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -158,6 +159,26 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		Expect(k8sClient.Status().Update(ctx, kc)).To(Succeed())
 		admitRoute(e, true)
 	}
+	// keycloakPods plays the Keycloak operator and the StatefulSet controller for the pods of Keycloak: the StatefulSet of the Keycloak
+	// resource, controlled by it, with KC_HTTP_ENABLED set to http in its template, its one replica updated, ready and available, and the
+	// revisions given (the pods have rolled out when current is update).
+	keycloakPods := func(e *httpsEnv, http, current, update string) {
+		GinkgoHelper()
+		kc := e.keycloakResource()
+		sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Namespace: e.ns, Name: kc.GetName()}}
+		_, err := controllerutil.CreateOrUpdate(ctx, k8sClient, sts, func() error {
+			labels := map[string]string{"app": "keycloak"}
+			sts.Spec.Selector = &metav1.LabelSelector{MatchLabels: labels}
+			sts.Spec.Template.Labels = labels
+			sts.Spec.Template.Spec.Containers = []corev1.Container{{Name: "keycloak", Image: "keycloak",
+				Env: []corev1.EnvVar{{Name: "KC_HTTP_ENABLED", Value: http}}}}
+			return controllerutil.SetControllerReference(kc, sts, k8sClient.Scheme())
+		})
+		Expect(err).NotTo(HaveOccurred())
+		sts.Status = appsv1.StatefulSetStatus{ObservedGeneration: sts.Generation, Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1,
+			AvailableReplicas: 1, CurrentRevision: current, UpdateRevision: update}
+		Expect(k8sClient.Status().Update(ctx, sts)).To(Succeed())
+	}
 	httpEnabled := func(e *httpsEnv) bool {
 		GinkgoHelper()
 		on, found, _ := unstructured.NestedBool(e.keycloakResource().Object, "spec", "http", "httpEnabled")
@@ -263,7 +284,8 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		closing := meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionKeycloakOverHTTP)
 		Expect(closing).NotTo(BeNil(), "the pods that serve HTTP may still run")
 		Expect(closing.Message).To(ContainSubstring("closing"))
-		By("removing KeycloakOverHTTP once the Keycloak operator reports Ready for the generation that closed the port")
+		By("removing KeycloakOverHTTP once the Keycloak operator reports Ready for the generation that closed the port, and its pods rolled")
+		keycloakPods(e, "false", "closed", "closed")
 		closed := e.keycloakResource()
 		Expect(unstructured.SetNestedSlice(closed.Object, []any{map[string]any{"type": "Ready", "status": "True",
 			"observedGeneration": closed.GetGeneration()}}, "status", "conditions")).To(Succeed())
@@ -1001,8 +1023,9 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		Expect(warning).NotTo(BeNil(), "the pods may still serve HTTP: the condition measures the pods, not the apply")
 		Expect(warning.Message).To(ContainSubstring("closing"))
 
-		By("Ready for the current generation: the condition goes")
+		By("Ready for the current generation, and the pods rolled out with HTTP off: the condition goes")
 		readyAt(e.keycloakResource().GetGeneration())
+		keycloakPods(e, "false", "closed", "closed")
 		e.reconcileOnce()
 		Expect(meta.FindStatusCondition(e.sp.Status.Conditions, lasuitev1alpha1.ConditionKeycloakOverHTTP)).To(BeNil())
 	})
@@ -1021,6 +1044,8 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		open := e.keycloakResource().GetGeneration()
 		readyAt(open)
 		stale := e.keycloakResource() // the pods that serve HTTP, Ready for their generation
+		// The StatefulSet says closed already: here only the generation of the resource that is read holds the condition.
+		keycloakPods(e, "false", "closed", "closed")
 		DeferCleanup(func() { e.r.Client, e.r.APIReader = k8sClient, nil })
 
 		By("the cache and the reader both lag the apply that closes the port: the condition stays, closing")
@@ -1040,6 +1065,61 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		e.reconcileOnce()
 		Expect(meta.FindStatusCondition(e.sp.Status.Conditions, lasuitev1alpha1.ConditionKeycloakOverHTTP)).To(BeNil(),
 			"the resource is read from the API server, not from the cache")
+	})
+
+	It("keeps KeycloakOverHTTP while the Keycloak operator reports Ready for the closure before its StatefulSet has rolled (G1)", func() {
+		// The sequence of the SNO gate of v0.11.0-rc.1: the resource of the closure is reported Ready for its generation while the
+		// StatefulSet still runs the pods that serve HTTP; the condition went then. It goes only when the pods have rolled.
+		e := httpsRecorded("ctl-https-transient")
+		readyAt := func(generation int64) {
+			GinkgoHelper()
+			kc := e.keycloakResource()
+			Expect(unstructured.SetNestedSlice(kc.Object, []any{map[string]any{"type": "Ready", "status": "True", "observedGeneration": generation}},
+				"status", "conditions")).To(Succeed())
+			Expect(k8sClient.Status().Update(ctx, kc)).To(Succeed())
+		}
+		readyAt(e.keycloakResource().GetGeneration())
+		keycloakPods(e, "true", "open", "open")
+		e.reconcileOnce() // the closure
+		Expect(e.sp.Status.IdentityTransport).To(Equal("httpsOnly"))
+		Expect(httpEnabled(e)).To(BeFalse())
+
+		closing := func(step string) {
+			GinkgoHelper()
+			c := meta.FindStatusCondition(e.sp.Status.Conditions, lasuitev1alpha1.ConditionKeycloakOverHTTP)
+			Expect(c).NotTo(BeNil(), step)
+			Expect(c.Message).To(ContainSubstring("closing"), step)
+		}
+		By("Ready for the new generation, and the StatefulSet still makes its pods with HTTP on")
+		readyAt(e.keycloakResource().GetGeneration())
+		e.reconcileOnce()
+		closing("the pods of the StatefulSet serve HTTP")
+
+		By("the template has HTTP off, and the pods of the old revision still run")
+		keycloakPods(e, "false", "open", "closed")
+		e.reconcileOnce()
+		closing("the old revision runs")
+
+		By("a StatefulSet of the name that another object controls is not the one of Keycloak")
+		sts := &appsv1.StatefulSet{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: e.ns, Name: e.keycloakResource().GetName()}, sts)).To(Succeed())
+		sts.OwnerReferences = nil
+		Expect(k8sClient.Update(ctx, sts)).To(Succeed())
+		sts.Status.CurrentRevision = sts.Status.UpdateRevision
+		sts.Status.ObservedGeneration = sts.Generation
+		Expect(k8sClient.Status().Update(ctx, sts)).To(Succeed())
+		e.reconcileOnce()
+		closing("a StatefulSet that the Keycloak resource does not control")
+
+		By("rolled out, with HTTP off, while the cache still holds the StatefulSet from before: the condition goes, read from the API server")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(sts), sts)).To(Succeed())
+		stale := sts.DeepCopy() // a StatefulSet of the name that the Keycloak resource does not control
+		keycloakPods(e, "false", "closed", "closed")
+		DeferCleanup(func() { e.r.Client, e.r.APIReader = k8sClient, nil })
+		e.r.Client = laggingCache{Client: k8sClient, stale: []client.Object{stale}}
+		e.r.APIReader = k8sClient
+		e.reconcileOnce()
+		Expect(meta.FindStatusCondition(e.sp.Status.Conditions, lasuitev1alpha1.ConditionKeycloakOverHTTP)).To(BeNil())
 	})
 
 	It("judges the Keycloak database on what the API server holds after the apply, not on a cache one generation behind (S3)", func() {

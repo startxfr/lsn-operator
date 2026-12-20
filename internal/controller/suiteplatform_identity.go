@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -262,7 +263,7 @@ func (r *SuitePlatformReconciler) reconcileKeycloak(ctx context.Context, sp *las
 		return 0, err
 	}
 	ready, msg := identity.KeycloakReady(observed)
-	rolledOut := keycloakRolledOut(observed, applied)
+	rolledOut := identity.OverHTTPS(sp) && keycloakRolledOut(observed, applied) && r.keycloakPodsServeNoHTTP(ctx, observed)
 	setTransportCondition(sp, rolledOut)
 	if waiting != "" {
 		setIdentity(sp, metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady, waiting)
@@ -273,6 +274,19 @@ func (r *SuitePlatformReconciler) reconcileKeycloak(ctx context.Context, sp *las
 		return keycloakPoll, nil
 	}
 	return r.finishKeycloak(ctx, sp, observed, rolledOut, tls, serviceCA, trust.Bundle, msg)
+}
+
+// keycloakPodsServeNoHTTP reads the StatefulSet that the Keycloak operator runs for the Keycloak resource, of its name in the platform
+// namespace, and tells whether its pods no longer serve HTTP (identity.KeycloakPodsServeNoHTTP). It is read with the APIReader: a
+// StatefulSet is typed, and r.Get would read the cache, which may hold it from before the roll. Not found, Forbidden, any error: the
+// pods are not known to be closed, and the condition that waits on them stays.
+func (r *SuitePlatformReconciler) keycloakPodsServeNoHTTP(ctx context.Context, observed *unstructured.Unstructured) bool {
+	sts := &appsv1.StatefulSet{}
+	if err := r.reader().Get(ctx, client.ObjectKey{Namespace: observed.GetNamespace(), Name: observed.GetName()}, sts); err != nil {
+		return false
+	}
+	closed, _ := identity.KeycloakPodsServeNoHTTP(observed, sts)
+	return closed
 }
 
 // keycloakRolledOut tells whether the pods of the Keycloak resource have rolled out for the generation that the pass applied, at least:
