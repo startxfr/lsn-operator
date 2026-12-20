@@ -70,12 +70,14 @@ pass. The `Suite` reports it in `AppsReady`, with the name of the app and its re
   stops the app (`PolicyRefused`, with the paths): set the keys under it instead.
 - **The certificate of pymta and the relay.** On a Messages of a `Suite`, `pymta.tls`,
   anything under `smtp.relay`, or `smtp.tlsSecurityLevel` in `spec.values` (or a `pymta` or
-  `smtp` that is not a map) stops the app (`PolicyRefused`): they come from the `Suite`
+  `smtp` that is not a map), and a variable `MTA_OUT_*` in `envVars` or in the `envVars` of a
+  component, stop the app (`PolicyRefused`): they come from the `Suite`
   (`spec.apps.messages`, and its values).
 - **What `spec.values` of Messages can still do** (until `v0.12`). Messages has no list of
   allowed values yet, so on a Messages of a `Suite`, `spec.values` can still mount or point
   to other files and variables than the `Suite`'s (`pymta.extraVolumes`, `pymta.envVars`,
-  `envVars`, and the rest of its chart). Docs, Drive and the file scanner are limited by the
+  `envVars`, and the rest of its chart), and the `envVars` of a component can override a
+  variable that the operator sets (such as `PGSSLMODE`). Docs, Drive and the file scanner are limited by the
   list of their suite release.
 - Disabling an app deletes its resource, the objects of its chart, and the `spec.values`
   you set on it: put the values meant to last on the `Suite`. For Messages, back up the

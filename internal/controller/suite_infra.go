@@ -717,7 +717,12 @@ func (r *SuiteReconciler) secretKey(ctx context.Context, namespace, name, key st
 func (r *SuiteReconciler) applyOwned(ctx context.Context, s *lasuitev1alpha1.Suite, obj client.Object) error {
 	if isSecret(obj) {
 		existing := &corev1.Secret{}
-		err := r.Get(ctx, client.ObjectKey{Namespace: obj.GetNamespace(), Name: obj.GetName()}, existing)
+		key := client.ObjectKey{Namespace: obj.GetNamespace(), Name: obj.GetName()}
+		err := r.Get(ctx, key, existing)
+		if apierrors.IsNotFound(err) {
+			// The cache may not have seen a Secret made a moment ago.
+			err = r.reader().Get(ctx, key, existing)
+		}
 		released := err == nil && metav1.GetControllerOf(existing) == nil && existing.Labels[infra.LabelSuite] == s.Name
 		switch {
 		case apierrors.IsNotFound(err):

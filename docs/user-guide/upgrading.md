@@ -594,9 +594,9 @@ resource of a `Suite` by hand.
 - **Replicas in `spec.values`** of an app of a `Suite` (`backend.replicas`, `app.replicaCount`...) are no longer applied:
   the app runs the replicas of the `Suite` and `Supported` names the values that it skipped. Move them to
   `spec.apps.<app>.values` of the `Suite` before the upgrade.
-- **`pymta.tls`, `smtp.relay` or `smtp.tlsSecurityLevel` in `spec.values` of a Messages of a `Suite`**, or a `pymta` or
-  `smtp` that is not a map, stops Messages (`PolicyRefused`): move them to `spec.apps.messages` (and its values) before
-  the upgrade. Other keys of `spec.values` of Messages are not limited until it has a list of allowed values (`v0.12`):
+- **`pymta.tls`, `smtp.relay` or `smtp.tlsSecurityLevel` in `spec.values` of a Messages of a `Suite`**, a `pymta` or
+  `smtp` that is not a map, or a variable `MTA_OUT_*` in `envVars` (top level or of a component), stops Messages
+  (`PolicyRefused`): move them to `spec.apps.messages` (and its values) before the upgrade. Other keys of `spec.values` of Messages are not limited until it has a list of allowed values (`v0.12`):
   they can still mount or point to other files and variables than the `Suite`'s.
 - **`null`, a scalar or a list in `spec.values` where `spec.apps.<app>.values` of the `Suite` holds a map**
   (`backend: null`) stops the app (`PolicyRefused`): set the keys under it instead.
@@ -605,8 +605,8 @@ resource of a `Suite` by hand.
   Docs, Drive and the file scanner need `2027.1.0-alpha.13` or later, and **a standalone Messages stops being applied
   in every release**: what runs keeps running, but no change reaches it. Before the upgrade, list the standalone apps and
   their release with
-  `kubectl get docs,drives,messages,filescanners -A -o custom-columns=KIND:.kind,NAMESPACE:.metadata.namespace,NAME:.metadata.name,OWNER:.metadata.ownerReferences[0].kind,VERSION:.spec.version`
-  (an empty `OWNER` is standalone): move a Docs, Drive or file scanner to `2027.1.0-alpha.13`, and a Messages into a
+  `kubectl get docs,drives,messages,filescanners -A -o custom-columns=KIND:.kind,NAMESPACE:.metadata.namespace,NAME:.metadata.name,CONTROLLER:.metadata.ownerReferences[?(@.controller==true)].kind,VERSION:.spec.version`
+  (an empty `CONTROLLER` is standalone): move a Docs, Drive or file scanner to `2027.1.0-alpha.13`, and a Messages into a
   `Suite`.
 - **A standalone app that names a Secret of the operator** in its connections, its relay or its pymta certificate (a
   connection Secret of a `Suite`, an `extraClients` Secret, a Secret of CloudNativePG) stops (`PolicyRefused`, with the

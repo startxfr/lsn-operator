@@ -272,8 +272,8 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 	// Supported: what the operator cannot vouch for.
 	notApplied := vals.notApplied
 	if len(droppedReplicas) > 0 {
-		notApplied = append(slices.Clone(notApplied), namedFirst(prefixed("spec.values.", droppedReplicas))...)
-		notApplied[len(notApplied)-1] += " (the replicas of an app of a Suite come from the Suite)"
+		notApplied = append(slices.Clone(notApplied), strings.Join(namedFirst(prefixed("spec.values.", droppedReplicas)), ", ")+
+			" (the replicas of an app of a Suite come from the Suite)")
 	}
 	if ignored {
 		notApplied = append(slices.Clone(notApplied), "spec.release (the Suite sets the release source of its apps)")

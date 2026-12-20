@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -250,12 +251,41 @@ func suiteMailOnly(a appObject) *step {
 			set = append(set, p)
 		}
 	}
+	set = append(set, relayVariables(v)...)
 	if len(set) == 0 {
 		return nil
 	}
-	return &step{stateDegraded, lasuitev1alpha1.ReasonPolicyRefused, "spec.values sets " + strings.Join(set, ", ") +
+	return &step{stateDegraded, lasuitev1alpha1.ReasonPolicyRefused, "spec.values sets " + strings.Join(namedFirst(set), ", ") +
 		": the certificate of pymta and the relay of a Messages of a Suite come from the Suite only (spec.apps.messages, " +
 		"and its values), and nothing is applied", 0}
+}
+
+// relayVariablePrefix starts the variables that the chart of Messages derives from smtp.relay and smtp.tlsSecurityLevel
+// (MTA_OUT_RELAY_HOST, MTA_OUT_SMTP_TLS_SECURITY_LEVEL...). The chart layers envVars, then the envVars of each component, over
+// them, the last one winning: setting one there would send the mail, and the credentials of the relay of the Suite, elsewhere.
+const relayVariablePrefix = "MTA_OUT_"
+
+// relayVariables returns the paths at which values sets a variable of the relay in envVars or in the envVars of a component.
+func relayVariables(values map[string]any) []string {
+	var out []string
+	check := func(prefix string, env any) {
+		vars, ok := env.(map[string]any)
+		if !ok {
+			return
+		}
+		for _, name := range slices.Sorted(maps.Keys(vars)) {
+			if strings.HasPrefix(name, relayVariablePrefix) {
+				out = append(out, prefix+"envVars."+name)
+			}
+		}
+	}
+	check("", values["envVars"])
+	for _, key := range slices.Sorted(maps.Keys(values)) {
+		if component, ok := values[key].(map[string]any); ok {
+			check(key+".", component["envVars"])
+		}
+	}
+	return out
 }
 
 // setsPath returns the dotted path at which values sets path or replaces one of its parents with something that is not a map, or
@@ -268,11 +298,11 @@ func setsPath(values map[string]any, path []string) string {
 			return ""
 		}
 		if i == len(path)-1 {
-			return "spec.values." + strings.Join(path, ".")
+			return strings.Join(path, ".")
 		}
 		next, isMap := v.(map[string]any)
 		if !isMap {
-			return "spec.values." + strings.Join(path[:i+1], ".") + " (not a map)"
+			return strings.Join(path[:i+1], ".") + " (not a map)"
 		}
 		cur = next
 	}

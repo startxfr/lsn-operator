@@ -114,13 +114,14 @@ func TestASuiteMessagesTakesTheCertificateOfPymtaFromTheSuite(t *testing.T) {
 	const fromApp = `{"pymta":{"tls":{"enabled":true,"existingSecret":"stolen-cert"}}}`
 
 	if s := suiteMailOnly(messages(true, fromSuite, fromApp)); s == nil || s.reason != lasuitev1alpha1.ReasonPolicyRefused ||
-		!strings.Contains(s.message, "spec.values sets spec.values.pymta.tls") {
+		!strings.Contains(s.message, "spec.values sets pymta.tls") {
 		t.Errorf("a Suite Messages with pymta.tls in spec.values: %+v", s)
 	}
 	if s := suiteMailOnly(messages(true, fromSuite, `{"backend":{"replicas":1}}`)); s != nil {
 		t.Errorf("a Suite Messages without pymta.tls in spec.values: %+v", s)
 	}
-	if s := suiteMailOnly(messages(true, fromSuite, `{"pymta":{"resources":{}},"smtp":{"other":1}}`)); s != nil {
+	if s := suiteMailOnly(messages(true, fromSuite, `{"pymta":{"resources":{}},"smtp":{"other":1},"envVars":{"LOG_LEVEL":"debug"},`+
+		`"backend":{"envVars":{"MTA_IN_X":"1"}}}`)); s != nil {
 		t.Errorf("a Suite Messages with other pymta values: %+v", s)
 	}
 	// A pymta that is not a map would erase the pymta.tls of the Suite in the merge.
@@ -128,7 +129,10 @@ func TestASuiteMessagesTakesTheCertificateOfPymtaFromTheSuite(t *testing.T) {
 		// The relay and its TLS level (the outbound connection), and their parents.
 		`{"smtp":null}`, `{"smtp":"x"}`, `{"smtp":{"relay":"x"}}`, `{"smtp":{"relay":{"host":"relay.example.org"}}}`,
 		`{"smtp":{"relay":{"existingSecret":"s"}}}`, `{"smtp":{"relay":{"port":25}}}`, `{"smtp":{"relay":{"username":"u"}}}`,
-		`{"smtp":{"tlsSecurityLevel":"none"}}`} {
+		`{"smtp":{"tlsSecurityLevel":"none"}}`,
+		// The variables that the chart derives from them, which envVars and the envVars of a component override.
+		`{"envVars":{"MTA_OUT_RELAY_HOST":"relay.example.org:587"}}`, `{"backend":{"envVars":{"MTA_OUT_SMTP_TLS_SECURITY_LEVEL":"none"}}}`,
+		`{"workers":{"envVars":{"MTA_OUT_MODE":"direct"}}}`} {
 		if s := suiteMailOnly(messages(true, fromSuite, values)); s == nil || s.reason != lasuitev1alpha1.ReasonPolicyRefused {
 			t.Errorf("a Suite Messages with %s: %+v", values, s)
 		}

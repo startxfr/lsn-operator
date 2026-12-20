@@ -380,3 +380,60 @@ func TestAStandaloneAppStopsOnAMissingSecret(t *testing.T) {
 		t.Errorf("every Secret of the team is there: %+v", st)
 	}
 }
+
+// TestTheSuiteCarriesOnWithItsOwnAppThatTheCacheMissed checks S-3 of the independent review: the cache has not seen the app that
+// the Suite created and recorded in its last pass. The create meets AlreadyExists, the live object is the Suite's and recorded, so
+// the pass applies instead of stopping.
+func TestTheSuiteCarriesOnWithItsOwnAppThatTheCacheMissed(t *testing.T) {
+	scheme := recordScheme(t)
+	s, sp := kindsSuite()
+	s.ResourceVersion = ""
+	app, _ := suiteAppFor(release.AppDocs, release.AppDocs)
+	mine := suiteAppObject(s, sp, app, s.Spec.Apps.Docs, false, a9).(*lasuitev1alpha1.Docs)
+	mine.UID = "d1"
+	isController := true
+	mine.OwnerReferences = []metav1.OwnerReference{{APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "Suite",
+		Name: s.Name, UID: s.UID, Controller: &isController}}
+	s.Status.CreatedApps = map[string]types.UID{"docs": "d1"}
+	var applies int
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(s, sp, mine).WithStatusSubresource(s).
+		WithInterceptorFuncs(createOnly(&applies)).Build()
+	r := &SuiteReconciler{Client: c, APIReader: c, Scheme: scheme}
+	ctx := context.Background()
+	if err := c.Get(ctx, client.ObjectKeyFromObject(s), s); err != nil {
+		t.Fatal(err)
+	}
+	desired := suiteAppObject(s, sp, app, s.Spec.Apps.Docs, false, a9)
+	conflict, err := r.putApp(ctx, s, app, desired, nil, app.kind.newObject())
+	if err != nil || conflict != "" || applies != 1 {
+		t.Errorf("its own app, missed by the cache: %q %v, %d applies", conflict, err, applies)
+	}
+}
+
+// TestACreatedAppThatCannotBeRecordedGoes checks S-4 of the independent review: when the record of a created app cannot be written,
+// the app is deleted by its UID, so that no controlled and unrecorded app is left to become an AppConflict.
+func TestACreatedAppThatCannotBeRecordedGoes(t *testing.T) {
+	scheme := recordScheme(t)
+	s, sp := kindsSuite()
+	s.ResourceVersion = ""
+	var applies int
+	funcs := createOnly(&applies)
+	funcs.SubResourceUpdate = func(context.Context, client.Client, string, client.Object, ...client.SubResourceUpdateOption) error {
+		return apierrors.NewInternalError(context.DeadlineExceeded)
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(s, sp).WithStatusSubresource(s).WithInterceptorFuncs(funcs).Build()
+	r := &SuiteReconciler{Client: c, APIReader: c, Scheme: scheme}
+	ctx := context.Background()
+	if err := c.Get(ctx, client.ObjectKeyFromObject(s), s); err != nil {
+		t.Fatal(err)
+	}
+	app, _ := suiteAppFor(release.AppDocs, release.AppDocs)
+	desired := suiteAppObject(s, sp, app, s.Spec.Apps.Docs, false, a9)
+	if _, err := r.putApp(ctx, s, app, desired, nil, app.kind.newObject()); err == nil {
+		t.Fatal("a record that cannot be written is not an error")
+	}
+	err := c.Get(ctx, client.ObjectKey{Namespace: "ns", Name: "docs"}, &lasuitev1alpha1.Docs{})
+	if !apierrors.IsNotFound(err) {
+		t.Errorf("the unrecorded Docs is still there: %v", err)
+	}
+}

@@ -294,7 +294,8 @@ func appsReadyCondition(s *lasuitev1alpha1.Suite, conflicts []string, refused []
 		cond.Status, cond.Reason = metav1.ConditionFalse, lasuitev1alpha1.ReasonAppConflict
 		cond.Message = strings.Join(conflicts, "; ") + ": the Suite does not manage it. Put the fields back, or delete " +
 			"the resource with --cascade=orphan (never the default cascade for Messages, whose Secret of generated keys holds " +
-			"the salt key of its database), and the Suite creates its own"
+			"the salt key of its database), and the Suite creates its own; the new app takes the Secret <name>-generated left " +
+			"behind only once a namespace admin sets lasuite.startx.fr/generated-for on it to the UID of the new app (user guide)"
 	case len(refused) > 0:
 		cond.Status, cond.Reason = metav1.ConditionFalse, refused[0].reason
 		names := make([]string, 0, len(refused))
@@ -391,8 +392,17 @@ func (r *SuiteReconciler) putApp(ctx context.Context, s *lasuitev1alpha1.Suite, 
 	}
 	if existing == nil {
 		// Create, never apply: an apply would take over a resource of that name that the cache has not seen yet (a standalone
-		// app of a team) and the record would call it the Suite's. AlreadyExists stops the pass, and the next one reads it.
-		if err := r.createApp(ctx, s, app, desired); err != nil {
+		// app of a team) and the record would call it the Suite's. AlreadyExists stops the pass, and the next one reads it,
+		// unless the resource is the one that this Suite created and recorded, which the cache has not seen yet.
+		err := r.createApp(ctx, s, app, desired)
+		if apierrors.IsAlreadyExists(err) {
+			live := app.kind.newObject()
+			if r.reader().Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: app.name}, live) == nil &&
+				metav1.IsControlledBy(live, s) && recordedBy(s, live) {
+				err = r.applyApp(ctx, s, desired)
+			}
+		}
+		if err != nil {
 			return "", err
 		}
 	} else if err := r.applyApp(ctx, s, desired); err != nil {
@@ -661,6 +671,11 @@ func (r *SuiteReconciler) createApp(ctx context.Context, s *lasuitev1alpha1.Suit
 		return nil
 	})
 	if err != nil {
+		// Not recorded, the resource would be the Suite's in nothing but its controller reference, and an AppConflict once the
+		// Suite changes. It goes, by UID: the next pass creates it again.
+		if derr := r.Delete(ctx, obj, client.Preconditions{UID: &uid}); client.IgnoreNotFound(derr) != nil {
+			return fmt.Errorf("record the app %s: %w; and delete it: %w", app.name, err, derr)
+		}
 		return fmt.Errorf("record the app %s: %w", app.name, err)
 	}
 	recordApp(s, app.name, uid)

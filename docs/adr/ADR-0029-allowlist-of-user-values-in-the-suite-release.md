@@ -116,5 +116,6 @@ H-grist-followups).
   need `2027.1.0-alpha.13` or later; no standalone Messages runs until Messages can carry a list. An unreadable release
   or a missing entry refuses too.
 - Residual until Messages has a list (`v0.12`): on a Messages of a `Suite`, `spec.values` can still mount or point to
-  other files and variables than the `Suite`'s (`pymta.extraVolumes`, `pymta.envVars`, `envVars`); only `pymta.tls`,
-  `smtp.relay` and `smtp.tlsSecurityLevel` are refused there.
+  other files and variables than the `Suite`'s (`pymta.extraVolumes`, `pymta.envVars`, `envVars`), and the `envVars` of
+  a component can override a variable that the operator sets (such as `PGSSLMODE`); only `pymta.tls`, `smtp.relay`,
+  `smtp.tlsSecurityLevel` and the variables `MTA_OUT_*` of the relay are refused there.
