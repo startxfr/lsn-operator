@@ -84,6 +84,25 @@ enrolled() { nslabel "$1" 'lasuite\.startx\.fr/tenant-of'; }
 # platformof <namespace>: the SuitePlatform whose namespace it is, empty when it is not one.
 platformof() { nslabel "$1" 'lasuite\.startx\.fr/platform'; }
 
+# hascrd <plural>: the name of the CRD of an app kind, empty when the cluster has none: it comes with a later bundle, and
+# the namespaces are enrolled before the operator moves (a v0.10 cluster has no grists). Only a NotFound of the CRD, an
+# answer of the server, means "none": the error of kubectl get on a kind it cannot map is also what a failed discovery
+# gives, so it is never taken for an absent kind. Any other error stops the script.
+hascrd() {
+  local out err status=0
+  err="$(mktemp)"
+  out="$(kubectl get customresourcedefinition "$1.lasuite.startx.fr" -o name 2>"$err")" || status=$?
+  if ((status == 0)); then
+    printf '%s' "$out"
+  elif ! grep -q NotFound "$err"; then
+    local reason
+    reason="$(cat "$err")"
+    rm -f "$err"
+    die "cannot read the CRD $1.lasuite.startx.fr: $reason"
+  fi
+  rm -f "$err"
+}
+
 # plan: lines "<namespace> <platform> <kind>": kind tenant (a namespace of Suites, the platform it is enrolled for),
 # platform (the namespace of a SuitePlatform) or bind (a namespace where the operator writes, with no platform: the apps
 # without a Suite, the namespace of a referenced CloudNativePG cluster).
@@ -138,12 +157,40 @@ if ((all)); then
   while read -r ns; do
     [[ -n "$ns" ]] && { comments+=("# namespace $ns: holds a CloudNativePG cluster that a SuitePlatform references"); add "$ns" "-" bind; }
   done <<<"$cnpg_namespaces"
-  # The namespaces of the apps that no Suite owns: the operator writes there too.
-  app_namespaces="$(kubectl get docs.lasuite.startx.fr,drives.lasuite.startx.fr,messages.lasuite.startx.fr,filescanners.lasuite.startx.fr,grists.lasuite.startx.fr \
-    --all-namespaces -o jsonpath='{range .items[*]}{.metadata.namespace}{"\n"}{end}' | sort -u)"
-  while read -r ns; do
-    [[ -n "$ns" ]] && { comments+=("# namespace $ns: holds an app without a Suite"); add "$ns" "-" bind; }
-  done <<<"$app_namespaces"
+  # The namespaces of the apps: the operator writes in every one. Each line is "<namespace> <apiVersions of its owners
+  # of kind Suite>". The comments are hints read from the ownerReferences that the teams can write; the plan does not
+  # depend on them.
+  apps=""
+  for kind in docs drives messages filescanners grists; do
+    # Statements of their own: a die inside a command substitution leaves only the subshell, the assignment stops here.
+    crd="$(hascrd "$kind")"
+    if [[ -z "$crd" ]]; then
+      comments+=("# the cluster has no CRD $kind.lasuite.startx.fr: no app of that kind is listed")
+      continue
+    fi
+    found="$(kubectl get "$kind.lasuite.startx.fr" --all-namespaces \
+      -o jsonpath='{range .items[*]}{.metadata.namespace} {.metadata.ownerReferences[?(@.kind=="Suite")].apiVersion}{"\n"}{end}')"
+    apps+="$found"$'\n'
+  done
+  apps="$(LC_ALL=C sort -u <<<"$apps")"
+  declare -A noted=()
+  while read -r ns owners; do
+    [[ -n "$ns" ]] || continue
+    note="holds an app without a Suite"
+    read -ra owned_by <<<"$owners"
+    for owner in "${owned_by[@]}"; do
+      [[ "$owner" != lasuite.startx.fr/* ]] || note="holds an app of a Suite that is not listed (being deleted?)"
+    done
+    # An app of a Suite that is listed is in the namespace of that Suite, planned already: nothing to say.
+    if [[ "$note" == *"not listed"* && -n "${seen[$ns]:-}" ]]; then
+      note=""
+    fi
+    if [[ -n "$note" && -z "${noted[$ns $note]:-}" ]]; then
+      noted[$ns $note]=1
+      comments+=("# namespace $ns: $note")
+    fi
+    add "$ns" "-" bind
+  done <<<"$apps"
 else
   [[ ${#namespaces[@]} -gt 0 ]] || die "give namespaces, or --all" 2
   if [[ "$mode" == tenant && -z "$platform" ]]; then
