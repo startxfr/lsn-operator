@@ -46,7 +46,9 @@ const (
 	docsTestChart   = "6.1.1-startx.14"
 	// docsTestReleaseNoRescan is the test release without the capability malware-rescan.
 	docsTestReleaseNoRescan = "2027.1.0-alpha.9-norescan"
-	// docsTestReleaseNoList is the test release without the list of allowed values.
+	// docsAlpha12Chart is the chart of Docs that 2027.1.0-alpha.12 pins (testdata/alpha12).
+	docsAlpha12Chart = "6.1.1-startx.13"
+	// docsTestReleaseNoList is the test release without the list of allowed values, on that chart.
 	docsTestReleaseNoList = "2027.1.0-alpha.9-nolist"
 )
 
@@ -79,9 +81,16 @@ var _ = Describe("Docs controller", func() {
 		manifest := strings.Replace(string(data), rel.Apps[release.AppDocs].Chart.Repository,
 			"oci://"+reg.Host()+"/charts/docs", 1)
 		manifest = strings.Replace(manifest, rel.Apps[release.AppDocs].Chart.Digest, chartDesc.Digest.String(), 1)
-		// The same release without the list of allowed values, as before alpha.13.
-		reg.Push(GinkgoT(), docsTestReleaseNoList, release.ArtifactType, "", nil, release.LayerMediaType,
-			[]byte(strings.ReplaceAll(manifest, docsTestRelease, docsTestReleaseNoList)))
+		// The same release without the list of allowed values, as before alpha.13, on the chart that alpha.12 pins: the lists
+		// that the operator holds serve those releases only (C-F2 of lsn-security, 5458afff).
+		alpha12, err := os.ReadFile(filepath.Join("testdata", "alpha12", "docs-"+docsAlpha12Chart+".tgz"))
+		Expect(err).NotTo(HaveOccurred())
+		alpha12Desc := reg.Push(GinkgoT(), docsAlpha12Chart, "", registry.ConfigMediaType,
+			[]byte(`{"apiVersion":"v2","name":"docs","version":"`+docsAlpha12Chart+`"}`), registry.ChartLayerMediaType, alpha12)
+		unlisted := strings.ReplaceAll(manifest, docsTestRelease, docsTestReleaseNoList)
+		unlisted = strings.Replace(unlisted, "version: "+docsTestChart, "version: "+docsAlpha12Chart, 1)
+		unlisted = strings.Replace(unlisted, chartDesc.Digest.String(), alpha12Desc.Digest.String(), 1)
+		reg.Push(GinkgoT(), docsTestReleaseNoList, release.ArtifactType, "", nil, release.LayerMediaType, []byte(unlisted))
 		manifest = withAllowedValues(manifest, release.AppDocs)
 		// The same release without the re-scan capability, as before alpha.10.
 		without := strings.ReplaceAll(manifest, docsTestRelease, docsTestReleaseNoRescan)
@@ -520,6 +529,7 @@ var _ = Describe("Docs controller", func() {
 		Expect(meta.IsStatusConditionTrue(got.Status.Conditions, lasuitev1alpha1.ConditionDegraded)).To(BeFalse(),
 			"%v", got.Status.Conditions)
 		Expect(got.Status.Inventory).NotTo(BeEmpty())
+		Expect(got.Status.ChartVersion).To(Equal(docsAlpha12Chart), "the chart that alpha.12 pins")
 	})
 
 	It("rolls the pods that read the connection Secrets when one of them changes", func() {

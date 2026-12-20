@@ -785,6 +785,11 @@ func (r *SuiteReconciler) applyOwned(ctx context.Context, s *lasuitev1alpha1.Sui
 			// The apply goes by name: the UID of the object read makes it apply to that object only. The API server refuses a
 			// UID that is not the one of the object, so a Secret made again since the read is not written (envtest).
 			obj.SetUID(existing.UID)
+			// Fields that the operator holds through an update (a create whose handover was missed, a take back) go to its apply
+			// manager first, or a key that the Suite stops writing would never be dropped (B-S1 of lsn-security, 5458afff).
+			if err := r.handOverFields(ctx, existing); err != nil {
+				return err
+			}
 		}
 		absent = existing == nil
 	}
@@ -822,19 +827,23 @@ func (r *SuiteReconciler) createOwnedSecret(ctx context.Context, obj client.Obje
 	if err := r.Create(ctx, obj, client.FieldOwner(apply.FieldOwner)); err != nil {
 		return fmt.Errorf("create Secret %s: %w", obj.GetName(), err)
 	}
-	patch, err := csaupgrade.UpgradeManagedFieldsPatch(obj, sets.New(apply.FieldOwner), apply.FieldOwner)
-	if err != nil {
+	if err := r.handOverFields(ctx, obj); err != nil {
 		return err
-	}
-	if patch != nil {
-		if err := r.Patch(ctx, obj, client.RawPatch(types.JSONPatchType, patch)); err != nil {
-			return err
-		}
 	}
 	// One apply of what the Suite writes, on that very object: the pass ends with the Secret as the next applies leave it, so
 	// that they change nothing (its resource version is what the apps record, suite_trust.go).
 	want.SetUID(obj.GetUID())
 	return r.serverSideApply(ctx, want)
+}
+
+// handOverFields gives the apply manager of the operator the fields that its update manager holds on obj (csaupgrade): nothing
+// when there are none. The patch tests the resource version of obj, so a stale read changes nothing and the pass reads again.
+func (r *SuiteReconciler) handOverFields(ctx context.Context, obj client.Object) error {
+	patch, err := csaupgrade.UpgradeManagedFieldsPatch(obj, sets.New(apply.FieldOwner), apply.FieldOwner)
+	if err != nil || patch == nil {
+		return err
+	}
+	return r.Patch(ctx, obj, client.RawPatch(types.JSONPatchType, patch))
 }
 
 // dropEmpty removes the null creation timestamps that the conversion of a typed object

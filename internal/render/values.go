@@ -407,13 +407,17 @@ func setPath(values map[string]any, path string, fields map[string]any) {
 var replicaKeys = []string{"replicas", "replicaCount"}
 
 // DropReplicaCounts removes from values every key named replicas or replicaCount, at any depth (maps, and maps in lists), and
-// returns their paths, sorted. The replicas of a Suite-managed app come from the Suite only (user decision P4).
+// returns their paths, sorted. The replicas of a Suite-managed app come from the Suite only (user decision P4). A map that the
+// drop leaves empty goes too (backend: {replicas: 2} leaves nothing), so that a list of allowed values does not meet an empty
+// parent that the user did not write; a map that was empty before stays.
 func DropReplicaCounts(values map[string]any) []string {
 	var out []string
-	var walk func(v any, path string)
-	walk = func(v any, path string) {
+	// walk returns whether it removed something under v and left v an empty map.
+	var walk func(v any, path string) bool
+	walk = func(v any, path string) bool {
 		switch x := v.(type) {
 		case map[string]any:
+			removed := false
 			for _, k := range slices.Sorted(maps.Keys(x)) {
 				p := k
 				if path != "" {
@@ -422,15 +426,21 @@ func DropReplicaCounts(values map[string]any) []string {
 				if slices.Contains(replicaKeys, k) {
 					delete(x, k)
 					out = append(out, p)
+					removed = true
 					continue
 				}
-				walk(x[k], p)
+				if walk(x[k], p) {
+					delete(x, k)
+					removed = true
+				}
 			}
+			return removed && len(x) == 0
 		case []any:
 			for i, item := range x {
 				walk(item, fmt.Sprintf("%s[%d]", path, i))
 			}
 		}
+		return false
 	}
 	walk(values, "")
 	slices.Sort(out)

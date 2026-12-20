@@ -6,7 +6,11 @@ SPDX-License-Identifier: MIT
 
 package release
 
-import "slices"
+import (
+	"regexp"
+	"slices"
+	"strconv"
+)
 
 // BuiltinReleaseVersion is the suite release whose lists of allowed values the operator holds.
 const BuiltinReleaseVersion = "2027.1.0-alpha.13"
@@ -110,6 +114,22 @@ var builtinAllowedValues = map[string][]string{
 		"clamav.extraConf.AlertEncryptedArchive",
 		"clamav.extraConf.AlertEncryptedDoc",
 	},
+}
+
+// listlessRelease matches the releases that came before the lists of allowed values: 2027.1.0-alpha.1 to alpha.12, with a
+// suffix of a test build after the number.
+var listlessRelease = regexp.MustCompile(`^2027\.1\.0-alpha\.([0-9]+)(?:[^0-9].*)?$`)
+
+// BuiltinListServes tells whether the lists that the operator holds may serve a release that has none: only the releases that
+// came before them, whose charts the lists were checked against (2027.1.0-alpha.1 to alpha.12). A later release without a list
+// is refused: its charts may hold paths that the lists name with another meaning.
+func BuiltinListServes(version string) bool {
+	m := listlessRelease.FindStringSubmatch(version)
+	if m == nil {
+		return false
+	}
+	n, err := strconv.Atoi(m[1])
+	return err == nil && n >= 1 && n <= 12
 }
 
 // BuiltinAllowedValues returns a copy of the list of allowed values that the operator holds for an app, and false when it holds

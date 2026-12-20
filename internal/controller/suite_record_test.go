@@ -757,6 +757,35 @@ func TestTheSuiteUsesNoPasswordOrHostThatSomeoneElseWrote(t *testing.T) {
 		t.Errorf("taken back with what was planted: keys %d, annotations %v, finalizers %v, labels %v", len(taken.Data),
 			taken.Annotations, taken.Finalizers, taken.Labels)
 	}
+	// Released, but of another type, immutable, or with an owner reference that is not a controller (C-F4 of lsn-security).
+	isController := false
+	for name, change := range map[string]func(*corev1.Secret){
+		"of another type": func(x *corev1.Secret) { x.Type = corev1.SecretTypeBasicAuth },
+		"immutable":       func(x *corev1.Secret) { immutable := true; x.Immutable = &immutable },
+	} {
+		odd := planted.DeepCopy()
+		odd.ResourceVersion = ""
+		odd.Labels = map[string]string{infra.LabelSuite: s.Name}
+		change(odd)
+		c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(s, odd).Build()
+		if _, err := generatedSecret(context.Background(), c, c, scheme, s, key, labels, nil); !errors.As(err, &notControlled) {
+			t.Errorf("a released Secret %s: %v", name, err)
+		}
+	}
+	other := planted.DeepCopy()
+	other.ResourceVersion = ""
+	other.Labels = map[string]string{infra.LabelSuite: s.Name}
+	other.OwnerReferences = []metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: "x", UID: "x1", Controller: &isController}}
+	c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(s, other).Build()
+	if _, err := generatedSecret(context.Background(), c, c, scheme, s, key, labels, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(context.Background(), key, taken); err != nil {
+		t.Fatal(err)
+	}
+	if len(taken.OwnerReferences) != 1 || !metav1.IsControlledBy(taken, s) {
+		t.Errorf("an owner reference that is not a controller survives the take: %v", taken.OwnerReferences)
+	}
 	// Released, without a password: refused before anything is taken.
 	empty := planted.DeepCopy()
 	empty.ResourceVersion, empty.Data = "", nil
@@ -874,3 +903,28 @@ func TestAClientThatGoesTakesOnlyItsOwnSecret(t *testing.T) {
 }
 
 func client2key(o client.Object) client.ObjectKey { return client.ObjectKeyFromObject(o) }
+
+// TestTheAccessToOpenSearchGoesByUID checks F6 of reviewer B (e630e6f5) and C-F4: the Secret of the OpenSearch user of a Suite, in
+// the platform namespace, is deleted with the UID of the object read.
+func TestTheAccessToOpenSearchGoesByUID(t *testing.T) {
+	scheme := recordScheme(t)
+	s, sp := kindsSuite()
+	sp.Spec.Namespace = "platform"
+	user := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "platform", Name: infra.OpenSearchUserSecretName(s.Namespace, s.Name),
+		UID: "user1", Labels: infra.Labels(s.Name)}}
+	var preconditions []*metav1.Preconditions
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(s, sp, user).WithInterceptorFuncs(interceptor.Funcs{
+		Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			o := &client.DeleteOptions{}
+			o.ApplyOptions(opts)
+			preconditions = append(preconditions, o.Preconditions)
+			return cl.Delete(ctx, obj, opts...)
+		}}).Build()
+	r := &SuiteReconciler{Client: c, Scheme: scheme}
+	if err := r.deleteOpenSearchAccess(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+	if len(preconditions) != 1 || preconditions[0] == nil || preconditions[0].UID == nil || *preconditions[0].UID != "user1" {
+		t.Errorf("the delete of the user Secret: preconditions %v", preconditions)
+	}
+}

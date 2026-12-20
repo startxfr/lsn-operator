@@ -33,10 +33,12 @@ var labValues = map[string]string{
 	release.AppFileScanner: `{"clamav":{"extraConf":{"AlertEncrypted":"yes"}}}`,
 }
 
+// publishedCharts are the charts that 2027.1.0-alpha.12 pins (testdata/alpha12): the built-in lists serve the releases without a
+// list, never alpha.13 (C-F2 of lsn-security, 5458afff).
 var publishedCharts = map[string]string{
-	release.AppDocs:        filepath.Join("..", "apps", "docs", "testdata", "docs-6.1.1-startx.14.tgz"),
-	release.AppDrive:       filepath.Join("..", "apps", "drive", "testdata", "drive-1.2.0-startx.8.tgz"),
-	release.AppFileScanner: filepath.Join("..", "apps", "filescanner", "testdata", "file-scanner-0.6.0-startx.5.tgz"),
+	release.AppDocs:        filepath.Join("testdata", "alpha12", "docs-6.1.1-startx.13.tgz"),
+	release.AppDrive:       filepath.Join("testdata", "alpha12", "drive-1.2.0-startx.7.tgz"),
+	release.AppFileScanner: filepath.Join("testdata", "alpha12", "file-scanner-0.6.0-startx.4.tgz"),
 }
 
 func decode(t *testing.T, raw string) map[string]any {
@@ -59,6 +61,21 @@ func TestTheLabValuesPassTheListOfTheOperator(t *testing.T) {
 		if dropped := render.DropNotAllowed(decode(t, raw), list, existing); len(dropped) != 0 {
 			t.Errorf("%s: the values of the lab Suites are refused at %v", app, dropped)
 		}
+	}
+}
+
+// TestSpecValuesThatHoldReplicasOnlyPass checks A-1 of lsn-security (5458afff): spec.values of an app of a Suite that holds its
+// replicas only loses them (they come from the Suite), and what is left does not stop the app.
+func TestSpecValuesThatHoldReplicasOnlyPass(t *testing.T) {
+	ch, err := loader.Load(publishedCharts[release.AppDocs])
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, _ := release.BuiltinAllowedValues(release.AppDocs)
+	user := decode(t, `{"backend":{"replicas":2,"celery":{"replicas":1}},"frontend":{"replicas":3}}`)
+	render.DropReplicaCounts(user)
+	if dropped := render.DropNotAllowed(user, list, maps.Clone(ch.Values)); len(dropped) != 0 || len(user) != 0 {
+		t.Errorf("spec.values with replicas only: refused at %v, left %v", dropped, user)
 	}
 }
 

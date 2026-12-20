@@ -305,24 +305,32 @@ func TestASuiteAppWithoutAListTakesTheListOfTheOperator(t *testing.T) {
 		kind string
 	}{{suiteApp(&lasuitev1alpha1.Docs{}), release.AppDocs}, {suiteApp(&lasuitev1alpha1.Drive{}), release.AppDrive},
 		{suiteApp(&lasuitev1alpha1.FileScanner{}), release.AppFileScanner}} {
-		got, refuse, s := builtinList(tc.app, tc.kind, release.App{})
+		got, refuse, s := builtinList(tc.app, tc.kind, "2027.1.0-alpha.12", release.App{})
 		want, _ := release.BuiltinAllowedValues(tc.kind)
 		if s != nil || !refuse || !slices.Equal(got.AllowedValues, want) {
 			t.Errorf("%s of a Suite without a list: %v %v %+v", tc.kind, refuse, got.AllowedValues, s)
 		}
 	}
 	own := release.App{AllowedValues: []string{"backend.replicas"}}
-	if got, refuse, _ := builtinList(suiteApp(&lasuitev1alpha1.Docs{}), release.AppDocs, own); refuse ||
+	if got, refuse, _ := builtinList(suiteApp(&lasuitev1alpha1.Docs{}), release.AppDocs, "2027.1.0-alpha.12", own); refuse ||
 		!slices.Equal(got.AllowedValues, own.AllowedValues) {
 		t.Errorf("a release with its own list: %v %v", refuse, got.AllowedValues)
 	}
-	if _, refuse, s := builtinList(suiteApp(&lasuitev1alpha1.Messages{}), release.AppMessages, release.App{}); refuse || s != nil {
+	if _, refuse, s := builtinList(suiteApp(&lasuitev1alpha1.Messages{}), release.AppMessages, "2027.1.0-alpha.12", release.App{}); refuse || s != nil {
 		t.Errorf("Messages: %v %+v", refuse, s)
 	}
-	if _, refuse, s := builtinList(&lasuitev1alpha1.Docs{}, release.AppDocs, release.App{}); refuse || s != nil {
+	if _, refuse, s := builtinList(&lasuitev1alpha1.Docs{}, release.AppDocs, "2027.1.0-alpha.12", release.App{}); refuse || s != nil {
 		t.Errorf("a standalone Docs: %v %+v", refuse, s)
 	}
-	if _, _, s := builtinList(suiteApp(&lasuitev1alpha1.Grist{}), "grist", release.App{}); s == nil ||
+	// Only the releases that came before the lists (A-2 of lsn-security, 5458afff).
+	for version, served := range map[string]bool{"2027.1.0-alpha.1": true, "2027.1.0-alpha.9-nolist": true,
+		"2027.1.0-alpha.13": false, "2027.1.0-alpha.120": false, "2027.2.0": false, "": false} {
+		_, refuse, s := builtinList(suiteApp(&lasuitev1alpha1.Docs{}), release.AppDocs, version, release.App{})
+		if refuse != served || (s != nil) == served {
+			t.Errorf("a Docs of a Suite on %q without a list: served %v, step %+v", version, refuse, s)
+		}
+	}
+	if _, _, s := builtinList(suiteApp(&lasuitev1alpha1.Grist{}), "grist", "2027.1.0-alpha.12", release.App{}); s == nil ||
 		s.reason != lasuitev1alpha1.ReasonPolicyRefused {
 		t.Errorf("a kind that the operator holds no list for: %+v", s)
 	}
