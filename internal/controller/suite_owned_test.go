@@ -220,7 +220,9 @@ func TestASuiteManagedAppTakesItsInputsFromItsSuite(t *testing.T) {
 	suite := &lasuitev1alpha1.Suite{ObjectMeta: metav1.ObjectMeta{Name: "s", Namespace: "acme", UID: "u1"},
 		Spec: lasuitev1alpha1.SuiteSpec{PlatformRef: lasuitev1alpha1.PlatformReference{Name: "p"}, Domain: "example.com",
 			Apps: lasuitev1alpha1.SuiteApps{Docs: &lasuitev1alpha1.SuiteApp{Enabled: true}}},
-		Status: lasuitev1alpha1.SuiteStatus{Version: a9, ReleaseDigests: map[string]string{a9: fakeDigest(a9)}}}
+		Status: lasuitev1alpha1.SuiteStatus{Version: a9, ReleaseDigests: map[string]string{a9: fakeDigest(a9)},
+			Conditions: []metav1.Condition{{Type: lasuitev1alpha1.ConditionAppsReady, Status: metav1.ConditionTrue,
+				Reason: lasuitev1alpha1.ReasonReconciled}}}}
 	app, _ := suiteAppFor(release.AppDocs, release.AppDocs)
 	docsOfSuite := func(uid string, change func(*lasuitev1alpha1.AppSpec)) *lasuitev1alpha1.Docs {
 		d := suiteAppObject(suite, sp, app, suite.Spec.Apps.Docs, false, a9).(*lasuitev1alpha1.Docs)
@@ -348,8 +350,15 @@ func TestTheScanningOfASuiteAppComesFromTheSuite(t *testing.T) {
 	s, sp := kindsSuite()
 	s.Status.CreatedApps = map[string]types.UID{"docs": "d1"}
 	app, _ := suiteAppFor(release.AppDocs, release.AppDocs)
+	isController := true
 	apps := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "acme-docs-apps", Namespace: "ns",
-		Labels: map[string]string{lasuitev1alpha1.LabelManagedBy: lasuitev1alpha1.ManagedByValue}}}
+		Labels: map[string]string{lasuitev1alpha1.LabelManagedBy: lasuitev1alpha1.ManagedByValue},
+		OwnerReferences: []metav1.OwnerReference{{APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "Suite", Name: s.Name,
+			UID: s.UID, Controller: &isController}}}}
+	// The labels of the operator, without the controller reference of the Suite: anyone who writes the Secret can set them.
+	forged := apps.DeepCopy()
+	forged.OwnerReferences = nil
+	forged.Labels[infra.LabelSuite] = s.Name
 	resource := func(change func(*lasuitev1alpha1.AppSpec)) *lasuitev1alpha1.Docs {
 		d := suiteAppObject(s, sp, app, s.Spec.Apps.Docs, true, a9).(*lasuitev1alpha1.Docs)
 		d.UID = "d1"
@@ -372,6 +381,10 @@ func TestTheScanningOfASuiteAppComesFromTheSuite(t *testing.T) {
 	if st := run(s, resource(func(a *lasuitev1alpha1.AppSpec) { a.Connections.Apps = nil }), apps.DeepCopy()); st != nil {
 		t.Errorf("an apps Secret of the operator: %+v", st)
 	}
+	labelled := resource(func(a *lasuitev1alpha1.AppSpec) { a.Connections.Apps = nil })
+	if st := run(s, labelled, forged); st != nil || labelled.Spec.Connections.Apps != nil {
+		t.Errorf("an apps Secret with the labels of the operator only: %+v, apps %+v", st, labelled.Spec.Connections.Apps)
+	}
 	before := resource(func(*lasuitev1alpha1.AppSpec) {})
 	if st := run(s, before); st != nil || before.Spec.Connections.Apps != nil {
 		t.Errorf("no apps Secret yet: %+v, apps %+v", st, before.Spec.Connections.Apps)
@@ -385,5 +398,16 @@ func TestTheScanningOfASuiteAppComesFromTheSuite(t *testing.T) {
 	moved := resource(func(a *lasuitev1alpha1.AppSpec) { a.Hostname = "old.example.com" })
 	if st := run(changed, moved, apps); st == nil || st.state != stateProgressing {
 		t.Errorf("a Suite that has not written its new spec: %+v", st)
+	}
+	// A pass that stopped before the apps (an infrastructure not ready) sets observedGeneration, not AppsReady.
+	stopped := s.DeepCopy()
+	stopped.Generation, stopped.Status.ObservedGeneration = 3, 3
+	stopped.Status.Conditions[0].ObservedGeneration = 2
+	if st := run(stopped, moved, apps); st == nil || st.state != stateProgressing {
+		t.Errorf("a Suite whose last pass did not reach its apps: %+v", st)
+	}
+	stopped.Status.Conditions[0].ObservedGeneration = 3
+	if st := run(stopped, moved, apps); st == nil || st.reason != lasuitev1alpha1.ReasonPolicyRefused {
+		t.Errorf("a Suite that wrote its apps for this spec: %+v", st)
 	}
 }

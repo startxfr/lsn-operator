@@ -410,6 +410,23 @@ The tasks planned for `v0.12` from the start:
     Messages and the scanner, and the writer of an app resource can write a controller reference that names an existing `Suite` and its UID
     (the UID is readable on the `Suite`). Grist requires the `Suite` to enable it AND to control it by name and UID (T4, N2 of lsn-security);
     apply the same rule to the other kinds.
+  - The review of lsn-security of 2026-12-20 (three reviewers) added: the delete of a disabled app holds for the object read only (UID
+    and resource version); the Suite creates its apps and records the created UID over conflicts; `spec.values` of a Suite app may not
+    replace a map of the Suite; the relay and `smtp.tlsSecurityLevel` of a Suite Messages come from the Suite; an app takes a
+    `<name>-generated` Secret only when it controls it (or an admin names its UID); a standalone app may not take the name of a Suite
+    app; the Suite takes over no Secret that it does not control. User decision of 2026-12-20 (P4 M1, asked by lsn-main): a standalone
+    app runs only from a release entry with a list of allowed values (no standalone Messages in `v0.11`).
+  - Release notes of `v0.11`: "Standalone apps (no `Suite`) run only from a suite release that lists their allowed values: Docs, Drive
+    and the file scanner need `2027.1.0-alpha.13` or later, and a standalone Messages is no longer applied; run it in a `Suite`. List
+    them before the upgrade (user guide, upgrading)." Known residual, also in the notes: on a Messages of a `Suite`, `spec.values` can
+    still mount or point to other files and variables than the `Suite`'s, until Messages has a list (`v0.12`).
+- [ ] H-app-pass-load (`v0.12`, text of lsn-assist, asked by lsn-main, round 7 of grist-t4, M-A1 part 3): the app controllers start a pass on
+      every update of an app, metadata included (`For()` has no predicate). A team member with patch on an app kind (grist-admin,
+      suite-admin, the admin role of a kind) can start passes many times a second; each pass applies and lists. Since grist-t4 round 7 the
+      status writes carry no optimistic lock, so correctness holds (no refusal or rollout window is lost), but the load remains, for every
+      kind. Option: a predicate on `For()` that passes generation changes, plus the label and annotation changes the reconciler reads (if
+      any), with a periodic resync kept. Check first that no reconcile path relies on a metadata-only event. Source: ADR-0031, third
+      amendment of 2026-12-20, residual 14.
 - [ ] H-grist-followups (`v0.12`, from the reviews of Grist T3 to T5 and of the charts, 2026-12-19; none blocks `v0.11` unless the line says so):
   - Open, for a later review: whether and how to contact the upstream project of the file scanner chart about the clamav entrypoint fixed
     on 2026-12-19 (ADR-0029, residual of the clamav entrypoint). The user decided on 2026-12-19: no contact with upstream for now. Never

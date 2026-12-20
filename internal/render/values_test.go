@@ -261,3 +261,35 @@ func TestDropReplicaCounts(t *testing.T) {
 		t.Errorf("left %v", v)
 	}
 }
+
+func TestReplacedMaps(t *testing.T) {
+	suite := map[string]any{
+		"backend":   map[string]any{"replicas": 3, "env": map[string]any{"A": "1"}},
+		"pymta":     map[string]any{"tls": map[string]any{"enabled": true, "existingSecret": "s"}},
+		"frontend":  map[string]any{"replicas": 2},
+		"worker":    map[string]any{"replicas": 1},
+		"ingress":   map[string]any{"host": "h"},
+		"image":     "x",
+		"extraEnv":  []any{"a"},
+		"dotted.io": map[string]any{"k": "v"},
+	}
+	user := map[string]any{
+		"backend":   map[string]any{"env": nil},  // a nested map erased
+		"pymta":     nil,                         // null
+		"frontend":  "off",                       // a scalar
+		"worker":    []any{},                     // a list
+		"ingress":   map[string]any{"host": "o"}, // a map that sets a leaf: kept
+		"image":     nil,                         // over a scalar: not a map of the Suite
+		"extraEnv":  nil,                         // over a list: not a map of the Suite
+		"other":     nil,                         // nothing under it in the Suite
+		"dotted.io": false,
+	}
+	got := ReplacedMaps(suite, user)
+	want := []string{`["dotted.io"]`, "backend.env", "frontend", "pymta", "worker"}
+	if !slices.Equal(got, want) {
+		t.Errorf("replaced %v, want %v", got, want)
+	}
+	if got := ReplacedMaps(nil, user); len(got) != 0 {
+		t.Errorf("without Suite values: %v", got)
+	}
+}

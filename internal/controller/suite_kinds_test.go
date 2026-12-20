@@ -7,6 +7,8 @@ SPDX-License-Identifier: MIT
 package controller
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -31,7 +33,8 @@ func kindsSuite() (*lasuitev1alpha1.Suite, *lasuitev1alpha1.SuitePlatform) {
 						Relay: &lasuitev1alpha1.SMTPRelay{Host: "smtp.example.com", Port: 587,
 							SecretRef: &corev1.LocalObjectReference{Name: "relay"}},
 						Inbound: &lasuitev1alpha1.SMTPInbound{}}}}},
-		Status: lasuitev1alpha1.SuiteStatus{Version: a9}}
+		Status: lasuitev1alpha1.SuiteStatus{Version: a9, Conditions: []metav1.Condition{{Type: lasuitev1alpha1.ConditionAppsReady,
+			Status: metav1.ConditionTrue, Reason: lasuitev1alpha1.ReasonReconciled}}}}
 	sp := &lasuitev1alpha1.SuitePlatform{ObjectMeta: metav1.ObjectMeta{Name: "p"},
 		Spec: lasuitev1alpha1.SuitePlatformSpec{Releases: lasuitev1alpha1.ReleaseSource{Repository: "oci://registry.example.com/releases/suite"}}}
 	sp.Status.DetectedPlatform = lasuitev1alpha1.PlatformOpenShift
@@ -110,14 +113,27 @@ func TestASuiteMessagesTakesTheCertificateOfPymtaFromTheSuite(t *testing.T) {
 	const fromSuite = `{"pymta":{"tls":{"enabled":true,"existingSecret":"suite-cert"}}}`
 	const fromApp = `{"pymta":{"tls":{"enabled":true,"existingSecret":"stolen-cert"}}}`
 
-	if s := suitePymtaTLSOnly(messages(true, fromSuite, fromApp)); s == nil || s.reason != lasuitev1alpha1.ReasonPolicyRefused ||
-		!strings.Contains(s.message, "spec.values sets pymta.tls") {
+	if s := suiteMailOnly(messages(true, fromSuite, fromApp)); s == nil || s.reason != lasuitev1alpha1.ReasonPolicyRefused ||
+		!strings.Contains(s.message, "spec.values sets spec.values.pymta.tls") {
 		t.Errorf("a Suite Messages with pymta.tls in spec.values: %+v", s)
 	}
-	if s := suitePymtaTLSOnly(messages(true, fromSuite, `{"backend":{"replicas":1}}`)); s != nil {
+	if s := suiteMailOnly(messages(true, fromSuite, `{"backend":{"replicas":1}}`)); s != nil {
 		t.Errorf("a Suite Messages without pymta.tls in spec.values: %+v", s)
 	}
-	if s := suitePymtaTLSOnly(messages(false, "", fromApp)); s != nil {
+	if s := suiteMailOnly(messages(true, fromSuite, `{"pymta":{"resources":{}},"smtp":{"other":1}}`)); s != nil {
+		t.Errorf("a Suite Messages with other pymta values: %+v", s)
+	}
+	// A pymta that is not a map would erase the pymta.tls of the Suite in the merge.
+	for _, values := range []string{`{"pymta":null}`, `{"pymta":"x"}`, `{"pymta":[]}`, `{"pymta":1}`, `{"pymta":{"tls":null}}`,
+		// The relay and its TLS level (the outbound connection), and their parents.
+		`{"smtp":null}`, `{"smtp":"x"}`, `{"smtp":{"relay":"x"}}`, `{"smtp":{"relay":{"host":"relay.example.org"}}}`,
+		`{"smtp":{"relay":{"existingSecret":"s"}}}`, `{"smtp":{"relay":{"port":25}}}`, `{"smtp":{"relay":{"username":"u"}}}`,
+		`{"smtp":{"tlsSecurityLevel":"none"}}`} {
+		if s := suiteMailOnly(messages(true, fromSuite, values)); s == nil || s.reason != lasuitev1alpha1.ReasonPolicyRefused {
+			t.Errorf("a Suite Messages with %s: %+v", values, s)
+		}
+	}
+	if s := suiteMailOnly(messages(false, "", fromApp)); s != nil {
 		t.Errorf("a standalone Messages: %+v", s)
 	}
 	if name, err := pymtaTLSSecret(messages(true, fromSuite, fromApp)); err != nil || name != "suite-cert" {
@@ -125,5 +141,94 @@ func TestASuiteMessagesTakesTheCertificateOfPymtaFromTheSuite(t *testing.T) {
 	}
 	if name, err := pymtaTLSSecret(messages(false, fromSuite, fromApp)); err != nil || name != "stolen-cert" {
 		t.Errorf("a standalone Messages reads %q (%v), want its own", name, err)
+	}
+}
+
+// TestASuiteAppKeepsTheMapsOfTheSuite checks that spec.values of a Suite-managed app cannot erase a map of the values of the
+// Suite with null, a scalar or a list (the replicas of the Suite under it, for example), and that a standalone app may.
+func TestASuiteAppKeepsTheMapsOfTheSuite(t *testing.T) {
+	isController := true
+	docs := func(suite bool) *lasuitev1alpha1.Docs {
+		d := &lasuitev1alpha1.Docs{ObjectMeta: metav1.ObjectMeta{Name: "docs", Namespace: "ns"}}
+		if suite {
+			d.OwnerReferences = []metav1.OwnerReference{{APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "Suite",
+				Name: "acme", UID: "u1", Controller: &isController}}
+		}
+		return d
+	}
+	suite := map[string]any{"backend": map[string]any{"replicas": 3, "image": "x"}}
+	for _, user := range []map[string]any{{"backend": nil}, {"backend": "x"}, {"backend": []any{}}} {
+		s := suiteMapsKept(docs(true), suite, user)
+		if s == nil || s.reason != lasuitev1alpha1.ReasonPolicyRefused || !strings.Contains(s.message, "spec.values.backend") {
+			t.Errorf("a Suite Docs with %v: %+v", user, s)
+		}
+		if s := suiteMapsKept(docs(false), suite, user); s != nil {
+			t.Errorf("a standalone Docs with %v: %+v", user, s)
+		}
+	}
+	if s := suiteMapsKept(docs(true), suite, map[string]any{"backend": map[string]any{"image": "y"}}); s != nil {
+		t.Errorf("a Suite Docs that sets a key under the map: %+v", s)
+	}
+	// The keys are chosen by whoever writes the app: the message names a bounded number of them.
+	many := map[string]any{}
+	user := map[string]any{}
+	for i := range 3 * maxNamedPaths {
+		k := "k" + strings.Repeat("x", i)
+		many[k], user[k] = map[string]any{}, nil
+	}
+	s := suiteMapsKept(docs(true), many, user)
+	if s == nil || strings.Count(s.message, "spec.values.") != maxNamedPaths || !strings.Contains(s.message, "and 20 more") {
+		t.Errorf("many replaced maps: %+v", s)
+	}
+}
+
+// TestAStandaloneAppNeedsTheListOfItsRelease checks the user decision of 2026-12-20 on P4 against the published releases: an app
+// that no Suite manages runs only from a release entry that lists its allowed values. Docs, Drive and the file scanner are refused
+// on alpha.12 and accepted on alpha.13; Messages, which has no list, is refused on every release; an unreadable release refuses.
+func TestAStandaloneAppNeedsTheListOfItsRelease(t *testing.T) {
+	load := func(version string) *release.Resolved {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join("..", "..", "releases", version+".yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rel, err := release.Parse(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &release.Resolved{Release: rel}
+	}
+	for _, app := range []string{release.AppDocs, release.AppDrive, release.AppFileScanner} {
+		s := standaloneRestricted(load("2027.1.0-alpha.12"), app)
+		if s == nil || s.reason != lasuitev1alpha1.ReasonPolicyRefused ||
+			!strings.Contains(s.message, "2027.1.0-alpha.12 has no list of allowed values for "+app) {
+			t.Errorf("%s on alpha.12: %+v", app, s)
+		}
+		if s := standaloneRestricted(load("2027.1.0-alpha.13"), app); s != nil {
+			t.Errorf("%s on alpha.13: %+v", app, s)
+		}
+	}
+	files, err := filepath.Glob(filepath.Join("..", "..", "releases", "*.yaml"))
+	if err != nil || len(files) < 13 {
+		t.Fatalf("releases: %v %v", files, err)
+	}
+	for _, f := range files {
+		version := strings.TrimSuffix(filepath.Base(f), ".yaml")
+		if s := standaloneRestricted(load(version), release.AppMessages); s == nil || s.reason != lasuitev1alpha1.ReasonPolicyRefused {
+			t.Errorf("a standalone Messages on %s: %+v", version, s)
+		}
+	}
+	for _, resolved := range []*release.Resolved{nil, {}} {
+		if s := standaloneRestricted(resolved, release.AppDocs); s == nil || s.reason != lasuitev1alpha1.ReasonPolicyRefused {
+			t.Errorf("an unreadable release: %+v", s)
+		}
+	}
+	empty := &release.Resolved{Release: &release.SuiteRelease{Version: "x", Apps: map[string]release.App{
+		release.AppDocs: {AllowedValues: []string{}}}}}
+	if s := standaloneRestricted(empty, release.AppDocs); s != nil {
+		t.Errorf("an empty list limits every value, and is a list: %+v", s)
+	}
+	if s := standaloneRestricted(empty, release.AppDrive); s == nil {
+		t.Errorf("an app that the release does not list: accepted")
 	}
 }

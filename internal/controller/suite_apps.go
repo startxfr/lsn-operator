@@ -22,6 +22,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
@@ -318,12 +319,12 @@ func appsReadyCondition(s *lasuitev1alpha1.Suite, conflicts []string, refused []
 // records the release that the Suite runs once they run it (recordVersion).
 func (r *SuiteReconciler) appsStep(ctx context.Context, s *lasuitev1alpha1.Suite,
 	sp *lasuitev1alpha1.SuitePlatform) (time.Duration, error) {
-	retry, out, err := r.reconcileApps(ctx, s, sp)
+	after, out, err := r.reconcileApps(ctx, s, sp)
 	followApps(s)
 	if err == nil {
 		recordVersion(s, out)
 	}
-	return retry, err
+	return after, err
 }
 
 // suiteAppObject is the app resource that a Suite computes for one of its apps: every field that the Suite owns (ADR-0017), and
@@ -388,7 +389,13 @@ func (r *SuiteReconciler) putApp(ctx context.Context, s *lasuitev1alpha1.Suite, 
 			return "", err
 		}
 	}
-	if err := r.applyApp(ctx, s, desired); err != nil {
+	if existing == nil {
+		// Create, never apply: an apply would take over a resource of that name that the cache has not seen yet (a standalone
+		// app of a team) and the record would call it the Suite's. AlreadyExists stops the pass, and the next one reads it.
+		if err := r.createApp(ctx, s, app, desired); err != nil {
+			return "", err
+		}
+	} else if err := r.applyApp(ctx, s, desired); err != nil {
 		return "", fmt.Errorf("apply %s %s: %w", app.kind.kind(), app.name, err)
 	}
 	// Read it back, without the cache: an apply that changed the spec makes the status of the app stale, and the record and the
@@ -400,11 +407,6 @@ func (r *SuiteReconciler) putApp(ctx context.Context, s *lasuitev1alpha1.Suite, 
 	if err := reader.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: app.name}, current); err != nil {
 		// Not found just after the apply: look again, never go on as if it were there.
 		return "", fmt.Errorf("read %s %s after the apply: %w", app.kind.kind(), app.name, err)
-	}
-	if existing == nil {
-		if err := r.recordApp(ctx, s, app.name, current.GetUID()); err != nil {
-			return "", err
-		}
 	}
 	if err := r.writeBackOwned(ctx, s, app, desired, current); err != nil {
 		return "", fmt.Errorf("write back %s %s: %w", app.kind.kind(), app.name, err)
@@ -458,7 +460,14 @@ func (r *SuiteReconciler) writeBackOwned(ctx context.Context, s *lasuitev1alpha1
 func (r *SuiteReconciler) deleteDisabledApp(ctx context.Context, s *lasuitev1alpha1.Suite, app suiteApp, current appObject,
 	exists bool) error {
 	if exists && metav1.IsControlledBy(current, s) {
-		if err := r.Delete(ctx, current); client.IgnoreNotFound(err) != nil {
+		// The read may be stale: the delete holds only for the very object that was read, by UID and resource version. Another
+		// object of that name (a standalone Messages made since, with its salt key) is a Conflict, and the pass reads again.
+		uid, version := current.GetUID(), current.GetResourceVersion()
+		err := r.Delete(ctx, current, client.Preconditions{UID: &uid, ResourceVersion: &version})
+		switch {
+		case apierrors.IsNotFound(err):
+			return r.forgetApp(ctx, s, app.name)
+		case err != nil:
 			return err
 		}
 		if app.name == release.AppMessages {
@@ -467,8 +476,13 @@ func (r *SuiteReconciler) deleteDisabledApp(ctx context.Context, s *lasuitev1alp
 				"upgrading, Backups of the databases)", app.name, messages.GeneratedSecretName(app.name))
 		}
 	}
-	if _, ok := s.Status.CreatedApps[app.name]; ok {
-		delete(s.Status.CreatedApps, app.name)
+	return r.forgetApp(ctx, s, app.name)
+}
+
+// forgetApp removes the record of an app that the Suite no longer enables.
+func (r *SuiteReconciler) forgetApp(ctx context.Context, s *lasuitev1alpha1.Suite, name string) error {
+	if _, ok := s.Status.CreatedApps[name]; ok {
+		delete(s.Status.CreatedApps, name)
 		return r.persistStatus(ctx, s)
 	}
 	return nil
@@ -604,6 +618,53 @@ func appPlacement(sp *lasuitev1alpha1.SuitePlatform, s *lasuitev1alpha1.Suite,
 		return nil
 	}
 	return &out
+}
+
+// createApp creates an app resource of the Suite and records its UID. The UID is the one that this create returned, so the record
+// holds whatever the Suite spec has become since: it is written with retries, over a fresh read of the Suite, and touches only the
+// entry of this app. Without them, a Conflict on the status would leave a resource that the Suite controls and did not record, and
+// a change of the Suite before the next pass would make it an AppConflict for good.
+func (r *SuiteReconciler) createApp(ctx context.Context, s *lasuitev1alpha1.Suite, app suiteApp, obj appObject) error {
+	if err := controllerutil.SetControllerReference(s, obj, r.Scheme); err != nil {
+		return err
+	}
+	obj.SetLabels(map[string]string{lasuitev1alpha1.LabelManagedBy: lasuitev1alpha1.ManagedByValue})
+	if err := r.Create(ctx, obj, client.FieldOwner(suiteFieldOwner)); err != nil {
+		return fmt.Errorf("create %s %s: %w", app.kind.kind(), app.name, err)
+	}
+	uid := obj.GetUID()
+	reader := client.Reader(r.Client)
+	if r.APIReader != nil {
+		reader = r.APIReader
+	}
+	read := s.ResourceVersion
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		fresh := &lasuitev1alpha1.Suite{}
+		if err := reader.Get(ctx, client.ObjectKeyFromObject(s), fresh); err != nil {
+			return err
+		}
+		if fresh.UID != s.UID {
+			return fmt.Errorf("the Suite %s was replaced while it created %s %s", s.Name, app.kind.kind(), app.name)
+		}
+		unchanged := fresh.ResourceVersion == read
+		if !recordApp(fresh, app.name, uid) {
+			return nil
+		}
+		if err := r.Status().Update(ctx, fresh); err != nil {
+			return err
+		}
+		// The pass goes on from its own read: it takes the new version only when nobody wrote the Suite in between, so that its
+		// final write still fails on a Suite that changed under it.
+		if unchanged {
+			s.ResourceVersion = fresh.ResourceVersion
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("record the app %s: %w", app.name, err)
+	}
+	recordApp(s, app.name, uid)
+	return nil
 }
 
 // applyApp server-side applies the fields of an app resource that the Suite owns, with

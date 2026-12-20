@@ -26,8 +26,10 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/discovery"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/yaml"
 
@@ -39,6 +41,8 @@ import (
 	"github.com/startxfr/lsn-operator/internal/apps/messages"
 	"github.com/startxfr/lsn-operator/internal/apps/rescan"
 	"github.com/startxfr/lsn-operator/internal/chart"
+	"github.com/startxfr/lsn-operator/internal/identity"
+	"github.com/startxfr/lsn-operator/internal/infra"
 	"github.com/startxfr/lsn-operator/internal/ocitest"
 	"github.com/startxfr/lsn-operator/internal/platform"
 	"github.com/startxfr/lsn-operator/internal/release"
@@ -74,11 +78,28 @@ func serveAppWith(app, chartFile string, edit func(manifest string) string) stri
 		registry.ChartLayerMediaType, archive)
 	manifest := strings.Replace(string(data), entry.Chart.Repository, "oci://"+reg.Host()+"/charts/"+name, 1)
 	manifest = strings.Replace(manifest, entry.Chart.Digest, chartDesc.Digest.String(), 1)
+	// An app that no Suite manages runs only from a release that lists its allowed values (user decision of 2026-12-20 on P4).
+	// Messages cannot have a list: its specs run it in a Suite.
+	if app != release.AppMessages {
+		manifest = withAllowedValues(manifest, app)
+	}
 	if edit != nil {
 		manifest = edit(manifest)
 	}
 	reg.Push(GinkgoT(), appTestRelease, release.ArtifactType, "", nil, release.LayerMediaType, []byte(manifest))
 	return "oci://" + reg.Host() + "/releases/suite"
+}
+
+// testAllowedValues is the list of allowed values that the test releases give Docs, Drive and the file scanner: the replicas
+// that the specs set.
+var testAllowedValues = []string{"backend.replicas", "frontend.replicas"}
+
+// withAllowedValues gives the entry of app in a release manifest the list testAllowedValues.
+func withAllowedValues(manifest, app string) string {
+	GinkgoHelper()
+	entry := "\n  " + app + ":\n"
+	Expect(manifest).To(ContainSubstring(entry))
+	return strings.Replace(manifest, entry, entry+"    allowedValues: ["+strings.Join(testAllowedValues, ", ")+"]\n", 1)
 }
 
 // The Drive and Messages controllers run on the generic app reconciler: they render the
@@ -87,6 +108,26 @@ func serveAppWith(app, chartFile string, edit func(manifest string) string) stri
 var _ = Describe("Drive and Messages controllers", func() {
 	ctx := context.Background()
 	ref := func(n string) *corev1.LocalObjectReference { return &corev1.LocalObjectReference{Name: n} }
+
+	// envtest runs no garbage collector and no Suite controller: what the specs of other files leave in the namespace is
+	// finished here, as the cluster would. A Suite that was deleted loses its finalizer (a standalone app may not take the name of
+	// an app that a Suite enables), and the Secrets of generated keys of the app names that these specs use, whose app is gone,
+	// are deleted (an app takes only the one that it controls).
+	BeforeEach(func() {
+		suites := &lasuitev1alpha1.SuiteList{}
+		Expect(k8sClient.List(ctx, suites, client.InNamespace(testNamespace))).To(Succeed())
+		for i := range suites.Items {
+			s := &suites.Items[i]
+			if !s.DeletionTimestamp.IsZero() && controllerutil.RemoveFinalizer(s, lasuitev1alpha1.Finalizer) {
+				Expect(client.IgnoreNotFound(k8sClient.Update(ctx, s))).To(Succeed())
+			}
+		}
+		for _, name := range []string{drive.GeneratedSecretName("drive"), messages.GeneratedSecretName("messages"),
+			filescanner.GeneratedSecretName("filescanner")} {
+			gen := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: name}}
+			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, gen))).To(Succeed())
+		}
+	})
 
 	secret := func(name string, data map[string]string) {
 		GinkgoHelper()
@@ -164,6 +205,71 @@ var _ = Describe("Drive and Messages controllers", func() {
 		}
 		Expect(dep.Spec.Template.Annotations).To(HaveKey(c.AnnotationConnectionsHash))
 		return out
+	}
+
+	// suiteMessages is a Messages that a Suite created and recorded, as the Suite reconciler leaves it: a Messages that no Suite
+	// manages is refused, its release having no list of allowed values. configure tunes the Suite before the Messages is built
+	// from it; the connection Secrets have the names that the Suite gives them.
+	suiteMessages := func(name, repo string, search bool, configure func(*lasuitev1alpha1.Suite)) (*lasuitev1alpha1.Messages,
+		*lasuitev1alpha1.Suite, *lasuitev1alpha1.SuitePlatform) {
+		GinkgoHelper()
+		sp := newSuitePlatform(name)
+		sp.Spec.Releases = lasuitev1alpha1.ReleaseSource{Repository: repo, PlainHTTP: true}
+		Expect(k8sClient.Create(ctx, sp)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, sp))).To(Succeed()) })
+		s := newSuite(name)
+		s.Spec.PlatformRef.Name = sp.Name
+		s.Spec.Version = appTestRelease
+		s.Spec.Apps = lasuitev1alpha1.SuiteApps{Messages: &lasuitev1alpha1.SuiteMessagesApp{
+			SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true}}}
+		if configure != nil {
+			configure(s)
+		}
+		Expect(k8sClient.Create(ctx, s)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, s))).To(Succeed()) })
+		sn := func(connection string) string { return infra.SecretName(s.Name, release.AppMessages, connection) }
+		secret(sn(infra.ConnectionDatabase), map[string]string{"host": "pg", "port": "5432", "dbname": "app", "username": "app",
+			"password": "x", "sslmode": "verify-full", "ca.crt": "DB CA"})
+		secret(sn(infra.ConnectionCache), map[string]string{"url": "redis://valkey:6379/0"})
+		secret(sn(infra.ConnectionDurableCache), map[string]string{"url": "redis://valkey-durable:6379/0"})
+		secret(sn(infra.ConnectionObjectStorage), map[string]string{"endpoint": "https://s3.eu-west-3.amazonaws.com",
+			"region": "eu-west-3", "bucket": name, "AWS_ACCESS_KEY_ID": "a", "AWS_SECRET_ACCESS_KEY": "b"})
+		secret(sn(identity.ConnectionOIDC), map[string]string{"issuer": "https://sso.example.com/realms/acme", "clientId": name,
+			"clientSecret": "x"})
+		if search {
+			secret(sn(infra.ConnectionSearch), map[string]string{"url": "https://u:p@os:9200", "ca.crt": "OS CA",
+				"indexPrefix": "acme_acme_"})
+			meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionSearchReady,
+				Status: metav1.ConditionTrue, Reason: "Ready", Message: "search is ready", ObservedGeneration: s.Generation})
+		}
+		resolved, err := release.Fetch(ctx, release.Source{Repository: repo, PlainHTTP: true}, appTestRelease)
+		Expect(err).NotTo(HaveOccurred())
+		app, _ := suiteAppFor(release.AppMessages, release.AppMessages)
+		m := suiteAppObject(s, sp, app, &s.Spec.Apps.Messages.SuiteApp, false, appTestRelease).(*lasuitev1alpha1.Messages)
+		Expect(controllerutil.SetControllerReference(s, m, k8sClient.Scheme())).To(Succeed())
+		Expect(k8sClient.Create(ctx, m)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, m))).To(Succeed()) })
+		s.Status.Version = appTestRelease
+		s.Status.ReleaseDigests = map[string]string{appTestRelease: resolved.Digest}
+		s.Status.CreatedApps = map[string]types.UID{release.AppMessages: m.UID}
+		s.Status.ObservedGeneration = s.Generation
+		Expect(k8sClient.Status().Update(ctx, s)).To(Succeed())
+		return m, s, sp
+	}
+	// changeSuite changes the Suite of a Messages and writes the owned fields of the Messages again, as the Suite reconciler does.
+	changeSuite := func(m *lasuitev1alpha1.Messages, s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform,
+		change func(*lasuitev1alpha1.Suite)) {
+		GinkgoHelper()
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(s), s)).To(Succeed())
+		change(s)
+		Expect(k8sClient.Update(ctx, s)).To(Succeed())
+		app, _ := suiteAppFor(release.AppMessages, release.AppMessages)
+		want := suiteAppObject(s, sp, app, &s.Spec.Apps.Messages.SuiteApp, false, appTestRelease)
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
+		takeSuiteSpec(m, want)
+		Expect(k8sClient.Update(ctx, m)).To(Succeed())
+		s.Status.ObservedGeneration = s.Generation
+		Expect(k8sClient.Status().Update(ctx, s)).To(Succeed())
 	}
 
 	It("deploys Drive until it is Available", func() {
@@ -270,23 +376,35 @@ var _ = Describe("Drive and Messages controllers", func() {
 			Detector:                   platform.Static(lasuitev1alpha1.PlatformKubernetes),
 			AllowedReleaseRepositories: []string{repo},
 			Fetch:                      release.Fetch, Charts: &chart.Puller{CacheDir: GinkgoT().TempDir()}}
-		m := &lasuitev1alpha1.Messages{ObjectMeta: metav1.ObjectMeta{Name: "ctl-messages", Namespace: testNamespace},
-			Spec: lasuitev1alpha1.MessagesSpec{AppSpec: appSpec("ctl-messages", repo, connections("ctl-messages", true))}}
-		Expect(k8sClient.Create(ctx, m)).To(Succeed())
-		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, m))).To(Succeed()) })
 
+		By("refusing a Messages that no Suite manages: its release has no list of allowed values")
+		alone := &lasuitev1alpha1.Messages{ObjectMeta: metav1.ObjectMeta{Name: "ctl-messages", Namespace: testNamespace},
+			Spec: lasuitev1alpha1.MessagesSpec{AppSpec: appSpec("ctl-messages", repo, connections("ctl-messages", true))}}
+		Expect(k8sClient.Create(ctx, alone)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, alone))).To(Succeed()) })
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(alone)})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(alone), alone)).To(Succeed())
+		degraded := meta.FindStatusCondition(alone.Status.Conditions, lasuitev1alpha1.ConditionDegraded)
+		Expect(degraded).NotTo(BeNil())
+		Expect(degraded.Reason).To(Equal(lasuitev1alpha1.ReasonPolicyRefused))
+		Expect(degraded.Message).To(ContainSubstring("has no list of allowed values for messages"))
+		Expect(alone.Status.Inventory).To(BeEmpty())
+
+		By("deploying the Messages of a Suite")
+		m, _, _ := suiteMessages("ctl-messages", repo, true, nil)
 		st := untilAvailable(r, m, messagesKind)
-		Expect(st.URL).To(Equal("https://ctl-messages.example.com"))
+		Expect(st.URL).To(Equal("https://messages.acme.example.com"))
 		Expect(st.Inventory).To(ContainElement(lasuitev1alpha1.InventoryEntry{
-			Group: "apps", Kind: "Deployment", Namespace: testNamespace, Name: "ctl-messages-backend"}))
+			Group: "apps", Kind: "Deployment", Namespace: testNamespace, Name: "messages-backend"}))
 		for _, entry := range st.Inventory {
 			Expect(entry.Name).NotTo(ContainSubstring("pymta"))
 		}
 
 		generated := &corev1.Secret{}
-		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: messages.GeneratedSecretName("ctl-messages")}, generated)).To(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: messages.GeneratedSecretName("messages")}, generated)).To(Succeed())
 		Expect(generated.Data).To(HaveKey(messages.KeySaltKey))
-		e := env("ctl-messages-backend")
+		e := env("messages-backend")
 		Expect(e).To(HaveKeyWithValue("OPENSEARCH_INDEX_PREFIX", "acme_acme_"))
 		Expect(e).To(HaveKeyWithValue("DB_HOST", "pg"))
 		Expect(e).To(HaveKeyWithValue("PGSSLMODE", "verify-full"))
@@ -300,18 +418,17 @@ var _ = Describe("Drive and Messages controllers", func() {
 			Fetch:                      release.Fetch, Charts: &chart.Puller{CacheDir: GinkgoT().TempDir()}}
 		secret("ctl-inbound-relay", map[string]string{"username": "relay-user", "password": "relay-password"})
 		annotations := map[string]string{"example.com/lb-type": "nlb", "example.com/lb-ip": "eip-1"}
-		spec := appSpec("ctl-inbound", repo, connections("ctl-inbound", false))
-		spec.Values = &apiextensionsv1.JSON{Raw: []byte(
-			`{"pymta":{"tls":{"enabled":true,"existingSecret":"ctl-inbound-pymta-tls"}}}`)}
-		m := &lasuitev1alpha1.Messages{ObjectMeta: metav1.ObjectMeta{Name: "ctl-inbound", Namespace: testNamespace},
-			Spec: lasuitev1alpha1.MessagesSpec{AppSpec: spec, MessagesSettings: lasuitev1alpha1.MessagesSettings{
+		// The Messages of a Suite: its inbound mail, its relay and the certificate of pymta come from the Suite.
+		m, s, sp := suiteMessages("ctl-inbound", repo, false, func(s *lasuitev1alpha1.Suite) {
+			s.Spec.Apps.Messages.Values = &apiextensionsv1.JSON{Raw: []byte(
+				`{"pymta":{"tls":{"enabled":true,"existingSecret":"ctl-inbound-pymta-tls"}}}`)}
+			s.Spec.Apps.Messages.MessagesSettings = lasuitev1alpha1.MessagesSettings{
 				Inbound: &lasuitev1alpha1.SMTPInbound{LoadBalancer: &lasuitev1alpha1.LoadBalancerSettings{
 					Class: "example.com/lb", Annotations: annotations}},
 				Relay: &lasuitev1alpha1.SMTPRelay{Host: "relay.example.com",
 					SecretRef: &corev1.LocalObjectReference{Name: "ctl-inbound-relay"}},
-			}}}
-		Expect(k8sClient.Create(ctx, m)).To(Succeed())
-		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, m))).To(Succeed()) })
+			}
+		})
 		reconcileOnce := func() *lasuitev1alpha1.Messages {
 			GinkgoHelper()
 			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(m)})
@@ -320,11 +437,11 @@ var _ = Describe("Drive and Messages controllers", func() {
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
 			return got
 		}
-		label := client.MatchingLabels{lasuitev1alpha1.LabelApp: apply.AppLabelValue(messagesKind, testNamespace, "ctl-inbound")}
+		label := client.MatchingLabels{lasuitev1alpha1.LabelApp: apply.AppLabelValue(messagesKind, testNamespace, "messages")}
 		pymtaHash := func() string {
 			GinkgoHelper()
 			dep := &appsv1.Deployment{}
-			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "ctl-inbound-pymta"}, dep)).To(Succeed())
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "messages-pymta"}, dep)).To(Succeed())
 			return dep.Spec.Template.Annotations[messages.AnnotationPymtaTLS]
 		}
 
@@ -369,12 +486,12 @@ var _ = Describe("Drive and Messages controllers", func() {
 		Expect(supported.Message).To(ContainSubstring("spec.inbound.loadBalancer.class"))
 
 		svc := &corev1.Service{}
-		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "ctl-inbound-pymta"}, svc)).To(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "messages-pymta"}, svc)).To(Succeed())
 		Expect(svc.Spec.Type).To(Equal(corev1.ServiceTypeLoadBalancer))
 		Expect(svc.Spec.ExternalTrafficPolicy).To(Equal(corev1.ServiceExternalTrafficPolicyLocal))
 		Expect(svc.Annotations).To(Equal(annotations))
 		Expect(pymtaHash()).To(Equal(fmt.Sprintf("%x", sha256.Sum256([]byte("CERT1")))))
-		e := env("ctl-inbound-backend")
+		e := env("messages-backend")
 		Expect(e).To(HaveKeyWithValue("MTA_OUT_RELAY_HOST", "relay.example.com:587"))
 		Expect(e).To(HaveKeyWithValue("MTA_OUT_RELAY_PASSWORD", "ctl-inbound-relay"))
 		for _, cond := range got.Status.Conditions {
@@ -396,13 +513,11 @@ var _ = Describe("Drive and Messages controllers", func() {
 		Expect(pymtaHash()).To(Equal(fmt.Sprintf("%x", sha256.Sum256([]byte("CERT2")))))
 
 		By("removing the inbound Service and its status when inbound mail is turned off")
-		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
-		m.Spec.Inbound = nil
-		Expect(k8sClient.Update(ctx, m)).To(Succeed())
+		changeSuite(m, s, sp, func(s *lasuitev1alpha1.Suite) { s.Spec.Apps.Messages.Inbound = nil })
 		untilAvailable(r, m, messagesKind)
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
 		Expect(got.Status.Inbound).To(BeNil())
-		err := k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "ctl-inbound-pymta"}, &corev1.Service{})
+		err := k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "messages-pymta"}, &corev1.Service{})
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
 	})
 

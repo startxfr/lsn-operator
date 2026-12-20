@@ -39,19 +39,8 @@ func MergeValues(releaseValues, userValues, operatorValues map[string]any,
 	if merged == nil {
 		merged = map[string]any{}
 	}
-	// An empty map sets nothing, on either side: it owns nothing and conflicts with nothing.
-	owned := leaves(operatorValues, nil, true)
-	for _, a := range atomic {
-		owned = append(owned, splitPath(a))
-	}
 	user := deepCopy(userValues)
-	// A `worker: {}` left by an edit must not be reported against worker.podAnnotations.
-	for _, p := range leaves(userValues, nil, true) {
-		if collides(p, owned) {
-			conflicts = append(conflicts, p.String())
-			deletePath(user, p)
-		}
-	}
+	conflicts = DropOwned(user, operatorValues, atomic...)
 	mergeInto(merged, user)
 	for _, a := range atomic {
 		deletePath(merged, splitPath(a))
@@ -59,6 +48,28 @@ func MergeValues(releaseValues, userValues, operatorValues map[string]any,
 	mergeInto(merged, deepCopy(operatorValues))
 	slices.Sort(conflicts)
 	return merged, conflicts
+}
+
+// DropOwned removes from values, in place, every value at a path that the operator owns (each leaf of operatorValues, and the
+// whole value at each atomic path), and returns those paths, sorted. Render calls it on the values of the Suite and on those of
+// the app resource each, before it merges the second over the first: a value of the app resource at a path that the operator owns
+// (pymta: null over the operator's pymta.enabled) is dropped alone, and never takes with it what the Suite set under that path.
+func DropOwned(values, operatorValues map[string]any, atomic ...string) []string {
+	// An empty map sets nothing, on either side: it owns nothing and conflicts with nothing.
+	owned := leaves(operatorValues, nil, true)
+	for _, a := range atomic {
+		owned = append(owned, splitPath(a))
+	}
+	var conflicts []string
+	// A `worker: {}` left by an edit must not be reported against worker.podAnnotations.
+	for _, p := range leaves(values, nil, true) {
+		if collides(p, owned) {
+			conflicts = append(conflicts, p.String())
+			deletePath(values, p)
+		}
+	}
+	slices.Sort(conflicts)
+	return conflicts
 }
 
 // keyPath is the keys from the root of the values to a value. A key may hold a dot, such as an annotation
@@ -422,6 +433,31 @@ func DropReplicaCounts(values map[string]any) []string {
 		}
 	}
 	walk(values, "")
+	slices.Sort(out)
+	return out
+}
+
+// ReplacedMaps returns the paths, sorted, where upper sets a key to something that is not a map (null, a scalar or a list) while
+// lower holds a map there. Merged over lower, such a value would erase every value of lower under that key: on a Suite-managed
+// app, spec.values would wipe what the Suite set there, its replicas or its certificate of pymta included (user decision P4).
+func ReplacedMaps(lower, upper map[string]any) []string {
+	var out []string
+	var walk func(lower, upper map[string]any, path keyPath)
+	walk = func(lower, upper map[string]any, path keyPath) {
+		for _, k := range slices.Sorted(maps.Keys(upper)) {
+			low, isMap := lower[k].(map[string]any)
+			if !isMap {
+				continue
+			}
+			p := append(slices.Clone(path), k)
+			if up, ok := upper[k].(map[string]any); ok {
+				walk(low, up, p)
+				continue
+			}
+			out = append(out, p.String())
+		}
+	}
+	walk(lower, upper, nil)
 	slices.Sort(out)
 	return out
 }

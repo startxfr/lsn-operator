@@ -208,12 +208,21 @@ func Render(ctx context.Context, in Input) (*Result, error) {
 		slices.Sort(notAllowed)
 		notAllowed = slices.Compact(notAllowed)
 	}
-	user := deepCopy(suiteValues)
-	if user == nil {
-		user = map[string]any{}
+	// Each of the two loses the paths that the operator owns before the merge: a value of the app resource there must not take
+	// with it, in the merge, what the Suite set under that path.
+	if suiteValues == nil {
+		suiteValues = map[string]any{}
 	}
+	if userValues == nil {
+		userValues = map[string]any{}
+	}
+	conflicts := append(DropOwned(suiteValues, operator, atomic...), DropOwned(userValues, operator, atomic...)...)
+	user := deepCopy(suiteValues)
 	mergeInto(user, userValues)
-	values, conflicts := MergeValues(base, user, operator, atomic...)
+	values, more := MergeValues(base, user, operator, atomic...)
+	conflicts = append(conflicts, more...)
+	slices.Sort(conflicts)
+	conflicts = slices.Compact(conflicts)
 
 	top, err := util.ToRenderValues(in.Chart, values, common.ReleaseOptions{
 		Name: in.Name, Namespace: in.Namespace, Revision: 1, IsInstall: true,

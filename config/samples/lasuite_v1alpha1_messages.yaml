@@ -1,3 +1,5 @@
+# From v0.11 a Messages that no Suite manages is refused: Messages has no list of allowed values in its suite release yet.
+# Run Messages in a Suite (spec.apps.messages); this sample shows the fields of the resource that the Suite writes.
 apiVersion: lasuite.startx.fr/v1alpha1
 kind: Messages
 metadata:

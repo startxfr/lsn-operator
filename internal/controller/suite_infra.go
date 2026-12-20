@@ -710,8 +710,24 @@ func (r *SuiteReconciler) secretKey(ctx context.Context, namespace, name, key st
 	return secret.Data[key], nil
 }
 
-// applyOwned server-side applies an object of the Suite, controlled by the Suite.
+// applyOwned server-side applies an object of the Suite, controlled by the Suite. A Secret of that name that the Suite does not
+// control is not taken over: its readers were chosen by whoever made it (a standalone app that names it), and the Suite would
+// write its credentials there. The one exception is a Secret that a Suite of this name released with deletionPolicy Retain
+// (releaseInfra): no controller, and the label of the Suite; the Suite made again takes it back (infrastructure.md).
 func (r *SuiteReconciler) applyOwned(ctx context.Context, s *lasuitev1alpha1.Suite, obj client.Object) error {
+	if isSecret(obj) {
+		existing := &corev1.Secret{}
+		err := r.Get(ctx, client.ObjectKey{Namespace: obj.GetNamespace(), Name: obj.GetName()}, existing)
+		released := err == nil && metav1.GetControllerOf(existing) == nil && existing.Labels[infra.LabelSuite] == s.Name
+		switch {
+		case apierrors.IsNotFound(err):
+		case err != nil:
+			return err
+		case !metav1.IsControlledBy(existing, s) && !released:
+			return fmt.Errorf("the Secret %s exists and the Suite %s does not control it: the Suite does not take it over; delete it",
+				obj.GetName(), s.Name)
+		}
+	}
 	if err := controllerutil.SetControllerReference(s, obj, r.Scheme); err != nil {
 		return err
 	}
@@ -927,4 +943,13 @@ func (st *infraStatus) bucketWaits(bucket string, waited time.Duration, own, lis
 		st.notReady = append(st.notReady, fmt.Sprintf("objectStorage: bucket %s is not asked again before this time; %s", name,
 			nextCheckText(externalBackoff.at().Add(waited))))
 	}
+}
+
+// isSecret tells whether obj is a Secret, typed or unstructured.
+func isSecret(obj client.Object) bool {
+	if _, ok := obj.(*corev1.Secret); ok {
+		return true
+	}
+	u, ok := obj.(*unstructured.Unstructured)
+	return ok && u.GetAPIVersion() == "v1" && u.GetKind() == "Secret"
 }

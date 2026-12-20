@@ -109,3 +109,12 @@ H-grist-followups).
 - Bad: until the releases carry lists, nothing is limited: the condition says so. Each list is work: it needs the values
   that labs and users really set (replicas, resources, relay host, PodDisruptionBudgets, the `AlertEncrypted*` keys).
 - Bad: a key that a user needs and the release does not list is ignored until the next release adds it.
+- From `v0.11` (user decision of 2026-12-20, P4 M1 of the review of lsn-security): "a release without the list limits
+  nothing" holds for the apps of a `Suite` only. An app that no `Suite` manages is refused (`PolicyRefused`, nothing
+  applied) when its release entry has no list: without it, its `spec.values` could mount or name the Secrets of a
+  `Suite` of the namespace, and it could pick an old release to escape the list. Standalone Docs, Drive and file scanner
+  need `2027.1.0-alpha.13` or later; no standalone Messages runs until Messages can carry a list. An unreadable release
+  or a missing entry refuses too.
+- Residual until Messages has a list (`v0.12`): on a Messages of a `Suite`, `spec.values` can still mount or point to
+  other files and variables than the `Suite`'s (`pymta.extraVolumes`, `pymta.envVars`, `envVars`); only `pymta.tls`,
+  `smtp.relay` and `smtp.tlsSecurityLevel` are refused there.

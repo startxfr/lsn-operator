@@ -46,6 +46,8 @@ const (
 	docsTestChart   = "6.1.1-startx.14"
 	// docsTestReleaseNoRescan is the test release without the capability malware-rescan.
 	docsTestReleaseNoRescan = "2027.1.0-alpha.9-norescan"
+	// docsTestReleaseNoList is the test release without the list of allowed values.
+	docsTestReleaseNoList = "2027.1.0-alpha.9-nolist"
 )
 
 // The Docs controller pulls the test release and the Docs chart from a registry served by
@@ -59,6 +61,9 @@ var _ = Describe("Docs controller", func() {
 	)
 
 	BeforeEach(func() {
+		// envtest runs no garbage collector: the Secret of generated keys of the Docs of a Suite of an earlier spec is gone with it.
+		gen := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: docs.GeneratedSecretName("docs")}}
+		Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, gen))).To(Succeed())
 		reg := ocitest.NewRegistry(GinkgoT())
 		archive, err := os.ReadFile(filepath.Join("..", "apps", "docs", "testdata", "docs-"+docsTestChart+".tgz"))
 		Expect(err).NotTo(HaveOccurred())
@@ -74,6 +79,10 @@ var _ = Describe("Docs controller", func() {
 		manifest := strings.Replace(string(data), rel.Apps[release.AppDocs].Chart.Repository,
 			"oci://"+reg.Host()+"/charts/docs", 1)
 		manifest = strings.Replace(manifest, rel.Apps[release.AppDocs].Chart.Digest, chartDesc.Digest.String(), 1)
+		// The same release without the list of allowed values, as before alpha.13.
+		reg.Push(GinkgoT(), docsTestReleaseNoList, release.ArtifactType, "", nil, release.LayerMediaType,
+			[]byte(strings.ReplaceAll(manifest, docsTestRelease, docsTestReleaseNoList)))
+		manifest = withAllowedValues(manifest, release.AppDocs)
 		// The same release without the re-scan capability, as before alpha.10.
 		without := strings.ReplaceAll(manifest, docsTestRelease, docsTestReleaseNoRescan)
 		reg.Push(GinkgoT(), docsTestReleaseNoRescan, release.ArtifactType, "", nil, release.LayerMediaType, []byte(without))
@@ -148,7 +157,8 @@ var _ = Describe("Docs controller", func() {
 		Expect(meta.IsStatusConditionTrue(got.Status.Conditions, lasuitev1alpha1.ConditionReleaseResolved)).To(BeTrue())
 		supported := meta.FindStatusCondition(got.Status.Conditions, lasuitev1alpha1.ConditionSupported)
 		Expect(supported).NotTo(BeNil())
-		Expect(supported.Reason).To(Equal(lasuitev1alpha1.ReasonValuesConflict))
+		// The release lists the values that an app with no Suite may set: ingress.host is not one of them.
+		Expect(supported.Reason).To(Equal(lasuitev1alpha1.ReasonValueNotAllowed))
 		Expect(supported.Message).To(ContainSubstring("ingress.host"))
 		progressing := meta.FindStatusCondition(got.Status.Conditions, lasuitev1alpha1.ConditionProgressing)
 		Expect(progressing.Status).To(Equal(metav1.ConditionTrue))
@@ -417,7 +427,9 @@ var _ = Describe("Docs controller", func() {
 		s := newSuite("ctlca")
 		s.Spec.PlatformRef.Name = sp.Name
 		s.Spec.Version = docsTestRelease
-		s.Spec.Apps = lasuitev1alpha1.SuiteApps{Docs: &lasuitev1alpha1.SuiteApp{Enabled: true}}
+		// The Suite sets the replicas of the backend in its values.
+		s.Spec.Apps = lasuitev1alpha1.SuiteApps{Docs: &lasuitev1alpha1.SuiteApp{Enabled: true, AppSettings: lasuitev1alpha1.AppSettings{
+			Values: &apiextensionsv1.JSON{Raw: []byte(`{"backend":{"replicas":1}}`)}}}}
 		Expect(k8sClient.Create(ctx, s)).To(Succeed())
 		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, s))).To(Succeed()) })
 		resolved, err := release.Fetch(ctx, release.Source{Repository: repo, PlainHTTP: true}, docsTestRelease)
@@ -442,6 +454,16 @@ var _ = Describe("Docs controller", func() {
 		env := jobEnv(migrateJob(d))
 		Expect(env).To(HaveKey("SSL_CERT_FILE"))
 		Expect(env).To(HaveKey("REQUESTS_CA_BUNDLE"))
+
+		// spec.values stays free, but it cannot erase a map of the values of the Suite with null: here the replicas of the Suite.
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(d), d)).To(Succeed())
+		d.Spec.Values = &apiextensionsv1.JSON{Raw: []byte(`{"backend":null}`)}
+		Expect(k8sClient.Update(ctx, d)).To(Succeed())
+		got := reconcileDocs(d)
+		degraded := meta.FindStatusCondition(got.Status.Conditions, lasuitev1alpha1.ConditionDegraded)
+		Expect(degraded).NotTo(BeNil())
+		Expect(degraded.Reason).To(Equal(lasuitev1alpha1.ReasonPolicyRefused))
+		Expect(degraded.Message).To(ContainSubstring("spec.values.backend"))
 	})
 
 	It("rolls the pods that read the connection Secrets when one of them changes", func() {
@@ -499,11 +521,14 @@ var _ = Describe("Docs controller", func() {
 		secret("ctl-gen-s3", map[string]string{"endpoint": "http://minio.minio.svc.cluster.local:9000", "bucket": "docs"})
 		secret("ctl-gen-oidc", map[string]string{"issuer": "https://sso.example.com/realms/acme", "clientId": "docs", "clientSecret": "x"})
 		old := map[string]string{docs.KeyDjangoSecretKey: "django", docs.KeyServerToServer: "s2s", docs.KeyYProviderAPIKey: "yp"}
-		secret("ctl-gen-generated", old)
 		Expect(k8sClient.Create(ctx, d)).To(Succeed())
 		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, d))).To(Succeed()) })
+		// An older operator made it, controlled by the Docs.
+		gen := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "ctl-gen-generated", Namespace: testNamespace}, StringData: old}
+		Expect(controllerutil.SetControllerReference(d, gen, k8sClient.Scheme())).To(Succeed())
+		Expect(k8sClient.Create(ctx, gen)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, gen))).To(Succeed()) })
 		reconcileDocs(d)
-		gen := &corev1.Secret{}
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "ctl-gen-generated"}, gen)).To(Succeed())
 		Expect(gen.Data[docs.KeyConnectionsHashKey]).To(HaveLen(64))
 		for k, v := range old {
@@ -513,6 +538,25 @@ var _ = Describe("Docs controller", func() {
 		reconcileDocs(d)
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "ctl-gen-generated"}, gen)).To(Succeed())
 		Expect(string(gen.Data[docs.KeyConnectionsHashKey])).To(Equal(key), "generated once")
+	})
+
+	It("refuses a Docs that no Suite manages on a release without a list of allowed values", func() {
+		d := newDocs("ctl-docs-nolist")
+		d.Spec.Version = docsTestReleaseNoList
+		secret("ctl-docs-nolist-db", map[string]string{"host": "pg", "port": "5432", "dbname": "docs", "username": "docs", "password": "x"})
+		secret("ctl-docs-nolist-cache", map[string]string{"url": "redis://valkey:6379/0"})
+		secret("ctl-docs-nolist-s3", map[string]string{"endpoint": "http://minio.minio.svc.cluster.local:9000", "bucket": "docs"})
+		secret("ctl-docs-nolist-oidc", map[string]string{"issuer": "https://sso.example.com/realms/acme", "clientId": "docs", "clientSecret": "x"})
+		Expect(k8sClient.Create(ctx, d)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, d))).To(Succeed()) })
+		got := reconcileDocs(d)
+		degraded := meta.FindStatusCondition(got.Status.Conditions, lasuitev1alpha1.ConditionDegraded)
+		Expect(degraded).NotTo(BeNil())
+		Expect(degraded.Reason).To(Equal(lasuitev1alpha1.ReasonPolicyRefused))
+		Expect(degraded.Message).To(ContainSubstring(docsTestReleaseNoList + " has no list of allowed values for docs"))
+		Expect(got.Status.Inventory).To(BeEmpty())
+		err := k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "ctl-docs-nolist-generated"}, &corev1.Secret{})
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "nothing is made for a refused app: %v", err)
 	})
 
 	It("is Degraded while a connection Secret is missing", func() {
@@ -529,6 +573,11 @@ var _ = Describe("Docs controller", func() {
 	It("is Degraded while its suite release cannot be fetched", func() {
 		d := newDocs("ctl-docs-norelease")
 		d.Spec.Version = "2027.9.0"
+		// Its connection Secrets: an app that no Suite manages stops on a missing one before its release is read.
+		secret("ctl-docs-norelease-db", map[string]string{"host": "pg", "port": "5432", "dbname": "docs", "username": "docs", "password": "x"})
+		secret("ctl-docs-norelease-cache", map[string]string{"url": "redis://valkey:6379/0"})
+		secret("ctl-docs-norelease-s3", map[string]string{"endpoint": "http://minio.minio.svc.cluster.local:9000", "bucket": "docs"})
+		secret("ctl-docs-norelease-oidc", map[string]string{"issuer": "https://sso.example.com/realms/acme", "clientId": "docs", "clientSecret": "x"})
 		Expect(k8sClient.Create(ctx, d)).To(Succeed())
 		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, d))).To(Succeed()) })
 		got := reconcileDocs(d)
@@ -542,6 +591,11 @@ var _ = Describe("Docs controller", func() {
 		defer func(v string) { version.Version = v }(version.Version)
 		version.Version = "0.6.0"
 		d := newDocs("ctl-docs-tooold")
+		// Its connection Secrets: an app that no Suite manages stops on a missing one before its release is read.
+		secret("ctl-docs-tooold-db", map[string]string{"host": "pg", "port": "5432", "dbname": "docs", "username": "docs", "password": "x"})
+		secret("ctl-docs-tooold-cache", map[string]string{"url": "redis://valkey:6379/0"})
+		secret("ctl-docs-tooold-s3", map[string]string{"endpoint": "http://minio.minio.svc.cluster.local:9000", "bucket": "docs"})
+		secret("ctl-docs-tooold-oidc", map[string]string{"issuer": "https://sso.example.com/realms/acme", "clientId": "docs", "clientSecret": "x"})
 		Expect(k8sClient.Create(ctx, d)).To(Succeed())
 		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, d))).To(Succeed()) })
 		got := reconcileDocs(d)

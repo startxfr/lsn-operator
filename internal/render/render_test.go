@@ -193,6 +193,31 @@ func TestRenderSuiteValues(t *testing.T) {
 	}
 }
 
+// TestAnOwnedPathOfTheAppDoesNotTakeTheSuiteValuesUnderIt checks that a value of the app resource at a path that the operator
+// owns is dropped alone: pymta: null over the operator's pymta.enabled must not erase the pymta.tls that the Suite set (P4).
+func TestAnOwnedPathOfTheAppDoesNotTakeTheSuiteValuesUnderIt(t *testing.T) {
+	c := testChart(map[string]string{
+		"cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: cm}\ndata:\n" +
+			"  tls: '{{ .Values.pymta.tls.enabled }}'\n  pymta: '{{ .Values.pymta.enabled }}'\n",
+	})
+	suite := map[string]any{"pymta": map[string]any{"tls": map[string]any{"enabled": true}}}
+	for _, user := range []map[string]any{{"pymta": nil}, {"pymta": "x"}, {"pymta": map[string]any{"enabled": false}}} {
+		res, err := Render(context.Background(), Input{Chart: c, Name: "messages", Namespace: "acme", AppLabel: appLabel,
+			SuiteValues: suite, UserValues: user,
+			OperatorValues: map[string]any{"pymta": map[string]any{"enabled": true}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := res.Objects[0].Object["data"].(map[string]any)
+		if got["tls"] != "true" || got["pymta"] != "true" {
+			t.Errorf("with %v: rendered %v, want the Suite's pymta.tls and the operator's pymta.enabled", user, got)
+		}
+		if len(res.Conflicts) == 0 {
+			t.Errorf("with %v: no conflict reported", user)
+		}
+	}
+}
+
 // TestRenderRefusesRootWorkloads checks the minimal policy of ADR-0023 (lsn-security B1-min): the
 // values of a user reach the pods of a chart, and a pod that is root on the node is refused after
 // the render, whatever the chart or the values say.

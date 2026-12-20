@@ -241,26 +241,17 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 	st.ChartVersion = app.Chart.Version
 
 	// Operator-owned values. The generated Secret holds the key of the connections hash.
-	generated, err := r.ensureGeneratedSecret(ctx, a)
-	if err != nil {
-		return step{stateDegraded, lasuitev1alpha1.ReasonApplyFailed, err.Error(), retryDelay}
+	generated, stop := r.generatedStep(ctx, a)
+	if stop != nil {
+		return *stop
 	}
 	vals, s := r.app.values(ctx, r, a, generated)
 	if s != nil {
 		return *s
 	}
-	user, err := objectValues("spec.values", spec.Values)
-	if err != nil {
-		return step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, err.Error(), 0}
-	}
-	var droppedReplicas []string
-	if suiteControlled(a) {
-		// The replicas of a Suite-managed app come from the Suite only: its components or its values (user decision P4).
-		droppedReplicas = render.DropReplicaCounts(user)
-	}
-	suite, err := objectValues("spec.suiteValues", spec.SuiteValues)
-	if err != nil {
-		return step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, err.Error(), 0}
+	suite, user, droppedReplicas, s := userValues(a)
+	if s != nil {
+		return *s
 	}
 	caps, err := render.Capabilities(r.discovery)
 	if err != nil {
@@ -280,8 +271,9 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 
 	// Supported: what the operator cannot vouch for.
 	notApplied := vals.notApplied
-	for _, p := range droppedReplicas {
-		notApplied = append(slices.Clone(notApplied), "spec.values."+p+" (the replicas of an app of a Suite come from the Suite)")
+	if len(droppedReplicas) > 0 {
+		notApplied = append(slices.Clone(notApplied), namedFirst(prefixed("spec.values.", droppedReplicas))...)
+		notApplied[len(notApplied)-1] += " (the replicas of an app of a Suite come from the Suite)"
 	}
 	if ignored {
 		notApplied = append(slices.Clone(notApplied), "spec.release (the Suite sets the release source of its apps)")
@@ -469,7 +461,8 @@ func (r *appReconciler) sourceStep(ctx context.Context, a appObject,
 
 // ownSecretsOnly refuses an app that no Suite manages and that names a Secret that the operator, or an operand of the operator,
 // made (madeByTheOperator): the connections of a Suite, its client Secrets, its keys. Such an app would give the Secrets of a
-// Suite to pods whose chart values its team chooses. A Secret that cannot be found is left to the step that reads it.
+// Suite to pods whose chart values its team chooses. A Secret that cannot be found stops the reconcile (ConnectionMissing): it
+// is read again later by another step, and must not appear in between without this check.
 func (r *appReconciler) ownSecretsOnly(ctx context.Context, a appObject,
 	setCond func(t string, ok bool, reason, message string)) *step {
 	refs := connectionFields(a.GetAppSpec().Connections)
@@ -478,12 +471,13 @@ func (r *appReconciler) ownSecretsOnly(ctx context.Context, a appObject,
 			refs = append(refs, secretField{"the Secrets of its settings", name})
 		}
 	}
-	var made []string
+	var made, missing []string
 	for _, ref := range refs {
 		secret := &corev1.Secret{}
 		err := r.Get(ctx, client.ObjectKey{Namespace: a.GetNamespace(), Name: ref.name}, secret)
 		switch {
 		case apierrors.IsNotFound(err):
+			missing = append(missing, fmt.Sprintf("Secret %s (%s)", ref.name, ref.field))
 		case err != nil:
 			return &step{stateDegraded, lasuitev1alpha1.ReasonConnectionMissing,
 				fmt.Sprintf("%s: a Secret cannot be read", ref.field), retryDelay}
@@ -492,6 +486,10 @@ func (r *appReconciler) ownSecretsOnly(ctx context.Context, a appObject,
 		}
 	}
 	if len(made) == 0 {
+		if len(missing) > 0 {
+			return &step{stateDegraded, lasuitev1alpha1.ReasonConnectionMissing, "missing: " + strings.Join(missing, ", "),
+				retryDelay}
+		}
 		return nil
 	}
 	msg := strings.Join(made, ", ") + " name a Secret that the operator made for a Suite: an app that no Suite manages takes " +
@@ -523,9 +521,13 @@ func (r *appReconciler) suiteScanning(ctx context.Context, a appObject, owner *l
 	if app.name != release.AppDocs && app.name != release.AppDrive || enabledApp(owner.Spec.Apps.FileScanner) == nil {
 		return false, nil
 	}
-	name := infra.SecretName(owner.Name, app.name, connectionApps)
+	key := client.ObjectKey{Namespace: a.GetNamespace(), Name: infra.SecretName(owner.Name, app.name, connectionApps)}
 	secret := &corev1.Secret{}
-	err := r.Get(ctx, client.ObjectKey{Namespace: a.GetNamespace(), Name: name}, secret)
+	err := r.Get(ctx, key, secret)
+	if apierrors.IsNotFound(err) && r.apiReader != nil {
+		// The cache may not have seen it yet: without the scanner the app would be rendered unscanned until it does.
+		err = r.apiReader.Get(ctx, key, secret)
+	}
 	switch {
 	case apierrors.IsNotFound(err):
 		return false, nil
@@ -533,8 +535,65 @@ func (r *appReconciler) suiteScanning(ctx context.Context, a appObject, owner *l
 		return false, &step{stateDegraded, lasuitev1alpha1.ReasonConnectionMissing, "the apps Secret of the Suite cannot be read",
 			retryDelay}
 	}
-	// Only the Secret that the operator wrote: one of that name that someone else made is not the Suite's word.
-	return madeByTheOperator(secret), nil
+	// Only the Secret that this Suite controls, by UID: a label can be written by whoever writes the Secret, and is not the
+	// Suite's word.
+	return metav1.IsControlledBy(secret, owner), nil
+}
+
+// maxNamedPaths is the number of value paths that a condition names: the keys are chosen by whoever writes the app, and a
+// condition message is bounded.
+const maxNamedPaths = 10
+
+// namedFirst keeps the first maxNamedPaths items and says how many more there are.
+func namedFirst(items []string) []string {
+	if len(items) <= maxNamedPaths {
+		return items
+	}
+	return append(slices.Clone(items[:maxNamedPaths]), fmt.Sprintf("and %d more", len(items)-maxNamedPaths))
+}
+
+// prefixed puts prefix before each item.
+func prefixed(prefix string, items []string) []string {
+	out := make([]string, len(items))
+	for i, it := range items {
+		out[i] = prefix + it
+	}
+	return out
+}
+
+// userValues reads the values of the Suite and of the app resource. On a Suite-managed app, the replicas of spec.values are
+// dropped and returned (they come from the Suite only: its components or its values, user decision P4), and spec.values may not
+// erase a map of the values of the Suite (suiteMapsKept).
+func userValues(a appObject) (suite, user map[string]any, droppedReplicas []string, stop *step) {
+	spec := a.GetAppSpec()
+	user, err := objectValues("spec.values", spec.Values)
+	if err != nil {
+		return nil, nil, nil, &step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, err.Error(), 0}
+	}
+	if suiteControlled(a) {
+		droppedReplicas = render.DropReplicaCounts(user)
+	}
+	suite, err = objectValues("spec.suiteValues", spec.SuiteValues)
+	if err != nil {
+		return nil, nil, nil, &step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, err.Error(), 0}
+	}
+	return suite, user, droppedReplicas, suiteMapsKept(a, suite, user)
+}
+
+// suiteMapsKept refuses a Suite-managed app whose spec.values sets null, a scalar or a list where the values of the Suite hold
+// a map: merged over them, it would erase every value of the Suite under that key, the replicas or the certificate of pymta
+// that the app must take from the Suite included (user decision P4).
+func suiteMapsKept(a appObject, suite, user map[string]any) *step {
+	if !suiteControlled(a) {
+		return nil
+	}
+	replaced := render.ReplacedMaps(suite, user)
+	if len(replaced) == 0 {
+		return nil
+	}
+	return &step{stateDegraded, lasuitev1alpha1.ReasonPolicyRefused, "spec.values replaces a map of the values of the Suite " +
+		"with null, a scalar or a list: " + strings.Join(namedFirst(prefixed("spec.values.", replaced)), ", ") +
+		"; set the keys under it instead (spec.apps.<app>.values of the Suite for what the Suite owns), and nothing is applied", 0}
 }
 
 // suiteControlled tells whether the controller of an app is a Suite. Past suiteManagedStep, such an app is Suite-managed: one that
@@ -570,12 +629,20 @@ func (r *appReconciler) suiteManagedStep(ctx context.Context, a appObject, owner
 	if stop != nil {
 		return stop
 	}
+	// want takes the spec.version of the resource: the version is not compared here. The Suite moves its apps one at a time, and
+	// sourceStep has already accepted that version only if the Suite stands by it (acceptedRelease): that is the check.
 	want := suiteAppObject(owner, sp, app, settings, scanning, a.GetAppSpec().Version)
 	if diff := suiteOwnedDiff(owner, app, want, a); len(diff) > 0 {
-		if owner.Status.ObservedGeneration < owner.Generation {
+		if !suiteWroteItsApps(owner) {
 			// The Suite changed and has not written its apps yet: nothing is applied, and it is not a refusal.
 			return &step{stateProgressing, lasuitev1alpha1.ReasonReconciling, fmt.Sprintf("waiting for the Suite %s to write "+
 				"the fields of its new spec", owner.Name), waitDelay}
+		}
+		if len(recordableDiff(owner, app, want, a)) == 0 {
+			// What an earlier operator wrote (the Drive of v0.10), recorded at the upgrade: the Suite writes its own spec when the
+			// turn of the app comes. Nothing is applied until then, and it is not a refusal.
+			return &step{stateProgressing, lasuitev1alpha1.ReasonReconciling, fmt.Sprintf("waiting for the Suite %s to write "+
+				"the fields that an earlier operator wrote", owner.Name), waitDelay}
 		}
 		msg := fmt.Sprintf("%s of this app differ from what the Suite %s writes: nothing is applied until the Suite puts "+
 			"them back", strings.Join(diff, ", "), owner.Name)
@@ -588,6 +655,14 @@ func (r *appReconciler) suiteManagedStep(ctx context.Context, a appObject, owner
 	}
 	takeSuiteSpec(a, want)
 	return nil
+}
+
+// suiteWroteItsApps tells whether the Suite has reached its apps for its current spec: status.observedGeneration is set by every
+// pass, also one that stops before the apps (an infrastructure that is not ready), so the AppsReady condition, which only the step
+// of the apps writes, must carry that generation too.
+func suiteWroteItsApps(s *lasuitev1alpha1.Suite) bool {
+	c := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionAppsReady)
+	return s.Status.ObservedGeneration >= s.Generation && c != nil && c.ObservedGeneration >= s.Generation
 }
 
 // releaseStep checks that the operator may write in the namespace of the app, and fetches the suite release of the app
@@ -608,11 +683,59 @@ func (r *appReconciler) releaseStep(ctx context.Context, a appObject,
 		if stop := r.suiteManagedStep(ctx, a, owner, setCond); stop != nil {
 			return nil, src, false, stop
 		}
-	} else if stop := r.ownSecretsOnly(ctx, a, setCond); stop != nil {
-		return nil, src, ignored, stop
+	} else {
+		if stop := r.nameOfASuiteApp(ctx, a); stop != nil {
+			return nil, src, ignored, stop
+		}
+		if stop := r.ownSecretsOnly(ctx, a, setCond); stop != nil {
+			return nil, src, ignored, stop
+		}
 	}
 	resolved, stop := r.resolveStep(ctx, a, src, owner, setCond)
+	if stop == nil && owner == nil {
+		stop = standaloneRestricted(resolved, r.app.releaseApp())
+	}
 	return resolved, src, ignored, stop
+}
+
+// nameOfASuiteApp refuses an app that no Suite manages and that has the name of an app that a Suite of its namespace enables,
+// whatever its kind: the Secrets of an app are named after it (<name>-generated, <name>-values), so a standalone Drive named
+// docs would stand where the Docs of the Suite keeps its keys. A Suite that cannot be listed refuses as well.
+func (r *appReconciler) nameOfASuiteApp(ctx context.Context, a appObject) *step {
+	suites := &lasuitev1alpha1.SuiteList{}
+	if err := r.List(ctx, suites, client.InNamespace(a.GetNamespace())); err != nil {
+		return &step{stateDegraded, lasuitev1alpha1.ReasonPolicyRefused, "the Suites of the namespace cannot be listed, and an app " +
+			"that no Suite manages must not take the name of one of their apps: " + err.Error(), retryDelay}
+	}
+	for i := range suites.Items {
+		s := &suites.Items[i]
+		for _, app := range suiteApps {
+			if app.name == a.GetName() && app.settings(s.Spec.Apps) != nil {
+				return &step{stateDegraded, lasuitev1alpha1.ReasonPolicyRefused, fmt.Sprintf("the Suite %s of the namespace "+
+					"runs an app named %s: an app that no Suite manages cannot take that name, and nothing is applied",
+					s.Name, a.GetName()), retryDelay}
+			}
+		}
+	}
+	return nil
+}
+
+// standaloneRestricted refuses an app that no Suite manages when its release entry has no list of allowed values: without it, its
+// spec.values could mount or name any Secret of the namespace, those of a Suite included, whatever ownSecretsOnly checks (user
+// decision of 2026-12-20, P4 M1, asked directly by lsn-main). Docs, Drive and the file scanner need a release from alpha.13 on;
+// Messages has no list yet, so no standalone Messages runs. An unreadable release or a missing entry refuses as well.
+func standaloneRestricted(resolved *release.Resolved, app string) *step {
+	if resolved == nil || resolved.Release == nil {
+		return &step{stateDegraded, lasuitev1alpha1.ReasonPolicyRefused, "the suite release of the app cannot be read, and an " +
+			"app that no Suite manages needs the list of allowed values of its release: nothing is applied", 0}
+	}
+	entry, ok := resolved.Release.Apps[app]
+	if ok && entry.Restricts() {
+		return nil
+	}
+	return &step{stateDegraded, lasuitev1alpha1.ReasonPolicyRefused, fmt.Sprintf("suite release %s has no list of allowed "+
+		"values for %s: an app that no Suite manages runs only from a release that has one (Docs, Drive and the file scanner "+
+		"from 2027.1.0-alpha.13; Messages has none yet), and nothing is applied", resolved.Release.Version, app), 0}
 }
 
 // accessStep stops the reconcile of an app in a namespace where the operator may not write, or that its platform does not
@@ -890,9 +1013,26 @@ func (r *appReconciler) connectionsHash(ctx context.Context, a appObject, key []
 	return infra.KeyedHash(key, parts...), nil
 }
 
+// generatedStep reads, or makes, the Secret of the generated keys of an app, or gives the step that stops the reconcile.
+func (r *appReconciler) generatedStep(ctx context.Context, a appObject) (map[string][]byte, *step) {
+	generated, err := r.ensureGeneratedSecret(ctx, a)
+	switch {
+	case errors.Is(err, errGeneratedNotOwned):
+		return nil, &step{stateDegraded, lasuitev1alpha1.ReasonPolicyRefused, err.Error(), retryDelay}
+	case err != nil:
+		return nil, &step{stateDegraded, lasuitev1alpha1.ReasonApplyFailed, err.Error(), retryDelay}
+	}
+	return generated, nil
+}
+
+// errGeneratedNotOwned: the Secret of generated keys of an app exists and the app does not control it.
+var errGeneratedNotOwned = errors.New("the Secret of the generated keys is not this app's")
+
 // ensureGeneratedSecret creates the Secret of generated keys once, and adds a key that a
 // newer operator needs to an existing Secret. A key is never rotated. It returns the
-// keys, read without cache so that none is generated twice.
+// keys, read without cache so that none is generated twice. An existing Secret that the app
+// does not control is refused (errGeneratedNotOwned), unless it names the app by UID in
+// AnnotationGeneratedFor.
 func (r *appReconciler) ensureGeneratedSecret(ctx context.Context, a appObject) (map[string][]byte, error) {
 	name, keys, _ := r.app.generatedSecret(a.GetName())
 	key := client.ObjectKey{Namespace: a.GetNamespace(), Name: name}
@@ -906,6 +1046,24 @@ func (r *appReconciler) ensureGeneratedSecret(ctx context.Context, a appObject) 
 		return nil, err
 	}
 	exists := err == nil
+	if exists && !metav1.IsControlledBy(secret, a) {
+		// A Secret of that name that this app does not control holds keys that someone else chose or knows (the Secret of the app of
+		// a Suite, read by a standalone app of the same name; the Secret that a team app left behind). It is taken only when an
+		// admin of the namespace names this very app on it, by UID, and no other object controls it.
+		if secret.Annotations[lasuitev1alpha1.AnnotationGeneratedFor] != string(a.GetUID()) || a.GetUID() == "" ||
+			metav1.GetControllerOf(secret) != nil {
+			return nil, fmt.Errorf("%w: Secret %s exists and %s %s does not control it; restore it with the annotation %s set to "+
+				"the UID of the app, or delete it", errGeneratedNotOwned, name, r.app.kind(),
+				a.GetName(), lasuitev1alpha1.AnnotationGeneratedFor)
+		}
+		if err := controllerutil.SetControllerReference(a, secret, r.scheme); err != nil {
+			return nil, fmt.Errorf("%w: Secret %s: %w", errGeneratedNotOwned, name, err)
+		}
+		delete(secret.Annotations, lasuitev1alpha1.AnnotationGeneratedFor)
+		if err := r.Update(ctx, secret); err != nil {
+			return nil, err
+		}
+	}
 	if secret.Data == nil {
 		secret.Data = map[string][]byte{}
 	}
@@ -1154,11 +1312,12 @@ func unsupportedSpec(spec *lasuitev1alpha1.AppSpec, res *render.Result, notAppli
 	}
 	if len(res.Conflicts) > 0 {
 		reason = lasuitev1alpha1.ReasonValuesConflict
-		unsupported = append(unsupported, "values owned by the operator are ignored: "+strings.Join(res.Conflicts, ", "))
+		unsupported = append(unsupported, "keys owned by the operator, whose values are ignored wherever they are set (spec.values "+
+			"and the values of the Suite): "+strings.Join(namedFirst(res.Conflicts), ", "))
 	}
 	if len(res.NotAllowed) > 0 {
 		reason = lasuitev1alpha1.ReasonValueNotAllowed
-		unsupported = append(unsupported, notAllowedPrefix+strings.Join(res.NotAllowed, ", "))
+		unsupported = append(unsupported, notAllowedPrefix+strings.Join(namedFirst(res.NotAllowed), ", "))
 	}
 	return reason, unsupported
 }
@@ -1306,7 +1465,7 @@ func (r *appReconciler) announceNotAllowed(a appObject, res *render.Result) {
 	if len(res.NotAllowed) == 0 {
 		return
 	}
-	now := strings.Join(res.NotAllowed, ", ")
+	now := strings.Join(namedFirst(res.NotAllowed), ", ")
 	if prev := meta.FindStatusCondition(a.GetAppStatus().Conditions, lasuitev1alpha1.ConditionSupported); prev != nil &&
 		prev.Reason == lasuitev1alpha1.ReasonValueNotAllowed && slices.Contains(strings.Split(prev.Message, "; "), notAllowedPrefix+now) {
 		return

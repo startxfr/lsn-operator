@@ -295,6 +295,11 @@ const (
 	// LabelApp marks every object applied for an app with <kind>.<namespace>.<name> of the
 	// app resource (ADR-0013). Prune only deletes objects that carry it.
 	LabelApp = "lasuite.startx.fr/app"
+	// AnnotationGeneratedFor, on a Secret of generated keys (<name>-generated) that its app does not control, names the UID of
+	// the app resource that may take it: a restore from a backup, or the Secret that an app left behind (the salt key of
+	// Messages). The operator then sets the app as its controller. Only someone who may write Secrets in the namespace sets it;
+	// the roles of the teams grant no verb on Secrets.
+	AnnotationGeneratedFor = "lasuite.startx.fr/generated-for"
 )
 
 // DefaultReleaseRepository holds the suite releases when an app sets no release

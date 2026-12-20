@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -107,7 +108,7 @@ func (messagesApp) generatedSecret(name string) (string, []string, string) {
 // non-secret values of the connection Secrets, which the chart takes as values.
 func (k messagesApp) values(ctx context.Context, r *appReconciler, a appObject, generated map[string][]byte) (appValues, *step) {
 	spec := a.GetAppSpec()
-	if s := suitePymtaTLSOnly(a); s != nil {
+	if s := suiteMailOnly(a); s != nil {
 		return appValues{}, s
 	}
 	conn := spec.Connections
@@ -227,9 +228,15 @@ func (messagesApp) inbound(ctx context.Context, r *appReconciler, m *lasuitev1al
 	return notApplied, nil
 }
 
-// suitePymtaTLSOnly refuses a Messages of a Suite whose spec.values sets pymta.tls: the certificate that pymta mounts is a Secret,
-// and on a Suite-managed Messages it comes from the values of the Suite only (user decision P4, D3).
-func suitePymtaTLSOnly(a appObject) *step {
+// suiteMailPaths are the values of a Messages that decide where its mail goes and with which certificate: the certificate that
+// pymta mounts (D3), and the outbound relay and its TLS level, which the operator writes only when the Suite has a relay. On a
+// Suite-managed Messages they come from the values of the Suite only (user decision P4: the connections of a Suite-managed app
+// come from the Suite).
+var suiteMailPaths = [][]string{{"pymta", "tls"}, {"smtp", "relay"}, {"smtp", "tlsSecurityLevel"}}
+
+// suiteMailOnly refuses a Messages of a Suite whose spec.values sets one of suiteMailPaths, or sets a parent of one to something
+// that is not a map (null, a scalar, a list), which would erase the value of the Suite in the merge.
+func suiteMailOnly(a appObject) *step {
 	if !suiteControlled(a) {
 		return nil
 	}
@@ -237,11 +244,39 @@ func suitePymtaTLSOnly(a appObject) *step {
 	if err != nil {
 		return &step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, err.Error(), 0}
 	}
-	if _, found, _ := unstructured.NestedFieldNoCopy(v, "pymta", "tls"); found {
-		return &step{stateDegraded, lasuitev1alpha1.ReasonPolicyRefused, "spec.values sets pymta.tls: the certificate of pymta of " +
-			"a Messages of a Suite comes from the values of the Suite only (spec.apps.messages.values), and nothing is applied", 0}
+	var set []string
+	for _, path := range suiteMailPaths {
+		if p := setsPath(v, path); p != "" && !slices.Contains(set, p) {
+			set = append(set, p)
+		}
 	}
-	return nil
+	if len(set) == 0 {
+		return nil
+	}
+	return &step{stateDegraded, lasuitev1alpha1.ReasonPolicyRefused, "spec.values sets " + strings.Join(set, ", ") +
+		": the certificate of pymta and the relay of a Messages of a Suite come from the Suite only (spec.apps.messages, " +
+		"and its values), and nothing is applied", 0}
+}
+
+// setsPath returns the dotted path at which values sets path or replaces one of its parents with something that is not a map, or
+// "" when it does neither.
+func setsPath(values map[string]any, path []string) string {
+	cur := values
+	for i, k := range path {
+		v, ok := cur[k]
+		if !ok {
+			return ""
+		}
+		if i == len(path)-1 {
+			return "spec.values." + strings.Join(path, ".")
+		}
+		next, isMap := v.(map[string]any)
+		if !isMap {
+			return "spec.values." + strings.Join(path[:i+1], ".") + " (not a map)"
+		}
+		cur = next
+	}
+	return ""
 }
 
 // pymtaTLSSecret is the Secret of the pymta certificate that the values give

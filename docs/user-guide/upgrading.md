@@ -583,14 +583,41 @@ resource of a `Suite` by hand.
   `kubectl get suites -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}: {.status.conditions[?(@.type=="AppsReady")].message}{"\n"}{end}'`.
   Fix it by removing or putting back the fields that it names (`kubectl edit`), or by deleting the app resource with
   `kubectl -n <namespace> delete <kind>/<name> --cascade=orphan` so that the `Suite` creates its own; **never delete a
-  `Messages` with the default cascade** ([deleting](deploying-apps.md#deleting)).
+  `Messages` with the default cascade** ([deleting](deploying-apps.md#deleting)). The new app does not take the
+  `<name>-generated` Secret that the old one left until a namespace admin sets `lasuite.startx.fr/generated-for` on it to
+  the UID of the new app ([its Secret of generated keys](deploying-apps.md#created-by-a-suite)): do it for Messages, whose
+  salt key is in it.
+- **An app that the `Suite` has not written for its current spec at the upgrade** (the `Suite` was changed, and `v0.10`
+  had not applied it yet) differs from what `v0.11` computes, and is an `AppConflict` like any other: the operator cannot
+  tell that the `Suite` wrote it. Apply the change of the `Suite` with `v0.10` before the upgrade (wait for
+  `status.observedGeneration` to equal `metadata.generation` and `AppsReady=True`), or take the exit above.
 - **Replicas in `spec.values`** of an app of a `Suite` (`backend.replicas`, `app.replicaCount`...) are no longer applied:
   the app runs the replicas of the `Suite` and `Supported` names the values that it skipped. Move them to
   `spec.apps.<app>.values` of the `Suite` before the upgrade.
-- **`pymta.tls` in `spec.values` of a Messages of a `Suite`** stops Messages (`PolicyRefused`): move it to
-  `spec.apps.messages.values` before the upgrade.
-- **A standalone app that names a Secret of the operator** (a connection Secret of a `Suite`, an `extraClients` Secret,
-  a Secret of CloudNativePG) stops (`PolicyRefused`, with the field): give it Secrets that you wrote.
+- **`pymta.tls`, `smtp.relay` or `smtp.tlsSecurityLevel` in `spec.values` of a Messages of a `Suite`**, or a `pymta` or
+  `smtp` that is not a map, stops Messages (`PolicyRefused`): move them to `spec.apps.messages` (and its values) before
+  the upgrade. Other keys of `spec.values` of Messages are not limited until it has a list of allowed values (`v0.12`):
+  they can still mount or point to other files and variables than the `Suite`'s.
+- **`null`, a scalar or a list in `spec.values` where `spec.apps.<app>.values` of the `Suite` holds a map**
+  (`backend: null`) stops the app (`PolicyRefused`): set the keys under it instead.
+- **Standalone apps on a release without a list of allowed values stop** (user decision of 2026-12-20). An app that no
+  `Suite` manages is refused (`PolicyRefused`, nothing applied) when its suite release has no `allowedValues` for it:
+  Docs, Drive and the file scanner need `2027.1.0-alpha.13` or later, and **a standalone Messages stops being applied
+  in every release**: what runs keeps running, but no change reaches it. Before the upgrade, list the standalone apps and
+  their release with
+  `kubectl get docs,drives,messages,filescanners -A -o custom-columns=KIND:.kind,NAMESPACE:.metadata.namespace,NAME:.metadata.name,OWNER:.metadata.ownerReferences[0].kind,VERSION:.spec.version`
+  (an empty `OWNER` is standalone): move a Docs, Drive or file scanner to `2027.1.0-alpha.13`, and a Messages into a
+  `Suite`.
+- **A standalone app that names a Secret of the operator** in its connections, its relay or its pymta certificate (a
+  connection Secret of a `Suite`, an `extraClients` Secret, a Secret of CloudNativePG) stops (`PolicyRefused`, with the
+  field): give it Secrets that you wrote. The check reads those fields, not `spec.values`. A standalone app named like an
+  app that a `Suite` of the namespace enables stops as well, whatever its kind, and so does one whose
+  `<name>-generated` Secret it does not control.
+- **A Secret that a `Suite` writes and does not control** (made by someone else under the name of a connection Secret of
+  the `Suite`) is not taken over: the reconcile of the `Suite` fails with an error that names it. Delete it. The Secrets
+  that a `Suite` released with `deletionPolicy: Retain` (no owner, the label `lasuite.startx.fr/suite` of that `Suite`)
+  are taken back by the `Suite` of that name made again, as before
+  ([infrastructure](infrastructure.md)).
 - The proof that a `Suite` made an app is its status, which no role of a team may write (the roles of
   `config/rbac/delegation_roles.yaml` grant no verb on a status). A cluster that aggregates a status verb of
   `suites/status` into a role of a team breaks it.

@@ -54,8 +54,8 @@ names of the fields, and nothing is applied until the `Suite` writes them back, 
 pass. The `Suite` reports it in `AppsReady`, with the name of the app and its reason.
 
 - A resource of the same name that the `Suite` did not create is never taken: the
-  `Suite` reports `AppsReady=False`, reason `AppConflict`, and stays Degraded until you
-  delete it.
+  `Suite` creates its apps (it never applies over a name that it has not seen yet), reports
+  `AppsReady=False`, reason `AppConflict`, and stays Degraded until you delete it.
 - A resource that the `Suite` controls and has not recorded (made by an operator before
   `v0.11`, or restored from a backup) is recorded when every owned field is what the `Suite`
   computes. If one differs, the `Suite` reports `AppConflict` with the names of the fields
@@ -65,8 +65,18 @@ pass. The `Suite` reports it in `AppsReady`, with the name of the app and its re
   is not applied, and `Supported` names it: set the replicas in the `Suite`, in
   `spec.apps.<app>.values` (the list of the suite release applies there too) or in
   `components`.
-- **The certificate of pymta.** On a Messages of a `Suite`, `pymta.tls` in `spec.values`
-  stops the app (`PolicyRefused`): set it in `spec.apps.messages.values`.
+- **A map of the `Suite` cannot be erased.** On an app of a `Suite`, `spec.values` that sets
+  `null`, a scalar or a list where `spec.apps.<app>.values` holds a map (`backend: null`)
+  stops the app (`PolicyRefused`, with the paths): set the keys under it instead.
+- **The certificate of pymta and the relay.** On a Messages of a `Suite`, `pymta.tls`,
+  anything under `smtp.relay`, or `smtp.tlsSecurityLevel` in `spec.values` (or a `pymta` or
+  `smtp` that is not a map) stops the app (`PolicyRefused`): they come from the `Suite`
+  (`spec.apps.messages`, and its values).
+- **What `spec.values` of Messages can still do** (until `v0.12`). Messages has no list of
+  allowed values yet, so on a Messages of a `Suite`, `spec.values` can still mount or point
+  to other files and variables than the `Suite`'s (`pymta.extraVolumes`, `pymta.envVars`,
+  `envVars`, and the rest of its chart). Docs, Drive and the file scanner are limited by the
+  list of their suite release.
 - Disabling an app deletes its resource, the objects of its chart, and the `spec.values`
   you set on it: put the values meant to last on the `Suite`. For Messages, back up the
   Secret of its keys first ([deleting](#deleting)).
@@ -77,15 +87,39 @@ To change a field that the `Suite` owns, change the `Suite`. An edit of that fie
 app resource stops the app until the `Suite` sets it back; a server-side apply of it fails
 with a field conflict.
 
-**An app that no `Suite` manages names no Secret of the operator** (`v0.11`). A standalone
-`Docs`, `Drive`, `Messages` or `FileScanner` whose connections, relay or pymta certificate
-name a Secret that the operator made (its labels, or an owner reference to a resource of
-the operator, of CloudNativePG, of OpenSearch or of Keycloak) is refused, reason
+**An app that no `Suite` manages runs only from a release that lists its allowed values**
+(`v0.11`, user decision of 2026-12-20). A standalone app whose suite release has no
+`allowedValues` for it (every release before `2027.1.0-alpha.13`, and Messages in every
+release so far) is refused, reason `PolicyRefused`, and nothing is applied: without the list,
+its `spec.values` could mount or name any Secret of the namespace. A standalone Docs, Drive or
+file scanner needs `2027.1.0-alpha.13` or later; **no standalone Messages runs** until Messages
+has a list: run it in a `Suite`. A release that cannot be read, or that does not list the app,
+refuses as well.
+
+**An app that no `Suite` manages names no Secret of the operator in its fields** (`v0.11`).
+A standalone `Docs`, `Drive`, `Messages` or `FileScanner` whose connections, relay or pymta
+certificate name a Secret that the operator made (its labels, or an owner reference to a
+resource of the operator, of CloudNativePG, of OpenSearch or of Keycloak) is refused, reason
 `PolicyRefused`, with the field: the connections of a `Suite`, its client Secrets
 (`extraClients` included) and its keys are for the apps of that `Suite`. Give a standalone app
-Secrets that you wrote.
+Secrets that you wrote. A connection Secret that does not exist stops it too
+(`ConnectionMissing`). This check reads those fields only, not `spec.values`.
+
+- **Its name.** A standalone app cannot take the name of an app that a `Suite` of the
+  namespace enables (`docs`, `drive`, `messages`, `filescanner`), whatever its kind: it is
+  refused (`PolicyRefused`).
+- **Its Secret of generated keys.** An app takes an existing `<name>-generated` Secret only
+  when it controls it. A Secret that it does not control (restored from a backup, or left by
+  an app deleted with `--cascade=orphan`) stops it (`PolicyRefused`) until a namespace admin
+  who may write Secrets sets the annotation `lasuite.startx.fr/generated-for` on it to the
+  UID of the app (`kubectl get <kind> <name> -o jsonpath='{.metadata.uid}'`), on a Secret that
+  no other object controls (a delete with `--cascade=orphan` and the restore of the user
+  guide leave none); the operator then takes it and removes the annotation. The roles of the teams grant no verb on Secrets.
+  Or delete it, and new keys are generated (never for Messages, whose salt key is in it).
 
 ## The resource
+
+A standalone app needs a suite release that lists its allowed values: `2027.1.0-alpha.13` or later.
 
 ```yaml
 apiVersion: lasuite.startx.fr/v1alpha1
@@ -94,7 +128,7 @@ metadata:
   name: docs
   namespace: acme
 spec:
-  version: "2027.1.0-alpha.11"
+  version: "2027.1.0-alpha.13"
   hostname: docs.example.com
   connections:
     database: {name: acme-docs-database}
@@ -107,7 +141,7 @@ spec:
 
 | Field | Meaning |
 |---|---|
-| `version` | The suite release, such as `2027.1.0-alpha.11`. Required. It pins the chart and the images. |
+| `version` | The suite release, such as `2027.1.0-alpha.13`. Required. It pins the chart and the images; an app that no `Suite` manages needs a release that lists its allowed values. |
 | `hostname` | The public host name. Required on its own resource; a `Suite` sets `<app>.<domain>` unless `Suite.spec.apps.<app>.hostname` gives one. |
 | `connections` | The Secrets of the app. `database`, `cache`, `objectStorage` and `oidc` are needed for Docs; a missing one gives `ConnectionMissing`. `collaborationDatabase` and `durableCache` are optional, with the defaults of [connection Secrets](connections.md#keys). |
 | `openshift` | `true` renders Routes, `false` Ingresses. Left out, it follows the platform that the operator detects. |
