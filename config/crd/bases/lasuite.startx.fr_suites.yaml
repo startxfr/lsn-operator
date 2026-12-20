@@ -2605,7 +2605,11 @@ spec:
                 description: SuitePlatform this Suite belongs to. Immutable.
                 properties:
                   name:
+                    description: 'Name is the name of a SuitePlatform, a cluster-scoped
+                      object: a DNS-1123 subdomain, the rule of Kubernetes for it.'
+                    maxLength: 253
                     minLength: 1
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                     type: string
                 required:
                 - name

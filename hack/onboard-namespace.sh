@@ -88,6 +88,12 @@ hascrd() {
   printf '%s' "$out"
 }
 
+# A namespace is a DNS-1123 label, and a SuitePlatform, cluster-scoped, has a DNS-1123 subdomain for name (the rules of
+# Kubernetes). Every name the script reads is checked before it goes in the plan: a field that a team writes (the platform
+# that a Suite names) could hold a newline, and so a second line of the answer of kubectl.
+dnslabel() { [[ ${#1} -le 63 && "$1" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]]; }
+dnssubdomain() { [[ ${#1} -le 253 && "$1" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$ ]]; }
+
 # plan: lines "<namespace> <platform> <kind>": kind tenant (a namespace of Suites, the platform it is enrolled for),
 # platform (the namespace of a SuitePlatform) or bind (a namespace where the operator writes, with no platform: the apps
 # without a Suite, the namespace of a referenced CloudNativePG cluster).
@@ -96,6 +102,10 @@ comments=()
 declare -A planned=()
 add() {
   local ns="$1" plat="$2" kind="$3"
+  dnslabel "$ns" || die "$(printf '%q' "$ns") is not a namespace name (a DNS-1123 label)"
+  if [[ "$kind" == tenant ]] && ! dnssubdomain "$plat"; then
+    die "$(printf '%q' "$plat") is not the name of a SuitePlatform (a DNS-1123 subdomain), for the namespace $ns"
+  fi
   system "$ns" && die "$ns belongs to the cluster or is the namespace of the operator: the operator never writes there"
   [[ -z "${planned[$ns]:-}" ]] || return 0
   case "$kind" in
@@ -119,12 +129,19 @@ add() {
 if ((all)); then
   # Each query is read into a variable first, so that a failure of kubectl stops the script (set -e does not see the
   # command of a process substitution).
-  # The namespace of each Suite, for the platform that its Suites name.
+  # The namespace of each Suite, for the platform that its Suites name. The list holds the namespace and the name of each
+  # Suite only, names that the API server checks; the platform, which a team writes, is read Suite by Suite, as a whole
+  # value, and checked as the name of a SuitePlatform.
   suites="$(kubectl get suites.lasuite.startx.fr --all-namespaces \
-    -o jsonpath='{range .items[*]}{.metadata.namespace} {.spec.platformRef.name} {.metadata.name}{"\n"}{end}' | sort)"
+    -o jsonpath='{range .items[*]}{.metadata.namespace} {.metadata.name}{"\n"}{end}' | sort)"
   declare -A seen=()
-  while read -r ns plat name; do
+  while read -r ns name; do
     [[ -n "$ns" ]] || continue
+    dnslabel "$ns" || die "$(printf '%q' "$ns") is not a namespace name (a DNS-1123 label)"
+    plat="$(kubectl get suites.lasuite.startx.fr -n "$ns" "$name" -o jsonpath='{.spec.platformRef.name}' </dev/null)" ||
+      die "cannot read the Suite $ns/$name (the error of kubectl is above)"
+    dnssubdomain "$plat" ||
+      die "the Suite $ns/$name names $(printf '%q' "$plat"), which is not the name of a SuitePlatform: correct it, then run again"
     comments+=("# namespace $ns: Suite $name names the platform $plat")
     if [[ -n "${seen[$ns]:-}" && "${seen[$ns]}" != "$plat" ]]; then
       die "the Suites of $ns name two platforms (${seen[$ns]} and $plat): decide which one it belongs to and enrol it by hand"
@@ -132,19 +149,28 @@ if ((all)); then
     seen[$ns]="$plat"
   done <<<"$suites"
   for ns in "${!seen[@]}"; do add "$ns" "${seen[$ns]}" tenant; done
-  # The namespace of each platform, and of the CloudNativePG cluster that a platform references.
-  platform_namespaces="$(kubectl get suiteplatforms.lasuite.startx.fr -o jsonpath='{range .items[*]}{.spec.namespace}{"\n"}{end}' | sort -u)"
-  while read -r ns; do
-    [[ -n "$ns" ]] && add "$ns" "-" platform
-  done <<<"$platform_namespaces"
-  cnpg_namespaces="$(kubectl get suiteplatforms.lasuite.startx.fr \
-    -o jsonpath='{range .items[*]}{.spec.identity.keycloak.database.cnpgClusterRef.namespace}{"\n"}{end}' | sort -u)"
-  while read -r ns; do
-    [[ -n "$ns" ]] && { comments+=("# namespace $ns: holds a CloudNativePG cluster that a SuitePlatform references"); add "$ns" "-" bind; }
-  done <<<"$cnpg_namespaces"
-  # The namespaces of the apps: the operator writes in every one. Each line is "<namespace> <apiVersions of its owners
-  # of kind Suite>". The comments are hints read from the ownerReferences that the teams can write; the plan does not
-  # depend on them.
+  # The namespace of each platform, and of the CloudNativePG cluster that a platform references: the list holds the names of
+  # the SuitePlatforms only, and each field is read platform by platform, as a whole value, and checked in add().
+  platforms="$(kubectl get suiteplatforms.lasuite.startx.fr -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' | sort -u)"
+  cnpg_namespaces=()
+  while read -r name; do
+    [[ -n "$name" ]] || continue
+    ns="$(kubectl get suiteplatforms.lasuite.startx.fr "$name" -o jsonpath='{.spec.namespace}' </dev/null)" ||
+      die "cannot read the SuitePlatform $name (the error of kubectl is above)"
+    [[ -z "$ns" ]] || add "$ns" "-" platform
+    ns="$(kubectl get suiteplatforms.lasuite.startx.fr "$name" \
+      -o jsonpath='{.spec.identity.keycloak.database.cnpgClusterRef.namespace}' </dev/null)" ||
+      die "cannot read the SuitePlatform $name (the error of kubectl is above)"
+    [[ -z "$ns" ]] || cnpg_namespaces+=("$ns")
+  done <<<"$platforms"
+  for ns in "${cnpg_namespaces[@]}"; do
+    comments+=("# namespace $(printf '%q' "$ns"): holds a CloudNativePG cluster that a SuitePlatform references")
+    add "$ns" "-" bind
+  done
+  # The namespaces of the apps: the operator writes in every one. Each line is "<namespace>|<s per owner of kind Suite>|
+  # <g per owner of apiVersion lasuite.startx.fr/v1alpha1>": the namespace, which the API server checks, and constant
+  # marks, never a text that a team writes (an apiVersion may hold a newline, and would make a line of its own). The
+  # comments are hints read from the ownerReferences; the plan takes the namespace only.
   apps=""
   for kind in docs drives messages filescanners grists; do
     # Statements of their own: a die inside a command substitution leaves only the subshell, the assignment stops here.
@@ -154,18 +180,18 @@ if ((all)); then
       continue
     fi
     found="$(kubectl get "$kind.lasuite.startx.fr" --all-namespaces \
-      -o jsonpath='{range .items[*]}{.metadata.namespace} {.metadata.ownerReferences[?(@.kind=="Suite")].apiVersion}{"\n"}{end}')"
+      -o jsonpath='{range .items[*]}{.metadata.namespace}{"|"}{range .metadata.ownerReferences[?(@.kind=="Suite")]}{"s"}{end}{"|"}{range .metadata.ownerReferences[?(@.apiVersion=="lasuite.startx.fr/v1alpha1")]}{"g"}{end}{"\n"}{end}')"
     apps+="$found"$'\n'
   done
   apps="$(LC_ALL=C sort -u <<<"$apps")"
   declare -A noted=()
-  while read -r ns owners; do
+  while IFS='|' read -r ns kinds groups; do
     [[ -n "$ns" ]] || continue
     note="holds an app without a Suite"
-    read -ra owned_by <<<"$owners"
-    for owner in "${owned_by[@]}"; do
-      [[ "$owner" != lasuite.startx.fr/* ]] || note="holds an app of a Suite that is not listed (being deleted?)"
-    done
+    # An owner of kind Suite and one of the group of the operator: a Suite of the operator, as far as a hint goes.
+    if [[ "$kinds" == s* && "$groups" == g* ]]; then
+      note="holds an app of a Suite that is not listed (being deleted?)"
+    fi
     # An app of a Suite that is listed is in the namespace of that Suite, planned already: nothing to say.
     if [[ "$note" == *"not listed"* && -n "${seen[$ns]:-}" ]]; then
       note=""

@@ -16,10 +16,13 @@ import (
 )
 
 // fakeKubectl answers the reads of the script from files of the directory: namespaces (one "name label" per line, label
-// may be "-"), suites ("namespace platform name" per line), platforms (the namespaces of the SuitePlatforms), apps
-// ("plural namespace [apiVersions of its Suite owners]" per line), missing (the plurals of the app kinds whose CRD the
+// may be "-"), suites ("namespace platform name" per line), platforms ("namespace [namespace of its CloudNativePG
+// cluster]" per SuitePlatform, named p1, p2...), apps ("plural namespace [apiVersions of its Suite owners]" per line),
+// missing (the plurals of the app kinds whose CRD the
 // cluster does not have, one per line, as a v0.10 cluster has no grists) and undiscovered (the plurals whose CRD exists
 // but whose discovery fails: kubectl gives the same error as for a kind it does not know).
+// A platform or an apiVersion of the files may hold \n or \x20: kubectl prints them as the team wrote them, a newline
+// or a space, wherever the query prints that field (printf %b), as the jsonpath of the real kubectl does.
 // Every call is appended to calls.log, with the standard input of "apply".
 const fakeKubectl = `#!/usr/bin/env bash
 d="$(dirname "$0")"
@@ -43,12 +46,38 @@ case "$1 $2" in
       *platform*) [[ "${platform:--}" == "-" ]] || printf '%s' "$platform" ;;
     esac
     ;;
-  "get suites.lasuite.startx.fr") cat "$d/suites" ;;
+  "get suites.lasuite.startx.fr")
+    if [[ "$3" == "--all-namespaces" ]]; then
+      while read -r ns plat name; do
+        [[ -n "$ns" ]] || continue
+        if [[ "$*" == *platformRef* ]]; then printf '%b\n' "$ns $plat $name"; else printf '%s\n' "$ns $name"; fi
+      done <"$d/suites"
+    else
+      # get suites.lasuite.startx.fr -n NAMESPACE NAME: the platform of that Suite, as a whole value.
+      while read -r ns plat name; do
+        if [[ "$ns" == "$4" && "$name" == "$5" ]]; then printf '%b' "$plat"; fi
+      done <"$d/suites"
+    fi
+    ;;
   "get suiteplatforms.lasuite.startx.fr")
-    case "$*" in
-      *cnpgClusterRef*) cat "$d/cnpgrefs" 2>/dev/null || true ;;
-      *) cat "$d/platforms" ;;
-    esac
+    if [[ "$3" == p* ]]; then
+      line="$(sed -n "${3#p}p" "$d/platforms")"
+      read -r pns cnpg <<<"$line"
+      case "$*" in
+        *cnpgClusterRef*) printf '%s' "$cnpg" ;;
+        *) printf '%s' "$pns" ;;
+      esac
+    else
+      n=0
+      while read -r pns cnpg; do
+        n=$((n + 1))
+        case "$*" in
+          *metadata.name*) echo "p$n" ;;
+          *cnpgClusterRef*) [[ -z "$cnpg" ]] || echo "$cnpg" ;;
+          *) echo "$pns" ;;
+        esac
+      done < <(grep -v '^$' "$d/platforms")
+    fi
     ;;
   "get docs.lasuite.startx.fr" | "get drives.lasuite.startx.fr" | "get messages.lasuite.startx.fr" | \
   "get filescanners.lasuite.startx.fr" | "get grists.lasuite.startx.fr")
@@ -57,7 +86,21 @@ case "$1 $2" in
       echo "error: the server doesn't have a resource type \"$kind\"" >&2
       exit 1
     fi
-    awk -v k="$kind" '$1 == k { $1 = ""; sub(/^ /, ""); print }' "$d/apps" 2>/dev/null || true
+    [[ -f "$d/apps" ]] || exit 0
+    while read -r k ns owners; do
+      [[ "$k" == "$kind" ]] || continue
+      if [[ "$*" == *'{"s"}'* ]]; then
+        # The query of constant marks: s per owner of kind Suite, g per owner of apiVersion lasuite.startx.fr/v1alpha1.
+        marks_s="" marks_g=""
+        for o in $owners; do
+          marks_s+="s"
+          [[ "$o" == "lasuite.startx.fr/v1alpha1" ]] && marks_g+="g"
+        done
+        printf '%s|%s|%s\n' "$ns" "$marks_s" "$marks_g"
+      else
+        printf '%b\n' "$ns $owners"
+      fi
+    done <"$d/apps"
     ;;
   "get customresourcedefinition")
     if grep -qx "${3%%.*}" "$d/missing" 2>/dev/null; then
@@ -248,8 +291,8 @@ func TestRefusesAPlatformNamespaceForSuitesAndTheOtherWayRound(t *testing.T) {
 }
 
 func TestAllCoversTheCNPGClusterAndTheAppsWithoutASuite(t *testing.T) {
-	files := map[string]string{"namespaces": "", "platforms": "lasuite-platform\n", "suites": "team-a main docs\n",
-		"cnpgrefs": "customer-db\n\n", "apps": "docs alone\ndrives alone\ndocs team-a\n"}
+	files := map[string]string{"namespaces": "", "platforms": "lasuite-platform customer-db\n",
+		"suites": "team-a main docs\n", "apps": "docs alone\ndrives alone\ndocs team-a\n"}
 	r := run(t, files, "--operator-namespace", "ops", "--all")
 	if r.code != 0 {
 		t.Fatalf("exit %d: %s", r.code, r.out)
@@ -398,5 +441,62 @@ func TestAllNamesOnlyTheNamespacesOfAppsWithoutASuite(t *testing.T) {
 	// The namespace of a Suite keeps its label: an app does not turn it into a namespace without a platform.
 	if strings.Count(r.out, "name: team-b\n") != 1 {
 		t.Errorf("team-b appears more than once:\n%s", r.out)
+	}
+}
+
+// TestATeamCannotWriteANamespaceIntoThePlan checks the must-fix of lsn-security on 829c388: a field that a team writes
+// (the apiVersion of an ownerReference, the platform that a Suite names) may hold a newline or a space, which the
+// jsonpath of kubectl prints as it is. The plan takes the namespaces from names that the API server checks only, and
+// the platform is read as a whole value and checked: no line that a team writes adds a namespace.
+func TestATeamCannotWriteANamespaceIntoThePlan(t *testing.T) {
+	for _, forged := range []string{`lasuite.startx.fr/v1alpha1\nvictim-ns`, `lasuite.startx.fr/v1alpha1\x20victim-ns`} {
+		files := map[string]string{"namespaces": "", "platforms": "lasuite-platform\n", "suites": "team-a main docs\n",
+			"apps": "docs team-a lasuite.startx.fr/v1alpha1\ndocs team-b " + forged + "\n"}
+		r := run(t, files, "--operator-namespace", "ops", "--all")
+		if r.code != 0 {
+			t.Fatalf("%s: exit %d: %s", forged, r.code, r.out)
+		}
+		if strings.Contains(r.out, "victim-ns") {
+			t.Errorf("%s: a namespace written by a team is in the plan:\n%s", forged, r.out)
+		}
+		for _, want := range []string{"namespace: team-b", "# namespace team-b: holds an app without a Suite"} {
+			if !strings.Contains(r.out, want) {
+				t.Errorf("%s: output lacks %q:\n%s", forged, want, r.out)
+			}
+		}
+	}
+	for _, forged := range []string{`main\nvictim2 main x`, `main\x20victim2`, `Main`} {
+		files := map[string]string{"namespaces": "", "platforms": "lasuite-platform\n",
+			"suites": "team-a " + forged + " docs\n"}
+		r := run(t, files, "--apply", "--operator-namespace", "ops", "--all")
+		if r.code == 0 || !strings.Contains(r.out, "which is not the name of a SuitePlatform") {
+			t.Errorf("%s: a platform that is not a name: exit %d, output %s", forged, r.code, r.out)
+		}
+		if strings.Contains(r.calls, "victim2") || strings.Contains(r.calls, "label namespace") ||
+			strings.Contains(r.calls, "apply --server-side") {
+			t.Errorf("%s: something was written:\n%s", forged, r.calls)
+		}
+	}
+}
+
+// TestANameThatIsNotANamespaceIsRefused checks that every namespace that goes in the plan is a DNS-1123 label, and the
+// platform of a tenant a DNS-1123 subdomain, given on the command line or read.
+func TestANameThatIsNotANamespaceIsRefused(t *testing.T) {
+	for _, args := range [][]string{
+		{"--platform", "main", "Team-A"},
+		{"--platform", "main", "team_a"},
+		{"--platform", "Main", "team-a"},
+		{"--platform", "main", strings.Repeat("a", 64)},
+		{"--bind-only", "-team"},
+	} {
+		r := run(t, map[string]string{"namespaces": ""}, append([]string{"--operator-namespace", "ops"}, args...)...)
+		if r.code == 0 {
+			t.Errorf("%v: accepted:\n%s", args, r.out)
+		}
+	}
+	r := run(t, map[string]string{"namespaces": ""},
+		"--operator-namespace", "ops", "--platform", "main.example-1", "team-a")
+	if r.code != 0 {
+		t.Errorf("a platform name with dots, a DNS-1123 subdomain: exit %d, %s", r.code, r.out)
 	}
 }

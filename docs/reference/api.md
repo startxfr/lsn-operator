@@ -1079,7 +1079,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `name` _string_ |  |  | MinLength: 1 <br /> |
+| `name` _string_ | Name is the name of a SuitePlatform, a cluster-scoped object: a DNS-1123 subdomain, the rule of Kubernetes for it. |  | MaxLength: 253 <br />MinLength: 1 <br />Pattern: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` <br /> |
 
 
 #### PlatformTLS

@@ -697,6 +697,9 @@ resource of a `Suite` by hand.
 
 ## Known behaviour
 
+- **The built-in Valkey moves to 8.1.13 in `v0.11.0-rc.2`**: at the upgrade of the operator, the durable and the cache
+  Valkey StatefulSets of every `Suite` roll once (a short restart of each; the cache loses its keys, the durable Valkey
+  keeps its append-only file). Messages keeps the Valkey that its suite release pins.
 - A `Suite` made before `v0.10` has no `status.version`: its first reconcile by `v0.10` takes its
   current `spec.version` as the release it runs, with no check. Change the version afterwards.
 - A new `Suite` is not gated: it can start on any release the operator can read.

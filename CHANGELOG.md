@@ -28,8 +28,12 @@ All notable changes to lsn-operator. The format follows
 >   of values; a refusal names the field of the `Suite` it comes from.
 > - The readiness of the Valkey of a `Suite` is read from the API server, and the readiness of a CloudNativePG cluster
 >   is tied to its generation when CloudNativePG reports it.
-> - The built-in Valkey of the `Suite`s is 8.1.13 (a security release of Valkey 8.1). Messages keeps the Valkey that its
->   suite release pins.
+> - The built-in Valkey of the `Suite`s is 8.1.13 (a security release of Valkey 8.1): at the upgrade of the operator, the
+>   durable and cache Valkey StatefulSets of every `Suite` roll once. Messages keeps the Valkey that its suite release
+>   pins.
+> - `hack/onboard-namespace.sh` reads the namespaces from names that the API server checks only, and refuses a namespace
+>   that is not a DNS-1123 label or a platform that is not a DNS-1123 subdomain; `spec.platformRef.name` of a `Suite`
+>   must be a DNS-1123 subdomain (the name of a `SuitePlatform`).
 >
 > **Before you upgrade the operator.**
 >
@@ -121,7 +125,7 @@ All notable changes to lsn-operator. The format follows
 >   `KC_HTTP_ENABLED`, as the Red Hat build of Keycloak 26.6 does: a Keycloak operator that gives it otherwise keeps the
 >   condition on (closing), with its reason.
 > - The Docs backend image of `2027.1.0-alpha.13` carries a known issue in its joserfc library; the operator does not
->   enable the resource-server routes that use it, and the next Docs image fixes it.
+>   enable the resource-server routes that use it, and a later suite release carries the fixed image.
 
 ### Features
 
@@ -292,6 +296,7 @@ All notable changes to lsn-operator. The format follows
 - **controller**: Read the Valkey StatefulSet back from the API server, and tie CNPG Ready to its generation
 - **identity**: Keep KeycloakOverHTTP until the StatefulSet of Keycloak has rolled out pods with HTTP off
 - **identity**: Accept the ownerReference that RHBK writes on the StatefulSet of Keycloak, and say why the condition waits
+- **hack**: Onboard-namespace --all takes no name from a field that a team writes, and checks every name
 - **hack**: Let onboard-namespace --all run on a v0.10 cluster
 - **hack**: Decide a missing app kind from its CRD in onboard-namespace
 - **hack**: Read an absent namespace or CRD with --ignore-not-found in onboard-namespace

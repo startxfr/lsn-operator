@@ -126,8 +126,11 @@ Enrol before you upgrade the operator, or every `Suite` reports `NamespaceNotEnr
 there, so **check each namespace-to-platform pair that it prints before `--apply`**; it refuses a namespace whose
 `Suite`s name two platforms. It runs on the `v0.10` cluster: an app kind whose CRD the cluster does not have yet
 (`Grist` comes with the `v0.11` bundle) is skipped and named in the output, and any other error of `kubectl`, a failed
-discovery included, stops it. The comments on the apps (without a `Suite`, of a `Suite` that is not listed) are hints
-read from the `ownerReferences` that the teams write: every namespace that holds an app is bound either way:
+discovery included, stops it. It reads the namespaces from names that the API server checks, never from a field that a
+team writes, and refuses any namespace that is not a DNS-1123 label, and any platform that a `Suite` names that is not a
+DNS-1123 subdomain (correct that `Suite`, then run it again). The comments on the apps (without a `Suite`, of a `Suite`
+that is not listed) are hints; every namespace that holds an app is bound. **Check every line of the plan**, the
+namespaces without a platform included:
 
 ```sh
 hack/onboard-namespace.sh --operator-namespace <operator-namespace> --all           # review the manifests: Suites,

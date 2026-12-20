@@ -52,7 +52,10 @@ type SuiteSpec struct {
 
 // PlatformReference names a SuitePlatform.
 type PlatformReference struct {
+	// Name is the name of a SuitePlatform, a cluster-scoped object: a DNS-1123 subdomain, the rule of Kubernetes for it.
 	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
 	Name string `json:"name"`
 }
 
