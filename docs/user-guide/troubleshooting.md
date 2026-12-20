@@ -66,7 +66,7 @@ kubectl -n lasuite-operator logs deploy/lsn-operator-controller-manager   # lsn-
 | `NamespaceGoing` (event) | The namespace of a deleted `Suite` with `deletionPolicy: Retain` is being deleted: its infrastructure cannot be kept in a namespace that goes away, and the `Suite` is released. The API server may drop an event in a namespace that is being deleted: the operator log says it too. | Nothing to do. Back up first if you wanted the data. |
 | `PlatformCleanupSkipped` (event) | A `Suite` was deleted while its namespace was no longer enrolled for its platform: the operator left what the `Suite` made on the platform side (its realm, its OpenSearch user and Secret). | The cluster admin removes them from the platform namespace and from Keycloak. |
 | `SecretNotControlled` (`Degraded`, `v0.11`) | A Secret that the `Suite` writes or reads (a connection Secret, the keys of the file scanner, a client Secret) exists under its name and the `Suite` does not control it: someone else made it. The `Suite` neither uses nor takes it over, stops the pass there, and does not record its generation as observed, so its apps wait for a change of its spec; the apps that it no longer enables are still deleted. Known limit: it measures the intent, not the pods: an app that already runs for the current generation of the `Suite` keeps rendering, and reads its connection Secrets by name, the planted one included, until that Secret is deleted. The message names the Secret, never its data. | Find who made it; delete it, and the `Suite` writes its own on its next pass. |
-| `AppConflict` (`AppsReady`) | An app resource of the name of an app of the `Suite` was not created by it, or one that it controls and has not recorded in `status.createdApps` differs from what it computes (the message names the fields, never their values). Nothing is applied to it and it is not recorded. | Put the fields back, or delete the resource with `--cascade=orphan` and the `Suite` creates its own; never delete a `Messages` with the default cascade ([deleting](deploying-apps.md#deleting)). |
+| `AppConflict` (`AppsReady`) | An app resource of the name of an app of the `Suite` was not created by it, or one that it controls and has not recorded in `status.createdApps` differs from what it computes (the message names the fields, never their values). Nothing is applied to it and it is not recorded. | Put the fields back, or delete the resource with `--cascade=orphan` and the `Suite` creates its own; never delete a `Messages` with the default cascade ([deleting](deploying-apps.md#deleting)). For a Grist the exit is not the generic one: delete it with the default cascade, then its claims left (see "A Grist of a Suite is an `AppConflict`"). |
 | `PolicyRefused` (`AppsReady`) | An app of the `Suite` refuses to apply: an owned field of its resource differs from what the `Suite` writes, or its chart renders a pod that breaks the policy. The message names the app. | Read the conditions of the app; the `Suite` writes its owned fields back on its next pass. |
 | `MessagesDeleted` (event) | Messages was disabled in the `Suite`: its resource is deleted, and its Secret `<name>-generated` with it, the salt key of its database included. | Restore that Secret from its backup before Messages is enabled again ([backups of the databases](upgrading.md#backups-of-the-databases)). |
 | `ReleaseInfraForbidden` (event, `NamespaceNotManaged`) | A `Suite` with `deletionPolicy: Retain` is deleted, its namespace stays, and the operator has no right left there to release the infrastructure it keeps. The `Suite` stays in deletion, on purpose: the garbage collector would delete what you asked to keep. | The cluster admin binds the tenant role again in the namespace ([Onboard a team](onboarding.md)), or the infrastructure is deleted with the `Suite`. |
@@ -270,7 +270,7 @@ Grist applies nothing. The exit:
 
 ```sh
 kubectl -n acme delete grist grist
-kubectl -n acme delete $(kubectl -n acme get pvc -o name | grep '^persistentvolumeclaim/persist-grist-doc-')
+kubectl -n acme delete $(kubectl -n acme get pvc -o name | grep -E '^persistentvolumeclaim/persist-grist-doc-[0-9]+$')
 ```
 
 In that order. The first command deletes the Grist resource and the objects of its chart (its pods, its Services and routes, and the
@@ -282,7 +282,10 @@ At its next pass the Suite creates its own Grist, records it, and that Grist rea
 ### A Grist is an `AppConflict` over claims that are older than it
 
 The message names claims `persist-<name>-doc-<i>` that a Grist of the same name left, or that someone made. The Grist applies nothing,
-and the Suite does not create its Grist while they exist. Delete them (the second command above), and the next pass goes on.
+and the Suite does not create its Grist while they exist. Delete them (the second command above, with the name of the Grist), and the
+next pass goes on. A restore that makes the claims before their Grist, or a clock skew between API servers, gives the same refusal for
+claims that a Grist uses: they may then hold edits that a worker has not pushed to the object storage yet, so delete them only once no
+pod of that Grist runs.
 
 ## Still stuck
 

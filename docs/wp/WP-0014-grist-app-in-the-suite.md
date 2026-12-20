@@ -97,7 +97,11 @@ and the app runs on kind and on the OpenShift lab with the edition and the login
   admitted Pod (`security.openshift.io/validated-scc-subject-type` is accepted from the documentation), whether the API server gives a container `procMount: Default`, and what a Route reads back with
   (weight, wildcard policy, `openshift.io/host.generated`); any of them missing shows as a refusal of the live check. Also read-only: whether OVN-Kubernetes takes a
   `k8s.ovn.org/pod-networks` value written at the creation of a Pod (ADR-0031 residual 8). And the image that ships carries the patch of the fork for the boot key
-  (95214c9aa): an HTTP request with the header `x-boot-key` on an API route is refused (ADR-0031 residual 20). Recorded in the gate page of lsn-startx-context; then the release notes.
+  (46c11b721, with 95214c9aa, on fix/boot-key-in-service): an HTTP request with the header `x-boot-key` and the boot key of the pod, on an
+  API route, is refused (ADR-0031 residual 20). Recorded in the gate page of lsn-startx-context; then the release notes.
+
+- [ ] v0.12: prove that a claim of the doc workers made after its Grist is the one of its StatefulSet (an owner reference or labels), not
+  only younger than the Grist (ADR-0031 residual 19).
 
 ## Named tests of the boot key and the other blocking requirements
 

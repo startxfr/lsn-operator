@@ -490,18 +490,25 @@ records their UIDs in `status.createdApps`, which only the operator writes; reco
     check requires it. A deletion loses only the edits that a worker had not pushed to the object storage when its pod stopped: it
     pushes after `GRIST_BACKUP_DELAY_SECS` (15 s) and when it closes, within the grace period of 30 s;
   - a defence for the claims made before that, or by hand: a Grist, the Suite's or a team's, is an `AppConflict` while a claim
-    `persist-<name>-doc-<i>` (every ordinal up to 20, the maximum) is older than the Grist resource, and the Suite creates no Grist while
+    `persist-<name>-doc-<i>` (every ordinal from 0 to 19, the maximum of the API) is older than the Grist resource, and the Suite creates no Grist while
     such a claim exists. The operator deletes nothing: the exit is to delete the claims. The operator reads the claims by name (RBAC:
     `get` on `persistentvolumeclaims`, nothing else).
 - Between the create of a Grist by its Suite and the record, the check of the connection Secrets waits instead of refusing the Secrets
   of the Suite (review A-2).
-- Residual 19 (narrowed): a team with the right to create claims (the built-in `admin` or `edit`, not a delegated role of the operator)
-  can still make a claim of that name after its Grist exists, so newer than it: it is mounted only when an ordinal above the current
-  replicas is reached by a scale up, and it holds what the team wrote. Grist reads a local copy only under the conditions above.
-- Residual 20, the boot key: the boot key is always set (a Secret of the operator, mounted by the pods of the home servers only). The
-  patch of the fork (95214c9aa: case-sensitive routing, the boot login off) is the control, and the gate T12 checks, with an HTTP
-  request, that the image that ships carries it. What stays is a boot key in a Secret, readable by whoever reads the Secrets of the
-  namespace.
+- Residual 19 (narrowed): the age check compares creation times; a claim made after its Grist exists is not proven to be the one of its
+  StatefulSet (an owner reference or labels would be stronger: v0.12). A team with the right to create claims and pods (the built-in
+  `edit` or `admin`, not a delegated role of the operator, and who can already exec into the pods) can make such a claim and have it
+  mounted by the pod of that ordinal whenever the StatefulSet creates it: the first rollout of the ordinals below the replicas (the wait
+  for the record of the Suite widens that window), a StatefulSet deleted while the Grist stays, or after deleting a claim and its pod;
+  and ordinals from 20 on, which are never looked up, by scaling the StatefulSet past 20 before the live check refuses the replicas. Low:
+  the actor already reaches the pods. A clock skew between API servers, or a restore that makes claims before their Grist, makes claims
+  look older than it: the Grist is refused (it fails closed), and the message says that such claims may hold edits not pushed yet.
+- Residual 20, the boot key: the boot key is always set: a Secret of the operator, given to the home servers and to the doc workers as an
+  environment variable (`secretKeyRef` in the common environment of the chart). The control is the patch of the fork on
+  fix/boot-key-in-service: 46c11b721 (Grist ignores the boot key once the installation is in service with an external login system,
+  whatever the routing) and 95214c9aa (a comment that says why). Neither is on the chart branch: the gate T12 checks, with an HTTP request
+  that carries the boot key of the pod, that the image that ships carries them. What stays is a boot key in a Secret, readable by whoever
+  reads the Secrets of the namespace.
 
 ## Consequences
 
