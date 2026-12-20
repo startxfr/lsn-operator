@@ -213,11 +213,12 @@ func SuitePolicies(p SuitePolicyParams) []*networkingv1.NetworkPolicy {
 // Addresses of the cloud instance metadata services, from which a compromised pod could read the
 // credentials of the node (N2-min of WP-0013): 169.254.169.254 on AWS, Azure, GCP, OpenStack and
 // most clouds, the GKE metadata server of Workload Identity, the wire server of Azure, the service
-// of Alibaba Cloud (inside 100.64.0.0/10, the shared address space: only this /32 is listed), and
+// of Alibaba Cloud (inside 100.64.0.0/10, the shared address space: only this /32 is listed), the one of
+// Oracle Cloud (192.0.0.192, as in the dial guard of the operator), and
 // the IPv6 addresses of AWS, GCP and OpenStack. Only these addresses are listed,
 // not the link-local range: 169.254.20.10 is the address of the node-local DNS cache.
 var metadataAddresses = struct{ IPv4, IPv6 []string }{
-	IPv4: []string{"169.254.169.254/32", "169.254.169.252/32", "168.63.129.16/32", "100.100.100.200/32"},
+	IPv4: []string{"169.254.169.254/32", "169.254.169.252/32", "168.63.129.16/32", "100.100.100.200/32", "192.0.0.192/32"}, // lsn-allow-ip: the metadata addresses of the clouds, which the policy blocks
 	IPv6: []string{"fd00:ec2::254/128", "fd20:ce::254/128", "fe80::a9fe:a9fe/128"},
 }
 
