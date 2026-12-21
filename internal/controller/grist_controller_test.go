@@ -50,7 +50,7 @@ var _ = Describe("Grist controller", func() {
 	}
 	connections := func(name string) lasuitev1alpha1.AppConnections {
 		GinkgoHelper()
-		secret(name+"-db", map[string]string{"host": "pg", "port": "5432", "dbname": "grist", "username": "grist", "password": "x"})
+		secret(name+"-db", map[string]string{"host": "pg", "port": "5432", "dbname": "grist", "username": "grist", "password": "x", "sslmode": "disable"})
 		secret(name+"-cache", map[string]string{"url": "redis://default:x@valkey-grist:6379/0"})
 		secret(name+"-s3", map[string]string{"endpoint": "https://s3.eu-west-3.amazonaws.com", "region": "eu-west-3",
 			"bucket": name, "AWS_ACCESS_KEY_ID": "a", "AWS_SECRET_ACCESS_KEY": "b"})
@@ -199,6 +199,39 @@ var _ = Describe("Grist controller", func() {
 		Expect(cond.Reason).To(Equal(lasuitev1alpha1.ReasonNoAdmin))
 	})
 
+	It("refuses a database Secret whose TLS keys Grist cannot use, with a reason and no workload, and never copies the CA into the message (T13)", func() {
+		for _, tc := range []struct{ name, mode, ca string }{
+			{"grist-dbtls-a", "verify-full", "-----BEGIN CERTIFICATE-----\nDBCAMARKER\n-----END CERTIFICATE-----\n"},
+			{"grist-dbtls-b", "require", ""},
+			{"grist-dbtls-c", "allow", ""},
+			{"grist-dbtls-d", "", "-----BEGIN CERTIFICATE-----\nDBCAMARKER\n-----END CERTIFICATE-----\n"},
+			{"grist-dbtls-e", "", ""},
+		} {
+			r := reconciler(serve())
+			g := newGrist(tc.name, r.AllowedReleaseRepositories[0], func(g *lasuitev1alpha1.Grist) {
+				db := &corev1.Secret{}
+				Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "ctl-" + tc.name + "-db"}, db)).To(Succeed())
+				db.Data = map[string][]byte{}
+				if tc.mode != "" {
+					db.Data["sslmode"] = []byte(tc.mode)
+				}
+				if tc.ca != "" {
+					db.Data["ca.crt"] = []byte(tc.ca)
+				}
+				Expect(k8sClient.Update(ctx, db)).To(Succeed())
+			})
+			pass(r, g)
+			pass(r, g)
+			degraded := condition(g, lasuitev1alpha1.ConditionDegraded)
+			Expect(degraded).NotTo(BeNil(), tc.name)
+			Expect(degraded.Reason).To(Equal(lasuitev1alpha1.ReasonInvalidSpec), tc.name)
+			Expect(degraded.Message).To(ContainSubstring("TLS"), tc.name)
+			Expect(degraded.Message).NotTo(ContainSubstring("DBCAMARKER"), tc.name)
+			err := k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: tc.name + "-home"}, &appsv1.Deployment{})
+			Expect(client.IgnoreNotFound(err)).To(Succeed())
+			Expect(err).To(HaveOccurred(), "a workload exists for a database that Grist would reach in cleartext: "+tc.name)
+		}
+	})
 	It("refuses the full edition with a reason and no workload, and names no image", func() {
 		r := reconciler(serve())
 		image := "registry.example.com/team/grist-ee@sha256:" + strings.Repeat("ab", 32)

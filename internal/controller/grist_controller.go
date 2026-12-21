@@ -344,6 +344,14 @@ func (k gristApp) valuesWithRelease(ctx context.Context, r *appReconciler, a app
 		return appValues{}, s
 	}
 	p.OIDC.CA = oidcCA != "" && trustsItsOwnCA(oidcSecret)
+	// The database Secret may carry TLS keys (sslmode, ca.crt). Grist cannot use them (grist.CheckDatabaseTLS): refuse, never fall back to cleartext.
+	var dbMode, dbCA string
+	if _, s := r.readKeysOf(ctx, a, conn.Database, map[string]*string{c.KeySSLMode: &dbMode, c.KeyCACert: &dbCA}, c.KeySSLMode, c.KeyCACert); s != nil {
+		return appValues{}, s
+	}
+	if err := grist.CheckDatabaseTLS(dbMode, dbCA != ""); err != nil {
+		return appValues{}, &step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, err.Error(), 0}
+	}
 	_, _, hashKey := k.generatedSecret(a.GetName())
 	hash, err := r.connectionsHash(ctx, a, generated[hashKey])
 	if err != nil {
