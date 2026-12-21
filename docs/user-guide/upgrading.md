@@ -669,6 +669,11 @@ resource of a `Suite` by hand.
   of Messages refuse it (`PolicyRefused`; Messages from `v0.11.0`), the list of a release drops it (`ValueNotAllowed`). Over a
   list or a scalar it would replace it, and where nothing is set it adds a key. A map with a key is never dropped, and `[]` and `null` under a key off the list are still
   refused. A refusal names the field it comes from: `spec.apps.drive.values of the Suite: backend.envVars`.
+- **A bucket of the object storage in upper case is refused** (from `v0.11.1`): `bucket.<app>` in the settings of an external
+  object storage is refused before any call, with *`settings bucket.<app> is written in lower case`*, as the bucket of the
+  backups already was. S3 names have no upper-case letter today, but a bucket made long ago in the AWS region us-east-1 may
+  have one, and `v0.11.0` may have used it: such a `Suite` stops at the upgrade until its apps move to a bucket in lower case.
+  The backups are not touched: a destination that is already applied keeps its name.
 - **Standalone apps on a release without a list of allowed values stop** (user decision of 2026-12-20). An app that no
   `Suite` manages is refused (`PolicyRefused`, nothing applied) when its suite release has no `allowedValues` for it:
   Docs, Drive and the file scanner need `2027.1.0-alpha.13` or later, and **a standalone Messages stops being applied
