@@ -136,6 +136,15 @@ and the app runs on kind and on the OpenShift lab with the edition and the login
      a mounted Secret file within about a minute, but the process does not re-read it. (e) Rotation: a rotated CA changes `ca.crt`, so the hash changes and the pods are replaced; the new pods read the new file at start. Between the
      Secret change and the rollout the old pods keep the old CA, and a server certificate signed by the new CA only is refused by them until they are replaced (fail closed). Not verified on a cluster.
   5. A connection test on kind, or on the SNO after an announcement, with verification on (a wrong CA must fail), before anyone writes that it works.
+- [ ] T14 The site name (a note of lsn-security, 2026-12-21, read of the fork at `fbb7467`, not run). The operator sets `GRIST_SINGLE_ORG` to the namespace of the app, and Grist treats some names in its own way:
+  (1) `docs` is the pseudo-organisation that merges the personal sites (`HomeDBManager.mergedOrgDomain`); `setUpSingleOrg` (`stubs/app/server/server.ts`) creates no site for it, `extractOrgParts` gives every request that org, and
+  the instance silently becomes a personal-site instance (each user has their own site, no team site), whatever the operator pinned for personal sites. (2) Every other name goes through `checkSubdomainValidity`
+  (`app/common/orgNameUtils.ts`) when `setUpSingleOrg` creates the site: the 54 names of `BLACKLISTED_SUBDOMAINS` (`api`, `www`, `static`, `admin`, `test`, `dev`, `mail`, `login`, ...), the prefixes `docs-`, `o-`, `doc-worker-`, `_`
+  and `v1-`, fewer than 3 or more than 63 characters, or characters other than lower-case letters, digits and dashes, stop the server at start with "Domain is not permitted", after its database was set up (a crash loop, not a silent mode).
+  Decision, fail closed, at the source: (a), not (b). The operator refuses such a namespace in `grist.Values`, before any workload exists, with a message that says why (`Degraded`, `InvalidSpec`): operator branch
+  `grist-t13a`, `grist.CheckSiteName`. (b), not deriving the site name from the namespace, would change the model of one site per `Suite` that ADR-0031 and the user guide state, and the namespace stays the one name that the team
+  already controls; it stays possible later. The copy of the list is checked: the reviewed file holds the names and the prefixes, `hack/grist-settings.py` fails when the file of the fork differs, and a Go test fails when the operator list
+  differs from the reviewed one. Not done: running Grist in a namespace called `docs` to see the mode (the facts are from the source), and the user guide sentence (T7, T11).
 - [ ] v0.12: prove that a claim of the doc workers made after its Grist is the one of its StatefulSet (an owner reference or labels), not
   only younger than the Grist (ADR-0031 residual 19).
 
