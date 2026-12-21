@@ -486,6 +486,17 @@ var _ = Describe("Drive and Messages controllers", func() {
 		c := refused(m)
 		Expect(c).NotTo(BeNil())
 		Expect(c.Message).To(ContainSubstring("backend.envFrom"))
+
+		// S3 of the R11 review of lsn-security on 8df2fdf: an empty map above a listed path (backend.resources.limits.cpu)
+		// where the chart holds no map (its backend.resources is empty) is refused too; before 75309e8 the list of Messages let
+		// it through.
+		By("refusing an empty map above a listed path where the chart holds no map")
+		changeSuite(m, s, sp, func(s *lasuitev1alpha1.Suite) {
+			s.Spec.Apps.Messages.Values = &apiextensionsv1.JSON{Raw: []byte(`{"backend":{"resources":{"limits":{}}}}`)}
+		})
+		c = refused(m)
+		Expect(c).NotTo(BeNil())
+		Expect(c.Message).To(ContainSubstring("backend.resources.limits"))
 	})
 
 	It("receives mail through a LoadBalancer and sends it through the relay (WP-0011)", func() {
