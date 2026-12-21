@@ -126,7 +126,11 @@ func (k driveApp) values(ctx context.Context, r *appReconciler, a appObject, gen
 	if s != nil {
 		return appValues{}, s
 	}
-	p.OIDC.CA = oidcCA != "" && trustsItsOwnCA(oidcSecret)
+	trusted, s := r.oidcCATrusted(ctx, a, oidcSecret)
+	if s != nil {
+		return appValues{}, s
+	}
+	p.OIDC.CA = oidcCA != "" && trusted
 	// The TLS keys of the database are optional: without them, libpq defaults apply.
 	var ca string
 	if s := r.readKeys(ctx, a, conn.Database, map[string]*string{

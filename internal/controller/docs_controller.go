@@ -155,7 +155,11 @@ func docsParams(ctx context.Context, r *appReconciler, a appObject, hashKey []by
 	if s != nil {
 		return p, s
 	}
-	p.OIDC.CA = oidcCA != "" && trustsItsOwnCA(oidcSecret)
+	trusted, s := r.oidcCATrusted(ctx, a, oidcSecret)
+	if s != nil {
+		return p, s
+	}
+	p.OIDC.CA = oidcCA != "" && trusted
 	// The TLS keys of the databases are optional: without them, libpq defaults apply.
 	var dbCA, collabCA string
 	if s := r.readKeys(ctx, a, c.Database, map[string]*string{

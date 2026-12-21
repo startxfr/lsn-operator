@@ -52,6 +52,7 @@ import (
 	"github.com/startxfr/lsn-operator/internal/apps/messages"
 	"github.com/startxfr/lsn-operator/internal/apps/rescan"
 	"github.com/startxfr/lsn-operator/internal/chart"
+	"github.com/startxfr/lsn-operator/internal/identity"
 	"github.com/startxfr/lsn-operator/internal/infra"
 	"github.com/startxfr/lsn-operator/internal/platform"
 	"github.com/startxfr/lsn-operator/internal/release"
@@ -1026,12 +1027,35 @@ func (r *appReconciler) readKeysOf(ctx context.Context, a appObject, ref *corev1
 	return secret, nil
 }
 
-// trustsItsOwnCA tells whether the apps use the ca.crt of an oidc connection Secret as the CA that they trust: only when the Secret is one
-// that the operator wrote (the labels that it puts on the Secrets of a Suite). A Secret that a person wrote, for an external Keycloak, may
-// carry a ca.crt that the apps ignored before ADR-0030, and that is not the whole trust store of a pod: it is not mounted.
-func trustsItsOwnCA(secret *corev1.Secret) bool {
-	return secret != nil && len(secret.Data[infra.KeyCACert]) > 0 &&
-		secret.Labels[lasuitev1alpha1.LabelManagedBy] == lasuitev1alpha1.ManagedByValue && secret.Labels[infra.LabelSuite] != ""
+// trustsItsOwnCA tells whether an app uses the ca.crt of its oidc connection Secret as the CA that it trusts: only when the Secret is the
+// one that the operator writes for that app of its Suite. A Secret that a person wrote, for an external Keycloak or for a Suite that gives
+// its own clients, may carry a ca.crt that the apps ignored before ADR-0030, and that is not the whole trust store of a pod: it is not
+// mounted. The labels of the operator are no proof (a team can copy them), so it also holds only when:
+//   - the app has a Suite (suite, from owningSuite: the controller of the app, of its UID), and that Suite gives no clients of its own
+//     (spec.identity.clients): with its own clients, the operator writes no oidc Secret for its apps;
+//   - the Secret has the name that the operator gives to the oidc Secret of that app of that Suite, the labels of that Suite, and that
+//     Suite as its controller (applyOwned).
+//
+// A team that can write Secrets in the namespace of its Suite can still edit the Secret of the operator between two passes of the Suite,
+// which writes it back: that changes the trust of the pods of its own apps only.
+func trustsItsOwnCA(secret *corev1.Secret, suite *lasuitev1alpha1.Suite, app string) bool {
+	return secret != nil && suite != nil && len(secret.Data[infra.KeyCACert]) > 0 && suite.Spec.Identity.Clients == nil &&
+		secret.Name == infra.SecretName(suite.Name, app, identity.ConnectionOIDC) &&
+		secret.Labels[lasuitev1alpha1.LabelManagedBy] == lasuitev1alpha1.ManagedByValue && secret.Labels[infra.LabelSuite] == suite.Name &&
+		metav1.IsControlledBy(secret, suite)
+}
+
+// oidcCATrusted tells whether an app uses the ca.crt of its oidc connection Secret (trustsItsOwnCA), with the Suite that owns it. A Suite
+// that cannot be read is a step to retry: the CA is not trusted on a guess.
+func (r *appReconciler) oidcCATrusted(ctx context.Context, a appObject, secret *corev1.Secret) (bool, *step) {
+	if secret == nil || len(secret.Data[infra.KeyCACert]) == 0 {
+		return false, nil
+	}
+	suite, err := r.owningSuite(ctx, a)
+	if err != nil {
+		return false, &step{stateDegraded, lasuitev1alpha1.ReasonSuiteUnreadable, err.Error(), retryDelay}
+	}
+	return trustsItsOwnCA(secret, suite, r.app.releaseApp()), nil
 }
 
 // fileScanner tells whether the apps Secret of the app points to a file scanner

@@ -146,7 +146,11 @@ func (k messagesApp) values(ctx context.Context, r *appReconciler, a appObject, 
 	if s != nil {
 		return appValues{}, s
 	}
-	p.OIDC.CA = oidcCA != "" && trustsItsOwnCA(oidcSecret)
+	trusted, s := r.oidcCATrusted(ctx, a, oidcSecret)
+	if s != nil {
+		return appValues{}, s
+	}
+	p.OIDC.CA = oidcCA != "" && trusted
 	if conn.Search != nil {
 		if s := r.readKeys(ctx, a, conn.Search, map[string]*string{c.KeyIndexPrefix: &p.IndexPrefix}); s != nil {
 			return appValues{}, s

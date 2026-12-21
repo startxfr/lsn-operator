@@ -456,7 +456,9 @@ var _ = Describe("Docs controller", func() {
 		secret("ctlca-docs-cache", map[string]string{"url": "redis://valkey:6379/0"})
 		secret("ctlca-docs-durable-cache", map[string]string{"url": "redis://valkey:6379/1"})
 		secret("ctlca-docs-object-storage", map[string]string{"endpoint": "http://minio.minio.svc.cluster.local:9000", "bucket": "docs"})
-		oidcWithCA("ctlca-docs-oidc", operatorLabels)
+		// The labels of the operator are no proof (0.11.1, M2 of lsn-security): a Secret of the name and the labels of the operator
+		// that the Suite does not control is no trust store.
+		oidcWithCA("ctlca-docs-oidc", map[string]string{"app.kubernetes.io/managed-by": "lsn-operator", "lasuite.startx.fr/suite": "ctlca"})
 		Expect(k8sClient.Create(ctx, d)).To(Succeed())
 		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, d))).To(Succeed()) })
 		s.Status.Version = docsTestRelease
@@ -465,6 +467,33 @@ var _ = Describe("Docs controller", func() {
 		Expect(k8sClient.Status().Update(ctx, s)).To(Succeed())
 
 		env := jobEnv(migrateJob(d))
+		Expect(env).NotTo(HaveKey("SSL_CERT_FILE"), "a Secret of the labels of the operator that the Suite does not control")
+		Expect(env).NotTo(HaveKey("REQUESTS_CA_BUNDLE"))
+
+		// The Secret that the Suite controls, as applyOwned writes it, is.
+		oidc := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "ctlca-docs-oidc"}, oidc)).To(Succeed())
+		Expect(controllerutil.SetControllerReference(s, oidc, k8sClient.Scheme())).To(Succeed())
+		Expect(k8sClient.Update(ctx, oidc)).To(Succeed())
+		backendEnv := func() map[string]string {
+			GinkgoHelper()
+			for range 3 {
+				jobs := &batchv1.JobList{}
+				appObjects(jobs, d)
+				for i := range jobs.Items {
+					completeJob(ctx, &jobs.Items[i])
+				}
+				reconcileDocs(d)
+			}
+			backend := &appsv1.Deployment{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: d.Name + "-backend"}, backend)).To(Succeed())
+			env := map[string]string{}
+			for _, e := range backend.Spec.Template.Spec.Containers[0].Env {
+				env[e.Name] = e.Value
+			}
+			return env
+		}
+		env = backendEnv()
 		Expect(env).To(HaveKey("SSL_CERT_FILE"))
 		Expect(env).To(HaveKey("REQUESTS_CA_BUNDLE"))
 

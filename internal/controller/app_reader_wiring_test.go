@@ -58,7 +58,7 @@ func TestEveryAppTrustsTheCAOfAnOIDCSecretOnlyWhenTheOperatorWroteIt(t *testing.
 		for _, line := range strings.Split(string(src), "\n") {
 			if strings.Contains(line, "OIDC.CA =") {
 				found = true
-				if !strings.Contains(line, "trustsItsOwnCA(") {
+				if strings.TrimSpace(line) != `p.OIDC.CA = oidcCA != "" && trusted` {
 					t.Errorf("%s: %q takes the ca.crt of any Secret", file, strings.TrimSpace(line))
 				}
 			}
@@ -66,29 +66,85 @@ func TestEveryAppTrustsTheCAOfAnOIDCSecretOnlyWhenTheOperatorWroteIt(t *testing.
 		if !found {
 			t.Errorf("%s: the assignment of OIDC.CA was not found", file)
 		}
+		if !strings.Contains(string(src), "trusted, s := r.oidcCATrusted(ctx, a, oidcSecret)") {
+			t.Errorf("%s: the trust of the ca.crt does not come from oidcCATrusted", file)
+		}
 	}
 }
 
-func TestOnlyASecretThatTheOperatorWroteIsATrustStore(t *testing.T) {
-	ours := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
-		lasuitev1alpha1.LabelManagedBy: lasuitev1alpha1.ManagedByValue, infra.LabelSuite: "acme"}},
+// TestOnlyTheSecretThatTheOperatorWroteForTheAppIsATrustStore checks the fix of 0.11.1 (the R11 review of lsn-security, M2): the labels of
+// the operator are no proof; the Secret must be the one that the operator writes for that app of its Suite.
+func TestOnlyTheSecretThatTheOperatorWroteForTheAppIsATrustStore(t *testing.T) {
+	isController := true
+	suite := &lasuitev1alpha1.Suite{ObjectMeta: metav1.ObjectMeta{Name: "acme", Namespace: "team", UID: "suite-uid"}}
+	ours := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "acme-docs-oidc", Namespace: "team", Labels: map[string]string{
+		lasuitev1alpha1.LabelManagedBy: lasuitev1alpha1.ManagedByValue, infra.LabelSuite: "acme"},
+		OwnerReferences: []metav1.OwnerReference{{APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "Suite", Name: "acme",
+			UID: "suite-uid", Controller: &isController}}},
 		Data: map[string][]byte{"ca.crt": []byte("ca")}}
-	if !trustsItsOwnCA(ours) {
-		t.Error("the Secret of the operator is not trusted")
+	if !trustsItsOwnCA(ours, suite, "docs") {
+		t.Fatal("the Secret of the operator is not trusted")
 	}
-	for name, mutate := range map[string]func(*corev1.Secret){
-		"no label":        func(s *corev1.Secret) { s.Labels = nil },
-		"no Suite label":  func(s *corev1.Secret) { delete(s.Labels, infra.LabelSuite) },
-		"another manager": func(s *corev1.Secret) { s.Labels[lasuitev1alpha1.LabelManagedBy] = "someone" },
-		"no ca.crt":       func(s *corev1.Secret) { s.Data = nil },
+	for name, mutate := range map[string]func(*corev1.Secret, *lasuitev1alpha1.Suite) (*corev1.Secret, *lasuitev1alpha1.Suite, string){
+		"no label": func(s *corev1.Secret, su *lasuitev1alpha1.Suite) (*corev1.Secret, *lasuitev1alpha1.Suite, string) {
+			s.Labels = nil
+			return s, su, "docs"
+		},
+		"no Suite label": func(s *corev1.Secret, su *lasuitev1alpha1.Suite) (*corev1.Secret, *lasuitev1alpha1.Suite, string) {
+			delete(s.Labels, infra.LabelSuite)
+			return s, su, "docs"
+		},
+		"the label of another Suite": func(s *corev1.Secret, su *lasuitev1alpha1.Suite) (*corev1.Secret, *lasuitev1alpha1.Suite, string) {
+			s.Labels[infra.LabelSuite] = "other"
+			return s, su, "docs"
+		},
+		"another manager": func(s *corev1.Secret, su *lasuitev1alpha1.Suite) (*corev1.Secret, *lasuitev1alpha1.Suite, string) {
+			s.Labels[lasuitev1alpha1.LabelManagedBy] = "someone"
+			return s, su, "docs"
+		},
+		"no ca.crt": func(s *corev1.Secret, su *lasuitev1alpha1.Suite) (*corev1.Secret, *lasuitev1alpha1.Suite, string) {
+			s.Data = nil
+			return s, su, "docs"
+		},
+		"no Suite": func(s *corev1.Secret, _ *lasuitev1alpha1.Suite) (*corev1.Secret, *lasuitev1alpha1.Suite, string) {
+			return s, nil, "docs"
+		},
+		"the Secret of another app": func(s *corev1.Secret, su *lasuitev1alpha1.Suite) (*corev1.Secret, *lasuitev1alpha1.Suite, string) {
+			return s, su, "drive"
+		},
+		"a Secret of another name, with the labels": func(s *corev1.Secret, su *lasuitev1alpha1.Suite) (*corev1.Secret, *lasuitev1alpha1.Suite, string) {
+			s.Name = "team-oidc"
+			return s, su, "docs"
+		},
+		"no owner": func(s *corev1.Secret, su *lasuitev1alpha1.Suite) (*corev1.Secret, *lasuitev1alpha1.Suite, string) {
+			s.OwnerReferences = nil
+			return s, su, "docs"
+		},
+		"owned, not controlled": func(s *corev1.Secret, su *lasuitev1alpha1.Suite) (*corev1.Secret, *lasuitev1alpha1.Suite, string) {
+			s.OwnerReferences[0].Controller = nil
+			return s, su, "docs"
+		},
+		"controlled by another Suite of the same name": func(s *corev1.Secret, su *lasuitev1alpha1.Suite) (*corev1.Secret, *lasuitev1alpha1.Suite, string) {
+			s.OwnerReferences[0].UID = "old-uid"
+			return s, su, "docs"
+		},
+		// With its own clients, the operator writes no oidc Secret for the apps of the Suite: a team may name its own Secret as the
+		// operator would, copy the labels and the controller reference (the UID of the Suite is readable).
+		"a Suite that gives its own clients": func(s *corev1.Secret, su *lasuitev1alpha1.Suite) (*corev1.Secret, *lasuitev1alpha1.Suite, string) {
+			su.Spec.Identity.Clients = &lasuitev1alpha1.SuiteClients{Docs: &corev1.LocalObjectReference{Name: "acme-docs-oidc"}}
+			return s, su, "docs"
+		},
+		"a Suite that gives its own clients for another app": func(s *corev1.Secret, su *lasuitev1alpha1.Suite) (*corev1.Secret, *lasuitev1alpha1.Suite, string) {
+			su.Spec.Identity.Clients = &lasuitev1alpha1.SuiteClients{Drive: &corev1.LocalObjectReference{Name: "team-drive"}}
+			return s, su, "docs"
+		},
 	} {
-		s := ours.DeepCopy()
-		mutate(s)
-		if trustsItsOwnCA(s) {
+		s, su, app := mutate(ours.DeepCopy(), suite.DeepCopy())
+		if trustsItsOwnCA(s, su, app) {
 			t.Errorf("%s: trusted", name)
 		}
 	}
-	if trustsItsOwnCA(nil) {
+	if trustsItsOwnCA(nil, suite, "docs") {
 		t.Error("nil is trusted")
 	}
 }
