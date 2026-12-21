@@ -82,6 +82,17 @@ limit = os.environ["GVISOR_LIMIT_MEMORY"]
 EOF
   printf '#!/bin/sh\nexec su "$GRIST_DOCKER_USER" -c run\n' > "$d/sandbox/entry.sh"
   printf 'FROM node:22 AS builder\nENV BUILD_ONLY=1\nFROM node:22\nENV \\\n  NODE_ENV=production \\\n  GRIST_HOST=0.0.0.0\n' > "$d/Dockerfile"
+  cat > "$d/app/common/orgNameUtils.ts" <<'ORG'
+const BLACKLISTED_SUBDOMAINS = new Set([
+  // a comment
+  "api", "docs",
+  "www",
+]);
+export function checkSubdomainValidity(subdomain: string): void {
+  if (subdomain.startsWith("docs-")) { throw new Error("reserved"); }
+  if (subdomain.startsWith("o-")) { throw new Error("reserved"); }
+}
+ORG
   echo 'const nope = process.env.GRIST_CLIENT_ONLY;' > "$d/app/client/c.ts"
   echo 'const lit = "GRIST_LITERAL_ONLY";' > "$d/app/common/m.ts"
 }
@@ -108,6 +119,7 @@ hash="$(sed -n 's/.*hash in the reviewed file: \([0-9a-f]\{64\}\).*/\1/p' "$tmp/
 [ "${#hash}" = 64 ] || { echo "FAIL the base repository gave no block hash"; cat "$tmp/first.out"; exit 1; }
 mkreviewed() { # <repo> <ref> <out>: the block hash and every writer line, as the script lists them
   { printf 'block\tapp/gen-server/entity/Activation.ts\t%s\ttest\n' "$hash"
+    printf 'sitename\tapi\t-\ttest\nsitename\tdocs\t-\ttest\nsitename\twww\t-\ttest\nsiteprefix\tdocs-\t-\ttest\nsiteprefix\to-\t-\ttest\n'
     { py --repo "$1" --ref "$2" --exceptions "$none" --reviewed "$none" 2>&1 >/dev/null || true; } | awk -F'\t' '$1=="writer"{ if (match($3,/[0-9]+ time/)) { n=substr($3,RSTART,RLENGTH-5) } printf "writer\t%s\t%s\t%s\n",$2,$4,n }'
   } > "$3"
 }
@@ -210,6 +222,11 @@ emptypin "an empty pin on a name whose acceptedValues lack the empty string fail
 emptypin "an empty pin on a name whose acceptedValues are not a literal list fails" ', acceptedValues: allowed' 1 $'emptypin\tGRIST_EMPTYPIN'
 d="$tmp/e-gone"; newrepo "$d"; r="$(commit "$d" e)"; { cat "$rev"; printf 'emptypin\tGRIST_NOT_READ\t-\ttest\n'; } > "$tmp/rev-gone.tsv"
 expect "an empty pin on a name that the fork does not read fails" 1 $'emptypin\tGRIST_NOT_READ' "" run "$d" "$r" "$tmp/ok.tsv" "$none" "$tmp/rev-gone.tsv"
+# The names that Grist reserves for a site: the list of the fork is the reviewed one.
+mutate "a reserved site name added in the fork" "site-names" app/common/orgNameUtils.ts 'sed:s|  "www",|  "www", "newname",|'
+mutate "a reserved site name removed in the fork" "site-names" app/common/orgNameUtils.ts 'sed:s|  "api", "docs",|  "docs",|'
+mutate "a reserved site prefix added in the fork" "site-names" app/common/orgNameUtils.ts 'sed:s|  if (subdomain.startsWith("o-"))|  if (subdomain.startsWith("x-")) { throw new Error("reserved"); }\n  if (subdomain.startsWith("o-"))|'
+mutate "no list of reserved site names" "site-names" app/common/orgNameUtils.ts rm
 # What the database can store.
 mutate "the pick only in a comment" "db-filter" app/gen-server/entity/Activation.ts 'sed:s|Object.assign(this.prefs.envVars, pick(props.prefs.envVars, SettingEnvVar.values));|// Object.assign(this.prefs.envVars, pick(props.prefs.envVars, SettingEnvVar.values));|'
 mutate "a write added after the pick" "db-filter" app/gen-server/entity/Activation.ts 'sed:s|^    }$|      Object.assign(this.prefs.envVars, props.prefs.envVars);\n    }|'

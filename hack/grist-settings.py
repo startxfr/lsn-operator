@@ -48,6 +48,7 @@ CODE_JS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts")
 IGNORED_EXT = (".json", ".md", ".csv", ".txt", ".xlsx", ".lock", ".in", ".data", ".yml", ".yaml", ".svg", ".png", ".css", ".html", ".gitignore")
 SETTINGS_FILE = "app/server/lib/gristSettings.ts"
 ACTIVATION_FILE = "app/gen-server/entity/Activation.ts"
+SITE_FILE = "app/common/orgNameUtils.ts"
 WRITER_IDS = {"setEnvVars", "updateEnvVars", "updatePrefs", "updateFromProperties", "envVars"}
 OPEN, CLOSE = {"(": ")", "[": "]", "{": "}"}, {")", "]", "}"}
 PY_ENV_ATTRS = {"environ", "environb", "getenv", "getenvb", "putenv", "unsetenv"}
@@ -467,6 +468,33 @@ def main():
     for n in db_names:
         if n not in found:
             errors.append(f"db-name-unread\t{n}\tin SettingEnvVar but not found in the list")
+
+    # The names that Grist reserves for a site (the operator refuses a namespace that has one: grist.CheckSiteName): the file of the fork must say what the reviewed file says.
+    try:
+        otoks = tokenize(git(a.repo, "show", f"{a.ref}:{SITE_FILE}"))
+    except (TokenizeError, subprocess.CalledProcessError) as e:
+        otoks = None
+        errors.append(f"site-names\t{SITE_FILE}\tcannot be read: {e}")
+    if otoks is not None:
+        names, prefixes = set(), []
+        for i in range(len(otoks) - 4):
+            if otoks[i].val == "BLACKLISTED_SUBDOMAINS" and isp(otoks[i + 1], "=") and [t.val for t in otoks[i + 2:i + 6]] == ["new", "Set", "(", "["]:
+                j = i + 6
+                while j < len(otoks) and not isp(otoks[j], "]"):
+                    if otoks[j].kind == "str":
+                        names.add(otoks[j].val)
+                    j += 1
+        for i in range(len(otoks) - 5):
+            if [t.val for t in otoks[i:i + 4]] == ["subdomain", ".", "startsWith", "("] and otoks[i + 4].kind == "str":
+                prefixes.append(otoks[i + 4].val)
+        want_names = {c[1] for c in reviewed if c[0] == "sitename"}
+        want_prefixes = [c[1] for c in reviewed if c[0] == "siteprefix"]
+        if not names:
+            errors.append(f"site-names\t{SITE_FILE}\tBLACKLISTED_SUBDOMAINS is not found")
+        if names != want_names:
+            errors.append(f"site-names\t{SITE_FILE}\tthe reserved names changed: new {sorted(names - want_names)}, gone {sorted(want_names - names)}; update grist.ReservedSiteNames and the reviewed file")
+        if prefixes != want_prefixes:
+            errors.append(f"site-names\t{SITE_FILE}\tthe reserved prefixes are {prefixes}, reviewed {want_prefixes}; update grist.ReservedSitePrefixes and the reviewed file")
 
     # Every writer or passer of the install settings is reviewed, with its count.
     rw = {(c[1], c[2]): int(c[3]) for c in reviewed if c[0] == "writer"}

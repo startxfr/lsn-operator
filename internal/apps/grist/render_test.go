@@ -42,20 +42,22 @@ func testParams(openshift bool) Params {
 
 func TestValuesRefuseWhatIsNotSafe(t *testing.T) {
 	cases := map[string]func(p *Params){
-		"missing connections":                     func(p *Params) { p.Connections.Cache, p.Connections.OIDC = nil, nil },
-		"an image by tag":                         func(p *Params) { p.Image = "registry.example.com/team/grist:latest" },
-		"an image with no registry host":          func(p *Params) { p.Image = "grist@sha256:" + strings.Repeat("a", 64) },
-		"an untrusted host on the same site":      func(p *Params) { p.UntrustedHostname = "content.example.com"; p.Hostname = "grist.example.com" },
-		"an untrusted host that is a subdomain":   func(p *Params) { p.UntrustedHostname = "content.grist.acme.example.com" },
-		"a host that is not a host name":          func(p *Params) { p.Hostname = "Not A Host" },
-		"no team site":                            func(p *Params) { p.SingleOrg = "" },
-		"no issuer":                               func(p *Params) { p.OIDC.Issuer = "" },
-		"an administrator on the reserved domain": func(p *Params) { p.AdminEmail = "no-admin@grist.invalid" },
-		"the default address of Grist":            func(p *Params) { p.AdminEmail = "support@getgrist.com" },
-		"two administrators":                      func(p *Params) { p.AdminEmail = "a@example.org,b@example.org" },
-		"an administrator in upper case":          func(p *Params) { p.AdminEmail = "Admin@example.org" },
-		"an endpoint that is not a URL":           func(p *Params) { p.Storage.Endpoint = "s3.example.com" },
-		"more doc workers than the API allows":    func(p *Params) { p.DocWorkers = MaxDocWorkers + 1 },
+		"missing connections":                        func(p *Params) { p.Connections.Cache, p.Connections.OIDC = nil, nil },
+		"an image by tag":                            func(p *Params) { p.Image = "registry.example.com/team/grist:latest" },
+		"an image with no registry host":             func(p *Params) { p.Image = "grist@sha256:" + strings.Repeat("a", 64) },
+		"an untrusted host on the same site":         func(p *Params) { p.UntrustedHostname = "content.example.com"; p.Hostname = "grist.example.com" },
+		"an untrusted host that is a subdomain":      func(p *Params) { p.UntrustedHostname = "content.grist.acme.example.com" },
+		"a host that is not a host name":             func(p *Params) { p.Hostname = "Not A Host" },
+		"no team site":                               func(p *Params) { p.SingleOrg = "" },
+		"a team site that is the personal-site mode": func(p *Params) { p.SingleOrg = "docs" },
+		"a team site that Grist reserves":            func(p *Params) { p.SingleOrg = "www" },
+		"no issuer":                                  func(p *Params) { p.OIDC.Issuer = "" },
+		"an administrator on the reserved domain":    func(p *Params) { p.AdminEmail = "no-admin@grist.invalid" },
+		"the default address of Grist":               func(p *Params) { p.AdminEmail = "support@getgrist.com" },
+		"two administrators":                         func(p *Params) { p.AdminEmail = "a@example.org,b@example.org" },
+		"an administrator in upper case":             func(p *Params) { p.AdminEmail = "Admin@example.org" },
+		"an endpoint that is not a URL":              func(p *Params) { p.Storage.Endpoint = "s3.example.com" },
+		"more doc workers than the API allows":       func(p *Params) { p.DocWorkers = MaxDocWorkers + 1 },
 	}
 	for name, mutate := range cases {
 		p := testParams(false)

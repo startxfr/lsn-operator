@@ -169,6 +169,9 @@ func Values(p Params) (map[string]any, error) {
 	if p.SingleOrg == "" {
 		return nil, errors.New("the team site name is empty")
 	}
+	if err := CheckSiteName(p.SingleOrg); err != nil {
+		return nil, err
+	}
 	if p.OIDC.Issuer == "" {
 		return nil, errors.New("oidc issuer is empty")
 	}
