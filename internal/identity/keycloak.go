@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -528,8 +529,8 @@ func KeycloakPodsServeNoHTTP(kc *unstructured.Unstructured, sts *appsv1.Stateful
 			continue
 		}
 		if setsHTTPElsewhere(c) {
-			return false, fmt.Sprintf("the Keycloak container of the StatefulSet %s may set http-enabled in its command, its arguments or "+
-				"its environment, which the operator does not read", sts.Name)
+			return false, fmt.Sprintf("the Keycloak container of the StatefulSet %s may set http-enabled, open a debug port or start "+
+				"Keycloak another way, in its command, its arguments or its environment, which the operator does not read", sts.Name)
 		}
 		for _, e := range c.Env {
 			if e.Name == keycloakHTTPEnv {
@@ -552,52 +553,89 @@ func KeycloakPodsServeNoHTTP(kc *unstructured.Unstructured, sts *appsv1.Stateful
 	return true, ""
 }
 
-// setsHTTPElsewhere tells whether the Keycloak container may set http-enabled other than through keycloakHTTPEnv:
+// keycloakLauncher is the script that starts Keycloak in its image (the entrypoint of the Red Hat build of Keycloak and of the
+// community image): the only command that the Keycloak container may name.
+const keycloakLauncher = "/opt/keycloak/bin/kc.sh"
+
+// launcherVariables are the variables that keycloakLauncher reads to start the JVM other than through its options (kc.sh of
+// release/26.6 and of 26.8.4, read upstream): JAVA and JAVA_HOME choose the program it runs, and the debug ones open a JDWP port
+// (DEBUG=true adds -agentlib:jdwp to the options of the JVM), which is worse than HTTP.
+var launcherVariables = []string{"JAVA", "JAVA_HOME", "DEBUG", "KC_DEBUG", "DEBUG_PORT", "KC_DEBUG_PORT", "DEBUG_SUSPEND",
+	"KC_DEBUG_SUSPEND"}
+
+// setsHTTPElsewhere tells whether the Keycloak container may set http-enabled other than through keycloakHTTPEnv, open a debug
+// port, or start Keycloak other than through keycloakLauncher:
+//   - its command names a program other than keycloakLauncher: a shell (sh -c "KC_HTTP_ENABLED=true ...", bash -c), env, java, or
+//     any other program, which may start Keycloak with any option;
 //   - its command or arguments name it, or the Quarkus option behind it (insecure-requests), in any case, with - or _: an option
-//     (--http-enabled; Keycloak takes its command line before its variables), a system property, or a shell that sets the
-//     variable (sh -c "KC_HTTP_ENABLED=true ...");
-//   - a variable other than keycloakHTTPEnv names either in its name (kc_http_enabled, QUARKUS_HTTP_INSECURE_REQUESTS), or a
-//     KCKEY_ variable, which gives the option key of a KC_ variable (KCKEY_X=http-enabled with KC_X=true), names either in its
+//     (--http-enabled; Keycloak takes its command line before its variables) or a system property; or ask for the debug port
+//     (--debug, which keycloakLauncher reads, or jdwp);
+//   - a variable other than keycloakHTTPEnv names either in its name (kc_http_enabled, QUARKUS_HTTP_INSECURE_REQUESTS) or in its
+//     value (KCKEY_X=http-enabled with KC_X=true: a KCKEY_ variable gives the option key of a KC_ variable), or names jdwp in its
 //     value;
-//   - a variable of options of the JVM (JAVA_OPTS, JAVA_OPTS_APPEND, ..., JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS, _JAVA_OPTIONS,
-//     JAVA_ADD_OPENS, JAVA_LOCALE) names either (-Dkc.http-enabled, a system property that may win over the variable), or comes
-//     from a reference, whose value the operator cannot see;
-//   - the command, the arguments or a variable of options of the JVM hold a reference $(VAR) that the kubelet expands from
-//     another variable (args: ["$(X)"] with X=--http-enabled=true), but $(POD_IP);
+//   - a variable of launcherVariables is set, whatever its value;
+//   - a KCKEY_ variable or a variable of options of the JVM (JAVA_OPTS, JAVA_OPTS_APPEND, ..., JAVA_TOOL_OPTIONS,
+//     JDK_JAVA_OPTIONS, _JAVA_OPTIONS, JAVA_ADD_OPENS, JAVA_LOCALE) comes from a reference, whose value the operator cannot see;
+//   - the command, the arguments, a KCKEY_ variable or a variable of options of the JVM hold a reference $(VAR) that the kubelet
+//     expands from another variable (args: ["$(X)"] with X=--http-enabled=true), but $(POD_IP) when every POD_IP variable of the
+//     container is the address of the pod (podIPFromTheField);
 //   - the container takes variables from envFrom, which the operator does not read (it may hold any of the variables above).
 //
 // A cluster admin can add these through spec.unsupported.podTemplate of the Keycloak resource; the Keycloak operator sets none
-// (it gives the option as the variable). Any of them keeps the pods taken as open, whatever its value: the operator does not try
-// to parse the options of Keycloak. This catches a mistake, not a cluster admin who means to hide the option (a mounted
-// keycloak.conf or a quoted shell word are not read).
+// (it gives the option as the variable, and sets no command). Any of them keeps the pods taken as open, whatever its value: the
+// operator does not try to parse the options of Keycloak. This catches a mistake, not a cluster admin who means to hide the
+// option (a mounted keycloak.conf is not read).
 func setsHTTPElsewhere(c corev1.Container) bool {
 	names := func(s string) bool {
 		s = strings.ReplaceAll(strings.ToLower(s), "_", "-")
-		return strings.Contains(s, "http-enabled") || strings.Contains(s, "insecure-requests")
+		return strings.Contains(s, "http-enabled") || strings.Contains(s, "insecure-requests") || strings.Contains(s, "jdwp")
 	}
+	podIP := podIPFromTheField(c.Env)
 	expands := func(s string) bool {
-		return strings.Contains(strings.ReplaceAll(s, "$(POD_IP)", ""), "$(")
+		if podIP {
+			s = strings.ReplaceAll(s, "$(POD_IP)", "")
+		}
+		return strings.Contains(s, "$(")
 	}
 	if len(c.EnvFrom) > 0 {
 		return true
 	}
+	if len(c.Command) > 0 && c.Command[0] != keycloakLauncher {
+		return true
+	}
 	for _, arg := range slices.Concat(c.Command, c.Args) {
-		if names(arg) || expands(arg) {
+		if names(arg) || expands(arg) || strings.HasPrefix(strings.ToLower(arg), "--debug") {
 			return true
 		}
 	}
 	for _, e := range c.Env {
-		if e.Name != keycloakHTTPEnv && names(e.Name) {
+		if (e.Name != keycloakHTTPEnv && names(e.Name)) || names(e.Value) || slices.Contains(launcherVariables, e.Name) {
 			return true
 		}
-		if strings.HasPrefix(e.Name, "KCKEY_") && (e.ValueFrom != nil || names(e.Value)) {
-			return true
-		}
-		if jvmOptions(e.Name) && (e.ValueFrom != nil || names(e.Value) || expands(e.Value)) {
+		if (strings.HasPrefix(e.Name, "KCKEY_") || jvmOptions(e.Name)) && (e.ValueFrom != nil || expands(e.Value)) {
 			return true
 		}
 	}
 	return false
+}
+
+// podIPFromTheField tells whether every POD_IP variable among the variables of a container is the address of the pod: a reference
+// to the field status.podIP and nothing else, as the Keycloak operator writes it. The kubelet expands $(POD_IP) in the command and
+// the arguments from the last entry of the name, and in the value of a variable from the last entry before it: every entry must
+// be the address. With no POD_IP variable, the kubelet leaves $(POD_IP) as it is.
+func podIPFromTheField(env []corev1.EnvVar) bool {
+	for _, e := range env {
+		if e.Name != "POD_IP" {
+			continue
+		}
+		f := e.ValueFrom
+		if e.Value != "" || f == nil || f.FieldRef == nil || f.FieldRef.FieldPath != "status.podIP" ||
+			(f.FieldRef.APIVersion != "" && f.FieldRef.APIVersion != "v1") ||
+			!reflect.DeepEqual(*f, corev1.EnvVarSource{FieldRef: f.FieldRef}) {
+			return false
+		}
+	}
+	return true
 }
 
 // jvmOptions tells whether a variable holds options of the JVM: those of the scripts of Keycloak (JAVA_OPTS and the variables that

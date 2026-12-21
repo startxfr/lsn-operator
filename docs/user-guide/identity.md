@@ -223,12 +223,16 @@ What the operator makes, with no setting from you:
     Keycloak resource names no `observedGeneration` (the Red Hat build of Keycloak 26.6.9 has neither);
   - it reads the variable, and only the exact value `false` closes. `http-enabled`, or the Quarkus option behind it
     (`insecure-requests`), in any case and spelling, in the command or the arguments of the Keycloak container, in the name of
-    another variable or the value of a `KCKEY_` variable, or in a variable of options of the JVM (`JAVA_OPTS*`, `JAVA_ADD_OPENS`,
+    another variable or the value of any variable, or in a variable of options of the JVM (`JAVA_OPTS*`, `JAVA_ADD_OPENS`,
     `JAVA_LOCALE`, `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `_JAVA_OPTIONS`), keeps the condition, whatever its value; so do a
-    `KCKEY_` or JVM variable from a reference, a `$(VAR)` that the kubelet expands in the command, the arguments or a JVM
-    variable (but `$(POD_IP)`), and any `envFrom` on the container. A cluster admin can add these through
-    `spec.unsupported.podTemplate` of the Keycloak resource. This catches a mistake, not a cluster admin who means to hide the
-    option: a mounted `keycloak.conf` or a quoted shell word is not read.
+    `KCKEY_` or JVM variable from a reference, a `$(VAR)` that the kubelet expands in the command, the arguments, a `KCKEY_` or
+    a JVM variable (but `$(POD_IP)` when every `POD_IP` variable of the container is the address of the pod, as the Keycloak
+    operator writes it), and any `envFrom` on the container. A debug port keeps it too: the `--debug` argument, `jdwp` in the
+    command, the arguments or a variable, or any of the variables `DEBUG`, `KC_DEBUG`, `DEBUG_PORT`, `KC_DEBUG_PORT`,
+    `DEBUG_SUSPEND` and `KC_DEBUG_SUSPEND`, whatever their value. So does a container that may start Keycloak another way: a
+    command other than `/opt/keycloak/bin/kc.sh` (a shell such as `sh -c` or `bash -c`, `env`, `java`), or the variables `JAVA`
+    and `JAVA_HOME`. A cluster admin can add these through `spec.unsupported.podTemplate` or `spec.env` of the Keycloak
+    resource. This catches a mistake, not a cluster admin who means to hide the option: a mounted `keycloak.conf` is not read.
 - **A `Suite` that is created while the platform records `https` can write its first oidc Secrets with the HTTP URL** (its status is written
   at the end of its first pass, and the platform counts a `Suite` with no status as new): if the platform closes the port in that window, the
   apps of that `Suite` get a closed port until its next pass, which rewrites the Secrets and rolls the apps. It heals by itself, sends no
