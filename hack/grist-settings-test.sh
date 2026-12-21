@@ -228,6 +228,23 @@ mutate "a comment that names process.env is a place to read" "unresolved" app/se
 mutate "envVars in a string is a place to read" "unresolved" app/server/lib/a.ts 'const doc = "the envVars of the install";'
 mutate "a server file that imports app/client" "imports app/client" app/server/lib/a.ts 'import { zz } from "app/client/lib/zz";'
 mutate "a string with a unicode escape of process" "import or a require of process" app/server/lib/a.ts 'const m = require("\u0070rocess");'
+# The should-fix list of round 3: Python aliases, shell forms, files without an extension, the Dockerfile.
+mutate "a python alias of os" "os used as a value" sandbox/run.py $'o = os\nv = o.environ[name]'
+mutate "a python getattr of os" "os used as a value" sandbox/run.py 'v = getattr(os, "environ")[name]'
+mutate "a python __import__" "dynamic import" sandbox/run.py 'v = __import__("os").environ["GRIST_NEW_PY2"]'
+mutate "a python import_module" "dynamic import" sandbox/run.py $'import importlib\nv = importlib.import_module("os").getenv(name)'
+mutate "a python import of posix" "posix or nt" sandbox/run.py 'import posix'
+mutate "a shell indirect expansion" "indirect expansion" sandbox/entry.sh 'echo "${!name}"'
+mutate "a shell printenv" "printenv" sandbox/entry.sh 'printenv "$name"'
+mutate "a shell lower-case variable that is not assigned" "unclassified" sandbox/entry.sh 'echo "$https_proxy"'
+mutate "a shell two-letter variable" "unclassified" sandbox/entry.sh 'echo "$AB"'
+mutate "an extensionless node script with a shebang is read as node" "unresolved" sandbox/tool $'#!/usr/bin/env node\nconst v = process.env[name];'
+mutate "an extensionless python script with a shebang is read as python" "not read with a literal name" sandbox/tool2 $'#!/usr/bin/python3\nimport os\nv = os.environ[name]'
+mutate "an extensionless file with no shebang is an error" "unknown-file-type" sandbox/tool3 'x'
+mutate "a Dockerfile stage that the final stage starts from" "unclassified" Dockerfile 'sed:s/^FROM node:22$/FROM builder/'
+mutate "a Dockerfile CMD that sets a variable with env" "at run time" Dockerfile 'CMD ["env", "NEW_VAR_CMD=1", "run"]'
+mutate "a Dockerfile ENTRYPOINT with NAME=value in shell form" "at run time" Dockerfile 'ENTRYPOINT env NEW_VAR_EP=1 run'
+mutate "a Dockerfile escape directive" "escape" Dockerfile 'sed:1i# escape=\x60'
 # A reviewed line: it passes with its count, a copy fails, and an exception that matches nothing fails.
 d="$tmp/exc"; newrepo "$d"; echo 'const built = flag({ envVar: s3EnvVars("BUCKET") });' >> "$d/app/server/lib/a.ts"; r1="$(commit "$d" exc)"
 table pinned GRIST_BUILT > "$tmp/with-built.tsv"; mkreviewed "$d" "$r1" "$tmp/rev-exc.tsv"

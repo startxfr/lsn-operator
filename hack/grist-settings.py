@@ -30,6 +30,7 @@ Offline, read only. Not covered: a name that no literal of the sources spells, w
 import argparse
 import ast
 import hashlib
+import json
 import os
 import re
 import shlex
@@ -45,6 +46,7 @@ ANY = r"[A-Za-z][A-Za-z0-9_]{2,}"
 DIRS = ["app", "stubs", "sandbox"]
 SKIP_PREFIX = ("app/client/",)
 CODE_JS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts")
+IGNORED_NAMES = ("Dockerfile", "Makefile")  # read once: sandbox/docker/Dockerfile builds the gvisor sandbox image, not the image of the server; the Makefiles build the sandbox
 IGNORED_EXT = (".json", ".md", ".csv", ".txt", ".xlsx", ".lock", ".in", ".data", ".yml", ".yaml", ".svg", ".png", ".css", ".html", ".gitignore")
 SETTINGS_FILE = "app/server/lib/gristSettings.ts"
 SITE_FILE = "app/common/orgNameUtils.ts"
@@ -87,6 +89,24 @@ class Blobs:
         if path not in self.data:
             raise subprocess.CalledProcessError(128, ["git", "cat-file", path])
         return self.data[path]
+
+
+def shebang(text):
+    """The kind of script that a #! line names: "js" (node, deno, bun), "py" (python), "sh" (sh, bash, dash, zsh, ksh), or None (no shebang, or an interpreter that is not known)."""
+    first = text.split("\n", 1)[0]
+    if not first.startswith("#!"):
+        return None
+    words = first[2:].split()
+    interp = os.path.basename(words[0]) if words else ""
+    if interp == "env":
+        interp = next((os.path.basename(w) for w in words[1:] if not w.startswith("-") and "=" not in w), "")
+    if interp in ("node", "nodejs", "deno", "bun"):
+        return "js"
+    if interp.startswith("python"):
+        return "py"
+    if interp in ("sh", "bash", "dash", "zsh", "ksh", "ash"):
+        return "sh"
+    return None
 
 
 def isp(t, v):
@@ -232,7 +252,7 @@ def span(toks, a, inner):
             started = True
         elif isp(t, "}"):
             depth -= 1
-            if started and depth <= 0:
+            if started and depth <= 0 and not isp(at(toks, j + 1), "{"):  # `): { type } {`: the body follows the type literal
                 return toks[a:j + 1]
         elif isp(t, ";") and depth == 0 and j >= inner:
             return toks[a:j + 1]
@@ -414,6 +434,15 @@ def scan_py(text):
         return n.value if isinstance(n, ast.Constant) and isinstance(n.value, str) and re.fullmatch(ANY, n.value) else None
 
     for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id in os_names and not isinstance(parent.get(node), ast.Attribute):
+            flagged.append((node.lineno, "os used as a value (an alias, an argument): its environ is not read with a literal name"))
+        elif isinstance(node, ast.Call) and isinstance(node.func, (ast.Name, ast.Attribute)) \
+                and (getattr(node.func, "id", None) == "__import__" or getattr(node.func, "attr", None) in ("import_module", "__import__")):
+            flagged.append((node.lineno, "a dynamic import: the module that it gives is not read as os"))
+        elif isinstance(node, ast.Import) and any(a.name.split(".")[0] in ("posix", "nt") for a in node.names):
+            flagged.append((node.lineno, "an import of posix or nt, which hold environ like os"))
+        elif isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] in ("posix", "nt"):
+            flagged.append((node.lineno, "an import from posix or nt, which hold environ like os"))
         kind = None
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in os_names and node.attr in PY_ENV_ATTRS:
             kind = node.attr
@@ -441,12 +470,33 @@ def scan_py(text):
     return found, flagged
 
 
+SH_VAR = re.compile(r"\$(?:\{!?([A-Za-z_][A-Za-z0-9_]*)|([A-Za-z_][A-Za-z0-9_]*))")
+
+
 def scan_sh(text):
-    return [(m.group(1), "shell") for m in re.finditer(r"\$\{?([A-Z][A-Z0-9_]{2,})\b", text)]
+    """Returns (names, flagged). Every $NAME and ${NAME} that is not assigned in the same script is a name that it reads (upper case or not, two letters or more); `${!name}` (an indirect
+    expansion), printenv, env, compgen and export -p are reads that the script cannot resolve."""
+    assigned = set(re.findall(r"(?:^|[;&|(\s])(?:export\s+|local\s+|readonly\s+|declare\s+(?:-\w+\s+)?)?([A-Za-z_][A-Za-z0-9_]*)=", text, re.M))
+    assigned |= set(re.findall(r"\bfor\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\b", text))
+    for m in re.finditer(r"\b(?:read|getopts|mapfile|readarray)\b([^\n;|&]*)", text):
+        assigned |= set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", m.group(1)))
+    names, flagged = [], []
+    for no, ln in enumerate(text.split("\n"), 1):
+        code = ln.split("#", 1)[0] if not re.search(r"[\"']", ln.split("#", 1)[0]) else ln
+        for m in SH_VAR.finditer(code):
+            n = m.group(1) or m.group(2)
+            if m.group(0).startswith("${!"):
+                flagged.append((no, "an indirect expansion ${!name}: the name that it reads is not literal"))
+            if re.fullmatch(r"[A-Z][A-Z0-9_]+", n) or n not in assigned:  # an upper-case name is always a name; a lower-case or one-letter name only when the script does not assign it
+                names.append((n, "shell"))
+        if re.search(r"(?:^|[;&|(\s])(?:printenv|compgen\s+-e|export\s+-p|env)(?:\s|$)", code) or re.search(r"\bos\.environ\b|\bprocess\.env\b", code):
+            flagged.append((no, "printenv, env, compgen or export -p: a read of the environment with no literal name"))
+    return sorted(set(names)), flagged
 
 
 def scan_dockerfile(text):
-    """The ENV of the final stage. Returns (names, errors)."""
+    """The ENV of the final stage, including the ENV that it inherits through `FROM <an earlier stage>`. Returns (names, errors). A CMD or ENTRYPOINT that sets variables (env, NAME=value) is an error,
+    and so is the `# escape=` directive."""
     lines, cur = [], ""
     for raw in text.split("\n"):
         s = raw.rstrip()
@@ -455,14 +505,23 @@ def scan_dockerfile(text):
             continue
         lines.append(cur + s)
         cur = ""
-    stage, names = None, {}
+    errors = []
+    for ln in lines[:20]:
+        if re.match(r"\s*#\s*escape\s*=", ln, re.I):
+            errors.append("the # escape= directive changes how a line is continued: the ENV lines are not read")
+    stage, names, stages = None, {}, {}
     for ln in lines:
         s = ln.strip()
         if not s or s.startswith("#"):
             continue
         word = s.split(None, 1)[0].upper()
         if word == "FROM":
-            stage, names = s, {}
+            parts = s.split()
+            base = parts[1] if len(parts) > 1 else ""
+            alias = parts[parts.index("AS") + 1] if "AS" in [x.upper() for x in parts] and len(parts) > [x.upper() for x in parts].index("AS") + 1 else None
+            stage, names = s, dict(stages.get(base, {}))
+            if alias:
+                stages[alias] = names
         elif word == "ENV" and stage is not None:
             try:
                 parts = shlex.split(s[3:].strip(), comments=False)
@@ -476,9 +535,17 @@ def scan_dockerfile(text):
                         names[p.split("=", 1)[0]] = True
                     else:
                         return [], ["a Dockerfile ENV line that is neither NAME value nor NAME=value"]
+        elif word in ("CMD", "ENTRYPOINT") and stage is not None:
+            try:
+                args = json.loads(s.split(None, 1)[1]) if s.split(None, 1)[1:] and s.split(None, 1)[1].lstrip().startswith("[") else shlex.split(s.split(None, 1)[1] if s.split(None, 1)[1:] else "")
+            except (ValueError, json.JSONDecodeError):
+                args = []
+                errors.append(f"a Dockerfile {word} that cannot be parsed")
+            if any(a == "env" or a.endswith("/env") or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", a) for a in args[:1] + [a for a in args if "=" in a and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", a)]) :
+                errors.append(f"a Dockerfile {word} that sets variables at run time (env or NAME=value)")
     if stage is None:
         return [], ["no FROM in the Dockerfile: the final stage is not found"]
-    return sorted(names), []
+    return sorted(names), errors
 
 
 def union_args(toks, name):
@@ -563,6 +630,7 @@ def main():
     flagged_all = {}  # (file, line text) -> [why]
     refuses_empty = set()  # names read with acceptedValues that lack the empty string
     toks_of = {}
+    f_js, f_py = set(), set()  # extensionless files that a shebang makes JavaScript or Python
     for f in sorted(x for x in listing if x and not x.startswith(SKIP_PREFIX)):
         if f == "Dockerfile":
             names, errs = scan_dockerfile(blobs.get(f))
@@ -572,8 +640,20 @@ def main():
             continue
         ext = os.path.splitext(f)[1] if "." in os.path.basename(f) else ""
         text = None
-        if f.endswith(CODE_JS + (".py", ".sh")) or ext == "":
+        if f.endswith(CODE_JS + (".py", ".sh", ".bash")):
             text = blobs.get(f)
+        elif ext == "" and os.path.basename(f) in IGNORED_NAMES:
+            continue
+        elif ext == "":
+            text = blobs.get(f)
+            kind = shebang(text)
+            if kind is None:
+                errors.append(f"unknown-file-type\t{f}\tno extension and no shebang: it is not read; give it an extension, a shebang, or list it in IGNORED_NAMES after a read")
+                continue
+            if kind == "js":
+                f_js.add(f)
+            elif kind == "py":
+                f_py.add(f)
         elif ext in IGNORED_EXT or f.endswith(".d.ts"):
             continue
         else:
@@ -581,21 +661,20 @@ def main():
             continue
         lines = text.split("\n")
         try:
-            if f.endswith(CODE_JS):
+            if f.endswith(CODE_JS) or f in f_js:
                 names, flagged, toks, accepts = scan_js(text, f)
                 for n, has, empty_ok in accepts:
                     if has and not empty_ok:
                         refuses_empty.add(n)
                 toks_of[f] = toks
                 flagged = [(ln, why, scope_hash_of(toks, idx)) for ln, why, idx in flagged]
-            elif f.endswith(".py"):
+            elif f.endswith(".py") or f in f_py:
                 names, flagged = scan_py(text)
                 flagged = [(ln, why, "") for ln, why in flagged]
-            elif f.endswith(".sh") or (ext == "" and text.startswith("#!")):
-                names, flagged = scan_sh(text), []
+            elif f.endswith((".sh", ".bash")) or shebang(text) == "sh":
+                names, flagged = scan_sh(text)
+                flagged = [(ln, why, "") for ln, why in flagged]
             else:
-                if ext == "":
-                    continue
                 names, flagged = [], []
         except TokenizeError as e:
             errors.append(f"tokenize\t{f}\t{e}")

@@ -1,5 +1,5 @@
 # Settings of the Grist server of lsn-grist-core, classified (WP-0014 T12; ADR-0031, the residual 'settings that the operator does not pin').
-# fork commit: fbb7467639b9a3a8e7be091af639167b394761f9
+# fork commit: d90631db1b22cb32028433ca1b75156fb3bba1ed
 # NAME<TAB>CLASS<TAB>NOTE. CLASS: pinned (the operator sets it: PinnedNames in internal/apps/grist), refused (the effect assertion refuses a value or source that is not the operator's),
 # rendered (the operator or the chart sets it; the render comparison holds it), absent (the chart render must never set it; a test fails if it does), free (nothing sets it; the code default applies).
 # Who can set a variable: the chart and the operator (the Grist allowedValues have no env); Grist's own API stores only the 12 names of SettingEnvVar, and all 12 are pinned. A free row is a default until lsn-security reviews it.
@@ -322,3 +322,4 @@ VERBOSE	free	environment only; nothing in the render sets it, the code default a
 VERSION_FILE	free	environment only; nothing in the render sets it, the code default applies
 WEBPACK_CONFIG	free	environment only; nothing in the render sets it, the code default applies
 https_proxy	absent	the chart must not set it (egress): egress or data that leaves the pod: the internal-IP block, webhooks, proxies, a chat endpoint, telemetry, version check, request logging
+important_write_dirs	free	a shell variable of the entry point that the script never sets (the loop is empty); an environment variable of that name would make the entry point test that those directories are writable and stop if they are not: no effect on the security (read at d90631db)
