@@ -61,7 +61,9 @@ func TestKeycloakPodsServeNoHTTPMeasuresTheStatefulSet(t *testing.T) {
 			c.Env = append(c.Env, corev1.EnvVar{Name: "JAVA_OPTS_APPEND", Value: "-Djgroups.bind.address=$(POD_IP)"},
 				corev1.EnvVar{Name: "KCKEY_Y", Value: "log-level"}, corev1.EnvVar{Name: "KC_Y", Value: "info"})
 		},
-		// The Keycloak container of RHBK 26.6.10 as read on the SNO lab (names only; the values here are placeholders).
+		// The Keycloak container of RHBK 26.6.10 as read on the SNO lab (names only; the values here are placeholders), with its
+		// mounts as read there on 2026-12-21 for cc8f0fc (lsn-main; the platform name is a placeholder): the two truststores that
+		// lsn-operator gives and the certificate, no subPath. The pods run that container alone, with no init container.
 		"the container of RHBK 26.6.10 on the lab": func(s *appsv1.StatefulSet) {
 			c := &s.Spec.Template.Spec.Containers[0]
 			c.Command = nil
@@ -85,6 +87,10 @@ func TestKeycloakPodsServeNoHTTPMeasuresTheStatefulSet(t *testing.T) {
 			}
 			c.Env = append(c.Env, corev1.EnvVar{Name: "POD_IP", ValueFrom: field("status.podIP")},
 				corev1.EnvVar{Name: "KC_SPI_CACHE_EMBEDDED_DEFAULT_MACHINE_NAME", ValueFrom: field("spec.nodeName")})
+			c.VolumeMounts = []corev1.VolumeMount{
+				{Name: "truststore-secret-dev-keycloak-ingress-trust", MountPath: "/opt/keycloak/conf/truststores/secret-dev-keycloak-ingress-trust"},
+				{Name: "truststore-secret-dev-keycloak-db-trust", MountPath: "/opt/keycloak/conf/truststores/secret-dev-keycloak-db-trust"},
+				{Name: "keycloak-tls-certificates", MountPath: "/mnt/certificates"}}
 		},
 		// The variable as the Keycloak operator writes it (KeycloakDeploymentDependentResource, release/26.6 and 26.8.4).
 		"the pod address with apiVersion v1, and the launcher as the command": func(s *appsv1.StatefulSet) {
