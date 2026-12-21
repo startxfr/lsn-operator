@@ -38,14 +38,27 @@ export const SettingEnvVar = StringUnion(
   ...ReloadableSettingEnvVar.values,
 );
 EOF
-  cat > "$d/app/gen-server/entity/Activation.ts" <<'EOF'
-import { SettingEnvVar } from "app/server/lib/gristSettings";
-class Activation {
-  public updateFromProperties(props) {
-    if (props.prefs.envVars) {
-      this.prefs.envVars = this.prefs.envVars || {};
-      Object.assign(this.prefs.envVars, pick(props.prefs.envVars, SettingEnvVar.values));
-    }
+  cat >> "$d/app/server/lib/gristSettings.ts" <<'EOF'
+export function pickSettingEnvVars(stored: unknown): Record<string, string> {
+  return pickEnvVars(stored, SettingEnvVar.values);
+}
+EOF
+  cat > "$d/app/server/lib/pickEnvVars.ts" <<'EOF'
+export function pickEnvVars(stored: unknown, allowed: readonly string[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (typeof stored !== "object" || stored === null) { return out; }
+  const names = new Set<string>(allowed);
+  for (const key of Object.keys(stored)) {
+    if (names.has(key) && typeof (stored as any)[key] === "string") { out[key] = (stored as any)[key]; }
+  }
+  return out;
+}
+EOF
+  cat > "$d/app/server/lib/AppSettings.ts" <<'EOF'
+export class AppSettings {
+  private _vars?: Record<string, string>;
+  public setEnvVars(vars: Record<string, string>): void {
+    this._vars = vars;
   }
 }
 EOF
@@ -74,6 +87,7 @@ EOF
   cat > "$d/stubs/app/server/server.ts" <<'EOF'
 setDefaultEnv("GRIST_STUB_DEFAULT", "x");
 const port = process.env.PORT;
+appSettings.setEnvVars(pickSettingEnvVars(activation.prefs?.envVars));
 EOF
   cat > "$d/sandbox/run.py" <<'EOF'
 import os
@@ -112,18 +126,15 @@ table() {
 none="$tmp/none.tsv"; printf '# none\n' > "$none"
 py() { python3 -I "$tool" "$@"; }
 
-# The reviewed file of the base repository: the hash of the block of Activation.ts, and its writers, from what the script says.
+# The reviewed file of the base repository: the hashes of the read-side filter, from what the script says.
 base="$tmp/base"; newrepo "$base"; bref="$(commit "$base" base)"
-{ py --repo "$base" --ref "$bref" --exceptions "$none" --reviewed "$none" 2>&1 || true; } > "$tmp/first.out"
-hash="$(sed -n 's/.*hash in the reviewed file: \([0-9a-f]\{64\}\).*/\1/p' "$tmp/first.out" | head -1)"
-[ "${#hash}" = 64 ] || { echo "FAIL the base repository gave no block hash"; cat "$tmp/first.out"; exit 1; }
-mkreviewed() { # <repo> <ref> <out>: the block hash and every writer line, as the script lists them
-  { printf 'block\tapp/gen-server/entity/Activation.ts\t%s\ttest\n' "$hash"
-    printf 'sitename\tapi\t-\ttest\nsitename\tdocs\t-\ttest\nsitename\twww\t-\ttest\nsiteprefix\tdocs-\t-\ttest\nsiteprefix\to-\t-\ttest\n'
-    { py --repo "$1" --ref "$2" --exceptions "$none" --reviewed "$none" 2>&1 >/dev/null || true; } | awk -F'\t' '$1=="writer"{ if (match($3,/[0-9]+ time/)) { n=substr($3,RSTART,RLENGTH-5) } printf "writer\t%s\t%s\t%s\n",$2,$4,n }'
+mkreviewed() { # <repo> <ref> <out>: the three hashes of the filter as the script lists them, and the site names
+  { printf 'sitename\tapi\t-\ttest\nsitename\tdocs\t-\ttest\nsitename\twww\t-\ttest\nsiteprefix\tdocs-\t-\ttest\nsiteprefix\to-\t-\ttest\n'
+    { py --repo "$1" --ref "$2" --exceptions "$none" --reviewed "$none" 2>&1 >/dev/null || true; } | awk -F'\t' '$1=="read-filter" && $3 ~ /hash there/ { n=split($3, a, " "); h=a[n]; kind=($2 ~ /#/) ? "funchash" : "filehash"; printf "%s\t%s\t%s\ttest\n", kind, $2, h }'
   } > "$3"
 }
 rev="$tmp/reviewed.tsv"; mkreviewed "$base" "$bref" "$rev"
+grep -c "hash" "$rev" | grep -qx 3 || { echo "FAIL the base repository gave no three hashes"; cat "$rev"; exit 1; }
 table pinned > "$tmp/ok.tsv"
 
 # expect <description> <exit code> <text in the output or empty> <text not in the output or empty> <command...>
@@ -196,16 +207,49 @@ mutate "a shell variable that is not in the table" "unclassified" sandbox/entry.
 mutate "a variable that the Dockerfile sets and the table lacks" "unclassified" Dockerfile 'ENV GRIST_NEW_IMAGE_VAR=1'
 mutate "a Dockerfile without a FROM" "dockerfile" Dockerfile 'sed:s/^FROM.*//'
 mutate "no Dockerfile" "dockerfile" Dockerfile rm
+# Round 3 of lsn-security (A1 to A5): forms that read a name or the environment and that the first version could not see.
+mutate "a quoted envVar key with a name that is built" "is not one literal name" app/server/lib/a.ts 'const q = flag({ "envVar": s3EnvVars("Q") });'
+mutate "a computed literal envVar key with a name that is built" "is not one literal name" app/server/lib/a.ts 'const q = flag({ ["envVar"]: s3EnvVars("C") });'
+mutate "a template envVar key with a name that is built" "is not one literal name" app/server/lib/a.ts $'const q = flag({ [`envVar`]: s3EnvVars("T") });'
+mutate "envVar assigned through a member" "assigned through a member" app/server/lib/a.ts 'opts.envVar = "GRIST_NEW_ASSIGNED";'
+mutate "a computed key in a file that builds settings" "computed key" app/server/lib/a.ts 'const o = { [k]: { envVar: "GRIST_ONE" } };'
+mutate "process reached through globalThis" "reached through a member" app/server/lib/a.ts 'const v = globalThis.process.env.GRIST_NEW_GT;'
+mutate "process reached through a string index of global" "require of process" app/server/lib/a.ts 'const v = global["process"].env.GRIST_NEW_G;'
+mutate "a require with a computed argument" "an argument that is not one plain string" app/server/lib/a.ts 'const m = require(name);'
+mutate "a dynamic import with a computed argument" "an argument that is not one plain string" app/server/lib/a.ts 'const m = await import(name);'
+mutate "a require of process in a template without an expression" "import or a require of process" app/server/lib/a.ts $'const m = require(`process`);'
+mutate "a comment ended by U+2028 hides nothing" "unclassified" app/server/lib/a.ts $'// a comment \u2028 const v = process.env.GRIST_NEW_LS;'
+mutate "a comment ended by a carriage return hides nothing" "unclassified" app/server/lib/a.ts $'// a comment \r const v = process.env.GRIST_NEW_CR;'
+mutate "a comment inside a template expression" "unclassified" app/server/lib/a.ts $'const t = `${1 /* } */}`; const v = process.env.GRIST_NEW_TC;'
+mutate "a backslash outside a literal" "tokenize" app/server/lib/a.ts 'const v = \u0070rocess.env.GRIST_NEW_ESC;'
+mutate "an unterminated template expression" "tokenize" app/server/lib/a.ts 'const t = `${ 1 + `;'
+mutate "an alias of getCustomizableValue" "an alias" app/server/lib/a.ts 'const g = getCustomizableValue;'
+mutate "a comment that names process.env is a place to read" "unresolved" app/server/lib/a.ts '// reads process.env.GRIST_IN_A_COMMENT somewhere'
+mutate "envVars in a string is a place to read" "unresolved" app/server/lib/a.ts 'const doc = "the envVars of the install";'
+mutate "a server file that imports app/client" "imports app/client" app/server/lib/a.ts 'import { zz } from "app/client/lib/zz";'
+mutate "a string with a unicode escape of process" "import or a require of process" app/server/lib/a.ts 'const m = require("\u0070rocess");'
 # A reviewed line: it passes with its count, a copy fails, and an exception that matches nothing fails.
 d="$tmp/exc"; newrepo "$d"; echo 'const built = flag({ envVar: s3EnvVars("BUCKET") });' >> "$d/app/server/lib/a.ts"; r1="$(commit "$d" exc)"
-printf 'app/server/lib/a.ts\tconst built = flag({ envVar: s3EnvVars("BUCKET") });\t1\tGRIST_BUILT\twhy\n' > "$tmp/exc.tsv"
 table pinned GRIST_BUILT > "$tmp/with-built.tsv"; mkreviewed "$d" "$r1" "$tmp/rev-exc.tsv"
+# an exception holds the hash of the function that holds the line: the script says it, the test copies it (a change of the function is tested below)
+printf 'app/server/lib/a.ts\tconst built = flag({ envVar: s3EnvVars("BUCKET") });\t1\tGRIST_BUILT\t\twhy\n' > "$tmp/exc.tsv"
+scope="$(py --repo "$d" --ref "$r1" --table "$tmp/with-built.tsv" --exceptions "$tmp/exc.tsv" --reviewed "$tmp/rev-exc.tsv" 2>&1 | sed -n 's/^scope-changed.*(hash \([0-9a-f,]*\),.*/\1/p' | head -1)" || true
+[ -n "$scope" ] || { echo "FAIL the script gave no scope hash for a reviewed line"; failed=1; }
+printf 'app/server/lib/a.ts\tconst built = flag({ envVar: s3EnvVars("BUCKET") });\t1\tGRIST_BUILT\t%s\twhy\n' "$scope" > "$tmp/exc.tsv"
 expect "a reviewed line passes with its count and its names" 0 "" "unresolved" run "$d" "$r1" "$tmp/with-built.tsv" "$tmp/exc.tsv" "$tmp/rev-exc.tsv"
 echo 'const built = flag({ envVar: s3EnvVars("BUCKET") });' >> "$d/app/server/lib/a.ts"; r2="$(commit "$d" copy)"; mkreviewed "$d" "$r2" "$tmp/rev-exc2.tsv"
 expect "a copy of a reviewed line is a new read: the count differs" 1 "2 time(s), reviewed 1" "" run "$d" "$r2" "$tmp/with-built.tsv" "$tmp/exc.tsv" "$tmp/rev-exc2.tsv"
-printf 'app/server/lib/a.ts\tconst gone = 1;\t1\t\twhy\n' > "$tmp/exc-stale.tsv"
+printf 'app/server/lib/a.ts\tconst gone = 1;\t1\t\t\twhy\n' > "$tmp/exc-stale.tsv"
 expect "an exception that matches no line is an error" 1 "stale-exception" "" run "$base" "$bref" "$tmp/ok.tsv" "$tmp/exc-stale.tsv"
-printf 'app/server/lib/other.ts\tconst built = flag({ envVar: s3EnvVars("BUCKET") });\t1\tGRIST_BUILT\twhy\n' > "$tmp/exc-file.tsv"
+printf 'app/server/lib/other.ts\tconst built = flag({ envVar: s3EnvVars("BUCKET") });\t1\tGRIST_BUILT\t\twhy\n' > "$tmp/exc-file.tsv"
+# the same line in a function that changed: the reviewed scope no longer matches
+dd="$tmp/exc-scope"; newrepo "$dd"; printf 'function f(a) {\n  const built = flag({ envVar: s3EnvVars("BUCKET") });\n  return a;\n}\n' >> "$dd/app/server/lib/a.ts"; rs="$(commit "$dd" scope)"
+printf 'app/server/lib/a.ts\t  const built = flag({ envVar: s3EnvVars("BUCKET") });\t1\tGRIST_BUILT\t\twhy\n' | sed 's/\t  const/\tconst/' > "$tmp/exc-s1.tsv"; mkreviewed "$dd" "$rs" "$tmp/rev-s.tsv"
+sc2="$(py --repo "$dd" --ref "$rs" --table "$tmp/with-built.tsv" --exceptions "$tmp/exc-s1.tsv" --reviewed "$tmp/rev-s.tsv" 2>&1 | sed -n 's/^scope-changed.*(hash \([0-9a-f,]*\),.*/\1/p' | head -1)" || true
+awk -F'\t' -v h="$sc2" 'BEGIN{OFS="\t"}{$5=h; print}' "$tmp/exc-s1.tsv" > "$tmp/exc-s2.tsv"
+expect "a reviewed line in a function that did not change passes" 0 "" "unresolved" run "$dd" "$rs" "$tmp/with-built.tsv" "$tmp/exc-s2.tsv" "$tmp/rev-s.tsv"
+sed -i 's/  return a;/  return a + 1;/' "$dd/app/server/lib/a.ts"; rs2="$(commit "$dd" scope2)"; mkreviewed "$dd" "$rs2" "$tmp/rev-s2.tsv"
+expect "the same reviewed line in a function that changed fails until it is read again" 1 "scope-changed" "" run "$dd" "$rs2" "$tmp/with-built.tsv" "$tmp/exc-s2.tsv" "$tmp/rev-s2.tsv"
 expect "an exception keyed on another file does not cover the line" 1 "unresolved" "" run "$d" "$r1" "$tmp/with-built.tsv" "$tmp/exc-file.tsv" "$tmp/rev-exc.tsv"
 # A name that the operator pins to the empty string must be read so that an empty value counts as set.
 emptypin() { # <description> <accepted values source, or empty> <expected exit> <text>
@@ -228,10 +272,15 @@ mutate "a reserved site name removed in the fork" "site-names" app/common/orgNam
 mutate "a reserved site prefix added in the fork" "site-names" app/common/orgNameUtils.ts 'sed:s|  if (subdomain.startsWith("o-"))|  if (subdomain.startsWith("x-")) { throw new Error("reserved"); }\n  if (subdomain.startsWith("o-"))|'
 mutate "no list of reserved site names" "site-names" app/common/orgNameUtils.ts rm
 # What the database can store.
-mutate "the pick only in a comment" "db-filter" app/gen-server/entity/Activation.ts 'sed:s|Object.assign(this.prefs.envVars, pick(props.prefs.envVars, SettingEnvVar.values));|// Object.assign(this.prefs.envVars, pick(props.prefs.envVars, SettingEnvVar.values));|'
-mutate "a write added after the pick" "db-filter" app/gen-server/entity/Activation.ts 'sed:s|^    }$|      Object.assign(this.prefs.envVars, props.prefs.envVars);\n    }|'
-mutate "a second import of SettingEnvVar" "db-filter" app/gen-server/entity/Activation.ts 'import { SettingEnvVar } from "elsewhere";'
-mutate "a SettingEnvVar that is shadowed" "db-filter" app/gen-server/entity/Activation.ts 'const SettingEnvVar = { values: [] };'
+# The reading side of the database: the filter and the sources are the reviewed ones, and every setEnvVars call passes the filter.
+mutate "setEnvVars called with the stored prefs as they are" "setEnvVars called with something other than pickSettingEnvVars" app/server/lib/a.ts 'appSettings.setEnvVars(activation.prefs.envVars);'
+mutate "setEnvVars called with a spread of the stored prefs" "setEnvVars called with something other than pickSettingEnvVars" app/server/lib/a.ts 'appSettings.setEnvVars({ ...stored, ...more });'
+mutate "setEnvVars called through an alias" "setEnvVars called with something other than pickSettingEnvVars" app/server/lib/a.ts 'new AppSettings("x").setEnvVars(raw);'
+mutate "the database source reached outside AppSettings.ts" "_envVars" app/server/lib/a.ts 'appSettings._envVars = raw;'
+mutate "AppSettings.ts changed (a new setter)" "read-filter" app/server/lib/AppSettings.ts 'sed:s|^  public setEnvVars|  public setMore(v: any) { this._vars = v; }\n  public setEnvVars|'
+mutate "pickEnvVars changed (names no longer filtered)" "read-filter" app/server/lib/pickEnvVars.ts 'sed:s|names.has(key) \&\& ||'
+mutate "pickSettingEnvVars changed (another list)" "read-filter" app/server/lib/gristSettings.ts 'sed:s|SettingEnvVar.values);|[...SettingEnvVar.values, "GRIST_X"]);|'
+mutate "pickEnvVars missing" "read-filter" app/server/lib/pickEnvVars.ts rm
 mutate "a third spread in SettingEnvVar" "db-names" app/server/lib/gristSettings.ts 'sed:s|  ...ReloadableSettingEnvVar.values,|  ...ReloadableSettingEnvVar.values,\n  ...OtherNames.values,|'
 mutate "a literal in SettingEnvVar" "db-names" app/server/lib/gristSettings.ts 'sed:s|  ...ReloadableSettingEnvVar.values,|  ...ReloadableSettingEnvVar.values, "GRIST_THIRTEENTH",|'
 mutate "a spread inside a member union" "db-names" app/server/lib/gristSettings.ts 'sed:s|  "GRIST_BOOT_KEY",|  "GRIST_BOOT_KEY",\n  ...Other.values,|'
@@ -242,9 +291,6 @@ expect "a lower-case member of a union is a name that the database can store, an
 d="$tmp/comment"; newrepo "$d"; sed -i 's|  "GRIST_BOOT_KEY",|  "GRIST_BOOT_KEY", // ); and more\n  "GRIST_NEW_DB_NAME",|' "$d/app/server/lib/gristSettings.ts"; echo 'const n = process.env.GRIST_NEW_DB_NAME;' >> "$d/app/server/lib/a.ts"; r="$(commit "$d" comment)"
 table pinned GRIST_NEW_DB_NAME > "$tmp/commentdb.tsv"
 expect "a name after a comment that holds a closing parenthesis is still in the union" 1 $'db-writable-not-pinned\tGRIST_NEW_DB_NAME' "" run "$d" "$r" "$tmp/commentdb.tsv"
-mutate "a writer elsewhere" "writer" app/server/lib/a.ts 'activation.prefs!.envVars = { GRIST_ONE: "x" };'
-mutate "a copy of a reviewed writer line" "writer" app/gen-server/entity/Activation.ts 'sed:s|      this.prefs.envVars = this.prefs.envVars \|\| {};|      this.prefs.envVars = this.prefs.envVars \|\| {};\n      this.prefs.envVars = this.prefs.envVars \|\| {};|'
-
 # The check script: it fetches the commit that the table names.
 export GRIST_FORK_URL="$base"
 { printf '# fork commit: %s\n' "$bref"; cat "$tmp/ok.tsv"; } > "$tmp/t-ok.tsv"; cp "$none" "$tmp/grist-settings-exceptions.tsv"; cp "$rev" "$tmp/grist-settings-reviewed.tsv"
