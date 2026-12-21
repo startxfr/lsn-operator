@@ -504,6 +504,18 @@ func TestKeycloakPodsServeNoHTTPMeasuresTheStatefulSet(t *testing.T) {
 		"JAVA_TOOL_OPTIONS from a reference": func(s *appsv1.StatefulSet) { addSecretEnv(s, "JAVA_TOOL_OPTIONS") },
 		"JDK_JAVA_OPTIONS from a reference":  func(s *appsv1.StatefulSet) { addSecretEnv(s, "JDK_JAVA_OPTIONS") },
 		"JAVA_OPTS from a Secret":            func(s *appsv1.StatefulSet) { addSecretEnv(s, "JAVA_OPTS") },
+		// R11 of lsn-security on 7a0343e..e64a7db (S2): each word of openWords that only a value can carry now, and the options
+		// that the JVM loads from a file.
+		"jdwp through -Xrunjdwp":            func(s *appsv1.StatefulSet) { addEnv(s, "JAVA_TOOL_OPTIONS", "-Xrunjdwp:transport=dt_socket") },
+		"insecure-requests as a property":   func(s *appsv1.StatefulSet) { addEnv(s, "JAVA_OPTS_APPEND", "-Dquarkus.http.insecure-requests=enabled") },
+		"the Quarkus profile as a property": func(s *appsv1.StatefulSet) { addEnv(s, "JAVA_OPTS_APPEND", "-Dquarkus.profile=dev") },
+		"config locations as a property":    func(s *appsv1.StatefulSet) { addEnv(s, "JAVA_OPTS_APPEND", "-Dquarkus.config.locations=/mnt/x") },
+		"a KCKEY_ of insecure-requests":     func(s *appsv1.StatefulSet) { addEnv(s, "KCKEY_X", "quarkus.http.insecure-requests") },
+		"a KC name without the underscore":  func(s *appsv1.StatefulSet) { addEnv(s, "KCX", "1") },
+		"a KC_ name with jdwp":              func(s *appsv1.StatefulSet) { addEnv(s, "KC_SPI_JDWP_PORT", "8000") },
+		"another agent library by -Xrun":    func(s *appsv1.StatefulSet) { addEnv(s, "JAVA_OPTS_APPEND", "-Xrunhprof:cpu=samples") },
+		"a VM options file":                 func(s *appsv1.StatefulSet) { addEnv(s, "JDK_JAVA_OPTIONS", "-XX:VMOptionsFile=/mnt/certificates/x") },
+		"an argfile of the launcher":        func(s *appsv1.StatefulSet) { addEnv(s, "JDK_JAVA_OPTIONS", "@/mnt/certificates/args") },
 		"HTTP from a reference": func(s *appsv1.StatefulSet) {
 			// The API server refuses value and valueFrom together; the function does not rely on it.
 			keycloakEnv(s).ValueFrom = &corev1.EnvVarSource{ConfigMapKeyRef: &corev1.ConfigMapKeySelector{Key: "k"}}

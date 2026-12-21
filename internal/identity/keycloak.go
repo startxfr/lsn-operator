@@ -701,6 +701,22 @@ func envOpen(env []corev1.EnvVar, expands func(string) bool) bool {
 		if (strings.HasPrefix(e.Name, "KCKEY_") || jvmOptions(e.Name)) && (e.ValueFrom != nil || expands(e.Value)) {
 			return true
 		}
+		if jvmOptions(e.Name) && jvmOptionsFromAFile(e.Value) {
+			return true
+		}
+	}
+	return false
+}
+
+// jvmOptionsFromAFile tells whether the value of a variable of options of the JVM loads options or a library that the operator does
+// not read: -Xrun<lib> (an agent library, as -agentlib), -XX:VMOptionsFile and an @argfile of the java launcher (R11 of lsn-security
+// on 7a0343e..e64a7db, low). A file in a mount that the Keycloak operator writes could hold any option.
+func jvmOptionsFromAFile(value string) bool {
+	for _, field := range strings.Fields(value) {
+		lower := strings.ToLower(field)
+		if strings.HasPrefix(field, "@") || strings.HasPrefix(lower, "-xrun") || strings.Contains(lower, "vmoptionsfile") {
+			return true
+		}
 	}
 	return false
 }
