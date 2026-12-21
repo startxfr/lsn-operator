@@ -110,11 +110,11 @@ Each test below exists from the first commit of its task; until then it is skipp
 | `TestGristRouteRefusesBoot` | T6 | the public route refuses `/boot` and what is under it |
 | `TestGristValkeyIsolatedPerSuite` | T5 | the five cases of lsn-security: a client of one `Suite` cannot reach the Valkey data of another, nor can a pod of another app of the same `Suite`; a mutation of the isolation fails it |
 | `TestGristForceLoginAndNoAnonymous` | T6, T10 | `GRIST_FORCE_LOGIN=true`, and an anonymous request creates and reads nothing |
-| `TestGristEffectAssertionPinsEveryDatabaseSetting` | T4 | each of the 21 variables of the pin table (the 12 that the database can store, the boot key among them, the 6 more of lsn-security and the 3 that the image can set), removed or changed one by one on the applied objects (and in `envFrom`, init containers), gives a refusal |
+| `TestGristEffectAssertionPinsEveryDatabaseSetting` | T4 | each of the 18 variables of the pin table, removed or changed one by one on the applied objects (and in `envFrom`, init containers), gives a refusal |
 | `TestGristEmptyEnvIsAPin` | T4 | a name with no `value` and no `valueFrom` is an empty value (present); a missing name is a refusal, both ways |
 | `TestGristAdminEmailSentinel` | T4, T6 | `adminEmail` empty gives the three sentinels, set gives the address in `GRIST_ADMIN_EMAIL`, and the schema refuses `.invalid`, `support@getgrist.com`, two addresses, a name and upper case |
 | `TestGristAdminEmailIsInNoStatusConditionOrEvent` | T4 | the address is in the pod env only; the status has the condition `GristAdmin` with `Configured` or `NoAdmin` |
-| `TestGristSettingsAreClassified` | T12 (written, table to review) | every variable of the settings list of the fork, at the commit named in `hack/grist-settings.tsv`, has a class (pinned, refused, rendered, absent or free); the pinned ones are exactly `PinnedNames()`; `TestRenderedGristEnvIsClassified` holds what the chart render sets; `hack/grist-settings-check.sh` (Lint) fetches the fork at that commit and fails on a variable that the table lacks, that the fork no longer reads, or that the database can store and is not pinned (`make check-grist-settings` tests the script, `make check-grist-settings-fork` runs the check) |
+| `TestGristSettingsAreClassified` | open (CI check) | the settings list of the fork, at the pinned commit, has no variable that is not classified as pinned, refused or free; the check lives where the list can be read (the fork or `hack/` of the operator) |
 | `TestGristWorkersHoldNoClientSecretNorToken` | T7 | no client secret and no service account token on the doc workers |
 | `TestGristBootKeyInServiceWithOIDC` | T10, T12 | the answer to the open question, in the cluster |
 
