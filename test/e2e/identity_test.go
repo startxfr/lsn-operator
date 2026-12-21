@@ -43,6 +43,9 @@ const curlImage = "quay.io/startx_lsn/e2e/curl:8.23.0" +
 var keycloakOperatorManifests = []struct{ sha256, name string }{
 	{"20c51247cb6cbc6158098caabeaf6b429dc8c016e35829f5ddd9c468b7582667", "keycloaks.k8s.keycloak.org-v1.yml"},
 	{"8d552e1864d78117a07e535479ddb36e16a42b2695726c875f44828e1323edd4", "keycloakrealmimports.k8s.keycloak.org-v1.yml"},
+	// From 26.8 the operator also watches the OIDC and SAML clients, and stops when their CRDs are missing.
+	{"15d9199822d1918438bd1d093eee3ec8406e7f9d0837c4527fd6da99c63b058a", "keycloakoidcclients.k8s.keycloak.org-v1.yml"},
+	{"7c69d146f610f3c40acf4466518e89615b6fce7ee2a03d75cd93b7a9a7bf259e", "keycloaksamlclients.k8s.keycloak.org-v1.yml"},
 	{"53c3055851640bf9db916fa44ad0d89c59f45515d8a432b82be515ad81d6dbb9", "kubernetes.yml"},
 }
 
