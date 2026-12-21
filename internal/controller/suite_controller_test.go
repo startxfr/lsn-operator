@@ -153,6 +153,9 @@ var _ = Describe("Suite controller", func() {
 		c := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionDegraded, metav1.ConditionTrue, lasuitev1alpha1.ReasonNamespaceNotEnrolled)
 		Expect(c.Message).To(ContainSubstring("kubectl label namespace " + tenantNS + " lasuite.startx.fr/tenant-of=ctl-enrol"))
 		Expect(apps()).To(BeZero())
+		// A refused public-sector Suite says that this version does not configure ProConnect, as any other.
+		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionProConnectNotConfigured, metav1.ConditionTrue,
+			lasuitev1alpha1.ReasonProConnectNotConfigured)
 		// A Suite that has not passed the checks has no finalizer: nothing to clean up on the platform side (S1).
 		Expect(controllerutil.ContainsFinalizer(s, lasuitev1alpha1.Finalizer)).To(BeFalse())
 

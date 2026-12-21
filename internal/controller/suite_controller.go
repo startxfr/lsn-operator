@@ -214,7 +214,6 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	} else {
 		s.Status.ObservedGeneration = s.Generation
 	}
-	proConnectWarning(s)
 	pruneDigests(s)
 	// The status is written only when it changed: a pass that finds nothing new, such as one that meets
 	// the same lasting refusal, changes nothing and does not wake the watch of its own object.
@@ -502,7 +501,7 @@ const (
 
 // proConnectWarning says, on a Suite in public-sector mode, that this version of the operator does not configure ProConnect
 // (ConditionProConnectNotConfigured; user decision of 2026-12-21, for v0.11.0): nothing is refused, and the condition goes when the
-// Suite leaves public-sector mode.
+// Suite leaves public-sector mode. writeStatus calls it, so that every status write of a Suite carries it.
 func proConnectWarning(s *lasuitev1alpha1.Suite) {
 	if s.Spec.Identity.Mode != lasuitev1alpha1.IdentityPublicSector {
 		meta.RemoveStatusCondition(&s.Status.Conditions, lasuitev1alpha1.ConditionProConnectNotConfigured)
@@ -523,6 +522,9 @@ func proConnectWarning(s *lasuitev1alpha1.Suite) {
 // conditions whose status did not change: a Suite that waits goes through Available and Progressing in one pass, and
 // stamping the times again would write its status at every pass, each write starting the next pass.
 func (r *SuiteReconciler) writeStatus(ctx context.Context, s *lasuitev1alpha1.Suite, before *lasuitev1alpha1.SuiteStatus) error {
+	// On every write, the refusals before the finalizer included: a public-sector Suite in a namespace that is not enrolled
+	// says it too, and a Suite that leaves public-sector mode while refused loses the condition.
+	proConnectWarning(s)
 	s.Status.Conditions = settleConditions(before.Conditions, s.Status.Conditions)
 	if apiequality.Semantic.DeepEqual(before, &s.Status) {
 		return nil
