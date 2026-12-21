@@ -362,6 +362,7 @@ All notable changes to lsn-operator. The format follows
 - **messages**: The list of Messages refuses an empty map that the F3 rule leaves, even above a listed path
 - **identity**: KeycloakOverHTTP also stays for the JVM's own option variables, a shell, the Quarkus option and another spelling
 - **identity**: KeycloakOverHTTP stays for envFrom, an expanded $(VAR), a KCKEY_ mapping and two more JVM variables
+- **suite**: Every status write of a Suite carries ProConnectNotConfigured, the early refusals included
 
 ### Refactoring
 
@@ -452,6 +453,7 @@ All notable changes to lsn-operator. The format follows
 - **identity**: The guide carries the ProConnect comment of the identity samples
 - The samples and guides use 2027.1.0-alpha.15, and the minimum Keycloak for a brokered realm
 - The community Keycloak operator 26.8 needs every file of its release, and the tested versions
+- **release**: The v0.11.0 notes name the gate items that did not run, and the review nits
 
 ### Tests
 
