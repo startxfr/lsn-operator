@@ -179,14 +179,15 @@ type SuiteClients struct {
 // +kubebuilder:validation:Enum=integration;internet;rie
 type ProConnectEnvironment string
 
-// ProConnectSpec brokers ProConnect in the Suite realm.
+// ProConnectSpec is the ProConnect broker of the Suite realm. The operator does not configure it yet:
+// a Suite in public-sector mode runs as a private realm, and the client Secret is not read.
 type ProConnectSpec struct {
 	// +kubebuilder:default=integration
 	// +optional
 	Environment ProConnectEnvironment `json:"environment,omitempty"`
-	// Secret with the keys clientId and clientSecret. Changing the client ID once users
-	// have logged in needs the annotation lasuite.startx.fr/allow-proconnect-client-change
-	// on the Suite; the controller enforces it.
+	// Secret with the keys clientId and clientSecret. Not read yet: the operator does not
+	// configure ProConnect. Changing the client ID once users have logged in will need the
+	// annotation lasuite.startx.fr/allow-proconnect-client-change on the Suite.
 	ClientSecretRef corev1.LocalObjectReference `json:"clientSecretRef"`
 }
 

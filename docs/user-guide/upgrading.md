@@ -31,7 +31,7 @@ side meanwhile.
 Set `spec.version` of the `Suite` to the next suite release:
 
 ```sh
-kubectl -n <namespace> patch suite <name> --type merge -p '{"spec":{"version":"2027.1.0-alpha.11"}}'
+kubectl -n <namespace> patch suite <name> --type merge -p '{"spec":{"version":"2027.1.0-alpha.14"}}'
 ```
 
 The `Suite` records the release it runs in `status.version`: at once for a new `Suite`, and for an
@@ -655,7 +655,8 @@ resource of a `Suite` by hand.
   which the charts put raw inside a JSON variable that Kubernetes expands, could reach the scanner and the secrets of the
   app. Before the upgrade, read the values of each app of each `Suite`, the `Suite`'s and the app's
   (`kubectl get docs,drives,filescanners -A -o jsonpath='{range .items[*]}{.kind} {.metadata.namespace}/{.metadata.name}: {.spec.suiteValues} {.spec.values}{"\n"}{end}'`),
-  and move what is off the list away, or move the `Suite` to `alpha.13` after the upgrade.
+  and move what is off the list away, or move the `Suite` to `alpha.14` after the upgrade (`alpha.13` has the same lists;
+  `alpha.14` also carries the Docs backend with the fix of GHSA-j526-gmx6-hcrv).
 - **An empty map (`{}`) that sets nothing passes every list** (the built-in lists, the list of a release, the list of
   Messages; on `spec.apps.<app>.values` of the `Suite` and on `spec.values`): an empty map where the values of the chart or
   of the release hold a map at that path, at any depth (`backend: {envVars: {}}`, a leftover of an edit), is no value and is
@@ -671,7 +672,8 @@ resource of a `Suite` by hand.
   `kubectl get docs,drives,messages,filescanners -A -o custom-columns=KIND:.kind,NAMESPACE:.metadata.namespace,NAME:.metadata.name,CONTROLLER:.metadata.ownerReferences[?(@.controller==true)].kind,VERSION:.spec.version`
   (`<none>` under `CONTROLLER` is standalone), and audit their `spec.values` (`extraVolumes`, `valueFrom`, `envFrom`,
   `existingSecret`): delete an app that mounts or names a Secret that is not its own. **After the upgrade** (`alpha.13`
-  needs operator `0.11.0`), move a standalone Docs, Drive or file scanner to `2027.1.0-alpha.13`. A standalone Messages
+  needs operator `0.11.0`), move a standalone Docs, Drive or file scanner to `2027.1.0-alpha.14` (`alpha.13` lists the
+  same values, but its Docs backend lacks the fix of GHSA-j526-gmx6-hcrv). A standalone Messages
   moves into a `Suite`, which is a migration: back up its Secret of generated keys
   ([backups of the databases](#backups-of-the-databases)) and, if the standalone was not named `messages`, change
   `metadata.name` in the backup to `messages-generated` (the Messages of a `Suite` is always `messages`); delete it with

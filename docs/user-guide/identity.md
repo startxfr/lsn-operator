@@ -6,10 +6,10 @@ not manage. Pick the case that matches what you already run.
 
 | Case | Keycloak | Keycloak database | Realms and clients | ProConnect broker |
 |---|---|---|---|---|
-| [1](#case-1-managed-keycloak-with-a-managed-cnpg-database) | managed by the operator | CNPG cluster created by the operator | operator | operator |
-| [2](#case-2-managed-keycloak-with-an-existing-cnpg-cluster) | managed by the operator | your CNPG cluster | operator | operator |
-| [3](#case-3-managed-keycloak-with-an-external-postgresql) | managed by the operator | your PostgreSQL | operator | operator |
-| [4](#case-4-external-keycloak-through-the-admin-api) | yours, admin rights given | yours | operator | operator |
+| [1](#case-1-managed-keycloak-with-a-managed-cnpg-database) | managed by the operator | CNPG cluster created by the operator | operator | not configured in `v0.11` |
+| [2](#case-2-managed-keycloak-with-an-existing-cnpg-cluster) | managed by the operator | your CNPG cluster | operator | not configured in `v0.11` |
+| [3](#case-3-managed-keycloak-with-an-external-postgresql) | managed by the operator | your PostgreSQL | operator | not configured in `v0.11` |
+| [4](#case-4-external-keycloak-through-the-admin-api) | yours, admin rights given | yours | operator | not configured in `v0.11` |
 | [5](#case-5-external-keycloak-in-connection-only-mode) | yours, no admin rights | yours | you | you |
 
 The `SuitePlatform` declares the Keycloak once, for every Suite of the platform. Each
@@ -20,8 +20,9 @@ The `SuitePlatform` declares the Keycloak once, for every Suite of the platform.
 > operator configures Keycloak, its database, the realms and the clients since `v0.5.0`.
 > Single sign-on and global logout since `v0.6`, working from suite release
 > `2027.1.0-alpha.4`. Two parts come later: the S3 backup of a managed Keycloak database
-> in `v0.10` (with the other CloudNativePG backups), and ProConnect in `v0.11`, so a
-> `public-sector` Suite runs as a `private` one until then.
+> in `v0.10` (with the other CloudNativePG backups), and ProConnect, which `v0.11` does not
+> configure yet ([WP-0008](../wp/WP-0008-proconnect.md)): a `public-sector` Suite runs as a
+> `private` realm, and its ProConnect client Secret is not read.
 
 ## Common checks
 
@@ -359,13 +360,23 @@ gives the values of each chart for single sign-on and global logout.
 
 - **A lost back-channel logout leaves the session of the user in that app valid until the app session expires**: 12 hours for
   Docs (`SESSION_COOKIE_AGE`, `60*60*12` by default, which an environment variable can change), Drive and Messages (`60*60*12` in
-  their settings); neither the operator nor the charts set it. Keycloak does not retry a back-channel call that fails or times out
-  (5 seconds), so a slow or unavailable app misses the logout. Logging out from the app itself is not affected. This is a residual of
-  the protocol upstream, not a fault of the operator: a logout at Keycloak is best effort for an app that is slow to answer.
-- **TLS verification of the OIDC calls**: from `v0.11` the lists of allowed values (ADR-0029) leave no app value that turns it off: such a
-  value is off the list, so it is dropped (`ValueNotAllowed`) or refuses the app (`PolicyRefused`), for the apps of a `Suite` and for a
-  standalone app (which needs a suite release with a list). Before `v0.11` a team could turn it off for
-  its own apps through their values.
+  their settings); neither the operator nor the charts set it. By default Keycloak does not retry a back-channel call that fails or
+  times out (no retry; the read timeout is 5 seconds), so a slow or unavailable app misses the logout. Logging out from one app ends
+  its own session, but the other apps still depend on the back-channel call. Keycloak sends no back-channel logout when the SSO
+  session expires (only when it ends by a logout). This is a residual of the protocol upstream, not a fault of the operator: a logout
+  at Keycloak is best effort for an app that is slow to answer.
+- **TLS verification of the OIDC calls, through the values of the apps**: from `v0.11` the lists of allowed values (ADR-0029) leave no
+  app value that turns it off: such a value is off the list, so it is dropped (`ValueNotAllowed`) or refuses the app (`PolicyRefused`),
+  for the apps of a `Suite` and for a standalone app (which needs a suite release with a list). This holds while the cluster admin
+  controls the release repositories and their signatures (`--allowed-release-repositories`, and `--release-signature=enforce`, the
+  default). It is about the values only; it does not cover:
+  - an oidc Secret that a team writes (a standalone app, or a `Suite` with `spec.identity.clients`): it chooses `issuer` and
+    `internalIssuer`, and an `http://` URL is accepted;
+  - the apps that reach a managed Keycloak over HTTP: on Kubernetes, and on OpenShift until the platform records `https` (see
+    [Keycloak over HTTPS inside the cluster](#keycloak-over-https-inside-the-cluster-openshift));
+  - a namespace admin who edits the workloads of the apps.
+
+  Before `v0.11` a team could also turn it off for its own apps through their values.
 - A logout started at ProConnect does not reach Keycloak, so the apps keep their
   sessions; the operator does not configure ProConnect yet.
 - The Keycloak of a managed platform exposes its admin console (`/admin`) and the master
@@ -389,7 +400,8 @@ The default, and the setup of the STARTX single-node OpenShift lab.
   `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, and the CloudNativePG Barman Cloud
   plugin installed in the cluster (the operator checks it and never installs it).
 - In public-sector mode: a ProConnect client, in a Secret with `clientId` and
-  `clientSecret`, in the Suite namespace.
+  `clientSecret`, in the Suite namespace. The API asks for it, but `v0.11` does not read it:
+  the operator does not configure ProConnect yet.
 
 > On Kubernetes, the operator exposes Keycloak through an Ingress. With
 > `network.tls.issuerRef` on the `SuitePlatform` (from `v0.6`), the Ingress has a TLS block
@@ -463,8 +475,9 @@ takes no backup of its own before an upgrade here, and does not restore. See
 - Creates the `Keycloak` resource and its route or ingress at `hostname`.
 - Bootstraps its admin client `lsn-operator-<platform>` in the `master` realm, then
   manages one realm per Suite (named
-  `<namespace>-<name>` unless `realm` is set), one client per enabled app, the mappers and,
-  in public-sector mode, the ProConnect identity provider.
+  `<namespace>-<name>` unless `realm` is set), one client per enabled app and the mappers
+  (not the ProConnect identity provider of public-sector mode, which `v0.11` does not
+  configure).
 - Writes each app's OIDC connection Secret in the Suite namespace, and repairs a client
   deleted by hand.
 
@@ -655,7 +668,8 @@ Suites.
 - A Keycloak reachable from the cluster.
 - In the platform namespace: a Secret with the initial admin credentials, used once to
   create the `lsn-operator-<platform>` client; for a private CA, a Secret with `ca.crt`.
-- In public-sector mode: a ProConnect client Secret in the Suite namespace.
+- In public-sector mode: a ProConnect client Secret in the Suite namespace (not read by
+  `v0.11`, which does not configure ProConnect).
 
 Sample: [`4-external-keycloak-admin-api.yaml`](../../config/samples/identity/4-external-keycloak-admin-api.yaml).
 
@@ -698,7 +712,7 @@ spec:
 **What the operator does**: with the admin of `adminSecretRef`, and the CA of
 `caSecretRef` when your Keycloak has a private certificate, it creates its confidential
 `lsn-operator-<platform>` client in the `master` realm, then uses only that client to
-manage realms, clients, mappers and ProConnect as in case 1. It only changes objects that
+manage realms, clients and mappers as in case 1. It only changes objects that
 it created and tagged; it never touches users, groups or objects created by your
 administrators. The
 SuitePlatform reports `IdentityReady=True` once its client works; the client Secrets of

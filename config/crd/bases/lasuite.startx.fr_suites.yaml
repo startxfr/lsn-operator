@@ -1402,13 +1402,15 @@ spec:
                     - private
                     type: string
                   proconnect:
-                    description: ProConnectSpec brokers ProConnect in the Suite realm.
+                    description: |-
+                      ProConnectSpec is the ProConnect broker of the Suite realm. The operator does not configure it yet:
+                      a Suite in public-sector mode runs as a private realm, and the client Secret is not read.
                     properties:
                       clientSecretRef:
                         description: |-
-                          Secret with the keys clientId and clientSecret. Changing the client ID once users
-                          have logged in needs the annotation lasuite.startx.fr/allow-proconnect-client-change
-                          on the Suite; the controller enforces it.
+                          Secret with the keys clientId and clientSecret. Not read yet: the operator does not
+                          configure ProConnect. Changing the client ID once users have logged in will need the
+                          annotation lasuite.startx.fr/allow-proconnect-client-change on the Suite.
                         properties:
                           name:
                             default: ""

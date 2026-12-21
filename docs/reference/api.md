@@ -1152,7 +1152,8 @@ _Appears in:_
 
 
 
-ProConnectSpec brokers ProConnect in the Suite realm.
+ProConnectSpec is the ProConnect broker of the Suite realm. The operator does not configure it yet:
+a Suite in public-sector mode runs as a private realm, and the client Secret is not read.
 
 
 
@@ -1162,7 +1163,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `environment` _[ProConnectEnvironment](#proconnectenvironment)_ |  | integration | Enum: [integration internet rie] <br />Optional: \{\} <br /> |
-| `clientSecretRef` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#localobjectreference-v1-core)_ | Secret with the keys clientId and clientSecret. Changing the client ID once users<br />have logged in needs the annotation lasuite.startx.fr/allow-proconnect-client-change<br />on the Suite; the controller enforces it. |  |  |
+| `clientSecretRef` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#localobjectreference-v1-core)_ | Secret with the keys clientId and clientSecret. Not read yet: the operator does not<br />configure ProConnect. Changing the client ID once users have logged in will need the<br />annotation lasuite.startx.fr/allow-proconnect-client-change on the Suite. |  |  |
 
 
 #### RealmManagement

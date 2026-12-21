@@ -6,7 +6,7 @@ metadata:
     app.kubernetes.io/managed-by: kustomize
   name: team-filescanner
 spec:
-  # The first suite release with the file scanner (ADR-0018).
+  # A standalone file scanner needs a suite release that lists its allowed values: 2027.1.0-alpha.13 or later.
   version: "2027.1.0-alpha.14"
   openshift: false
   # No hostname: Docs and Drive reach the scanner by its Service, filescanner.
