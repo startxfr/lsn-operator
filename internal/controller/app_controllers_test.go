@@ -444,6 +444,47 @@ var _ = Describe("Drive and Messages controllers", func() {
 		Expect(env("messages-backend")).To(HaveKeyWithValue("MESSAGES_TECHNICAL_DOMAIN", "mail.acme.example.com"))
 	})
 
+	// M11 and M12 of the rc.2 R11 review of lsn-security (F3): the list of Messages reads an empty map against the values of the
+	// chart with those of the release entry over them, as the reconciler passes them (replacedValues). The chart has a map at
+	// backend.envVars and a null at backend.securityContext, where this release entry puts a map: an empty map at either sets
+	// nothing. Without the values of the release (the chart only), or with none, one of them is refused.
+	It("lets through an empty map of the values of a Suite over a map of the chart or of the release entry of Messages", func() {
+		repo := serveAppWith(release.AppMessages, "messages-0.1.0-startx.12.tgz", func(manifest string) string {
+			entry := "    values:\n      backend:\n        image:\n"
+			Expect(strings.Count(manifest, entry)).To(Equal(1))
+			return strings.Replace(manifest, entry,
+				"    values:\n      backend:\n        securityContext: {runAsNonRoot: true}\n        image:\n", 1)
+		})
+		r := &MessagesReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Discovery: discoveryClient(),
+			Detector:                   platform.Static(lasuitev1alpha1.PlatformKubernetes),
+			AllowedReleaseRepositories: []string{repo},
+			Fetch:                      release.Fetch, Charts: &chart.Puller{CacheDir: GinkgoT().TempDir()}}
+		refused := func(m *lasuitev1alpha1.Messages) *metav1.Condition {
+			GinkgoHelper()
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(m)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
+			if c := meta.FindStatusCondition(m.Status.Conditions, lasuitev1alpha1.ConditionDegraded); c != nil &&
+				c.Status == metav1.ConditionTrue && c.Reason == lasuitev1alpha1.ReasonPolicyRefused {
+				return c
+			}
+			return nil
+		}
+
+		m, s, sp := suiteMessages("ctl-messages-f3", repo, true, func(s *lasuitev1alpha1.Suite) {
+			s.Spec.Apps.Messages.Values = &apiextensionsv1.JSON{Raw: []byte(`{"backend":{"envVars":{},"securityContext":{}}}`)}
+		})
+		Expect(refused(m)).To(BeNil(), "an empty map over a map of the chart or of the release entry sets nothing")
+
+		By("refusing an empty map where neither the chart nor the release entry holds a map")
+		changeSuite(m, s, sp, func(s *lasuitev1alpha1.Suite) {
+			s.Spec.Apps.Messages.Values = &apiextensionsv1.JSON{Raw: []byte(`{"backend":{"envFrom":{}}}`)}
+		})
+		c := refused(m)
+		Expect(c).NotTo(BeNil())
+		Expect(c.Message).To(ContainSubstring("backend.envFrom"))
+	})
+
 	It("receives mail through a LoadBalancer and sends it through the relay (WP-0011)", func() {
 		repo := serveApp(release.AppMessages, "messages-0.1.0-startx.12.tgz")
 		r := &MessagesReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Discovery: discoveryClient(),
