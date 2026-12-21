@@ -389,6 +389,30 @@ func TestEmptyMapsAndKindsCannotBypassTheList(t *testing.T) {
 	}
 }
 
+// TestAnEmptyMapOverAMapOfTheSuiteSetsNothing checks the independent review of bbd92f1..e93db67 (lsn-main): an empty map of the app
+// resource over a map that only the values of the Suite hold is no value either, and is dropped before the list; over a map of
+// the Suite that the list dropped, or over nothing, it is still a value that goes through the list.
+func TestAnEmptyMapOverAMapOfTheSuiteSetsNothing(t *testing.T) {
+	c := testChart(map[string]string{"cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: demo}\n"})
+	app := release.App{AllowedValues: []string{"worker.pools.a.replicas"}}
+	suite := map[string]any{"worker": map[string]any{"pools": map[string]any{"a": map[string]any{"replicas": 2}}},
+		"ghost": map[string]any{"x": 1}}
+	user := map[string]any{"worker": map[string]any{"pools": map[string]any{"a": map[string]any{}, "b": map[string]any{}}},
+		"ghost": map[string]any{}}
+	res, err := Render(context.Background(), Input{Chart: c, App: app, Name: "demo", Namespace: "ns", SuiteValues: suite,
+		UserValues: user})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"ghost", "ghost.x", "worker.pools.b"}
+	if !reflect.DeepEqual(res.NotAllowed, want) {
+		t.Errorf("NotAllowed = %v, want %v", res.NotAllowed, want)
+	}
+	if got, _ := valueAt(res.Values, keyPath{"worker", "pools", "a", "replicas"}); got != 2 {
+		t.Errorf("replicas = %v: the value of the Suite was not kept", got)
+	}
+}
+
 // TestTheKeysThatAreNeverAllowedAreDroppedAtRunTime checks that a user value is checked against the keys that nobody may set,
 // even under a path that the release allows (lsn-main B1): the list was approved once, and a chart can change meaning.
 func TestTheKeysThatAreNeverAllowedAreDroppedAtRunTime(t *testing.T) {

@@ -292,6 +292,19 @@ func TestTheValuesOfASuiteAppPassAListOrTheChecksThatStandInForIt(t *testing.T) 
 	if s == nil || !strings.Contains(s.message, "spec.apps.messages.values of the Suite: backend.envVars") {
 		t.Errorf("an empty backend.envVars where the chart has none: %+v", s)
 	}
+	// The independent review of bbd92f1..e93db67 (lsn-main): an empty map of spec.values over a map that only the values of the
+	// Suite hold sets nothing either, and passes; over a value of the Suite that is not a map, or over nothing, it is refused.
+	if s := listedValues(messagesApp, release.AppMessages, lab, m(`{"workers":{"pools":{"default":{}}}}`), nil); s != nil {
+		t.Errorf("an empty map of spec.values over a map of the Suite: %+v", s)
+	}
+	s = listedValues(messagesApp, release.AppMessages, lab, m(`{"backend":{"replicas":{}}}`), nil)
+	if s == nil || !strings.Contains(s.message, "spec.values.backend.replicas") {
+		t.Errorf("an empty map of spec.values over a number of the Suite: %+v", s)
+	}
+	s = listedValues(messagesApp, release.AppMessages, lab, m(`{"workers":{"pools":{"other":{}}}}`), nil)
+	if s == nil || !strings.Contains(s.message, "spec.values.workers.pools.other") {
+		t.Errorf("an empty map of spec.values over nothing: %+v", s)
+	}
 
 	// Docs, Drive and the file scanner of a Suite on a release without a list take the list that the operator holds, refused
 	// in the render (builtinList); listedValues checks Messages only.

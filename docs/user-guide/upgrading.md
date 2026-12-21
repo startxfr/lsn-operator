@@ -663,7 +663,8 @@ resource of a `Suite` by hand.
 - **An empty map (`{}`) that sets nothing passes every list** (the built-in lists, the list of a release, the list of
   Messages; on `spec.apps.<app>.values` of the `Suite` and on `spec.values`): an empty map where the values of the chart or
   of the release hold a map at that path, at any depth (`backend: {envVars: {}}`, a leftover of an edit), is no value and is
-  dropped. Anywhere else it is a value and goes through the list, even above a listed path: the built-in lists and the list
+  dropped; so is an empty map of `spec.values` where `spec.apps.<app>.values` of the `Suite` holds a map (from `v0.11.1`; in
+  `v0.11.0` it is refused or dropped by the list). Anywhere else it is a value and goes through the list, even above a listed path: the built-in lists and the list
   of Messages refuse it (`PolicyRefused`; Messages from `v0.11.0`), the list of a release drops it (`ValueNotAllowed`). Over a
   list or a scalar it would replace it, and where nothing is set it adds a key. A map with a key is never dropped, and `[]` and `null` under a key off the list are still
   refused. A refusal names the field it comes from: `spec.apps.drive.values of the Suite: backend.envVars`.

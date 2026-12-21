@@ -213,8 +213,11 @@ func Render(ctx context.Context, in Input) (*Result, error) {
 		if in.SuiteValuesField != "" {
 			suitePrefix = in.SuiteValuesField + " of the Suite: "
 		}
-		notAllowed = append(prefixedPaths(suitePrefix, DropNotAllowed(suiteValues, in.App.AllowedValues, existing)),
-			prefixedPaths("spec.values.", DropNotAllowed(userValues, in.App.AllowedValues, existing))...)
+		notAllowed = prefixedPaths(suitePrefix, DropNotAllowed(suiteValues, in.App.AllowedValues, existing))
+		// An empty map of the app resource over a map that the values of the Suite hold (those that the list kept) sets nothing
+		// either: the app ones are merged over them.
+		DropEmptyMaps(userValues, ExistingValues(existing, suiteValues))
+		notAllowed = append(notAllowed, prefixedPaths("spec.values.", DropNotAllowed(userValues, in.App.AllowedValues, existing))...)
 		slices.Sort(notAllowed)
 		notAllowed = slices.Compact(notAllowed)
 		if in.RefuseNotAllowed && len(notAllowed) > 0 {

@@ -625,7 +625,8 @@ func replacedValues(chartValues map[string]any, app release.App) map[string]any 
 // Suite and on spec.values (messages.RefusedValues; user decision of 2026-12-20, asked directly by lsn-main). Docs, Drive and the
 // file scanner on a release without a list take the list that the operator holds, in the render (builtinList). An empty map
 // over a map of existing (the values of the chart and of the release) sets nothing and is removed first, as for every list
-// (render.DropEmptyMaps).
+// (render.DropEmptyMaps); so is an empty map of spec.values over a map of the values of the Suite, which the render merges
+// below spec.values.
 func listedValues(a appObject, releaseApp string, suite, user, existing map[string]any) *step {
 	if !suiteControlled(a) {
 		return nil
@@ -633,7 +634,7 @@ func listedValues(a appObject, releaseApp string, suite, user, existing map[stri
 	var refused []string
 	if releaseApp == release.AppMessages {
 		render.DropEmptyMaps(suite, existing)
-		render.DropEmptyMaps(user, existing)
+		render.DropEmptyMaps(user, render.ExistingValues(existing, suite))
 		refused = append(prefixed(suiteValuesField(releaseApp)+" of the Suite: ", messages.RefusedValues(suite, true)),
 			prefixed("spec.values.", messages.RefusedValues(user, false))...)
 	}
