@@ -464,6 +464,11 @@ check-grist-settings: ## Test hack/grist-settings.py, which lists the settings v
 check-grist-settings-fork: ## Fetch the Grist fork at the commit of hack/grist-settings.tsv (public, no token) and fail when a variable is not classified; it fails when the fetch fails.
 	hack/grist-settings-check.sh
 
+.PHONY: grist-db-tls-test
+grist-db-tls-test: ## MANUAL, not in CI: the helper of the Grist fork and pg 8.6.0 against a PostgreSQL with a test CA (podman, openssl, network). Usage: make grist-db-tls-test FORK=<clone of lsn-grist-core> [COMMIT=<sha>]
+	@test -n "$(FORK)" || { echo "usage: make grist-db-tls-test FORK=<clone of lsn-grist-core> [COMMIT=<sha>]"; exit 2; }
+	hack/grist-db-tls-test.sh "$(FORK)" $(COMMIT)
+
 .PHONY: check-api-text
 check-api-text: ## Fail when a CRD or the CSV cites an ADR.
 	@if grep -rnE 'ADR-[0-9]' $(API_TEXT_PATHS); then \
