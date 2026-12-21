@@ -32,7 +32,9 @@ func TestKeycloakPodsServeNoHTTPMeasuresTheStatefulSet(t *testing.T) {
 			ObjectMeta: metav1.ObjectMeta{Name: "dev-keycloak", Generation: 5, OwnerReferences: []metav1.OwnerReference{{
 				APIVersion: "k8s.keycloak.org/v2beta1", Kind: "Keycloak", Name: "dev-keycloak", UID: "kc-uid"}}},
 			Spec: appsv1.StatefulSetSpec{Replicas: &replicas, Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{
-				{Name: "keycloak", Env: []corev1.EnvVar{{Name: "KC_HOSTNAME", Value: "auth"}, {Name: "KC_HTTP_ENABLED", Value: "false"}}},
+				// The arguments of the Keycloak operator when the template has none.
+				{Name: "keycloak", Args: []string{"-Djgroups.bind.address=$(POD_IP)", "--verbose", "start"},
+					Env: []corev1.EnvVar{{Name: "KC_HOSTNAME", Value: "auth"}, {Name: "KC_HTTP_ENABLED", Value: "false"}}},
 			}}}},
 			Status: appsv1.StatefulSetStatus{ObservedGeneration: 5, Replicas: 2, UpdatedReplicas: 2, ReadyReplicas: 2,
 				AvailableReplicas: 2, CurrentRevision: "dev-keycloak-new", UpdateRevision: "dev-keycloak-new"},
@@ -107,6 +109,28 @@ func TestKeycloakPodsServeNoHTTPMeasuresTheStatefulSet(t *testing.T) {
 				{Name: "cache-config-file-configmap", MountPath: "/opt/keycloak/conf/cache"},
 				{Name: "truststore-secret-dev-database-ca", MountPath: "/opt/keycloak/conf/truststores/secret-dev-database-ca"},
 				{Name: "truststore-configmap-ingress", MountPath: "/opt/keycloak/conf/truststores/configmap-ingress"}}
+		},
+		// lsn-security R11 on 7a0343e..cc8f0fc (M2, S1, low): the names that the Keycloak operator and lsn-operator write, and
+		// each variable of options of the JVM with a value that names nothing.
+		"the proxy variables that the Keycloak operator copies": func(s *appsv1.StatefulSet) {
+			addEnv(s, "HTTP_PROXY", "http://proxy.example.com:3128")
+			addEnv(s, "HTTPS_PROXY", "http://proxy.example.com:3128")
+			addEnv(s, "NO_PROXY", ".svc,.cluster.local")
+		},
+		"the file of the cache": func(s *appsv1.StatefulSet) {
+			addEnv(s, "KC_CACHE_CONFIG_FILE", "cache-ispn.xml")
+			addEnv(s, "KCKEY_CACHE_CONFIG_FILE", "cache-config-file")
+		},
+		"every variable of options of the JVM": func(s *appsv1.StatefulSet) {
+			for _, name := range []string{"JAVA_OPTS", "JAVA_OPTS_APPEND", "JAVA_OPTS_KC_HEAP", "JAVA_ADD_OPENS", "JAVA_LOCALE",
+				"JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"} {
+				addEnv(s, name, "-Dfile.encoding=UTF-8")
+			}
+		},
+		"the HTTP probes of the Keycloak operator": func(s *appsv1.StatefulSet) {
+			c := &s.Spec.Template.Spec.Containers[0]
+			get := &corev1.Probe{ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/health/ready"}}}
+			c.ReadinessProbe, c.LivenessProbe, c.StartupProbe = get, get.DeepCopy(), get.DeepCopy()
 		},
 		"the launcher with the arguments of the operator in its command": func(s *appsv1.StatefulSet) {
 			c := &s.Spec.Template.Spec.Containers[0]
@@ -435,6 +459,51 @@ func TestKeycloakPodsServeNoHTTPMeasuresTheStatefulSet(t *testing.T) {
 		"a device": func(s *appsv1.StatefulSet) {
 			s.Spec.Template.Spec.Containers[0].VolumeDevices = []corev1.VolumeDevice{{Name: "x", DevicePath: "/dev/x"}}
 		},
+		// M2 of lsn-security's R11 on 7a0343e..cc8f0fc: what kc.sh and its shell read, and any name that nobody writes.
+		"CONFIG_ARGS, which kc.sh adds to and evals": func(s *appsv1.StatefulSet) { addEnv(s, "CONFIG_ARGS", " start-dev") },
+		"result, which kc.sh adds to and evals":      func(s *appsv1.StatefulSet) { addEnv(s, "result", "-agentlib:jdwp=transport=dt_socket") },
+		"SHELLOPTS and PS4": func(s *appsv1.StatefulSet) {
+			addEnv(s, "SHELLOPTS", "xtrace")
+			addEnv(s, "PS4", "$(id)")
+		},
+		"BASHOPTS":                  func(s *appsv1.StatefulSet) { addEnv(s, "BASHOPTS", "extdebug") },
+		"ENV":                       func(s *appsv1.StatefulSet) { addEnv(s, "ENV", "/mnt/x.sh") },
+		"BASH_ENV":                  func(s *appsv1.StatefulSet) { addEnv(s, "BASH_ENV", "/mnt/x.sh") },
+		"IS_CYGWIN":                 func(s *appsv1.StatefulSet) { addEnv(s, "IS_CYGWIN", "true") },
+		"DEBUG":                     func(s *appsv1.StatefulSet) { addEnv(s, "DEBUG", "false") },
+		"a name that nobody writes": func(s *appsv1.StatefulSet) { addEnv(s, "FOO", "bar") },
+		"a hash name that lsn-operator does not write": func(s *appsv1.StatefulSet) { addEnv(s, "LSN_OTHER_HASH", "x") },
+		"arguments without start": func(s *appsv1.StatefulSet) {
+			s.Spec.Template.Spec.Containers[0].Args = []string{"-Djgroups.bind.address=$(POD_IP)", "--verbose"}
+		},
+		"no arguments at all": func(s *appsv1.StatefulSet) { s.Spec.Template.Spec.Containers[0].Args = nil },
+		"a postStart hook": func(s *appsv1.StatefulSet) {
+			s.Spec.Template.Spec.Containers[0].Lifecycle = &corev1.Lifecycle{PostStart: &corev1.LifecycleHandler{
+				Exec: &corev1.ExecAction{Command: []string{"/mnt/x"}}}}
+		},
+		"a preStop hook": func(s *appsv1.StatefulSet) {
+			s.Spec.Template.Spec.Containers[0].Lifecycle = &corev1.Lifecycle{PreStop: &corev1.LifecycleHandler{
+				Sleep: &corev1.SleepAction{Seconds: 1}}}
+		},
+		"an exec liveness probe": func(s *appsv1.StatefulSet) {
+			s.Spec.Template.Spec.Containers[0].LivenessProbe = &corev1.Probe{ProbeHandler: corev1.ProbeHandler{
+				Exec: &corev1.ExecAction{Command: []string{"/mnt/x"}}}}
+		},
+		"an exec readiness probe": func(s *appsv1.StatefulSet) {
+			s.Spec.Template.Spec.Containers[0].ReadinessProbe = &corev1.Probe{ProbeHandler: corev1.ProbeHandler{
+				Exec: &corev1.ExecAction{Command: []string{"/mnt/x"}}}}
+		},
+		"an exec startup probe": func(s *appsv1.StatefulSet) {
+			s.Spec.Template.Spec.Containers[0].StartupProbe = &corev1.Probe{ProbeHandler: corev1.ProbeHandler{
+				Exec: &corev1.ExecAction{Command: []string{"/mnt/x"}}}}
+		},
+		"a file of configuration that is not the cache one": func(s *appsv1.StatefulSet) { addEnv(s, "KC_CONFIG_FILE", "/mnt/cache-x.conf") },
+		// S1: each variable of options of the JVM from a reference.
+		"JAVA_ADD_OPENS from a reference":    func(s *appsv1.StatefulSet) { addSecretEnv(s, "JAVA_ADD_OPENS") },
+		"JAVA_LOCALE from a reference":       func(s *appsv1.StatefulSet) { addSecretEnv(s, "JAVA_LOCALE") },
+		"JAVA_TOOL_OPTIONS from a reference": func(s *appsv1.StatefulSet) { addSecretEnv(s, "JAVA_TOOL_OPTIONS") },
+		"JDK_JAVA_OPTIONS from a reference":  func(s *appsv1.StatefulSet) { addSecretEnv(s, "JDK_JAVA_OPTIONS") },
+		"JAVA_OPTS from a Secret":            func(s *appsv1.StatefulSet) { addSecretEnv(s, "JAVA_OPTS") },
 		"HTTP from a reference": func(s *appsv1.StatefulSet) {
 			// The API server refuses value and valueFrom together; the function does not rely on it.
 			keycloakEnv(s).ValueFrom = &corev1.EnvVarSource{ConfigMapKeyRef: &corev1.ConfigMapKeySelector{Key: "k"}}
@@ -462,7 +531,8 @@ func TestKeycloakPodsServeNoHTTPMeasuresTheStatefulSet(t *testing.T) {
 			t.Errorf("%s: taken as closed", name)
 		}
 	}
-	// Two entries of the variable: the last one wins, as in the kubelet.
+	// Two entries of a name (lsn-security R11 on 7a0343e..cc8f0fc, I6 of its reviewers): the Keycloak operator writes each name
+	// once, and which entry the container gets is not read, so any repeat is taken as open.
 	twice := func(first, last string) *appsv1.StatefulSet {
 		s := closed()
 		c := &s.Spec.Template.Spec.Containers[0]
@@ -470,11 +540,15 @@ func TestKeycloakPodsServeNoHTTPMeasuresTheStatefulSet(t *testing.T) {
 		c.Env[1].Value = first
 		return s
 	}
-	if ok, why := KeycloakPodsServeNoHTTP(kc, twice("true", "false")); !ok {
-		t.Errorf("true then false: refused: %s", why)
+	for _, pair := range [][2]string{{"true", "false"}, {"false", "true"}, {"false", "false"}} {
+		if ok, _ := KeycloakPodsServeNoHTTP(kc, twice(pair[0], pair[1])); ok {
+			t.Errorf("%s then %s: taken as closed", pair[0], pair[1])
+		}
 	}
-	if ok, _ := KeycloakPodsServeNoHTTP(kc, twice("false", "true")); ok {
-		t.Error("false then true: taken as closed")
+	other := closed()
+	addEnv(other, "KC_HOSTNAME", "auth2")
+	if ok, _ := KeycloakPodsServeNoHTTP(kc, other); ok {
+		t.Error("KC_HOSTNAME twice: taken as closed")
 	}
 	// One replica when the StatefulSet names none.
 	s := closed()
@@ -489,6 +563,14 @@ func TestKeycloakPodsServeNoHTTPMeasuresTheStatefulSet(t *testing.T) {
 func addEnv(s *appsv1.StatefulSet, name, value string) {
 	c := &s.Spec.Template.Spec.Containers[0]
 	c.Env = append(c.Env, corev1.EnvVar{Name: name, Value: value})
+}
+
+// addSecretEnv adds a variable from a Secret to the Keycloak container of a StatefulSet made by
+// TestKeycloakPodsServeNoHTTPMeasuresTheStatefulSet.
+func addSecretEnv(s *appsv1.StatefulSet, name string) {
+	c := &s.Spec.Template.Spec.Containers[0]
+	c.Env = append(c.Env, corev1.EnvVar{Name: name, ValueFrom: &corev1.EnvVarSource{
+		SecretKeyRef: &corev1.SecretKeySelector{Key: "k"}}})
 }
 
 // addMount adds a mount to the Keycloak container of a StatefulSet made by TestKeycloakPodsServeNoHTTPMeasuresTheStatefulSet.

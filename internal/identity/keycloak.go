@@ -588,19 +588,32 @@ const keycloakLauncher = "/opt/keycloak/bin/kc.sh"
 // the address of JGroups first): the only arguments that the Keycloak container may hold, in any order.
 var keycloakArgs = []string{"-Djgroups.bind.address=$(POD_IP)", "--verbose", "start", "--optimized"}
 
-// launcherVariables are the variables that keycloakLauncher, the shell that runs it and the loader of the JVM read to start the JVM
-// other than through its options (kc.sh of release/26.6 and of 26.8.4, read upstream): JAVA, JAVA_HOME and PATH choose the program
-// that it runs, the LD_ ones load a library into it, and the debug ones open a JDWP port (DEBUG=true adds -agentlib:jdwp to the
-// options of the JVM), which is worse than HTTP. A variable whose name starts with BASH_FUNC_ (a function that bash imports) is
-// taken the same way.
-var launcherVariables = []string{"JAVA", "JAVA_HOME", "PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "DEBUG", "KC_DEBUG",
-	"DEBUG_PORT", "KC_DEBUG_PORT", "DEBUG_SUSPEND", "KC_DEBUG_SUSPEND"}
+// keycloakEnvNames are the names of the variables, other than the KC_ and KCKEY_ ones and those of options of the JVM (jvmOptions),
+// that the Keycloak container may hold: those that the Keycloak operator writes (POD_IP, and HTTP_PROXY, HTTPS_PROXY and NO_PROXY
+// that it copies from its own environment; KeycloakDeploymentDependentResource of release/26.6 and of 26.8.4, read upstream) and
+// those that lsn-operator puts in spec.env of the Keycloak resource (the hashes that roll it). Read on the SNO lab (RHBK 26.6.10,
+// both Keycloak StatefulSets, 2026-12-21): every name there is a KC_ or KCKEY_ one or one of these.
+var keycloakEnvNames = []string{"POD_IP", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "LSN_TLS_HASH", "LSN_DATABASE_HASH",
+	"LSN_INGRESS_TRUST_HASH"}
+
+// keycloakEnvName tells whether the Keycloak container may hold a variable of that name. Any other name may change what
+// keycloakLauncher, the shell that runs it or the loader of the JVM do (kc.sh of release/26.6 and of 26.8.4, read upstream):
+// CONFIG_ARGS and result are never set by kc.sh before it adds to them, and both reach its eval; JAVA, JAVA_HOME and PATH choose
+// the program that it runs; DEBUG and DEBUG_PORT open a JDWP port; SHELLOPTS with PS4, ENV, BASH_ENV, BASH_FUNC_* and the LD_ ones
+// run code in the shell or the JVM.
+func keycloakEnvName(name string) bool {
+	return strings.HasPrefix(name, "KC_") || strings.HasPrefix(name, "KCKEY_") || jvmOptions(name) || slices.Contains(keycloakEnvNames, name)
+}
+
+// debugVariables are the KC_ variables that keycloakLauncher reads to open a JDWP port (KC_DEBUG=true adds -agentlib:jdwp to the
+// options of the JVM), whatever their value: they are no option of Keycloak.
+var debugVariables = []string{"KC_DEBUG", "KC_DEBUG_PORT", "KC_DEBUG_SUSPEND"}
 
 // openWords are the words, in lower case and with every character that is not a letter or a digit removed, of the options that may
 // open the pods to more than HTTPS: http-enabled and the Quarkus option behind it (insecure-requests), the scheme of the
 // management port (http-management-scheme), the profile (dev mode serves HTTP), a file or a location of configuration that may set
-// any option (config-file, quarkus.config.locations), and the agents and remote ports of the JVM (jdwp, -agentlib, -agentpath,
-// -javaagent, com.sun.management.jmxremote).
+// any option (config-file, quarkus.config.locations; the cache-config-file that the Keycloak operator writes for spec.cache is not
+// one), and the agents and remote ports of the JVM (jdwp, -agentlib, -agentpath, -javaagent, com.sun.management.jmxremote).
 var openWords = []string{"httpenabled", "insecurerequests", "managementscheme", "kcprofile", "quarkusprofile", "configfile",
 	"configlocations", "jdwp", "agentlib", "agentpath", "javaagent", "jmxremote"}
 
@@ -609,33 +622,27 @@ var openWords = []string{"httpenabled", "insecurerequests", "managementscheme", 
 //   - its command names a program other than keycloakLauncher: a shell (sh -c "KC_HTTP_ENABLED=true ...", bash -c), env, java, or
 //     any other program, which may start Keycloak with any option;
 //   - the rest of its command or its arguments hold anything but keycloakArgs (start-dev, --profile=dev, --http-enabled=true,
-//     --debug, --config-file, a system property): Keycloak takes its command line before its variables, and keycloakLauncher passes
-//     -D arguments to the JVM;
-//   - a variable other than keycloakHTTPEnv names one of openWords in its name (kc_http_enabled, KC_HTTP.ENABLED,
-//     QUARKUS_HTTP_INSECURE_REQUESTS, KC_PROFILE) or in its value (KCKEY_X=http-enabled with KC_X=true: a KCKEY_ variable gives
-//     the option key of a KC_ variable; -Dkc.http-enabled or -agentlib:jdwp in JAVA_OPTS);
-//   - a variable of launcherVariables is set, or one whose name starts with BASH_FUNC_, whatever its value;
+//     --debug, --config-file, a system property), or not start: Keycloak takes its command line before its variables, and
+//     keycloakLauncher passes -D arguments to the JVM;
+//   - a variable has a name that keycloakEnvName does not allow, or one of debugVariables, whatever its value, or a name that an
+//     entry before it has (the Keycloak operator writes each name once; which entry the container gets is not read);
+//   - a variable other than keycloakHTTPEnv names one of openWords in its name (kc_http_enabled, KC_HTTP.ENABLED, KC_PROFILE) or
+//     in its value (KCKEY_X=http-enabled with KC_X=true: a KCKEY_ variable gives the option key of a KC_ variable;
+//     -Dkc.http-enabled or -agentlib:jdwp in JAVA_OPTS);
 //   - a KCKEY_ variable or a variable of options of the JVM (JAVA_OPTS, JAVA_OPTS_APPEND, ..., JAVA_TOOL_OPTIONS,
 //     JDK_JAVA_OPTIONS, _JAVA_OPTIONS, JAVA_ADD_OPENS, JAVA_LOCALE) comes from a reference, whose value the operator cannot see;
 //   - the arguments, a KCKEY_ variable or a variable of options of the JVM hold a reference $(VAR) that the kubelet expands from
 //     another variable, but $(POD_IP) when every POD_IP variable of the container is the address of the pod (podIPFromTheField);
 //   - the container takes variables from envFrom, which the operator does not read (it may hold any of the variables above);
-//   - it mounts anything but what the Keycloak operator mounts (keycloakMount), or a device.
+//   - it mounts anything but what the Keycloak operator mounts (keycloakMount), or a device;
+//   - it has a lifecycle hook (postStart, preStop) or an exec probe, which run a command in the container: the Keycloak operator
+//     writes only HTTP probes.
 //
 // A cluster admin can add these through spec.unsupported.podTemplate or spec.env of the Keycloak resource; the Keycloak operator
 // sets none (it gives the options as variables, and sets no command). Any of them keeps the pods taken as open, whatever its value:
 // the operator does not try to parse the options of Keycloak. This catches a mistake, not a cluster admin who means to hide the
-// option.
+// option. The image is not read either: a custom spec.image may carry its own kc.sh or keycloak.conf.
 func setsHTTPElsewhere(c corev1.Container) bool {
-	names := func(s string) bool {
-		var b strings.Builder
-		for _, r := range strings.ToLower(s) {
-			if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
-				b.WriteRune(r)
-			}
-		}
-		return slices.ContainsFunc(openWords, func(w string) bool { return strings.Contains(b.String(), w) })
-	}
 	podIP := podIPFromTheField(c.Env)
 	expands := func(s string) bool {
 		if podIP {
@@ -643,10 +650,21 @@ func setsHTTPElsewhere(c corev1.Container) bool {
 		}
 		return strings.Contains(s, "$(")
 	}
-	if len(c.EnvFrom) > 0 || len(c.VolumeDevices) > 0 ||
-		slices.ContainsFunc(c.VolumeMounts, func(m corev1.VolumeMount) bool { return !keycloakMount(m) }) {
-		return true
-	}
+	return runsMoreThanKeycloak(c) || argsOpen(c, expands) || envOpen(c.Env, expands)
+}
+
+// runsMoreThanKeycloak tells whether the Keycloak container takes variables from envFrom, mounts anything but what the Keycloak
+// operator mounts or a device, or runs a command through a lifecycle hook or an exec probe (setsHTTPElsewhere).
+func runsMoreThanKeycloak(c corev1.Container) bool {
+	execProbe := func(p *corev1.Probe) bool { return p != nil && p.Exec != nil }
+	return len(c.EnvFrom) > 0 || len(c.VolumeDevices) > 0 ||
+		slices.ContainsFunc(c.VolumeMounts, func(m corev1.VolumeMount) bool { return !keycloakMount(m) }) ||
+		c.Lifecycle != nil || execProbe(c.LivenessProbe) || execProbe(c.ReadinessProbe) || execProbe(c.StartupProbe)
+}
+
+// argsOpen tells whether the command of the Keycloak container is not keycloakLauncher, or its arguments are not keycloakArgs with
+// start among them (setsHTTPElsewhere).
+func argsOpen(c corev1.Container, expands func(string) bool) bool {
 	args := c.Args
 	if len(c.Command) > 0 {
 		if c.Command[0] != keycloakLauncher {
@@ -654,16 +672,32 @@ func setsHTTPElsewhere(c corev1.Container) bool {
 		}
 		args = slices.Concat(c.Command[1:], c.Args)
 	}
-	for _, arg := range args {
-		if !slices.Contains(keycloakArgs, arg) || expands(arg) {
-			return true
-		}
+	if !slices.Contains(args, "start") {
+		return true
 	}
-	for _, e := range c.Env {
-		if (e.Name != keycloakHTTPEnv && names(e.Name)) || names(e.Value) || slices.Contains(launcherVariables, e.Name) ||
-			strings.HasPrefix(e.Name, "BASH_FUNC_") {
+	return slices.ContainsFunc(args, func(arg string) bool { return !slices.Contains(keycloakArgs, arg) || expands(arg) })
+}
+
+// envOpen tells whether a variable of the Keycloak container has a name that it may not hold, or a name twice, or names an option
+// of openWords, or is a KCKEY_ or JVM variable from a reference or that the kubelet expands (setsHTTPElsewhere).
+func envOpen(env []corev1.EnvVar, expands func(string) bool) bool {
+	names := func(s string) bool {
+		var b strings.Builder
+		for _, r := range strings.ToLower(s) {
+			if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+				b.WriteRune(r)
+			}
+		}
+		w := strings.ReplaceAll(b.String(), "cacheconfigfile", "")
+		return slices.ContainsFunc(openWords, func(o string) bool { return strings.Contains(w, o) })
+	}
+	seen := map[string]bool{}
+	for _, e := range env {
+		if !keycloakEnvName(e.Name) || slices.Contains(debugVariables, e.Name) || (e.Name != keycloakHTTPEnv && names(e.Name)) ||
+			names(e.Value) || seen[e.Name] {
 			return true
 		}
+		seen[e.Name] = true
 		if (strings.HasPrefix(e.Name, "KCKEY_") || jvmOptions(e.Name)) && (e.ValueFrom != nil || expands(e.Value)) {
 			return true
 		}
