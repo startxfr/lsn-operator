@@ -397,7 +397,11 @@ The default, and the setup of the STARTX single-node OpenShift lab.
 
 - A Keycloak operator that serves `keycloaks.k8s.keycloak.org` and watches the platform
   namespace: Red Hat build of Keycloak (one Subscription per namespace on OpenShift), or
-  the community operator.
+  the community operator. For a realm that brokers an identity provider (ProConnect, or one
+  that you add), run the Red Hat build of Keycloak **26.6.10 or later**
+  (`rhbk-operator.v26.6.10-opr.1`) or community Keycloak **26.8.3 or later**: the earlier
+  releases carry CVE-2026-127227, a takeover of an account through a brokered login (see
+  the [compatibility matrix](../compatibility.md)).
 - CloudNativePG, watching the platform namespace.
 - For backups, from `v0.10`: an S3 bucket and a Secret in the platform namespace with
   `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, and the CloudNativePG Barman Cloud

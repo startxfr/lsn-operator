@@ -10,6 +10,14 @@ The managed Keycloak needs the Red Hat build of Keycloak operator **26.6 or late
 With `httpEnabled` off, the management port of Keycloak must serve HTTPS only: the NetworkPolicy of the operator opens it to the
 monitoring namespaces alone, and the gate on an OpenShift cluster probes plain HTTP on 8080 and on the management port and expects a refusal.
 
+**Minimum Keycloak for a realm that brokers an identity provider** (ProConnect, or one that you add to a realm): the Red Hat build of
+Keycloak **26.6.10 or later** (`rhbk-operator.v26.6.10-opr.1`, the head of the `stable-v26.6` channel on the lab), or community
+Keycloak **26.8.3 or later**. The earlier releases carry CVE-2026-127227, a takeover of an account through a brokered login. In the
+community releases the fix is in 26.8.3 (its release notes, issue #56244; commit `af9472e700d3d63fef7aa6cbebf183c7a19e2890`, in 26.8.3
+and 26.8.4, not in 26.8.2), and no 26.6.x or 26.7.x release has it. `v0.11` configures no broker itself (ProConnect is not configured
+yet), so this concerns the realms that you broker. The CI e2e runs the community operator and Keycloak 26.8.4; the SNO lab runs the Red
+Hat build of Keycloak 26.6.10.
+
 | Operator | Suite release | Charts | Kubernetes tested | OpenShift tested |
 |---|---|---|---|---|
 | `v0.11.0-rc.2` | `2027.1.0-alpha.13` | `charts/docs` `6.1.1-startx.14` (backend `6.1.1-startx.3`), `charts/drive` `1.2.0-startx.8` (backend `1.2.0-startx.4`), `charts/messages` `0.1.0-startx.12`, `charts/file-scanner` `0.6.0-startx.5` | 1.33 (kind with kindnet, CI e2e to run on the devel commit of this candidate; the relay of the e2e has no credentials, so the authentication of Messages to its relay is proven by the controller specs only) | SNO gate to run (4.22, single-node lab): the enrolment from a `v0.10` cluster with `hack/onboard-namespace.sh --all`, the closure of HTTP of Keycloak on a throwaway platform with a trace of the Keycloak conditions and of its StatefulSet, Valkey 8.1.13, an empty map in the values |
