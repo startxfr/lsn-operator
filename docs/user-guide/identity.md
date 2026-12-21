@@ -23,7 +23,8 @@ The `SuitePlatform` declares the Keycloak once, for every Suite of the platform.
 > in `v0.10` (with the other CloudNativePG backups), and ProConnect, which `v0.11` does not
 > configure yet ([WP-0008](../wp/WP-0008-proconnect.md)): a `public-sector` Suite runs as a
 > `private` realm, and its ProConnect client Secret is not read. From `v0.11.0` such a Suite
-> shows the warning condition `ProConnectNotConfigured` (`True`); nothing is refused.
+> shows the warning condition `ProConnectNotConfigured` (`True`), with a message of its own
+> when it gives its own clients (case 5); nothing is refused.
 
 ## Common checks
 
@@ -397,11 +398,12 @@ The default, and the setup of the STARTX single-node OpenShift lab.
 
 - A Keycloak operator that serves `keycloaks.k8s.keycloak.org` and watches the platform
   namespace: Red Hat build of Keycloak (one Subscription per namespace on OpenShift), or
-  the community operator. For a realm that brokers an identity provider (ProConnect, or one
-  that you add), run the Red Hat build of Keycloak **26.6.10 or later**
-  (`rhbk-operator.v26.6.10-opr.1`) or community Keycloak **26.8.3 or later**: the earlier
-  releases carry CVE-2026-127227, a takeover of an account through a brokered login (see
-  the [compatibility matrix](../compatibility.md)).
+  the community operator. Run the Red Hat build of Keycloak **26.6.10 or later**
+  (`rhbk-operator.v26.6.10-opr.1`) or community Keycloak **26.8.3 or later**, for every
+  Keycloak: the earlier releases carry CVE-2026-114461 (an account takeover through the
+  WebAuthn passwordless authenticator) and, for a realm that brokers an identity provider
+  (ProConnect, or one that you add), CVE-2026-127227 (Critical: log in as any local user); see the
+  [compatibility matrix](../compatibility.md). Cases 2 and 3 have the same prerequisite.
 - CloudNativePG, watching the platform namespace.
 - For backups, from `v0.10`: an S3 bucket and a Secret in the platform namespace with
   `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, and the CloudNativePG Barman Cloud
@@ -673,7 +675,12 @@ Suites.
 
 **Prerequisites**
 
-- A Keycloak reachable from the cluster.
+- A Keycloak reachable from the cluster: the Red Hat build of Keycloak **26.6.10 or later**
+  (`rhbk-operator.v26.6.10-opr.1`) or community Keycloak **26.8.3 or later**, for every
+  Keycloak: the earlier releases carry CVE-2026-114461 (an account takeover through the
+  WebAuthn passwordless authenticator) and, for a realm that brokers an identity provider
+  (ProConnect, or one that you add), CVE-2026-127227 (Critical: log in as any local user); see the
+  [compatibility matrix](../compatibility.md).
 - In the platform namespace: a Secret with the initial admin credentials, used once to
   create the `lsn-operator-<platform>` client; for a private CA, a Secret with `ca.crt`.
 - In public-sector mode: a ProConnect client Secret in the Suite namespace (not read by
@@ -744,6 +751,10 @@ You run Keycloak and keep its administration. The operator only connects the app
   with the redirect URIs of the app hostnames.
 - In the Suite namespace, one Secret per app with `clientId` and `clientSecret`.
 - In public-sector mode, ProConnect configured by you as an identity provider of the realm.
+  That realm brokers, the case where CVE-2026-127227 bites: run the minimum Keycloak of
+  case 4 (Red Hat build of Keycloak 26.6.10, community 26.8.3, or later). The `Suite` shows
+  `ProConnectNotConfigured`, whose message says that ProConnect is configured in your realm
+  or provider; nothing is refused.
 
 The step-by-step checklist, with the clients, redirect URIs, roles and checks to run
 before you give the Secrets to the operator, is the

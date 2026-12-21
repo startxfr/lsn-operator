@@ -501,12 +501,14 @@ CA that it now finds in `ca.crt`. A standalone Docs, Drive or Messages resource 
 (`https://<platform>-keycloak-serving.<namespace>.svc:8443`) and the CA that signs it (`ca.crt` of the Secret), or have them reach Keycloak by
 its public URL. Nothing in the operator warns you about them: `HTTPCloseBlocked` names only the Suites.
 
-**Until a release of the Suite carries the list of allowed values** (ADR-0029; none published does), a team can turn off the verification of
-the TLS certificate of Keycloak in the apps of its own Suite, through the values of the app. The operator cannot prevent it in `v0.11`
-(decision of 2026-12-13, kept as a documented limit on 2026-12-18).
+**The TLS verification of the OIDC calls of the apps** cannot be turned off through their values from `v0.11` (the lists of allowed values,
+ADR-0029), while the cluster admin controls the release repositories and their signatures. It does not cover an oidc Secret that a team
+writes, the apps that reach a managed Keycloak over HTTP, or a namespace admin who edits the workloads: see
+[TLS verification of the OIDC calls](identity.md#known-limitations).
 
 **Action may be needed** (read before you upgrade the operator to `v0.11` on OpenShift):
-1. **Red Hat build of Keycloak 26.6.9 or later.** The operator does not read the version or the schema of the Keycloak resource that it
+1. **Red Hat build of Keycloak 26.6.10 or later** (`rhbk-operator.v26.6.10-opr.1`; the earlier releases carry CVE-2026-114461 and
+   CVE-2026-127227, see the [compatibility matrix](../compatibility.md)). The operator does not read the version or the schema of the Keycloak resource that it
    applies, and an older CRD drops, without an error, the fields that it does not have (`additionalOptions`, `hostname.strict`,
    `networkPolicy`): Keycloak would then trust every forwarded client address and the management port would keep its default policy.
 2. **Enrol the namespaces first** (see above). A `Suite` in a namespace that is not enrolled never moves: it holds the HTTP port open with no

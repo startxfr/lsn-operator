@@ -1180,7 +1180,7 @@ _Appears in:_
 
 | Field | Description |
 | --- | --- |
-| `Managed` | RealmManagementManaged: the operator manages realms, clients, mappers and ProConnect<br />through the Keycloak Admin API.<br /> |
+| `Managed` | RealmManagementManaged: the operator manages realms, clients and mappers (not ProConnect yet)<br />through the Keycloak Admin API.<br /> |
 | `None` | RealmManagementNone: connection only. The operator never calls the Admin API; each<br />Suite supplies its realm and one client Secret per app.<br /> |
 
 

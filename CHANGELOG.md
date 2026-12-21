@@ -12,8 +12,8 @@ All notable changes to lsn-operator. The format follows
 > the NetworkPolicies of the operator, the isolation of external data, and the apps of a `Suite` taking their inputs
 > from the `Suite` only, for an upgrade from `v0.10.0`. It replaces the candidates `v0.11.0-rc.1` and `v0.11.0-rc.2`:
 > it is `v0.11.0-rc.2` with the changes below, after the lab gate of both candidates (the parts that ran, below). Its suite release is
-> `2027.1.0-alpha.15`. The CI e2e on kind proves what these notes say it proves; the rest is proven in envtest and unit
-> tests. The upgrade guide ([upgrading](docs/user-guide/upgrading.md)) has the order and the commands of every step.
+> `2027.1.0-alpha.15`. The CI e2e on kind, which runs on the pushed commit before the tag, proves what these notes say it
+> proves; the rest is proven in envtest and unit tests. The upgrade guide ([upgrading](docs/user-guide/upgrading.md)) has the order and the commands of every step.
 >
 > **The gate on the lab** (STARTX single-node OpenShift 4.22): `rc.1` on 2026-12-20 found three issues, fixed in `rc.2`;
 > `rc.2` on 2026-12-21 (part B8), with the suite release `2027.1.0-alpha.14`, matched every expected result. **Not run
@@ -24,7 +24,8 @@ All notable changes to lsn-operator. The format follows
 > an error in 85 minutes; moving the two `Suite`s to `alpha.14` replaced the Docs backend and its worker only. One
 > observation: the Drive Celery worker of each `Suite` restarted once through its liveness probe, about 4.5 minutes
 > after the Valkey roll of the operator upgrade (its broker reconnected, its heartbeat file did not); a robustness item
-> for Drive. The lab runs the Red Hat build of Keycloak 26.6.10 and CloudNativePG 1.30.3. The record is in the
+> for Drive. Gate B8 ran on the Red Hat build of Keycloak 26.6.9 and CloudNativePG 1.30.2; the lab moved to 26.6.10 and
+> 1.30.3 after it, and `v0.11.0` itself has not been installed on the lab. The record is in the
 > [compatibility matrix](docs/compatibility.md).
 >
 > **Since `rc.2`.**
@@ -32,17 +33,26 @@ All notable changes to lsn-operator. The format follows
 > - **The suite release is `2027.1.0-alpha.15`**: `alpha.14` (the Docs backend `6.1.1-startx.4`, with the fix of
 >   GHSA-j526-gmx6-hcrv and joserfc 1.7.6, which fixes the known issue of the Docs image of `alpha.13`) with the
 >   images of the Docs frontend, y-provider, yhub and the jwt-keys Job pinned by digest; `alpha.14` pulled them by
->   tag. **Move the `Suite`s to it** after the upgrade.
-> - **A realm that brokers an identity provider needs a fixed Keycloak**: the Red Hat build of Keycloak 26.6.10 or
->   later, or community Keycloak 26.8.3 or later (CVE-2026-127227, a takeover of an account through a brokered login).
->   `v0.11` configures no broker itself. The CI e2e runs community Keycloak 26.8.4.
-> - **ProConnect is not configured by `v0.11`.** A `Suite` in public-sector mode runs as a private realm and shows the
->   warning condition `ProConnectNotConfigured`; its ProConnect client Secret is not read, and nothing is refused.
+>   tag. **Move the `Suite`s to it** after the upgrade: the move rolls the Docs frontend, y-provider and yhub once (same
+>   images, now by digest) and runs the jwt-keys Job again.
+> - **Run a fixed Keycloak**: the Red Hat build of Keycloak 26.6.10 or later, or community Keycloak 26.8.3 or later.
+>   The earlier releases carry CVE-2026-114461 (High, CVSS 8.1: a takeover of an account through the WebAuthn
+>   passwordless authenticator) and, for a realm that brokers an identity provider, CVE-2026-127227 (Critical, CVSS
+>   9.6: anyone with an account at the brokered provider and a username can log in as any local user, the realm
+>   admins included, with no password or MFA). Both are fixed by the same commit of Keycloak (`af9472e7`). `v0.11`
+>   configures no broker itself, and does not read the version of Keycloak. The CI e2e is to run community Keycloak
+>   26.8.4.
+> - **ProConnect is not configured by `v0.11`.** A `Suite` in public-sector mode shows the warning condition
+>   `ProConnectNotConfigured`: with `spec.identity.proconnect` it runs as a private realm and its ProConnect client
+>   Secret is not read; with `spec.identity.clients` (case 5) the message says that ProConnect is configured in your
+>   realm or provider. Nothing is refused, and the condition adds one status write to each such `Suite` after the
+>   upgrade.
 > - `KeycloakOverHTTP` also stays while the Keycloak container may set `http-enabled` elsewhere than in
 >   `KC_HTTP_ENABLED` (its command or arguments, a JVM option variable, a `KCKEY_` variable, `envFrom`, a `$(VAR)` that
 >   the kubelet expands), and only the exact value `false` closes. A unit fixture with the variable names of the
->   Keycloak container of the Red Hat build of Keycloak 26.6.10, as read on the lab, passes; the wider check first runs
->   on the lab with this release, so look at `KeycloakOverHTTP` of the platforms after the upgrade.
+>   Keycloak container of the Red Hat build of Keycloak 26.6.10, as read on the lab, passes. The check runs only while a
+>   platform closes HTTP: on a platform that is already `httpsOnly`, as both lab platforms are, it does not run, and
+>   the absence of `KeycloakOverHTTP` proves nothing; it is first exercised on the lab by B4 (not run).
 > - **Changed: the list of Messages now refuses an empty map above a listed path where neither the chart nor the
 >   release holds a map** (such as `backend.resources.limits: {}`); `rc.2` let it through. A `Suite` whose Messages
 >   values hold one is refused after the upgrade (`PolicyRefused`, nothing applied, the path named): delete it, as it
@@ -174,6 +184,7 @@ All notable changes to lsn-operator. The format follows
 >   store of the pods when the team copies the labels of the operator onto that Secret: the labels are not a proof.
 >   The operator will trust only the Secret that it wrote itself (`0.11.1`).
 > - **ProConnect is not configured**: a public-sector `Suite` runs as a private realm (`ProConnectNotConfigured`).
+> - **`v0.11` does not read the version of Keycloak**: a vulnerable Keycloak raises no condition (`v0.12`, WP-0008).
 
 ### Changed
 
@@ -511,7 +522,7 @@ All notable changes to lsn-operator. The format follows
 - **controller**: The list of Messages reads an empty map against the chart and the release entry through the reconciler
 - **controller**: The Messages wiring spec proves that its first pass went past the lists, and docs nits
 - **controller**: The Messages wiring spec refuses an empty map above a listed path where the chart holds no map
-- **identity**: The Keycloak container of RHBK 26.6.10 as read on the lab passes the HTTP gate
+- **identity**: A unit fixture with the variable names of the RHBK 26.6.10 Keycloak container passes the HTTP gate
 - **e2e**: Community Keycloak 26.8.4, with the fix of CVE-2026-127227
 - **e2e**: Install the OIDC and SAML client CRDs that the Keycloak operator 26.8 watches
 

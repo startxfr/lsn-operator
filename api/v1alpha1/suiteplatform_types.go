@@ -284,7 +284,7 @@ type ExternalPostgreSQL struct {
 type RealmManagement string
 
 const (
-	// RealmManagementManaged: the operator manages realms, clients, mappers and ProConnect
+	// RealmManagementManaged: the operator manages realms, clients and mappers (not ProConnect yet)
 	// through the Keycloak Admin API.
 	RealmManagementManaged RealmManagement = "Managed"
 	// RealmManagementNone: connection only. The operator never calls the Admin API; each
