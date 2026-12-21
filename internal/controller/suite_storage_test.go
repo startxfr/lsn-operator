@@ -184,9 +184,11 @@ var _ = Describe("The external object storage of a Suite, against a server that 
 	It("never reads, asks or logs what a team writes when it is too long, or holds credentials (SF2, SF3 of lsn-security)", func() {
 		key := setup("sto-big", nil, nil)
 		calls := 0
+		var asked []string
 		r := suiteReconciler(allProviders)
-		r.S3Inspect = func(context.Context, infra.S3Target, string, bool) (infra.S3Bucket, error) {
+		r.S3Inspect = func(_ context.Context, _ infra.S3Target, bucket string, _ bool) (infra.S3Bucket, error) {
 			calls++
+			asked = append(asked, bucket)
 			return infra.S3Bucket{Exists: true}, nil
 		}
 		logged := withLog()
@@ -197,6 +199,17 @@ var _ = Describe("The external object storage of a Suite, against a server that 
 		msg := infraMessage(s)
 		Expect(len(msg)).To(BeNumerically("<", 1024), "a condition that holds a name of 40 000 characters would make every status update fail")
 		Expect(msg).To(ContainSubstring("bucket.docs is too long"))
+
+		By("a bucket in upper case is refused before any call, without its name (O1, nit N2 of lsn-security)")
+		editSuite(key, func(s *lasuitev1alpha1.Suite) {
+			s.Spec.Components[0].External.Settings["bucket.docs"] = "Acme-Docs"
+		})
+		resetBucketChecks()
+		msg = infraMessage(run(logged, r, key))
+		Expect(msg).To(ContainSubstring("settings bucket.docs is written in lower case"))
+		Expect(msg).NotTo(ContainSubstring("Acme-Docs"))
+		Expect(asked).NotTo(ContainElement(Equal("Acme-Docs")), "a bucket in upper case is not asked of the service")
+		Expect(asked).NotTo(ContainElement(Equal("acme-docs")), "nor in lower case")
 		callsBefore := calls
 
 		editSuite(key, func(s *lasuitev1alpha1.Suite) {

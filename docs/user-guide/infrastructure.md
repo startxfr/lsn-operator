@@ -230,6 +230,8 @@ spec:
 
 - `endpoint` is a URL. The apps address their bucket path-style on it: on AWS, give the
   regional endpoint.
+- Each `bucket.<app>` is written in lower case, as S3 names are: a name with an upper-case
+  letter is refused before any call (from `v0.11.1`), as the bucket of the backups is.
 - The Secret `acme-s3`, in the `Suite` namespace, holds `AWS_ACCESS_KEY_ID` and
   `AWS_SECRET_ACCESS_KEY`. For a platform default, it is in the platform namespace.
 - The credentials need `s3:ListBucket` and `s3:GetBucketCORS` on each bucket for the
