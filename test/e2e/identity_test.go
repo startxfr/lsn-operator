@@ -29,10 +29,11 @@ const (
 	identityPlatformNamespace = "lsn-e2e-identity-platform"
 )
 
-// The community Keycloak operator of the e2e test: the release of the Keycloak minor that
-// the Red Hat build of Keycloak 26.6 of the SNO lab runs, its manifests checked by digest,
-// and its images pinned by digest.
-const keycloakOperatorRelease = "26.6.4"
+// The community Keycloak operator of the e2e test, its manifests checked by digest, and its
+// images pinned by digest: 26.8.4, a release with the fix of CVE-2026-127227 (the first
+// community release with it is 26.8.3; no 26.6.x or 26.7.x has it). The SNO lab runs the Red
+// Hat build of Keycloak 26.6.10, which has it.
+const keycloakOperatorRelease = "26.8.4"
 
 // curlImage runs the checks in the cluster.
 const curlImage = "quay.io/startx_lsn/e2e/curl:8.23.0" +
@@ -40,14 +41,14 @@ const curlImage = "quay.io/startx_lsn/e2e/curl:8.23.0" +
 
 // keycloakOperatorManifests lists the SHA-256 and the name of each manifest.
 var keycloakOperatorManifests = []struct{ sha256, name string }{
-	{"846783b8de418a5b4187705d9f651af46d1740df58fa4b4348b5e10a91e1678a", "keycloaks.k8s.keycloak.org-v1.yml"},
-	{"4b2220309a91f04e7b561fe1c3bdabe112612842d3e2658193e364721579d762", "keycloakrealmimports.k8s.keycloak.org-v1.yml"},
-	{"b363f8032616bb8b3c6d33fc83af32e89fa72d48c064c33aa56055f3d310a14c", "kubernetes.yml"},
+	{"20c51247cb6cbc6158098caabeaf6b429dc8c016e35829f5ddd9c468b7582667", "keycloaks.k8s.keycloak.org-v1.yml"},
+	{"8d552e1864d78117a07e535479ddb36e16a42b2695726c875f44828e1323edd4", "keycloakrealmimports.k8s.keycloak.org-v1.yml"},
+	{"53c3055851640bf9db916fa44ad0d89c59f45515d8a432b82be515ad81d6dbb9", "kubernetes.yml"},
 }
 
 var keycloakImages = map[string]string{
-	"quay.io/keycloak/keycloak-operator:26.6.4": "sha256:831827a0a267805d0e5bef00e402d99f728ce7fc4caa62d486a9114912412434",
-	"quay.io/keycloak/keycloak:26.6.4":          "sha256:0aae0de7fca85525f727d3354df17896092de8bb26ae4c12d89c77e5df8cbce4",
+	"quay.io/keycloak/keycloak-operator:26.8.4": "sha256:17d3de5aec1e6620717fd9db55c73bc61b8650a8c8586f53de2bfecb9ff95df6",
+	"quay.io/keycloak/keycloak:26.8.4":          "sha256:787cf57bff6f1b363a17e15bb87e08b9807159c67c22dc643cf794b740157504",
 }
 
 // keycloakOperatorManifest downloads the manifests of the community Keycloak operator,
