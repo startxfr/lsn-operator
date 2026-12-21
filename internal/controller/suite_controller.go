@@ -214,6 +214,7 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	} else {
 		s.Status.ObservedGeneration = s.Generation
 	}
+	proConnectWarning(s)
 	pruneDigests(s)
 	// The status is written only when it changed: a pass that finds nothing new, such as one that meets
 	// the same lasting refusal, changes nothing and does not wake the watch of its own object.
@@ -498,6 +499,25 @@ const (
 	suiteWorkers    = 4
 	platformWorkers = 2
 )
+
+// proConnectWarning says, on a Suite in public-sector mode, that this version of the operator does not configure ProConnect
+// (ConditionProConnectNotConfigured; user decision of 2026-12-21, for v0.11.0): nothing is refused, and the condition goes when the
+// Suite leaves public-sector mode.
+func proConnectWarning(s *lasuitev1alpha1.Suite) {
+	if s.Spec.Identity.Mode != lasuitev1alpha1.IdentityPublicSector {
+		meta.RemoveStatusCondition(&s.Status.Conditions, lasuitev1alpha1.ConditionProConnectNotConfigured)
+		return
+	}
+	msg := "ProConnect is not configured by this version of the operator: the realm runs as a private one, and the " +
+		"ProConnect client Secret is not read"
+	if s.Spec.Identity.Clients != nil {
+		msg = "ProConnect is not configured by this version of the operator: the Suite gives its own clients, so ProConnect " +
+			"is configured in your realm or provider"
+	}
+	meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionProConnectNotConfigured,
+		Status: metav1.ConditionTrue, Reason: lasuitev1alpha1.ReasonProConnectNotConfigured, Message: msg,
+		ObservedGeneration: s.Generation})
+}
 
 // writeStatus writes the status of a Suite when it differs from the one that was read, and keeps the transition time of the
 // conditions whose status did not change: a Suite that waits goes through Available and Progressing in one pass, and

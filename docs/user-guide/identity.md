@@ -22,7 +22,8 @@ The `SuitePlatform` declares the Keycloak once, for every Suite of the platform.
 > `2027.1.0-alpha.4`. Two parts come later: the S3 backup of a managed Keycloak database
 > in `v0.10` (with the other CloudNativePG backups), and ProConnect, which `v0.11` does not
 > configure yet ([WP-0008](../wp/WP-0008-proconnect.md)): a `public-sector` Suite runs as a
-> `private` realm, and its ProConnect client Secret is not read.
+> `private` realm, and its ProConnect client Secret is not read. From `v0.11.0` such a Suite
+> shows the warning condition `ProConnectNotConfigured` (`True`); nothing is refused.
 
 ## Common checks
 

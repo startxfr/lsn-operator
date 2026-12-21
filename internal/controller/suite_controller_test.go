@@ -253,6 +253,9 @@ var _ = Describe("Suite controller", func() {
 		Expect(s.Status.ObservedGeneration).To(Equal(s.Generation))
 		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionDegraded, metav1.ConditionTrue, lasuitev1alpha1.ReasonPlatformNotFound)
 		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionAvailable, metav1.ConditionFalse, lasuitev1alpha1.ReasonPlatformNotFound)
+		// The Suite of the fixtures is in public-sector mode: this version says that it does not configure ProConnect.
+		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionProConnectNotConfigured, metav1.ConditionTrue,
+			lasuitev1alpha1.ReasonProConnectNotConfigured)
 	})
 
 	It("goes on when the egress policy is refused for good: no error, a retry within a minute, the same transition time of its condition", func() {

@@ -94,6 +94,11 @@ const (
 	// port open, because a Suite that signs in through it has not yet moved its apps to HTTPS (its status says http, or nothing
 	// while an older operator reconciled it). IdentityReady stays True. The message names the Suites. Absent otherwise.
 	ConditionHTTPCloseBlocked = "HTTPCloseBlocked"
+	// ConditionProConnectNotConfigured: True (a warning) on a Suite in public-sector mode: this version of the operator does not
+	// configure ProConnect. With spec.identity.proconnect, the realm runs as a private one and the client Secret is not read; with
+	// spec.identity.clients, ProConnect is configured by the customer in its own realm or provider. Nothing is refused. Absent
+	// otherwise.
+	ConditionProConnectNotConfigured = "ProConnectNotConfigured"
 )
 
 // Condition reasons. They are part of the API: users and tools match on them.
@@ -216,6 +221,9 @@ const (
 	// ReasonDomainNotGuarded: the app is in a namespace without a platform (no label of enrolment), so its hostname is not
 	// checked against any allowedDomains.
 	ReasonDomainNotGuarded = "DomainNotGuarded"
+	// ReasonProConnectNotConfigured: the Suite is in public-sector mode, and this version of the operator does not configure
+	// ProConnect.
+	ReasonProConnectNotConfigured = "ProConnectNotConfigured"
 	// ReasonNamespaceNotAllowed: the namespace of a Suite is not among the namespaces that its SuitePlatform allows.
 	ReasonNamespaceNotAllowed = "NamespaceNotAllowed"
 	// ReasonDomainNotAllowed: the domain of a Suite is not among the domains that its SuitePlatform allows.
