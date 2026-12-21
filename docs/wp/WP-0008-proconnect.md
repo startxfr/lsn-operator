@@ -2,7 +2,7 @@
 
 - Status: draft
 - Owner: Christophe Larue
-- Created: 2026-12-10 · Updated: 2026-12-13
+- Created: 2026-12-10 · Updated: 2026-12-21
 - Target: `v0.11` (2027-02-19), first planned for `v0.6` and then `v0.8`, moved by
   lsn-startx-context [ADR-0023](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0023-release-cadence-from-v0-7.md)
   (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
@@ -41,6 +41,14 @@ WP-0004 already prepares, reconciled through the Admin API like the rest of the 
   The OpenShift half of the HTTPS of Keycloak (WP-0013 D1) is in `v0.11`, the Kubernetes half in `v0.12`, so the real run
   is possible on OpenShift first.
 
+## Decisions of 2026-12-21 (user, through lsn-main)
+
+- **`v0.11.0` does not configure ProConnect.** A `Suite` in public-sector mode runs as a private realm, its ProConnect client
+  Secret is not read, and the warning condition `ProConnectNotConfigured` says so; nothing is refused. The tasks below move
+  to `v0.12`.
+- **A brokered realm needs a fixed Keycloak**: the Red Hat build of Keycloak 26.6.10 or later, or community Keycloak 26.8.3
+  or later (CVE-2026-127227, a takeover of an account through a brokered login). `v0.11.0` documents it; `v0.12` checks it.
+
 ## Tasks
 
 Moved from WP-0004 on 2026-12-10 (user decisions: 2026-12-09, first to `v0.6` and then
@@ -68,6 +76,10 @@ to `v0.8`; 2026-12-10, ADR-0023, to `v0.11`; `v0.5` ships in private mode):
 - [ ] e2e on kind with a stand-in OpenID Connect provider for ProConnect (`v0.11`).
 - [ ] The run on the SNO lab against the ProConnect integration platform: pending DataPass (the user starts it later),
       and Keycloak over HTTPS (D1).
+- [ ] `v0.12` (decision of 2026-12-21): the operator reads the version of the Keycloak that runs (managed, or external through
+      the Admin API) and raises a condition when a realm of a `Suite` brokers an identity provider and that version is below the
+      minimum (Red Hat build of Keycloak 26.6.10, community 26.8.3; CVE-2026-127227). Until then the minimum is documented in
+      the compatibility matrix and the identity guide.
 
 ## Done criteria
 
