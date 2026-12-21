@@ -557,38 +557,57 @@ func KeycloakPodsServeNoHTTP(kc *unstructured.Unstructured, sts *appsv1.Stateful
 // community image): the only command that the Keycloak container may name.
 const keycloakLauncher = "/opt/keycloak/bin/kc.sh"
 
-// launcherVariables are the variables that keycloakLauncher reads to start the JVM other than through its options (kc.sh of
-// release/26.6 and of 26.8.4, read upstream): JAVA and JAVA_HOME choose the program it runs, and the debug ones open a JDWP port
-// (DEBUG=true adds -agentlib:jdwp to the options of the JVM), which is worse than HTTP.
-var launcherVariables = []string{"JAVA", "JAVA_HOME", "DEBUG", "KC_DEBUG", "DEBUG_PORT", "KC_DEBUG_PORT", "DEBUG_SUSPEND",
-	"KC_DEBUG_SUSPEND"}
+// keycloakArgs are the arguments that the Keycloak operator gives to keycloakLauncher (KeycloakDeploymentDependentResource of
+// release/26.6 and of 26.8.4, read upstream: --verbose start when the template has none, --optimized for an optimized image, and
+// the address of JGroups first): the only arguments that the Keycloak container may hold, in any order.
+var keycloakArgs = []string{"-Djgroups.bind.address=$(POD_IP)", "--verbose", "start", "--optimized"}
+
+// launcherVariables are the variables that keycloakLauncher, the shell that runs it and the loader of the JVM read to start the JVM
+// other than through its options (kc.sh of release/26.6 and of 26.8.4, read upstream): JAVA, JAVA_HOME and PATH choose the program
+// that it runs, the LD_ ones load a library into it, and the debug ones open a JDWP port (DEBUG=true adds -agentlib:jdwp to the
+// options of the JVM), which is worse than HTTP. A variable whose name starts with BASH_FUNC_ (a function that bash imports) is
+// taken the same way.
+var launcherVariables = []string{"JAVA", "JAVA_HOME", "PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "DEBUG", "KC_DEBUG",
+	"DEBUG_PORT", "KC_DEBUG_PORT", "DEBUG_SUSPEND", "KC_DEBUG_SUSPEND"}
+
+// openWords are the words, in lower case and with every character that is not a letter or a digit removed, of the options that may
+// open the pods to more than HTTPS: http-enabled and the Quarkus option behind it (insecure-requests), the scheme of the
+// management port (http-management-scheme), the profile (dev mode serves HTTP), a file or a location of configuration that may set
+// any option (config-file, quarkus.config.locations), and the agents and remote ports of the JVM (jdwp, -agentlib, -agentpath,
+// -javaagent, com.sun.management.jmxremote).
+var openWords = []string{"httpenabled", "insecurerequests", "managementscheme", "kcprofile", "quarkusprofile", "configfile",
+	"configlocations", "jdwp", "agentlib", "agentpath", "javaagent", "jmxremote"}
 
 // setsHTTPElsewhere tells whether the Keycloak container may set http-enabled other than through keycloakHTTPEnv, open a debug
-// port, or start Keycloak other than through keycloakLauncher:
+// port, or start Keycloak other than through keycloakLauncher with the arguments of the Keycloak operator:
 //   - its command names a program other than keycloakLauncher: a shell (sh -c "KC_HTTP_ENABLED=true ...", bash -c), env, java, or
 //     any other program, which may start Keycloak with any option;
-//   - its command or arguments name it, or the Quarkus option behind it (insecure-requests), in any case, with - or _: an option
-//     (--http-enabled; Keycloak takes its command line before its variables) or a system property; or ask for the debug port
-//     (--debug, which keycloakLauncher reads, or jdwp);
-//   - a variable other than keycloakHTTPEnv names either in its name (kc_http_enabled, QUARKUS_HTTP_INSECURE_REQUESTS) or in its
-//     value (KCKEY_X=http-enabled with KC_X=true: a KCKEY_ variable gives the option key of a KC_ variable), or names jdwp in its
-//     value;
-//   - a variable of launcherVariables is set, whatever its value;
+//   - the rest of its command or its arguments hold anything but keycloakArgs (start-dev, --profile=dev, --http-enabled=true,
+//     --debug, --config-file, a system property): Keycloak takes its command line before its variables, and keycloakLauncher passes
+//     -D arguments to the JVM;
+//   - a variable other than keycloakHTTPEnv names one of openWords in its name (kc_http_enabled, KC_HTTP.ENABLED,
+//     QUARKUS_HTTP_INSECURE_REQUESTS, KC_PROFILE) or in its value (KCKEY_X=http-enabled with KC_X=true: a KCKEY_ variable gives
+//     the option key of a KC_ variable; -Dkc.http-enabled or -agentlib:jdwp in JAVA_OPTS);
+//   - a variable of launcherVariables is set, or one whose name starts with BASH_FUNC_, whatever its value;
 //   - a KCKEY_ variable or a variable of options of the JVM (JAVA_OPTS, JAVA_OPTS_APPEND, ..., JAVA_TOOL_OPTIONS,
 //     JDK_JAVA_OPTIONS, _JAVA_OPTIONS, JAVA_ADD_OPENS, JAVA_LOCALE) comes from a reference, whose value the operator cannot see;
-//   - the command, the arguments, a KCKEY_ variable or a variable of options of the JVM hold a reference $(VAR) that the kubelet
-//     expands from another variable (args: ["$(X)"] with X=--http-enabled=true), but $(POD_IP) when every POD_IP variable of the
-//     container is the address of the pod (podIPFromTheField);
+//   - the arguments, a KCKEY_ variable or a variable of options of the JVM hold a reference $(VAR) that the kubelet expands from
+//     another variable, but $(POD_IP) when every POD_IP variable of the container is the address of the pod (podIPFromTheField);
 //   - the container takes variables from envFrom, which the operator does not read (it may hold any of the variables above).
 //
-// A cluster admin can add these through spec.unsupported.podTemplate of the Keycloak resource; the Keycloak operator sets none
-// (it gives the option as the variable, and sets no command). Any of them keeps the pods taken as open, whatever its value: the
-// operator does not try to parse the options of Keycloak. This catches a mistake, not a cluster admin who means to hide the
-// option (a mounted keycloak.conf is not read).
+// A cluster admin can add these through spec.unsupported.podTemplate or spec.env of the Keycloak resource; the Keycloak operator
+// sets none (it gives the options as variables, and sets no command). Any of them keeps the pods taken as open, whatever its value:
+// the operator does not try to parse the options of Keycloak. This catches a mistake, not a cluster admin who means to hide the
+// option (a keycloak.conf mounted at its default place is not read).
 func setsHTTPElsewhere(c corev1.Container) bool {
 	names := func(s string) bool {
-		s = strings.ReplaceAll(strings.ToLower(s), "_", "-")
-		return strings.Contains(s, "http-enabled") || strings.Contains(s, "insecure-requests") || strings.Contains(s, "jdwp")
+		var b strings.Builder
+		for _, r := range strings.ToLower(s) {
+			if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+				b.WriteRune(r)
+			}
+		}
+		return slices.ContainsFunc(openWords, func(w string) bool { return strings.Contains(b.String(), w) })
 	}
 	podIP := podIPFromTheField(c.Env)
 	expands := func(s string) bool {
@@ -600,16 +619,21 @@ func setsHTTPElsewhere(c corev1.Container) bool {
 	if len(c.EnvFrom) > 0 {
 		return true
 	}
-	if len(c.Command) > 0 && c.Command[0] != keycloakLauncher {
-		return true
+	args := c.Args
+	if len(c.Command) > 0 {
+		if c.Command[0] != keycloakLauncher {
+			return true
+		}
+		args = slices.Concat(c.Command[1:], c.Args)
 	}
-	for _, arg := range slices.Concat(c.Command, c.Args) {
-		if names(arg) || expands(arg) || strings.HasPrefix(strings.ToLower(arg), "--debug") {
+	for _, arg := range args {
+		if !slices.Contains(keycloakArgs, arg) || expands(arg) {
 			return true
 		}
 	}
 	for _, e := range c.Env {
-		if (e.Name != keycloakHTTPEnv && names(e.Name)) || names(e.Value) || slices.Contains(launcherVariables, e.Name) {
+		if (e.Name != keycloakHTTPEnv && names(e.Name)) || names(e.Value) || slices.Contains(launcherVariables, e.Name) ||
+			strings.HasPrefix(e.Name, "BASH_FUNC_") {
 			return true
 		}
 		if (strings.HasPrefix(e.Name, "KCKEY_") || jvmOptions(e.Name)) && (e.ValueFrom != nil || expands(e.Value)) {

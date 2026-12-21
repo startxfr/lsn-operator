@@ -58,7 +58,7 @@ func TestKeycloakPodsServeNoHTTPMeasuresTheStatefulSet(t *testing.T) {
 		},
 		"the pod address expanded, and a KCKEY_ variable of another option": func(s *appsv1.StatefulSet) {
 			c := &s.Spec.Template.Spec.Containers[1]
-			c.Args = []string{"start", "--hostname-admin=$(POD_IP)"}
+			c.Args = []string{"-Djgroups.bind.address=$(POD_IP)", "start"}
 			c.Env = append(c.Env, corev1.EnvVar{Name: "JAVA_OPTS_APPEND", Value: "-Djgroups.bind.address=$(POD_IP)"},
 				corev1.EnvVar{Name: "KCKEY_Y", Value: "log-level"}, corev1.EnvVar{Name: "KC_Y", Value: "info"})
 		},
@@ -94,6 +94,11 @@ func TestKeycloakPodsServeNoHTTPMeasuresTheStatefulSet(t *testing.T) {
 			c.Args = []string{"-Djgroups.bind.address=$(POD_IP)", "--verbose", "start"}
 			c.Env = append(c.Env, corev1.EnvVar{Name: "POD_IP", ValueFrom: &corev1.EnvVarSource{
 				FieldRef: &corev1.ObjectFieldSelector{APIVersion: "v1", FieldPath: "status.podIP"}}})
+		},
+		"the launcher with the arguments of the operator in its command": func(s *appsv1.StatefulSet) {
+			c := &s.Spec.Template.Spec.Containers[1]
+			c.Command = []string{"/opt/keycloak/bin/kc.sh", "--verbose", "start", "--optimized"}
+			c.Args = nil
 		},
 		"envFrom on another container": func(s *appsv1.StatefulSet) {
 			s.Spec.Template.Spec.Containers[0].EnvFrom = []corev1.EnvFromSource{{ConfigMapRef: &corev1.ConfigMapEnvSource{}}}
@@ -240,18 +245,18 @@ func TestKeycloakPodsServeNoHTTPMeasuresTheStatefulSet(t *testing.T) {
 		},
 		"a POD_IP of a value, expanded in the arguments": func(s *appsv1.StatefulSet) {
 			c := &s.Spec.Template.Spec.Containers[1]
-			c.Args = []string{"start", "$(POD_IP)"}
+			c.Args = []string{"-Djgroups.bind.address=$(POD_IP)", "start"}
 			c.Env = append(c.Env, corev1.EnvVar{Name: "POD_IP", Value: "--hostname-strict=false"})
 		},
 		"a POD_IP of another field": func(s *appsv1.StatefulSet) {
 			c := &s.Spec.Template.Spec.Containers[1]
-			c.Args = []string{"start", "$(POD_IP)"}
+			c.Args = []string{"-Djgroups.bind.address=$(POD_IP)", "start"}
 			c.Env = append(c.Env, corev1.EnvVar{Name: "POD_IP", ValueFrom: &corev1.EnvVarSource{
 				FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.annotations['x']"}}})
 		},
 		"a POD_IP of a Secret": func(s *appsv1.StatefulSet) {
 			c := &s.Spec.Template.Spec.Containers[1]
-			c.Args = []string{"start", "$(POD_IP)"}
+			c.Args = []string{"-Djgroups.bind.address=$(POD_IP)", "start"}
 			c.Env = append(c.Env, corev1.EnvVar{Name: "POD_IP", ValueFrom: &corev1.EnvVarSource{
 				SecretKeyRef: &corev1.SecretKeySelector{Key: "k"}}})
 		},
@@ -263,14 +268,14 @@ func TestKeycloakPodsServeNoHTTPMeasuresTheStatefulSet(t *testing.T) {
 		},
 		"a POD_IP of the address and of a Secret at once": func(s *appsv1.StatefulSet) {
 			c := &s.Spec.Template.Spec.Containers[1]
-			c.Args = []string{"start", "$(POD_IP)"}
+			c.Args = []string{"-Djgroups.bind.address=$(POD_IP)", "start"}
 			c.Env = append(c.Env, corev1.EnvVar{Name: "POD_IP", ValueFrom: &corev1.EnvVarSource{
 				FieldRef:     &corev1.ObjectFieldSelector{FieldPath: "status.podIP"},
 				SecretKeyRef: &corev1.SecretKeySelector{Key: "k"}}})
 		},
 		"a POD_IP of the address, then of a value, expanded in the arguments": func(s *appsv1.StatefulSet) {
 			c := &s.Spec.Template.Spec.Containers[1]
-			c.Args = []string{"start", "$(POD_IP)"}
+			c.Args = []string{"-Djgroups.bind.address=$(POD_IP)", "start"}
 			c.Env = append(c.Env,
 				corev1.EnvVar{Name: "POD_IP", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "status.podIP"}}},
 				corev1.EnvVar{Name: "POD_IP", Value: "--hostname-strict=false"})
@@ -278,13 +283,13 @@ func TestKeycloakPodsServeNoHTTPMeasuresTheStatefulSet(t *testing.T) {
 		"a POD_IP of a value and of the address at once": func(s *appsv1.StatefulSet) {
 			// The API server refuses value and valueFrom together; the function does not rely on it.
 			c := &s.Spec.Template.Spec.Containers[1]
-			c.Args = []string{"start", "$(POD_IP)"}
+			c.Args = []string{"-Djgroups.bind.address=$(POD_IP)", "start"}
 			c.Env = append(c.Env, corev1.EnvVar{Name: "POD_IP", Value: "--hostname-strict=false", ValueFrom: &corev1.EnvVarSource{
 				FieldRef: &corev1.ObjectFieldSelector{FieldPath: "status.podIP"}}})
 		},
 		"a POD_IP of the address of another API version": func(s *appsv1.StatefulSet) {
 			c := &s.Spec.Template.Spec.Containers[1]
-			c.Args = []string{"start", "$(POD_IP)"}
+			c.Args = []string{"-Djgroups.bind.address=$(POD_IP)", "start"}
 			c.Env = append(c.Env, corev1.EnvVar{Name: "POD_IP", ValueFrom: &corev1.EnvVarSource{
 				FieldRef: &corev1.ObjectFieldSelector{APIVersion: "v2", FieldPath: "status.podIP"}}})
 		},
@@ -338,6 +343,44 @@ func TestKeycloakPodsServeNoHTTPMeasuresTheStatefulSet(t *testing.T) {
 		"the launcher by a relative name": func(s *appsv1.StatefulSet) {
 			s.Spec.Template.Spec.Containers[1].Command = []string{"kc.sh", "start"}
 		},
+		// The independent review of 7a0343e..801d517: only the arguments of the Keycloak operator, and more words of options.
+		"start-dev": func(s *appsv1.StatefulSet) { s.Spec.Template.Spec.Containers[1].Args = []string{"start-dev"} },
+		"the dev profile in the arguments": func(s *appsv1.StatefulSet) {
+			s.Spec.Template.Spec.Containers[1].Args = []string{"--profile=dev", "start"}
+		},
+		"the dev profile as a property": func(s *appsv1.StatefulSet) {
+			s.Spec.Template.Spec.Containers[1].Args = []string{"-Dkc.profile=dev", "start"}
+		},
+		"a file of configuration": func(s *appsv1.StatefulSet) {
+			s.Spec.Template.Spec.Containers[1].Args = []string{"--config-file=/mnt/x.conf", "start"}
+		},
+		"an option that the operator does not write": func(s *appsv1.StatefulSet) {
+			s.Spec.Template.Spec.Containers[1].Args = []string{"start", "--hostname-admin=https://admin.example.com"}
+		},
+		"a JMX port in the arguments": func(s *appsv1.StatefulSet) {
+			s.Spec.Template.Spec.Containers[1].Args = []string{"-Dcom.sun.management.jmxremote.port=9010", "start"}
+		},
+		"the launcher with more than the arguments of the operator": func(s *appsv1.StatefulSet) {
+			s.Spec.Template.Spec.Containers[1].Command = []string{"/opt/keycloak/bin/kc.sh", "start-dev"}
+		},
+		"KC_PROFILE":                        func(s *appsv1.StatefulSet) { addEnv(s, "KC_PROFILE", "dev") },
+		"QUARKUS_PROFILE":                   func(s *appsv1.StatefulSet) { addEnv(s, "QUARKUS_PROFILE", "dev") },
+		"KC_CONFIG_FILE":                    func(s *appsv1.StatefulSet) { addEnv(s, "KC_CONFIG_FILE", "/mnt/x.conf") },
+		"QUARKUS_CONFIG_LOCATIONS":          func(s *appsv1.StatefulSet) { addEnv(s, "QUARKUS_CONFIG_LOCATIONS", "/mnt/x.properties") },
+		"a name with a dot":                 func(s *appsv1.StatefulSet) { addEnv(s, "KC_HTTP.ENABLED", "true") },
+		"the scheme of the management port": func(s *appsv1.StatefulSet) { addEnv(s, "KC_HTTP_MANAGEMENT_SCHEME", "http") },
+		"a KCKEY_ of the management scheme": func(s *appsv1.StatefulSet) { addEnv(s, "KCKEY_X", "http-management-scheme") },
+		"-javaagent in a JVM variable":      func(s *appsv1.StatefulSet) { addEnv(s, "JAVA_OPTS_APPEND", "-javaagent:/mnt/agent.jar") },
+		"-agentpath in a JVM variable":      func(s *appsv1.StatefulSet) { addEnv(s, "JDK_JAVA_OPTIONS", "-agentpath:/mnt/libx.so") },
+		"an agent library other than jdwp":  func(s *appsv1.StatefulSet) { addEnv(s, "JAVA_TOOL_OPTIONS", "-agentlib:hprof") },
+		"a JMX port in a JVM variable": func(s *appsv1.StatefulSet) {
+			addEnv(s, "JAVA_OPTS_APPEND", "-Dcom.sun.management.jmxremote.port=9010")
+		},
+		"LD_AUDIT":                     func(s *appsv1.StatefulSet) { addEnv(s, "LD_AUDIT", "/mnt/libx.so") },
+		"PATH":                         func(s *appsv1.StatefulSet) { addEnv(s, "PATH", "/mnt/bin:/usr/bin") },
+		"LD_PRELOAD":                   func(s *appsv1.StatefulSet) { addEnv(s, "LD_PRELOAD", "/mnt/libx.so") },
+		"LD_LIBRARY_PATH":              func(s *appsv1.StatefulSet) { addEnv(s, "LD_LIBRARY_PATH", "/mnt/lib") },
+		"a function that bash imports": func(s *appsv1.StatefulSet) { addEnv(s, "BASH_FUNC_uname%%", "() { exec /mnt/x; }") },
 		"HTTP from a reference": func(s *appsv1.StatefulSet) {
 			// The API server refuses value and valueFrom together; the function does not rely on it.
 			keycloakEnv(s).ValueFrom = &corev1.EnvVarSource{ConfigMapKeyRef: &corev1.ConfigMapKeySelector{Key: "k"}}

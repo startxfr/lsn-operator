@@ -221,18 +221,23 @@ What the operator makes, with no setting from you:
     restore or a write of the status removes it for good, and a later change of the template back to HTTP raises no warning;
   - it waits for ever when the StatefulSet uses `OnDelete` or a partition above 0, or when the `Ready` condition of the
     Keycloak resource names no `observedGeneration` (the Red Hat build of Keycloak 26.6.9 has neither);
-  - it reads the variable, and only the exact value `false` closes. `http-enabled`, or the Quarkus option behind it
-    (`insecure-requests`), in any case and spelling, in the command or the arguments of the Keycloak container, in the name of
-    another variable or the value of any variable, or in a variable of options of the JVM (`JAVA_OPTS*`, `JAVA_ADD_OPENS`,
-    `JAVA_LOCALE`, `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `_JAVA_OPTIONS`), keeps the condition, whatever its value; so do a
-    `KCKEY_` or JVM variable from a reference, a `$(VAR)` that the kubelet expands in the command, the arguments, a `KCKEY_` or
-    a JVM variable (but `$(POD_IP)` when every `POD_IP` variable of the container is the address of the pod, as the Keycloak
-    operator writes it), and any `envFrom` on the container. A debug port keeps it too: the `--debug` argument, `jdwp` in the
-    command, the arguments or a variable, or any of the variables `DEBUG`, `KC_DEBUG`, `DEBUG_PORT`, `KC_DEBUG_PORT`,
-    `DEBUG_SUSPEND` and `KC_DEBUG_SUSPEND`, whatever their value. So does a container that may start Keycloak another way: a
-    command other than `/opt/keycloak/bin/kc.sh` (a shell such as `sh -c` or `bash -c`, `env`, `java`), or the variables `JAVA`
-    and `JAVA_HOME`. A cluster admin can add these through `spec.unsupported.podTemplate` or `spec.env` of the Keycloak
-    resource. This catches a mistake, not a cluster admin who means to hide the option: a mounted `keycloak.conf` is not read.
+  - it reads the variable, and only the exact value `false` closes. The Keycloak container must start as the Keycloak operator
+    starts it: no command, or `/opt/keycloak/bin/kc.sh`, and no argument but those of the operator (`-Djgroups.bind.address=$(POD_IP)`,
+    `--verbose`, `start`, `--optimized`). Any other command (a shell such as `sh -c` or `bash -c`, `env`, `java`) or argument
+    (`start-dev`, `--profile=dev`, `--http-enabled=true`, `--debug`, `--config-file`, a system property) keeps the condition. So does,
+    in the name of another variable or the value of any variable, in any case and spelling: `http-enabled` or the Quarkus option
+    behind it (`insecure-requests`), the scheme of the management port (`http-management-scheme`), the profile (`KC_PROFILE`,
+    `QUARKUS_PROFILE`), a file or a location of configuration (`KC_CONFIG_FILE`, `QUARKUS_CONFIG_LOCATIONS`), and the agents and
+    remote ports of the JVM (`jdwp`, `-agentlib`, `-agentpath`, `-javaagent`, `jmxremote`), whatever their value. So do the
+    variables that the launcher, its shell and the loader of the JVM read (`JAVA`, `JAVA_HOME`, `PATH`, `LD_PRELOAD`,
+    `LD_LIBRARY_PATH`, `LD_AUDIT`, `BASH_FUNC_*`, and the debug ones `DEBUG`, `KC_DEBUG`, `DEBUG_PORT`, `KC_DEBUG_PORT`,
+    `DEBUG_SUSPEND`, `KC_DEBUG_SUSPEND`), a `KCKEY_` or JVM variable (`JAVA_OPTS*`, `JAVA_ADD_OPENS`, `JAVA_LOCALE`,
+    `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `_JAVA_OPTIONS`) from a reference, a `$(VAR)` that the kubelet expands in the
+    arguments, a `KCKEY_` or a JVM variable (but `$(POD_IP)` when every `POD_IP` variable of the container is the address of the
+    pod, as the Keycloak operator writes it), and any `envFrom` on the container (from `v0.11.1`; `v0.11.0` checked fewer of
+    these). A cluster admin can add these through `spec.unsupported.podTemplate` or `spec.env` of the Keycloak resource. This
+    catches a mistake, not a cluster admin who means to hide the option: a `keycloak.conf` mounted at its default place is not
+    read, and the other containers of the pod are not checked.
 - **A `Suite` that is created while the platform records `https` can write its first oidc Secrets with the HTTP URL** (its status is written
   at the end of its first pass, and the platform counts a `Suite` with no status as new): if the platform closes the port in that window, the
   apps of that `Suite` get a closed port until its next pass, which rewrites the Secrets and rolls the apps. It heals by itself, sends no
