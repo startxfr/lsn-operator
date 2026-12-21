@@ -18,9 +18,9 @@ import (
 func TestCheckSiteNameRefusesWhatGristTakesForAnotherModeOrRefuses(t *testing.T) {
 	for name, ok := range map[string]bool{
 		"acme": true, "suite-a": true, "team42": true, "42team": true, "abc": true, "a-b": true, strings.Repeat("a", 63): true,
-		"docs": false, // the personal-site mode, silently
+		"docs": false, // the merged personal-site pseudo-organisation: personal sites are pinned off, so a broken instance
 		"api":  false, "www": false, "static": false, "admin": false, "test": false, "dev": false, "mail": false, "login": false,
-		"docs-1": false, "docs-acme": false, "o-1": false, "doc-worker-x": false, "v1-x": false, "_x": false,
+		"docs-1": false, "docs-acme": false, "o-1": false, "o-2": false, "docs-": false, "o-": false, "doc-worker-x": false, "v1-x": false, "_x": false,
 		"ab": false, "a": false, "": false, strings.Repeat("a", 64): false,
 		"Acme": false, "ac_me": false, "-acme": false, "acme.example": false,
 		"docsx": true, "documents": true, "oxy": true, "dev-team": true, // near misses that Grist accepts
