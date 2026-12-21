@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"path"
 	"reflect"
 	"slices"
 	"strings"
@@ -515,7 +516,11 @@ const keycloakHTTPEnv = "KC_HTTP_ENABLED"
 //   - the StatefulSet is owned by that very Keycloak resource (ownedByKeycloak): the platform namespace is written by the cluster admin,
 //     the Keycloak operator and this operator only, never by a team (ADR-0028), and anything else there is not taken as the pods of
 //     Keycloak;
-//   - its Keycloak container has HTTP off in its template (keycloakHTTPEnv is "false"), and sets http-enabled nowhere else
+//   - its pods run the Keycloak container alone, as the Keycloak operator writes them (KeycloakDeploymentDependentResource of
+//     release/26.6 and of 26.8.4, read upstream: one container, named keycloak, and no init container): another container may
+//     serve HTTP itself, a native sidecar (an init container that restarts) too, and any init container may write a
+//     configuration where Keycloak reads it;
+//   - that container has HTTP off in its template (keycloakHTTPEnv is "false"), and sets http-enabled nowhere else
 //     (setsHTTPElsewhere);
 //   - it has rolled that template out: its status is of its generation, every replica is updated, ready and available, and the current
 //     revision is the update revision.
@@ -523,11 +528,13 @@ func KeycloakPodsServeNoHTTP(kc *unstructured.Unstructured, sts *appsv1.Stateful
 	if !ownedByKeycloak(sts, kc) {
 		return false, fmt.Sprintf("the StatefulSet %s is not owned by the Keycloak resource, or another object controls it", sts.Name)
 	}
+	pod := sts.Spec.Template.Spec
+	if len(pod.InitContainers) > 0 || len(pod.Containers) != 1 || pod.Containers[0].Name != keycloakContainer {
+		return false, fmt.Sprintf("the pods of the StatefulSet %s run a container other than %s, or an init container, which the "+
+			"operator does not read", sts.Name, keycloakContainer)
+	}
 	httpOff := false
-	for _, c := range sts.Spec.Template.Spec.Containers {
-		if c.Name != "keycloak" {
-			continue
-		}
+	for _, c := range pod.Containers {
 		if setsHTTPElsewhere(c) {
 			return false, fmt.Sprintf("the Keycloak container of the StatefulSet %s may set http-enabled, open a debug port or start "+
 				"Keycloak another way, in its command, its arguments or its environment, which the operator does not read", sts.Name)
@@ -551,6 +558,25 @@ func KeycloakPodsServeNoHTTP(kc *unstructured.Unstructured, sts *appsv1.Stateful
 		return false, fmt.Sprintf("the StatefulSet %s has not rolled out its pods with HTTP off yet", sts.Name)
 	}
 	return true, ""
+}
+
+// keycloakContainer is the name of the container that the Keycloak operator writes for Keycloak, the only one of its pods.
+const keycloakContainer = "keycloak"
+
+// keycloakMount tells whether a mount of the Keycloak container is one that the Keycloak operator writes (KeycloakDeployment-
+// DependentResource of release/26.6 and of 26.8.4, read upstream, with its Constants): the certificate of HTTPS in
+// /mnt/certificates, the file of the cache in /opt/keycloak/conf/cache, and one directory per truststore in
+// /opt/keycloak/conf/truststores (secret-<name> or configmap-<name>). Any other mount may put a keycloak.conf, a provider, a library
+// or a program where Keycloak, its launcher or the loader of the JVM reads it; a path that is not absolute is read from the
+// working directory of the image, /opt/keycloak.
+func keycloakMount(m corev1.VolumeMount) bool {
+	p := path.Clean(m.MountPath)
+	if p == "/mnt/certificates" || p == "/opt/keycloak/conf/cache" {
+		return true
+	}
+	store, ok := strings.CutPrefix(p, "/opt/keycloak/conf/truststores/")
+	return ok && !strings.Contains(store, "/") && (strings.HasPrefix(store, "secret-") || strings.HasPrefix(store, "configmap-")) &&
+		len(store) > len("secret-")
 }
 
 // keycloakLauncher is the script that starts Keycloak in its image (the entrypoint of the Red Hat build of Keycloak and of the
@@ -593,12 +619,13 @@ var openWords = []string{"httpenabled", "insecurerequests", "managementscheme", 
 //     JDK_JAVA_OPTIONS, _JAVA_OPTIONS, JAVA_ADD_OPENS, JAVA_LOCALE) comes from a reference, whose value the operator cannot see;
 //   - the arguments, a KCKEY_ variable or a variable of options of the JVM hold a reference $(VAR) that the kubelet expands from
 //     another variable, but $(POD_IP) when every POD_IP variable of the container is the address of the pod (podIPFromTheField);
-//   - the container takes variables from envFrom, which the operator does not read (it may hold any of the variables above).
+//   - the container takes variables from envFrom, which the operator does not read (it may hold any of the variables above);
+//   - it mounts anything but what the Keycloak operator mounts (keycloakMount), or a device.
 //
 // A cluster admin can add these through spec.unsupported.podTemplate or spec.env of the Keycloak resource; the Keycloak operator
 // sets none (it gives the options as variables, and sets no command). Any of them keeps the pods taken as open, whatever its value:
 // the operator does not try to parse the options of Keycloak. This catches a mistake, not a cluster admin who means to hide the
-// option (a keycloak.conf mounted at its default place is not read).
+// option.
 func setsHTTPElsewhere(c corev1.Container) bool {
 	names := func(s string) bool {
 		var b strings.Builder
@@ -616,7 +643,8 @@ func setsHTTPElsewhere(c corev1.Container) bool {
 		}
 		return strings.Contains(s, "$(")
 	}
-	if len(c.EnvFrom) > 0 {
+	if len(c.EnvFrom) > 0 || len(c.VolumeDevices) > 0 ||
+		slices.ContainsFunc(c.VolumeMounts, func(m corev1.VolumeMount) bool { return !keycloakMount(m) }) {
 		return true
 	}
 	args := c.Args

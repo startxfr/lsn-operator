@@ -234,10 +234,13 @@ What the operator makes, with no setting from you:
     `DEBUG_SUSPEND`, `KC_DEBUG_SUSPEND`), a `KCKEY_` or JVM variable (`JAVA_OPTS*`, `JAVA_ADD_OPENS`, `JAVA_LOCALE`,
     `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `_JAVA_OPTIONS`) from a reference, a `$(VAR)` that the kubelet expands in the
     arguments, a `KCKEY_` or a JVM variable (but `$(POD_IP)` when every `POD_IP` variable of the container is the address of the
-    pod, as the Keycloak operator writes it), and any `envFrom` on the container (from `v0.11.1`; `v0.11.0` checked fewer of
-    these). A cluster admin can add these through `spec.unsupported.podTemplate` or `spec.env` of the Keycloak resource. This
-    catches a mistake, not a cluster admin who means to hide the option: a `keycloak.conf` mounted at its default place is not
-    read, and the other containers of the pod are not checked.
+    pod, as the Keycloak operator writes it), and any `envFrom` on the container. The pods must also run the Keycloak container
+    alone, with no init container (a native sidecar or any other), and that container must mount only what the Keycloak operator
+    mounts: `/mnt/certificates`, `/opt/keycloak/conf/cache` and one `/opt/keycloak/conf/truststores/secret-<name>` or
+    `configmap-<name>` per truststore. Any other mount (a `keycloak.conf`, `/opt/keycloak/providers`, `/etc/ld.so.preload`, the
+    JVM) or a device keeps the condition (all of this from `v0.11.1`; `v0.11.0` checked fewer of these and no other container).
+    Only a cluster admin can add these, through `spec.unsupported.podTemplate` or `spec.env` of the Keycloak resource, which is
+    in the platform namespace. This catches a mistake, not a cluster admin who means to hide the option.
 - **A `Suite` that is created while the platform records `https` can write its first oidc Secrets with the HTTP URL** (its status is written
   at the end of its first pass, and the platform counts a `Suite` with no status as new): if the platform closes the port in that window, the
   apps of that `Suite` get a closed port until its next pass, which rewrites the Secrets and rolls the apps. It heals by itself, sends no
