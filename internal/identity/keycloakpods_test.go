@@ -51,7 +51,10 @@ func TestKeycloakPodsServeNoHTTPMeasuresTheStatefulSet(t *testing.T) {
 		"arguments and a JAVA_OPTS that do not name http-enabled": func(s *appsv1.StatefulSet) {
 			c := &s.Spec.Template.Spec.Containers[1]
 			c.Args = []string{"start", "--optimized"}
-			c.Env = append(c.Env, corev1.EnvVar{Name: "JAVA_OPTS_KC_HEAP", Value: "-XX:MaxRAMPercentage=70"})
+			c.Env = append(c.Env, corev1.EnvVar{Name: "JAVA_OPTS_KC_HEAP", Value: "-XX:MaxRAMPercentage=70"},
+				corev1.EnvVar{Name: "JAVA_TOOL_OPTIONS", Value: "-Dfile.encoding=UTF-8"},
+				corev1.EnvVar{Name: "KC_HTTP_PORT", Value: "8080"}, corev1.EnvVar{Name: "KC_HTTPS_PORT", Value: "8443"},
+				corev1.EnvVar{Name: "KC_DB_PASSWORD", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{Key: "k"}}})
 		},
 		"http-enabled in the arguments of another container": func(s *appsv1.StatefulSet) {
 			s.Spec.Template.Spec.Containers[0].Args = []string{"--http-enabled=true"}
@@ -103,6 +106,38 @@ func TestKeycloakPodsServeNoHTTPMeasuresTheStatefulSet(t *testing.T) {
 		"-Dkc.http-enabled in JAVA_OPTS_APPEND, before the variable": func(s *appsv1.StatefulSet) {
 			c := &s.Spec.Template.Spec.Containers[1]
 			c.Env = append([]corev1.EnvVar{{Name: "JAVA_OPTS_APPEND", Value: "-Dkc.http-enabled=false"}}, c.Env...)
+		},
+		// The independent review of the final prep: the JVM's own variables, a shell, the Quarkus option, another spelling.
+		"-Dkc.http-enabled in JAVA_TOOL_OPTIONS": func(s *appsv1.StatefulSet) {
+			c := &s.Spec.Template.Spec.Containers[1]
+			c.Env = append(c.Env, corev1.EnvVar{Name: "JAVA_TOOL_OPTIONS", Value: "-Dkc.http-enabled=true"})
+		},
+		"-Dkc.http-enabled in JDK_JAVA_OPTIONS": func(s *appsv1.StatefulSet) {
+			c := &s.Spec.Template.Spec.Containers[1]
+			c.Env = append(c.Env, corev1.EnvVar{Name: "JDK_JAVA_OPTIONS", Value: "-Dkc.http-enabled=true"})
+		},
+		"_JAVA_OPTIONS from a reference": func(s *appsv1.StatefulSet) {
+			c := &s.Spec.Template.Spec.Containers[1]
+			c.Env = append(c.Env, corev1.EnvVar{Name: "_JAVA_OPTIONS", ValueFrom: &corev1.EnvVarSource{
+				SecretKeyRef: &corev1.SecretKeySelector{Key: "k"}}})
+		},
+		"a shell that sets the variable": func(s *appsv1.StatefulSet) {
+			c := &s.Spec.Template.Spec.Containers[1]
+			c.Command = []string{"sh", "-c", "KC_HTTP_ENABLED=true exec /opt/keycloak/bin/kc.sh start"}
+		},
+		"the option in upper case": func(s *appsv1.StatefulSet) {
+			s.Spec.Template.Spec.Containers[1].Args = []string{"start", "--HTTP-ENABLED=true"}
+		},
+		"the Quarkus option in the arguments": func(s *appsv1.StatefulSet) {
+			s.Spec.Template.Spec.Containers[1].Args = []string{"start", "-Dquarkus.http.insecure-requests=enabled"}
+		},
+		"the Quarkus variable": func(s *appsv1.StatefulSet) {
+			c := &s.Spec.Template.Spec.Containers[1]
+			c.Env = append(c.Env, corev1.EnvVar{Name: "QUARKUS_HTTP_INSECURE_REQUESTS", Value: "enabled"})
+		},
+		"a lower-case variable beside the exact one": func(s *appsv1.StatefulSet) {
+			c := &s.Spec.Template.Spec.Containers[1]
+			c.Env = append(c.Env, corev1.EnvVar{Name: "kc_http_enabled", Value: "true"})
 		},
 		"JAVA_OPTS from a reference": func(s *appsv1.StatefulSet) {
 			c := &s.Spec.Template.Spec.Containers[1]
