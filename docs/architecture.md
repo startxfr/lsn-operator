@@ -91,9 +91,10 @@ The names follow the rule of lsn-startx-context
 [ADR-0021](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0021-dev-environment-naming.md):
 an environment `<env>` is a `SuitePlatform` in the namespace `lasuite-<env>`. This one is a
 `prod`; the STARTX lab runs `dev`. The fields that no controller reads yet are the ones of
-the releases listed above: the `mode` and `proconnect` of the `Suite`'s
-`identity` (every Suite runs in private mode: `v0.11` does not configure ProConnect, and a public-sector Suite shows `ProConnectNotConfigured`) and the database `backup` of
-Keycloak (`v0.10`).
+the releases listed above: the `proconnect` of the `Suite`'s `identity` (every Suite runs in
+private mode: `v0.11` does not configure ProConnect, and reads `mode` only to show
+`ProConnectNotConfigured` on a public-sector Suite) and the database `backup` of Keycloak
+(`v0.10`).
 
 ```yaml
 apiVersion: lasuite.startx.fr/v1alpha1

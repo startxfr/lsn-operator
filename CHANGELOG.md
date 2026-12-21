@@ -11,12 +11,15 @@ All notable changes to lsn-operator. The format follows
 > ADR-0027), the values that a team may set (ADR-0029), Keycloak over HTTPS inside the cluster on OpenShift (ADR-0030),
 > the NetworkPolicies of the operator, the isolation of external data, and the apps of a `Suite` taking their inputs
 > from the `Suite` only, for an upgrade from `v0.10.0`. It replaces the candidates `v0.11.0-rc.1` and `v0.11.0-rc.2`:
-> it is `v0.11.0-rc.2` with the changes below, after the gate of both candidates on the lab. Its suite release is
+> it is `v0.11.0-rc.2` with the changes below, after the lab gate of both candidates (the parts that ran, below). Its suite release is
 > `2027.1.0-alpha.15`. The CI e2e on kind proves what these notes say it proves; the rest is proven in envtest and unit
 > tests. The upgrade guide ([upgrading](docs/user-guide/upgrading.md)) has the order and the commands of every step.
 >
 > **The gate on the lab** (STARTX single-node OpenShift 4.22): `rc.1` on 2026-12-20 found three issues, fixed in `rc.2`;
-> `rc.2` on 2026-12-21, with the suite release `2027.1.0-alpha.14`, matched every expected result. The OLM upgrade to
+> `rc.2` on 2026-12-21 (part B8), with the suite release `2027.1.0-alpha.14`, matched every expected result. **Not run
+> yet**, waiting for the user: the closure of HTTP of Keycloak on a throwaway platform (B4, the StatefulSet check of
+> `rc.2`), the values on a throwaway `Suite` (E3, E3b, E8a), and one mail through the lab relay with its credentials
+> (E9), so the authentication of Messages to its relay is not proven on the lab. The OLM upgrade to
 > `rc.2` replaced the operator pod and did not restart Keycloak; no probe of the six app hosts and the two realms got
 > an error in 85 minutes; moving the two `Suite`s to `alpha.14` replaced the Docs backend and its worker only. One
 > observation: the Drive Celery worker of each `Suite` restarted once through its liveness probe, about 4.5 minutes
@@ -37,8 +40,9 @@ All notable changes to lsn-operator. The format follows
 >   warning condition `ProConnectNotConfigured`; its ProConnect client Secret is not read, and nothing is refused.
 > - `KeycloakOverHTTP` also stays while the Keycloak container may set `http-enabled` elsewhere than in
 >   `KC_HTTP_ENABLED` (its command or arguments, a JVM option variable, a `KCKEY_` variable, `envFrom`, a `$(VAR)` that
->   the kubelet expands), and only the exact value `false` closes. The container of the Red Hat build of Keycloak
->   26.6.10 passes.
+>   the kubelet expands), and only the exact value `false` closes. A unit fixture with the variable names of the
+>   Keycloak container of the Red Hat build of Keycloak 26.6.10, as read on the lab, passes; the wider check first runs
+>   on the lab with this release, so look at `KeycloakOverHTTP` of the platforms after the upgrade.
 > - **Changed: the list of Messages now refuses an empty map above a listed path where neither the chart nor the
 >   release holds a map** (such as `backend.resources.limits: {}`); `rc.2` let it through. A `Suite` whose Messages
 >   values hold one is refused after the upgrade (`PolicyRefused`, nothing applied, the path named): delete it, as it
@@ -150,8 +154,8 @@ All notable changes to lsn-operator. The format follows
 > - A Secret released by `deletionPolicy: Retain` is recognised by its label: whoever can create a Secret of that
 >   name and label before the new `Suite` chooses the passwords that the `Suite` keeps.
 > - The e2e test no longer proves the authentication of Messages to its relay (its sink has no STARTTLS, and the
->   TLS level of the relay is not settable); the controller specs cover the credentials, and the lab gate must prove
->   the authentication.
+>   TLS level of the relay is not settable); the controller specs cover the credentials, and the lab gate of `v0.11` did
+>   not prove the authentication.
 > - `KeycloakOverHTTP` relies on the Keycloak operator giving `http-enabled` to the Keycloak container as the variable
 >   `KC_HTTP_ENABLED`, as the Red Hat build of Keycloak 26.6 does: a Keycloak operator that gives it otherwise keeps the
 >   condition on (closing), with its reason.
@@ -175,7 +179,7 @@ All notable changes to lsn-operator. The format follows
 
 - **messages**: the list of Messages refuses an empty map above a listed path where neither the chart nor the release
   holds a map (`rc.2` let it through); a `Suite` whose Messages values hold one is refused after the upgrade, nothing
-  applied: delete the empty map
+  applied: delete the empty map.
 
 ### Features
 

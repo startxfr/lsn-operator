@@ -3,7 +3,7 @@
 - Status: draft
 - Owner: Christophe Larue
 - Created: 2026-12-10 · Updated: 2026-12-21
-- Target: `v0.11` (2027-02-19), first planned for `v0.6` and then `v0.8`, moved by
+- Target: `v0.12` (moved on 2026-12-21: `v0.11.0` does not configure ProConnect); before that `v0.11` (2027-02-19), first planned for `v0.6` and then `v0.8`, moved by
   lsn-startx-context [ADR-0023](https://github.com/startxfr/lsn-startx-context/blob/main/docs/adr/ADR-0023-release-cadence-from-v0-7.md)
   (lsn-startx-context [WP-0010](https://github.com/startxfr/lsn-startx-context/blob/main/docs/wp/WP-0010-release-roadmap.md))
 - Related: [WP-0004](WP-0004-identity.md) (identity, done in `v0.7.0`; these tasks come
@@ -60,7 +60,7 @@ to `v0.8`; 2026-12-10, ADR-0023, to `v0.11`; `v0.5` ships in private mode):
       `forwardParameters: claims`; first-login mappers (`usual_name`, `siret`); immutable
       client ID; the redirect and post-logout URIs to register given in the status.
 - [ ] Configure the ProConnect integration platform as a generic OIDC identity provider
-      (`v0.11`, moved 2026-12-10, before that `v0.8`). Check that it handles:
+      (`v0.12`, moved 2026-12-21, before that `v0.11` and `v0.8`). Check that it handles:
   - [x] userinfo returned as a signed JWT (Keycloak side, fake upstream; to repeat with the real platform);
   - [ ] `nonce`, and a `state` of at least 32 characters (`state` is 238 characters, **`nonce` is 22**: below the minimum, see the ProConnect section of lsn-startx-context WP-0007).
         Merged with the earlier task of this WP: test the 22-character Keycloak nonce on the
@@ -73,7 +73,7 @@ to `v0.8`; 2026-12-10, ADR-0023, to `v0.11`; `v0.5` ships in private mode):
 - [ ] Write the DataPass procedure: one ProConnect client per tenant realm, filed on behalf of
       the administration, with STARTX as the technical contact.
       (moved from lsn-startx-context WP-0007, 2026-12-11)
-- [ ] e2e on kind with a stand-in OpenID Connect provider for ProConnect (`v0.11`).
+- [ ] e2e on kind with a stand-in OpenID Connect provider for ProConnect (`v0.12`).
 - [ ] The run on the SNO lab against the ProConnect integration platform: pending DataPass (the user starts it later),
       and Keycloak over HTTPS (D1).
 - [ ] `v0.12` (decision of 2026-12-21): the operator reads the version of the Keycloak that runs (managed, or external through
@@ -84,7 +84,7 @@ to `v0.8`; 2026-12-10, ADR-0023, to `v0.11`; `v0.5` ships in private mode):
 ## Done criteria
 
 - On kind, with a stand-in provider, a user signs in to an app of a public-sector `Suite` and lands with the `siret` and
-  `usual_name` mapped (`v0.11`).
+  `usual_name` mapped (`v0.12`).
 - On the SNO lab, a user signs in to an app of a public-sector `Suite` through the
   ProConnect integration platform, and lands with the `siret` and `usual_name` mapped (after DataPass).
 
