@@ -114,7 +114,7 @@ Each test below exists from the first commit of its task; until then it is skipp
 | `TestGristEmptyEnvIsAPin` | T4 | a name with no `value` and no `valueFrom` is an empty value (present); a missing name is a refusal, both ways |
 | `TestGristAdminEmailSentinel` | T4, T6 | `adminEmail` empty gives the three sentinels, set gives the address in `GRIST_ADMIN_EMAIL`, and the schema refuses `.invalid`, `support@getgrist.com`, two addresses, a name and upper case |
 | `TestGristAdminEmailIsInNoStatusConditionOrEvent` | T4 | the address is in the pod env only; the status has the condition `GristAdmin` with `Configured` or `NoAdmin` |
-| `TestGristSettingsAreClassified` | T12 (written, table to review) | every variable of the settings list of the fork, at the commit named in `hack/grist-settings.tsv`, has a class (pinned, refused or free); the pinned ones are exactly `PinnedNames()`; `hack/grist-settings.py --table` fails on a variable that the table lacks or that the fork no longer reads (`make check-grist-settings` tests the script) |
+| `TestGristSettingsAreClassified` | T12 (written, table to review) | every variable of the settings list of the fork, at the commit named in `hack/grist-settings.tsv`, has a class (pinned, refused, rendered, absent or free); the pinned ones are exactly `PinnedNames()`; `TestRenderedGristEnvIsClassified` holds what the chart render sets; `hack/grist-settings-check.sh` (Lint) fetches the fork at that commit and fails on a variable that the table lacks, that the fork no longer reads, or that the database can store and is not pinned (`make check-grist-settings` tests the script, `make check-grist-settings-fork` runs the check) |
 | `TestGristWorkersHoldNoClientSecretNorToken` | T7 | no client secret and no service account token on the doc workers |
 | `TestGristBootKeyInServiceWithOIDC` | T10, T12 | the answer to the open question, in the cluster |
 
@@ -139,9 +139,16 @@ team decision (lsn-startx-context rule R6).
 
 ## Notes
 
-- Residual, accepted by the user on 2026-12-19 and NOT closed: the administrator of a `Suite` (`adminEmail`, the customer) can set, in their own instance, every Grist variable that the operator
-  does not pin (about 80 are read through `appSettings`). It is documented in the user guide. lsn-security recommended it on the condition that the pins and the CI check
-  `TestGristSettingsAreClassified` are done: the check and a draft table (248 variables at the fork commit `95214c9aa`, 105 of them read through `appSettings`, 88 of those not pinned) are written; the 224 `free` rows are a default, not reviewed, and lsn-security reviews them. The patch in the fork that ignores the database settings is a later task of the fork WP (lsn-startx-context WP-0014).
+- Residual, accepted by the user on 2026-12-19 and NOT closed, narrowed by the read of the fork on 2026-12-21 (lsn-security): `appSettings` reads a variable from the environment, then from the
+  database row `activations.prefs.envVars`, and 105 variables are read that way (88 are not pinned). But at the fork commit `95214c9aa` Grist's own API stores only the 12 names of
+  `SettingEnvVar` in that row (`Activation.updateFromProperties` filters with `pick(..., SettingEnvVar.values)`), and all 12 are pinned in the environment, which wins. So the administrator of a `Suite`
+  (`adminEmail`, the customer) cannot widen their own instance through the API; what stays is a write straight into the database, and a later fork that widens `SettingEnvVar`. The check (`hack/grist-settings.py`,
+  `TestGristSettingsAreClassified`, `TestRenderedGristEnvIsClassified`, Lint step `hack/grist-settings-check.sh` on the fork at the commit of the table) fails on a new name, on an unreviewed read of the
+  environment, on a name that the database can store and that is not pinned, and on a rendered name that is not classified. The table is written; its `free` rows are a default that lsn-security reviews.
+  The user guide still says that the administrator can set the unpinned variables: it is to be corrected with this (lsn-main), as is the residual paragraph of ADR-0031, which says "the database accepts ANY key".
+  Open, later (T11 or v0.12): pin to the empty string the auth-related names that `appSettings` reads (`GRIST_IGNORE_SESSION`, `GRIST_PROXY_AUTH_HEADER`, `GRIST_FORWARD_AUTH_*_PATH`, `GRIST_SAML_*`,
+  `GRIST_TEST_ENABLE_PROXIED_TO_HEADER`, `GRIST_OIDC_IDP_ENABLED_PROTECTIONS`), which closes the direct-database path; it changes `pinTable`. Two install settings that are not environment variables
+  are not in the table: `onRestartReplaceEmailWithAdmin` and `audit_log_streaming_destinations` (not verified at run time).
 - Release gate (lsn-security, 2026-12-19): T3 puts the kind `Grist` and `Suite.spec.apps.grist` in the API, and until T4 nothing acts on them. `v0.11` is not
   released with the kind and no controller. If the release has to go before T4, the field is hidden, or the `Suite` says that Grist is not supported by this
   operator version.

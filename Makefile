@@ -460,6 +460,10 @@ check-chart-scalars: ## Test hack/chart-scalars-fuzz.py, which finds the values 
 check-grist-settings: ## Test hack/grist-settings.py, which lists the settings variables that the Grist fork reads and fails on one that hack/grist-settings.tsv does not classify (offline).
 	hack/grist-settings-test.sh
 
+.PHONY: check-grist-settings-fork
+check-grist-settings-fork: ## Fetch the Grist fork at the commit of hack/grist-settings.tsv (public, no token) and fail when a variable is not classified; it fails when the fetch fails.
+	hack/grist-settings-check.sh
+
 .PHONY: check-api-text
 check-api-text: ## Fail when a CRD or the CSV cites an ADR.
 	@if grep -rnE 'ADR-[0-9]' $(API_TEXT_PATHS); then \

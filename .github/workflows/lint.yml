@@ -37,3 +37,8 @@ jobs:
 
       - name: Test the settings list of the Grist fork
         run: hack/grist-settings-test.sh
+
+      # Fetches the commit of the public fork that hack/grist-settings.tsv names, by its full SHA, with no token, and fails when it cannot:
+      # it never skips (WP-0014 T12). It is red until the fork commit is pushed.
+      - name: Check the settings table against the Grist fork
+        run: hack/grist-settings-check.sh
