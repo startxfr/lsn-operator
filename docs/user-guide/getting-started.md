@@ -151,7 +151,10 @@ kubectl get suiteplatform dev -o jsonpath='{range .status.conditions[*]}{.type}=
 **Path B: a managed Keycloak.** Install a Keycloak operator that watches the platform
 namespace first: on OpenShift, a Subscription to `rhbk-operator` with an OperatorGroup that
 targets `lasuite-dev` (the namespace you enrolled above); on Kubernetes, the
-community Keycloak operator. Without it, the platform reports `IdentityReady=False`, reason
+community Keycloak operator: apply every file of its `keycloak-k8s-resources` release (from
+26.8 they include the CRDs `keycloakoidcclients` and `keycloaksamlclients`, without which the
+operator stops), and run 26.8.3 or later for a realm that brokers an identity provider
+(CVE-2026-127227). Without it, the platform reports `IdentityReady=False`, reason
 `ProviderMissing`, naming the Subscription to create. Then:
 
 ```yaml

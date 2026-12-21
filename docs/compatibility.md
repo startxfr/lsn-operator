@@ -168,9 +168,11 @@ Hat build of Keycloak 26.6.10.
   (WP-0004 T7). The managed Keycloak on OpenShift (RHBK) is proven at the `v0.5` gate.
 
 - Managed Keycloak (from `v0.5`): tested with the community Keycloak operator and image
-  `26.6.4` on kind (CI e2e, manifests checked by SHA-256, images pinned by digest), the
-  Keycloak minor of the Red Hat build of Keycloak `26.6.9` (`rhbk-operator.v26.6.9-opr.2`,
-  channel `stable-v26.6`) of the lab.
+  `26.6.4` on kind until `v0.11.0-rc.2`, and `26.8.4` from `v0.11.0` (CI e2e, the five
+  manifests of its `keycloak-k8s-resources` release checked by SHA-256, the CRDs
+  `keycloakoidcclients` and `keycloaksamlclients` included, images pinned by digest); on the
+  lab, the Red Hat build of Keycloak `26.6.9` (`rhbk-operator.v26.6.9-opr.2`, channel
+  `stable-v26.6`), then `26.6.10` (`rhbk-operator.v26.6.10-opr.1`) from 2026-12-21.
   From `v0.5.1` the operator writes the `Keycloak` resource as `k8s.keycloak.org/v2beta1`,
   the storage version of both operators `26.6`, which still serve the deprecated
   `v2alpha1` with the same schema; an operator that does not serve `v2beta1` is reported
