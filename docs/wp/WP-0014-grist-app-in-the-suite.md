@@ -107,9 +107,10 @@ and the app runs on kind and on the OpenShift lab with the edition and the login
   `servername` to the host when it is not an IP); `no-verify` skips the check; `disable` turns TLS off; any other value (`allow`, a typo) gives cleartext, silently. `PGSSLROOTCERT` is not read by `pg` (only the native binding), so a CA reaches
   `pg` through `NODE_EXTRA_CA_CERTS` (process-wide, adds to the public roots) or an `ssl: { ca }` option, which the fork does not set. The managed host is `<cluster>-rw.<namespace>.svc`; that the server certificate covers it is
   not verified here (Docs checks it with `verify-full`).
-  Done, in the operator branch `grist-tls-r2` (a guard, option b, fail closed): `grist.CheckDatabaseTLS` and the controller refuse, with `Degraded` `InvalidSpec` and no workload, every database Secret except one with an explicit
-  `sslmode: disable` and no `ca.crt`; a missing `sslmode` is not `disable`; the message holds no value of the Secret. As it is, Grist cannot run on the Suite's own PostgreSQL until the keys are honoured.
-  Open, (a), the rules of lsn-main and lsn-security:
+  Done in two steps, local branches, not reviewed together yet. (1) The guard, operator branch `grist-tls-r2`: `grist.CheckDatabaseTLS` refuses, with `Degraded` `InvalidSpec` and no workload, every database Secret except one with an explicit
+  `sslmode: disable` and no `ca.crt`; a missing `sslmode` is not `disable`; the message holds no value of the Secret. (2) (a), operator branch `grist-t13a` and fork branch `t13a-db-tls`, which replace the guard: `grist.DatabaseTLS` decides
+  (rules 1 to 3 below), the pods get `PGSSLMODE` and `PGSSLROOTCERT` pinned and the CA volume, the fork gives that CA to the connection to PostgreSQL only, and the status has the condition `DatabaseTLS` (`Verified`, or `Cleartext` for an explicit disable).
+  What is not done: rule 4 (the RBAC study), rule 5 (the connection test, on kind or the SNO), and the review.
   1. `PGSSLMODE` is a pin (in `pinTable` and in the chart), with a value that the operator derives and never reads freely from the Secret: for the Suite's managed PostgreSQL always `verify-full` (an edit of that Secret to `disable`
      must not downgrade the connection); for an external database the `sslmode` of the Suite spec, accepted only as `verify-full` with a `ca.crt` (else refused) or `disable` (explicit, with a visible condition that says that the
      connection to PostgreSQL is in cleartext). `prefer`, `require`, `verify-ca`, `allow` and `no-verify` are refused for Grist: `pg` maps them differently from libpq. `no-verify` is never a fix.
