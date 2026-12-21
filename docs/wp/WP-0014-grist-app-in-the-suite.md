@@ -121,9 +121,20 @@ and the app runs on kind and on the OpenShift lab with the edition and the login
   3. The CA comes from the `ca.crt` of the database connection Secret that the Suite writes for the app (`postgresql.go`), read by the name that the operator recorded, after a check that the Suite owns it (owner reference and recorded
      name, not a label); not from the CNPG CA Secret `<cluster>-ca`, which holds `ca.key`. It is mounted read-only from that Secret. A change of the Secret restarts the pods (the connections hash that the pods already carry);
      a rotated CA must reach them.
-  4. To check and write here (lsn-security): who can create, update or patch Secrets in the app namespace and in the Suite namespace, with every Role and ClusterRole bound there, the ADR-0028 delegation roles included; who can
-     read Secrets in the Suite namespace (a reader of `<cluster>-ca` gets `ca.key`); whether the Suite reconciler re-asserts the database Secret on every pass, so that drift is reverted; whether any CA object that the operator
-     builds is compared with what it should be on every pass; CA rotation.
+  4. Answers of the study (read of the manifests and of the code on 2026-12-21; the lab was NOT read, so the bindings that a cluster admin made by hand are not known):
+     (a) Who can write the database Secret of an app, in the app namespace and in the Suite namespace. The ClusterRole `tenant` (`config/rbac/tenant_role.yaml`) holds `create`, `delete`, `patch` and `update` on Secrets, but it is the
+     role of the operator's own ServiceAccount, bound by the cluster admin in each enrolled namespace, not a role of a team. The delegation roles of ADR-0028 (`suite-admin`, `docs-admin`, `drive-admin`, `messages-admin`,
+     `filescanner-admin`, `grist-admin`, `viewer`) have no verb on Secrets, pods or logs (their rules name the `lasuite.startx.fr` kinds only). So the writers are the operator, CloudNativePG for its own Secrets, and whoever the
+     cluster admin binds to the built-in `edit` or `admin` role, or to a role of their own: the same people who can already replace the host and the password of the database in that Secret, so the `ca.crt` of the same Secret adds no
+     trust. (b) Who can read `<cluster>-ca`, which holds `ca.key`. Anyone with `get`, `list` or a `patch` or `update` on that Secret in the Suite namespace (a `patch` returns the whole object): the built-in `edit` and `admin` roles,
+     not the delegation roles, not `view`. Grist does not read it: the CA comes from the connection Secret, which holds `ca.crt` only (`internal/infra/postgresql.go`, "Only its ca.crt is copied"). (c) The Suite reconciler applies the
+     database Secrets of the apps on every pass (`applyOwned` in `suite_infra.go`) and the Suite controller `Owns` Secrets, so a change of an owned Secret enqueues a pass and the keys that the operator writes (`host`, `port`,
+     `dbname`, `username`, `password`, `sslmode`, `ca.crt`) are written back; a Secret of that name that the Suite does not control is refused (`secretNotControlledError`), and one that carries its labels with no controller is taken back.
+     Extra keys are left alone. For Grist, `databaseOfTheSuite` needs the controller reference by UID and the recorded name, never a label. (d) There is no CA object to compare: the CA is mounted from the connection Secret by name,
+     and the connections hash of the pods (`connectionsHash`) covers every key and value of every connection Secret, `ca.crt` and `sslmode` included, so a change of either changes the pod annotation and rolls the pods. The fork reads
+     the file in `getDatabaseSslSettings`, which `getTypeORMSettings` calls whenever a DataSource is built (at start, and for the scripts that build another one); a connection pool keeps the CA that it was built with. The kubelet updates
+     a mounted Secret file within about a minute, but the process does not re-read it. (e) Rotation: a rotated CA changes `ca.crt`, so the hash changes and the pods are replaced; the new pods read the new file at start. Between the
+     Secret change and the rollout the old pods keep the old CA, and a server certificate signed by the new CA only is refused by them until they are replaced (fail closed). Not verified on a cluster.
   5. A connection test on kind, or on the SNO after an announcement, with verification on (a wrong CA must fail), before anyone writes that it works.
 - [ ] v0.12: prove that a claim of the doc workers made after its Grist is the one of its StatefulSet (an owner reference or labels), not
   only younger than the Grist (ADR-0031 residual 19).
