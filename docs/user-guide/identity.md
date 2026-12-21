@@ -449,6 +449,7 @@ spec:
   domain: acme.example.com
   identity:
     mode: public-sector
+    # v0.11 does not configure ProConnect yet: the realm runs as private, and the Secret is not read.
     proconnect:
       environment: integration
       clientSecretRef: {name: proconnect-client}
@@ -701,6 +702,7 @@ spec:
   domain: acme.example.com
   identity:
     mode: public-sector
+    # v0.11 does not configure ProConnect yet: the realm runs as private, and the Secret is not read.
     proconnect:
       environment: internet
       clientSecretRef: {name: proconnect-client}
