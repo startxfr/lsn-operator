@@ -62,6 +62,31 @@ func TestKeycloakPodsServeNoHTTPMeasuresTheStatefulSet(t *testing.T) {
 			c.Env = append(c.Env, corev1.EnvVar{Name: "JAVA_OPTS_APPEND", Value: "-Djgroups.bind.address=$(POD_IP)"},
 				corev1.EnvVar{Name: "KCKEY_Y", Value: "log-level"}, corev1.EnvVar{Name: "KC_Y", Value: "info"})
 		},
+		// The Keycloak container of RHBK 26.6.10 as read on the SNO lab (names only; the values here are placeholders).
+		"the container of RHBK 26.6.10 on the lab": func(s *appsv1.StatefulSet) {
+			c := &s.Spec.Template.Spec.Containers[1]
+			c.Command = nil
+			c.Args = []string{"-Djgroups.bind.address=$(POD_IP)", "--verbose", "start"}
+			secret := &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{Key: "k"}}
+			field := func(path string) *corev1.EnvVarSource {
+				return &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: path}}
+			}
+			c.Env = []corev1.EnvVar{}
+			for _, name := range []string{"KC_HOSTNAME", "KC_HOSTNAME_STRICT", "KC_HOSTNAME_BACKCHANNEL_DYNAMIC", "KC_HTTP_PORT",
+				"KC_HTTPS_PORT", "KC_HTTPS_CERTIFICATE_FILE", "KC_HTTPS_CERTIFICATE_KEY_FILE", "KC_DB", "KC_DB_URL",
+				"KC_PROXY_HEADERS", "KC_HEALTH_ENABLED", "KC_CACHE", "KC_PROXY_TRUSTED_ADDRESSES", "LSN_TLS_HASH",
+				"LSN_DATABASE_HASH", "LSN_INGRESS_TRUST_HASH", "KC_TELEMETRY_SERVICE_NAME", "KC_TELEMETRY_RESOURCE_ATTRIBUTES"} {
+				c.Env = append(c.Env, corev1.EnvVar{Name: name, Value: "x"})
+			}
+			c.Env = append(c.Env, corev1.EnvVar{Name: "KC_HTTP_ENABLED", Value: "false"},
+				corev1.EnvVar{Name: "KCKEY_PROXY_TRUSTED_ADDRESSES", Value: "proxy-trusted-addresses"})
+			for _, name := range []string{"KC_DB_USERNAME", "KC_DB_PASSWORD", "KC_BOOTSTRAP_ADMIN_USERNAME",
+				"KC_BOOTSTRAP_ADMIN_PASSWORD"} {
+				c.Env = append(c.Env, corev1.EnvVar{Name: name, ValueFrom: secret})
+			}
+			c.Env = append(c.Env, corev1.EnvVar{Name: "POD_IP", ValueFrom: field("status.podIP")},
+				corev1.EnvVar{Name: "KC_SPI_CACHE_EMBEDDED_DEFAULT_MACHINE_NAME", ValueFrom: field("spec.nodeName")})
+		},
 		"envFrom on another container": func(s *appsv1.StatefulSet) {
 			s.Spec.Template.Spec.Containers[0].EnvFrom = []corev1.EnvFromSource{{ConfigMapRef: &corev1.ConfigMapEnvSource{}}}
 		},
