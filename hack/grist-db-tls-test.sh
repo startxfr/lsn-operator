@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 #
 # grist-db-tls-test.sh: a manual test (not in CI) of the TLS of the connection from Grist to PostgreSQL (WP-0014 T13), at the level of the DRIVER. It runs the helper of the fork
-# (app/server/lib/dbSsl.ts, read with git from a commit of lsn-grist-core) and the driver that Grist ships (pg 8.6.0, checked against the integrity of the yarn.lock of that commit)
+# (app/server/lib/dbSsl.ts, read with git from a commit of lsn-grist-core) and the driver that Grist ships (pg 8.6.0 and every package that it needs, at the exact version and integrity of the yarn.lock of that commit, installed with --ignore-scripts)
 # against a PostgreSQL 16 that has a test CA. It is evidence for the helper and for pg only: no TypeORM, no chart, no Grist image, no cluster.
 #
 # What it does and what it never does:
@@ -42,15 +42,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# The helper of the fork at the commit, and the integrity that its yarn.lock gives for pg.
-mkdir -p "$work/app" "$work/good" "$work/wrong"
+# The helper of the fork at the commit, and pg with all that it needs, pinned from the yarn.lock of that commit (the script fails on anything that it cannot pin).
+mkdir -p "$work/app" "$work/good" "$work/wrong" "$work/app/npm"
 git -C "$fork" show "$full:app/server/lib/dbSsl.ts" >"$work/app/dbSsl.ts"
-integrity=$(git -C "$fork" show "$full:yarn.lock" | awk -v v="pg@$PG_VERSION:" '$0==v{f=1;next} f&&/integrity/&&!done{print $2;done=1} f&&/^$/{f=0}')
-if [ -z "$integrity" ]; then
-	echo "FAIL the yarn.lock of $full has no integrity for pg@$PG_VERSION" >&2
-	exit 1
-fi
-printf '%s\n' "$integrity" >"$work/app/pg-integrity"
+git -C "$fork" show "$full:yarn.lock" >"$work/yarn.lock"
+python3 -I "$here/grist-yarn-subset.py" "pg@$PG_VERSION" "$work/app/npm" <"$work/yarn.lock"
 
 # Test keys, made now and thrown away: a CA that signs the server, and another CA that does not.
 mk_ca() { openssl req -x509 -newkey rsa:2048 -nodes -keyout "$1/ca.key" -out "$1/ca.crt" -days 2 -subj "/CN=$2" >/dev/null 2>&1; }
@@ -79,15 +75,12 @@ if [ "$ready" != 1 ]; then
 	exit 1
 fi
 
-echo "fork commit $full, pg $PG_VERSION, integrity $integrity"
+echo "fork commit $full, pg $PG_VERSION pinned from its yarn.lock"
 podman run --rm --network "$net" -v "$work/app:/app:ro,Z" -w /tmp "$NODE_IMAGE" sh -c '
 	set -e
 	mkdir -p /tmp/t && cd /tmp/t
-	npm init -y >/dev/null && npm pkg set type=module >/dev/null
-	npm i --silent --no-audit --no-fund pg@'"$PG_VERSION"' >/dev/null 2>&1
-	got=$(node -e "const l=require(\"./node_modules/.package-lock.json\");console.log(l.packages[\"node_modules/pg\"].integrity)")
-	want=$(cat /app/pg-integrity)
-	if [ "$got" != "$want" ]; then echo "FAIL pg was installed with integrity $got, the yarn.lock of the fork says $want" >&2; exit 1; fi
-	cp /app/* /tmp/t/
+	cp /app/npm/package.json /app/npm/package-lock.json /tmp/t/
+	npm ci --ignore-scripts --no-audit --no-fund --silent >/dev/null
+	cp /app/dbSsl.ts /app/*.crt /app/cases.mjs /tmp/t/
 	node cases.mjs
 '
