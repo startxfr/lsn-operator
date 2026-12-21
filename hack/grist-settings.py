@@ -316,6 +316,35 @@ def in_import(toks, i):
     return False
 
 
+def import_flags(toks, name, source):
+    """Every use of the name `name` in a file must be the one that `import { name } from "source"` gives: exactly one such import, with no `as`, from exactly that module; and each other
+    occurrence is a call `name(` that is not a member (`x.name(`), not a declaration (const, let, var, function, class), not a parameter, not an alias. Returns [(token index, why)]."""
+    out, imports = [], []
+    for i, t in enumerate(toks):
+        if not (t.kind == "id" and t.val == name):
+            continue
+        prev, nxt = at(toks, i - 1), at(toks, i + 1)
+        # inside an import statement?
+        j = i
+        while j > 0 and not (toks[j].kind == "id" and toks[j].val == "import") and not isp(toks[j], ";") and i - j < 40:
+            j -= 1
+        if toks[j].kind == "id" and toks[j].val == "import":
+            k = i
+            while k < len(toks) and not (toks[k].kind == "id" and toks[k].val == "from") and k - i < 40:
+                k += 1
+            src = at(toks, k + 1)
+            imports.append((i, src.val if src is not None and src.kind == "str" else None, isp(prev, ",") or isp(prev, "{"), (nxt is not None and nxt.kind == "id" and nxt.val == "as") or (prev is not None and prev.kind == "id" and prev.val == "as")))
+            continue
+        if isp(nxt, "(") and not isp(prev, ".") and not isp(prev, "?.") and not (prev is not None and prev.kind == "id" and prev.val in {"const", "let", "var", "function", "class", "as", "public", "private", "protected", "static", "async"}):
+            continue
+        out.append((i, f"{name} is used other than as a call of the function that `import {{ {name} }} from \"{source}\"` gives (a member, a declaration, a parameter, an alias, a shadow)"))
+    good = [x for x in imports if x[1] == source and x[2] and not x[3]]
+    if len(imports) != 1 or len(good) != 1:
+        first = next((i for i, t in enumerate(toks) if t.kind == "id" and t.val == name), 0)
+        out.append((first, f"{name} must be imported exactly once, from \"{source}\" and with no `as` (found {len(imports)} import(s), {len(good)} that qualify)"))
+    return out
+
+
 def scan_js(text, path=""):
     """Returns (found [(name, how)], flagged [(line, why, token index)], toks, accepts)."""
     toks = tokenize(text)
@@ -372,9 +401,15 @@ def scan_js(text, path=""):
         v = t.val
         if v == "_envVars" and path != "app/server/lib/AppSettings.ts":
             flag(t, i, "the database source of AppSettings (_envVars) is reached outside AppSettings.ts")
-        if v == "setEnvVars" and isp(nxt, "(") and not (prev is not None and prev.kind == "id" and prev.val in {"public", "private", "function", "protected"}):
+        if v == "setEnvVars":
+            declaration = isp(nxt, "(") and prev is not None and prev.kind == "id" and prev.val in {"public", "private", "function", "protected"}
             a1, a2 = at(toks, i + 2), at(toks, i + 3)
-            if not (a1 is not None and a1.kind == "id" and a1.val == "pickSettingEnvVars" and isp(a2, "(")):
+            member_call = isp(nxt, "(") and (isp(prev, ".") or isp(prev, "?."))
+            if declaration:
+                pass
+            elif not member_call:
+                flag(t, i, "setEnvVars used other than as `x.setEnvVars(pickSettingEnvVars(...))` (bind, call, apply, a destructuring, a computed member, an alias)")
+            elif not (a1 is not None and a1.kind == "id" and a1.val == "pickSettingEnvVars" and isp(a2, "(")):
                 flag(t, i, "setEnvVars called with something other than pickSettingEnvVars(...): the database source is not filtered to the names of SettingEnvVar")
         if v == "acceptedValues" and after_dot and isp(nxt, "="):
             flag(t, i, "acceptedValues assigned through a member (outside the object literal)")
@@ -428,6 +463,13 @@ def scan_js(text, path=""):
                 found.append((a2.val, "env"))
             else:
                 flag(t, i, f"a call of {v} whose name is not a literal")
+    if path == SETTINGS_FILE:
+        if any(t.kind == "id" and t.val == "pickEnvVars" for t in toks):
+            for idx, why in import_flags(toks, "pickEnvVars", "app/server/lib/pickEnvVars"):
+                flag(toks[idx], idx, why)
+    elif path != "app/server/lib/pickEnvVars.ts" and any(t.kind == "id" and t.val == "pickSettingEnvVars" for t in toks):
+        for idx, why in import_flags(toks, "pickSettingEnvVars", "app/server/lib/gristSettings"):
+            flag(toks[idx], idx, why)
     for ln, why in net(text, toks):
         flagged.append((ln, why, -1))
     return found, flagged, toks, accepts

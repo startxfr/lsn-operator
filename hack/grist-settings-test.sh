@@ -26,6 +26,7 @@ newrepo() {
   git -C "$d" init -q
   git -C "$d" config uploadpack.allowAnySHA1InWant true
   cat > "$d/app/server/lib/gristSettings.ts" <<'EOF'
+import { pickEnvVars } from "app/server/lib/pickEnvVars";
 export const RestartRequiredSettingEnvVar = StringUnion(
   "APP_HOME_URL",
   "GRIST_FORCE_LOGIN",
@@ -85,6 +86,7 @@ const spec = { envVarClientId: "OAUTH2_X_CLIENT_ID" };
 const u = getCustomizableValue("helpCenterUrl", "GRIST_HELP");
 EOF
   cat > "$d/stubs/app/server/server.ts" <<'EOF'
+import { pickSettingEnvVars } from "app/server/lib/gristSettings";
 setDefaultEnv("GRIST_STUB_DEFAULT", "x");
 const port = process.env.PORT;
 appSettings.setEnvVars(pickSettingEnvVars(activation.prefs?.envVars));
@@ -300,6 +302,18 @@ mutate "no list of reserved site names" "site-names" app/common/orgNameUtils.ts 
 # What the database can store.
 # The reading side of the database: the filter and the sources are the reviewed ones, and every setEnvVars call passes the filter.
 mutate "acceptedValues assigned through a member" "assigned through a member" app/server/lib/a.ts 'query.acceptedValues = ["a"];'
+# Round 4 of lsn-security (R1 to R3): the barrier cannot be reached around.
+mutate "setEnvVars bound to a variable" "setEnvVars used other than" app/server/lib/a.ts $'const set = appSettings.setEnvVars.bind(appSettings);\nset(raw);'
+mutate "setEnvVars destructured and called with call" "setEnvVars used other than" app/server/lib/a.ts $'const { setEnvVars } = appSettings;\nsetEnvVars.call(appSettings, raw);'
+mutate "setEnvVars applied" "setEnvVars used other than" app/server/lib/a.ts 'appSettings.setEnvVars.apply(appSettings, [raw]);'
+mutate "setEnvVars through a computed member" "something other than a plain key" app/server/lib/a.ts 'appSettings["setEnvVars"](raw);'
+mutate "setEnvVars on another AppSettings variable with raw prefs" "something other than pickSettingEnvVars" app/server/lib/a.ts 'other.setEnvVars(raw);'
+mutate "pickSettingEnvVars imported from another module" "must be imported exactly once" stubs/app/server/server.ts 'sed:s|from "app/server/lib/gristSettings"|from "app/server/lib/zzPick2"|'
+mutate "pickSettingEnvVars imported with an alias" "must be imported exactly once" stubs/app/server/server.ts 'sed:s|import { pickSettingEnvVars }|import { somethingElse as pickSettingEnvVars }|'
+mutate "pickSettingEnvVars declared locally" "used other than as a call" stubs/app/server/server.ts 'const pickSettingEnvVars = (o) => o;'
+mutate "pickSettingEnvVars as a member of a namespace" "used other than as a call" app/server/lib/a.ts 'ns.pickSettingEnvVars(raw);'
+mutate "gristSettings.ts imports pickEnvVars from another module" "must be imported exactly once" app/server/lib/gristSettings.ts 'sed:s|from "app/server/lib/pickEnvVars"|from "app/server/lib/zzPick3"|'
+mutate "gristSettings.ts imports pickEnvVars twice" "must be imported exactly once" app/server/lib/gristSettings.ts 'import { pickEnvVars } from "app/server/lib/zzPick4";'
 mutate "setEnvVars called with the stored prefs as they are" "setEnvVars called with something other than pickSettingEnvVars" app/server/lib/a.ts 'appSettings.setEnvVars(activation.prefs.envVars);'
 mutate "setEnvVars called with a spread of the stored prefs" "setEnvVars called with something other than pickSettingEnvVars" app/server/lib/a.ts 'appSettings.setEnvVars({ ...stored, ...more });'
 mutate "setEnvVars called through an alias" "setEnvVars called with something other than pickSettingEnvVars" app/server/lib/a.ts 'new AppSettings("x").setEnvVars(raw);'
