@@ -148,4 +148,10 @@ const (
 	ReasonAdminConfigured = "Configured"
 	// ReasonNoAdmin: no administrator is configured, the pods carry a reserved address that nobody can hold.
 	ReasonNoAdmin = "NoAdmin"
+	// ConditionGristDatabaseTLS says whether the connection of Grist to PostgreSQL checks the certificate of the server.
+	ConditionGristDatabaseTLS = "DatabaseTLS"
+	// ReasonDatabaseVerified: the pods connect with verify-full, against the CA of the database connection Secret.
+	ReasonDatabaseVerified = "Verified"
+	// ReasonDatabaseCleartext: the database Secret says sslmode disable, so the connection to PostgreSQL is in cleartext. It is an explicit choice of the person who wrote the Secret.
+	ReasonDatabaseCleartext = "Cleartext"
 )

@@ -1,5 +1,5 @@
 # Settings of the Grist server of lsn-grist-core, classified (WP-0014 T12; ADR-0031, the residual 'settings that the operator does not pin').
-# fork commit: d850348eab40f43dd7c81345e29bbbf93cb997ff
+# fork commit: fbb7467639b9a3a8e7be091af639167b394761f9
 # NAME<TAB>CLASS<TAB>NOTE. CLASS: pinned (the operator sets it: PinnedNames in internal/apps/grist), refused (the effect assertion refuses a value or source that is not the operator's),
 # rendered (the operator or the chart sets it; the render comparison holds it), absent (the chart render must never set it; a test fails if it does), free (nothing sets it; the code default applies).
 # Who can set a variable: the chart and the operator (the Grist allowedValues have no env); Grist's own API stores only the 12 names of SettingEnvVar, and all 12 are pinned. A free row is a default until lsn-security reviews it.
@@ -287,6 +287,8 @@ OAUTH2_SMARTSHEET_CLIENT_ID	absent	the chart must not set it (third party): data
 OAUTH2_SMARTSHEET_CLIENT_SECRET	absent	the chart must not set it (third party): data leaves to a third party (an OAuth client or a Google service)
 OPENAI_API_KEY	absent	the chart must not set it (egress): egress or data that leaves the pod: the internal-IP block, webhooks, proxies, a chat endpoint, telemetry, version check, request logging
 PATH	free	environment only; nothing in the render sets it, the code default applies
+PGSSLMODE	pinned	operator pin of the TLS of the database (verify-full with the CA mounted, or an explicit disable); read by pg and by the fork (dbSsl.ts), not by a Grist literal
+PGSSLROOTCERT	pinned	operator pin of the TLS of the database (verify-full with the CA mounted, or an explicit disable); read by pg and by the fork (dbSsl.ts), not by a Grist literal
 PIPE_MODE	free	environment only; nothing in the render sets it, the code default applies
 POD_NAME	rendered	not read by the fork: Downward API, for the doc worker identity and URLs
 POD_NAMESPACE	rendered	not read by the fork: Downward API, for the doc worker internal URL

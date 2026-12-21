@@ -25,6 +25,8 @@ type Expected struct {
 	OpenShift bool
 	// CASecret is the Secret of the CA of Keycloak mounted for Node: empty when there is none.
 	CASecret string
+	// DBCASecret is the Secret of the CA of the database mounted in every pod for the connection to PostgreSQL only: empty with an explicit disable.
+	DBCASecret string
 	// Env of the container of each role: home servers (a Deployment <Name>-home) and doc workers (a StatefulSet <Name>-doc).
 	Env map[string]map[string]envWant
 }
@@ -92,7 +94,7 @@ func ExpectedFor(p Params) *Expected {
 			common[name] = refVal(conn.ObjectStorage.Name, key)
 		}
 	}
-	for _, pin := range pinTable(EffectParams{HomeURL: "https://" + p.Hostname, AdminEmail: p.AdminEmail}) {
+	for _, pin := range pinTable(EffectParams{HomeURL: "https://" + p.Hostname, AdminEmail: p.AdminEmail, DatabaseSSLMode: p.DatabaseSSLMode}) {
 		common[pin.name] = litVal(pin.want)
 	}
 	clone := func() map[string]envWant {
@@ -120,7 +122,11 @@ func ExpectedFor(p Params) *Expected {
 	doc["GRIST_DOC_WORKER_ID"] = litVal("$(POD_NAME)")
 	doc["APP_DOC_URL"] = litVal("https://$(POD_NAME)." + p.WorkersDomain)
 	doc["APP_DOC_INTERNAL_URL"] = litVal("http://$(POD_NAME)." + p.Name + "-doc.$(POD_NAMESPACE).svc:8484")
-	return &Expected{Name: p.Name, OpenShift: p.OpenShift, CASecret: ca, Env: map[string]map[string]envWant{roleHome: home, roleDoc: doc}}
+	dbCA := ""
+	if p.DatabaseCA && conn.Database != nil {
+		dbCA = conn.Database.Name
+	}
+	return &Expected{Name: p.Name, OpenShift: p.OpenShift, CASecret: ca, DBCASecret: dbCA, Env: map[string]map[string]envWant{roleHome: home, roleDoc: doc}}
 }
 
 // caMountPath is where the CA of Keycloak is mounted in the home servers.
@@ -668,6 +674,7 @@ func volumeViolations(where string, spec map[string]any, role string, e *Expecte
 		case name == volPersist && role == roleHome && sourceOnly(v, "emptyDir") && emptyValue(v["emptyDir"]):
 		case name == volPersist && role == roleDoc && pod != "" && strings.HasPrefix(pod, e.Name+"-doc-") && sourceOnly(v, "persistentVolumeClaim") && claimOnly(v, volPersist+"-"+pod):
 		case name == "oidc-ca" && role == roleHome && sourceOnly(v, "secret") && caVolumeOK(v) && e.CASecret != "" && secretVolumeName(v) == e.CASecret:
+		case name == "db-ca" && databaseCAVolumeOK(v, e):
 		default:
 			out = append(out, where+": the volume "+name+" is not one that the operator renders")
 		}
@@ -678,7 +685,15 @@ func volumeViolations(where string, spec map[string]any, role string, e *Expecte
 	if role == roleHome && e.CASecret != "" && !seen["oidc-ca"] {
 		out = append(out, where+": the volume of the CA of Keycloak is missing")
 	}
+	if e.DBCASecret != "" && !seen["db-ca"] {
+		out = append(out, where+": the volume of the CA of the database is missing")
+	}
 	return out
+}
+
+// databaseCAVolumeOK: the volume of the CA of the database is the key ca.crt of the Secret that the operator names, and nothing else.
+func databaseCAVolumeOK(v map[string]any, e *Expected) bool {
+	return sourceOnly(v, "secret") && caVolumeOK(v) && e.DBCASecret != "" && secretVolumeName(v) == e.DBCASecret
 }
 
 // caVolumeOK: the Secret of the CA is mounted as the chart does, the one key ca.crt under its own name, with the default mode and no more: another key mounted as ca.crt, or no list of items (which mounts the
@@ -822,6 +837,9 @@ func mountViolations(who string, ct map[string]any, role string, e *Expected) []
 	want := map[string]string{volPersist: "/persist"}
 	if role == roleHome && e.CASecret != "" {
 		want["oidc-ca"] = caMountPath
+	}
+	if e.DBCASecret != "" {
+		want["db-ca"] = DatabaseCADir
 	}
 	seen := map[string]bool{}
 	for _, it := range asList(ct["volumeMounts"]) {
@@ -1058,6 +1076,9 @@ func (e *Expected) SecretTargetsOf(role string) []string {
 	}
 	if role == roleHome && e.CASecret != "" {
 		set[e.CASecret] = true
+	}
+	if e.DBCASecret != "" {
+		set[e.DBCASecret] = true
 	}
 	out := make([]string, 0, len(set))
 	for n := range set {

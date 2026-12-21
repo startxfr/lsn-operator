@@ -199,13 +199,17 @@ var _ = Describe("Grist controller", func() {
 		Expect(cond.Reason).To(Equal(lasuitev1alpha1.ReasonNoAdmin))
 	})
 
-	It("refuses a database Secret whose TLS keys Grist cannot use, with a reason and no workload, and never copies the CA into the message (T13)", func() {
+	dbCA := "-----BEGIN CERTIFICATE-----\nDBCAMARKER\n-----END CERTIFICATE-----\n"
+	It("decides the TLS of the connection to PostgreSQL: it refuses a database Secret that Grist cannot honour, with a reason, no workload and no CA in the message (T13)", func() {
 		for _, tc := range []struct{ name, mode, ca string }{
-			{"grist-dbtls-a", "verify-full", "-----BEGIN CERTIFICATE-----\nDBCAMARKER\n-----END CERTIFICATE-----\n"},
+			{"grist-dbtls-a", "verify-full", ""},
 			{"grist-dbtls-b", "require", ""},
 			{"grist-dbtls-c", "allow", ""},
-			{"grist-dbtls-d", "", "-----BEGIN CERTIFICATE-----\nDBCAMARKER\n-----END CERTIFICATE-----\n"},
+			{"grist-dbtls-d", "", dbCA},
 			{"grist-dbtls-e", "", ""},
+			{"grist-dbtls-f", "disable", dbCA},
+			{"grist-dbtls-g", "verify-ca", dbCA},
+			{"grist-dbtls-h", "no-verify", dbCA},
 		} {
 			r := reconciler(serve())
 			g := newGrist(tc.name, r.AllowedReleaseRepositories[0], func(g *lasuitev1alpha1.Grist) {
@@ -225,11 +229,53 @@ var _ = Describe("Grist controller", func() {
 			degraded := condition(g, lasuitev1alpha1.ConditionDegraded)
 			Expect(degraded).NotTo(BeNil(), tc.name)
 			Expect(degraded.Reason).To(Equal(lasuitev1alpha1.ReasonInvalidSpec), tc.name)
-			Expect(degraded.Message).To(ContainSubstring("TLS"), tc.name)
+			Expect(degraded.Message).To(ContainSubstring("Grist accepts only"), tc.name)
 			Expect(degraded.Message).NotTo(ContainSubstring("DBCAMARKER"), tc.name)
 			err := k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: tc.name + "-home"}, &appsv1.Deployment{})
 			Expect(client.IgnoreNotFound(err)).To(Succeed())
-			Expect(err).To(HaveOccurred(), "a workload exists for a database that Grist would reach in cleartext: "+tc.name)
+			Expect(err).To(HaveOccurred(), "a workload exists for a database that Grist would reach in cleartext or without a check: "+tc.name)
+		}
+	})
+	It("applies verify-full with the CA of the Secret for an external database, and says it; an explicit disable is applied too, and the status says that it is cleartext (T13)", func() {
+		for _, tc := range []struct{ name, mode, ca, want, status, reason string }{
+			{"grist-dbtls-ok", "verify-full", dbCA, "verify-full", "True", lasuitev1alpha1.ReasonDatabaseVerified},
+			{"grist-dbtls-off", "disable", "", "disable", "False", lasuitev1alpha1.ReasonDatabaseCleartext},
+		} {
+			r := reconciler(serve())
+			g := newGrist(tc.name, r.AllowedReleaseRepositories[0], func(g *lasuitev1alpha1.Grist) {
+				db := &corev1.Secret{}
+				Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "ctl-" + tc.name + "-db"}, db)).To(Succeed())
+				db.Data = map[string][]byte{"sslmode": []byte(tc.mode)}
+				if tc.ca != "" {
+					db.Data["ca.crt"] = []byte(tc.ca)
+				}
+				Expect(k8sClient.Update(ctx, db)).To(Succeed())
+			})
+			pass(r, g)
+			pass(r, g)
+			cond := condition(g, lasuitev1alpha1.ConditionGristDatabaseTLS)
+			Expect(cond).NotTo(BeNil(), tc.name)
+			Expect(string(cond.Status)).To(Equal(tc.status), tc.name)
+			Expect(cond.Reason).To(Equal(tc.reason), tc.name)
+			Expect(cond.Message).NotTo(ContainSubstring("DBCAMARKER"), tc.name)
+			dep := &appsv1.Deployment{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: tc.name + "-home"}, dep)).To(Succeed(), tc.name)
+			var mode string
+			var rootCert, mounted bool
+			for _, e := range dep.Spec.Template.Spec.Containers[0].Env {
+				switch e.Name {
+				case "PGSSLMODE":
+					mode = e.Value
+				case "PGSSLROOTCERT":
+					rootCert = true
+				}
+			}
+			for _, v := range dep.Spec.Template.Spec.Volumes {
+				mounted = mounted || v.Name == "db-ca"
+			}
+			Expect(mode).To(Equal(tc.want), tc.name)
+			Expect(rootCert).To(Equal(tc.want == "verify-full"), tc.name)
+			Expect(mounted).To(Equal(tc.want == "verify-full"), tc.name)
 		}
 	})
 	It("refuses the full edition with a reason and no workload, and names no image", func() {

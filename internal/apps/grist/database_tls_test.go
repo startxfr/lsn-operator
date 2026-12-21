@@ -6,34 +6,95 @@ SPDX-License-Identifier: MIT
 
 package grist
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
-func TestDatabaseTLSIsRefusedWhenGristCannotUseIt(t *testing.T) {
+func TestDatabaseTLSOfAnExternalDatabaseIsVerifyFullWithACAOrAnExplicitDisable(t *testing.T) {
 	for _, tc := range []struct {
 		mode string
 		ca   bool
+		want string
 		ok   bool
 	}{
-		{"", false, false},
-		{"disable", false, true},
-		{"", true, false},
-		{"disable", true, false},
-		{"require", false, false},
-		{"verify-ca", false, false},
-		{"verify-full", true, false},
-		{"prefer", false, false},
-		{"no-verify", false, false},
-		{"allow", false, false},
-		{"verify-fully", false, false},
-		{"DISABLE", false, false},
-		{" disable", false, false},
+		{"verify-full", true, SSLVerifyFull, true},
+		{"disable", false, SSLDisable, true},
+		{"", false, "", false},
+		{"", true, "", false},
+		{"verify-full", false, "", false},
+		{"disable", true, "", false},
+		{"require", false, "", false},
+		{"require", true, "", false},
+		{"verify-ca", true, "", false},
+		{"prefer", false, "", false},
+		{"no-verify", false, "", false},
+		{"allow", false, "", false},
+		{"verify-fully", true, "", false},
+		{"Verify-Full", true, "", false},
+		{"DISABLE", false, "", false},
+		{" disable", false, "", false},
 	} {
-		err := CheckDatabaseTLS(tc.mode, tc.ca)
-		if tc.ok && err != nil {
-			t.Errorf("sslmode %q ca %v: refused: %v", tc.mode, tc.ca, err)
+		got, err := DatabaseTLS(tc.mode, tc.ca, false)
+		if tc.ok != (err == nil) || got != tc.want {
+			t.Errorf("external sslmode %q ca %v: got %q, %v; want %q, ok %v", tc.mode, tc.ca, got, err, tc.want, tc.ok)
 		}
-		if !tc.ok && err == nil {
-			t.Errorf("sslmode %q ca %v: accepted, Grist would stay in cleartext", tc.mode, tc.ca)
+	}
+}
+
+func TestDatabaseTLSOfTheSuiteIsAlwaysVerifyFullAndTheSecretCannotDowngradeIt(t *testing.T) {
+	for _, mode := range []string{"verify-full", "", "disable", "require", "no-verify", "allow", "anything"} {
+		got, err := DatabaseTLS(mode, true, true)
+		if err != nil || got != SSLVerifyFull {
+			t.Errorf("Suite database, sslmode %q: got %q, %v; the connection must be verify-full whatever the Secret says", mode, got, err)
 		}
+		if got, err := DatabaseTLS(mode, false, true); !errors.Is(err, ErrDatabaseCAPending) || got != "" {
+			t.Errorf("Suite database with no CA, sslmode %q: got %q, %v; the app must wait, never connect without a check", mode, got, err)
+		}
+	}
+}
+
+func TestValuesRefuseAnUndecidedOrInconsistentDatabaseTLS(t *testing.T) {
+	for name, mutate := range map[string]func(p *Params){
+		"no mode":                  func(p *Params) { p.DatabaseSSLMode, p.DatabaseCA = "", false },
+		"require":                  func(p *Params) { p.DatabaseSSLMode = "require" },
+		"no-verify":                func(p *Params) { p.DatabaseSSLMode = "no-verify" },
+		"prefer":                   func(p *Params) { p.DatabaseSSLMode = "prefer" },
+		"verify-full without a CA": func(p *Params) { p.DatabaseCA = false },
+		"disable with a CA":        func(p *Params) { p.DatabaseSSLMode = SSLDisable },
+	} {
+		p := testParams(false)
+		mutate(&p)
+		if _, err := Values(p); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+}
+
+// TestDatabaseTLSDisableIsExplicitInTheRender: an explicit disable renders PGSSLMODE=disable, no CA and no volume, in both workloads, and the pods are what the operator expects; the pods of a
+// verify-full render are NOT what an operator that decided disable expects, nor the other way round: a Secret that is edited, or a chart that changes, cannot turn one into the other unseen.
+func TestDatabaseTLSDisableIsExplicitInTheRender(t *testing.T) {
+	off := testParams(false)
+	off.DatabaseSSLMode, off.DatabaseCA = SSLDisable, false
+	on := testParams(false)
+	offObjs, onObjs := objects(renderGrist(t, off, nil)), objects(renderGrist(t, on, nil))
+	if got := EffectViolations(offObjs, Effect(off)); len(got) != 0 {
+		t.Errorf("a disable render is refused by an operator that decided disable: %v", got)
+	}
+	if got := EffectViolations(onObjs, Effect(on)); len(got) != 0 {
+		t.Errorf("a verify-full render is refused by an operator that decided verify-full: %v", got)
+	}
+	if got := EffectViolations(onObjs, Effect(off)); len(got) == 0 {
+		t.Error("the pods of a verify-full render pass for an operator that decided disable")
+	}
+	if got := EffectViolations(offObjs, Effect(on)); len(got) == 0 {
+		t.Error("the pods of a disable render pass for an operator that decided verify-full: a downgrade is accepted")
+	}
+	names := renderedEnvNames(offObjs)
+	if names[EnvSSLRootCert] {
+		t.Error("a disable render sets PGSSLROOTCERT")
+	}
+	if !names[EnvSSLMode] {
+		t.Error("a disable render does not set PGSSLMODE")
 	}
 }

@@ -109,6 +109,54 @@ func TestGristEffectEqualsTheExpectedPods(t *testing.T) {
 		add("another service account", func(s, _ map[string]any) { s["serviceAccountName"] = "default" }, "serviceAccountName")
 		add("the token mounted", func(s, _ map[string]any) { s["automountServiceAccountToken"] = true }, "automountServiceAccountToken")
 		add("the token left to the default", func(s, _ map[string]any) { delete(s, "automountServiceAccountToken") }, "automountServiceAccountToken")
+		// The TLS of the database (T13): the mode and the CA are pins, the CA is mounted from the connection Secret in every pod, and nothing downgrades the connection.
+		add("PGSSLMODE downgraded to disable", setEnv(EnvSSLMode, map[string]any{"value": "disable"}), EnvSSLMode)
+		add("PGSSLMODE as require", setEnv(EnvSSLMode, map[string]any{"value": "require"}), EnvSSLMode)
+		add("PGSSLMODE as no-verify", setEnv(EnvSSLMode, map[string]any{"value": "no-verify"}), EnvSSLMode)
+		add("PGSSLMODE empty", setEnv(EnvSSLMode, map[string]any{"value": ""}), EnvSSLMode)
+		add("PGSSLMODE from a Secret", setEnv(EnvSSLMode, secretRef("grist-db", "sslmode", false)), EnvSSLMode)
+		add("PGSSLMODE removed", func(_, c map[string]any) {
+			var env []any
+			for _, e := range c["env"].([]any) {
+				if e.(map[string]any)["name"] != EnvSSLMode {
+					env = append(env, e)
+				}
+			}
+			c["env"] = env
+		}, EnvSSLMode)
+		add("PGSSLROOTCERT another file", setEnv(EnvSSLRootCert, map[string]any{"value": "/tmp/" + marker}), EnvSSLRootCert)
+		add("PGSSLROOTCERT removed", func(_, c map[string]any) {
+			var env []any
+			for _, e := range c["env"].([]any) {
+				if e.(map[string]any)["name"] != EnvSSLRootCert {
+					env = append(env, e)
+				}
+			}
+			c["env"] = env
+		}, EnvSSLRootCert)
+		add("the CA of the database not mounted", func(sp, _ map[string]any) {
+			var vols []any
+			for _, v := range listOf(sp["volumes"]) {
+				if v.(map[string]any)["name"] != "db-ca" {
+					vols = append(vols, v)
+				}
+			}
+			sp["volumes"] = vols
+		}, "the volume of the CA of the database is missing")
+		add("the CA of the database from another Secret", func(sp, _ map[string]any) {
+			for _, v := range listOf(sp["volumes"]) {
+				if vm := v.(map[string]any); vm["name"] == "db-ca" {
+					vm["secret"].(map[string]any)["secretName"] = "tenant-secret"
+				}
+			}
+		}, "db-ca")
+		add("the CA of the database mounted elsewhere", func(_, c map[string]any) {
+			for _, m := range listOf(c["volumeMounts"]) {
+				if mm := m.(map[string]any); mm["name"] == "db-ca" {
+					mm["mountPath"] = "/etc/" + marker
+				}
+			}
+		}, "db-ca")
 		add("host network", func(s, _ map[string]any) { s["hostNetwork"] = true }, "hostNetwork")
 		add("host PID", func(s, _ map[string]any) { s["hostPID"] = true }, "hostPID")
 		add("host IPC", func(s, _ map[string]any) { s["hostIPC"] = true }, "hostIPC")
@@ -235,8 +283,15 @@ func TestGristWorkersHoldNoClientSecretNorToken(t *testing.T) {
 				}
 			}
 			for _, v := range listOf(spec["volumes"]) {
-				if vm, _ := v.(map[string]any); vm["secret"] != nil {
-					t.Errorf("openshift %v ca %v: a doc worker mounts a Secret", openshift, ca)
+				vm, _ := v.(map[string]any)
+				if vm["secret"] == nil {
+					continue
+				}
+				// The one Secret that a doc worker mounts is the CA of the database: the ca.crt key of the database connection Secret, which it already reads for its credentials, never the client.
+				sec, _ := vm["secret"].(map[string]any)
+				items := listOf(sec["items"])
+				if vm["name"] != "db-ca" || sec["secretName"] != p.Connections.Database.Name || len(items) != 1 || items[0].(map[string]any)["key"] != "ca.crt" {
+					t.Errorf("openshift %v ca %v: a doc worker mounts a Secret that is not the CA of the database: %v", openshift, ca, vm)
 				}
 			}
 			for _, secret := range Effect(p).Expect.SecretTargetsOf(roleDoc) {

@@ -171,8 +171,8 @@ func TestGristEffectAssertionCoversEveryEnvPath(t *testing.T) {
 func TestGristEffectAssertionPinsEveryDatabaseSetting(t *testing.T) {
 	good := goodContainer()
 	pins := pinTable(params())
-	if len(pins) != 20 {
-		t.Fatalf("the pin table has %d variables and the boot key is the 21st: the ADR table and this test must change together", len(pins))
+	if len(pins) != 22 {
+		t.Fatalf("the pin table has %d variables and the boot key is the 23rd: the ADR table and this test must change together", len(pins))
 	}
 	for _, kind := range []string{"Deployment", "StatefulSet", "CronJob"} {
 		for _, pin := range pins {

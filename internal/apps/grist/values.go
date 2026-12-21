@@ -24,6 +24,7 @@ import (
 const (
 	keyHostname = "hostname"
 	valSecret   = "secret"
+	valKey      = "key"
 	valKeys     = "keys"
 	schemeHTTPS = "https"
 
@@ -81,6 +82,10 @@ type Params struct {
 	DocWorkers int32
 	// ConnectionsHash is carried by the pods, which read the connection Secrets at start.
 	ConnectionsHash string
+	// DatabaseSSLMode is the TLS of the connection to PostgreSQL that the operator decided (DatabaseTLS): verify-full or disable. DatabaseCA says that the CA of the connection
+	// Secret is mounted (true exactly with verify-full).
+	DatabaseSSLMode string
+	DatabaseCA      bool
 }
 
 // MissingConnections lists the connections that Grist needs and that the spec leaves out.
@@ -191,9 +196,20 @@ func Values(p Params) (map[string]any, error) {
 		home[k], doc[k] = v, v
 	}
 	// The whole ca map is the operator's, with a CA or without: a user value for oidc.ca would mount a Secret of the tenant as the CA of Node (review M2).
-	ca := map[string]any{valSecret: "", "key": c.KeyCACert}
+	ca := map[string]any{valSecret: "", valKey: c.KeyCACert}
 	if p.OIDC.CA {
 		ca[valSecret] = conn.OIDC.Name
+	}
+	// The whole database ca map is the operator's too: the mode and the CA go together, or the values are refused.
+	if p.DatabaseSSLMode != SSLVerifyFull && p.DatabaseSSLMode != SSLDisable {
+		return nil, fmt.Errorf("the TLS of the database is not decided (%q): verify-full or disable", p.DatabaseSSLMode)
+	}
+	if p.DatabaseCA != (p.DatabaseSSLMode == SSLVerifyFull) {
+		return nil, fmt.Errorf("the CA of the database goes with verify-full and only with it (mode %q)", p.DatabaseSSLMode)
+	}
+	dbCA := map[string]any{valSecret: "", valKey: c.KeyCACert}
+	if p.DatabaseCA {
+		dbCA[valSecret] = conn.Database.Name
 	}
 	oidc := map[string]any{
 		"issuer":  p.OIDC.Issuer,
@@ -214,8 +230,10 @@ func Values(p Params) (map[string]any, error) {
 			valSecret: conn.Database.Name,
 			valKeys: map[string]any{keyHost: c.KeyHost, keyPort: c.KeyPort, "name": c.KeyDBName, "user": c.KeyUsername,
 				"password": c.KeyPassword},
+			"sslmode": p.DatabaseSSLMode,
+			"ca":      dbCA,
 		},
-		"cache": map[string]any{valSecret: conn.Cache.Name, "key": c.KeyURL},
+		"cache": map[string]any{valSecret: conn.Cache.Name, valKey: c.KeyURL},
 		"storage": map[string]any{
 			keyHost: s3host, keyPort: port, "useSSL": useSSL, valSecret: conn.ObjectStorage.Name,
 			valKeys: map[string]any{"bucket": c.KeyBucket, "region": c.KeyRegion, "accessKey": c.KeyAccessKey, "secretKey": c.KeySecretKey},
@@ -323,6 +341,6 @@ func Defaults() map[string]any { return map[string]any{} }
 
 // Effect returns what the pods of this Grist app must look like: the one image, the Secret of the boot key, and no envFrom.
 func Effect(p Params) EffectParams {
-	return EffectParams{Images: []string{p.Image}, BootKeySecret: GeneratedSecretName(p.Name), HomeURL: "https://" + p.Hostname, AdminEmail: p.AdminEmail,
+	return EffectParams{Images: []string{p.Image}, BootKeySecret: GeneratedSecretName(p.Name), HomeURL: "https://" + p.Hostname, AdminEmail: p.AdminEmail, DatabaseSSLMode: p.DatabaseSSLMode,
 		Expect: ExpectedFor(p)}
 }

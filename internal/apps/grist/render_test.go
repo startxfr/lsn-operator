@@ -36,6 +36,7 @@ func testParams(openshift bool) Params {
 		Storage:         Storage{Endpoint: "https://s3.eu-west-3.amazonaws.com"},
 		OIDC:            OIDC{Issuer: "https://sso.example.com/realms/acme", CA: true},
 		ConnectionsHash: "0123abcd",
+		DatabaseSSLMode: SSLVerifyFull, DatabaseCA: true,
 	}
 }
 

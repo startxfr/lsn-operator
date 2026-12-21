@@ -8,6 +8,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -29,6 +30,7 @@ import (
 	c "github.com/startxfr/lsn-operator/internal/apps/connection"
 	"github.com/startxfr/lsn-operator/internal/apps/grist"
 	"github.com/startxfr/lsn-operator/internal/chart"
+	"github.com/startxfr/lsn-operator/internal/infra"
 	"github.com/startxfr/lsn-operator/internal/platform"
 	"github.com/startxfr/lsn-operator/internal/release"
 )
@@ -344,14 +346,25 @@ func (k gristApp) valuesWithRelease(ctx context.Context, r *appReconciler, a app
 		return appValues{}, s
 	}
 	p.OIDC.CA = oidcCA != "" && trustsItsOwnCA(oidcSecret)
-	// The database Secret may carry TLS keys (sslmode, ca.crt). Grist cannot use them (grist.CheckDatabaseTLS): refuse, never fall back to cleartext.
+	// The TLS of the connection to PostgreSQL is decided here, never read freely from the Secret (grist.DatabaseTLS): verify-full with the CA of the Secret for the PostgreSQL of the Suite, whatever the
+	// Secret says, and for another database only verify-full with a CA or an explicit disable; anything else is refused, never a silent cleartext.
 	var dbMode, dbCA string
-	if _, s := r.readKeysOf(ctx, a, conn.Database, map[string]*string{c.KeySSLMode: &dbMode, c.KeyCACert: &dbCA}, c.KeySSLMode, c.KeyCACert); s != nil {
+	dbSecret, s := r.readKeysOf(ctx, a, conn.Database, map[string]*string{c.KeySSLMode: &dbMode, c.KeyCACert: &dbCA}, c.KeySSLMode, c.KeyCACert)
+	if s != nil {
 		return appValues{}, s
 	}
-	if err := grist.CheckDatabaseTLS(dbMode, dbCA != ""); err != nil {
+	ofTheSuite, err := r.databaseOfTheSuite(ctx, g, dbSecret)
+	if err != nil {
+		return appValues{}, &step{stateDegraded, lasuitev1alpha1.ReasonSuiteUnreadable, suiteUnreadable, retryDelay}
+	}
+	dbTLS, err := grist.DatabaseTLS(dbMode, dbCA != "", ofTheSuite)
+	switch {
+	case errors.Is(err, grist.ErrDatabaseCAPending):
+		return appValues{}, &step{stateProgressing, lasuitev1alpha1.ReasonReconciling, err.Error(), waitDelay}
+	case err != nil:
 		return appValues{}, &step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, err.Error(), 0}
 	}
+	p.DatabaseSSLMode, p.DatabaseCA = dbTLS, dbTLS == grist.SSLVerifyFull
 	_, _, hashKey := k.generatedSecret(a.GetName())
 	hash, err := r.connectionsHash(ctx, a, generated[hashKey])
 	if err != nil {
@@ -364,6 +377,7 @@ func (k gristApp) valuesWithRelease(ctx context.Context, r *appReconciler, a app
 		return appValues{}, &step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, err.Error(), 0}
 	}
 	setGristAdmin(g, adminEmail)
+	setGristDatabaseTLS(g, dbTLS)
 	effect := grist.Effect(p)
 	return appValues{operator: operator, defaults: grist.Defaults(),
 		check: func(objs []*unstructured.Unstructured) []string { return grist.EffectViolations(objs, effect) },
@@ -423,6 +437,29 @@ func setGristAdmin(g *lasuitev1alpha1.Grist, adminEmail string) {
 	if adminEmail == "" {
 		cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, lasuitev1alpha1.ReasonNoAdmin,
 			"no administrator is configured: nobody can administer the instance"
+	}
+	meta.SetStatusCondition(&g.Status.Conditions, cond)
+}
+
+// databaseOfTheSuite says whether the database Secret is the one that the Suite of this Grist wrote for it: the Suite is the one that made the app (suiteOf: owner and record), the Secret is
+// controlled by that Suite by UID, and its name is the one that the Suite records for the database of Grist. A label decides nothing: whoever can write a Secret can write a label.
+func (r *appReconciler) databaseOfTheSuite(ctx context.Context, g *lasuitev1alpha1.Grist, secret *corev1.Secret) (bool, error) {
+	suite, err := r.suiteOf(ctx, g)
+	if err != nil || suite == nil {
+		return false, err
+	}
+	owner := metav1.GetControllerOf(secret)
+	return owner != nil && owner.UID == suite.UID && owner.Kind == kindSuite && owner.APIVersion == lasuitev1alpha1.GroupVersion.String() &&
+		secret.Name == infra.SecretName(suite.Name, release.AppGrist, infra.ConnectionDatabase), nil
+}
+
+// setGristDatabaseTLS says whether the connection to PostgreSQL checks the certificate: true with verify-full, false, with the reason Cleartext, for an explicit disable.
+func setGristDatabaseTLS(g *lasuitev1alpha1.Grist, mode string) {
+	cond := metav1.Condition{Type: lasuitev1alpha1.ConditionGristDatabaseTLS, Status: metav1.ConditionTrue, ObservedGeneration: g.Generation,
+		Reason: lasuitev1alpha1.ReasonDatabaseVerified, Message: "the connection to PostgreSQL checks the certificate and the host name against the CA of the database connection Secret"}
+	if mode != grist.SSLVerifyFull {
+		cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, lasuitev1alpha1.ReasonDatabaseCleartext,
+			"the connection to PostgreSQL is in cleartext: the database Secret says sslmode disable"
 	}
 	meta.SetStatusCondition(&g.Status.Conditions, cond)
 }

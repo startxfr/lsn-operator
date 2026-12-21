@@ -74,6 +74,8 @@ type EffectParams struct {
 	Expect *Expected
 	// HomeURL is the https URL of the main host, the value of APP_HOME_URL: it must be the host of the route.
 	HomeURL string
+	// DatabaseSSLMode is the value of PGSSLMODE that the operator decided (verify-full or disable). Empty counts as verify-full, the strict one; PGSSLROOTCERT is pinned with verify-full only.
+	DatabaseSSLMode string
 	// AdminEmail is the address of the first administrator, or empty for the reserved address.
 	AdminEmail string
 	// WidgetListURL is a pinned internal widget list. Empty: GRIST_WIDGET_LIST_URL must be absent or empty.
@@ -415,7 +417,7 @@ func pinTable(p EffectParams) []pin {
 	if admin == "" {
 		admin = SentinelAdmin
 	}
-	return []pin{
+	pins := []pin{
 		{EnvHomeURL, p.HomeURL},
 		{EnvForceLogin, "true"},
 		{EnvLoginSystem, "oidc"},
@@ -437,6 +439,15 @@ func pinTable(p EffectParams) []pin {
 		{EnvVersionCheck, valFalse},
 		{EnvNodeEnv, "production"},
 	}
+	mode := p.DatabaseSSLMode
+	if mode == "" {
+		mode = SSLVerifyFull
+	}
+	pins = append(pins, pin{EnvSSLMode, mode})
+	if mode == SSLVerifyFull {
+		pins = append(pins, pin{EnvSSLRootCert, DatabaseCADir + "/ca.crt"})
+	}
+	return pins
 }
 
 // PinnedNames lists the variables that the operator pins, the boot key included: the table that a check of the settings list of the fork reads.
