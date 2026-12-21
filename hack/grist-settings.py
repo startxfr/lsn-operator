@@ -1,31 +1,36 @@
 #!/usr/bin/env python3
 """List the settings variables that the Grist server of the fork reads, and check them against a table (WP-0014 T12, ADR-0031).
 
-It reads the fork at one commit with `git show` only: nothing of the fork is checked out, installed or run.
-Scanned: app/ (but app/client), stubs/ and sandbox/, plus the Dockerfile. TypeScript and JavaScript are read as TOKENS (comments
-dropped, strings and templates told apart), Python through its own `ast`, shell scripts for $NAME. A file of a type that it does not
-know is an error, never a skip.
+It reads the fork at one commit with `git cat-file --batch` only: nothing of the fork is checked out, installed or run.
+Scanned: app/ (but app/client), stubs/ and sandbox/, plus the Dockerfile. NOT scanned: ext/, static/, plugins/ and node_modules (they are not part of the server code that
+the image runs from these directories; the Dockerfile copies ext/ from a build context that the STARTX image does not give). TypeScript and JavaScript are read as TOKENS
+(comments dropped, strings unescaped, templates read with their expressions), Python through its own `ast`, shell scripts for $NAME. A file of a type that it does not know is an
+error, never a skip; a file with no extension is read by its shebang; a symbolic link or a submodule is an error.
 
 A name is found when the code spells it as a literal:
-  envVar: 'NAME'   envVar: ['A', 'B']   (any key whose name holds envVar; each literal must be followed by , } ) or ] and nothing else)
+  envVar: 'NAME'   envVar: ['A', 'B']   "envVar": ...   ["envVar"]: ...   (each literal must be followed by , } ) or ] and nothing else)
   process.env.NAME   process.env['NAME']   os.environ['NAME']   os.environ.get('NAME')   os.getenv('NAME')   'NAME' in os.environ
   setDefaultEnv('NAME', ...)   getCustomizableValue('key', 'NAME')   (the two wrappers that take a name; the call must be literal)
-  any 'GRIST_...' string literal (a net for a name that a helper reads), $NAME and ${NAME} in the shell scripts, ENV of the Dockerfile
-It FAILS CLOSED on a read of the environment that it cannot resolve: an envVar whose value is not a literal or a list of literals, the
-shorthand `envVar,`, a literal followed by an operator, a process that is not read as process.env.NAME or process.env['NAME'] (an alias,
-a copy, a spread, a computed index, an import of process), an os.environ or getenv that is not read with a literal name (also through
-`from os import ...` and `import os as ...`), a call of a wrapper with a computed name. Each such place must be in the reviewed
-exceptions file, by file and exact line text AND the number of occurrences of that text: a copy of a reviewed line is a new read.
+  any 'GRIST_...' string literal (a net for a name that a helper reads), $NAME and ${NAME} in the shell scripts, ENV of the Dockerfile (also inherited through FROM a stage)
+It FAILS CLOSED on a read of the environment that it cannot resolve: an envVar whose value is not a literal or a list of literals, the shorthand `envVar,`, a computed key of
+an object in a file that builds settings, a literal followed by an operator, a process that is not read as process.env.NAME or process.env['NAME'] (an alias, a copy, a spread, a
+computed index, process reached through a member, an import or a require of process, a require or an import( with anything but one plain string), an os.environ or getenv that
+is not read with a literal name (also through `from os import ...`, `import os as ...`, an alias of os, a dynamic import, posix), an alias of the two wrappers, a call of a
+wrapper with a computed name, ${!name}, printenv, env, a CMD that sets variables. A RAW-TEXT NET counts, on every line, the words process.env, envVar, envVars, environ and getenv, and
+fails on a word that the tokenizer did not see as code (a comment, a string, a regular expression, or a tokenizer that lost its place). Each such place must be in the reviewed
+exceptions file, by file, exact line text, number of occurrences AND the hash of the function that holds it (a change anywhere in that function makes the check fail).
 
-It also reads what the database can store (app/server/lib/gristSettings.ts) and checks, on tokens, that the member unions hold only
-quoted names, that SettingEnvVar is exactly the two spreads, that app/gen-server/entity/Activation.ts imports it from there and that its
-`if (props.prefs.envVars) {...}` block is the reviewed one (its hash is in the reviewed file); and every line that writes or passes the
-install settings (setEnvVars, updateEnvVars, updatePrefs, updateFromProperties, envVars) must be in the reviewed list of writers.
+The reading side of the database (what Grist's database can set): every call of AppSettings.setEnvVars must pass pickSettingEnvVars(...), `_envVars` is not reached outside
+AppSettings.ts, and the code that filters and that holds the sources is the reviewed one (file or function token hashes in the reviewed file: AppSettings.ts, pickEnvVars.ts,
+pickSettingEnvVars, the helper that builds the S3 names, the site name rules). The member unions of gristSettings.ts are checked on tokens (quoted names only, SettingEnvVar is exactly
+the two spreads); the names that the API can store are the 12 of SettingEnvVar, and the table must pin them. Whatever writes the row (a new route, a script), only those names reach
+the settings, so the writers are no longer listed.
 
 Usage: hack/grist-settings.py --repo PATH_TO_THE_FORK --ref COMMIT [--table hack/grist-settings.tsv]
        [--exceptions FILE] [--reviewed FILE]
 Without --table it prints NAME<TAB>how<TAB>first file. With --table it prints what fails and exits 1 when there is one.
-Offline, read only. Not covered: a name that no literal of the sources spells, what the base image of the Dockerfile sets, node_modules.
+Offline, read only. Not covered: a name that no literal of the sources spells (a name built by a string concatenation that the script cannot see in a form it does not know), what the base
+image of the Dockerfile sets, node_modules, the content of the database.
 """
 import argparse
 import ast
@@ -587,25 +592,6 @@ def union_args(toks, name):
                 j += 1
             return out
     return None
-
-
-def block_hash(toks):
-    """Hash of the tokens of the `if (props.prefs.envVars) {...}` block of Activation.ts, or None (also None when there are two)."""
-    pat = ["if", "(", "props", ".", "prefs", ".", "envVars", ")", "{"]
-    starts = [i for i in range(len(toks) - len(pat)) if [t.val for t in toks[i:i + len(pat)]] == pat]
-    if len(starts) != 1:
-        return None
-    depth, j = 1, starts[0] + len(pat)
-    body = toks[starts[0]:j]
-    while j < len(toks) and depth:
-        t = toks[j]
-        if isp(t, "{"):
-            depth += 1
-        elif isp(t, "}"):
-            depth -= 1
-        body.append(t)
-        j += 1
-    return hashlib.sha256("\n".join(f"{t.kind}:{t.val}" for t in body).encode()).hexdigest()
 
 
 def load_tsv(path, cols, kind):

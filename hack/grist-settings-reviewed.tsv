@@ -1,8 +1,8 @@
 # Reviewed facts about the Grist fork that hack/grist-settings.py checks (WP-0014 T12). KIND<TAB>A<TAB>B<TAB>C.
-# block<TAB>FILE<TAB>sha256<TAB>WHY: the hash of the tokens of the block of that file that filters what the API stores in the database (comments dropped). A change makes the script fail until someone reads the block.
+# filehash<TAB>FILE<TAB>sha256<TAB>WHY: the hash of the tokens (comments dropped) of a whole file that holds the reading side of the database (AppSettings.ts: the one setter of the database source; pickEnvVars.ts: the filter) or the site name rules (orgNameUtils.ts). A change makes the script fail until someone reads the file.
 # outside<TAB>NAME<TAB>-<TAB>WHY: a variable that the chart sets and that the fork does not read (Node, the Downward API), so the stale check skips it.
 # emptypin<TAB>NAME<TAB>-<TAB>WHY: a name that the operator pins to the empty string; the script fails when the fork reads it with acceptedValues that lack the empty string.
-# writer<TAB>FILE<TAB>LINE<TAB>COUNT: every line of app/ and stubs/ that holds setEnvVars, updateEnvVars, updatePrefs, updateFromProperties or envVars. A new line, or a copy of a reviewed one, makes the script fail.
+# funchash<TAB>FILE#FUNCTION<TAB>sha256<TAB>WHY: the same for one function (pickSettingEnvVars: the filter with the 12 names of SettingEnvVar; s3EnvVars: the helper that builds the S3 names that nine exceptions name). A function that is listed here must exist exactly once.
 outside	NODE_EXTRA_CA_CERTS	-	Node reads it: the CA of the identity provider (ADR-0030)
 outside	POD_NAME	-	Downward API: the identity and the URLs of a doc worker
 outside	POD_NAMESPACE	-	Downward API: the internal URL of a doc worker
