@@ -47,15 +47,46 @@ SKIP_PREFIX = ("app/client/",)
 CODE_JS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts")
 IGNORED_EXT = (".json", ".md", ".csv", ".txt", ".xlsx", ".lock", ".in", ".data", ".yml", ".yaml", ".svg", ".png", ".css", ".html", ".gitignore")
 SETTINGS_FILE = "app/server/lib/gristSettings.ts"
-ACTIVATION_FILE = "app/gen-server/entity/Activation.ts"
 SITE_FILE = "app/common/orgNameUtils.ts"
-WRITER_IDS = {"setEnvVars", "updateEnvVars", "updatePrefs", "updateFromProperties", "envVars"}
+REQUIRED_HASHES = [
+    ("filehash", "app/server/lib/AppSettings.ts"),
+    ("filehash", "app/server/lib/pickEnvVars.ts"),
+    ("funchash", "app/server/lib/gristSettings.ts#pickSettingEnvVars"),
+]
 OPEN, CLOSE = {"(": ")", "[": "]", "{": "}"}, {")", "]", "}"}
 PY_ENV_ATTRS = {"environ", "environb", "getenv", "getenvb", "putenv", "unsetenv"}
 
 
 def git(repo, *args):
     return subprocess.run(["git", "-C", repo, *args], check=True, capture_output=True, text=True).stdout
+
+
+class Blobs:
+    """The files of the fork at one commit, read with ONE git process (`git cat-file --batch`) instead of one `git show` per file."""
+
+    def __init__(self, repo, ref, paths):
+        self.data = {}
+        if not paths:
+            return
+        req = "".join(f"{ref}:{p}\n" for p in paths).encode()
+        out = subprocess.run(["git", "-C", repo, "cat-file", "--batch"], input=req, check=True, capture_output=True).stdout
+        pos = 0
+        for p in paths:
+            nl = out.index(b"\n", pos)
+            head = out[pos:nl].decode().split()
+            if len(head) != 3 or head[1] != "blob":
+                if len(head) >= 2 and head[-1] == "missing":
+                    pos = nl + 1
+                    continue
+                raise SystemExit(f"cat-file: cannot read {p}: {' '.join(head)}")
+            size = int(head[2])
+            self.data[p] = out[nl + 1:nl + 1 + size].decode("utf-8", errors="replace")
+            pos = nl + 1 + size + 1
+
+    def get(self, path):
+        if path not in self.data:
+            raise subprocess.CalledProcessError(128, ["git", "cat-file", path])
+        return self.data[path]
 
 
 def isp(t, v):
@@ -131,25 +162,183 @@ def accepted_values(toks, i):
     return False, True
 
 
-def scan_js(text):
-    """Returns (found [(name, how)], flagged [(line, why)], writers [line])."""
+def tok_hash(toks):
+    return hashlib.sha256("\n".join(f"{t.kind}:{t.val}" for t in toks).encode()).hexdigest()
+
+
+def scope_of(toks, idx):
+    """The tokens of the innermost function body (a block that follows `)` or `=>`, a type annotation allowed between) that holds the token idx, with its header; else the whole top-level
+    statement. A change anywhere in that function changes its hash: an exception is reviewed for the function that it sits in, not for a line."""
+    depth, j = 0, idx
+    while j > 0:
+        j -= 1
+        t = toks[j]
+        if isp(t, "}"):
+            depth += 1
+        elif isp(t, "{"):
+            if depth:
+                depth -= 1
+                continue
+            k, seen = j, 0
+            while k > 0 and seen < 40:
+                k -= 1
+                if isp(toks[k], ")") or isp(toks[k], "=>"):
+                    return span(toks, header_start(toks, k), j)
+                if isp(toks[k], ";") or isp(toks[k], "{") or isp(toks[k], "}"):
+                    break
+                seen += 1
+    # top level: from the previous statement end to the end of the statement that holds idx
+    a = idx
+    depth = 0
+    while a > 0:
+        t = toks[a - 1]
+        if isp(t, "}") and depth == 0 and a - 1 < idx:
+            break
+        if isp(t, ";") and depth == 0:
+            break
+        a -= 1
+    return span(toks, a, idx)
+
+
+def scope_hash_of(toks, idx):
+    return tok_hash(scope_of(toks, idx))[:12] if idx >= 0 else ""
+
+
+def function_tokens(toks, name):
+    """The tokens of `export function name(...) {...}` or of a method or const named name: from its declaration to the end of its body; None when it is not there exactly once."""
+    starts = [i for i in range(1, len(toks) - 1) if toks[i].kind == "id" and toks[i].val == name and isp(toks[i + 1], "(")
+              and toks[i - 1].kind == "id" and toks[i - 1].val in {"function", "public", "private", "protected", "static"}]
+    if len(starts) != 1:
+        return None
+    a = starts[0] - 1
+    return span(toks, a, starts[0])
+
+
+def header_start(toks, k):
+    """Start of the header of a function whose `)` or `=>` is at k: back to the previous `;`, `{` or `}`."""
+    a = k
+    while a > 0 and not (toks[a - 1].kind == "p" and toks[a - 1].val in {";", "{", "}"}):
+        a -= 1
+    return a
+
+
+def span(toks, a, inner):
+    """From a to the end of the block that starts at or after inner (matching braces); a statement with no block ends at its `;`."""
+    j, depth, started = a, 0, False
+    while j < len(toks):
+        t = toks[j]
+        if isp(t, "{"):
+            depth += 1
+            started = True
+        elif isp(t, "}"):
+            depth -= 1
+            if started and depth <= 0:
+                return toks[a:j + 1]
+        elif isp(t, ";") and depth == 0 and j >= inner:
+            return toks[a:j + 1]
+        j += 1
+    return toks[a:]
+
+
+NET = re.compile(r"\bprocess\s*(?:\?\.|\.|\[)\s*(?:env\b|[\"'`]env)|\benvVars?\b|\benviron\b|\bgetenv\b")
+
+
+def net(text, toks):
+    """The raw-text net: every line is counted for the words that read or hold the environment (process.env, envVar, envVars, environ, getenv); a word that the tokenizer did not turn into an identifier
+    of that line sits in a comment, a string, a template or a regular expression (or the tokenizer lost its place). Returns [(line, why)]."""
+    seen = {}
+    for t in toks:
+        if t.kind == "id" and t.val in ("env", "envVar", "envVars", "environ", "getenv"):
+            seen[t.line] = seen.get(t.line, 0) + 1
+    out = []
+    for no, ln in enumerate(text.split("\n"), 1):
+        m = len(NET.findall(ln))
+        if m > seen.get(no, 0):
+            out.append((no, "a word of the environment (process.env, envVar, envVars, environ, getenv) that is in a comment, a string or a regular expression, or that the tokenizer did not see as code"))
+    return out
+
+
+def in_import(toks, i):
+    """True when the token i is in an import or export statement (a names list, not a use)."""
+    j = i
+    while j > 0 and i - j < 60:
+        j -= 1
+        t = toks[j]
+        if t.kind == "p" and t.val in {";", "}"} and j < i - 1 and not (t.val == "}" and j + 1 < len(toks) and toks[j + 1].kind == "id" and toks[j + 1].val == "from"):
+            return False
+        if t.kind == "id" and t.val in {"import", "export"}:
+            return True
+    return False
+
+
+def scan_js(text, path=""):
+    """Returns (found [(name, how)], flagged [(line, why, token index)], toks, accepts)."""
     toks = tokenize(text)
-    found, flagged, writers, accepts = [], [], [], []
+    found, flagged, accepts = [], [], []
+    # a computed key matters where the file builds settings (a name that holds envVar, or appSettings): elsewhere it is an ordinary object
+    reads_settings = any(x.kind == "id" and ("envvar" in x.val.lower() or x.val == "appSettings") for x in toks)
+
+    def flag(t, i, why):
+        flagged.append((t.line, why, i))
+
+    def envvar_key(t, i, v, k):
+        """An envVar key at tokens[i] (named v), whose value starts at token k."""
+        names, j, ok = lit_value(toks, k)
+        if ok and ends_ok(toks, j):
+            found.extend((n, "appSettings") for n in names)
+            has, empty_ok = accepted_values(toks, i)
+            accepts.extend((n, has, empty_ok) for n in names)
+        else:
+            flag(t, i, f"{v} is not one literal name or a list of literal names, each followed by , or }}")
+
     for i, t in enumerate(toks):
         prev, nxt = at(toks, i - 1), at(toks, i + 1)
         after_dot = prev is not None and prev.kind == "p" and prev.val in {".", "?.", "!."}
-        if t.kind == "str":
+        if t.kind in ("str", "tpl"):
             if t.val in ("process", "node:process"):
-                flagged.append((t.line, "an import or a require of process"))
+                flag(t, i, "an import or a require of process")
             if re.fullmatch(r"GRIST_[A-Z0-9_]+", t.val):
                 found.append((t.val, "mention"))
+            # a quoted key: "envVar": ..., `envVar`: ..., ["envVar"]: ...
+            if t.kind == "str" and "envvar" in t.val.lower() and re.fullmatch(r"[A-Za-z_$][\w$]*", t.val):
+                if isp(nxt, ":"):
+                    envvar_key(t, i, t.val, i + 2)
+                elif isp(nxt, "]") and isp(prev, "[") and isp(at(toks, i + 2), ":"):
+                    envvar_key(t, i, t.val, i + 3)
+                else:
+                    flag(t, i, f"the name {t.val!r} is used as something other than a plain key")
+            elif t.kind == "tpl" and "envvar" in t.val.lower() and re.fullmatch(r"[A-Za-z_$][\w$]*", t.val):
+                flag(t, i, "a template that holds envVar")
+            continue
         if t.kind != "id":
+            if isp(t, "[") and (isp(prev, "{") or isp(prev, ",")) and not isp(at(toks, i - 2), "("):
+                # a computed key: [x]: value
+                depth, j = 1, i + 1
+                while j < len(toks) and depth:
+                    depth += 1 if isp(toks[j], "[") else (-1 if isp(toks[j], "]") else 0)
+                    j += 1
+                inner = toks[i + 1:j - 1]
+                is_type = any(isp(x, ":") or (x.kind == "id" and x.val == "in") for x in inner)  # [key: string]: an index signature, [K in keyof T]: a mapped type
+                if reads_settings and isp(at(toks, j), ":") and not is_type and not (j - i == 3 and toks[i + 1].kind == "str"):
+                    flag(t, i, "a computed key of an object literal")
             continue
         v = t.val
-        if v in WRITER_IDS:
-            writers.append(t.line)
-        if v == "process" and not after_dot and not isp(nxt, "("):
-            if isp(nxt, ".") and at(toks, i + 2) is not None and at(toks, i + 2).kind == "id" and at(toks, i + 2).val == "env":
+        if v == "_envVars" and path != "app/server/lib/AppSettings.ts":
+            flag(t, i, "the database source of AppSettings (_envVars) is reached outside AppSettings.ts")
+        if v == "setEnvVars" and isp(nxt, "(") and not (prev is not None and prev.kind == "id" and prev.val in {"public", "private", "function", "protected"}):
+            a1, a2 = at(toks, i + 2), at(toks, i + 3)
+            if not (a1 is not None and a1.kind == "id" and a1.val == "pickSettingEnvVars" and isp(a2, "(")):
+                flag(t, i, "setEnvVars called with something other than pickSettingEnvVars(...): the database source is not filtered to the names of SettingEnvVar")
+        if v in ("require", "import") and isp(nxt, "("):
+            a1 = at(toks, i + 2)
+            if not (a1 is not None and a1.kind == "str" and isp(at(toks, i + 3), ")")):
+                flag(t, i, f"{v}( with an argument that is not one plain string")
+        if v in ("getCustomizableValue", "setDefaultEnv") and not isp(nxt, "(") and not in_import(toks, i):
+            flag(t, i, f"{v} used other than as a call (an alias): the name that it reads is not literal")
+        if v == "process" and not isp(nxt, "("):
+            if after_dot:
+                flag(t, i, "process reached through a member (globalThis.process, global.process, x.process)")
+            elif isp(nxt, ".") and at(toks, i + 2) is not None and at(toks, i + 2).kind == "id" and at(toks, i + 2).val == "env":
                 k = i + 3
                 a = at(toks, k)
                 if isp(a, ".") and at(toks, k + 1) is not None and at(toks, k + 1).kind == "id" and re.fullmatch(UP, at(toks, k + 1).val) \
@@ -159,31 +348,28 @@ def scan_js(text):
                         and isp(at(toks, k + 2), "]"):
                     found.append((at(toks, k + 1).val, "env"))
                 else:
-                    flagged.append((t.line, "process.env that is not read with a literal name"))
+                    flag(t, i, "process.env that is not read with a literal name")
             elif isp(nxt, ".") and at(toks, i + 2) is not None and at(toks, i + 2).kind == "id":
                 pass  # process.argv, process.exit, process.on...: not the environment
             else:
-                flagged.append((t.line, "process used as a value (alias, argument, import, typeof)"))
-        elif "envvar" in v.lower() and not after_dot:
+                flag(t, i, "process used as a value (alias, argument, import, typeof)")
+        elif "envvar" in v.lower():
+            if after_dot:
+                if v == "envVar" and isp(nxt, "="):
+                    flag(t, i, f"{v} assigned through a member")
+                continue
             if isp(nxt, ":") or (isp(nxt, "?") and isp(at(toks, i + 2), ":")):
-                k = i + (2 if isp(nxt, ":") else 3)
-                names, j, ok = lit_value(toks, k)
-                if ok and ends_ok(toks, j):
-                    found.extend((n, "appSettings") for n in names)
-                    has, empty_ok = accepted_values(toks, i)
-                    accepts.extend((n, has, empty_ok) for n in names)
-                else:
-                    flagged.append((t.line, f"{v} is not one literal name or a list of literal names, each followed by , or }}"))
+                envvar_key(t, i, v, i + (2 if isp(nxt, ":") else 3))
             elif isp(nxt, "=") and at(toks, i + 2) is not None and at(toks, i + 2).kind == "str":
                 names, j, ok = lit_value(toks, i + 2)
                 if ok and ends_ok(toks, j):
                     found.extend((n, "appSettings") for n in names)
                 else:
-                    flagged.append((t.line, f"{v} is assigned something that is not a plain literal name"))
+                    flag(t, i, f"{v} is assigned something that is not a plain literal name")
             elif v.startswith("envVar") and prev is not None and prev.kind == "p" and prev.val in {"{", ","} and nxt is not None and nxt.kind == "p" and nxt.val in {",", "}"}:
-                flagged.append((t.line, f"shorthand {v}"))
+                flag(t, i, f"shorthand {v}")
             elif v == "envVars" and prev is not None and prev.kind == "p" and prev.val in {"{", ","} and nxt is not None and nxt.kind == "p" and nxt.val in {",", "}"}:
-                flagged.append((t.line, f"shorthand {v}"))
+                flag(t, i, f"shorthand {v}")
         elif v in ("setDefaultEnv", "getCustomizableValue") and isp(nxt, "("):
             a1, a2 = at(toks, i + 2), at(toks, i + 4)
             if v == "setDefaultEnv" and a1 is not None and a1.kind == "str" and re.fullmatch(ANY, a1.val) and isp(at(toks, i + 3), ","):
@@ -192,8 +378,10 @@ def scan_js(text):
                     and a2 is not None and a2.kind == "str" and re.fullmatch(ANY, a2.val) and (isp(at(toks, i + 5), ",") or isp(at(toks, i + 5), ")")):
                 found.append((a2.val, "env"))
             else:
-                flagged.append((t.line, f"a call of {v} whose name is not a literal"))
-    return found, flagged, writers, toks, accepts
+                flag(t, i, f"a call of {v} whose name is not a literal")
+    for ln, why in net(text, toks):
+        flagged.append((ln, why, -1))
+    return found, flagged, toks, accepts
 
 
 def scan_py(text):
@@ -354,12 +542,13 @@ def main():
     a = ap.parse_args()
     here = os.path.dirname(os.path.abspath(a.table or __file__))
     exceptions = {}
-    for f, line, count, names, _why in load_tsv(a.exceptions or os.path.join(here, "grist-settings-exceptions.tsv"), 5, "exception"):
-        exceptions[(f, line)] = (int(count), [n for n in names.split(",") if n])
+    for f, line, count, names, scopes, _why in load_tsv(a.exceptions or os.path.join(here, "grist-settings-exceptions.tsv"), 6, "exception"):
+        exceptions[(f, line)] = (int(count), [n for n in names.split(",") if n], sorted(x for x in scopes.split(",") if x))
     reviewed = load_tsv(a.reviewed or os.path.join(here, "grist-settings-reviewed.tsv"), 4, "reviewed")
     errors = []
 
     listing = git(a.repo, "ls-tree", "-r", "--name-only", a.ref, "--", *DIRS, "Dockerfile").split("\n")
+    blobs = Blobs(a.repo, a.ref, [x for x in listing if x] + [SITE_FILE])
     if "Dockerfile" not in listing:
         errors.append("dockerfile\tno Dockerfile at the root of the fork: the variables of the image are not read")
     found = {}  # name -> (how, file)
@@ -371,11 +560,10 @@ def main():
 
     flagged_all = {}  # (file, line text) -> [why]
     refuses_empty = set()  # names read with acceptedValues that lack the empty string
-    writer_lines = {}  # (file, line text) -> count
     toks_of = {}
     for f in sorted(x for x in listing if x and not x.startswith(SKIP_PREFIX)):
         if f == "Dockerfile":
-            names, errs = scan_dockerfile(git(a.repo, "show", f"{a.ref}:{f}"))
+            names, errs = scan_dockerfile(blobs.get(f))
             errors.extend(f"dockerfile\t{e}" for e in errs)
             for n in names:
                 add(n, "image", f)
@@ -383,7 +571,7 @@ def main():
         ext = os.path.splitext(f)[1] if "." in os.path.basename(f) else ""
         text = None
         if f.endswith(CODE_JS + (".py", ".sh")) or ext == "":
-            text = git(a.repo, "show", f"{a.ref}:{f}")
+            text = blobs.get(f)
         elif ext in IGNORED_EXT or f.endswith(".d.ts"):
             continue
         else:
@@ -392,17 +580,15 @@ def main():
         lines = text.split("\n")
         try:
             if f.endswith(CODE_JS):
-                names, flagged, writers, toks, accepts = scan_js(text)
+                names, flagged, toks, accepts = scan_js(text, f)
                 for n, has, empty_ok in accepts:
                     if has and not empty_ok:
                         refuses_empty.add(n)
-                if f in (SETTINGS_FILE, ACTIVATION_FILE):
-                    toks_of[f] = toks
-                for ln in writers:
-                    key = (f, lines[ln - 1].strip())
-                    writer_lines[key] = writer_lines.get(key, 0) + 1
+                toks_of[f] = toks
+                flagged = [(ln, why, scope_hash_of(toks, idx)) for ln, why, idx in flagged]
             elif f.endswith(".py"):
                 names, flagged = scan_py(text)
+                flagged = [(ln, why, "") for ln, why in flagged]
             elif f.endswith(".sh") or (ext == "" and text.startswith("#!")):
                 names, flagged = scan_sh(text), []
             else:
@@ -414,13 +600,17 @@ def main():
             continue
         for n, how in names:
             add(n, how, f)
-        for ln, why in flagged:
-            flagged_all.setdefault((f, lines[ln - 1].strip() if ln - 1 < len(lines) else ""), []).append(why)
+        for ln, why, scope in flagged:
+            flagged_all.setdefault((f, lines[ln - 1].strip() if ln - 1 < len(lines) else ""), []).append((why, scope))
 
-    for (f, snippet), whys in sorted(flagged_all.items()):
+    for (f, snippet), items in sorted(flagged_all.items()):
         want = exceptions.get((f, snippet))
-        if want is None or want[0] != len(whys):
-            errors.append(f"unresolved\t{f}\t{len(whys)} time(s), reviewed {want[0] if want else 0}\t{whys[0]}\t{snippet}")
+        whys = [w for w, _s in items]
+        scopes = sorted(sc for _w, sc in items if sc)
+        if want is None or want[0] != len(items):
+            errors.append(f"unresolved\t{f}\t{len(items)} time(s), reviewed {want[0] if want else 0}\t{whys[0]}\t{snippet}")
+        elif want[2] != scopes:
+            errors.append(f"scope-changed\t{f}\tthe function that holds this reviewed line changed (hash {','.join(scopes) or 'none'}, reviewed {','.join(want[2]) or 'none'})\t{snippet}")
         else:
             for n in want[1]:
                 add(n, "exception", f)
@@ -450,20 +640,27 @@ def main():
             errors.append(f"db-names\t{SETTINGS_FILE}\tSettingEnvVar is not exactly the two spreads of the two unions")
         if sum(1 for t in settings_toks if t.kind == "id" and t.val == "SettingEnvVar") < 1:
             errors.append(f"db-names\t{SETTINGS_FILE}\tSettingEnvVar is not defined here")
-    act = toks_of.get(ACTIVATION_FILE)
-    if act is None:
-        errors.append(f"db-filter\t{ACTIVATION_FILE}\tnot found")
-    else:
-        imp = [i for i in range(len(act) - 6) if act[i].val == "import" and any(t.val == "SettingEnvVar" for t in act[i:i + 8])
-               and any(t.kind == "str" and t.val == "app/server/lib/gristSettings" for t in act[i:i + 12])]
-        if len(imp) != 1 or sum(1 for t in act if t.kind == "id" and t.val == "SettingEnvVar") != 2:
-            errors.append(f"db-filter\t{ACTIVATION_FILE}\tSettingEnvVar must be imported once from app/server/lib/gristSettings and used once (the pick)")
-        h = block_hash(act)
-        reviewed_hash = [c[2] for c in reviewed if c[0] == "block" and c[1] == ACTIVATION_FILE]
-        if h is None:
-            errors.append(f"db-filter\t{ACTIVATION_FILE}\tthe block `if (props.prefs.envVars) {{...}}` is not found exactly once")
-        elif h not in reviewed_hash:
-            errors.append(f"db-filter\t{ACTIVATION_FILE}\tthe envVars block changed: read it, then put this hash in the reviewed file: {h}")
+    # The reading side of the database: every call of AppSettings.setEnvVars is flagged unless its argument is pickSettingEnvVars(...), and the code that does the filtering and the code that
+    # holds the sources are the reviewed ones (file or function token hashes in the reviewed file), whatever writes the row.
+    reviewed_hash = {(c[0], c[1]): c[2] for c in reviewed if c[0] in ("filehash", "funchash")}
+    for kind, target in REQUIRED_HASHES:
+        path, _, fname = target.partition("#")
+        toks = toks_of.get(path)
+        if toks is None:
+            errors.append(f"read-filter\t{path}\tnot found")
+            continue
+        body = toks if kind == "filehash" else function_tokens(toks, fname)
+        if body is None:
+            errors.append(f"read-filter\t{target}\tthe function is not found exactly once")
+            continue
+        h = tok_hash(body)
+        want_h = reviewed_hash.get((kind, target))
+        if want_h is None:
+            errors.append(f"read-filter\t{target}\tnot in the reviewed file: read it, then put this hash there: {h}")
+        elif want_h != h:
+            errors.append(f"read-filter\t{target}\tchanged: read it, then put this hash in the reviewed file: {h}")
+    for key in sorted(k for k in reviewed_hash if k not in {(a_, b_) for a_, b_ in REQUIRED_HASHES}):
+        errors.append(f"stale-hash\t{key[1]}\tin the reviewed file but not required by the script")
     db_names = sorted(set(db_names))
     for n in db_names:
         if n not in found:
@@ -471,7 +668,7 @@ def main():
 
     # The names that Grist reserves for a site (the operator refuses a namespace that has one: grist.CheckSiteName): the file of the fork must say what the reviewed file says.
     try:
-        otoks = tokenize(git(a.repo, "show", f"{a.ref}:{SITE_FILE}"))
+        otoks = tokenize(blobs.get(SITE_FILE))
     except (TokenizeError, subprocess.CalledProcessError) as e:
         otoks = None
         errors.append(f"site-names\t{SITE_FILE}\tcannot be read: {e}")
@@ -495,19 +692,6 @@ def main():
             errors.append(f"site-names\t{SITE_FILE}\tthe reserved names changed: new {sorted(names - want_names)}, gone {sorted(want_names - names)}; update grist.ReservedSiteNames and the reviewed file")
         if prefixes != want_prefixes:
             errors.append(f"site-names\t{SITE_FILE}\tthe reserved prefixes are {prefixes}, reviewed {want_prefixes}; update grist.ReservedSitePrefixes and the reviewed file")
-
-    # Every writer or passer of the install settings is reviewed, with its count.
-    rw = {(c[1], c[2]): int(c[3]) for c in reviewed if c[0] == "writer"}
-    reviewed_writers = {}
-    for c in reviewed:
-        if c[0] == "writer":
-            reviewed_writers[(c[1], c[2])] = int(c[3])
-    for key, cnt in sorted(writer_lines.items()):
-        if reviewed_writers.get(key) != cnt:
-            errors.append(f"writer\t{key[0]}\t{cnt} time(s), reviewed {reviewed_writers.get(key, 0)}\t{key[1]}")
-    for key in sorted(set(reviewed_writers) - set(writer_lines)):
-        errors.append(f"stale-writer\t{key[0]}\t{key[1]}")
-    del rw
 
     # A name that the operator pins to the empty string must be one that Grist counts as set when it is empty: with acceptedValues that lack "" an empty value
     # is refused or ignored, and the database would be read (ADR-0031).
