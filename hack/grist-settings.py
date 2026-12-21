@@ -297,6 +297,8 @@ def scan_js(text, path=""):
         if t.kind in ("str", "tpl"):
             if t.val in ("process", "node:process"):
                 flag(t, i, "an import or a require of process")
+            if t.val.startswith("app/client/") and not path.startswith("stubs/app/client/"):
+                flag(t, i, "a server file imports app/client, which the script does not scan")
             if re.fullmatch(r"GRIST_[A-Z0-9_]+", t.val):
                 found.append((t.val, "mention"))
             # a quoted key: "envVar": ..., `envVar`: ..., ["envVar"]: ...
@@ -643,7 +645,8 @@ def main():
     # The reading side of the database: every call of AppSettings.setEnvVars is flagged unless its argument is pickSettingEnvVars(...), and the code that does the filtering and the code that
     # holds the sources are the reviewed ones (file or function token hashes in the reviewed file), whatever writes the row.
     reviewed_hash = {(c[0], c[1]): c[2] for c in reviewed if c[0] in ("filehash", "funchash")}
-    for kind, target in REQUIRED_HASHES:
+    wanted = list(REQUIRED_HASHES) + sorted((k, t) for (k, t) in reviewed_hash if (k, t) not in REQUIRED_HASHES)
+    for kind, target in wanted:
         path, _, fname = target.partition("#")
         toks = toks_of.get(path)
         if toks is None:
@@ -659,8 +662,6 @@ def main():
             errors.append(f"read-filter\t{target}\tnot in the reviewed file: read it, then put this hash there: {h}")
         elif want_h != h:
             errors.append(f"read-filter\t{target}\tchanged: read it, then put this hash in the reviewed file: {h}")
-    for key in sorted(k for k in reviewed_hash if k not in {(a_, b_) for a_, b_ in REQUIRED_HASHES}):
-        errors.append(f"stale-hash\t{key[1]}\tin the reviewed file but not required by the script")
     db_names = sorted(set(db_names))
     for n in db_names:
         if n not in found:
