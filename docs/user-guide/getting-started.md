@@ -228,7 +228,7 @@ metadata:
   namespace: acme
 spec:
   platformRef: {name: dev}
-  version: "2027.1.0-alpha.11"
+  version: "2027.1.0-alpha.14"
   domain: example.com
   identity:
     mode: private

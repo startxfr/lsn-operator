@@ -353,12 +353,17 @@ gives the values of each chart for single sign-on and global logout.
 
 ## Known limitations
 
-- **TLS verification of the OIDC calls can be turned off by a team, for its own apps**, until a release of the Suite carries the list of
-  allowed values (`allowedValues`, ADR-0029): no published release carries it yet. The operator gives the apps the CA of Keycloak; it
-  does not stop a team from setting an app value that disables the check. This is a known limit of `v0.11` (decision of 2026-12-13, kept on
-  2026-12-18).
+- **A lost back-channel logout leaves the session of the user in that app valid until the app session expires**: 12 hours for
+  Docs (`SESSION_COOKIE_AGE`, `60*60*12` by default, which an environment variable can change), Drive and Messages (`60*60*12` in
+  their settings); neither the operator nor the charts set it. Keycloak does not retry a back-channel call that fails or times out
+  (5 seconds), so a slow or unavailable app misses the logout. Logging out from the app itself is not affected. This is a residual of
+  the protocol upstream, not a fault of the operator: a logout at Keycloak is best effort for an app that is slow to answer.
+- **TLS verification of the OIDC calls**: from `v0.11` the lists of allowed values (ADR-0029) leave no app value that turns it off: such a
+  value is off the list, so it is dropped (`ValueNotAllowed`) or refuses the app (`PolicyRefused`), for the apps of a `Suite` and for a
+  standalone app (which needs a suite release with a list). Before `v0.11` a team could turn it off for
+  its own apps through their values.
 - A logout started at ProConnect does not reach Keycloak, so the apps keep their
-  sessions; ProConnect comes in `v0.11`.
+  sessions; the operator does not configure ProConnect yet.
 - The Keycloak of a managed platform exposes its admin console (`/admin`) and the master
   realm on its public hostname. Restrict them at your router or ingress until the operator
   separates the admin hostname.
