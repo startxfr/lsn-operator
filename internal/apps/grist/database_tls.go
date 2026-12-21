@@ -41,7 +41,14 @@ const (
 	DatabaseOfTheSuite
 	// DatabaseSecretNotTheSuites is a Grist of a Suite whose database Secret is not the Suite's: nothing is decided, the app waits.
 	DatabaseSecretNotTheSuites
+	// DatabaseOfTheSuiteExternal is the Secret of the Suite when the PostgreSQL of the platform is an external server: the mode is the one that the SuitePlatform component sets (given as the
+	// sslmode argument of DatabaseTLS), never the one in the Secret; the CA is the ca.crt that the Suite copied from caSecretRef.
+	DatabaseOfTheSuiteExternal
 )
+
+// ErrExternalCAPending says that the platform's external PostgreSQL asks for verify-full and the connection Secret holds no CA yet: the app waits. No word of CloudNativePG: nothing of it is involved.
+var ErrExternalCAPending = errors.New("the platform's PostgreSQL is an external server that is checked with verify-full, and the connection Secret has no ca.crt yet (the CA Secret of the platform component, caSecretRef): " +
+	"Grist waits for it, and never connects without checking the certificate")
 
 // DatabaseTLS decides the TLS of the connection to PostgreSQL (ADR-0031, WP-0014 T13). The operator decides, the Secret does not choose:
 //   - the PostgreSQL of the Suite (the Secret is the one that the Suite wrote): always verify-full against the CA of that Secret. An edit of the sslmode of the Secret, to disable or anything else,
@@ -61,6 +68,8 @@ func DatabaseTLS(sslmode string, hasCA bool, origin DatabaseOrigin) (string, err
 			return "", ErrDatabaseCAPending
 		}
 		return SSLVerifyFull, nil
+	case DatabaseOfTheSuiteExternal:
+		return externalPlatformTLS(sslmode, hasCA)
 	case DatabaseExternal:
 	default:
 		return "", fmt.Errorf("unknown origin of the database: %d", origin)
@@ -82,4 +91,25 @@ func DatabaseTLS(sslmode string, hasCA bool, origin DatabaseOrigin) (string, err
 	}
 	return "", fmt.Errorf("the database Secret holds %s: Grist accepts only sslmode verify-full with a ca.crt, or an explicit sslmode disable with no ca.crt "+
 		"(a connection in cleartext); the other libpq modes mean something else for its driver, and a missing sslmode is not disable", what)
+}
+
+// externalPlatformTLS maps the sslMode that the SuitePlatform component of an external PostgreSQL sets (the platform administrator's choice, never the Secret's) to what Grist does. The mapping is
+// closed and nothing is changed in silence: verify-full with a CA is verify-full; disable is disable (the platform administrator's explicit choice, the condition says that it is cleartext); require is
+// refused, because the driver of Grist reads it as a full check and the platform did not ask for one; verify-ca is refused with "set verify-full"; any other value is refused.
+func externalPlatformTLS(platformMode string, hasCA bool) (string, error) {
+	switch platformMode {
+	case SSLVerifyFull:
+		if !hasCA {
+			return "", ErrExternalCAPending
+		}
+		return SSLVerifyFull, nil
+	case SSLDisable:
+		return SSLDisable, nil
+	case "require":
+		return "", fmt.Errorf("the PostgreSQL component of the platform sets sslMode require: Grist refuses it (the driver of Grist would read it as a full check of the certificate, which the platform did not ask for); " +
+			"set verify-full with the CA of the server, or disable if the server is meant to be in cleartext")
+	case "verify-ca":
+		return "", fmt.Errorf("the PostgreSQL component of the platform sets sslMode verify-ca: Grist refuses it, because it would check more than the platform asked for (the host name): set verify-full")
+	}
+	return "", fmt.Errorf("the PostgreSQL component of the platform sets an sslMode that Grist does not accept: Grist accepts only verify-full with the CA of the server, or disable; set one of them")
 }

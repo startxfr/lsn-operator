@@ -131,9 +131,10 @@ func TestGristDatabaseTLSOfAGristOfASuiteNeverFallsBackToTheExternalRules(t *tes
 		t.Fatal(err)
 	}
 	suite := &lasuitev1alpha1.Suite{ObjectMeta: metav1.ObjectMeta{Name: "with", Namespace: "acme", UID: "u-with"},
-		Spec:   lasuitev1alpha1.SuiteSpec{Apps: lasuitev1alpha1.SuiteApps{Grist: &lasuitev1alpha1.SuiteGristApp{SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true}}}},
+		Spec:   lasuitev1alpha1.SuiteSpec{PlatformRef: lasuitev1alpha1.PlatformReference{Name: "platform"}, Apps: lasuitev1alpha1.SuiteApps{Grist: &lasuitev1alpha1.SuiteGristApp{SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true}}}},
 		Status: lasuitev1alpha1.SuiteStatus{CreatedApps: map[string]types.UID{"grist": recordedUID}}}
-	r := &appReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(suite).Build(), app: gristApp{enabled: true}}
+	platform := &lasuitev1alpha1.SuitePlatform{ObjectMeta: metav1.ObjectMeta{Name: "platform"}} // no component listed: the PostgreSQL is a managed cluster
+	r := &appReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(suite, platform).Build(), app: gristApp{enabled: true}}
 	yes := true
 	owner := []metav1.OwnerReference{{APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "Suite", Name: "with", UID: "u-with", Controller: &yes}}
 	name := infra.SecretName("with", "grist", infra.ConnectionDatabase)
@@ -179,6 +180,91 @@ func TestGristDatabaseTLSOfAGristOfASuiteNeverFallsBackToTheExternalRules(t *tes
 			}
 			if st != nil && (strings.Contains(st.message, "DBCAMARKER") || strings.Contains(st.message, databaseCAMarker)) {
 				t.Errorf("the message holds the content of the Secret: %q", st.message)
+			}
+		})
+	}
+}
+
+// TestGristDatabaseTLSOfAnExternalServerOfThePlatformFollowsThePlatformAndNeverTheSecret (WP-0014 T5 and T13; lsn-main 2026-12-21, the five points of lsn-security): for a Grist that a Suite made, on a platform
+// whose PostgreSQL is an external server, the mode is the sslMode of the SuitePlatform component, through the platform reference of the Suite, and the sslmode of the Secret changes nothing; the CA still comes
+// from the Secret (the Suite copies it from caSecretRef). The mapping is closed: verify-full with a CA is verify-full, disable is disable (Cleartext), require and verify-ca and anything else are refused with a
+// message that names the platform's choice, and no message of an external server says CloudNativePG. A managed cluster is verify-full whatever the Secret says.
+func TestGristDatabaseTLSOfAnExternalServerOfThePlatformFollowsThePlatformAndNeverTheSecret(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := lasuitev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	yes := true
+	owner := []metav1.OwnerReference{{APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "Suite", Name: "with", UID: "u-with", Controller: &yes}}
+	name := infra.SecretName("with", "grist", infra.ConnectionDatabase)
+	suitesSecret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "acme", OwnerReferences: owner}}
+	suiteGrist := &lasuitev1alpha1.Grist{ObjectMeta: metav1.ObjectMeta{Name: "grist", Namespace: "acme", UID: recordedUID, OwnerReferences: owner}}
+	const waits, refuses, decides = "waits", "refuses", "decides"
+	external := func(mode lasuitev1alpha1.PostgreSQLSSLMode) []lasuitev1alpha1.Component {
+		return []lasuitev1alpha1.Component{{Kind: lasuitev1alpha1.ComponentPostgreSQL, Managed: false, External: &lasuitev1alpha1.ExternalComponent{SSLMode: mode}}}
+	}
+	for _, tc := range []struct {
+		name         string
+		components   []lasuitev1alpha1.Component
+		ca           string
+		want, result string
+		contains     string
+	}{
+		{"an external server, verify-full, a CA", external("verify-full"), testDatabaseCA, grist.SSLVerifyFull, decides, ""},
+		{"an external server, no sslMode (the default is verify-full), a CA", external(""), testDatabaseCA, grist.SSLVerifyFull, decides, ""},
+		{"an external server, verify-full, no CA yet", external("verify-full"), "", "", waits, "caSecretRef"},
+		{"an external server, disable", external("disable"), "", grist.SSLDisable, decides, ""},
+		{"an external server, disable, and a CA in the Secret", external("disable"), testDatabaseCA, grist.SSLDisable, decides, ""},
+		{"an external server, require", external("require"), testDatabaseCA, "", refuses, "sslMode require"},
+		{"an external server, verify-ca", external("verify-ca"), testDatabaseCA, "", refuses, "set verify-full"},
+		{"an external server, prefer", external("prefer"), testDatabaseCA, "", refuses, "does not accept"},
+		{"an external server, allow", external("allow"), "", "", refuses, "does not accept"},
+		{"a managed cluster, a CA", nil, testDatabaseCA, grist.SSLVerifyFull, decides, ""},
+		{"a managed cluster, no CA yet", nil, "", "", waits, "CloudNativePG"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			platform := &lasuitev1alpha1.SuitePlatform{ObjectMeta: metav1.ObjectMeta{Name: "platform"}, Spec: lasuitev1alpha1.SuitePlatformSpec{Components: tc.components}}
+			suite := &lasuitev1alpha1.Suite{ObjectMeta: metav1.ObjectMeta{Name: "with", Namespace: "acme", UID: "u-with"},
+				Spec:   lasuitev1alpha1.SuiteSpec{PlatformRef: lasuitev1alpha1.PlatformReference{Name: "platform"}, Apps: lasuitev1alpha1.SuiteApps{Grist: &lasuitev1alpha1.SuiteGristApp{SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true}}}},
+				Status: lasuitev1alpha1.SuiteStatus{CreatedApps: map[string]types.UID{"grist": recordedUID}}}
+			r := &appReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(suite, platform).Build(), app: gristApp{enabled: true}}
+			// The sslmode of the Secret changes nothing, whatever it says.
+			var first string
+			for i, secretMode := range []string{"", "disable", "verify-full", "require", "verify-ca", "anything"} {
+				got, st := r.gristDatabaseTLS(context.Background(), suiteGrist, suitesSecret, secretMode, tc.ca)
+				summary := got
+				if st != nil {
+					summary = "step:" + string(rune('0'+int(st.state))) + ":" + st.message
+				}
+				if i == 0 {
+					first = summary
+					switch tc.result {
+					case decides:
+						if st != nil || got != tc.want {
+							t.Fatalf("got %q, step %v; want %q", got, st, tc.want)
+						}
+					case waits:
+						if st == nil || st.state != stateProgressing {
+							t.Fatalf("got %q, step %v; the app must wait", got, st)
+						}
+					case refuses:
+						if st == nil || st.state != stateDegraded {
+							t.Fatalf("got %q, step %v; the platform's choice must be refused", got, st)
+						}
+					}
+					if st != nil && tc.contains != "" && !strings.Contains(st.message, tc.contains) {
+						t.Errorf("the message does not hold %q: %q", tc.contains, st.message)
+					}
+					if st != nil && len(tc.components) > 0 && strings.Contains(st.message, "CloudNativePG") {
+						t.Errorf("a message of an external server names CloudNativePG: %q", st.message)
+					}
+				}
+				if summary != first {
+					t.Errorf("the sslmode %q of the Secret changes the result: %q, first %q", secretMode, summary, first)
+				}
 			}
 		})
 	}

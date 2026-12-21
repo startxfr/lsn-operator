@@ -447,9 +447,24 @@ func (r *appReconciler) gristDatabaseTLS(ctx context.Context, g *lasuitev1alpha1
 			return "", &step{stateProgressing, lasuitev1alpha1.ReasonReconciling, errDatabaseCANotCertificates, waitDelay}
 		}
 	}
+	// The Secret of the Suite: the PostgreSQL of the Suite is a cluster of CloudNativePG (always verify-full with its CA, whatever the Secret says), or an external server of the platform, whose sslMode is
+	// the choice of the platform administrator in the SuitePlatform component, read here and never taken from the Secret (WP-0014 T5 and T13).
+	if origin == grist.DatabaseOfTheSuite {
+		suite, err := r.suiteOf(ctx, g)
+		if err != nil || suite == nil {
+			return "", &step{stateDegraded, lasuitev1alpha1.ReasonSuiteUnreadable, suiteUnreadable, retryDelay}
+		}
+		sp := &lasuitev1alpha1.SuitePlatform{}
+		if err := r.Get(ctx, client.ObjectKey{Name: suite.Spec.PlatformRef.Name}, sp); err != nil {
+			return "", &step{stateDegraded, lasuitev1alpha1.ReasonSuiteUnreadable, suiteUnreadable, retryDelay}
+		}
+		if component := infra.Effective(sp.Spec.Components, suite.Spec.Components)[lasuitev1alpha1.ComponentPostgreSQL]; !component.Managed {
+			origin, dbMode = grist.DatabaseOfTheSuiteExternal, infra.SSLMode(component.External)
+		}
+	}
 	dbTLS, err := grist.DatabaseTLS(dbMode, dbCA != "", origin)
 	switch {
-	case errors.Is(err, grist.ErrDatabaseCAPending), errors.Is(err, grist.ErrDatabaseSecretNotTheSuites):
+	case errors.Is(err, grist.ErrDatabaseCAPending), errors.Is(err, grist.ErrExternalCAPending), errors.Is(err, grist.ErrDatabaseSecretNotTheSuites):
 		return "", &step{stateProgressing, lasuitev1alpha1.ReasonReconciling, err.Error(), waitDelay}
 	case err != nil:
 		return "", &step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, err.Error(), 0}
@@ -485,7 +500,7 @@ func setGristDatabaseTLS(g *lasuitev1alpha1.Grist, mode string) {
 		Reason: lasuitev1alpha1.ReasonDatabaseVerified, Message: "the connection to PostgreSQL checks the certificate and the host name against the CA of the database connection Secret"}
 	if mode != grist.SSLVerifyFull {
 		cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, lasuitev1alpha1.ReasonDatabaseCleartext,
-			"the connection to PostgreSQL is in cleartext: the database Secret says sslmode disable"
+			"the connection to PostgreSQL is in cleartext: sslmode disable was chosen, in the database Secret of this Grist or in the PostgreSQL component of the platform"
 	}
 	meta.SetStatusCondition(&g.Status.Conditions, cond)
 }
