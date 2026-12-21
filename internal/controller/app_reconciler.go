@@ -1036,8 +1036,9 @@ func (r *appReconciler) readKeysOf(ctx context.Context, a appObject, ref *corev1
 //   - the Secret has the name that the operator gives to the oidc Secret of that app of that Suite, the labels of that Suite, and that
 //     Suite as its controller (applyOwned).
 //
-// A team that can write Secrets in the namespace of its Suite can still edit the Secret of the operator between two passes of the Suite,
-// which writes it back: that changes the trust of the pods of its own apps only.
+// A team that can write Secrets in the namespace of its Suite can still edit the Secret of the operator: the Suite writes back the keys
+// that it writes, but a key that it does not write (a ca.crt added while the platform reaches Keycloak over HTTP) stays, as server-side
+// apply keeps the fields of another manager. That changes the trust of the pods of its own apps only.
 func trustsItsOwnCA(secret *corev1.Secret, suite *lasuitev1alpha1.Suite, app string) bool {
 	return secret != nil && suite != nil && len(secret.Data[infra.KeyCACert]) > 0 && suite.Spec.Identity.Clients == nil &&
 		secret.Name == infra.SecretName(suite.Name, app, identity.ConnectionOIDC) &&
