@@ -93,10 +93,47 @@ def ends_ok(toks, j):
     return t is None or (t.kind == "p" and t.val in {",", "}", ")", "]", ";"})
 
 
+def accepted_values(toks, i):
+    """The acceptedValues of the object literal that holds the token i: (has, empty_ok). empty_ok is False when the list is not literal or lacks the empty string."""
+    depth, a = 0, i
+    while a > 0:
+        a -= 1
+        t = toks[a]
+        if isp(t, "}"):
+            depth += 1
+        elif isp(t, "{"):
+            if depth == 0:
+                break
+            depth -= 1
+    depth, b = 0, i
+    while b < len(toks) - 1:
+        b += 1
+        t = toks[b]
+        if isp(t, "{"):
+            depth += 1
+        elif isp(t, "}"):
+            if depth == 0:
+                break
+            depth -= 1
+    for k in range(a, b):
+        if toks[k].kind == "id" and toks[k].val == "acceptedValues" and isp(at(toks, k + 1), ":"):
+            if not isp(at(toks, k + 2), "["):
+                return True, False
+            vals, j = [], k + 3
+            while j < len(toks) and not isp(toks[j], "]"):
+                if toks[j].kind == "str":
+                    vals.append(toks[j].val)
+                elif not isp(toks[j], ","):
+                    return True, False
+                j += 1
+            return True, "" in vals
+    return False, True
+
+
 def scan_js(text):
     """Returns (found [(name, how)], flagged [(line, why)], writers [line])."""
     toks = tokenize(text)
-    found, flagged, writers = [], [], []
+    found, flagged, writers, accepts = [], [], [], []
     for i, t in enumerate(toks):
         prev, nxt = at(toks, i - 1), at(toks, i + 1)
         after_dot = prev is not None and prev.kind == "p" and prev.val in {".", "?.", "!."}
@@ -132,6 +169,8 @@ def scan_js(text):
                 names, j, ok = lit_value(toks, k)
                 if ok and ends_ok(toks, j):
                     found.extend((n, "appSettings") for n in names)
+                    has, empty_ok = accepted_values(toks, i)
+                    accepts.extend((n, has, empty_ok) for n in names)
                 else:
                     flagged.append((t.line, f"{v} is not one literal name or a list of literal names, each followed by , or }}"))
             elif isp(nxt, "=") and at(toks, i + 2) is not None and at(toks, i + 2).kind == "str":
@@ -153,7 +192,7 @@ def scan_js(text):
                 found.append((a2.val, "env"))
             else:
                 flagged.append((t.line, f"a call of {v} whose name is not a literal"))
-    return found, flagged, writers, toks
+    return found, flagged, writers, toks, accepts
 
 
 def scan_py(text):
@@ -330,6 +369,7 @@ def main():
             found[n] = (how, f)
 
     flagged_all = {}  # (file, line text) -> [why]
+    refuses_empty = set()  # names read with acceptedValues that lack the empty string
     writer_lines = {}  # (file, line text) -> count
     toks_of = {}
     for f in sorted(x for x in listing if x and not x.startswith(SKIP_PREFIX)):
@@ -351,7 +391,10 @@ def main():
         lines = text.split("\n")
         try:
             if f.endswith(CODE_JS):
-                names, flagged, writers, toks = scan_js(text)
+                names, flagged, writers, toks, accepts = scan_js(text)
+                for n, has, empty_ok in accepts:
+                    if has and not empty_ok:
+                        refuses_empty.add(n)
                 if f in (SETTINGS_FILE, ACTIVATION_FILE):
                     toks_of[f] = toks
                 for ln in writers:
@@ -438,6 +481,14 @@ def main():
         errors.append(f"stale-writer\t{key[0]}\t{key[1]}")
     del rw
 
+    # A name that the operator pins to the empty string must be one that Grist counts as set when it is empty: with acceptedValues that lack "" an empty value
+    # is refused or ignored, and the database would be read (ADR-0031).
+    for c in reviewed:
+        if c[0] == "emptypin":
+            if c[1] not in found:
+                errors.append(f"emptypin\t{c[1]}\tpinned to empty in the reviewed file but not read by the fork")
+            elif c[1] in refuses_empty:
+                errors.append(f"emptypin\t{c[1]}\tis pinned to the empty string but read with acceptedValues that lack it: the empty pin is not honoured")
     outside = {c[1] for c in reviewed if c[0] == "outside"}
     if a.table:
         classes = {}

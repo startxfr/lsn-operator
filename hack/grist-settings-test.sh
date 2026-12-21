@@ -195,6 +195,21 @@ printf 'app/server/lib/a.ts\tconst gone = 1;\t1\t\twhy\n' > "$tmp/exc-stale.tsv"
 expect "an exception that matches no line is an error" 1 "stale-exception" "" run "$base" "$bref" "$tmp/ok.tsv" "$tmp/exc-stale.tsv"
 printf 'app/server/lib/other.ts\tconst built = flag({ envVar: s3EnvVars("BUCKET") });\t1\tGRIST_BUILT\twhy\n' > "$tmp/exc-file.tsv"
 expect "an exception keyed on another file does not cover the line" 1 "unresolved" "" run "$d" "$r1" "$tmp/with-built.tsv" "$tmp/exc-file.tsv" "$tmp/rev-exc.tsv"
+# A name that the operator pins to the empty string must be read so that an empty value counts as set.
+emptypin() { # <description> <accepted values source, or empty> <expected exit> <text>
+  local d="$tmp/e-$RANDOM"; newrepo "$d"
+  printf 'const v = appSettings.flag("x").readString({ envVar: "GRIST_EMPTYPIN"%s });\n' "$2" >> "$d/app/server/lib/a.ts"
+  local r; r="$(commit "$d" e)"
+  table pinned GRIST_EMPTYPIN > "$tmp/emptypin.tsv"
+  { cat "$rev"; printf 'emptypin\tGRIST_EMPTYPIN\t-\ttest\n'; } > "$tmp/rev-emptypin.tsv"
+  expect "$1" "$3" "$4" "" run "$d" "$r" "$tmp/emptypin.tsv" "$none" "$tmp/rev-emptypin.tsv"
+}
+emptypin "an empty pin on a name read with no acceptedValues passes" "" 0 ""
+emptypin "an empty pin on a name whose acceptedValues hold the empty string passes" ', acceptedValues: ["", "on"]' 0 ""
+emptypin "an empty pin on a name whose acceptedValues lack the empty string fails" ', acceptedValues: ["on", "off"]' 1 $'emptypin\tGRIST_EMPTYPIN'
+emptypin "an empty pin on a name whose acceptedValues are not a literal list fails" ', acceptedValues: allowed' 1 $'emptypin\tGRIST_EMPTYPIN'
+d="$tmp/e-gone"; newrepo "$d"; r="$(commit "$d" e)"; { cat "$rev"; printf 'emptypin\tGRIST_NOT_READ\t-\ttest\n'; } > "$tmp/rev-gone.tsv"
+expect "an empty pin on a name that the fork does not read fails" 1 $'emptypin\tGRIST_NOT_READ' "" run "$d" "$r" "$tmp/ok.tsv" "$none" "$tmp/rev-gone.tsv"
 # What the database can store.
 mutate "the pick only in a comment" "db-filter" app/gen-server/entity/Activation.ts 'sed:s|Object.assign(this.prefs.envVars, pick(props.prefs.envVars, SettingEnvVar.values));|// Object.assign(this.prefs.envVars, pick(props.prefs.envVars, SettingEnvVar.values));|'
 mutate "a write added after the pick" "db-filter" app/gen-server/entity/Activation.ts 'sed:s|^    }$|      Object.assign(this.prefs.envVars, props.prefs.envVars);\n    }|'

@@ -1,6 +1,7 @@
 # Reviewed facts about the Grist fork that hack/grist-settings.py checks (WP-0014 T12). KIND<TAB>A<TAB>B<TAB>C.
 # block<TAB>FILE<TAB>sha256<TAB>WHY: the hash of the tokens of the block of that file that filters what the API stores in the database (comments dropped). A change makes the script fail until someone reads the block.
 # outside<TAB>NAME<TAB>-<TAB>WHY: a variable that the chart sets and that the fork does not read (Node, the Downward API), so the stale check skips it.
+# emptypin<TAB>NAME<TAB>-<TAB>WHY: a name that the operator pins to the empty string; the script fails when the fork reads it with acceptedValues that lack the empty string.
 # writer<TAB>FILE<TAB>LINE<TAB>COUNT: every line of app/ and stubs/ that holds setEnvVars, updateEnvVars, updatePrefs, updateFromProperties or envVars. A new line, or a copy of a reviewed one, makes the script fail.
 block	app/gen-server/entity/Activation.ts	a022b79d9ab7b84aa02e30db35f56d113bd1e1d8ba0a1dee7be42d0c61f69d96	if (props.prefs.envVars) {...} of Activation.updateFromProperties: Object.assign(this.prefs.envVars, pick(props.prefs.envVars, SettingEnvVar.values)), then the deletion of null and undefined values; read at 95214c9aa (Activation.ts:105-119)
 outside	NODE_EXTRA_CA_CERTS	-	Node reads it: the CA of the identity provider (ADR-0030)
@@ -65,3 +66,7 @@ writer	stubs/app/server/server.ts	appSettings.setEnvVars(newEnvVars);	1
 writer	stubs/app/server/server.ts	await activations.updateEnvVars(newEnvVars, manager);	1
 writer	stubs/app/server/server.ts	const envVars = (await activations.current(manager)).prefs?.envVars || {};	2
 writer	stubs/app/server/server.ts	const newEnvVars = { ...envVars, GRIST_ADMIN_EMAIL: onRestartSetAdminEmail };	1
+emptypin	GRIST_GETGRISTCOM_SECRET	-	pinned to the empty string by the operator (an empty provider secret makes the getgrist.com provider unavailable)
+emptypin	GRIST_EXT_FULL_EDITION_BASE_URL	-	pinned to the empty string (empty disables the download of the extensions at runtime)
+emptypin	GRIST_WIDGET_LIST_URL	-	pinned to the empty string unless the operator pins a widget list
+emptypin	ALLOWED_WEBHOOK_DOMAINS	-	set to the empty string by the chart (no webhook domain)
