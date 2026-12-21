@@ -68,7 +68,7 @@ and the app runs on kind and on the OpenShift lab with the edition and the login
   segments, and the condition names the reason only (no image, no registry: other tenants read it); the gate applies to a standalone `Grist` too (the
   `suite-admin` role creates one without a Suite), and the effect assertion of T4 checks the image of EVERY container, init container and sidecar (a free-form value can
   reach the image of the chart, lsn-main's review of T3); Grist is in the effect gate of D1 (`appsHoldHTTPS`) and
-  follows the label rule of `trustsItsOwnCA`.
+  follows the rule of `oidcCATrusted` (the Secret that the Suite controls, with the bundle and the issuers of the platform; v0.11.1).
 - [ ] T7 Exposure and policies: the hosts and routes ([ADR-0008](../adr/ADR-0008-platforms-and-exposure.md)); NetworkPolicies
   and the egress policy ([ADR-0019](../adr/ADR-0019-networkpolicies-of-a-suite.md)); webhooks and `REQUEST` off by default; the doc workers hold no client secret,
   `automountServiceAccountToken: false` everywhere, workers' egress to S3, Valkey and PostgreSQL only; the untrusted origin on a second site, and a condition

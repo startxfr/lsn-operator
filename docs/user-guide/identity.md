@@ -227,7 +227,7 @@ What the operator makes, with no setting from you:
     or argument (`start-dev`, `--profile=dev`, `--http-enabled=true`, `--debug`, `--config-file`, a system property) keeps the
     condition. Its variables must be the ones that the Keycloak operator and lsn-operator write: the `KC_` and `KCKEY_` ones, the
     options of the JVM (`JAVA_OPTS*`, `JAVA_ADD_OPENS`, `JAVA_LOCALE`, `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `_JAVA_OPTIONS`),
-    `POD_IP`, `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` and the `LSN_*_HASH` ones that roll it, each name once. Any other name
+    `POD_IP`, `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` and the three hashes that roll it (`LSN_TLS_HASH`, `LSN_DATABASE_HASH`, `LSN_INGRESS_TRUST_HASH`), each name once. Any other name
     (`CONFIG_ARGS`, which the launcher passes to its `eval`, `JAVA_HOME`, `PATH`, `LD_PRELOAD`, `SHELLOPTS`, `BASH_ENV`, `DEBUG`,
     `SMALLRYE_*`) keeps the condition, whatever its value, and so do `KC_DEBUG`, `KC_DEBUG_PORT` and `KC_DEBUG_SUSPEND`. So does,
     in the name of another variable or the value of any variable, in any case and spelling: `http-enabled` or the Quarkus option
@@ -242,8 +242,11 @@ What the operator makes, with no setting from you:
     per truststore. Any other mount (a `keycloak.conf`, `/opt/keycloak/providers`, `/etc/ld.so.preload`, the JVM) or a device
     keeps the condition (all of this from `v0.11.1`; `v0.11.0` checked fewer of these and no other container). Only a cluster
     admin can add these, through `spec.unsupported.podTemplate` or `spec.env` of the Keycloak resource, which is in the platform
-    namespace. This catches a mistake, not a cluster admin who means to hide the option, and the image is not read: a custom
-    `spec.image` may carry its own `kc.sh` or `keycloak.conf`.
+    namespace. A variable of options of the JVM that loads options or a library from a file (`-Xrun<lib>`, `-XX:VMOptionsFile`,
+    an `@argfile`) keeps the condition too. This catches a mistake, not a cluster admin who means to hide the option, and the image
+    is not read: a custom `spec.image` may carry its own `kc.sh` or `keycloak.conf`. The check is about HTTP: the transport of
+    the cache between the pods of Keycloak (JGroups) is not read, so `KC_CACHE_EMBEDDED_MTLS_ENABLED=false` or
+    `KC_CACHE_STACK=udp` give a cache in clear text inside the platform namespace with no condition.
 - **A `Suite` that is created while the platform records `https` can write its first oidc Secrets with the HTTP URL** (its status is written
   at the end of its first pass, and the platform counts a `Suite` with no status as new): if the platform closes the port in that window, the
   apps of that `Suite` get a closed port until its next pass, which rewrites the Secrets and rolls the apps. It heals by itself, sends no
@@ -253,6 +256,17 @@ What the operator makes, with no setting from you:
   the ConfigMap `lsn-trusted-ca` there, which OpenShift fills), never in a namespace of a Suite, where whoever can edit ConfigMaps could add a
   CA. Docs, Drive and Messages mount it and set `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` in the pods of their backend (backend, workers,
   Jobs); the pods restart once. The service CA issues only for names of Services, and a namespace can get a certificate for its own Services. The operator itself trusts only that CA to reach Keycloak.
+  From `v0.11.1` an app of a `Suite` whose identity the operator manages renders the CA only when the `ca.crt` of its Secret is, byte for
+  byte, that bundle, and only with the issuers of the platform (`issuer`, `internalIssuer`); otherwise it waits (`Progressing`) and,
+  for a `ca.crt` it does not use, says so in the warning event `CANotTrusted`.
+  **Known limit of `v0.11.1`, accepted (user decision of 2026-12-22):** the pods mount the oidc Secret itself, so a person or a
+  controller that can write Secrets in the namespace of a `Suite` can change the CA that the running pods of its apps trust, until
+  the `Suite` writes the bundle back; the app goes `Progressing` and says so. After an immutable edit, which the `Suite` answers by
+  deleting and making the Secret again, running pods may keep the copy that the kubelet cached until they restart. That writer is
+  already trusted with every Secret of the namespace ([ADR-0022](../adr/ADR-0022-threat-model-and-delegation.md),
+  [ADR-0028](../adr/ADR-0028-access-model-rbac-enrolment-and-delegation.md)). The issuers are checked, so it cannot send the tokens
+  to another host. The full closure, a CA read from an object that the namespace cannot write (a ClusterTrustBundle, or the CA in the
+  pod spec), is planned for `v0.12`.
 - The management port of Keycloak is reachable from `openshift-monitoring` and `openshift-user-workload-monitoring` only.
 
 **Trusted addresses.** Keycloak trusts `X-Forwarded-For` only from the addresses of the routers, which the operator reads from the cluster

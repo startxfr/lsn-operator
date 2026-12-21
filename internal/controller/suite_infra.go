@@ -792,7 +792,8 @@ func (r *SuiteReconciler) applyOwned(ctx context.Context, s *lasuitev1alpha1.Sui
 		if existing != nil && existing.Immutable != nil && *existing.Immutable {
 			// The Suite never makes a Secret immutable: one that it controls and that is, was made so by someone else, and no apply
 			// can change it any more (a ca.crt that a team wrote would stay for good; R11 of lsn-security on 7a0343e..cc8f0fc, M1).
-			// That very object (its UID) is deleted, and made again at the next pass.
+			// That very object (its UID) is deleted, and made again at the next pass. Running pods that mount it may keep the copy that
+			// the kubelet cached until they restart (the known limit of identity.md).
 			if err := r.Delete(ctx, existing, client.Preconditions{UID: &existing.UID}); client.IgnoreNotFound(err) != nil {
 				return fmt.Errorf("delete the immutable Secret %s: %w", existing.Name, err)
 			}
