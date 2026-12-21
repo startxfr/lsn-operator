@@ -518,6 +518,20 @@ func proConnectWarning(s *lasuitev1alpha1.Suite) {
 		ObservedGeneration: s.Generation})
 }
 
+// gristWarning says, on a Suite that enables Grist, that this operator does not run it (ConditionGristNotAvailable; F1 of the B9 lab
+// gate of v0.11.0, lsn-main): spec.apps.grist was ignored in silence. Nothing is made for Grist and nothing is refused; the condition
+// goes when the Suite no longer enables it. writeStatus calls it, as proConnectWarning.
+func gristWarning(s *lasuitev1alpha1.Suite) {
+	if g := s.Spec.Apps.Grist; g == nil || !g.Enabled {
+		meta.RemoveStatusCondition(&s.Status.Conditions, lasuitev1alpha1.ConditionGristNotAvailable)
+		return
+	}
+	meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionGristNotAvailable,
+		Status: metav1.ConditionTrue, Reason: lasuitev1alpha1.ReasonFeatureDisabled,
+		Message: "this operator does not run Grist: spec.apps.grist is ignored and nothing is made for it (Grist comes in a later " +
+			"release, behind the operator flag --enable-grist)", ObservedGeneration: s.Generation})
+}
+
 // writeStatus writes the status of a Suite when it differs from the one that was read, and keeps the transition time of the
 // conditions whose status did not change: a Suite that waits goes through Available and Progressing in one pass, and
 // stamping the times again would write its status at every pass, each write starting the next pass.
@@ -525,6 +539,7 @@ func (r *SuiteReconciler) writeStatus(ctx context.Context, s *lasuitev1alpha1.Su
 	// On every write, the refusals before the finalizer included: a public-sector Suite in a namespace that is not enrolled
 	// says it too, and a Suite that leaves public-sector mode while refused loses the condition.
 	proConnectWarning(s)
+	gristWarning(s)
 	s.Status.Conditions = settleConditions(before.Conditions, s.Status.Conditions)
 	if apiequality.Semantic.DeepEqual(before, &s.Status) {
 		return nil

@@ -110,6 +110,8 @@ var _ = Describe("Suite controller", func() {
 			ObjectMeta: metav1.ObjectMeta{Name: tenantNS}}))).To(Succeed())
 		suite := newSuite("ctl-enrol")
 		suite.Namespace, suite.Spec.PlatformRef.Name = tenantNS, "ctl-enrol"
+		// Grist enabled, which this operator does not run (F1 of the B9 lab gate of v0.11.0).
+		suite.Spec.Apps.Grist = &lasuitev1alpha1.SuiteGristApp{SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true}}
 		Expect(k8sClient.Create(ctx, suite)).To(Succeed())
 		bound := false
 		r := suiteReconciler(allProviders)
@@ -156,6 +158,9 @@ var _ = Describe("Suite controller", func() {
 		// A refused public-sector Suite says that this version does not configure ProConnect, as any other.
 		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionProConnectNotConfigured, metav1.ConditionTrue,
 			lasuitev1alpha1.ReasonProConnectNotConfigured)
+		// And that this operator does not run Grist, on every status write as well.
+		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionGristNotAvailable, metav1.ConditionTrue,
+			lasuitev1alpha1.ReasonFeatureDisabled)
 		// A Suite that has not passed the checks has no finalizer: nothing to clean up on the platform side (S1).
 		Expect(controllerutil.ContainsFinalizer(s, lasuitev1alpha1.Finalizer)).To(BeFalse())
 

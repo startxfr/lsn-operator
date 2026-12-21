@@ -332,6 +332,10 @@ The charts follow one contract of values for OpenShift, the OIDC providers,
 `existingSecret` and placement:
 [values contract of the STARTX charts](https://github.com/startxfr/lsn-startx-context/blob/main/docs/guides/startx-charts-values-contract.md).
 
+- **Grist.** This operator does not run Grist yet: a `Suite` that enables `spec.apps.grist` makes nothing for it, refuses
+  nothing else, and shows the warning condition `GristNotAvailable` (`True`, reason `FeatureDisabled`) from `v0.11.1`
+  (`v0.11.0` ignored it in silence). Grist comes in a later release, behind the operator flag `--enable-grist`. A `Grist`
+  resource on its own gets no status.
 - **Drive.** The chart names its CronJobs `<name>-backend-<job>`, and a CronJob name has
   at most 52 characters: the longest job fits with the name `drive`, the one a `Suite`
   gives, and not with a longer name. The malware-check CronJobs run without effect until

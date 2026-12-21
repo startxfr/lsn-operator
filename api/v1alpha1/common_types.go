@@ -99,6 +99,9 @@ const (
 	// spec.identity.clients, ProConnect is configured by the customer in its own realm or provider. Nothing is refused. Absent
 	// otherwise.
 	ConditionProConnectNotConfigured = "ProConnectNotConfigured"
+	// ConditionGristNotAvailable: True (a warning) on a Suite that enables Grist (spec.apps.grist) while this operator does not run
+	// Grist: nothing is made for it, and nothing else is refused. Absent otherwise.
+	ConditionGristNotAvailable = "GristNotAvailable"
 )
 
 // Condition reasons. They are part of the API: users and tools match on them.
@@ -224,6 +227,8 @@ const (
 	// ReasonProConnectNotConfigured: the Suite is in public-sector mode, and this version of the operator does not configure
 	// ProConnect.
 	ReasonProConnectNotConfigured = "ProConnectNotConfigured"
+	// ReasonFeatureDisabled: the Suite asks for a feature that this operator does not run (Grist).
+	ReasonFeatureDisabled = "FeatureDisabled"
 	// ReasonNamespaceNotAllowed: the namespace of a Suite is not among the namespaces that its SuitePlatform allows.
 	ReasonNamespaceNotAllowed = "NamespaceNotAllowed"
 	// ReasonDomainNotAllowed: the domain of a Suite is not among the domains that its SuitePlatform allows.

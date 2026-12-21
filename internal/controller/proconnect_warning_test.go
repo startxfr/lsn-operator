@@ -47,3 +47,33 @@ func TestProConnectWarning(t *testing.T) {
 		t.Errorf("no mode (private by default): %+v", c)
 	}
 }
+
+// TestGristWarning checks F1 of the B9 lab gate of v0.11.0 (lsn-main): a Suite that enables Grist says that this operator does not run
+// it; one that does not, or no longer does, has no such condition.
+func TestGristWarning(t *testing.T) {
+	warning := func(s *lasuitev1alpha1.Suite) *metav1.Condition {
+		gristWarning(s)
+		return meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionGristNotAvailable)
+	}
+	s := &lasuitev1alpha1.Suite{}
+	s.Generation = 2
+	if c := warning(s); c != nil {
+		t.Fatalf("no Grist: %+v", c)
+	}
+	s.Spec.Apps.Grist = &lasuitev1alpha1.SuiteGristApp{SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true}}
+	c := warning(s)
+	if c == nil || c.Status != metav1.ConditionTrue || c.Reason != lasuitev1alpha1.ReasonFeatureDisabled || c.ObservedGeneration != 2 ||
+		!strings.Contains(c.Message, "--enable-grist") {
+		t.Fatalf("Grist enabled: %+v", c)
+	}
+	s.Spec.Apps.Grist.Enabled = false
+	if c := warning(s); c != nil {
+		t.Errorf("Grist disabled: %+v", c)
+	}
+	s.Spec.Apps.Grist = &lasuitev1alpha1.SuiteGristApp{SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true}}
+	warning(s)
+	s.Spec.Apps.Grist = nil
+	if c := warning(s); c != nil {
+		t.Errorf("Grist removed: %+v", c)
+	}
+}
