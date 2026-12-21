@@ -122,7 +122,7 @@ spec:
               --from-file=private.pem=/keys/private.pem \
               --from-file=yhub-private.pem=/keys/yhub-private.pem
           echo "secret docs-jwt-keys created"
-        image: dtzar/helm-kubectl:3.16.2
+        image: dtzar/helm-kubectl:3.16.2@sha256:fa7d53dae0efe38e62e38a4d014c6841d89da07e9cce698f463c00fe3f682138
         imagePullPolicy: IfNotPresent
         name: publish
         securityContext:
@@ -150,7 +150,7 @@ spec:
                   -out "/keys/$name"
               echo "$name generated"
           done
-        image: alpine/openssl:3.5.7
+        image: alpine/openssl:3.5.7@sha256:19f8eb9004a1dbaec323eed6094e9b6bcc1dbf2697ecb5fb8d2fad4e3336a8f7
         imagePullPolicy: IfNotPresent
         name: generate
         securityContext:
@@ -466,7 +466,7 @@ spec:
               name: docs-yhub-cache
         - name: REDIS_PREFIX
           value: yhub
-        image: lasuite/impress-yhub:v6.1.1
+        image: lasuite/impress-yhub:v6.1.1@sha256:99f1f0fddf1af849deaf0d71c86a867d0f509842a2141199c21b52b2ef8b1522
         imagePullPolicy: IfNotPresent
         name: docs
         securityContext:
@@ -1218,7 +1218,7 @@ spec:
         app.kubernetes.io/name: docs
     spec:
       containers:
-      - image: lasuite/impress-frontend:v6.1.1
+      - image: lasuite/impress-frontend:v6.1.1@sha256:d22ae3b1681da037639359144d73b53ac212fad63c5d1cf76cb561bc3f1726f3
         imagePullPolicy: IfNotPresent
         name: docs
         ports:
@@ -1352,7 +1352,7 @@ spec:
               name: docs-generated
         - name: COLLABORATION_BACKEND_BASE_URL
           value: http://docs-media-proxy:8081
-        image: lasuite/impress-y-provider:v6.1.1
+        image: lasuite/impress-y-provider:v6.1.1@sha256:f4322509364a2b06b0b90d630f68aaac29f8ff8575056b039b206f9aa4eb1385
         imagePullPolicy: IfNotPresent
         livenessProbe:
           httpGet:
@@ -1449,7 +1449,7 @@ spec:
           value: http://docs-media-proxy:8081
         - name: YHUB_JWT_PRIVATE_KEY_FILE
           value: /data/jwt/yhub-private.pem
-        image: lasuite/impress-yhub:v6.1.1
+        image: lasuite/impress-yhub:v6.1.1@sha256:99f1f0fddf1af849deaf0d71c86a867d0f509842a2141199c21b52b2ef8b1522
         imagePullPolicy: IfNotPresent
         livenessProbe:
           httpGet:
