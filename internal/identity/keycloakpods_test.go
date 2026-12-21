@@ -48,6 +48,14 @@ func TestKeycloakPodsServeNoHTTPMeasuresTheStatefulSet(t *testing.T) {
 		"another owner beside it, not controlling": func(s *appsv1.StatefulSet) {
 			s.OwnerReferences = append(s.OwnerReferences, metav1.OwnerReference{APIVersion: "v1", Kind: "ConfigMap", Name: "x", UID: "x"})
 		},
+		"arguments and a JAVA_OPTS that do not name http-enabled": func(s *appsv1.StatefulSet) {
+			c := &s.Spec.Template.Spec.Containers[1]
+			c.Args = []string{"start", "--optimized"}
+			c.Env = append(c.Env, corev1.EnvVar{Name: "JAVA_OPTS_KC_HEAP", Value: "-XX:MaxRAMPercentage=70"})
+		},
+		"http-enabled in the arguments of another container": func(s *appsv1.StatefulSet) {
+			s.Spec.Template.Spec.Containers[0].Args = []string{"--http-enabled=true"}
+		},
 	} {
 		s := closed()
 		change(s)
@@ -71,6 +79,36 @@ func TestKeycloakPodsServeNoHTTPMeasuresTheStatefulSet(t *testing.T) {
 				UID: "x", Controller: &yes})
 		},
 		"HTTP on": func(s *appsv1.StatefulSet) { keycloakEnv(s).Value = "true" },
+		// I10 (lsn-security, rc.2): only the exact "false" closes; Keycloak may read these as false, the gate does not try.
+		"HTTP variable FALSE":         func(s *appsv1.StatefulSet) { keycloakEnv(s).Value = "FALSE" },
+		"HTTP variable False":         func(s *appsv1.StatefulSet) { keycloakEnv(s).Value = "False" },
+		"HTTP variable 0":             func(s *appsv1.StatefulSet) { keycloakEnv(s).Value = "0" },
+		"HTTP variable empty":         func(s *appsv1.StatefulSet) { keycloakEnv(s).Value = "" },
+		"HTTP variable with a space":  func(s *appsv1.StatefulSet) { keycloakEnv(s).Value = " false" },
+		"HTTP variable in lower case": func(s *appsv1.StatefulSet) { keycloakEnv(s).Name = "kc_http_enabled" },
+		// L1 (lsn-security, rc.2): http-enabled set elsewhere than the variable keeps the pods open, whatever its value.
+		"an --http-enabled argument": func(s *appsv1.StatefulSet) {
+			s.Spec.Template.Spec.Containers[1].Args = []string{"start", "--http-enabled=true"}
+		},
+		"an --http-enabled argument, its value apart": func(s *appsv1.StatefulSet) {
+			s.Spec.Template.Spec.Containers[1].Args = []string{"start", "--http-enabled", "false"}
+		},
+		"an --http-enabled in the command": func(s *appsv1.StatefulSet) {
+			s.Spec.Template.Spec.Containers[1].Command = []string{"/opt/keycloak/bin/kc.sh", "start", "--http-enabled=true"}
+		},
+		"-Dkc.http-enabled in JAVA_OPTS": func(s *appsv1.StatefulSet) {
+			c := &s.Spec.Template.Spec.Containers[1]
+			c.Env = append(c.Env, corev1.EnvVar{Name: "JAVA_OPTS", Value: "-Xms64m -Dkc.http-enabled=true"})
+		},
+		"-Dkc.http-enabled in JAVA_OPTS_APPEND, before the variable": func(s *appsv1.StatefulSet) {
+			c := &s.Spec.Template.Spec.Containers[1]
+			c.Env = append([]corev1.EnvVar{{Name: "JAVA_OPTS_APPEND", Value: "-Dkc.http-enabled=false"}}, c.Env...)
+		},
+		"JAVA_OPTS from a reference": func(s *appsv1.StatefulSet) {
+			c := &s.Spec.Template.Spec.Containers[1]
+			c.Env = append(c.Env, corev1.EnvVar{Name: "JAVA_OPTS_APPEND", ValueFrom: &corev1.EnvVarSource{
+				ConfigMapKeyRef: &corev1.ConfigMapKeySelector{Key: "k"}}})
+		},
 		"HTTP from a reference": func(s *appsv1.StatefulSet) {
 			// The API server refuses value and valueFrom together; the function does not rely on it.
 			keycloakEnv(s).ValueFrom = &corev1.EnvVarSource{ConfigMapKeyRef: &corev1.ConfigMapKeySelector{Key: "k"}}
@@ -81,11 +119,16 @@ func TestKeycloakPodsServeNoHTTPMeasuresTheStatefulSet(t *testing.T) {
 		"no Keycloak container":           func(s *appsv1.StatefulSet) { s.Spec.Template.Spec.Containers[1].Name = "other" },
 		"status of the generation before": func(s *appsv1.StatefulSet) { s.Status.ObservedGeneration = 4 },
 		"a replica missing":               func(s *appsv1.StatefulSet) { s.Status.Replicas = 1 },
-		"a replica not updated":           func(s *appsv1.StatefulSet) { s.Status.UpdatedReplicas = 1 },
-		"a replica not ready":             func(s *appsv1.StatefulSet) { s.Status.ReadyReplicas = 1 },
-		"a replica not available":         func(s *appsv1.StatefulSet) { s.Status.AvailableReplicas = 1 },
-		"the old revision runs":           func(s *appsv1.StatefulSet) { s.Status.CurrentRevision = "dev-keycloak-old" },
-		"no update revision":              func(s *appsv1.StatefulSet) { s.Status.CurrentRevision, s.Status.UpdateRevision = "", "" },
+		// I23 (lsn-security, rc.2): more pods than wanted, such as an old pod not yet gone.
+		"a replica more than wanted": func(s *appsv1.StatefulSet) { s.Status.Replicas = 3 },
+		"every count above the wanted one": func(s *appsv1.StatefulSet) {
+			s.Status.Replicas, s.Status.UpdatedReplicas, s.Status.ReadyReplicas, s.Status.AvailableReplicas = 3, 3, 3, 3
+		},
+		"a replica not updated":   func(s *appsv1.StatefulSet) { s.Status.UpdatedReplicas = 1 },
+		"a replica not ready":     func(s *appsv1.StatefulSet) { s.Status.ReadyReplicas = 1 },
+		"a replica not available": func(s *appsv1.StatefulSet) { s.Status.AvailableReplicas = 1 },
+		"the old revision runs":   func(s *appsv1.StatefulSet) { s.Status.CurrentRevision = "dev-keycloak-old" },
+		"no update revision":      func(s *appsv1.StatefulSet) { s.Status.CurrentRevision, s.Status.UpdateRevision = "", "" },
 	} {
 		s := closed()
 		change(s)

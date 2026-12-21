@@ -514,7 +514,8 @@ const keycloakHTTPEnv = "KC_HTTP_ENABLED"
 //   - the StatefulSet is owned by that very Keycloak resource (ownedByKeycloak): the platform namespace is written by the cluster admin,
 //     the Keycloak operator and this operator only, never by a team (ADR-0028), and anything else there is not taken as the pods of
 //     Keycloak;
-//   - its Keycloak container has HTTP off in its template (keycloakHTTPEnv is "false");
+//   - its Keycloak container has HTTP off in its template (keycloakHTTPEnv is "false"), and sets http-enabled nowhere else
+//     (setsHTTPElsewhere);
 //   - it has rolled that template out: its status is of its generation, every replica is updated, ready and available, and the current
 //     revision is the update revision.
 func KeycloakPodsServeNoHTTP(kc *unstructured.Unstructured, sts *appsv1.StatefulSet) (bool, string) {
@@ -525,6 +526,10 @@ func KeycloakPodsServeNoHTTP(kc *unstructured.Unstructured, sts *appsv1.Stateful
 	for _, c := range sts.Spec.Template.Spec.Containers {
 		if c.Name != "keycloak" {
 			continue
+		}
+		if setsHTTPElsewhere(c) {
+			return false, fmt.Sprintf("the Keycloak container of the StatefulSet %s sets http-enabled in its command, its arguments or "+
+				"JAVA_OPTS, which the operator does not read", sts.Name)
 		}
 		for _, e := range c.Env {
 			if e.Name == keycloakHTTPEnv {
@@ -545,6 +550,27 @@ func KeycloakPodsServeNoHTTP(kc *unstructured.Unstructured, sts *appsv1.Stateful
 		return false, fmt.Sprintf("the StatefulSet %s has not rolled out its pods with HTTP off yet", sts.Name)
 	}
 	return true, ""
+}
+
+// setsHTTPElsewhere tells whether the Keycloak container may set http-enabled other than through keycloakHTTPEnv: an option of its
+// command or arguments (--http-enabled: Keycloak takes its command line before its variables), or a JAVA_OPTS variable (JAVA_OPTS,
+// JAVA_OPTS_APPEND, ...) that names it (-Dkc.http-enabled, a system property that may win over the variable) or that comes from a
+// reference, whose value the operator cannot see.
+// A cluster admin can add either through spec.unsupported.podTemplate of the Keycloak resource; the Keycloak operator sets neither
+// (it gives the option as the variable). Any of them keeps the pods taken as open, whatever its value: the operator does not try
+// to parse the options of Keycloak.
+func setsHTTPElsewhere(c corev1.Container) bool {
+	for _, arg := range slices.Concat(c.Command, c.Args) {
+		if strings.Contains(arg, "http-enabled") {
+			return true
+		}
+	}
+	for _, e := range c.Env {
+		if strings.HasPrefix(e.Name, "JAVA_OPTS") && (e.ValueFrom != nil || strings.Contains(e.Value, "http-enabled")) {
+			return true
+		}
+	}
+	return false
 }
 
 // ownedByKeycloak tells whether a StatefulSet belongs to a Keycloak resource: one of its ownerReferences is of the group of the

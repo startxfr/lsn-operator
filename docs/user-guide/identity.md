@@ -218,8 +218,10 @@ What the operator makes, with no setting from you:
     restore or a write of the status removes it for good, and a later change of the template back to HTTP raises no warning;
   - it waits for ever when the StatefulSet uses `OnDelete` or a partition above 0, or when the `Ready` condition of the
     Keycloak resource names no `observedGeneration` (the Red Hat build of Keycloak 26.6.9 has neither);
-  - it reads the variable only: an `--http-enabled` argument that a cluster admin adds through `spec.unsupported.podTemplate`
-    of the Keycloak resource is not seen.
+  - it reads the variable, and only the exact value `false` closes; an `http-enabled` in the command or the arguments of the
+    Keycloak container, or in a `JAVA_OPTS` variable (or a `JAVA_OPTS` variable from a reference), which a cluster admin can add
+    through `spec.unsupported.podTemplate` of the Keycloak resource, keeps the condition, whatever its value. A `JAVA_OPTS` that
+    comes from `envFrom`, or an option in a mounted `keycloak.conf`, is not read.
 - **A `Suite` that is created while the platform records `https` can write its first oidc Secrets with the HTTP URL** (its status is written
   at the end of its first pass, and the platform counts a `Suite` with no status as new): if the platform closes the port in that window, the
   apps of that `Suite` get a closed port until its next pass, which rewrites the Secrets and rolls the apps. It heals by itself, sends no
