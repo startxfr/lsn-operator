@@ -475,6 +475,9 @@ var _ = Describe("Drive and Messages controllers", func() {
 			s.Spec.Apps.Messages.Values = &apiextensionsv1.JSON{Raw: []byte(`{"backend":{"envVars":{},"securityContext":{}}}`)}
 		})
 		Expect(refused(m)).To(BeNil(), "an empty map over a map of the chart or of the release entry sets nothing")
+		// The pass went past the lists: the chart was pulled (ReleaseResolved) and objects were applied (the inventory).
+		Expect(meta.IsStatusConditionTrue(m.Status.Conditions, lasuitev1alpha1.ConditionReleaseResolved)).To(BeTrue())
+		Expect(m.Status.Inventory).NotTo(BeEmpty())
 
 		By("refusing an empty map where neither the chart nor the release entry holds a map")
 		changeSuite(m, s, sp, func(s *lasuitev1alpha1.Suite) {

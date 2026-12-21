@@ -45,7 +45,7 @@ metadata:
   name: acme
   namespace: tenant-acme
 spec:
-  version: "2027.1.0-alpha.9"
+  version: "2027.1.0-alpha.14"
   # ...
   apps:
     docs:
