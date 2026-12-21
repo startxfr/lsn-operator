@@ -3,7 +3,7 @@
 How `lsn-operator` is structured. This page ties the decisions together; each
 choice and its alternatives are in the ADRs it links to.
 
-- Written 2026-12-07, updated 2026-12-20 for `v0.11.0-rc.2`. The design below is the target;
+- Written 2026-12-07, updated 2026-12-21 for `v0.11.0`. The design below is the target;
   [what exists today](#what-exists-today) says which part is built.
 - Inputs: the OpenShift readiness analysis and ADR-0009 to ADR-0014 of
   [lsn-startx-context](https://github.com/startxfr/lsn-startx-context/tree/main/docs).
@@ -92,7 +92,7 @@ The names follow the rule of lsn-startx-context
 an environment `<env>` is a `SuitePlatform` in the namespace `lasuite-<env>`. This one is a
 `prod`; the STARTX lab runs `dev`. The fields that no controller reads yet are the ones of
 the releases listed above: the `mode` and `proconnect` of the `Suite`'s
-`identity` (every Suite runs in private mode until `v0.11`) and the database `backup` of
+`identity` (every Suite runs in private mode: `v0.11` does not configure ProConnect, and a public-sector Suite shows `ProConnectNotConfigured`) and the database `backup` of
 Keycloak (`v0.10`).
 
 ```yaml
