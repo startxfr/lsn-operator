@@ -256,7 +256,7 @@ semantics of Node, the label rule, the boot key fix of the fork) are OPEN condit
     authentication that trusts a header, so the CRD does not offer it until it is implemented.
 16. The environment wins over the database, so the operator pins every setting. Grist reads a setting from the environment first and then from the database
     (`activation.prefs.envVars`, `AppSettings.read`). An install administrator writes the database with `PATCH /api/install/prefs` (the key names are not checked in the request, but only the names of `SettingEnvVar` are stored: see the correction of 2026-12-21 below) and with
-    `POST /api/config/auth-providers/set-active`. A setting that is ABSENT from the container env is open to the install administrator and to whoever holds the boot key. The operator
+    `POST /api/config/auth-providers/set-active`. A setting of `SettingEnvVar` that is ABSENT from the container env is open to the install administrator and to whoever holds the boot key. The operator
     renders every setting of the pin table below in the env of every Grist container, and the effect assertion (requirement 1) reads the applied Deployments and StatefulSets: a
     setting that is missing, or has another value, is a refusal with a condition. "Present" includes an explicit empty value; an unset variable is not a pin. The empty-env pitfall:
     `corev1.EnvVar.Value` has `omitempty`, so an applied empty value is read back as a name with no `value` and no `valueFrom`; the assertion treats that as an empty value (present), and a
@@ -302,7 +302,7 @@ cache or the durable instance, and the external Valkey of a platform is never us
 `--requirepass` is on. A NetworkPolicy lets the Grist pods only reach port 6379 of it. The row "an ACL user per `Suite`, limited to its key prefix, or to its database number" of the table of
 [ADR-0024](ADR-0024-per-suite-isolation-of-external-data.md) is struck for Grist, and the five test cases of lsn-security go into `TestGristValkeyIsolatedPerSuite` (T5).
 
-**The pin table** (requirement 16; the 12 settings that the database can persist, of `gristSettings.ts` l.46 to 71, and six more of lsn-security: 18 variables in all). Every value is in the env of every Grist container:
+**The pin table** (requirement 16; the 12 settings that the database can persist, of `gristSettings.ts` l.46 to 71, six more of lsn-security, and three that the image can set: 21 variables in all). Every value is in the env of every Grist container:
 
 | Variable | Value |
 |---|---|
@@ -324,6 +324,9 @@ cache or the durable instance, and the external Valkey of a platform is never us
 | `GRIST_DEFAULT_EMAIL` | `no-default@grist.invalid` (the second fallback administrator: the effective admin is `ADMIN || DEFAULT`) |
 | `GRIST_TELEMETRY_LEVEL` | `off` |
 | `GRIST_MCP_ENABLED` | `false` |
+| `GRIST_FORCE_ENABLE_ENTERPRISE` | `false` (it wins over `GRIST_SERVER_EDITION`; the full-edition image sets it: an image that sets it would run the full edition) |
+| `GRIST_ALLOW_AUTOMATIC_VERSION_CHECKING` | `false` (the image sets it from a build argument) |
+| `NODE_ENV` | `production` (the image sets it) |
 
 Tests (T4): `TestGristEffectAssertionPinsEveryDatabaseSetting` (each setting removed or changed one by one on the applied objects gives a refusal, `envFrom` and init containers too),
 `TestGristEmptyEnvIsAPin`. Not verified at runtime: that the environment wins over the database for each of them, and that the provider of getgrist.com is really skipped (T1, T10).
@@ -336,16 +339,19 @@ set, in the instance of their own `Suite`, every variable that the operator does
 operator, against the pinned fork commit); (b) a patch in the fork that makes Grist ignore the settings of its database, or refuse unknown keys on `/api/install/prefs` (a later task of the fork WP, next to the fix of the boot key). The patch removes
 the risk that a customer administrator widens their own instance; until it lands, `adminEmail` is trusted with the settings that are not pinned.
 
-**Correction of the residual (2026-12-21, read of the fork at commit `95214c9aa`, lsn-security).** The decision above stands: the user accepted the residual on 2026-12-19. Two of its statements were wrong about
-what Grist does, and are corrected here, not rewritten. (1) The database does not accept ANY key through Grist's API. Every write of `activations.prefs.envVars` goes through `Activation.updateFromProperties`, which
-keeps only the names of `SettingEnvVar` (`Object.assign(..., pick(props.prefs.envVars, SettingEnvVar.values))`, `app/gen-server/entity/Activation.ts:108`; the callers are `ActivationsManager`, `Boot`, `ConfigBackendAPI`
-and `PATCH /api/install/prefs`). `SettingEnvVar` has 12 names (`app/server/lib/gristSettings.ts`), and all 12 are in the pin table, so the environment wins for each of them. The reading side is not filtered
-(`AppSettings.read` tries the environment, then the database, and loads the whole row), so a name that the row holds is read; but at this commit nothing in Grist writes such a name. (2) So the
-administrator of a `Suite` cannot, through the API, set a variable that the operator does not pin. What is left: a write straight into the database row, and a later fork commit that widens `SettingEnvVar`.
-The second is caught by the check: `hack/grist-settings.py` fails when a name that the database can store is not pinned, and its Lint step reads the fork at the commit of `hack/grist-settings.tsv`.
-Two install settings that are not environment variables stay open and are not checked by it: `onRestartReplaceEmailWithAdmin` and the install configuration `audit_log_streaming_destinations`
-(not verified at run time). The patch in the fork of task T11 of the fork WP is still useful as a second layer, and an empty-value pin of the auth names that `appSettings` reads (`GRIST_IGNORE_SESSION`,
-`GRIST_PROXY_AUTH_HEADER`, `GRIST_FORWARD_AUTH_*_PATH`, `GRIST_SAML_*`, `GRIST_TEST_ENABLE_PROXIED_TO_HEADER`, `GRIST_OIDC_IDP_ENABLED_PROTECTIONS`) would close the direct-write path; both are later work.
+**Correction of the residual (2026-12-21, read of the fork at commit `d850348ea`, lsn-security; source read, not run).** The decision above stands: the user accepted the residual on 2026-12-19. Two of its statements were wrong about
+what Grist does, and are corrected here, not rewritten. (1) The database does not accept ANY key through Grist's API. The row `activations.prefs.envVars` is written by `Activation.updateFromProperties`, which keeps only
+the names of `SettingEnvVar` (`Object.assign(..., pick(props.prefs.envVars, SettingEnvVar.values))`, `app/gen-server/entity/Activation.ts:108`); its callers are `ActivationsManager` (`updatePrefs`, `updateEnvVars`), `Boot`,
+`ConfigBackendAPI`, `PATCH /api/install/prefs`, `migrateConfigFileEdition.ts` and the entry point `stubs/app/server/server.ts`. The one other write is the creation of the row (`ActivationsManager.current`), which stores
+`GRIST_BOOT_KEY` and `GRIST_IN_SERVICE`, both in the list. `SettingEnvVar` has 12 names (`app/server/lib/gristSettings.ts`), and all 12 are in the pin table, so the environment wins for each of them. (2) The read side is NOT
+filtered: `AppSettings.read` tries the environment, then the database, and loads the whole row, so a name that the row holds is honoured, absent or free names included, whatever wrote it. So the administrator of a
+`Suite` cannot, through the API, set a variable that the operator does not pin; what is left is the trust in whoever can write the row directly (the database credentials, a restore), and a later fork commit that widens
+`SettingEnvVar`. The check (`hack/grist-settings.py`, run by Lint on the fork at the commit of `hack/grist-settings.tsv`) fails on a name that the table lacks, on a read of the environment that nobody reviewed, on a name that the
+database can store and that is not pinned, on a change of the unions or of the filter block of `Activation.ts`, and on a new writer of the install settings; it does not run Grist and does not read the base image of the Dockerfile.
+Two install settings that are not environment variables stay open and are not in the table: `onRestartReplaceEmailWithAdmin` and the install configuration `audit_log_streaming_destinations` (not verified at run time).
+The image is a setter too: the Dockerfile sets, among others, `GRIST_ALLOW_AUTOMATIC_VERSION_CHECKING` (from a build argument, true for the full-edition image) and `NODE_ENV`, and the full-edition image sets
+`GRIST_FORCE_ENABLE_ENTERPRISE`, which wins over `GRIST_SERVER_EDITION`; the pod environment wins over the image ENV, so the three are pinned (below). Later layers, not done: the patch of task T11 of the fork WP, which should
+filter every `setEnvVars` site with `pick(SettingEnvVar)`, and an empty-value pin of the names that `appSettings` reads and that open a way in or out (the auth names, the egress names, the OIDC identity names).
 
 ## Amendment (2026-12-19, second): the review of the code of T4 by lsn-security
 

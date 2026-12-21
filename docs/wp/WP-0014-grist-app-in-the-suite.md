@@ -182,16 +182,20 @@ reads source for these patterns only; any other way to compute the value is for 
 - Open task, v0.11 review fixes: a render test that tries the values the chart does not name (an extra volume, a service account, `capabilities` and `seccompProfile` removed, a pod spec pass-through, host aliases), a route test of
   `/boot` that is not skipped (the `boot_to_home` mutant must fail it), and a test that the suite release does not list `home.tolerations`, `home.nodeSelector`, `home.priorityClassName`, `home.podAnnotations`, `docWorkers.*`,
   `ingress.annotations` and `ingress.className`, with the chart refusing the annotation keys of a snippet (reviews S-H and S-J of lsn-security).
-- Residual, accepted by the user on 2026-12-19 and NOT closed, narrowed by the read of the fork on 2026-12-21 (lsn-security): `appSettings` reads a variable from the environment, then from the
-  database row `activations.prefs.envVars`, and 105 variables are read that way (88 are not pinned). But at the fork commit `95214c9aa` Grist's own API stores only the 12 names of
-  `SettingEnvVar` in that row (`Activation.updateFromProperties` filters with `pick(..., SettingEnvVar.values)`), and all 12 are pinned in the environment, which wins. So the administrator of a `Suite`
-  (`adminEmail`, the customer) cannot widen their own instance through the API; what stays is a write straight into the database, and a later fork that widens `SettingEnvVar`. The check (`hack/grist-settings.py`,
-  `TestGristSettingsAreClassified`, `TestRenderedGristEnvIsClassified`, Lint step `hack/grist-settings-check.sh` on the fork at the commit of the table) fails on a new name, on an unreviewed read of the
-  environment, on a name that the database can store and that is not pinned, and on a rendered name that is not classified. The table is written; its `free` rows are a default that lsn-security reviews.
-  The residual paragraph of ADR-0031 carries a dated correction (2026-12-21) for "the database accepts ANY key". The user guide page for Grist is not written yet (T7, T11): it says what is left, not that the administrator can set every unpinned variable.
-  Open, later (T11 or v0.12): pin to the empty string the auth-related names that `appSettings` reads (`GRIST_IGNORE_SESSION`, `GRIST_PROXY_AUTH_HEADER`, `GRIST_FORWARD_AUTH_*_PATH`, `GRIST_SAML_*`,
-  `GRIST_TEST_ENABLE_PROXIED_TO_HEADER`, `GRIST_OIDC_IDP_ENABLED_PROTECTIONS`), which closes the direct-database path; it changes `pinTable`. Two install settings that are not environment variables
-  are not in the table: `onRestartReplaceEmailWithAdmin` and `audit_log_streaming_destinations` (not verified at run time).
+- Residual, accepted by the user on 2026-12-19 and NOT closed, narrowed by the read of the fork on 2026-12-21 (lsn-security; source read at the fork head `d850348ea`, not run): `appSettings` reads a variable from the
+  environment, then from the database row `activations.prefs.envVars`; `hack/grist-settings.py` lists the variables that go through it. But Grist's own API stores only the 12 names of `SettingEnvVar` in that row
+  (`Activation.updateFromProperties` filters with `pick(..., SettingEnvVar.values)`; the one other write is the creation of the row, with `GRIST_BOOT_KEY` and `GRIST_IN_SERVICE`), and all 12 are pinned in the
+  environment, which wins. So the administrator of a `Suite` (`adminEmail`, the customer) cannot widen their own instance through the API. What stays: the read side honours any name that the row holds, whatever
+  wrote it, so whoever can write the row directly (the database credentials, a restore) is the trust that is left; and a later fork commit that widens `SettingEnvVar`. The check (`hack/grist-settings.py`,
+  `TestGristSettingsAreClassified`, `TestRenderedGristEnvIsClassified`, the Lint step `hack/grist-settings-check.sh` on the fork at the commit of the table) fails on a new name, on an unreviewed read of the environment,
+  on a name that the database can store and that is not pinned, on a change of the filter or of the unions, on a new writer of the install settings, and on a rendered name that is not classified; it does not run
+  Grist and does not read the base image of the Dockerfile. The table is written; its `free` rows are a default that lsn-security reviews. The residual paragraph of ADR-0031 carries a dated correction (2026-12-21).
+  The user guide page for Grist is not written yet (T7, T11): it says what is left, not that the administrator can set every unpinned variable.
+  Open, later (T11 or v0.12): pin to the empty string the names that `appSettings` reads and that open a way in or out: the auth names (`GRIST_IGNORE_SESSION`, `GRIST_PROXY_AUTH_HEADER`, `GRIST_FORWARD_AUTH_*_PATH`,
+  `GRIST_SAML_*`, `GRIST_TEST_ENABLE_PROXIED_TO_HEADER`, `GRIST_OIDC_IDP_ENABLED_PROTECTIONS`), the egress names (`GRIST_EGRESS_ALLOWED_INTERNAL_IPS`, the proxies, `ASSISTANT_*`) and the OIDC identity names
+  (`GRIST_OIDC_SP_PROFILE_EMAIL_ATTR`, `GRIST_OIDC_SP_HOST`, `GRIST_OIDC_IDP_EXTRA_CLIENT_METADATA`); it closes the direct-database path and changes `pinTable`. The patch of the fork of T11 should filter every `setEnvVars`
+  site with `pick(SettingEnvVar)`. Two install settings that are not environment variables are not in the table: `onRestartReplaceEmailWithAdmin` and `audit_log_streaming_destinations` (not verified at run time).
+  `GRIST_UNTRUSTED_PORT` (the entry point sets it to 0, which opens a second listener in every home pod) is not pinned: an empty value suppresses it, and its effect on widgets is untested.
 - Release gate (lsn-security, 2026-12-19): T3 puts the kind `Grist` and `Suite.spec.apps.grist` in the API, and until T4 nothing acts on them. `v0.11` is not
   released with the kind and no controller. If the release has to go before T4, the field is hidden, or the `Suite` says that Grist is not supported by this
   operator version.
