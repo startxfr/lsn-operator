@@ -56,6 +56,15 @@ func TestKeycloakPodsServeNoHTTPMeasuresTheStatefulSet(t *testing.T) {
 				corev1.EnvVar{Name: "KC_HTTP_PORT", Value: "8080"}, corev1.EnvVar{Name: "KC_HTTPS_PORT", Value: "8443"},
 				corev1.EnvVar{Name: "KC_DB_PASSWORD", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{Key: "k"}}})
 		},
+		"the pod address expanded, and a KCKEY_ variable of another option": func(s *appsv1.StatefulSet) {
+			c := &s.Spec.Template.Spec.Containers[1]
+			c.Args = []string{"start", "--hostname-admin=$(POD_IP)"}
+			c.Env = append(c.Env, corev1.EnvVar{Name: "JAVA_OPTS_APPEND", Value: "-Djgroups.bind.address=$(POD_IP)"},
+				corev1.EnvVar{Name: "KCKEY_Y", Value: "log-level"}, corev1.EnvVar{Name: "KC_Y", Value: "info"})
+		},
+		"envFrom on another container": func(s *appsv1.StatefulSet) {
+			s.Spec.Template.Spec.Containers[0].EnvFrom = []corev1.EnvFromSource{{ConfigMapRef: &corev1.ConfigMapEnvSource{}}}
+		},
 		"http-enabled in the arguments of another container": func(s *appsv1.StatefulSet) {
 			s.Spec.Template.Spec.Containers[0].Args = []string{"--http-enabled=true"}
 		},
@@ -138,6 +147,44 @@ func TestKeycloakPodsServeNoHTTPMeasuresTheStatefulSet(t *testing.T) {
 		"a lower-case variable beside the exact one": func(s *appsv1.StatefulSet) {
 			c := &s.Spec.Template.Spec.Containers[1]
 			c.Env = append(c.Env, corev1.EnvVar{Name: "kc_http_enabled", Value: "true"})
+		},
+		// S1 and S2 of the R11 review of lsn-security on 8df2fdf.
+		"variables from envFrom": func(s *appsv1.StatefulSet) {
+			s.Spec.Template.Spec.Containers[1].EnvFrom = []corev1.EnvFromSource{{ConfigMapRef: &corev1.ConfigMapEnvSource{}}}
+		},
+		"an argument that the kubelet expands": func(s *appsv1.StatefulSet) {
+			c := &s.Spec.Template.Spec.Containers[1]
+			c.Args = []string{"start", "$(X)"}
+			c.Env = append(c.Env, corev1.EnvVar{Name: "X", Value: "--http-enabled=true"})
+		},
+		"a command that the kubelet expands": func(s *appsv1.StatefulSet) {
+			s.Spec.Template.Spec.Containers[1].Command = []string{"/opt/keycloak/bin/kc.sh", "$(OPTS)"}
+		},
+		"a JVM variable that the kubelet expands": func(s *appsv1.StatefulSet) {
+			c := &s.Spec.Template.Spec.Containers[1]
+			c.Env = append(c.Env, corev1.EnvVar{Name: "JAVA_OPTS_APPEND", Value: "-Xms64m $(MORE)"})
+		},
+		"a KCKEY_ variable that maps to the option": func(s *appsv1.StatefulSet) {
+			c := &s.Spec.Template.Spec.Containers[1]
+			c.Env = append(c.Env, corev1.EnvVar{Name: "KCKEY_X", Value: "http-enabled"}, corev1.EnvVar{Name: "KC_X", Value: "true"})
+		},
+		"a KCKEY_ variable from a reference": func(s *appsv1.StatefulSet) {
+			c := &s.Spec.Template.Spec.Containers[1]
+			c.Env = append(c.Env, corev1.EnvVar{Name: "KCKEY_X", ValueFrom: &corev1.EnvVarSource{
+				ConfigMapKeyRef: &corev1.ConfigMapKeySelector{Key: "k"}}})
+		},
+		"-Dkc.http-enabled in JAVA_ADD_OPENS": func(s *appsv1.StatefulSet) {
+			c := &s.Spec.Template.Spec.Containers[1]
+			c.Env = append(c.Env, corev1.EnvVar{Name: "JAVA_ADD_OPENS", Value: "-Dkc.http-enabled=true"})
+		},
+		"-Dkc.http-enabled in JAVA_LOCALE": func(s *appsv1.StatefulSet) {
+			c := &s.Spec.Template.Spec.Containers[1]
+			c.Env = append(c.Env, corev1.EnvVar{Name: "JAVA_LOCALE", Value: "-Dkc.http-enabled=true"})
+		},
+		"JAVA_OPTS from a field of the pod": func(s *appsv1.StatefulSet) {
+			c := &s.Spec.Template.Spec.Containers[1]
+			c.Env = append(c.Env, corev1.EnvVar{Name: "JAVA_OPTS", ValueFrom: &corev1.EnvVarSource{
+				FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.annotations['x']"}}})
 		},
 		"JAVA_OPTS from a reference": func(s *appsv1.StatefulSet) {
 			c := &s.Spec.Template.Spec.Containers[1]

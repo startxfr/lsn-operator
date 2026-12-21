@@ -528,8 +528,8 @@ func KeycloakPodsServeNoHTTP(kc *unstructured.Unstructured, sts *appsv1.Stateful
 			continue
 		}
 		if setsHTTPElsewhere(c) {
-			return false, fmt.Sprintf("the Keycloak container of the StatefulSet %s sets http-enabled in its command, its arguments or "+
-				"JAVA_OPTS, which the operator does not read", sts.Name)
+			return false, fmt.Sprintf("the Keycloak container of the StatefulSet %s may set http-enabled in its command, its arguments or "+
+				"its environment, which the operator does not read", sts.Name)
 		}
 		for _, e := range c.Env {
 			if e.Name == keycloakHTTPEnv {
@@ -556,22 +556,33 @@ func KeycloakPodsServeNoHTTP(kc *unstructured.Unstructured, sts *appsv1.Stateful
 //   - its command or arguments name it, or the Quarkus option behind it (insecure-requests), in any case, with - or _: an option
 //     (--http-enabled; Keycloak takes its command line before its variables), a system property, or a shell that sets the
 //     variable (sh -c "KC_HTTP_ENABLED=true ...");
-//   - a variable other than keycloakHTTPEnv names either (kc_http_enabled, QUARKUS_HTTP_INSECURE_REQUESTS);
-//   - a variable of options of the JVM (JAVA_OPTS, JAVA_OPTS_APPEND, ..., JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS, _JAVA_OPTIONS)
-//     names either (-Dkc.http-enabled, a system property that may win over the variable), or comes from a reference, whose value
-//     the operator cannot see.
+//   - a variable other than keycloakHTTPEnv names either in its name (kc_http_enabled, QUARKUS_HTTP_INSECURE_REQUESTS), or a
+//     KCKEY_ variable, which gives the option key of a KC_ variable (KCKEY_X=http-enabled with KC_X=true), names either in its
+//     value;
+//   - a variable of options of the JVM (JAVA_OPTS, JAVA_OPTS_APPEND, ..., JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS, _JAVA_OPTIONS,
+//     JAVA_ADD_OPENS, JAVA_LOCALE) names either (-Dkc.http-enabled, a system property that may win over the variable), or comes
+//     from a reference, whose value the operator cannot see;
+//   - the command, the arguments or a variable of options of the JVM hold a reference $(VAR) that the kubelet expands from
+//     another variable (args: ["$(X)"] with X=--http-enabled=true), but $(POD_IP);
+//   - the container takes variables from envFrom, which the operator does not read (it may hold any of the variables above).
 //
 // A cluster admin can add these through spec.unsupported.podTemplate of the Keycloak resource; the Keycloak operator sets none
 // (it gives the option as the variable). Any of them keeps the pods taken as open, whatever its value: the operator does not try
-// to parse the options of Keycloak. This catches a mistake, not a cluster admin who means to hide the option (envFrom, a mounted
+// to parse the options of Keycloak. This catches a mistake, not a cluster admin who means to hide the option (a mounted
 // keycloak.conf or a quoted shell word are not read).
 func setsHTTPElsewhere(c corev1.Container) bool {
 	names := func(s string) bool {
 		s = strings.ReplaceAll(strings.ToLower(s), "_", "-")
 		return strings.Contains(s, "http-enabled") || strings.Contains(s, "insecure-requests")
 	}
+	expands := func(s string) bool {
+		return strings.Contains(strings.ReplaceAll(s, "$(POD_IP)", ""), "$(")
+	}
+	if len(c.EnvFrom) > 0 {
+		return true
+	}
 	for _, arg := range slices.Concat(c.Command, c.Args) {
-		if names(arg) {
+		if names(arg) || expands(arg) {
 			return true
 		}
 	}
@@ -579,7 +590,10 @@ func setsHTTPElsewhere(c corev1.Container) bool {
 		if e.Name != keycloakHTTPEnv && names(e.Name) {
 			return true
 		}
-		if jvmOptions(e.Name) && (e.ValueFrom != nil || names(e.Value)) {
+		if strings.HasPrefix(e.Name, "KCKEY_") && (e.ValueFrom != nil || names(e.Value)) {
+			return true
+		}
+		if jvmOptions(e.Name) && (e.ValueFrom != nil || names(e.Value) || expands(e.Value)) {
 			return true
 		}
 	}
@@ -587,10 +601,10 @@ func setsHTTPElsewhere(c corev1.Container) bool {
 }
 
 // jvmOptions tells whether a variable holds options of the JVM: those of the scripts of Keycloak (JAVA_OPTS and the variables that
-// start with it), and those that the JVM and the java launcher read themselves.
+// start with it, JAVA_ADD_OPENS, JAVA_LOCALE), and those that the JVM and the java launcher read themselves.
 func jvmOptions(name string) bool {
-	return strings.HasPrefix(name, "JAVA_OPTS") || name == "JAVA_TOOL_OPTIONS" || name == "JDK_JAVA_OPTIONS" ||
-		name == "_JAVA_OPTIONS"
+	return strings.HasPrefix(name, "JAVA_OPTS") || slices.Contains([]string{"JAVA_ADD_OPENS", "JAVA_LOCALE", "JAVA_TOOL_OPTIONS",
+		"JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"}, name)
 }
 
 // ownedByKeycloak tells whether a StatefulSet belongs to a Keycloak resource: one of its ownerReferences is of the group of the

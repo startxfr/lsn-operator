@@ -221,10 +221,12 @@ What the operator makes, with no setting from you:
     Keycloak resource names no `observedGeneration` (the Red Hat build of Keycloak 26.6.9 has neither);
   - it reads the variable, and only the exact value `false` closes. `http-enabled`, or the Quarkus option behind it
     (`insecure-requests`), in any case and spelling, in the command or the arguments of the Keycloak container, in the name of
-    another variable, or in a variable of options of the JVM (`JAVA_OPTS*`, `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`,
-    `_JAVA_OPTIONS`, or one of them from a reference), which a cluster admin can add through `spec.unsupported.podTemplate` of
-    the Keycloak resource, keeps the condition, whatever its value. This catches a mistake, not a cluster admin who means to
-    hide the option: any other source (`envFrom`, a mounted `keycloak.conf`, a quoted shell word) is not read.
+    another variable or the value of a `KCKEY_` variable, or in a variable of options of the JVM (`JAVA_OPTS*`, `JAVA_ADD_OPENS`,
+    `JAVA_LOCALE`, `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `_JAVA_OPTIONS`), keeps the condition, whatever its value; so do a
+    `KCKEY_` or JVM variable from a reference, a `$(VAR)` that the kubelet expands in the command, the arguments or a JVM
+    variable (but `$(POD_IP)`), and any `envFrom` on the container. A cluster admin can add these through
+    `spec.unsupported.podTemplate` of the Keycloak resource. This catches a mistake, not a cluster admin who means to hide the
+    option: a mounted `keycloak.conf` or a quoted shell word is not read.
 - **A `Suite` that is created while the platform records `https` can write its first oidc Secrets with the HTTP URL** (its status is written
   at the end of its first pass, and the platform counts a `Suite` with no status as new): if the platform closes the port in that window, the
   apps of that `Suite` get a closed port until its next pass, which rewrites the Secrets and rolls the apps. It heals by itself, sends no
