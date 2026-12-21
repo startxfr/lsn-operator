@@ -1,5 +1,5 @@
 # Settings of the Grist server of lsn-grist-core, classified (WP-0014 T12; ADR-0031, the residual 'settings that the operator does not pin').
-# fork commit: 95214c9aa2a68430db7a20bcd4dba6a9ca7167e0
+# fork commit: d850348eab40f43dd7c81345e29bbbf93cb997ff
 # NAME<TAB>CLASS<TAB>NOTE. CLASS: pinned (the operator sets it: PinnedNames in internal/apps/grist), refused (the effect assertion refuses a value or source that is not the operator's),
 # rendered (the operator or the chart sets it; the render comparison holds it), absent (the chart render must never set it; a test fails if it does), free (nothing sets it; the code default applies).
 # Who can set a variable: the chart and the operator (the Grist allowedValues have no env); Grist's own API stores only the 12 names of SettingEnvVar, and all 12 are pinned. A free row is a default until lsn-security reviews it.
@@ -8,10 +8,10 @@ ALLOWED_WEBHOOK_DOMAINS	rendered	set by the operator or the chart; the render co
 APP_DOC_INTERNAL_URL	refused	the effect assertion refuses any other value or source
 APP_DOC_URL	refused	the effect assertion refuses any other value or source
 APP_HOME_INTERNAL_URL	free	environment only; nothing in the render sets it, the code default applies
-APP_HOME_URL	pinned	operator pin (ADR-0031 table); the database can store it, the environment wins
+APP_HOME_URL	pinned	operator pin (ADR-0031 table); one of the 12 names that Grist's API can store in the database; the environment wins
 APP_ROOT_PATH	free	environment only; nothing in the render sets it, the code default applies
 APP_STATIC_INCLUDE_CUSTOM_CSS	absent	the chart must not set it (script): custom script or style injection, a weaker sandbox, plugins or an extension directory
-APP_STATIC_URL	free	environment only; nothing in the render sets it, the code default applies
+APP_STATIC_URL	absent	the chart must not set it (sf4): a setter of the origin, the session cookie domain, the identity claim, the extra TypeORM options or a third-party OAuth client, read by Grist: lsn-security, 2026-12-21
 APP_UNTRUSTED_URL	rendered	set by the operator or the chart; the render comparison holds it
 ASSISTANT_API_KEY	absent	the chart must not set it (egress): egress or data that leaves the pod: the internal-IP block, webhooks, proxies, a chat endpoint, telemetry, version check, request logging
 ASSISTANT_CHAT_COMPLETION_ENDPOINT	absent	the chart must not set it (egress): egress or data that leaves the pod: the internal-IP block, webhooks, proxies, a chat endpoint, telemetry, version check, request logging
@@ -22,8 +22,12 @@ ASSISTANT_MODEL	absent	the chart must not set it (egress): egress or data that l
 ASSISTANT_STREAMING	absent	the chart must not set it (egress): egress or data that leaves the pod: the internal-IP block, webhooks, proxies, a chat endpoint, telemetry, version check, request logging
 ASSISTANT_STRUCTURED_OUTPUT	absent	the chart must not set it (egress): egress or data that leaves the pod: the internal-IP block, webhooks, proxies, a chat endpoint, telemetry, version check, request logging
 AWS_WEB_IDENTITY_TOKEN_FILE	free	environment only; nothing in the render sets it, the code default applies
+BASH_SOURCE	free	environment only; nothing in the render sets it, the code default applies
+BUILD	free	environment only; nothing in the render sets it, the code default applies
 CHECK_FOR_TERMINAL	free	environment only; nothing in the render sets it, the code default applies
 COOKIE_MAX_AGE	free	environment only; nothing in the render sets it, the code default applies
+CURRENT_VERSION	free	environment only; nothing in the render sets it, the code default applies
+CUR_PYODIDE_VERSION	free	environment only; nothing in the render sets it, the code default applies
 DEBUG	free	environment only; nothing in the render sets it, the code default applies
 DETERMINISTIC_MODE	free	environment only; nothing in the render sets it, the code default applies
 DISCOURSE_CONNECT_SECRET	absent	the chart must not set it (auth): session, proxy or forward-auth login, test login, SAML, SCIM, service accounts or enterprise switch: a second way in or a weaker check
@@ -33,34 +37,36 @@ DOC_PORT	free	environment only; nothing in the render sets it, the code default 
 DOC_URL	free	environment only; nothing in the render sets it, the code default applies
 DOC_WORKER_COUNT	free	environment only; nothing in the render sets it, the code default applies
 FREE_COACHING_CALL_URL	free	environment only; nothing in the render sets it, the code default applies
-GOOGLE_API_KEY	free	environment only; nothing in the render sets it, the code default applies
-GOOGLE_CLIENT_ID	free	environment only; nothing in the render sets it, the code default applies
-GOOGLE_CLIENT_SECRET	free	environment only; nothing in the render sets it, the code default applies
-GOOGLE_DRIVE_SCOPE	free	environment only; nothing in the render sets it, the code default applies
+GOOGLE_API_KEY	absent	the chart must not set it (third party): data leaves to a third party (an OAuth client or a Google service)
+GOOGLE_CLIENT_ID	absent	the chart must not set it (third party): data leaves to a third party (an OAuth client or a Google service)
+GOOGLE_CLIENT_SECRET	absent	the chart must not set it (third party): data leaves to a third party (an OAuth client or a Google service)
+GOOGLE_DRIVE_SCOPE	absent	the chart must not set it (third party): data leaves to a third party (an OAuth client or a Google service)
 GOOGLE_TAG_MANAGER_ID	absent	the chart must not set it (script): custom script or style injection, a weaker sandbox, plugins or an extension directory
 GRIST_ACCOUNT_CLOSE	free	environment only; nothing in the render sets it, the code default applies
-GRIST_ACTION_HISTORY_MAX_BYTES	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
-GRIST_ACTION_HISTORY_MAX_ROWS	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
-GRIST_ACTIVEDOC_TIMEOUT_SECONDS	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
-GRIST_ADAPT_DOMAIN	free	environment only; nothing in the render sets it, the code default applies
-GRIST_ADMIN_EMAIL	pinned	operator pin (ADR-0031 table); the database can store it, the environment wins
-GRIST_ALLOW_AUTOMATIC_VERSION_CHECKING	absent	the chart must not set it (egress): egress or data that leaves the pod: the internal-IP block, webhooks, proxies, a chat endpoint, telemetry, version check, request logging
-GRIST_ALLOW_DEPRECATED_BARE_ORG_DELETE	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
-GRIST_ANON_PLAYGROUND	pinned	operator pin (ADR-0031 table); the database can store it, the environment wins
-GRIST_ATTACHMENTS_THRESHOLD_MB	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
+GRIST_ACTION_HISTORY_MAX_BYTES	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
+GRIST_ACTION_HISTORY_MAX_ROWS	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
+GRIST_ACTIVEDOC_TIMEOUT_SECONDS	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
+GRIST_ADAPT_DOMAIN	absent	the chart must not set it (sf4): a setter of the origin, the session cookie domain, the identity claim, the extra TypeORM options or a third-party OAuth client, read by Grist: lsn-security, 2026-12-21
+GRIST_ADMIN_EMAIL	pinned	operator pin (ADR-0031 table); one of the 12 names that Grist's API can store in the database; the environment wins
+GRIST_ALLOW_AUTOMATIC_VERSION_CHECKING	pinned	operator pin; not stored through the database; the environment of the pod wins over the ENV of the image and over the database
+GRIST_ALLOW_DEPRECATED_BARE_ORG_DELETE	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
+GRIST_ANON_PLAYGROUND	pinned	operator pin (ADR-0031 table); one of the 12 names that Grist's API can store in the database; the environment wins
+GRIST_ATTACHMENTS_THRESHOLD_MB	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
 GRIST_BACKUP_DELAY_SECS	free	environment only; nothing in the render sets it, the code default applies
-GRIST_BOOT_KEY	pinned	operator pin (ADR-0031 table); the database can store it, the environment wins
+GRIST_BOOT_KEY	pinned	operator pin (ADR-0031 table); one of the 12 names that Grist's API can store in the database; the environment wins
 GRIST_BOUND_ADDRESS	free	environment only; nothing in the render sets it, the code default applies
-GRIST_BROADCAST_TIMEOUT_MS	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
+GRIST_BROADCAST_TIMEOUT_MS	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
 GRIST_CHECKPOINT	absent	the chart must not set it (script): custom script or style injection, a weaker sandbox, plugins or an extension directory
 GRIST_CHECKPOINT_MAKE	absent	the chart must not set it (script): custom script or style injection, a weaker sandbox, plugins or an extension directory
 GRIST_CONTACT_SUPPORT_URL	free	environment only; nothing in the render sets it, the code default applies
 GRIST_CUSTOM_COMMON_URLS	free	environment only; nothing in the render sets it, the code default applies
-GRIST_DATA_DIR	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
-GRIST_DEFAULT_EMAIL	pinned	operator pin (ADR-0031 table); the database can store it, the environment wins
+GRIST_DATA_DIR	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
+GRIST_DEFAULT_EMAIL	pinned	operator pin; not stored through the database; the environment of the pod wins over the ENV of the image and over the database
 GRIST_DEFAULT_LOCALE	free	environment only; nothing in the render sets it, the code default applies
 GRIST_DEFAULT_PRODUCT	free	environment only; nothing in the render sets it, the code default applies
-GRIST_DISABLE_S3	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
+GRIST_DISABLE_S3	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
+GRIST_DOCKER_GROUP	free	set by the Dockerfile ENV of the final stage; the environment of the pod wins; nothing in the render sets it
+GRIST_DOCKER_USER	free	set by the Dockerfile ENV of the final stage; the environment of the pod wins; nothing in the render sets it
 GRIST_DOCS_MINIO_ACCESS_KEY	rendered	set by the operator or the chart; the render comparison holds it
 GRIST_DOCS_MINIO_BUCKET	rendered	set by the operator or the chart; the render comparison holds it
 GRIST_DOCS_MINIO_BUCKET_REGION	free	read through a reviewed exception (hack/grist-settings-exceptions.tsv)
@@ -70,107 +76,107 @@ GRIST_DOCS_MINIO_PREFIX	free	read through a reviewed exception (hack/grist-setti
 GRIST_DOCS_MINIO_SECRET_KEY	rendered	set by the operator or the chart; the render comparison holds it
 GRIST_DOCS_MINIO_USE_AWS_CREDENTIAL_CHAIN	free	read through a reviewed exception (hack/grist-settings-exceptions.tsv)
 GRIST_DOCS_MINIO_USE_SSL	rendered	set by the operator or the chart; the render comparison holds it
-GRIST_DOCS_S3_ACCESS_KEY	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
-GRIST_DOCS_S3_BUCKET	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
-GRIST_DOCS_S3_BUCKET_REGION	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
-GRIST_DOCS_S3_ENDPOINT	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
-GRIST_DOCS_S3_PORT	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
-GRIST_DOCS_S3_PREFIX	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
-GRIST_DOCS_S3_SECRET_KEY	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
-GRIST_DOCS_S3_USE_AWS_CREDENTIAL_CHAIN	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
-GRIST_DOCS_S3_USE_SSL	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
+GRIST_DOCS_S3_ACCESS_KEY	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
+GRIST_DOCS_S3_BUCKET	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
+GRIST_DOCS_S3_BUCKET_REGION	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
+GRIST_DOCS_S3_ENDPOINT	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
+GRIST_DOCS_S3_PORT	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
+GRIST_DOCS_S3_PREFIX	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
+GRIST_DOCS_S3_SECRET_KEY	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
+GRIST_DOCS_S3_USE_AWS_CREDENTIAL_CHAIN	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
+GRIST_DOCS_S3_USE_SSL	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
 GRIST_DOC_WORKER_ID	refused	the effect assertion refuses any other value or source
-GRIST_DOC_WORKER_MAX_MEMORY_BYTES_PATH	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
-GRIST_DOC_WORKER_MAX_MEMORY_MB	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
-GRIST_DOC_WORKER_UPDATE_LOAD_INTERVAL_MS	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
-GRIST_DOC_WORKER_UPDATE_LOAD_VARIANCE_MS	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
-GRIST_DOC_WORKER_USED_MEMORY_BYTES_PATH	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
-GRIST_DOMAIN	free	environment only; nothing in the render sets it, the code default applies
+GRIST_DOC_WORKER_MAX_MEMORY_BYTES_PATH	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
+GRIST_DOC_WORKER_MAX_MEMORY_MB	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
+GRIST_DOC_WORKER_UPDATE_LOAD_INTERVAL_MS	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
+GRIST_DOC_WORKER_UPDATE_LOAD_VARIANCE_MS	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
+GRIST_DOC_WORKER_USED_MEMORY_BYTES_PATH	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
+GRIST_DOMAIN	absent	the chart must not set it (sf4): a setter of the origin, the session cookie domain, the identity claim, the extra TypeORM options or a third-party OAuth client, read by Grist: lsn-security, 2026-12-21
 GRIST_EGRESS_ALLOWED_INTERNAL_IPS	absent	the chart must not set it (egress): egress or data that leaves the pod: the internal-IP block, webhooks, proxies, a chat endpoint, telemetry, version check, request logging
 GRIST_ENABLE_REQUEST_FUNCTION	refused	the effect assertion refuses any other value or source
 GRIST_ENABLE_SCIM	absent	the chart must not set it (auth): session, proxy or forward-auth login, test login, SAML, SCIM, service accounts or enterprise switch: a second way in or a weaker check
 GRIST_ENABLE_SERVICE_ACCOUNTS	absent	the chart must not set it (auth): session, proxy or forward-auth login, test login, SAML, SCIM, service accounts or enterprise switch: a second way in or a weaker check
-GRIST_ENABLE_USER_PRESENCE	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
+GRIST_ENABLE_USER_PRESENCE	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
 GRIST_EXPERIMENTAL_PLUGINS	absent	the chart must not set it (script): custom script or style injection, a weaker sandbox, plugins or an extension directory
 GRIST_EXPERIMENTAL_WORKER_ASSIGNMENT	free	environment only; nothing in the render sets it, the code default applies
-GRIST_EXTERNAL_ATTACHMENTS_MODE	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
+GRIST_EXTERNAL_ATTACHMENTS_MODE	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
 GRIST_EXT_DIR	absent	the chart must not set it (script): custom script or style injection, a weaker sandbox, plugins or an extension directory
-GRIST_EXT_FULL_EDITION_BASE_URL	pinned	operator pin (ADR-0031 table); the database can store it, the environment wins
+GRIST_EXT_FULL_EDITION_BASE_URL	pinned	operator pin; not stored through the database; the environment of the pod wins over the ENV of the image and over the database
 GRIST_FALSY_VALUES	free	environment only; nothing in the render sets it, the code default applies
-GRIST_FEATURE_FORM_FRAMING	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
+GRIST_FEATURE_FORM_FRAMING	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
 GRIST_FLEET	free	environment only; nothing in the render sets it, the code default applies
-GRIST_FORCE_ENABLE_ENTERPRISE	absent	the chart must not set it (auth): session, proxy or forward-auth login, test login, SAML, SCIM, service accounts or enterprise switch: a second way in or a weaker check
-GRIST_FORCE_LOGIN	pinned	operator pin (ADR-0031 table); the database can store it, the environment wins
+GRIST_FORCE_ENABLE_ENTERPRISE	pinned	operator pin; not stored through the database; the environment of the pod wins over the ENV of the image and over the database
+GRIST_FORCE_LOGIN	pinned	operator pin (ADR-0031 table); one of the 12 names that Grist's API can store in the database; the environment wins
 GRIST_FORWARD_AUTH_HEADER	absent	the chart must not set it (auth): session, proxy or forward-auth login, test login, SAML, SCIM, service accounts or enterprise switch: a second way in or a weaker check
 GRIST_FORWARD_AUTH_LOGIN_PATH	absent	the chart must not set it (auth): session, proxy or forward-auth login, test login, SAML, SCIM, service accounts or enterprise switch: a second way in or a weaker check
 GRIST_FORWARD_AUTH_LOGOUT_PATH	absent	the chart must not set it (auth): session, proxy or forward-auth login, test login, SAML, SCIM, service accounts or enterprise switch: a second way in or a weaker check
-GRIST_FS_STORAGE_DIR	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
-GRIST_GETGRISTCOM_SECRET	pinned	operator pin (ADR-0031 table); the database can store it, the environment wins
-GRIST_GETGRISTCOM_SP_HOST	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
-GRIST_HEADERS_TIMEOUT_MS	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
+GRIST_FS_STORAGE_DIR	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
+GRIST_GETGRISTCOM_SECRET	pinned	operator pin (ADR-0031 table); one of the 12 names that Grist's API can store in the database; the environment wins
+GRIST_GETGRISTCOM_SP_HOST	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
+GRIST_HEADERS_TIMEOUT_MS	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
 GRIST_HELP_CENTER	free	environment only; nothing in the render sets it, the code default applies
 GRIST_HELP_US_IMPROVE_SURVEY_URL	free	environment only; nothing in the render sets it, the code default applies
 GRIST_HIDE_UI_ELEMENTS	free	environment only; nothing in the render sets it, the code default applies
-GRIST_HOST	free	environment only; nothing in the render sets it, the code default applies
+GRIST_HOST	free	set by the Dockerfile ENV of the final stage; the environment of the pod wins; nothing in the render sets it
 GRIST_HOSTED	free	environment only; nothing in the render sets it, the code default applies
-GRIST_HOSTED_VERSION	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
+GRIST_HOSTED_VERSION	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
 GRIST_HTTPS_PROXY	absent	the chart must not set it (egress): egress or data that leaves the pod: the internal-IP block, webhooks, proxies, a chat endpoint, telemetry, version check, request logging
 GRIST_IDP_EXTRA_PROPS	absent	the chart must not set it (auth): session, proxy or forward-auth login, test login, SAML, SCIM, service accounts or enterprise switch: a second way in or a weaker check
 GRIST_ID_PREFIX	free	environment only; nothing in the render sets it, the code default applies
 GRIST_IGNORE_SESSION	absent	the chart must not set it (auth): session, proxy or forward-auth login, test login, SAML, SCIM, service accounts or enterprise switch: a second way in or a weaker check
 GRIST_INCLUDE_CUSTOM_SCRIPT_URL	absent	the chart must not set it (script): custom script or style injection, a weaker sandbox, plugins or an extension directory
-GRIST_INST_DIR	free	environment only; nothing in the render sets it, the code default applies
-GRIST_IN_SERVICE	pinned	operator pin (ADR-0031 table); the database can store it, the environment wins
-GRIST_KEEP_ALIVE_TIMEOUT_MS	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
-GRIST_LIST_PUBLIC_SITES	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
+GRIST_INST_DIR	free	set by the Dockerfile ENV of the final stage; the environment of the pod wins; nothing in the render sets it
+GRIST_IN_SERVICE	pinned	operator pin (ADR-0031 table); one of the 12 names that Grist's API can store in the database; the environment wins
+GRIST_KEEP_ALIVE_TIMEOUT_MS	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
+GRIST_LIST_PUBLIC_SITES	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
 GRIST_LOCALES_DIR	free	environment only; nothing in the render sets it, the code default applies
-GRIST_LOGIN_SYSTEM_TYPE	pinned	operator pin (ADR-0031 table); the database can store it, the environment wins
-GRIST_LOG_API_DETAILS	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
-GRIST_LOG_AS_JSON	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
+GRIST_LOGIN_SYSTEM_TYPE	pinned	operator pin (ADR-0031 table); one of the 12 names that Grist's API can store in the database; the environment wins
+GRIST_LOG_API_DETAILS	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
+GRIST_LOG_AS_JSON	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
 GRIST_LOG_HTTP	free	environment only; nothing in the render sets it, the code default applies
 GRIST_LOG_HTTP_BODY	absent	the chart must not set it (egress): egress or data that leaves the pod: the internal-IP block, webhooks, proxies, a chat endpoint, telemetry, version check, request logging
-GRIST_LOG_LEVEL	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
+GRIST_LOG_LEVEL	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
 GRIST_LOG_SKIP_HTTP	free	environment only; nothing in the render sets it, the code default applies
 GRIST_MANAGED_WORKERS	free	environment only; nothing in the render sets it, the code default applies
-GRIST_MAX_BILLING_MANAGERS_PER_ORG	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
-GRIST_MAX_INTERNAL_ATTACHMENTS_BYTES	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
-GRIST_MAX_NEW_USER_INVITES_PER_ORG	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
-GRIST_MAX_PARALLEL_REQUESTS_PER_DOC	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
+GRIST_MAX_BILLING_MANAGERS_PER_ORG	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
+GRIST_MAX_INTERNAL_ATTACHMENTS_BYTES	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
+GRIST_MAX_NEW_USER_INVITES_PER_ORG	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
+GRIST_MAX_PARALLEL_REQUESTS_PER_DOC	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
 GRIST_MAX_QUEUE_SIZE	free	environment only; nothing in the render sets it, the code default applies
 GRIST_MAX_UPLOAD_ATTACHMENT_MB	free	environment only; nothing in the render sets it, the code default applies
 GRIST_MAX_UPLOAD_IMPORT_MB	free	environment only; nothing in the render sets it, the code default applies
-GRIST_MCP_ENABLED	pinned	operator pin (ADR-0031 table); the database can store it, the environment wins
-GRIST_OFFER_ALL_LANGUAGES	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
-GRIST_OIDC_IDP_ACR_VALUES	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
+GRIST_MCP_ENABLED	pinned	operator pin; not stored through the database; the environment of the pod wins over the ENV of the image and over the database
+GRIST_OFFER_ALL_LANGUAGES	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
+GRIST_OIDC_IDP_ACR_VALUES	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
 GRIST_OIDC_IDP_CLIENT_ID	rendered	set by the operator or the chart; the render comparison holds it
 GRIST_OIDC_IDP_CLIENT_SECRET	rendered	set by the operator or the chart; the render comparison holds it
 GRIST_OIDC_IDP_ENABLED_PROTECTIONS	absent	the chart must not set it (oidc): default PKCE,STATE; a pin to PKCE,STATE,NONCE is a later hardening, with the lab login test (lsn-security, 2026-12-21)
-GRIST_OIDC_IDP_END_SESSION_ENDPOINT	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
-GRIST_OIDC_IDP_EXTRA_CLIENT_METADATA	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
+GRIST_OIDC_IDP_END_SESSION_ENDPOINT	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
+GRIST_OIDC_IDP_EXTRA_CLIENT_METADATA	absent	the chart must not set it (sf4): a setter of the origin, the session cookie domain, the identity claim, the extra TypeORM options or a third-party OAuth client, read by Grist: lsn-security, 2026-12-21
 GRIST_OIDC_IDP_ISSUER	rendered	set by the operator or the chart; the render comparison holds it
 GRIST_OIDC_IDP_SCOPES	free	environment only; nothing in the render sets it, the code default applies
-GRIST_OIDC_IDP_SKIP_END_SESSION_ENDPOINT	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
-GRIST_OIDC_SP_HOST	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
-GRIST_OIDC_SP_HTTP_TIMEOUT	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
-GRIST_OIDC_SP_IGNORE_EMAIL_VERIFIED	pinned	operator pin (ADR-0031 table); the database can store it, the environment wins
-GRIST_OIDC_SP_PROFILE_EMAIL_ATTR	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
-GRIST_OIDC_SP_PROFILE_NAME_ATTR	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
+GRIST_OIDC_IDP_SKIP_END_SESSION_ENDPOINT	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
+GRIST_OIDC_SP_HOST	absent	the chart must not set it (sf4): a setter of the origin, the session cookie domain, the identity claim, the extra TypeORM options or a third-party OAuth client, read by Grist: lsn-security, 2026-12-21
+GRIST_OIDC_SP_HTTP_TIMEOUT	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
+GRIST_OIDC_SP_IGNORE_EMAIL_VERIFIED	pinned	operator pin; not stored through the database; the environment of the pod wins over the ENV of the image and over the database
+GRIST_OIDC_SP_PROFILE_EMAIL_ATTR	absent	the chart must not set it (sf4): a setter of the origin, the session cookie domain, the identity claim, the extra TypeORM options or a third-party OAuth client, read by Grist: lsn-security, 2026-12-21
+GRIST_OIDC_SP_PROFILE_NAME_ATTR	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
 GRIST_OLDEST_RECOMMENDED_VERSION	free	environment only; nothing in the render sets it, the code default applies
-GRIST_ONBOARDING_TUTORIAL_DOC_ID	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
+GRIST_ONBOARDING_TUTORIAL_DOC_ID	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
 GRIST_ONBOARDING_VIDEO_ID	free	environment only; nothing in the render sets it, the code default applies
 GRIST_OPEN_GRAPH_PREVIEW_IMAGE	free	environment only; nothing in the render sets it, the code default applies
-GRIST_ORG_CREATION_ANYONE	pinned	operator pin (ADR-0031 table); the database can store it, the environment wins
-GRIST_ORG_IN_PATH	free	environment only; nothing in the render sets it, the code default applies
+GRIST_ORG_CREATION_ANYONE	pinned	operator pin (ADR-0031 table); one of the 12 names that Grist's API can store in the database; the environment wins
+GRIST_ORG_IN_PATH	free	set by the Dockerfile ENV of the final stage; the environment of the pod wins; nothing in the render sets it
 GRIST_PAGE_TITLE_SUFFIX	free	environment only; nothing in the render sets it, the code default applies
-GRIST_PERSONAL_ORGS	pinned	operator pin (ADR-0031 table); the database can store it, the environment wins
+GRIST_PERSONAL_ORGS	pinned	operator pin (ADR-0031 table); one of the 12 names that Grist's API can store in the database; the environment wins
 GRIST_PLUGIN_PATH	free	environment only; nothing in the render sets it, the code default applies
 GRIST_PORT	free	environment only; nothing in the render sets it, the code default applies
-GRIST_POSTGRES_USE_PREPARED_STATEMENTS	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
+GRIST_POSTGRES_USE_PREPARED_STATEMENTS	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
 GRIST_PROMCLIENT_PORT	free	environment only; nothing in the render sets it, the code default applies
 GRIST_PROXY_AUTH_HEADER	absent	the chart must not set it (auth): session, proxy or forward-auth login, test login, SAML, SCIM, service accounts or enterprise switch: a second way in or a weaker check
-GRIST_PROXY_FOR_UNTRUSTED_URLS	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
+GRIST_PROXY_FOR_UNTRUSTED_URLS	absent	the chart must not set it (sf4): a setter of the origin, the session cookie domain, the identity claim, the extra TypeORM options or a third-party OAuth client, read by Grist: lsn-security, 2026-12-21
 GRIST_PYODIDE_SKIP_DENO	absent	the chart must not set it (script): custom script or style injection, a weaker sandbox, plugins or an extension directory
-GRIST_REQUEST_TIMEOUT_MS	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
+GRIST_REQUEST_TIMEOUT_MS	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
 GRIST_RESTART_SHELL	free	environment only; nothing in the render sets it, the code default applies
 GRIST_ROUTER_URL	free	environment only; nothing in the render sets it, the code default applies
 GRIST_RUNNING_UNDER_SUPERVISOR	free	environment only; nothing in the render sets it, the code default applies
@@ -186,34 +192,34 @@ GRIST_SANDBOX	absent	the chart must not set it (script): custom script or style 
 GRIST_SANDBOX2	absent	the chart must not set it (script): custom script or style injection, a weaker sandbox, plugins or an extension directory
 GRIST_SANDBOX3	absent	the chart must not set it (script): custom script or style injection, a weaker sandbox, plugins or an extension directory
 GRIST_SANDBOX_APPEND_ARGS	absent	the chart must not set it (script): custom script or style injection, a weaker sandbox, plugins or an extension directory
-GRIST_SANDBOX_FLAVOR	pinned	operator pin (ADR-0031 table); the database can store it, the environment wins
+GRIST_SANDBOX_FLAVOR	pinned	operator pin (ADR-0031 table); one of the 12 names that Grist's API can store in the database; the environment wins
 GRIST_SANDBOX_OOM_SCORE_ADJ	free	environment only; nothing in the render sets it, the code default applies
 GRIST_SCIM_EMAIL	absent	the chart must not set it (auth): session, proxy or forward-auth login, test login, SAML, SCIM, service accounts or enterprise switch: a second way in or a weaker check
 GRIST_SERVERS	rendered	set by the operator or the chart; the render comparison holds it
-GRIST_SERVER_EDITION	pinned	operator pin (ADR-0031 table); the database can store it, the environment wins
+GRIST_SERVER_EDITION	pinned	operator pin (ADR-0031 table); one of the 12 names that Grist's API can store in the database; the environment wins
 GRIST_SERVE_PLUGINS_PORT	free	environment only; nothing in the render sets it, the code default applies
-GRIST_SERVE_SAME_ORIGIN	free	environment only; nothing in the render sets it, the code default applies
-GRIST_SESSION_COOKIE	free	environment only; nothing in the render sets it, the code default applies
-GRIST_SESSION_DOMAIN	free	environment only; nothing in the render sets it, the code default applies
+GRIST_SERVE_SAME_ORIGIN	free	set by the Dockerfile ENV of the final stage; the environment of the pod wins; nothing in the render sets it
+GRIST_SESSION_COOKIE	free	set by the Dockerfile ENV of the final stage; the environment of the pod wins; nothing in the render sets it
+GRIST_SESSION_DOMAIN	absent	the chart must not set it (sf4): a setter of the origin, the session cookie domain, the identity claim, the extra TypeORM options or a third-party OAuth client, read by Grist: lsn-security, 2026-12-21
 GRIST_SESSION_SECRET	refused	the effect assertion refuses any other value or source
 GRIST_SINGLE_ORG	rendered	set by the operator or the chart; the render comparison holds it
 GRIST_SINGLE_PORT	free	environment only; nothing in the render sets it, the code default applies
 GRIST_SINGLE_USER	absent	the chart must not set it (auth): session, proxy or forward-auth login, test login, SAML, SCIM, service accounts or enterprise switch: a second way in or a weaker check
 GRIST_SNAPSHOT_KEEP	free	environment only; nothing in the render sets it, the code default applies
 GRIST_SNAPSHOT_TIME_CAP	free	environment only; nothing in the render sets it, the code default applies
-GRIST_SQLITE_MODE	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
-GRIST_SQL_TIMEOUT_MSEC	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
+GRIST_SQLITE_MODE	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
+GRIST_SQL_TIMEOUT_MSEC	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
 GRIST_STATIC_EXT_DIR	absent	the chart must not set it (script): custom script or style injection, a weaker sandbox, plugins or an extension directory
 GRIST_SUPPORT_ANON	absent	the chart must not set it (auth): session, proxy or forward-auth login, test login, SAML, SCIM, service accounts or enterprise switch: a second way in or a weaker check
-GRIST_SUPPORT_EMAIL	pinned	operator pin (ADR-0031 table); the database can store it, the environment wins
-GRIST_SYNC_TRIGGER_FIRST_DELAY_MS	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
-GRIST_SYNC_TRIGGER_THROTTLE_MS	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
-GRIST_SYNC_TRIGGER_TIMEOUT_MS	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
-GRIST_SYNC_WORK_BREAK_MS	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
-GRIST_SYNC_WORK_LIMIT_MS	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
-GRIST_TELEMETRY_LEVEL	pinned	operator pin (ADR-0031 table); the database can store it, the environment wins
+GRIST_SUPPORT_EMAIL	pinned	operator pin; not stored through the database; the environment of the pod wins over the ENV of the image and over the database
+GRIST_SYNC_TRIGGER_FIRST_DELAY_MS	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
+GRIST_SYNC_TRIGGER_THROTTLE_MS	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
+GRIST_SYNC_TRIGGER_TIMEOUT_MS	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
+GRIST_SYNC_WORK_BREAK_MS	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
+GRIST_SYNC_WORK_LIMIT_MS	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
+GRIST_TELEMETRY_LEVEL	pinned	operator pin; not stored through the database; the environment of the pod wins over the ENV of the image and over the database
 GRIST_TELEMETRY_URL	absent	the chart must not set it (egress): egress or data that leaves the pod: the internal-IP block, webhooks, proxies, a chat endpoint, telemetry, version check, request logging
-GRIST_TEMPLATE_ORG	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
+GRIST_TEMPLATE_ORG	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
 GRIST_TERMS_OF_SERVICE_URL	free	environment only; nothing in the render sets it, the code default applies
 GRIST_TESTING_SOCKET	absent	the chart must not set it (test): test hook
 GRIST_TEST_ADD_PORT_TO_DOCS_ROOT	absent	the chart must not set it (test): test hook
@@ -247,49 +253,60 @@ GRIST_TRUST_PLUGINS	absent	the chart must not set it (script): custom script or 
 GRIST_TRUTHY_VALUES	free	environment only; nothing in the render sets it, the code default applies
 GRIST_UI_FEATURES	free	environment only; nothing in the render sets it, the code default applies
 GRIST_UNDER_RESTART_SHELL	free	environment only; nothing in the render sets it, the code default applies
-GRIST_UNTRUSTED_PORT	free	environment only; nothing in the render sets it, the code default applies
-GRIST_USER_PRESENCE_ICON_PER_TAB	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
-GRIST_USER_PRESENCE_MAX_USERS	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
+GRIST_UNTRUSTED_PORT	free	set to 0 by the entry point (stubs/app/server/server.ts) when GRIST_SERVERS has home, which opens a second listener; an empty pin suppresses it. NOT pinned: the effect on widgets is untested (WP-0014 open item)
+GRIST_USER_PRESENCE_ICON_PER_TAB	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
+GRIST_USER_PRESENCE_MAX_USERS	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
 GRIST_USER_ROOT	free	environment only; nothing in the render sets it, the code default applies
-GRIST_VACUUM_ON_CLOSE	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
+GRIST_VACUUM_ON_CLOSE	free	read through appSettings: from the database if its row holds it (DB-readable); not writable through Grist's API at the fork commit (only the 12 pinned names), so a direct write to the row is the way in
 GRIST_WARN_BEFORE_SHARING_PUBLICLY	free	environment only; nothing in the render sets it, the code default applies
 GRIST_WEBINARS_URL	free	environment only; nothing in the render sets it, the code default applies
 GRIST_WIDGET_LIST_URL	refused	the effect assertion refuses any other value or source
 GRIST_WIDGET_LIST_URL_OPTIONAL	free	environment only; nothing in the render sets it, the code default applies
 GRIST_WORKER_GROUP	free	environment only; nothing in the render sets it, the code default applies
 GVISOR_EXTRA_DIRS	free	environment only; nothing in the render sets it, the code default applies
-GVISOR_FLAGS	free	environment only; nothing in the render sets it, the code default applies
+GVISOR_FLAGS	free	set by the Dockerfile ENV of the final stage; the environment of the pod wins; nothing in the render sets it
 GVISOR_LIMIT_MEMORY	free	environment only; nothing in the render sets it, the code default applies
 GVISOR_LIMIT_NPROC	free	environment only; nothing in the render sets it, the code default applies
 HELP_SCOUT_BEACON_ID_V2	absent	the chart must not set it (egress): egress or data that leaves the pod: the internal-IP block, webhooks, proxies, a chat endpoint, telemetry, version check, request logging
 HELP_SCOUT_SECRET_KEY_V2	absent	the chart must not set it (egress): egress or data that leaves the pod: the internal-IP block, webhooks, proxies, a chat endpoint, telemetry, version check, request logging
+HOME	free	environment only; nothing in the render sets it, the code default applies
 HTTPS_PROXY	absent	the chart must not set it (egress): egress or data that leaves the pod: the internal-IP block, webhooks, proxies, a chat endpoint, telemetry, version check, request logging
 IMPORTDIR	free	environment only; nothing in the render sets it, the code default applies
+INST_PYODIDE_VERSION	free	environment only; nothing in the render sets it, the code default applies
 LIBFAKETIME_PATH	absent	the chart must not set it (script): custom script or style injection, a weaker sandbox, plugins or an extension directory
-NODE_ENV	free	environment only; nothing in the render sets it, the code default applies
+NODE_ENV	pinned	operator pin; not stored through the database; the environment of the pod wins over the ENV of the image and over the database
 NODE_EXTRA_CA_CERTS	rendered	not read by the fork: the CA of the identity provider (ADR-0030); Node reads it, not Grist
+NODE_INSPECT	free	environment only; nothing in the render sets it, the code default applies
+NODE_OPTIONS	free	set by the Dockerfile ENV of the final stage; the environment of the pod wins; nothing in the render sets it
 NODE_PATH	free	environment only; nothing in the render sets it, the code default applies
-OAUTH2_AIRTABLE_CLIENT_ID	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
-OAUTH2_AIRTABLE_CLIENT_SECRET	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
-OAUTH2_GRIST_HOST	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
-OAUTH2_SMARTSHEET_CLIENT_ID	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
-OAUTH2_SMARTSHEET_CLIENT_SECRET	free	read through appSettings: from the database if its row holds it; Grist's API cannot write it at the fork commit (only the 12 pinned names)
+NO_NODEMON	free	environment only; nothing in the render sets it, the code default applies
+OAUTH2_AIRTABLE_CLIENT_ID	absent	the chart must not set it (third party): data leaves to a third party (an OAuth client or a Google service)
+OAUTH2_AIRTABLE_CLIENT_SECRET	absent	the chart must not set it (third party): data leaves to a third party (an OAuth client or a Google service)
+OAUTH2_GRIST_HOST	absent	the chart must not set it (third party): data leaves to a third party (an OAuth client or a Google service)
+OAUTH2_SMARTSHEET_CLIENT_ID	absent	the chart must not set it (third party): data leaves to a third party (an OAuth client or a Google service)
+OAUTH2_SMARTSHEET_CLIENT_SECRET	absent	the chart must not set it (third party): data leaves to a third party (an OAuth client or a Google service)
 OPENAI_API_KEY	absent	the chart must not set it (egress): egress or data that leaves the pod: the internal-IP block, webhooks, proxies, a chat endpoint, telemetry, version check, request logging
+PATH	free	environment only; nothing in the render sets it, the code default applies
 PIPE_MODE	free	environment only; nothing in the render sets it, the code default applies
 POD_NAME	rendered	not read by the fork: Downward API, for the doc worker identity and URLs
 POD_NAMESPACE	rendered	not read by the fork: Downward API, for the doc worker internal URL
 PORT	free	environment only; nothing in the render sets it, the code default applies
+PROJECT	free	environment only; nothing in the render sets it, the code default applies
+PWD	free	environment only; nothing in the render sets it, the code default applies
+PYODIDE_VERSION	free	environment only; nothing in the render sets it, the code default applies
 PY_TIMING_TESTS	free	environment only; nothing in the render sets it, the code default applies
 RECORD_SANDBOX_BUFFERS_DIR	absent	the chart must not set it (script): custom script or style injection, a weaker sandbox, plugins or an extension directory
 REDIS_URL	rendered	set by the operator or the chart; the render comparison holds it
+SCRIPT_DIR	free	environment only; nothing in the render sets it, the code default applies
 STRIPE_PUBLIC_API_KEY	free	environment only; nothing in the render sets it, the code default applies
+TARGET_VERSION	free	environment only; nothing in the render sets it, the code default applies
 TEST_CLEAN_DATABASE	absent	the chart must not set it (test): test hook
 TEST_GRIST_OAUTH2_CLIENTS_OVERRIDES	absent	the chart must not set it (test): test hook
 TEST_MINIO_BUCKET	absent	the chart must not set it (test): test hook
 TEST_REDIS_URL	absent	the chart must not set it (test): test hook
 TEST_SUPPORT_API_KEY	absent	the chart must not set it (test): test hook
 TYPEORM_DATABASE	rendered	set by the operator or the chart; the render comparison holds it
-TYPEORM_EXTRA	free	environment only; nothing in the render sets it, the code default applies
+TYPEORM_EXTRA	absent	the chart must not set it (sf4): a setter of the origin, the session cookie domain, the identity claim, the extra TypeORM options or a third-party OAuth client, read by Grist: lsn-security, 2026-12-21
 TYPEORM_HOST	rendered	set by the operator or the chart; the render comparison holds it
 TYPEORM_LOGGING	rendered	set by the operator or the chart; the render comparison holds it
 TYPEORM_LOG_SLOW_MS	free	environment only; nothing in the render sets it, the code default applies
@@ -300,4 +317,6 @@ TYPEORM_REDIS_URL	free	environment only; nothing in the render sets it, the code
 TYPEORM_TYPE	rendered	set by the operator or the chart; the render comparison holds it
 TYPEORM_USERNAME	rendered	set by the operator or the chart; the render comparison holds it
 VERBOSE	free	environment only; nothing in the render sets it, the code default applies
+VERSION_FILE	free	environment only; nothing in the render sets it, the code default applies
+WEBPACK_CONFIG	free	environment only; nothing in the render sets it, the code default applies
 https_proxy	absent	the chart must not set it (egress): egress or data that leaves the pod: the internal-IP block, webhooks, proxies, a chat endpoint, telemetry, version check, request logging

@@ -12,13 +12,13 @@ table="${1:-$root/hack/grist-settings.tsv}"
 url="${GRIST_FORK_URL:-https://github.com/startxfr/lsn-grist-core.git}"
 
 commit="$(sed -n 's/^# fork commit: \([0-9a-f]\{40\}\)$/\1/p' "$table")"
-if [ "${#commit}" != 40 ] || [ "$(printf '%s\n' "$commit" | wc -l)" != 1 ]; then
+if ! [[ "$commit" =~ ^[0-9a-f]{40}$ ]]; then
   echo "FAIL $table holds no single line '# fork commit: <40 hex>'" >&2
   exit 1
 fi
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 git -C "$tmp" init -q
-if ! git -C "$tmp" fetch -q --depth 1 --no-tags "$url" "$commit"; then
+if ! git -C "$tmp" -c transfer.fsckObjects=true fetch -q --depth 1 --no-tags --no-recurse-submodules "$url" "$commit"; then
   echo "FAIL the fork commit $commit cannot be fetched from $url (not pushed yet, or no network): the table is not checked" >&2
   exit 1
 fi
@@ -27,5 +27,5 @@ if [ "$got" != "$commit" ]; then
   echo "FAIL asked for $commit and got $got" >&2
   exit 1
 fi
-python3 -I "$root/hack/grist-settings.py" --repo "$tmp" --ref "$commit" --table "$table" --exceptions "$(dirname "$table")/grist-settings-exceptions.tsv"
+python3 -I "$root/hack/grist-settings.py" --repo "$tmp" --ref "$commit" --table "$table" --exceptions "$(dirname "$table")/grist-settings-exceptions.tsv" --reviewed "$(dirname "$table")/grist-settings-reviewed.tsv"
 echo "ok   $table matches the fork at $commit"

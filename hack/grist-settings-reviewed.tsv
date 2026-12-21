@@ -1,0 +1,67 @@
+# Reviewed facts about the Grist fork that hack/grist-settings.py checks (WP-0014 T12). KIND<TAB>A<TAB>B<TAB>C.
+# block<TAB>FILE<TAB>sha256<TAB>WHY: the hash of the tokens of the block of that file that filters what the API stores in the database (comments dropped). A change makes the script fail until someone reads the block.
+# outside<TAB>NAME<TAB>-<TAB>WHY: a variable that the chart sets and that the fork does not read (Node, the Downward API), so the stale check skips it.
+# writer<TAB>FILE<TAB>LINE<TAB>COUNT: every line of app/ and stubs/ that holds setEnvVars, updateEnvVars, updatePrefs, updateFromProperties or envVars. A new line, or a copy of a reviewed one, makes the script fail.
+block	app/gen-server/entity/Activation.ts	a022b79d9ab7b84aa02e30db35f56d113bd1e1d8ba0a1dee7be42d0c61f69d96	if (props.prefs.envVars) {...} of Activation.updateFromProperties: Object.assign(this.prefs.envVars, pick(props.prefs.envVars, SettingEnvVar.values)), then the deletion of null and undefined values; read at 95214c9aa (Activation.ts:105-119)
+outside	NODE_EXTRA_CA_CERTS	-	Node reads it: the CA of the identity provider (ADR-0030)
+outside	POD_NAME	-	Downward API: the identity and the URLs of a doc worker
+outside	POD_NAMESPACE	-	Downward API: the internal URL of a doc worker
+writer	app/common/Install.ts	envVars?: Record<string, any>;	1
+writer	app/common/InstallAPI.ts	envVars?: Record<string, any>;	1
+writer	app/gen-server/entity/Activation.ts	Object.assign(this.prefs.envVars, pick(props.prefs.envVars, SettingEnvVar.values));	2
+writer	app/gen-server/entity/Activation.ts	delete this.prefs.envVars;	1
+writer	app/gen-server/entity/Activation.ts	delete this.prefs.envVars[key];	1
+writer	app/gen-server/entity/Activation.ts	for (const key of Object.keys(props.prefs.envVars)) {	1
+writer	app/gen-server/entity/Activation.ts	if (Object.keys(this.prefs.envVars).length === 0) {	1
+writer	app/gen-server/entity/Activation.ts	if (props.prefs.envVars) {	1
+writer	app/gen-server/entity/Activation.ts	if (props.prefs.envVars[key] === null || props.prefs.envVars[key] === undefined) {	2
+writer	app/gen-server/entity/Activation.ts	public updateFromProperties(props: Partial<InstallProperties>) {	1
+writer	app/gen-server/entity/Activation.ts	this.prefs.envVars = this.prefs.envVars || {};	2
+writer	app/gen-server/entity/Document.ts	public updateFromProperties(props: Partial<DocumentProperties>) {	1
+writer	app/gen-server/entity/Document.ts	super.updateFromProperties(props);	1
+writer	app/gen-server/entity/Organization.ts	public updateFromProperties(props: Partial<OrganizationProperties>) {	1
+writer	app/gen-server/entity/Organization.ts	super.updateFromProperties(props);	1
+writer	app/gen-server/entity/Resource.ts	public updateFromProperties(props: Partial<CommonProperties>) {	1
+writer	app/gen-server/entity/Workspace.ts	public updateFromProperties(props: Partial<WorkspaceProperties>) {	1
+writer	app/gen-server/entity/Workspace.ts	super.updateFromProperties(props);	1
+writer	app/gen-server/lib/ActivationsManager.ts	activation.updateFromProperties(props);	1
+writer	app/gen-server/lib/ActivationsManager.ts	envVars: {	1
+writer	app/gen-server/lib/ActivationsManager.ts	public async updateEnvVars(delta: Record<string, string | null>, transaction?: EntityManager) {	1
+writer	app/gen-server/lib/ActivationsManager.ts	public async updatePrefs(prefs: Partial<InstallPrefs>, transaction?: EntityManager): Promise<void> {	1
+writer	app/gen-server/lib/ActivationsManager.ts	return this.updatePrefs({ envVars: delta }, transaction);	2
+writer	app/gen-server/lib/homedb/HomeDBManager.ts	doc.updateFromProperties(props);	2
+writer	app/gen-server/lib/homedb/HomeDBManager.ts	org.updateFromProperties(props);	2
+writer	app/gen-server/lib/homedb/HomeDBManager.ts	workspace.updateFromProperties(props);	2
+writer	app/server/lib/AppSettings.ts	const envVars = getEnvVarsFromQuery(query);	1
+writer	app/server/lib/AppSettings.ts	for (const synonym of envVars) {	1
+writer	app/server/lib/AppSettings.ts	if (!envVars.length) {	1
+writer	app/server/lib/AppSettings.ts	let envVar = envVars[0];	1
+writer	app/server/lib/AppSettings.ts	public setEnvVars(envVars: EnvVars): void {	2
+writer	app/server/lib/AppSettings.ts	this._envVars = envVars;	1
+writer	app/server/lib/Boot.ts	appSettings.setEnvVars({ ...envVars, ...newEnvVars });	2
+writer	app/server/lib/Boot.ts	await activations.updateEnvVars(newEnvVars, manager);	1
+writer	app/server/lib/Boot.ts	const envVars = (await activations.current()).prefs?.envVars || {};	2
+writer	app/server/lib/BootProbes.ts	const dbEnvVars = activation.prefs?.envVars || {};	1
+writer	app/server/lib/ConfigBackendAPI.ts	await this._activations.updateEnvVars({ GRIST_LOGIN_SYSTEM_TYPE: providerKey });	1
+writer	app/server/lib/ConfigBackendAPI.ts	await this._activations.updateEnvVars({ [gristComSecret]: key });	1
+writer	app/server/lib/ConfigBackendAPI.ts	await this._activations.updatePrefs({	1
+writer	app/server/lib/ConfigBackendAPI.ts	const currentEnvVars = (await this._activations.current()).prefs?.envVars || {};	1
+writer	app/server/lib/ConfigBackendAPI.ts	newSettings.setEnvVars((await this._activations.current()).prefs?.envVars || {});	2
+writer	app/server/lib/ConfigBackendAPI.ts	newSettings.setEnvVars(newEnvVars);	1
+writer	app/server/lib/attachEarlyEndpoints.ts	appSettings.setEnvVars((await gristServer.getActivations().current()).prefs?.envVars || {});	2
+writer	app/server/lib/attachEarlyEndpoints.ts	await gristServer.getActivations().updatePrefs(prefs);	1
+writer	app/server/lib/attachEarlyEndpoints.ts	const edition = envVars.GRIST_SERVER_EDITION;	1
+writer	app/server/lib/attachEarlyEndpoints.ts	const goingLive = envVars?.GRIST_IN_SERVICE === "true";	1
+writer	app/server/lib/attachEarlyEndpoints.ts	const { telemetry, envVars } = prefs;	1
+writer	app/server/lib/attachEarlyEndpoints.ts	if (!isEmpty(envVars)) {	1
+writer	app/server/lib/attachEarlyEndpoints.ts	if (envVars && typeof envVars === "object" && "GRIST_SERVER_EDITION" in envVars) {	3
+writer	app/server/lib/attachEarlyEndpoints.ts	invalidateReloadableSettings(...Object.keys(envVars!));	1
+writer	app/server/lib/gristSettings.ts	export function invalidateReloadableSettings(...envVars: string[]) {	1
+writer	app/server/lib/gristSettings.ts	for (const envVar of envVars) {	1
+writer	app/server/lib/initializeAppSettings.ts	appSettings.setEnvVars(activation.prefs?.envVars || {});	2
+writer	app/server/lib/migrateConfigFileEdition.ts	await activations.updateEnvVars({ GRIST_SERVER_EDITION: edition });	1
+writer	app/server/lib/migrateConfigFileEdition.ts	if (activation.prefs?.envVars?.GRIST_SERVER_EDITION !== undefined) { return activation; }	1
+writer	stubs/app/server/server.ts	appSettings.setEnvVars(newEnvVars);	1
+writer	stubs/app/server/server.ts	await activations.updateEnvVars(newEnvVars, manager);	1
+writer	stubs/app/server/server.ts	const envVars = (await activations.current(manager)).prefs?.envVars || {};	2
+writer	stubs/app/server/server.ts	const newEnvVars = { ...envVars, GRIST_ADMIN_EMAIL: onRestartSetAdminEmail };	1

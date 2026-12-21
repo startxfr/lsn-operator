@@ -40,6 +40,11 @@ const (
 	EnvExtEditionURL  = "GRIST_EXT_FULL_EDITION_BASE_URL"
 	EnvMCP            = "GRIST_MCP_ENABLED"
 	EnvSessionSecret  = "GRIST_SESSION_SECRET"
+	// The image can set these three, and the environment of the pod wins over the ENV of the image: the full-edition image sets the switch of the edition, which wins over
+	// GRIST_SERVER_EDITION; the version check comes from a build argument (true for the image of the full edition).
+	EnvForceEnterprise = "GRIST_FORCE_ENABLE_ENTERPRISE"
+	EnvVersionCheck    = "GRIST_ALLOW_AUTOMATIC_VERSION_CHECKING"
+	EnvNodeEnv         = "NODE_ENV"
 
 	// SandboxFlavor is the only sandbox of the first version: it needs no privilege ([ADR-0023]).
 	SandboxFlavor = "pyodide"
@@ -428,6 +433,9 @@ func pinTable(p EffectParams) []pin {
 		{EnvDefaultEmail, SentinelDefault},
 		{EnvTelemetry, "off"},
 		{EnvMCP, valFalse},
+		{EnvForceEnterprise, valFalse},
+		{EnvVersionCheck, valFalse},
+		{EnvNodeEnv, "production"},
 	}
 }
 
