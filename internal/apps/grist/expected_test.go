@@ -415,3 +415,50 @@ func TestGristACheckThatSeesNoGristContainerIsARefusal(t *testing.T) {
 		t.Errorf("a check that saw no container of Grist passes: %s", got)
 	}
 }
+
+// TestGristEffectRefusesADatabaseCAMountThatIsNotTheOperators (round 3, B5): in both roles, the CA of the database is mounted in the container, from the key ca.crt of the Secret that the operator names and
+// from nothing else: a missing mount, the whole Secret and another key mounted as ca.crt are refused, and the message names the volume and shows no value.
+func TestGristEffectRefusesADatabaseCAMountThatIsNotTheOperators(t *testing.T) {
+	for name, mutate := range map[string]func(spec, c map[string]any){
+		"the mount removed from the container": func(_, c map[string]any) {
+			var mounts []any
+			for _, m := range listOf(c["volumeMounts"]) {
+				if m.(map[string]any)["name"] != "db-ca" {
+					mounts = append(mounts, m)
+				}
+			}
+			c["volumeMounts"] = mounts
+		},
+		"the whole Secret mounted as the CA": func(sp, _ map[string]any) {
+			for _, v := range listOf(sp["volumes"]) {
+				if vm := v.(map[string]any); vm["name"] == "db-ca" {
+					delete(vm["secret"].(map[string]any), "items")
+				}
+			}
+		},
+		"another key mounted as ca.crt": func(sp, _ map[string]any) {
+			for _, v := range listOf(sp["volumes"]) {
+				if vm := v.(map[string]any); vm["name"] == "db-ca" {
+					vm["secret"].(map[string]any)["items"].([]any)[0].(map[string]any)["key"] = "password"
+				}
+			}
+		},
+	} {
+		for _, kind := range []string{"Deployment", "StatefulSet"} {
+			for _, openshift := range []bool{false, true} {
+				p := testParams(openshift)
+				objs := copyObjects(objects(renderGrist(t, p, nil)))
+				spec, write := podOf(t, objs, kind)
+				mutate(spec, firstContainer(spec))
+				write(spec)
+				got := strings.Join(EffectViolations(objs, Effect(p)), "\n")
+				if !strings.Contains(got, "db-ca") {
+					t.Errorf("%s, %s, openshift %v: not refused as a db-ca violation: %q", name, kind, openshift, got)
+				}
+				if strings.Contains(got, marker) {
+					t.Errorf("%s, %s, openshift %v: a value is in a message", name, kind, openshift)
+				}
+			}
+		}
+	}
+}

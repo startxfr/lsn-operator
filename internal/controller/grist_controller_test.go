@@ -199,7 +199,7 @@ var _ = Describe("Grist controller", func() {
 		Expect(cond.Reason).To(Equal(lasuitev1alpha1.ReasonNoAdmin))
 	})
 
-	dbCA := "-----BEGIN CERTIFICATE-----\nDBCAMARKER\n-----END CERTIFICATE-----\n"
+	dbCA := testDatabaseCA
 	It("decides the TLS of the connection to PostgreSQL: it refuses a database Secret that Grist cannot honour, with a reason, no workload and no CA in the message (T13)", func() {
 		for _, tc := range []struct{ name, mode, ca string }{
 			{"grist-dbtls-a", "verify-full", ""},
@@ -230,7 +230,7 @@ var _ = Describe("Grist controller", func() {
 			Expect(degraded).NotTo(BeNil(), tc.name)
 			Expect(degraded.Reason).To(Equal(lasuitev1alpha1.ReasonInvalidSpec), tc.name)
 			Expect(degraded.Message).To(ContainSubstring("Grist accepts only"), tc.name)
-			Expect(degraded.Message).NotTo(ContainSubstring("DBCAMARKER"), tc.name)
+			Expect(degraded.Message).NotTo(ContainSubstring(databaseCAMarker), tc.name)
 			err := k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: tc.name + "-home"}, &appsv1.Deployment{})
 			Expect(client.IgnoreNotFound(err)).To(Succeed())
 			Expect(err).To(HaveOccurred(), "a workload exists for a database that Grist would reach in cleartext or without a check: "+tc.name)
@@ -257,7 +257,7 @@ var _ = Describe("Grist controller", func() {
 			Expect(cond).NotTo(BeNil(), tc.name)
 			Expect(string(cond.Status)).To(Equal(tc.status), tc.name)
 			Expect(cond.Reason).To(Equal(tc.reason), tc.name)
-			Expect(cond.Message).NotTo(ContainSubstring("DBCAMARKER"), tc.name)
+			Expect(cond.Message).NotTo(ContainSubstring(databaseCAMarker), tc.name)
 			dep := &appsv1.Deployment{}
 			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: tc.name + "-home"}, dep)).To(Succeed(), tc.name)
 			var mode string

@@ -8,6 +8,7 @@ package controller
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -17,11 +18,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/apps/grist"
 	"github.com/startxfr/lsn-operator/internal/infra"
 )
 
 // TestGristDatabaseOfTheSuiteNeedsTheSuiteTheUIDAndTheName (WP-0014 T13): the database Secret is "of the Suite", which makes the connection verify-full whatever its sslmode says, only when the Suite
-// that made the Grist controls it by UID and its name is the one that the Suite records for the database of Grist. A label, a name alone, another owner or a Grist of a team are not.
+// that made the Grist controls it by UID, kind and apiVersion and its name is the one that the Suite records for the database of Grist. For a Grist that a Suite made, anything else is
+// DatabaseSecretNotTheSuites (the app waits), never the external rules; only a Grist that no Suite made (a team's, or one that the Suite did not record) is external.
 func TestGristDatabaseOfTheSuiteNeedsTheSuiteTheUIDAndTheName(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := lasuitev1alpha1.AddToScheme(scheme); err != nil {
@@ -42,7 +45,7 @@ func TestGristDatabaseOfTheSuiteNeedsTheSuiteTheUIDAndTheName(t *testing.T) {
 	secret := func(name string, owners []metav1.OwnerReference, labels map[string]string) *corev1.Secret {
 		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "acme", OwnerReferences: owners, Labels: labels}}
 	}
-	grist := func(owners []metav1.OwnerReference) *lasuitev1alpha1.Grist {
+	gristObj := func(owners []metav1.OwnerReference) *lasuitev1alpha1.Grist {
 		return &lasuitev1alpha1.Grist{ObjectMeta: metav1.ObjectMeta{Name: "grist", Namespace: "acme", UID: recordedUID, OwnerReferences: owners}}
 	}
 	labels := map[string]string{lasuitev1alpha1.LabelManagedBy: lasuitev1alpha1.ManagedByValue, infra.LabelSuite: "with"}
@@ -50,38 +53,132 @@ func TestGristDatabaseOfTheSuiteNeedsTheSuiteTheUIDAndTheName(t *testing.T) {
 		name   string
 		g      *lasuitev1alpha1.Grist
 		secret *corev1.Secret
-		want   bool
+		want   grist.DatabaseOrigin
 	}{
-		{"the Secret that the Suite wrote for the Grist that it made", grist(owner("u-with")), secret(name, owner("u-with"), labels), true},
-		{"the same, without the labels (a label decides nothing)", grist(owner("u-with")), secret(name, owner("u-with"), nil), true},
-		{"the labels and the name, no owner", grist(owner("u-with")), secret(name, nil, labels), false},
-		{"the owner, another name", grist(owner("u-with")), secret("with-grist-other", owner("u-with"), labels), false},
-		{"the name, an owner with another UID", grist(owner("u-with")), secret(name, owner("someone-elses"), labels), false},
-		{"the name, an owner that is not the controller", grist(owner("u-with")), func() *corev1.Secret {
+		{"the Secret that the Suite wrote for the Grist that it made", gristObj(owner("u-with")), secret(name, owner("u-with"), labels), grist.DatabaseOfTheSuite},
+		{"the same, without the labels (a label decides nothing)", gristObj(owner("u-with")), secret(name, owner("u-with"), nil), grist.DatabaseOfTheSuite},
+		{"the labels and the name, no owner", gristObj(owner("u-with")), secret(name, nil, labels), grist.DatabaseSecretNotTheSuites},
+		{"the owner, another name", gristObj(owner("u-with")), secret("with-grist-other", owner("u-with"), labels), grist.DatabaseSecretNotTheSuites},
+		{"the name, an owner with another UID", gristObj(owner("u-with")), secret(name, owner("someone-elses"), labels), grist.DatabaseSecretNotTheSuites},
+		{"the name, an owner that is not the controller", gristObj(owner("u-with")), func() *corev1.Secret {
 			s := secret(name, owner("u-with"), labels)
 			no := false
 			s.OwnerReferences[0].Controller = &no
 			return s
-		}(), false},
-		{"the name, an owner of another kind", grist(owner("u-with")), func() *corev1.Secret {
+		}(), grist.DatabaseSecretNotTheSuites},
+		{"the name, an owner of another kind", gristObj(owner("u-with")), func() *corev1.Secret {
 			s := secret(name, owner("u-with"), labels)
 			s.OwnerReferences[0].Kind = "Docs"
 			return s
-		}(), false},
-		{"a Grist of a team (no Suite made it)", grist(nil), secret(name, owner("u-with"), labels), false},
+		}(), grist.DatabaseSecretNotTheSuites},
+		{"the name, an owner of another apiVersion", gristObj(owner("u-with")), func() *corev1.Secret {
+			s := secret(name, owner("u-with"), labels)
+			s.OwnerReferences[0].APIVersion = "other.example.com/v1"
+			return s
+		}(), grist.DatabaseSecretNotTheSuites},
+		{"a Grist of a team (no Suite made it)", gristObj(nil), secret(name, owner("u-with"), labels), grist.DatabaseExternal},
 		{"a Grist that the Suite did not record", func() *lasuitev1alpha1.Grist {
-			g := grist(owner("u-with"))
+			g := gristObj(owner("u-with"))
 			g.UID = "made-by-a-user"
 			return g
-		}(), secret(name, owner("u-with"), labels), false},
+		}(), secret(name, owner("u-with"), labels), grist.DatabaseExternal},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := r.databaseOfTheSuite(context.Background(), tc.g, tc.secret)
+			got, err := r.databaseOrigin(context.Background(), tc.g, tc.secret)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if got != tc.want {
-				t.Fatalf("databaseOfTheSuite = %v, want %v", got, tc.want)
+				t.Fatalf("databaseOrigin = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// testDatabaseCA is a self-signed certificate made for these tests (CN lsn-test-database-ca, its key was thrown away); it is a CA only in the sense that the operator parses it.
+const testDatabaseCA = `-----BEGIN CERTIFICATE-----
+MIIDITCCAgmgAwIBAgIUH4a/iPou8IHKV710Eq4C6lQQOs8wDQYJKoZIhvcNAQEL
+BQAwHzEdMBsGA1UEAwwUbHNuLXRlc3QtZGF0YWJhc2UtY2EwIBcNMjYxMjIxMjA0
+ODA3WhgPMjEyNjExMjcyMDQ4MDdaMB8xHTAbBgNVBAMMFGxzbi10ZXN0LWRhdGFi
+YXNlLWNhMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxfPmV3zrBZ0K
+e4kMgyhd+GkCbjdeGu7vD1kLqJx6IeE/G4k1ELOso435Kjan/X+WU4Z9vYhDKMUg
+jymSLJ0XLhbY1BjF/EIveRaK1EJ55xCwOeYOe/UxK1ZmIvRmwWCsm1YP5Z8AFngv
+NJPu07MFvav41q0J6iX7bCImOXPrhhbCV8Zuyr6miZnxqmiy5W6dQwUiA6ajLFu5
+kQEmaA8mjaSCBFrwPjd3MZCGDtWB9Auo5iigQHAvZ9GCbr8bfQu1uOkJckH0BeaC
+4cunWCC+1qUvEt8TEaHBribFYIAaz33+n4JBSYmxKloHPBUExYr/5Ki8fu1BrHyy
+x1vzfvqS5QIDAQABo1MwUTAdBgNVHQ4EFgQUara/PzlcqW9uspWapNTvuphyQQAw
+HwYDVR0jBBgwFoAUara/PzlcqW9uspWapNTvuphyQQAwDwYDVR0TAQH/BAUwAwEB
+/zANBgkqhkiG9w0BAQsFAAOCAQEATmz2DZiMA7CSJQd9g0ksxrwynOnLHt5zjp0S
+267sovcmvlWIJghCjBDMgFE94vhCdx9NDiEerWce1T8XVIZQdviKeKVz/PP0H8BC
+KlK2sXqgK+4NdtEH6LPhCfU7j84mhDZnWe4M7dztv3pfvIwHlNRqph9aS/RFaKWE
+IZ/zveKuOTt3YoQgW0ih/uDnEsRoP/7u1uXRHe7SJvlEg8A5tl19lplLdsWCQVRy
+iWih89YBtmRh/X5FuVVGoim7zDeyZNheAtExmh2f4fT5TaZbFcuG3LjAfQg8TRA/
+v4LGE0eGLuYx8+HbQZMUg7Iq0WvIppPUhLRwMQUYFQTrpmqm2g==
+-----END CERTIFICATE-----
+`
+
+// databaseCAMarker is a piece of the base64 of testDatabaseCA: no status message may hold it.
+const databaseCAMarker = "mgAwIBAgIUH4a/iPou8IHKV710Eq4C"
+
+// TestGristDatabaseTLSOfAGristOfASuiteNeverFallsBackToTheExternalRules (round 3, B1, B3): for a Grist that a Suite made, whatever the sslmode of the Secret says, the connection is verify-full with a valid CA, or the
+// app waits (no CA, a CA that is not certificates, a Secret that is not the Suite's); the explicit disable of an external database is never honoured for it.
+func TestGristDatabaseTLSOfAGristOfASuiteNeverFallsBackToTheExternalRules(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := lasuitev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	suite := &lasuitev1alpha1.Suite{ObjectMeta: metav1.ObjectMeta{Name: "with", Namespace: "acme", UID: "u-with"},
+		Spec:   lasuitev1alpha1.SuiteSpec{Apps: lasuitev1alpha1.SuiteApps{Grist: &lasuitev1alpha1.SuiteGristApp{SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true}}}},
+		Status: lasuitev1alpha1.SuiteStatus{CreatedApps: map[string]types.UID{"grist": recordedUID}}}
+	r := &appReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(suite).Build(), app: gristApp{enabled: true}}
+	yes := true
+	owner := []metav1.OwnerReference{{APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "Suite", Name: "with", UID: "u-with", Controller: &yes}}
+	name := infra.SecretName("with", "grist", infra.ConnectionDatabase)
+	suiteGrist := &lasuitev1alpha1.Grist{ObjectMeta: metav1.ObjectMeta{Name: "grist", Namespace: "acme", UID: recordedUID, OwnerReferences: owner}}
+	teamGrist := &lasuitev1alpha1.Grist{ObjectMeta: metav1.ObjectMeta{Name: "grist", Namespace: "acme"}}
+	suitesSecret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "acme", OwnerReferences: owner}}
+	otherSecret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "acme", Labels: map[string]string{infra.LabelSuite: "with"}}} // the name and the labels, no controller
+	const waits, refuses, decides = "waits", "refuses", "decides"
+	for _, tc := range []struct {
+		name         string
+		g            *lasuitev1alpha1.Grist
+		secret       *corev1.Secret
+		mode, ca     string
+		want, result string
+	}{
+		{"the Suite's Secret says disable, with a CA", suiteGrist, suitesSecret, "disable", testDatabaseCA, grist.SSLVerifyFull, decides},
+		{"the Suite's Secret says require, with a CA", suiteGrist, suitesSecret, "require", testDatabaseCA, grist.SSLVerifyFull, decides},
+		{"the Suite's Secret says disable, with no CA", suiteGrist, suitesSecret, "disable", "", "", waits},
+		{"the Suite's Secret says nothing, with no CA", suiteGrist, suitesSecret, "", "", "", waits},
+		{"the Suite's Secret, a ca.crt that is not certificates", suiteGrist, suitesSecret, "verify-full", "DBCAMARKER", "", waits},
+		{"a Secret that is not the Suite's, disable and no CA", suiteGrist, otherSecret, "disable", "", "", waits},
+		{"a Secret that is not the Suite's, verify-full and a CA", suiteGrist, otherSecret, "verify-full", testDatabaseCA, "", waits},
+		{"an external database, disable and no CA", teamGrist, otherSecret, "disable", "", grist.SSLDisable, decides},
+		{"an external database, verify-full and a CA", teamGrist, otherSecret, "verify-full", testDatabaseCA, grist.SSLVerifyFull, decides},
+		{"an external database, require", teamGrist, otherSecret, "require", testDatabaseCA, "", refuses},
+		{"an external database, a ca.crt that is not certificates", teamGrist, otherSecret, "verify-full", "DBCAMARKER", "", waits},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, st := r.gristDatabaseTLS(context.Background(), tc.g, tc.secret, tc.mode, tc.ca)
+			switch tc.result {
+			case decides:
+				if st != nil || got != tc.want {
+					t.Fatalf("got %q, step %v; want %q", got, st, tc.want)
+				}
+			case waits:
+				if st == nil || st.state != stateProgressing || got != "" {
+					t.Fatalf("got %q, step %v; the app must wait", got, st)
+				}
+			case refuses:
+				if st == nil || st.state != stateDegraded || got != "" {
+					t.Fatalf("got %q, step %v; the Secret must be refused", got, st)
+				}
+			}
+			if st != nil && (strings.Contains(st.message, "DBCAMARKER") || strings.Contains(st.message, databaseCAMarker)) {
+				t.Errorf("the message holds the content of the Secret: %q", st.message)
 			}
 		})
 	}

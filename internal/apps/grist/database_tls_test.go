@@ -8,6 +8,7 @@ package grist
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -35,7 +36,7 @@ func TestDatabaseTLSOfAnExternalDatabaseIsVerifyFullWithACAOrAnExplicitDisable(t
 		{"DISABLE", false, "", false},
 		{" disable", false, "", false},
 	} {
-		got, err := DatabaseTLS(tc.mode, tc.ca, false)
+		got, err := DatabaseTLS(tc.mode, tc.ca, DatabaseExternal)
 		if tc.ok != (err == nil) || got != tc.want {
 			t.Errorf("external sslmode %q ca %v: got %q, %v; want %q, ok %v", tc.mode, tc.ca, got, err, tc.want, tc.ok)
 		}
@@ -44,12 +45,41 @@ func TestDatabaseTLSOfAnExternalDatabaseIsVerifyFullWithACAOrAnExplicitDisable(t
 
 func TestDatabaseTLSOfTheSuiteIsAlwaysVerifyFullAndTheSecretCannotDowngradeIt(t *testing.T) {
 	for _, mode := range []string{"verify-full", "", "disable", "require", "no-verify", "allow", "anything"} {
-		got, err := DatabaseTLS(mode, true, true)
+		got, err := DatabaseTLS(mode, true, DatabaseOfTheSuite)
 		if err != nil || got != SSLVerifyFull {
 			t.Errorf("Suite database, sslmode %q: got %q, %v; the connection must be verify-full whatever the Secret says", mode, got, err)
 		}
-		if got, err := DatabaseTLS(mode, false, true); !errors.Is(err, ErrDatabaseCAPending) || got != "" {
+		if got, err := DatabaseTLS(mode, false, DatabaseOfTheSuite); !errors.Is(err, ErrDatabaseCAPending) || got != "" {
 			t.Errorf("Suite database with no CA, sslmode %q: got %q, %v; the app must wait, never connect without a check", mode, got, err)
+		}
+	}
+}
+
+// TestDatabaseTLSOfAGristOfASuiteWhoseSecretIsNotTheSuitesWaitsWhateverTheSecretSays (round 3, B1): a Grist that a Suite made never gets the rules of an external database, whose sslmode disable would be
+// honoured; whatever the Secret holds, the app waits.
+func TestDatabaseTLSOfAGristOfASuiteWhoseSecretIsNotTheSuitesWaitsWhateverTheSecretSays(t *testing.T) {
+	for _, mode := range []string{"verify-full", "", "disable", "require", "anything"} {
+		for _, ca := range []bool{true, false} {
+			if got, err := DatabaseTLS(mode, ca, DatabaseSecretNotTheSuites); !errors.Is(err, ErrDatabaseSecretNotTheSuites) || got != "" {
+				t.Errorf("sslmode %q ca %v: got %q, %v; the app must wait, never honour the Secret", mode, ca, got, err)
+			}
+		}
+	}
+	if got, err := DatabaseTLS("verify-full", true, DatabaseOrigin(99)); err == nil || got != "" {
+		t.Errorf("an unknown origin is decided: %q, %v", got, err)
+	}
+}
+
+// TestDatabaseTLSRefusalNeverEchoesTheSecret (round 3, B2): the message names the class of the value and never the value, which can be read by people who cannot read the Secret.
+func TestDatabaseTLSRefusalNeverEchoesTheSecret(t *testing.T) {
+	secretish := "hunter2-" + strings.Repeat("x", 40000)
+	for _, ca := range []bool{true, false} {
+		_, err := DatabaseTLS(secretish, ca, DatabaseExternal)
+		if err == nil {
+			t.Fatal("a nonsense sslmode is accepted")
+		}
+		if strings.Contains(err.Error(), "hunter2") || len(err.Error()) > 1000 {
+			t.Errorf("the refusal echoes the value or is long: %d bytes", len(err.Error()))
 		}
 	}
 }

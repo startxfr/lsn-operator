@@ -26,19 +26,44 @@ const (
 // ErrDatabaseCAPending says that the CA of the PostgreSQL of the Suite is not there yet: the app waits, it is not refused.
 var ErrDatabaseCAPending = errors.New("the CA of the PostgreSQL of the Suite is not there yet (CloudNativePG has not made it): Grist waits for it, and never connects without checking the certificate")
 
+// ErrDatabaseSecretNotTheSuites says that this Grist is the Suite's, and that the database Secret that it names is not the one that the Suite wrote for it (it is not controlled by that Suite, or has
+// another name): the app waits for the Suite to write it again, and never falls back to the rules of an external database, which would honour an sslmode of that Secret.
+var ErrDatabaseSecretNotTheSuites = errors.New("the database Secret is not the one that the Suite wrote for this Grist (it is not controlled by the Suite, or it is not under the name that the Suite records): " +
+	"Grist waits for the Suite to write it again, and does not take its sslmode as a choice")
+
+// DatabaseOrigin says whose database this is, from the owner of the Grist and the controller of the Secret, never from a label or from the Secret's content.
+type DatabaseOrigin int
+
+const (
+	// DatabaseExternal is the database of a Grist that no Suite made: the Secret is the customer's and its sslmode is read (only two values are accepted).
+	DatabaseExternal DatabaseOrigin = iota
+	// DatabaseOfTheSuite is the database that the Suite of this Grist wrote the Secret for: always verify-full.
+	DatabaseOfTheSuite
+	// DatabaseSecretNotTheSuites is a Grist of a Suite whose database Secret is not the Suite's: nothing is decided, the app waits.
+	DatabaseSecretNotTheSuites
+)
+
 // DatabaseTLS decides the TLS of the connection to PostgreSQL (ADR-0031, WP-0014 T13). The operator decides, the Secret does not choose:
 //   - the PostgreSQL of the Suite (the Secret is the one that the Suite wrote): always verify-full against the CA of that Secret. An edit of the sslmode of the Secret, to disable or anything else,
 //     does not downgrade the connection; with no CA yet the app waits (ErrDatabaseCAPending);
+//   - a Grist of a Suite whose database Secret is not the Suite's: the app waits (ErrDatabaseSecretNotTheSuites), the external rules are never applied to it;
 //   - an external database: the sslmode of the Secret, and only verify-full with a CA, or an explicit disable with no CA (the connection is then in cleartext, which the status says). Every
 //     other value is refused: no prefer, require, verify-ca, allow or no-verify, and a missing sslmode is not disable.
 //
-// The CA is the ca.crt of the connection Secret, mounted from that Secret and given to the connection to PostgreSQL only; it is never merged with the CA of the identity provider.
-func DatabaseTLS(sslmode string, hasCA, ofTheSuite bool) (string, error) {
-	if ofTheSuite {
+// The CA is the ca.crt of the connection Secret, mounted from that Secret and given to the connection to PostgreSQL only; it is never merged with the CA of the identity provider. The refusal names
+// the class of the sslmode, never its value: a value of the Secret must not reach a status that people without access to the Secret can read.
+func DatabaseTLS(sslmode string, hasCA bool, origin DatabaseOrigin) (string, error) {
+	switch origin {
+	case DatabaseSecretNotTheSuites:
+		return "", ErrDatabaseSecretNotTheSuites
+	case DatabaseOfTheSuite:
 		if !hasCA {
 			return "", ErrDatabaseCAPending
 		}
 		return SSLVerifyFull, nil
+	case DatabaseExternal:
+	default:
+		return "", fmt.Errorf("unknown origin of the database: %d", origin)
 	}
 	switch {
 	case sslmode == SSLVerifyFull && hasCA:
@@ -49,9 +74,9 @@ func DatabaseTLS(sslmode string, hasCA, ofTheSuite bool) (string, error) {
 	what := "no sslmode"
 	switch {
 	case sslmode != "" && hasCA:
-		what = fmt.Sprintf("sslmode %q and a ca.crt", sslmode)
+		what = "an sslmode that does not go with a ca.crt (only verify-full does)"
 	case sslmode != "":
-		what = fmt.Sprintf("sslmode %q and no ca.crt", sslmode)
+		what = "an sslmode that does not go without a ca.crt (verify-full needs one, and only disable goes without)"
 	case hasCA:
 		what = "a ca.crt and no sslmode"
 	}

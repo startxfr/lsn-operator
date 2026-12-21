@@ -353,16 +353,9 @@ func (k gristApp) valuesWithRelease(ctx context.Context, r *appReconciler, a app
 	if s != nil {
 		return appValues{}, s
 	}
-	ofTheSuite, err := r.databaseOfTheSuite(ctx, g, dbSecret)
-	if err != nil {
-		return appValues{}, &step{stateDegraded, lasuitev1alpha1.ReasonSuiteUnreadable, suiteUnreadable, retryDelay}
-	}
-	dbTLS, err := grist.DatabaseTLS(dbMode, dbCA != "", ofTheSuite)
-	switch {
-	case errors.Is(err, grist.ErrDatabaseCAPending):
-		return appValues{}, &step{stateProgressing, lasuitev1alpha1.ReasonReconciling, err.Error(), waitDelay}
-	case err != nil:
-		return appValues{}, &step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, err.Error(), 0}
+	dbTLS, s := r.gristDatabaseTLS(ctx, g, dbSecret, dbMode, dbCA)
+	if s != nil {
+		return appValues{}, s
 	}
 	p.DatabaseSSLMode, p.DatabaseCA = dbTLS, dbTLS == grist.SSLVerifyFull
 	_, _, hashKey := k.generatedSecret(a.GetName())
@@ -441,16 +434,49 @@ func setGristAdmin(g *lasuitev1alpha1.Grist, adminEmail string) {
 	meta.SetStatusCondition(&g.Status.Conditions, cond)
 }
 
-// databaseOfTheSuite says whether the database Secret is the one that the Suite of this Grist wrote for it: the Suite is the one that made the app (suiteOf: owner and record), the Secret is
-// controlled by that Suite by UID, and its name is the one that the Suite records for the database of Grist. A label decides nothing: whoever can write a Secret can write a label.
-func (r *appReconciler) databaseOfTheSuite(ctx context.Context, g *lasuitev1alpha1.Grist, secret *corev1.Secret) (bool, error) {
+// gristDatabaseTLS decides the TLS of the connection to PostgreSQL from the origin of the Secret, its ca.crt and its sslmode (grist.DatabaseTLS), and returns the step that stops the pass when it does not
+// decide: waiting for a CA that is not there, for a CA that is not made of certificates, or for the Suite to write its Secret again; refusing a value that Grist cannot honour; never a silent cleartext.
+func (r *appReconciler) gristDatabaseTLS(ctx context.Context, g *lasuitev1alpha1.Grist, dbSecret *corev1.Secret, dbMode, dbCA string) (string, *step) {
+	origin, err := r.databaseOrigin(ctx, g, dbSecret)
+	if err != nil {
+		return "", &step{stateDegraded, lasuitev1alpha1.ReasonSuiteUnreadable, suiteUnreadable, retryDelay}
+	}
+	// A ca.crt that is not a bundle of certificates is not a CA: the app waits, so that the condition never says Verified while the pods cannot start (the same parse as the identity CA).
+	if dbCA != "" {
+		if _, err := infra.CertificatesOnly([]byte(dbCA)); err != nil {
+			return "", &step{stateProgressing, lasuitev1alpha1.ReasonReconciling, errDatabaseCANotCertificates, waitDelay}
+		}
+	}
+	dbTLS, err := grist.DatabaseTLS(dbMode, dbCA != "", origin)
+	switch {
+	case errors.Is(err, grist.ErrDatabaseCAPending), errors.Is(err, grist.ErrDatabaseSecretNotTheSuites):
+		return "", &step{stateProgressing, lasuitev1alpha1.ReasonReconciling, err.Error(), waitDelay}
+	case err != nil:
+		return "", &step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, err.Error(), 0}
+	}
+	return dbTLS, nil
+}
+
+// errDatabaseCANotCertificates is the wait message when the ca.crt of the database Secret is not made of certificates (the content is never echoed).
+const errDatabaseCANotCertificates = "the ca.crt of the database Secret is not a bundle of valid certificates: Grist waits for a CA, and never connects without checking the certificate"
+
+// databaseOrigin says whose database this is. The Suite is the one that made the app (suiteOf: owner and record). A Grist that a Suite made has only two cases: the Secret is controlled by that Suite by
+// UID, kind and apiVersion, under the name that the Suite records for the database of Grist (DatabaseOfTheSuite), or it is not and the app waits (DatabaseSecretNotTheSuites): the rules of an external
+// database, which honour an sslmode, are for a Grist that no Suite made, never a fallback for one that a Suite did. A label decides nothing: whoever can write a Secret can write a label.
+func (r *appReconciler) databaseOrigin(ctx context.Context, g *lasuitev1alpha1.Grist, secret *corev1.Secret) (grist.DatabaseOrigin, error) {
 	suite, err := r.suiteOf(ctx, g)
-	if err != nil || suite == nil {
-		return false, err
+	if err != nil {
+		return grist.DatabaseExternal, err
+	}
+	if suite == nil {
+		return grist.DatabaseExternal, nil
 	}
 	owner := metav1.GetControllerOf(secret)
-	return owner != nil && owner.UID == suite.UID && owner.Kind == kindSuite && owner.APIVersion == lasuitev1alpha1.GroupVersion.String() &&
-		secret.Name == infra.SecretName(suite.Name, release.AppGrist, infra.ConnectionDatabase), nil
+	if owner != nil && owner.UID == suite.UID && owner.Kind == kindSuite && owner.APIVersion == lasuitev1alpha1.GroupVersion.String() &&
+		secret.Name == infra.SecretName(suite.Name, release.AppGrist, infra.ConnectionDatabase) {
+		return grist.DatabaseOfTheSuite, nil
+	}
+	return grist.DatabaseSecretNotTheSuites, nil
 }
 
 // setGristDatabaseTLS says whether the connection to PostgreSQL checks the certificate: true with verify-full, false, with the reason Cleartext, for an explicit disable.
