@@ -98,15 +98,17 @@ var secretName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$`)
 
 // RefusedValues returns, sorted, the paths of values that the list does not allow, with the reason after a path whose value is
 // of the wrong kind or out of its bounds; never a value. suite allows the values of the Suite only (suiteOnlyValues). An empty
-// map sets nothing and is let through where a listed path goes under it; anywhere else, and any null, scalar or list off the
-// list, is refused: a null over a parent of a listed leaf erases what the Suite set under it.
+// map is refused, but the values themselves when they are empty: the caller first removes the empty maps that set nothing, those
+// over a map of the chart or of the release entry (render.DropEmptyMaps, the F3 rule of every list), so one that is left is
+// over a list, a scalar, a null or nothing, as any null, scalar or list off the list: a null over a parent of a listed leaf
+// erases what the Suite set under it.
 func RefusedValues(values map[string]any, suite bool) []string {
 	var out []string
 	var walk func(node any, path []string)
 	walk = func(node any, path []string) {
 		if m, ok := node.(map[string]any); ok {
 			if len(m) == 0 {
-				if !underListed(path, suite) {
+				if len(path) > 0 {
 					out = append(out, strings.Join(path, "."))
 				}
 				return
@@ -136,28 +138,6 @@ func RefusedValues(values map[string]any, suite bool) []string {
 	walk(values, nil)
 	slices.Sort(out)
 	return out
-}
-
-// underListed tells whether a listed path goes under path (an empty parent, such as backend: {}); suite counts the paths that the
-// values of the Suite only may set.
-func underListed(path []string, suite bool) bool {
-	if len(path) == 0 {
-		return true
-	}
-	prefix := strings.Join(path, ".") + "."
-	for p := range allowedValues {
-		if strings.HasPrefix(p, prefix) {
-			return true
-		}
-	}
-	if suite {
-		for p := range suiteOnlyValues {
-			if strings.HasPrefix(p, prefix) {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // accepts tells whether a value is of the kind of the leaf and within its bounds. A number is a JSON number with no fraction;

@@ -62,6 +62,11 @@ func TestTheListOfMessagesRefusesEveryFamilyOfReach(t *testing.T) {
 		`{"backend":{"pdb":{"enabled":"false"}}}`,
 		`{"pymta":{"tls":{"enabled":true,"existingSecret":"cert"}}}`, // spec.values: the Suite's only
 		`{"image":{}}`,
+		// An empty map that is left once the caller has dropped those over a map of the chart (render.DropEmptyMaps), even
+		// above a listed path: the F3 rule (lsn-security, rc.2).
+		`{"backend":{}}`,
+		`{"workers":{"pools":{}}}`,
+		`{"backend":{"resources":{"limits":{}}}}`,
 	} {
 		if got := RefusedValues(values(t, raw), false); len(got) == 0 {
 			t.Errorf("%s: not refused", raw)
@@ -79,7 +84,6 @@ func TestTheListOfMessagesLetsTheSizeThrough(t *testing.T) {
 		`{"workers":{"beat":{"resources":{"requests":{"cpu":1}}}},"mpa":{"valkey":{"resources":{"limits":{"memory":"256Mi"}}}}}`,
 		`{"frontend":{"pdb":{"enabled":false}},"pymta":{"replicas":2,"maxConcurrentData":50}}`,
 		`{"config":{"maxIncomingEmailSize":10485760},"jobs":{"ttlSecondsAfterFinished":600,"backoffLimit":3}}`,
-		`{"backend":{},"workers":{"pools":{}}}`,
 		`{}`,
 	} {
 		if got := RefusedValues(values(t, raw), false); len(got) != 0 {
@@ -90,11 +94,10 @@ func TestTheListOfMessagesLetsTheSizeThrough(t *testing.T) {
 	if got := RefusedValues(suite, true); len(got) != 0 {
 		t.Errorf("the certificate of pymta in the values of the Suite: refused %v", got)
 	}
-	if got := RefusedValues(values(t, `{"pymta":{"tls":{}}}`), true); len(got) != 0 {
-		t.Errorf("an empty parent of the certificate in the values of the Suite: refused %v", got)
-	}
-	if got := RefusedValues(values(t, `{"pymta":{"tls":{}}}`), false); len(got) == 0 {
-		t.Errorf("an empty parent of the certificate in spec.values: not refused")
+	for _, suite := range []bool{true, false} {
+		if got := RefusedValues(values(t, `{"pymta":{"tls":{}}}`), suite); len(got) == 0 {
+			t.Errorf("an empty parent of the certificate left by the caller (suite %v): not refused", suite)
+		}
 	}
 	if got := RefusedValues(values(t, `{"pymta":{"tls":{"existingSecret":"Bad_Name"}}}`), true); len(got) != 1 {
 		t.Errorf("a name that is not a Secret name: %v", got)

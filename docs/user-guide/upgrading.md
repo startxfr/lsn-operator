@@ -659,8 +659,8 @@ resource of a `Suite` by hand.
 - **An empty map (`{}`) that sets nothing passes every list** (the built-in lists, the list of a release, the list of
   Messages; on `spec.apps.<app>.values` of the `Suite` and on `spec.values`): an empty map where the values of the chart or
   of the release hold a map at that path, at any depth (`backend: {envVars: {}}`, a leftover of an edit), is no value and is
-  dropped. Anywhere else it is a value and goes through the list: over a list or a scalar it would replace it, and where
-  nothing is set it adds a key. A map with a key is never dropped, and `[]` and `null` under a key off the list are still
+  dropped. Anywhere else it is a value and goes through the list, which refuses it, even above a listed path (Messages too,
+  from `v0.11.0`): over a list or a scalar it would replace it, and where nothing is set it adds a key. A map with a key is never dropped, and `[]` and `null` under a key off the list are still
   refused. A refusal names the field it comes from: `spec.apps.drive.values of the Suite: backend.envVars`.
 - **Standalone apps on a release without a list of allowed values stop** (user decision of 2026-12-20). An app that no
   `Suite` manages is refused (`PolicyRefused`, nothing applied) when its suite release has no `allowedValues` for it:
