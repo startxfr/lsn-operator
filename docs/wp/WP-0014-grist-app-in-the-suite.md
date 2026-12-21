@@ -236,7 +236,7 @@ reads source for these patterns only; any other way to compute the value is for 
   (`GRIST_OIDC_SP_PROFILE_EMAIL_ATTR`, `GRIST_OIDC_SP_HOST`, `GRIST_OIDC_IDP_EXTRA_CLIENT_METADATA`); it closes the direct-database path and changes `pinTable`. The patch of the fork of T11 should filter every `setEnvVars`
   site with `pick(SettingEnvVar)`. Two install settings that are not environment variables are not in the table: `onRestartReplaceEmailWithAdmin` and `audit_log_streaming_destinations` (not verified at run time).
   `GRIST_UNTRUSTED_PORT` (the entry point sets it to 0, which opens a second listener in every home pod) is not pinned: an empty value suppresses it, and its effect on widgets is untested.
-  Open list of the settings check (lsn-main, 2026-12-21), none done: (1) `GRIST_UNTRUSTED_PORT`, above; (2) the script should fail when a name that the operator pins to the empty string is read through `appSettings` with
+  Open list of the settings check (lsn-main, 2026-12-21), none done: (1) `GRIST_UNTRUSTED_PORT`, above; (2) done on the operator branch `grist-t13a`: the script fails when a name that the operator pins to the empty string (the `emptypin` lines of the reviewed file) is read with
   `acceptedValues` that lack the empty string (an empty value then counts as unset and the database is read); (3) at release, read the `Env` of the configuration of the image that the suite release pins, by digest, and check it against the
   table (the Dockerfile read here is the source of the image, not the image; the base image of the Dockerfile sets variables too, which the script does not see).
 - Release gate (lsn-security, 2026-12-19): T3 puts the kind `Grist` and `Suite.spec.apps.grist` in the API, and until T4 nothing acts on them. `v0.11` is not
