@@ -7,6 +7,7 @@ SPDX-License-Identifier: MIT
 package controller
 
 import (
+	"bytes"
 	"context"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -55,8 +56,9 @@ var _ = Describe("The ca.crt that an app trusts is the bundle of the platform", 
 		docs := &lasuitev1alpha1.Docs{ObjectMeta: metav1.ObjectMeta{Name: "docs", Namespace: testNamespace}}
 		Expect(controllerutil.SetControllerReference(suite, docs, k8sClient.Scheme())).To(Succeed())
 		fake := keycloak.NewFake()
-		fake.AddRealm("docs", nil, []string{keycloak.AdminScope})
-		id, err := fake.CreateClient(ctx, "docs", keycloak.OIDCClient{ClientID: "docs", Secret: "s"})
+		realm := identity.RealmName(suite)
+		fake.AddRealm(realm, nil, []string{keycloak.AdminScope})
+		id, err := fake.CreateClient(ctx, realm, keycloak.OIDCClient{ClientID: "docs", Secret: "s"})
 		Expect(err).NotTo(HaveOccurred())
 		key := client.ObjectKey{Namespace: testNamespace, Name: name + "-docs-oidc"}
 		DeferCleanup(func() {
@@ -83,7 +85,7 @@ var _ = Describe("The ca.crt that an app trusts is the bundle of the platform", 
 	It("trusts the bundle that the Suite wrote, and waits on one that a team edited", func() {
 		suite, sp, r, app, docs, fake, d, id, key := setup("ca-https", true)
 		bundle := bundleOf(r, sp)
-		Expect(r.writeClientSecret(ctx, fake, suite, sp, "docs", d, id, false, bundle)).To(Succeed())
+		Expect(r.writeClientSecret(ctx, fake, suite, sp, identity.RealmName(suite), d, id, false, bundle)).To(Succeed())
 		trusted, s := app.oidcCATrusted(ctx, docs, get(key))
 		Expect(s).To(BeNil())
 		Expect(trusted).To(BeTrue(), "the bundle of the platform, written by the Suite")
@@ -98,7 +100,7 @@ var _ = Describe("The ca.crt that an app trusts is the bundle of the platform", 
 		Expect(s.message).To(ContainSubstring("is not the CA bundle of the platform"))
 
 		By("the next apply of the Suite writes the bundle back, and it is trusted again")
-		Expect(r.writeClientSecret(ctx, fake, suite, sp, "docs", d, id, false, bundle)).To(Succeed())
+		Expect(r.writeClientSecret(ctx, fake, suite, sp, identity.RealmName(suite), d, id, false, bundle)).To(Succeed())
 		trusted, s = app.oidcCATrusted(ctx, docs, get(key))
 		Expect(s).To(BeNil())
 		Expect(trusted).To(BeTrue())
@@ -107,7 +109,7 @@ var _ = Describe("The ca.crt that an app trusts is the bundle of the platform", 
 	It("refuses a ca.crt that a team edits and makes immutable, and the Suite makes the Secret again", func() {
 		suite, sp, r, app, docs, fake, d, id, key := setup("ca-immut", true)
 		bundle := bundleOf(r, sp)
-		Expect(r.writeClientSecret(ctx, fake, suite, sp, "docs", d, id, false, bundle)).To(Succeed())
+		Expect(r.writeClientSecret(ctx, fake, suite, sp, identity.RealmName(suite), d, id, false, bundle)).To(Succeed())
 		team := get(key)
 		team.Data["ca.crt"] = []byte(selfSignedPEM())
 		yes := true
@@ -117,10 +119,10 @@ var _ = Describe("The ca.crt that an app trusts is the bundle of the platform", 
 		Expect(trusted).To(BeFalse(), "an immutable ca.crt that a team wrote")
 		Expect(s).NotTo(BeNil())
 
-		err := r.writeClientSecret(ctx, fake, suite, sp, "docs", d, id, false, bundle)
+		err := r.writeClientSecret(ctx, fake, suite, sp, identity.RealmName(suite), d, id, false, bundle)
 		Expect(err).To(MatchError(ContainSubstring("was made immutable by someone else")))
 		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key, &corev1.Secret{}))).To(BeTrue(), "the immutable Secret is deleted")
-		Expect(r.writeClientSecret(ctx, fake, suite, sp, "docs", d, id, false, bundle)).To(Succeed())
+		Expect(r.writeClientSecret(ctx, fake, suite, sp, identity.RealmName(suite), d, id, false, bundle)).To(Succeed())
 		again := get(key)
 		Expect(again.Immutable).To(BeNil())
 		trusted, s = app.oidcCATrusted(ctx, docs, again)
@@ -130,11 +132,11 @@ var _ = Describe("The ca.crt that an app trusts is the bundle of the platform", 
 
 	It("trusts no ca.crt over HTTP: one that a team adds to the Secret of the Suite, or one in a Secret that it plants first", func() {
 		suite, sp, r, app, docs, fake, d, id, key := setup("ca-http", false)
-		Expect(r.writeClientSecret(ctx, fake, suite, sp, "docs", d, id, false, nil)).To(Succeed())
+		Expect(r.writeClientSecret(ctx, fake, suite, sp, identity.RealmName(suite), d, id, false, nil)).To(Succeed())
 		team := get(key)
 		team.Data["ca.crt"] = []byte(certPEM)
 		Expect(k8sClient.Update(ctx, team, client.FieldOwner("kubectl-edit"))).To(Succeed())
-		Expect(r.writeClientSecret(ctx, fake, suite, sp, "docs", d, id, true, nil)).To(Succeed())
+		Expect(r.writeClientSecret(ctx, fake, suite, sp, identity.RealmName(suite), d, id, true, nil)).To(Succeed())
 		live := get(key)
 		Expect(live.Data).To(HaveKey("ca.crt"), "server-side apply keeps the field of another manager")
 		trusted, s := app.oidcCATrusted(ctx, docs, live)
@@ -151,7 +153,7 @@ var _ = Describe("The ca.crt that an app trusts is the bundle of the platform", 
 				UID: s2.UID, Controller: &yes}}},
 			Data: map[string][]byte{"ca.crt": []byte(certPEM)}}
 		Expect(k8sClient.Create(ctx, planted, client.FieldOwner("kubectl-create"))).To(Succeed())
-		Expect(r.writeClientSecret(ctx, fake, suite, sp, "docs", d, id, false, nil)).To(Succeed())
+		Expect(r.writeClientSecret(ctx, fake, suite, sp, identity.RealmName(suite), d, id, false, nil)).To(Succeed())
 		live = get(key)
 		Expect(string(live.Data["clientSecret"])).To(Equal("s"), "the Suite wrote its keys into the planted Secret")
 		trusted, s = app.oidcCATrusted(ctx, docs, live)
@@ -173,9 +175,107 @@ var _ = Describe("The ca.crt that an app trusts is the bundle of the platform", 
 		trusted, s := app.oidcCATrusted(ctx, docs, get(key))
 		Expect(trusted).To(BeFalse(), "a planted ca.crt that is not the bundle")
 		Expect(s).NotTo(BeNil())
-		Expect(r.writeClientSecret(ctx, fake, suite, sp, "docs", d, id, false, bundle)).To(Succeed())
+		Expect(r.writeClientSecret(ctx, fake, suite, sp, identity.RealmName(suite), d, id, false, bundle)).To(Succeed())
 		trusted, s = app.oidcCATrusted(ctx, docs, get(key))
 		Expect(s).To(BeNil())
 		Expect(trusted).To(BeTrue(), "once the Suite wrote the bundle of the platform")
 	})
+
+	// R11 of lsn-security on 7a0343e..e64a7db, M1: a bundle that is not there for a moment, or a platform whose status says nothing of
+	// HTTPS while the Suite holds its HTTPS Secrets, must not make the apps drop their CA: they wait.
+	It("waits instead of dropping the CA while the bundle is missing, or while the Suite holds its HTTPS Secrets", func() {
+		suite, sp, r, app, docs, fake, d, id, key := setup("ca-wait", true)
+		bundle := bundleOf(r, sp)
+		Expect(r.writeClientSecret(ctx, fake, suite, sp, identity.RealmName(suite), d, id, false, bundle)).To(Succeed())
+
+		By("the ConfigMap of the service CA is gone for a moment")
+		service := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: sp.Spec.Namespace, Name: identity.ServiceCAConfigMap}}
+		Expect(k8sClient.Delete(ctx, service)).To(Succeed())
+		trusted, s := app.oidcCATrusted(ctx, docs, get(key))
+		Expect(trusted).To(BeFalse())
+		Expect(s).NotTo(BeNil(), "the app waits rather than run without its CA")
+		Expect(s.state).To(Equal(stateProgressing))
+		Expect(s.message).To(ContainSubstring("waiting for OpenShift to write the CA of its service certificates"))
+
+		By("the platform no longer says that HTTPS is recorded, while the Suite says https")
+		Expect(k8sClient.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: sp.Spec.Namespace,
+			Name: identity.ServiceCAConfigMap}, Data: map[string]string{identity.ServiceCAKey: certPEM}})).To(Succeed())
+		live := &lasuitev1alpha1.Suite{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(suite), live)).To(Succeed())
+		live.Status.IdentityTransport = identity.TransportHTTPS
+		Expect(k8sClient.Status().Update(ctx, live)).To(Succeed())
+		// The API keeps identityTransport once it is set: the status is lost as in a restore, the SuitePlatform made again.
+		Expect(k8sClient.Delete(ctx, &lasuitev1alpha1.SuitePlatform{ObjectMeta: metav1.ObjectMeta{Name: sp.Name}})).To(Succeed())
+		again := newSuitePlatform("ca-wait-sp")
+		Expect(k8sClient.Create(ctx, again)).To(Succeed())
+		trusted, s = app.oidcCATrusted(ctx, docs, get(key))
+		Expect(trusted).To(BeFalse())
+		Expect(s).NotTo(BeNil(), "the app waits while the Suite holds its HTTPS Secrets")
+		Expect(s.state).To(Equal(stateProgressing))
+	})
+
+	// S1: the issuers are the platform's too; a URL edited to another host would send the tokens there, whatever the CA.
+	It("waits while the issuers of the Secret are not those of the platform", func() {
+		suite, sp, r, app, docs, fake, d, id, key := setup("ca-iss", true)
+		bundle := bundleOf(r, sp)
+		Expect(r.writeClientSecret(ctx, fake, suite, sp, identity.RealmName(suite), d, id, false, bundle)).To(Succeed())
+		for _, k := range []string{"issuer", "internalIssuer"} {
+			team := get(key)
+			original := team.Data[k]
+			team.Data[k] = []byte("https://evil.example.com/realms/x")
+			Expect(k8sClient.Update(ctx, team, client.FieldOwner("kubectl-edit"))).To(Succeed())
+			trusted, s := app.oidcCATrusted(ctx, docs, get(key))
+			Expect(trusted).To(BeFalse(), k)
+			Expect(s).NotTo(BeNil(), k)
+			Expect(s.message).To(ContainSubstring("are not those of the platform"), k)
+			team = get(key)
+			team.Data[k] = original
+			Expect(k8sClient.Update(ctx, team, client.FieldOwner("kubectl-edit"))).To(Succeed())
+		}
+		trusted, s := app.oidcCATrusted(ctx, docs, get(key))
+		Expect(s).To(BeNil())
+		Expect(trusted).To(BeTrue())
+	})
+
+	// S2: only the exact bytes; a bundle with more, less, or another line ending is not the bundle.
+	It("trusts only the exact bytes of the bundle", func() {
+		suite, sp, r, app, docs, fake, d, id, key := setup("ca-bytes", true)
+		bundle := bundleOf(r, sp)
+		Expect(r.writeClientSecret(ctx, fake, suite, sp, identity.RealmName(suite), d, id, false, bundle)).To(Succeed())
+		for name, ca := range map[string][]byte{
+			"a superset":         append(append([]byte{}, bundle...), []byte(selfSignedPEM())...),
+			"a team CA first":    append([]byte(selfSignedPEM()), bundle...),
+			"a prefix":           bundle[:len(bundle)-10],
+			"a trailing newline": append(append([]byte{}, bundle...), '\n'),
+			"CRLF line endings":  bytes.ReplaceAll(bundle, []byte("\n"), []byte("\r\n")),
+		} {
+			team := get(key)
+			team.Data["ca.crt"] = ca
+			Expect(k8sClient.Update(ctx, team, client.FieldOwner("kubectl-edit"))).To(Succeed())
+			trusted, s := app.oidcCATrusted(ctx, docs, get(key))
+			Expect(trusted).To(BeFalse(), name)
+			Expect(s).NotTo(BeNil(), name)
+		}
+	})
+
+	// S2: the bundle is read through the API reader, not through a cache that a namespace of the platform may not be in.
+	It("reads the bundle through the API reader", func() {
+		suite, sp, r, _, docs, fake, d, id, key := setup("ca-reader", true)
+		bundle := bundleOf(r, sp)
+		Expect(r.writeClientSecret(ctx, fake, suite, sp, identity.RealmName(suite), d, id, false, bundle)).To(Succeed())
+		app := (&DocsReconciler{Client: noConfigMaps{k8sClient}, APIReader: k8sClient}).app()
+		trusted, s := app.oidcCATrusted(ctx, docs, get(key))
+		Expect(s).To(BeNil())
+		Expect(trusted).To(BeTrue(), "the ConfigMaps of the platform come from the API reader")
+	})
 })
+
+// noConfigMaps is a client that finds no ConfigMap, as a cache that does not hold the namespace of the platform.
+type noConfigMaps struct{ client.Client }
+
+func (c noConfigMaps) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*corev1.ConfigMap); ok {
+		return apierrors.NewNotFound(corev1.Resource("configmaps"), key.Name)
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
+}

@@ -473,7 +473,11 @@ var _ = Describe("Docs controller", func() {
 		secret("ctlca-docs-object-storage", map[string]string{"endpoint": "http://minio.minio.svc.cluster.local:9000", "bucket": "docs"})
 		// The labels of the operator are no proof (0.11.1, M2 of lsn-security): a Secret of the name and the labels of the operator
 		// that the Suite does not control is no trust store.
-		oidcWithCA("ctlca-docs-oidc", map[string]string{"app.kubernetes.io/managed-by": "lsn-operator", "lasuite.startx.fr/suite": "ctlca"})
+		oidc0 := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "ctlca-docs-oidc", Namespace: testNamespace,
+			Labels: map[string]string{"app.kubernetes.io/managed-by": "lsn-operator", "lasuite.startx.fr/suite": "ctlca"}},
+			StringData: suiteOIDC(s, sp, "docs", map[string]string{"ca.crt": "CA"})}
+		Expect(k8sClient.Create(ctx, oidc0)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, oidc0))).To(Succeed()) })
 		Expect(k8sClient.Create(ctx, d)).To(Succeed())
 		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, d))).To(Succeed()) })
 		s.Status.Version = docsTestRelease
@@ -549,7 +553,7 @@ var _ = Describe("Docs controller", func() {
 		secret("ctlnl-docs-cache", map[string]string{"url": "redis://valkey:6379/0"})
 		secret("ctlnl-docs-durable-cache", map[string]string{"url": "redis://valkey:6379/1"})
 		secret("ctlnl-docs-object-storage", map[string]string{"endpoint": "http://minio.minio.svc.cluster.local:9000", "bucket": "docs"})
-		secret("ctlnl-docs-oidc", map[string]string{"issuer": "https://sso.example.com/realms/acme", "clientId": "docs", "clientSecret": "x"})
+		secret("ctlnl-docs-oidc", suiteOIDC(s, sp, "docs", nil))
 		Expect(k8sClient.Create(ctx, d)).To(Succeed())
 		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, d))).To(Succeed()) })
 		s.Status.Version = docsTestReleaseNoList

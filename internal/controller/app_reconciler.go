@@ -8,6 +8,7 @@ package controller
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -1046,26 +1047,35 @@ func trustsItsOwnCA(secret *corev1.Secret, suite *lasuitev1alpha1.Suite, app str
 		metav1.IsControlledBy(secret, suite)
 }
 
-// oidcCATrusted tells whether an app uses the ca.crt of its oidc connection Secret, with the Suite that owns it: the Secret is the one
-// that the operator writes for that app (trustsItsOwnCA), and its ca.crt is, byte for byte, the bundle that the platform gives now
-// (oidcTrustBundle, read from the namespace of the platform and the status of the SuitePlatform, which no team writes). The metadata
-// of the Secret are no proof of who wrote its ca.crt: a team may add one on a platform over HTTP (server-side apply keeps the
-// fields of another manager), plant the Secret before the Suite with its labels and its controller reference, or edit the ca.crt
-// and make the Secret immutable (R11 of lsn-security on 7a0343e..cc8f0fc, M1). Over HTTP the platform gives no bundle, and no
-// ca.crt is trusted. Over HTTPS a ca.crt that is not the bundle is not used: the app waits for the Suite to write it (a rotation of
-// the CA takes one pass of the Suite), and says so. A Suite, a platform or a bundle that cannot be read is a step to retry: the CA is
-// not trusted on a guess.
+// oidcCATrusted tells whether an app uses the ca.crt of its oidc connection Secret, with the Suite that owns it, and checks what the
+// platform decides in that Secret. The Secret only carries what the platform decides (R11 of lsn-security on 7a0343e..e64a7db):
+//   - for a Suite whose identity the operator manages, its issuer and internalIssuer must be those of the platform and the realm
+//     (identity.Issuer, identity.InternalIssuer): an internalIssuer edited to another host would send the tokens there, whatever the
+//     CA. While they differ, the app waits (the Suite writes them at its next pass, or is holding its Secrets as they are);
+//   - the ca.crt is used only when the Secret is the one that the operator writes for that app (trustsItsOwnCA) and its ca.crt is,
+//     byte for byte, the bundle that the platform gives now (oidcTrustBundle, read from the namespace of the platform and the status
+//     of the SuitePlatform, which no team writes). Over HTTP the platform gives no bundle, and no ca.crt is used. While the bundle is
+//     not there yet, or the Suite holds its HTTPS Secrets because the platform does not say that HTTPS is recorded (holdsHTTPS), the
+//     app waits rather than run without its CA. A ca.crt that differs from the bundle makes the app wait too.
+//
+// A waiting app is Progressing and applies nothing: its running pods keep what they have. A ca.crt that is present and not used gives
+// the warning event CANotTrusted. A Suite, a platform or a bundle that cannot be read is a step to retry: nothing is trusted on a
+// guess. The pods mount the Secret itself, so a writer of Secrets of the namespace can still change what running pods trust until the
+// Suite writes it back (connections.md).
 func (r *appReconciler) oidcCATrusted(ctx context.Context, a appObject, secret *corev1.Secret) (bool, *step) {
-	if secret == nil || len(secret.Data[infra.KeyCACert]) == 0 {
+	if secret == nil {
 		return false, nil
 	}
 	suite, err := r.owningSuite(ctx, a)
 	if err != nil {
 		return false, &step{stateDegraded, lasuitev1alpha1.ReasonSuiteUnreadable, err.Error(), retryDelay}
 	}
-	if !trustsItsOwnCA(secret, suite, r.app.releaseApp()) {
-		r.event(a, corev1.EventTypeWarning, "CANotTrusted", "the ca.crt of the Secret %s is not mounted: the operator did not write "+
-			"that Secret for this app", secret.Name)
+	ca := secret.Data[infra.KeyCACert]
+	if suite == nil {
+		if len(ca) > 0 {
+			r.event(a, corev1.EventTypeWarning, "CANotTrusted", "the ca.crt of the Secret %s is not mounted: the operator did not "+
+				"write that Secret for this app", secret.Name)
+		}
 		return false, nil
 	}
 	sp := &lasuitev1alpha1.SuitePlatform{}
@@ -1073,24 +1083,47 @@ func (r *appReconciler) oidcCATrusted(ctx context.Context, a appObject, secret *
 		return false, &step{stateDegraded, lasuitev1alpha1.ReasonSuiteUnreadable,
 			fmt.Sprintf("the SuitePlatform %s of the Suite cannot be read", suite.Spec.PlatformRef.Name), retryDelay}
 	}
+	waitFor := func(format string, args ...any) (bool, *step) {
+		return false, &step{stateProgressing, lasuitev1alpha1.ReasonComponentNotReady, fmt.Sprintf(format, args...), trustWait}
+	}
+	if identity.UsesManagedIdentity(suite, sp) {
+		realm := identity.RealmName(suite)
+		if string(secret.Data["issuer"]) != identity.Issuer(sp, realm) ||
+			string(secret.Data["internalIssuer"]) != identity.InternalIssuer(sp, realm) {
+			return waitFor("the issuers of the Secret %s are not those of the platform: waiting for the Suite to write them",
+				secret.Name)
+		}
+	}
+	if len(ca) == 0 && !holdsHTTPS(suite, sp) {
+		return false, nil
+	}
+	if len(ca) > 0 && !trustsItsOwnCA(secret, suite, r.app.releaseApp()) {
+		r.event(a, corev1.EventTypeWarning, "CANotTrusted", "the ca.crt of the Secret %s is not mounted: the operator did not write "+
+			"that Secret for this app", secret.Name)
+		return false, nil
+	}
 	reader := client.Reader(r.Client)
 	if r.apiReader != nil {
 		reader = r.apiReader
 	}
-	want, _, err := oidcTrustBundle(ctx, reader, sp)
-	if err != nil {
+	want, wait, err := oidcTrustBundle(ctx, reader, sp)
+	switch {
+	case err != nil:
 		return false, &step{stateDegraded, lasuitev1alpha1.ReasonSuiteUnreadable,
 			"the CA bundle of the platform cannot be read: " + err.Error(), retryDelay}
-	}
-	if len(want) == 0 {
-		r.event(a, corev1.EventTypeWarning, "CANotTrusted", "the ca.crt of the Secret %s is not mounted: the platform gives no CA "+
-			"bundle (Keycloak is reached over HTTP, or the bundle is not there yet)", secret.Name)
+	case len(want) == 0 && (wait != "" || holdsHTTPS(suite, sp)):
+		// Over HTTPS with no bundle for now: the CA is not dropped from the pods of the app.
+		return waitFor("the CA bundle of the platform is not there for the Secret %s: waiting (%s)", secret.Name,
+			cmp.Or(wait, "the platform does not say that HTTPS is recorded"))
+	case len(want) == 0:
+		r.event(a, corev1.EventTypeWarning, "CANotTrusted", "the ca.crt of the Secret %s is not mounted: the platform reaches "+
+			"Keycloak over HTTP and gives no CA bundle", secret.Name)
 		return false, nil
-	}
-	if !bytes.Equal(secret.Data[infra.KeyCACert], want) {
-		return false, &step{stateProgressing, lasuitev1alpha1.ReasonComponentNotReady,
-			fmt.Sprintf("the ca.crt of the Secret %s is not the CA bundle of the platform: waiting for the Suite to write it", secret.Name),
-			trustWait}
+	case !bytes.Equal(ca, want):
+		r.event(a, corev1.EventTypeWarning, "CANotTrusted", "the ca.crt of the Secret %s is not the CA bundle of the platform: it is "+
+			"not mounted, and the app waits for the Suite to write it", secret.Name)
+		return waitFor("the ca.crt of the Secret %s is not the CA bundle of the platform: waiting for the Suite to write it",
+			secret.Name)
 	}
 	return true, nil
 }

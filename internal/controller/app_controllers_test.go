@@ -234,8 +234,7 @@ var _ = Describe("Drive and Messages controllers", func() {
 		secret(sn(infra.ConnectionDurableCache), map[string]string{"url": "redis://valkey-durable:6379/0"})
 		secret(sn(infra.ConnectionObjectStorage), map[string]string{"endpoint": "https://s3.eu-west-3.amazonaws.com",
 			"region": "eu-west-3", "bucket": name, "AWS_ACCESS_KEY_ID": "a", "AWS_SECRET_ACCESS_KEY": "b"})
-		secret(sn(identity.ConnectionOIDC), map[string]string{"issuer": "https://sso.example.com/realms/acme", "clientId": name,
-			"clientSecret": "x"})
+		secret(sn(identity.ConnectionOIDC), suiteOIDC(s, sp, name, nil))
 		if search {
 			secret(sn(infra.ConnectionSearch), map[string]string{"url": "https://u:p@os:9200", "ca.crt": "OS CA",
 				"indexPrefix": "acme_acme_"})

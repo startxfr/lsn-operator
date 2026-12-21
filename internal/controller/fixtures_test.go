@@ -21,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/identity"
 	"github.com/startxfr/lsn-operator/internal/infra"
 	"github.com/startxfr/lsn-operator/internal/platform"
 )
@@ -169,4 +170,19 @@ func createPlatform(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) {
 		Fail("cannot create the namespace of the platform: " + err.Error())
 	}
 	Expect(k8sClient.Create(ctx, sp)).To(Succeed())
+}
+
+// suiteOIDC is the oidc connection data of an app of a Suite whose identity the operator manages, with the issuers that the platform
+// decides (identity.Issuer, identity.InternalIssuer for the realm of the Suite): an app of such a Suite waits while its Secret holds
+// others (R11 of lsn-security on 7a0343e..e64a7db, S1). extra adds or replaces keys.
+func suiteOIDC(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform, clientID string, extra map[string]string) map[string]string {
+	realm := identity.RealmName(s)
+	data := map[string]string{"issuer": identity.Issuer(sp, realm), "clientId": clientID, "clientSecret": "x"}
+	if internal := identity.InternalIssuer(sp, realm); internal != "" {
+		data["internalIssuer"] = internal
+	}
+	for k, v := range extra {
+		data[k] = v
+	}
+	return data
 }
