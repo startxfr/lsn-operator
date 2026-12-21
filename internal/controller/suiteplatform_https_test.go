@@ -170,8 +170,10 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 			labels := map[string]string{"app": "keycloak"}
 			sts.Spec.Selector = &metav1.LabelSelector{MatchLabels: labels}
 			sts.Spec.Template.Labels = labels
+			// The arguments that the Keycloak operator writes when the template has none (KeycloakOverHTTP takes only those).
 			sts.Spec.Template.Spec.Containers = []corev1.Container{{Name: "keycloak", Image: "keycloak",
-				Env: []corev1.EnvVar{{Name: "KC_HTTP_ENABLED", Value: http}}}}
+				Args: []string{"-Djgroups.bind.address=$(POD_IP)", "--verbose", "start"},
+				Env:  []corev1.EnvVar{{Name: "KC_HTTP_ENABLED", Value: http}}}}
 			sts.OwnerReferences = []metav1.OwnerReference{{APIVersion: kc.GetAPIVersion(), Kind: kc.GetKind(), Name: kc.GetName(),
 				UID: kc.GetUID()}}
 			return nil
