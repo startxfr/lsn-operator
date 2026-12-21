@@ -128,13 +128,13 @@ py() { python3 -I "$tool" "$@"; }
 
 # The reviewed file of the base repository: the hashes of the read-side filter, from what the script says.
 base="$tmp/base"; newrepo "$base"; bref="$(commit "$base" base)"
-mkreviewed() { # <repo> <ref> <out>: the three hashes of the filter as the script lists them, and the site names
+mkreviewed() { # <repo> <ref> <out>: the hashes of the filter, of AppSettings and of the site names as the script lists them, and the site names
   { printf 'sitename\tapi\t-\ttest\nsitename\tdocs\t-\ttest\nsitename\twww\t-\ttest\nsiteprefix\tdocs-\t-\ttest\nsiteprefix\to-\t-\ttest\n'
     { py --repo "$1" --ref "$2" --exceptions "$none" --reviewed "$none" 2>&1 >/dev/null || true; } | awk -F'\t' '$1=="read-filter" && $3 ~ /hash there/ { n=split($3, a, " "); h=a[n]; kind=($2 ~ /#/) ? "funchash" : "filehash"; printf "%s\t%s\t%s\ttest\n", kind, $2, h }'
   } > "$3"
 }
 rev="$tmp/reviewed.tsv"; mkreviewed "$base" "$bref" "$rev"
-grep -c "hash" "$rev" | grep -qx 3 || { echo "FAIL the base repository gave no three hashes"; cat "$rev"; exit 1; }
+grep -c "hash" "$rev" | grep -qx 4 || { echo "FAIL the base repository gave no four hashes"; cat "$rev"; exit 1; }
 table pinned > "$tmp/ok.tsv"
 
 # expect <description> <exit code> <text in the output or empty> <text not in the output or empty> <command...>
@@ -245,6 +245,10 @@ mutate "a Dockerfile stage that the final stage starts from" "unclassified" Dock
 mutate "a Dockerfile CMD that sets a variable with env" "at run time" Dockerfile 'CMD ["env", "NEW_VAR_CMD=1", "run"]'
 mutate "a Dockerfile ENTRYPOINT with NAME=value in shell form" "at run time" Dockerfile 'ENTRYPOINT env NEW_VAR_EP=1 run'
 mutate "a Dockerfile escape directive" "escape" Dockerfile 'sed:1i# escape=\x60'
+d="$tmp/sym"; newrepo "$d"; ln -s a.ts "$d/app/server/lib/link.ts"; r="$(commit "$d" sym)"
+expect "a symbolic link in a scanned directory is an error" 1 "symlink-or-submodule" "" run "$d" "$r" "$tmp/ok.tsv"
+d="$tmp/subm"; newrepo "$d"; git -C "$d" update-index --add --cacheinfo 160000,1111111111111111111111111111111111111111,app/server/lib/sub >/dev/null; "${GIT[@]}" -C "$d" commit -q -m sub; r="$(git -C "$d" rev-parse HEAD)"
+expect "a submodule in a scanned directory is an error" 1 "symlink-or-submodule" "" run "$d" "$r" "$tmp/ok.tsv"
 # A reviewed line: it passes with its count, a copy fails, and an exception that matches nothing fails.
 d="$tmp/exc"; newrepo "$d"; echo 'const built = flag({ envVar: s3EnvVars("BUCKET") });' >> "$d/app/server/lib/a.ts"; r1="$(commit "$d" exc)"
 table pinned GRIST_BUILT > "$tmp/with-built.tsv"; mkreviewed "$d" "$r1" "$tmp/rev-exc.tsv"
@@ -281,15 +285,21 @@ emptypin "an empty pin on a name read with no acceptedValues passes" "" 0 ""
 emptypin "an empty pin on a name whose acceptedValues hold the empty string passes" ', acceptedValues: ["", "on"]' 0 ""
 emptypin "an empty pin on a name whose acceptedValues lack the empty string fails" ', acceptedValues: ["on", "off"]' 1 $'emptypin\tGRIST_EMPTYPIN'
 emptypin "an empty pin on a name whose acceptedValues are not a literal list fails" ', acceptedValues: allowed' 1 $'emptypin\tGRIST_EMPTYPIN'
+emptypin "an empty pin with acceptedValues given by a spread fails" ', ...shared' 1 $'emptypin\tGRIST_EMPTYPIN'
+emptypin "an empty pin with a shorthand acceptedValues fails" ', acceptedValues' 1 $'emptypin\tGRIST_EMPTYPIN'
+emptypin "an empty pin with a quoted acceptedValues that lacks the empty string fails" ', "acceptedValues": ["on"]' 1 $'emptypin\tGRIST_EMPTYPIN'
+emptypin "an empty pin whose real acceptedValues come after a nested one that holds the empty string fails" ', nested: { acceptedValues: [""] }, acceptedValues: ["on"]' 1 $'emptypin\tGRIST_EMPTYPIN'
 d="$tmp/e-gone"; newrepo "$d"; r="$(commit "$d" e)"; { cat "$rev"; printf 'emptypin\tGRIST_NOT_READ\t-\ttest\n'; } > "$tmp/rev-gone.tsv"
 expect "an empty pin on a name that the fork does not read fails" 1 $'emptypin\tGRIST_NOT_READ' "" run "$d" "$r" "$tmp/ok.tsv" "$none" "$tmp/rev-gone.tsv"
 # The names that Grist reserves for a site: the list of the fork is the reviewed one.
+mutate "a rule of the site name added in the fork (a minimum length)" "read-filter" app/common/orgNameUtils.ts 'if (subdomain.length < 5) { throw new Error("short"); }'
 mutate "a reserved site name added in the fork" "site-names" app/common/orgNameUtils.ts 'sed:s|  "www",|  "www", "newname",|'
 mutate "a reserved site name removed in the fork" "site-names" app/common/orgNameUtils.ts 'sed:s|  "api", "docs",|  "docs",|'
 mutate "a reserved site prefix added in the fork" "site-names" app/common/orgNameUtils.ts 'sed:s|  if (subdomain.startsWith("o-"))|  if (subdomain.startsWith("x-")) { throw new Error("reserved"); }\n  if (subdomain.startsWith("o-"))|'
 mutate "no list of reserved site names" "site-names" app/common/orgNameUtils.ts rm
 # What the database can store.
 # The reading side of the database: the filter and the sources are the reviewed ones, and every setEnvVars call passes the filter.
+mutate "acceptedValues assigned through a member" "assigned through a member" app/server/lib/a.ts 'query.acceptedValues = ["a"];'
 mutate "setEnvVars called with the stored prefs as they are" "setEnvVars called with something other than pickSettingEnvVars" app/server/lib/a.ts 'appSettings.setEnvVars(activation.prefs.envVars);'
 mutate "setEnvVars called with a spread of the stored prefs" "setEnvVars called with something other than pickSettingEnvVars" app/server/lib/a.ts 'appSettings.setEnvVars({ ...stored, ...more });'
 mutate "setEnvVars called through an alias" "setEnvVars called with something other than pickSettingEnvVars" app/server/lib/a.ts 'new AppSettings("x").setEnvVars(raw);'

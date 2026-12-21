@@ -76,3 +76,36 @@ func TestReservedSiteNamesAreTheReviewedOnes(t *testing.T) {
 		t.Errorf("the reserved site prefixes of the operator %v are not the reviewed ones %v", ReservedSitePrefixes, prefixes)
 	}
 }
+
+// TestEmptyPinsAreTheReviewedOnes (round 3 of lsn-security): the names that the operator pins to the empty string are the `emptypin` rows of the reviewed file, which hack/grist-settings.py checks
+// against the way that the fork reads them (an empty value must count as set). The pins of pinTable with an empty value must all be there, and a row of the file is a pin of the table or one of the two
+// names that the chart or the operator sets to empty in the render (the widget list, the webhook domains).
+func TestEmptyPinsAreTheReviewedOnes(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "..", "hack", "grist-settings-reviewed.tsv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reviewed []string
+	for _, line := range strings.Split(string(b), "\n") {
+		if cols := strings.Split(line, "\t"); len(cols) == 4 && cols[0] == "emptypin" {
+			reviewed = append(reviewed, cols[1])
+		}
+	}
+	var pinned []string
+	for _, pn := range pinTable(Effect(testParams(false))) {
+		if pn.want == "" {
+			pinned = append(pinned, pn.name)
+		}
+	}
+	rendered := []string{EnvWidgetList, "ALLOWED_WEBHOOK_DOMAINS"}
+	for _, n := range pinned {
+		if !slices.Contains(reviewed, n) {
+			t.Errorf("%s is pinned to the empty string by the operator and is not an emptypin row of the reviewed file", n)
+		}
+	}
+	for _, n := range reviewed {
+		if !slices.Contains(pinned, n) && !slices.Contains(rendered, n) {
+			t.Errorf("%s is an emptypin row of the reviewed file and the operator pins no empty value of that name", n)
+		}
+	}
+}

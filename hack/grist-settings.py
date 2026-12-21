@@ -53,6 +53,7 @@ SITE_FILE = "app/common/orgNameUtils.ts"
 REQUIRED_HASHES = [
     ("filehash", "app/server/lib/AppSettings.ts"),
     ("filehash", "app/server/lib/pickEnvVars.ts"),
+    ("filehash", "app/common/orgNameUtils.ts"),
     ("funchash", "app/server/lib/gristSettings.ts#pickSettingEnvVars"),
 ]
 OPEN, CLOSE = {"(": ")", "[": "]", "{": "}"}, {")", "]", "}"}
@@ -146,7 +147,8 @@ def ends_ok(toks, j):
 
 
 def accepted_values(toks, i):
-    """The acceptedValues of the object literal that holds the token i: (has, empty_ok). empty_ok is False when the list is not literal or lacks the empty string."""
+    """The acceptedValues of the object literal that holds the token i, read at the depth of that object only: (has, empty_ok). empty_ok is False when the list is not literal, lacks the empty
+    string, or when the object has a spread or a shorthand or a quoted or computed acceptedValues that the script cannot read as a literal list (it then counts as refusing the empty string)."""
     depth, a = 0, i
     while a > 0:
         a -= 1
@@ -167,19 +169,37 @@ def accepted_values(toks, i):
             if depth == 0:
                 break
             depth -= 1
-    for k in range(a, b):
-        if toks[k].kind == "id" and toks[k].val == "acceptedValues" and isp(at(toks, k + 1), ":"):
+    level, unknown, result = 0, False, None
+    for k in range(a + 1, b):
+        t = toks[k]
+        if t.kind == "p" and t.val in {"{", "(", "["}:
+            level += 1
+            continue
+        if t.kind == "p" and t.val in {"}", ")", "]"}:
+            level -= 1
+            continue
+        if level != 0:
+            continue
+        if isp(t, "...") :
+            unknown = True
+        is_key = t.val == "acceptedValues" and t.kind in ("id", "str")
+        if is_key and isp(at(toks, k + 1), ":"):
             if not isp(at(toks, k + 2), "["):
-                return True, False
-            vals, j = [], k + 3
+                result = (True, False)
+                continue
+            vals, j, lit = [], k + 3, True
             while j < len(toks) and not isp(toks[j], "]"):
                 if toks[j].kind == "str":
                     vals.append(toks[j].val)
                 elif not isp(toks[j], ","):
-                    return True, False
+                    lit = False
                 j += 1
-            return True, "" in vals
-    return False, True
+            result = (True, lit and "" in vals)
+        elif is_key:
+            result = (True, False)  # shorthand or computed: not a literal list
+    if result is None and unknown:
+        return True, False
+    return result if result is not None else (False, True)
 
 
 def tok_hash(toks):
@@ -351,6 +371,8 @@ def scan_js(text, path=""):
             a1, a2 = at(toks, i + 2), at(toks, i + 3)
             if not (a1 is not None and a1.kind == "id" and a1.val == "pickSettingEnvVars" and isp(a2, "(")):
                 flag(t, i, "setEnvVars called with something other than pickSettingEnvVars(...): the database source is not filtered to the names of SettingEnvVar")
+        if v == "acceptedValues" and after_dot and isp(nxt, "="):
+            flag(t, i, "acceptedValues assigned through a member (outside the object literal)")
         if v in ("require", "import") and isp(nxt, "("):
             a1 = at(toks, i + 2)
             if not (a1 is not None and a1.kind == "str" and isp(at(toks, i + 3), ")")):
@@ -617,6 +639,14 @@ def main():
     errors = []
 
     listing = git(a.repo, "ls-tree", "-r", "--name-only", a.ref, "--", *DIRS, "Dockerfile").split("\n")
+    # A symbolic link or a submodule in a scanned directory reads or hides what the script cannot see.
+    not_files = set()
+    for row in git(a.repo, "ls-tree", "-r", a.ref, "--", *DIRS, "Dockerfile").split("\n"):
+        mode, _, rest = row.partition(" ")
+        if mode in ("120000", "160000"):
+            not_files.add(rest.partition(chr(9))[2])
+            errors.append(f"symlink-or-submodule\t{rest.partition(chr(9))[2]}\tmode {mode}: a link or a submodule is not read; make it a file or list the target")
+    listing = [x for x in listing if x not in not_files]
     blobs = Blobs(a.repo, a.ref, [x for x in listing if x] + [SITE_FILE])
     if "Dockerfile" not in listing:
         errors.append("dockerfile\tno Dockerfile at the root of the fork: the variables of the image are not read")
