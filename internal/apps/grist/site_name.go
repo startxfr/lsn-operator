@@ -21,7 +21,7 @@ import (
 //     existing org (on an empty database the support user's personal org may be org 1) instead of creating a site, and a non-numeric rest gives a database error (seen in kind with docs-x).
 //     Keeping these two prefixes refused is a must-keep of the rule.
 //   - the names that checkSubdomainValidity (app/common/orgNameUtils.ts) refuses (reserved names, length, characters) stop the server at start when the site is created, with "Domain is not permitted"
-//     (seen in kind for www and ab), after the database was set up: a crash loop.
+//     (seen in kind for www) or with the length message "Domain must contain more than 2 characters" (seen for ab), after the database was set up: a crash loop.
 //
 // The operator refuses these names before any workload exists: a Suite in a namespace of that kind does not turn into another mode, it says why. The list is a copy of the fork, and
 // hack/grist-settings.py checks it against the file of the fork (the `site` lines of hack/grist-settings-reviewed.tsv).
