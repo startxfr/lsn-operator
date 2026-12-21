@@ -1,7 +1,8 @@
 name: Tests
 
-# A push that changes only documentation runs no tests; lint and the secret scan run on every push. The API reference is the exception: it is generated, and
-# this workflow checks that it matches the Go types, so a change to it still runs the tests.
+# A push that changes only documentation runs no tests; lint and the secret scan run on every push. The exceptions are the documents that the tests read:
+# the API reference, which is generated and checked against the Go types, and the guides and the ADR whose numbers and copies of the samples the
+# specs of internal/controller and internal/infra check (docs_numbers_test.go, samples_test.go, limits_test.go).
 on:
   push:
     paths:
@@ -9,12 +10,18 @@ on:
       - "!docs/**"
       - "!**/*.md"
       - "docs/reference/api.md"
+      - "docs/user-guide/identity.md"
+      - "docs/user-guide/upgrading.md"
+      - "docs/adr/ADR-0024-per-suite-isolation-of-external-data.md"
   pull_request:
     paths:
       - "**"
       - "!docs/**"
       - "!**/*.md"
       - "docs/reference/api.md"
+      - "docs/user-guide/identity.md"
+      - "docs/user-guide/upgrading.md"
+      - "docs/adr/ADR-0024-per-suite-isolation-of-external-data.md"
 
 permissions:
   contents: read
