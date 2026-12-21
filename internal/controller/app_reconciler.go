@@ -1084,7 +1084,9 @@ func (r *appReconciler) oidcCATrusted(ctx context.Context, a appObject, secret *
 			fmt.Sprintf("the SuitePlatform %s of the Suite cannot be read", suite.Spec.PlatformRef.Name), retryDelay}
 	}
 	waitFor := func(format string, args ...any) (bool, *step) {
-		return false, &step{stateProgressing, lasuitev1alpha1.ReasonComponentNotReady, fmt.Sprintf(format, args...), trustWait}
+		msg := fmt.Sprintf(format, args...)
+		r.event(a, corev1.EventTypeWarning, "OIDCSecretWaiting", "%s", msg)
+		return false, &step{stateProgressing, lasuitev1alpha1.ReasonComponentNotReady, msg, trustWait}
 	}
 	if identity.UsesManagedIdentity(suite, sp) {
 		realm := identity.RealmName(suite)
@@ -1094,12 +1096,22 @@ func (r *appReconciler) oidcCATrusted(ctx context.Context, a appObject, secret *
 				secret.Name)
 		}
 	}
-	if len(ca) == 0 && !holdsHTTPS(suite, sp) {
+	// Over HTTPS, an app whose identity the operator manages needs the CA: a Secret without it, or that is not the operator's, makes the
+	// app wait rather than render without a CA (a sign-in outage that only a writer of Secrets could cause).
+	needsCA := identity.UsesManagedIdentity(suite, sp) && identity.HTTPSRecorded(sp)
+	switch {
+	case len(ca) == 0 && needsCA:
+		return waitFor("the Secret %s has no ca.crt while the platform reaches Keycloak over HTTPS: waiting for the Suite to write it",
+			secret.Name)
+	case len(ca) == 0 && !holdsHTTPS(suite, sp):
 		return false, nil
-	}
-	if len(ca) > 0 && !trustsItsOwnCA(secret, suite, r.app.releaseApp()) {
+	case len(ca) > 0 && !trustsItsOwnCA(secret, suite, r.app.releaseApp()):
 		r.event(a, corev1.EventTypeWarning, "CANotTrusted", "the ca.crt of the Secret %s is not mounted: the operator did not write "+
 			"that Secret for this app", secret.Name)
+		if needsCA {
+			return waitFor("the Secret %s is not the one that the operator writes for this app: waiting for the Suite to write it",
+				secret.Name)
+		}
 		return false, nil
 	}
 	reader := client.Reader(r.Client)
@@ -1182,11 +1194,14 @@ func (r *appReconciler) connectionsHash(ctx context.Context, a appObject, key []
 		if err := r.Get(ctx, client.ObjectKey{Namespace: a.GetNamespace(), Name: ref.Name}, secret); err != nil {
 			return "", fmt.Errorf("read connection Secret %s: %w", ref.Name, err)
 		}
+		parts = append(parts, []byte(ref.Name))
 		if ref == c.OIDC {
 			// The version of the sign-in Secret that this render holds: the Suite reads it to know that the pods use its URL and CA.
 			a.GetAppStatus().OIDCSecretVersion = secret.ResourceVersion
+			// Its UID too: a Secret made again with the same data (the Suite deletes one that someone made immutable) rolls the pods,
+			// which may hold the copy of the old one that the kubelet cached (C1 of lsn-security's R11 on 958a33f..4991d04).
+			parts = append(parts, []byte(secret.UID))
 		}
-		parts = append(parts, []byte(ref.Name))
 		for _, k := range slices.Sorted(maps.Keys(secret.Data)) {
 			parts = append(parts, []byte(k), secret.Data[k])
 		}

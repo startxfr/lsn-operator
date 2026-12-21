@@ -242,8 +242,10 @@ What the operator makes, with no setting from you:
     per truststore. Any other mount (a `keycloak.conf`, `/opt/keycloak/providers`, `/etc/ld.so.preload`, the JVM) or a device
     keeps the condition (all of this from `v0.11.1`; `v0.11.0` checked fewer of these and no other container). Only a cluster
     admin can add these, through `spec.unsupported.podTemplate` or `spec.env` of the Keycloak resource, which is in the platform
-    namespace. A variable of options of the JVM that loads options or a library from a file (`-Xrun<lib>`, `-XX:VMOptionsFile`,
-    an `@argfile`) keeps the condition too. This catches a mistake, not a cluster admin who means to hide the option, and the image
+    namespace. A variable of options of the JVM that loads options, a library, classes or a command that the operator does not read
+    keeps the condition too (`-Xrun<lib>`, an `@argfile`, `-XX:VMOptionsFile`, `-XX:Flags`, `-XX:OnError`, `-XX:OnOutOfMemoryError`,
+    `-Xbootclasspath`, `--patch-module`, `java.system.class.loader`, `java.library.path`, read after the quotes and backslashes that
+    the launcher drops; the list is not exhaustive). This catches a mistake, not a cluster admin who means to hide the option, and the image
     is not read: a custom `spec.image` may carry its own `kc.sh` or `keycloak.conf`. The check is about HTTP: the transport of
     the cache between the pods of Keycloak (JGroups) is not read, so `KC_CACHE_EMBEDDED_MTLS_ENABLED=false` or
     `KC_CACHE_STACK=udp` give a cache in clear text inside the platform namespace with no condition.
@@ -257,15 +259,18 @@ What the operator makes, with no setting from you:
   CA. Docs, Drive and Messages mount it and set `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` in the pods of their backend (backend, workers,
   Jobs); the pods restart once. The service CA issues only for names of Services, and a namespace can get a certificate for its own Services. The operator itself trusts only that CA to reach Keycloak.
   From `v0.11.1` an app of a `Suite` whose identity the operator manages renders the CA only when the `ca.crt` of its Secret is, byte for
-  byte, that bundle, and only with the issuers of the platform (`issuer`, `internalIssuer`); otherwise it waits (`Progressing`) and,
-  for a `ca.crt` it does not use, says so in the warning event `CANotTrusted`.
+  byte, that bundle, and only with the issuers of the platform (`issuer`, `internalIssuer`). Otherwise it waits (`Progressing`), with
+  the warning event `OIDCSecretWaiting`: while the issuers differ, while the bundle of the platform is not there, while the `Suite`
+  holds its HTTPS Secrets, and over HTTPS while the Secret has no `ca.crt` or is not the one that the operator writes. A `ca.crt` that it
+  does not use also gives the warning event `CANotTrusted`.
   **Known limit of `v0.11.1`, accepted (user decision of 2026-12-22):** the pods mount the oidc Secret itself, so a person or a
-  controller that can write Secrets in the namespace of a `Suite` can change the CA that the running pods of its apps trust, until
-  the `Suite` writes the bundle back; the app goes `Progressing` and says so. After an immutable edit, which the `Suite` answers by
-  deleting and making the Secret again, running pods may keep the copy that the kubelet cached until they restart. That writer is
-  already trusted with every Secret of the namespace ([ADR-0022](../adr/ADR-0022-threat-model-and-delegation.md),
-  [ADR-0028](../adr/ADR-0028-access-model-rbac-enrolment-and-delegation.md)). The issuers are checked, so it cannot send the tokens
-  to another host. The full closure, a CA read from an object that the namespace cannot write (a ClusterTrustBundle, or the CA in the
+  controller that can update Secrets in the namespace of a `Suite` can change the CA that the running pods of its apps trust, until
+  the `Suite` writes the bundle back; the app goes `Progressing` and says so. After an immutable edit, the `Suite` deletes and makes
+  the Secret again, and the pods of its apps roll (the UID of the Secret is in the hash of their template), so that none keeps the
+  copy that the kubelet cached. That writer is already trusted with every Secret of the namespace
+  ([ADR-0022](../adr/ADR-0022-threat-model-and-delegation.md),
+  [ADR-0028](../adr/ADR-0028-access-model-rbac-enrolment-and-delegation.md)). The issuers are checked, so it cannot point the token and
+  JWKS endpoints elsewhere. The full closure, a CA read from an object that the namespace cannot write (a ClusterTrustBundle, or the CA in the
   pod spec), is planned for `v0.12`.
 - The management port of Keycloak is reachable from `openshift-monitoring` and `openshift-user-workload-monitoring` only.
 

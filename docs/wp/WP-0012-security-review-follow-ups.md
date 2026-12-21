@@ -182,6 +182,10 @@ fixed in `v0.10.0` are fixed or decided, with an ADR for the operator RBAC.
       Actions, O4 (split the signing job by privilege), O5 (`ubi-micro` by digest), O7 (tags from `main` only, with a tag ruleset: the
       user's setting).
 
+- [ ] The CA that the apps trust, from an object that the namespace of a Suite cannot write (a ClusterTrustBundle, or the CA in
+      the pod spec), so that a writer of Secrets of that namespace can no longer change what running pods trust until the Suite
+      writes the bundle back: the limit of `v0.11.1` that the user accepted on 2026-12-22 (ADR-0030). Target `v0.12`.
+
 ## Done criteria
 
 Every task is done or has a decision recorded here or in an ADR.

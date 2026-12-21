@@ -103,6 +103,13 @@ Chosen option 2, and sub-option a.
      of the platform, with its label, and the service CA is the ConfigMap `openshift-service-ca.crt` of that namespace. In a
      namespace of a Suite, whoever can edit ConfigMaps could add a CA, which would reach `ca.crt` and the trust of the apps. The
      injected bundle is the same one for the whole cluster.
+     **A limit to this, accepted by the user on 2026-12-22 (reported by lsn-main), for `v0.11.1`:** the bundle is computed from the
+     platform namespace, but it reaches the pods through the oidc Secret of each app, in the namespace of the Suite, which the pods
+     mount. An app renders the CA only when the `ca.crt` is, byte for byte, that bundle, with the issuers of the platform, and waits
+     otherwise; but a writer that can update Secrets in the namespace of a Suite can change what the running pods trust until the
+     Suite writes the bundle back. That writer is already trusted with every Secret of the namespace (ADR-0022, ADR-0028). The
+     closure, a CA read from an object that the namespace cannot write (a ClusterTrustBundle, or the CA in the pod spec), is planned
+     for `v0.12` (WP-0012).
    - The variables `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE`, and the mount of the bundle, are written by the operator in the
      values that it owns, never in the values that a user or a team may set (`suiteValues`): the allowlist of ADR-0029 cannot drop
      them (the lesson of the Drive SDK values). A test renders a release that restricts the values, and the bundle is still

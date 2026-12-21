@@ -110,6 +110,11 @@ var _ = Describe("The ca.crt that an app trusts is the bundle of the platform", 
 		suite, sp, r, app, docs, fake, d, id, key := setup("ca-immut", true)
 		bundle := bundleOf(r, sp)
 		Expect(r.writeClientSecret(ctx, fake, suite, sp, identity.RealmName(suite), d, id, false, bundle)).To(Succeed())
+		// C1 of lsn-security's R11 on 958a33f..4991d04: the hash that the pod templates carry holds the UID of the oidc Secret.
+		docs.(*lasuitev1alpha1.Docs).Spec.Connections.OIDC = &corev1.LocalObjectReference{Name: key.Name}
+		hashKey := []byte("test key")
+		before, err := app.connectionsHash(ctx, docs, hashKey)
+		Expect(err).NotTo(HaveOccurred())
 		team := get(key)
 		team.Data["ca.crt"] = []byte(selfSignedPEM())
 		yes := true
@@ -119,7 +124,7 @@ var _ = Describe("The ca.crt that an app trusts is the bundle of the platform", 
 		Expect(trusted).To(BeFalse(), "an immutable ca.crt that a team wrote")
 		Expect(s).NotTo(BeNil())
 
-		err := r.writeClientSecret(ctx, fake, suite, sp, identity.RealmName(suite), d, id, false, bundle)
+		err = r.writeClientSecret(ctx, fake, suite, sp, identity.RealmName(suite), d, id, false, bundle)
 		Expect(err).To(MatchError(ContainSubstring("was made immutable by someone else")))
 		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key, &corev1.Secret{}))).To(BeTrue(), "the immutable Secret is deleted")
 		Expect(r.writeClientSecret(ctx, fake, suite, sp, identity.RealmName(suite), d, id, false, bundle)).To(Succeed())
@@ -128,6 +133,9 @@ var _ = Describe("The ca.crt that an app trusts is the bundle of the platform", 
 		trusted, s = app.oidcCATrusted(ctx, docs, again)
 		Expect(s).To(BeNil())
 		Expect(trusted).To(BeTrue(), "the Secret that the Suite made again")
+		after, err := app.connectionsHash(ctx, docs, hashKey)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(after).NotTo(Equal(before), "the same data in a Secret made again rolls the pods, which may hold the cached team copy")
 	})
 
 	It("trusts no ca.crt over HTTP: one that a team adds to the Secret of the Suite, or one in a Secret that it plants first", func() {
@@ -267,6 +275,59 @@ var _ = Describe("The ca.crt that an app trusts is the bundle of the platform", 
 		trusted, s := app.oidcCATrusted(ctx, docs, get(key))
 		Expect(s).To(BeNil())
 		Expect(trusted).To(BeTrue(), "the ConfigMaps of the platform come from the API reader")
+	})
+
+	// L1: over HTTPS, an app whose identity the operator manages waits for its CA rather than render without it.
+	It("waits when the ca.crt or the labels of the operator are taken away over HTTPS", func() {
+		suite, sp, r, app, docs, fake, d, id, key := setup("ca-gone", true)
+		bundle := bundleOf(r, sp)
+		Expect(r.writeClientSecret(ctx, fake, suite, sp, identity.RealmName(suite), d, id, false, bundle)).To(Succeed())
+		team := get(key)
+		delete(team.Data, "ca.crt")
+		Expect(k8sClient.Update(ctx, team, client.FieldOwner("kubectl-edit"))).To(Succeed())
+		trusted, s := app.oidcCATrusted(ctx, docs, get(key))
+		Expect(trusted).To(BeFalse())
+		Expect(s).NotTo(BeNil(), "no ca.crt over HTTPS")
+		Expect(s.message).To(ContainSubstring("has no ca.crt while the platform reaches Keycloak over HTTPS"))
+
+		Expect(r.writeClientSecret(ctx, fake, suite, sp, identity.RealmName(suite), d, id, false, bundle)).To(Succeed())
+		team = get(key)
+		team.Labels = nil
+		Expect(k8sClient.Update(ctx, team, client.FieldOwner("kubectl-edit"))).To(Succeed())
+		trusted, s = app.oidcCATrusted(ctx, docs, get(key))
+		Expect(trusted).To(BeFalse())
+		Expect(s).NotTo(BeNil(), "the labels of the operator taken away over HTTPS")
+		Expect(s.message).To(ContainSubstring("is not the one that the operator writes for this app"))
+	})
+
+	// L3: the hold of the Suite on its own, with issuers that match the platform as it reads now (HTTP).
+	It("waits while the Suite holds its HTTPS Secrets, whatever the issuers say", func() {
+		suite, sp, r, app, docs, fake, d, id, key := setup("ca-hold", true)
+		bundle := bundleOf(r, sp)
+		Expect(r.writeClientSecret(ctx, fake, suite, sp, identity.RealmName(suite), d, id, false, bundle)).To(Succeed())
+		live := &lasuitev1alpha1.Suite{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(suite), live)).To(Succeed())
+		live.Status.IdentityTransport = identity.TransportHTTPS
+		Expect(k8sClient.Status().Update(ctx, live)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, &lasuitev1alpha1.SuitePlatform{ObjectMeta: metav1.ObjectMeta{Name: sp.Name}})).To(Succeed())
+		lost := newSuitePlatform("ca-hold-sp")
+		Expect(k8sClient.Create(ctx, lost)).To(Succeed())
+		for name, ca := range map[string][]byte{"with the bundle": bundle, "with no ca.crt": nil} {
+			team := get(key)
+			for k, v := range suiteOIDC(live, lost, "docs", nil) {
+				team.Data[k] = []byte(v)
+			}
+			if ca == nil {
+				delete(team.Data, "ca.crt")
+			} else {
+				team.Data["ca.crt"] = ca
+			}
+			Expect(k8sClient.Update(ctx, team, client.FieldOwner("kubectl-edit"))).To(Succeed())
+			trusted, s := app.oidcCATrusted(ctx, docs, get(key))
+			Expect(trusted).To(BeFalse(), name)
+			Expect(s).NotTo(BeNil(), name)
+			Expect(s.message).To(ContainSubstring("the platform does not say that HTTPS is recorded"), name)
+		}
 	})
 })
 

@@ -515,7 +515,21 @@ func TestKeycloakPodsServeNoHTTPMeasuresTheStatefulSet(t *testing.T) {
 		"a KC_ name with jdwp":              func(s *appsv1.StatefulSet) { addEnv(s, "KC_SPI_JDWP_PORT", "8000") },
 		"another agent library by -Xrun":    func(s *appsv1.StatefulSet) { addEnv(s, "JAVA_OPTS_APPEND", "-Xrunhprof:cpu=samples") },
 		"a VM options file":                 func(s *appsv1.StatefulSet) { addEnv(s, "JDK_JAVA_OPTIONS", "-XX:VMOptionsFile=/mnt/certificates/x") },
-		"an argfile of the launcher":        func(s *appsv1.StatefulSet) { addEnv(s, "JDK_JAVA_OPTIONS", "@/mnt/certificates/args") },
+		// S-a and L4 of lsn-security's R11 on 958a33f..4991d04: quotes and backslashes go before the JVM reads the options.
+		"an argfile after a benign option": func(s *appsv1.StatefulSet) { addEnv(s, "JDK_JAVA_OPTIONS", "-Xms64m @/mnt/certificates/args") },
+		"an argfile in double quotes":      func(s *appsv1.StatefulSet) { addEnv(s, "JAVA_OPTS_APPEND", `"@/mnt/certificates/args"`) },
+		"an argfile in single quotes":      func(s *appsv1.StatefulSet) { addEnv(s, "JAVA_OPTS_APPEND", `'@'/mnt/certificates/args`) },
+		"an argfile after a backslash":     func(s *appsv1.StatefulSet) { addEnv(s, "JAVA_OPTS_APPEND", `\@/mnt/certificates/args`) },
+		"-Xrun split by quotes":            func(s *appsv1.StatefulSet) { addEnv(s, "JAVA_OPTS_APPEND", `-X'run'hprof`) },
+		"VMOptionsFile split by quotes":    func(s *appsv1.StatefulSet) { addEnv(s, "JDK_JAVA_OPTIONS", `-XX:VMOptions'File'=/mnt/x`) },
+		"-XX:Flags":                        func(s *appsv1.StatefulSet) { addEnv(s, "JAVA_OPTS_APPEND", "-XX:Flags=/mnt/x") },
+		"-XX:OnError":                      func(s *appsv1.StatefulSet) { addEnv(s, "JAVA_OPTS_APPEND", "-XX:OnError=/mnt/x") },
+		"-XX:OnOutOfMemoryError":           func(s *appsv1.StatefulSet) { addEnv(s, "JAVA_OPTS_APPEND", "-XX:OnOutOfMemoryError=/mnt/x") },
+		"-Xbootclasspath":                  func(s *appsv1.StatefulSet) { addEnv(s, "JAVA_OPTS_APPEND", "-Xbootclasspath/a:/mnt/x.jar") },
+		"--patch-module":                   func(s *appsv1.StatefulSet) { addEnv(s, "JDK_JAVA_OPTIONS", "--patch-module=java.base=/mnt/x") },
+		"the system class loader":          func(s *appsv1.StatefulSet) { addEnv(s, "JAVA_OPTS_APPEND", "-Djava.system.class.loader=x.Y") },
+		"the library path":                 func(s *appsv1.StatefulSet) { addEnv(s, "JAVA_OPTS_APPEND", "-Djava.library.path=/mnt/lib") },
+		"an argfile of the launcher":       func(s *appsv1.StatefulSet) { addEnv(s, "JDK_JAVA_OPTIONS", "@/mnt/certificates/args") },
 		"HTTP from a reference": func(s *appsv1.StatefulSet) {
 			// The API server refuses value and valueFrom together; the function does not rely on it.
 			keycloakEnv(s).ValueFrom = &corev1.EnvVarSource{ConfigMapKeyRef: &corev1.ConfigMapKeySelector{Key: "k"}}

@@ -708,18 +708,33 @@ func envOpen(env []corev1.EnvVar, expands func(string) bool) bool {
 	return false
 }
 
-// jvmOptionsFromAFile tells whether the value of a variable of options of the JVM loads options or a library that the operator does
-// not read: -Xrun<lib> (an agent library, as -agentlib), -XX:VMOptionsFile and an @argfile of the java launcher (R11 of lsn-security
-// on 7a0343e..e64a7db, low). A file in a mount that the Keycloak operator writes could hold any option.
+// jvmOptionsFromAFile tells whether the value of a variable of options of the JVM loads options, a library, classes or a command
+// that the operator does not read: -Xrun<lib> (an agent library, as -agentlib), an @argfile of the java launcher, and jvmFileOptions
+// (R11 of lsn-security on 7a0343e..e64a7db, low). A file in a mount that the Keycloak operator writes could hold any option.
 func jvmOptionsFromAFile(value string) bool {
 	for _, field := range strings.Fields(value) {
+		// kc.sh passes the options through xargs printf, and the java launcher reads JDK_JAVA_OPTIONS, both of which drop quotes and
+		// backslashes: "@/mnt/args", '@'/mnt/args, \@/mnt/args and -X'run'hprof are the same options once they reach the JVM.
+		field = strings.Map(func(r rune) rune {
+			if r == '\'' || r == '"' || r == '\\' {
+				return -1
+			}
+			return r
+		}, field)
 		lower := strings.ToLower(field)
-		if strings.HasPrefix(field, "@") || strings.HasPrefix(lower, "-xrun") || strings.Contains(lower, "vmoptionsfile") {
+		if strings.HasPrefix(field, "@") || strings.HasPrefix(lower, "-xrun") ||
+			slices.ContainsFunc(jvmFileOptions, func(o string) bool { return strings.Contains(lower, o) }) {
 			return true
 		}
 	}
 	return false
 }
+
+// jvmFileOptions are the options of the JVM, in lower case, that load options, a library, classes or a command that the operator does
+// not read (R11 of lsn-security on 958a33f..4991d04, L4). The list is not exhaustive: the check catches a mistake, not a cluster admin
+// who means to hide an option.
+var jvmFileOptions = []string{"vmoptionsfile", "-xx:flags=", "-xx:onerror=", "-xx:onoutofmemoryerror=", "-xbootclasspath",
+	"--patch-module", "java.system.class.loader", "java.library.path"}
 
 // podIPFromTheField tells whether every POD_IP variable among the variables of a container is the address of the pod: a reference
 // to the field status.podIP and nothing else, as the Keycloak operator writes it. The kubelet expands $(POD_IP) in the command and

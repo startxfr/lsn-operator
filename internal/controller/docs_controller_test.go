@@ -485,9 +485,15 @@ var _ = Describe("Docs controller", func() {
 		s.Status.CreatedApps = map[string]types.UID{"docs": d.UID}
 		Expect(k8sClient.Status().Update(ctx, s)).To(Succeed())
 
-		env := jobEnv(migrateJob(d))
-		Expect(env).NotTo(HaveKey("SSL_CERT_FILE"), "a Secret of the labels of the operator that the Suite does not control")
-		Expect(env).NotTo(HaveKey("REQUESTS_CA_BUNDLE"))
+		// Over HTTPS, a Secret of the labels of the operator that the Suite does not control is not used, and the app waits rather
+		// than run without its CA (L1 of lsn-security's R11 on 958a33f..4991d04): nothing is applied.
+		got := reconcileDocs(d)
+		progressing := meta.FindStatusCondition(got.Status.Conditions, lasuitev1alpha1.ConditionProgressing)
+		Expect(progressing).NotTo(BeNil())
+		Expect(progressing.Status).To(Equal(metav1.ConditionTrue))
+		Expect(progressing.Message).To(ContainSubstring("is not the one that the operator writes for this app"))
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: d.Name + "-backend-migrate"},
+			&batchv1.Job{}))).To(BeTrue(), "nothing is applied while the app waits")
 
 		// The Secret that the Suite controls, as applyOwned writes it, with the bundle of the platform, is.
 		oidc := &corev1.Secret{}
@@ -513,7 +519,7 @@ var _ = Describe("Docs controller", func() {
 			}
 			return env
 		}
-		env = backendEnv()
+		env := backendEnv()
 		Expect(env).To(HaveKey("SSL_CERT_FILE"))
 		Expect(env).To(HaveKey("REQUESTS_CA_BUNDLE"))
 
@@ -521,7 +527,7 @@ var _ = Describe("Docs controller", func() {
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(d), d)).To(Succeed())
 		d.Spec.Values = &apiextensionsv1.JSON{Raw: []byte(`{"backend":null}`)}
 		Expect(k8sClient.Update(ctx, d)).To(Succeed())
-		got := reconcileDocs(d)
+		got = reconcileDocs(d)
 		degraded := meta.FindStatusCondition(got.Status.Conditions, lasuitev1alpha1.ConditionDegraded)
 		Expect(degraded).NotTo(BeNil())
 		Expect(degraded.Reason).To(Equal(lasuitev1alpha1.ReasonPolicyRefused))
