@@ -456,6 +456,10 @@ check-e2e-fixtures: ## Fail when a Docker Hub image comes back in the tests, the
 check-chart-scalars: ## Test hack/chart-scalars-fuzz.py, which finds the values of a Helm chart that are written as raw YAML (needs helm and PyYAML, skips without).
 	hack/chart-scalars-fuzz-test.sh
 
+.PHONY: check-grist-settings
+check-grist-settings: ## Test hack/grist-settings.py, which lists the settings variables that the Grist fork reads and fails on one that hack/grist-settings.tsv does not classify (offline).
+	hack/grist-settings-test.sh
+
 .PHONY: check-api-text
 check-api-text: ## Fail when a CRD or the CSV cites an ADR.
 	@if grep -rnE 'ADR-[0-9]' $(API_TEXT_PATHS); then \

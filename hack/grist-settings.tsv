@@ -1,0 +1,253 @@
+# Settings of the Grist server of lsn-grist-core, classified (WP-0014 T12, ADR-0031, ADR-0031 residual 'settings that the operator does not pin').
+# fork commit: 95214c9aa2a68430db7a20bcd4dba6a9ca7167e0
+# NAME<TAB>CLASS<TAB>NOTE. CLASS: pinned (the operator sets it, internal/apps/grist PinnedNames), refused (the effect assertion refuses a user value or source),
+# free (nothing refuses it: on the app-settings ones the install administrator can set it in the database; the accepted residual until the fork patch T11).
+# Regenerate the names with: hack/grist-settings.py --repo PATH_TO_THE_FORK --ref <fork commit> --table hack/grist-settings.tsv fails on a name that is not in this table.
+ALLOWED_WEBHOOK_DOMAINS	free	webhook egress (ADR-0031 residual; the operator default is empty)
+APP_DOC_INTERNAL_URL	refused	the effect assertion refuses any other value or source
+APP_DOC_URL	refused	the effect assertion refuses any other value or source
+APP_HOME_INTERNAL_URL	free	DRAFT: not reviewed by lsn-security; environment only
+APP_HOME_URL	pinned	operator pin (ADR-0031 table)
+APP_ROOT_PATH	free	DRAFT: not reviewed by lsn-security; environment only
+APP_STATIC_INCLUDE_CUSTOM_CSS	free	DRAFT: not reviewed by lsn-security; environment only
+APP_STATIC_URL	free	DRAFT: not reviewed by lsn-security; environment only
+APP_UNTRUSTED_URL	free	DRAFT: not reviewed by lsn-security; environment only
+ASSISTANT_API_KEY	free	DRAFT: not reviewed by lsn-security; settable in the database
+ASSISTANT_CHAT_COMPLETION_ENDPOINT	free	sends the content of documents to an endpoint of the administrator (ADR-0031 residual)
+ASSISTANT_LONGER_CONTEXT_MODEL	free	DRAFT: not reviewed by lsn-security; settable in the database
+ASSISTANT_MAX_TOKENS	free	DRAFT: not reviewed by lsn-security; settable in the database
+ASSISTANT_MAX_TOOL_CALLS	free	DRAFT: not reviewed by lsn-security; settable in the database
+ASSISTANT_MODEL	free	DRAFT: not reviewed by lsn-security; settable in the database
+ASSISTANT_STREAMING	free	DRAFT: not reviewed by lsn-security; settable in the database
+ASSISTANT_STRUCTURED_OUTPUT	free	DRAFT: not reviewed by lsn-security; settable in the database
+AWS_WEB_IDENTITY_TOKEN_FILE	free	DRAFT: not reviewed by lsn-security; environment only
+BUCKET	free	DRAFT: not reviewed by lsn-security; settable in the database
+COOKIE_MAX_AGE	free	DRAFT: not reviewed by lsn-security; environment only
+DEBUG	free	DRAFT: not reviewed by lsn-security; environment only
+DISCOURSE_CONNECT_SECRET	free	DRAFT: not reviewed by lsn-security; environment only
+DISCOURSE_SITE	free	DRAFT: not reviewed by lsn-security; environment only
+DOC_ID_NEW_USER_INFO	free	DRAFT: not reviewed by lsn-security; environment only
+DOC_PORT	free	DRAFT: not reviewed by lsn-security; environment only
+DOC_WORKER_COUNT	free	DRAFT: not reviewed by lsn-security; environment only
+GOOGLE_API_KEY	free	DRAFT: not reviewed by lsn-security; environment only
+GOOGLE_CLIENT_ID	free	DRAFT: not reviewed by lsn-security; environment only
+GOOGLE_CLIENT_SECRET	free	DRAFT: not reviewed by lsn-security; environment only
+GOOGLE_DRIVE_SCOPE	free	DRAFT: not reviewed by lsn-security; environment only
+GOOGLE_TAG_MANAGER_ID	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_ACCOUNT_CLOSE	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_ACTION_HISTORY_MAX_BYTES	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_ACTION_HISTORY_MAX_ROWS	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_ACTIVEDOC_TIMEOUT_SECONDS	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_ADAPT_DOMAIN	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_ADMIN_EMAIL	pinned	operator pin (ADR-0031 table)
+GRIST_ALLOW_AUTOMATIC_VERSION_CHECKING	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_ALLOW_DEPRECATED_BARE_ORG_DELETE	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_ANON_PLAYGROUND	pinned	operator pin (ADR-0031 table)
+GRIST_ATTACHMENTS_THRESHOLD_MB	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_BACKUP_DELAY_SECS	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_BOOT_KEY	pinned	operator pin (ADR-0031 table)
+GRIST_BOUND_ADDRESS	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_BROADCAST_TIMEOUT_MS	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_CHECKPOINT	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_CHECKPOINT_MAKE	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_CUSTOM_COMMON_URLS	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_DATA_DIR	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_DEFAULT_EMAIL	pinned	operator pin (ADR-0031 table)
+GRIST_DEFAULT_LOCALE	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_DEFAULT_PRODUCT	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_DISABLE_S3	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_DOC_WORKER_ID	refused	the effect assertion refuses any other value or source
+GRIST_DOC_WORKER_MAX_MEMORY_BYTES_PATH	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_DOC_WORKER_MAX_MEMORY_MB	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_DOC_WORKER_UPDATE_LOAD_INTERVAL_MS	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_DOC_WORKER_UPDATE_LOAD_VARIANCE_MS	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_DOC_WORKER_USED_MEMORY_BYTES_PATH	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_DOMAIN	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_ENABLE_REQUEST_FUNCTION	refused	the effect assertion refuses any other value or source
+GRIST_ENABLE_SCIM	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_ENABLE_SERVICE_ACCOUNTS	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_ENABLE_USER_PRESENCE	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_EXPERIMENTAL_PLUGINS	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_EXPERIMENTAL_WORKER_ASSIGNMENT	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_EXTERNAL_ATTACHMENTS_MODE	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_EXT_DIR	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_EXT_FULL_EDITION_BASE_URL	pinned	operator pin (ADR-0031 table)
+GRIST_FALSY_VALUES	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_FEATURE_FORM_FRAMING	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_FLEET	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_FORCE_ENABLE_ENTERPRISE	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_FORCE_LOGIN	pinned	operator pin (ADR-0031 table)
+GRIST_FORWARD_AUTH_HEADER	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_FORWARD_AUTH_LOGIN_PATH	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_FORWARD_AUTH_LOGOUT_PATH	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_FS_STORAGE_DIR	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_GETGRISTCOM_SECRET	pinned	operator pin (ADR-0031 table)
+GRIST_GETGRISTCOM_SP_HOST	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_HEADERS_TIMEOUT_MS	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_HIDE_UI_ELEMENTS	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_HOST	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_HOSTED	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_HOSTED_VERSION	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_HTTPS_PROXY	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_IDP_EXTRA_PROPS	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_ID_PREFIX	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_IGNORE_SESSION	free	session check (ADR-0031 residual)
+GRIST_INCLUDE_CUSTOM_SCRIPT_URL	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_INST_DIR	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_IN_SERVICE	pinned	operator pin (ADR-0031 table)
+GRIST_KEEP_ALIVE_TIMEOUT_MS	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_LIST_PUBLIC_SITES	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_LOCALES_DIR	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_LOGIN_SYSTEM_TYPE	pinned	operator pin (ADR-0031 table)
+GRIST_LOG_API_DETAILS	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_LOG_AS_JSON	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_LOG_HTTP	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_LOG_HTTP_BODY	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_LOG_LEVEL	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_LOG_SKIP_HTTP	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_MANAGED_WORKERS	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_MAX_BILLING_MANAGERS_PER_ORG	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_MAX_INTERNAL_ATTACHMENTS_BYTES	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_MAX_NEW_USER_INVITES_PER_ORG	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_MAX_PARALLEL_REQUESTS_PER_DOC	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_MAX_QUEUE_SIZE	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_MAX_UPLOAD_ATTACHMENT_MB	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_MAX_UPLOAD_IMPORT_MB	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_MCP_ENABLED	pinned	operator pin (ADR-0031 table)
+GRIST_OFFER_ALL_LANGUAGES	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_OIDC_IDP_ACR_VALUES	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_OIDC_IDP_CLIENT_ID	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_OIDC_IDP_CLIENT_SECRET	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_OIDC_IDP_ENABLED_PROTECTIONS	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_OIDC_IDP_END_SESSION_ENDPOINT	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_OIDC_IDP_EXTRA_CLIENT_METADATA	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_OIDC_IDP_ISSUER	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_OIDC_IDP_SCOPES	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_OIDC_IDP_SKIP_END_SESSION_ENDPOINT	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_OIDC_SP_HOST	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_OIDC_SP_HTTP_TIMEOUT	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_OIDC_SP_IGNORE_EMAIL_VERIFIED	pinned	operator pin (ADR-0031 table)
+GRIST_OIDC_SP_PROFILE_EMAIL_ATTR	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_OIDC_SP_PROFILE_NAME_ATTR	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_OLDEST_RECOMMENDED_VERSION	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_ONBOARDING_TUTORIAL_DOC_ID	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_OPEN_GRAPH_PREVIEW_IMAGE	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_ORG_CREATION_ANYONE	pinned	operator pin (ADR-0031 table)
+GRIST_ORG_IN_PATH	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_PAGE_TITLE_SUFFIX	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_PERSONAL_ORGS	pinned	operator pin (ADR-0031 table)
+GRIST_PORT	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_POSTGRES_USE_PREPARED_STATEMENTS	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_PROXY_AUTH_HEADER	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_PROXY_FOR_UNTRUSTED_URLS	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_PYODIDE_SKIP_DENO	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_REQUEST_TIMEOUT_MS	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_RESTART_SHELL	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_ROUTER_URL	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_RUNNING_UNDER_SUPERVISOR	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_SAML_IDP_CERTS	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_SAML_IDP_LOGIN	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_SAML_IDP_LOGOUT	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_SAML_IDP_SKIP_SLO	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_SAML_IDP_UNENCRYPTED	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_SAML_SP_CERT	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_SAML_SP_HOST	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_SAML_SP_KEY	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_SANDBOX	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_SANDBOX_APPEND_ARGS	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_SANDBOX_FLAVOR	pinned	operator pin (ADR-0031 table)
+GRIST_SANDBOX_OOM_SCORE_ADJ	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_SCIM_EMAIL	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_SERVERS	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_SERVER_EDITION	pinned	operator pin (ADR-0031 table)
+GRIST_SERVE_SAME_ORIGIN	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_SESSION_COOKIE	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_SESSION_DOMAIN	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_SESSION_SECRET	refused	the effect assertion refuses any other value or source
+GRIST_SINGLE_ORG	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_SINGLE_PORT	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_SINGLE_USER	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_SNAPSHOT_KEEP	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_SNAPSHOT_TIME_CAP	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_SQLITE_MODE	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_SQL_TIMEOUT_MSEC	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_STATIC_EXT_DIR	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_SUPPORT_ANON	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_SUPPORT_EMAIL	pinned	operator pin (ADR-0031 table)
+GRIST_SYNC_TRIGGER_FIRST_DELAY_MS	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_SYNC_TRIGGER_THROTTLE_MS	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_SYNC_TRIGGER_TIMEOUT_MS	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_SYNC_WORK_BREAK_MS	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_SYNC_WORK_LIMIT_MS	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_TELEMETRY_LEVEL	pinned	operator pin (ADR-0031 table)
+GRIST_TELEMETRY_URL	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_TEMPLATE_ORG	free	names the template org (ADR-0031 residual)
+GRIST_TESTING_SOCKET	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_TEST_ADD_PORT_TO_DOCS_ROOT	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_TEST_ATTACHMENTS_DIR	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_TEST_DOC_AUTH_CACHE_TTL	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_TEST_ENABLE_PROXIED_TO_HEADER	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_TEST_HTTPS_OFFSET	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_TEST_IMMEDIATE_VERSION_CHECK	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_TEST_LOGIN	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_TEST_PROXY_URL	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_TEST_REDIS_QUEUE_PREFIX	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_TEST_RESTART_SHELL_BUSY_INTERVAL	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_TEST_RESTART_SHELL_READY_DELAY	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_TEST_ROUTER	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_TEST_SANDBOX_ARGS	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_TEST_SANDBOX_PROVIDERS_PROBE_RESULT	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_TEST_SERVER_DEPLOYMENT_TYPE	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_TEST_SSL_CERT	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_TEST_SSL_KEY	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_TEST_TRANSFER_DELAY	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_TEST_UPDATE_CHECK_TTL	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_TEST_UPDATE_DOCKER_HUB_URL	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_TEST_UPDATE_ERROR_TTL	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_TEST_UPDATE_REQUEST_TIMEOUT	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_TEST_UPDATE_RETRY_TIMEOUT	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_TEST_VERSION_CHECK_URL	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_THROTTLE_CPU	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_TRIGGER_MAX_ATTEMPTS	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_TRIGGER_WAIT_DELAY	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_TRUST_PLUGINS	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_TRUTHY_VALUES	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_UI_FEATURES	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_UNDER_RESTART_SHELL	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_UNTRUSTED_PORT	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_USER_PRESENCE_ICON_PER_TAB	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_USER_PRESENCE_MAX_USERS	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_USER_ROOT	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_VACUUM_ON_CLOSE	free	DRAFT: not reviewed by lsn-security; settable in the database
+GRIST_WARN_BEFORE_SHARING_PUBLICLY	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_WIDGET_LIST_URL	refused	the effect assertion refuses any other value or source
+GRIST_WIDGET_LIST_URL_OPTIONAL	free	DRAFT: not reviewed by lsn-security; environment only
+GRIST_WORKER_GROUP	free	DRAFT: not reviewed by lsn-security; environment only
+HELP_SCOUT_BEACON_ID_V2	free	DRAFT: not reviewed by lsn-security; environment only
+HELP_SCOUT_SECRET_KEY_V2	free	DRAFT: not reviewed by lsn-security; environment only
+HTTPS_PROXY	free	DRAFT: not reviewed by lsn-security; settable in the database
+LIBFAKETIME_PATH	free	DRAFT: not reviewed by lsn-security; environment only
+NODE_ENV	free	DRAFT: not reviewed by lsn-security; environment only
+NODE_PATH	free	DRAFT: not reviewed by lsn-security; environment only
+OAUTH2_GRIST_HOST	free	DRAFT: not reviewed by lsn-security; settable in the database
+OPENAI_API_KEY	free	DRAFT: not reviewed by lsn-security; settable in the database
+RECORD_SANDBOX_BUFFERS_DIR	free	DRAFT: not reviewed by lsn-security; environment only
+REDIS_URL	free	DRAFT: not reviewed by lsn-security; environment only
+STRIPE_PUBLIC_API_KEY	free	DRAFT: not reviewed by lsn-security; environment only
+TEST_CLEAN_DATABASE	free	DRAFT: not reviewed by lsn-security; environment only
+TEST_GRIST_OAUTH2_CLIENTS_OVERRIDES	free	DRAFT: not reviewed by lsn-security; environment only
+TEST_MINIO_BUCKET	free	DRAFT: not reviewed by lsn-security; settable in the database
+TEST_REDIS_URL	free	DRAFT: not reviewed by lsn-security; environment only
+TEST_SUPPORT_API_KEY	free	DRAFT: not reviewed by lsn-security; environment only
+TYPEORM_DATABASE	free	DRAFT: not reviewed by lsn-security; settable in the database
+TYPEORM_EXTRA	free	DRAFT: not reviewed by lsn-security; environment only
+TYPEORM_HOST	free	DRAFT: not reviewed by lsn-security; environment only
+TYPEORM_LOGGING	free	DRAFT: not reviewed by lsn-security; environment only
+TYPEORM_LOG_SLOW_MS	free	DRAFT: not reviewed by lsn-security; environment only
+TYPEORM_NAME	free	DRAFT: not reviewed by lsn-security; environment only
+TYPEORM_PASSWORD	free	DRAFT: not reviewed by lsn-security; environment only
+TYPEORM_PORT	free	DRAFT: not reviewed by lsn-security; environment only
+TYPEORM_REDIS_URL	free	DRAFT: not reviewed by lsn-security; environment only
+TYPEORM_TYPE	free	DRAFT: not reviewed by lsn-security; environment only
+TYPEORM_USERNAME	free	DRAFT: not reviewed by lsn-security; environment only
+VERBOSE	free	DRAFT: not reviewed by lsn-security; environment only

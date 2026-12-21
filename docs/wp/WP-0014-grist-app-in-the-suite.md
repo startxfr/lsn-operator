@@ -114,7 +114,7 @@ Each test below exists from the first commit of its task; until then it is skipp
 | `TestGristEmptyEnvIsAPin` | T4 | a name with no `value` and no `valueFrom` is an empty value (present); a missing name is a refusal, both ways |
 | `TestGristAdminEmailSentinel` | T4, T6 | `adminEmail` empty gives the three sentinels, set gives the address in `GRIST_ADMIN_EMAIL`, and the schema refuses `.invalid`, `support@getgrist.com`, two addresses, a name and upper case |
 | `TestGristAdminEmailIsInNoStatusConditionOrEvent` | T4 | the address is in the pod env only; the status has the condition `GristAdmin` with `Configured` or `NoAdmin` |
-| `TestGristSettingsAreClassified` | open (CI check) | the settings list of the fork, at the pinned commit, has no variable that is not classified as pinned, refused or free; the check lives where the list can be read (the fork or `hack/` of the operator) |
+| `TestGristSettingsAreClassified` | T12 (written, table to review) | every variable of the settings list of the fork, at the commit named in `hack/grist-settings.tsv`, has a class (pinned, refused or free); the pinned ones are exactly `PinnedNames()`; `hack/grist-settings.py --table` fails on a variable that the table lacks or that the fork no longer reads (`make check-grist-settings` tests the script) |
 | `TestGristWorkersHoldNoClientSecretNorToken` | T7 | no client secret and no service account token on the doc workers |
 | `TestGristBootKeyInServiceWithOIDC` | T10, T12 | the answer to the open question, in the cluster |
 
@@ -141,7 +141,7 @@ team decision (lsn-startx-context rule R6).
 
 - Residual, accepted by the user on 2026-12-19 and NOT closed: the administrator of a `Suite` (`adminEmail`, the customer) can set, in their own instance, every Grist variable that the operator
   does not pin (about 80 are read through `appSettings`). It is documented in the user guide. lsn-security recommended it on the condition that the pins and the CI check
-  `TestGristSettingsAreClassified` are done: both are open tasks. The patch in the fork that ignores the database settings is a later task of the fork WP (lsn-startx-context WP-0014).
+  `TestGristSettingsAreClassified` are done: the check and a draft table (248 variables at the fork commit `95214c9aa`, 105 of them read through `appSettings`, 88 of those not pinned) are written; the 224 `free` rows are a default, not reviewed, and lsn-security reviews them. The patch in the fork that ignores the database settings is a later task of the fork WP (lsn-startx-context WP-0014).
 - Release gate (lsn-security, 2026-12-19): T3 puts the kind `Grist` and `Suite.spec.apps.grist` in the API, and until T4 nothing acts on them. `v0.11` is not
   released with the kind and no controller. If the release has to go before T4, the field is hidden, or the `Suite` says that Grist is not supported by this
   operator version.

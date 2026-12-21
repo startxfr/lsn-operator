@@ -34,3 +34,6 @@ jobs:
         run: |
           hack/check-e2e-fixtures.sh
           hack/check-e2e-fixtures-test.sh
+
+      - name: Test the settings list of the Grist fork
+        run: hack/grist-settings-test.sh
