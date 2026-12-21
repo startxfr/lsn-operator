@@ -7,6 +7,7 @@ SPDX-License-Identifier: MIT
 package controller
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -1036,9 +1037,8 @@ func (r *appReconciler) readKeysOf(ctx context.Context, a appObject, ref *corev1
 //   - the Secret has the name that the operator gives to the oidc Secret of that app of that Suite, the labels of that Suite, and that
 //     Suite as its controller (applyOwned).
 //
-// A team that can write Secrets in the namespace of its Suite can still edit the Secret of the operator: the Suite writes back the keys
-// that it writes, but a key that it does not write (a ca.crt added while the platform reaches Keycloak over HTTP) stays, as server-side
-// apply keeps the fields of another manager. That changes the trust of the pods of its own apps only.
+// These metadata are no proof of who wrote the ca.crt (a team can add one, plant the Secret first, or make it immutable):
+// oidcCATrusted also requires the ca.crt to be the bundle of the platform.
 func trustsItsOwnCA(secret *corev1.Secret, suite *lasuitev1alpha1.Suite, app string) bool {
 	return secret != nil && suite != nil && len(secret.Data[infra.KeyCACert]) > 0 && suite.Spec.Identity.Clients == nil &&
 		secret.Name == infra.SecretName(suite.Name, app, identity.ConnectionOIDC) &&
@@ -1046,8 +1046,15 @@ func trustsItsOwnCA(secret *corev1.Secret, suite *lasuitev1alpha1.Suite, app str
 		metav1.IsControlledBy(secret, suite)
 }
 
-// oidcCATrusted tells whether an app uses the ca.crt of its oidc connection Secret (trustsItsOwnCA), with the Suite that owns it. A Suite
-// that cannot be read is a step to retry: the CA is not trusted on a guess.
+// oidcCATrusted tells whether an app uses the ca.crt of its oidc connection Secret, with the Suite that owns it: the Secret is the one
+// that the operator writes for that app (trustsItsOwnCA), and its ca.crt is, byte for byte, the bundle that the platform gives now
+// (oidcTrustBundle, read from the namespace of the platform and the status of the SuitePlatform, which no team writes). The metadata
+// of the Secret are no proof of who wrote its ca.crt: a team may add one on a platform over HTTP (server-side apply keeps the
+// fields of another manager), plant the Secret before the Suite with its labels and its controller reference, or edit the ca.crt
+// and make the Secret immutable (R11 of lsn-security on 7a0343e..cc8f0fc, M1). Over HTTP the platform gives no bundle, and no
+// ca.crt is trusted. Over HTTPS a ca.crt that is not the bundle is not used: the app waits for the Suite to write it (a rotation of
+// the CA takes one pass of the Suite), and says so. A Suite, a platform or a bundle that cannot be read is a step to retry: the CA is
+// not trusted on a guess.
 func (r *appReconciler) oidcCATrusted(ctx context.Context, a appObject, secret *corev1.Secret) (bool, *step) {
 	if secret == nil || len(secret.Data[infra.KeyCACert]) == 0 {
 		return false, nil
@@ -1056,7 +1063,36 @@ func (r *appReconciler) oidcCATrusted(ctx context.Context, a appObject, secret *
 	if err != nil {
 		return false, &step{stateDegraded, lasuitev1alpha1.ReasonSuiteUnreadable, err.Error(), retryDelay}
 	}
-	return trustsItsOwnCA(secret, suite, r.app.releaseApp()), nil
+	if !trustsItsOwnCA(secret, suite, r.app.releaseApp()) {
+		r.event(a, corev1.EventTypeWarning, "CANotTrusted", "the ca.crt of the Secret %s is not mounted: the operator did not write "+
+			"that Secret for this app", secret.Name)
+		return false, nil
+	}
+	sp := &lasuitev1alpha1.SuitePlatform{}
+	if err := r.Get(ctx, client.ObjectKey{Name: suite.Spec.PlatformRef.Name}, sp); err != nil {
+		return false, &step{stateDegraded, lasuitev1alpha1.ReasonSuiteUnreadable,
+			fmt.Sprintf("the SuitePlatform %s of the Suite cannot be read", suite.Spec.PlatformRef.Name), retryDelay}
+	}
+	reader := client.Reader(r.Client)
+	if r.apiReader != nil {
+		reader = r.apiReader
+	}
+	want, _, err := oidcTrustBundle(ctx, reader, sp)
+	if err != nil {
+		return false, &step{stateDegraded, lasuitev1alpha1.ReasonSuiteUnreadable,
+			"the CA bundle of the platform cannot be read: " + err.Error(), retryDelay}
+	}
+	if len(want) == 0 {
+		r.event(a, corev1.EventTypeWarning, "CANotTrusted", "the ca.crt of the Secret %s is not mounted: the platform gives no CA "+
+			"bundle (Keycloak is reached over HTTP, or the bundle is not there yet)", secret.Name)
+		return false, nil
+	}
+	if !bytes.Equal(secret.Data[infra.KeyCACert], want) {
+		return false, &step{stateProgressing, lasuitev1alpha1.ReasonComponentNotReady,
+			fmt.Sprintf("the ca.crt of the Secret %s is not the CA bundle of the platform: waiting for the Suite to write it", secret.Name),
+			trustWait}
+	}
+	return true, nil
 }
 
 // fileScanner tells whether the apps Secret of the app points to a file scanner

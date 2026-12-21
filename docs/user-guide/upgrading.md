@@ -522,8 +522,9 @@ writes, the apps that reach a managed Keycloak over HTTP, or a namespace admin w
    path or upper case): a `SuitePlatform` whose hostname has an upper-case letter is refused at its next update, until you write it in lower
    case. Likewise a range of `spec.identity.keycloak.trustedProxies` of fewer than 8 bits (IPv4) or 32 bits (IPv6) is refused.
 6. **A `ca.crt` in an oidc Secret that you wrote is not mounted** (`v0.10` ignored it, and so does `v0.11`). The apps mount it as the only CA of
-   their pods only when the operator wrote the Secret (its labels). For an external Keycloak whose CA is private, put the CA in the trust
-   bundle of the cluster (`network.tls.trustedCASecretRef`).
+   their pods only when the operator wrote the Secret: in `v0.11.0`, when it carried the labels of the operator; from `v0.11.1`, when it is
+   the Secret that the Suite controls for that app and its `ca.crt` is, byte for byte, the bundle of the platform. For an external Keycloak
+   whose CA is private, put the CA in the trust bundle of the cluster (`network.tls.trustedCASecretRef`).
 7. **Two restarts of Keycloak and one rollout of each app**, then the migration and `createsuperuser` Jobs run again at the first rollout.
    Later, the oidc Secrets change again whenever the CA bundle that OpenShift injects, or the CA of the service certificates, changes (an
    OpenShift update, for instance): **every app of every `Suite` of the platform rolls at once**, with no turn between the Suites.

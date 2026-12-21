@@ -213,7 +213,9 @@ semantics of Node, the label rule, the boot key fix of the fork) are OPEN condit
 - The CA mechanism of ADR-0030 is the `ca.crt` of the OIDC Secret, mounted and named by `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE`, as the ONLY
   CA. Node reads `NODE_EXTRA_CA_CERTS`, which ADDS to the system roots. Which semantics Grist gets is written here, and a test shows that
   Grist verifies the certificate of Keycloak with it.
-- The label rule of `trustsItsOwnCA` (d1-crd) applies to the new app.
+- The rule of `oidcCATrusted` applies to the new app: the Secret that the Suite controls for it, whose `ca.crt` is the bundle of the platform
+  (`trustsItsOwnCA` and the byte comparison of `v0.11.1`; the label rule of d1-crd was not enough). When Grist gets `OIDC.CA`, it joins
+  the wiring test of `app_reader_wiring_test.go`.
 
 **With D5 ([ADR-0024](ADR-0024-per-suite-isolation-of-external-data.md)).**
 - A database index of its own in Valkey is not isolation: any client that has the password can `SELECT` another index, and Grist keeps in

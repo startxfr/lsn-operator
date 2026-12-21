@@ -35,11 +35,17 @@ import (
 // can edit ConfigMaps could add a CA that the apps then trust. It returns nil while the platform has not recorded HTTPS, or for a
 // Keycloak that is not the operator's, and why it must wait.
 func (r *SuiteReconciler) oidcTrust(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) ([]byte, string, error) {
+	return oidcTrustBundle(ctx, r.reader(), sp)
+}
+
+// oidcTrustBundle computes the bundle of oidcTrust with a reader: the Suite writes it in the oidc Secrets of its apps, and each app
+// reads it again to check that the ca.crt of its Secret is that very bundle (oidcCATrusted).
+func oidcTrustBundle(ctx context.Context, reader client.Reader, sp *lasuitev1alpha1.SuitePlatform) ([]byte, string, error) {
 	if !sp.Spec.Identity.Keycloak.Managed || !identity.HTTPSRecorded(sp) {
 		return nil, "", nil
 	}
 	trusted := &corev1.ConfigMap{}
-	switch err := r.reader().Get(ctx, client.ObjectKey{Namespace: sp.Spec.Namespace, Name: identity.TrustedCAConfigMapName}, trusted); {
+	switch err := reader.Get(ctx, client.ObjectKey{Namespace: sp.Spec.Namespace, Name: identity.TrustedCAConfigMapName}, trusted); {
 	case apierrors.IsNotFound(err) || err == nil && trusted.Data[identity.TrustedCAKey] == "":
 		return nil, fmt.Sprintf("waiting for OpenShift to inject the trusted CA bundle into the ConfigMap %s/%s",
 			sp.Spec.Namespace, identity.TrustedCAConfigMapName), nil
@@ -49,7 +55,7 @@ func (r *SuiteReconciler) oidcTrust(ctx context.Context, sp *lasuitev1alpha1.Sui
 	// The CA of the service certificates is read in the namespace of the platform, which the cluster admin owns, never in the one of the
 	// Suite, where a person who can edit ConfigMaps could change what the apps trust for the moment before OpenShift puts it back.
 	service := &corev1.ConfigMap{}
-	switch err := r.reader().Get(ctx, client.ObjectKey{Namespace: sp.Spec.Namespace, Name: identity.ServiceCAConfigMap}, service); {
+	switch err := reader.Get(ctx, client.ObjectKey{Namespace: sp.Spec.Namespace, Name: identity.ServiceCAConfigMap}, service); {
 	case apierrors.IsNotFound(err) || err == nil && service.Data[identity.ServiceCAKey] == "":
 		return nil, fmt.Sprintf("waiting for OpenShift to write the CA of its service certificates (ConfigMap %s/%s, key %s)",
 			sp.Spec.Namespace, identity.ServiceCAConfigMap, identity.ServiceCAKey), nil
@@ -60,7 +66,7 @@ func (r *SuiteReconciler) oidcTrust(ctx context.Context, sp *lasuitev1alpha1.Sui
 	parts := [][]byte{[]byte(trusted.Data[identity.TrustedCAKey]), []byte(service.Data[identity.ServiceCAKey])}
 	if ref := sp.Spec.Network.TLS.TrustedCASecretRef; ref != nil {
 		secret := &corev1.Secret{}
-		err := r.reader().Get(ctx, client.ObjectKey{Namespace: sp.Spec.Namespace, Name: ref.Name}, secret)
+		err := reader.Get(ctx, client.ObjectKey{Namespace: sp.Spec.Namespace, Name: ref.Name}, secret)
 		switch {
 		case apierrors.IsNotFound(err):
 			return nil, fmt.Sprintf("waiting for the Secret %s/%s of network.tls.trustedCASecretRef, with ca.crt",

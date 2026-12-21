@@ -35,6 +35,7 @@ import (
 	"github.com/startxfr/lsn-operator/internal/apps/docs"
 	"github.com/startxfr/lsn-operator/internal/apps/rescan"
 	"github.com/startxfr/lsn-operator/internal/chart"
+	"github.com/startxfr/lsn-operator/internal/identity"
 	"github.com/startxfr/lsn-operator/internal/ocitest"
 	"github.com/startxfr/lsn-operator/internal/platform"
 	"github.com/startxfr/lsn-operator/internal/release"
@@ -435,8 +436,22 @@ var _ = Describe("Docs controller", func() {
 		// A Docs that its Suite created and recorded (status.createdApps), with the fields that the Suite computes.
 		sp := newSuitePlatform("ctlca")
 		sp.Spec.Releases = lasuitev1alpha1.ReleaseSource{Repository: repo, PlainHTTP: true}
+		// A platform that reaches Keycloak over HTTPS, with the ConfigMaps that OpenShift fills in its namespace: the ca.crt that the
+		// app trusts is the bundle that it gives (M1 of lsn-security's R11 on 7a0343e..cc8f0fc).
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: sp.Spec.Namespace}})).To(Succeed())
+		pem := selfSignedPEM()
+		for cm, key := range map[string]string{identity.TrustedCAConfigMapName: identity.TrustedCAKey,
+			identity.ServiceCAConfigMap: identity.ServiceCAKey} {
+			Expect(k8sClient.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: sp.Spec.Namespace, Name: cm},
+				Data: map[string]string{key: pem}})).To(Succeed())
+		}
 		Expect(k8sClient.Create(ctx, sp)).To(Succeed())
 		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, sp))).To(Succeed()) })
+		sp.Status.IdentityTransport = identity.TransportHTTPS
+		Expect(k8sClient.Status().Update(ctx, sp)).To(Succeed())
+		bundle, wait, err := suiteReconciler(allProviders).oidcTrust(ctx, sp)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(wait).To(BeEmpty())
 		s := newSuite("ctlca")
 		s.Spec.PlatformRef.Name = sp.Name
 		s.Spec.Version = docsTestRelease
@@ -470,10 +485,11 @@ var _ = Describe("Docs controller", func() {
 		Expect(env).NotTo(HaveKey("SSL_CERT_FILE"), "a Secret of the labels of the operator that the Suite does not control")
 		Expect(env).NotTo(HaveKey("REQUESTS_CA_BUNDLE"))
 
-		// The Secret that the Suite controls, as applyOwned writes it, is.
+		// The Secret that the Suite controls, as applyOwned writes it, with the bundle of the platform, is.
 		oidc := &corev1.Secret{}
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "ctlca-docs-oidc"}, oidc)).To(Succeed())
 		Expect(controllerutil.SetControllerReference(s, oidc, k8sClient.Scheme())).To(Succeed())
+		oidc.Data["ca.crt"] = bundle
 		Expect(k8sClient.Update(ctx, oidc)).To(Succeed())
 		backendEnv := func() map[string]string {
 			GinkgoHelper()
