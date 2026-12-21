@@ -95,11 +95,13 @@ func enabledApp(a *lasuitev1alpha1.SuiteApp) *lasuitev1alpha1.SuiteApp {
 // reconcileApps creates, updates and deletes the app resources of a Suite, and reports
 // them in status.apps and the AppsReady condition (ADR-0017). An app resource is created
 // once the infrastructure and the identity of the Suite are ready, so that its connection
-// Secrets exist; an existing one is kept in step whatever their state.
+// Secrets exist; an existing one is kept in step whatever their state. A Suite whose apps
+// sign in nobody (identity.SignsIn: a file scanner alone, for instance) has no identity to
+// wait for: reconcileIdentity removes IdentityReady, and the infrastructure is enough.
 func (r *SuiteReconciler) reconcileApps(ctx context.Context, s *lasuitev1alpha1.Suite,
 	sp *lasuitev1alpha1.SuitePlatform) (time.Duration, appsOutcome, error) {
 	ready := meta.IsStatusConditionTrue(s.Status.Conditions, lasuitev1alpha1.ConditionInfrastructureReady) &&
-		meta.IsStatusConditionTrue(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady)
+		(!identity.SignsIn(s) || meta.IsStatusConditionTrue(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady))
 	// The apps that the Suite no longer enables go first: a Secret that the Suite cannot write must not keep them running.
 	if err := r.deleteDisabledApps(ctx, s); err != nil {
 		return 0, appsOutcome{}, err

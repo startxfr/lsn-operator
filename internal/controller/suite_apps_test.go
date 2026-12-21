@@ -203,6 +203,56 @@ var _ = Describe("Suite composition", func() {
 		Expect(readSecret("cmp-filescanner-keys")[filescanner.AppKey("docs")]).To(Equal(keys[filescanner.AppKey("docs")]))
 	})
 
+	// B9 of the v0.11.0 lab gate (lsn-main): a Suite whose apps sign in nobody has no IdentityReady (reconcileIdentity removes it), and
+	// used to wait for it for ever, its file scanner never made, though its infrastructure was ready.
+	It("creates the file scanner of a Suite that signs in nobody once its infrastructure is ready", func() {
+		// A namespace of its own: envtest collects no garbage, and the app resources of the other specs keep their names.
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "scan-only"}}
+		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
+		s := newSuite("scanonly")
+		s.Namespace = ns.Name
+		s.Spec.Apps.Docs, s.Spec.Apps.Drive, s.Spec.Apps.Messages = nil, nil, nil
+		Expect(k8sClient.Create(ctx, s)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, s))).To(Succeed()) })
+		sp := newSuitePlatform("prod")
+		sp.Spec.Releases = lasuitev1alpha1.ReleaseSource{Repository: "oci://registry.example.com/releases/suite"}
+		sp.Status.DetectedPlatform = lasuitev1alpha1.PlatformOpenShift
+		r := &SuiteReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		key := client.ObjectKey{Namespace: ns.Name, Name: "filescanner"}
+		DeferCleanup(func() {
+			_ = k8sClient.Delete(ctx, &lasuitev1alpha1.FileScanner{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name}})
+		})
+
+		By("waiting for the infrastructure")
+		_, _, err := r.reconcileApps(ctx, s, sp)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key, &lasuitev1alpha1.FileScanner{}))).To(BeTrue())
+
+		By("creating it with the infrastructure ready and no IdentityReady at all")
+		meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionInfrastructureReady,
+			Status: metav1.ConditionTrue, Reason: lasuitev1alpha1.ReasonReconciled})
+		Expect(meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady)).To(BeNil())
+		_, _, err = r.reconcileApps(ctx, s, sp)
+		Expect(err).NotTo(HaveOccurred())
+		scanner := &lasuitev1alpha1.FileScanner{}
+		Expect(k8sClient.Get(ctx, key, scanner)).To(Succeed())
+		Expect(metav1.IsControlledBy(scanner, s)).To(BeTrue())
+
+		By("still waiting for the identity of a Suite whose apps sign in")
+		s2 := newSuite("scanplus")
+		s2.Namespace = ns.Name
+		s2.Spec.Apps.Drive, s2.Spec.Apps.Messages, s2.Spec.Apps.FileScanner = nil, nil, nil
+		Expect(k8sClient.Create(ctx, s2)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, s2))).To(Succeed()) })
+		meta.SetStatusCondition(&s2.Status.Conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionInfrastructureReady,
+			Status: metav1.ConditionTrue, Reason: lasuitev1alpha1.ReasonReconciled})
+		_, _, err = r.reconcileApps(ctx, s2, sp)
+		Expect(err).NotTo(HaveOccurred())
+		apps := meta.FindStatusCondition(s2.Status.Conditions, lasuitev1alpha1.ConditionAppsReady)
+		Expect(apps).NotTo(BeNil())
+		Expect(apps.Message).To(ContainSubstring("waiting for the infrastructure and the identity"))
+	})
+
 	It("never adopts an app resource that it did not create", func() {
 		s := newSuite("cmp-own")
 		s.Spec.Apps.Drive, s.Spec.Apps.Messages = nil, nil

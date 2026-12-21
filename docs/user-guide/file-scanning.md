@@ -36,7 +36,10 @@ The operator never switches an app to the scanner before it is `Available`, so t
 
 Enable the app `fileScanner` in the `Suite`, next to Docs, Drive or both, on a suite release that has the
 scanner (`2027.1.0-alpha.8` or later: the scanner of `2027.1.0-alpha.6` does not start, and `2027.1.0-alpha.7` reports a file
-over a clamd limit as clean, see [Size and time limits](#size-and-time-limits)):
+over a clamd limit as clean, see [Size and time limits](#size-and-time-limits)).
+A `Suite` with the scanner alone, or with apps that do not send files to it, serves nobody: the scanner is made (from `v0.11.1`;
+`v0.11.0` waited for an identity that such a `Suite` never has), then stops with `Degraded`, reason `InvalidSpec`,
+*the apps Secret lists no issuer keys: every request would be refused*, until Docs or Drive is enabled:
 
 ```yaml
 apiVersion: lasuite.startx.fr/v1alpha1
