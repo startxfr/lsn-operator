@@ -100,6 +100,30 @@ and the app runs on kind and on the OpenShift lab with the edition and the login
   (46c11b721, with 95214c9aa, on fix/boot-key-in-service): an HTTP request with the header `x-boot-key` and the boot key of the pod, on an
   API route, is refused (ADR-0031 residual 20). Recorded in the gate page of lsn-startx-context; then the release notes.
 
+- [ ] T13 Database TLS (found by lsn-main on 2026-12-21; source read, not run: the fork, `pg` 8.6.0 and TypeORM 0.3.31). A precondition of `--enable-grist` (lsn-security, 2026-12-21: no switch-on before it and its connection test).
+  Facts. TypeORM passes `ssl: undefined` (`dbUtils.ts` sets no ssl option), so `pg` reads only `PGSSLMODE`; the pods set none, so the connection is in cleartext whatever the database Secret says. The Suite's managed
+  PostgreSQL writes `sslmode: verify-full` and the cluster CA into every database Secret it makes (`internal/controller/suite_infra.go`, `internal/infra/postgresql.go`), and Grist drops both: today the traffic from Grist to PostgreSQL is
+  in cleartext, limited by the NetworkPolicy. With `PGSSLMODE` set: `require`, `verify-ca`, `verify-full` and `prefer` all give `ssl: true` (the certificate and the host name are checked against the trust store of Node: `pg` sets
+  `servername` to the host when it is not an IP); `no-verify` skips the check; `disable` turns TLS off; any other value (`allow`, a typo) gives cleartext, silently. `PGSSLROOTCERT` is not read by `pg` (only the native binding), so a CA reaches
+  `pg` through `NODE_EXTRA_CA_CERTS` (process-wide, adds to the public roots) or an `ssl: { ca }` option, which the fork does not set. The managed host is `<cluster>-rw.<namespace>.svc`; that the server certificate covers it is
+  not verified here (Docs checks it with `verify-full`).
+  Done, in the operator branch `grist-tls-r2` (a guard, option b, fail closed): `grist.CheckDatabaseTLS` and the controller refuse, with `Degraded` `InvalidSpec` and no workload, every database Secret except one with an explicit
+  `sslmode: disable` and no `ca.crt`; a missing `sslmode` is not `disable`; the message holds no value of the Secret. As it is, Grist cannot run on the Suite's own PostgreSQL until the keys are honoured.
+  Open, (a), the rules of lsn-main and lsn-security:
+  1. `PGSSLMODE` is a pin (in `pinTable` and in the chart), with a value that the operator derives and never reads freely from the Secret: for the Suite's managed PostgreSQL always `verify-full` (an edit of that Secret to `disable`
+     must not downgrade the connection); for an external database the `sslmode` of the Suite spec, accepted only as `verify-full` with a `ca.crt` (else refused) or `disable` (explicit, with a visible condition that says that the
+     connection to PostgreSQL is in cleartext). `prefer`, `require`, `verify-ca`, `allow` and `no-verify` are refused for Grist: `pg` maps them differently from libpq. `no-verify` is never a fix.
+  2. The CA is scoped to the database connection. Do not merge the database CA and the OIDC CA into one `NODE_EXTRA_CA_CERTS` bundle: it is process-wide, the database CA (whose key sits in the Suite namespace) would be
+     trusted for OIDC, S3, Redis, webhooks and import-from-URL, and the OIDC CA for the database; the trust of the OIDC `ca.crt` is still label-gated (`app_reconciler.go`, a 0.11.1 item). Preferred: a small patch of the fork in
+     `dbUtils.ts` that, when `PGSSLROOTCERT` is set, passes `ssl: { ca: <that file>, rejectUnauthorized: true }` to `pg` (it already sets `servername`); `PGSSLMODE` and `PGSSLROOTCERT` are pinned and join the settings table as
+     rendered or pinned, outside the fork's own reads. It joins the fork consolidation and its review. If the bundle is chosen instead, it is a residual for the user: every CA in it is trusted for every outgoing TLS connection of Grist.
+  3. The CA comes from the `ca.crt` of the database connection Secret that the Suite writes for the app (`postgresql.go`), read by the name that the operator recorded, after a check that the Suite owns it (owner reference and recorded
+     name, not a label); not from the CNPG CA Secret `<cluster>-ca`, which holds `ca.key`. It is mounted read-only from that Secret. A change of the Secret restarts the pods (the connections hash that the pods already carry);
+     a rotated CA must reach them.
+  4. To check and write here (lsn-security): who can create, update or patch Secrets in the app namespace and in the Suite namespace, with every Role and ClusterRole bound there, the ADR-0028 delegation roles included; who can
+     read Secrets in the Suite namespace (a reader of `<cluster>-ca` gets `ca.key`); whether the Suite reconciler re-asserts the database Secret on every pass, so that drift is reverted; whether any CA object that the operator
+     builds is compared with what it should be on every pass; CA rotation.
+  5. A connection test on kind, or on the SNO after an announcement, with verification on (a wrong CA must fail), before anyone writes that it works.
 - [ ] v0.12: prove that a claim of the doc workers made after its Grist is the one of its StatefulSet (an owner reference or labels), not
   only younger than the Grist (ADR-0031 residual 19).
 
