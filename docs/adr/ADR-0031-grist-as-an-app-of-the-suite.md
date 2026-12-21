@@ -255,7 +255,7 @@ semantics of Node, the label rule, the boot key fix of the fork) are OPEN condit
     the platform may restrict the registries or require a signature ([ADR-0023](ADR-0023-policy-for-rendered-workloads.md)); `forwardAuth` is an
     authentication that trusts a header, so the CRD does not offer it until it is implemented.
 16. The environment wins over the database, so the operator pins every setting. Grist reads a setting from the environment first and then from the database
-    (`activation.prefs.envVars`, `AppSettings.read`). An install administrator writes the database with `PATCH /api/install/prefs` (the key names are not checked) and with
+    (`activation.prefs.envVars`, `AppSettings.read`). An install administrator writes the database with `PATCH /api/install/prefs` (the key names are not checked in the request, but only the names of `SettingEnvVar` are stored: see the correction of 2026-12-21 below) and with
     `POST /api/config/auth-providers/set-active`. A setting that is ABSENT from the container env is open to the install administrator and to whoever holds the boot key. The operator
     renders every setting of the pin table below in the env of every Grist container, and the effect assertion (requirement 1) reads the applied Deployments and StatefulSets: a
     setting that is missing, or has another value, is a refusal with a condition. "Present" includes an explicit empty value; an unset variable is not a pin. The empty-env pitfall:
@@ -335,6 +335,17 @@ set, in the instance of their own `Suite`, every variable that the operator does
 (a) a check in CI that fails when a variable of the settings list of the fork is not classified as pinned, refused or free (`TestGristSettingsAreClassified`, an open task of the WP; it lives where the list can be read, the fork or `hack/` of the
 operator, against the pinned fork commit); (b) a patch in the fork that makes Grist ignore the settings of its database, or refuse unknown keys on `/api/install/prefs` (a later task of the fork WP, next to the fix of the boot key). The patch removes
 the risk that a customer administrator widens their own instance; until it lands, `adminEmail` is trusted with the settings that are not pinned.
+
+**Correction of the residual (2026-12-21, read of the fork at commit `95214c9aa`, lsn-security).** The decision above stands: the user accepted the residual on 2026-12-19. Two of its statements were wrong about
+what Grist does, and are corrected here, not rewritten. (1) The database does not accept ANY key through Grist's API. Every write of `activations.prefs.envVars` goes through `Activation.updateFromProperties`, which
+keeps only the names of `SettingEnvVar` (`Object.assign(..., pick(props.prefs.envVars, SettingEnvVar.values))`, `app/gen-server/entity/Activation.ts:108`; the callers are `ActivationsManager`, `Boot`, `ConfigBackendAPI`
+and `PATCH /api/install/prefs`). `SettingEnvVar` has 12 names (`app/server/lib/gristSettings.ts`), and all 12 are in the pin table, so the environment wins for each of them. The reading side is not filtered
+(`AppSettings.read` tries the environment, then the database, and loads the whole row), so a name that the row holds is read; but at this commit nothing in Grist writes such a name. (2) So the
+administrator of a `Suite` cannot, through the API, set a variable that the operator does not pin. What is left: a write straight into the database row, and a later fork commit that widens `SettingEnvVar`.
+The second is caught by the check: `hack/grist-settings.py` fails when a name that the database can store is not pinned, and its Lint step reads the fork at the commit of `hack/grist-settings.tsv`.
+Two install settings that are not environment variables stay open and are not checked by it: `onRestartReplaceEmailWithAdmin` and the install configuration `audit_log_streaming_destinations`
+(not verified at run time). The patch in the fork of task T11 of the fork WP is still useful as a second layer, and an empty-value pin of the auth names that `appSettings` reads (`GRIST_IGNORE_SESSION`,
+`GRIST_PROXY_AUTH_HEADER`, `GRIST_FORWARD_AUTH_*_PATH`, `GRIST_SAML_*`, `GRIST_TEST_ENABLE_PROXIED_TO_HEADER`, `GRIST_OIDC_IDP_ENABLED_PROTECTIONS`) would close the direct-write path; both are later work.
 
 ## Amendment (2026-12-19, second): the review of the code of T4 by lsn-security
 

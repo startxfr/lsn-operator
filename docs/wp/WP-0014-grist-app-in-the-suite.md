@@ -76,8 +76,8 @@ and the app runs on kind and on the OpenShift lab with the edition and the login
   `automountServiceAccountToken: false` everywhere, workers' egress to S3, Valkey and PostgreSQL only; the untrusted origin on a second site, and a condition
   (no fallback to a subdomain) when the platform has one domain only;
   the workload policy on OpenShift ([ADR-0023](../adr/ADR-0023-policy-for-rendered-workloads.md)).
-  The user guide page for Grist is part of T7, with the residual of the settings written there (the administrator of a `Suite` can set the variables that the operator
-  does not pin; the residual stays in ADR-0031 and in the notes below until the page exists).
+  The user guide page for Grist is part of T7, with the residual of the settings written there (what is left, after the correction of 2026-12-21: the API of Grist stores only the 12 pinned
+  names, so what stays is a write straight into the database row and a later fork commit that widens the list; the residual stays in ADR-0031 and in the notes below until the page exists).
 - [ ] T8 Access model: the delegation role for Grist next to the others ([ADR-0028, the access model](../adr/ADR-0028-access-model-rbac-enrolment-and-delegation.md)),
   and the namespace enrolment path unchanged.
 - [ ] T9 Upgrade gate: the backup of the home database, the versioning of the document bucket as a prerequisite, the
@@ -182,9 +182,16 @@ reads source for these patterns only; any other way to compute the value is for 
 - Open task, v0.11 review fixes: a render test that tries the values the chart does not name (an extra volume, a service account, `capabilities` and `seccompProfile` removed, a pod spec pass-through, host aliases), a route test of
   `/boot` that is not skipped (the `boot_to_home` mutant must fail it), and a test that the suite release does not list `home.tolerations`, `home.nodeSelector`, `home.priorityClassName`, `home.podAnnotations`, `docWorkers.*`,
   `ingress.annotations` and `ingress.className`, with the chart refusing the annotation keys of a snippet (reviews S-H and S-J of lsn-security).
-- Residual, accepted by the user on 2026-12-19 and NOT closed: the administrator of a `Suite` (`adminEmail`, the customer) can set, in their own instance, every Grist variable that the operator
-  does not pin (about 80 are read through `appSettings`). It is documented in the user guide. lsn-security recommended it on the condition that the pins and the CI check
-  `TestGristSettingsAreClassified` are done: both are open tasks. The patch in the fork that ignores the database settings is a later task of the fork WP (lsn-startx-context WP-0014).
+- Residual, accepted by the user on 2026-12-19 and NOT closed, narrowed by the read of the fork on 2026-12-21 (lsn-security): `appSettings` reads a variable from the environment, then from the
+  database row `activations.prefs.envVars`, and 105 variables are read that way (88 are not pinned). But at the fork commit `95214c9aa` Grist's own API stores only the 12 names of
+  `SettingEnvVar` in that row (`Activation.updateFromProperties` filters with `pick(..., SettingEnvVar.values)`), and all 12 are pinned in the environment, which wins. So the administrator of a `Suite`
+  (`adminEmail`, the customer) cannot widen their own instance through the API; what stays is a write straight into the database, and a later fork that widens `SettingEnvVar`. The check (`hack/grist-settings.py`,
+  `TestGristSettingsAreClassified`, `TestRenderedGristEnvIsClassified`, Lint step `hack/grist-settings-check.sh` on the fork at the commit of the table) fails on a new name, on an unreviewed read of the
+  environment, on a name that the database can store and that is not pinned, and on a rendered name that is not classified. The table is written; its `free` rows are a default that lsn-security reviews.
+  The residual paragraph of ADR-0031 carries a dated correction (2026-12-21) for "the database accepts ANY key". The user guide page for Grist is not written yet (T7, T11): it says what is left, not that the administrator can set every unpinned variable.
+  Open, later (T11 or v0.12): pin to the empty string the auth-related names that `appSettings` reads (`GRIST_IGNORE_SESSION`, `GRIST_PROXY_AUTH_HEADER`, `GRIST_FORWARD_AUTH_*_PATH`, `GRIST_SAML_*`,
+  `GRIST_TEST_ENABLE_PROXIED_TO_HEADER`, `GRIST_OIDC_IDP_ENABLED_PROTECTIONS`), which closes the direct-database path; it changes `pinTable`. Two install settings that are not environment variables
+  are not in the table: `onRestartReplaceEmailWithAdmin` and `audit_log_streaming_destinations` (not verified at run time).
 - Release gate (lsn-security, 2026-12-19): T3 puts the kind `Grist` and `Suite.spec.apps.grist` in the API, and until T4 nothing acts on them. `v0.11` is not
   released with the kind and no controller. If the release has to go before T4, the field is hidden, or the `Suite` says that Grist is not supported by this
   operator version.
