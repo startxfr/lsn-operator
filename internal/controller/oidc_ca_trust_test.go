@@ -401,6 +401,14 @@ var _ = Describe("The ca.crt that an app trusts is the bundle of the platform", 
 			Expect(s.state).To(Equal(stateWaiting), name)
 			Expect(s.message).To(ContainSubstring("gives spec.identity.clients while SuitePlatform %s manages the realms", sp.Name), name)
 
+			By("the same wait comes first, before any connection Secret is read: " + name)
+			Expect(app.clientsRefused(ctx, docs)).To(BeNil(), "an app with no oidc connection is not concerned")
+			docs.GetAppSpec().Connections.OIDC = &corev1.LocalObjectReference{Name: name + "-missing"}
+			early := app.clientsRefused(ctx, docs)
+			Expect(early).NotTo(BeNil(), name)
+			Expect(early.state).To(Equal(stateWaiting), name)
+			Expect(early.message).To(Equal(s.message), name)
+
 			By("clients with an external OIDC provider are taken on the same platform, by the Suite and by its apps: " + name)
 			withExternal := &lasuitev1alpha1.Suite{}
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(suite), withExternal)).To(Succeed())
@@ -410,6 +418,7 @@ var _ = Describe("The ca.crt that an app trusts is the bundle of the platform", 
 			trusted, s = app.oidcCATrusted(ctx, docs, get(client.ObjectKeyFromObject(team)))
 			Expect(s).To(BeNil(), name)
 			Expect(trusted).To(BeFalse(), name)
+			Expect(app.clientsRefused(ctx, docs)).To(BeNil(), name)
 			withExternal.Spec.Identity.External = nil
 			Expect(k8sClient.Update(ctx, withExternal)).To(Succeed())
 
@@ -423,7 +432,21 @@ var _ = Describe("The ca.crt that an app trusts is the bundle of the platform", 
 			trusted, s = app.oidcCATrusted(ctx, docs, get(client.ObjectKeyFromObject(team)))
 			Expect(s).To(BeNil(), name)
 			Expect(trusted).To(BeFalse(), "a Secret of the team has no ca.crt that the app would use")
+			Expect(app.clientsRefused(ctx, docs)).To(BeNil(), name)
 		}
+	})
+
+	// A standalone app (no Suite controls it) is never held by the refusal of a Suite: it names its own Secrets.
+	It("does not hold a standalone app", func() {
+		_, _, _, app, _, _, _, _, _ := setup("ca-l2-alone", true)
+		alone := &lasuitev1alpha1.Docs{ObjectMeta: metav1.ObjectMeta{Name: "docs-alone", Namespace: testNamespace}}
+		alone.GetAppSpec().Connections.OIDC = &corev1.LocalObjectReference{Name: "team-oidc"}
+		Expect(app.clientsRefused(ctx, alone)).To(BeNil())
+		team := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "team-oidc"},
+			Data: map[string][]byte{"issuer": []byte("https://idp.example.com/realms/team")}}
+		trusted, s := app.oidcCATrusted(ctx, alone, team)
+		Expect(s).To(BeNil())
+		Expect(trusted).To(BeFalse())
 	})
 })
 

@@ -249,7 +249,7 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 	if stop != nil {
 		return *stop
 	}
-	vals, s := r.app.values(ctx, r, a, generated)
+	vals, s := r.values(ctx, a, generated)
 	if s != nil {
 		return *s
 	}
@@ -1721,6 +1721,46 @@ func (r *appReconciler) owningSuite(ctx context.Context, a appObject) (*lasuitev
 		return nil, nil
 	}
 	return suite, nil
+}
+
+// values builds the values of the app (appKind.values), after clientsRefused: a refused Suite says why before the
+// connection Secrets are read, not that a Secret of the team is missing.
+func (r *appReconciler) values(ctx context.Context, a appObject, generated map[string][]byte) (appValues, *step) {
+	if s := r.clientsRefused(ctx, a); s != nil {
+		return appValues{}, s
+	}
+	return r.app.values(ctx, r, a, generated)
+}
+
+// clientsRefused makes an app that signs users in wait while its Suite gives spec.identity.clients to a platform that
+// manages the realms (identity.ClientsRefused, the test of reconcileIdentity: ClientsNotAllowed). It runs before the
+// connection Secrets are read, so that a refused Suite whose Secret of the team is missing or incomplete says why
+// rather than ConnectionMissing (lsn-security's R11 on 1ac1b77). oidcCATrusted checks the same, for a Secret already
+// read. A standalone app, or an app without an oidc connection (the file scanner), is not concerned. A Suite or a
+// platform that cannot be read is a step to retry.
+func (r *appReconciler) clientsRefused(ctx context.Context, a appObject) *step {
+	if a.GetAppSpec().Connections.OIDC == nil {
+		return nil
+	}
+	suite, err := r.owningSuite(ctx, a)
+	if err != nil {
+		return &step{stateDegraded, lasuitev1alpha1.ReasonSuiteUnreadable, err.Error(), retryDelay}
+	}
+	if suite == nil || suite.Spec.Identity.Clients == nil {
+		return nil
+	}
+	sp := &lasuitev1alpha1.SuitePlatform{}
+	if err := r.Get(ctx, client.ObjectKey{Name: suite.Spec.PlatformRef.Name}, sp); err != nil {
+		return &step{stateDegraded, lasuitev1alpha1.ReasonSuiteUnreadable,
+			fmt.Sprintf("the SuitePlatform %s of the Suite cannot be read", suite.Spec.PlatformRef.Name), retryDelay}
+	}
+	if !identity.ClientsRefused(suite, sp) {
+		return nil
+	}
+	msg := fmt.Sprintf("the Suite %s gives spec.identity.clients while SuitePlatform %s manages the realms: waiting until "+
+		"the Suite drops them", suite.Name, sp.Name)
+	r.event(a, corev1.EventTypeWarning, "OIDCSecretWaiting", "%s", msg)
+	return &step{stateWaiting, lasuitev1alpha1.ReasonComponentNotReady, msg, trustWait}
 }
 
 // mergeDefaults merges extra into base, key by key, and returns base; a nil base is made.
