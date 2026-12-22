@@ -22,6 +22,7 @@ import (
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	"github.com/startxfr/lsn-operator/internal/keycloak"
 	"github.com/startxfr/lsn-operator/internal/platform"
+	"github.com/startxfr/lsn-operator/internal/release"
 )
 
 var _ = Describe("External Keycloak", func() {
@@ -221,5 +222,43 @@ var _ = Describe("External Keycloak", func() {
 		c := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionFalse,
 			lasuitev1alpha1.ReasonClientsNotAllowed)
 		Expect(c.Message).To(ContainSubstring("remove spec.identity.clients"))
+	})
+
+	// L2 pairing (lsn-security's R11 on 1ac1b77, and the L6 of the Grist chain): a Suite that enables only Grist, gives spec.identity.clients to a
+	// platform that manages the realms, is refused by its identity (ClientsNotAllowed), and the Grist that it made earlier waits on the same test
+	// before any connection Secret is read, so it never renders the Secret of a team against the refusal. Dropping the clients ends the wait.
+	It("holds the Grist of a Grist-only Suite that gives clients to a platform that manages the realms", func() {
+		platformWith("ext-man-g", lasuitev1alpha1.KeycloakSpec{Managed: false, External: &lasuitev1alpha1.ExternalKeycloak{
+			URL: "https://sso.example.com", RealmManagement: lasuitev1alpha1.RealmManagementManaged,
+			AdminSecretRef: &corev1.LocalObjectReference{Name: "kc-admin"}}})
+		key := suiteOn("ext-man-g-suite", "ext-man-g", lasuitev1alpha1.SuiteIdentity{Mode: lasuitev1alpha1.IdentityPrivate,
+			Realm: "acme", Clients: &lasuitev1alpha1.SuiteClients{Docs: &corev1.LocalObjectReference{Name: "x"}}})
+		suite := &lasuitev1alpha1.Suite{}
+		Expect(k8sClient.Get(ctx, key, suite)).To(Succeed())
+		suite.Spec.Apps = lasuitev1alpha1.SuiteApps{Grist: &lasuitev1alpha1.SuiteGristApp{SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true},
+			GristSettings: lasuitev1alpha1.GristSettings{UntrustedHostname: "grist-content.example.net"}}}
+		Expect(k8sClient.Update(ctx, suite)).To(Succeed())
+
+		s, _ := reconcileSuite(suiteReconciler(allProviders), key)
+		c := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionFalse,
+			lasuitev1alpha1.ReasonClientsNotAllowed)
+		Expect(c.Message).To(ContainSubstring("remove spec.identity.clients"))
+
+		g := &lasuitev1alpha1.Grist{ObjectMeta: metav1.ObjectMeta{Name: "grist", Namespace: testNamespace}}
+		Expect(controllerutil.SetControllerReference(s, g, k8sClient.Scheme())).To(Succeed())
+		g.Spec.Connections.OIDC = &corev1.LocalObjectReference{Name: key.Name + "-grist-oidc"}
+		app := (&GristReconciler{Client: k8sClient, APIReader: k8sClient}).app()
+
+		_, st := app.values(ctx, g, nil, release.App{})
+		Expect(st).NotTo(BeNil(), "the Grist waits")
+		Expect(st.state).To(Equal(stateWaiting))
+		Expect(st.reason).To(Equal(lasuitev1alpha1.ReasonComponentNotReady))
+		Expect(st.message).To(ContainSubstring("gives spec.identity.clients while SuitePlatform ext-man-g manages the realms"))
+
+		By("the wait ends when the Suite drops its clients")
+		Expect(k8sClient.Get(ctx, key, suite)).To(Succeed())
+		suite.Spec.Identity.Clients = nil
+		Expect(k8sClient.Update(ctx, suite)).To(Succeed())
+		Expect(app.clientsRefused(ctx, g)).To(BeNil())
 	})
 })
