@@ -91,7 +91,7 @@ var _ = Describe("Grist database TLS on an external PostgreSQL of the platform",
 		})
 	}
 
-	// A row that the API server admits and that reaches the controller. The Secret of the Suite says sslmode disable in every row: if the Secret decided, the first and the third row would be cleartext.
+	// A row that the API server admits and that reaches the controller. The sslmode of the Secret of the Suite is never the platform's: if the Secret decided, every row below would give another result.
 	for _, tc := range []struct {
 		name     string
 		pg       lasuitev1alpha1.Component
@@ -129,10 +129,15 @@ var _ = Describe("Grist database TLS on an external PostgreSQL of the platform",
 			Expect(k8sClient.Create(ctx, suite)).To(Succeed())
 			DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, suite))).To(Succeed()) })
 
-			// The connection Secrets of the Suite, under the names that it gives them, controlled by it: the database one says sslmode disable in every row.
+			// The connection Secrets of the Suite, under the names that it gives them, controlled by it: the database one has an sslmode that differs from the platform's in every row.
 			owner := metav1.NewControllerRef(suite, lasuitev1alpha1.GroupVersion.WithKind("Suite"))
 			sn := func(connection string) string { return infra.SecretName(suite.Name, release.AppGrist, connection) }
-			data := map[string]string{"host": "pg.example.com", "port": "5432", "dbname": "grist", "username": "grist", "password": "x", "sslmode": "disable"}
+			// The sslmode of the Secret is never the one of the platform (a row that says disable gets verify-full, every other gets disable): a controller that read the Secret fails every row.
+			secretMode := "disable"
+			if tc.pg.External.SSLMode == "disable" {
+				secretMode = "verify-full"
+			}
+			data := map[string]string{"host": "pg.example.com", "port": "5432", "dbname": "grist", "username": "grist", "password": "x", "sslmode": secretMode}
 			if tc.ca != "" {
 				data["ca.crt"] = tc.ca
 			}
