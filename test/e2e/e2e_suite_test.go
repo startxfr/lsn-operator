@@ -94,11 +94,11 @@ var deployedRun string
 func crdRuns() ([]string, error) {
 	runs := make([]string, 0, len(utils.LasuiteCRDs))
 	for _, crd := range utils.LasuiteCRDs {
-		out, err := runCommand("kubectl", "get", "crd", crd, "-o", "jsonpath={.metadata.labels.lsn-operator-e2e/run}")
+		out, err := kubectlCommand("get", "crd", crd, "-o", "jsonpath={.metadata.labels.lsn-operator-e2e/run}").Output()
 		if err != nil {
 			return nil, fmt.Errorf("read the CRD %s: %w", crd, err)
 		}
-		runs = append(runs, strings.TrimSpace(out))
+		runs = append(runs, strings.TrimSpace(string(out)))
 	}
 	return runs, nil
 }
@@ -117,9 +117,9 @@ var _ = BeforeSuite(func() {
 
 	By("checking that the cluster holds no lasuite CRD of another run")
 	for _, crd := range utils.LasuiteCRDs {
-		out, err := runCommand("kubectl", "get", "crd", crd, "--ignore-not-found", "-o", "name")
+		out, err := kubectlCommand("get", "crd", crd, "--ignore-not-found", "-o", "name").Output()
 		Expect(err).NotTo(HaveOccurred(), "the CRDs of the cluster cannot be read")
-		Expect(strings.TrimSpace(out)).To(BeEmpty(),
+		Expect(strings.TrimSpace(string(out))).To(BeEmpty(),
 			"the kind cluster already has the CRD %s: an earlier run did not clean up; run make cleanup-test-e2e", crd)
 	}
 
