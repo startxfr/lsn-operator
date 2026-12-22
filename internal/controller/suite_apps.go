@@ -200,15 +200,12 @@ func (r *SuiteReconciler) reconcileApps(ctx context.Context, s *lasuitev1alpha1.
 		if wait {
 			// Not its turn: the apps move to the new release one at a time, in order. A resource that the Suite has not recorded
 			// is recorded now if it is equal, so that its reconciler goes on (drift, rolls) while it waits.
-			if existing != nil && !recordedBy(s, existing) {
-				conflict, err := r.recordWaiting(ctx, s, app, suiteAppObject(s, sp, app, settings, scanning[app.name],
-					existing.GetAppSpec().Version), existing)
-				if err != nil {
-					return 0, appsOutcome{}, err
-				}
-				if conflict != "" {
-					conflicts = append(conflicts, conflict)
-				}
+			conflict, err := r.recordWhileWaiting(ctx, s, sp, app, settings, scanning[app.name], existing)
+			if err != nil {
+				return 0, appsOutcome{}, err
+			}
+			if conflict != "" {
+				conflicts = append(conflicts, conflict)
 			}
 			st := current.GetAppStatus()
 			statuses = append(statuses, status(app.name, st.URL, st.ChartVersion, false))
@@ -252,6 +249,16 @@ func (r *SuiteReconciler) reconcileApps(ctx context.Context, s *lasuitev1alpha1.
 		return appsRecheck, out, nil
 	}
 	return 0, out, nil
+}
+
+// recordWhileWaiting records an app that is waiting for its turn and that the Suite has not recorded, when it is equal, so that its reconciler goes on
+// (drift, rolls) while it waits; it returns the conflict that stops that, or "".
+func (r *SuiteReconciler) recordWhileWaiting(ctx context.Context, s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform, app suiteApp,
+	settings *lasuitev1alpha1.SuiteApp, scanning bool, existing appObject) (string, error) {
+	if existing == nil || recordedBy(s, existing) {
+		return "", nil
+	}
+	return r.recordWaiting(ctx, s, app, suiteAppObject(s, sp, app, settings, scanning, existing.GetAppSpec().Version), existing)
 }
 
 // decideRelease says which suite release the Suite writes on an app resource, or that the app

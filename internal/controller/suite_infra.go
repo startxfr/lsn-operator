@@ -574,6 +574,21 @@ func (r *SuiteReconciler) externalValkey(ctx context.Context, s *lasuitev1alpha1
 	}, true, nil
 }
 
+// bucketNameRefusal says what is wrong with the name of the bucket of an app, before any call ("" when nothing is). The upper-case name is refused
+// as the bucket of the backups is (infra.BackupLocation), with no value: S3 names have no upper-case letter, and the service would answer for another
+// name than the one written (O1, nit N2 of lsn-security). It is told where the other refusals of that app are told: only Grist waits for its own bucket.
+func bucketNameRefusal(app, bucket string) string {
+	switch {
+	case bucket == "":
+		return fmt.Sprintf("settings has no bucket.%s", app)
+	case len(bucket) > infra.MaxBucketName:
+		return fmt.Sprintf("settings bucket.%s is too long: a bucket has at most %d characters", app, infra.MaxBucketName)
+	case bucket != strings.ToLower(bucket):
+		return fmt.Sprintf("settings bucket.%s must be written in lower case: S3 names have no upper-case letter", app)
+	}
+	return ""
+}
+
 // reconcileObjectStorage checks the buckets of the enabled apps on an external S3
 // service, and the CORS rules of the buckets that browsers upload to, then writes the
 // objectStorage connection Secrets. Managed object storage is not implemented: its
@@ -642,17 +657,8 @@ func (r *SuiteReconciler) reconcileObjectStorage(ctx context.Context, s *lasuite
 			sink.checkFailed = append(sink.checkFailed, "objectStorage: "+fmt.Sprintf(format, args...))
 		}
 		bucket := settings["bucket."+app]
-		switch {
-		case bucket == "":
-			failIn("settings has no bucket.%s", app)
-			continue
-		case len(bucket) > infra.MaxBucketName:
-			failIn("settings bucket.%s is too long: a bucket has at most %d characters", app, infra.MaxBucketName)
-			continue
-		case bucket != strings.ToLower(bucket):
-			// Refused before any call, as the bucket of the backups is (infra.BackupLocation), and with no value: S3 names have no
-			// upper-case letter, and the service would answer for another name than the one written (O1, nit N2 of lsn-security).
-			fail("settings bucket.%s must be written in lower case: S3 names have no upper-case letter", app)
+		if why := bucketNameRefusal(app, bucket); why != "" {
+			failIn("%s", why)
 			continue
 		}
 		var waited time.Duration
