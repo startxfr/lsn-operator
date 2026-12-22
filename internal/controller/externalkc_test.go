@@ -264,6 +264,53 @@ var _ = Describe("External Keycloak", func() {
 		Expect(c.Message).To(ContainSubstring("Secret ext-none-g-suite-grist-oidc"))
 	})
 
+	// The fail-open of connection-only mode (lsn-security's R11 on fb02f7b, MEDIUM 1): the Secret <suite>-grist-oidc that the operator made while it managed the
+	// realm (the Suite controls it, or a Suite of this name released it with Retain) must not be taken for the team's own when the Suite goes to its own provider:
+	// Grist would go on signing users in against the old realm while IdentityReady says ConnectionOnly. The team replaces it with a Secret of its own.
+	It("refuses, in connection-only mode, an oidc Secret of Grist that the Suite made or released, until the team writes its own", func() {
+		r := platformWith("ext-none-h", lasuitev1alpha1.KeycloakSpec{Managed: false, External: &lasuitev1alpha1.ExternalKeycloak{
+			URL: "https://sso.example.com/", RealmManagement: lasuitev1alpha1.RealmManagementNone}})
+		reconcilePlatform(r, "ext-none-h")
+		createSecret(testNamespace, "eh-docs", map[string]string{"clientId": "docs", "clientSecret": "d"})
+		key := suiteOn("ext-none-h-suite", "ext-none-h", lasuitev1alpha1.SuiteIdentity{Mode: lasuitev1alpha1.IdentityPrivate,
+			Realm: "acme", Clients: &lasuitev1alpha1.SuiteClients{Docs: &corev1.LocalObjectReference{Name: "eh-docs"}}})
+		suite := &lasuitev1alpha1.Suite{}
+		Expect(k8sClient.Get(ctx, key, suite)).To(Succeed())
+		suite.Spec.Apps = lasuitev1alpha1.SuiteApps{Docs: &lasuitev1alpha1.SuiteApp{Enabled: true},
+			Grist: &lasuitev1alpha1.SuiteGristApp{SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true},
+				GristSettings: lasuitev1alpha1.GristSettings{UntrustedHostname: "grist-content.example.net"}}}
+		Expect(k8sClient.Update(ctx, suite)).To(Succeed())
+		Expect(k8sClient.Get(ctx, key, suite)).To(Succeed())
+		name := "ext-none-h-suite-grist-oidc"
+		data := map[string][]byte{"clientId": []byte("grist"), "clientSecret": []byte("s"), "issuer": []byte("https://sso.example.com/realms/old")}
+		sr := suiteReconciler(allProviders)
+		sr.EnableGrist = true
+		put := func(label bool, control bool) {
+			GinkgoHelper()
+			_ = k8sClient.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: name}})
+			sec := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: name}, Data: data}
+			if label {
+				sec.Labels = map[string]string{"lasuite.startx.fr/suite": suite.Name}
+			}
+			if control {
+				Expect(controllerutil.SetControllerReference(suite, sec, k8sClient.Scheme())).To(Succeed())
+			}
+			Eventually(func() error { return k8sClient.Create(ctx, sec) }, "5s", "100ms").Should(Succeed())
+		}
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: name}}) })
+		for name2, shape := range map[string][2]bool{"controlled by the Suite": {true, true}, "labelled with no controller (released with Retain)": {true, false}} {
+			put(shape[0], shape[1])
+			s, _ := reconcileSuite(sr, key)
+			c := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionFalse, lasuitev1alpha1.ReasonClientsRequired)
+			Expect(c.Message).To(ContainSubstring("was made by the Suite"), name2)
+			Expect(c.Message).To(ContainSubstring(name), name2)
+		}
+		By("a Secret of the team's own, with no label and no controller, is accepted")
+		put(false, false)
+		s, _ := reconcileSuite(sr, key)
+		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionTrue, lasuitev1alpha1.ReasonConnectionOnly)
+	})
+
 	// L2 pairing (lsn-security's R11 on 1ac1b77, and the L6 of the Grist chain): a Suite that enables only Grist, gives spec.identity.clients to a
 	// platform that manages the realms, is refused by its identity (ClientsNotAllowed), and the Grist that it made earlier waits on the same test
 	// before any connection Secret is read, so it never renders the Secret of a team against the refusal. Dropping the clients ends the wait.
