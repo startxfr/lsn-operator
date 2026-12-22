@@ -224,6 +224,46 @@ var _ = Describe("External Keycloak", func() {
 		Expect(c.Message).To(ContainSubstring("remove spec.identity.clients"))
 	})
 
+	// connection-only, with the prune of v0.11.3 (lsn-security's R11 on f97402e): spec.identity.clients has no field for Grist, so the TEAM writes
+	// <suite>-grist-oidc. The prune runs only where the operator manages the clients, and a Secret that the Suite does not control is never
+	// deleted, so the Secret stays with the flag on and off, and the Suite writes nothing into it.
+	It("keeps the Secret that the team wrote for Grist in connection-only mode, flag on or off", func() {
+		r := platformWith("ext-none-g", lasuitev1alpha1.KeycloakSpec{Managed: false, External: &lasuitev1alpha1.ExternalKeycloak{
+			URL: "https://sso.example.com/", RealmManagement: lasuitev1alpha1.RealmManagementNone}})
+		reconcilePlatform(r, "ext-none-g")
+		createSecret(testNamespace, "eg-docs", map[string]string{"clientId": "docs", "clientSecret": "d"})
+		createSecret(testNamespace, "ext-none-g-suite-grist-oidc", map[string]string{"clientId": "grist", "clientSecret": "team-grist",
+			"issuer": "https://sso.example.com/realms/acme"})
+		key := suiteOn("ext-none-g-suite", "ext-none-g", lasuitev1alpha1.SuiteIdentity{Mode: lasuitev1alpha1.IdentityPrivate,
+			Realm: "acme", Clients: &lasuitev1alpha1.SuiteClients{Docs: &corev1.LocalObjectReference{Name: "eg-docs"}}})
+		suite := &lasuitev1alpha1.Suite{}
+		Expect(k8sClient.Get(ctx, key, suite)).To(Succeed())
+		suite.Spec.Apps = lasuitev1alpha1.SuiteApps{Docs: &lasuitev1alpha1.SuiteApp{Enabled: true},
+			Grist: &lasuitev1alpha1.SuiteGristApp{SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true},
+				GristSettings: lasuitev1alpha1.GristSettings{UntrustedHostname: "grist-content.example.net"}}}
+		Expect(k8sClient.Update(ctx, suite)).To(Succeed())
+		team := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "ext-none-g-suite-grist-oidc"}, team)).To(Succeed())
+
+		sr := suiteReconciler(allProviders)
+		for _, flag := range []bool{true, false, true} {
+			sr.EnableGrist = flag
+			s, _ := reconcileSuite(sr, key)
+			expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionTrue, lasuitev1alpha1.ReasonConnectionOnly)
+			got := &corev1.Secret{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(team), got)).To(Succeed(), "flag %v", flag)
+			Expect(got.UID).To(Equal(team.UID), "flag %v", flag)
+			Expect(string(got.Data["clientSecret"])).To(Equal("team-grist"), "flag %v", flag)
+			Expect(metav1.GetControllerOf(got)).To(BeNil(), "flag %v", flag)
+		}
+		By("with the flag on and no Secret, the Suite says what it needs")
+		sr.EnableGrist = true
+		Expect(k8sClient.Delete(ctx, team)).To(Succeed())
+		s, _ := reconcileSuite(sr, key)
+		c := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionFalse, lasuitev1alpha1.ReasonClientsRequired)
+		Expect(c.Message).To(ContainSubstring("Secret ext-none-g-suite-grist-oidc"))
+	})
+
 	// L2 pairing (lsn-security's R11 on 1ac1b77, and the L6 of the Grist chain): a Suite that enables only Grist, gives spec.identity.clients to a
 	// platform that manages the realms, is refused by its identity (ClientsNotAllowed), and the Grist that it made earlier waits on the same test
 	// before any connection Secret is read, so it never renders the Secret of a team against the refusal. Dropping the clients ends the wait.
