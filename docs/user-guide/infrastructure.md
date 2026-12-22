@@ -283,13 +283,21 @@ Enable versioning on the bucket, or give the credentials the right to read it. O
 manages, the database and the role of Grist are `grist`; on an external PostgreSQL, the database is `database.grist` (`grist` by default) and the login is the one user of the
 component, shared by every app of the Suite.
 
-**Turning Grist off removes nothing.** A `Suite` that disables Grist deletes the `Grist` resource that it made, and with it its workloads. What the operator made around it stays until you remove it by hand:
+**Turning Grist off deletes the `Grist` resource and keeps the data.** A `Suite` that disables Grist deletes the `Grist` resource that it made, and with it its workloads (the deletion is in the foreground: the Deployments,
+the StatefulSet and the pods go before the resource, whatever other finalizer holds it). The operator does the same, whatever the state of the rest of the `Suite`, when it runs without `--enable-grist`: the flag is a kill switch
+for what a `Suite` made, and the `Suite` says it once in the event `GristDeleted`. A Grist that no `Suite` made is not touched. What the operator made around the resource stays until you remove it by hand:
 the claims of the doc workers (the volume claim templates of a StatefulSet are not garbage-collected), the Valkey of Grist (StatefulSet, volume and the Secret `<suite>-valkey-grist`), the connection Secrets
-`<suite>-grist-*`, the database and the role `grist` in PostgreSQL (the role can still log in with the password of `<suite>-grist-database`) and the documents in the bucket.
+`<suite>-grist-*`, the database and the role `grist` in PostgreSQL (the role can still log in with the password of `<suite>-grist-database`) and the documents in the bucket. Two events say what cannot proceed:
+`GristDeleteHeld` (a finalizer that is not the operator's holds the `Grist`: its workloads were asked to go first and stay until the holder lets it go) and `GristKillSwitchForbidden` (the operator may not delete Grist in a
+namespace that is no longer enrolled for the platform: enrol it again, or delete the `Grist` by hand; it keeps running until then).
 
-Running the operator without `--enable-grist` does not stop a Grist that is already deployed. The `Grist` resource stays `Degraded` (`UnsupportedKind`), nothing more is applied (no drift correction, no update of the values
-or of the CA), its pods keep running unmanaged, and they lose their Valkey, because the NetworkPolicy of the Valkey of Grist is removed. To remove a Grist, disable it in its `Suite`. This is how the operator behaves today: the decision is that, with the flag off, a `Suite` deletes the Grist resources that it created, as a disable does, and keeps the
-database and the bucket; that is not coded yet.
+**Grist does not run on a service that the platform gives to every Suite.** Until the isolation per `Suite` is done (ADR-0024, D5 slice 2), a `Suite` that enables Grist must have its own PostgreSQL and its own object storage
+in `spec.components`: an external one with its own endpoint and credentials, or a managed PostgreSQL. If the effective PostgreSQL or object storage is an external service that the `SuitePlatform` gives to every `Suite`
+and the `Suite` lists no component of that kind, the `Suite` makes nothing for Grist (no database, role, Valkey, bucket or Secret) and `GristInfrastructureReady` says `False` with the reason `PlatformDefaultServiceRefused`;
+the other apps are not affected. This stops the default, not a deliberate copy of credentials that a team already holds (the existing residual of D5).
+
+**The Valkey of Grist has a memory of its own.** Its memory limit is 256Mi (request 128Mi) and its `maxmemory` 80% of it, whatever the Valkey component of the `Suite` or the platform says (an external component has no
+resources and Grist always runs its own instance). The volume is 1Gi. The instance keeps `noeviction` and an append-only file: when it is full it refuses writes rather than evict.
 
 An S3 service behind a private CA is not supported yet.
 

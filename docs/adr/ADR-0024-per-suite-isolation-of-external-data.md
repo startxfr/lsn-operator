@@ -310,4 +310,5 @@ before Grist is turned on for real tenants. Until then it is a residual, documen
 
 Until option 1 is implemented (D5 slice 2, WP-0013), a platform-default external PostgreSQL or S3 gives every `Suite` the same database, the same bucket and the same credentials. The user decided on
 2026-12-22 (D2) that Grist refuses such a platform-default service, with a condition that says why, until that slice is done; it fails closed. Grist alone refuses it: Docs, Drive and Messages keep that sharing
-between Suites on a platform-default external service until D5 slice 2, a known open residual (WP-0013, D5).
+between Suites on a platform-default external service until D5 slice 2, a known open residual (WP-0013, D5). D2 stops the default, not a deliberate copy of credentials that a team already holds: they are in the connection Secrets of its Docs, Drive and Messages on that platform default, and a team that copies them into a
+Suite-level component, or into a standalone Grist, reaches the shared server on purpose. That is the same residual, and D2 cannot close it.

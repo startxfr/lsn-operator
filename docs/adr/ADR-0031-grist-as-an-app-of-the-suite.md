@@ -537,16 +537,20 @@ The review of lsn-security on the merge of T5 and T13a (R11 on `832f6e5`, `0b14e
   The host and the port are literals of the pods, decided with the mode (chart `database.host` and `database.port`), so that a pod that restarts while the operator waits cannot pair them again.
 - **D1 (the user): credentials of the S3 service per app, in v0.12, before real tenants.** The Suite has one `credentialsSecretRef` for the object storage, so every app gets the same key. ADR-0024 says that the key of an app opens its bucket
   only; that is not true of the code. For Grist it is worse: the pyodide sandbox runs documents' formulas in the process that holds the key (requirement 14). Until the API addition exists, this is a residual, accepted for the lab only.
-- **D2 (the user): Grist refuses a platform-default external PostgreSQL or S3**, with a clear condition, until D5 slice 2 (per-Suite isolation) is done. It fails closed. Grist alone refuses it: Docs, Drive and Messages keep the sharing between Suites on a platform-default external service until D5 slice 2 (a known open
+- **D2 (the user): Grist refuses a platform-default external PostgreSQL or S3** (coded: `PlatformDefaultServiceRefused`), with a clear condition, until D5 slice 2 (per-Suite isolation) is done. It fails closed. Grist alone refuses it: Docs, Drive and Messages keep the sharing between Suites on a platform-default external service until D5 slice 2 (a known open
   residual, WP-0013, D5). Until option 1 of ADR-0024 is implemented, such a service gives every Suite the same database `grist`, the same `bucket.grist` and the same credentials.
-- **D3 (the user): the operator owns the memory limit and `maxmemory` of the Valkey of Grist.** `noeviction` plus AOF must not fill the 1Gi volume or the node, with a Valkey component that is external or shared as well.
+- **D3 (the user): the operator owns the memory limit and `maxmemory` of the Valkey of Grist** (coded: 256Mi, request 128Mi, `maxmemory` 80% of the limit). `noeviction` plus AOF must not fill the 1Gi volume or the node, with a Valkey component that is external or shared as well.
 - **D4 (the user): the flag is a kill switch for what the Suite made.** With `--enable-grist` off, the Suite deletes the Grist resources that it created, exactly as when Grist is disabled in the Suite; the database and the bucket
-  stay. This replaces the ruling of the first amendments that the flag is not a kill switch (a Grist that runs was left as it was). Until the code exists, the flag off freezes a Grist that runs (`Degraded`, `UnsupportedKind`, nothing applied)
-  and prunes the NetworkPolicy of its Valkey; the user guide says so. The code comes after the merge, as its own commit with an envtest.
+  stay. This replaces the ruling of the first amendments that the flag is not a kill switch (a Grist that runs was left as it was). It is coded: the deletion runs before every check that can stop the pass, in the foreground (the workloads go first, even with a finalizer of someone else on the Grist), with the events `GristDeleted`, `GristDeleteHeld` and
+  `GristKillSwitchForbidden`; a test names exactly the objects that go. What is still unverified is the real cascade on a cluster (T12).
 - **The Valkey of Grist is always the built-in one.** An earlier ruling said that an external Valkey is refused; the code does not read the external component for Grist at all and builds its own instance, which is safer. The ruling is
   amended: there is no external Valkey for Grist, by construction.
-- **The identity half of L6** (Grist in `SignsIn`, `desiredClients`, `UsesManagedIdentity`) is not done: a Suite writes no oidc Secret for Grist and the Grist controller trusts nothing, which fails closed. It is done after the merge,
-  as its own commit and review, with D2 and D3.
+- **L6, the Suite half, is coded**: Grist is in `SignsIn`, `UsesManagedIdentity` and `desiredClients` (a client of its own: `/oauth2/callback`, no back-channel logout, no mapper, only while the flag is on), so a Suite writes the oidc Secret
+  `<suite>-grist-oidc` that the Grist controller reads and trusts through `oidcCATrusted`. The pairing with L2 (`ClientsNotAllowed` for a Grist-only Suite with clients on a platform that manages the realms) is tested after the rebase onto L2.
+- **D2 stops the default, not a deliberate copy of credentials.** A team that copies the shared credentials that it already holds (they are in the connection Secrets of its Docs, Drive and Messages on that platform default) into a
+  Suite-level component, or into a standalone Grist, reaches the shared server on purpose: the existing D5 residual, not something D2 can close.
+- **The Valkey of Grist is bounded and keeps `noeviction`**, so a flood turns into a refusal of writes for everyone. T10 and T12 check whether anonymous requests write a session and which keys carry a TTL; if the sessions have one and
+  the routing keys do not, `volatile-lru` for this instance is the answer (lsn-security, 2026-12-22). Not verified.
 - WP-0014 T17 lists these items, the order of the merge and the nits of the review.
 
 ## Consequences

@@ -186,25 +186,31 @@ and the app runs on kind and on the OpenShift lab with the edition and the login
   could meet the host of another); a SuitePlatform that cannot be read decides nothing (own message, retried after a minute); the host and the port are literals of the pods (S2, fork chart `89cf4a63`), so a pod
   that restarts never pairs an old mode with a new host; the backup before an upgrade ignores Grist while the kind is off (S1); the Grist controller trusts the CA of its oidc Secret through `oidcCATrusted`, as the other
   apps do since v0.11.1 (the controller half of L6); the envtest rows through the real API server for the eleven outcomes of the mapping (five refused at admission by the CRD, six that reach the controller), each with a mutant.
+  **Done after the merge head, each with its own R11 (2026-12-22):**
+  - D2: Grist REFUSES a platform-default external PostgreSQL or object storage (the Suite lists no component of that kind and the platform's is external), until D5 slice 2: the Suite makes nothing for Grist and says
+    `PlatformDefaultServiceRefused` in `GristInfrastructureReady`; the Grist reconciler refuses a Suite-owned Grist with the same reason; a platform that cannot be read, or is not known, refuses too (fail closed). Grist alone refuses it:
+    Docs, Drive and Messages keep the sharing between Suites on a platform-default external service until D5 slice 2 (a known open residual, WP-0013, D5). It stops the default, not a deliberate copy of credentials that a team already
+    holds (a Suite-level component or a standalone Grist): the existing D5 residual.
+  - D3: the memory limit (256Mi), the request (128Mi) and `maxmemory` (80% of the limit) of the Valkey of Grist are the operator's, whatever the Valkey component says, shared or external; the volume stays at 1Gi.
+  - D4: with `--enable-grist` off, the Suite deletes the Grist resource that it controls, whatever the state of the rest of its pass (the kill switch runs before the checks that can stop it), in the foreground (the workloads go first, even
+    with a finalizer of someone else on the Grist), and says it (`GristDeleted`, `GristDeleteHeld`, and `GristKillSwitchForbidden` when the namespace is no longer enrolled and the delete is refused). The database, the bucket, the Valkey, the claims and
+    the Secrets stay. A test lists the objects of eight kinds before and after and names the deleted set. It replaces the note "the flag is not a kill switch" (Notes).
+  - L6, the Suite half: Grist in `identity.SignsIn` (so in `UsesManagedIdentity`, the realm, `IdentityReady` and the effect gate), a client of its own (`/oauth2/callback`, no back-channel logout, no mapper) in `desiredClients` while the flag
+    is on, its oidc Secret `<suite>-grist-oidc`, and Grist in the wiring test of the apps that trust the `ca.crt`.
   **Open, in this order of need:**
   - D1 (the user, 2026-12-22): credentials of the S3 service per app (an API addition) in v0.12, BEFORE Grist is turned on for real tenants. Until then the shared key is a residual (ADR-0031, ADR-0024), accepted for the lab only,
     with the flag on: one `credentialsSecretRef` for every app of the Suite, and the pyodide sandbox of Grist makes a leak of that key worse.
-  - D2 (the user, 2026-12-22): Grist REFUSES a platform-default external PostgreSQL or S3, with a clear condition, until D5 slice 2 (per-Suite isolation) is done; it fails closed. Grist alone refuses it: Docs, Drive and Messages keep the sharing between Suites on a platform-default external service until D5 slice 2 (a known open residual, WP-0013, D5). Why: until
-    option 1 of ADR-0024 is implemented, a platform-default external service gives every Suite the same database `grist`, the same `bucket.grist` and the same credentials. The code comes after the merge, as its own commit and review.
-  - D3 (the user, 2026-12-22): the operator owns the memory limit and `maxmemory` of the Valkey of Grist, so that `noeviction` plus AOF cannot fill the 1Gi volume or the node, also when the Valkey component is external or
-    shared (today `maxmemory` follows the shared component and there is none with an external one). Own commit and review after the merge.
-  - D4 (the user, 2026-12-22, from the note of lsn-security on the kill switch): with `--enable-grist` off, the Suite deletes the Grist resources that it created, exactly as when Grist is disabled in the Suite; the database and the
-    bucket stay. Today the flag off freezes a Grist that runs (it stays Degraded, nothing more is applied) and prunes the NetworkPolicy of its Valkey, which the user guide says. The code comes after the merge, as its own commit with an
-    envtest: flag off leads to the resources being deleted and the data kept. It replaces the note "the flag is not a kill switch" (Notes).
-  - L6, the Suite half: Grist in `identity.SignsIn`, `desiredClients` and `identity.UsesManagedIdentity`, and in `app_reader_wiring_test.go`. Until then a Suite writes no oidc Secret for Grist and nothing is trusted (fail closed).
-    Own commit and review after the merge.
-  - T12, the lab gate, with the image that carries the patches of the fork.
+  - L2 and Grist: lsn-operator's L2 (`ClientsRefused`: a Suite that gives clients on a platform that manages the realms is refused with `ClientsNotAllowed` when it signs in) is not in the chain of this work. After the rebase onto the devel
+    that has it, one envtest for the pairing: Grist alone, clients, realms managed: the `Suite` says `ClientsNotAllowed` and Grist waits.
+  - T12, the lab gate, with the image that carries the patches of the fork, and with a check that after the flag off the pods are gone, even with a foreign finalizer on the Grist (the real cascade is not verified: envtest has no garbage collector).
+  - T10, T12: the Valkey of Grist is bounded and keeps `noeviction`, so a flood turns into a refusal of writes for everyone. Check whether anonymous requests write a session, and which keys of Grist carry a TTL: if the sessions have a
+    TTL and the routing keys do not, `maxmemory-policy volatile-lru` for this instance would evict sessions under pressure and keep the routing keys (lsn-security, 2026-12-22). Not verified.
   - The order of the merge (the user decides each step): the user disables the Actions of the fork, the fork is pushed at `89cf4a63` (exact hash, fast-forward), the operator merge follows, CI green. The step "Check the settings table
     against the Grist fork" of `lint.yml` fetches that commit, so it is red until the fork is pushed.
   - Nits of lsn-security (not blocking): the SuitePlatform is not watched, so a refusal that comes from it is read again after one minute (S4: a watch was declined); `GristInfrastructureReady` can be True when nothing was
     checked (a missing provider, an early object-storage failure; creation stays gated by `InfrastructureReady`); the `grist-valkey` NetworkPolicy selector has no instance label, so in a namespace with several Suites each policy
-    opens the Grist Valkeys of the others (the password remains); ADR-0031 says that an external Valkey is refused, and the code always builds the built-in one, which is safer (amended); nothing is pruned when Grist or the flag is
-    turned off (Valkey, Secrets, role): the user guide says so (the sentence is in `infrastructure.md`, section on the infrastructure of Grist, since 2026-12-22); a timeout of the versioning check (`s3.go`) is reported as a missing permission.
+    opens the Grist Valkeys of the others (the password remains); ADR-0031 said that an external Valkey is refused, and the code always builds the built-in one, which is safer (amended); a timeout of the versioning check (`s3.go`) is reported as a
+    missing permission.
 - [ ] v0.12: prove that a claim of the doc workers made after its Grist is the one of its StatefulSet (an owner reference or labels), not
   only younger than the Grist (ADR-0031 residual 19).
 
@@ -273,7 +279,7 @@ reads source for these patterns only; any other way to compute the value is for 
   exists in the API and is not supported until the flag is on. The flag is switched on only after the patch of the fork for the boot key (fork WP-0014, T9: case-sensitive routing, and the boot login off or the key
   never printed while OIDC is active, with a test that lsn-security can run) is reviewed and in the image.
 - The flag is not a kill switch (lsn-security, 2026-12-19): with `--enable-grist` off, a Grist that already runs is left as it is (the Suite that still enables it says why it creates nothing, and a Suite that disables Grist
-  deletes the Grist it made). To stop a Grist that runs, delete the resource or disable it in its Suite. **Superseded by D4 (the user, 2026-12-22, T17):** once D4 is coded, the flag off deletes the Grist resources that a Suite created,
+  deletes the Grist it made). To stop a Grist that runs, delete the resource or disable it in its Suite. **Superseded by D4 (the user, 2026-12-22, T17), now coded:** the flag off deletes the Grist resources that a Suite created,
   as a disable in the Suite does, and keeps the database and the bucket.
 - `adminEmail` on a Suite (ruling of lsn-main, 2026-12-19, within the decision of the user): on a Grist that a Suite made, the Suite owns the field. The pods get the address of the Suite whatever the leaf of the Grist holds (none in the
   Suite: the reserved address) and the Suite sets the leaf back; a delegated administrator of the app cannot make themselves the administrator of the install. A Grist is the Suite's only if the Suite enables it, controls it by name
