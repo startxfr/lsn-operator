@@ -37,6 +37,13 @@ const (
 // Hat build of Keycloak 26.6.10, which has it.
 const keycloakOperatorRelease = "26.8.4"
 
+// keycloakOperatorSource is the commit of keycloak-k8s-resources that the manifests are fetched
+// from, never its tag: upstream moved the tag 26.8.4 on 2026-12-22 to a rebuild (commit 5c694d2,
+// "Automatic update to 26.8.4"), which changed kubernetes.yml (build timestamp, same source
+// commit) and broke the SHA-256 check of CI. A commit cannot move; a new release is a new commit
+// here, with its SHA-256 read again.
+const keycloakOperatorSource = "5c694d2ae51b8939a5d4d49b244572b2d535233d"
+
 // curlImage runs the checks in the cluster.
 const curlImage = "quay.io/startx_lsn/e2e/curl:8.23.0" +
 	"@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93"
@@ -48,9 +55,14 @@ var keycloakOperatorManifests = []struct{ sha256, name string }{
 	// From 26.8 the operator also watches the OIDC and SAML clients, and stops when their CRDs are missing.
 	{"15d9199822d1918438bd1d093eee3ec8406e7f9d0837c4527fd6da99c63b058a", "keycloakoidcclients.k8s.keycloak.org-v1.yml"},
 	{"7c69d146f610f3c40acf4466518e89615b6fce7ee2a03d75cd93b7a9a7bf259e", "keycloaksamlclients.k8s.keycloak.org-v1.yml"},
-	{"53c3055851640bf9db916fa44ad0d89c59f45515d8a432b82be515ad81d6dbb9", "kubernetes.yml"},
+	{"834e60d803fa863b6579809ec0b910e8a4e47046d1cb78c801f97e7115a9294c", "kubernetes.yml"},
 }
 
+// keycloakImages are the digests of the 26.8.4 images built on 2026-12-21, which the e2e test has
+// run since v0.11.0. The rebuild of 2026-12-22 moved the tags to new digests with the same
+// org.opencontainers.image.revision (26018f2a); these two are untagged now and may be
+// garbage-collected by quay.io, and the pull then fails closed. The ways out: a mirror to
+// quay.io/startx_lsn/e2e, or a move to the rebuilds after the same revision check.
 var keycloakImages = map[string]string{
 	"quay.io/keycloak/keycloak-operator:26.8.4": "sha256:17d3de5aec1e6620717fd9db55c73bc61b8650a8c8586f53de2bfecb9ff95df6",
 	"quay.io/keycloak/keycloak:26.8.4":          "sha256:787cf57bff6f1b363a17e15bb87e08b9807159c67c22dc643cf794b740157504",
@@ -63,11 +75,13 @@ func keycloakOperatorManifest(namespace string) string {
 	GinkgoHelper()
 	docs := make([]string, 0, len(keycloakOperatorManifests))
 	for _, m := range keycloakOperatorManifests {
-		url := "https://raw.githubusercontent.com/keycloak/keycloak-k8s-resources/" + keycloakOperatorRelease +
+		url := "https://raw.githubusercontent.com/keycloak/keycloak-k8s-resources/" + keycloakOperatorSource +
 			"/kubernetes/" + m.name
 		docs = append(docs, string(download(url, m.sha256)))
 	}
 	all := strings.Join(docs, "\n---\n")
+	// The commit is the release that the images name.
+	Expect(all).To(ContainSubstring("app.kubernetes.io/version: " + keycloakOperatorRelease + "\n"))
 	// The ClusterRoleBinding names the ServiceAccount in the namespace "keycloak".
 	Expect(strings.Count(all, "namespace: keycloak\n")).To(Equal(1))
 	all = strings.ReplaceAll(all, "namespace: keycloak\n", "namespace: "+namespace+"\n")
