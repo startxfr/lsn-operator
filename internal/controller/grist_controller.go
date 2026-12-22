@@ -31,6 +31,7 @@ import (
 	c "github.com/startxfr/lsn-operator/internal/apps/connection"
 	"github.com/startxfr/lsn-operator/internal/apps/grist"
 	"github.com/startxfr/lsn-operator/internal/chart"
+	"github.com/startxfr/lsn-operator/internal/identity"
 	"github.com/startxfr/lsn-operator/internal/infra"
 	"github.com/startxfr/lsn-operator/internal/platform"
 	"github.com/startxfr/lsn-operator/internal/release"
@@ -50,10 +51,49 @@ func (k gristApp) gate(ctx context.Context, r *appReconciler, a appObject) *step
 	if s := k.noPlatformDefaultService(ctx, r, a); s != nil {
 		return s
 	}
+	if s := k.noLeftoverOIDC(ctx, r, a); s != nil {
+		return s
+	}
 	if s := k.ownSecretsOnly(ctx, r, a.(*lasuitev1alpha1.Grist)); s != nil {
 		return s
 	}
 	return k.noStaleClaims(ctx, r, a)
+}
+
+// noLeftoverOIDC makes the Grist of a Suite wait, with nothing applied, while its oidc Secret is one that the operator made and the Suite no longer manages the identity (connection-only
+// or external, a platform that stops managing the realms, a Suite made again after Retain): the Secret still holds the issuer and the client of the old realm, and an app that is kept in step
+// would render them again while IdentityReady says that the team's own provider is in use (lsn-security's R11 on 8d9967c, the pairing of connectionOnly with the app, as L2's clientsRefused).
+// The team replaces the Secret with its own; the Suite says so in IdentityReady. A running Grist keeps the values that it has until then.
+func (gristApp) noLeftoverOIDC(ctx context.Context, r *appReconciler, a appObject) *step {
+	suite, err := r.owningSuite(ctx, a)
+	if err != nil {
+		return &step{stateDegraded, lasuitev1alpha1.ReasonSuiteUnreadable, suiteUnreadable, retryDelay}
+	}
+	ref := a.GetAppSpec().Connections.OIDC
+	if suite == nil || ref == nil {
+		return nil
+	}
+	sp := &lasuitev1alpha1.SuitePlatform{}
+	if err := r.Get(ctx, client.ObjectKey{Name: suite.Spec.PlatformRef.Name}, sp); err != nil {
+		return &step{stateDegraded, lasuitev1alpha1.ReasonSuiteUnreadable, platformUnreadable, retryDelay}
+	}
+	if identity.UsesManagedIdentity(suite, sp) {
+		return nil
+	}
+	sec := &corev1.Secret{}
+	if err := r.Get(ctx, client.ObjectKey{Namespace: a.GetNamespace(), Name: ref.Name}, sec); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return &step{stateDegraded, lasuitev1alpha1.ReasonConnectionMissing, "the oidc Secret of Grist cannot be read", retryDelay}
+	}
+	if !leftoverOIDC(sec) {
+		return nil
+	}
+	msg := fmt.Sprintf("the Secret %s was made by the operator for a realm that the Suite %s no longer manages: waiting until the team replaces it with its own (clientId, clientSecret and issuer, "+
+		"without the label lasuite.startx.fr/suite and not owned by the Suite)", ref.Name, suite.Name)
+	r.event(a, corev1.EventTypeWarning, "OIDCSecretWaiting", "%s", msg)
+	return &step{stateWaiting, lasuitev1alpha1.ReasonComponentNotReady, msg, trustWait}
 }
 
 // noPlatformDefaultService refuses a Grist that a Suite made while that Suite would give it the PostgreSQL or the object storage that the platform gives to every Suite (D2, the user, 2026-12-22): nothing is applied

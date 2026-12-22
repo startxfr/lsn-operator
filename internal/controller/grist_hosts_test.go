@@ -65,8 +65,12 @@ func TestGristValuesRefuseAnUntrustedHostnameThatIsNoDNSName(t *testing.T) {
 			t.Errorf("%s: no step", tc.name)
 			continue
 		}
-		if got := stop.reason == lasuitev1alpha1.ReasonDomainNotAllowed; got != tc.refused {
-			t.Errorf("%s: got %s %q, want refused %v", tc.name, stop.reason, stop.message, tc.refused)
+		want, wantReason := stateDegraded, lasuitev1alpha1.ReasonDomainNotAllowed
+		if !tc.refused {
+			wantReason = lasuitev1alpha1.ReasonReleaseUnavailable
+		}
+		if stop.state != want || stop.reason != wantReason || stop.requeue != 0 {
+			t.Errorf("%s: got %v %s %q (requeue %v), want Degraded %s with requeue 0", tc.name, stop.state, stop.reason, stop.message, stop.requeue, wantReason)
 		}
 	}
 }

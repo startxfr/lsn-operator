@@ -391,7 +391,7 @@ var _ = Describe("Suite realm", func() {
 		_, err := fake.CreateClient(ctx, realm, identity.GristClient(appHostname(suite, "grist"), identity.Owner(suite)))
 		Expect(err).NotTo(HaveOccurred())
 		held := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "rlm-grist-label-grist-oidc",
-			Labels: map[string]string{infra.LabelSuite: "rlm-grist-label"}}, StringData: map[string]string{"clientSecret": "held"}}
+			Labels: map[string]string{infra.LabelSuite: "rlm-grist-label"}}, StringData: map[string]string{"clientSecret": "held", "extra": "kept-by-the-team"}}
 		Expect(k8sClient.Create(ctx, held)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, held) })
 
@@ -407,6 +407,7 @@ var _ = Describe("Suite realm", func() {
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(held), got)).To(Succeed())
 		Expect(got.UID).To(Equal(held.UID), "the same object")
 		Expect(string(got.Data["clientSecret"])).NotTo(Equal("held"), "its content is replaced by the Suite's")
+		Expect(got.Data).NotTo(HaveKey("extra"), "the whole content is replaced: a key that the Suite does not write does not survive")
 		Expect(metav1.IsControlledBy(got, suite)).To(BeTrue(), "and the Suite controls it now")
 	})
 
@@ -415,7 +416,7 @@ var _ = Describe("Suite realm", func() {
 			s.Spec.Apps.Grist = &lasuitev1alpha1.SuiteGristApp{SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true},
 				GristSettings: lasuitev1alpha1.GristSettings{UntrustedHostname: "grist-content.example.net"}}
 		}
-		key, _, r := setup("rlm-grist-other", true, withGrist)
+		key, fake, r := setup("rlm-grist-other", true, withGrist)
 		holder := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "rlm-grist-other-holder"}}
 		Expect(k8sClient.Create(ctx, holder)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, holder) })
@@ -429,6 +430,9 @@ var _ = Describe("Suite realm", func() {
 			s, _ := reconcileSuite(r, key)
 			if flag {
 				expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionDegraded, metav1.ConditionTrue, lasuitev1alpha1.ReasonSecretNotControlled)
+				Expect(fake.ClientByClientID("default-rlm-grist-other", "grist")).NotTo(BeNil(), "the pass reached the write of the Secret: the client exists")
+			} else {
+				Expect(fake.ClientByClientID("default-rlm-grist-other", "grist")).To(BeNil(), "the flag off removes the client, and still leaves the Secret of another controller")
 			}
 			got := &corev1.Secret{}
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(other), got)).To(Succeed(), "flag %v", flag)

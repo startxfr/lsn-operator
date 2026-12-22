@@ -113,7 +113,7 @@ func TestAnExtraClientNamedGristDoesNotMakeTwoDefinitionsOfTheClient(t *testing.
 }
 
 // TestAConnectionOnlySuiteNeedsTheOIDCSecretOfGrist (L6, S1 of lsn-security): a Suite that gives its own clients, or its own provider, has no client for Grist in spec.identity.clients: the Secret
-// <suite>-grist-oidc, with clientId and clientSecret, is the team's, and IdentityReady says that it is needed instead of saying ConnectionOnly with no Secret. Only while the flag is on.
+// <suite>-grist-oidc, with clientId, clientSecret and issuer, is the team's, and IdentityReady says that it is needed instead of saying ConnectionOnly with no Secret. Only while the flag is on.
 func TestAConnectionOnlySuiteNeedsTheOIDCSecretOfGrist(t *testing.T) {
 	scheme := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{lasuitev1alpha1.AddToScheme, corev1.AddToScheme} {
@@ -139,8 +139,10 @@ func TestAConnectionOnlySuiteNeedsTheOIDCSecretOfGrist(t *testing.T) {
 	}{
 		"flag on, no Secret":               {true, nil, metav1.ConditionFalse, "Secret acme-grist-oidc"},
 		"flag on, a Secret with no secret": {true, secret(map[string][]byte{"clientId": []byte("grist")}), metav1.ConditionFalse, "clientId and clientSecret in Secret acme-grist-oidc"},
-		"flag on, the Secret":              {true, secret(map[string][]byte{"clientId": []byte("grist"), "clientSecret": []byte("x")}), metav1.ConditionTrue, ""},
-		"flag off, no Secret":              {false, nil, metav1.ConditionTrue, ""},
+		"flag on, a Secret with no issuer": {true, secret(map[string][]byte{"clientId": []byte("grist"), "clientSecret": []byte("x")}), metav1.ConditionFalse, "issuer in Secret acme-grist-oidc"},
+		"flag on, the Secret": {true, secret(map[string][]byte{"clientId": []byte("grist"), "clientSecret": []byte("x"),
+			"issuer": []byte("https://sso.example.com/realms/acme")}), metav1.ConditionTrue, ""},
+		"flag off, no Secret": {false, nil, metav1.ConditionTrue, ""},
 	} {
 		b := fake.NewClientBuilder().WithScheme(scheme)
 		if tc.secret != nil {
