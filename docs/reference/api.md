@@ -781,6 +781,43 @@ _Appears in:_
 | `private` |  |
 
 
+#### IdentityRecord
+
+
+
+IdentityRecord is the record of the realms that the operator managed for a Suite, on one Keycloak.
+
+
+
+_Appears in:_
+- [SuiteStatus](#suitestatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `platformUID` _[UID](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#uid-types-pkg)_ | PlatformUID is the UID of the SuitePlatform whose Keycloak holds the realms. A SuitePlatform made again under the same name<br />has another UID: the operator then touches none of these realms. |  |  |
+| `endpoint` _string_ | Endpoint names that Keycloak, whatever its transport: managed:\<namespace>/\<name> for the Keycloak that the operator runs, or<br />the URL of an external one. The operator touches none of these realms while the platform names another. |  | MaxLength: 2048 <br /> |
+| `realms` _[RecordedRealm](#recordedrealm) array_ | Realms are the realms that the operator managed for the Suite on that Keycloak. |  | MaxItems: 8 <br />Optional: \{\} <br /> |
+
+
+#### IdentityResidual
+
+
+
+IdentityResidual is what a deleted Suite left in a Keycloak.
+
+
+
+_Appears in:_
+- [SuitePlatformStatus](#suiteplatformstatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `suite` _string_ | Suite is the deleted Suite, as namespace/name. |  | MaxLength: 317 <br /> |
+| `realm` _string_ | Realm is the realm where its clients are left. |  | MaxLength: 255 <br /> |
+| `reason` _string_ | Reason is why: Forbidden, CannotVerify, Unreachable or RecordMismatch. |  | MaxLength: 64 <br /> |
+| `time` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#time-v1-meta)_ | Time is when the Suite was released. |  |  |
+
+
 #### InventoryEntry
 
 
@@ -1194,6 +1231,25 @@ _Appears in:_
 | `None` | RealmManagementNone: connection only. The operator never calls the Admin API; each<br />Suite supplies its realm and one client Secret per app.<br /> |
 
 
+#### RecordedRealm
+
+
+
+RecordedRealm is a realm that the operator managed for a Suite.
+
+
+
+_Appears in:_
+- [IdentityRecord](#identityrecord)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `name` _string_ |  |  | MaxLength: 255 <br /> |
+| `fromSpec` _boolean_ | FromSpec is set on a realm that the operator did not record while it managed it (a Suite that left the managed identity<br />before v0.12): its name comes from the spec, the clients of the Suite there are revoked, and the realm is never deleted. |  | Optional: \{\} <br /> |
+| `revoked` _boolean_ | Revoked is set once the clients of the Suite in this realm are revoked, but the kept ones, as a new list of the clients of<br />the realm showed: the operator then calls Keycloak for this realm no more, until the Suite manages it again. |  | Optional: \{\} <br /> |
+| `kept` _string array_ | Kept are the clients of the Suite that the operator left in this realm, because the Secret that the Suite gives for that app<br />holds that very client and its secret. They are revoked when the Suite is deleted. |  | MaxItems: 8 <br />items:MaxLength: 255 <br />Optional: \{\} <br /> |
+
+
 #### ReleaseSource
 
 
@@ -1547,6 +1603,7 @@ _Appears in:_
 | `detectedPlatform` _[PlatformType](#platformtype)_ | Detected platform, openshift or kubernetes. |  | Enum: [auto openshift kubernetes] <br />Optional: \{\} <br /> |
 | `keycloakBackup` _[BackupRecord](#backuprecord)_ | KeycloakBackup is where the operator made the object store of the backups of the Keycloak database write. It is the record<br />of the operator, which a team cannot write. |  | Optional: \{\} <br /> |
 | `identityTransport` _string_ | Transport that the operator and the apps use to reach a managed Keycloak inside the cluster: https once the Keycloak<br />answers over HTTPS with the certificate of its Service (its HTTP port is still open until every Suite that signs in<br />through it holds the URL and the CA of HTTPS), then httpsOnly once the HTTP port is closed. It only moves forward, and never<br />goes back or away: a failure of the certificate is reported, and the operator does not fall back to HTTP. |  | Enum: [http https httpsOnly] <br />Optional: \{\} <br /> |
+| `identityResiduals` _[IdentityResidual](#identityresidual) array_ | IdentityResiduals is what Suites that are deleted left in the Keycloak of this platform, because the operator could not<br />clean it up (Keycloak refused it, could not be reached while the namespace of the Suite went away, or the record of the<br />Suite named another Keycloak): the newest first, at most 32. The cluster admin revokes those clients by hand, then removes<br />the entries (kubectl patch --subresource=status). |  | MaxItems: 32 <br />Optional: \{\} <br /> |
 
 
 #### SuiteSpec
@@ -1595,6 +1652,7 @@ _Appears in:_
 | `identityTransport` _string_ | IdentityTransport is the transport to the Keycloak of the platform that the oidc Secrets of the apps of this Suite hold: http, or<br />https once they carry its URL and its CA. The platform closes the HTTP port of its Keycloak only when every Suite that uses it<br />says https. |  | Enum: [http https] <br />Optional: \{\} <br /> |
 | `apps` _[SuiteAppStatus](#suiteappstatus) array_ |  |  | Optional: \{\} <br /> |
 | `createdApps` _object (keys:string, values:[UID](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#uid-types-pkg))_ | CreatedApps holds, by app name, the UID of the app resource that this Suite manages: one that it created, or one that it<br />controls whose fields owned by the Suite all equal what the Suite computes. Only an app recorded here is Suite-managed:<br />its owned fields come from the Suite only. The operator alone writes it. |  | MaxProperties: 16 <br />Optional: \{\} <br /> |
+| `managedIdentity` _[IdentityRecord](#identityrecord)_ | ManagedIdentity is the record of the realms that the operator managed for this Suite (F20). The operator alone writes it, and<br />it acts on a realm, to revoke the clients of the Suite there or to delete it, only when this record names it, on the Keycloak<br />that the record names: a Suite made again under the same name starts with no record. |  | Optional: \{\} <br /> |
 
 
 #### SuiteUpgradeStatus

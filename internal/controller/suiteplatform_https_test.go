@@ -694,8 +694,13 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 			}
 			return r
 		}
+		// The record that the managed pass writes (pass reconciles the clients only): the deletion acts on it alone.
+		deleting := c.s.DeepCopy()
+		deleting.Status.ManagedIdentity = &lasuitev1alpha1.IdentityRecord{PlatformUID: e.sp.UID, Endpoint: identity.KeycloakKey(e.sp),
+			Realms: []lasuitev1alpha1.RecordedRealm{{Name: c.realm}}}
+		deleting.Spec.DeletionPolicy = lasuitev1alpha1.DeletionPolicyDelete
 		By("the platform is read with no status: the finalizer waits, and no secret goes to the HTTP URL")
-		err := reconciler(noTransportClient{k8sClient}).deleteRealm(ctx, c.s)
+		err := reconciler(noTransportClient{k8sClient}).cleanUpIdentity(ctx, deleting, false)
 		Expect(err).To(MatchError(errHoldHTTPS))
 		Expect(calls).To(BeEmpty())
 
@@ -703,8 +708,6 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		recorder := events.NewFakeRecorder(10)
 		waiting := reconciler(noTransportClient{k8sClient})
 		waiting.Recorder = recorder
-		deleting := c.s.DeepCopy()
-		deleting.Spec.DeletionPolicy = lasuitev1alpha1.DeletionPolicyDelete
 		controllerutil.AddFinalizer(deleting, lasuitev1alpha1.Finalizer)
 		_, err = waiting.reconcileDelete(ctx, deleting)
 		Expect(err).To(MatchError(errHoldHTTPS))
@@ -714,7 +717,7 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		Expect(calls).To(BeEmpty())
 
 		By("with the status that the platform has, the realm is looked at as before, over HTTPS")
-		Expect(reconciler(k8sClient).deleteRealm(ctx, c.s)).To(Succeed())
+		Expect(reconciler(k8sClient).cleanUpIdentity(ctx, deleting, false)).To(Succeed())
 		Expect(calls).To(HaveLen(1))
 		Expect(calls[0]).To(HavePrefix("https://"))
 	})
@@ -750,7 +753,11 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		r2 := suiteReconciler(allProviders) // its own cache of Admin clients: the first one would answer
 		r2.Client, r2.APIReader = noTransportClient{k8sClient}, k8sClient
 		r2.NewKeycloakAdmin = r.NewKeycloakAdmin
-		Expect(r2.deleteRealm(ctx, c.s)).To(Succeed())
+		deleting := c.s.DeepCopy()
+		deleting.Status.ManagedIdentity = &lasuitev1alpha1.IdentityRecord{PlatformUID: e.sp.UID, Endpoint: identity.KeycloakKey(e.sp),
+			Realms: []lasuitev1alpha1.RecordedRealm{{Name: c.realm}}}
+		deleting.Spec.DeletionPolicy = lasuitev1alpha1.DeletionPolicyDelete
+		Expect(r2.cleanUpIdentity(ctx, deleting, false)).To(Succeed())
 		Expect(calls).To(HaveLen(1))
 		Expect(calls[0]).To(HavePrefix("https://"))
 

@@ -131,6 +131,10 @@ func (r *SuitePlatformReconciler) reconcile(ctx context.Context, req ctrl.Reques
 		logf.FromContext(ctx).Error(err, "cannot list the Suites to say whether the S3 services are open")
 		s3Retry = s3OpenRetry
 	}
+	if err := r.setIdentityLeftovers(ctx, sp); err != nil {
+		logf.FromContext(ctx).Error(err, "cannot list the Suites to say which ones left clients in Keycloak")
+		s3Retry = s3OpenRetry
+	}
 	result, refused, err := r.ensureNamespace(ctx, sp)
 	result.RequeueAfter = sooner(result.RequeueAfter, s3Retry)
 	if refused {

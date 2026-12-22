@@ -1422,6 +1422,14 @@ func (r *appReconciler) oidcCATrusted(ctx context.Context, a appObject, secret *
 		return waitFor("the Suite %s gives spec.identity.clients while SuitePlatform %s manages the realms: waiting until the "+
 			"Suite drops them", suite.Name, sp.Name)
 	}
+	// Once the Suite no longer manages the identity (connection-only, an external provider, a platform that stops managing the realms, a
+	// Suite made again after Retain), an oidc Secret that the operator made still holds the issuer and the client of the old realm: the
+	// name that appConnections falls back to when spec.identity.clients names no Secret for the app, or a Secret of the operator that a
+	// team names. The app does not render it, whatever its kind (F24; Grist did so from v0.11.3): it waits, and IdentityReady of the
+	// Suite says what is missing (connectionOnly).
+	if !identity.UsesManagedIdentity(suite, sp) && leftoverOIDC(secret) {
+		return waitFor("%s", leftoverWaitMessage(secret.Name, suite.Name))
+	}
 	if identity.UsesManagedIdentity(suite, sp) {
 		realm := identity.RealmName(suite)
 		if string(secret.Data["issuer"]) != identity.Issuer(sp, realm) ||

@@ -2042,6 +2042,41 @@ spec:
                 - openshift
                 - kubernetes
                 type: string
+              identityResiduals:
+                description: |-
+                  IdentityResiduals is what Suites that are deleted left in the Keycloak of this platform, because the operator could not
+                  clean it up (Keycloak refused it, could not be reached while the namespace of the Suite went away, or the record of the
+                  Suite named another Keycloak): the newest first, at most 32. The cluster admin revokes those clients by hand, then removes
+                  the entries (kubectl patch --subresource=status).
+                items:
+                  description: IdentityResidual is what a deleted Suite left in a
+                    Keycloak.
+                  properties:
+                    realm:
+                      description: Realm is the realm where its clients are left.
+                      maxLength: 255
+                      type: string
+                    reason:
+                      description: 'Reason is why: Forbidden, CannotVerify, Unreachable
+                        or RecordMismatch.'
+                      maxLength: 64
+                      type: string
+                    suite:
+                      description: Suite is the deleted Suite, as namespace/name.
+                      maxLength: 317
+                      type: string
+                    time:
+                      description: Time is when the Suite was released.
+                      format: date-time
+                      type: string
+                  required:
+                  - realm
+                  - reason
+                  - suite
+                  - time
+                  type: object
+                maxItems: 32
+                type: array
               identityTransport:
                 description: |-
                   Transport that the operator and the apps use to reach a managed Keycloak inside the cluster: https once the Keycloak

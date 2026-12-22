@@ -300,6 +300,48 @@ type SuiteStatus struct {
 	// +optional
 	// +kubebuilder:validation:MaxProperties=16
 	CreatedApps map[string]types.UID `json:"createdApps,omitempty"`
+	// ManagedIdentity is the record of the realms that the operator managed for this Suite (F20). The operator alone writes it, and
+	// it acts on a realm, to revoke the clients of the Suite there or to delete it, only when this record names it, on the Keycloak
+	// that the record names: a Suite made again under the same name starts with no record.
+	// +optional
+	ManagedIdentity *IdentityRecord `json:"managedIdentity,omitempty"`
+}
+
+// IdentityRecord is the record of the realms that the operator managed for a Suite, on one Keycloak.
+type IdentityRecord struct {
+	// PlatformUID is the UID of the SuitePlatform whose Keycloak holds the realms. A SuitePlatform made again under the same name
+	// has another UID: the operator then touches none of these realms.
+	PlatformUID types.UID `json:"platformUID"`
+	// Endpoint names that Keycloak, whatever its transport: managed:<namespace>/<name> for the Keycloak that the operator runs, or
+	// the URL of an external one. The operator touches none of these realms while the platform names another.
+	// +kubebuilder:validation:MaxLength=2048
+	Endpoint string `json:"endpoint"`
+	// Realms are the realms that the operator managed for the Suite on that Keycloak.
+	// +kubebuilder:validation:MaxItems=8
+	// +listType=map
+	// +listMapKey=name
+	// +optional
+	Realms []RecordedRealm `json:"realms,omitempty"`
+}
+
+// RecordedRealm is a realm that the operator managed for a Suite.
+type RecordedRealm struct {
+	// +kubebuilder:validation:MaxLength=255
+	Name string `json:"name"`
+	// FromSpec is set on a realm that the operator did not record while it managed it (a Suite that left the managed identity
+	// before v0.12): its name comes from the spec, the clients of the Suite there are revoked, and the realm is never deleted.
+	// +optional
+	FromSpec bool `json:"fromSpec,omitempty"`
+	// Revoked is set once the clients of the Suite in this realm are revoked, but the kept ones, as a new list of the clients of
+	// the realm showed: the operator then calls Keycloak for this realm no more, until the Suite manages it again.
+	// +optional
+	Revoked bool `json:"revoked,omitempty"`
+	// Kept are the clients of the Suite that the operator left in this realm, because the Secret that the Suite gives for that app
+	// holds that very client and its secret. They are revoked when the Suite is deleted.
+	// +kubebuilder:validation:MaxItems=8
+	// +kubebuilder:validation:items:MaxLength=255
+	// +optional
+	Kept []string `json:"kept,omitempty"`
 }
 
 // SuiteUpgradeStatus is an upgrade that the gate let start (ADR-0021).

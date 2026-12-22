@@ -69,6 +69,33 @@ func AdminEndpoint(sp *lasuitev1alpha1.SuitePlatform) string {
 	return AdminURL(sp)
 }
 
+// KeycloakKey names the Keycloak of a platform whatever its transport, for the record of the realms of a Suite: managed:<namespace>/<name>
+// for the Keycloak that the operator runs, whose Admin URL changes when HTTPS is recorded, or the URL of an external one.
+func KeycloakKey(sp *lasuitev1alpha1.SuitePlatform) string {
+	if e := sp.Spec.Identity.Keycloak.External; e != nil && !sp.Spec.Identity.Keycloak.Managed {
+		return strings.TrimRight(e.URL, "/")
+	}
+	return "managed:" + sp.Spec.Namespace + "/" + KeycloakName(sp.Name)
+}
+
+// AnnotationAdoptLegacyRealms is the annotation of a SuitePlatform where the cluster admin names the realms of the operator v0.5
+// (tagged without the name of their Suite) that a Suite may take, as namespace/name=realm entries separated by commas or spaces. A
+// team cannot write a SuitePlatform: without this annotation, no Suite takes such a realm (user decision F, v0.12).
+const AnnotationAdoptLegacyRealms = "lasuite.startx.fr/adopt-legacy-realms"
+
+// AdoptsLegacyRealm tells whether the cluster admin named realm for the Suite owner (namespace/name) in AnnotationAdoptLegacyRealms.
+func AdoptsLegacyRealm(sp *lasuitev1alpha1.SuitePlatform, owner, realm string) bool {
+	want := owner + "=" + realm
+	for _, entry := range strings.FieldsFunc(sp.Annotations[AnnotationAdoptLegacyRealms], func(r rune) bool {
+		return r == ',' || r == ' ' || r == '\t' || r == '\n'
+	}) {
+		if entry == want {
+			return true
+		}
+	}
+	return false
+}
+
 // Owner is the value of the ownership attribute of the realm and the clients of a Suite.
 func Owner(s *lasuitev1alpha1.Suite) string { return s.Namespace + "/" + s.Name }
 

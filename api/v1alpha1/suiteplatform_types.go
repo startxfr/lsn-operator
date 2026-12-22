@@ -448,6 +448,28 @@ type SuitePlatformStatus struct {
 	// +kubebuilder:validation:XValidation:rule="oldSelf != 'https' || self == 'https' || self == 'httpsOnly'",message="the transport never goes back from https"
 	// +optional
 	IdentityTransport string `json:"identityTransport,omitempty"`
+	// IdentityResiduals is what Suites that are deleted left in the Keycloak of this platform, because the operator could not
+	// clean it up (Keycloak refused it, could not be reached while the namespace of the Suite went away, or the record of the
+	// Suite named another Keycloak): the newest first, at most 32. The cluster admin revokes those clients by hand, then removes
+	// the entries (kubectl patch --subresource=status).
+	// +kubebuilder:validation:MaxItems=32
+	// +optional
+	IdentityResiduals []IdentityResidual `json:"identityResiduals,omitempty"`
+}
+
+// IdentityResidual is what a deleted Suite left in a Keycloak.
+type IdentityResidual struct {
+	// Suite is the deleted Suite, as namespace/name.
+	// +kubebuilder:validation:MaxLength=317
+	Suite string `json:"suite"`
+	// Realm is the realm where its clients are left.
+	// +kubebuilder:validation:MaxLength=255
+	Realm string `json:"realm"`
+	// Reason is why: Forbidden, CannotVerify, Unreachable or RecordMismatch.
+	// +kubebuilder:validation:MaxLength=64
+	Reason string `json:"reason"`
+	// Time is when the Suite was released.
+	Time metav1.Time `json:"time"`
 }
 
 // +kubebuilder:object:root=true

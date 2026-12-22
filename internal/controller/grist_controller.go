@@ -97,10 +97,16 @@ func (gristApp) waitOnLeftover(ctx context.Context, r *appReconciler, a appObjec
 	if identity.UsesManagedIdentity(suite, sp) || identity.ClientsRefused(suite, sp) || !leftoverOIDC(sec) {
 		return nil
 	}
-	msg := fmt.Sprintf("the Secret %s was made by the operator for a realm that the Suite %s no longer manages, or is being deleted: waiting until the team replaces it with its own (clientId, clientSecret and issuer; "+
-		"no label lasuite.startx.fr/suite, no label app.kubernetes.io/managed-by=lsn-operator, and no owner that is a Suite or an object of the operator)", sec.Name, suite.Name)
+	msg := leftoverWaitMessage(sec.Name, suite.Name)
 	r.event(a, corev1.EventTypeWarning, "OIDCSecretWaiting", "%s", msg)
 	return &step{stateWaiting, lasuitev1alpha1.ReasonComponentNotReady, msg, trustWait}
+}
+
+// leftoverWaitMessage is what an app says while it waits on an oidc Secret that the operator made for a realm that its Suite no
+// longer manages (waitOnLeftover, oidcCATrusted).
+func leftoverWaitMessage(secret, suite string) string {
+	return fmt.Sprintf("the Secret %s was made by the operator for a realm that the Suite %s no longer manages, or is being deleted: waiting until the team replaces it with its own (clientId, clientSecret and issuer; "+
+		"no label lasuite.startx.fr/suite, no label app.kubernetes.io/managed-by=lsn-operator, and no owner that is a Suite or an object of the operator)", secret, suite)
 }
 
 // noPlatformDefaultService refuses a Grist that a Suite made while that Suite would give it the PostgreSQL or the object storage that the platform gives to every Suite (D2, the user, 2026-12-22): nothing is applied
@@ -422,10 +428,7 @@ func (k gristApp) valuesWithRelease(ctx context.Context, r *appReconciler, a app
 	}
 	// The same path as the other apps (0.11.1): the ca.crt is used only when it is, byte for byte, the bundle that the platform gives now, in a Secret that the operator wrote for this app of its Suite; the
 	// app waits, and applies nothing, while the Secret holds other issuers than the platform's or the bundle is not there yet.
-	// The gate read the Secret before: the object that is rendered is checked again, under the same decision about the Suite.
-	if s := k.waitOnLeftover(ctx, r, a, oidcSecret); s != nil {
-		return appValues{}, s
-	}
+	// The gate read the Secret before: oidcCATrusted checks the object that is rendered again, under the same decision about the Suite.
 	trusted, s := r.oidcCATrusted(ctx, a, oidcSecret)
 	if s != nil {
 		return appValues{}, s

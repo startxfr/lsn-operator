@@ -25,23 +25,18 @@ const (
 	// ConnectionOIDC is the client of an app: issuer, internalIssuer, clientId and
 	// clientSecret.
 	ConnectionOIDC = "oidc"
-	// ConnectionIdentitySync is the service account of the Messages identity sync: url,
-	// realm, clientId and clientSecret.
+	// ConnectionIdentitySync is the Secret of the service account of the Messages identity sync, which an operator before v0.12
+	// made: the operator no longer makes it (F28), and deletes the one it made once the client is revoked.
 	ConnectionIdentitySync = "identitySync"
 )
 
 // attrPostLogoutRedirects is the attribute of a client that lists the URIs that Keycloak may send a user to after the logout.
 const attrPostLogoutRedirects = "post.logout.redirect.uris"
 
-// IdentitySyncClientID is the service account client of the Messages identity sync.
+// IdentitySyncClientID is the service account client of the Messages identity sync, which an operator before v0.12 made in
+// the realm of every Suite that enables Messages, with the role manage-users of the realm. Nothing used it: neither the operator
+// nor the chart of Messages gives it to the app (F28). The operator no longer makes it, and revokes the one it made.
 const IdentitySyncClientID = "serviceaccount-messages"
-
-// IdentitySyncRoles are the realm-management roles of the Messages identity sync,
-// exactly (lsn-startx-context keycloak-v0.5-lab-findings.md, T1).
-var IdentitySyncRoles = []string{"query-users", "manage-users", "view-users", "view-realm"}
-
-// RealmManagementClient is the built-in client that holds the admin roles of a realm.
-const RealmManagementClient = "realm-management"
 
 // siret is the user attribute and claim of the SIRET number, for ProConnect.
 const siret = "siret"
@@ -141,15 +136,6 @@ func ExtraClient(e lasuitev1alpha1.ExtraClient, owner string) keycloak.OIDCClien
 	}
 }
 
-// IdentitySyncClient is the service account client of the Messages identity sync, tagged
-// with its owner.
-func IdentitySyncClient(owner string) keycloak.OIDCClient {
-	return keycloak.OIDCClient{
-		ClientID: IdentitySyncClientID, Name: "Messages identity sync", Enabled: true, ServiceAccountsEnabled: true,
-		Attributes: map[string]string{keycloak.ManagedAttribute: owner},
-	}
-}
-
 // ClientDrift lists the owned fields of got that differ from want. Attributes that the
 // operator does not declare, such as the "+" that Keycloak adds, are not drift.
 func ClientDrift(got, want keycloak.OIDCClient) []string {
@@ -231,25 +217,4 @@ func oidcData(sp *lasuitev1alpha1.SuitePlatform, realm, clientID, secret string)
 		data["internalIssuer"] = []byte(internal)
 	}
 	return data
-}
-
-// IdentitySyncSecret is the identitySync connection Secret of Messages, in the Suite
-// namespace: the Keycloak URL as the pods reach it, the realm and the service account.
-func IdentitySyncSecret(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform, realm, secret string, ca []byte) *corev1.Secret {
-	data := map[string][]byte{
-		keyURL:         []byte(AdminEndpoint(sp)),
-		"realm":        []byte(realm),
-		"clientId":     []byte(IdentitySyncClientID),
-		"clientSecret": []byte(secret),
-	}
-	if len(ca) > 0 {
-		data[infra.KeyCACert] = ca
-	}
-	return &corev1.Secret{
-		TypeMeta: secretType,
-		ObjectMeta: metav1.ObjectMeta{Namespace: s.Namespace, Name: infra.SecretName(s.Name, "messages", ConnectionIdentitySync),
-			Labels: infra.Labels(s.Name)},
-		Type: corev1.SecretTypeOpaque,
-		Data: data,
-	}
 }

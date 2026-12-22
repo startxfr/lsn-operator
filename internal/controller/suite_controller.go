@@ -148,11 +148,17 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return ctrl.Result{}, err
 	}
 	var result ctrl.Result
-	var stepErr error
+	var stepErr, leftErr error
 	var gateRetry time.Duration
 	var gateBefore *metav1.Condition
 	policiesRan := false
 	if sp != nil && sp.DeletionTimestamp.IsZero() {
+		// The clients of the realms that the Suite left are revoked first, whatever the steps after it say: a release, an
+		// infrastructure or an identity that fails does not keep them alive (M10 of lsn-security). Its error is returned at the end,
+		// and stops nothing.
+		var leftRetry time.Duration
+		leftRetry, leftErr = r.reconcileLeftIdentity(ctx, s, sp)
+		result.RequeueAfter = sooner(result.RequeueAfter, leftRetry)
 		gateBefore = meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionReleaseResolved).DeepCopy()
 		gateRetry, stepErr = r.gateVersion(ctx, s, sp)
 		if stepErr == nil {
@@ -217,7 +223,7 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return ctrl.Result{}, err
 	}
 	r.announceGate(s, gateBefore)
-	return result, stepErr
+	return result, errors.Join(stepErr, leftErr)
 }
 
 // refusedByGuardrails ends the pass of a Suite that its guardrails refuse: Degraded with the refusal, nothing applied. A host
@@ -232,6 +238,11 @@ func (r *SuiteReconciler) refusedByGuardrails(ctx context.Context, s *lasuitev1a
 	if refusal.Reason == lasuitev1alpha1.ReasonDomainNotAllowed && named != nil && named.DeletionTimestamp.IsZero() {
 		if err := r.deleteDisabledApps(ctx, s); err != nil && !apierrors.IsConflict(err) {
 			deleteErr = err
+		}
+		// A refused host does not keep alive the clients of a realm that the Suite left: the revocation only removes, and reads no
+		// host (M10 of lsn-security).
+		if _, err := r.reconcileLeftIdentity(ctx, s, named); err != nil {
+			deleteErr = errors.Join(deleteErr, err)
 		}
 	}
 	// The refusal is written whatever the delete gave: a failed delete is retried, and never hides the refusal.
@@ -396,30 +407,9 @@ func (r *SuiteReconciler) reconcileDelete(ctx context.Context, s *lasuitev1alpha
 				"the cluster admin to remove", s.Spec.PlatformRef.Name, refusal.Reason)
 		}
 	}
-	if enrolled {
-		if s.Spec.DeletionPolicy == lasuitev1alpha1.DeletionPolicyDelete {
-			if err := r.deleteRealm(ctx, s); err != nil {
-				if errors.Is(err, errHoldHTTPS) {
-					// The finalizer waits, and nothing in the status of a Suite that is being deleted is looked at: the event is what the
-					// person who deletes it can read.
-					r.warn(s, "RealmDeleteWaiting", "the realm of the Suite is not deleted yet: %s", holdHTTPSMessage)
-				}
-				return ctrl.Result{}, fmt.Errorf("delete the realm of the Suite: %w", err)
-			}
-		}
-		if err := r.deleteOpenSearchAccess(ctx, s); err != nil {
-			return ctrl.Result{}, fmt.Errorf("delete the OpenSearch user of the Suite: %w", err)
-		}
-	}
-	// A namespace that is going away keeps nothing, and its RoleBinding goes with it: the infrastructure of a Retain Suite
-	// cannot be kept there, and waiting for a right that nobody can give back would hold the Suite for ever (lsn-main R1).
-	if going && s.Spec.DeletionPolicy != lasuitev1alpha1.DeletionPolicyDelete {
-		// The API server drops an event that is created in a namespace that is being deleted: the log says it too.
-		logf.FromContext(ctx).Info("the namespace is being deleted: the infrastructure of the Suite is not kept in it",
-			"namespace", s.Namespace, "deletionPolicy", s.Spec.DeletionPolicy)
-		r.warn(s, "NamespaceGoing", "the namespace %s is being deleted: nothing of the infrastructure of this Suite (deletionPolicy %s) "+
-			"can be kept in it, and the Suite is released", s.Namespace, s.Spec.DeletionPolicy)
-	}
+	// With Retain, the infrastructure is released first: a Keycloak that fails or refuses then holds only the clients of the
+	// Suite, never the data that it keeps (M6 of lsn-security). releaseInfra leaves the client Secrets to the Suite, so that they
+	// go with it.
 	if !going && s.Spec.DeletionPolicy != lasuitev1alpha1.DeletionPolicyDelete {
 		if err := r.releaseInfra(ctx, s); err != nil {
 			if apierrors.IsForbidden(err) {
@@ -436,6 +426,28 @@ func (r *SuiteReconciler) reconcileDelete(ctx context.Context, s *lasuitev1alpha
 			return ctrl.Result{}, err
 		}
 		logf.FromContext(ctx).Info("kept the infrastructure of the Suite", "deletionPolicy", s.Spec.DeletionPolicy)
+	}
+	if enrolled {
+		if err := r.cleanUpIdentity(ctx, s, going); err != nil {
+			if errors.Is(err, errHoldHTTPS) {
+				// The finalizer waits, and nothing in the status of a Suite that is being deleted is looked at: the event is what the
+				// person who deletes it can read.
+				r.warn(s, "RealmDeleteWaiting", "the identity of the Suite is not cleaned up yet: %s", holdHTTPSMessage)
+			}
+			return ctrl.Result{}, fmt.Errorf("clean up the identity of the Suite: %w", err)
+		}
+		if err := r.deleteOpenSearchAccess(ctx, s); err != nil {
+			return ctrl.Result{}, fmt.Errorf("delete the OpenSearch user of the Suite: %w", err)
+		}
+	}
+	// A namespace that is going away keeps nothing, and its RoleBinding goes with it: the infrastructure of a Retain Suite
+	// cannot be kept there, and waiting for a right that nobody can give back would hold the Suite for ever (lsn-main R1).
+	if going && s.Spec.DeletionPolicy != lasuitev1alpha1.DeletionPolicyDelete {
+		// The API server drops an event that is created in a namespace that is being deleted: the log says it too.
+		logf.FromContext(ctx).Info("the namespace is being deleted: the infrastructure of the Suite is not kept in it",
+			"namespace", s.Namespace, "deletionPolicy", s.Spec.DeletionPolicy)
+		r.warn(s, "NamespaceGoing", "the namespace %s is being deleted: nothing of the infrastructure of this Suite (deletionPolicy %s) "+
+			"can be kept in it, and the Suite is released", s.Namespace, s.Spec.DeletionPolicy)
 	}
 	return ctrl.Result{}, patchFinalizer(ctx, r.Client, s, false)
 }

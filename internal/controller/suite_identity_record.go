@@ -1,0 +1,97 @@
+/*
+Copyright 2026 STARTX.
+
+SPDX-License-Identifier: MIT
+*/
+
+package controller
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/identity"
+)
+
+// maxRecordedRealms is the MaxItems of status.managedIdentity.realms, and maxKeptClients the one of the kept clients of a realm.
+const (
+	maxRecordedRealms = 8
+	maxKeptClients    = 8
+)
+
+// recordsThisKeycloak tells whether the record of a Suite names the Keycloak of sp: the same SuitePlatform (its UID: one made again
+// under the same name may point at another Keycloak) and the same Keycloak (KeycloakKey: the same URL may be a Keycloak that was
+// built again, and a managed one is not an external one). A record that names another one is never acted on (C1 of lsn-security).
+func recordsThisKeycloak(rec *lasuitev1alpha1.IdentityRecord, sp *lasuitev1alpha1.SuitePlatform) bool {
+	return rec != nil && rec.PlatformUID == sp.UID && rec.Endpoint == identity.KeycloakKey(sp)
+}
+
+// recordRealm records that the operator manages the realm of a Suite on the Keycloak of its platform. It is called once the pass
+// found the realm to be the Suite's own: created now, or tagged with the Suite exactly (a realm of the operator v0.5 is tagged with
+// the Suite before). A realm that the record has already is opened again: the Suite manages it, nothing of it is revoked or kept.
+//
+// A record of another Keycloak is replaced: the operator touches none of the realms that it named, and says so in a Warning event,
+// so that the cluster admin removes their clients by hand. A record that is full keeps its realms, and the new one is not recorded:
+// it is said too, and the operator then never deletes that realm nor revokes its clients.
+func (r *SuiteReconciler) recordRealm(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform, realm string) {
+	rec := s.Status.ManagedIdentity
+	if rec != nil && !recordsThisKeycloak(rec, sp) {
+		if left := unrevokedRealms(rec, ""); len(left) > 0 {
+			r.warn(s, "IdentityRecordReplaced", "the realms %s were recorded on another Keycloak than the one of SuitePlatform %s "+
+				"now: the operator no longer follows them; remove the clients of this Suite there by hand (identity.md)",
+				cappedNames(left), sp.Name)
+		}
+		rec = nil
+	}
+	if rec == nil {
+		rec = &lasuitev1alpha1.IdentityRecord{PlatformUID: sp.UID, Endpoint: identity.KeycloakKey(sp)}
+	} else {
+		rec = rec.DeepCopy()
+	}
+	i := slices.IndexFunc(rec.Realms, func(x lasuitev1alpha1.RecordedRealm) bool { return x.Name == realm })
+	if i >= 0 {
+		rec.Realms[i] = lasuitev1alpha1.RecordedRealm{Name: realm}
+		s.Status.ManagedIdentity = rec
+		return
+	}
+	if len(rec.Realms) >= maxRecordedRealms {
+		// Only a realm whose clients are all revoked, and none kept, makes room: the record of the others is what lets the
+		// operator revoke them later.
+		j := slices.IndexFunc(rec.Realms, func(x lasuitev1alpha1.RecordedRealm) bool { return x.Revoked && len(x.Kept) == 0 })
+		if j < 0 {
+			r.warn(s, "IdentityRecordFull", "the record of the realms of this Suite is full: realm %s is not recorded, and the "+
+				"operator will neither revoke its clients nor delete it (identity.md)", realm)
+			s.Status.ManagedIdentity = rec
+			return
+		}
+		rec.Realms = slices.Delete(rec.Realms, j, j+1)
+	}
+	rec.Realms = append(rec.Realms, lasuitev1alpha1.RecordedRealm{Name: realm})
+	s.Status.ManagedIdentity = rec
+}
+
+// unrevokedRealms are the names of the realms of a record whose clients are not all revoked, or that keep clients, but the realm
+// except.
+func unrevokedRealms(rec *lasuitev1alpha1.IdentityRecord, except string) []string {
+	if rec == nil {
+		return nil
+	}
+	var out []string
+	for _, x := range rec.Realms {
+		if x.Name != except && (!x.Revoked || len(x.Kept) > 0) {
+			out = append(out, x.Name)
+		}
+	}
+	return out
+}
+
+// cappedNames joins names for a message or an event: the first maxNamedSuites, then how many more (M9 of lsn-security: events and
+// conditions name objects, a bounded number of them, and never carry an error text).
+func cappedNames(names []string) string {
+	if len(names) > maxNamedSuites {
+		return strings.Join(names[:maxNamedSuites], ", ") + fmt.Sprintf(" and %d more", len(names)-maxNamedSuites)
+	}
+	return strings.Join(names, ", ")
+}

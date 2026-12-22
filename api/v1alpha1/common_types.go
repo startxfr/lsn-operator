@@ -106,6 +106,13 @@ const (
 	// ConditionGristNotAvailable: True (a warning) on a Suite that enables Grist (spec.apps.grist) while this operator does not run
 	// Grist: nothing is made for it, and nothing else is refused. Absent otherwise.
 	ConditionGristNotAvailable = "GristNotAvailable"
+	// ConditionIdentityLeftover: on a Suite, True (a warning) while a realm that the operator managed for it, and that it no
+	// longer uses, still holds clients of the Suite that the operator has to revoke; False with ClientsKept once only the clients
+	// that the team reuses are left. Absent when nothing is left. It never changes IdentityReady nor Available.
+	ConditionIdentityLeftover = "IdentityLeftover"
+	// ConditionIdentityLeftovers: on a SuitePlatform, True (a warning) while Suites of it still have clients in realms that they
+	// left, or while status.identityResiduals lists what deleted Suites left. Absent otherwise.
+	ConditionIdentityLeftovers = "IdentityLeftovers"
 )
 
 // Condition reasons. They are part of the API: users and tools match on them.
@@ -209,6 +216,26 @@ const (
 	// ReasonRealmConflict: the realm of the Suite exists in Keycloak but was not created by
 	// the operator, which never adopts it.
 	ReasonRealmConflict = "RealmConflict"
+	// ReasonRevocationPending: clients of a realm that the Suite left wait for the apps that use them to run on the Secrets that
+	// the Suite gives now; the message names them.
+	ReasonRevocationPending = "RevocationPending"
+	// ReasonRevocationFailed: Keycloak did not revoke clients of a realm that the Suite left; the operator log has the error, and
+	// the next pass tries again.
+	ReasonRevocationFailed = "RevocationFailed"
+	// ReasonCannotVerify: the operator cannot read a realm that the Suite left with its ownership attribute (Keycloak refuses it,
+	// or gives it without its attributes): it revokes nothing there. The message says what to do by hand.
+	ReasonCannotVerify = "CannotVerify"
+	// ReasonRecordMismatch: the realms that the operator recorded for the Suite are on another Keycloak than the one of its
+	// platform now (another SuitePlatform UID or endpoint): the operator touches none of them. The message says what to do.
+	ReasonRecordMismatch = "RecordMismatch"
+	// ReasonRealmsNotManaged: the platform no longer manages the realms (realmManagement None): the operator cannot revoke the
+	// clients of the Suite in the realm that it left. The message says what to do by hand.
+	ReasonRealmsNotManaged = "RealmsNotManaged"
+	// ReasonClientsKept: only clients that the team reuses, through the Secrets that the Suite gives, are left in a realm that
+	// the Suite left; they are revoked when the Suite is deleted.
+	ReasonClientsKept = "ClientsKept"
+	// ReasonLeftovers: on a SuitePlatform, Suites or deleted Suites left clients in realms of its Keycloak; the message names them.
+	ReasonLeftovers = "Leftovers"
 	// ReasonAppConflict: a resource with the name of an app of the Suite exists and was not
 	// created by the Suite, which never adopts it (ADR-0017).
 	ReasonAppConflict = "AppConflict"

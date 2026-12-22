@@ -1,0 +1,58 @@
+/*
+Copyright 2026 STARTX.
+
+SPDX-License-Identifier: MIT
+*/
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"slices"
+
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
+	"github.com/startxfr/lsn-operator/internal/identity"
+)
+
+// setIdentityLeftovers says, in a Warning condition that changes nothing else, which Suites of the platform still have clients in
+// realms that they left (their condition IdentityLeftover, revocations that wait included, and the clients that a team reuses), and
+// how many entries status.identityResiduals has for deleted Suites (user decision A). The condition of a Suite is written by the
+// operator only: a team has no right on the status. It names Suites only, at most maxNamedSuites (M9 of lsn-security).
+func (r *SuitePlatformReconciler) setIdentityLeftovers(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform) error {
+	suites := &lasuitev1alpha1.SuiteList{}
+	if err := r.List(ctx, suites); err != nil {
+		return err
+	}
+	var names []string
+	for i := range suites.Items {
+		s := &suites.Items[i]
+		if s.Spec.PlatformRef.Name == sp.Name &&
+			meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityLeftover) != nil {
+			names = append(names, identity.Owner(s))
+		}
+	}
+	slices.Sort(names)
+	residuals := len(sp.Status.IdentityResiduals)
+	if len(names) == 0 && residuals == 0 {
+		meta.RemoveStatusCondition(&sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityLeftovers)
+		return nil
+	}
+	msg := ""
+	if len(names) > 0 {
+		msg = "the Suites " + cappedNames(names) + " still have clients in realms that they left (their condition IdentityLeftover)"
+	}
+	if residuals > 0 {
+		if msg != "" {
+			msg += "; "
+		}
+		msg += fmt.Sprintf("deleted Suites left clients in Keycloak: %d entries in status.identityResiduals, to revoke by hand "+
+			"and then remove (identity.md)", residuals)
+	}
+	meta.SetStatusCondition(&sp.Status.Conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionIdentityLeftovers,
+		Status: metav1.ConditionTrue, ObservedGeneration: sp.Generation, Reason: lasuitev1alpha1.ReasonLeftovers, Message: msg})
+	return nil
+}

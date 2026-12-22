@@ -1016,7 +1016,10 @@ var infraKinds = []schema.GroupVersionKind{
 
 // releaseInfra keeps the data of a Suite with deletionPolicy Retain: it removes the
 // Suite's owner references from its infrastructure objects, so that the garbage collector
-// leaves them. A kind whose API is not served is skipped.
+// leaves them. A kind whose API is not served is skipped. The client Secrets (the oidc
+// Secrets and the identity sync Secret of Messages, rederived) are not data: they hold the
+// secrets of clients that the deletion revokes, and they go with the Suite (M6 of
+// lsn-security, user decision B).
 func (r *SuiteReconciler) releaseInfra(ctx context.Context, s *lasuitev1alpha1.Suite) error {
 	for _, gvk := range infraKinds {
 		list := &unstructured.UnstructuredList{}
@@ -1030,6 +1033,9 @@ func (r *SuiteReconciler) releaseInfra(ctx context.Context, s *lasuitev1alpha1.S
 		}
 		for i := range list.Items {
 			obj := &list.Items[i]
+			if gvk.Kind == secretTypeMeta.Kind && rederived(s, obj.GetName()) {
+				continue
+			}
 			refs := obj.GetOwnerReferences()
 			kept := make([]metav1.OwnerReference, 0, len(refs))
 			for _, ref := range refs {

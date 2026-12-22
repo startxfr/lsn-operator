@@ -214,6 +214,10 @@ func (r *SuiteReconciler) reconcileIdentity(ctx context.Context, s *lasuitev1alp
 			}
 		}
 	}
+	// The realm is the Suite's own now (created, or tagged with the Suite): the record says so, and is what the operator later acts
+	// on when the Suite leaves it or is deleted (F20). A Suite that an operator before v0.12 managed gets its record here, on its first
+	// pass.
+	r.recordRealm(s, sp, name)
 	// A drift of the content of the realm (the user profile, the first broker login flow)
 	// that the operator cannot repair is reported, but it neither stops the clients, through
 	// which the users sign in, nor makes the Suite unavailable: that flow only serves
@@ -304,13 +308,11 @@ type desiredClient struct {
 	client keycloak.OIDCClient
 	// mapper is added to the client when it has none of that name.
 	mapper *keycloak.ProtocolMapper
-	// serviceAccount is the identity sync client: realm-management roles and the
-	// kc-admin-api scope.
-	serviceAccount bool
 }
 
-// desiredClients are the clients of the enabled apps of a Suite (WP-0004 T10): one per app
-// that signs users in, and the Messages identity sync.
+// desiredClients are the clients of the enabled apps of a Suite (WP-0004 T10): one per app that signs users in. The Messages
+// identity sync client is not one any more: nothing used it, and it could manage the users of the realm (F28); a client of that
+// ID that the Suite made before is unwanted, and deleteUnwantedClients revokes it.
 func desiredClients(s *lasuitev1alpha1.Suite, grist bool) (out []desiredClient, ignored []string) {
 	siret := identity.SiretMapper()
 	owner := identity.Owner(s)
@@ -324,9 +326,6 @@ func desiredClients(s *lasuitev1alpha1.Suite, grist bool) (out []desiredClient, 
 	add(release.AppDocs, "Docs", apps.Docs != nil && apps.Docs.Enabled)
 	add(release.AppDrive, "Drive", apps.Drive != nil && apps.Drive.Enabled)
 	add(release.AppMessages, "Messages", apps.Messages != nil && apps.Messages.Enabled)
-	if apps.Messages != nil && apps.Messages.Enabled {
-		out = append(out, desiredClient{app: release.AppMessages, client: identity.IdentitySyncClient(owner), serviceAccount: true})
-	}
 	// Grist has a client of its own (its callback is /oauth2/callback, and it has no back-channel logout), and only when this operator runs Grist: with the flag off a Suite that enables it gets no
 	// client for an app that does not run. No mapper: Grist reads the e-mail, never the SIRET.
 	if grist && apps.Grist != nil && apps.Grist.Enabled {
@@ -358,13 +357,15 @@ func clientSecretName(s *lasuitev1alpha1.Suite, clientID string) string {
 }
 
 // deleteUnwantedClients deletes the clients of the realm that the Suite owns and no longer
-// wants, such as the client of a disabled app or of a removed extraClients entry, with
-// their connection Secrets. Clients of other owners, and the ones without the ownership
-// tag, are never touched. The client goes first, so that its secret stops working in Keycloak
-// whatever happens to the Secret; then its Secret. Only the errors of Keycloak are returned: a
-// Secret that cannot be deleted is logged and fails nothing (lsn-security's R11 on de6fe46). An oidc
-// Secret is left for pruneClientSecrets on a later pass; the identity sync Secret of Messages, which
-// the prune always keeps, is not: it is deleted by hand (identity.md).
+// wants, such as the client of a disabled app, of a removed extraClients entry, or the
+// identity sync client of Messages (F28), with their connection Secrets. Clients of other
+// owners, and the ones without the ownership tag, are never touched. The client goes first, so
+// that its secret stops working in Keycloak whatever happens to the Secret; then its Secret, and
+// only once Keycloak deleted the client or answered that it is gone (M8 of lsn-security): a
+// Secret whose client is still alive is kept, so that its credential is never lost while it
+// still works. Only the errors of Keycloak are returned: a Secret that cannot be deleted is logged
+// and fails nothing (lsn-security's R11 on de6fe46). An oidc Secret is left for pruneClientSecrets on
+// a later pass.
 func (r *SuiteReconciler) deleteUnwantedClients(ctx context.Context, admin keycloak.Admin, s *lasuitev1alpha1.Suite,
 	realm string, existing []keycloak.OIDCClient, wanted map[string]bool) error {
 	owner := identity.Owner(s)
@@ -382,6 +383,7 @@ func (r *SuiteReconciler) deleteUnwantedClients(ctx context.Context, admin keycl
 			logf.FromContext(ctx).Info("deleted a client that the Suite no longer has", "realm", realm, "client", c.ClientID)
 		case keycloakAnswered(clientErr):
 			errs = append(errs, clientErr)
+			continue
 		default:
 			return errors.Join(append(errs, clientErr)...)
 		}
@@ -404,14 +406,12 @@ func keycloakAnswered(err error) bool {
 }
 
 // keptClientSecrets are the names of the client Secrets that the Suite writes for the clients it wants: the name that
-// writeClientSecret gives (from the app of the client), the name of its client id, and the identity sync Secret of Messages.
+// writeClientSecret gives (from the app of the client) and the name of its client id.
 func keptClientSecrets(s *lasuitev1alpha1.Suite, desired []desiredClient) map[string]bool {
-	keep := map[string]bool{clientSecretName(s, identity.IdentitySyncClientID): true}
+	keep := map[string]bool{}
 	for _, d := range desired {
 		keep[clientSecretName(s, d.client.ClientID)] = true
-		if !d.serviceAccount {
-			keep[infra.SecretName(s.Name, d.app, identity.ConnectionOIDC)] = true
-		}
+		keep[infra.SecretName(s.Name, d.app, identity.ConnectionOIDC)] = true
 	}
 	return keep
 }
@@ -421,7 +421,8 @@ func keptClientSecrets(s *lasuitev1alpha1.Suite, desired []desiredClient) map[st
 // Secret delete that failed after the client delete, in an earlier version). It goes by the clients that the spec wants,
 // never by what Keycloak lists. It only deletes a Secret named <suite>-<client>-oidc that this Suite controls, that very
 // object (deleteOwnSecret, by UID): never a Secret that a team wrote, one that another Suite controls, one that a Suite of
-// this name released with Retain, nor the identity sync Secret of Messages.
+// this name released with Retain. The identity sync Secret of Messages is not an oidc Secret: deleteUnwantedClients deletes it
+// with its client.
 func (r *SuiteReconciler) pruneClientSecrets(ctx context.Context, s *lasuitev1alpha1.Suite, desired []desiredClient) error {
 	list := &corev1.SecretList{}
 	if err := r.List(ctx, list, client.InNamespace(s.Namespace), client.MatchingLabels{infra.LabelSuite: s.Name}); err != nil {
@@ -550,19 +551,6 @@ func (r *SuiteReconciler) syncClients(ctx context.Context, admin keycloak.Admin,
 				return "", "", err
 			}
 		}
-		if d.serviceAccount && (created || deep) {
-			user, err := admin.ServiceAccountUserID(ctx, realm, got.ID)
-			if err != nil {
-				return "", "", err
-			}
-			if err := admin.AddClientRoles(ctx, realm, user, identity.RealmManagementClient, identity.IdentitySyncRoles...); err != nil {
-				return "", "", err
-			}
-			err = admin.AddDefaultClientScope(ctx, realm, got.ID, keycloak.AdminScope)
-			if err != nil && !errors.Is(err, keycloak.ErrScopeNotFound) {
-				return "", "", err
-			}
-		}
 		if !secrets {
 			continue
 		}
@@ -611,9 +599,6 @@ func leftoverOIDC(sec *corev1.Secret) bool {
 func (r *SuiteReconciler) writeClientSecret(ctx context.Context, admin keycloak.Admin, s *lasuitev1alpha1.Suite,
 	sp *lasuitev1alpha1.SuitePlatform, realm string, d desiredClient, id string, refresh bool, ca []byte) error {
 	desired := func(secret string) *corev1.Secret {
-		if d.serviceAccount {
-			return identity.IdentitySyncSecret(s, sp, realm, secret, ca)
-		}
 		return identity.OIDCSecret(s, sp, d.app, realm, d.client.ClientID, secret, ca)
 	}
 	if !refresh {
@@ -672,12 +657,13 @@ func (r *SuiteReconciler) connectionOnly(ctx context.Context, s *lasuitev1alpha1
 			missing = append(missing, "Secret "+ref.Name)
 		case err != nil:
 			return 0, err
-		case app == release.AppGrist && leftoverOIDC(sec):
-			// The name of the Secret of Grist is the Suite's own and spec.identity.clients has no field to change it: the Secret that the operator made
-			// while it managed the realm (issuer, client and secret of the realm of the platform) would be taken for the team's, and Grist would go on signing
-			// users in against the old realm while IdentityReady says ConnectionOnly. The team replaces it with its own (R11, lsn-security).
-			missing = append(missing, "a Secret of your own named "+ref.Name+" for Grist: this one was made by the operator or is being deleted (delete it and write clientId, clientSecret and issuer, with no label "+
-				"lasuite.startx.fr/suite, no label app.kubernetes.io/managed-by=lsn-operator, and no owner that is a Suite or an object of the operator)")
+		case leftoverOIDC(sec):
+			// A Secret that the operator made while it managed the realm (issuer, client and secret of the realm of the platform) would be taken for
+			// the team's, and the app would go on signing users in against the old realm while IdentityReady says ConnectionOnly. The name of the
+			// Secret of Grist is the Suite's own, and spec.identity.clients has no field to change it (R11, lsn-security); the other apps may name
+			// such a Secret in spec.identity.clients (F24). The team gives its own.
+			missing = append(missing, "a Secret of your own named "+ref.Name+" for "+app+": this one was made by the operator or is being deleted (delete it, or name another, with clientId and clientSecret"+
+				gristIssuer(app)+", no label lasuite.startx.fr/suite, no label app.kubernetes.io/managed-by=lsn-operator, and no owner that is a Suite or an object of the operator)")
 		case len(sec.Data["clientId"]) == 0 || len(sec.Data["clientSecret"]) == 0:
 			missing = append(missing, "clientId and clientSecret in Secret "+ref.Name)
 		case app == release.AppGrist && len(sec.Data["issuer"]) == 0:
@@ -698,6 +684,14 @@ func (r *SuiteReconciler) connectionOnly(ctx context.Context, s *lasuitev1alpha1
 	return 0, nil
 }
 
+// gristIssuer is what the Secret of Grist needs on top of the client, for the message of connectionOnly.
+func gristIssuer(app string) string {
+	if app == release.AppGrist {
+		return " and issuer"
+	}
+	return ""
+}
+
 // mergedAttributes keeps the attributes that Keycloak and others set on a realm, with the
 // operator's own on top: UpdateRealm replaces the whole attribute map.
 func mergedAttributes(got, want map[string]string) map[string]string {
@@ -710,15 +704,22 @@ func mergedAttributes(got, want map[string]string) map[string]string {
 }
 
 // realmOwnedBy tells why the realm of a Suite, tagged with owner, is not the Suite's.
-// A realm tagged by the operator v0.5, which did not name its Suite, is the Suite's when
-// no other Suite on the same Keycloak uses a realm of that name; the next update writes
-// the Suite as its owner. When several do, none takes it.
+// A realm tagged by the operator v0.5, which did not name its Suite, is the Suite's only
+// when the cluster admin names it for that Suite on the platform (identity.AdoptsLegacyRealm,
+// user decision F: a team cannot take another team's v0.5 realm, its users and its clients
+// by naming it), and no other Suite on the same Keycloak uses a realm of that name; the next
+// update writes the Suite as its owner. When several do, none takes it.
 func (r *SuiteReconciler) realmOwnedBy(ctx context.Context, s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform,
 	realm, owner string) (string, error) {
 	switch owner {
 	case identity.Owner(s):
 		return "", nil
 	case keycloak.LegacyOwner:
+		if !identity.AdoptsLegacyRealm(sp, identity.Owner(s), realm) {
+			return fmt.Sprintf("realm %s was created by the operator v0.5 without the name of its Suite: the operator takes it "+
+				"for this Suite only when the cluster admin names it in the annotation %s of SuitePlatform %s (%s=%s)",
+				realm, identity.AnnotationAdoptLegacyRealms, sp.Name, identity.Owner(s), realm), nil
+		}
 		others, err := r.realmClaimants(ctx, s, sp, realm)
 		if err != nil || len(others) == 0 {
 			return "", err
@@ -1022,40 +1023,6 @@ func jsonSubset(got, want any) bool {
 	default:
 		return reflect.DeepEqual(got, want)
 	}
-}
-
-// deleteRealm deletes the realm of a Suite with deletionPolicy Delete, when the Suite owns
-// it: tagged with the Suite, or tagged by the operator v0.5 and used by no other Suite. A
-// missing platform, Keycloak or realm leaves nothing to delete.
-func (r *SuiteReconciler) deleteRealm(ctx context.Context, s *lasuitev1alpha1.Suite) error {
-	sp := &lasuitev1alpha1.SuitePlatform{}
-	if err := r.Get(ctx, client.ObjectKey{Name: s.Spec.PlatformRef.Name}, sp); err != nil {
-		return client.IgnoreNotFound(err)
-	}
-	if !identity.UsesManagedIdentity(s, sp) {
-		return nil
-	}
-	admin, why, err := r.realmAdmin(ctx, s, sp)
-	if err != nil || why != "" {
-		return err
-	}
-	name := identity.RealmName(s)
-	got, err := admin.GetRealm(ctx, name)
-	switch {
-	case errors.Is(err, keycloak.ErrNotFound), errors.Is(err, keycloak.ErrForbidden):
-		return nil
-	case err != nil:
-		return err
-	case got.Owner() == keycloak.LegacyOwner:
-		others, err := r.realmClaimants(ctx, s, sp, name)
-		if err != nil || len(others) > 0 {
-			return err
-		}
-	case got.Owner() != identity.Owner(s):
-		return nil
-	}
-	logf.FromContext(ctx).Info("deleting the realm of the Suite", "realm", name)
-	return admin.DeleteRealm(ctx, name)
 }
 
 // followIdentity makes an Available Suite Progressing or Degraded while the identity it

@@ -2808,6 +2808,64 @@ spec:
                 - http
                 - https
                 type: string
+              managedIdentity:
+                description: |-
+                  ManagedIdentity is the record of the realms that the operator managed for this Suite (F20). The operator alone writes it, and
+                  it acts on a realm, to revoke the clients of the Suite there or to delete it, only when this record names it, on the Keycloak
+                  that the record names: a Suite made again under the same name starts with no record.
+                properties:
+                  endpoint:
+                    description: |-
+                      Endpoint names that Keycloak, whatever its transport: managed:<namespace>/<name> for the Keycloak that the operator runs, or
+                      the URL of an external one. The operator touches none of these realms while the platform names another.
+                    maxLength: 2048
+                    type: string
+                  platformUID:
+                    description: |-
+                      PlatformUID is the UID of the SuitePlatform whose Keycloak holds the realms. A SuitePlatform made again under the same name
+                      has another UID: the operator then touches none of these realms.
+                    type: string
+                  realms:
+                    description: Realms are the realms that the operator managed for
+                      the Suite on that Keycloak.
+                    items:
+                      description: RecordedRealm is a realm that the operator managed
+                        for a Suite.
+                      properties:
+                        fromSpec:
+                          description: |-
+                            FromSpec is set on a realm that the operator did not record while it managed it (a Suite that left the managed identity
+                            before v0.12): its name comes from the spec, the clients of the Suite there are revoked, and the realm is never deleted.
+                          type: boolean
+                        kept:
+                          description: |-
+                            Kept are the clients of the Suite that the operator left in this realm, because the Secret that the Suite gives for that app
+                            holds that very client and its secret. They are revoked when the Suite is deleted.
+                          items:
+                            maxLength: 255
+                            type: string
+                          maxItems: 8
+                          type: array
+                        name:
+                          maxLength: 255
+                          type: string
+                        revoked:
+                          description: |-
+                            Revoked is set once the clients of the Suite in this realm are revoked, but the kept ones, as a new list of the clients of
+                            the realm showed: the operator then calls Keycloak for this realm no more, until the Suite manages it again.
+                          type: boolean
+                      required:
+                      - name
+                      type: object
+                    maxItems: 8
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                required:
+                - endpoint
+                - platformUID
+                type: object
               observedGeneration:
                 format: int64
                 type: integer
