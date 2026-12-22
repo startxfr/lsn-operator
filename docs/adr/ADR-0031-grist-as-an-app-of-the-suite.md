@@ -540,6 +540,9 @@ The review of lsn-security on the merge of T5 and T13a (R11 on `832f6e5`, `0b14e
 - **D2 (the user): Grist refuses a platform-default external PostgreSQL or S3**, with a clear condition, until D5 slice 2 (per-Suite isolation) is done. It fails closed. Grist alone refuses it: Docs, Drive and Messages keep the sharing between Suites on a platform-default external service until D5 slice 2 (a known open
   residual, WP-0013, D5). Until option 1 of ADR-0024 is implemented, such a service gives every Suite the same database `grist`, the same `bucket.grist` and the same credentials.
 - **D3 (the user): the operator owns the memory limit and `maxmemory` of the Valkey of Grist.** `noeviction` plus AOF must not fill the 1Gi volume or the node, with a Valkey component that is external or shared as well.
+- **D4 (the user): the flag is a kill switch for what the Suite made.** With `--enable-grist` off, the Suite deletes the Grist resources that it created, exactly as when Grist is disabled in the Suite; the database and the bucket
+  stay. This replaces the ruling of the first amendments that the flag is not a kill switch (a Grist that runs was left as it was). Until the code exists, the flag off freezes a Grist that runs (`Degraded`, `UnsupportedKind`, nothing applied)
+  and prunes the NetworkPolicy of its Valkey; the user guide says so. The code comes after the merge, as its own commit with an envtest.
 - **The Valkey of Grist is always the built-in one.** An earlier ruling said that an external Valkey is refused; the code does not read the external component for Grist at all and builds its own instance, which is safer. The ruling is
   amended: there is no external Valkey for Grist, by construction.
 - **The identity half of L6** (Grist in `SignsIn`, `desiredClients`, `UsesManagedIdentity`) is not done: a Suite writes no oidc Secret for Grist and the Grist controller trusts nothing, which fails closed. It is done after the merge,

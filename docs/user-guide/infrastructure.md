@@ -288,7 +288,8 @@ the claims of the doc workers (the volume claim templates of a StatefulSet are n
 `<suite>-grist-*`, the database and the role `grist` in PostgreSQL (the role can still log in with the password of `<suite>-grist-database`) and the documents in the bucket.
 
 Running the operator without `--enable-grist` does not stop a Grist that is already deployed. The `Grist` resource stays `Degraded` (`UnsupportedKind`), nothing more is applied (no drift correction, no update of the values
-or of the CA), its pods keep running unmanaged, and they lose their Valkey, because the NetworkPolicy of the Valkey of Grist is removed. To remove a Grist, disable it in its `Suite`.
+or of the CA), its pods keep running unmanaged, and they lose their Valkey, because the NetworkPolicy of the Valkey of Grist is removed. To remove a Grist, disable it in its `Suite`. This is how the operator behaves today: the decision is that, with the flag off, a `Suite` deletes the Grist resources that it created, as a disable does, and keeps the
+database and the bucket; that is not coded yet.
 
 An S3 service behind a private CA is not supported yet.
 

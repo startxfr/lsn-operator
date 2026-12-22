@@ -193,6 +193,9 @@ and the app runs on kind and on the OpenShift lab with the edition and the login
     option 1 of ADR-0024 is implemented, a platform-default external service gives every Suite the same database `grist`, the same `bucket.grist` and the same credentials. The code comes after the merge, as its own commit and review.
   - D3 (the user, 2026-12-22): the operator owns the memory limit and `maxmemory` of the Valkey of Grist, so that `noeviction` plus AOF cannot fill the 1Gi volume or the node, also when the Valkey component is external or
     shared (today `maxmemory` follows the shared component and there is none with an external one). Own commit and review after the merge.
+  - D4 (the user, 2026-12-22, from the note of lsn-security on the kill switch): with `--enable-grist` off, the Suite deletes the Grist resources that it created, exactly as when Grist is disabled in the Suite; the database and the
+    bucket stay. Today the flag off freezes a Grist that runs (it stays Degraded, nothing more is applied) and prunes the NetworkPolicy of its Valkey, which the user guide says. The code comes after the merge, as its own commit with an
+    envtest: flag off leads to the resources being deleted and the data kept. It replaces the note "the flag is not a kill switch" (Notes).
   - L6, the Suite half: Grist in `identity.SignsIn`, `desiredClients` and `identity.UsesManagedIdentity`, and in `app_reader_wiring_test.go`. Until then a Suite writes no oidc Secret for Grist and nothing is trusted (fail closed).
     Own commit and review after the merge.
   - T12, the lab gate, with the image that carries the patches of the fork.
@@ -270,7 +273,8 @@ reads source for these patterns only; any other way to compute the value is for 
   exists in the API and is not supported until the flag is on. The flag is switched on only after the patch of the fork for the boot key (fork WP-0014, T9: case-sensitive routing, and the boot login off or the key
   never printed while OIDC is active, with a test that lsn-security can run) is reviewed and in the image.
 - The flag is not a kill switch (lsn-security, 2026-12-19): with `--enable-grist` off, a Grist that already runs is left as it is (the Suite that still enables it says why it creates nothing, and a Suite that disables Grist
-  deletes the Grist it made). To stop a Grist that runs, delete the resource or disable it in its Suite.
+  deletes the Grist it made). To stop a Grist that runs, delete the resource or disable it in its Suite. **Superseded by D4 (the user, 2026-12-22, T17):** once D4 is coded, the flag off deletes the Grist resources that a Suite created,
+  as a disable in the Suite does, and keeps the database and the bucket.
 - `adminEmail` on a Suite (ruling of lsn-main, 2026-12-19, within the decision of the user): on a Grist that a Suite made, the Suite owns the field. The pods get the address of the Suite whatever the leaf of the Grist holds (none in the
   Suite: the reserved address) and the Suite sets the leaf back; a delegated administrator of the app cannot make themselves the administrator of the install. A Grist is the Suite's only if the Suite enables it, controls it by name
   and UID and recorded its UID in `status.createdApps` (P4), which it does only for the Grist that it creates itself: Grist has no record-on-equal (ADR-0031, fifth amendment). A Grist that a user created first, with the
