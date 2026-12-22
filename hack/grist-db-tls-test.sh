@@ -17,6 +17,8 @@
 # Usage: POSTGRES_IMAGE=<name@sha256:...> NODE_IMAGE=<name@sha256:...> hack/grist-db-tls-test.sh <clone of lsn-grist-core> [commit (default HEAD)]
 # Point TMPDIR at a disk with room if / is short of space.
 set -euo pipefail
+# The classes of the guard below name ASCII only: no locale makes an accented letter a digit.
+export LC_ALL=C
 
 if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
 	echo "usage: $0 <clone of lsn-grist-core> [commit]" >&2
@@ -30,7 +32,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 POSTGRES_IMAGE=${POSTGRES_IMAGE:?set POSTGRES_IMAGE to a PostgreSQL 16 image, by digest (name@sha256:...)}
 NODE_IMAGE=${NODE_IMAGE:?set NODE_IMAGE to a node image, by digest (name@sha256:...)}
 for image in "$POSTGRES_IMAGE" "$NODE_IMAGE"; do
-	[[ $image =~ ^[^@[:space:]]+@sha256:[0-9a-f]{64}$ ]] || { echo "the image $image is not pinned by digest (name@sha256:<64 lower-case hex digits>)" >&2; exit 2; }
+	[[ $image =~ ^[[:alnum:]][^@[:space:]]*@sha256:[0123456789abcdef]{64}$ ]] || { echo "the image $image is not pinned by digest (name@sha256:<64 lower-case hex digits>)" >&2; exit 2; }
 done
 PG_VERSION=8.6.0
 
