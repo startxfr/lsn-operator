@@ -237,10 +237,10 @@ func (r *SuiteReconciler) refusedByGuardrails(ctx context.Context, s *lasuitev1a
 		}
 	}
 	// The refusal is written whatever the delete gave: a failed delete is retried, and never hides the refusal.
-	if err := r.writeStatus(ctx, s, statusBefore); err != nil {
-		return ctrl.Result{}, errors.Join(deleteErr, err)
+	if err := errors.Join(deleteErr, r.writeStatus(ctx, s, statusBefore)); err != nil {
+		return ctrl.Result{}, err
 	}
-	return ctrl.Result{RequeueAfter: namespaceRetryDelay}, deleteErr
+	return ctrl.Result{RequeueAfter: namespaceRetryDelay}, nil
 }
 
 // suitesOfNamespace is the requests for the Suites of a namespace.
@@ -257,10 +257,10 @@ func (r *SuiteReconciler) suitesOfNamespace(ctx context.Context, namespace strin
 	return requests
 }
 
-// guardrails checks the hostnames of the Suite, then the Suite against the namespaces and the domains that its platform
-// allows (ADR-0028). A platform that sets none allows every namespace and every domain, not a host that is no hostname: that
-// check comes first and needs no platform, so that no step (the expected bucket CORS rule, the Keycloak clients, the URLs
-// that the apps get) ever reads a hostname that it refused. The apps of a refused Suite wait too (suiteHostsRefusal).
+// guardrails checks the Suite against the namespaces that its platform allows, then its hostnames, then the domains that
+// its platform allows (ADR-0028). A platform that sets none allows every namespace and every domain, not a host that is no
+// hostname: that check needs no platform, and comes before every step that reads a hostname (the expected bucket CORS rule,
+// the Keycloak clients, the URLs that the apps get). The apps of a refused Suite wait too (suiteHostsRefusal).
 func (r *SuiteReconciler) guardrails(ctx context.Context, s *lasuitev1alpha1.Suite,
 	sp *lasuitev1alpha1.SuitePlatform) (*access.Refusal, error) {
 	guarded := r.Access != nil && sp != nil

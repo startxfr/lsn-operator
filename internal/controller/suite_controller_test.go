@@ -247,11 +247,11 @@ var _ = Describe("Suite controller", func() {
 		By("the hostname of an app outside the allowed domains (the domain alone is not the only host)")
 		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
 		got.Spec.Apps.Docs = &lasuitev1alpha1.SuiteApp{Enabled: true,
-			AppSettings: lasuitev1alpha1.AppSettings{Hostname: "docs.evil.org"}}
+			AppSettings: lasuitev1alpha1.AppSettings{Hostname: "docs.evil.test"}}
 		Expect(k8sClient.Update(ctx, got)).To(Succeed())
 		c = expectCondition(pass().Status.Conditions, lasuitev1alpha1.ConditionDegraded, metav1.ConditionTrue,
 			lasuitev1alpha1.ReasonDomainNotAllowed)
-		Expect(c.Message).To(ContainSubstring("docs.evil.org"))
+		Expect(c.Message).To(ContainSubstring("docs.evil.test"))
 	})
 
 	It("is Degraded while its SuitePlatform does not exist", func() {

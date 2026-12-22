@@ -28,7 +28,7 @@ func TestDomainAllowed(t *testing.T) {
 		{[]string{"*.example.com"}, "a.b.example.com", true},
 		{[]string{"*.example.com"}, "example.com", false},
 		{[]string{"*.example.com"}, "badexample.com", false},
-		{[]string{"*.example.com"}, "example.com.evil.org", false},
+		{[]string{"*.example.com"}, "example.com.evil.test", false},
 		{[]string{"example.org", "*.example.com"}, "Acme.Example.COM.", true},
 		{[]string{"*."}, "x.", false},
 	} {
@@ -104,7 +104,7 @@ func TestHostnameRefusal(t *testing.T) {
 		strings.Repeat("a", 64) + ".example.org": "more than 63 characters",
 		"-docs.example.org":                      "starts or ends with -",
 		"localhost":                              "a single label",
-		"10.0.0.1":                               "an address is no hostname",
+		"10.0.0.1":                               "two letters or more",
 	} {
 		if r := HostnameRefusal(host); r == nil || !strings.Contains(r.Message, rule) {
 			t.Errorf("%.20s: %+v, want %q", host, r, rule)

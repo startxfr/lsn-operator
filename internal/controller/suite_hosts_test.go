@@ -50,7 +50,7 @@ func TestEachAppHostnameIsChecked(t *testing.T) {
 			{"no DNS name", "Bad." + app + ".example.com", nil, true},
 			{"an address", "10.0.0.1", nil, true},
 			{"inside allowedDomains", app + ".example.com", []string{"example.com", "*.example.com"}, false},
-			{"outside allowedDomains", app + ".evil.org", []string{"example.com", "*.example.com"}, true},
+			{"outside allowedDomains", app + ".evil.test", []string{"example.com", "*.example.com"}, true},
 		} {
 			s, sp := kindsSuite()
 			sp.Spec.AllowedDomains = tc.allowed
@@ -72,48 +72,26 @@ func TestEachAppHostnameIsChecked(t *testing.T) {
 	}
 }
 
-// TestSuiteHostnamesCoverEveryPublicHostname checks item 4 of lsn-security's R11 on 5e9b458..8df426a: every field of
-// Suite.spec.apps whose name ends in Hostname is checked by suiteHostnames, unless the list below excludes it with a reason. A new
-// app or a new hostname field fails here until it is checked or listed. The Grist merge (L6) must check the Grist hostnames
-// (hostname, and its untrusted hostname) and empty its entries. It sees struct and pointer fields, not slices or maps, and
-// only names that end in Hostname: the mail domains and the technical domain of Messages are guarded by their CRD pattern.
+// TestSuiteHostnamesCoverEveryPublicHostname checks item 4 of lsn-security's R11 on 5e9b458..8df426a, and item 8 of its R11 on
+// de6fe46..c86b4c7: every field of Suite.spec.apps whose name or JSON name says host, domain, url or origin is either a hostname
+// that suiteHostnames checks, or listed below with the reason it is not. The walk follows struct, pointer, slice and map fields,
+// and fails on an unexported embedded struct and on a path seen twice. A new app or a new such field fails here until it is
+// checked or listed. The Grist merge (L6) must check the Grist hostnames (hostname, and the untrusted hostname that L6 adds,
+// which this walk will find by its name) and remove their entries.
 func TestSuiteHostnamesCoverEveryPublicHostname(t *testing.T) {
-	excluded := map[string]string{
+	notHostnames := map[string]string{
 		"FileScanner.Hostname": "reached inside the cluster only: suiteOwnedSpec clears it, and it names no Route",
 		"Grist.Hostname":       "Grist is not rendered by a Suite before L6 (gristWarning): L6 checks it and removes this entry",
+		"Messages.MailDomains": "mail domains: no Route and no URL; only allowedDomains reads them (no CRD pattern)",
+		"Messages.TechnicalDomain": "the technical mail domain: no Route and no URL; a CRD pattern, and allowedDomains, " +
+			"check it",
+		"Messages.Relay.Host": "the SMTP relay that the MTA of Messages sends through: no Route, no URL of a browser or of " +
+			"Keycloak",
 	}
 	s := &lasuitev1alpha1.Suite{}
 	s.Spec.Domain = "acme.example.com"
-	set := map[string]string{}
-	var walk func(v reflect.Value, path string, depth int)
-	walk = func(v reflect.Value, path string, depth int) {
-		if depth > 6 {
-			return
-		}
-		for i := 0; i < v.NumField(); i++ {
-			f, field := v.Field(i), v.Type().Field(i)
-			if !field.IsExported() {
-				continue
-			}
-			name := path
-			if !field.Anonymous {
-				name = path + "." + field.Name
-			}
-			switch {
-			case f.Kind() == reflect.Bool && field.Name == "Enabled":
-				f.SetBool(true)
-			case f.Kind() == reflect.String && strings.HasSuffix(field.Name, "Hostname"):
-				value := fmt.Sprintf("h%d.example.com", len(set))
-				f.SetString(value)
-				set[name] = value
-			case f.Kind() == reflect.Struct:
-				walk(f, name, depth+1)
-			case f.Kind() == reflect.Pointer && f.Type().Elem().Kind() == reflect.Struct:
-				f.Set(reflect.New(f.Type().Elem()))
-				walk(f.Elem(), name, depth+1)
-			}
-		}
-	}
+	w := &hostFieldWalker{t: t, set: map[string]string{}, seen: map[string]bool{}}
+	set := w.set
 	apps := reflect.ValueOf(&s.Spec.Apps).Elem()
 	for i := 0; i < apps.NumField(); i++ {
 		f := apps.Field(i)
@@ -121,21 +99,21 @@ func TestSuiteHostnamesCoverEveryPublicHostname(t *testing.T) {
 			t.Fatalf("spec.apps.%s is not a pointer to a struct: this test needs to learn it", apps.Type().Field(i).Name)
 		}
 		f.Set(reflect.New(f.Type().Elem()))
-		walk(f.Elem(), apps.Type().Field(i).Name, 0)
+		w.walk(f.Elem(), apps.Type().Field(i).Name, 0)
 	}
 	hosts := suiteHostnames(s)
-	for path, value := range set {
-		why, skip := excluded[path]
+	for path, v := range set {
+		why, listed := notHostnames[path]
 		switch {
-		case skip && slices.Contains(hosts, value):
-			t.Errorf("%s is checked now: remove it from the exclusions (%s)", path, why)
-		case !skip && !slices.Contains(hosts, value):
+		case listed && slices.Contains(hosts, v):
+			t.Errorf("%s is checked now: remove it from the list (%s)", path, why)
+		case !listed && !slices.Contains(hosts, v):
 			t.Errorf("%s is a hostname that suiteHostnames does not check (%v)", path, hosts)
 		}
 	}
-	for path := range excluded {
+	for path := range notHostnames {
 		if _, ok := set[path]; !ok {
-			t.Errorf("the exclusion %s names no field any more: remove it", path)
+			t.Errorf("the entry %s names no field any more: remove it", path)
 		}
 	}
 }
@@ -160,5 +138,100 @@ func TestTheNamespaceComesBeforeTheHosts(t *testing.T) {
 	if refusal, err := r.guardrails(context.Background(), s, sp); err != nil || refusal == nil ||
 		refusal.Reason != lasuitev1alpha1.ReasonDomainNotAllowed {
 		t.Errorf("an allowed namespace and a refused host: %+v %v", refusal, err)
+	}
+}
+
+// hostFieldWalker sets every field of an app whose name or JSON name says host, domain, url or origin to a value of its own,
+// recorded by path in set, and enables every app on its way (TestSuiteHostnamesCoverEveryPublicHostname).
+type hostFieldWalker struct {
+	t    *testing.T
+	set  map[string]string
+	seen map[string]bool
+}
+
+func hostLike(f reflect.StructField) bool {
+	name := strings.ToLower(f.Name + " " + strings.Split(f.Tag.Get("json"), ",")[0])
+	return slices.ContainsFunc([]string{"host", "domain", "url", "origin"}, func(w string) bool {
+		return strings.Contains(name, w)
+	})
+}
+
+func (w *hostFieldWalker) value(path string) string {
+	w.set[path] = fmt.Sprintf("h%d.example.com", len(w.set))
+	return w.set[path]
+}
+
+func (w *hostFieldWalker) walk(v reflect.Value, path string, depth int) {
+	if depth > 8 {
+		return
+	}
+	for i := 0; i < v.NumField(); i++ {
+		f, field := v.Field(i), v.Type().Field(i)
+		if !field.IsExported() {
+			if field.Anonymous {
+				w.t.Errorf("%s embeds the unexported %s: this test cannot see its fields", path, field.Name)
+			}
+			continue
+		}
+		name := path
+		if !field.Anonymous {
+			name = path + "." + field.Name
+			if w.seen[name] {
+				w.t.Errorf("%s is seen twice", name)
+			}
+			w.seen[name] = true
+		}
+		if f.Kind() == reflect.Bool && field.Name == "Enabled" {
+			f.SetBool(true)
+			continue
+		}
+		if hostLike(field) {
+			w.setValue(f, name)
+			continue
+		}
+		w.walkInto(f, name, depth)
+	}
+}
+
+// setValue sets a field that says host, domain, url or origin.
+func (w *hostFieldWalker) setValue(f reflect.Value, name string) {
+	t := f.Type()
+	switch {
+	case t.Kind() == reflect.String:
+		f.SetString(w.value(name))
+	case t.Kind() == reflect.Pointer && t.Elem().Kind() == reflect.String:
+		v := reflect.New(t.Elem())
+		v.Elem().SetString(w.value(name))
+		f.Set(v)
+	case t.Kind() == reflect.Slice && t.Elem().Kind() == reflect.String:
+		f.Set(reflect.Append(reflect.MakeSlice(t, 0, 1), reflect.ValueOf(w.value(name)).Convert(t.Elem())))
+	case t.Kind() == reflect.Map && t.Elem().Kind() == reflect.String && t.Key().Kind() == reflect.String:
+		m := reflect.MakeMap(t)
+		m.SetMapIndex(reflect.ValueOf("k").Convert(t.Key()), reflect.ValueOf(w.value(name)).Convert(t.Elem()))
+		f.Set(m)
+	default:
+		w.t.Errorf("%s (%s) says host, domain, url or origin, and this test cannot set it", name, t)
+	}
+}
+
+// walkInto follows a struct, a pointer to a struct, a slice of structs or a map of structs.
+func (w *hostFieldWalker) walkInto(f reflect.Value, name string, depth int) {
+	t := f.Type()
+	switch {
+	case t.Kind() == reflect.Struct:
+		w.walk(f, name, depth+1)
+	case t.Kind() == reflect.Pointer && t.Elem().Kind() == reflect.Struct:
+		f.Set(reflect.New(t.Elem()))
+		w.walk(f.Elem(), name, depth+1)
+	case t.Kind() == reflect.Slice && t.Elem().Kind() == reflect.Struct:
+		item := reflect.New(t.Elem()).Elem()
+		w.walk(item, name+"[]", depth+1)
+		f.Set(reflect.Append(reflect.MakeSlice(t, 0, 1), item))
+	case t.Kind() == reflect.Map && t.Elem().Kind() == reflect.Struct && t.Key().Kind() == reflect.String:
+		item := reflect.New(t.Elem()).Elem()
+		w.walk(item, name+"{}", depth+1)
+		m := reflect.MakeMap(t)
+		m.SetMapIndex(reflect.ValueOf("k").Convert(t.Key()), item)
+		f.Set(m)
 	}
 }

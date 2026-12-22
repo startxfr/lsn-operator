@@ -9,6 +9,8 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -68,9 +70,20 @@ type failingDeleteAdmin struct {
 
 func (a failingDeleteAdmin) DeleteClient(ctx context.Context, realm, id string) error {
 	if id == a.refused {
-		return errors.New("refused by the test")
+		return &keycloak.Error{Op: "delete client " + id, Status: http.StatusInternalServerError, Message: "refused by the test"}
 	}
 	return a.Admin.DeleteClient(ctx, realm, id)
+}
+
+// hungAdmin is a Keycloak admin that does not answer: every delete ends with the deadline of the pass, and is counted.
+type hungAdmin struct {
+	keycloak.Admin
+	calls *int
+}
+
+func (a hungAdmin) DeleteClient(context.Context, string, string) error {
+	*a.calls++
+	return context.DeadlineExceeded
 }
 
 // TestEveryUnwantedClientIsRevoked checks L1 of the independent review of de6fe46: a client that Keycloak refuses to delete does
@@ -118,5 +131,134 @@ func TestThePruneEventNamesSecretsOnly(t *testing.T) {
 	}
 	if got := pruneFailures(apiErr); strings.Contains(got, "serviceaccount") || got != "the list of its Secrets failed" {
 		t.Errorf("a failure that names no Secret: %q", got)
+	}
+}
+
+// TestARefusedNamespaceGetsNoWrite checks item 2 of lsn-security's R11 on de6fe46..c86b4c7: refusedByGuardrails deletes the apps
+// that a Suite disables only for a refused host with a live platform; a refused namespace, a missing platform or a platform being
+// deleted gets no delete at all.
+func TestARefusedNamespaceGetsNoWrite(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		reason  string
+		missing bool
+		going   bool
+		deletes int
+	}{
+		{"a refused host, a live platform", lasuitev1alpha1.ReasonDomainNotAllowed, false, false, 1},
+		{"a refused namespace", lasuitev1alpha1.ReasonNamespaceNotAllowed, false, false, 0},
+		{"a refused host, no platform", lasuitev1alpha1.ReasonDomainNotAllowed, true, false, 0},
+		{"a refused host, a platform being deleted", lasuitev1alpha1.ReasonDomainNotAllowed, false, true, 0},
+	} {
+		scheme := recordScheme(t)
+		s, sp := kindsSuite()
+		s.Spec.Apps.Drive.Enabled = false
+		drive := &lasuitev1alpha1.Drive{ObjectMeta: metav1.ObjectMeta{Name: "drive", Namespace: s.Namespace, UID: "d1"}}
+		if err := controllerutil.SetControllerReference(s, drive, scheme); err != nil {
+			t.Fatal(err)
+		}
+		deletes := 0
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(s, drive).WithStatusSubresource(s).
+			WithInterceptorFuncs(interceptor.Funcs{Delete: func(ctx context.Context, c client.WithWatch, obj client.Object,
+				opts ...client.DeleteOption) error {
+				deletes++
+				return c.Delete(ctx, obj, opts...)
+			}}).Build()
+		var named *lasuitev1alpha1.SuitePlatform
+		if !tc.missing {
+			named = sp.DeepCopy()
+			if tc.going {
+				now := metav1.Now()
+				named.DeletionTimestamp = &now
+			}
+		}
+		r := &SuiteReconciler{Client: c, Scheme: scheme}
+		refusal := &access.Refusal{Reason: tc.reason, Message: "refused"}
+		if _, err := r.refusedByGuardrails(context.Background(), s, named, refusal, s.Status.DeepCopy()); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if deletes != tc.deletes {
+			t.Errorf("%s: %d deletes, want %d", tc.name, deletes, tc.deletes)
+		}
+	}
+}
+
+// TestAHungKeycloakCostsOneTimeout checks item 5 of lsn-security's R11 on de6fe46..c86b4c7: a Keycloak that does not answer stops
+// the revocation loop at the first client, so that a pass is not one timeout per client long.
+func TestAHungKeycloakCostsOneTimeout(t *testing.T) {
+	scheme := recordScheme(t)
+	s, _ := kindsSuite()
+	ctx := context.Background()
+	f := keycloak.NewFake()
+	realm := "ns-acme"
+	f.AddRealm(realm, nil, nil)
+	owner := map[string]string{keycloak.ManagedAttribute: "ns/acme"}
+	for i := range 5 {
+		if _, err := f.CreateClient(ctx, realm, keycloak.OIDCClient{ClientID: fmt.Sprintf("old-%d", i), Attributes: owner}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list, err := f.ListClients(ctx, realm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	r := &SuiteReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).Build(), Scheme: scheme}
+	if err := r.deleteUnwantedClients(ctx, hungAdmin{Admin: f, calls: &calls}, s, realm, list, map[string]bool{}); err == nil {
+		t.Error("a Keycloak that does not answer is an error")
+	}
+	if calls != 1 {
+		t.Errorf("%d calls to a Keycloak that does not answer, want 1", calls)
+	}
+}
+
+// TestASecretThatStaysFailsNoPass checks item 4 of lsn-security's R11 on de6fe46..c86b4c7: a Secret that cannot be deleted after
+// its client is logged and left for the prune; it is no error of the identity step, whose condition would show the raw API text.
+func TestASecretThatStaysFailsNoPass(t *testing.T) {
+	scheme := recordScheme(t)
+	s, _ := kindsSuite()
+	ctx := context.Background()
+	f := keycloak.NewFake()
+	realm := "ns-acme"
+	f.AddRealm(realm, nil, nil)
+	if _, err := f.CreateClient(ctx, realm, keycloak.OIDCClient{ClientID: "old",
+		Attributes: map[string]string{keycloak.ManagedAttribute: "ns/acme"}}); err != nil {
+		t.Fatal(err)
+	}
+	list, err := f.ListClients(ctx, realm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "acme-old-oidc", Namespace: s.Namespace}}
+	if err := controllerutil.SetControllerReference(s, secret, scheme); err != nil {
+		t.Fatal(err)
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret).WithInterceptorFuncs(interceptor.Funcs{
+		Delete: func(context.Context, client.WithWatch, client.Object, ...client.DeleteOption) error {
+			return apierrors.NewForbidden(corev1.Resource("secrets"), "acme-old-oidc",
+				errors.New(`User "system:serviceaccount:lsn-operator-system:lsn-operator-controller-manager" cannot delete`))
+		}}).Build()
+	r := &SuiteReconciler{Client: c, Scheme: scheme}
+	if err := r.deleteUnwantedClients(ctx, f, s, realm, list, map[string]bool{}); err != nil {
+		t.Errorf("a Secret that stays fails the pass: %v", err)
+	}
+	if f.ClientByClientID(realm, "old") != nil {
+		t.Error("the client is revoked")
+	}
+}
+
+// TestThePruneEventFitsANote checks item 3 of lsn-security's R11 on de6fe46..c86b4c7: the event names at most three Secrets, so
+// its note stays under the limit of events.k8s.io, which the recorder does not cut.
+func TestThePruneEventFitsANote(t *testing.T) {
+	errs := make([]error, 0, 7)
+	for i := range 7 {
+		name := fmt.Sprintf("%s-%d-oidc", strings.Repeat("s", 240), i)
+		errs = append(errs, &pruneError{name: name, err: errors.New("refused")})
+	}
+	got := pruneFailures(errors.Join(errs...))
+	note := fmt.Sprintf("the Secrets of the clients that the Suite no longer has are not all deleted (%s): the operator log has "+
+		"the error, and the next pass tries again", got)
+	if len(note) > eventNoteMax || !strings.HasSuffix(got, "and 4 more are left") {
+		t.Errorf("%d bytes: %q", len(note), got)
 	}
 }

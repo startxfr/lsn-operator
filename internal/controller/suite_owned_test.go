@@ -445,14 +445,14 @@ func TestTheAppsOfARefusedSuiteWait(t *testing.T) {
 	}
 	st = run(func(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform) {
 		sp.Spec.AllowedDomains = []string{"example.com", "*.example.com"}
-		s.Spec.Apps.Messages.Hostname = "messages.evil.org"
+		s.Spec.Apps.Messages.Hostname = "messages.evil.test"
 	})
 	if st == nil || st.reason != lasuitev1alpha1.ReasonDomainNotAllowed {
 		t.Errorf("the hostname of Messages is not allowed by the platform: %+v", st)
 	}
 	st = run(func(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform) {
 		sp.Spec.AllowedDomains = []string{"example.com", "*.example.com"}
-		s.Spec.Apps.Messages.MailDomains = []string{"evil.org"}
+		s.Spec.Apps.Messages.MailDomains = []string{"evil.test"}
 	})
 	if st == nil || st.reason != lasuitev1alpha1.ReasonDomainNotAllowed {
 		t.Errorf("a mail domain that the platform does not allow: %+v", st)
@@ -483,7 +483,7 @@ func TestTheSDKOriginComesFromACheckedSuite(t *testing.T) {
 	if st != nil || !strings.Contains(fmt.Sprint(sdk), "https://messages.example.com") {
 		t.Fatalf("a Suite that its checks accept: %v %+v", sdk, st)
 	}
-	for _, host := range []string{"evil.example/#.example.com", "messages.evil.org"} {
+	for _, host := range []string{"evil.example/#.example.com", "messages.evil.test"} {
 		changed := s.DeepCopy()
 		changed.Spec.Apps.Messages.Hostname = host
 		sdk, st := r.checkedDriveSDKDefaults(context.Background(), changed)

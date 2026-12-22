@@ -526,6 +526,23 @@ var _ = Describe("Suite realm", func() {
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
 	})
 
+	It("revokes the identity sync of Messages and deletes its Secret when Messages is disabled (v0.11.3)", func() {
+		key, fake, r := setup("rlm-msgoff", true)
+		realm := "default-rlm-msgoff"
+		s, _ := reconcileSuite(r, key)
+		Expect(fake.ClientByClientID(realm, "serviceaccount-messages")).NotTo(BeNil())
+		sync := client.ObjectKey{Namespace: testNamespace, Name: "rlm-msgoff-messages-identity-sync"}
+		Expect(k8sClient.Get(ctx, sync, &corev1.Secret{})).To(Succeed())
+		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+		s.Spec.Apps.Messages.Enabled = false
+		Expect(k8sClient.Update(ctx, s)).To(Succeed())
+		reconcileSuite(r, key)
+		Expect(fake.ClientByClientID(realm, "serviceaccount-messages")).To(BeNil(), "the identity sync client is revoked")
+		Expect(fake.ClientByClientID(realm, "messages")).To(BeNil())
+		err := k8sClient.Get(ctx, sync, &corev1.Secret{})
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the identity sync Secret goes with its client: %v", err)
+	})
+
 	It("orders the steps of its flow by priority, and repairs a swap after a restart of Keycloak", func() {
 		key, fake, r := setup("rlm-order", true)
 		realm := "default-rlm-order"

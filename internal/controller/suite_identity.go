@@ -345,26 +345,35 @@ func clientSecretName(s *lasuitev1alpha1.Suite, clientID string) string {
 // wants, such as the client of a disabled app or of a removed extraClients entry, with
 // their connection Secrets. Clients of other owners, and the ones without the ownership
 // tag, are never touched. The client goes first, so that its secret stops working in Keycloak
-// whatever happens to the Secret; both deletes are tried, and a Secret that stays is deleted by
-// pruneClientSecrets on a later pass (lsn-security's R11 on f97402e).
+// whatever happens to the Secret; then its Secret. Only the errors of Keycloak are returned: a
+// Secret that cannot be deleted is logged and left for pruneClientSecrets on a later pass, and
+// fails nothing (lsn-security's R11 on de6fe46).
 func (r *SuiteReconciler) deleteUnwantedClients(ctx context.Context, admin keycloak.Admin, s *lasuitev1alpha1.Suite,
 	realm string, existing []keycloak.OIDCClient, wanted map[string]bool) error {
 	owner := identity.Owner(s)
-	// Every unwanted client is revoked in the pass, whatever happens to another one: the errors are joined at the end.
+	// Every unwanted client is revoked in the pass, whatever Keycloak answers for another one (an HTTP status): the errors are
+	// joined at the end. A Keycloak that does not answer (a transport error, the end of the pass) stops the loop, so that a hung
+	// Keycloak costs one timeout per pass, not one per client.
 	var errs []error
 	for _, c := range existing {
 		if wanted[c.ClientID] || (c.Owner() != owner && c.Owner() != keycloak.LegacyOwner) {
 			continue
 		}
 		clientErr := admin.DeleteClient(ctx, realm, c.ID)
-		if errors.Is(clientErr, keycloak.ErrNotFound) {
-			clientErr = nil
-		}
-		if clientErr == nil {
+		var answered *keycloak.Error
+		switch {
+		case clientErr == nil || errors.Is(clientErr, keycloak.ErrNotFound):
 			logf.FromContext(ctx).Info("deleted a client that the Suite no longer has", "realm", realm, "client", c.ClientID)
+		case errors.As(clientErr, &answered):
+			errs = append(errs, clientErr)
+		default:
+			return errors.Join(append(errs, clientErr)...)
 		}
 		// Only the Secret that the Suite controls, that very object (deleteOwnSecret).
-		errs = append(errs, clientErr, r.deleteOwnSecret(ctx, s, clientSecretName(s, c.ClientID)))
+		name := clientSecretName(s, c.ClientID)
+		if err := r.deleteOwnSecret(ctx, s, name); err != nil {
+			logf.FromContext(ctx).Error(err, "cannot delete the Secret of a client that the Suite no longer has", "secret", name)
+		}
 	}
 	return errors.Join(errs...)
 }
@@ -424,8 +433,12 @@ type pruneError struct {
 func (e *pruneError) Error() string { return "the Secret " + e.name + ": " + e.err.Error() }
 func (e *pruneError) Unwrap() error { return e.err }
 
-// pruneFailures names the Secrets of a failed prune, for the event that the team reads; a failure that names no Secret (the
-// list) is said in general.
+// prunedNamesShown is how many Secret names the event of a failed prune gives: an event of events.k8s.io has a note of at most
+// eventNoteMax bytes, which the recorder does not cut.
+const prunedNamesShown = 3
+
+// pruneFailures names the Secrets of a failed prune, for the event that the team reads: the first prunedNamesShown, then how
+// many more; a failure that names no Secret (the list) is said in general.
 func pruneFailures(err error) string {
 	var names []string
 	var joined interface{ Unwrap() []error }
@@ -439,8 +452,12 @@ func pruneFailures(err error) string {
 			names = append(names, p.name)
 		}
 	}
-	if len(names) == 0 {
+	switch {
+	case len(names) == 0:
 		return "the list of its Secrets failed"
+	case len(names) > prunedNamesShown:
+		return fmt.Sprintf("the Secrets %s and %d more are left", strings.Join(names[:prunedNamesShown], ", "),
+			len(names)-prunedNamesShown)
 	}
 	return "the Secrets " + strings.Join(names, ", ") + " are left"
 }

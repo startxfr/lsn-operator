@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -154,16 +155,25 @@ var _ = Describe("The transport that a Suite says about its apps", func() {
 			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 				if _, ok := list.(*corev1.SecretList); ok {
 					refused++
-					return apierrors.NewForbidden(corev1.Resource("secrets"), "", errors.New("refused by the spec"))
+					return apierrors.NewForbidden(corev1.Resource("secrets"), "",
+						errors.New(`User "system:serviceaccount:lsn-operator-system:lsn-operator-controller-manager" cannot list`))
 				}
 				return c.List(ctx, list, opts...)
 			}})
+		recorder := events.NewFakeRecorder(10)
+		r.Recorder = recorder
 		fake := keycloak.NewFake()
 		realm := "default-tr-prune"
 		fake.AddRealm(realm, nil, []string{keycloak.AdminScope})
 		_, err = r.reconcileClients(ctx, fake, s, sp, realm, true, "")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(refused).To(BeNumerically(">", 0), "the prune ran and its list failed")
+		// The event says it, without the API error, which names the operator account.
+		var event string
+		Expect(recorder.Events).To(Receive(&event))
+		Expect(event).To(ContainSubstring("ClientSecretPruneFailed"))
+		Expect(event).To(ContainSubstring("the list of its Secrets failed"))
+		Expect(event).NotTo(ContainSubstring("serviceaccount"))
 		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionTrue,
 			lasuitev1alpha1.ReasonReconciled)
 		Expect(s.Status.IdentityTransport).To(Equal(identity.TransportHTTPS), "the platform may still close HTTP")

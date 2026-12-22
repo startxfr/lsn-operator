@@ -84,13 +84,15 @@ not checked against any list, and the app shows the condition `DomainGuarded=Fal
 From `v0.11.3`, every hostname is also checked on every platform, with or without `allowedDomains`: the `hostname` of each
 enabled app of a `Suite` (or `<app>.<domain>`), and the `hostname` of an app without a `Suite`, must be public DNS names
 (DNS-1123 in lower case: at most 253 characters, labels of 1 to 63 characters of `a-z`, `0-9` and `-` that start and end with
-a letter or a digit, no trailing dot; and at least two labels, the last of letters only, so no address and no single label).
+a letter or a digit, no trailing dot; and at least two labels, the last of two letters or more and letters only, so no address
+and no single label).
 The operator makes a Route or an Ingress of them and puts them, as written, into URLs (the Keycloak clients, the SDK origin of
 Drive, the Drive URL of Messages, the CORS rule it expects on a bucket). Some of the hosts that are now refused worked before:
 an address (`10.0.0.1`), a single label (`docs`) or a last label that is not letters only (an internationalized top-level
 domain written `xn--…`) make a valid Route; a Kubernetes Ingress also accepts a wildcard host such as `*.example.com`, which
 `allowedDomains` let through. The [upgrade guide](upgrading.md) has a read-only check of the hosts in use. A `Suite` that names such a host stops with `DomainNotAllowed` (the message names the rule) before
-its finalizer, its infrastructure and its Keycloak clients, and still deletes the apps that it disables; its other apps apply
+its finalizer, its infrastructure and its Keycloak clients, and still deletes the apps that it disables (for this refusal,
+`DomainNotAllowed`, while its platform exists); its other apps apply
 nothing while it does (or while it names a host that `allowedDomains` refuses), since some of their values come from the
 `Suite`; an app without a `Suite` stops the same way. The `domain` itself, the hostname of a
 disabled app, the mail domains and the technical domain of Messages are not checked this way (the `domain` and the technical

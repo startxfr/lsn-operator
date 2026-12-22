@@ -355,14 +355,14 @@ func TestAppsFollowTheDomainsOfTheirPlatform(t *testing.T) {
 		{"owned, a host that the platform allows", map[string]string{access.LabelTenantOf: "p"},
 			app("acme", "docs.example.com", true), "", false},
 		{"owned, a host outside the allowed domains", map[string]string{access.LabelTenantOf: "p"},
-			app("acme", "docs.evil.org", true), lasuitev1alpha1.ReasonDomainNotAllowed, false},
+			app("acme", "docs.evil.test", true), lasuitev1alpha1.ReasonDomainNotAllowed, false},
 		{"standalone, enrolled, a host outside", map[string]string{access.LabelTenantOf: "p"},
-			app("alone", "docs.evil.org", false), lasuitev1alpha1.ReasonDomainNotAllowed, false},
+			app("alone", "docs.evil.test", false), lasuitev1alpha1.ReasonDomainNotAllowed, false},
 		{"standalone, enrolled, an allowed host", map[string]string{access.LabelTenantOf: "p"},
 			app("alone", "docs.example.com", false), "", false},
-		{"standalone, bind only: no platform, not guarded", nil, app("alone", "docs.evil.org", false), "", true},
+		{"standalone, bind only: no platform, not guarded", nil, app("alone", "docs.evil.test", false), "", true},
 		{"standalone, the label names a platform that does not exist", map[string]string{access.LabelTenantOf: "gone"},
-			app("alone", "docs.evil.org", false), "", true},
+			app("alone", "docs.evil.test", false), "", true},
 	} {
 		d := tc.app
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: d.Namespace, Labels: tc.labels}}

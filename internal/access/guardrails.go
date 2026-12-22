@@ -108,7 +108,7 @@ func hostnameProblem(host string) string {
 	}
 	last := labels[len(labels)-1]
 	if len(last) < 2 || strings.ContainsFunc(last, func(c rune) bool { return c < 'a' || c > 'z' }) {
-		return "a last label that is not at least two letters (an address is no hostname)"
+		return "a last label that is not two letters or more (an address, or a top-level domain written xn--, is refused)"
 	}
 	return ""
 }
