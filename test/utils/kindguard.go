@@ -139,8 +139,9 @@ func KindOwns(run Runner, cluster, server string) error {
 
 // KindNodes checks that the cluster has nodes and that each has a kind:// providerID. It is the first call to the
 // cluster.
-func KindNodes(run Runner) error {
-	out, err := run("kubectl", "get", "nodes", "-o", `jsonpath={range .items[*]}{.spec.providerID}{"\n"}{end}`)
+func KindNodes(run Runner, cluster string) error {
+	out, err := run("kubectl", "--context", "kind-"+cluster, "get", "nodes", "-o",
+		`jsonpath={range .items[*]}{.spec.providerID}{"\n"}{end}`)
 	if err != nil {
 		return fmt.Errorf("the nodes of the cluster cannot be read: %w", err)
 	}
@@ -154,7 +155,8 @@ func KindNodes(run Runner) error {
 		}
 	}
 	// A node with no providerID prints nothing: count the nodes too.
-	names, err := run("kubectl", "get", "nodes", "-o", `jsonpath={range .items[*]}{.metadata.name}{"\n"}{end}`)
+	names, err := run("kubectl", "--context", "kind-"+cluster, "get", "nodes", "-o",
+		`jsonpath={range .items[*]}{.metadata.name}{"\n"}{end}`)
 	if err != nil {
 		return fmt.Errorf("the nodes of the cluster cannot be read: %w", err)
 	}
@@ -175,7 +177,7 @@ func Target(getenv func(string) string, home string, run Runner) error {
 	if err := KindOwns(run, cluster, server); err != nil {
 		return err
 	}
-	return KindNodes(run)
+	return KindNodes(run, cluster)
 }
 
 // TeardownAllowed tells whether the teardown of the e2e tests may delete: only when this run deployed the CRDs

@@ -194,6 +194,21 @@ func TestTarget(t *testing.T) {
 	for name, tc := range cases {
 		r := tc.r
 		err := Target(getenv, home, r.run)
+		// Every kubectl call names the context that KindContext checked (lsn-security's nit on 816141b), and the
+		// accepted target was read through both of them.
+		kubectlCalls := 0
+		for _, call := range r.calls {
+			if !strings.HasPrefix(call, "kubectl ") {
+				continue
+			}
+			kubectlCalls++
+			if !strings.HasPrefix(call, "kubectl --context kind-lsn-operator-e2e ") {
+				t.Errorf("%s: %q does not name the kind context", name, call)
+			}
+		}
+		if tc.refusal == "" && kubectlCalls != 2 {
+			t.Errorf("%s: %d kubectl calls, want the two reads of the nodes", name, kubectlCalls)
+		}
 		switch {
 		case tc.refusal == "" && err != nil:
 			t.Errorf("%s: refused: %v", name, err)
