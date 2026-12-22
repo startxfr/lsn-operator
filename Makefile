@@ -151,13 +151,14 @@ KIND_CLUSTER ?= lsn-operator-e2e
 KIND_VERSIONS_FILE ?= ../lsn-startx-context/environments/kind/versions.yaml
 KIND_NODE_IMAGE ?= $(shell yq -r .cluster.nodeImage $(KIND_VERSIONS_FILE) 2>/dev/null)
 # An absolute path in bin/ of this checkout, expanded here: LOCALBIN is defined further down, and a := of it gave
-# /e2e.kubeconfig in CI. Not taken from the environment (:=, not ?=).
-E2E_KUBECONFIG := $(CURDIR)/bin/e2e.kubeconfig
+# /e2e.kubeconfig in CI. Taken neither from the environment nor from the command line (override).
+override E2E_KUBECONFIG := $(CURDIR)/bin/e2e.kubeconfig
 
 # check-e2e-kubeconfig refuses, before kind or the tests run, a kubeconfig path that is not a file in bin/ of this
-# checkout: an empty or root-level path, or one that the command line points elsewhere.
+# checkout: an empty or root-level path, or one with a .. that climbs out of bin/.
 define check-e2e-kubeconfig
-	@case "$(E2E_KUBECONFIG)" in "$(CURDIR)"/bin/?*) ;; \
+	@case "$(E2E_KUBECONFIG)" in *..*) echo "E2E_KUBECONFIG '$(E2E_KUBECONFIG)' has a ..: refused."; exit 1 ;; \
+		"$(CURDIR)"/bin/?*) ;; \
 		*) echo "E2E_KUBECONFIG is '$(E2E_KUBECONFIG)', not a file in $(CURDIR)/bin: refused."; exit 1 ;; \
 	esac
 endef

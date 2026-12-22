@@ -39,7 +39,9 @@ func makeDryRun(t *testing.T, args ...string) (string, string) {
 // checkout, whatever the environment says. On 2026-12-22 a := of LOCALBIN, defined further down, gave
 // /e2e.kubeconfig and every e2e shard of CI failed in setup-test-e2e.
 func TestE2EKubeconfigPath(t *testing.T) {
-	out, root := makeDryRun(t, "setup-test-e2e", "test-e2e", "KIND_CLUSTER=x", "KIND_NODE_IMAGE=img", "E2E_PREPARE=")
+	// The command line cannot point it elsewhere either (override), nor through bin/.. (lsn-security on 260b993).
+	out, root := makeDryRun(t, "setup-test-e2e", "test-e2e", "KIND_CLUSTER=x", "KIND_NODE_IMAGE=img", "E2E_PREPARE=",
+		"E2E_KUBECONFIG=/e2e.kubeconfig")
 	want := filepath.Join(root, "bin", "e2e.kubeconfig")
 	for _, line := range []string{
 		"--kubeconfig " + want,
@@ -53,7 +55,7 @@ func TestE2EKubeconfigPath(t *testing.T) {
 	if strings.Contains(out, " /e2e.kubeconfig") || strings.Contains(out, "=/e2e.kubeconfig") {
 		t.Errorf("a kubeconfig at the root, from the environment or an unset variable:\n%s", out)
 	}
-	if strings.Count(out, "not a file in "+root+"/bin: refused") != 2 {
-		t.Errorf("setup-test-e2e and test-e2e must both check the path first:\n%s", out)
+	if strings.Count(out, "not a file in "+root+"/bin: refused") != 2 || strings.Count(out, "has a ..: refused") != 2 {
+		t.Errorf("setup-test-e2e and test-e2e must both check the path first, .. included:\n%s", out)
 	}
 }
