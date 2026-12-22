@@ -8,6 +8,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -19,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
@@ -139,6 +141,32 @@ var _ = Describe("The transport that a Suite says about its apps", func() {
 		transport, message := pass()
 		Expect(transport).To(Equal("https"))
 		Expect(message).NotTo(ContainSubstring("do not use"))
+	})
+
+	It("says https and stays ready when the prune of the client Secrets fails: the prune is cleanup only (v0.11.3)", func() {
+		sp := platformOnHTTPS("tr-prune")
+		s := newSuiteReady("tr-prune")
+		r := suiteReconciler(allProviders)
+		listing, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+		Expect(err).NotTo(HaveOccurred())
+		refused := 0
+		r.Client = interceptor.NewClient(listing, interceptor.Funcs{
+			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				if _, ok := list.(*corev1.SecretList); ok {
+					refused++
+					return apierrors.NewForbidden(corev1.Resource("secrets"), "", errors.New("refused by the spec"))
+				}
+				return c.List(ctx, list, opts...)
+			}})
+		fake := keycloak.NewFake()
+		realm := "default-tr-prune"
+		fake.AddRealm(realm, nil, []string{keycloak.AdminScope})
+		_, err = r.reconcileClients(ctx, fake, s, sp, realm, true, "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(refused).To(BeNumerically(">", 0), "the prune ran and its list failed")
+		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionTrue,
+			lasuitev1alpha1.ReasonReconciled)
+		Expect(s.Status.IdentityTransport).To(Equal(identity.TransportHTTPS), "the platform may still close HTTP")
 	})
 
 	It("never says https for a Keycloak whose HTTPS the operator did not record, nor without the CA", func() {

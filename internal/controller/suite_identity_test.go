@@ -8,6 +8,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -20,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -146,6 +148,39 @@ var _ = Describe("Suite realm", func() {
 			Expect(fake.ClientByClientID("default-rlm-host", "docs").RedirectURIs).To(
 				Equal([]string{"https://docs.example.org/api/v1.0/callback/"}))
 		})
+
+	It("still deletes the apps that it disables while a hostname is refused (v0.11.3)", func() {
+		key, _, r := setup("rlm-hostoff", true)
+		s, _ := reconcileSuite(r, key)
+		// envtest has no garbage collector: the app resources of this Suite go with the spec.
+		DeferCleanup(func() {
+			for _, obj := range []client.Object{&lasuitev1alpha1.Docs{}, &lasuitev1alpha1.Drive{}, &lasuitev1alpha1.Messages{},
+				&lasuitev1alpha1.FileScanner{}} {
+				for _, name := range []string{"docs", "drive", "messages", "filescanner"} {
+					if k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: name}, obj) == nil &&
+						metav1.IsControlledBy(obj, s) {
+						_ = k8sClient.Delete(ctx, obj)
+					}
+				}
+			}
+		})
+		// The Drive of the Suite, as the step of the apps makes it (that step is not reached in these specs).
+		drive := &lasuitev1alpha1.Drive{ObjectMeta: metav1.ObjectMeta{Name: "drive", Namespace: testNamespace},
+			Spec: lasuitev1alpha1.DriveSpec{AppSpec: lasuitev1alpha1.AppSpec{Version: testVersion,
+				AppSettings: lasuitev1alpha1.AppSettings{Hostname: "drive.acme.example.com"}}}}
+		Expect(controllerutil.SetControllerReference(s, drive, k8sClient.Scheme())).To(Succeed())
+		Expect(k8sClient.Create(ctx, drive)).To(Succeed())
+		// One update: Drive disabled (after a flaw, say), and a hostname that is refused.
+		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+		s.Spec.Apps.Drive.Enabled = false
+		s.Spec.Apps.Docs.Hostname = "Docs.example.org"
+		Expect(k8sClient.Update(ctx, s)).To(Succeed())
+		s, _ = reconcileSuite(r, key)
+		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionDegraded, metav1.ConditionTrue,
+			lasuitev1alpha1.ReasonDomainNotAllowed)
+		err := k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "drive"}, &lasuitev1alpha1.Drive{})
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the disabled Drive goes: %v", err)
+	})
 
 	It("waits for the identity of its platform, and is not Available meanwhile", func() {
 		key, fake, r := setup("rlm-wait", false)
@@ -355,7 +390,7 @@ var _ = Describe("Suite realm", func() {
 		Expect(fake.ClientByClientID(realm, "by-hand")).NotTo(BeNil())
 	})
 
-	It("deletes the Secret of a client before the client, and prunes the oidc Secrets that no wanted client names, never another (v0.11.3)",
+	It("deletes a client before its Secret, and prunes the oidc Secrets that no wanted client names, never another (v0.11.3)",
 		func() {
 			key, fake, r := setup("rlm-prune", true)
 			realm := "default-rlm-prune"
@@ -368,13 +403,14 @@ var _ = Describe("Suite realm", func() {
 				}
 				return sec
 			}
-			// The Secret of a client is gone when Keycloak is asked to delete the client.
+			// The client goes first, so that its secret stops working in Keycloak: its Secret is still there when Keycloak is asked
+			// to delete it (lsn-security's R11 on f97402e).
 			var deleted []string
 			r.NewKeycloakAdmin = func(keycloak.Config, keycloak.Credentials) (keycloak.Admin, error) {
-				return secretFirstAdmin{Admin: fake, deleted: func(id string) {
+				return deleteSpyAdmin{Admin: fake, deleted: func(id string) {
 					for _, c := range []string{"drive", "wiki"} {
 						if cl := fake.ClientByClientID(realm, c); cl != nil && cl.ID == id {
-							Expect(secret("rlm-prune-"+c+"-oidc")).To(BeNil(), "the Secret of %s goes before the client", c)
+							Expect(secret("rlm-prune-"+c+"-oidc")).NotTo(BeNil(), "the client %s goes before its Secret", c)
 							deleted = append(deleted, c)
 						}
 					}
@@ -438,7 +474,7 @@ var _ = Describe("Suite realm", func() {
 				Expect(secret(name)).NotTo(BeNil(), "the other Secrets of an app that stays: %s", name)
 			}
 
-			By("deleting the Secret before the client of a disabled app and of a removed extra client")
+			By("deleting the client, then the Secret, of a disabled app and of a removed extra client")
 			Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
 			s.Spec.Apps.Drive.Enabled = false
 			s.Spec.Identity.ExtraClients = nil
@@ -460,6 +496,35 @@ var _ = Describe("Suite realm", func() {
 				}
 			}
 		})
+
+	It("deletes the client of a disabled app even when its Secret cannot be deleted, and prunes the Secret later (v0.11.3)", func() {
+		key, fake, r := setup("rlm-revoke", true)
+		realm := "default-rlm-revoke"
+		s, _ := reconcileSuite(r, key)
+		Expect(fake.ClientByClientID(realm, "drive")).NotTo(BeNil())
+		name := "rlm-revoke-drive-oidc"
+		refusing, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+		Expect(err).NotTo(HaveOccurred())
+		r.Client = interceptor.NewClient(refusing, interceptor.Funcs{
+			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				if _, ok := obj.(*corev1.Secret); ok && obj.GetName() == name {
+					return apierrors.NewForbidden(corev1.Resource("secrets"), name, errors.New("refused by the spec"))
+				}
+				return c.Delete(ctx, obj, opts...)
+			}})
+		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+		s.Spec.Apps.Drive.Enabled = false
+		Expect(k8sClient.Update(ctx, s)).To(Succeed())
+		reconcileSuite(r, key)
+		Expect(fake.ClientByClientID(realm, "drive")).To(BeNil(), "the client is revoked whatever happens to its Secret")
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: name}, &corev1.Secret{})).To(Succeed())
+
+		By("pruning the Secret once it can be deleted: Keycloak no longer lists its client")
+		r.Client = k8sClient
+		reconcileSuite(r, key)
+		err = k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: name}, &corev1.Secret{})
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
+	})
 
 	It("orders the steps of its flow by priority, and repairs a swap after a restart of Keycloak", func() {
 		key, fake, r := setup("rlm-order", true)
@@ -656,14 +721,14 @@ func TestJSONSubset(t *testing.T) {
 	}
 }
 
-// secretFirstAdmin is a Keycloak admin that calls deleted with the id of a client before it deletes the client, for the specs
-// that check what is already gone at that moment.
-type secretFirstAdmin struct {
+// deleteSpyAdmin is a Keycloak admin that calls deleted with the id of a client before it deletes the client, for the specs
+// that check what is still there at that moment.
+type deleteSpyAdmin struct {
 	keycloak.Admin
 	deleted func(id string)
 }
 
-func (a secretFirstAdmin) DeleteClient(ctx context.Context, realm, id string) error {
+func (a deleteSpyAdmin) DeleteClient(ctx context.Context, realm, id string) error {
 	a.deleted(id)
 	return a.Admin.DeleteClient(ctx, realm, id)
 }

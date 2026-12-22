@@ -167,6 +167,22 @@ groups, your own flows and clients. A realm deleted in the console is created ag
 the next check. When the Suite is deleted, `deletionPolicy: Delete` deletes its realm, and
 `Retain`, the default, keeps it.
 
+**Known gap (F20, open in `v0.11.3`).** The operator manages the realm of a Suite only while
+the Suite signs users in through it: one app at least that signs users in, and no
+`spec.identity.clients` or `spec.identity.external`. When the last such app is disabled, or
+the Suite moves to `clients` or `external`, the operator stops there: the realm (its users
+included), its clients and the `<suite>-<app>-oidc` Secrets stay as they were. And
+`deletionPolicy: Delete` does not delete the realm of a Suite that no longer signs users in
+through it. To clean up by hand, once you are sure that nothing uses them:
+
+1. If you need its users, export the realm (Keycloak console, *Realm settings*, *Action*,
+   *Partial export*, or your own backup of the Keycloak database).
+2. Delete the clients that the Suite owned, or the whole realm `<namespace>-<suite>`, in the
+   Keycloak console.
+3. Delete the Secrets `<suite>-<app>-oidc` that the Suite controlled: check first that their
+   controller is that Suite (`kubectl get secret <name> -o jsonpath='{.metadata.ownerReferences}'`),
+   then delete each by name.
+
 ## Keycloak over HTTPS inside the cluster (OpenShift)
 
 On OpenShift the operator and the apps reach a managed Keycloak over HTTPS, inside the cluster too
@@ -382,7 +398,10 @@ and writes its `oidc` connection Secret `<suite>-<clientId>-oidc`
 ([keys](connections.md#keys)). It sets the client back like the clients of the apps, and
 creates it again with a new secret when it is deleted in Keycloak. Removing an entry
 deletes the client and its Secret; so does disabling an app of the Suite, for the client
-of that app. From `v0.11.3` the Secret goes first, then the client, and each pass that
+of that app, unless it is the last app of the Suite that signs users in (then nothing is
+deleted: see the known gap F20 above). From `v0.11.3` the client goes first, so that its
+secret stops working in Keycloak, then its Secret (a Secret that cannot be deleted then is
+deleted by a later pass), and each pass that
 reconciles the clients (the operator manages the realm, and its Keycloak is ready) also
 deletes, after it, a `<suite>-<clientId>-oidc` Secret that the Suite controls and that no
 client it still wants names, such as the Secret of a client that was deleted in Keycloak
@@ -390,7 +409,8 @@ before its app was disabled. That list comes from the spec of the Suite, never f
 Keycloak. A Secret that the Suite does not control (one that you wrote, one of another
 Suite, one that a Suite of that name released with `Retain`) is never deleted, nor is the
 identity sync Secret of Messages, and a Suite whose clients the operator does not manage
-(connection-only or external) prunes nothing. The client IDs `docs`, `drive`, `messages`, `filescanner` and
+(connection-only or external) prunes nothing. A failed prune is logged and reported by the
+warning event `ClientSecretPruneFailed`, and holds nothing back. The client IDs `docs`, `drive`, `messages`, `filescanner` and
 `serviceaccount-*` are kept for the apps of the Suite.
 
 You can also create a client by hand in the realm, in the Keycloak console. The operator

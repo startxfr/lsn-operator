@@ -75,6 +75,7 @@ var _ = Describe("Leader election Role", func() {
 		role, id := leaderElectionRole(GinkgoT())
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "lsn-le-rbac"}}
 		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ns) })
 		sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "controller-manager"}}
 		Expect(k8sClient.Create(ctx, sa)).To(Succeed())
 		role.Namespace = ns.Name
@@ -115,6 +116,14 @@ var _ = Describe("Leader election Role", func() {
 			return lease.Spec.RenewTime.After(first.Time)
 		}, 10*time.Second, retryPeriod).Should(BeTrue(), "the manager renews its lock")
 		Consistently(done, 2*leaseDuration, retryPeriod).ShouldNot(Receive(), "the manager keeps its lock")
+		// The event of the election: a write that the Role refuses is only logged, so the rule for events is proven here.
+		Eventually(func() bool {
+			list := &corev1.EventList{}
+			Expect(k8sClient.List(ctx, list, client.InNamespace(ns.Name))).To(Succeed())
+			return slices.ContainsFunc(list.Items, func(e corev1.Event) bool {
+				return e.Reason == "LeaderElection" && e.InvolvedObject.Name == id
+			})
+		}, 10*time.Second, retryPeriod).Should(BeTrue(), "the manager records its election, with the rights of the Role")
 
 		By("refusing what the Role no longer gives")
 		c, err := client.New(asSA, client.Options{Scheme: k8sClient.Scheme()})

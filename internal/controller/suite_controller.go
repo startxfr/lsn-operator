@@ -138,9 +138,7 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if refusal, err := r.guardrails(ctx, s, named); err != nil {
 		return ctrl.Result{}, err
 	} else if refusal != nil {
-		setState(&s.Status.Conditions, s.Generation, stateDegraded, refusal.Reason, refusal.Message)
-		s.Status.ObservedGeneration = s.Generation
-		return ctrl.Result{RequeueAfter: namespaceRetryDelay}, r.writeStatus(ctx, s, statusBefore)
+		return r.refusedByGuardrails(ctx, s, named, refusal, statusBefore)
 	}
 	if !controllerutil.ContainsFinalizer(s, lasuitev1alpha1.Finalizer) {
 		if err := patchFinalizer(ctx, r.Client, s, true); err != nil {
@@ -224,6 +222,22 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	return result, stepErr
 }
 
+// refusedByGuardrails ends the pass of a Suite that its guardrails refuse: Degraded with the refusal, nothing applied. A host
+// that is refused stops the Suite, not the removal of the apps that it disables: an app disabled after a flaw goes at once.
+// deleteDisabledApps reads no host and deletes only the resources that this Suite controls (its UID). The namespace was checked
+// before the hosts (guardrails), so a namespace that the platform refuses gets no write.
+func (r *SuiteReconciler) refusedByGuardrails(ctx context.Context, s *lasuitev1alpha1.Suite, named *lasuitev1alpha1.SuitePlatform,
+	refusal *access.Refusal, statusBefore *lasuitev1alpha1.SuiteStatus) (ctrl.Result, error) {
+	setState(&s.Status.Conditions, s.Generation, stateDegraded, refusal.Reason, refusal.Message)
+	s.Status.ObservedGeneration = s.Generation
+	if refusal.Reason == lasuitev1alpha1.ReasonDomainNotAllowed && named != nil && named.DeletionTimestamp.IsZero() {
+		if err := r.deleteDisabledApps(ctx, s); err != nil && !apierrors.IsConflict(err) {
+			return ctrl.Result{}, err
+		}
+	}
+	return ctrl.Result{RequeueAfter: namespaceRetryDelay}, r.writeStatus(ctx, s, statusBefore)
+}
+
 // suitesOfNamespace is the requests for the Suites of a namespace.
 func (r *SuiteReconciler) suitesOfNamespace(ctx context.Context, namespace string) []reconcile.Request {
 	list := &lasuitev1alpha1.SuiteList{}
@@ -244,17 +258,25 @@ func (r *SuiteReconciler) suitesOfNamespace(ctx context.Context, namespace strin
 // that the apps get) ever reads a hostname that it refused. The apps of a refused Suite wait too (suiteHostsRefusal).
 func (r *SuiteReconciler) guardrails(ctx context.Context, s *lasuitev1alpha1.Suite,
 	sp *lasuitev1alpha1.SuitePlatform) (*access.Refusal, error) {
+	guarded := r.Access != nil && sp != nil
+	if guarded {
+		// The namespace first: a refusal of the hosts lets the Suite delete the apps it disables, which needs a namespace that the
+		// platform allows.
+		ns := &corev1.Namespace{}
+		if err := r.Get(ctx, client.ObjectKey{Name: s.Namespace}, ns); err != nil {
+			return nil, err
+		}
+		if refusal := access.Guardrails(sp, s.Namespace, ns.Labels); refusal != nil {
+			return refusal, nil
+		}
+	}
 	if refusal := access.HostnameRefusal(suiteHostnames(s)...); refusal != nil {
 		return refusal, nil
 	}
-	if r.Access == nil || sp == nil {
+	if !guarded {
 		return nil, nil
 	}
-	ns := &corev1.Namespace{}
-	if err := r.Get(ctx, client.ObjectKey{Name: s.Namespace}, ns); err != nil {
-		return nil, err
-	}
-	return access.Guardrails(sp, s.Namespace, ns.Labels, suiteHosts(s)...), nil
+	return access.DomainsRefusal(sp, suiteHosts(s)...), nil
 }
 
 // suiteHosts are the hosts that a Suite names: its domain, the hostname of each enabled app (the one it sets, or the one

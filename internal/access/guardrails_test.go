@@ -67,7 +67,8 @@ func TestNamespaceAllowed(t *testing.T) {
 func TestHostnameRefusal(t *testing.T) {
 	label63 := strings.Repeat("a", 63)
 	long := strings.Repeat(label63+".", 4)[:253]
-	for _, host := range []string{"docs.example.org", "a", "xn--bcher-kva.example", "a-b.c0", label63 + ".example.org", long} {
+	for _, host := range []string{"docs.example.org", "xn--bcher-kva.example", "a-b.co", "0.example.org", label63 + ".example.org",
+		long} {
 		if !ValidHostname(host) {
 			t.Errorf("%q refused", host)
 		}
@@ -78,7 +79,8 @@ func TestHostnameRefusal(t *testing.T) {
 	for _, host := range []string{"Docs.example.org", "docs.example.org.", "docs..example.org", ".docs.example.org",
 		"docs.example.org/x", "docs.example.org#x", "user@docs.example.org", "docs.example.org:443", "docs.example.org?x",
 		"*.example.org", " docs.example.org", "docs.example.org ", "docs.exa mple.org", "-docs.example.org", "docs-.example.org",
-		"docs_x.example.org", "docs.example.org\n", label63 + "a.example.org", long + "a", "dócs.example.org"} {
+		"docs_x.example.org", "docs.example.org\n", label63 + "a.example.org", long + "a", "dócs.example.org",
+		"a", "docs", "localhost", "10.0.0.1", "169.254.169.254", "a-b.c0", "docs.example.c", "docs.example.xn--p1ai"} {
 		if ValidHostname(host) {
 			t.Errorf("%q accepted", host)
 		}
@@ -91,8 +93,22 @@ func TestHostnameRefusal(t *testing.T) {
 		t.Errorf("an empty host is the caller's: %+v", r)
 	}
 	r := HostnameRefusal(strings.Repeat("A", 100000))
-	if r == nil || len(r.Message) > 300 {
+	if r == nil || len(r.Message) > 700 {
 		t.Errorf("the message quotes a bounded part of the host: %d bytes", len(r.Message))
+	}
+	// The message names the rule that failed, which the cut quote may hide.
+	for host, rule := range map[string]string{
+		strings.Repeat("a", 300) + ".org":        "more than 253 characters",
+		"Docs.example.org":                       "a character other than",
+		"docs..example.org":                      "an empty label",
+		strings.Repeat("a", 64) + ".example.org": "more than 63 characters",
+		"-docs.example.org":                      "starts or ends with -",
+		"localhost":                              "a single label",
+		"10.0.0.1":                               "an address is no hostname",
+	} {
+		if r := HostnameRefusal(host); r == nil || !strings.Contains(r.Message, rule) {
+			t.Errorf("%.20s: %+v, want %q", host, r, rule)
+		}
 	}
 }
 

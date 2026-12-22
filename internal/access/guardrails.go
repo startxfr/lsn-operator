@@ -11,8 +11,6 @@ import (
 	"slices"
 	"strings"
 
-	"k8s.io/apimachinery/pkg/util/validation"
-
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 )
 
@@ -56,35 +54,63 @@ func shownHost(host string) string {
 	return fmt.Sprintf("%q", host)
 }
 
-// HostnameRefusal refuses the first hostname that is not a lowercase DNS-1123 name: at most 253 characters, labels of 1 to
-// 63 characters of a-z, 0-9 and -, that start and end with a letter or a digit, and no trailing dot. A hostname names a
-// Route and goes, as written, into URLs: the redirect URIs and the web origin of a Keycloak client, the SDK origin of
-// Drive, the Drive URL of Messages, the CORS rule that the operator expects on a bucket. Such a host never had a working
-// Route, and a character such as / # @ : ? * would change what those URLs mean. It runs on every
-// platform, also one that sets no allowedDomains. An empty hostname is skipped: the caller derives it or requires it.
+// HostnameRefusal refuses the first hostname that is not a public DNS name (hostnameProblem): a lowercase DNS-1123 name, at
+// most 253 characters, labels of 1 to 63 characters of a-z, 0-9 and -, that start and end with a letter or a digit, no
+// trailing dot, at least two labels and a last label of letters only. A hostname names a Route and goes, as written, into
+// URLs: the redirect URIs and the web origin of a Keycloak client, the SDK origin of Drive, the Drive URL of Messages, the
+// CORS rule that the operator expects on a bucket. A character such as / # @ : ? * would change what those URLs mean, and an
+// address (10.0.0.1, 169.254.169.254) or a single label (localhost) names no public app. It runs on every platform, also one
+// that sets no allowedDomains. An empty hostname is skipped: the caller derives it or requires it. The message names the
+// rule that failed, since it quotes only the start of a long host.
 func HostnameRefusal(hosts ...string) *Refusal {
 	for _, host := range hosts {
-		if host == "" || ValidHostname(host) {
+		if host == "" {
 			continue
 		}
-		return &Refusal{lasuitev1alpha1.ReasonDomainNotAllowed, fmt.Sprintf(
-			"the host %s is not a valid hostname (a lowercase DNS-1123 name, at most 253 characters, labels of at most 63): "+
-				"nothing is applied until it changes", shownHost(host))}
+		if problem := hostnameProblem(host); problem != "" {
+			return &Refusal{lasuitev1alpha1.ReasonDomainNotAllowed, fmt.Sprintf(
+				"the host %s is not a valid hostname: it has %s (a hostname is a lowercase DNS name of at most 253 characters, "+
+					"labels of 1 to 63 characters of a-z, 0-9 and - that start and end with a letter or a digit, at least two "+
+					"labels and a last label of letters): nothing is applied until it changes", shownHost(host), problem)}
+		}
 	}
 	return nil
 }
 
-// ValidHostname tells whether a host is a lowercase DNS-1123 name, with labels of at most 63 characters.
+// ValidHostname tells whether a host is a public DNS name, as HostnameRefusal checks it.
 func ValidHostname(host string) bool {
-	if len(validation.IsDNS1123Subdomain(host)) > 0 {
-		return false
+	return hostnameProblem(host) == ""
+}
+
+// hostnameProblem names the first rule of a public DNS name that a host breaks, or "".
+func hostnameProblem(host string) string {
+	if len(host) > 253 {
+		return "more than 253 characters"
 	}
-	for label := range strings.SplitSeq(host, ".") {
-		if len(validation.IsDNS1123Label(label)) > 0 {
-			return false
+	for _, c := range host {
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' && c != '.' {
+			return "a character other than a-z, 0-9, - and . (upper case included)"
 		}
 	}
-	return true
+	labels := strings.Split(host, ".")
+	for _, label := range labels {
+		switch {
+		case label == "":
+			return "an empty label (two dots, or a dot at the start or the end)"
+		case len(label) > 63:
+			return "a label of more than 63 characters"
+		case label[0] == '-' || label[len(label)-1] == '-':
+			return "a label that starts or ends with -"
+		}
+	}
+	if len(labels) < 2 {
+		return "a single label"
+	}
+	last := labels[len(labels)-1]
+	if len(last) < 2 || strings.ContainsFunc(last, func(c rune) bool { return c < 'a' || c > 'z' }) {
+		return "a last label that is not at least two letters (an address is no hostname)"
+	}
+	return ""
 }
 
 // NamespaceAllowed tells whether a namespace is named, or carries every label of the selector. With neither set, every

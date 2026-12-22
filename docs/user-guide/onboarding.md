@@ -82,13 +82,16 @@ creates. An app without a `Suite` in a namespace that has the RoleBinding but no
 not checked against any list, and the app shows the condition `DomainGuarded=False`, reason `DomainNotGuarded`.
 
 From `v0.11.3`, every hostname is also checked on every platform, with or without `allowedDomains`: the `hostname` of each
-enabled app of a `Suite` (or `<app>.<domain>`), and the `hostname` of an app without a `Suite`, must be lowercase DNS names
-(DNS-1123: at most 253 characters, labels of 1 to 63 characters of `a-z`, `0-9` and `-` that start and end with a letter or a
-digit, no trailing dot). The operator makes a Route of them and puts them, as written, into URLs (the Keycloak clients, the
-SDK origin of Drive, the Drive URL of Messages, the CORS rule it expects on a bucket), so such a host never had a working Route.
-A `Suite` that names another one stops with `DomainNotAllowed` before its finalizer, its infrastructure and its Keycloak
-clients; its apps apply nothing either while it does (or while it names a host that `allowedDomains` refuses), since some of
-their values come from the `Suite`; an app without a `Suite` stops the same way. The `domain` itself, the hostname of a
+enabled app of a `Suite` (or `<app>.<domain>`), and the `hostname` of an app without a `Suite`, must be public DNS names
+(DNS-1123 in lower case: at most 253 characters, labels of 1 to 63 characters of `a-z`, `0-9` and `-` that start and end with
+a letter or a digit, no trailing dot; and at least two labels, the last of letters only, so no address and no single label).
+The operator makes a Route or an Ingress of them and puts them, as written, into URLs (the Keycloak clients, the SDK origin of
+Drive, the Drive URL of Messages, the CORS rule it expects on a bucket). A host that breaks the rule had no valid OpenShift
+Route, but a Kubernetes Ingress accepts some of them, a wildcard host such as `*.example.com` for one, which `allowedDomains`
+also let through before. A `Suite` that names such a host stops with `DomainNotAllowed` (the message names the rule) before
+its finalizer, its infrastructure and its Keycloak clients, and still deletes the apps that it disables; its other apps apply
+nothing while it does (or while it names a host that `allowedDomains` refuses), since some of their values come from the
+`Suite`; an app without a `Suite` stops the same way. The `domain` itself, the hostname of a
 disabled app, the mail domains and the technical domain of Messages are not checked this way (the `domain` and the technical
 domain have a pattern in the CRD).
 

@@ -344,8 +344,9 @@ func clientSecretName(s *lasuitev1alpha1.Suite, clientID string) string {
 // deleteUnwantedClients deletes the clients of the realm that the Suite owns and no longer
 // wants, such as the client of a disabled app or of a removed extraClients entry, with
 // their connection Secrets. Clients of other owners, and the ones without the ownership
-// tag, are never touched. The Secret goes first: a client is never deleted while its Secret
-// stays, so a failed delete leaves both for the next pass.
+// tag, are never touched. The client goes first, so that its secret stops working in Keycloak
+// whatever happens to the Secret; both deletes are tried, and a Secret that stays is deleted by
+// pruneClientSecrets on a later pass (lsn-security's R11 on f97402e).
 func (r *SuiteReconciler) deleteUnwantedClients(ctx context.Context, admin keycloak.Admin, s *lasuitev1alpha1.Suite,
 	realm string, existing []keycloak.OIDCClient, wanted map[string]bool) error {
 	owner := identity.Owner(s)
@@ -353,14 +354,17 @@ func (r *SuiteReconciler) deleteUnwantedClients(ctx context.Context, admin keycl
 		if wanted[c.ClientID] || (c.Owner() != owner && c.Owner() != keycloak.LegacyOwner) {
 			continue
 		}
+		clientErr := admin.DeleteClient(ctx, realm, c.ID)
+		if errors.Is(clientErr, keycloak.ErrNotFound) {
+			clientErr = nil
+		}
+		if clientErr == nil {
+			logf.FromContext(ctx).Info("deleted a client that the Suite no longer has", "realm", realm, "client", c.ClientID)
+		}
 		// Only the Secret that the Suite controls, that very object (deleteOwnSecret).
-		if err := r.deleteOwnSecret(ctx, s, clientSecretName(s, c.ClientID)); err != nil {
+		if err := errors.Join(clientErr, r.deleteOwnSecret(ctx, s, clientSecretName(s, c.ClientID))); err != nil {
 			return err
 		}
-		if err := admin.DeleteClient(ctx, realm, c.ID); err != nil && !errors.Is(err, keycloak.ErrNotFound) {
-			return err
-		}
-		logf.FromContext(ctx).Info("deleted a client that the Suite no longer has", "realm", realm, "client", c.ClientID)
 	}
 	return nil
 }
@@ -391,18 +395,21 @@ func (r *SuiteReconciler) pruneClientSecrets(ctx context.Context, s *lasuitev1al
 	}
 	keep := keptClientSecrets(s, desired)
 	prefix, suffix := s.Name+"-", "-"+identity.ConnectionOIDC
+	var errs []error
 	for i := range list.Items {
 		sec := &list.Items[i]
 		if keep[sec.Name] || !metav1.IsControlledBy(sec, s) || len(sec.Name) <= len(prefix)+len(suffix) ||
 			!strings.HasPrefix(sec.Name, prefix) || !strings.HasSuffix(sec.Name, suffix) {
 			continue
 		}
-		if err := r.deleteOwnSecret(ctx, s, sec.Name); err != nil {
-			return err
+		// A Conflict is a Secret made again or changed since the list: the next pass looks at it again.
+		if err := r.deleteOwnSecret(ctx, s, sec.Name); err != nil && !apierrors.IsConflict(err) {
+			errs = append(errs, err)
+			continue
 		}
 		logf.FromContext(ctx).Info("deleted the Secret of a client that the Suite no longer has", "secret", sec.Name)
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // syncClients reconciles the clients of the realm of a Suite and their connection Secrets.
@@ -488,8 +495,17 @@ func (r *SuiteReconciler) syncClients(ctx context.Context, admin keycloak.Admin,
 			return "", "", err
 		}
 	}
-	// Last, once the wanted clients are repaired: a prune that fails does not hold them back.
-	return "", "", r.pruneClientSecrets(ctx, s, desired)
+	// Last, and only cleanup: a prune that fails is logged and reported by an event, and fails nothing. It never holds back the
+	// repair of the wanted clients, IdentityReady, the apps, nor the move of the Suite to HTTPS that lets the platform close the
+	// HTTP port of Keycloak (lsn-security's R11 on f97402e).
+	if err := r.pruneClientSecrets(ctx, s, desired); err != nil {
+		logf.FromContext(ctx).Error(err, "cannot delete the Secrets of the clients that the Suite no longer has")
+		if r.Recorder != nil {
+			r.Recorder.Eventf(s, nil, corev1.EventTypeWarning, "ClientSecretPruneFailed", "Reconcile",
+				"the Secrets of the clients that the Suite no longer has are not all deleted: %v", err)
+		}
+	}
+	return "", "", nil
 }
 
 // writeClientSecret writes the connection Secret of a client, with its secret read from
