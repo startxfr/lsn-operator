@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -459,6 +460,11 @@ func (r *appReconciler) gristDatabaseTLS(ctx context.Context, g *lasuitev1alpha1
 			return "", &step{stateDegraded, lasuitev1alpha1.ReasonSuiteUnreadable, suiteUnreadable, retryDelay}
 		}
 		if component := infra.Effective(sp.Spec.Components, suite.Spec.Components)[lasuitev1alpha1.ComponentPostgreSQL]; !component.Managed {
+			// The mode is the platform's, the host, the CA and the password are the Secret's: they must be those of the same server. The Suite does not write the Secret while the login to the external
+			// server fails, so after a switch from a cluster of CloudNativePG to an external server the Secret can still hold the host of the cluster: the mode of one server is never applied to the host of another.
+			if !databaseSecretIsOfTheServer(dbSecret, component.External) {
+				return "", &step{stateProgressing, lasuitev1alpha1.ReasonReconciling, errDatabaseSecretNotOfTheServer, waitDelay}
+			}
 			origin, dbMode = grist.DatabaseOfTheSuiteExternal, infra.SSLMode(component.External)
 		}
 	}
@@ -470,6 +476,23 @@ func (r *appReconciler) gristDatabaseTLS(ctx context.Context, g *lasuitev1alpha1
 		return "", &step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, err.Error(), 0}
 	}
 	return dbTLS, nil
+}
+
+// errDatabaseSecretNotOfTheServer is the wait message when the database connection Secret of the Suite does not hold the host and the port of the external PostgreSQL of the platform (no value is echoed).
+const errDatabaseSecretNotOfTheServer = "the database connection Secret of the Suite does not point to the external PostgreSQL server of the platform yet (host and port): Grist waits for the Suite to write it, " +
+	"and never applies the mode of one server to the host of another; see the InfrastructureReady condition of the Suite"
+
+// databaseSecretIsOfTheServer tells whether the Secret holds the host and the port of the external PostgreSQL component, as the Suite writes them (infra.ParseEndpoint of the endpoint). A component that has no
+// external server, or an endpoint that cannot be parsed, is not matched: the answer is no, and the app waits.
+func databaseSecretIsOfTheServer(secret *corev1.Secret, external *lasuitev1alpha1.ExternalComponent) bool {
+	if secret == nil || external == nil {
+		return false
+	}
+	endpoint, err := infra.ParseEndpoint(external.Endpoint, infra.PostgreSQLPort)
+	if err != nil {
+		return false
+	}
+	return string(secret.Data[c.KeyHost]) == endpoint.Host && string(secret.Data[c.KeyPort]) == strconv.Itoa(endpoint.Port)
 }
 
 // errDatabaseCANotCertificates is the wait message when the ca.crt of the database Secret is not made of certificates (the content is never echoed).

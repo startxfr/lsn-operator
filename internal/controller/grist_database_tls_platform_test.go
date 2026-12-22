@@ -101,18 +101,24 @@ var _ = Describe("Grist database TLS on an external PostgreSQL of the platform",
 		reason   string
 		said     string
 		tls      string // the GristDatabaseTLS condition: "" when none, otherwise the status
+		host     string // the host that the Secret of the Suite holds: "" is the host of the platform's server
 	}{
 		{"verify-full with a CA copied by the Suite", external("verify-full", true), testDatabaseCA, true, lasuitev1alpha1.ConditionGristDatabaseTLS,
-			lasuitev1alpha1.ReasonDatabaseVerified, "checks the certificate", "True"},
+			lasuitev1alpha1.ReasonDatabaseVerified, "checks the certificate", "True", ""},
 		{"no sslMode with a CA copied by the Suite (the default is verify-full)", external("", true), testDatabaseCA, true, lasuitev1alpha1.ConditionGristDatabaseTLS,
-			lasuitev1alpha1.ReasonDatabaseVerified, "checks the certificate", "True"},
+			lasuitev1alpha1.ReasonDatabaseVerified, "checks the certificate", "True", ""},
 		{"verify-full while the Suite has not copied the CA yet", external("verify-full", true), "", false, lasuitev1alpha1.ConditionProgressing,
-			lasuitev1alpha1.ReasonReconciling, "caSecretRef", ""},
+			lasuitev1alpha1.ReasonReconciling, "caSecretRef", "", ""},
 		{"disable, an explicit cleartext of the platform", external("disable", false), "", true, lasuitev1alpha1.ConditionGristDatabaseTLS,
-			lasuitev1alpha1.ReasonDatabaseCleartext, "cleartext", "False"},
-		{"require", external("require", false), "", false, lasuitev1alpha1.ConditionDegraded, lasuitev1alpha1.ReasonInvalidSpec, "sslMode require", ""},
+			lasuitev1alpha1.ReasonDatabaseCleartext, "cleartext", "False", ""},
+		{"require", external("require", false), "", false, lasuitev1alpha1.ConditionDegraded, lasuitev1alpha1.ReasonInvalidSpec, "sslMode require", "", ""},
 		{"verify-ca with a CA", external("verify-ca", true), testDatabaseCA, false, lasuitev1alpha1.ConditionDegraded, lasuitev1alpha1.ReasonInvalidSpec,
-			"set verify-full", ""},
+			"set verify-full", "", ""},
+		// The switch from a cluster of CloudNativePG to an external server: the Suite did not write the Secret again (the login to the server fails), and it still holds the host of the cluster.
+		{"disable, while the Secret still holds the host of the cluster of the Suite (a switch from CloudNativePG)", external("disable", false), "", false, lasuitev1alpha1.ConditionProgressing,
+			lasuitev1alpha1.ReasonReconciling, "does not point to the external PostgreSQL server", "", "gdb-suite-pg-rw.lasuite-prod.svc"},
+		{"verify-full, while the Secret still holds the host of the cluster of the Suite", external("verify-full", true), testDatabaseCA, false, lasuitev1alpha1.ConditionProgressing,
+			lasuitev1alpha1.ReasonReconciling, "does not point to the external PostgreSQL server", "", "gdb-suite-pg-rw.lasuite-prod.svc"},
 	} {
 		It("applies the sslMode of the platform to a Grist of a Suite: "+tc.name, func() {
 			repo := serveApp(release.AppGrist, "grist-0.1.0.tgz")
@@ -133,11 +139,15 @@ var _ = Describe("Grist database TLS on an external PostgreSQL of the platform",
 			owner := metav1.NewControllerRef(suite, lasuitev1alpha1.GroupVersion.WithKind("Suite"))
 			sn := func(connection string) string { return infra.SecretName(suite.Name, release.AppGrist, connection) }
 			// The sslmode of the Secret is never the one of the platform (a row that says disable gets verify-full, every other gets disable): a controller that read the Secret fails every row.
+			host := tc.host
+			if host == "" {
+				host = "pg.example.com"
+			}
 			secretMode := "disable"
 			if tc.pg.External.SSLMode == "disable" {
 				secretMode = "verify-full"
 			}
-			data := map[string]string{"host": "pg.example.com", "port": "5432", "dbname": "grist", "username": "grist", "password": "x", "sslmode": secretMode}
+			data := map[string]string{"host": host, "port": "5432", "dbname": "grist", "username": "grist", "password": "x", "sslmode": secretMode}
 			if tc.ca != "" {
 				data["ca.crt"] = tc.ca
 			}

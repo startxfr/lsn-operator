@@ -200,11 +200,12 @@ func TestGristDatabaseTLSOfAnExternalServerOfThePlatformFollowsThePlatformAndNev
 	yes := true
 	owner := []metav1.OwnerReference{{APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "Suite", Name: "with", UID: "u-with", Controller: &yes}}
 	name := infra.SecretName("with", "grist", infra.ConnectionDatabase)
-	suitesSecret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "acme", OwnerReferences: owner}}
+	suitesSecret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "acme", OwnerReferences: owner},
+		Data: map[string][]byte{"host": []byte("pg.example.com"), "port": []byte("5432")}}
 	suiteGrist := &lasuitev1alpha1.Grist{ObjectMeta: metav1.ObjectMeta{Name: "grist", Namespace: "acme", UID: recordedUID, OwnerReferences: owner}}
 	const waits, refuses, decides = "waits", "refuses", "decides"
 	external := func(mode lasuitev1alpha1.PostgreSQLSSLMode) []lasuitev1alpha1.Component {
-		return []lasuitev1alpha1.Component{{Kind: lasuitev1alpha1.ComponentPostgreSQL, Managed: false, External: &lasuitev1alpha1.ExternalComponent{SSLMode: mode}}}
+		return []lasuitev1alpha1.Component{{Kind: lasuitev1alpha1.ComponentPostgreSQL, Managed: false, External: &lasuitev1alpha1.ExternalComponent{Endpoint: "pg.example.com:5432", SSLMode: mode}}}
 	}
 	for _, tc := range []struct {
 		name         string
@@ -264,6 +265,81 @@ func TestGristDatabaseTLSOfAnExternalServerOfThePlatformFollowsThePlatformAndNev
 				}
 				if summary != first {
 					t.Errorf("the sslmode %q of the Secret changes the result: %q, first %q", secretMode, summary, first)
+				}
+			}
+		})
+	}
+}
+
+// TestGristWaitsWhileTheSecretIsNotOfTheExternalServer (review of lsn-security, 2026-12-22): the mode is the platform's and the host, the CA and the password are the Secret's, so they must be those of the same
+// server. The Suite does not write the Secret while the login to the external server fails: after a switch from a cluster of CloudNativePG to an external server with sslMode disable, the Secret still holds the host of
+// the cluster, and Grist would render PGSSLMODE=disable against it. The app waits, with a message that names the cause and echoes no host.
+func TestGristWaitsWhileTheSecretIsNotOfTheExternalServer(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := lasuitev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	yes := true
+	owner := []metav1.OwnerReference{{APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "Suite", Name: "with", UID: "u-with", Controller: &yes}}
+	name := infra.SecretName("with", "grist", infra.ConnectionDatabase)
+	suiteGrist := &lasuitev1alpha1.Grist{ObjectMeta: metav1.ObjectMeta{Name: "grist", Namespace: "acme", UID: recordedUID, OwnerReferences: owner}}
+	const cluster = "with-pg-rw.lasuite-prod.svc"
+	for _, tc := range []struct {
+		name, endpoint, host, port string
+		waits                      bool
+	}{
+		{"the Secret and the endpoint agree", "pg.example.com:5432", "pg.example.com", "5432", false},
+		{"an endpoint with no port, the default port", "pg.example.com", "pg.example.com", "5432", false},
+		{"the Secret still holds the host of the cluster of CloudNativePG", "pg.example.com:5432", cluster, "5432", true},
+		{"the host is the same and the port is not", "pg.example.com:6432", "pg.example.com", "5432", true},
+		{"the Secret has no host", "pg.example.com:5432", "", "5432", true},
+		{"the Secret has no port", "pg.example.com:5432", "pg.example.com", "", true},
+		{"the endpoint holds credentials and cannot be parsed", "user:secretpw@pg.example.com:5432", "pg.example.com", "5432", true},
+		{"the endpoint is empty", "", "pg.example.com", "5432", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, mode := range []lasuitev1alpha1.PostgreSQLSSLMode{"disable", "verify-full", "require", "verify-ca"} {
+				component := lasuitev1alpha1.Component{Kind: lasuitev1alpha1.ComponentPostgreSQL, Managed: false,
+					External: &lasuitev1alpha1.ExternalComponent{Endpoint: tc.endpoint, SSLMode: mode}}
+				platform := &lasuitev1alpha1.SuitePlatform{ObjectMeta: metav1.ObjectMeta{Name: "platform"}, Spec: lasuitev1alpha1.SuitePlatformSpec{Components: []lasuitev1alpha1.Component{component}}}
+				suite := &lasuitev1alpha1.Suite{ObjectMeta: metav1.ObjectMeta{Name: "with", Namespace: "acme", UID: "u-with"},
+					Spec:   lasuitev1alpha1.SuiteSpec{PlatformRef: lasuitev1alpha1.PlatformReference{Name: "platform"}, Apps: lasuitev1alpha1.SuiteApps{Grist: &lasuitev1alpha1.SuiteGristApp{SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true}}}},
+					Status: lasuitev1alpha1.SuiteStatus{CreatedApps: map[string]types.UID{"grist": recordedUID}}}
+				data := map[string][]byte{}
+				if tc.host != "" {
+					data["host"] = []byte(tc.host)
+				}
+				if tc.port != "" {
+					data["port"] = []byte(tc.port)
+				}
+				secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "acme", OwnerReferences: owner}, Data: data}
+				r := &appReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(suite, platform).Build(), app: gristApp{enabled: true}}
+				got, st := r.gristDatabaseTLS(context.Background(), suiteGrist, secret, "", testDatabaseCA)
+				if tc.waits {
+					if st == nil || st.state != stateProgressing || got != "" {
+						t.Fatalf("mode %s: got %q, step %v; the app must wait", mode, got, st)
+					}
+					if !strings.Contains(st.message, "does not point to the external PostgreSQL server") {
+						t.Errorf("mode %s: the message does not name the cause: %q", mode, st.message)
+					}
+					for _, leak := range []string{cluster, "pg.example.com", "secretpw", "6432"} {
+						if strings.Contains(st.message, leak) {
+							t.Errorf("mode %s: the message echoes %q: %q", mode, leak, st.message)
+						}
+					}
+					continue
+				}
+				if mode == "require" || mode == "verify-ca" {
+					if st == nil || st.state != stateDegraded {
+						t.Errorf("mode %s: the platform's choice must still be refused: %q, %v", mode, got, st)
+					}
+					continue
+				}
+				if st != nil || got != string(mode) {
+					t.Errorf("mode %s: got %q, step %v; the server of the Secret is the platform's, and the mode applies", mode, got, st)
 				}
 			}
 		})
