@@ -141,11 +141,16 @@ test: manifests generate fmt vet setup-envtest ## Run tests.
 # them at the shared "lsn" cluster of lsn-startx-context environments/kind. The node image
 # is read from the versions file of that environment, so both use the same pinned image.
 # The tests use a kubeconfig of their own (bin/e2e.kubeconfig), never the current kubectl
-# context. The cluster is kept; "make cleanup-test-e2e" removes it.
+# context: kind writes the cluster there, never in ~/.kube/config, and test-e2e sets KUBECONFIG
+# to it whatever the environment says. The files of test/e2e build only with the tag e2e and
+# start only with LSN_E2E=1, both set by test-e2e alone, so "go test ./..." never runs them
+# (a run of them on the default context of a machine deleted the lasuite CRDs of a shared lab
+# cluster on 2026-12-22; test/utils/kindguard.go has every guard). The cluster is kept;
+# "make cleanup-test-e2e" removes it.
 KIND_CLUSTER ?= lsn-operator-e2e
 KIND_VERSIONS_FILE ?= ../lsn-startx-context/environments/kind/versions.yaml
 KIND_NODE_IMAGE ?= $(shell yq -r .cluster.nodeImage $(KIND_VERSIONS_FILE) 2>/dev/null)
-E2E_KUBECONFIG ?= $(LOCALBIN)/e2e.kubeconfig
+E2E_KUBECONFIG := $(LOCALBIN)/e2e.kubeconfig
 
 .PHONY: setup-test-e2e
 setup-test-e2e: ## Set up a Kind cluster for e2e tests if it does not exist
@@ -157,14 +162,14 @@ setup-test-e2e: ## Set up a Kind cluster for e2e tests if it does not exist
 		echo "Kind is not installed. Please install Kind manually."; \
 		exit 1; \
 	}
+	@mkdir -p "$(dir $(E2E_KUBECONFIG))"
 	@case "$$($(KIND) get clusters)" in \
 		*"$(KIND_CLUSTER)"*) \
 			echo "Kind cluster '$(KIND_CLUSTER)' already exists. Skipping creation." ;; \
 		*) \
 			echo "Creating Kind cluster '$(KIND_CLUSTER)'..."; \
-			$(KIND) create cluster --name $(KIND_CLUSTER) --image $(KIND_NODE_IMAGE) ;; \
+			$(KIND) create cluster --name $(KIND_CLUSTER) --image $(KIND_NODE_IMAGE) --kubeconfig $(E2E_KUBECONFIG) ;; \
 	esac
-	@mkdir -p "$(dir $(E2E_KUBECONFIG))"
 	$(KIND) get kubeconfig --name $(KIND_CLUSTER) > $(E2E_KUBECONFIG)
 
 # E2E_FOCUS runs only the e2e containers whose description matches the regular expression,
@@ -183,7 +188,7 @@ DEPLOY_PREPARE ?= manifests
 
 .PHONY: test-e2e
 test-e2e: setup-test-e2e $(E2E_PREPARE) ## Run the e2e tests on Kind: build and deploy the operator, then test the API and the reconciliation (E2E_FOCUS selects containers).
-	KUBECONFIG=$(E2E_KUBECONFIG) KIND_CLUSTER=$(KIND_CLUSTER) go test ./test/e2e/ -timeout 45m -v -ginkgo.v \
+	LSN_E2E=1 KUBECONFIG=$(E2E_KUBECONFIG) KIND_CLUSTER=$(KIND_CLUSTER) go test -tags e2e ./test/e2e/ -timeout 45m -v -ginkgo.v \
 		$(if $(E2E_FOCUS),-ginkgo.focus='$(E2E_FOCUS)') $(if $(E2E_SKIP),-ginkgo.skip='$(E2E_SKIP)')
 
 .PHONY: test-olm-upgrade

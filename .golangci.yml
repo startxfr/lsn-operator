@@ -1,6 +1,9 @@
 version: "2"
 run:
   allow-parallel-runners: true
+  # The files of test/e2e build only with this tag (make test-e2e): lint them too.
+  build-tags:
+    - e2e
 linters:
   default: none
   enable:

@@ -1,3 +1,5 @@
+//go:build e2e
+
 /*
 Copyright 2026 STARTX.
 
@@ -13,6 +15,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -41,10 +44,52 @@ var lasuiteResources = []string{"suites", "suiteplatforms", "docs", "drives", "m
 // the operator image is built, loaded into kind and deployed with "make deploy", then the
 // tests check the API on real objects and the reconciliation (WP-0001, v0.2). E2E_IMAGE
 // names an image to use instead of building one.
+//
+// It builds only with the tag e2e and refuses to start unless utils.Target accepts the settings, the kubeconfig,
+// kind and the nodes: AfterSuite deletes every Suite, every SuitePlatform and the lasuite CRDs of the cluster that it
+// reaches, and a `go test ./...` once ran it on the default context of a machine, a shared lab cluster
+// (utils/kindguard.go).
 func TestE2E(t *testing.T) {
+	home, _ := os.UserHomeDir()
+	if home == "" {
+		t.Fatal("the home directory is unknown: the e2e tests cannot tell the kubeconfig of this machine from theirs")
+	}
+	if err := utils.Target(os.Getenv, home, runCommand); err != nil {
+		t.Fatalf("the e2e tests run only on their own kind cluster, through make test-e2e: %v", err)
+	}
+	runID = fmt.Sprintf("%d-%d", time.Now().Unix(), os.Getpid())
 	RegisterFailHandler(Fail)
-	_, _ = fmt.Fprintf(GinkgoWriter, "Starting lsn-operator e2e suite\n")
+	_, _ = fmt.Fprintf(GinkgoWriter, "Starting lsn-operator e2e suite, run %s\n", runID)
 	RunSpecs(t, "e2e suite")
+}
+
+// runCommand runs kind or kubectl for utils.Target, with the KUBECONFIG of the environment, and returns its standard
+// output.
+func runCommand(name string, args ...string) (string, error) {
+	out, err := exec.Command(name, args...).Output()
+	return string(out), err
+}
+
+// runID is the id of this run, the value of utils.RunLabel on the CRDs that it deploys.
+var runID string
+
+// deployedRun is the run id once this run has deployed the operator and labelled the lasuite CRDs with it, and stays
+// so: the teardown deletes nothing without it (utils.TeardownAllowed). A BeforeSuite that fails before (the image,
+// kind, a cluster that already holds lasuite CRDs, the deploy) leaves it empty, and Ginkgo runs AfterSuite anyway.
+var deployedRun string
+
+// crdRuns reads the run label of each lasuite CRD: an empty value for a CRD without it, an error for one that is
+// missing.
+func crdRuns() ([]string, error) {
+	runs := make([]string, 0, len(utils.LasuiteCRDs))
+	for _, crd := range utils.LasuiteCRDs {
+		out, err := runCommand("kubectl", "get", "crd", crd, "-o", "jsonpath={.metadata.labels.lsn-operator-e2e/run}")
+		if err != nil {
+			return nil, fmt.Errorf("read the CRD %s: %w", crd, err)
+		}
+		runs = append(runs, strings.TrimSpace(out))
+	}
+	return runs, nil
 }
 
 var _ = BeforeSuite(func() {
@@ -59,9 +104,22 @@ var _ = BeforeSuite(func() {
 	By("loading the operator image into kind")
 	Expect(utils.LoadImageToKindClusterWithName(managerImage)).To(Succeed(), "failed to load the image into kind")
 
+	By("checking that the cluster holds no lasuite CRD of another run")
+	for _, crd := range utils.LasuiteCRDs {
+		out, err := runCommand("kubectl", "get", "crd", crd, "--ignore-not-found", "-o", "name")
+		Expect(err).NotTo(HaveOccurred(), "the CRDs of the cluster cannot be read")
+		Expect(strings.TrimSpace(out)).To(BeEmpty(),
+			"the kind cluster already has the CRD %s: an earlier run did not clean up; run make cleanup-test-e2e", crd)
+	}
+
 	By("deploying the operator and its CRDs")
 	_, err := utils.Run(exec.Command("make", "deploy", "IMG="+managerImage))
 	Expect(err).NotTo(HaveOccurred(), "failed to deploy the operator")
+	By("labelling the lasuite CRDs with the run " + runID)
+	_, err = utils.Run(exec.Command("kubectl", append(append([]string{"label", "crd"}, utils.LasuiteCRDs...),
+		utils.RunLabel+"="+runID)...))
+	Expect(err).NotTo(HaveOccurred(), "failed to label the CRDs with the run")
+	deployedRun = runID
 
 	// The e2e tests run the suite releases that are published, which are signed from devel or not at all,
 	// and some run a release from a registry without TLS: the signature check has its own tests (unit, and
@@ -73,10 +131,10 @@ var _ = BeforeSuite(func() {
 	Expect(err).NotTo(HaveOccurred(), "failed to turn the signature check off")
 
 	By("waiting for the CRDs to be established")
-	args := make([]string, 0, 3+len(lasuiteResources))
+	args := make([]string, 0, 3+len(utils.LasuiteCRDs))
 	args = append(args, "wait", "--for=condition=Established", "--timeout=2m")
-	for _, r := range lasuiteResources {
-		args = append(args, "crd/"+r+".lasuite.startx.fr")
+	for _, crd := range utils.LasuiteCRDs {
+		args = append(args, "crd/"+crd)
 	}
 	_, err = utils.Run(exec.Command("kubectl", args...))
 	Expect(err).NotTo(HaveOccurred(), "the CRDs are not established")
@@ -88,6 +146,14 @@ var _ = BeforeSuite(func() {
 })
 
 var _ = AfterSuite(func() {
+	// Nothing is deleted unless this run deployed the CRDs, the target is still its kind cluster, and every lasuite CRD
+	// carries the label of this run: then every lasuite object of the cluster is one that this run made.
+	home, _ := os.UserHomeDir()
+	if err := utils.TeardownAllowed(deployedRun, func() error { return utils.Target(os.Getenv, home, runCommand) },
+		crdRuns); err != nil {
+		_, _ = fmt.Fprintf(GinkgoWriter, "nothing is deleted: %v\n", err)
+		return
+	}
 	// The API server never refuses the operator when the tenant role is enough (ADR-0028). The refusals can show in the
 	// conditions and in the events, which are read before the objects go, and in the log, read after. A check that cannot
 	// read what it checks fails. The operator is removed first of all, so that a failure leaves nothing behind.
