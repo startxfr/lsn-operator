@@ -8,8 +8,6 @@ package controller
 
 import (
 	"context"
-	"fmt"
-	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -88,297 +86,21 @@ var mustBeHostnames = []string{
 // TestSuiteHostnamesCoverEveryPublicHostname checks item 8 of lsn-security's R11 on c86b4c7..987605c, the inversion of the walk:
 // every string leaf under Suite.spec.apps (a string, a *string, the items of a slice or an array, the keys and the values of a map,
 // a field of an embedded struct) is either a hostname that suiteHostnames checks, or listed in notHostnames with the reason it is
-// not. The walk is on the types, so a field is seen whatever its name. Each leaf gets a fixture of its own, with only the path to
-// it set (and Enabled on that path), so that a check that needs another field set fails here; and two values in each slice and
-// map on its path, each of which must be checked, so that a check of the first item only, or of the values of a map instead of its
-// keys, fails here. mustBeHostnames must stay checked. A new string field of spec.apps fails here until it is checked or listed.
+// not. The walk is on the types, so a field is seen whatever its name (string_leaves_test.go). Each leaf is checked alone, with
+// only the path to it set (and Enabled on that path), so that a check that needs another field set fails here, and with every
+// leaf set, so that a check skipped when another field is set fails here; with three values in each slice and map on its path,
+// each of which must be checked, so that a check of the first item only, or of the values of a map instead of its keys, fails
+// here. mustBeHostnames must stay checked, and raw bytes (the free-form chart values) are allowed at suiteRawJSON only. A new
+// string field of spec.apps fails here until it is checked or listed.
 func TestSuiteHostnamesCoverEveryPublicHostname(t *testing.T) {
 	newSuite := func() (reflect.Value, func() []string) {
 		s := &lasuitev1alpha1.Suite{}
 		s.Spec.Domain = "acme.example.com"
 		return reflect.ValueOf(&s.Spec.Apps).Elem(), func() []string { return suiteHostnames(s) }
 	}
-	for _, problem := range stringLeafProblems(newSuite, suiteNotHostnames, mustBeHostnames) {
+	rules := leafRules{listed: suiteNotHostnames, raw: suiteRawJSON, must: mustBeHostnames}
+	for _, problem := range stringLeafProblems(newSuite, rules) {
 		t.Error(problem)
-	}
-}
-
-// TestTheStringLeafWalkCatchesPartialChecks checks the walk itself, on a type of its own and a checker with the faults that the
-// walk must catch: the first item of a slice only, the values of a map instead of its keys, a host checked only when another field
-// is set, a new field, an embedded struct, a listed entry that is checked, and a listed entry or a required hostname with no field.
-func TestTheStringLeafWalkCatchesPartialChecks(t *testing.T) {
-	type Inner struct{ Endpoint string }
-	type Opt struct{ Host string }
-	type Root struct {
-		Inner
-		Host    string
-		Aliases []string
-		ByHost  map[string]string
-		Public  *string
-		Opt     *Opt
-		Other   string
-		Version string
-	}
-	newRoot := func(check func(*Root) []string) func() (reflect.Value, func() []string) {
-		return func() (reflect.Value, func() []string) {
-			r := &Root{}
-			return reflect.ValueOf(r).Elem(), func() []string { return check(r) }
-		}
-	}
-	all := func(r *Root) []string {
-		hosts := append([]string{r.Host, r.Endpoint, r.Other}, r.Aliases...)
-		for k := range r.ByHost {
-			hosts = append(hosts, k)
-		}
-		if r.Public != nil {
-			hosts = append(hosts, *r.Public)
-		}
-		if r.Opt != nil {
-			hosts = append(hosts, r.Opt.Host)
-		}
-		return hosts
-	}
-	listed := map[string]string{"Version": "a version", "ByHost{}": "the values of the map, not hosts"}
-	if got := stringLeafProblems(newRoot(all), listed, []string{"Host"}); len(got) != 0 {
-		t.Fatalf("a checker that checks every host: %v", got)
-	}
-	for name, tc := range map[string]struct {
-		check  func(*Root) []string
-		listed map[string]string
-		must   []string
-		want   string
-	}{
-		"first item only": {check: func(r *Root) []string {
-			h := all(r)
-			if len(r.Aliases) > 1 {
-				h = slices.DeleteFunc(h, func(s string) bool { return s == r.Aliases[1] })
-			}
-			return h
-		}, want: "Aliases[]: only 1 of its 2 values"},
-		"map values instead of keys": {check: func(r *Root) []string {
-			h := all(r)
-			for k, v := range r.ByHost {
-				h = append(slices.DeleteFunc(h, func(s string) bool { return s == k }), v)
-			}
-			return h
-		}, want: "ByHost{key}"},
-		"host only with another field set": {check: func(r *Root) []string {
-			h := all(r)
-			if r.Other == "" {
-				h = slices.DeleteFunc(h, func(s string) bool { return r.Host != "" && s == r.Host })
-			}
-			return h
-		}, want: "Host is a string that"},
-		"a field of an embedded struct left unchecked": {check: func(r *Root) []string {
-			return slices.DeleteFunc(all(r), func(s string) bool { return s == r.Endpoint && s != "" })
-		}, want: "Endpoint is a string that"},
-		"a listed entry that is checked": {check: all, listed: map[string]string{"Version": "x", "ByHost{}": "x", "Other": "x"},
-			want: "Other is checked now"},
-		"a listed entry with no field": {check: all, listed: map[string]string{"Version": "x", "ByHost{}": "x", "Gone": "x"},
-			want: "Gone names no string leaf"},
-		"a required hostname with no field": {check: all, must: []string{"Host", "Gone"}, want: "Gone names no string leaf"},
-		"a listed entry with no reason": {check: all, listed: map[string]string{"Version": "", "ByHost{}": "x"},
-			want: "Version has no reason"},
-	} {
-		if tc.listed == nil {
-			tc.listed = listed
-		}
-		got := strings.Join(stringLeafProblems(newRoot(tc.check), tc.listed, tc.must), "\n")
-		if !strings.Contains(got, tc.want) {
-			t.Errorf("%s: the walk reports %q, want %q", name, got, tc.want)
-		}
-	}
-}
-
-// stringLeaf is a string leaf of a type, as a path (Messages.Relay.Host, Grist.Settings{key}, X.Hosts[]) and the steps to it.
-type stringLeaf struct {
-	path  string
-	steps []leafStep
-}
-
-// leafStep is one step to a leaf: into a field, a pointer, the items of a slice or an array, or the keys or the values of a map.
-type leafStep struct {
-	kind  string // field, pointer, items, key, value
-	field int
-}
-
-// stringLeafProblems lists, for the struct that newRoot makes, every string leaf that is neither checked by the hosts that newRoot
-// gives nor listed with a reason, every listed leaf that is checked or that names no leaf, and every hostname of must that names
-// no leaf or is not checked.
-func stringLeafProblems(newRoot func() (reflect.Value, func() []string), listed map[string]string, must []string) []string {
-	root, _ := newRoot()
-	var problems []string
-	leaves := map[string]stringLeaf{}
-	collectStringLeaves(root.Type(), "", nil, nil, leaves, &problems)
-	for path, why := range listed {
-		if _, ok := leaves[path]; !ok {
-			problems = append(problems, path+" names no string leaf any more: remove it from the list")
-		}
-		if why == "" {
-			problems = append(problems, path+" has no reason in the list")
-		}
-	}
-	for _, path := range must {
-		if _, ok := leaves[path]; !ok {
-			problems = append(problems, path+" names no string leaf any more, and must be a checked hostname")
-		}
-	}
-	paths := slices.Sorted(maps.Keys(leaves))
-	for _, path := range paths {
-		v, hosts := newRoot()
-		n := 0
-		values := fillLeaf(v, leaves[path].steps, func() string { n++; return fmt.Sprintf("h%d.example.com", n) })
-		got := hosts()
-		checked := 0
-		for _, value := range values {
-			if slices.Contains(got, value) {
-				checked++
-			}
-		}
-		_, isListed := listed[path]
-		switch {
-		case checked > 0 && checked < len(values):
-			problems = append(problems, fmt.Sprintf("%s: only %d of its %d values are checked (%v of %v)", path, checked,
-				len(values), got, values))
-		case checked > 0 && isListed:
-			problems = append(problems, path+" is checked now: remove it from the list")
-		case checked == 0 && !isListed:
-			problems = append(problems, fmt.Sprintf("%s is a string that suiteHostnames does not check (%v): check it, or list "+
-				"it with the reason it is no hostname", path, got))
-		case checked == 0 && slices.Contains(must, path):
-			problems = append(problems, path+" must be a checked hostname, and is not")
-		}
-	}
-	return problems
-}
-
-// collectStringLeaves records every string leaf of t under path. It fails on what it cannot see: an unexported embedded struct,
-// an interface, a map whose keys are no strings but hold strings, a recursive type, and a path seen twice.
-func collectStringLeaves(t reflect.Type, path string, steps []leafStep, stack []reflect.Type, leaves map[string]stringLeaf,
-	problems *[]string) {
-	add := func(step leafStep, suffix string, next reflect.Type) {
-		collectStringLeaves(next, path+suffix, append(slices.Clone(steps), step), stack, leaves, problems)
-	}
-	switch t.Kind() {
-	case reflect.String:
-		if _, seen := leaves[path]; seen {
-			*problems = append(*problems, path+" is seen twice")
-		}
-		leaves[path] = stringLeaf{path: path, steps: steps}
-	case reflect.Struct:
-		if slices.Contains(stack, t) || len(stack) > 12 {
-			*problems = append(*problems, path+" is a recursive or too deep type: this test cannot follow it")
-			return
-		}
-		stack = append(slices.Clone(stack), t)
-		for i := range t.NumField() {
-			f := t.Field(i)
-			switch {
-			case !f.IsExported() && f.Anonymous:
-				*problems = append(*problems, path+" embeds the unexported "+f.Name+": this test cannot see its fields")
-			case !f.IsExported():
-			case f.Anonymous:
-				add(leafStep{kind: "field", field: i}, "", f.Type)
-			case path == "":
-				add(leafStep{kind: "field", field: i}, f.Name, f.Type)
-			default:
-				add(leafStep{kind: "field", field: i}, "."+f.Name, f.Type)
-			}
-		}
-	case reflect.Pointer:
-		add(leafStep{kind: "pointer"}, "", t.Elem())
-	case reflect.Slice, reflect.Array:
-		if t.Elem().Kind() != reflect.Uint8 {
-			add(leafStep{kind: "items"}, "[]", t.Elem())
-		}
-	case reflect.Map:
-		if t.Key().Kind() == reflect.String {
-			add(leafStep{kind: "key"}, "{key}", t.Key())
-		} else if holdsString(t.Key()) {
-			*problems = append(*problems, path+" is a map whose keys hold strings: this test cannot follow it")
-		}
-		add(leafStep{kind: "value"}, "{}", t.Elem())
-	case reflect.Interface:
-		*problems = append(*problems, path+" is an interface: this test cannot see what it holds")
-	}
-}
-
-// holdsString tells whether a type has a string anywhere in it.
-func holdsString(t reflect.Type) bool {
-	leaves, problems := map[string]stringLeaf{}, []string{}
-	collectStringLeaves(t, "x", nil, nil, leaves, &problems)
-	return len(leaves) > 0
-}
-
-// fillLeaf sets the leaf at the end of steps in v, with a new value from next in each place: two items in each slice and two
-// entries in each map on the way, every item of an array, Enabled true on each struct on the way, and nothing else. It returns
-// the values that it set.
-func fillLeaf(v reflect.Value, steps []leafStep, next func() string) []string {
-	if len(steps) == 0 {
-		value := next()
-		v.SetString(value)
-		return []string{value}
-	}
-	step, rest := steps[0], steps[1:]
-	switch step.kind {
-	case "field":
-		if f, ok := v.Type().FieldByName("Enabled"); ok && f.Type.Kind() == reflect.Bool {
-			if enabled, err := v.FieldByIndexErr(f.Index); err == nil && enabled.CanSet() {
-				enabled.SetBool(true)
-			}
-		}
-		return fillLeaf(v.Field(step.field), rest, next)
-	case "pointer":
-		if v.IsNil() {
-			v.Set(reflect.New(v.Type().Elem()))
-		}
-		return fillLeaf(v.Elem(), rest, next)
-	case "items":
-		if v.Kind() == reflect.Array {
-			var values []string
-			for i := range v.Len() {
-				values = append(values, fillLeaf(v.Index(i), rest, next)...)
-			}
-			return values
-		}
-		items := reflect.MakeSlice(v.Type(), 2, 2)
-		var values []string
-		for i := range 2 {
-			values = append(values, fillLeaf(items.Index(i), rest, next)...)
-		}
-		v.Set(items)
-		return values
-	case "key":
-		m := reflect.MakeMap(v.Type())
-		var values []string
-		for i := range 2 {
-			key := reflect.New(v.Type().Key()).Elem()
-			values = append(values, fillLeaf(key, rest, next)...)
-			value := reflect.New(v.Type().Elem()).Elem()
-			if value.Kind() == reflect.String {
-				value.SetString(fmt.Sprintf("value-%d", i))
-			}
-			m.SetMapIndex(key, value)
-		}
-		v.Set(m)
-		return values
-	default: // value
-		m := reflect.MakeMap(v.Type())
-		var values []string
-		for i := range 2 {
-			value := reflect.New(v.Type().Elem()).Elem()
-			values = append(values, fillLeaf(value, rest, next)...)
-			key := reflect.New(v.Type().Key()).Elem()
-			switch key.Kind() {
-			case reflect.String:
-				key.SetString(fmt.Sprintf("key-%d", i))
-			case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-				key.SetInt(int64(i))
-			}
-			m.SetMapIndex(key, value)
-		}
-		v.Set(m)
-		return values
 	}
 }
 
@@ -386,7 +108,8 @@ func fillLeaf(v reflect.Value, steps []leafStep, next func() string) []string {
 // that every app has (its chart, its placement and its components) are listed for each app by name: a new app is not in it.
 var suiteNotHostnames = func() map[string]string {
 	const (
-		chart     = "the chart source of the app: a repository that the operator pulls from (the release source rules), no Route and no URL of the app"
+		chart = "spec.chart, not applied yet (the operator pulls the chart of the release, and says so): no Route and no " +
+			"URL; applied one day, it is a supply-chain input under the release source rules"
 		component = "the name of a component of the app (a key of components), no host"
 		placement = "a scheduling field of the pods (node selector, toleration, priority class), no host"
 	)
@@ -406,17 +129,19 @@ var suiteNotHostnames = func() map[string]string {
 		"Grist.Auth.Mode":                        "an enum of the sign-in mode, no host",
 		"Grist.Auth.ActivationKeySecretRef.Name": "the name of a Secret in the namespace, no host",
 		"Grist.Edition":                          "an enum of the edition of Grist, no host",
-		"Grist.FullEditionImage":                 "an image reference that the kubelet pulls (the full edition stays refused), no Route and no URL",
-		"Messages.MailDomains[]":                 "mail domains: no Route and no URL; only allowedDomains reads them (no CRD pattern)",
-		"Messages.TechnicalDomain":               "the technical mail domain: no Route and no URL; a CRD pattern, and allowedDomains, check it",
-		"Messages.Relay.Host": "the SMTP relay that the MTA of Messages sends through: no Route, no URL of a browser or of " +
-			"Keycloak",
+		"Grist.FullEditionImage": "an image reference by digest (CRD pattern) that the platform must allow " +
+			"(allowedGristFullEditionImages); the kubelet pulls it, no Route and no URL",
+		"Messages.MailDomains[]":   "mail domains: no Route and no URL; only allowedDomains reads them (no CRD pattern)",
+		"Messages.TechnicalDomain": "the technical mail domain: no Route and no URL; a CRD pattern, and allowedDomains, check it",
+		"Messages.Relay.Host": "the SMTP relay that the MTA of Messages sends through: an egress target with no allowlist " +
+			"(no pattern), but no Route and no URL of a browser or of Keycloak, so no hostname of the Suite",
 		"Messages.Relay.SecretRef.Name":                  "the name of a Secret in the namespace, no host",
 		"Messages.Inbound.LoadBalancerIP":                "an IP address asked of the LoadBalancer (not applied yet), no hostname",
 		"Messages.Inbound.LoadBalancer.Class":            "the class of the LoadBalancer Service (not applied yet), no host",
 		"Messages.Inbound.LoadBalancer.Annotations{key}": "the annotation keys of the inbound SMTP Service, no host",
 		"Messages.Inbound.LoadBalancer.Annotations{}": "the annotation values of the inbound SMTP Service: free-form, no Route " +
-			"and no URL that the operator writes; a DNS controller may read a hostname annotation here (an open question, v0.12)",
+			"and no URL that the operator writes; a DNS controller (external-dns) or a cloud controller may read a hostname or an " +
+			"address here, unchecked: a security item of v0.12 (reported to lsn-security)",
 	}
 	for _, app := range []string{"Docs", "Drive", "FileScanner", "Grist", "Messages"} {
 		for leaf, why := range shared {
@@ -425,6 +150,38 @@ var suiteNotHostnames = func() map[string]string {
 	}
 	return list
 }()
+
+// suiteRawJSON lists the raw bytes of spec.apps: the free-form chart values of each app. They are no field of the API that this
+// walk can read: the keys that carry a host are set by the operator over the values of the user (ADR-0006), and the release may
+// limit the values (its allowlist).
+var suiteRawJSON = func() map[string]string {
+	list := map[string]string{}
+	for _, app := range []string{"Docs", "Drive", "FileScanner", "Grist", "Messages"} {
+		list[app+".Values.Raw"] = "the free-form chart values of the app: the operator sets the keys that carry a host over them"
+	}
+	return list
+}()
+
+// TestGristWorkerHostsFollowTheWorkersDomain checks finding 2 of the independent review of 946c11d: with a workers domain of its own
+// and two doc workers, every host of a worker is under that domain, never under the domain of the Suite.
+func TestGristWorkerHostsFollowTheWorkersDomain(t *testing.T) {
+	s := &lasuitev1alpha1.Suite{}
+	s.Spec.Domain = "acme.example.com"
+	s.Spec.Apps.Grist = &lasuitev1alpha1.SuiteGristApp{SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true},
+		GristSettings: lasuitev1alpha1.GristSettings{WorkersDomain: "workers.example.net",
+			DocWorkers: &lasuitev1alpha1.GristDocWorkers{Replicas: 2}}}
+	got := suiteHostnames(s)
+	for _, want := range []string{"workers.example.net", "grist-doc-0.workers.example.net", "grist-doc-1.workers.example.net"} {
+		if !slices.Contains(got, want) {
+			t.Errorf("%s is not checked: %v", want, got)
+		}
+	}
+	for _, h := range got {
+		if strings.HasPrefix(h, "grist-doc-") && !strings.HasSuffix(h, ".workers.example.net") {
+			t.Errorf("the worker host %s is not under the workers domain", h)
+		}
+	}
+}
 
 // TestTheNamespaceComesBeforeTheHosts checks the order of guardrails (v0.11.3): a refused host lets the Suite delete the apps that
 // it disables, so a namespace that the platform refuses must be reported first, with no write.
