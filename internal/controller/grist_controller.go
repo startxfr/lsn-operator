@@ -64,20 +64,9 @@ func (k gristApp) gate(ctx context.Context, r *appReconciler, a appObject) *step
 // or external, a platform that stops managing the realms, a Suite made again after Retain): the Secret still holds the issuer and the client of the old realm, and an app that is kept in step
 // would render them again while IdentityReady says that the team's own provider is in use (lsn-security's R11 on 8d9967c, the pairing of connectionOnly with the app, as L2's clientsRefused).
 // The team replaces the Secret with its own; the Suite says so in IdentityReady. A running Grist keeps the values that it has until then.
-func (gristApp) noLeftoverOIDC(ctx context.Context, r *appReconciler, a appObject) *step {
-	suite, err := r.owningSuite(ctx, a)
-	if err != nil {
-		return &step{stateDegraded, lasuitev1alpha1.ReasonSuiteUnreadable, suiteUnreadable, retryDelay}
-	}
+func (k gristApp) noLeftoverOIDC(ctx context.Context, r *appReconciler, a appObject) *step {
 	ref := a.GetAppSpec().Connections.OIDC
-	if suite == nil || ref == nil {
-		return nil
-	}
-	sp := &lasuitev1alpha1.SuitePlatform{}
-	if err := r.Get(ctx, client.ObjectKey{Name: suite.Spec.PlatformRef.Name}, sp); err != nil {
-		return &step{stateDegraded, lasuitev1alpha1.ReasonSuiteUnreadable, platformUnreadable, retryDelay}
-	}
-	if identity.UsesManagedIdentity(suite, sp) {
+	if ref == nil {
 		return nil
 	}
 	sec := &corev1.Secret{}
@@ -87,11 +76,29 @@ func (gristApp) noLeftoverOIDC(ctx context.Context, r *appReconciler, a appObjec
 		}
 		return &step{stateDegraded, lasuitev1alpha1.ReasonConnectionMissing, "the oidc Secret of Grist cannot be read", retryDelay}
 	}
-	if !leftoverOIDC(sec) {
+	return k.waitOnLeftover(ctx, r, a, sec)
+}
+
+// waitOnLeftover is the decision of noLeftoverOIDC on one Secret. The values run it again on the Secret that they read (the object that they render, not the one of the gate), under the same
+// decision about the Suite. The Suite does not use the identity of the operator when its platform does not manage the realms, or when it gives its own provider or clients; a Suite that gives
+// clients to a platform that manages the realms is held by clientsRefused, which says the right thing, so it is left to that.
+func (gristApp) waitOnLeftover(ctx context.Context, r *appReconciler, a appObject, sec *corev1.Secret) *step {
+	suite, err := r.owningSuite(ctx, a)
+	if err != nil {
+		return &step{stateDegraded, lasuitev1alpha1.ReasonSuiteUnreadable, suiteUnreadable, retryDelay}
+	}
+	if suite == nil {
 		return nil
 	}
-	msg := fmt.Sprintf("the Secret %s was made by the operator for a realm that the Suite %s no longer manages: waiting until the team replaces it with its own (clientId, clientSecret and issuer, "+
-		"without the label lasuite.startx.fr/suite and not owned by the Suite)", ref.Name, suite.Name)
+	sp := &lasuitev1alpha1.SuitePlatform{}
+	if err := r.Get(ctx, client.ObjectKey{Name: suite.Spec.PlatformRef.Name}, sp); err != nil {
+		return &step{stateDegraded, lasuitev1alpha1.ReasonSuiteUnreadable, platformUnreadable, retryDelay}
+	}
+	if identity.UsesManagedIdentity(suite, sp) || identity.ClientsRefused(suite, sp) || !leftoverOIDC(sec) {
+		return nil
+	}
+	msg := fmt.Sprintf("the Secret %s was made by the operator for a realm that the Suite %s no longer manages, or is being deleted: waiting until the team replaces it with its own (clientId, clientSecret and issuer; "+
+		"no label lasuite.startx.fr/suite, no label app.kubernetes.io/managed-by=lsn-operator, and no owner that is a Suite or an object of the operator)", sec.Name, suite.Name)
 	r.event(a, corev1.EventTypeWarning, "OIDCSecretWaiting", "%s", msg)
 	return &step{stateWaiting, lasuitev1alpha1.ReasonComponentNotReady, msg, trustWait}
 }
@@ -415,6 +422,10 @@ func (k gristApp) valuesWithRelease(ctx context.Context, r *appReconciler, a app
 	}
 	// The same path as the other apps (0.11.1): the ca.crt is used only when it is, byte for byte, the bundle that the platform gives now, in a Secret that the operator wrote for this app of its Suite; the
 	// app waits, and applies nothing, while the Secret holds other issuers than the platform's or the bundle is not there yet.
+	// The gate read the Secret before: the object that is rendered is checked again, under the same decision about the Suite.
+	if s := k.waitOnLeftover(ctx, r, a, oidcSecret); s != nil {
+		return appValues{}, s
+	}
 	trusted, s := r.oidcCATrusted(ctx, a, oidcSecret)
 	if s != nil {
 		return appValues{}, s

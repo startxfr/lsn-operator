@@ -602,7 +602,8 @@ func (r *SuiteReconciler) wantedClients(s *lasuitev1alpha1.Suite) ([]desiredClie
 // Suite that was made again, or the Secret of another Suite whose name ends alike) or one that is being deleted. A Secret that another controller owns (External Secrets,
 // Sealed Secrets) is the team's.
 func leftoverOIDC(sec *corev1.Secret) bool {
-	return sec.DeletionTimestamp != nil || madeByTheOperator(sec)
+	_, labelled := sec.Labels[infra.LabelSuite] // the key, whatever its value: an empty value is a label too
+	return sec.DeletionTimestamp != nil || labelled || madeByTheOperator(sec)
 }
 
 // writeClientSecret writes the connection Secret of a client, with its secret read from
@@ -675,8 +676,8 @@ func (r *SuiteReconciler) connectionOnly(ctx context.Context, s *lasuitev1alpha1
 			// The name of the Secret of Grist is the Suite's own and spec.identity.clients has no field to change it: the Secret that the operator made
 			// while it managed the realm (issuer, client and secret of the realm of the platform) would be taken for the team's, and Grist would go on signing
 			// users in against the old realm while IdentityReady says ConnectionOnly. The team replaces it with its own (R11, lsn-security).
-			missing = append(missing, "a Secret of your own named "+ref.Name+" for Grist, without the label lasuite.startx.fr/suite and not owned by the Suite: this one was made by the "+
-				"operator or is being deleted (delete it and write clientId, clientSecret and issuer)")
+			missing = append(missing, "a Secret of your own named "+ref.Name+" for Grist: this one was made by the operator or is being deleted (delete it and write clientId, clientSecret and issuer, with no label "+
+				"lasuite.startx.fr/suite, no label app.kubernetes.io/managed-by=lsn-operator, and no owner that is a Suite or an object of the operator)")
 		case len(sec.Data["clientId"]) == 0 || len(sec.Data["clientSecret"]) == 0:
 			missing = append(missing, "clientId and clientSecret in Secret "+ref.Name)
 		case app == release.AppGrist && len(sec.Data["issuer"]) == 0:

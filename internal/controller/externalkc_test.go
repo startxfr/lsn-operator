@@ -342,7 +342,7 @@ var _ = Describe("External Keycloak", func() {
 			putSecret(name, good, build)
 			s, _ := reconcileSuite(sr, key)
 			c := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionFalse, lasuitev1alpha1.ReasonClientsRequired)
-			Expect(c.Message).To(ContainSubstring("without the label lasuite.startx.fr/suite and not owned by the Suite"), shape)
+			Expect(c.Message).To(ContainSubstring("no label lasuite.startx.fr/suite"), shape)
 			Expect(c.Message).To(ContainSubstring(name), shape)
 		}
 		By("a Secret that another controller owns (External Secrets, Sealed Secrets) is the team's own, with its issuer")
