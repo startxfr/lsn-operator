@@ -346,7 +346,13 @@ func (k gristApp) valuesWithRelease(ctx context.Context, r *appReconciler, a app
 	if s != nil {
 		return appValues{}, s
 	}
-	p.OIDC.CA = oidcCA != "" && trustsItsOwnCA(oidcSecret)
+	// The same path as the other apps (0.11.1): the ca.crt is used only when it is, byte for byte, the bundle that the platform gives now, in a Secret that the operator wrote for this app of its Suite; the
+	// app waits, and applies nothing, while the Secret holds other issuers than the platform's or the bundle is not there yet.
+	trusted, s := r.oidcCATrusted(ctx, a, oidcSecret)
+	if s != nil {
+		return appValues{}, s
+	}
+	p.OIDC.CA = oidcCA != "" && trusted
 	// The TLS of the connection to PostgreSQL is decided here, never read freely from the Secret (grist.DatabaseTLS): verify-full with the CA of the Secret for the PostgreSQL of the Suite, whatever the
 	// Secret says, and for another database only verify-full with a CA or an explicit disable; anything else is refused, never a silent cleartext.
 	var dbMode, dbCA string
