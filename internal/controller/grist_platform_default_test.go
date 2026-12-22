@@ -53,7 +53,6 @@ func TestGristRefusesAPlatformDefaultExternalService(t *testing.T) {
 		refused  []string // the services that the text names
 	}{
 		{"nothing external anywhere", platform(pgComponent(true)), nil, nil},
-		{"no platform is known", nil, nil, nil},
 		{"an external PostgreSQL of the platform", platform(pgComponent(false)), nil, []string{"PostgreSQL"}},
 		{"an external object storage of the platform", platform(s3External()), nil, []string{"object storage"}},
 		{"both", platform(pgComponent(false), s3External()), nil, []string{"PostgreSQL", "object storage"}},
@@ -100,6 +99,16 @@ func contains(list []string, s string) bool {
 	return false
 }
 
+// TestGristIsRefusedWhenThePlatformIsNotKnown: a caller with no platform cannot say that the services are not the platform's default, so it fails closed.
+func TestGristIsRefusedWhenThePlatformIsNotKnown(t *testing.T) {
+	if got := gristPlatformDefaultRefusal(nil, nil); !strings.Contains(got, "platform of the Suite is not known") {
+		t.Errorf("a nil platform is not refused: %q", got)
+	}
+	if got := gristPlatformDefaultRefusal(&lasuitev1alpha1.SuitePlatform{}, nil); got != "" {
+		t.Errorf("a platform with no external service is refused: %q", got)
+	}
+}
+
 // TestTheInfrastructureOfASuiteLeavesGristOutWhileItIsRefused: the apps that the infrastructure is made for lose Grist when it is refused (and keep the others), so that no database, role, Valkey or bucket
 // is made for it, and the Suite says why in GristInfrastructureReady (suite_infra.go).
 func TestTheInfrastructureOfASuiteLeavesGristOutWhileItIsRefused(t *testing.T) {
@@ -118,8 +127,8 @@ func TestTheInfrastructureOfASuiteLeavesGristOutWhileItIsRefused(t *testing.T) {
 	if apps := r.infraApps(s, managed); !infra.GristEnabled(apps) || apps.Docs == nil {
 		t.Errorf("Grist was dropped from the infrastructure of a platform that gives it nothing external: %+v", apps)
 	}
-	if apps := r.infraApps(s, nil); !infra.GristEnabled(apps) {
-		t.Errorf("a platform that is not known refuses Grist: the callers that have none do not decide: %+v", apps)
+	if apps := r.infraApps(s, nil); infra.GristEnabled(apps) {
+		t.Errorf("a platform that is not known does not refuse Grist: a caller with none fails open: %+v", apps)
 	}
 	if s.Spec.Apps.Grist == nil {
 		t.Error("infraApps changed the spec of the Suite")

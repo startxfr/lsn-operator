@@ -615,12 +615,12 @@ func TestTheInfrastructureIsMadeForGristOnlyWhenTheKindIsOn(t *testing.T) {
 	s := &lasuitev1alpha1.Suite{Spec: lasuitev1alpha1.SuiteSpec{Apps: lasuitev1alpha1.SuiteApps{
 		Grist: &lasuitev1alpha1.SuiteGristApp{SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true}}}}}
 	off, on := &SuiteReconciler{}, &SuiteReconciler{EnableGrist: true}
-	if infra.GristEnabled(off.infraApps(s, nil)) || infra.ValkeyNeeded(off.infraApps(s, nil)) || len(infra.StorageApps(off.infraApps(s, nil))) != 0 ||
-		len(infra.Databases(off.infraApps(s, nil), nil)) != 0 {
-		t.Errorf("the kind is off: infraApps = %+v still holds Grist", off.infraApps(s, nil))
+	if infra.GristEnabled(off.infraApps(s, &lasuitev1alpha1.SuitePlatform{})) || infra.ValkeyNeeded(off.infraApps(s, &lasuitev1alpha1.SuitePlatform{})) || len(infra.StorageApps(off.infraApps(s, &lasuitev1alpha1.SuitePlatform{}))) != 0 ||
+		len(infra.Databases(off.infraApps(s, &lasuitev1alpha1.SuitePlatform{}), nil)) != 0 {
+		t.Errorf("the kind is off: infraApps = %+v still holds Grist", off.infraApps(s, &lasuitev1alpha1.SuitePlatform{}))
 	}
-	if !infra.GristEnabled(on.infraApps(s, nil)) || !infra.ValkeyNeeded(on.infraApps(s, nil)) || !slices.Contains(infra.StorageApps(on.infraApps(s, nil)), release.AppGrist) {
-		t.Errorf("the kind is on: infraApps = %+v lost Grist", on.infraApps(s, nil))
+	if !infra.GristEnabled(on.infraApps(s, &lasuitev1alpha1.SuitePlatform{})) || !infra.ValkeyNeeded(on.infraApps(s, &lasuitev1alpha1.SuitePlatform{})) || !slices.Contains(infra.StorageApps(on.infraApps(s, &lasuitev1alpha1.SuitePlatform{})), release.AppGrist) {
+		t.Errorf("the kind is on: infraApps = %+v lost Grist", on.infraApps(s, &lasuitev1alpha1.SuitePlatform{}))
 	}
 	if s.Spec.Apps.Grist == nil {
 		t.Error("infraApps changed the spec of the Suite")

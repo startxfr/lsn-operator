@@ -31,8 +31,12 @@ func platformDefaultExternal(platform *lasuitev1alpha1.SuitePlatform, suite []la
 
 // gristPlatformDefaultRefusal is the text of the refusal of D2 (the user, 2026-12-22), or "" when Grist may run: Grist does not run on a PostgreSQL or an object storage that the platform gives to every
 // Suite as an external service, until the isolation per Suite is done (D5 slice 2): every Suite would get the same database "grist", the same bucket and the same credentials. It fails closed, for Grist
-// alone: the other apps keep what ADR-0024 documents. The text names no endpoint and no Secret. A platform that is not known (nil) refuses nothing: the callers that have none do not decide.
+// alone: the other apps keep what ADR-0024 documents. The text names no endpoint and no Secret. A platform that is not known (nil) refuses too: a caller with no platform cannot say that the services are
+// not the platform's default, and fails closed (every production caller has one).
 func gristPlatformDefaultRefusal(platform *lasuitev1alpha1.SuitePlatform, suite []lasuitev1alpha1.Component) string {
+	if platform == nil {
+		return "the platform of the Suite is not known, so Grist cannot tell whether its PostgreSQL and object storage are the ones that the platform gives to every Suite: nothing is made for it until it is"
+	}
 	var services []string
 	if platformDefaultExternal(platform, suite, lasuitev1alpha1.ComponentPostgreSQL) {
 		services = append(services, "PostgreSQL")
