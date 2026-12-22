@@ -113,7 +113,7 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	statusBefore := s.Status.DeepCopy()
 	// The kill switch of Grist (D4) comes before every check that can stop the pass: with the flag off the Grist that this Suite made goes, whatever the platform, the namespace, the release, the
 	// infrastructure or the identity say. A conflict is read again on the next pass.
-	if err := r.killSwitchGrist(ctx, s); err != nil && !apierrors.IsConflict(err) {
+	if err := r.tryKillSwitchGrist(ctx, s); err != nil {
 		return ctrl.Result{}, err
 	}
 	// Nothing is applied in a namespace that the cluster admin has not enrolled for the platform of the Suite, or where

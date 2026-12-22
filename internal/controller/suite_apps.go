@@ -683,6 +683,22 @@ func (r *SuiteReconciler) killSwitchGrist(ctx context.Context, s *lasuitev1alpha
 	return r.deleteDisabledApp(ctx, s, app, current, err == nil)
 }
 
+// tryKillSwitchGrist runs the kill switch at the start of the pass and tells which errors stop the pass. A conflict is read again on the next pass. A Forbidden is the case of a namespace that was
+// un-enrolled after its Grist was made: the operator has the right to delete Grists only through the role of the tenant, so it cannot delete this one, and an error returned on every retry would
+// keep the Suite from ever writing the refusal that says why (namespaceRefusal comes next). The Suite says it in an event, and the pass goes on. Any other error is returned.
+func (r *SuiteReconciler) tryKillSwitchGrist(ctx context.Context, s *lasuitev1alpha1.Suite) error {
+	err := r.killSwitchGrist(ctx, s)
+	switch {
+	case err == nil, apierrors.IsConflict(err):
+		return nil
+	case apierrors.IsForbidden(err):
+		r.warn(s, "GristKillSwitchForbidden", "this operator may not delete Grist in this namespace (it is no longer enrolled for the platform, or its right was withdrawn): enrol the namespace again, "+
+			"or delete the Grist by hand; the Grist keeps running until then")
+		return nil
+	}
+	return err
+}
+
 // forgetApp removes the record of an app that the Suite no longer enables.
 func (r *SuiteReconciler) forgetApp(ctx context.Context, s *lasuitev1alpha1.Suite, name string) error {
 	if _, ok := s.Status.CreatedApps[name]; ok {
