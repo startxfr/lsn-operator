@@ -206,7 +206,7 @@ var _ = Describe("The external object storage of a Suite, against a server that 
 		})
 		resetBucketChecks()
 		msg = infraMessage(run(logged, r, key))
-		Expect(msg).To(ContainSubstring("settings bucket.docs is written in lower case"))
+		Expect(msg).To(ContainSubstring("settings bucket.docs must be written in lower case"))
 		Expect(msg).NotTo(ContainSubstring("Acme-Docs"))
 		Expect(asked).NotTo(ContainElement(Equal("Acme-Docs")), "a bucket in upper case is not asked of the service")
 		Expect(asked).NotTo(ContainElement(Equal("acme-docs")), "nor in lower case")

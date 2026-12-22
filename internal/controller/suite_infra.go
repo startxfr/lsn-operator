@@ -593,7 +593,7 @@ func (r *SuiteReconciler) reconcileObjectStorage(ctx context.Context, s *lasuite
 		case bucket != strings.ToLower(bucket):
 			// Refused before any call, as the bucket of the backups is (infra.BackupLocation), and with no value: S3 names have no
 			// upper-case letter, and the service would answer for another name than the one written (O1, nit N2 of lsn-security).
-			fail("settings bucket.%s is written in lower case: S3 names have no upper-case letter", app)
+			fail("settings bucket.%s must be written in lower case: S3 names have no upper-case letter", app)
 			continue
 		}
 		var waited time.Duration

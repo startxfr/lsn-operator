@@ -236,7 +236,7 @@ What the operator makes, with no setting from you:
     remote ports of the JVM (`jdwp`, `-agentlib`, `-agentpath`, `-javaagent`, `jmxremote`). So do a `KCKEY_` or JVM variable from
     a reference, a `$(VAR)` that the kubelet expands in the arguments, a `KCKEY_` or a JVM variable (but `$(POD_IP)` when every
     `POD_IP` variable of the container is the address of the pod, as the Keycloak operator writes it), any `envFrom`, a lifecycle
-    hook and an exec probe (the operator writes HTTP probes). The pods must also run the Keycloak container alone, with no init
+    hook, an exec probe (the operator writes HTTP probes) and a working directory. The pods must also run the Keycloak container alone, with no init
     container (a native sidecar or any other), and that container must mount only what the Keycloak operator mounts:
     `/mnt/certificates`, `/opt/keycloak/conf/cache` and one `/opt/keycloak/conf/truststores/secret-<name>` or `configmap-<name>`
     per truststore. Any other mount (a `keycloak.conf`, `/opt/keycloak/providers`, `/etc/ld.so.preload`, the JVM) or a device
@@ -266,7 +266,7 @@ What the operator makes, with no setting from you:
   does not use also gives the warning event `CANotTrusted`.
   **Known limit of `v0.11.1`, accepted (user decision of 2026-12-22):** the pods mount the oidc Secret itself, so a person or a
   controller that can update Secrets in the namespace of a `Suite` can change the CA that the running pods of its apps trust, until
-  the `Suite` writes the bundle back; the app goes `Progressing` (with `Available` as it was) and says so. After an immutable edit, the `Suite` deletes and makes
+  the `Suite` writes the bundle back; meanwhile the app is `Progressing` (with `Available` as it was) and says so. After an immutable edit, the `Suite` deletes and makes
   the Secret again, and the pods of its apps roll (the UID of the Secret is in the hash of their template), so that none keeps the
   copy that the kubelet cached. That writer is already trusted with every Secret of the namespace
   ([ADR-0022](../adr/ADR-0022-threat-model-and-delegation.md),

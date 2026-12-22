@@ -105,7 +105,7 @@ func parseLocation(destinationPath, endpointURL string, strict bool) (BackupLoca
 	bucket = strings.TrimSpace(bucket)
 	if strict && bucket != strings.ToLower(bucket) {
 		// The service asks for the lower-case name and the plugin of the backups for the one that is written: two names for one bucket.
-		return BackupLocation{}, errors.New("the bucket of the backups is written in lower case: S3 names have no upper-case letter")
+		return BackupLocation{}, errors.New("the bucket of the backups must be written in lower case: S3 names have no upper-case letter")
 	}
 	bucket = strings.ToLower(bucket)
 	switch {

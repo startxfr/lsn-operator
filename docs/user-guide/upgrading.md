@@ -672,10 +672,30 @@ resource of a `Suite` by hand.
   list or a scalar it would replace it, and where nothing is set it adds a key. A map with a key is never dropped, and `[]` and `null` under a key off the list are still
   refused. A refusal names the field it comes from: `spec.apps.drive.values of the Suite: backend.envVars`.
 - **A bucket of the object storage in upper case is refused** (from `v0.11.1`): `bucket.<app>` in the settings of an external
-  object storage is refused before any call, with *`settings bucket.<app> is written in lower case`*, as the bucket of the
-  backups already was. S3 names have no upper-case letter today, but a bucket made long ago in the AWS region us-east-1 may
-  have one, and `v0.11.0` may have used it: such a `Suite` stops at the upgrade until its apps move to a bucket in lower case.
+  object storage is refused before any call, with *`settings bucket.<app> must be written in lower case`*, as the bucket of the
+  backups already was. On AWS, only old buckets of the region us-east-1 can have upper case; an S3-compatible store with
+  relaxed naming (for example Ceph RGW with `rgw_relaxed_s3_bucket_names`) can too, and `v0.11.0` may have used such a
+  bucket: such a `Suite` stops at the upgrade until its apps move to a bucket in lower case.
   The backups are not touched: a destination that is already applied keeps its name.
+- **An immutable Secret of a `Suite` stops it** (from `v0.11.1`): a Secret that the `Suite` controls and that someone made
+  immutable is no longer applied over, as `v0.11.0` did when its data had not changed, except the oidc and identity-sync Secrets,
+  which the `Suite` deletes and makes again with no action. The `Suite` is `Degraded`, reason `SecretNotControlled`, until you
+  delete that Secret. The keys Secret of the file scanner stops it only when the `Suite` must add a key (a new app that sends
+  files to the scanner). Before the upgrade, list them with this read-only command, which prints the names and the flag only:
+  `kubectl get secret -n <suite-namespace> -l lasuite.startx.fr/suite=<suite> -o custom-columns=NAME:.metadata.name,IMMUTABLE:.immutable`.
+  **Know what a delete does before you run it**; the `Suite` makes the Secret again at its next pass:
+  - a connection Secret that holds only what the `Suite` derives (the cache, durable cache, object storage, search and apps
+    Secrets, and the second database connection of a role, such as the collaboration database of Docs) comes back with the same
+    content, and nothing rolls;
+  - the database Secret of a role of a managed PostgreSQL, `<suite>-<role>-database`, holds the role password, which the `Suite`
+    generated once: a delete gives a **new password**. CloudNativePG sets it on the role through `passwordSecret`, and the apps that
+    use the role roll. Anything else that still uses the old password loses access: a client outside the `Suite`, or a database that
+    a `Suite` kept with `deletionPolicy: Retain` for a later `Suite`;
+  - the Valkey Secret, `<suite>-valkey-<instance>`, gives a **new password**: Valkey restarts with it (its configuration is hashed
+    into its pods) and the apps roll. The `cache` instance has no persistence, so its content goes, sessions included: users sign
+    in again. The `durable` instance keeps its data on its volume;
+  - the keys Secret of the file scanner, `<suite>-filescanner-keys`, gives **new keys**: the signing key of the scanner and the key
+    of each app. The scanner, Docs and Drive roll with them.
 - **Standalone apps on a release without a list of allowed values stop** (user decision of 2026-12-20). An app that no
   `Suite` manages is refused (`PolicyRefused`, nothing applied) when its suite release has no `allowedValues` for it:
   Docs, Drive and the file scanner need `2027.1.0-alpha.13` or later, and **a standalone Messages stops being applied
