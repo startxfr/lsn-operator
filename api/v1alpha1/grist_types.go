@@ -152,6 +152,6 @@ const (
 	ConditionGristDatabaseTLS = "DatabaseTLS"
 	// ReasonDatabaseVerified: the pods connect with verify-full, against the CA of the database connection Secret.
 	ReasonDatabaseVerified = "Verified"
-	// ReasonDatabaseCleartext: the database Secret says sslmode disable, so the connection to PostgreSQL is in cleartext. It is an explicit choice of the person who wrote the Secret.
+	// ReasonDatabaseCleartext: the database Secret says sslmode disable, so the connection to PostgreSQL is in cleartext. It is an explicit choice of the person who wrote the Secret, or of the administrator who wrote the effective PostgreSQL component (of the Suite, or else of the platform).
 	ReasonDatabaseCleartext = "Cleartext"
 )

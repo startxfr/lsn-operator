@@ -8,14 +8,19 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	"github.com/startxfr/lsn-operator/internal/apps/grist"
@@ -140,7 +145,8 @@ func TestGristDatabaseTLSOfAGristOfASuiteNeverFallsBackToTheExternalRules(t *tes
 	name := infra.SecretName("with", "grist", infra.ConnectionDatabase)
 	suiteGrist := &lasuitev1alpha1.Grist{ObjectMeta: metav1.ObjectMeta{Name: "grist", Namespace: "acme", UID: recordedUID, OwnerReferences: owner}}
 	teamGrist := &lasuitev1alpha1.Grist{ObjectMeta: metav1.ObjectMeta{Name: "grist", Namespace: "acme"}}
-	suitesSecret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "acme", OwnerReferences: owner}}
+	suitesSecret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "acme", OwnerReferences: owner},
+		Data: map[string][]byte{"host": []byte(infra.ClusterHost("acme", "with")), "port": []byte("5432")}}
 	otherSecret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "acme", Labels: map[string]string{infra.LabelSuite: "with"}}} // the name and the labels, no controller
 	const waits, refuses, decides = "waits", "refuses", "decides"
 	for _, tc := range []struct {
@@ -235,7 +241,12 @@ func TestGristDatabaseTLSOfAnExternalServerOfThePlatformFollowsThePlatformAndNev
 			// The sslmode of the Secret changes nothing, whatever it says.
 			var first string
 			for i, secretMode := range []string{"", "disable", "verify-full", "require", "verify-ca", "anything"} {
-				got, st := r.gristDatabaseTLS(context.Background(), suiteGrist, suitesSecret, secretMode, tc.ca)
+				sec := suitesSecret
+				if len(tc.components) == 0 {
+					sec = suitesSecret.DeepCopy()
+					sec.Data["host"] = []byte(infra.ClusterHost("acme", "with"))
+				}
+				got, st := r.gristDatabaseTLS(context.Background(), suiteGrist, sec, secretMode, tc.ca)
 				summary := got
 				if st != nil {
 					summary = "step:" + string(rune('0'+int(st.state))) + ":" + st.message
@@ -341,6 +352,94 @@ func TestGristWaitsWhileTheSecretIsNotOfTheExternalServer(t *testing.T) {
 				if st != nil || got != string(mode) {
 					t.Errorf("mode %s: got %q, step %v; the server of the Secret is the platform's, and the mode applies", mode, got, st)
 				}
+			}
+		})
+	}
+}
+
+// TestGristDatabaseTLSFollowsTheEffectiveComponentAndFailsClosed (review of lsn-security, M1 rows 2 and 3): the component that decides is the effective one (the Suite's own over the platform's), the host of the
+// Secret must be the server of that component (the cluster of the Suite when it is managed), and a SuitePlatform that cannot be read decides nothing, whatever the Secret says.
+func TestGristDatabaseTLSFollowsTheEffectiveComponentAndFailsClosed(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := lasuitev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	yes := true
+	owner := []metav1.OwnerReference{{APIVersion: lasuitev1alpha1.GroupVersion.String(), Kind: "Suite", Name: "with", UID: "u-with", Controller: &yes}}
+	name := infra.SecretName("with", "grist", infra.ConnectionDatabase)
+	suiteGrist := &lasuitev1alpha1.Grist{ObjectMeta: metav1.ObjectMeta{Name: "grist", Namespace: "acme", UID: recordedUID, OwnerReferences: owner}}
+	secretOf := func(host string) *corev1.Secret {
+		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "acme", OwnerReferences: owner},
+			Data: map[string][]byte{"host": []byte(host), "port": []byte("5432")}}
+	}
+	clusterHost := infra.ClusterHost("acme", "with")
+	externalDisable := lasuitev1alpha1.Component{Kind: lasuitev1alpha1.ComponentPostgreSQL, Managed: false,
+		External: &lasuitev1alpha1.ExternalComponent{Endpoint: "pg.example.com:5432", SSLMode: "disable"}}
+	managed := lasuitev1alpha1.Component{Kind: lasuitev1alpha1.ComponentPostgreSQL, Managed: true, Provider: "cnpg"}
+	newSuite := func(components ...lasuitev1alpha1.Component) *lasuitev1alpha1.Suite {
+		return &lasuitev1alpha1.Suite{ObjectMeta: metav1.ObjectMeta{Name: "with", Namespace: "acme", UID: "u-with"},
+			Spec: lasuitev1alpha1.SuiteSpec{PlatformRef: lasuitev1alpha1.PlatformReference{Name: "platform"}, Components: components,
+				Apps: lasuitev1alpha1.SuiteApps{Grist: &lasuitev1alpha1.SuiteGristApp{SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true}}}},
+			Status: lasuitev1alpha1.SuiteStatus{CreatedApps: map[string]types.UID{"grist": recordedUID}}}
+	}
+	platform := &lasuitev1alpha1.SuitePlatform{ObjectMeta: metav1.ObjectMeta{Name: "platform"},
+		Spec: lasuitev1alpha1.SuitePlatformSpec{Components: []lasuitev1alpha1.Component{externalDisable}}}
+
+	t.Run("a Suite that overrides an external platform with its own managed PostgreSQL is verify-full against the cluster", func(t *testing.T) {
+		r := &appReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(newSuite(managed), platform).Build(), app: gristApp{enabled: true}}
+		got, st := r.gristDatabaseTLS(context.Background(), suiteGrist, secretOf(clusterHost), "disable", testDatabaseCA)
+		if st != nil || got != grist.SSLVerifyFull {
+			t.Fatalf("got %q, step %v; the Suite's own managed component wins over the platform's external disable", got, st)
+		}
+	})
+	t.Run("the same Suite waits while the Secret still holds the host of the external server", func(t *testing.T) {
+		r := &appReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(newSuite(managed), platform).Build(), app: gristApp{enabled: true}}
+		got, st := r.gristDatabaseTLS(context.Background(), suiteGrist, secretOf("pg.example.com"), "disable", testDatabaseCA)
+		if st == nil || st.state != stateProgressing || got != "" || !strings.Contains(st.message, "does not point to the PostgreSQL cluster") {
+			t.Fatalf("got %q, step %v; the app must wait for the Secret of the cluster", got, st)
+		}
+		if strings.Contains(st.message, "pg.example.com") || strings.Contains(st.message, clusterHost) {
+			t.Errorf("the message echoes a host: %q", st.message)
+		}
+	})
+	t.Run("the Suite's own external component wins over a managed platform one", func(t *testing.T) {
+		managedPlatform := platform.DeepCopy()
+		managedPlatform.Spec.Components = []lasuitev1alpha1.Component{managed}
+		r := &appReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(newSuite(externalDisable), managedPlatform).Build(), app: gristApp{enabled: true}}
+		got, st := r.gristDatabaseTLS(context.Background(), suiteGrist, secretOf(clusterHost), "verify-full", testDatabaseCA)
+		if st == nil || st.state != stateProgressing || got != "" {
+			t.Fatalf("got %q, step %v; the Secret of the cluster is not the external server's: wait", got, st)
+		}
+		got, st = r.gristDatabaseTLS(context.Background(), suiteGrist, secretOf("pg.example.com"), "verify-full", testDatabaseCA)
+		if st != nil || got != grist.SSLDisable {
+			t.Fatalf("got %q, step %v; the Suite's own disable applies to its own server", got, st)
+		}
+	})
+	// A SuitePlatform that cannot be read decides nothing: the Secret says verify-full with a CA (the mode that would have been applied), and nothing is decided.
+	for _, tc := range []struct {
+		name string
+		c    client.Client
+	}{
+		{"the SuitePlatform is not found", fake.NewClientBuilder().WithScheme(scheme).WithObjects(newSuite()).Build()},
+		{"the SuitePlatform is forbidden", fake.NewClientBuilder().WithScheme(scheme).WithObjects(newSuite(), platform).WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*lasuitev1alpha1.SuitePlatform); ok {
+					return apierrors.NewForbidden(schema.GroupResource{Group: "lasuite.startx.fr", Resource: "suiteplatforms"}, key.Name, errors.New("denied"))
+				}
+				return c.Get(ctx, key, obj, opts...)
+			}}).Build()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &appReconciler{Client: tc.c, app: gristApp{enabled: true}}
+			got, st := r.gristDatabaseTLS(context.Background(), suiteGrist, secretOf(clusterHost), "verify-full", testDatabaseCA)
+			if st == nil || st.state != stateDegraded || st.reason != lasuitev1alpha1.ReasonSuiteUnreadable || got != "" || st.requeue == 0 {
+				t.Fatalf("got %q, step %v; nothing is decided and the read is retried", got, st)
+			}
+			if !strings.Contains(st.message, "SuitePlatform of the Suite cannot be read") {
+				t.Errorf("the message names another cause: %q", st.message)
 			}
 		})
 	}

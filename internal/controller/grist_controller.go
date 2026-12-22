@@ -448,8 +448,10 @@ func (r *appReconciler) gristDatabaseTLS(ctx context.Context, g *lasuitev1alpha1
 			return "", &step{stateProgressing, lasuitev1alpha1.ReasonReconciling, errDatabaseCANotCertificates, waitDelay}
 		}
 	}
-	// The Secret of the Suite: the PostgreSQL of the Suite is a cluster of CloudNativePG (always verify-full with its CA, whatever the Secret says), or an external server of the platform, whose sslMode is
-	// the choice of the platform administrator in the SuitePlatform component, read here and never taken from the Secret (WP-0014 T5 and T13).
+	// The Secret of the Suite: the PostgreSQL of the Suite is a cluster of CloudNativePG (always verify-full with its CA, whatever the Secret says), or an external server, whose sslMode is the choice of the
+	// administrator who wrote the effective PostgreSQL component (the Suite's own, else the SuitePlatform's), read here and never taken from the Secret (WP-0014 T5 and T13). Whichever it is, the host (and for an
+	// external server the port) of the Secret must be the one that the effective component names: the Suite keeps the old Secret when its pass fails or stops before the infrastructure, so a Secret that is
+	// not the component's is a Secret of another server, and the mode of one server is never applied to the host of another.
 	if origin == grist.DatabaseOfTheSuite {
 		suite, err := r.suiteOf(ctx, g)
 		if err != nil || suite == nil {
@@ -457,15 +459,18 @@ func (r *appReconciler) gristDatabaseTLS(ctx context.Context, g *lasuitev1alpha1
 		}
 		sp := &lasuitev1alpha1.SuitePlatform{}
 		if err := r.Get(ctx, client.ObjectKey{Name: suite.Spec.PlatformRef.Name}, sp); err != nil {
-			return "", &step{stateDegraded, lasuitev1alpha1.ReasonSuiteUnreadable, suiteUnreadable, retryDelay}
+			// NotFound, Forbidden or any other error: the mode cannot be known, so nothing is decided and nothing is rendered (the read is retried; it never falls back to the Secret).
+			return "", &step{stateDegraded, lasuitev1alpha1.ReasonSuiteUnreadable, platformUnreadable, retryDelay}
 		}
-		if component := infra.Effective(sp.Spec.Components, suite.Spec.Components)[lasuitev1alpha1.ComponentPostgreSQL]; !component.Managed {
-			// The mode is the platform's, the host, the CA and the password are the Secret's: they must be those of the same server. The Suite does not write the Secret while the login to the external
-			// server fails, so after a switch from a cluster of CloudNativePG to an external server the Secret can still hold the host of the cluster: the mode of one server is never applied to the host of another.
+		component := infra.Effective(sp.Spec.Components, suite.Spec.Components)[lasuitev1alpha1.ComponentPostgreSQL]
+		switch {
+		case !component.Managed:
 			if !databaseSecretIsOfTheServer(dbSecret, component.External) {
 				return "", &step{stateProgressing, lasuitev1alpha1.ReasonReconciling, errDatabaseSecretNotOfTheServer, waitDelay}
 			}
 			origin, dbMode = grist.DatabaseOfTheSuiteExternal, infra.SSLMode(component.External)
+		case string(dbSecret.Data[c.KeyHost]) != infra.ClusterHost(suite.Namespace, suite.Name):
+			return "", &step{stateProgressing, lasuitev1alpha1.ReasonReconciling, errDatabaseSecretNotOfTheCluster, waitDelay}
 		}
 	}
 	dbTLS, err := grist.DatabaseTLS(dbMode, dbCA != "", origin)
@@ -473,13 +478,25 @@ func (r *appReconciler) gristDatabaseTLS(ctx context.Context, g *lasuitev1alpha1
 	case errors.Is(err, grist.ErrDatabaseCAPending), errors.Is(err, grist.ErrExternalCAPending), errors.Is(err, grist.ErrDatabaseSecretNotTheSuites):
 		return "", &step{stateProgressing, lasuitev1alpha1.ReasonReconciling, err.Error(), waitDelay}
 	case err != nil:
-		return "", &step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, err.Error(), 0}
+		// A refusal that comes from the PostgreSQL component of the Suite or of the platform is read again later: the component is not watched, and an administrator who fixes it must not have to touch the Grist.
+		refusal := time.Duration(0)
+		if origin == grist.DatabaseOfTheSuiteExternal {
+			refusal = retryDelay
+		}
+		return "", &step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, err.Error(), refusal}
 	}
 	return dbTLS, nil
 }
 
-// errDatabaseSecretNotOfTheServer is the wait message when the database connection Secret of the Suite does not hold the host and the port of the external PostgreSQL of the platform (no value is echoed).
-const errDatabaseSecretNotOfTheServer = "the database connection Secret of the Suite does not point to the external PostgreSQL server of the platform yet (host and port): Grist waits for the Suite to write it, " +
+// platformUnreadable is the message of a SuitePlatform that cannot be read (absent, forbidden, or an error): the PostgreSQL component that decides the TLS is not known.
+const platformUnreadable = "the SuitePlatform of the Suite cannot be read, so the PostgreSQL component that decides the TLS of the database connection is not known: nothing is rendered until it is, and the read is retried"
+
+// errDatabaseSecretNotOfTheServer is the wait message when the database connection Secret of the Suite does not hold the host and the port of the external PostgreSQL that the effective component names (no value is echoed).
+const errDatabaseSecretNotOfTheServer = "the database connection Secret of the Suite does not point to the external PostgreSQL server of the effective PostgreSQL component yet (host and port): Grist waits for the Suite to write it, " +
+	"and never applies the mode of one server to the host of another; see the InfrastructureReady condition of the Suite"
+
+// errDatabaseSecretNotOfTheCluster is the wait message when the PostgreSQL of the Suite is a managed cluster and the database connection Secret does not hold the host of that cluster (no value is echoed).
+const errDatabaseSecretNotOfTheCluster = "the database connection Secret of the Suite does not point to the PostgreSQL cluster that the operator manages for the Suite yet: Grist waits for the Suite to write it, " +
 	"and never applies the mode of one server to the host of another; see the InfrastructureReady condition of the Suite"
 
 // databaseSecretIsOfTheServer tells whether the Secret holds the host and the port of the external PostgreSQL component, as the Suite writes them (infra.ParseEndpoint of the endpoint). A component that has no
@@ -523,7 +540,7 @@ func setGristDatabaseTLS(g *lasuitev1alpha1.Grist, mode string) {
 		Reason: lasuitev1alpha1.ReasonDatabaseVerified, Message: "the connection to PostgreSQL checks the certificate and the host name against the CA of the database connection Secret"}
 	if mode != grist.SSLVerifyFull {
 		cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, lasuitev1alpha1.ReasonDatabaseCleartext,
-			"the connection to PostgreSQL is in cleartext: sslmode disable was chosen, in the database Secret of this Grist or in the PostgreSQL component of the platform"
+			"the connection to PostgreSQL is in cleartext: sslmode disable was chosen, in the database Secret of this Grist or in the effective PostgreSQL component (of the Suite, or else of the platform)"
 	}
 	meta.SetStatusCondition(&g.Status.Conditions, cond)
 }

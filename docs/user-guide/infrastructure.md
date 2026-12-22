@@ -279,8 +279,9 @@ or whose versioning it cannot read. The condition `GristInfrastructureReady` of 
 and a message that says which of the two it is, and **only Grist waits**: it is not created, and the other apps and the infrastructure of the other apps
 keep their state (`InfrastructureReady` does not mention it). `GristInfrastructureReady` also tells when the bucket of Grist cannot be reached
 (`ComponentCheckFailed`) or its Valkey is not ready (`ComponentNotReady`). A Grist that already runs is kept in step whatever the condition says.
-Enable versioning on the bucket, or give the credentials the right to read it. The database and the role of Grist are `grist`
-(`database.grist` names the database on an external PostgreSQL).
+Enable versioning on the bucket, or give the credentials the right to read it. On a PostgreSQL that the operator
+manages, the database and the role of Grist are `grist`; on an external PostgreSQL, the database is `database.grist` (`grist` by default) and the login is the one user of the
+component, shared by every app of the Suite.
 
 An S3 service behind a private CA is not supported yet.
 

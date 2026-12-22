@@ -77,7 +77,7 @@ func (r *SuiteReconciler) backupBeforeUpgrade(ctx context.Context, s *lasuitev1a
 	}
 
 	comp, needed := infra.Effective(sp.Spec.Components, s.Spec.Components)[lasuitev1alpha1.ComponentPostgreSQL],
-		len(infra.Databases(s.Spec.Apps, nil)) > 0
+		len(infra.Databases(r.infraApps(s), nil)) > 0
 	if !needed || !comp.Managed || comp.Backup == nil {
 		if !needed {
 			start("")
