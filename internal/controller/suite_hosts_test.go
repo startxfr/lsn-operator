@@ -90,15 +90,19 @@ var mustBeHostnames = []string{
 // only the path to it set (and Enabled on that path), so that a check that needs another field set fails here, and with every
 // leaf set, so that a check skipped when another field is set fails here; with three values in each slice and map on its path,
 // each of which must be checked, so that a check of the first item only, or of the values of a map instead of its keys, fails
-// here. mustBeHostnames must stay checked, and raw bytes (the free-form chart values) are allowed at suiteRawJSON only. A new
-// string field of spec.apps fails here until it is checked or listed.
+// here. The pass with every field set runs with every number at 1, 2 and 3, and once for each value of suiteEnums. A check
+// skipped for one value of an enum that suiteEnums does not list, or for a number other than 0, 1, 2 and 3, is not caught here:
+// suiteHostnames branches only on Enabled, on nil pointers and on DocWorkers.Replicas, and each new branch gets a named test of
+// its own, like TestGristWorkerHostsFollowTheWorkersDomain (lsn-security, N2 and N3 of its R11 on 0911d612..dbc007a).
+// mustBeHostnames must stay checked, and raw bytes (the free-form chart values) are allowed at suiteRawJSON only. A new string
+// field of spec.apps fails here until it is checked or listed.
 func TestSuiteHostnamesCoverEveryPublicHostname(t *testing.T) {
 	newSuite := func() (reflect.Value, func() []string) {
 		s := &lasuitev1alpha1.Suite{}
 		s.Spec.Domain = "acme.example.com"
 		return reflect.ValueOf(&s.Spec.Apps).Elem(), func() []string { return suiteHostnames(s) }
 	}
-	rules := leafRules{listed: suiteNotHostnames, raw: suiteRawJSON, must: mustBeHostnames}
+	rules := leafRules{listed: suiteNotHostnames, raw: suiteRawJSON, must: mustBeHostnames, enums: suiteEnums}
 	for _, problem := range stringLeafProblems(newSuite, rules) {
 		t.Error(problem)
 	}
@@ -150,6 +154,13 @@ var suiteNotHostnames = func() map[string]string {
 	}
 	return list
 }()
+
+// suiteEnums are the enums of spec.apps that suiteHostnames could branch on, each with its values: each value gets a pass with
+// every field set.
+var suiteEnums = map[string][]string{
+	"Grist.Edition":   {string(lasuitev1alpha1.GristEditionCommunity), string(lasuitev1alpha1.GristEditionFull)},
+	"Grist.Auth.Mode": {string(lasuitev1alpha1.GristAuthOIDC)},
+}
 
 // suiteRawJSON lists the raw bytes of spec.apps: the free-form chart values of each app. They are no field of the API that this
 // walk can read: the keys that carry a host are set by the operator over the values of the user (ADR-0006), and the release may

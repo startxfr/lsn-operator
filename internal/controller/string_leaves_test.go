@@ -7,6 +7,7 @@ SPDX-License-Identifier: MIT
 package controller
 
 import (
+	"encoding"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -21,9 +22,10 @@ import (
 
 // leafRules are what the string leaves of a type are checked against.
 type leafRules struct {
-	listed map[string]string // the string leaves that are no hostname, each with its reason
-	raw    map[string]string // the []byte leaves (raw JSON), each with its reason
-	must   []string          // the string leaves that must be checked hostnames
+	listed map[string]string   // the string leaves that are no hostname, each with its reason
+	raw    map[string]string   // the []byte leaves (raw JSON), each with its reason
+	must   []string            // the string leaves that must be checked hostnames
+	enums  map[string][]string // the values of the enums, each given a pass with every field set
 }
 
 // leafValues is how many values fillLeaf puts in each slice and each map on the path to a leaf.
@@ -48,8 +50,10 @@ type leafWalk struct {
 	problems []string
 }
 
-// decodedTypes are the types with a JSON decoding of their own that the walk follows by their Go fields: their fields are what
-// they hold. Any other type with a decoding of its own fails the walk, since its fields may not be what the API carries.
+// decodedTypes are the types with a decoding of their own (JSON or text) that the walk follows by their Go fields: their fields
+// are what they hold. Any other type with a decoding of its own fails the walk, since its fields may not be what the API carries:
+// encoding/json reads a JSON string into a TextUnmarshaler, and uses it for the keys of a map too (lsn-security, N1 of its R11 on
+// 0911d612..dbc007a).
 var decodedTypes = []string{
 	"k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1.JSON",
 	"k8s.io/apimachinery/pkg/api/resource.Quantity",
@@ -58,7 +62,27 @@ var decodedTypes = []string{
 	"k8s.io/apimachinery/pkg/util/intstr.IntOrString",
 }
 
-var jsonUnmarshaler = reflect.TypeFor[json.Unmarshaler]()
+var (
+	jsonUnmarshaler = reflect.TypeFor[json.Unmarshaler]()
+	textUnmarshaler = reflect.TypeFor[encoding.TextUnmarshaler]()
+)
+
+// ownDecoding tells whether encoding/json decodes t with a method of t (UnmarshalJSON or UnmarshalText) that is not one of
+// decodedTypes.
+func ownDecoding(t reflect.Type) bool {
+	if t.Kind() == reflect.Pointer || t.Kind() == reflect.Interface {
+		return false
+	}
+	p := reflect.PointerTo(t)
+	return (p.Implements(jsonUnmarshaler) || p.Implements(textUnmarshaler)) &&
+		!slices.Contains(decodedTypes, t.PkgPath()+"."+t.Name())
+}
+
+// leafPass is one pass with every field set: the number that every number gets, and the value of one enum.
+type leafPass struct {
+	number      int64
+	enum, value string
+}
 
 // stringLeafProblems lists, for the struct that newRoot makes, every string leaf that the hosts of newRoot do not check and that
 // rules do not list with a reason, every listed leaf that is checked or names no leaf, every required hostname that names no leaf
@@ -96,18 +120,47 @@ func stringLeafProblems(newRoot func() (reflect.Value, func() []string), rules l
 		values := fillLeaf(v, w.leaves[path].steps, func() string { n++; return fmt.Sprintf("h%d.example.com", n) })
 		problems = append(problems, leafVerdict(path, values, hosts(), rules, "")...)
 	}
-	// With every leaf set, on a value where every pointer is set, every bool true and every number 2.
+	// With every leaf set, on a value where every pointer is set and every bool true: once with every number at 1, 2 and 3, and
+	// once for each value of each enum.
+	passes := []leafPass{{number: 1}, {number: 2}, {number: 3}}
+	for _, path := range slices.Sorted(maps.Keys(rules.enums)) {
+		if _, ok := w.leaves[path]; !ok {
+			problems = append(problems, path+" names no string leaf any more: remove it from the enums")
+		}
+		for _, value := range rules.enums[path] {
+			passes = append(passes, leafPass{number: 2, enum: path, value: value})
+		}
+	}
+	for _, pass := range passes {
+		problems = append(problems, allSetProblems(newRoot, w, paths, rules, pass)...)
+	}
+	return problems
+}
+
+// allSetProblems runs one pass with every leaf set.
+func allSetProblems(newRoot func() (reflect.Value, func() []string), w *leafWalk, paths []string, rules leafRules,
+	pass leafPass) []string {
 	v, hosts := newRoot()
-	setEverything(v, 0)
+	setEverything(v, pass.number, 0)
 	n := 0
 	set := map[string][]string{}
 	for _, path := range paths {
+		if path == pass.enum {
+			fillLeaf(v, w.leaves[path].steps, func() string { return pass.value })
+			continue
+		}
 		set[path] = fillLeaf(v, w.leaves[path].steps, func() string { n++; return fmt.Sprintf("m%d.example.com", n) })
 	}
 	all := hosts()
+	when := fmt.Sprintf(" when every field is set (numbers %d", pass.number)
+	if pass.enum != "" {
+		when += ", " + pass.enum + "=" + pass.value
+	}
+	when += ")"
+	var problems []string
 	for _, path := range paths {
-		if _, listed := rules.listed[path]; !listed {
-			problems = append(problems, leafVerdict(path, set[path], all, rules, " when every field is set")...)
+		if _, listed := rules.listed[path]; !listed && path != pass.enum {
+			problems = append(problems, leafVerdict(path, set[path], all, rules, when)...)
 		}
 	}
 	return problems
@@ -144,9 +197,9 @@ func (w *leafWalk) collect(t reflect.Type, path string, steps []leafStep, stack 
 	next := func(step leafStep, suffix string, into reflect.Type) {
 		w.collect(into, path+suffix, append(slices.Clone(steps), step), stack)
 	}
-	if t.Kind() != reflect.Pointer && t.Kind() != reflect.Interface && reflect.PointerTo(t).Implements(jsonUnmarshaler) &&
-		!slices.Contains(decodedTypes, t.PkgPath()+"."+t.Name()) {
-		w.problems = append(w.problems, path+" ("+t.String()+") has a JSON decoding of its own: this walk cannot see what it holds")
+	if ownDecoding(t) {
+		w.problems = append(w.problems, path+" ("+t.String()+") has a decoding of its own (JSON or text): this walk cannot see "+
+			"what it holds")
 		return
 	}
 	switch t.Kind() {
@@ -174,6 +227,9 @@ func (w *leafWalk) collect(t reflect.Type, path string, steps []leafStep, stack 
 		next(leafStep{kind: "items"}, "[]", t.Elem())
 	case reflect.Map:
 		switch {
+		case ownDecoding(t.Key()):
+			w.problems = append(w.problems, path+" is a map keyed by "+t.Key().String()+", which has a decoding of its own: this "+
+				"walk cannot see what it holds")
 		case t.Key().Kind() == reflect.String:
 			next(leafStep{kind: "key"}, "{key}", t.Key())
 		case t.Key().Kind() == reflect.Interface || holdsString(t.Key()):
@@ -201,9 +257,9 @@ func (w *leafWalk) field(f reflect.StructField, i int, path string, next func(le
 	}
 }
 
-// setEverything sets every pointer of v to a new value, every bool to true and every number to 2, so that a check skipped when
-// another field is set (a pointer, a flag, a count) is skipped in the pass with every leaf set. It stops at a depth of 12.
-func setEverything(v reflect.Value, depth int) {
+// setEverything sets every pointer of v to a new value, every bool to true and every number to number, so that a check skipped
+// when another field is set (a pointer, a flag, a count) is skipped in the pass with every leaf set. It stops at a depth of 12.
+func setEverything(v reflect.Value, number int64, depth int) {
 	if depth > 12 || !v.CanSet() {
 		return
 	}
@@ -212,19 +268,19 @@ func setEverything(v reflect.Value, depth int) {
 		if v.IsNil() {
 			v.Set(reflect.New(v.Type().Elem()))
 		}
-		setEverything(v.Elem(), depth+1)
+		setEverything(v.Elem(), number, depth+1)
 	case reflect.Struct:
 		for i := range v.NumField() {
 			if v.Type().Field(i).IsExported() {
-				setEverything(v.Field(i), depth+1)
+				setEverything(v.Field(i), number, depth+1)
 			}
 		}
 	case reflect.Bool:
 		v.SetBool(true)
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		v.SetInt(2)
+		v.SetInt(number)
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		v.SetUint(2)
+		v.SetUint(uint64(number))
 	}
 }
 
@@ -341,9 +397,14 @@ type (
 	}
 	WalkHostList struct{ raw []byte }
 	WalkCustom   struct{ Hosts WalkHostList }
+	WalkTextHost struct{ v string }
+	WalkText     struct{ Alias WalkTextHost }
+	WalkTextKey  struct{ M map[WalkTextHost]int32 }
 )
 
 func (l *WalkHostList) UnmarshalJSON(b []byte) error { l.raw = b; return nil }
+
+func (h *WalkTextHost) UnmarshalText(b []byte) error { h.v = string(b); return nil }
 
 // leafCase runs the walk on a new T, with the hosts that check gives.
 func leafCase[T any](check func(*T) []string, rules leafRules) string {
@@ -423,7 +484,20 @@ func TestTheStringLeafWalkCatchesPartialChecks(t *testing.T) {
 		"raw bytes not listed": {leafCase(func(r *WalkRaw) []string { return []string{r.Host} }, leafRules{}),
 			"Raw is raw bytes"},
 		"a JSON decoding of its own": {leafCase(func(*WalkCustom) []string { return nil }, leafRules{}),
-			"Hosts (controller.WalkHostList) has a JSON decoding of its own"},
+			"Hosts (controller.WalkHostList) has a decoding of its own"},
+		"a text decoding of its own": {leafCase(func(*WalkText) []string { return nil }, leafRules{}),
+			"Alias (controller.WalkTextHost) has a decoding of its own"},
+		"a map keyed by a text decoding": {leafCase(func(*WalkTextKey) []string { return nil }, leafRules{}),
+			"M is a map keyed by controller.WalkTextHost, which has a decoding of its own"},
+		"a host skipped for one number": {leafCase(func(r *WalkRoot) []string {
+			return without(r, func(s string) bool { return r.Flags != nil && r.Flags.Workers == 1 && s == r.Host && s != "" })
+		}, leafRules{listed: listed}), "Host is a string that is not checked when every field is set (numbers 1)"},
+		"a host skipped for one value of an enum": {leafCase(func(r *WalkRoot) []string {
+			return without(r, func(s string) bool { return r.Version == "full" && s == r.Host && s != "" })
+		}, leafRules{listed: listed, enums: map[string][]string{"Version": {"community", "full"}}}),
+			"Host is a string that is not checked when every field is set (numbers 2, Version=full)"},
+		"an enum with no field": {leafCase(all, leafRules{listed: listed, enums: map[string][]string{"Gone": {"x"}}}),
+			"Gone names no string leaf any more: remove it from the enums"},
 	} {
 		if !strings.Contains(tc.got, tc.want) {
 			t.Errorf("%s: the walk reports %q, want %q", name, tc.got, tc.want)
