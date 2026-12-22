@@ -187,10 +187,10 @@ The procedure below is for a Suite that is deleted. **Before you delete
 the Suite, record what it says**, since a deleted Suite has no spec:
 
 ```sh
-kubectl -n <namespace> get suites.lasuite.startx.fr <suite> -o jsonpath='{.metadata.uid} {.spec.platformRef.name} {.spec.deletionPolicy} {.spec.identity.realm} {.status.realm} {.spec.identity.clients}{"\n"}'
+kubectl -n <namespace> get suites.lasuite.startx.fr <suite> -o jsonpath='{.metadata.uid} {.spec.platformRef.name} {.spec.deletionPolicy} {.spec.identity.realm} {.spec.identity.clients}{"\n"}'
 ```
 
-An empty `spec.identity.realm` means `<namespace>-<suite>`; `status.realm` is the realm in use; an empty `deletionPolicy`
+An empty `spec.identity.realm` means `<namespace>-<suite>`, which is then the realm; an empty `deletionPolicy`
 means `Retain`. Then, once `kubectl -n <namespace> get suites.lasuite.startx.fr <suite>` answers NotFound, run every
 read-only check of step 1, and stop if any of them matches:
 
@@ -267,32 +267,59 @@ wait: see [connections](connections.md).) After such a move:
 So a user disabled in the new provider can still sign in through the old realm. Until `v0.12` (F20/F24), move a Suite in
 this order. **Do not delete the realm here**: that is the F20 procedure above, for a deleted Suite under `Delete` only.
 
-1. **Record the old realm** before the change, with the record command above (`status.realm` is the realm in use).
-2. **Create a Secret of your own for each enabled app that signs users in** (Docs, Drive, Messages), with the `clientId`
-   and `clientSecret` of its client in the new provider: a new name, never `<suite>-<app>-oidc`, with no label
-   `lasuite.startx.fr/suite` and no owner. For such a Secret this prints an empty line:
+1. **Record the Suite** before the change:
+   `kubectl -n <namespace> get suites.lasuite.startx.fr <suite> -o jsonpath='{.metadata.uid} {.spec.platformRef.name} {.spec.identity.realm} {.spec.identity.extraClients[*].clientId}{"\n"}'`.
+   The old realm is `spec.identity.realm`, or `<namespace>-<suite>` when it is empty.
+2. **Create a Secret of your own for each enabled app that signs users in** (Docs, Drive, Messages), with the keys of an
+   oidc Secret ([connections](connections.md)): `issuer` (the URL of the provider as the browser reaches it), `clientId`
+   and `clientSecret`, and `internalIssuer` when the pods reach the provider at another URL. A `ca.crt` in it is ignored:
+   for a private CA, use `network.tls.trustedCASecretRef`. Write these values yourself; do not copy the Secret of the
+   operator. Give it a name outside `<suite>-*-oidc` (such as `<suite>-docs-client`), so that the check of step 4 stays
+   clean, with no label `lasuite.startx.fr/suite` and no owner. Go on only if this prints an empty line (it prints the
+   label, or the owners as JSON, otherwise):
    `kubectl -n <namespace> get secret <name> -o jsonpath='{.metadata.labels.lasuite\.startx\.fr/suite}{.metadata.ownerReferences}{"\n"}'`.
-   Name them in `spec.identity.clients.<app>` in the same change as `spec.identity.external` (or as `realmManagement: None`
-   on the platform).
-3. **Check that the apps moved** (read-only), once their pods have rolled. Each app names your Secret:
-   `kubectl -n <namespace> get docs.lasuite.startx.fr,drives.lasuite.startx.fr,messages.lasuite.startx.fr -o custom-columns='NAME:.metadata.name,OIDC:.spec.connections.oidc.name' --ignore-not-found`;
+3. **Make the change, in an order that the API server accepts.** `spec.identity.clients` cannot sit with
+   `spec.identity.extraClients` or `spec.identity.proconnect`, and needs `spec.identity.realm` on the platform Keycloak
+   (which cannot change once set): remove `extraClients` and `proconnect` in the same edit that adds `clients`. The apps
+   that used an extra client need a client of their own in the new provider first.
+   - To an external provider: one edit of the Suite, with `spec.identity.external` and `spec.identity.clients`.
+   - To a platform Keycloak with `realmManagement: None`: first give `clients` (and `realm`) to each Suite of the platform.
+     Each one is then refused with `ClientsNotAllowed`, and its apps wait with their pods unchanged. Then set
+     `realmManagement: None` on the `SuitePlatform`: every Suite of the platform moves at once, and steps 4 to 7 apply to
+     each of them. On this route the realm stays the same one, now yours.
+4. **Check that the apps moved** (read-only), once their pods have rolled. Each app names your Secret:
+   `kubectl -n <namespace> get docs.lasuite.startx.fr,drives.lasuite.startx.fr,messages.lasuite.startx.fr,grists.lasuite.startx.fr -o custom-columns='NAME:.metadata.name,OIDC:.spec.connections.oidc.name' --ignore-not-found`;
    and no workload of the namespace still mounts or reads a Secret of the operator (this prints the names that it finds,
-   nothing else; an extra client still in use shows here until its app moves):
+   nothing else):
    `kubectl -n <namespace> get pods,deployments,statefulsets,daemonsets,jobs,cronjobs -o yaml | grep -oE '<suite>-[a-z0-9.-]+-(oidc|identity-sync)' | sort -u`.
-4. **Revoke the clients of the old realm.** Read first, from one partial export of the old realm with its clients (secrets
-   masked; never the export of a single client, which may give its live secret): the clients whose attribute
-   `lasuite.startx.fr/managed` is `<namespace>/<suite>`. Then disable them in the console (the client, *Enabled* off):
-   `serviceaccount-messages` first (it can manage the users of the realm), then `docs`, `drive`, `messages`, and each extra
-   client once the app that uses it has moved (step 3). A disabled client gets no new token (a token already given runs
-   until it expires; not verified on every version). Delete a client later, once nothing needs it.
-5. **Delete the Secrets that the operator left**, one by one: `<suite>-docs-oidc`, `<suite>-drive-oidc`,
-   `<suite>-messages-oidc`, `<suite>-messages-identity-sync`, and the `<suite>-<clientId>-oidc` of each extra client.
-   Right before each delete, read its controller (the command of step 2 of the F20 procedure, with that one name), and go
-   on only if it is the uid of this Suite or empty, and only if step 3 found no use of it. Then a server dry run, and the
-   delete: `kubectl -n <namespace> delete secret <name> --dry-run=server -o name`, then the same command without
+   A pod of a Job that ended before the move may still name an old Secret: it runs nothing; delete it, or check that its
+   phase is `Succeeded` or `Failed`. An extra client in use shows here until its app moves.
+5. **Find the clients that are still in use** (read-only), before any revocation. Read the `clientId` of each Secret
+   that the Suite now gives: `kubectl -n <namespace> get secret <name> -o jsonpath='{.data.clientId}' | base64 -d; echo`
+   (a client id, not a secret). Stop, and ask its owner, if another Suite reaches the old realm (the two first checks of
+   step 1 of the F20 procedure). When the new provider is the old realm (always so on the route of `realmManagement:
+   None`, and for an issuer that contains `/realms/<old realm>` on that Keycloak), a client that a Secret in use names is
+   the client of the new setup: it stays.
+6. **Revoke the other clients of the old realm.** Read first, from one partial export of the old realm with its clients
+   (secrets masked; never the export of a single client, which may give its live secret): the clients whose attribute
+   `lasuite.startx.fr/managed` is `<namespace>/<suite>` (or `true`, the value of the operator `v0.5`). Disable each of them
+   in the console (the client, *Enabled* off) only once step 4 shows that no pod uses its Secret and step 5 that no Secret
+   in use names it: `serviceaccount-messages` first (it can manage the users of the realm), then `docs`, `drive`,
+   `messages` and the extra clients. A disabled client gets no new token (not verified on every version); a token already
+   given runs until it expires (300 s for an access token of a realm of the operator), and a session that a user opened in
+   an app through the old realm stays valid until the app session expires (12 hours, see the known limitations below).
+   Delete a client later, once nothing needs it.
+7. **Delete the Secrets that the operator left**, one by one: `<suite>-docs-oidc`, `<suite>-drive-oidc`,
+   `<suite>-messages-oidc`, `<suite>-messages-identity-sync`, and the `<suite>-<clientId>-oidc` of each extra client (from
+   the record of step 1). Right before each delete, run the checks of step 4 again, and read its controller (the command of
+   step 2 of the F20 procedure, with that one name): go on only if it is the uid of this Suite, or empty with the label
+   `lasuite.startx.fr/suite` set to `<suite>` (a Secret released by `Retain`). Then a server dry run, and the delete:
+   `kubectl -n <namespace> delete secret <name> --dry-run=server -o name`, then the same command without
    `--dry-run=server`. A Suite in connection-only mode does not write them again.
 
-The realm and its users stay (F20).
+The realm and its users stay (F20). Messages has no identity sync in connection-only mode (case 5). A move back to managed
+identity, including a revert of the spec (a GitOps sync, for example), turns the disabled clients on again and writes the
+Secrets again.
 
 ## Keycloak over HTTPS inside the cluster (OpenShift)
 
@@ -928,7 +955,8 @@ You run Keycloak and keep its administration. The operator only connects the app
 - A realm per Suite, created by you.
 - One confidential client per enabled app that signs users in (Docs, Drive, Messages),
   with the redirect URIs of the app hostnames.
-- In the Suite namespace, one Secret per app with `clientId` and `clientSecret`.
+- In the Suite namespace, one Secret per app with `issuer`, `clientId` and `clientSecret` (the keys of an oidc Secret,
+  [connections](connections.md)); the apps refuse a Secret without `issuer`.
 - In public-sector mode, ProConnect configured by you as an identity provider of the realm.
   That realm brokers, the case where CVE-2026-127227 bites: run the minimum Keycloak of
   case 4 (Red Hat build of Keycloak 26.6.10, community 26.8.3, or later). The `Suite` shows

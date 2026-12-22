@@ -80,11 +80,11 @@ All notable changes to lsn-operator. The format follows
 >   `spec.identity.clients` or `external`, or when a `Suite` with `deletionPolicy: Delete` no longer signs users in through
 >   its realm, the realm (its users included), its clients and their Secrets stay. The fix is the first item of `v0.12`;
 >   [identity](docs/user-guide/identity.md) has the manual cleanup, once the `Suite` is deleted (while it exists, these
->   objects stay until `v0.12`);
+>   objects stay until `v0.12`, except after a move to connection-only: F24);
 > - F24 (added after the release, on 2026-12-22): after a move to connection-only (`spec.identity.external`, or a platform
 >   that no longer manages the realms), an app with no `spec.identity.clients` entry keeps the operator's
->   `<suite>-<app>-oidc`, the apps that run keep theirs, and the clients of the old realm stay valid: a user disabled in the
->   new provider can still sign in. [identity](docs/user-guide/identity.md#moving-a-suite-away-from-managed-identity-f24)
+>   `<suite>-<app>-oidc`, the apps that run keep theirs, `spec.identity.clients` may name that leftover Secret, and the
+>   clients of the old realm stay valid: a user disabled in the new provider can still sign in. [identity](docs/user-guide/identity.md#moving-a-suite-away-from-managed-identity-f24)
 >   has the manual steps until `v0.12` (F20/F24);
 > - R1: a `Suite` refused for its hostnames keeps the Keycloak clients of the apps that it disables
 >   (`serviceaccount-messages`, which can manage the users of the realm, included) until its hostname is fixed: the identity

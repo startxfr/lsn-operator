@@ -246,10 +246,11 @@ Added on 2026-12-22, from the reviews of `v0.11.3` (user decisions reported by l
 
 - [ ] F20/F24 (first item of `v0.12`, one item, user decision of 2026-12-22): the operator cleans up an identity that it no
       longer uses. F20: when a Suite stops signing users in through its realm, moves to connection-only or is deleted, its
-      clients and their Secrets go; the realm is kept under `Retain` on a change of mode, and deleted only when a `Delete`
-      Suite is deleted. F24: after a move to connection-only, an app with no `spec.identity.clients` entry does not fall back
+      clients and their Secrets go; the realm is kept on a change of mode, whatever the policy, and deleted only when a
+      `Delete` Suite is deleted. F24: after a move to connection-only, an app with no `spec.identity.clients` entry does not fall back
       to the operator's `<suite>-<app>-oidc` (appConnections), a Secret named in `spec.identity.clients` is refused when the
-      operator made it (label, owner), and the clients of the old realm are revoked. Until then, the manual steps in
+      operator made it (label, owner), and the clients of the old realm are revoked, except those that the new setup still
+      names (on a platform with `realmManagement: None` the realm stays the same one, and a team may keep its clients). Until then, the manual steps in
       [identity](../user-guide/identity.md#moving-a-suite-away-from-managed-identity-f24).
 - [ ] deleteOwnSecret with a resourceVersion precondition, next to its uid precondition (lsn-security, review of `v0.11.3`).
 - [ ] Locale guards (`LC_ALL=C`) in `hack/pin-bundles.sh`, `hack/image-digest.sh` and `hack/grist-spike.sh` (lsn-security).
