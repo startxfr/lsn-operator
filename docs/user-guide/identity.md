@@ -174,30 +174,38 @@ client), or the Suite moves to `clients` or `external`, the operator stops there
 clients it made and their Secrets stay as they were. And `deletionPolicy: Delete` does not delete the realm of a Suite that
 no longer signs users in through it. The objects that stay, for a Suite `<suite>` in namespace `<namespace>`:
 
-- the realm that the operator made: `spec.identity.realm` as it was then, or `<namespace>-<suite>`. After a move to
-  `clients`, `spec.identity.realm` names the realm that the Suite connects to, which may be another one, and a deleted Suite
-  has no spec: **record the realm name and the uid of the Suite before you change or delete it**
-  (`kubectl -n <namespace> get suites.lasuite.startx.fr <suite> -o jsonpath='{.metadata.uid} {.spec.identity.realm} {.status.realm}{"\n"}'`;
-  an empty `spec.identity.realm` means `<namespace>-<suite>`, and `status.realm` is the realm in use). The realm and the clients that the operator made carry the attribute
-  `lasuite.startx.fr/managed` with the value `<namespace>/<suite>`;
+- the realm that the operator made: `spec.identity.realm`, or `<namespace>-<suite>` when it is empty. The realm and the
+  clients that the operator made carry the attribute `lasuite.startx.fr/managed` with the value `<namespace>/<suite>`;
 - in it, the clients with that attribute: `docs`, `drive`, `messages`, `serviceaccount-messages` (the identity sync of
   Messages, which can manage the users of the realm) and the extra clients;
 - in the namespace, the Secrets `<suite>-<client>-oidc` of those clients and `<suite>-messages-identity-sync`.
 
-To remove them by hand, run every read-only check of step 1 first, and stop if any of them matches:
+**While the Suite exists, these objects stay until `v0.12`**: the realm stays named by it, and a client that you delete by
+hand may be one that the Suite gives back to an app. The procedure below is for a Suite that is deleted. **Before you delete
+the Suite, record what it says**, since a deleted Suite has no spec:
+
+```sh
+kubectl -n <namespace> get suites.lasuite.startx.fr <suite> -o jsonpath='{.metadata.uid} {.spec.platformRef.name} {.spec.deletionPolicy} {.spec.identity.realm} {.status.realm} {.spec.identity.clients}{"\n"}'
+```
+
+An empty `spec.identity.realm` means `<namespace>-<suite>`; `status.realm` is the realm in use; an empty `deletionPolicy`
+means `Retain`. Then, once `kubectl -n <namespace> get suites.lasuite.startx.fr <suite>` answers NotFound, run every
+read-only check of step 1, and stop if any of them matches:
 
 1. **Nothing uses them** (read-only). Stop if one of these matches:
-   - a Suite names the realm, this one included (its `REALM`, or `<NS>-<NAME>` when it has none, on the same platform): a
-     Suite that moved to `clients` keeps its realm, since `spec.identity.realm` cannot change once set:
+   - a Suite names the realm (its `REALM`, or `<NS>-<NAME>` when it has none) on any `SuitePlatform` that uses the same
+     Keycloak: two platforms can share one Keycloak. List the platforms and their Keycloak, then the Suites:
+     `kubectl get suiteplatforms.lasuite.startx.fr -o custom-columns='NAME:.metadata.name,MANAGED:.spec.identity.keycloak.managed,HOST:.spec.identity.keycloak.hostname,URL:.spec.identity.keycloak.external.url'`
+     and
      `kubectl get suites.lasuite.startx.fr -A -o custom-columns='NS:.metadata.namespace,NAME:.metadata.name,PLATFORM:.spec.platformRef.name,REALM:.spec.identity.realm'`;
-   - a Suite reaches it as an external issuer (an issuer that ends in `/realms/<realm>` on this Keycloak):
+   - a Suite reaches it as an external issuer: an issuer that contains `/realms/<realm>`, with or without a trailing slash,
+     on any host name of that Keycloak:
      `kubectl get suites.lasuite.startx.fr -A -o custom-columns='NS:.metadata.namespace,NAME:.metadata.name,ISSUER:.spec.identity.external.issuerURL'`;
-   - this Suite gives one of the Secrets below in `spec.identity.clients`, or a Secret whose `clientId` names one of the
-     clients below (a team may have copied the client id and the secret of `docs` into a Secret of its own):
-     `kubectl -n <namespace> get suites.lasuite.startx.fr <suite> -o jsonpath='{.spec.identity.clients}{"\n"}'`, then, for
-     each Secret it names, `kubectl -n <namespace> get secret <name> -o jsonpath='{.data.clientId}' | base64 -d; echo` (a
-     client id, not a secret);
-   - an app names one of them as its oidc connection:
+   - a Secret that the record lists in `spec.identity.clients` still exists and its `clientId` names one of the clients
+     below (a team may have copied the client id and the secret of `docs` into a Secret of its own): for each of them,
+     `kubectl -n <namespace> get secret <name> -o jsonpath='{.data.clientId}' | base64 -d; echo` (a client id, not a
+     secret);
+   - an app names one of the Secrets above as its oidc connection:
      `kubectl -n <namespace> get docs.lasuite.startx.fr,drives.lasuite.startx.fr,messages.lasuite.startx.fr,grists.lasuite.startx.fr -o custom-columns='NAME:.metadata.name,OIDC:.spec.connections.oidc.name' --ignore-not-found`;
    - a workload of the namespace mounts one of them or reads it in its environment (the use of an extra client); this
      prints the names that it finds, nothing else:
@@ -206,7 +214,7 @@ To remove them by hand, run every read-only check of step 1 first, and stop if a
    from one partial export of the realm with its clients (the console of the Red Hat build of Keycloak 26: the realm, *Realm
    settings*, the *Action* menu, *Partial export*, clients included; this path is not verified on every version). A partial
    export masks the client secrets; do not export a single client instead, which may give its live secret. In the cluster,
-   compare the controller of each Secret with the uid that you recorded:
+   read the controller of each Secret:
 
    ```sh
    kubectl -n <namespace> get secret <suite>-docs-oidc <suite>-drive-oidc <suite>-messages-oidc \
@@ -214,20 +222,23 @@ To remove them by hand, run every read-only check of step 1 first, and stop if a
      --ignore-not-found
    ```
 
-   Keep only the clients with the attribute `<namespace>/<suite>` and the Secrets whose controller is that uid (add the
-   `<suite>-<client>-oidc` of each extra client). A deleted Suite controls no Secret: under `Delete` its Secrets went with
-   it; under `Retain` the ones that stay no longer name it as their controller, and the column shows another uid or none.
-   Delete such a Secret only when its name is one of those above and step 1 found no use of it.
+   Keep only the clients with the attribute `<namespace>/<suite>`, and the Secrets of those names with no controller or the
+   uid that you recorded (add the `<suite>-<client>-oidc` of each extra client). Under `Delete` the Secrets went with the
+   Suite; under `Retain` the ones that stay have no controller. A Secret with another controller belongs to someone else:
+   keep it.
 3. Delete those clients in the Keycloak console, one by one: `serviceaccount-messages` first.
-4. Delete those Secrets, each by its name, with a server dry run first:
+4. Delete those Secrets one by one. Right before each delete, read its controller again (the command of step 2 with that one
+   name), and go on only if it is still empty or the uid that you recorded: `kubectl delete` has no uid precondition, and
+   the dry run proves only the name and the rights. Then a server dry run, and the delete:
    `kubectl -n <namespace> delete secret <name> --dry-run=server -o name`, then the same command without `--dry-run=server`.
-5. The realm, only where `deletionPolicy: Delete` was meant (a Suite that is deleted and whose data you do not keep).
-   **Deleting a realm deletes its users, their sessions, their links to ProConnect, and every client in it.** First:
+5. The realm, only when the record says `Delete` (a Suite whose data you do not keep). **Deleting a realm deletes its users,
+   their sessions, their links to ProConnect, and every client in it.** First:
    - run the checks of step 1 again: step 1 may be long past;
    - in a new partial export of the realm, stop if a client lacks the attribute `<namespace>/<suite>`, other than the
      clients that Keycloak makes in every realm (such as `account`, `account-console`, `admin-cli`, `broker`,
      `realm-management` and `security-admin-console`; the list is not verified on every version): a team made it, and the
-     app behind it would break;
+     app behind it would break. Stop also on any identity provider in the realm: `v0.11` configures none, so someone added
+     it by hand; its owner decides, and revokes its registration (such as ProConnect) after the delete;
    - check that no Suite `<namespace>/<suite>` exists now (`kubectl -n <namespace> get suites.lasuite.startx.fr <suite>`
      answers NotFound): the attribute holds no uid, so a Suite made again under that name would take the realm back;
    - keep a copy of the users. A partial export keeps no users and masks the secrets: use a backup of the Keycloak

@@ -347,8 +347,9 @@ func clientSecretName(s *lasuitev1alpha1.Suite, clientID string) string {
 // their connection Secrets. Clients of other owners, and the ones without the ownership
 // tag, are never touched. The client goes first, so that its secret stops working in Keycloak
 // whatever happens to the Secret; then its Secret. Only the errors of Keycloak are returned: a
-// Secret that cannot be deleted is logged and left for pruneClientSecrets on a later pass, and
-// fails nothing (lsn-security's R11 on de6fe46).
+// Secret that cannot be deleted is logged and fails nothing (lsn-security's R11 on de6fe46). An oidc
+// Secret is left for pruneClientSecrets on a later pass; the identity sync Secret of Messages, which
+// the prune always keeps, is not: it is deleted by hand (identity.md).
 func (r *SuiteReconciler) deleteUnwantedClients(ctx context.Context, admin keycloak.Admin, s *lasuitev1alpha1.Suite,
 	realm string, existing []keycloak.OIDCClient, wanted map[string]bool) error {
 	owner := identity.Owner(s)
