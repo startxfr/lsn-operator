@@ -10,6 +10,7 @@ import (
 	"bufio"
 	"context"
 	"net"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -147,4 +148,54 @@ func TestValkeyPing(t *testing.T) {
 	if err := ValkeyPing(ctx, ValkeyTarget{Host: host, Port: port}); err == nil || !strings.Contains(err.Error(), "NOAUTH") {
 		t.Errorf("no password: %v", err)
 	}
+}
+
+// TestGristValkeySizedIsTheOperatorsWhateverTheComponentSays (D3, the user, 2026-12-22): the memory limit and the request of the instance of Grist are fixed, whether the component has no resources, a
+// bigger or a smaller memory limit, a memory request above the limit, or is external; the processor that a team gave is kept; the component that was given is not changed; and maxmemory follows the limit.
+func TestGristValkeySizedIsTheOperatorsWhateverTheComponentSays(t *testing.T) {
+	mem := func(limit, request string) *corev1.ResourceRequirements {
+		r := &corev1.ResourceRequirements{Limits: corev1.ResourceList{}, Requests: corev1.ResourceList{}}
+		if limit != "" {
+			r.Limits[corev1.ResourceMemory] = resource.MustParse(limit)
+		}
+		if request != "" {
+			r.Requests[corev1.ResourceMemory] = resource.MustParse(request)
+		}
+		return r
+	}
+	wantLimit, wantRequest := resource.MustParse(GristValkeyMemoryLimit), resource.MustParse(GristValkeyMemoryRequest)
+	for name, c := range map[string]lasuitev1alpha1.Component{
+		"no resources":              {Kind: lasuitev1alpha1.ComponentValkey, Managed: true},
+		"a limit of 8Gi":            {Kind: lasuitev1alpha1.ComponentValkey, Managed: true, Resources: mem("8Gi", "4Gi")},
+		"a limit of 16Mi":           {Kind: lasuitev1alpha1.ComponentValkey, Managed: true, Resources: mem("16Mi", "8Mi")},
+		"a request above the limit": {Kind: lasuitev1alpha1.ComponentValkey, Managed: true, Resources: mem("128Mi", "2Gi")},
+		"only a request":            {Kind: lasuitev1alpha1.ComponentValkey, Managed: true, Resources: mem("", "1Gi")},
+		"an external component":     {Kind: lasuitev1alpha1.ComponentValkey, Managed: false, External: &lasuitev1alpha1.ExternalComponent{Endpoint: "valkey.example.com:6379"}},
+		"a managed one with a processor": {Kind: lasuitev1alpha1.ComponentValkey, Managed: true, Resources: &corev1.ResourceRequirements{
+			Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m")}}},
+	} {
+		before := c.DeepCopy()
+		got := GristValkeySized(c)
+		if got.Resources.Limits.Memory().Cmp(wantLimit) != 0 || got.Resources.Requests.Memory().Cmp(wantRequest) != 0 {
+			t.Errorf("%s: limit %s, request %s", name, got.Resources.Limits.Memory(), got.Resources.Requests.Memory())
+		}
+		if want := wantLimit.Value() * 4 / 5; ValkeyMaxMemory(got) != want {
+			t.Errorf("%s: maxmemory %d, want %d", name, ValkeyMaxMemory(got), want)
+		}
+		if !strings.Contains(ValkeyConfig(ValkeyGrist, "x", ValkeyMaxMemory(got)), "maxmemory 214748364\n") || !strings.Contains(ValkeyConfig(ValkeyGrist, "x", ValkeyMaxMemory(got)), "maxmemory-policy noeviction") {
+			t.Errorf("%s: the configuration of the instance of Grist has no maxmemory with noeviction", name)
+		}
+		if !equalComponents(before, &c) {
+			t.Errorf("%s: the component that was given was changed", name)
+		}
+	}
+	cpu := GristValkeySized(lasuitev1alpha1.Component{Kind: lasuitev1alpha1.ComponentValkey, Managed: true,
+		Resources: &corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m")}}})
+	if cpu.Resources.Limits.Cpu().String() != "500m" {
+		t.Errorf("the processor of the team is lost: %v", cpu.Resources.Limits)
+	}
+}
+
+func equalComponents(a, b *lasuitev1alpha1.Component) bool {
+	return reflect.DeepEqual(a.Resources, b.Resources) && a.Managed == b.Managed && reflect.DeepEqual(a.External, b.External)
 }

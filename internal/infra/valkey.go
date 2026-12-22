@@ -154,6 +154,33 @@ func ValkeyConfig(instance, password string, maxMemory int64) string {
 	return strings.Join(lines, "\n") + "\n"
 }
 
+// The memory of the Valkey of Grist is the operator's (D3, the user, 2026-12-22), as its volume is: the instance keeps noeviction and an append-only file on a volume of DefaultValkeyStorage, so
+// a memory that grows without a limit fills the volume (the file) and then the node. 256Mi of limit gives maxmemory at 205Mi (ValkeyMaxMemory); the file, with its rewrite, stays well under
+// the volume (twice the data, plus the file that the rewrite writes), and Grist keeps in it the sessions of its users and which doc worker serves which document: a few kilobytes.
+const (
+	GristValkeyMemoryLimit   = "256Mi"
+	GristValkeyMemoryRequest = "128Mi"
+)
+
+// GristValkeySized is the component that the Valkey of Grist is made from: the memory limit and the memory request are the operator's whatever the component says, the shared one (managed
+// or external: an external component has no resources, and the instance of Grist is always the built-in one) included; the other resources that a team gave (the processor) are kept. The
+// maxmemory of the configuration follows the limit (ValkeyMaxMemory), so the limit and the configuration cannot differ.
+func GristValkeySized(c lasuitev1alpha1.Component) lasuitev1alpha1.Component {
+	out := *c.DeepCopy()
+	if out.Resources == nil {
+		out.Resources = &corev1.ResourceRequirements{}
+	}
+	if out.Resources.Limits == nil {
+		out.Resources.Limits = corev1.ResourceList{}
+	}
+	if out.Resources.Requests == nil {
+		out.Resources.Requests = corev1.ResourceList{}
+	}
+	out.Resources.Limits[corev1.ResourceMemory] = resource.MustParse(GristValkeyMemoryLimit)
+	out.Resources.Requests[corev1.ResourceMemory] = resource.MustParse(GristValkeyMemoryRequest)
+	return out
+}
+
 // ValkeyMaxMemory leaves a fifth of the memory limit to Valkey itself, or 0 without limit.
 func ValkeyMaxMemory(c lasuitev1alpha1.Component) int64 {
 	if c.Resources == nil {

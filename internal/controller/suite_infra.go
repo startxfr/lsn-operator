@@ -387,7 +387,8 @@ func (r *SuiteReconciler) reconcileGristValkey(ctx context.Context, s *lasuitev1
 	sp *lasuitev1alpha1.SuitePlatform, c lasuitev1alpha1.Component, st *infraStatus) error {
 	// The component may be an external server: its endpoint and credentials are not read here, and the API allows no instances, storage or
 	// resources on an external component, so the built-in instance gets the defaults.
-	password, err := r.managedValkey(ctx, s, sp, c, infra.ValkeyGrist, st)
+	// The memory limit and the maxmemory of this instance are the operator's, not the component's (D3): noeviction and the append-only file must not fill the volume or the node.
+	password, err := r.managedValkey(ctx, s, sp, infra.GristValkeySized(c), infra.ValkeyGrist, st)
 	if err != nil {
 		return err
 	}

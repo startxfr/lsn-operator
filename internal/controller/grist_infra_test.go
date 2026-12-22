@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -23,6 +24,7 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/tools/events"
@@ -450,6 +452,55 @@ var _ = Describe("Grist infrastructure", func() {
 		_, _, err = r.reconcileApps(ctx, s, newSuitePlatform("prod"))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(gone(&lasuitev1alpha1.Grist{}, "grist")).To(BeFalse())
+	})
+
+	// D3 (the user, 2026-12-22): the memory limit and the maxmemory of the Valkey of Grist are the operator's, whatever the Valkey component says (shared, with a limit of its own, or external).
+	Describe("D3 the memory of the Valkey of Grist", func() {
+		limitOf := func(e *env) (corev1.ResourceRequirements, string) {
+			GinkgoHelper()
+			sts := &appsv1.StatefulSet{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: e.namespace, Name: infra.ValkeyName(e.suite, infra.ValkeyGrist)}, sts)).To(Succeed())
+			return sts.Spec.Template.Spec.Containers[0].Resources, string(secret(e.namespace, infra.ValkeyName(e.suite, infra.ValkeyGrist)).Data["valkey.conf"])
+		}
+		limit := resource.MustParse(infra.GristValkeyMemoryLimit)
+		maxmemory := "maxmemory " + strconv.FormatInt(limit.Value()*4/5, 10) + "\n"
+
+		It("is 256Mi and maxmemory 80% of it with no Valkey component at all, and the volume stays the one of the operator", func() {
+			e := newEnv("gr-d3a", nil)
+			run(e)
+			res, conf := limitOf(e)
+			Expect(res.Limits.Memory().String()).To(Equal(infra.GristValkeyMemoryLimit))
+			Expect(res.Requests.Memory().String()).To(Equal(infra.GristValkeyMemoryRequest))
+			Expect(conf).To(ContainSubstring(maxmemory))
+			Expect(conf).To(ContainSubstring("maxmemory-policy noeviction"))
+		})
+
+		It("is not the memory that a shared Valkey component asks for, which the cache instances keep", func() {
+			e := newEnv("gr-d3b", func(s *lasuitev1alpha1.Suite) {
+				s.Spec.Apps.Docs = &lasuitev1alpha1.SuiteApp{Enabled: true}
+				s.Spec.Components = append(s.Spec.Components, lasuitev1alpha1.Component{Kind: lasuitev1alpha1.ComponentValkey, Managed: true, Provider: "builtin",
+					Resources: &corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("8Gi"), corev1.ResourceCPU: resource.MustParse("500m")}}})
+			})
+			run(e)
+			res, conf := limitOf(e)
+			Expect(res.Limits.Memory().String()).To(Equal(infra.GristValkeyMemoryLimit), "the limit of the shared component is not the one of Grist")
+			Expect(res.Limits.Cpu().String()).To(Equal("500m"), "what is not the memory is kept")
+			Expect(conf).To(ContainSubstring(maxmemory))
+			cache := &appsv1.StatefulSet{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: e.namespace, Name: infra.ValkeyName(e.suite, infra.ValkeyCache)}, cache)).To(Succeed())
+			Expect(cache.Spec.Template.Spec.Containers[0].Resources.Limits.Memory().String()).To(Equal("8Gi"), "the other instances keep the component")
+		})
+
+		It("is the same with an external Valkey component, which has no resources: the instance of Grist is the built-in one", func() {
+			e := newEnv("gr-d3c", func(s *lasuitev1alpha1.Suite) {
+				s.Spec.Components = append(s.Spec.Components, lasuitev1alpha1.Component{Kind: lasuitev1alpha1.ComponentValkey, Managed: false,
+					External: &lasuitev1alpha1.ExternalComponent{Endpoint: "valkey.example.com:6379", CredentialsSecretRef: corev1.LocalObjectReference{Name: "acme-valkey"}}})
+			})
+			run(e)
+			res, conf := limitOf(e)
+			Expect(res.Limits.Memory().String()).To(Equal(infra.GristValkeyMemoryLimit))
+			Expect(conf).To(ContainSubstring(maxmemory))
+		})
 	})
 
 	Describe("TestGristValkeyIsolatedPerSuite", func() {
