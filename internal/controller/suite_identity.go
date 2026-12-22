@@ -508,14 +508,7 @@ func (r *SuiteReconciler) syncClients(ctx context.Context, admin keycloak.Admin,
 	for _, c := range list {
 		existing[c.ClientID] = c
 	}
-	desired, ignored := desiredClients(s, r.EnableGrist)
-	for _, id := range ignored {
-		r.warn(s, "ExtraClientIgnored", "the entry %s of spec.identity.extraClients is ignored: that client ID is the one of an app of the Suite (the entry is no longer valid)", id)
-	}
-	wanted := map[string]bool{}
-	for _, d := range desired {
-		wanted[d.client.ClientID] = true
-	}
+	desired, wanted := r.wantedClients(s)
 	if err := r.deleteUnwantedClients(ctx, admin, s, realm, list, wanted); err != nil {
 		return "", "", err
 	}
@@ -588,6 +581,20 @@ func (r *SuiteReconciler) syncClients(ctx context.Context, admin keycloak.Admin,
 		}
 	}
 	return "", "", nil
+}
+
+// wantedClients are the clients that the Suite wants and the set of their client IDs; an extra client that takes the ID of an app is
+// ignored, with a Warning event.
+func (r *SuiteReconciler) wantedClients(s *lasuitev1alpha1.Suite) ([]desiredClient, map[string]bool) {
+	desired, ignored := desiredClients(s, r.EnableGrist)
+	for _, id := range ignored {
+		r.warn(s, "ExtraClientIgnored", "the entry %s of spec.identity.extraClients is ignored: that client ID is the one of an app of the Suite (the entry is no longer valid)", id)
+	}
+	wanted := map[string]bool{}
+	for _, d := range desired {
+		wanted[d.client.ClientID] = true
+	}
+	return desired, wanted
 }
 
 // writeClientSecret writes the connection Secret of a client, with its secret read from
