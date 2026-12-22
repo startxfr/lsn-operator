@@ -33,7 +33,7 @@ Candidate:
   - Image: quay.io/startx_lsn/lsn-operator-bundle@sha256:657aa3fd5d464ab6c4ba2745363058fece734baf2f47b9674772f06f7d1f97be # v0.11.0
   - Image: quay.io/startx_lsn/lsn-operator-bundle@sha256:cdb501c593877b1d149fdc1b5cf16f1a9eec0a00680c7b2ba28a8c6b003eb60e # v0.11.1
   - Image: quay.io/startx_lsn/lsn-operator-bundle@sha256:8dd516a4d867ab1433745a9a4e575ef450137926ed26efb83442a19dad8e075f # v0.11.2
-  - Image: quay.io/startx_lsn/lsn-operator-bundle:v0.11.3
+  - Image: quay.io/startx_lsn/lsn-operator-bundle@sha256:e174329c10cfc1c4a6a55317b9b337fa8644d902b8b33afb5a340885555ae049 # v0.11.3
 Fast:
   Bundles: []
 Stable:
