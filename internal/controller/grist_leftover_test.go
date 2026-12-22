@@ -48,15 +48,14 @@ func TestGristWaitsOnALeftoverOIDCSecret(t *testing.T) {
 	made := func(sec *corev1.Secret) { sec.OwnerReferences = suiteOwner("u1") }
 
 	type tc struct {
-		name      string
-		keycloak  lasuitev1alpha1.KeycloakSpec
-		external  *lasuitev1alpha1.ExternalOIDC
-		clients   *lasuitev1alpha1.SuiteClients
-		noSuite   bool
-		noSecret  bool
-		shape     func(*corev1.Secret)
-		wait      bool
-		wantState state
+		name     string
+		keycloak lasuitev1alpha1.KeycloakSpec
+		external *lasuitev1alpha1.ExternalOIDC
+		clients  *lasuitev1alpha1.SuiteClients
+		noSuite  bool
+		noSecret bool
+		shape    func(*corev1.Secret)
+		wait     bool
 	}
 	rows := []tc{
 		// The identity of the Suite, with a Secret that the Suite made.
