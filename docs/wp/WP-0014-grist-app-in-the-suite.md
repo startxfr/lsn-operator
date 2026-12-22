@@ -201,8 +201,10 @@ and the app runs on kind and on the OpenShift lab with the edition and the login
   **Open, in this order of need:**
   - D1 (the user, 2026-12-22): credentials of the S3 service per app (an API addition) in v0.12, BEFORE Grist is turned on for real tenants. Until then the shared key is a residual (ADR-0031, ADR-0024), accepted for the lab only,
     with the flag on: one `credentialsSecretRef` for every app of the Suite, and the pyodide sandbox of Grist makes a leak of that key worse.
-  - L2 and Grist: lsn-operator's L2 (`ClientsRefused`: a Suite that gives clients on a platform that manages the realms is refused with `ClientsNotAllowed` when it signs in) is not in the chain of this work. After the rebase onto the devel
-    that has it, one envtest for the pairing: Grist alone, clients, realms managed: the `Suite` says `ClientsNotAllowed` and Grist waits.
+  - L2 and Grist: done after the rebase onto v0.11.3. lsn-operator's L2 (`ClientsRefused`: a Suite that gives clients on a platform that manages the realms is refused with `ClientsNotAllowed` when it signs in) is in the chain, and an envtest
+    covers the pairing (`externalkc_test.go`): Grist alone, clients, realms managed: the `Suite` says `ClientsNotAllowed` and Grist waits, through `appReconciler.values`, before any connection Secret is read. Two more v0.11.3 rules meet Grist: the prune of
+    the oidc Secrets (`pruneClientSecrets`) takes `<suite>-grist-oidc` only while the operator manages the clients and Grist is no longer wanted, and never a Secret that the Suite does not control (the Secret that a team writes in connection-only mode stays,
+    flag on or off); and the hostname guard, which checks the hostname, the untrusted hostname and the workers domain of Grist (`suiteHostnames`, `gristHostsRefusal`). Specs: `suite_identity_test.go`, `externalkc_test.go`, `suite_hosts_test.go`, `grist_hosts_test.go`.
   - T12, the lab gate, with the image that carries the patches of the fork, and with a check that after the flag off the pods are gone, even with a foreign finalizer on the Grist (the real cascade is not verified: envtest has no garbage collector).
     T12 also shows one real login through the client of Grist: the client requires PKCE with S256 (`pkce.code.challenge.method`), and Keycloak refuses a login that sends none; ADR-0031 and `grist-settings.tsv` say that Grist sends it by default, which
     is read, not run. If the login fails with a PKCE error, `GRIST_OIDC_IDP_ENABLED_PROTECTIONS` of the fork is the place to look (lsn-security, 2026-12-22).

@@ -546,7 +546,7 @@ The review of lsn-security on the merge of T5 and T13a (R11 on `832f6e5`, `0b14e
 - **The Valkey of Grist is always the built-in one.** An earlier ruling said that an external Valkey is refused; the code does not read the external component for Grist at all and builds its own instance, which is safer. The ruling is
   amended: there is no external Valkey for Grist, by construction.
 - **L6, the Suite half, is coded**: Grist is in `SignsIn`, `UsesManagedIdentity` and `desiredClients` (a client of its own: `/oauth2/callback`, no back-channel logout, no mapper, only while the flag is on), so a Suite writes the oidc Secret
-  `<suite>-grist-oidc` that the Grist controller reads and trusts through `oidcCATrusted`. The pairing with L2 (`ClientsNotAllowed` for a Grist-only Suite with clients on a platform that manages the realms) is tested after the rebase onto L2.
+  `<suite>-grist-oidc` that the Grist controller reads and trusts through `oidcCATrusted`. The pairing with L2 (`ClientsNotAllowed` for a Grist-only Suite with clients on a platform that manages the realms) is tested (`externalkc_test.go`, after the rebase onto v0.11.3).
 - **D2 stops the default, not a deliberate copy of credentials.** A team that copies the shared credentials that it already holds (they are in the connection Secrets of its Docs, Drive and Messages on that platform default) into a
   Suite-level component, or into a standalone Grist, reaches the shared server on purpose: the existing D5 residual, not something D2 can close.
 - **The Valkey of Grist is bounded and keeps `noeviction`**, so a flood turns into a refusal of writes for everyone. T10 and T12 check whether anonymous requests write a session and which keys carry a TTL; if the sessions have one and
