@@ -150,10 +150,21 @@ test: manifests generate fmt vet setup-envtest ## Run tests.
 KIND_CLUSTER ?= lsn-operator-e2e
 KIND_VERSIONS_FILE ?= ../lsn-startx-context/environments/kind/versions.yaml
 KIND_NODE_IMAGE ?= $(shell yq -r .cluster.nodeImage $(KIND_VERSIONS_FILE) 2>/dev/null)
-E2E_KUBECONFIG := $(LOCALBIN)/e2e.kubeconfig
+# An absolute path in bin/ of this checkout, expanded here: LOCALBIN is defined further down, and a := of it gave
+# /e2e.kubeconfig in CI. Not taken from the environment (:=, not ?=).
+E2E_KUBECONFIG := $(CURDIR)/bin/e2e.kubeconfig
+
+# check-e2e-kubeconfig refuses, before kind or the tests run, a kubeconfig path that is not a file in bin/ of this
+# checkout: an empty or root-level path, or one that the command line points elsewhere.
+define check-e2e-kubeconfig
+	@case "$(E2E_KUBECONFIG)" in "$(CURDIR)"/bin/?*) ;; \
+		*) echo "E2E_KUBECONFIG is '$(E2E_KUBECONFIG)', not a file in $(CURDIR)/bin: refused."; exit 1 ;; \
+	esac
+endef
 
 .PHONY: setup-test-e2e
 setup-test-e2e: ## Set up a Kind cluster for e2e tests if it does not exist
+	$(check-e2e-kubeconfig)
 	@test -n "$(KIND_NODE_IMAGE)" || { \
 		echo "KIND_NODE_IMAGE is empty: set it, or KIND_VERSIONS_FILE (needs yq)."; \
 		exit 1; \
@@ -188,6 +199,7 @@ DEPLOY_PREPARE ?= manifests
 
 .PHONY: test-e2e
 test-e2e: setup-test-e2e $(E2E_PREPARE) ## Run the e2e tests on Kind: build and deploy the operator, then test the API and the reconciliation (E2E_FOCUS selects containers).
+	$(check-e2e-kubeconfig)
 	LSN_E2E=1 KUBECONFIG=$(E2E_KUBECONFIG) KIND_CLUSTER=$(KIND_CLUSTER) go test -tags e2e ./test/e2e/ -timeout 45m -v -ginkgo.v \
 		$(if $(E2E_FOCUS),-ginkgo.focus='$(E2E_FOCUS)') $(if $(E2E_SKIP),-ginkgo.skip='$(E2E_SKIP)')
 
