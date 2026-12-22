@@ -329,6 +329,14 @@ var _ = Describe("Suite left identity", func() {
 		reconcileSuite(r, key)
 		Expect(clientOf(fake, realm, "docs")).NotTo(BeNil())
 		docsAvailable(testNamespace, "lft-ver-team-docs", true)
+		// The spec of Docs moves on before its controller observed it: its status is one generation behind.
+		d := &lasuitev1alpha1.Docs{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "docs"}, d)).To(Succeed())
+		d.Spec.Hostname = "docs2.acme.example.com"
+		Expect(k8sClient.Update(ctx, d)).To(Succeed())
+		reconcileSuite(r, key)
+		Expect(clientOf(fake, realm, "docs")).NotTo(BeNil(), "a status of an older generation proves nothing")
+		docsAvailable(testNamespace, "lft-ver-team-docs", true)
 		reconcileSuite(r, key)
 		Expect(clientOf(fake, realm, "docs")).To(BeNil())
 	})
@@ -344,6 +352,21 @@ var _ = Describe("Suite left identity", func() {
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, sync) })
 		reconcileSuite(r, key)
 		Expect(secret(testNamespace, "lft-syncorphan-messages-identity-sync")).To(BeNil())
+	})
+
+	It("M3: an app that runs on another Secret of the team than the one that the Suite gives now holds its client", func() {
+		key, fake, r := setup("lft-name", testNamespace)
+		realm := "default-lft-name"
+		reconcileSuite(r, key)
+		teamSecret("lft-name-team-docs-old", map[string]string{"clientId": "team-docs", "clientSecret": "old"})
+		docsApp(key, "lft-name-team-docs-old")
+		docsAvailable(testNamespace, "lft-name-team-docs-old", true)
+		toTeam(key, "https://idp.example.org/realms/team", teamClients("lft-name"))
+		reconcileSuite(r, key)
+		Expect(clientOf(fake, realm, "docs")).NotTo(BeNil(), "Docs does not run on the Secret that the Suite gives now")
+		docsAvailable(testNamespace, "lft-name-team-docs", true)
+		reconcileSuite(r, key)
+		Expect(clientOf(fake, realm, "docs")).To(BeNil())
 	})
 
 	It("MF1 of the review: a Suite refused for spec.identity.clients on a platform that manages the realms revokes nothing", func() {
@@ -519,8 +542,11 @@ var _ = Describe("Suite left identity", func() {
 		Expect(ownedBy(fake, old, "default/lft-rename")).To(ConsistOf("docs"),
 			"Docs has not rolled onto the Secret of the new realm, whose name is the same: its former client stays")
 		docsAvailable(testNamespace, "lft-rename-docs-oidc", true)
+		before := secret(testNamespace, "lft-rename-docs-oidc").UID
 		s = reconcileSuite(r, key)
 		Expect(ownedBy(fake, old, "default/lft-rename")).To(BeEmpty())
+		Expect(secret(testNamespace, "lft-rename-docs-oidc").UID).To(Equal(before),
+			"the revocation of the former clients leaves the Secrets of the new realm alone: not even deleted and written again")
 		Expect(fake.HasRealm(old)).To(BeTrue(), "never the realm")
 		Expect(ownedBy(fake, "lft-renamed", "default/lft-rename")).To(ConsistOf("docs", "drive", "messages"))
 		sec := secret(testNamespace, "lft-rename-docs-oidc")
