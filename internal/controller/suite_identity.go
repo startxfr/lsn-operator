@@ -344,7 +344,8 @@ func clientSecretName(s *lasuitev1alpha1.Suite, clientID string) string {
 // deleteUnwantedClients deletes the clients of the realm that the Suite owns and no longer
 // wants, such as the client of a disabled app or of a removed extraClients entry, with
 // their connection Secrets. Clients of other owners, and the ones without the ownership
-// tag, are never touched.
+// tag, are never touched. The Secret goes first: a client is never deleted while its Secret
+// stays, so a failed delete leaves both for the next pass.
 func (r *SuiteReconciler) deleteUnwantedClients(ctx context.Context, admin keycloak.Admin, s *lasuitev1alpha1.Suite,
 	realm string, existing []keycloak.OIDCClient, wanted map[string]bool) error {
 	owner := identity.Owner(s)
@@ -352,14 +353,54 @@ func (r *SuiteReconciler) deleteUnwantedClients(ctx context.Context, admin keycl
 		if wanted[c.ClientID] || (c.Owner() != owner && c.Owner() != keycloak.LegacyOwner) {
 			continue
 		}
-		if err := admin.DeleteClient(ctx, realm, c.ID); err != nil && !errors.Is(err, keycloak.ErrNotFound) {
-			return err
-		}
-		logf.FromContext(ctx).Info("deleted a client that the Suite no longer has", "realm", realm, "client", c.ClientID)
 		// Only the Secret that the Suite controls, that very object (deleteOwnSecret).
 		if err := r.deleteOwnSecret(ctx, s, clientSecretName(s, c.ClientID)); err != nil {
 			return err
 		}
+		if err := admin.DeleteClient(ctx, realm, c.ID); err != nil && !errors.Is(err, keycloak.ErrNotFound) {
+			return err
+		}
+		logf.FromContext(ctx).Info("deleted a client that the Suite no longer has", "realm", realm, "client", c.ClientID)
+	}
+	return nil
+}
+
+// keptClientSecrets are the names of the client Secrets that the Suite writes for the clients it wants: the name that
+// writeClientSecret gives (from the app of the client), the name of its client id, and the identity sync Secret of Messages.
+func keptClientSecrets(s *lasuitev1alpha1.Suite, desired []desiredClient) map[string]bool {
+	keep := map[string]bool{clientSecretName(s, identity.IdentitySyncClientID): true}
+	for _, d := range desired {
+		keep[clientSecretName(s, d.client.ClientID)] = true
+		if !d.serviceAccount {
+			keep[infra.SecretName(s.Name, d.app, identity.ConnectionOIDC)] = true
+		}
+	}
+	return keep
+}
+
+// pruneClientSecrets deletes the oidc Secrets of clients that the Suite controls and that no wanted client names: the
+// Secret of a client that went from Keycloak before its Secret did (deleted in the console, then its app disabled; or a
+// Secret delete that failed after the client delete, in an earlier version). It goes by the clients that the spec wants,
+// never by what Keycloak lists. It only deletes a Secret named <suite>-<client>-oidc that this Suite controls, that very
+// object (deleteOwnSecret, by UID): never a Secret that a team wrote, one that another Suite controls, one that a Suite of
+// this name released with Retain, nor the identity sync Secret of Messages.
+func (r *SuiteReconciler) pruneClientSecrets(ctx context.Context, s *lasuitev1alpha1.Suite, desired []desiredClient) error {
+	list := &corev1.SecretList{}
+	if err := r.List(ctx, list, client.InNamespace(s.Namespace), client.MatchingLabels{infra.LabelSuite: s.Name}); err != nil {
+		return err
+	}
+	keep := keptClientSecrets(s, desired)
+	prefix, suffix := s.Name+"-", "-"+identity.ConnectionOIDC
+	for i := range list.Items {
+		sec := &list.Items[i]
+		if keep[sec.Name] || !metav1.IsControlledBy(sec, s) || len(sec.Name) <= len(prefix)+len(suffix) ||
+			!strings.HasPrefix(sec.Name, prefix) || !strings.HasSuffix(sec.Name, suffix) {
+			continue
+		}
+		if err := r.deleteOwnSecret(ctx, s, sec.Name); err != nil {
+			return err
+		}
+		logf.FromContext(ctx).Info("deleted the Secret of a client that the Suite no longer has", "secret", sec.Name)
 	}
 	return nil
 }
@@ -447,7 +488,8 @@ func (r *SuiteReconciler) syncClients(ctx context.Context, admin keycloak.Admin,
 			return "", "", err
 		}
 	}
-	return "", "", nil
+	// Last, once the wanted clients are repaired: a prune that fails does not hold them back.
+	return "", "", r.pruneClientSecrets(ctx, s, desired)
 }
 
 // writeClientSecret writes the connection Secret of a client, with its secret read from

@@ -25,6 +25,7 @@ import (
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	"github.com/startxfr/lsn-operator/internal/identity"
+	"github.com/startxfr/lsn-operator/internal/infra"
 	"github.com/startxfr/lsn-operator/internal/keycloak"
 	"github.com/startxfr/lsn-operator/internal/platform"
 )
@@ -354,6 +355,112 @@ var _ = Describe("Suite realm", func() {
 		Expect(fake.ClientByClientID(realm, "by-hand")).NotTo(BeNil())
 	})
 
+	It("deletes the Secret of a client before the client, and prunes the oidc Secrets that no wanted client names, never another (v0.11.3)",
+		func() {
+			key, fake, r := setup("rlm-prune", true)
+			realm := "default-rlm-prune"
+			secret := func(name string) *corev1.Secret {
+				GinkgoHelper()
+				sec := &corev1.Secret{}
+				if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: name}, sec); err != nil {
+					Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
+					return nil
+				}
+				return sec
+			}
+			// The Secret of a client is gone when Keycloak is asked to delete the client.
+			var deleted []string
+			r.NewKeycloakAdmin = func(keycloak.Config, keycloak.Credentials) (keycloak.Admin, error) {
+				return secretFirstAdmin{Admin: fake, deleted: func(id string) {
+					for _, c := range []string{"drive", "wiki"} {
+						if cl := fake.ClientByClientID(realm, c); cl != nil && cl.ID == id {
+							Expect(secret("rlm-prune-"+c+"-oidc")).To(BeNil(), "the Secret of %s goes before the client", c)
+							deleted = append(deleted, c)
+						}
+					}
+				}}, nil
+			}
+			s, _ := reconcileSuite(r, key)
+			s.Spec.Identity.ExtraClients = []lasuitev1alpha1.ExtraClient{{ClientID: "wiki", DisplayName: "Wiki",
+				RootURL: "https://wiki.example.com/", RedirectURIs: []string{"https://wiki.example.com/oidc/*"}}}
+			Expect(k8sClient.Update(ctx, s)).To(Succeed())
+			reconcileSuite(r, key)
+			Expect(secret("rlm-prune-wiki-oidc")).NotTo(BeNil())
+			Expect(secret("rlm-prune-docs-oidc")).NotTo(BeNil())
+			// The Secrets of Messages, which stays enabled: its connections and its identity sync, none of them pruned.
+			all := &corev1.SecretList{}
+			Expect(k8sClient.List(ctx, all, client.InNamespace(testNamespace),
+				client.MatchingLabels{infra.LabelSuite: "rlm-prune"})).To(Succeed())
+			var messagesSecrets []string
+			for _, sec := range all.Items {
+				if strings.HasPrefix(sec.Name, "rlm-prune-messages-") {
+					messagesSecrets = append(messagesSecrets, sec.Name)
+				}
+			}
+			Expect(len(messagesSecrets)).To(BeNumerically(">=", 3), "%v", messagesSecrets)
+
+			// Secrets with the name and the label of a client Secret of the Suite that it does not control: one that a team
+			// wrote, and one that another object controls.
+			team := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "rlm-prune-team-oidc",
+				Labels: map[string]string{infra.LabelSuite: "rlm-prune"}}, StringData: map[string]string{"clientSecret": "team"}}
+			Expect(k8sClient.Create(ctx, team)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, team) })
+			holder := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "rlm-prune-holder"}}
+			Expect(k8sClient.Create(ctx, holder)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, holder) })
+			other := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "rlm-prune-other-oidc",
+				Labels: map[string]string{infra.LabelSuite: "rlm-prune"}}, StringData: map[string]string{"clientSecret": "other"}}
+			Expect(controllerutil.SetControllerReference(holder, other, k8sClient.Scheme())).To(Succeed())
+			Expect(k8sClient.Create(ctx, other)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, other) })
+			// A Secret that the Suite controls, with its label and its prefix, that is not a client Secret.
+			Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+			own := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "rlm-prune-wiki-config",
+				Labels: map[string]string{infra.LabelSuite: "rlm-prune"}}, StringData: map[string]string{"k": "v"}}
+			Expect(controllerutil.SetControllerReference(s, own, k8sClient.Scheme())).To(Succeed())
+			Expect(k8sClient.Create(ctx, own)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, own) })
+
+			By("pruning the Secret of a client that Keycloak lost before its app was disabled")
+			fake.RemoveClient(realm, "docs")
+			Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+			s.Spec.Apps.Docs.Enabled = false
+			Expect(k8sClient.Update(ctx, s)).To(Succeed())
+			s, _ = reconcileSuite(r, key)
+			expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionTrue,
+				lasuitev1alpha1.ReasonReconciled)
+			Expect(secret("rlm-prune-docs-oidc")).To(BeNil())
+			for _, name := range []string{"rlm-prune-drive-oidc", "rlm-prune-messages-oidc", "rlm-prune-wiki-oidc",
+				"rlm-prune-messages-identity-sync", "rlm-prune-team-oidc", "rlm-prune-other-oidc", "rlm-prune-wiki-config"} {
+				Expect(secret(name)).NotTo(BeNil(), name)
+			}
+			for _, name := range messagesSecrets {
+				Expect(secret(name)).NotTo(BeNil(), "the other Secrets of an app that stays: %s", name)
+			}
+
+			By("deleting the Secret before the client of a disabled app and of a removed extra client")
+			Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+			s.Spec.Apps.Drive.Enabled = false
+			s.Spec.Identity.ExtraClients = nil
+			Expect(k8sClient.Update(ctx, s)).To(Succeed())
+			reconcileSuite(r, key)
+			Expect(deleted).To(ConsistOf("drive", "wiki"))
+			Expect(fake.ClientByClientID(realm, "drive")).To(BeNil())
+			Expect(secret("rlm-prune-drive-oidc")).To(BeNil())
+			Expect(secret("rlm-prune-wiki-oidc")).To(BeNil())
+			Expect(secret("rlm-prune-messages-oidc")).NotTo(BeNil())
+			Expect(secret("rlm-prune-messages-identity-sync")).NotTo(BeNil())
+			Expect(string(secret("rlm-prune-team-oidc").Data["clientSecret"])).To(Equal("team"))
+			Expect(string(secret("rlm-prune-other-oidc").Data["clientSecret"])).To(Equal("other"))
+			Expect(secret("rlm-prune-wiki-config")).NotTo(BeNil(), "only client Secrets are pruned")
+			for _, name := range messagesSecrets {
+				// The apps Secret of Messages goes with Drive (writeAppsSecrets), not with the prune.
+				if name != "rlm-prune-messages-apps" {
+					Expect(secret(name)).NotTo(BeNil(), "the other Secrets of an app that stays: %s", name)
+				}
+			}
+		})
+
 	It("orders the steps of its flow by priority, and repairs a swap after a restart of Keycloak", func() {
 		key, fake, r := setup("rlm-order", true)
 		realm := "default-rlm-order"
@@ -546,5 +653,46 @@ func TestJSONSubset(t *testing.T) {
 		if got := jsonContains([]byte(c.got), []byte(c.want)); got != c.ok {
 			t.Errorf("%s ⊇ %s: %v, want %v", c.got, c.want, got, c.ok)
 		}
+	}
+}
+
+// secretFirstAdmin is a Keycloak admin that calls deleted with the id of a client before it deletes the client, for the specs
+// that check what is already gone at that moment.
+type secretFirstAdmin struct {
+	keycloak.Admin
+	deleted func(id string)
+}
+
+func (a secretFirstAdmin) DeleteClient(ctx context.Context, realm, id string) error {
+	a.deleted(id)
+	return a.Admin.DeleteClient(ctx, realm, id)
+}
+
+// TestKeptClientSecretsNameWhatTheSuiteWrites checks M1 of the independent review of the prune (v0.11.3): the Secrets that
+// the prune keeps are the names that writeClientSecret writes, from the app of each wanted client, also for an extra client
+// and the identity sync of Messages.
+func TestKeptClientSecretsNameWhatTheSuiteWrites(t *testing.T) {
+	s, sp := kindsSuite()
+	s.Spec.Identity.ExtraClients = []lasuitev1alpha1.ExtraClient{{ClientID: "wiki", DisplayName: "Wiki",
+		RootURL: "https://wiki.example.com/"}}
+	// A client whose id is not the name of its app, as a later app may have: its Secret has the name of the app.
+	desired := append(desiredClients(s), desiredClient{app: "grist", client: keycloak.OIDCClient{ClientID: "grist-app"}})
+	keep := keptClientSecrets(s, desired)
+	for _, d := range desired {
+		name := identity.OIDCSecret(s, sp, d.app, "realm", d.client.ClientID, "x", nil).Name
+		if d.serviceAccount {
+			name = identity.IdentitySyncSecret(s, sp, "realm", "x", nil).Name
+		}
+		if !keep[name] {
+			t.Errorf("the Secret %s of the client %s is not kept: %v", name, d.client.ClientID, keep)
+		}
+	}
+	for _, name := range []string{"acme-docs-oidc", "acme-drive-oidc", "acme-messages-oidc", "acme-wiki-oidc", "acme-grist-oidc"} {
+		if !keep[name] {
+			t.Errorf("%s is not kept: %v", name, keep)
+		}
+	}
+	if keep["acme-filescanner-oidc"] {
+		t.Errorf("the file scanner signs no user in: %v", keep)
 	}
 }

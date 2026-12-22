@@ -382,7 +382,15 @@ and writes its `oidc` connection Secret `<suite>-<clientId>-oidc`
 ([keys](connections.md#keys)). It sets the client back like the clients of the apps, and
 creates it again with a new secret when it is deleted in Keycloak. Removing an entry
 deletes the client and its Secret; so does disabling an app of the Suite, for the client
-of that app. The client IDs `docs`, `drive`, `messages`, `filescanner` and
+of that app. From `v0.11.3` the Secret goes first, then the client, and each pass that
+reconciles the clients (the operator manages the realm, and its Keycloak is ready) also
+deletes, after it, a `<suite>-<clientId>-oidc` Secret that the Suite controls and that no
+client it still wants names, such as the Secret of a client that was deleted in Keycloak
+before its app was disabled. That list comes from the spec of the Suite, never from
+Keycloak. A Secret that the Suite does not control (one that you wrote, one of another
+Suite, one that a Suite of that name released with `Retain`) is never deleted, nor is the
+identity sync Secret of Messages, and a Suite whose clients the operator does not manage
+(connection-only or external) prunes nothing. The client IDs `docs`, `drive`, `messages`, `filescanner` and
 `serviceaccount-*` are kept for the apps of the Suite.
 
 You can also create a client by hand in the realm, in the Keycloak console. The operator
