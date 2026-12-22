@@ -181,7 +181,9 @@ no longer signs users in through it. The objects that stay, for a Suite `<suite>
 - in the namespace, the Secrets `<suite>-<client>-oidc` of those clients and `<suite>-messages-identity-sync`.
 
 **While the Suite exists, these objects stay until `v0.12`**: the realm stays named by it, and a client that you delete by
-hand may be one that the Suite gives back to an app. The procedure below is for a Suite that is deleted. **Before you delete
+hand may be one that the Suite gives back to an app. The one exception is a move to connection-only, after which the
+clients and Secrets of the apps are revoked by hand ([F24](#moving-a-suite-away-from-managed-identity-f24)); the realm stays.
+The procedure below is for a Suite that is deleted. **Before you delete
 the Suite, record what it says**, since a deleted Suite has no spec:
 
 ```sh
@@ -247,6 +249,50 @@ read-only check of step 1, and stop if any of them matches:
      password hashes of the users: treat it as a secret, keep it encrypted, and delete it when it is no longer needed.
 
    Then check the attribute of the realm once more, and delete it in the console. Under `Retain`, keep the realm.
+
+### Moving a Suite away from managed identity (F24)
+
+**Known gap (F24, open in `v0.11.3`, fixed with F20 in `v0.12`).** A Suite moves to connection-only when it gives
+`spec.identity.external`, or when its `SuitePlatform` no longer manages the realms (an external Keycloak with
+`realmManagement: None`); either way it gives its own client Secrets in `spec.identity.clients`. (A Suite that gives
+`spec.identity.clients` to a platform that still manages the realms is refused, reason `ClientsNotAllowed`, and its apps
+wait: see [connections](connections.md).) After such a move:
+
+- an enabled app that has no entry in `spec.identity.clients` keeps the Secret `<suite>-<app>-oidc` that the operator
+  wrote, with the client of the old realm;
+- the apps that run keep their Secret: `IdentityReady` holds back the creation of an app, not one that already runs;
+- nothing revokes the clients of the old realm, and nothing checks who made the Secret that `spec.identity.clients.<app>`
+  names: it can name `<suite>-<app>-oidc` itself.
+
+So a user disabled in the new provider can still sign in through the old realm. Until `v0.12` (F20/F24), move a Suite in
+this order. **Do not delete the realm here**: that is the F20 procedure above, for a deleted Suite under `Delete` only.
+
+1. **Record the old realm** before the change, with the record command above (`status.realm` is the realm in use).
+2. **Create a Secret of your own for each enabled app that signs users in** (Docs, Drive, Messages), with the `clientId`
+   and `clientSecret` of its client in the new provider: a new name, never `<suite>-<app>-oidc`, with no label
+   `lasuite.startx.fr/suite` and no owner. For such a Secret this prints an empty line:
+   `kubectl -n <namespace> get secret <name> -o jsonpath='{.metadata.labels.lasuite\.startx\.fr/suite}{.metadata.ownerReferences}{"\n"}'`.
+   Name them in `spec.identity.clients.<app>` in the same change as `spec.identity.external` (or as `realmManagement: None`
+   on the platform).
+3. **Check that the apps moved** (read-only), once their pods have rolled. Each app names your Secret:
+   `kubectl -n <namespace> get docs.lasuite.startx.fr,drives.lasuite.startx.fr,messages.lasuite.startx.fr -o custom-columns='NAME:.metadata.name,OIDC:.spec.connections.oidc.name' --ignore-not-found`;
+   and no workload of the namespace still mounts or reads a Secret of the operator (this prints the names that it finds,
+   nothing else; an extra client still in use shows here until its app moves):
+   `kubectl -n <namespace> get pods,deployments,statefulsets,daemonsets,jobs,cronjobs -o yaml | grep -oE '<suite>-[a-z0-9.-]+-(oidc|identity-sync)' | sort -u`.
+4. **Revoke the clients of the old realm.** Read first, from one partial export of the old realm with its clients (secrets
+   masked; never the export of a single client, which may give its live secret): the clients whose attribute
+   `lasuite.startx.fr/managed` is `<namespace>/<suite>`. Then disable them in the console (the client, *Enabled* off):
+   `serviceaccount-messages` first (it can manage the users of the realm), then `docs`, `drive`, `messages`, and each extra
+   client once the app that uses it has moved (step 3). A disabled client gets no new token (a token already given runs
+   until it expires; not verified on every version). Delete a client later, once nothing needs it.
+5. **Delete the Secrets that the operator left**, one by one: `<suite>-docs-oidc`, `<suite>-drive-oidc`,
+   `<suite>-messages-oidc`, `<suite>-messages-identity-sync`, and the `<suite>-<clientId>-oidc` of each extra client.
+   Right before each delete, read its controller (the command of step 2 of the F20 procedure, with that one name), and go
+   on only if it is the uid of this Suite or empty, and only if step 3 found no use of it. Then a server dry run, and the
+   delete: `kubectl -n <namespace> delete secret <name> --dry-run=server -o name`, then the same command without
+   `--dry-run=server`. A Suite in connection-only mode does not write them again.
+
+The realm and its users stay (F20).
 
 ## Keycloak over HTTPS inside the cluster (OpenShift)
 
@@ -944,6 +990,9 @@ spec:
   apps:
     docs: {enabled: true}
 ```
+
+The Secret names of this sample (`acme-docs-oidc`) suit a new Suite. For a Suite that moves from managed identity,
+whose operator Secret already has that name, use another one ([F24](#moving-a-suite-away-from-managed-identity-f24)).
 
 The second Suite of this sample (`globex`) uses an OIDC provider other than Keycloak:
 `identity.external.issuerURL` names it, and `clients` lists the same Secrets. It works on

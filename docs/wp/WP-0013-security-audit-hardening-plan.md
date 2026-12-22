@@ -242,6 +242,23 @@ Supply chain (with WP-0012):
 
 ### `v0.12`
 
+Added on 2026-12-22, from the reviews of `v0.11.3` (user decisions reported by lsn-main):
+
+- [ ] F20/F24 (first item of `v0.12`, one item, user decision of 2026-12-22): the operator cleans up an identity that it no
+      longer uses. F20: when a Suite stops signing users in through its realm, moves to connection-only or is deleted, its
+      clients and their Secrets go; the realm is kept under `Retain` on a change of mode, and deleted only when a `Delete`
+      Suite is deleted. F24: after a move to connection-only, an app with no `spec.identity.clients` entry does not fall back
+      to the operator's `<suite>-<app>-oidc` (appConnections), a Secret named in `spec.identity.clients` is refused when the
+      operator made it (label, owner), and the clients of the old realm are revoked. Until then, the manual steps in
+      [identity](../user-guide/identity.md#moving-a-suite-away-from-managed-identity-f24).
+- [ ] deleteOwnSecret with a resourceVersion precondition, next to its uid precondition (lsn-security, review of `v0.11.3`).
+- [ ] Locale guards (`LC_ALL=C`) in `hack/pin-bundles.sh`, `hack/image-digest.sh` and `hack/grist-spike.sh` (lsn-security).
+- [ ] The names of the event `ClientSecretPruneFailed` sorted, since the order of the cache changes from pass to pass
+      (lsn-security, item 12 of its R11 on c86b4c7..987605c).
+- [ ] The Keycloak images of the e2e test: the two digests of 2026-12-21 are untagged on quay.io/keycloak since the rebuild of
+      2026-12-22 and may be garbage-collected. Mirror them to `quay.io/startx_lsn/e2e` (the user's go), or move to the
+      rebuilds after the check of `org.opencontainers.image.revision` (dd1fb9d).
+
 Moved from `v0.11` by the user's decision of 2026-12-13:
 
 - [ ] B1-psa-2: `enforce=restricted`, the level of ADR-0023. Moved to `v0.12` (2026-12-13); it may come back
