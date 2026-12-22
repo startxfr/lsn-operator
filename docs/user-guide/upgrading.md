@@ -731,6 +731,61 @@ resource of a `Suite` by hand.
   `config/rbac/delegation_roles.yaml` grant no verb on a status). A cluster that aggregates a status verb of
   `suites/status` into a role of a team breaks it.
 
+## Upgrading the operator to v0.11.3
+
+`v0.11.3` has one exception to the patch rule, accepted by the user on 2026-12-22: a `Suite` with a hostname that breaks
+the rule below stops as a whole. Some of these hosts worked in `v0.11.2`, with an internal DNS that resolves them (an
+address, a single label, an `xn--…` top-level domain on a Route; a wildcard on an Ingress). Run the checks below before the
+upgrade; they only read.
+
+- **Hostnames.** The `hostname` of each enabled app of a `Suite` (or `<app>.<domain>` when it sets none) and the `hostname`
+  of each app without a `Suite` must be a public DNS name: lower case, at most 253 characters, labels of 1 to 63 characters
+  of `a-z`, `0-9` and `-` that start and end with a letter or a digit, at least two labels, and a last label of two letters
+  or more. An address (`10.0.0.1`), a single label (`docs`), a wildcard (`*.example.com`), an internationalized top-level
+  domain written `xn--…`, upper case or a trailing dot is refused.
+  - **What you see**: the `Suite` is `Degraded`, reason `DomainNotAllowed`, and its message names the host (its first 80
+    bytes) and the rule it breaks; its apps are `Degraded` with the same reason (`the Suite <name> is refused`). Their
+    pods keep running, but nothing is applied to them: no repair of a deleted object, and an upgrade in progress waits. An
+    app that the `Suite` disables is still deleted (while its platform exists and is not being deleted); its Keycloak
+    client goes once the refusal ends. An app without a `Suite`
+    with such a `spec.hostname` is `Degraded` with the same reason.
+  - **The fix**: correct the hostname in the `Suite` (or the app), or disable that app.
+  - **Check** (read-only): list the hostnames and keep those that break the rule.
+
+    ```sh
+    rule='^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*[.][a-z]{2,63}$'
+    kubectl get suites.lasuite.startx.fr -A -o go-template='{{range .items}}{{$s := printf "%s/%s" .metadata.namespace .metadata.name}}{{range $app, $v := .spec.apps}}{{if or (eq $app "docs") (eq $app "drive") (eq $app "messages")}}{{$s}} {{$app}} {{if $v.enabled}}true{{else}}false{{end}} {{printf "%q" (or $v.hostname "")}}{{"\n"}}{{end}}{{end}}{{end}}' |
+      gawk -v rule="$rule" '{ h = substr($4, 2, length($4) - 2) } $3 == "true" && (NF != 4 || $4 !~ /^".*"$/ || (h != "" && (h ~ /[\\"]/ || h !~ rule || length(h) > 253)))'
+    kubectl get docs.lasuite.startx.fr,drives.lasuite.startx.fr,messages.lasuite.startx.fr -A -o go-template='{{range .items}}{{.metadata.namespace}}/{{.kind}}/{{.metadata.name}} {{printf "%q" (or .spec.hostname "")}}{{"\n"}}{{end}}' |
+      gawk -v rule="$rule" '{ h = substr($2, 2, length($2) - 2) } NF != 2 || $2 !~ /^".*"$/ || (h != "" && (h ~ /[\\"]/ || h !~ rule || length(h) > 253))'
+    ```
+
+    An app of a `Suite` that sets no hostname gets `<app>.<domain>`, which the first command does not print: it breaks the
+    rule only when a label of the domain is longer than 63 characters or when `<app>.<domain>` is longer than 253 characters
+    (the pattern of `spec.domain` keeps the rest valid). Each hostname is printed quoted, with its special characters
+    escaped (`%q`), so a hostname with a blank, a quote or a line break cannot split its line or hide the next one: such a
+    line is printed. The commands use GNU awk (`gawk`): some other awks have no interval expressions and print every host.
+    Both commands print nothing when every host passes.
+- **What an earlier version made for such a host stays as it was** (the Route or Ingress, the Keycloak client and its
+  redirect URIs, the Secrets): the next pass after the fix updates them. On a Kubernetes cluster, an Ingress that a refused
+  app made keeps serving: `kubectl get ingress -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name} {.spec.rules[*].host}{"\n"}{end}'`
+  lists their hosts.
+- **The apps of a `Suite` that `allowedDomains` refuses** (a hostname, a mail domain or the technical domain) now apply nothing
+  while it is refused, as [onboarding](onboarding.md#limit-what-a-platform-accepts) says of a refused `Suite`, and the apps
+  that it disables are deleted at once (while its platform exists and is not being deleted).
+- **A `Suite` that gives `spec.identity.clients` to a platform that manages the realms**, without `spec.identity.external`: its
+  apps wait (`Progressing`, reason `ComponentNotReady`, warning event `OIDCSecretWaiting`) until `clients` is removed, then
+  render on the client Secrets that the operator writes and roll (L2). The check reads `IdentityReady`, which a `Suite` refused
+  earlier in its pass (by a guardrail) does not update: check those `Suite`s again after their refusal is fixed. Check: `kubectl get suites -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name} {.status.conditions[?(@.type=="IdentityReady")].reason}{"\n"}{end}' | grep ClientsNotAllowed`.
+- **The leader election Role** (F19) reaches only its own Lease. After the upgrade, a cluster admin can check the ClusterRole
+  that OLM made from it (`AllNamespaces`). OLM names its ClusterRoles after the CSV, so
+  `kubectl get clusterroles -o name | grep '/lsn-operator.v0.11.3'` lists more than one; `kubectl get <name> -o yaml` on each
+  shows which one holds `leases`. That one has `leases`
+  with `create`, and `get`, `update`, `patch` on `resourceNames: [2360727b.startx.fr]` only, `events` `create` and `patch`,
+  and no `configmaps`.
+- **Known gap F20**: see [identity](identity.md), with the manual cleanup once the `Suite` is deleted (while it exists,
+  these objects stay until `v0.12`).
+
 ## Upgrading the operator to v0.11.2
 
 - **The yhub pods (server and worker) of every Docs with `collaborationDatabase`, so of every `Suite` with Docs, roll once,
