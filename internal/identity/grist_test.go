@@ -59,10 +59,23 @@ func TestTheClientOfGrist(t *testing.T) {
 	if len(c.WebOrigins) != 1 || c.WebOrigins[0] != "https://grist.acme.example.com" {
 		t.Errorf("web origins %v", c.WebOrigins)
 	}
+	// Declared, and empty: a back-channel URL that is added in the console is drift, and the next pass clears it.
 	for _, key := range []string{BackchannelLogoutURL, BackchannelLogoutSessionRequired} {
-		if _, ok := c.Attributes[key]; ok {
-			t.Errorf("the client has %s, which Grist cannot serve", key)
+		if v, ok := c.Attributes[key]; !ok || v != "" {
+			t.Errorf("the attribute %s is %q (declared: %v), want it declared and empty: Grist cannot serve a back-channel logout", key, v, ok)
 		}
+	}
+	if c.Attributes["pkce.code.challenge.method"] != "S256" {
+		t.Errorf("the client does not require PKCE with S256: %v", c.Attributes)
+	}
+	drifted := c
+	drifted.Attributes = map[string]string{}
+	for k, v := range c.Attributes {
+		drifted.Attributes[k] = v
+	}
+	drifted.Attributes[BackchannelLogoutURL] = "https://elsewhere.example.com/logout"
+	if d := ClientDrift(drifted, c); len(d) == 0 {
+		t.Error("a back-channel URL added in the console is not drift")
 	}
 	if c.Attributes["post.logout.redirect.uris"] != "https://grist.acme.example.com/*" {
 		t.Errorf("post logout redirect: %q", c.Attributes["post.logout.redirect.uris"])

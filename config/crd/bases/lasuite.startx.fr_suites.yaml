@@ -1414,10 +1414,10 @@ spec:
                       - rootUrl
                       type: object
                       x-kubernetes-validations:
-                      - message: clientId docs, drive, messages, filescanner and serviceaccount-*
-                          are kept for the apps of the Suite
+                      - message: clientId docs, drive, messages, filescanner, grist
+                          and serviceaccount-* are kept for the apps of the Suite
                         rule: '!(self.clientId in [''docs'', ''drive'', ''messages'',
-                          ''filescanner'']) && !self.clientId.startsWith(''serviceaccount-'')'
+                          ''filescanner'', ''grist'']) && !self.clientId.startsWith(''serviceaccount-'')'
                     maxItems: 32
                     type: array
                     x-kubernetes-list-map-keys:

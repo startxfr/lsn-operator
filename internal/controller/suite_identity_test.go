@@ -277,7 +277,8 @@ var _ = Describe("Suite realm", func() {
 		Expect(c.Managed()).To(BeTrue())
 		Expect(c.StandardFlowEnabled).To(BeTrue())
 		Expect(c.RedirectURIs).To(ConsistOf("https://grist.acme.example.com/oauth2/callback"))
-		Expect(c.Attributes).NotTo(HaveKey("backchannel.logout.url"))
+		Expect(c.Attributes).To(HaveKeyWithValue("backchannel.logout.url", ""))
+		Expect(c.Attributes).To(HaveKeyWithValue("pkce.code.challenge.method", "S256"))
 		Expect(c.ProtocolMappers).To(BeEmpty())
 		sec := &corev1.Secret{}
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "rlm-grist-grist-oidc"}, sec)).To(Succeed())
@@ -296,6 +297,38 @@ var _ = Describe("Suite realm", func() {
 		err := k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "rlm-grist-off-grist-oidc"}, &corev1.Secret{})
 		Expect(apierrors.IsNotFound(err)).To(BeTrue())
 		Expect(fake2.ClientByClientID("default-rlm-grist-off", "docs")).NotTo(BeNil(), "the other apps keep theirs")
+	})
+
+	It("L6: the client and the Secret of Grist go when the flag goes off, and come back with a new secret when it goes on", func() {
+		withGrist := func(s *lasuitev1alpha1.Suite) {
+			s.Spec.Apps.Grist = &lasuitev1alpha1.SuiteGristApp{SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true},
+				GristSettings: lasuitev1alpha1.GristSettings{UntrustedHostname: "grist-content.example.net"}}
+		}
+		key, fake, r := setup("rlm-grist-flip", true, withGrist)
+		reconcileSuite(r, key)
+		realm := "default-rlm-grist-flip"
+		first := fake.ClientByClientID(realm, "grist")
+		Expect(first).NotTo(BeNil())
+		firstSecret := first.Secret
+		secretKey := client.ObjectKey{Namespace: testNamespace, Name: "rlm-grist-flip-grist-oidc"}
+		Expect(k8sClient.Get(ctx, secretKey, &corev1.Secret{})).To(Succeed())
+
+		By("the flag goes off: the client goes from Keycloak and its Secret from the namespace; the clients of the other apps stay")
+		r.EnableGrist = false
+		reconcileSuite(r, key)
+		Expect(fake.ClientByClientID(realm, "grist")).To(BeNil())
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, secretKey, &corev1.Secret{}))).To(BeTrue())
+		Expect(fake.ClientByClientID(realm, "docs")).NotTo(BeNil())
+
+		By("the flag goes on again: a new client, with a new secret, and the Secret is written again")
+		r.EnableGrist = true
+		reconcileSuite(r, key)
+		again := fake.ClientByClientID(realm, "grist")
+		Expect(again).NotTo(BeNil())
+		Expect(again.Secret).NotTo(Equal(firstSecret))
+		sec := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, secretKey, sec)).To(Succeed())
+		Expect(string(sec.Data["clientSecret"])).To(Equal(again.Secret))
 	})
 
 	It("creates the clients of the apps and their Secrets, and creates a deleted client again", func() {

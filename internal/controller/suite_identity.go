@@ -311,9 +311,8 @@ type desiredClient struct {
 
 // desiredClients are the clients of the enabled apps of a Suite (WP-0004 T10): one per app
 // that signs users in, and the Messages identity sync.
-func desiredClients(s *lasuitev1alpha1.Suite, grist bool) []desiredClient {
+func desiredClients(s *lasuitev1alpha1.Suite, grist bool) (out []desiredClient, ignored []string) {
 	siret := identity.SiretMapper()
-	var out []desiredClient
 	owner := identity.Owner(s)
 	add := func(app, name string, enabled bool) {
 		if enabled {
@@ -333,10 +332,21 @@ func desiredClients(s *lasuitev1alpha1.Suite, grist bool) []desiredClient {
 	if grist && apps.Grist != nil && apps.Grist.Enabled {
 		out = append(out, desiredClient{app: release.AppGrist, client: identity.GristClient(appHostname(s, release.AppGrist), owner)})
 	}
+	// One definition per client ID, the operator's client of an app first: an entry of extraClients that has the ID of a client of the operator (the API server refuses it now, and a Suite stored before did
+	// not) would be a second definition of the same client and of the same Secret, and the two would alternate in Keycloak. It is ignored, and the caller says so.
+	seen := map[string]bool{}
+	for _, d := range out {
+		seen[d.client.ClientID] = true
+	}
 	for _, e := range s.Spec.Identity.ExtraClients {
+		if seen[e.ClientID] {
+			ignored = append(ignored, e.ClientID)
+			continue
+		}
+		seen[e.ClientID] = true
 		out = append(out, desiredClient{app: e.ClientID, client: identity.ExtraClient(e, owner)})
 	}
-	return out
+	return out, ignored
 }
 
 // clientSecretName is the connection Secret of a client of the realm of a Suite.
@@ -498,7 +508,10 @@ func (r *SuiteReconciler) syncClients(ctx context.Context, admin keycloak.Admin,
 	for _, c := range list {
 		existing[c.ClientID] = c
 	}
-	desired := desiredClients(s, r.EnableGrist)
+	desired, ignored := desiredClients(s, r.EnableGrist)
+	for _, id := range ignored {
+		r.warn(s, "ExtraClientIgnored", "the entry %s of spec.identity.extraClients is ignored: that client ID is the one of an app of the Suite (the entry is no longer valid)", id)
+	}
 	wanted := map[string]bool{}
 	for _, d := range desired {
 		wanted[d.client.ClientID] = true
@@ -619,8 +632,15 @@ func (r *SuiteReconciler) connectionOnly(ctx context.Context, s *lasuitev1alpha1
 	apps := s.Spec.Apps
 	enabled := map[string]bool{release.AppDocs: apps.Docs != nil && apps.Docs.Enabled, release.AppDrive: apps.Drive != nil && apps.Drive.Enabled,
 		release.AppMessages: apps.Messages != nil && apps.Messages.Enabled}
+	order := []string{release.AppDocs, release.AppDrive, release.AppMessages}
+	if r.EnableGrist && apps.Grist != nil && apps.Grist.Enabled {
+		// spec.identity.clients has no field for Grist: its connection Secret has the name that the Suite gives to it, and the team writes it (clientId, clientSecret, issuer).
+		refs[release.AppGrist] = &corev1.LocalObjectReference{Name: infra.SecretName(s.Name, release.AppGrist, identity.ConnectionOIDC)}
+		enabled[release.AppGrist] = true
+		order = append(order, release.AppGrist)
+	}
 	var missing []string
-	for _, app := range []string{release.AppDocs, release.AppDrive, release.AppMessages} {
+	for _, app := range order {
 		if !enabled[app] {
 			continue
 		}

@@ -111,15 +111,10 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	}
 
 	statusBefore := s.Status.DeepCopy()
-	// The kill switch of Grist (D4) comes before every check that can stop the pass: with the flag off the Grist that this Suite made goes, whatever the platform, the namespace, the release, the
-	// infrastructure or the identity say. A conflict is read again on the next pass.
-	if err := r.tryKillSwitchGrist(ctx, s); err != nil {
-		return ctrl.Result{}, err
-	}
 	// Nothing is applied in a namespace that the cluster admin has not enrolled for the platform of the Suite, or where
 	// the operator has no right to write (ADR-0028). What runs there keeps running. The finalizer comes after the checks:
 	// a Suite that never passed them has nothing to clean up, on the platform side least of all.
-	refusal, err := r.namespaceRefusal(ctx, s)
+	refusal, err := r.refusalAfterTheKillSwitch(ctx, s)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -617,6 +612,23 @@ func (r *SuiteReconciler) writeStatus(ctx context.Context, s *lasuitev1alpha1.Su
 		return nil
 	}
 	return r.Status().Update(ctx, s)
+}
+
+// refusalAfterTheKillSwitch runs the kill switch of Grist (D4) before every check that can stop the pass: with the flag off the Grist that this Suite made goes, whatever the platform, the namespace, the
+// release, the infrastructure or the identity say. Then it gives the refusal of the namespace, if any; when the delete was Forbidden, the refusal says that the Grist keeps running (the event alone is
+// not where a user looks).
+func (r *SuiteReconciler) refusalAfterTheKillSwitch(ctx context.Context, s *lasuitev1alpha1.Suite) (*access.Refusal, error) {
+	forbidden, err := r.tryKillSwitchGrist(ctx, s)
+	if err != nil {
+		return nil, err
+	}
+	refusal, err := r.namespaceRefusal(ctx, s)
+	if err != nil || refusal == nil || !forbidden {
+		return refusal, err
+	}
+	noted := *refusal
+	noted.Message += " The Grist that this Suite made keeps running: the operator may not delete it here."
+	return &noted, nil
 }
 
 // namespaceRefusal says why nothing is applied in the namespace of a Suite, or nil: the cluster admin has not enrolled it for the platform of the Suite, or the operator has no right to write there

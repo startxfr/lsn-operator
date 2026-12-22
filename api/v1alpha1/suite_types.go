@@ -119,7 +119,7 @@ type SuiteIdentity struct {
 
 // ExtraClient is a confidential OpenID Connect client of the Suite realm, for an app that
 // the Suite does not deploy.
-// +kubebuilder:validation:XValidation:rule="!(self.clientId in ['docs', 'drive', 'messages', 'filescanner']) && !self.clientId.startsWith('serviceaccount-')",message="clientId docs, drive, messages, filescanner and serviceaccount-* are kept for the apps of the Suite"
+// +kubebuilder:validation:XValidation:rule="!(self.clientId in ['docs', 'drive', 'messages', 'filescanner', 'grist']) && !self.clientId.startsWith('serviceaccount-')",message="clientId docs, drive, messages, filescanner, grist and serviceaccount-* are kept for the apps of the Suite"
 type ExtraClient struct {
 	// Client ID in the realm, unique in the Suite.
 	// +kubebuilder:validation:MinLength=1

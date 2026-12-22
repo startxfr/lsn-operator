@@ -628,7 +628,7 @@ func (r *SuiteReconciler) deleteDisabledApp(ctx context.Context, s *lasuitev1alp
 		}
 		if app.name == release.AppGrist {
 			r.warn(s, "GristDeleted", "Grist %s is deleted, with its workloads: the Suite disables it, or this operator runs without --enable-grist. Its database, its bucket, its Valkey with "+
-				"its volume, the claims of its doc workers and the Secrets of its connections stay until you remove them (user guide, infrastructure)", app.name)
+				"its volume, the claims of its doc workers and the Secrets of its database, its cache and its storage stay until you remove them; its Keycloak client and its oidc Secret go with the Grist (user guide, infrastructure)", app.name)
 		}
 		if app.name == release.AppMessages {
 			r.warn(s, "MessagesDeleted", "Messages %s is disabled in the Suite and is deleted, with its Secret %s: the salt key of "+
@@ -686,17 +686,17 @@ func (r *SuiteReconciler) killSwitchGrist(ctx context.Context, s *lasuitev1alpha
 // tryKillSwitchGrist runs the kill switch at the start of the pass and tells which errors stop the pass. A conflict is read again on the next pass. A Forbidden is the case of a namespace that was
 // un-enrolled after its Grist was made: the operator has the right to delete Grists only through the role of the tenant, so it cannot delete this one, and an error returned on every retry would
 // keep the Suite from ever writing the refusal that says why (namespaceRefusal comes next). The Suite says it in an event, and the pass goes on. Any other error is returned.
-func (r *SuiteReconciler) tryKillSwitchGrist(ctx context.Context, s *lasuitev1alpha1.Suite) error {
-	err := r.killSwitchGrist(ctx, s)
+func (r *SuiteReconciler) tryKillSwitchGrist(ctx context.Context, s *lasuitev1alpha1.Suite) (forbidden bool, err error) {
+	err = r.killSwitchGrist(ctx, s)
 	switch {
 	case err == nil, apierrors.IsConflict(err):
-		return nil
+		return false, nil
 	case apierrors.IsForbidden(err):
-		r.warn(s, "GristKillSwitchForbidden", "this operator may not delete Grist in this namespace (it is no longer enrolled for the platform, or its right was withdrawn): enrol the namespace again, "+
-			"or delete the Grist by hand; the Grist keeps running until then")
-		return nil
+		r.warn(s, "GristKillSwitchForbidden", "this operator may not delete Grist in this namespace (it is no longer enrolled for the platform, its right was withdrawn, or an admission policy refused the delete): "+
+			"enrol the namespace again, or delete the Grist by hand; the Grist keeps running until then")
+		return true, nil
 	}
-	return err
+	return false, err
 }
 
 // forgetApp removes the record of an app that the Suite no longer enables.

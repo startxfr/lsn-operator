@@ -240,6 +240,9 @@ func TestTheKillSwitchThatIsForbiddenDoesNotHideTheRefusalOfTheNamespace(t *test
 			if tc.wantErr != (degraded == nil) {
 				t.Errorf("the refusal of the namespace: condition %v, want it written: %v", degraded, !tc.wantErr)
 			}
+			if tc.wantEvent && (degraded == nil || !strings.Contains(degraded.Message, "keeps running")) {
+				t.Errorf("the refusal does not say that the Grist keeps running: %v", degraded)
+			}
 		})
 	}
 }

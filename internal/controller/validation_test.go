@@ -227,6 +227,9 @@ var _ = Describe("v1alpha1 validation", func() {
 			s.Spec.Identity.ExtraClients = []lasuitev1alpha1.ExtraClient{extra("docs")}
 			expectInvalid(k8sClient.Create(ctx, s), "kept for the apps of the Suite")
 			s = newSuite("val-xc")
+			s.Spec.Identity.ExtraClients = []lasuitev1alpha1.ExtraClient{extra("grist")}
+			expectInvalid(k8sClient.Create(ctx, s), "kept for the apps of the Suite")
+			s = newSuite("val-xc")
 			s.Spec.Identity.ExtraClients = []lasuitev1alpha1.ExtraClient{extra("serviceaccount-app")}
 			expectInvalid(k8sClient.Create(ctx, s), "kept for the apps of the Suite")
 			s = newSuite("val-xc")

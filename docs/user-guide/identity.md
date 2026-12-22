@@ -553,8 +553,10 @@ Keycloak. A Secret that the Suite does not control (one that you wrote, one of a
 Suite, one that a Suite of that name released with `Retain`) is never deleted, nor is the
 identity sync Secret of Messages, and a Suite whose clients the operator does not manage
 (connection-only or external) prunes nothing. A failed prune is logged and reported by the
-warning event `ClientSecretPruneFailed`, and holds nothing back. The client IDs `docs`, `drive`, `messages`, `filescanner` and
-`serviceaccount-*` are kept for the apps of the Suite.
+warning event `ClientSecretPruneFailed`, and holds nothing back. The client IDs `docs`, `drive`, `messages`, `filescanner`, `grist` and
+`serviceaccount-*` are kept for the apps of the Suite. A Suite that was written before `grist` was kept and
+that has an entry of that name is not refused again (the API server checks a stored object only when it changes): the
+operator then ignores the entry, with a Warning event `ExtraClientIgnored`, and the client `grist` is the one of the app.
 
 You can also create a client by hand in the realm, in the Keycloak console. The operator
 never touches a client without its ownership attribute. For the global logout, set its
@@ -565,6 +567,20 @@ keep `OIDC_STORE_REFRESH_TOKEN` off: with it, the refresh of the access token dr
 stored ID token, and the next logout of the user stays local to that app. The
 [values contract of the STARTX charts](https://github.com/startxfr/lsn-startx-context/blob/main/docs/guides/startx-charts-values-contract.md#single-sign-on-and-global-logout)
 gives the values of each chart for single sign-on and global logout.
+
+### Grist
+
+A `Suite` that enables Grist (the flag `--enable-grist` of the operator is on) signs users in, so it has its realm and its client like the other apps when the platform manages the realms: the client `grist`, a confidential client
+with the standard flow, whose only redirect URI is `https://<host>/oauth2/callback`, with PKCE (S256) required and a front-channel logout off. Grist has **no back-channel logout**: the client declares none, and one that is
+added in the console is set back to empty at the next pass. The oidc Secret is `<suite>-grist-oidc`. With the flag off the `Suite` makes no client and no Secret for Grist, and removes the ones that it made.
+
+`spec.identity.clients` has no field for Grist. A `Suite` that gives its own clients, or its own provider (or a platform whose realms the operator does not manage), writes the Secret `<suite>-grist-oidc` itself, with `issuer`,
+`clientId` and `clientSecret`; `IdentityReady` says that it is needed (`ClientsRequired`) until it is there.
+
+Two objects made by hand before the flag is turned on stop the `Suite`, and you remove them first:
+- a Secret that you planted under the name `<suite>-grist-oidc` makes the `Suite` `Degraded` with the reason `SecretNotControlled` (Grist waits, which is safe): delete it, and the `Suite` writes its own;
+- a client `grist` that you made in the Keycloak console of the realm is never adopted: the `Suite` says `RealmConflict`, and the client loop stops, which keeps the clients of Docs, Drive and Messages of that `Suite` from being
+  reconciled too. In the console, open the realm of the `Suite`, **Clients**, and delete the client `grist`; the operator makes its own.
 
 ## Known limitations
 

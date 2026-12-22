@@ -95,8 +95,13 @@ func GristClient(host, owner string) keycloak.OIDCClient {
 		ClientID: "grist", Name: "Grist", Enabled: true, StandardFlowEnabled: true,
 		RootURL: base, BaseURL: base, RedirectURIs: []string{base + "/oauth2/callback"}, WebOrigins: []string{base},
 		Attributes: map[string]string{
-			attrPostLogoutRedirects:   base + "/*",
-			keycloak.ManagedAttribute: owner,
+			attrPostLogoutRedirects: base + "/*",
+			// Grist sends a PKCE challenge, as the library that it uses does by default (ADR-0031): the client requires it, with S256.
+			"pkce.code.challenge.method": "S256",
+			// Declared empty so that a back-channel logout URL that someone adds in the console is seen as drift and cleared, as ExtraClient does.
+			BackchannelLogoutURL:             "",
+			BackchannelLogoutSessionRequired: "",
+			keycloak.ManagedAttribute:        owner,
 		},
 	}
 }
