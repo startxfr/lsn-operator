@@ -116,6 +116,9 @@ const (
 	// ReasonBucketNotVersioned: the documents bucket of Grist is not versioned, or its versioning cannot be read with the keys of the
 	// app. Grist is not started until it is.
 	ReasonBucketNotVersioned = "BucketNotVersioned"
+	// ReasonPlatformDefaultServiceRefused: Grist does not run on the PostgreSQL or the object storage that the platform gives to every Suite (an external service of the SuitePlatform that
+	// the Suite does not replace in its own components), until the isolation per Suite is done (D5 slice 2): every Suite would get the same database, bucket and credentials.
+	ReasonPlatformDefaultServiceRefused = "PlatformDefaultServiceRefused"
 	// ReasonRouteAnswered: the Route of Keycloak answered through the router.
 	ReasonRouteAnswered = "RouteAnswered"
 	// ReasonBackupPrefix: the backups of a database are under a prefix of a bucket.

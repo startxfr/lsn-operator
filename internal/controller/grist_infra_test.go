@@ -249,6 +249,45 @@ var _ = Describe("Grist infrastructure", func() {
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%s/%s: %v", ns, name, err)
 	}
 
+	// D2 (the user, 2026-12-22): Grist refuses the external PostgreSQL that the platform gives to every Suite, and the Suite makes nothing for it; a Suite with its own PostgreSQL is not refused.
+	It("D2: makes nothing for Grist on a platform default external PostgreSQL, and says why in GristInfrastructureReady", func() {
+		e := newEnv("gr-d2", func(s *lasuitev1alpha1.Suite) {
+			s.Spec.Components[0].External.Settings = map[string]string{"region": "eu-west-3", "bucket.grist": "acme-grist"}
+		})
+		sp := &lasuitev1alpha1.SuitePlatform{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "gr-d2"}, sp)).To(Succeed())
+		sp.Spec.Components = []lasuitev1alpha1.Component{{Kind: lasuitev1alpha1.ComponentPostgreSQL, Managed: false,
+			External: &lasuitev1alpha1.ExternalComponent{Endpoint: "pg.example.com:5432", SSLMode: "disable", CredentialsSecretRef: corev1.LocalObjectReference{Name: "pg-creds"}}},
+			{Kind: lasuitev1alpha1.ComponentValkey, Managed: true, Provider: "builtin"}}
+		Expect(k8sClient.Update(ctx, sp)).To(Succeed())
+		s := run(e)
+		cond := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionGristInfrastructureReady)
+		Expect(cond).NotTo(BeNil())
+		Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+		Expect(cond.Reason).To(Equal(lasuitev1alpha1.ReasonPlatformDefaultServiceRefused))
+		Expect(cond.Message).To(ContainSubstring("external PostgreSQL"))
+		Expect(cond.Message).NotTo(ContainSubstring("pg.example.com"))
+		absent(&corev1.Secret{}, e.namespace, infra.SecretName("gr-d2", "grist", infra.ConnectionDatabase))
+		absent(&corev1.Secret{}, e.namespace, infra.SecretName("gr-d2", "grist", infra.ConnectionObjectStorage))
+		absent(&appsv1.StatefulSet{}, e.namespace, infra.ValkeyName("gr-d2", infra.ValkeyGrist))
+	})
+
+	It("D2: does not refuse Grist when the Suite lists its own PostgreSQL over the platform default one", func() {
+		e := newEnv("gr-d2b", func(s *lasuitev1alpha1.Suite) {
+			s.Spec.Components = append(s.Spec.Components, lasuitev1alpha1.Component{Kind: lasuitev1alpha1.ComponentPostgreSQL, Managed: true, Provider: "cnpg"})
+		})
+		sp := &lasuitev1alpha1.SuitePlatform{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "gr-d2b"}, sp)).To(Succeed())
+		sp.Spec.Components = []lasuitev1alpha1.Component{{Kind: lasuitev1alpha1.ComponentPostgreSQL, Managed: false,
+			External: &lasuitev1alpha1.ExternalComponent{Endpoint: "pg.example.com:5432", SSLMode: "disable", CredentialsSecretRef: corev1.LocalObjectReference{Name: "pg-creds"}}},
+			{Kind: lasuitev1alpha1.ComponentValkey, Managed: true, Provider: "builtin"}}
+		Expect(k8sClient.Update(ctx, sp)).To(Succeed())
+		s := run(e)
+		cond := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionGristInfrastructureReady)
+		Expect(cond).NotTo(BeNil())
+		Expect(cond.Reason).NotTo(Equal(lasuitev1alpha1.ReasonPlatformDefaultServiceRefused))
+	})
+
 	It("provides the database, the Valkey and the bucket of Grist, and nothing of the other apps", func() {
 		e := newEnv("gr-shape", nil)
 		s := run(e)
@@ -576,12 +615,12 @@ func TestTheInfrastructureIsMadeForGristOnlyWhenTheKindIsOn(t *testing.T) {
 	s := &lasuitev1alpha1.Suite{Spec: lasuitev1alpha1.SuiteSpec{Apps: lasuitev1alpha1.SuiteApps{
 		Grist: &lasuitev1alpha1.SuiteGristApp{SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true}}}}}
 	off, on := &SuiteReconciler{}, &SuiteReconciler{EnableGrist: true}
-	if infra.GristEnabled(off.infraApps(s)) || infra.ValkeyNeeded(off.infraApps(s)) || len(infra.StorageApps(off.infraApps(s))) != 0 ||
-		len(infra.Databases(off.infraApps(s), nil)) != 0 {
-		t.Errorf("the kind is off: infraApps = %+v still holds Grist", off.infraApps(s))
+	if infra.GristEnabled(off.infraApps(s, nil)) || infra.ValkeyNeeded(off.infraApps(s, nil)) || len(infra.StorageApps(off.infraApps(s, nil))) != 0 ||
+		len(infra.Databases(off.infraApps(s, nil), nil)) != 0 {
+		t.Errorf("the kind is off: infraApps = %+v still holds Grist", off.infraApps(s, nil))
 	}
-	if !infra.GristEnabled(on.infraApps(s)) || !infra.ValkeyNeeded(on.infraApps(s)) || !slices.Contains(infra.StorageApps(on.infraApps(s)), release.AppGrist) {
-		t.Errorf("the kind is on: infraApps = %+v lost Grist", on.infraApps(s))
+	if !infra.GristEnabled(on.infraApps(s, nil)) || !infra.ValkeyNeeded(on.infraApps(s, nil)) || !slices.Contains(infra.StorageApps(on.infraApps(s, nil)), release.AppGrist) {
+		t.Errorf("the kind is on: infraApps = %+v lost Grist", on.infraApps(s, nil))
 	}
 	if s.Spec.Apps.Grist == nil {
 		t.Error("infraApps changed the spec of the Suite")

@@ -174,7 +174,7 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		var retry time.Duration
 		if stepErr == nil {
 			missing, retry, stepErr = setProviders(ctx, r.Providers, &s.Status.Conditions, s.Generation, comps,
-				infra.Needed(r.infraApps(s)))
+				infra.Needed(r.infraApps(s, sp)))
 		}
 		if stepErr == nil {
 			result.RequeueAfter, stepErr = r.reconcileInfra(ctx, s, sp, missing)
@@ -621,9 +621,9 @@ func (r *SuiteReconciler) writeStatus(ctx context.Context, s *lasuitev1alpha1.Su
 
 // infraApps are the apps the infrastructure of the Suite is made for: spec.apps, without Grist when this operator does not run it
 // (--enable-grist is off), so that nothing is created for an app the operator will not start (its database, its Valkey, its bucket).
-func (r *SuiteReconciler) infraApps(s *lasuitev1alpha1.Suite) lasuitev1alpha1.SuiteApps {
+func (r *SuiteReconciler) infraApps(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform) lasuitev1alpha1.SuiteApps {
 	apps := s.Spec.Apps
-	if !r.EnableGrist {
+	if !r.EnableGrist || gristPlatformDefaultRefusal(sp, s.Spec.Components) != "" {
 		apps.Grist = nil
 	}
 	return apps

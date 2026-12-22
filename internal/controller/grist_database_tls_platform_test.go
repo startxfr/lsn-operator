@@ -132,13 +132,19 @@ var _ = Describe("Grist database TLS on an external PostgreSQL of the platform",
 	} {
 		It("applies the sslMode of the platform to a Grist of a Suite: "+tc.name, func() {
 			repo := serveApp(release.AppGrist, "grist-0.1.0.tgz")
-			sp := platformWith("gdb-platform", tc.pg)
+			// D2: Grist refuses an external PostgreSQL that the platform gives to every Suite, so the external server of a row that has no override of the Suite is the Suite's own component (the same
+			// effective component, and the same mapping, as when the platform wrote it).
+			platformPG, suiteComponents := tc.pg, tc.suite
+			if tc.suite == nil {
+				platformPG, suiteComponents = managed, []lasuitev1alpha1.Component{tc.pg}
+			}
+			sp := platformWith("gdb-platform", platformPG)
 			sp.Spec.Releases = lasuitev1alpha1.ReleaseSource{Repository: repo, PlainHTTP: true}
 			Expect(k8sClient.Create(ctx, sp)).To(Succeed())
 			DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, sp))).To(Succeed()) })
 
 			suite := newSuite("gdb-suite")
-			suite.Spec.Components = append(suite.Spec.Components, tc.suite...)
+			suite.Spec.Components = append(suite.Spec.Components, suiteComponents...)
 			suite.Spec.PlatformRef = lasuitev1alpha1.PlatformReference{Name: sp.Name}
 			suite.Spec.Version = appTestRelease
 			suite.Spec.Apps = lasuitev1alpha1.SuiteApps{Grist: &lasuitev1alpha1.SuiteGristApp{SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true},

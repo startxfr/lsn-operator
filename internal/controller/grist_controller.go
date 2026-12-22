@@ -47,10 +47,34 @@ func (k gristApp) gate(ctx context.Context, r *appReconciler, a appObject) *step
 	if !k.enabled {
 		return &step{stateDegraded, lasuitev1alpha1.ReasonUnsupportedKind, gristDisabled, 0}
 	}
+	if s := k.noPlatformDefaultService(ctx, r, a); s != nil {
+		return s
+	}
 	if s := k.ownSecretsOnly(ctx, r, a.(*lasuitev1alpha1.Grist)); s != nil {
 		return s
 	}
 	return k.noStaleClaims(ctx, r, a)
+}
+
+// noPlatformDefaultService refuses a Grist that a Suite made while that Suite would give it the PostgreSQL or the object storage that the platform gives to every Suite (D2, the user, 2026-12-22): nothing is applied
+// and the condition says why, whatever the Suite did before (the Suite itself makes nothing for such a Grist: gristPlatformDefaultRefusal). A Grist that no Suite owns names its own connections and is not concerned.
+// The platform is not watched: the refusal is read again after retryDelay, so that a Suite or a platform that is fixed lets Grist go on.
+func (gristApp) noPlatformDefaultService(ctx context.Context, r *appReconciler, a appObject) *step {
+	suite, err := r.owningSuite(ctx, a)
+	if err != nil {
+		return &step{stateDegraded, lasuitev1alpha1.ReasonSuiteUnreadable, suiteUnreadable, retryDelay}
+	}
+	if suite == nil {
+		return nil
+	}
+	sp := &lasuitev1alpha1.SuitePlatform{}
+	if err := r.Get(ctx, client.ObjectKey{Name: suite.Spec.PlatformRef.Name}, sp); err != nil {
+		return &step{stateDegraded, lasuitev1alpha1.ReasonSuiteUnreadable, platformUnreadable, retryDelay}
+	}
+	if msg := gristPlatformDefaultRefusal(sp, suite.Spec.Components); msg != "" {
+		return &step{stateDegraded, lasuitev1alpha1.ReasonPlatformDefaultServiceRefused, msg, retryDelay}
+	}
+	return nil
 }
 
 // maxDocWorkers is the largest number of doc workers that a Grist may ask for (the CRD maximum of spec.docWorkers.replicas): the

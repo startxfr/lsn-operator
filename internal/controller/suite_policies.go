@@ -64,7 +64,7 @@ func (r *SuiteReconciler) reconcilePolicies(ctx context.Context, s *lasuitev1alp
 		if s.Spec.Apps.Messages != nil && s.Spec.Apps.Messages.Enabled {
 			msgs = release.AppMessages
 		}
-		if infra.GristEnabled(r.infraApps(s)) {
+		if infra.GristEnabled(r.infraApps(s, sp)) {
 			grist = release.AppGrist
 		}
 		balanced, err := r.loadBalancedPods(ctx, s)
