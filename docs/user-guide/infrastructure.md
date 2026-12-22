@@ -283,8 +283,12 @@ Enable versioning on the bucket, or give the credentials the right to read it. O
 manages, the database and the role of Grist are `grist`; on an external PostgreSQL, the database is `database.grist` (`grist` by default) and the login is the one user of the
 component, shared by every app of the Suite.
 
-**Turning Grist off removes nothing.** When a `Suite` disables Grist, or the operator runs without `--enable-grist`, the operator deletes the `Grist` resource that the Suite made and nothing
-else: the Valkey of Grist and its volume, the connection Secrets (`<suite>-grist-*`), the database and the role of Grist in PostgreSQL, and the documents in the bucket stay until you remove them by hand.
+**Turning Grist off removes nothing.** A `Suite` that disables Grist deletes the `Grist` resource that it made, and with it its workloads. What the operator made around it stays until you remove it by hand:
+the claims of the doc workers (the volume claim templates of a StatefulSet are not garbage-collected), the Valkey of Grist (StatefulSet, volume and the Secret `<suite>-valkey-grist`), the connection Secrets
+`<suite>-grist-*`, the database and the role `grist` in PostgreSQL (the role can still log in with the password of `<suite>-grist-database`) and the documents in the bucket.
+
+Running the operator without `--enable-grist` does not stop a Grist that is already deployed. The `Grist` resource stays `Degraded` (`UnsupportedKind`), nothing more is applied (no drift correction, no update of the values
+or of the CA), its pods keep running unmanaged, and they lose their Valkey, because the NetworkPolicy of the Valkey of Grist is removed. To remove a Grist, disable it in its `Suite`.
 
 An S3 service behind a private CA is not supported yet.
 
