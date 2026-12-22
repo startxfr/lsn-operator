@@ -283,6 +283,9 @@ Enable versioning on the bucket, or give the credentials the right to read it. O
 manages, the database and the role of Grist are `grist`; on an external PostgreSQL, the database is `database.grist` (`grist` by default) and the login is the one user of the
 component, shared by every app of the Suite.
 
+**Turning Grist off removes nothing.** When a `Suite` disables Grist, or the operator runs without `--enable-grist`, the operator deletes the `Grist` resource that the Suite made and nothing
+else: the Valkey of Grist and its volume, the connection Secrets (`<suite>-grist-*`), the database and the role of Grist in PostgreSQL, and the documents in the bucket stay until you remove them by hand.
+
 An S3 service behind a private CA is not supported yet.
 
 ## Placement

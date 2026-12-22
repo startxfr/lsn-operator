@@ -537,8 +537,8 @@ The review of lsn-security on the merge of T5 and T13a (R11 on `832f6e5`, `0b14e
   The host and the port are literals of the pods, decided with the mode (chart `database.host` and `database.port`), so that a pod that restarts while the operator waits cannot pair them again.
 - **D1 (the user): credentials of the S3 service per app, in v0.12, before real tenants.** The Suite has one `credentialsSecretRef` for the object storage, so every app gets the same key. ADR-0024 says that the key of an app opens its bucket
   only; that is not true of the code. For Grist it is worse: the pyodide sandbox runs documents' formulas in the process that holds the key (requirement 14). Until the API addition exists, this is a residual, accepted for the lab only.
-- **D2 (the user): Grist refuses a platform-default external PostgreSQL or S3**, with a clear condition, until D5 slice 2 (per-Suite isolation) is done. It fails closed; the other apps stay as documented. Every Suite would otherwise
-  get the same database `grist`, the same `bucket.grist` and the same credentials.
+- **D2 (the user): Grist refuses a platform-default external PostgreSQL or S3**, with a clear condition, until D5 slice 2 (per-Suite isolation) is done. It fails closed. Grist alone refuses it: Docs, Drive and Messages keep the sharing between Suites on a platform-default external service until D5 slice 2 (a known open
+  residual, WP-0013, D5). Until option 1 of ADR-0024 is implemented, such a service gives every Suite the same database `grist`, the same `bucket.grist` and the same credentials.
 - **D3 (the user): the operator owns the memory limit and `maxmemory` of the Valkey of Grist.** `noeviction` plus AOF must not fill the 1Gi volume or the node, with a Valkey component that is external or shared as well.
 - **The Valkey of Grist is always the built-in one.** An earlier ruling said that an external Valkey is refused; the code does not read the external component for Grist at all and builds its own instance, which is safer. The ruling is
   amended: there is no external Valkey for Grist, by construction.

@@ -189,8 +189,8 @@ and the app runs on kind and on the OpenShift lab with the edition and the login
   **Open, in this order of need:**
   - D1 (the user, 2026-12-22): credentials of the S3 service per app (an API addition) in v0.12, BEFORE Grist is turned on for real tenants. Until then the shared key is a residual (ADR-0031, ADR-0024), accepted for the lab only,
     with the flag on: one `credentialsSecretRef` for every app of the Suite, and the pyodide sandbox of Grist makes a leak of that key worse.
-  - D2 (the user, 2026-12-22): Grist REFUSES a platform-default external PostgreSQL or S3, with a clear condition, until D5 slice 2 (per-Suite isolation) is done; it fails closed. The other apps stay as documented. Why: with a
-    platform-default external service every Suite would get the same database `grist`, the same `bucket.grist` and the same credentials. The code comes after the merge, as its own commit and review.
+  - D2 (the user, 2026-12-22): Grist REFUSES a platform-default external PostgreSQL or S3, with a clear condition, until D5 slice 2 (per-Suite isolation) is done; it fails closed. Grist alone refuses it: Docs, Drive and Messages keep the sharing between Suites on a platform-default external service until D5 slice 2 (a known open residual, WP-0013, D5). Why: until
+    option 1 of ADR-0024 is implemented, a platform-default external service gives every Suite the same database `grist`, the same `bucket.grist` and the same credentials. The code comes after the merge, as its own commit and review.
   - D3 (the user, 2026-12-22): the operator owns the memory limit and `maxmemory` of the Valkey of Grist, so that `noeviction` plus AOF cannot fill the 1Gi volume or the node, also when the Valkey component is external or
     shared (today `maxmemory` follows the shared component and there is none with an external one). Own commit and review after the merge.
   - L6, the Suite half: Grist in `identity.SignsIn`, `desiredClients` and `identity.UsesManagedIdentity`, and in `app_reader_wiring_test.go`. Until then a Suite writes no oidc Secret for Grist and nothing is trusted (fail closed).
@@ -201,7 +201,7 @@ and the app runs on kind and on the OpenShift lab with the edition and the login
   - Nits of lsn-security (not blocking): the SuitePlatform is not watched, so a refusal that comes from it is read again after one minute (S4: a watch was declined); `GristInfrastructureReady` can be True when nothing was
     checked (a missing provider, an early object-storage failure; creation stays gated by `InfrastructureReady`); the `grist-valkey` NetworkPolicy selector has no instance label, so in a namespace with several Suites each policy
     opens the Grist Valkeys of the others (the password remains); ADR-0031 says that an external Valkey is refused, and the code always builds the built-in one, which is safer (amended); nothing is pruned when Grist or the flag is
-    turned off (Valkey, Secrets, role): the user guide says so; a timeout of the versioning check (`s3.go`) is reported as a missing permission.
+    turned off (Valkey, Secrets, role): the user guide says so (the sentence is in `infrastructure.md`, section on the infrastructure of Grist, since 2026-12-22); a timeout of the versioning check (`s3.go`) is reported as a missing permission.
 - [ ] v0.12: prove that a claim of the doc workers made after its Grist is the one of its StatefulSet (an owner reference or labels), not
   only younger than the Grist (ADR-0031 residual 19).
 
