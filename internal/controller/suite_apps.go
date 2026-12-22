@@ -661,8 +661,8 @@ func (r *SuiteReconciler) deleteGristInTheForeground(ctx context.Context, s *las
 		}
 	}
 	if foreign > 0 {
-		r.warn(s, "GristDeleteHeld", "Grist %s is being deleted and %d finalizer(s) that are not the operator's hold it: its workloads were asked to go first, and they stay until the holder of the finalizer "+
-			"lets the resource go; remove that finalizer if the pods still run", current.GetName(), foreign)
+		r.warn(s, "GristDeleteHeld", "Grist %s is being deleted and %d finalizer(s) that are not the operator's hold it: its workloads are deleted first, and the Grist resource itself stays until "+
+			"the holder of the finalizer lets it go (check that its pods are gone)", current.GetName(), foreign)
 	}
 	return nil
 }
