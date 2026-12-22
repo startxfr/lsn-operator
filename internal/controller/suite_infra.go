@@ -32,6 +32,7 @@ import (
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	"github.com/startxfr/lsn-operator/internal/apply"
+	"github.com/startxfr/lsn-operator/internal/identity"
 	"github.com/startxfr/lsn-operator/internal/infra"
 	"github.com/startxfr/lsn-operator/internal/release"
 )
@@ -724,11 +725,28 @@ func (r *SuiteReconciler) secretKey(ctx context.Context, namespace, name, key st
 // secretNotControlledError: a Secret that the Suite writes or reads exists under its name, and the Suite does not control it.
 // The Suite reports it in its conditions (ReasonSecretNotControlled), never only in the log: a Secret planted under a name that
 // the Suite will use is a security signal.
-type secretNotControlledError struct{ name string }
+type secretNotControlledError struct {
+	name string
+	// immutable: the Suite controls the Secret, someone made it immutable, and the Suite does not make it again (rederived).
+	immutable bool
+}
 
 func (e *secretNotControlledError) Error() string {
+	if e.immutable {
+		return fmt.Sprintf("the Secret %s was made immutable by someone else: the Suite can no longer write it, and does not make "+
+			"again a credential that it generated once; delete it, and the Suite makes it again", e.name)
+	}
 	return fmt.Sprintf("the Secret %s exists and the Suite does not control it: the Suite neither uses nor takes it over; "+
 		"delete it", e.name)
+}
+
+// rederived tells whether the Suite makes the whole content of one of its Secrets again from what the platform and Keycloak hold: the
+// oidc Secrets of its clients and the identity sync Secret of Messages (the client secrets that Keycloak keeps, the URLs and the CA of
+// the platform). The others hold a credential that the Suite generated once (the passwords of the database roles and of Valkey, the
+// keys of the file scanner): making them again would give new credentials (F3 of lsn-security on 7a0343e..04ef54c).
+func rederived(s *lasuitev1alpha1.Suite, name string) bool {
+	return strings.HasSuffix(name, "-"+identity.ConnectionOIDC) ||
+		name == infra.SecretName(s.Name, release.AppMessages, identity.ConnectionIdentitySync)
 }
 
 // ownSecret reads a Secret that the Suite writes, through the cache then, on a miss, without it. It returns nil when there is
@@ -788,6 +806,9 @@ func (r *SuiteReconciler) applyOwned(ctx context.Context, s *lasuitev1alpha1.Sui
 		}
 		if released {
 			return r.takeBackSecret(ctx, s, existing, obj)
+		}
+		if existing != nil && existing.Immutable != nil && *existing.Immutable && !rederived(s, existing.Name) {
+			return &secretNotControlledError{name: existing.Name, immutable: true}
 		}
 		if existing != nil && existing.Immutable != nil && *existing.Immutable {
 			// The Suite never makes a Secret immutable: one that it controls and that is, was made so by someone else, and no apply

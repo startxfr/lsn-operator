@@ -259,13 +259,14 @@ What the operator makes, with no setting from you:
   CA. Docs, Drive and Messages mount it and set `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` in the pods of their backend (backend, workers,
   Jobs); the pods restart once. The service CA issues only for names of Services, and a namespace can get a certificate for its own Services. The operator itself trusts only that CA to reach Keycloak.
   From `v0.11.1` an app of a `Suite` whose identity the operator manages renders the CA only when the `ca.crt` of its Secret is, byte for
-  byte, that bundle, and only with the issuers of the platform (`issuer`, `internalIssuer`). Otherwise it waits (`Progressing`), with
+  byte, that bundle, and only with the issuers of the platform (`issuer`, `internalIssuer`). Otherwise it waits: `Progressing` is
+  `True`, `Available` stays as it was (the app applies nothing, so its pods run as before), with
   the warning event `OIDCSecretWaiting`: while the issuers differ, while the bundle of the platform is not there, while the `Suite`
   holds its HTTPS Secrets, and over HTTPS while the Secret has no `ca.crt` or is not the one that the operator writes. A `ca.crt` that it
   does not use also gives the warning event `CANotTrusted`.
   **Known limit of `v0.11.1`, accepted (user decision of 2026-12-22):** the pods mount the oidc Secret itself, so a person or a
   controller that can update Secrets in the namespace of a `Suite` can change the CA that the running pods of its apps trust, until
-  the `Suite` writes the bundle back; the app goes `Progressing` and says so. After an immutable edit, the `Suite` deletes and makes
+  the `Suite` writes the bundle back; the app goes `Progressing` (with `Available` as it was) and says so. After an immutable edit, the `Suite` deletes and makes
   the Secret again, and the pods of its apps roll (the UID of the Secret is in the hash of their template), so that none keeps the
   copy that the kubelet cached. That writer is already trusted with every Secret of the namespace
   ([ADR-0022](../adr/ADR-0022-threat-model-and-delegation.md),

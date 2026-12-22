@@ -613,9 +613,10 @@ var debugVariables = []string{"KC_DEBUG", "KC_DEBUG_PORT", "KC_DEBUG_SUSPEND"}
 // open the pods to more than HTTPS: http-enabled and the Quarkus option behind it (insecure-requests), the scheme of the
 // management port (http-management-scheme), the profile (dev mode serves HTTP), a file or a location of configuration that may set
 // any option (config-file, quarkus.config.locations; the cache-config-file that the Keycloak operator writes for spec.cache is not
-// one), and the agents and remote ports of the JVM (jdwp, -agentlib, -agentpath, -javaagent, com.sun.management.jmxremote).
+// one), a keystore of configuration (config-keystore) or another home of Keycloak (kc.home.dir), and the agents and remote ports of
+// the JVM (jdwp, -agentlib, -agentpath, -javaagent, com.sun.management.jmxremote).
 var openWords = []string{"httpenabled", "insecurerequests", "managementscheme", "kcprofile", "quarkusprofile", "configfile",
-	"configlocations", "jdwp", "agentlib", "agentpath", "javaagent", "jmxremote"}
+	"configlocations", "configkeystore", "kchomedir", "jdwp", "agentlib", "agentpath", "javaagent", "jmxremote"}
 
 // setsHTTPElsewhere tells whether the Keycloak container may set http-enabled other than through keycloakHTTPEnv, open a debug
 // port, or start Keycloak other than through keycloakLauncher with the arguments of the Keycloak operator:
@@ -654,10 +655,11 @@ func setsHTTPElsewhere(c corev1.Container) bool {
 }
 
 // runsMoreThanKeycloak tells whether the Keycloak container takes variables from envFrom, mounts anything but what the Keycloak
-// operator mounts or a device, or runs a command through a lifecycle hook or an exec probe (setsHTTPElsewhere).
+// operator mounts or a device, has a working directory (the Keycloak operator sets none; relative paths of the options would read
+// from it), or runs a command through a lifecycle hook or an exec probe (setsHTTPElsewhere).
 func runsMoreThanKeycloak(c corev1.Container) bool {
 	execProbe := func(p *corev1.Probe) bool { return p != nil && p.Exec != nil }
-	return len(c.EnvFrom) > 0 || len(c.VolumeDevices) > 0 ||
+	return len(c.EnvFrom) > 0 || len(c.VolumeDevices) > 0 || c.WorkingDir != "" ||
 		slices.ContainsFunc(c.VolumeMounts, func(m corev1.VolumeMount) bool { return !keycloakMount(m) }) ||
 		c.Lifecycle != nil || execProbe(c.LivenessProbe) || execProbe(c.ReadinessProbe) || execProbe(c.StartupProbe)
 }

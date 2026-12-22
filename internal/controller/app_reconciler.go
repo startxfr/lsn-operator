@@ -1086,7 +1086,7 @@ func (r *appReconciler) oidcCATrusted(ctx context.Context, a appObject, secret *
 	waitFor := func(format string, args ...any) (bool, *step) {
 		msg := fmt.Sprintf(format, args...)
 		r.event(a, corev1.EventTypeWarning, "OIDCSecretWaiting", "%s", msg)
-		return false, &step{stateProgressing, lasuitev1alpha1.ReasonComponentNotReady, msg, trustWait}
+		return false, &step{stateWaiting, lasuitev1alpha1.ReasonComponentNotReady, msg, trustWait}
 	}
 	if identity.UsesManagedIdentity(suite, sp) {
 		realm := identity.RealmName(suite)
@@ -1098,7 +1098,9 @@ func (r *appReconciler) oidcCATrusted(ctx context.Context, a appObject, secret *
 	}
 	// Over HTTPS, an app whose identity the operator manages needs the CA: a Secret without it, or that is not the operator's, makes the
 	// app wait rather than render without a CA (a sign-in outage that only a writer of Secrets could cause).
-	needsCA := identity.UsesManagedIdentity(suite, sp) && identity.HTTPSRecorded(sp)
+	// Only for the Keycloak that the operator runs: after a switch to an external Keycloak (realmManagement Managed, the default), the
+	// status still records https, and the platform gives no bundle (F1 of lsn-main's review of 7a0343e..04ef54c).
+	needsCA := identity.UsesManagedIdentity(suite, sp) && sp.Spec.Identity.Keycloak.Managed && identity.HTTPSRecorded(sp)
 	switch {
 	case len(ca) == 0 && needsCA:
 		return waitFor("the Secret %s has no ca.crt while the platform reaches Keycloak over HTTPS: waiting for the Suite to write it",

@@ -525,8 +525,8 @@ writes, the apps that reach a managed Keycloak over HTTP, or a namespace admin w
    their pods only when the operator wrote the Secret: in `v0.11.0`, when it carried the labels of the operator; from `v0.11.1`, when it is
    the Secret that the Suite controls for that app and its `ca.crt` is, byte for byte, the bundle of the platform, at render time (see
    the [known limit](identity.md) for running pods). For an external Keycloak whose CA is private, put the CA in the trust bundle of
-   the cluster (`network.tls.trustedCASecretRef`). **The upgrade to `v0.11.1` rolls each app of a `Suite` once**: the hash of the pod
-   templates now holds the UID of the oidc Secret.
+   the cluster (`network.tls.trustedCASecretRef`). **The upgrade to `v0.11.1` rolls every app that has an oidc connection once**, of a `Suite` or
+   standalone: the hash of the pod templates now holds the UID of the oidc Secret.
 7. **Two restarts of Keycloak and one rollout of each app**, then the migration and `createsuperuser` Jobs run again at the first rollout.
    Later, the oidc Secrets change again whenever the CA bundle that OpenShift injects, or the CA of the service certificates, changes (an
    OpenShift update, for instance): **every app of every `Suite` of the platform rolls at once**, with no turn between the Suites.

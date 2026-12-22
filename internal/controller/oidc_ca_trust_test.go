@@ -96,7 +96,7 @@ var _ = Describe("The ca.crt that an app trusts is the bundle of the platform", 
 		trusted, s = app.oidcCATrusted(ctx, docs, get(key))
 		Expect(trusted).To(BeFalse(), "a ca.crt that a team wrote over HTTPS")
 		Expect(s).NotTo(BeNil())
-		Expect(s.state).To(Equal(stateProgressing))
+		Expect(s.state).To(Equal(stateWaiting))
 		Expect(s.message).To(ContainSubstring("is not the CA bundle of the platform"))
 
 		By("the next apply of the Suite writes the bundle back, and it is trusted again")
@@ -202,7 +202,7 @@ var _ = Describe("The ca.crt that an app trusts is the bundle of the platform", 
 		trusted, s := app.oidcCATrusted(ctx, docs, get(key))
 		Expect(trusted).To(BeFalse())
 		Expect(s).NotTo(BeNil(), "the app waits rather than run without its CA")
-		Expect(s.state).To(Equal(stateProgressing))
+		Expect(s.state).To(Equal(stateWaiting))
 		Expect(s.message).To(ContainSubstring("waiting for OpenShift to write the CA of its service certificates"))
 
 		By("the platform no longer says that HTTPS is recorded, while the Suite says https")
@@ -219,7 +219,7 @@ var _ = Describe("The ca.crt that an app trusts is the bundle of the platform", 
 		trusted, s = app.oidcCATrusted(ctx, docs, get(key))
 		Expect(trusted).To(BeFalse())
 		Expect(s).NotTo(BeNil(), "the app waits while the Suite holds its HTTPS Secrets")
-		Expect(s.state).To(Equal(stateProgressing))
+		Expect(s.state).To(Equal(stateWaiting))
 	})
 
 	// S1: the issuers are the platform's too; a URL edited to another host would send the tokens there, whatever the CA.
@@ -328,6 +328,49 @@ var _ = Describe("The ca.crt that an app trusts is the bundle of the platform", 
 			Expect(s).NotTo(BeNil(), name)
 			Expect(s.message).To(ContainSubstring("the platform does not say that HTTPS is recorded"), name)
 		}
+	})
+
+	// F1 of lsn-main's review of 7a0343e..04ef54c: after a switch to an external Keycloak whose realms the operator manages, the status
+	// of the platform still records https, the bundle is nil, and the oidc Secrets have no ca.crt. The apps must not wait for good.
+	It("does not wait for a CA after a switch to an external Keycloak whose status still records https", func() {
+		suite, sp, r, app, docs, fake, d, id, key := setup("ca-switch", true)
+		live := &lasuitev1alpha1.SuitePlatform{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(sp), live)).To(Succeed())
+		live.Spec.Identity.Keycloak = lasuitev1alpha1.KeycloakSpec{Managed: false, External: &lasuitev1alpha1.ExternalKeycloak{
+			URL: "https://sso.example.com/", RealmManagement: lasuitev1alpha1.RealmManagementManaged,
+			AdminSecretRef: &corev1.LocalObjectReference{Name: "kc-admin"}}}
+		Expect(k8sClient.Update(ctx, live)).To(Succeed())
+		Expect(identity.HTTPSRecorded(live)).To(BeTrue(), "the status still records https")
+		Expect(identity.UsesManagedIdentity(suite, live)).To(BeTrue())
+		Expect(r.writeClientSecret(ctx, fake, suite, live, identity.RealmName(suite), d, id, false, nil)).To(Succeed())
+		Expect(get(key).Data).NotTo(HaveKey("ca.crt"))
+		trusted, s := app.oidcCATrusted(ctx, docs, get(key))
+		Expect(s).To(BeNil(), "the app renders, with no CA, against the external Keycloak")
+		Expect(trusted).To(BeFalse())
+	})
+
+	// F3 of lsn-security on 7a0343e..04ef54c: a credential that the Suite generated once is not made again when someone makes its
+	// Secret immutable; the Suite refuses and says so, and leaves the Secret.
+	It("refuses an immutable Secret of a credential that the Suite generated once, without deleting it", func() {
+		suite, _, r, _, _, _, _, _, _ := setup("ca-cred", false)
+		s2 := &lasuitev1alpha1.Suite{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(suite), s2)).To(Succeed())
+		name := infra.SecretName(s2.Name, "docs", infra.ConnectionDatabase)
+		yes := true
+		cred := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: name, Labels: infra.Labels(s2.Name)},
+			Immutable: &yes, Data: map[string][]byte{"password": []byte("generated once")}}
+		Expect(controllerutil.SetControllerReference(s2, cred, k8sClient.Scheme())).To(Succeed())
+		Expect(k8sClient.Create(ctx, cred)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, cred) })
+		want := &corev1.Secret{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
+			ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: name, Labels: infra.Labels(s2.Name)},
+			Data:       map[string][]byte{"password": []byte("another")}}
+		err := r.applyOwned(ctx, s2, want)
+		Expect(err).To(MatchError(ContainSubstring("does not make again a credential that it generated once")))
+		live := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: name}, live)).To(Succeed())
+		Expect(live.UID).To(Equal(cred.UID), "the Secret is not deleted")
+		Expect(string(live.Data["password"])).To(Equal("generated once"))
 	})
 })
 

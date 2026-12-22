@@ -38,6 +38,10 @@ const (
 	stateProgressing
 	// stateDegraded: Available=False, Progressing=False, Degraded=True.
 	stateDegraded
+	// stateWaiting: Progressing=True, Degraded=False, and Available as it was (False when it was not set): an app that waits for its
+	// Suite applies nothing, so its running pods are what they were (F2 of lsn-security on 7a0343e..04ef54c: a rotation of the CA
+	// bundle of the platform must not take every running app to Available=False until each Suite writes its Secrets again).
+	stateWaiting
 )
 
 // conflictRetryDelay is how long to wait before reconciling again after a write conflict.
@@ -61,11 +65,15 @@ func setState(conditions *[]metav1.Condition, generation int64, s state, reason,
 		}
 		return metav1.ConditionFalse
 	}
-	for condType, on := range map[string]bool{
+	conds := map[string]bool{
 		lasuitev1alpha1.ConditionAvailable:   s == stateAvailable,
-		lasuitev1alpha1.ConditionProgressing: s == stateProgressing,
+		lasuitev1alpha1.ConditionProgressing: s == stateProgressing || s == stateWaiting,
 		lasuitev1alpha1.ConditionDegraded:    s == stateDegraded,
-	} {
+	}
+	if s == stateWaiting && meta.FindStatusCondition(*conditions, lasuitev1alpha1.ConditionAvailable) != nil {
+		delete(conds, lasuitev1alpha1.ConditionAvailable)
+	}
+	for condType, on := range conds {
 		meta.SetStatusCondition(conditions, metav1.Condition{
 			Type:               condType,
 			Status:             status(on),

@@ -75,12 +75,26 @@ func TestKeycloakPodsServeNoHTTPMeasuresTheStatefulSet(t *testing.T) {
 				return &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: path}}
 			}
 			c.Env = []corev1.EnvVar{}
-			for _, name := range []string{"KC_HOSTNAME", "KC_HOSTNAME_STRICT", "KC_HOSTNAME_BACKCHANNEL_DYNAMIC", "KC_HTTP_PORT",
-				"KC_HTTPS_PORT", "KC_HTTPS_CERTIFICATE_FILE", "KC_HTTPS_CERTIFICATE_KEY_FILE", "KC_DB", "KC_DB_URL",
-				"KC_PROXY_HEADERS", "KC_HEALTH_ENABLED", "KC_CACHE", "KC_PROXY_TRUSTED_ADDRESSES", "LSN_TLS_HASH",
-				"LSN_DATABASE_HASH", "LSN_INGRESS_TRUST_HASH", "KC_TELEMETRY_SERVICE_NAME", "KC_TELEMETRY_RESOURCE_ATTRIBUTES"} {
-				c.Env = append(c.Env, corev1.EnvVar{Name: name, Value: "x"})
+			// F5 of lsn-security on 7a0343e..04ef54c: values of the shape that the lab holds (placeholders), so that the scan of the
+			// values is tested for a false open. The B4 read of the lab (lsn-main, 2026-12-22): no lifecycle, three HTTP probes, no
+			// envFrom, no name twice.
+			for _, v := range [][2]string{{"KC_HOSTNAME", "https://auth.apps.example.com"}, {"KC_HOSTNAME_STRICT", "false"},
+				{"KC_HOSTNAME_BACKCHANNEL_DYNAMIC", "true"}, {"KC_HTTP_PORT", "8080"}, {"KC_HTTPS_PORT", "8443"},
+				{"KC_HTTPS_CERTIFICATE_FILE", "/mnt/certificates/tls.crt"}, {"KC_HTTPS_CERTIFICATE_KEY_FILE", "/mnt/certificates/tls.key"},
+				{"KC_DB", "postgres"}, {"KC_DB_URL", "jdbc:postgresql://dev-pg-rw.lasuite-dev.svc:5432/keycloak?sslmode=verify-full"},
+				{"KC_PROXY_HEADERS", "xforwarded"}, {"KC_HEALTH_ENABLED", "true"}, {"KC_CACHE", "ispn"},
+				{"KC_PROXY_TRUSTED_ADDRESSES", "192.0.2.0/24,198.51.100.0/24"},
+				{"LSN_TLS_HASH", "3f2b9c1d0e8a7f6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f9a8b7c6d5e4f3a2b"},
+				{"LSN_DATABASE_HASH", "0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9"},
+				{"LSN_INGRESS_TRUST_HASH", "f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d9c8b7a6f5e4d3c2b1a0f9e8"},
+				{"KC_TELEMETRY_SERVICE_NAME", "keycloak"},
+				{"KC_TELEMETRY_RESOURCE_ATTRIBUTES", "k8s.namespace.name=lasuite-dev,service.version=26.6.10"}} {
+				c.Env = append(c.Env, corev1.EnvVar{Name: v[0], Value: v[1]})
 			}
+			http := func(path string) *corev1.Probe {
+				return &corev1.Probe{ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: path}}}
+			}
+			c.StartupProbe, c.ReadinessProbe, c.LivenessProbe = http("/health/started"), http("/health/ready"), http("/health/live")
 			c.Env = append(c.Env, corev1.EnvVar{Name: "KC_HTTP_ENABLED", Value: "false"},
 				corev1.EnvVar{Name: "KCKEY_PROXY_TRUSTED_ADDRESSES", Value: "proxy-trusted-addresses"})
 			for _, name := range []string{"KC_DB_USERNAME", "KC_DB_PASSWORD", "KC_BOOTSTRAP_ADMIN_USERNAME",
@@ -530,6 +544,10 @@ func TestKeycloakPodsServeNoHTTPMeasuresTheStatefulSet(t *testing.T) {
 		"the system class loader":          func(s *appsv1.StatefulSet) { addEnv(s, "JAVA_OPTS_APPEND", "-Djava.system.class.loader=x.Y") },
 		"the library path":                 func(s *appsv1.StatefulSet) { addEnv(s, "JAVA_OPTS_APPEND", "-Djava.library.path=/mnt/lib") },
 		"an argfile of the launcher":       func(s *appsv1.StatefulSet) { addEnv(s, "JDK_JAVA_OPTIONS", "@/mnt/certificates/args") },
+		// F4 of lsn-security on 7a0343e..04ef54c.
+		"a keystore of configuration": func(s *appsv1.StatefulSet) { addEnv(s, "KC_CONFIG_KEYSTORE", "/mnt/certificates/x.p12") },
+		"another home of Keycloak":    func(s *appsv1.StatefulSet) { addEnv(s, "_JAVA_OPTIONS", "-Dkc.home.dir=/mnt/x") },
+		"a working directory":         func(s *appsv1.StatefulSet) { s.Spec.Template.Spec.Containers[0].WorkingDir = "/mnt/certificates" },
 		"HTTP from a reference": func(s *appsv1.StatefulSet) {
 			// The API server refuses value and valueFrom together; the function does not rely on it.
 			keycloakEnv(s).ValueFrom = &corev1.EnvVarSource{ConfigMapKeyRef: &corev1.ConfigMapKeySelector{Key: "k"}}
