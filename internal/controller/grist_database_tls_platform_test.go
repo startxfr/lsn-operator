@@ -176,7 +176,9 @@ var _ = Describe("Grist database TLS on an external PostgreSQL of the platform",
 			secret(sn(infra.ConnectionCache), owner, map[string]string{"url": "redis://default:x@valkey-grist:6379/0"})
 			secret(sn(infra.ConnectionObjectStorage), owner, map[string]string{"endpoint": "https://s3.eu-west-3.amazonaws.com", "region": "eu-west-3",
 				"bucket": "gdb", "AWS_ACCESS_KEY_ID": "a", "AWS_SECRET_ACCESS_KEY": "b"})
-			secret(sn(identity.ConnectionOIDC), owner, map[string]string{"issuer": "https://sso.example.com/realms/acme", "clientId": "gdb", "clientSecret": "x"})
+			// The Keycloak of the platform is an external one whose realms nobody manages, so the oidc Secret is the team's own: no owner. One that the Suite controlled would be a leftover of a realm that the
+			// Suite no longer manages, and Grist would wait on it (gristApp.noLeftoverOIDC), before the database is read.
+			secret(sn(identity.ConnectionOIDC), nil, map[string]string{"issuer": "https://sso.example.com/realms/acme", "clientId": "gdb", "clientSecret": "x"})
 
 			// The Grist that the Suite makes, with its controller reference, recorded in the status of the Suite with the release that it runs.
 			resolved, err := release.Fetch(ctx, release.Source{Repository: repo, PlainHTTP: true}, appTestRelease)

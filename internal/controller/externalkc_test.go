@@ -267,7 +267,7 @@ var _ = Describe("External Keycloak", func() {
 	// The fail-open of connection-only mode (lsn-security's R11 on fb02f7b, MEDIUM 1, then on 8d9967c): the Secret <suite>-grist-oidc that the operator made while it managed the
 	// realm must not be taken for the team's own when the Suite goes to its own provider: Grist would go on signing users in against the old realm while IdentityReady says
 	// ConnectionOnly. The team replaces it with a Secret of its own, which needs the issuer too. The same test makes the Grist that a Suite owns wait (gate).
-	leftoverShapes := func(suite *lasuitev1alpha1.Suite, holder *corev1.ConfigMap) map[string]func(*corev1.Secret) {
+	leftoverShapes := func(suite *lasuitev1alpha1.Suite) map[string]func(*corev1.Secret) {
 		return map[string]func(*corev1.Secret){
 			"controlled by the Suite": func(sec *corev1.Secret) {
 				Expect(controllerutil.SetControllerReference(suite, sec, k8sClient.Scheme())).To(Succeed())
@@ -338,7 +338,7 @@ var _ = Describe("External Keycloak", func() {
 		name := "ext-none-h-suite-grist-oidc"
 		sr := suiteReconciler(allProviders)
 		sr.EnableGrist = true
-		for shape, build := range leftoverShapes(suite, holder) {
+		for shape, build := range leftoverShapes(suite) {
 			putSecret(name, good, build)
 			s, _ := reconcileSuite(sr, key)
 			c := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionFalse, lasuitev1alpha1.ReasonClientsRequired)
@@ -381,7 +381,7 @@ var _ = Describe("External Keycloak", func() {
 			Expect(stop.message).To(ContainSubstring("was made by the operator for a realm that the Suite"), shape)
 			Expect(stop.message).NotTo(ContainSubstring("example.com/realms/old"), shape+": no issuer or value of the Secret in the message")
 		}
-		for shape, build := range leftoverShapes(suite, holder) {
+		for shape, build := range leftoverShapes(suite) {
 			putSecret(name, good, build)
 			waits(shape)
 		}
