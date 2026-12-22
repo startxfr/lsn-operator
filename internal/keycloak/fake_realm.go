@@ -50,6 +50,9 @@ func (f *Fake) GetRealm(_ context.Context, name string) (*Realm, error) {
 	}
 	out := r.settings
 	out.Attributes = maps.Clone(r.settings.Attributes)
+	if f.Stripped[name] {
+		out.Attributes = nil
+	}
 	return &out, nil
 }
 
@@ -82,6 +85,11 @@ func (f *Fake) CreateRealm(_ context.Context, r Realm) error {
 	f.Calls = append(f.Calls, op)
 	if f.Err != nil {
 		return f.Err
+	}
+	if f.Fail != nil {
+		if err := f.Fail(op); err != nil {
+			return err
+		}
 	}
 	if _, ok := f.realms[r.Name]; ok {
 		return &Error{Op: op, Status: http.StatusConflict, Message: "Conflict detected. See logs for details"}

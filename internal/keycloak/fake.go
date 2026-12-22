@@ -31,6 +31,13 @@ type Fake struct {
 	// LoginErr, when set, is returned by Login, such as ErrUnauthorized for refused
 	// credentials.
 	LoginErr error
+	// Fail, when set, is asked before each call on a realm, with the name of the operation as Calls records it ("read realm acme",
+	// "delete client id-3 in realm acme", "list the clients of realm acme"): an error that it returns is the answer of the call,
+	// such as an *Error with status 403 or 503 for one realm or one client only.
+	Fail func(op string) error
+	// Stripped lists the realms that GetRealm gives without their attributes, as Keycloak does to a token that may not view the
+	// realm.
+	Stripped map[string]bool
 	secrets  int
 }
 
@@ -100,6 +107,11 @@ func (f *Fake) realm(op, name string) (*fakeRealm, error) {
 	f.Calls = append(f.Calls, op)
 	if f.Err != nil {
 		return nil, f.Err
+	}
+	if f.Fail != nil {
+		if err := f.Fail(op); err != nil {
+			return nil, err
+		}
 	}
 	r, ok := f.realms[name]
 	if !ok {
