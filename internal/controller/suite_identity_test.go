@@ -375,25 +375,67 @@ var _ = Describe("Suite realm", func() {
 		}
 	})
 
-	// A Secret with the label of the Suite and no controller is the shape of one that a Suite of this name released with Retain: the prune leaves
-	// it (it deletes only what the Suite controls), and the Suite takes it back, replacing its content, when it writes a Secret of that name.
-	It("L6: the prune leaves a Secret that carries the label of the Suite and no controller, while the flag is off", func() {
+	// A Secret with the label of the Suite and no controller is the shape of one that a Suite of this name released with Retain: neither the prune nor
+	// the delete of a client takes it, and the Suite takes it back, replacing its content, when it writes a Secret of that name (lsn-security's R11 on
+	// fb02f7b, items 3 and 4; F23 in v0.12 makes the take-back need the release marker). The client of Grist exists in Keycloak, owned by the Suite, so
+	// the pass of the flag off reaches deleteOwnSecret.
+	It("L6: a Secret with the label of the Suite and no controller is left by the flag off and taken back by the flag on", func() {
 		withGrist := func(s *lasuitev1alpha1.Suite) {
 			s.Spec.Apps.Grist = &lasuitev1alpha1.SuiteGristApp{SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true},
 				GristSettings: lasuitev1alpha1.GristSettings{UntrustedHostname: "grist-content.example.net"}}
 		}
-		key, _, r := setup("rlm-grist-label", true, withGrist)
+		key, fake, r := setup("rlm-grist-label", true, withGrist)
+		r.EnableGrist = false
+		suite, _ := reconcileSuite(r, key)
+		realm := "default-rlm-grist-label"
+		_, err := fake.CreateClient(ctx, realm, identity.GristClient(appHostname(suite, "grist"), identity.Owner(suite)))
+		Expect(err).NotTo(HaveOccurred())
 		held := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "rlm-grist-label-grist-oidc",
 			Labels: map[string]string{infra.LabelSuite: "rlm-grist-label"}}, StringData: map[string]string{"clientSecret": "held"}}
 		Expect(k8sClient.Create(ctx, held)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, held) })
-		r.EnableGrist = false
+
 		reconcileSuite(r, key)
-		reconcileSuite(r, key)
+		Expect(fake.ClientByClientID(realm, "grist")).To(BeNil(), "the client of the flag off goes: the pass reached the delete of its Secret")
 		got := &corev1.Secret{}
-		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(held), got)).To(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(held), got)).To(Succeed(), "neither deleteOwnSecret nor the prune takes a Secret that the Suite does not control")
 		Expect(got.UID).To(Equal(held.UID))
 		Expect(string(got.Data["clientSecret"])).To(Equal("held"))
+
+		r.EnableGrist = true
+		reconcileSuite(r, key)
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(held), got)).To(Succeed())
+		Expect(got.UID).To(Equal(held.UID), "the same object")
+		Expect(string(got.Data["clientSecret"])).NotTo(Equal("held"), "its content is replaced by the Suite's")
+		Expect(metav1.IsControlledBy(got, suite)).To(BeTrue(), "and the Suite controls it now")
+	})
+
+	It("L6: a Secret named like the one of Grist, with the label of the Suite and ANOTHER controller, is refused and left as it is", func() {
+		withGrist := func(s *lasuitev1alpha1.Suite) {
+			s.Spec.Apps.Grist = &lasuitev1alpha1.SuiteGristApp{SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true},
+				GristSettings: lasuitev1alpha1.GristSettings{UntrustedHostname: "grist-content.example.net"}}
+		}
+		key, _, r := setup("rlm-grist-other", true, withGrist)
+		holder := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "rlm-grist-other-holder"}}
+		Expect(k8sClient.Create(ctx, holder)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, holder) })
+		other := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "rlm-grist-other-grist-oidc",
+			Labels: map[string]string{infra.LabelSuite: "rlm-grist-other"}}, StringData: map[string]string{"clientSecret": "other"}}
+		Expect(controllerutil.SetControllerReference(holder, other, k8sClient.Scheme())).To(Succeed())
+		Expect(k8sClient.Create(ctx, other)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, other) })
+		for _, flag := range []bool{true, false} {
+			r.EnableGrist = flag
+			s, _ := reconcileSuite(r, key)
+			if flag {
+				expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionDegraded, metav1.ConditionTrue, lasuitev1alpha1.ReasonSecretNotControlled)
+			}
+			got := &corev1.Secret{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(other), got)).To(Succeed(), "flag %v", flag)
+			Expect(got.UID).To(Equal(other.UID), "flag %v", flag)
+			Expect(string(got.Data["clientSecret"])).To(Equal("other"), "flag %v", flag)
+			Expect(metav1.IsControlledBy(got, holder)).To(BeTrue(), "flag %v: the controller is unchanged", flag)
+		}
 	})
 
 	It("creates the clients of the apps and their Secrets, and creates a deleted client again", func() {
