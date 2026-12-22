@@ -66,6 +66,10 @@ var _ = BeforeSuite(func() {
 		ErrorIfCRDPathMissing: true,
 	}
 
+	// envtest runs no garbage collector and every app spec makes Services that stay: the default range of the API server (a /24, about 250 addresses) is full after
+	// about 250 of them, and the apply then fails with "failed to allocate a serviceIP ... range is full" (the live check then hides it behind a missing workload).
+	testEnv.ControlPlane.GetAPIServer().Configure().Set("service-cluster-ip-range", "10.0.0.0/16")
+
 	// Retrieve the first found binary directory to allow running tests from IDEs
 	if getFirstFoundEnvTestBinaryDir() != "" {
 		testEnv.BinaryAssetsDirectory = getFirstFoundEnvTestBinaryDir()
