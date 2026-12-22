@@ -219,13 +219,13 @@ read-only check of step 1, and stop if any of them matches:
    read the controller of each Secret:
 
    ```sh
-   kubectl -n <namespace> get secret <suite>-docs-oidc <suite>-drive-oidc <suite>-messages-oidc \
+   kubectl -n <namespace> get secret <suite>-docs-oidc <suite>-drive-oidc <suite>-messages-oidc <suite>-grist-oidc \
      <suite>-messages-identity-sync -o custom-columns='NAME:.metadata.name,CONTROLLER:.metadata.ownerReferences[?(@.controller==true)].uid' \
      --ignore-not-found
    ```
 
    Keep only the clients with the attribute `<namespace>/<suite>`, and the Secrets of those names with no controller or the
-   uid that you recorded (add the `<suite>-<client>-oidc` of each extra client). Under `Delete` the Secrets went with the
+   uid that you recorded (add the `<suite>-<client>-oidc` of each extra client; `<suite>-grist-oidc` is there when Grist ran with the flag on). Under `Delete` the Secrets went with the
    Suite; under `Retain` the ones that stay have no controller. A Secret with another controller belongs to someone else:
    keep it.
 3. Delete those clients in the Keycloak console, one by one: `serviceaccount-messages` first.
@@ -575,16 +575,30 @@ with the standard flow, whose only redirect URI is `https://<host>/oauth2/callba
 added in the console is set back to empty at the next pass. The oidc Secret is `<suite>-grist-oidc`. With the flag off the `Suite` makes no client and no Secret for Grist, and removes the ones that it made.
 
 `spec.identity.clients` has no field for Grist. A `Suite` that gives its own clients, or its own provider (or a platform whose realms the operator does not manage), writes the Secret `<suite>-grist-oidc` itself, with `issuer`,
-`clientId` and `clientSecret`; `IdentityReady` says that it is needed (`ClientsRequired`) until it is there. The Secret that the operator made while it managed the realm is **not** taken for yours: `IdentityReady` says `ClientsRequired`, and that the Secret is not your own (it must have no label
-`lasuite.startx.fr/suite` and not be owned by a `Suite`; a Secret that another controller owns, such as External Secrets or Sealed Secrets, is yours), until you delete it and write your own, with `issuer` too. This
-happens each time a `Suite` that managed the realm of Grist stops doing so:
-- it gives `spec.identity.clients`, or `spec.identity.external`;
+`clientId` and `clientSecret`; `IdentityReady` says that it is needed (`ClientsRequired`) until it is there. The Secret that the operator made while it managed the realm is **not** taken for yours: `IdentityReady` says `ClientsRequired`, and the `Grist` waits, until you delete it and write your own, with `issuer` too. The operator
+takes a Secret for its own, and not for yours, when it has the label `lasuite.startx.fr/suite` (with any value), the label `app.kubernetes.io/managed-by: lsn-operator`, an owner that is a `Suite` (of any name or UID) or an object of
+the operator or of an operand (CloudNativePG, OpenSearch, Keycloak), or a deletion timestamp. A Secret that another controller owns, such as External Secrets or Sealed Secrets, is yours. This happens each time a `Suite` that managed the realm of
+Grist stops doing so:
+- it gives `spec.identity.external`;
+- it gives `spec.identity.clients` to a platform that does not manage the realms (on a platform that manages them, the `Suite` is refused with `ClientsNotAllowed` and its apps wait, see [connections](connections.md));
 - its platform stops managing the realms (`realmManagement: None`, or a Keycloak whose realms the operator does not manage);
-- it is made again after `Retain`, while a Secret of the old one stays (the owner is then a `Suite` of another UID, or the label is there and no owner).
+- it is made again after `Retain`, while a Secret of the old one stays.
 
-This is a status and a wait for the app, not a stop: the `Grist` that the `Suite` made waits too, and nothing more is applied to it, but **its pods keep the values that they have** until you replace the Secret and they roll. While
-the Secret is a leftover, `IdentityReady` is `False`, and the apps that the `Suite` has not made yet are not made either. The client `grist` that the operator made in the old realm **stays** (the known gap F20 above) and still
-lets users in: to cut that access at once, delete or disable the client `grist` in the old realm in the Keycloak console, ideally before or when the `Suite` moves. The move of a `Suite` is described in [Moving a Suite away from managed identity (F24)](#moving-a-suite-away-from-managed-identity-f24); **Grist differs from Docs, Drive and Messages in one step**: `spec.identity.clients` has no field for it, so the Secret of the team has the fixed name `<suite>-grist-oidc` (not a name outside `<suite>-*-oidc`), and it can only be written after the Secret that the operator made is deleted. The app waits until then, and the check that no workload still reads a Secret of the operator applies to Grist too.
+This is a status and a wait for the app, not a stop: nothing more is applied to the `Grist`, but **its pods keep the values that they have** until you replace the Secret and they roll. While the Secret is a leftover,
+`IdentityReady` is `False`, and the apps that the `Suite` has not made yet are not made either. The client `grist` that the operator made in the old realm **stays** (the known gap F20 above) and still lets users in until you revoke it.
+
+**Moving a Suite that runs Grist.** Follow [Moving a Suite away from managed identity (F24)](#moving-a-suite-away-from-managed-identity-f24) for Docs, Drive and Messages. Grist differs: `spec.identity.clients` has no field for it, so the Secret of the team
+has the **fixed name** `<suite>-grist-oidc` (not a name outside `<suite>-*-oidc`), and the one that the operator made has the same name. After step 3 of F24 (the change), the `Grist` waits, and then:
+
+1. Read the Secret that the operator made, as in step 7 of F24: it is the operator's if its controller is the uid of this `Suite`, or if it has no controller and the label `lasuite.startx.fr/suite` is `<suite>`:
+   `kubectl -n <namespace> get secret <suite>-grist-oidc -o custom-columns='NAME:.metadata.name,CONTROLLER:.metadata.ownerReferences[?(@.controller==true)].uid,SUITE:.metadata.labels.lasuite\.startx\.fr/suite,MANAGEDBY:.metadata.labels.app\.kubernetes\.io/managed-by'`.
+   Go on only if it is so; a Secret that someone else controls is theirs.
+2. A server dry run, then the delete: `kubectl -n <namespace> delete secret <suite>-grist-oidc --dry-run=server -o name`, then the same command without `--dry-run=server`.
+3. Write your own Secret under the **same name**, with `issuer`, `clientId` and `clientSecret` (the keys of an oidc Secret, [connections](connections.md)): no label `lasuite.startx.fr/suite`, no label `app.kubernetes.io/managed-by: lsn-operator`, no owner of the operator.
+4. Check the object, not the intent (read-only): `kubectl -n <namespace> get secret <suite>-grist-oidc -o jsonpath='{.metadata.labels}{" "}{.metadata.ownerReferences}{" "}{.metadata.deletionTimestamp}{"\n"}'` must show none of the three
+   markers above, and no deletion timestamp. Then the `Grist` stops waiting (its condition), and its pods roll. The grep of step 4 of F24 finds `<suite>-grist-oidc`: that is expected for Grist, the name is the same.
+5. Revoke the client `grist` of the old realm, following steps 5 and 6 of F24: it is not optional, since a Suite that moves to a `Keycloak` with `realmManagement: None` keeps the same realm, which is now your provider, and the client `grist` still lets users in
+   (it stays only if your own Secret names it). Do it with the move, not after.
 
 Two objects made by hand before the flag is turned on can stop the `Suite` or surprise you, and you remove them first:
 - a Secret that you planted under the name `<suite>-grist-oidc` makes the `Suite` `Degraded` with the reason `SecretNotControlled` (Grist waits, which is safe) when it has no label of the Suite: delete it, and the `Suite` writes its own. A Secret with the label `lasuite.startx.fr/suite: <suite>` and no controller looks, to the `Suite`, like one that a `Suite` of that name released with `Retain`: it takes it back, and **replaces its content** without a refusal. A Secret with that label and another controller is refused (`SecretNotControlled`), and so is one that is immutable or that is not of type `Opaque`;
