@@ -82,7 +82,6 @@ func TestEachAppHostnameIsChecked(t *testing.T) {
 func TestSuiteHostnamesCoverEveryPublicHostname(t *testing.T) {
 	notHostnames := map[string]string{
 		"FileScanner.Hostname": "reached inside the cluster only: suiteOwnedSpec clears it, and it names no Route",
-		"Grist.Hostname":       "Grist is not rendered by a Suite before L6 (gristWarning): L6 checks it and removes this entry",
 		"Messages.MailDomains": "mail domains: no Route and no URL; only allowedDomains reads them (no CRD pattern)",
 		"Messages.TechnicalDomain": "the technical mail domain: no Route and no URL; a CRD pattern, and allowedDomains, " +
 			"check it",

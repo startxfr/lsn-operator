@@ -830,7 +830,8 @@ func TestKeptClientSecretsNameWhatTheSuiteWrites(t *testing.T) {
 	s.Spec.Identity.ExtraClients = []lasuitev1alpha1.ExtraClient{{ClientID: "wiki", DisplayName: "Wiki",
 		RootURL: "https://wiki.example.com/"}}
 	// A client whose id is not the name of its app, as a later app may have: its Secret has the name of the app.
-	desired := append(desiredClients(s), desiredClient{app: "grist", client: keycloak.OIDCClient{ClientID: "grist-app"}})
+	wanted, _ := desiredClients(s, false)
+	desired := append(wanted, desiredClient{app: "grist", client: keycloak.OIDCClient{ClientID: "grist-app"}})
 	keep := keptClientSecrets(s, desired)
 	for _, d := range desired {
 		name := identity.OIDCSecret(s, sp, d.app, "realm", d.client.ClientID, "x", nil).Name

@@ -339,6 +339,9 @@ func (k gristApp) valuesWithRelease(ctx context.Context, r *appReconciler, a app
 	if g.Spec.WorkersDomain == "" {
 		return appValues{}, &step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, "spec.workersDomain is required", 0}
 	}
+	if stop := gristHostsRefusal(g); stop != nil {
+		return appValues{}, stop
+	}
 	if len(app.Images) != 1 {
 		return appValues{}, &step{stateDegraded, lasuitev1alpha1.ReasonReleaseUnavailable,
 			"the suite release must list one image for grist", 0}
@@ -574,4 +577,14 @@ func setGristDatabaseTLS(g *lasuitev1alpha1.Grist, mode string) {
 			"the connection to PostgreSQL is in cleartext: sslmode disable was chosen, in the database Secret of this Grist or in the effective PostgreSQL component (of the Suite, or else of the platform)"
 	}
 	meta.SetStatusCondition(&g.Status.Conditions, cond)
+}
+
+// gristHostsRefusal refuses an untrusted hostname or a workers domain that is no lowercase DNS name, as publicURL does for spec.hostname
+// (v0.11.3): they reach the Routes, APP_UNTRUSTED_URL and the hosts of the doc workers as written. The Suite checks the same names
+// (suiteHostnames); a Grist that no Suite owns is checked here.
+func gristHostsRefusal(g *lasuitev1alpha1.Grist) *step {
+	if refusal := access.HostnameRefusal(g.Spec.UntrustedHostname, g.Spec.WorkersDomain); refusal != nil {
+		return &step{stateDegraded, refusal.Reason, refusal.Message, 0}
+	}
+	return nil
 }
