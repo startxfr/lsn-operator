@@ -430,7 +430,7 @@ var _ = Describe("Suite composition", func() {
 		}
 	})
 
-	It("deletes a Grist that the Suite made when it disables Grist, while the operator runs without --enable-grist (review S-F)", func() {
+	It("D4: deletes the Grist that the Suite made when the operator runs without --enable-grist, and when the Suite disables Grist, and says it", func() {
 		s := newSuite("cmp-grist-off2")
 		s.Spec.Apps.Docs, s.Spec.Apps.Drive, s.Spec.Apps.Messages = nil, nil, nil
 		s.Spec.Apps.Grist = &lasuitev1alpha1.SuiteGristApp{SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true},
@@ -447,18 +447,37 @@ var _ = Describe("Suite composition", func() {
 		g := &lasuitev1alpha1.Grist{}
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "grist"}, g)).To(Succeed())
 		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, g))).To(Succeed()) })
+		Expect(s.Status.CreatedApps).To(HaveKey("grist"))
 
-		By("the flag is off and the Suite still enables Grist: the Grist is left as it is, and the Suite says why")
-		off := &SuiteReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
-		_, _, err = off.reconcileApps(ctx, s, newSuitePlatform("prod"))
-		Expect(err).NotTo(HaveOccurred())
-		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(g), &lasuitev1alpha1.Grist{})).To(Succeed())
-
-		By("the flag is off and the Suite disables Grist: the Grist goes, nothing stays deployed")
-		s.Spec.Apps.Grist.Enabled = false
+		By("the flag is off and the Suite still enables Grist: the Grist that the Suite made is deleted, its record goes, and the Suite says why it makes none")
+		rec := &fakeRecorder{}
+		off := &SuiteReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Recorder: rec}
 		_, _, err = off.reconcileApps(ctx, s, newSuitePlatform("prod"))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(g), &lasuitev1alpha1.Grist{}))).To(BeTrue())
+		Expect(s.Status.CreatedApps).NotTo(HaveKey("grist"))
+		Expect(rec.events).To(HaveLen(1))
+		Expect(rec.events[0]).To(HavePrefix("GristDeleted: "))
+		Expect(rec.events[0]).To(ContainSubstring("--enable-grist"))
+		apps := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionAppsReady)
+		Expect(apps).NotTo(BeNil())
+		Expect(apps.Message).To(ContainSubstring(gristDisabled))
+
+		By("a second pass with the flag off deletes nothing again and says nothing again")
+		_, _, err = off.reconcileApps(ctx, s, newSuitePlatform("prod"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(rec.events).To(HaveLen(1))
+
+		By("the flag is on again: the Suite makes a Grist of its own, and a disable in the Suite deletes it with the flag off or on")
+		_, _, err = on.reconcileApps(ctx, s, newSuitePlatform("prod"))
+		Expect(err).NotTo(HaveOccurred())
+		again := &lasuitev1alpha1.Grist{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "grist"}, again)).To(Succeed())
+		Expect(again.UID).NotTo(Equal(g.UID))
+		s.Spec.Apps.Grist.Enabled = false
+		_, _, err = off.reconcileApps(ctx, s, newSuitePlatform("prod"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(again), &lasuitev1alpha1.Grist{}))).To(BeTrue())
 	})
 
 	It("does not write on a Grist that it did not create and whose fields differ (review Q1; the equal case: \"records a Grist only when it creates it\"), and owns the adminEmail of the one it made", func() {

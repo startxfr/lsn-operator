@@ -571,10 +571,12 @@ func (r *SuiteReconciler) writeBackOwned(ctx context.Context, s *lasuitev1alpha1
 	return r.Update(ctx, current, client.FieldOwner(suiteFieldOwner))
 }
 
-// deleteDisabledApps deletes the resources of the apps that the Suite does not enable (deleteDisabledApp).
+// deleteDisabledApps deletes the resources of the apps that the Suite does not enable (deleteDisabledApp), and the Grist that the Suite made while this operator does not run Grist (the flag
+// --enable-grist is off): D4 of the user (2026-12-22), the flag is a kill switch for what the Suite made, exactly as a disable of Grist in the Suite is. Only the Grist resource goes, and
+// with it the workloads of its release; the database, the bucket, the Valkey and its volume, the claims and the Secrets stay (deleteDisabledApp).
 func (r *SuiteReconciler) deleteDisabledApps(ctx context.Context, s *lasuitev1alpha1.Suite) error {
 	for _, app := range suiteApps {
-		if app.settings(s.Spec.Apps) != nil {
+		if settings := app.settings(s.Spec.Apps); settings != nil && !r.gristIsOff(app, settings) {
 			continue
 		}
 		current := app.kind.newObject()
@@ -610,6 +612,10 @@ func (r *SuiteReconciler) deleteDisabledApp(ctx context.Context, s *lasuitev1alp
 			return r.forgetApp(ctx, s, app.name)
 		case err != nil:
 			return err
+		}
+		if app.name == release.AppGrist {
+			r.warn(s, "GristDeleted", "Grist %s is deleted, with its workloads: the Suite disables it, or this operator runs without --enable-grist. Its database, its bucket, its Valkey with "+
+				"its volume, the claims of its doc workers and the Secrets of its connections stay until you remove them (user guide, infrastructure)", app.name)
 		}
 		if app.name == release.AppMessages {
 			r.warn(s, "MessagesDeleted", "Messages %s is disabled in the Suite and is deleted, with its Secret %s: the salt key of "+
