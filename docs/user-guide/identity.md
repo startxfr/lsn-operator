@@ -176,8 +176,8 @@ no longer signs users in through it. The objects that stay, for a Suite `<suite>
 
 - the realm that the operator made: `spec.identity.realm`, or `<namespace>-<suite>` when it is empty. The realm and the
   clients that the operator made carry the attribute `lasuite.startx.fr/managed` with the value `<namespace>/<suite>`;
-- in it, the clients with that attribute: `docs`, `drive`, `messages`, `serviceaccount-messages` (the identity sync of
-  Messages, which can manage the users of the realm) and the extra clients;
+- in it, the clients with that attribute: `docs`, `drive`, `messages`, `grist` (while Grist was enabled with the flag on),
+  `serviceaccount-messages` (the identity sync of Messages, which can manage the users of the realm) and the extra clients;
 - in the namespace, the Secrets `<suite>-<client>-oidc` of those clients and `<suite>-messages-identity-sync`.
 
 **While the Suite exists, these objects stay until `v0.12`**: the realm stays named by it, and a client that you delete by
@@ -556,7 +556,7 @@ identity sync Secret of Messages, and a Suite whose clients the operator does no
 warning event `ClientSecretPruneFailed`, and holds nothing back. The client IDs `docs`, `drive`, `messages`, `filescanner`, `grist` and
 `serviceaccount-*` are kept for the apps of the Suite. A Suite that was written before `grist` was kept and
 that has an entry of that name is not refused again (the API server checks a stored object only when it changes): the
-operator then ignores the entry, with a Warning event `ExtraClientIgnored`, and the client `grist` is the one of the app.
+operator then ignores the entry, with a Warning event `ExtraClientIgnored`, and the client `grist` is the one of the app. With the flag off, or with Grist not enabled, the app has no client, so an entry named `grist` that the `Suite` still holds (the name is reserved for new entries) is not ignored: its client stays, with the definition of the entry, until you remove the entry.
 
 You can also create a client by hand in the realm, in the Keycloak console. The operator
 never touches a client without its ownership attribute. For the global logout, set its
@@ -575,10 +575,10 @@ with the standard flow, whose only redirect URI is `https://<host>/oauth2/callba
 added in the console is set back to empty at the next pass. The oidc Secret is `<suite>-grist-oidc`. With the flag off the `Suite` makes no client and no Secret for Grist, and removes the ones that it made.
 
 `spec.identity.clients` has no field for Grist. A `Suite` that gives its own clients, or its own provider (or a platform whose realms the operator does not manage), writes the Secret `<suite>-grist-oidc` itself, with `issuer`,
-`clientId` and `clientSecret`; `IdentityReady` says that it is needed (`ClientsRequired`) until it is there.
+`clientId` and `clientSecret`; `IdentityReady` says that it is needed (`ClientsRequired`) until it is there. The Secret that the operator made while it managed the realm (`<suite>-grist-oidc`, controlled by the `Suite`, or with the label of the `Suite` and no controller) is **not** taken for yours when the `Suite` goes to its own provider: `IdentityReady` says `ClientsRequired` and that it was made by the `Suite`, until you delete it and write your own. Otherwise Grist would go on signing users in against the old realm. The client `grist` that the operator made in that realm stays (the known gap F20 above) until the operator manages the realm again or you delete it by hand.
 
 Two objects made by hand before the flag is turned on stop the `Suite`, and you remove them first:
-- a Secret that you planted under the name `<suite>-grist-oidc` makes the `Suite` `Degraded` with the reason `SecretNotControlled` (Grist waits, which is safe): delete it, and the `Suite` writes its own;
+- a Secret that you planted under the name `<suite>-grist-oidc` makes the `Suite` `Degraded` with the reason `SecretNotControlled` (Grist waits, which is safe) when it has no label of the Suite: delete it, and the `Suite` writes its own. A Secret with the label `lasuite.startx.fr/suite: <suite>` and no controller looks, to the `Suite`, like one that a `Suite` of that name released with `Retain`: it takes it back, and **replaces its content** without a refusal. A Secret with that label and another controller is refused;
 - a client `grist` that you made in the Keycloak console of the realm is never adopted: the `Suite` says `RealmConflict`, and the client loop stops, which keeps the clients of Docs, Drive and Messages of that `Suite` from being
   reconciled too. In the console, open the realm of the `Suite`, **Clients**, and delete the client `grist`; the operator makes its own.
 
