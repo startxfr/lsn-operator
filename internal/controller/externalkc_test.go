@@ -297,7 +297,9 @@ var _ = Describe("External Keycloak", func() {
 			}
 			Eventually(func() error { return k8sClient.Create(ctx, sec) }, "5s", "100ms").Should(Succeed())
 		}
-		DeferCleanup(func() { _ = k8sClient.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: name}}) })
+		DeferCleanup(func() {
+			_ = k8sClient.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: name}})
+		})
 		for name2, shape := range map[string][2]bool{"controlled by the Suite": {true, true}, "labelled with no controller (released with Retain)": {true, false}} {
 			put(shape[0], shape[1])
 			s, _ := reconcileSuite(sr, key)
