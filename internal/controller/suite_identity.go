@@ -513,6 +513,14 @@ func (r *SuiteReconciler) syncClients(ctx context.Context, admin keycloak.Admin,
 	if err := r.deleteUnwantedClients(ctx, admin, s, realm, list, wanted); err != nil {
 		return "", "", err
 	}
+	if _, listed := existing[identity.IdentitySyncClientID]; !listed {
+		// The identity sync client of Messages is gone (F28): the Secret that an earlier operator wrote for it holds a dead
+		// credential, and goes, only the one that the Suite controls. A failure is logged.
+		name := clientSecretName(s, identity.IdentitySyncClientID)
+		if err := r.deleteOwnSecret(ctx, s, name); err != nil {
+			logf.FromContext(ctx).Error(err, "cannot delete the Secret of the identity sync client of Messages", "secret", name)
+		}
+	}
 	for _, d := range desired {
 		want := d.client
 		got, found := existing[want.ClientID]

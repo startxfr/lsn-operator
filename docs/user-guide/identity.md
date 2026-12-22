@@ -196,9 +196,12 @@ realm:
   of the operator `v0.5` (`true`), and **never the realm**, which stays with its users;
 - an extra client and `serviceaccount-messages` at once;
 - the client of an app (`docs`, `drive`, `messages`, `grist`) once that app runs on the Secret that the Suite gives now: its
-  spec names that Secret, and it is `Available` at its generation. An app that is disabled or gone holds nothing. There is
-  no timeout, and the wait shows in the condition below. After `spec.identity.realm` is set, the former clients go once
-  the new realm and its clients are reconciled;
+  spec names that Secret, the Secret is not one that the operator made (when the team gives its own), and the app is
+  `Available` at its generation with that very version of the Secret in its last render (`status.oidcSecretVersion`). An
+  app that keeps a Secret of the operator (Grist before you write yours, or an app with no entry in
+  `spec.identity.clients`) holds its client. An app that is disabled or gone holds nothing. There is no timeout, and the
+  wait shows in the condition below. After `spec.identity.realm` is set, the former clients go once the new realm and its
+  clients are reconciled and each app has rolled onto the Secret of the new realm;
 - a client that the team reuses is kept: the Secret that the Suite gives for that app (`spec.identity.clients.<app>`, or
   `<suite>-grist-oidc`) names the client of that same app (`clientId: docs` for Docs), its issuer ends with
   `/realms/<realm>`, and its `clientSecret` is the secret that Keycloak holds for that client (compared in constant time,
@@ -209,6 +212,9 @@ client is gone, never before: a client that Keycloak refuses to delete keeps its
 works is never lost. The revocation is done once a new list of the clients of the realm shows it; the operator then asks
 Keycloak nothing more for that realm, until the Suite manages it again. After `spec.identity.realm` is set the Secrets stay:
 they are the ones of the new realm.
+
+A Suite refused because it gives `spec.identity.clients` to a platform that manages the realms (`ClientsNotAllowed`) has not
+left its realm: nothing is revoked while it is refused.
 
 `IdentityReady` does not change. The condition `IdentityLeftover` says what is left, and the `SuitePlatform` lists these
 Suites in its condition `IdentityLeftovers`:
@@ -223,7 +229,9 @@ Suites in its condition `IdentityLeftovers`:
 | `True`, `PlatformIdentityNotReady` or `ComponentNotReady` | The Keycloak of the platform is not ready, or holds HTTPS. |
 | `False`, `ClientsKept` | Only the clients that the team reuses are left. |
 
-**On a platform that no longer manages the realms** the operator has no Admin API (user decision A of 2026-12-22): the
+**On a platform that no longer manages the realms** (an external Keycloak whose `realmManagement` goes from `Managed` to
+`None`; a move from the managed Keycloak to an external one is another Keycloak, and gives `RecordMismatch`) the operator
+has no Admin API (user decision A of 2026-12-22): the
 clients stay, and once no app uses them the copies of their secrets that the Suite controls are deleted. The client of the
 operator in the master realm, `lsn-operator-<platform>`, stays too, with the admin roles of the realms that it created:
 delete it in the console once no Suite needs it.
@@ -260,7 +268,10 @@ The operator cleans up from the record only:
   another namespace does not (user decision G): the realm is deleted, and the event `RealmSharedAcrossNamespaces` names
   the Suites that name it or use it as their provider. Never share a realm across namespaces. A realm recorded `fromSpec`
   is never deleted: its clients are revoked.
-- A Suite with no record leaves Keycloak alone.
+- A Suite with no record (deleted right at the upgrade, held before its identity step, or whose status was lost): the
+  operator looks at the realm that its spec names, revokes only the clients tagged with the Suite there, and never deletes
+  it. Nothing being known to be left, that look never holds the Suite: a failure, or a refusal, is the Warning
+  `IdentityNotChecked`, and the Suite is released.
 
 What Keycloak answers decides:
 
@@ -273,9 +284,14 @@ What Keycloak answers decides:
 - a record of another Keycloak, or a platform that no longer manages the realms: an entry, and the Suite is released;
 - a `SuitePlatform` that is gone: the Suite is released, and nothing is recorded.
 
-`status.identityResiduals` keeps the newest 32 entries: the Suite, the realm, the reason and the time. Revoke those clients
+`status.identityResiduals` keeps the newest 32 entries: the Suite, the realm, the reason and the time. When it is full, the
+oldest go: the operator log has them, and the Warning `IdentityResidualsFull` says how many. Revoke those clients
 by hand ([below](#cleaning-up-by-hand)), then remove the entries:
 `kubectl patch suiteplatforms.lasuite.startx.fr <platform> --subresource=status --type=json -p '[{"op":"remove","path":"/status/identityResiduals"}]'`.
+
+A Suite made again under the same name, in the same namespace, takes back the realm that a former Suite of that name kept
+with `Retain`, with its users: that is what `Retain` is for. It records it again, so its own `Delete` deletes it. The owner
+attribute names no UID (F23): a namespace that is given to another team keeps the realms of the Suites of the former one.
 
 A client Secret that `v0.11` released with `Retain` (no controller, the label of the Suite) is not the Suite's any more:
 the operator revokes its client but does not delete it. It holds a dead credential: delete it by hand.

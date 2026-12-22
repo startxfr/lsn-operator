@@ -51,14 +51,22 @@ var identityCleanupBound = 30 * time.Minute
 // retried, through the finalizer (user decision D), but for a Suite whose namespace is going away, which waits identityCleanupBound,
 // then is released with an entry too (user decision E). A platform that is gone releases the Suite.
 func (r *SuiteReconciler) cleanUpIdentity(ctx context.Context, s *lasuitev1alpha1.Suite, going bool) error {
-	rec := s.Status.ManagedIdentity
-	work := identityWork(s, rec)
-	if len(work) == 0 {
-		return nil
-	}
 	sp := &lasuitev1alpha1.SuitePlatform{}
 	if err := r.Get(ctx, client.ObjectKey{Name: s.Spec.PlatformRef.Name}, sp); err != nil {
 		return client.IgnoreNotFound(err)
+	}
+	rec := s.Status.ManagedIdentity
+	fallback := rec == nil
+	if fallback && identity.RealmsManaged(sp) {
+		// No record: a Suite that no pass of v0.12 recorded (deleted at the upgrade, or held before the identity step), or whose
+		// status was lost. The realm that its spec names is looked at, and only the clients of the Suite there are revoked: it is
+		// never deleted (C1 of lsn-security, the independent review).
+		rec = &lasuitev1alpha1.IdentityRecord{PlatformUID: sp.UID, Endpoint: identity.KeycloakKey(sp),
+			Realms: []lasuitev1alpha1.RecordedRealm{{Name: identity.RealmName(s), FromSpec: true}}}
+	}
+	work := identityWork(s, rec)
+	if len(work) == 0 {
+		return nil
 	}
 	realms := make([]string, 0, len(work))
 	for _, x := range work {
@@ -73,9 +81,18 @@ func (r *SuiteReconciler) cleanUpIdentity(ctx context.Context, s *lasuitev1alpha
 	}
 	// Past the bound, a Suite whose namespace goes away stops waiting for Keycloak.
 	bounded := going && s.DeletionTimestamp != nil && time.Since(s.DeletionTimestamp.Time) > identityCleanupBound
+	open := realms // the realms that are not done yet
 	wait := func(why string, err error) error {
+		if fallback {
+			// Nothing is known to be left: the fallback is a look, and never holds the Suite.
+			logf.FromContext(ctx).Info("the realm of the spec of a deleted Suite with no record is not looked at", "why", why,
+				"error", fmt.Sprint(err))
+			r.warn(s, "IdentityNotChecked", "this Suite has no record of its realms, and the operator could not look at the realm "+
+				"%s that its spec names (%s): revoke its clients there by hand, if any (identity.md)", realms[0], why)
+			return nil
+		}
 		if bounded {
-			return r.leaveResidual(ctx, s, sp, realms, residualUnreachable, "the namespace is being deleted and "+why)
+			return r.leaveResidual(ctx, s, sp, open, residualUnreachable, "the namespace is being deleted and "+why)
 		}
 		if err == nil {
 			err = errors.New(why)
@@ -92,7 +109,8 @@ func (r *SuiteReconciler) cleanUpIdentity(ctx context.Context, s *lasuitev1alpha
 	}
 	var left []string
 	var refused, unverified bool
-	for _, x := range work {
+	for i, x := range work {
+		open = append(slices.Clone(left), realms[i:]...)
 		var outcome cleanupOutcome
 		if s.Spec.DeletionPolicy == lasuitev1alpha1.DeletionPolicyDelete && !x.FromSpec {
 			outcome, err = r.deleteRecordedRealm(ctx, admin, s, sp, x.Name)
@@ -109,6 +127,10 @@ func (r *SuiteReconciler) cleanUpIdentity(ctx context.Context, s *lasuitev1alpha
 		}
 	}
 	switch {
+	case fallback && (refused || unverified):
+		// Keycloak refuses to show a realm that the operator did not make: with no record, that is no proof that something of
+		// the Suite is left there, and the platform gets no entry.
+		return wait("Keycloak refused it", nil)
 	case refused:
 		return r.leaveResidual(ctx, s, sp, left, residualForbidden, "Keycloak refused to clean them up")
 	case unverified:
@@ -262,6 +284,13 @@ func (r *SuiteReconciler) leaveResidual(ctx context.Context, s *lasuitev1alpha1.
 		entries = append(entries, e)
 	}
 	if len(entries) > maxIdentityResiduals {
+		// The oldest go, and the operator log keeps them: an event of this Suite does not name what other Suites left.
+		for _, e := range entries[maxIdentityResiduals:] {
+			logf.FromContext(ctx).Info("an entry of status.identityResiduals is dropped: the list is full", "platform", sp.Name,
+				"suite", e.Suite, "realm", e.Realm, "reason", e.Reason, "time", e.Time.UTC().Format(time.RFC3339))
+		}
+		r.warn(s, "IdentityResidualsFull", "status.identityResiduals of SuitePlatform %s is full: its %d oldest entries are "+
+			"dropped, and the operator log has them", sp.Name, len(entries)-maxIdentityResiduals)
 		entries = entries[:maxIdentityResiduals]
 	}
 	next.Status.IdentityResiduals = entries

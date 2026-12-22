@@ -63,6 +63,11 @@ func (r *SuiteReconciler) reconcileLeftIdentity(ctx context.Context, s *lasuitev
 	if sp == nil || !sp.DeletionTimestamp.IsZero() {
 		return 0, nil
 	}
+	if identity.ClientsRefused(s, sp) {
+		// spec.identity.clients on a platform that manages the realms is refused (ClientsNotAllowed), and the refusal changes
+		// nothing: the Suite still manages its realm, and its apps wait as they are. Nothing is revoked (the independent review).
+		return 0, nil
+	}
 	managed := ""
 	if identity.UsesManagedIdentity(s, sp) {
 		managed = identity.RealmName(s)
@@ -108,7 +113,7 @@ func (r *SuiteReconciler) reconcileLeftIdentity(ctx context.Context, s *lasuitev
 			"revoked once realm %s and its clients are reconciled", cappedNames(names), managed))
 		return identityRecheck, nil
 	}
-	gate, orphans, err := r.revocationGate(ctx, s)
+	gate, orphans, err := r.revocationGate(ctx, s, managed == "")
 	if err != nil {
 		return 0, err
 	}
@@ -180,9 +185,14 @@ func unrevokedPending(rec *lasuitev1alpha1.IdentityRecord, managed string) []str
 
 // revocationGate tells which clients of the apps wait, by client ID (the name of the app): an app that the Suite recorded in
 // status.createdApps, that exists and that it controls, holds its client until it runs on the oidc Secret that the Suite gives
-// now: its spec names that Secret, and it is Available at its generation. An app that is not there holds nothing; an app of that
-// name that the Suite does not control holds nothing either, and is reported (orphans).
-func (r *SuiteReconciler) revocationGate(ctx context.Context, s *lasuitev1alpha1.Suite) (map[string]string, []string, error) {
+// now. That is the effect, not the intent (as appsHoldHTTPS): its spec names that Secret, the Secret is there, it is not one that
+// the operator made when the Suite gives its own clients (team), and the app is Available, observed at its generation, with the
+// version of that very Secret in its last render. A waiting app keeps the Available that it had, and the Secret of Grist, the
+// fallback name of an app with no entry in spec.identity.clients and the Secrets of a new realm keep their names: the name and
+// Available alone would let a client go while the pods still use it (the independent review). An app that is not there holds
+// nothing; an app of that name that the Suite does not control holds nothing either, and is reported (orphans).
+func (r *SuiteReconciler) revocationGate(ctx context.Context, s *lasuitev1alpha1.Suite,
+	team bool) (map[string]string, []string, error) {
 	gate := map[string]string{}
 	var orphans []string
 	for _, app := range suiteApps {
@@ -204,14 +214,29 @@ func (r *SuiteReconciler) revocationGate(ctx context.Context, s *lasuitev1alpha1
 		}
 		want := appConnections(s, app.name, false).OIDC
 		got := obj.GetAppSpec().Connections.OIDC
-		available := meta.FindStatusCondition(obj.GetAppStatus().Conditions, lasuitev1alpha1.ConditionAvailable)
-		switch {
-		case want == nil || got == nil || got.Name != want.Name:
+		if want == nil || got == nil || got.Name != want.Name {
 			gate[app.name] = "the app " + app.name + " does not name the oidc Secret that the Suite gives yet"
-		case !obj.GetDeletionTimestamp().IsZero():
+			continue
+		}
+		if !obj.GetDeletionTimestamp().IsZero() {
 			gate[app.name] = "the app " + app.name + " is being deleted"
-		case available == nil || available.Status != metav1.ConditionTrue || available.ObservedGeneration != obj.GetGeneration():
-			gate[app.name] = "the app " + app.name + " is not Available on its spec yet"
+			continue
+		}
+		named := &corev1.Secret{}
+		switch err := r.reader().Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: got.Name}, named); {
+		case apierrors.IsNotFound(err):
+			gate[app.name] = "the oidc Secret that the app " + app.name + " names is not there"
+			continue
+		case err != nil:
+			return nil, nil, err
+		}
+		st := obj.GetAppStatus()
+		switch {
+		case team && leftoverOIDC(named):
+			gate[app.name] = "the app " + app.name + " still runs on a Secret that the operator made"
+		case !meta.IsStatusConditionTrue(st.Conditions, lasuitev1alpha1.ConditionAvailable) ||
+			st.ObservedGeneration != obj.GetGeneration() || st.OIDCSecretVersion != named.ResourceVersion:
+			gate[app.name] = "the app " + app.name + " does not run on the oidc Secret that the Suite gives yet"
 		}
 	}
 	return gate, orphans, nil
@@ -229,7 +254,7 @@ func (r *SuiteReconciler) revokeIn(ctx context.Context, admin keycloak.Admin, s 
 		return leftResult{done: true}
 	case errors.Is(err, keycloak.ErrForbidden):
 		log.Error(err, "cannot read a realm that the Suite left")
-		return leftResult{unverified: true}
+		return leftResult{unverified: true, refused: true}
 	case err != nil:
 		log.Error(err, "cannot read a realm that the Suite left")
 		return leftResult{failed: true, hung: !keycloakAnswered(err)}
@@ -244,8 +269,8 @@ func (r *SuiteReconciler) revokeIn(ctx context.Context, admin keycloak.Admin, s 
 	list, err := admin.ListClients(ctx, realm)
 	if err != nil {
 		log.Error(err, "cannot list the clients of a realm that the Suite left")
-		return leftResult{failed: !errors.Is(err, keycloak.ErrForbidden), unverified: errors.Is(err, keycloak.ErrForbidden),
-			hung: !keycloakAnswered(err)}
+		forbidden := errors.Is(err, keycloak.ErrForbidden)
+		return leftResult{failed: !forbidden, unverified: forbidden, refused: forbidden, hung: !keycloakAnswered(err)}
 	}
 	kept := map[string]bool{}
 	if keep {
@@ -341,7 +366,12 @@ func (r *SuiteReconciler) keptClients(ctx context.Context, admin keycloak.Admin,
 			continue
 		}
 		sec := &corev1.Secret{}
-		err := r.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: slot.secret}, sec)
+		key := client.ObjectKey{Namespace: s.Namespace, Name: slot.secret}
+		err := r.Get(ctx, key, sec)
+		if apierrors.IsNotFound(err) {
+			// The cache may not have seen a Secret that the team made a moment ago: a miss there would revoke a client in use.
+			err = r.reader().Get(ctx, key, sec)
+		}
 		switch {
 		case apierrors.IsNotFound(err):
 			continue

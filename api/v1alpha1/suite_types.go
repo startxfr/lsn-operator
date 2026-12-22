@@ -302,7 +302,8 @@ type SuiteStatus struct {
 	CreatedApps map[string]types.UID `json:"createdApps,omitempty"`
 	// ManagedIdentity is the record of the realms that the operator managed for this Suite (F20). The operator alone writes it, and
 	// it acts on a realm, to revoke the clients of the Suite there or to delete it, only when this record names it, on the Keycloak
-	// that the record names: a Suite made again under the same name starts with no record.
+	// that the record names. A Suite made again under the same name starts with no record, and records again a realm that its
+	// spec names and that is tagged with it, such as the realm that a former Suite of that name kept with Retain.
 	// +optional
 	ManagedIdentity *IdentityRecord `json:"managedIdentity,omitempty"`
 }
