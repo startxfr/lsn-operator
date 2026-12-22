@@ -731,6 +731,46 @@ resource of a `Suite` by hand.
   `config/rbac/delegation_roles.yaml` grant no verb on a status). A cluster that aggregates a status verb of
   `suites/status` into a role of a team breaks it.
 
+## Upgrading the operator to v0.11.2
+
+- **The yhub pods (server and worker) of every Docs with `collaborationDatabase`, so of every `Suite` with Docs, roll once,
+  and the yhub init-db Job runs again.** yhub connects only to its own database: `POSTGRES` names no
+  database and `PGDATABASE` names it. Its init Job no longer goes through the maintenance database `postgres`, which
+  CloudNativePG 1.31.0 and later close to `PUBLIC` on the clusters that they bootstrap ([compatibility](../compatibility.md)).
+  On such a cluster, the Docs of a `Suite` made under `v0.11.0` or `v0.11.1` never became `Available` (*User does not have
+  CONNECT privilege*); it starts after the upgrade, with nothing else to do. No privilege is granted. A standalone Docs with no
+  `collaborationDatabase` keeps the database in the URL: its role needs `CREATEDB` and `CONNECT` on `postgres`
+  ([connections](connections.md)).
+- **ClusterRoles left over from `v0.10` and earlier.** Up to `v0.10.x` the operator shipped the scaffolded roles
+  `lsn-operator-<kind>-admin-role`, `-editor-role` and `-viewer-role` for `docs`, `drive`, `messages`, `filescanner` and
+  `suite` (15 ClusterRoles). `v0.11` replaced them with the delegation roles of
+  [ADR-0028](../adr/ADR-0028-access-model-rbac-enrolment-and-delegation.md) (`lsn-operator-docs-admin` and the others, without
+  `-role`). They may stay after an upgrade (on the lab they were still there after the upgrades from `v0.10`), and a re-apply of
+  `install.yaml` (server-side, no prune) keeps them too. The operator no longer uses them, and a cluster admin may delete
+  them. First, read-only, the ones that exist, and the bindings that still name one:
+
+  ```sh
+  kubectl get clusterrole -o name | grep -E '/lsn-operator-(docs|drive|messages|filescanner|suite)-(admin|editor|viewer)-role$'
+  kubectl get clusterrolebindings,rolebindings -A \
+    -o custom-columns=NAME:.metadata.name,NAMESPACE:.metadata.namespace,ROLE:.roleRef.name \
+    | grep -E 'lsn-operator-(docs|drive|messages|filescanner|suite)-(admin|editor|viewer)-role\b'
+  ```
+
+  With no binding left, a server dry run of the delete, by fixed names (`--ignore-not-found` skips a name that does not
+  exist; the dry run deletes nothing):
+
+  ```sh
+  kubectl delete clusterrole --dry-run=server --ignore-not-found \
+    lsn-operator-docs-admin-role lsn-operator-docs-editor-role lsn-operator-docs-viewer-role \
+    lsn-operator-drive-admin-role lsn-operator-drive-editor-role lsn-operator-drive-viewer-role \
+    lsn-operator-messages-admin-role lsn-operator-messages-editor-role lsn-operator-messages-viewer-role \
+    lsn-operator-filescanner-admin-role lsn-operator-filescanner-editor-role lsn-operator-filescanner-viewer-role \
+    lsn-operator-suite-admin-role lsn-operator-suite-editor-role lsn-operator-suite-viewer-role
+  ```
+
+  The real delete is the same command without `--dry-run=server`. Do not delete `lsn-operator-suiteplatform-admin-role`,
+  `-editor-role` or `-viewer-role`: `v0.11` still ships them.
+
 ## Known behaviour
 
 - **The built-in Valkey moves to 8.1.13 in `v0.11.0`** (since `rc.2`): at the upgrade of the operator, the durable and the cache
