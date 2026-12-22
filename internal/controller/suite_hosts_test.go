@@ -32,15 +32,17 @@ func suiteAppSettings(s *lasuitev1alpha1.Suite, app string) *lasuitev1alpha1.Sui
 		return s.Spec.Apps.Drive
 	case "messages":
 		return &s.Spec.Apps.Messages.SuiteApp
+	case "grist":
+		return &s.Spec.Apps.Grist.SuiteApp
 	}
 	panic(app)
 }
 
 // TestEachAppHostnameIsChecked checks item 4 of lsn-security's R11 on 5e9b458..8df426a: the hostname of each app that has one
-// (Docs, Drive, Messages) is refused by the Suite when it is no DNS name, with or without a platform, and by its apps when it is
+// (Docs, Drive, Messages, and Grist since L6) is refused by the Suite when it is no DNS name, with or without a platform, and by its apps when it is
 // no DNS name or outside allowedDomains.
 func TestEachAppHostnameIsChecked(t *testing.T) {
-	for _, app := range []string{"docs", "drive", "messages"} {
+	for _, app := range []string{"docs", "drive", "messages", "grist"} {
 		for _, tc := range []struct {
 			name, host string
 			allowed    []string
@@ -53,6 +55,11 @@ func TestEachAppHostnameIsChecked(t *testing.T) {
 			{"outside allowedDomains", app + ".evil.test", []string{"example.com", "*.example.com"}, true},
 		} {
 			s, sp := kindsSuite()
+			if app == "grist" {
+				// The other names of Grist are inside allowedDomains in every row, so a row refuses only the hostname.
+				s.Spec.Apps.Grist = &lasuitev1alpha1.SuiteGristApp{SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true},
+					GristSettings: lasuitev1alpha1.GristSettings{UntrustedHostname: "content-grist.example.com"}}
+			}
 			sp.Spec.AllowedDomains = tc.allowed
 			suiteAppSettings(s, app).Hostname = tc.host
 			refusal := suiteHostsRefusal(s, sp)
@@ -257,4 +264,41 @@ func (w *hostFieldWalker) item(t reflect.Type, name string, depth int) (reflect.
 		return v, true
 	}
 	return reflect.Value{}, false
+}
+
+// TestGristOwnHostnamesAreChecked checks the Grist resource of an owner other than a Suite (no Suite, so no suiteHostnames): spec.hostname is
+// refused by setURL, with the rule in the message, and the untrusted hostname and the workers domain by gristHostsRefusal, each with DomainNotAllowed
+// (lsn-operator's request on the rebase of the Grist chain onto v0.11.3).
+func TestGristOwnHostnamesAreChecked(t *testing.T) {
+	r := &appReconciler{app: gristApp{enabled: true}}
+	for _, host := range []string{"Grist.example.com", "10.0.0.1", "localhost", "grist.example.com/x"} {
+		g := &lasuitev1alpha1.Grist{}
+		g.Spec.Hostname = host
+		stop := r.setURL(g)
+		if stop == nil || stop.reason != lasuitev1alpha1.ReasonDomainNotAllowed || !strings.Contains(stop.message, "is not a valid hostname") {
+			t.Errorf("spec.hostname %q: got %+v, want DomainNotAllowed", host, stop)
+		}
+		if stop == nil && g.Status.URL != "" {
+			t.Errorf("spec.hostname %q: the URL %s was set", host, g.Status.URL)
+		}
+	}
+	good := &lasuitev1alpha1.Grist{}
+	good.Spec.Hostname = "grist.example.com"
+	if stop := r.setURL(good); stop != nil || good.Status.URL != "https://grist.example.com" {
+		t.Errorf("a DNS name: got %+v and URL %q", stop, good.Status.URL)
+	}
+	for _, tc := range []struct{ name, untrusted, workers, bad string }{
+		{"the untrusted hostname", "Content.example.net", "example.com", "Content.example.net"},
+		{"the untrusted hostname with a path", "content.example.net/x", "example.com", "content.example.net/x"},
+		{"the workers domain", "content.example.net", "Example.com", "Example.com"},
+		{"the workers domain as an address", "content.example.net", "10.0.0.1", "10.0.0.1"},
+	} {
+		g := &lasuitev1alpha1.Grist{}
+		g.Spec.UntrustedHostname, g.Spec.WorkersDomain = tc.untrusted, tc.workers
+		stop := gristHostsRefusal(g)
+		if stop == nil || stop.reason != lasuitev1alpha1.ReasonDomainNotAllowed || !strings.Contains(stop.message, "is not a valid hostname") ||
+			!strings.Contains(stop.message, tc.bad) {
+			t.Errorf("%s: got %+v, want DomainNotAllowed naming %s", tc.name, stop, tc.bad)
+		}
+	}
 }
