@@ -288,7 +288,7 @@ the StatefulSet and the pods go before the resource, whatever other finalizer ho
 for what a `Suite` made, and the `Suite` says it once in the event `GristDeleted`. A Grist that no `Suite` made is not touched. What the operator made around the resource stays until you remove it by hand:
 the claims of the doc workers (the volume claim templates of a StatefulSet are not garbage-collected), the Valkey of Grist (StatefulSet, volume and the Secret `<suite>-valkey-grist`), the connection Secrets
 `<suite>-grist-*`, the database and the role `grist` in PostgreSQL (the role can still log in with the password of `<suite>-grist-database`) and the documents in the bucket. Two events say what cannot proceed:
-`GristDeleteHeld` (a finalizer that is not the operator's holds the `Grist`: its workloads were asked to go first and stay until the holder lets it go) and `GristKillSwitchForbidden` (the operator may not delete Grist in a
+`GristDeleteHeld` (a finalizer that is not the operator's holds the `Grist`: its workloads are deleted first, and the `Grist` resource itself stays until that finalizer is removed; check that its pods are gone) and `GristKillSwitchForbidden` (the operator may not delete Grist in a
 namespace that is no longer enrolled for the platform: enrol it again, or delete the `Grist` by hand; it keeps running until then).
 
 **Grist does not run on a service that the platform gives to every Suite.** Until the isolation per `Suite` is done (ADR-0024, D5 slice 2), a `Suite` that enables Grist must have its own PostgreSQL and its own object storage
