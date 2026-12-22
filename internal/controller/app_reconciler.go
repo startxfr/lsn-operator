@@ -219,11 +219,8 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 	}
 	if internal, ok := r.app.(internalApp); ok {
 		st.URL = internal.serviceURL(a)
-	} else {
-		if spec.Hostname == "" {
-			return step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, "spec.hostname is required", 0}
-		}
-		st.URL = "https://" + spec.Hostname
+	} else if stop := publicURL(spec, st); stop != nil {
+		return *stop
 	}
 	app, ok := resolved.Release.Apps[r.app.releaseApp()]
 	if !ok {
@@ -723,6 +720,12 @@ func (r *appReconciler) suiteManagedStep(ctx context.Context, a appObject, owner
 		return &step{stateDegraded, lasuitev1alpha1.ReasonReleaseUnavailable,
 			fmt.Sprintf("the SuitePlatform %s of the Suite cannot be read", owner.Spec.PlatformRef.Name), retryDelay}
 	}
+	// Some values of the app come from the Suite and not from its own fields (the SDK origin of Drive is the hostname of
+	// Messages): while the Suite names a host that it refuses, the app applies nothing either (lsn-security, v0.11.3).
+	if refusal := suiteHostsRefusal(owner, sp); refusal != nil {
+		return &step{stateDegraded, refusal.Reason, fmt.Sprintf("the Suite %s is refused, and nothing is applied until it is "+
+			"not: %s", owner.Name, refusal.Message), retryDelay}
+	}
 	// The connections that follow the state of the Suite come from that state, never from the resource: the apps Secret of Docs
 	// and Drive exists once the Suite points them to its file scanner, and search follows SearchReady of the Suite.
 	scanning, stop := r.suiteScanning(ctx, a, owner, app)
@@ -754,6 +757,20 @@ func (r *appReconciler) suiteManagedStep(ctx context.Context, a appObject, owner
 			"resource as the app that it manages yet (status.createdApps): nothing is applied until it does", owner.Name), waitDelay}
 	}
 	takeSuiteSpec(a, want)
+	return nil
+}
+
+// publicURL sets the URL of an app that is reached from outside the cluster, or gives the step that stops it: the hostname is
+// required, and must be a lowercase DNS name, since it reaches the Route, the URLs of the app and its values as written
+// (lsn-security, v0.11.3).
+func publicURL(spec *lasuitev1alpha1.AppSpec, st *lasuitev1alpha1.AppStatus) *step {
+	if spec.Hostname == "" {
+		return &step{stateDegraded, lasuitev1alpha1.ReasonInvalidSpec, "spec.hostname is required", 0}
+	}
+	if refusal := access.HostnameRefusal(spec.Hostname); refusal != nil {
+		return &step{stateDegraded, refusal.Reason, refusal.Message, 0}
+	}
+	st.URL = "https://" + spec.Hostname
 	return nil
 }
 

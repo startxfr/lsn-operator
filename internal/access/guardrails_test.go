@@ -7,6 +7,7 @@ SPDX-License-Identifier: MIT
 package access
 
 import (
+	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -61,6 +62,40 @@ func TestNamespaceAllowed(t *testing.T) {
 	}
 }
 
+// TestHostnameRefusal checks the hostname check of v0.11.3 (lsn-security): a lowercase DNS-1123 name with labels of at most
+// 63 characters, whatever the platform allows.
+func TestHostnameRefusal(t *testing.T) {
+	label63 := strings.Repeat("a", 63)
+	long := strings.Repeat(label63+".", 4)[:253]
+	for _, host := range []string{"docs.example.org", "a", "xn--bcher-kva.example", "a-b.c0", label63 + ".example.org", long} {
+		if !ValidHostname(host) {
+			t.Errorf("%q refused", host)
+		}
+		if r := HostnameRefusal(host); r != nil {
+			t.Errorf("%q: %+v", host, r)
+		}
+	}
+	for _, host := range []string{"Docs.example.org", "docs.example.org.", "docs..example.org", ".docs.example.org",
+		"docs.example.org/x", "docs.example.org#x", "user@docs.example.org", "docs.example.org:443", "docs.example.org?x",
+		"*.example.org", " docs.example.org", "docs.example.org ", "docs.exa mple.org", "-docs.example.org", "docs-.example.org",
+		"docs_x.example.org", "docs.example.org\n", label63 + "a.example.org", long + "a", "dócs.example.org"} {
+		if ValidHostname(host) {
+			t.Errorf("%q accepted", host)
+		}
+		r := HostnameRefusal("docs.example.org", "", host)
+		if r == nil || r.Reason != lasuitev1alpha1.ReasonDomainNotAllowed {
+			t.Errorf("%q: %+v", host, r)
+		}
+	}
+	if r := HostnameRefusal("", ""); r != nil {
+		t.Errorf("an empty host is the caller's: %+v", r)
+	}
+	r := HostnameRefusal(strings.Repeat("A", 100000))
+	if r == nil || len(r.Message) > 300 {
+		t.Errorf("the message quotes a bounded part of the host: %d bytes", len(r.Message))
+	}
+}
+
 func TestGuardrails(t *testing.T) {
 	sp := &lasuitev1alpha1.SuitePlatform{ObjectMeta: metav1.ObjectMeta{Name: "prod"}}
 	if r := Guardrails(sp, "acme", nil, "acme.example.com"); r != nil {
@@ -77,5 +112,9 @@ func TestGuardrails(t *testing.T) {
 	}
 	if r := Guardrails(sp, "acme", nil, "acme.example.org"); r != nil {
 		t.Errorf("an allowed namespace and domain: %+v", r)
+	}
+	if r := DomainsRefusal(sp, strings.Repeat("x", 100000)+"\n.example.com"); r == nil || len(r.Message) > 400 ||
+		strings.Contains(r.Message, "\n") {
+		t.Errorf("the message quotes a bounded part of the host, on one line: %+v", r)
 	}
 }

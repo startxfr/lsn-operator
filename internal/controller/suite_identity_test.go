@@ -115,6 +115,37 @@ var _ = Describe("Suite realm", func() {
 		Expect(string(got.Data["clientSecret"])).To(Equal("planted"), "the Suite wrote nothing into it")
 	})
 
+	It("refuses a hostname that is no DNS name before any client or Secret is made, on a platform with no allowedDomains (v0.11.3)",
+		func() {
+			key, fake, r := setup("rlm-host", true)
+			s := &lasuitev1alpha1.Suite{}
+			Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+			s.Spec.Apps.Docs.Hostname = "docs.example.org/x#"
+			Expect(k8sClient.Update(ctx, s)).To(Succeed())
+			s, _ = reconcileSuite(r, key)
+			c := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionDegraded, metav1.ConditionTrue,
+				lasuitev1alpha1.ReasonDomainNotAllowed)
+			Expect(c.Message).To(ContainSubstring(`"docs.example.org/x#"`))
+			Expect(fake.Calls).To(BeEmpty(), "no call to Keycloak")
+			Expect(controllerutil.ContainsFinalizer(s, lasuitev1alpha1.Finalizer)).To(BeFalse())
+			err := k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "rlm-host-docs-oidc"}, &corev1.Secret{})
+			Expect(apierrors.IsNotFound(err)).To(BeTrue(), "no client Secret: %v", err)
+
+			// Upper case is refused too: a Route has none.
+			s.Spec.Apps.Docs.Hostname = "Docs.example.org"
+			Expect(k8sClient.Update(ctx, s)).To(Succeed())
+			s, _ = reconcileSuite(r, key)
+			expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionDegraded, metav1.ConditionTrue,
+				lasuitev1alpha1.ReasonDomainNotAllowed)
+			Expect(fake.Calls).To(BeEmpty(), "no call to Keycloak")
+
+			s.Spec.Apps.Docs.Hostname = "docs.example.org"
+			Expect(k8sClient.Update(ctx, s)).To(Succeed())
+			reconcileSuite(r, key)
+			Expect(fake.ClientByClientID("default-rlm-host", "docs").RedirectURIs).To(
+				Equal([]string{"https://docs.example.org/api/v1.0/callback/"}))
+		})
+
 	It("waits for the identity of its platform, and is not Available meanwhile", func() {
 		key, fake, r := setup("rlm-wait", false)
 		s, _ := reconcileSuite(r, key)

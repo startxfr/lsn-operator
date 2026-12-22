@@ -191,7 +191,7 @@ func TestAppFetchesOnlyNamedReleases(t *testing.T) {
 	} {
 		isController := true
 		suite := &lasuitev1alpha1.Suite{ObjectMeta: metav1.ObjectMeta{Name: "s", Namespace: "acme", UID: "u1"},
-			Spec: lasuitev1alpha1.SuiteSpec{PlatformRef: lasuitev1alpha1.PlatformReference{Name: "p"},
+			Spec: lasuitev1alpha1.SuiteSpec{PlatformRef: lasuitev1alpha1.PlatformReference{Name: "p"}, Domain: "acme.example.com",
 				Apps: lasuitev1alpha1.SuiteApps{Docs: &lasuitev1alpha1.SuiteApp{Enabled: true}}}, Status: tc.status}
 		if !tc.noDigests {
 			suite.Status.ReleaseDigests = digests
@@ -333,7 +333,7 @@ func TestAppsFollowTheDomainsOfTheirPlatform(t *testing.T) {
 		Spec: lasuitev1alpha1.SuitePlatformSpec{AllowedDomains: []string{"*.example.com"}}}
 	isController := true
 	suite := &lasuitev1alpha1.Suite{ObjectMeta: metav1.ObjectMeta{Name: "s", Namespace: "acme", UID: "u1"},
-		Spec: lasuitev1alpha1.SuiteSpec{PlatformRef: lasuitev1alpha1.PlatformReference{Name: "p"},
+		Spec: lasuitev1alpha1.SuiteSpec{PlatformRef: lasuitev1alpha1.PlatformReference{Name: "p"}, Domain: "acme.example.com",
 			Apps: lasuitev1alpha1.SuiteApps{Docs: &lasuitev1alpha1.SuiteApp{Enabled: true}}},
 		Status: lasuitev1alpha1.SuiteStatus{Version: a9, ReleaseDigests: map[string]string{a9: fakeDigest(a9)}}}
 	app := func(namespace, hostname string, owned bool) *lasuitev1alpha1.Docs {

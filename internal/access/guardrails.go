@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/util/validation"
+
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 )
 
@@ -25,14 +27,64 @@ func Guardrails(sp *lasuitev1alpha1.SuitePlatform, namespace string, namespaceLa
 				"adds it to the platform, and nothing is applied until then", sp.Name, namespace, sp.Spec.AllowedNamespaces,
 			sp.Spec.NamespaceSelector)}
 	}
+	return DomainsRefusal(sp, hosts...)
+}
+
+// DomainsRefusal refuses the first host that the allowedDomains of the platform do not allow, or nil. An empty host is
+// skipped.
+func DomainsRefusal(sp *lasuitev1alpha1.SuitePlatform, hosts ...string) *Refusal {
 	for _, host := range hosts {
 		if host != "" && !DomainAllowed(sp.Spec.AllowedDomains, host) {
 			return &Refusal{lasuitev1alpha1.ReasonDomainNotAllowed, fmt.Sprintf(
 				"the SuitePlatform %s does not allow the host %s (allowedDomains %v): nothing is applied until it does or the "+
-					"host changes", sp.Name, host, sp.Spec.AllowedDomains)}
+					"host changes", sp.Name, shownHost(host), sp.Spec.AllowedDomains)}
 		}
 	}
 	return nil
+}
+
+// maxShownHost is the length of a refused host that a message quotes: the field has no length limit in the CRD, and a
+// condition message has one.
+const maxShownHost = 80
+
+// shownHost is a host as a message quotes it: quoted, so that no character of it is taken for the message, and cut after
+// maxShownHost bytes, with "..." after the closing quote.
+func shownHost(host string) string {
+	if len(host) > maxShownHost {
+		return fmt.Sprintf("%q...", host[:maxShownHost])
+	}
+	return fmt.Sprintf("%q", host)
+}
+
+// HostnameRefusal refuses the first hostname that is not a lowercase DNS-1123 name: at most 253 characters, labels of 1 to
+// 63 characters of a-z, 0-9 and -, that start and end with a letter or a digit, and no trailing dot. A hostname names a
+// Route and goes, as written, into URLs: the redirect URIs and the web origin of a Keycloak client, the SDK origin of
+// Drive, the Drive URL of Messages, the CORS rule that the operator expects on a bucket. Such a host never had a working
+// Route, and a character such as / # @ : ? * would change what those URLs mean. It runs on every
+// platform, also one that sets no allowedDomains. An empty hostname is skipped: the caller derives it or requires it.
+func HostnameRefusal(hosts ...string) *Refusal {
+	for _, host := range hosts {
+		if host == "" || ValidHostname(host) {
+			continue
+		}
+		return &Refusal{lasuitev1alpha1.ReasonDomainNotAllowed, fmt.Sprintf(
+			"the host %s is not a valid hostname (a lowercase DNS-1123 name, at most 253 characters, labels of at most 63): "+
+				"nothing is applied until it changes", shownHost(host))}
+	}
+	return nil
+}
+
+// ValidHostname tells whether a host is a lowercase DNS-1123 name, with labels of at most 63 characters.
+func ValidHostname(host string) bool {
+	if len(validation.IsDNS1123Subdomain(host)) > 0 {
+		return false
+	}
+	for label := range strings.SplitSeq(host, ".") {
+		if len(validation.IsDNS1123Label(label)) > 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // NamespaceAllowed tells whether a namespace is named, or carries every label of the selector. With neither set, every

@@ -9,6 +9,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -409,5 +410,91 @@ func TestTheScanningOfASuiteAppComesFromTheSuite(t *testing.T) {
 	stopped.Status.Conditions[0].ObservedGeneration = 3
 	if st := run(stopped, moved, apps); st == nil || st.reason != lasuitev1alpha1.ReasonPolicyRefused {
 		t.Errorf("a Suite that wrote its apps for this spec: %+v", st)
+	}
+}
+
+// TestTheAppsOfARefusedSuiteWait checks finding 1 of the independent review of the hostname guard (v0.11.3): the Drive of a
+// Suite renders the SDK origin from the hostname of Messages, read from the Suite and not from its own fields, so while the
+// Suite names a hostname that is no DNS name, or a host that its platform does not allow, its apps apply nothing either.
+func TestTheAppsOfARefusedSuiteWait(t *testing.T) {
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{lasuitev1alpha1.AddToScheme, corev1.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app, _ := suiteAppFor(release.AppDrive, release.AppDrive)
+	run := func(change func(*lasuitev1alpha1.Suite, *lasuitev1alpha1.SuitePlatform)) *step {
+		s, sp := kindsSuite()
+		s.Status.CreatedApps = map[string]types.UID{"drive": "d1"}
+		change(s, sp)
+		d := suiteAppObject(s, sp, app, s.Spec.Apps.Drive, false, a9).(*lasuitev1alpha1.Drive)
+		d.UID = "d1"
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sp).Build()
+		r := &appReconciler{Client: c, app: driveApp{}}
+		return r.suiteManagedStep(context.Background(), d, s, func(string, bool, string, string) {})
+	}
+	if st := run(func(*lasuitev1alpha1.Suite, *lasuitev1alpha1.SuitePlatform) {}); st != nil {
+		t.Fatalf("a Suite that its checks accept: %+v", st)
+	}
+	st := run(func(s *lasuitev1alpha1.Suite, _ *lasuitev1alpha1.SuitePlatform) {
+		s.Spec.Apps.Messages.Hostname = "evil.example/#.example.com"
+	})
+	if st == nil || st.reason != lasuitev1alpha1.ReasonDomainNotAllowed || !strings.Contains(st.message, "the Suite acme is refused") {
+		t.Errorf("the hostname of Messages is no DNS name: %+v", st)
+	}
+	st = run(func(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform) {
+		sp.Spec.AllowedDomains = []string{"example.com", "*.example.com"}
+		s.Spec.Apps.Messages.Hostname = "messages.evil.org"
+	})
+	if st == nil || st.reason != lasuitev1alpha1.ReasonDomainNotAllowed {
+		t.Errorf("the hostname of Messages is not allowed by the platform: %+v", st)
+	}
+	st = run(func(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform) {
+		sp.Spec.AllowedDomains = []string{"example.com", "*.example.com"}
+		s.Spec.Apps.Messages.MailDomains = []string{"evil.org"}
+	})
+	if st == nil || st.reason != lasuitev1alpha1.ReasonDomainNotAllowed {
+		t.Errorf("a mail domain that the platform does not allow: %+v", st)
+	}
+	if st := run(func(s *lasuitev1alpha1.Suite, _ *lasuitev1alpha1.SuitePlatform) {
+		s.Spec.Apps.Messages.MailDomains = []string{"Example.COM"}
+	}); st != nil {
+		t.Errorf("a mail domain is no hostname, and is not held to the hostname check: %+v", st)
+	}
+	if st := run(func(s *lasuitev1alpha1.Suite, _ *lasuitev1alpha1.SuitePlatform) {
+		s.Spec.Apps.Docs.Enabled, s.Spec.Apps.Docs.Hostname = false, "Not A Host"
+	}); st != nil {
+		t.Errorf("the hostname of a disabled app is not used, and not checked: %+v", st)
+	}
+}
+
+// TestTheSDKOriginComesFromACheckedSuite checks B1 of the second independent review (v0.11.3): Drive reads its Suite again for
+// the SDK origin, after suiteManagedStep checked another copy, so the copy that gives the origin is checked too.
+func TestTheSDKOriginComesFromACheckedSuite(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := lasuitev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	s, sp := kindsSuite()
+	sp.Spec.AllowedDomains = []string{"example.com", "*.example.com"}
+	r := &appReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(sp).Build(), app: driveApp{}}
+	sdk, st := r.checkedDriveSDKDefaults(context.Background(), s)
+	if st != nil || !strings.Contains(fmt.Sprint(sdk), "https://messages.example.com") {
+		t.Fatalf("a Suite that its checks accept: %v %+v", sdk, st)
+	}
+	for _, host := range []string{"evil.example/#.example.com", "messages.evil.org"} {
+		changed := s.DeepCopy()
+		changed.Spec.Apps.Messages.Hostname = host
+		sdk, st := r.checkedDriveSDKDefaults(context.Background(), changed)
+		if sdk != nil || st == nil || st.reason != lasuitev1alpha1.ReasonDomainNotAllowed {
+			t.Errorf("%s: %v %+v", host, sdk, st)
+		}
+	}
+	other := s.DeepCopy()
+	other.Spec.PlatformRef.Name = "gone"
+	if sdk, st := r.checkedDriveSDKDefaults(context.Background(), other); sdk != nil || st == nil ||
+		st.reason != lasuitev1alpha1.ReasonSuiteUnreadable {
+		t.Errorf("a platform that cannot be read: %v %+v", sdk, st)
 	}
 }

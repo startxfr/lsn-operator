@@ -8,6 +8,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 
@@ -155,9 +156,29 @@ func (k driveApp) values(ctx context.Context, r *appReconciler, a appObject, gen
 		return appValues{}, &step{stateDegraded, lasuitev1alpha1.ReasonSuiteUnreadable, err.Error(), retryDelay}
 	}
 	if suite != nil {
-		if sdk := driveSDKDefaults(suite); sdk != nil {
+		sdk, stop := r.checkedDriveSDKDefaults(ctx, suite)
+		if stop != nil {
+			return appValues{}, stop
+		}
+		if sdk != nil {
 			defaults = mergeDefaults(defaults, sdk)
 		}
 	}
 	return appValues{operator: operator, defaults: defaults, fileScanner: p.FileScanner}, nil
+}
+
+// checkedDriveSDKDefaults are the SDK defaults of the Drive of a Suite (driveSDKDefaults), from the hostname of Messages. This
+// read of the Suite comes after the one that suiteManagedStep checked, so the hosts of the Suite are checked again on the copy
+// that is used (lsn-security, v0.11.3): a refused Suite gives a step, never an origin.
+func (r *appReconciler) checkedDriveSDKDefaults(ctx context.Context, suite *lasuitev1alpha1.Suite) (map[string]any, *step) {
+	sp := &lasuitev1alpha1.SuitePlatform{}
+	if err := r.Get(ctx, client.ObjectKey{Name: suite.Spec.PlatformRef.Name}, sp); err != nil {
+		return nil, &step{stateDegraded, lasuitev1alpha1.ReasonSuiteUnreadable,
+			fmt.Sprintf("the SuitePlatform %s of the Suite cannot be read", suite.Spec.PlatformRef.Name), retryDelay}
+	}
+	if refusal := suiteHostsRefusal(suite, sp); refusal != nil {
+		return nil, &step{stateDegraded, refusal.Reason, fmt.Sprintf("the Suite %s is refused, and nothing is applied until it "+
+			"is not: %s", suite.Name, refusal.Message), retryDelay}
+	}
+	return driveSDKDefaults(suite), nil
 }

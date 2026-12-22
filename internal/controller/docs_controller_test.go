@@ -722,6 +722,26 @@ var _ = Describe("Docs controller", func() {
 		Expect(resolved.Reason).To(Equal(lasuitev1alpha1.ReasonReleaseUnavailable))
 	})
 
+	It("refuses a hostname that is no DNS name, and applies nothing (v0.11.3)", func() {
+		d := newDocs("ctl-docs-badhost")
+		d.Spec.Hostname = "ctl-docs-badhost.example.com/x?"
+		secret("ctl-docs-badhost-db", map[string]string{"host": "pg", "port": "5432", "dbname": "docs", "username": "docs", "password": "x"})
+		secret("ctl-docs-badhost-cache", map[string]string{"url": "redis://valkey:6379/0"})
+		secret("ctl-docs-badhost-s3", map[string]string{"endpoint": "http://minio.minio.svc.cluster.local:9000", "bucket": "docs"})
+		secret("ctl-docs-badhost-oidc", map[string]string{"issuer": "https://sso.example.com/realms/acme", "clientId": "docs", "clientSecret": "x"})
+		Expect(k8sClient.Create(ctx, d)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, d))).To(Succeed()) })
+		got := reconcileDocs(d)
+		degraded := meta.FindStatusCondition(got.Status.Conditions, lasuitev1alpha1.ConditionDegraded)
+		Expect(degraded.Status).To(Equal(metav1.ConditionTrue))
+		Expect(degraded.Reason).To(Equal(lasuitev1alpha1.ReasonDomainNotAllowed))
+		Expect(degraded.Message).To(ContainSubstring(`"ctl-docs-badhost.example.com/x?"`))
+		Expect(got.Status.URL).To(BeEmpty())
+		deployments := &appsv1.DeploymentList{}
+		appObjects(deployments, d)
+		Expect(deployments.Items).To(BeEmpty(), "nothing applied")
+	})
+
 	It("is Degraded with OperatorTooOld when its suite release needs a later operator", func() {
 		// The test release needs operator 0.7.0.
 		defer func(v string) { version.Version = v }(version.Version)

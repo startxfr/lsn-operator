@@ -238,10 +238,15 @@ func (r *SuiteReconciler) suitesOfNamespace(ctx context.Context, namespace strin
 	return requests
 }
 
-// guardrails checks the Suite against the namespaces and the domains that its platform allows (ADR-0028). A platform that
-// sets none allows everything.
+// guardrails checks the hostnames of the Suite, then the Suite against the namespaces and the domains that its platform
+// allows (ADR-0028). A platform that sets none allows every namespace and every domain, not a host that is no hostname: that
+// check comes first and needs no platform, so that no step (the expected bucket CORS rule, the Keycloak clients, the URLs
+// that the apps get) ever reads a hostname that it refused. The apps of a refused Suite wait too (suiteHostsRefusal).
 func (r *SuiteReconciler) guardrails(ctx context.Context, s *lasuitev1alpha1.Suite,
 	sp *lasuitev1alpha1.SuitePlatform) (*access.Refusal, error) {
+	if refusal := access.HostnameRefusal(suiteHostnames(s)...); refusal != nil {
+		return refusal, nil
+	}
 	if r.Access == nil || sp == nil {
 		return nil, nil
 	}
@@ -255,7 +260,21 @@ func (r *SuiteReconciler) guardrails(ctx context.Context, s *lasuitev1alpha1.Sui
 // suiteHosts are the hosts that a Suite names: its domain, the hostname of each enabled app (the one it sets, or the one
 // the Suite derives, <app>.<domain>; the file scanner has none), and the mail domains and the technical domain of Messages.
 func suiteHosts(s *lasuitev1alpha1.Suite) []string {
-	hosts := []string{s.Spec.Domain}
+	hosts := append([]string{s.Spec.Domain}, suiteHostnames(s)...)
+	if m := s.Spec.Apps.Messages; m != nil && m.Enabled {
+		hosts = append(hosts, m.MailDomains...)
+		if m.TechnicalDomain != "" {
+			hosts = append(hosts, m.TechnicalDomain)
+		}
+	}
+	return hosts
+}
+
+// suiteHostnames are the hostnames that a Suite names: the hostname of each enabled app, the one it sets or <app>.<domain>,
+// as appHostname, writeAppsSecrets, driveSDKDefaults and suiteOwnedSpec derive it. The domain itself names no Route and no
+// URL (its CRD pattern checks it), nor do the mail domains.
+func suiteHostnames(s *lasuitev1alpha1.Suite) []string {
+	var hosts []string
 	host := func(app string, settings *lasuitev1alpha1.SuiteApp) {
 		if settings == nil || !settings.Enabled {
 			return
@@ -270,14 +289,18 @@ func suiteHosts(s *lasuitev1alpha1.Suite) []string {
 	host(release.AppDrive, s.Spec.Apps.Drive)
 	if m := s.Spec.Apps.Messages; m != nil {
 		host(release.AppMessages, &m.SuiteApp)
-		if m.Enabled {
-			hosts = append(hosts, m.MailDomains...)
-			if m.TechnicalDomain != "" {
-				hosts = append(hosts, m.TechnicalDomain)
-			}
-		}
 	}
 	return hosts
+}
+
+// suiteHostsRefusal refuses a Suite that names a hostname that is no DNS name, or a host that its platform does not allow:
+// the checks of guardrails on hosts, which its apps repeat because some of their values come from the Suite and not from
+// their own fields (the SDK origin of Drive is the hostname of Messages). The namespace is checked by each app (guardApp).
+func suiteHostsRefusal(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform) *access.Refusal {
+	if refusal := access.HostnameRefusal(suiteHostnames(s)...); refusal != nil {
+		return refusal
+	}
+	return access.DomainsRefusal(sp, suiteHosts(s)...)
 }
 
 // platformNamespaceRefusal refuses a Suite in a namespace that is the namespace of a SuitePlatform, which holds the admin

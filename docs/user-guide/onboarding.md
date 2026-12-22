@@ -24,7 +24,7 @@ refused whatever their labels say.
 | `NamespaceNotEnrolled` | the namespace of a `Suite` lacks the label for its platform | label it, or run the script below |
 | `NamespaceNotManaged` | the label is there, the RoleBinding is not (or the platform namespace does not exist) | create the RoleBinding |
 | `NamespaceRefused` | a namespace of the cluster | use another namespace |
-| `NamespaceNotAllowed`, `DomainNotAllowed` | the platform guardrails below refuse it | change the namespace or the domain, or the guardrails |
+| `NamespaceNotAllowed`, `DomainNotAllowed` | the platform guardrails below refuse it, or (`DomainNotAllowed`, from `v0.11.3`) a hostname is not a valid DNS name | change the namespace, the domain or the hostname, or the guardrails |
 
 Nothing that runs is touched: a refused `Suite` applies nothing, and what runs keeps running.
 
@@ -79,7 +79,18 @@ A `SuitePlatform` can restrict who may use it (in addition to the enrolment):
 
 The hosts of the platform itself (the Keycloak) are not checked; B2 of `v0.12` extends the check to every host the operator
 creates. An app without a `Suite` in a namespace that has the RoleBinding but no label has no platform to ask: its hostname is
-accepted, and the app shows the condition `DomainGuarded=False`, reason `DomainNotGuarded`.
+not checked against any list, and the app shows the condition `DomainGuarded=False`, reason `DomainNotGuarded`.
+
+From `v0.11.3`, every hostname is also checked on every platform, with or without `allowedDomains`: the `hostname` of each
+enabled app of a `Suite` (or `<app>.<domain>`), and the `hostname` of an app without a `Suite`, must be lowercase DNS names
+(DNS-1123: at most 253 characters, labels of 1 to 63 characters of `a-z`, `0-9` and `-` that start and end with a letter or a
+digit, no trailing dot). The operator makes a Route of them and puts them, as written, into URLs (the Keycloak clients, the
+SDK origin of Drive, the Drive URL of Messages, the CORS rule it expects on a bucket), so such a host never had a working Route.
+A `Suite` that names another one stops with `DomainNotAllowed` before its finalizer, its infrastructure and its Keycloak
+clients; its apps apply nothing either while it does (or while it names a host that `allowedDomains` refuses), since some of
+their values come from the `Suite`; an app without a `Suite` stops the same way. The `domain` itself, the hostname of a
+disabled app, the mail domains and the technical domain of Messages are not checked this way (the `domain` and the technical
+domain have a pattern in the CRD).
 
 With none of them, the platform is open to every enrolled namespace and the `PlatformOpen` condition
 warns about it: set at least `allowedDomains` on a platform that serves several teams.
