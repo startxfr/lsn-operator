@@ -75,8 +75,9 @@ func TestEachAppHostnameIsChecked(t *testing.T) {
 // TestSuiteHostnamesCoverEveryPublicHostname checks item 4 of lsn-security's R11 on 5e9b458..8df426a, and item 8 of its R11 on
 // de6fe46..c86b4c7: every field of Suite.spec.apps whose name or JSON name says host, domain, url or origin is either a hostname
 // that suiteHostnames checks, or listed below with the reason it is not. The walk follows struct, pointer, slice and map fields,
-// and fails on an unexported embedded struct and on a path seen twice. A new app or a new such field fails here until it is
-// checked or listed. The Grist merge (L6) must check the Grist hostnames (hostname, and the untrusted hostname that L6 adds,
+// and fails on an unexported embedded struct, on a path seen twice, on a struct it cannot follow and past 8 levels. A new app
+// or a new such field fails here until it is checked or listed. A field that holds a host under another name (a chart
+// repository, an image, the free-form values of a chart) is no hostname of the Suite, and this walk does not look for it. The Grist merge (L6) must check the Grist hostnames (hostname, and the untrusted hostname that L6 adds,
 // which this walk will find by its name) and remove their entries.
 func TestSuiteHostnamesCoverEveryPublicHostname(t *testing.T) {
 	notHostnames := map[string]string{
@@ -163,6 +164,7 @@ func (w *hostFieldWalker) value(path string) string {
 
 func (w *hostFieldWalker) walk(v reflect.Value, path string, depth int) {
 	if depth > 8 {
+		w.t.Errorf("%s is deeper than 8 levels: this test stops there", path)
 		return
 	}
 	for i := 0; i < v.NumField(); i++ {
@@ -214,24 +216,46 @@ func (w *hostFieldWalker) setValue(f reflect.Value, name string) {
 	}
 }
 
-// walkInto follows a struct, a pointer to a struct, a slice of structs or a map of structs.
+// walkInto follows a struct, a pointer to a struct, and a slice or a map of structs or of pointers to structs.
 func (w *hostFieldWalker) walkInto(f reflect.Value, name string, depth int) {
 	t := f.Type()
+	switch t.Kind() {
+	case reflect.Struct:
+		w.walk(f, name, depth+1)
+	case reflect.Pointer:
+		if t.Elem().Kind() == reflect.Struct {
+			f.Set(reflect.New(t.Elem()))
+			w.walk(f.Elem(), name, depth+1)
+		}
+	case reflect.Slice:
+		if item, ok := w.item(t.Elem(), name+"[]", depth); ok {
+			f.Set(reflect.Append(reflect.MakeSlice(t, 0, 1), item))
+		}
+	case reflect.Map:
+		item, ok := w.item(t.Elem(), name+"{}", depth)
+		switch {
+		case !ok:
+		case t.Key().Kind() != reflect.String:
+			w.t.Errorf("%s (%s) is a map of structs whose keys are no strings: this test cannot follow it", name, t)
+		default:
+			m := reflect.MakeMap(t)
+			m.SetMapIndex(reflect.ValueOf("k").Convert(t.Key()), item)
+			f.Set(m)
+		}
+	}
+}
+
+// item makes one walked element of a slice or a map of structs or of pointers to structs; ok is false for any other element.
+func (w *hostFieldWalker) item(t reflect.Type, name string, depth int) (reflect.Value, bool) {
 	switch {
 	case t.Kind() == reflect.Struct:
-		w.walk(f, name, depth+1)
+		v := reflect.New(t).Elem()
+		w.walk(v, name, depth+1)
+		return v, true
 	case t.Kind() == reflect.Pointer && t.Elem().Kind() == reflect.Struct:
-		f.Set(reflect.New(t.Elem()))
-		w.walk(f.Elem(), name, depth+1)
-	case t.Kind() == reflect.Slice && t.Elem().Kind() == reflect.Struct:
-		item := reflect.New(t.Elem()).Elem()
-		w.walk(item, name+"[]", depth+1)
-		f.Set(reflect.Append(reflect.MakeSlice(t, 0, 1), item))
-	case t.Kind() == reflect.Map && t.Elem().Kind() == reflect.Struct && t.Key().Kind() == reflect.String:
-		item := reflect.New(t.Elem()).Elem()
-		w.walk(item, name+"{}", depth+1)
-		m := reflect.MakeMap(t)
-		m.SetMapIndex(reflect.ValueOf("k").Convert(t.Key()), item)
-		f.Set(m)
+		v := reflect.New(t.Elem())
+		w.walk(v.Elem(), name, depth+1)
+		return v, true
 	}
+	return reflect.Value{}, false
 }

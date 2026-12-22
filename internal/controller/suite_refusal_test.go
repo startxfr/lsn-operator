@@ -75,15 +75,17 @@ func (a failingDeleteAdmin) DeleteClient(ctx context.Context, realm, id string) 
 	return a.Admin.DeleteClient(ctx, realm, id)
 }
 
-// hungAdmin is a Keycloak admin that does not answer: every delete ends with the deadline of the pass, and is counted.
+// hungAdmin is a Keycloak admin that does not answer: every delete ends with err (the deadline of the pass, or the gateway
+// status of a proxy in front of it), and is counted.
 type hungAdmin struct {
 	keycloak.Admin
 	calls *int
+	err   error
 }
 
 func (a hungAdmin) DeleteClient(context.Context, string, string) error {
 	*a.calls++
-	return context.DeadlineExceeded
+	return a.err
 }
 
 // TestEveryUnwantedClientIsRevoked checks L1 of the independent review of de6fe46: a client that Keycloak refuses to delete does
@@ -202,13 +204,23 @@ func TestAHungKeycloakCostsOneTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	calls := 0
 	r := &SuiteReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).Build(), Scheme: scheme}
-	if err := r.deleteUnwantedClients(ctx, hungAdmin{Admin: f, calls: &calls}, s, realm, list, map[string]bool{}); err == nil {
-		t.Error("a Keycloak that does not answer is an error")
+	for _, hung := range []error{context.DeadlineExceeded,
+		&keycloak.Error{Op: "delete client", Status: http.StatusGatewayTimeout},
+		&keycloak.Error{Op: "delete client", Status: http.StatusBadGateway}} {
+		calls := 0
+		admin := hungAdmin{Admin: f, calls: &calls, err: hung}
+		if err := r.deleteUnwantedClients(ctx, admin, s, realm, list, map[string]bool{}); err == nil {
+			t.Errorf("%v: a Keycloak that does not answer is an error", hung)
+		}
+		if calls != 1 {
+			t.Errorf("%v: %d calls to a Keycloak that does not answer, want 1", hung, calls)
+		}
 	}
-	if calls != 1 {
-		t.Errorf("%d calls to a Keycloak that does not answer, want 1", calls)
+	calls := 0
+	admin := hungAdmin{Admin: f, calls: &calls, err: &keycloak.Error{Op: "delete client", Status: http.StatusInternalServerError}}
+	if err := r.deleteUnwantedClients(ctx, admin, s, realm, list, map[string]bool{}); err == nil || calls != 5 {
+		t.Errorf("an HTTP status of Keycloak: %d calls (want 5), %v", calls, err)
 	}
 }
 
@@ -233,8 +245,10 @@ func TestASecretThatStaysFailsNoPass(t *testing.T) {
 	if err := controllerutil.SetControllerReference(s, secret, scheme); err != nil {
 		t.Fatal(err)
 	}
+	deletes := 0
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret).WithInterceptorFuncs(interceptor.Funcs{
 		Delete: func(context.Context, client.WithWatch, client.Object, ...client.DeleteOption) error {
+			deletes++
 			return apierrors.NewForbidden(corev1.Resource("secrets"), "acme-old-oidc",
 				errors.New(`User "system:serviceaccount:lsn-operator-system:lsn-operator-controller-manager" cannot delete`))
 		}}).Build()
@@ -244,6 +258,12 @@ func TestASecretThatStaysFailsNoPass(t *testing.T) {
 	}
 	if f.ClientByClientID(realm, "old") != nil {
 		t.Error("the client is revoked")
+	}
+	if deletes != 1 {
+		t.Errorf("%d deletes of the Secret, want 1: the refused delete is not tried", deletes)
+	}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(secret), &corev1.Secret{}); err != nil {
+		t.Errorf("the Secret whose delete is refused stays: %v", err)
 	}
 }
 
@@ -256,8 +276,7 @@ func TestThePruneEventFitsANote(t *testing.T) {
 		errs = append(errs, &pruneError{name: name, err: errors.New("refused")})
 	}
 	got := pruneFailures(errors.Join(errs...))
-	note := fmt.Sprintf("the Secrets of the clients that the Suite no longer has are not all deleted (%s): the operator log has "+
-		"the error, and the next pass tries again", got)
+	note := fmt.Sprintf(pruneEventNote, got)
 	if len(note) > eventNoteMax || !strings.HasSuffix(got, "and 4 more are left") {
 		t.Errorf("%d bytes: %q", len(note), got)
 	}

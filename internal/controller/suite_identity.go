@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -352,19 +353,18 @@ func (r *SuiteReconciler) deleteUnwantedClients(ctx context.Context, admin keycl
 	realm string, existing []keycloak.OIDCClient, wanted map[string]bool) error {
 	owner := identity.Owner(s)
 	// Every unwanted client is revoked in the pass, whatever Keycloak answers for another one (an HTTP status): the errors are
-	// joined at the end. A Keycloak that does not answer (a transport error, the end of the pass) stops the loop, so that a hung
-	// Keycloak costs one timeout per pass, not one per client.
+	// joined at the end. A Keycloak that does not answer (a transport error, the end of the pass, or a gateway status from a
+	// router or a proxy in front of it) stops the loop, so that a hung Keycloak costs one timeout per pass, not one per client.
 	var errs []error
 	for _, c := range existing {
 		if wanted[c.ClientID] || (c.Owner() != owner && c.Owner() != keycloak.LegacyOwner) {
 			continue
 		}
 		clientErr := admin.DeleteClient(ctx, realm, c.ID)
-		var answered *keycloak.Error
 		switch {
 		case clientErr == nil || errors.Is(clientErr, keycloak.ErrNotFound):
 			logf.FromContext(ctx).Info("deleted a client that the Suite no longer has", "realm", realm, "client", c.ClientID)
-		case errors.As(clientErr, &answered):
+		case keycloakAnswered(clientErr):
 			errs = append(errs, clientErr)
 		default:
 			return errors.Join(append(errs, clientErr)...)
@@ -376,6 +376,15 @@ func (r *SuiteReconciler) deleteUnwantedClients(ctx context.Context, admin keycl
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// keycloakAnswered tells an HTTP status of Keycloak from an error where Keycloak did not answer: a transport error, the end of
+// the pass, or 502, 503 or 504, which a router or a proxy in front of a Keycloak that does not answer gives (the independent
+// review of f72a710).
+func keycloakAnswered(err error) bool {
+	var answered *keycloak.Error
+	return errors.As(err, &answered) &&
+		(answered.Status < http.StatusBadGateway || answered.Status > http.StatusGatewayTimeout)
 }
 
 // keptClientSecrets are the names of the client Secrets that the Suite writes for the clients it wants: the name that
@@ -436,6 +445,10 @@ func (e *pruneError) Unwrap() error { return e.err }
 // prunedNamesShown is how many Secret names the event of a failed prune gives: an event of events.k8s.io has a note of at most
 // eventNoteMax bytes, which the recorder does not cut.
 const prunedNamesShown = 3
+
+// pruneEventNote is the note of the event of a failed prune; %s is what pruneFailures gives.
+const pruneEventNote = "the Secrets of the clients that the Suite no longer has are not all deleted (%s): the operator log " +
+	"has the error, and the next pass tries again"
 
 // pruneFailures names the Secrets of a failed prune, for the event that the team reads: the first prunedNamesShown, then how
 // many more; a failure that names no Secret (the list) is said in general.
@@ -551,9 +564,8 @@ func (r *SuiteReconciler) syncClients(ctx context.Context, admin keycloak.Admin,
 	if err := r.pruneClientSecrets(ctx, s, desired); err != nil {
 		logf.FromContext(ctx).Error(err, "cannot delete the Secrets of the clients that the Suite no longer has")
 		if r.Recorder != nil {
-			r.Recorder.Eventf(s, nil, corev1.EventTypeWarning, "ClientSecretPruneFailed", "Reconcile",
-				"the Secrets of the clients that the Suite no longer has are not all deleted (%s): the operator log has the "+
-					"error, and the next pass tries again", pruneFailures(err))
+			r.Recorder.Eventf(s, nil, corev1.EventTypeWarning, "ClientSecretPruneFailed", "Reconcile", pruneEventNote,
+				pruneFailures(err))
 		}
 	}
 	return "", "", nil

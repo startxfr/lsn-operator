@@ -92,7 +92,7 @@ an address (`10.0.0.1`), a single label (`docs`) or a last label that is not let
 domain written `xn--…`) make a valid Route; a Kubernetes Ingress also accepts a wildcard host such as `*.example.com`, which
 `allowedDomains` let through. The [upgrade guide](upgrading.md) has a read-only check of the hosts in use. A `Suite` that names such a host stops with `DomainNotAllowed` (the message names the rule) before
 its finalizer, its infrastructure and its Keycloak clients, and still deletes the apps that it disables (for this refusal,
-`DomainNotAllowed`, while its platform exists); its other apps apply
+`DomainNotAllowed`, while its platform exists and is not being deleted); its other apps apply
 nothing while it does (or while it names a host that `allowedDomains` refuses), since some of their values come from the
 `Suite`; an app without a `Suite` stops the same way. The `domain` itself, the hostname of a
 disabled app, the mail domains and the technical domain of Messages are not checked this way (the `domain` and the technical
