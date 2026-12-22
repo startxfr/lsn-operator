@@ -372,6 +372,59 @@ var _ = Describe("The ca.crt that an app trusts is the bundle of the platform", 
 		Expect(live.UID).To(Equal(cred.UID), "the Secret is not deleted")
 		Expect(string(live.Data["password"])).To(Equal("generated once"))
 	})
+
+	// L2 of lsn-security's R11 on 958a33f..4991d04: a platform that manages the realms refuses spec.identity.clients, yet the Suite keeps
+	// its existing apps in step with the Secrets that the team names. Such an app waits, over HTTPS and over HTTP, until the Suite drops
+	// them; a platform that does not manage the realms still takes them.
+	It("waits while the Suite gives client Secrets to a platform that manages the realms", func() {
+		for _, https := range []bool{true, false} {
+			name := "ca-l2-http"
+			if https {
+				name = "ca-l2-https"
+			}
+			suite, sp, _, app, docs, _, _, _, _ := setup(name, https)
+			team := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: name + "-team"},
+				Data: map[string][]byte{"issuer": []byte("https://idp.example.com/realms/team"), "clientId": []byte("docs"),
+					"clientSecret": []byte("team")}}
+			Expect(k8sClient.Create(ctx, team)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, team) })
+			live := &lasuitev1alpha1.Suite{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(suite), live)).To(Succeed())
+			// The API asks for the realm with clients, and no ProConnect.
+			live.Spec.Identity.Realm, live.Spec.Identity.ProConnect = identity.RealmName(live), nil
+			live.Spec.Identity.Clients = &lasuitev1alpha1.SuiteClients{Docs: &corev1.LocalObjectReference{Name: team.Name}}
+			Expect(k8sClient.Update(ctx, live)).To(Succeed())
+
+			trusted, s := app.oidcCATrusted(ctx, docs, get(client.ObjectKeyFromObject(team)))
+			Expect(trusted).To(BeFalse(), name)
+			Expect(s).NotTo(BeNil(), name)
+			Expect(s.state).To(Equal(stateWaiting), name)
+			Expect(s.message).To(ContainSubstring("gives spec.identity.clients while SuitePlatform %s manages the realms", sp.Name), name)
+
+			By("clients with an external OIDC provider are taken on the same platform, by the Suite and by its apps: " + name)
+			withExternal := &lasuitev1alpha1.Suite{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(suite), withExternal)).To(Succeed())
+			withExternal.Spec.Identity.External = &lasuitev1alpha1.ExternalOIDC{IssuerURL: "https://idp.example.com/realms/team"}
+			Expect(identity.ClientsRefused(withExternal, sp)).To(BeFalse())
+			Expect(k8sClient.Update(ctx, withExternal)).To(Succeed())
+			trusted, s = app.oidcCATrusted(ctx, docs, get(client.ObjectKeyFromObject(team)))
+			Expect(s).To(BeNil(), name)
+			Expect(trusted).To(BeFalse(), name)
+			withExternal.Spec.Identity.External = nil
+			Expect(k8sClient.Update(ctx, withExternal)).To(Succeed())
+
+			By("a platform whose external Keycloak realms the operator does not manage takes the Secret of the team: " + name)
+			p := &lasuitev1alpha1.SuitePlatform{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(sp), p)).To(Succeed())
+			p.Spec.Identity.Keycloak = lasuitev1alpha1.KeycloakSpec{Managed: false, External: &lasuitev1alpha1.ExternalKeycloak{
+				URL: "https://sso.example.com/", RealmManagement: lasuitev1alpha1.RealmManagementNone}}
+			Expect(k8sClient.Update(ctx, p)).To(Succeed())
+			Expect(identity.RealmsManaged(p)).To(BeFalse())
+			trusted, s = app.oidcCATrusted(ctx, docs, get(client.ObjectKeyFromObject(team)))
+			Expect(s).To(BeNil(), name)
+			Expect(trusted).To(BeFalse(), "a Secret of the team has no ca.crt that the app would use")
+		}
+	})
 })
 
 // noConfigMaps is a client that finds no ConfigMap, as a cache that does not hold the namespace of the platform.

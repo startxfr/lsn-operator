@@ -44,6 +44,14 @@ func RealmsManaged(sp *lasuitev1alpha1.SuitePlatform) bool {
 	return kc.Managed || (kc.External != nil && kc.External.RealmManagement != lasuitev1alpha1.RealmManagementNone)
 }
 
+// ClientsRefused tells whether a platform refuses the client Secrets that a Suite gives: the platform manages the realms,
+// so the operator creates the clients, and the Suite gives spec.identity.clients without an external OIDC provider
+// (ClientsNotAllowed). reconcileIdentity refuses the Suite, and its apps wait (oidcCATrusted), on this one test.
+func ClientsRefused(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform) bool {
+	id := s.Spec.Identity
+	return id.External == nil && id.Clients != nil && RealmsManaged(sp)
+}
+
 // UsesManagedIdentity tells whether a Suite gets its realm and clients from the operator:
 // the platform realms are managed, the Suite has no external OIDC provider and supplies
 // no client Secrets, and an app that signs users in is enabled.

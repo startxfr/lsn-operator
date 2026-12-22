@@ -1088,6 +1088,15 @@ func (r *appReconciler) oidcCATrusted(ctx context.Context, a appObject, secret *
 		r.event(a, corev1.EventTypeWarning, "OIDCSecretWaiting", "%s", msg)
 		return false, &step{stateWaiting, lasuitev1alpha1.ReasonComponentNotReady, msg, trustWait}
 	}
+	// A platform that manages the realms refuses the client Secrets of a team (reconcileIdentity, ClientsNotAllowed), yet the Suite
+	// keeps its existing apps in step and names those Secrets in their connections. The app does not render them: it waits as it
+	// is, on the same test as the Suite (identity.ClientsRefused; L2 of lsn-security's R11 on 958a33f..4991d04). This is
+	// consistency with the refusal, not a boundary: a Suite may still give clients with spec.identity.external (identity.md), and
+	// an app already rendered on those Secrets keeps them until clients is removed, since a waiting app applies nothing.
+	if identity.ClientsRefused(suite, sp) {
+		return waitFor("the Suite %s gives spec.identity.clients while SuitePlatform %s manages the realms: waiting until the "+
+			"Suite drops them", suite.Name, sp.Name)
+	}
 	if identity.UsesManagedIdentity(suite, sp) {
 		realm := identity.RealmName(suite)
 		if string(secret.Data["issuer"]) != identity.Issuer(sp, realm) ||

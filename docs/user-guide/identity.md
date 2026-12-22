@@ -54,7 +54,7 @@ kubectl get suite <name> -n <namespace> -o jsonpath='{range .status.conditions[?
 | Suite | `IdentityReady=True`, `RealmDrift` | The first broker login flow of the realm has a step missing, added or different, which the operator cannot repair in place: delete the flow in the Keycloak console, the operator creates it again. The clients stay in sync and the Suite stays available: that flow only serves identity brokering. Steps that only come back in another order, as after a restart of Keycloak, are put back in order without a report. |
 | Suite | `IdentityReady=True`, `ConnectionOnly` | Sign-in works; the operator does not manage the realm. The message lists what is unavailable. |
 | Suite | `IdentityReady=False`, `ClientsRequired` | Case 5: the Suite must list one client Secret per app. |
-| Suite | `IdentityReady=False`, `ClientsNotAllowed` | Cases 1 to 4: the operator creates the clients; remove `clients` from the Suite. |
+| Suite | `IdentityReady=False`, `ClientsNotAllowed` | Cases 1 to 4: the operator creates the clients; remove `clients` from the Suite. Meanwhile the apps that the Suite already runs wait as they are (`Progressing`, the warning event `OIDCSecretWaiting`): from `v0.11.3` none is rendered anew on the Secrets that `clients` names, but an app rendered on them before (`v0.11.2` and earlier did) keeps them until you remove `clients`. List these Suites before the upgrade: `IdentityReady=False`, reason `ClientsNotAllowed`. |
 
 ## Single sign-on
 

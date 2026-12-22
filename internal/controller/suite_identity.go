@@ -140,12 +140,11 @@ func (r *SuiteReconciler) realmAdmin(ctx context.Context, s *lasuitev1alpha1.Sui
 // ownership tag, or with the tag of another Suite, is never adopted (ADR-0022). It sets IdentityReady and returns when to look again.
 func (r *SuiteReconciler) reconcileIdentity(ctx context.Context, s *lasuitev1alpha1.Suite,
 	sp *lasuitev1alpha1.SuitePlatform) (time.Duration, error) {
-	id := s.Spec.Identity
 	switch {
 	case !identity.SignsIn(s):
 		meta.RemoveStatusCondition(&s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady)
 		return 0, nil
-	case id.External == nil && id.Clients != nil && identity.RealmsManaged(sp):
+	case identity.ClientsRefused(s, sp):
 		setSuiteIdentity(s, metav1.ConditionFalse, lasuitev1alpha1.ReasonClientsNotAllowed, fmt.Sprintf(
 			"SuitePlatform %s manages the realms: the operator creates the clients; remove spec.identity.clients", sp.Name))
 		return 0, nil
