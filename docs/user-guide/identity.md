@@ -167,21 +167,40 @@ groups, your own flows and clients. A realm deleted in the console is created ag
 the next check. When the Suite is deleted, `deletionPolicy: Delete` deletes its realm, and
 `Retain`, the default, keeps it.
 
-**Known gap (F20, open in `v0.11.3`).** The operator manages the realm of a Suite only while
-the Suite signs users in through it: one app at least that signs users in, and no
-`spec.identity.clients` or `spec.identity.external`. When the last such app is disabled, or
-the Suite moves to `clients` or `external`, the operator stops there: the realm (its users
-included), its clients and the `<suite>-<app>-oidc` Secrets stay as they were. And
-`deletionPolicy: Delete` does not delete the realm of a Suite that no longer signs users in
-through it. To clean up by hand, once you are sure that nothing uses them:
+**Known gap (F20, open in `v0.11.3`, fixed first in `v0.12`).** The operator manages the realm of a Suite only while the
+Suite signs users in through it: one enabled app that signs users in or one `spec.identity.extraClients` entry, and no
+`spec.identity.clients` or `spec.identity.external`. When the last of them goes (the last such app disabled and no extra
+client), or the Suite moves to `clients` or `external`, the operator stops there: the realm (its users included), the
+clients it made and their Secrets stay as they were. And `deletionPolicy: Delete` does not delete the realm of a Suite that
+no longer signs users in through it. The objects that stay, for a Suite `<suite>` in namespace `<namespace>`:
 
-1. If you need its users, export the realm (Keycloak console, *Realm settings*, *Action*,
-   *Partial export*, or your own backup of the Keycloak database).
-2. Delete the clients that the Suite owned, or the whole realm `<namespace>-<suite>`, in the
-   Keycloak console.
-3. Delete the Secrets `<suite>-<app>-oidc` that the Suite controlled: check first that their
-   controller is that Suite (`kubectl get secret <name> -o jsonpath='{.metadata.ownerReferences}'`),
-   then delete each by name.
+- the realm `spec.identity.realm`, or `<namespace>-<suite>` when it is not set;
+- in it, the clients that carry the attribute `lasuite.startx.fr/managed` with the value `<namespace>/<suite>`: `docs`,
+  `drive`, `messages`, `serviceaccount-messages` (the identity sync of Messages, with realm-management roles) and the
+  extra clients;
+- in the namespace, the Secrets `<suite>-<client>-oidc` of those clients and `<suite>-messages-identity-sync`.
+
+To remove them by hand:
+
+1. Read first, change nothing. In the Keycloak console, open the realm and check, on each client, the attribute
+   `lasuite.startx.fr/managed` = `<namespace>/<suite>` (*Clients*, the client, *Advanced* or the exported JSON): a client
+   without it is not the operator's. In the cluster, list the Secrets and compare their controller with the Suite:
+
+   ```sh
+   kubectl -n <namespace> get suite <suite> -o jsonpath='{.metadata.uid}{"\n"}'
+   kubectl -n <namespace> get secret <suite>-docs-oidc <suite>-drive-oidc <suite>-messages-oidc \
+     <suite>-messages-identity-sync -o custom-columns='NAME:.metadata.name,CONTROLLER:.metadata.ownerReferences[?(@.controller==true)].uid' \
+     --ignore-not-found
+   ```
+
+   Keep only the Secrets whose controller is the uid of the Suite (add the `<suite>-<client>-oidc` of each extra client).
+2. Delete those clients in the Keycloak console, one by one: `serviceaccount-messages` first, since it can manage the users of
+   the realm.
+3. Delete those Secrets, each by its name: `kubectl -n <namespace> delete secret <name>`.
+4. The realm, only where `deletionPolicy: Delete` was meant (a Suite that is deleted and whose data you do not keep):
+   **deleting a realm deletes its users, their sessions and their links to ProConnect.** Export it first if you may need it
+   (*Realm settings*, *Action*, *Partial export*, or a backup of the Keycloak database), check that the realm carries the
+   attribute of this Suite, then delete it in the console. Under `Retain`, keep the realm.
 
 ## Keycloak over HTTPS inside the cluster (OpenShift)
 
@@ -398,10 +417,14 @@ and writes its `oidc` connection Secret `<suite>-<clientId>-oidc`
 ([keys](connections.md#keys)). It sets the client back like the clients of the apps, and
 creates it again with a new secret when it is deleted in Keycloak. Removing an entry
 deletes the client and its Secret; so does disabling an app of the Suite, for the client
-of that app, unless it is the last app of the Suite that signs users in (then nothing is
-deleted: see the known gap F20 above). From `v0.11.3` the client goes first, so that its
-secret stops working in Keycloak, then its Secret (a Secret that cannot be deleted then is
-deleted by a later pass), and each pass that
+of that app, unless the Suite then no longer signs users in through its realm (no other
+app that signs users in, and no extra client: nothing is deleted, see the known gap F20
+above). From `v0.11.3` the client goes first, so that its secret stops working in Keycloak,
+then its Secret. An oidc Secret that cannot be deleted then is deleted by a later pass; the
+identity sync Secret of Messages is not (its credential no longer works, since its client
+is revoked: delete it by name). While a Suite is refused (`DomainNotAllowed`, for example)
+its identity is not reconciled: an app that it disables goes at once, but the client of
+that app and its Secret go only when the refusal ends. Each pass that
 reconciles the clients (the operator manages the realm, and its Keycloak is ready) also
 deletes, after it, a `<suite>-<clientId>-oidc` Secret that the Suite controls and that no
 client it still wants names, such as the Secret of a client that was deleted in Keycloak

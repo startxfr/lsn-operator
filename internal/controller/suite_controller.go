@@ -230,12 +230,17 @@ func (r *SuiteReconciler) refusedByGuardrails(ctx context.Context, s *lasuitev1a
 	refusal *access.Refusal, statusBefore *lasuitev1alpha1.SuiteStatus) (ctrl.Result, error) {
 	setState(&s.Status.Conditions, s.Generation, stateDegraded, refusal.Reason, refusal.Message)
 	s.Status.ObservedGeneration = s.Generation
+	var deleteErr error
 	if refusal.Reason == lasuitev1alpha1.ReasonDomainNotAllowed && named != nil && named.DeletionTimestamp.IsZero() {
 		if err := r.deleteDisabledApps(ctx, s); err != nil && !apierrors.IsConflict(err) {
-			return ctrl.Result{}, err
+			deleteErr = err
 		}
 	}
-	return ctrl.Result{RequeueAfter: namespaceRetryDelay}, r.writeStatus(ctx, s, statusBefore)
+	// The refusal is written whatever the delete gave: a failed delete is retried, and never hides the refusal.
+	if err := r.writeStatus(ctx, s, statusBefore); err != nil {
+		return ctrl.Result{}, errors.Join(deleteErr, err)
+	}
+	return ctrl.Result{RequeueAfter: namespaceRetryDelay}, deleteErr
 }
 
 // suitesOfNamespace is the requests for the Suites of a namespace.

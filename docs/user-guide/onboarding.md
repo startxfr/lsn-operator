@@ -86,9 +86,10 @@ enabled app of a `Suite` (or `<app>.<domain>`), and the `hostname` of an app wit
 (DNS-1123 in lower case: at most 253 characters, labels of 1 to 63 characters of `a-z`, `0-9` and `-` that start and end with
 a letter or a digit, no trailing dot; and at least two labels, the last of letters only, so no address and no single label).
 The operator makes a Route or an Ingress of them and puts them, as written, into URLs (the Keycloak clients, the SDK origin of
-Drive, the Drive URL of Messages, the CORS rule it expects on a bucket). A host that breaks the rule had no valid OpenShift
-Route, but a Kubernetes Ingress accepts some of them, a wildcard host such as `*.example.com` for one, which `allowedDomains`
-also let through before. A `Suite` that names such a host stops with `DomainNotAllowed` (the message names the rule) before
+Drive, the Drive URL of Messages, the CORS rule it expects on a bucket). Some of the hosts that are now refused worked before:
+an address (`10.0.0.1`), a single label (`docs`) or a last label that is not letters only (an internationalized top-level
+domain written `xn--…`) make a valid Route; a Kubernetes Ingress also accepts a wildcard host such as `*.example.com`, which
+`allowedDomains` let through. The [upgrade guide](upgrading.md) has a read-only check of the hosts in use. A `Suite` that names such a host stops with `DomainNotAllowed` (the message names the rule) before
 its finalizer, its infrastructure and its Keycloak clients, and still deletes the apps that it disables; its other apps apply
 nothing while it does (or while it names a host that `allowedDomains` refuses), since some of their values come from the
 `Suite`; an app without a `Suite` stops the same way. The `domain` itself, the hostname of a

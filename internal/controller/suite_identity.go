@@ -350,6 +350,8 @@ func clientSecretName(s *lasuitev1alpha1.Suite, clientID string) string {
 func (r *SuiteReconciler) deleteUnwantedClients(ctx context.Context, admin keycloak.Admin, s *lasuitev1alpha1.Suite,
 	realm string, existing []keycloak.OIDCClient, wanted map[string]bool) error {
 	owner := identity.Owner(s)
+	// Every unwanted client is revoked in the pass, whatever happens to another one: the errors are joined at the end.
+	var errs []error
 	for _, c := range existing {
 		if wanted[c.ClientID] || (c.Owner() != owner && c.Owner() != keycloak.LegacyOwner) {
 			continue
@@ -362,11 +364,9 @@ func (r *SuiteReconciler) deleteUnwantedClients(ctx context.Context, admin keycl
 			logf.FromContext(ctx).Info("deleted a client that the Suite no longer has", "realm", realm, "client", c.ClientID)
 		}
 		// Only the Secret that the Suite controls, that very object (deleteOwnSecret).
-		if err := errors.Join(clientErr, r.deleteOwnSecret(ctx, s, clientSecretName(s, c.ClientID))); err != nil {
-			return err
-		}
+		errs = append(errs, clientErr, r.deleteOwnSecret(ctx, s, clientSecretName(s, c.ClientID)))
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // keptClientSecrets are the names of the client Secrets that the Suite writes for the clients it wants: the name that
@@ -403,13 +403,46 @@ func (r *SuiteReconciler) pruneClientSecrets(ctx context.Context, s *lasuitev1al
 			continue
 		}
 		// A Conflict is a Secret made again or changed since the list: the next pass looks at it again.
-		if err := r.deleteOwnSecret(ctx, s, sec.Name); err != nil && !apierrors.IsConflict(err) {
-			errs = append(errs, err)
-			continue
+		switch err := r.deleteOwnSecret(ctx, s, sec.Name); {
+		case apierrors.IsConflict(err):
+		case err != nil:
+			errs = append(errs, &pruneError{name: sec.Name, err: err})
+		default:
+			logf.FromContext(ctx).Info("deleted the Secret of a client that the Suite no longer has", "secret", sec.Name)
 		}
-		logf.FromContext(ctx).Info("deleted the Secret of a client that the Suite no longer has", "secret", sec.Name)
 	}
 	return errors.Join(errs...)
+}
+
+// pruneError is a client Secret that the prune could not delete: the event names the Secret, the log has the error, which
+// may name the operator and its namespace.
+type pruneError struct {
+	name string
+	err  error
+}
+
+func (e *pruneError) Error() string { return "the Secret " + e.name + ": " + e.err.Error() }
+func (e *pruneError) Unwrap() error { return e.err }
+
+// pruneFailures names the Secrets of a failed prune, for the event that the team reads; a failure that names no Secret (the
+// list) is said in general.
+func pruneFailures(err error) string {
+	var names []string
+	var joined interface{ Unwrap() []error }
+	errs := []error{err}
+	if errors.As(err, &joined) {
+		errs = joined.Unwrap()
+	}
+	for _, e := range errs {
+		var p *pruneError
+		if errors.As(e, &p) {
+			names = append(names, p.name)
+		}
+	}
+	if len(names) == 0 {
+		return "the list of its Secrets failed"
+	}
+	return "the Secrets " + strings.Join(names, ", ") + " are left"
 }
 
 // syncClients reconciles the clients of the realm of a Suite and their connection Secrets.
@@ -502,7 +535,8 @@ func (r *SuiteReconciler) syncClients(ctx context.Context, admin keycloak.Admin,
 		logf.FromContext(ctx).Error(err, "cannot delete the Secrets of the clients that the Suite no longer has")
 		if r.Recorder != nil {
 			r.Recorder.Eventf(s, nil, corev1.EventTypeWarning, "ClientSecretPruneFailed", "Reconcile",
-				"the Secrets of the clients that the Suite no longer has are not all deleted: %v", err)
+				"the Secrets of the clients that the Suite no longer has are not all deleted (%s): the operator log has the "+
+					"error, and the next pass tries again", pruneFailures(err))
 		}
 	}
 	return "", "", nil

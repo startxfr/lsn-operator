@@ -75,7 +75,8 @@ func TestEachAppHostnameIsChecked(t *testing.T) {
 // TestSuiteHostnamesCoverEveryPublicHostname checks item 4 of lsn-security's R11 on 5e9b458..8df426a: every field of
 // Suite.spec.apps whose name ends in Hostname is checked by suiteHostnames, unless the list below excludes it with a reason. A new
 // app or a new hostname field fails here until it is checked or listed. The Grist merge (L6) must check the Grist hostnames
-// (hostname, and its untrusted hostname) and empty its entries.
+// (hostname, and its untrusted hostname) and empty its entries. It sees struct and pointer fields, not slices or maps, and
+// only names that end in Hostname: the mail domains and the technical domain of Messages are guarded by their CRD pattern.
 func TestSuiteHostnamesCoverEveryPublicHostname(t *testing.T) {
 	excluded := map[string]string{
 		"FileScanner.Hostname": "reached inside the cluster only: suiteOwnedSpec clears it, and it names no Route",
