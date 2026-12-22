@@ -315,7 +315,7 @@ spec:
 	Expect(err).NotTo(HaveOccurred())
 	port := l.Addr().(*net.TCPAddr).Port
 	Expect(l.Close()).To(Succeed())
-	forward := exec.Command("kubectl", "-n", searchNamespace, "port-forward", "svc/registry", fmt.Sprintf("%d:5000", port))
+	forward := kubectlCommand("-n", searchNamespace, "port-forward", "svc/registry", fmt.Sprintf("%d:5000", port))
 	Expect(forward.Start()).To(Succeed())
 	defer func() { _ = forward.Process.Kill(); _ = forward.Wait() }()
 	host := fmt.Sprintf("127.0.0.1:%d", port)

@@ -57,6 +57,7 @@ func TestE2E(t *testing.T) {
 	if err := utils.Target(os.Getenv, home, runCommand); err != nil {
 		t.Fatalf("the e2e tests run only on their own kind cluster, through make test-e2e: %v", err)
 	}
+	kubeContext = "kind-" + os.Getenv("KIND_CLUSTER")
 	runID = fmt.Sprintf("%d-%d", time.Now().Unix(), os.Getpid())
 	RegisterFailHandler(Fail)
 	_, _ = fmt.Fprintf(GinkgoWriter, "Starting lsn-operator e2e suite, run %s\n", runID)
@@ -68,6 +69,16 @@ func TestE2E(t *testing.T) {
 func runCommand(name string, args ...string) (string, error) {
 	out, err := exec.Command(name, args...).Output()
 	return string(out), err
+}
+
+// kubeContext is kind-<KIND_CLUSTER>, the context that TestE2E checked: every kubectl call of the tests names it
+// (kubectlCommand, and KUBECTL of make deploy and make undeploy), so none can fall back on another context of the
+// kubeconfig (lsn-security's nit a on c3ac110).
+var kubeContext string
+
+// kubectlCommand is kubectl on the context of the kind cluster of the tests.
+func kubectlCommand(args ...string) *exec.Cmd {
+	return exec.Command("kubectl", append([]string{"--context", kubeContext}, args...)...)
 }
 
 // runID is the id of this run, the value of utils.RunLabel on the CRDs that it deploys.
@@ -113,10 +124,10 @@ var _ = BeforeSuite(func() {
 	}
 
 	By("deploying the operator and its CRDs")
-	_, err := utils.Run(exec.Command("make", "deploy", "IMG="+managerImage))
+	_, err := utils.Run(exec.Command("make", "deploy", "IMG="+managerImage, "KUBECTL=kubectl --context="+kubeContext))
 	Expect(err).NotTo(HaveOccurred(), "failed to deploy the operator")
 	By("labelling the lasuite CRDs with the run " + runID)
-	_, err = utils.Run(exec.Command("kubectl", append(append([]string{"label", "crd"}, utils.LasuiteCRDs...),
+	_, err = utils.Run(kubectlCommand(append(append([]string{"label", "crd"}, utils.LasuiteCRDs...),
 		utils.RunLabel+"="+runID)...))
 	Expect(err).NotTo(HaveOccurred(), "failed to label the CRDs with the run")
 	deployedRun = runID
@@ -125,7 +136,7 @@ var _ = BeforeSuite(func() {
 	// and some run a release from a registry without TLS: the signature check has its own tests (unit, and
 	// the real signature of a published image). Here it is off.
 	By("turning the check of the signature of the releases off for these tests")
-	_, err = utils.Run(exec.Command("kubectl", "-n", operatorNamespace, "patch",
+	_, err = utils.Run(kubectlCommand("-n", operatorNamespace, "patch",
 		"deployment/lsn-operator-controller-manager", "--type=json",
 		"-p", `[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--release-signature=off"}]`))
 	Expect(err).NotTo(HaveOccurred(), "failed to turn the signature check off")
@@ -136,11 +147,11 @@ var _ = BeforeSuite(func() {
 	for _, crd := range utils.LasuiteCRDs {
 		args = append(args, "crd/"+crd)
 	}
-	_, err = utils.Run(exec.Command("kubectl", args...))
+	_, err = utils.Run(kubectlCommand(args...))
 	Expect(err).NotTo(HaveOccurred(), "the CRDs are not established")
 
 	By("waiting for the operator to be ready")
-	_, err = utils.Run(exec.Command("kubectl", "-n", operatorNamespace, "rollout", "status",
+	_, err = utils.Run(kubectlCommand("-n", operatorNamespace, "rollout", "status",
 		"deployment/lsn-operator-controller-manager", "--timeout=3m"))
 	Expect(err).NotTo(HaveOccurred(), "the operator is not ready")
 })
@@ -160,12 +171,12 @@ var _ = AfterSuite(func() {
 	problems := refusalsInObjects()
 	By("deleting the lasuite objects while the operator still runs, for their finalizers")
 	for _, kind := range lasuiteResources[:2] {
-		_, _ = utils.Run(exec.Command("kubectl", "delete", kind, "--all", "--all-namespaces",
+		_, _ = utils.Run(kubectlCommand("delete", kind, "--all", "--all-namespaces",
 			"--ignore-not-found", "--timeout=2m"))
 	}
 	problems = append(problems, refusalsInLogs()...)
 	By("removing the operator and its CRDs")
-	_, _ = utils.Run(exec.Command("make", "undeploy", "ignore-not-found=true"))
+	_, _ = utils.Run(exec.Command("make", "undeploy", "ignore-not-found=true", "KUBECTL=kubectl --context="+kubeContext))
 	_, _ = fmt.Fprintf(GinkgoWriter, "%d signs that the operator was refused by the API server\n", len(problems))
 	Expect(problems).To(BeEmpty(), "the operator lacks a right: add it to the markers of the controllers")
 })
@@ -177,7 +188,7 @@ const forbidden = " is forbidden: "
 func refusalsInObjects() []string {
 	By("checking the conditions and the events for refusals of the API server")
 	var problems []string
-	out, err := utils.Run(exec.Command("kubectl", "get", strings.Join(lasuiteResources, ","), "--all-namespaces",
+	out, err := utils.Run(kubectlCommand("get", strings.Join(lasuiteResources, ","), "--all-namespaces",
 		"-o", "json"))
 	if err != nil {
 		return append(problems, "the lasuite resources cannot be read: "+err.Error())
@@ -202,7 +213,7 @@ func refusalsInObjects() []string {
 			}
 		}
 	}
-	out, err = utils.Run(exec.Command("kubectl", "get", "events.events.k8s.io", "--all-namespaces", "-o", "json"))
+	out, err = utils.Run(kubectlCommand("get", "events.events.k8s.io", "--all-namespaces", "-o", "json"))
 	if err != nil {
 		return append(problems, "the events cannot be read: "+err.Error())
 	}
@@ -231,7 +242,7 @@ func refusalsInLogs() []string {
 	By("checking the log of the operator for refusals of the API server")
 	var problems []string
 	scan := func(what string, args ...string) {
-		logs, err := utils.Run(exec.Command("kubectl", append([]string{"-n", operatorNamespace, "logs",
+		logs, err := utils.Run(kubectlCommand(append([]string{"-n", operatorNamespace, "logs",
 			"deployment/lsn-operator-controller-manager", "--tail=-1"}, args...)...))
 		if err != nil {
 			problems = append(problems, what+" cannot be read: "+err.Error())
@@ -244,7 +255,7 @@ func refusalsInLogs() []string {
 		}
 	}
 	scan("the log of the operator")
-	restarts, err := utils.Run(exec.Command("kubectl", "-n", operatorNamespace, "get", "pods", "-o",
+	restarts, err := utils.Run(kubectlCommand("-n", operatorNamespace, "get", "pods", "-o",
 		"jsonpath={.items[*].status.containerStatuses[*].restartCount}"))
 	switch {
 	case err != nil:

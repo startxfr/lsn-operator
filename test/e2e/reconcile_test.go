@@ -10,7 +10,6 @@ package e2e
 
 import (
 	"fmt"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -29,7 +28,7 @@ const reconcileNamespace = "lsn-e2e-reconcile"
 
 // kubectl runs kubectl from the project root and returns its output.
 func kubectl(args ...string) (string, error) {
-	return utils.Run(exec.Command("kubectl", args...))
+	return utils.Run(kubectlCommand(args...))
 }
 
 // jsonpath reads one field of an object.

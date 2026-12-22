@@ -69,13 +69,26 @@ func KindContext(optIn, kubeconfig, cluster, home string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("KUBECONFIG %s: %w", kubeconfig, err)
 	}
+	// The file itself, through every symbolic link: a link elsewhere to ~/.kube/config is ~/.kube/config.
+	real, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", fmt.Errorf("read KUBECONFIG %s: %w", kubeconfig, err)
+	}
 	if home != "" {
-		if kube := filepath.Join(home, ".kube"); abs == kube || strings.HasPrefix(abs, kube+string(filepath.Separator)) {
-			return "", fmt.Errorf("KUBECONFIG %s is in %s, the kubeconfig of this machine: run make test-e2e, "+
-				"which writes its own", kubeconfig, kube)
+		kubes := []string{filepath.Join(home, ".kube")}
+		if r, err := filepath.EvalSymlinks(kubes[0]); err == nil && r != kubes[0] {
+			kubes = append(kubes, r)
+		}
+		for _, kube := range kubes {
+			for _, p := range []string{abs, real} {
+				if p == kube || strings.HasPrefix(p, kube+string(filepath.Separator)) {
+					return "", fmt.Errorf("KUBECONFIG %s is in %s, the kubeconfig of this machine: run make test-e2e, "+
+						"which writes its own", kubeconfig, kube)
+				}
+			}
 		}
 	}
-	cfg, err := clientcmd.LoadFromFile(abs)
+	cfg, err := clientcmd.LoadFromFile(real)
 	if err != nil {
 		return "", fmt.Errorf("read KUBECONFIG %s: %w", kubeconfig, err)
 	}

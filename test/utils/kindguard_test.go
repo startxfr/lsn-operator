@@ -115,6 +115,33 @@ func TestKindContext(t *testing.T) {
 	}
 }
 
+// TestKindContextFollowsLinks: a link outside ~/.kube to the kubeconfig of the machine, or a ~/.kube that is itself a
+// link, is still the kubeconfig of the machine (lsn-security's nit b on c3ac110).
+func TestKindContextFollowsLinks(t *testing.T) {
+	home := t.TempDir()
+	real := kubeconfigFile(t, filepath.Join(home, ".kube"), "kind-lsn-operator-e2e", kindServer, "kind-lsn-operator-e2e")
+	link := filepath.Join(t.TempDir(), "e2e.kubeconfig")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := KindContext("1", link, "lsn-operator-e2e", home); err == nil ||
+		!strings.Contains(err.Error(), "the kubeconfig of this machine") {
+		t.Errorf("a link to ~/.kube/config: %v", err)
+	}
+
+	// ~/.kube a link to a directory elsewhere: a path through that directory is refused too.
+	home2 := t.TempDir()
+	elsewhere := t.TempDir()
+	cfg := kubeconfigFile(t, elsewhere, "kind-lsn-operator-e2e", kindServer, "kind-lsn-operator-e2e")
+	if err := os.Symlink(elsewhere, filepath.Join(home2, ".kube")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := KindContext("1", cfg, "lsn-operator-e2e", home2); err == nil ||
+		!strings.Contains(err.Error(), "the kubeconfig of this machine") {
+		t.Errorf("a file in the directory that ~/.kube links to: %v", err)
+	}
+}
+
 // TestTargetCallsNothingOnAFakeLab is layer 6: with a kubeconfig of another cluster (fake, no credential), Target
 // refuses before it runs kind or kubectl, and with no opt-in it refuses even on a good kind kubeconfig.
 func TestTargetCallsNothingOnAFakeLab(t *testing.T) {

@@ -11,7 +11,6 @@ package e2e
 import (
 	"bufio"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -29,13 +28,13 @@ var _ = Describe("v1alpha1 API on kind", Ordered, func() {
 	})
 
 	AfterAll(func() {
-		_, _ = utils.Run(exec.Command("kubectl", "delete", "-k", "config/samples", "-n", testNamespace,
+		_, _ = utils.Run(kubectlCommand("delete", "-k", "config/samples", "-n", testNamespace,
 			"--ignore-not-found", "--timeout=2m"))
-		_, _ = utils.Run(exec.Command("kubectl", "delete", "namespace", testNamespace, "--ignore-not-found"))
+		_, _ = utils.Run(kubectlCommand("delete", "namespace", testNamespace, "--ignore-not-found"))
 	})
 
 	It("serves the six kinds", func() {
-		out, err := utils.Run(exec.Command("kubectl", "api-resources", "--api-group=lasuite.startx.fr",
+		out, err := utils.Run(kubectlCommand("api-resources", "--api-group=lasuite.startx.fr",
 			"-o", "name"))
 		Expect(err).NotTo(HaveOccurred())
 		for _, r := range lasuiteResources {
@@ -44,7 +43,7 @@ var _ = Describe("v1alpha1 API on kind", Ordered, func() {
 	})
 
 	It("accepts the samples", func() {
-		_, err := utils.Run(exec.Command("kubectl", "apply", "-k", "config/samples", "-n", testNamespace))
+		_, err := utils.Run(kubectlCommand("apply", "-k", "config/samples", "-n", testNamespace))
 		Expect(err).NotTo(HaveOccurred())
 	})
 
@@ -53,25 +52,25 @@ var _ = Describe("v1alpha1 API on kind", Ordered, func() {
 	// the managed Keycloak spec deletes that one, and the specs run in random order.
 	It("accepts the identity cases of the user guide", func() {
 		const ns = "lsn-e2e-identity-samples"
-		_, err := utils.Run(exec.Command("kubectl", "create", "namespace", ns))
+		_, err := utils.Run(kubectlCommand("create", "namespace", ns))
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(func() {
-			_, _ = utils.Run(exec.Command("kubectl", "delete", "namespace", ns, "--ignore-not-found"))
+			_, _ = utils.Run(kubectlCommand("delete", "namespace", ns, "--ignore-not-found"))
 		})
-		_, err = utils.Run(exec.Command("kubectl", "apply", "--dry-run=server", "-n", ns,
+		_, err = utils.Run(kubectlCommand("apply", "--dry-run=server", "-n", ns,
 			"-f", "config/samples/identity"))
 		Expect(err).NotTo(HaveOccurred())
 	})
 
 	It("applies the defaults", func() {
-		out, err := utils.Run(exec.Command("kubectl", "get", "suiteplatform", "prod",
+		out, err := utils.Run(kubectlCommand("get", "suiteplatform", "prod",
 			"-o", "jsonpath={.spec.releases.repository}"))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(out).To(Equal("oci://quay.io/startx_lsn/releases/suite"))
 	})
 
 	It("refuses to change an immutable field", func() {
-		_, err := utils.Run(exec.Command("kubectl", "patch", "suite", "acme", "-n", testNamespace,
+		_, err := utils.Run(kubectlCommand("patch", "suite", "acme", "-n", testNamespace,
 			"--type=merge", "-p", `{"spec":{"platformRef":{"name":"dev"}}}`))
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("platformRef is immutable"))
@@ -84,7 +83,7 @@ var _ = Describe("v1alpha1 API on kind", Ordered, func() {
 		It("refuses "+filepath.Base(f), func() {
 			want := expectedMessage(f)
 			Expect(want).NotTo(BeEmpty(), "%s needs a '# expect: <message>' first line", f)
-			_, err := utils.Run(exec.Command("kubectl", "apply", "-n", testNamespace, "-f", f))
+			_, err := utils.Run(kubectlCommand("apply", "-n", testNamespace, "-f", f))
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring(want))
 		})
