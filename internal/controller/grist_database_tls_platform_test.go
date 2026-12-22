@@ -218,13 +218,21 @@ var _ = Describe("Grist database TLS on an external PostgreSQL of the platform",
 			err = k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: g.Name + "-home"}, home)
 			if tc.rendered {
 				Expect(err).NotTo(HaveOccurred(), "the row decides: the workload is rendered")
-				var rendered string
+				var rendered, server string
 				for _, e := range home.Spec.Template.Spec.Containers[0].Env {
-					if e.Name == "PGSSLMODE" {
+					switch e.Name {
+					case "PGSSLMODE":
 						rendered = e.Value
+					case "TYPEORM_HOST":
+						Expect(e.ValueFrom).To(BeNil(), "the host of the database is a literal of the pod, never read from the Secret at start")
+						server = e.Value
+					case "TYPEORM_PORT":
+						Expect(e.ValueFrom).To(BeNil())
+						Expect(e.Value).To(Equal("5432"))
 					}
 				}
 				Expect(rendered).To(Equal(tc.mode), "the PGSSLMODE of the pods is the one that the effective component decides")
+				Expect(server).To(Equal(host), "the host of the pods is the one of the Secret that the mode was decided for")
 			} else {
 				Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the row does not decide: nothing is rendered, never a silent cleartext: %v", err)
 				Expect(meta.IsStatusConditionTrue(g.Status.Conditions, lasuitev1alpha1.ConditionAvailable)).To(BeFalse())

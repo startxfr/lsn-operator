@@ -86,6 +86,10 @@ type Params struct {
 	// Secret is mounted (true exactly with verify-full).
 	DatabaseSSLMode string
 	DatabaseCA      bool
+	// DatabaseHost and DatabasePort are the server of the database connection Secret, as literals of the pods (like the S3 endpoint): the mode above was decided for that server, so a pod that restarts
+	// never meets the mode of one server with the host of another. Letters, digits, dots, hyphens and colons (an IPv6 address) only; the port is a number.
+	DatabaseHost string
+	DatabasePort string
 }
 
 // MissingConnections lists the connections that Grist needs and that the spec leaves out.
@@ -109,6 +113,8 @@ func MissingConnections(conn lasuitev1alpha1.AppConnections) []string {
 var (
 	digestImage = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+(:[0-9]{1,5})?(/[a-z0-9][a-z0-9._-]*)+@sha256:[0-9a-f]{64}$`)
 	hostName    = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
+	// dbHost is a host name or an address of the database: letters, digits, dots, hyphens and colons, never a space, a quote or an expansion.
+	dbHost = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.:-]{0,252}$`)
 	// s3Host is a DNS name of one or more labels (a Service of the cluster has some): a rendered host is never anything else than letters, digits, dots and hyphens.
 	s3Host = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$`)
 )
@@ -210,6 +216,12 @@ func Values(p Params) (map[string]any, error) {
 	if p.DatabaseCA != (p.DatabaseSSLMode == SSLVerifyFull) {
 		return nil, fmt.Errorf("the CA of the database goes with verify-full and only with it (mode %q)", p.DatabaseSSLMode)
 	}
+	if !dbHost.MatchString(p.DatabaseHost) {
+		return nil, errors.New("the host of the database connection Secret is not a host name or an address")
+	}
+	if port, err := strconv.Atoi(p.DatabasePort); err != nil || port < 1 || port > 65535 || strconv.Itoa(port) != p.DatabasePort {
+		return nil, errors.New("the port of the database connection Secret is not a port number")
+	}
 	dbCA := map[string]any{valSecret: "", valKey: c.KeyCACert}
 	if p.DatabaseCA {
 		dbCA[valSecret] = conn.Database.Name
@@ -231,8 +243,9 @@ func Values(p Params) (map[string]any, error) {
 		"adminEmail":        p.AdminEmail,
 		"database": map[string]any{
 			valSecret: conn.Database.Name,
-			valKeys: map[string]any{keyHost: c.KeyHost, keyPort: c.KeyPort, "name": c.KeyDBName, "user": c.KeyUsername,
-				"password": c.KeyPassword},
+			valKeys:   map[string]any{"name": c.KeyDBName, "user": c.KeyUsername, "password": c.KeyPassword},
+			keyHost:   p.DatabaseHost,
+			keyPort:   p.DatabasePort,
 			"sslmode": p.DatabaseSSLMode,
 			"ca":      dbCA,
 		},

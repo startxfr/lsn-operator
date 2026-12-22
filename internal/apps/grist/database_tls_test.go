@@ -8,8 +8,11 @@ package grist
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 func TestDatabaseTLSOfAnExternalDatabaseIsVerifyFullWithACAOrAnExplicitDisable(t *testing.T) {
@@ -126,5 +129,43 @@ func TestDatabaseTLSDisableIsExplicitInTheRender(t *testing.T) {
 	}
 	if !names[EnvSSLMode] {
 		t.Error("a disable render does not set PGSSLMODE")
+	}
+}
+
+// TestDatabaseServerIsALiteralOfEveryPod (review of lsn-security, S2): TYPEORM_HOST and TYPEORM_PORT are literals of the pods, decided with PGSSLMODE, in the home and the doc workers: a pod that restarts while the
+// operator waits or refuses cannot meet the host of a new Secret with the mode of the old one. A new host changes the pod template, so it rolls the pods.
+func TestDatabaseServerIsALiteralOfEveryPod(t *testing.T) {
+	p := testParams(false)
+	p.DatabaseHost, p.DatabasePort = "db-one.example.com", "6432"
+	seen := 0
+	for _, u := range objects(renderGrist(t, p, nil)) {
+		path, ok := podSpecPaths[u.GetKind()]
+		if !ok {
+			continue
+		}
+		spec, _, _ := unstructured.NestedMap(u.Object, path...)
+		list, _ := spec["containers"].([]any)
+		for _, it := range list {
+			env := envByName(it.(map[string]any))
+			for name, want := range map[string]string{"TYPEORM_HOST": "db-one.example.com", "TYPEORM_PORT": "6432"} {
+				entries := env[name]
+				if len(entries) != 1 {
+					t.Fatalf("%s %s: %d entries of %s, want one", u.GetKind(), u.GetName(), len(entries), name)
+				}
+				if e := entries[0]; e["value"] != want || e["valueFrom"] != nil {
+					t.Errorf("%s %s: %s = %v, want the literal %q and no reference to a Secret", u.GetKind(), u.GetName(), name, e, want)
+				}
+				seen++
+			}
+		}
+	}
+	if seen == 0 {
+		t.Fatal("no container read")
+	}
+	other := p
+	other.DatabaseHost = "db-two.example.com"
+	a, b := fmt.Sprint(renderGrist(t, p, nil).Objects), fmt.Sprint(renderGrist(t, other, nil).Objects)
+	if a == b {
+		t.Error("a new host leaves the pod template as it was: the pods would not roll")
 	}
 }

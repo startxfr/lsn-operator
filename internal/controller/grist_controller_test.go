@@ -215,7 +215,7 @@ var _ = Describe("Grist controller", func() {
 			g := newGrist(tc.name, r.AllowedReleaseRepositories[0], func(g *lasuitev1alpha1.Grist) {
 				db := &corev1.Secret{}
 				Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "ctl-" + tc.name + "-db"}, db)).To(Succeed())
-				db.Data = map[string][]byte{}
+				db.Data = map[string][]byte{"host": []byte("pg"), "port": []byte("5432")}
 				if tc.mode != "" {
 					db.Data["sslmode"] = []byte(tc.mode)
 				}
@@ -245,7 +245,7 @@ var _ = Describe("Grist controller", func() {
 			g := newGrist(tc.name, r.AllowedReleaseRepositories[0], func(g *lasuitev1alpha1.Grist) {
 				db := &corev1.Secret{}
 				Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "ctl-" + tc.name + "-db"}, db)).To(Succeed())
-				db.Data = map[string][]byte{"sslmode": []byte(tc.mode)}
+				db.Data = map[string][]byte{"host": []byte("pg"), "port": []byte("5432"), "sslmode": []byte(tc.mode)}
 				if tc.ca != "" {
 					db.Data["ca.crt"] = []byte(tc.ca)
 				}

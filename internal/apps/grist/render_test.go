@@ -36,7 +36,7 @@ func testParams(openshift bool) Params {
 		Storage:         Storage{Endpoint: "https://s3.eu-west-3.amazonaws.com"},
 		OIDC:            OIDC{Issuer: "https://sso.example.com/realms/acme", CA: true},
 		ConnectionsHash: "0123abcd",
-		DatabaseSSLMode: SSLVerifyFull, DatabaseCA: true,
+		DatabaseSSLMode: SSLVerifyFull, DatabaseCA: true, DatabaseHost: "pg.example.com", DatabasePort: "5432",
 	}
 }
 
@@ -58,6 +58,15 @@ func TestValuesRefuseWhatIsNotSafe(t *testing.T) {
 		"an administrator in upper case":             func(p *Params) { p.AdminEmail = "Admin@example.org" },
 		"an endpoint that is not a URL":              func(p *Params) { p.Storage.Endpoint = "s3.example.com" },
 		"more doc workers than the API allows":       func(p *Params) { p.DocWorkers = MaxDocWorkers + 1 },
+		"no database host":                           func(p *Params) { p.DatabaseHost = "" },
+		"a database host with an expansion":          func(p *Params) { p.DatabaseHost = "$(GRIST_BOOT_KEY).example.com" },
+		"a database host with a space":               func(p *Params) { p.DatabaseHost = "pg example.com" },
+		"a database host with a quote":               func(p *Params) { p.DatabaseHost = `pg"x.example.com` },
+		"no database port":                           func(p *Params) { p.DatabasePort = "" },
+		"a database port of zero":                    func(p *Params) { p.DatabasePort = "0" },
+		"a database port above the range":            func(p *Params) { p.DatabasePort = "65536" },
+		"a database port that is not a number":       func(p *Params) { p.DatabasePort = "5432a" },
+		"a database port with a leading zero":        func(p *Params) { p.DatabasePort = "05432" },
 	}
 	for name, mutate := range cases {
 		p := testParams(false)

@@ -80,10 +80,11 @@ func ExpectedFor(p Params) *Expected {
 		"GRIST_DOCS_MINIO_USE_SSL":  litVal(map[bool]string{true: "1", false: "0"}[ssl]),
 	}
 	if conn.Database != nil {
-		for name, key := range map[string]string{"TYPEORM_HOST": c.KeyHost, "TYPEORM_PORT": c.KeyPort, "TYPEORM_DATABASE": c.KeyDBName,
-			"TYPEORM_USERNAME": c.KeyUsername, "TYPEORM_PASSWORD": c.KeyPassword} {
+		for name, key := range map[string]string{"TYPEORM_DATABASE": c.KeyDBName, "TYPEORM_USERNAME": c.KeyUsername, "TYPEORM_PASSWORD": c.KeyPassword} {
 			common[name] = refVal(conn.Database.Name, key)
 		}
+		// The server is a literal of the pods, decided with the TLS mode (the chart values database.host and database.port).
+		common["TYPEORM_HOST"], common["TYPEORM_PORT"] = litVal(p.DatabaseHost), litVal(p.DatabasePort)
 	}
 	if conn.Cache != nil {
 		common["REDIS_URL"] = refVal(conn.Cache.Name, c.KeyURL)

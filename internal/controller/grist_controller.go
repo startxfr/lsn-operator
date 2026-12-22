@@ -350,7 +350,8 @@ func (k gristApp) valuesWithRelease(ctx context.Context, r *appReconciler, a app
 	// The TLS of the connection to PostgreSQL is decided here, never read freely from the Secret (grist.DatabaseTLS): verify-full with the CA of the Secret for the PostgreSQL of the Suite, whatever the
 	// Secret says, and for another database only verify-full with a CA or an explicit disable; anything else is refused, never a silent cleartext.
 	var dbMode, dbCA string
-	dbSecret, s := r.readKeysOf(ctx, a, conn.Database, map[string]*string{c.KeySSLMode: &dbMode, c.KeyCACert: &dbCA}, c.KeySSLMode, c.KeyCACert)
+	dbSecret, s := r.readKeysOf(ctx, a, conn.Database, map[string]*string{c.KeySSLMode: &dbMode, c.KeyCACert: &dbCA, c.KeyHost: &p.DatabaseHost, c.KeyPort: &p.DatabasePort},
+		c.KeySSLMode, c.KeyCACert)
 	if s != nil {
 		return appValues{}, s
 	}
