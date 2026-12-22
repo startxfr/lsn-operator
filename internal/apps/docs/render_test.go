@@ -100,11 +100,22 @@ func TestValuesCollaborationDatabase(t *testing.T) {
 		!reflect.DeepEqual(got["DB_HOST"], connection.SecretRef("docs-db", KeyHost)) {
 		t.Errorf("default yhub database: %v %v", got["POSTGRES"], got["DB_HOST"])
 	}
+	if _, ok := got["PGDATABASE"]; ok {
+		t.Errorf("default yhub database: PGDATABASE %v, while init-db must create <db>_yhub", got["PGDATABASE"])
+	}
+	// A given database exists: the URL names none, so that init-db does not go through the maintenance database "postgres"
+	// (CloudNativePG 1.31 revokes CONNECT on it from PUBLIC), and PGDATABASE names it for postgres.js.
 	p.Connections.CollaborationDatabase = &corev1.LocalObjectReference{Name: "docs-yhub-db"}
 	got = env(p)
-	if !strings.HasSuffix(got["POSTGRES"].(string), "/$(DB_NAME)") ||
+	if got["POSTGRES"] != "postgres://$(DB_USER):$(DB_PASSWORD)@$(DB_HOST):$(DB_PORT)" || got["PGDATABASE"] != "$(DB_NAME)" ||
 		!reflect.DeepEqual(got["DB_PASSWORD"], connection.SecretRef("docs-yhub-db", KeyPassword)) {
-		t.Errorf("dedicated yhub database: %v %v", got["POSTGRES"], got["DB_PASSWORD"])
+		t.Errorf("dedicated yhub database: %v %v %v", got["POSTGRES"], got["PGDATABASE"], got["DB_PASSWORD"])
+	}
+	// With TLS the sslmode follows the port: still no path.
+	p.CollaborationTLS = DatabaseTLS{Mode: "verify-full"}
+	got = env(p)
+	if got["POSTGRES"] != "postgres://$(DB_USER):$(DB_PASSWORD)@$(DB_HOST):$(DB_PORT)?sslmode=verify-full" {
+		t.Errorf("dedicated yhub database over TLS: %v", got["POSTGRES"])
 	}
 }
 
@@ -287,9 +298,11 @@ func TestDatabaseTLSReachesThePods(t *testing.T) {
 		for _, c := range containers {
 			ctr := c.(map[string]any)
 			env := map[string]any{}
+			order := map[string]int{}
 			envList, _ := ctr["env"].([]any)
-			for _, e := range envList {
+			for i, e := range envList {
 				m := e.(map[string]any)
+				order[m["name"].(string)] = i
 				env[m["name"].(string)] = m["value"]
 				if vf, ok := m["valueFrom"].(map[string]any); ok {
 					env[m["name"].(string)] = vf["secretKeyRef"].(map[string]any)["name"]
@@ -310,6 +323,12 @@ func TestDatabaseTLSReachesThePods(t *testing.T) {
 					mounts["/etc/lasuite/postgresql"] != "docs-database-ca/collaboration.crt" {
 					t.Errorf("%s: POSTGRES %v, NODE_EXTRA_CA_CERTS %v, CA from %q", id,
 						env["POSTGRES"], env["NODE_EXTRA_CA_CERTS"], mounts["/etc/lasuite/postgresql"])
+				}
+				// The given database: no path in the URL, PGDATABASE after DB_NAME so that the kubelet expands it.
+				if strings.Contains(strings.TrimPrefix(env["POSTGRES"].(string), "postgres://"), "/") ||
+					env["PGDATABASE"] != "$(DB_NAME)" || order["DB_NAME"] >= order["PGDATABASE"] {
+					t.Errorf("%s: POSTGRES %v, PGDATABASE %v at %d, DB_NAME at %d", id, env["POSTGRES"],
+						env["PGDATABASE"], order["PGDATABASE"], order["DB_NAME"])
 				}
 			case env["DB_PASSWORD"] == "docs-db":
 				checked[id] = true

@@ -259,6 +259,18 @@ func Values(p Params) (map[string]any, error) {
 		"REDIS_PREFIX":                "yhub",
 		"COLLABORATION_SERVER_ORIGIN": public,
 	}
+	if c.CollaborationDatabase != nil {
+		// The database of yhub is given, so it exists (in a Suite, a CloudNativePG Database that the role of Docs owns). The
+		// init-db Job of yhub (bin/init-db.js of @y/hub, 0.10.1 in the image v6.1.1, the same in 0.11.0) checks and
+		// creates the database named in the path of POSTGRES through the maintenance database "postgres", and CloudNativePG
+		// 1.31 no longer gives CONNECT on it to PUBLIC on a cluster that it bootstraps: the Job failed with "User does not
+		// have CONNECT privilege" (the lab, 2026-12-22). The URL names no database: init-db then skips that step, and
+		// postgres.js (3.4.9) takes the database from PGDATABASE when the path is empty, in the Job, the server and the
+		// worker alike (the worker takes the env of yhub). No privilege is granted: the role connects only to the database
+		// that it owns.
+		yhubEnv["POSTGRES"] = "postgres://$(DB_USER):$(DB_PASSWORD)@$(DB_HOST):$(DB_PORT)"
+		yhubEnv["PGDATABASE"] = yhubDBName
+	}
 
 	// TLS to the database: libpq reads PGSSLMODE and PGSSLROOTCERT in the backend pods
 	// (backend, Celery workers and Jobs share these values), and yhub reads the sslmode

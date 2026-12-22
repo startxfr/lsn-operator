@@ -17,7 +17,7 @@ each job and the skip of `other` in step.
 The test installs what the operator checks and never installs, each manifest checked by SHA-256 and
 its images pinned by digest:
 
-- CloudNativePG 1.30.2, the release of the lab.
+- CloudNativePG 1.31.0, the release of the lab: it revokes CONNECT from PUBLIC on the databases that it creates.
 - cert-manager **v1.21.3**, the upstream release, chosen on 2026-12-12: the lab runs the Red Hat
   cert-manager operator 1.21.0, the same minor (lsn-main read it on the lab).
 - The Barman Cloud plugin **v0.16.0** for CloudNativePG, in the namespace of the CloudNativePG operator.

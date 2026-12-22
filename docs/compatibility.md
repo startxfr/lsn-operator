@@ -16,6 +16,17 @@ release notes, issues #56244 and #56248), in 26.8.3 and 26.8.4 and not in 26.8.2
 configures no broker itself (ProConnect is not configured yet) and does not read the version of Keycloak (`v0.12`). The CI e2e runs the
 community operator and Keycloak 26.8.4; the SNO lab runs the Red Hat build of Keycloak 26.6.10 since 2026-12-21.
 
+**CloudNativePG 1.31.0 and later revoke `CONNECT` from `PUBLIC`** on the databases that they create: `postgres`, `template1`,
+the application database of a cluster bootstrapped with `initdb`, and every database of a `Database` resource
+([release notes of 1.31.0](https://github.com/cloudnative-pg/cloudnative-pg/releases/tag/v1.31.0), cloudnative-pg#11976). A
+role then connects only to the databases that it owns or that grant it `CONNECT`. Existing databases are never changed: a
+cluster bootstrapped under 1.30 or earlier keeps `CONNECT` for `PUBLIC`, so the role of each app of a `Suite` can still connect to
+the databases of the other apps of that `Suite` (no table rights; aligning them is planned for `v0.12`). On a cluster bootstrapped
+under 1.31, the yhub of Docs in `v0.11.0` and `v0.11.1` never starts: its init Job checks its database through `postgres`
+(*User does not have CONNECT privilege*). From `v0.11.2` yhub connects only to its own database, which the `Suite` creates, and the
+operator grants nothing. The CI e2e runs CloudNativePG 1.31.0 and checks that the role of Docs reaches only its own databases; the
+SNO lab runs 1.31.0 since 2026-12-21.
+
 | Operator | Suite release | Charts | Kubernetes tested | OpenShift tested |
 |---|---|---|---|---|
 | `v0.11.1` | `2027.1.0-alpha.15` | same as `v0.11.0` | 1.33 (kind with kindnet, the gate of a patch, CI to be green on the tagged commit: unit tests, lint, envtest, the e2e and the OLM upgrade on kind; `KeycloakOverHTTP` is never evaluated on kind, its rules are proven by unit tests on the StatefulSets that the Keycloak operators write) | 4.22 (a patch has no candidate, context ADR-0023: the upgrade of the single-node lab from `v0.11.0` follows the publication and is recorded in the gate page) |

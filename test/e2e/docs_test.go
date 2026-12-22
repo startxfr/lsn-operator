@@ -23,12 +23,15 @@ import (
 const docsNamespace = "lsn-e2e-docs"
 
 // CloudNativePG of the e2e test: the release the SNO lab runs, its manifest checked by
-// digest, and the operator image pinned by digest in it.
+// digest, and the operator image pinned by digest in it. 1.31.0 revokes CONNECT from PUBLIC on
+// the databases that it creates (cloudnative-pg#11976): the role of an app connects only to the
+// databases that it owns. The manifest digest is the one that GitHub gives for the asset, and the
+// image verifies with cosign against the workflows of cloudnative-pg/cloudnative-pg.
 const (
-	cnpgManifestURL    = "https://github.com/cloudnative-pg/cloudnative-pg/releases/download/v1.30.2/cnpg-1.30.2.yaml"
-	cnpgManifestSHA256 = "ea4cc355b394e10661d30c6b409cefb19029dd973bccb76b1ed8c789985bc68c"
-	cnpgImage          = "ghcr.io/cloudnative-pg/cloudnative-pg:1.30.2"
-	cnpgImageDigest    = "sha256:f96f6be3d81ec93819b443c665c575c609342fca840df90d4d87dae314a5b913"
+	cnpgManifestURL    = "https://github.com/cloudnative-pg/cloudnative-pg/releases/download/v1.31.0/cnpg-1.31.0.yaml"
+	cnpgManifestSHA256 = "8c21ba315125dc9b32f7c7e91dd25afd417b13865d5d4b1fd924b3387a404520"
+	cnpgImage          = "ghcr.io/cloudnative-pg/cloudnative-pg:1.31.0"
+	cnpgImageDigest    = "sha256:6ed63fb1eabc68487e1abdc5ca70973ccb8caced885f887a8953f0260ca9293e"
 )
 
 // cnpgManifest downloads the CloudNativePG manifest, checks it, pins the operator image
@@ -202,5 +205,27 @@ var _ = Describe("A Suite with Docs on kind", Ordered, func() {
 			return strings.TrimSpace(out), err
 		}).WithTimeout(2*time.Minute).WithPolling(interval).Should(MatchRegexp(`^0\|[1-9][0-9]*$`),
 			"connections of docs without TLS | all connections of docs")
+	})
+
+	// CloudNativePG 1.31 revokes CONNECT from PUBLIC on the databases that it creates, and the operator grants nothing
+	// back: yhub reaches its own database without the maintenance database (the init-db Job and the WebSocket checks
+	// above pass), the role of Docs cannot connect to "postgres", and no database but template0 lets PUBLIC connect.
+	It("grants no CONNECT: the role of Docs reaches only the databases that it owns", func() {
+		pod, err := kubectl(ns("get", "pod", "-l", "cnpg.io/cluster=e2e-postgresql,cnpg.io/instanceRole=primary",
+			"-o", "jsonpath={.items[0].metadata.name}")...)
+		Expect(err).NotTo(HaveOccurred())
+		psql := func(query string) string {
+			GinkgoHelper()
+			out, err := kubectl("exec", "-n", docsNamespace, pod, "-c", "postgres", "--", "psql", "-tAc", query)
+			Expect(err).NotTo(HaveOccurred(), query)
+			return strings.TrimSpace(out)
+		}
+		Expect(psql("select has_database_privilege('docs', 'postgres', 'CONNECT')")).To(Equal("f"),
+			"the role of Docs can connect to the maintenance database")
+		Expect(psql("select string_agg(datname, ',') from pg_database where datname <> 'template0' "+
+			"and has_database_privilege('public', datname, 'CONNECT')")).To(BeEmpty(), "databases open to PUBLIC")
+		Expect(psql("select string_agg(datname, ',' order by datname) from pg_database "+
+			"where has_database_privilege('docs', datname, 'CONNECT') and datname <> 'template0'")).
+			To(Equal("docs,docs_yhub"), "the databases that the role of Docs can connect to")
 	})
 })
