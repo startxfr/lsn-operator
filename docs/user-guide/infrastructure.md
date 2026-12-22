@@ -287,7 +287,7 @@ component, shared by every app of the Suite.
 the StatefulSet and the pods go before the resource, whatever other finalizer holds it). The operator does the same, whatever the state of the rest of the `Suite`, when it runs without `--enable-grist`: the flag is a kill switch
 for what a `Suite` made, and the `Suite` says it once in the event `GristDeleted`. A Grist that no `Suite` made is not touched. What the operator made around the resource stays until you remove it by hand:
 the claims of the doc workers (the volume claim templates of a StatefulSet are not garbage-collected), the Valkey of Grist (StatefulSet, volume and the Secret `<suite>-valkey-grist`), the connection Secrets
-`<suite>-grist-*`, the database and the role `grist` in PostgreSQL (the role can still log in with the password of `<suite>-grist-database`) and the documents in the bucket. Two events say what cannot proceed:
+`<suite>-grist-database`, `<suite>-grist-cache` and `<suite>-grist-object-storage` (the Keycloak client of Grist and its oidc Secret `<suite>-grist-oidc` go with the Grist, when the identity step of the `Suite` runs), the database and the role `grist` in PostgreSQL (the role can still log in with the password of `<suite>-grist-database`) and the documents in the bucket. Two events say what cannot proceed:
 `GristDeleteHeld` (a finalizer that is not the operator's holds the `Grist`: its workloads are deleted first, and the `Grist` resource itself stays until that finalizer is removed; check that its pods are gone) and `GristKillSwitchForbidden` (the operator may not delete Grist in a
 namespace that is no longer enrolled for the platform: enrol it again, or delete the `Grist` by hand; it keeps running until then).
 
