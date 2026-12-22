@@ -8,13 +8,13 @@
 #
 # What it does and what it never does:
 #   - the test CAs, the server key and the server certificate are made here, in a temporary directory that is removed on exit; no key is kept or committed;
-#   - the two images are pinned by digest; the containers sit on a private network of their own with no published port, and are removed on exit;
+#   - the two images are named by you (POSTGRES_IMAGE, NODE_IMAGE) and must be pinned by digest; the containers sit on a private network of their own with no published port, and are removed on exit;
 #   - it needs podman, openssl, git and the network (the registry of npm for pg); it takes about 10 seconds, plus the first pull of the two images;
 #   - it exits non-zero when a case does not give the outcome that cases.mjs expects: a good CA connects with TLS; a wrong CA, no CA with verify-full, a host name that the
 #     certificate does not cover, every mode but verify-full with a CA, and a file with no certificate are refused; and nothing set (the pods today) is the control: the connection is
 #     in cleartext.
 #
-# Usage: hack/grist-db-tls-test.sh <clone of lsn-grist-core> [commit (default HEAD)]
+# Usage: POSTGRES_IMAGE=<name@sha256:...> NODE_IMAGE=<name@sha256:...> hack/grist-db-tls-test.sh <clone of lsn-grist-core> [commit (default HEAD)]
 # Point TMPDIR at a disk with room if / is short of space.
 set -euo pipefail
 
@@ -25,8 +25,16 @@ fi
 fork=$1
 commit=${2:-HEAD}
 here=$(cd "$(dirname "$0")" && pwd)
-POSTGRES_IMAGE=${POSTGRES_IMAGE:-docker.io/library/postgres@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a}
-NODE_IMAGE=${NODE_IMAGE:-docker.io/library/node@sha256:2eff7bfe375e165896a9398f15ec98647a1882909c9fb31fca16dd3e1dfe3624}
+# There is no default image, because a reference that this script names would be a docker.io pull (WP-0012, hack/check-e2e-fixtures.sh), and a mirror of the two images is not made yet. Name them yourself, by digest, in a
+# registry you may pull from; the digests that the evidence of WP-0014 T13 was made with are in docs/wp/WP-0014-grist-app-in-the-suite.md.
+POSTGRES_IMAGE=${POSTGRES_IMAGE:?set POSTGRES_IMAGE to a PostgreSQL 16 image, by digest (name@sha256:...)}
+NODE_IMAGE=${NODE_IMAGE:?set NODE_IMAGE to a node image, by digest (name@sha256:...)}
+for image in "$POSTGRES_IMAGE" "$NODE_IMAGE"; do
+	case $image in
+	*@sha256:????????????????????????????????????????????????????????????????) ;;
+	*) echo "the image $image is not pinned by digest (name@sha256:<64 hex digits>)" >&2; exit 2 ;;
+	esac
+done
 PG_VERSION=8.6.0
 
 full=$(git -C "$fork" rev-parse --verify "$commit^{commit}")
