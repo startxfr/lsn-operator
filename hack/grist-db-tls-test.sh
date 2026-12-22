@@ -30,10 +30,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 POSTGRES_IMAGE=${POSTGRES_IMAGE:?set POSTGRES_IMAGE to a PostgreSQL 16 image, by digest (name@sha256:...)}
 NODE_IMAGE=${NODE_IMAGE:?set NODE_IMAGE to a node image, by digest (name@sha256:...)}
 for image in "$POSTGRES_IMAGE" "$NODE_IMAGE"; do
-	case $image in
-	*@sha256:????????????????????????????????????????????????????????????????) ;;
-	*) echo "the image $image is not pinned by digest (name@sha256:<64 hex digits>)" >&2; exit 2 ;;
-	esac
+	[[ $image =~ ^[^@[:space:]]+@sha256:[0-9a-f]{64}$ ]] || { echo "the image $image is not pinned by digest (name@sha256:<64 lower-case hex digits>)" >&2; exit 2; }
 done
 PG_VERSION=8.6.0
 
