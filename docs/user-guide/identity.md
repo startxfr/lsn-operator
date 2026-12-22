@@ -85,13 +85,17 @@ it. Change these in the Keycloak console and the operator sets them back:
   sub-flows and their two authenticator configurations.
 
 The clients that the operator creates carry the attribute `lasuite.startx.fr/managed`:
-one per enabled app that signs users in (`docs`, `drive`, `messages`) and, with
-Messages, `serviceaccount-messages`. On every check a deleted client is created again,
-with a new secret in its connection Secret `<suite>-<app>-oidc` (or
-`<suite>-messages-identity-sync`); when the Suite changes, their enabled flag, name,
-flows, URLs, redirect URIs, web origins, logout settings and `siret` mapper are set back,
-and the service account gets its four `realm-management` roles and the `kc-admin-api`
-scope again. A client of the same name without the attribute is never adopted.
+one per enabled app that signs users in (`docs`, `drive`, `messages`, and `grist` with the
+flag on). On every check a deleted client is created again, with a new secret in its
+connection Secret `<suite>-<app>-oidc`; when the Suite changes, their enabled flag, name,
+flows, URLs, redirect URIs, web origins, logout settings and `siret` mapper are set back.
+A client of the same name without the attribute is never adopted.
+
+Since `v0.12` the operator no longer makes the identity sync client of Messages,
+`serviceaccount-messages`, nor its Secret `<suite>-messages-identity-sync` (F28): that
+client could manage the users of the realm, and nothing used it, neither the operator nor
+the chart of Messages. The one that an earlier operator made is revoked on the next pass,
+then its Secret is deleted, also for a Suite whose identity the operator still manages.
 
 When the operator looks at a Suite, and what it sets back then:
 
@@ -114,7 +118,6 @@ Since `v0.6` the client of each app has the back-channel logout of OpenID Connec
 `backchannel.logout.url` is `https://<host>/api/v1.0/backchannel-logout/` and
 `backchannel.logout.session.required` is `true`, and its front-channel logout is off.
 When a user signs out of one app, Keycloak calls the others, which end their session too.
-The service account `serviceaccount-messages` signs nobody in and has none.
 
 The global logout works from suite release `2027.1.0-alpha.4`: its charts give the apps
 `OIDC_OP_URL`, the public issuer of the realm that they compare with the issuer of the
@@ -149,9 +152,14 @@ Since `v0.6` the attribute names its owner, `<namespace>/<name>` of the Suite, s
 Suites never take a realm from each other. A realm or a client tagged by another Suite is
 left alone: the Suite reports `IdentityReady=False`, reason `RealmConflict`, naming the
 owner, and its `deletionPolicy: Delete` never removes that realm. The realms and clients
-of operator `v0.5`, tagged `true`, are taken by the Suite whose realm name matches, unless
-several Suites on the same Keycloak use that name: then none takes it, and each reports
-`RealmConflict` until each has its own `spec.identity.realm`.
+of operator `v0.5`, tagged `true`, are taken by a Suite only when the cluster admin names that
+realm for it in the annotation `lasuite.startx.fr/adopt-legacy-realms` of the `SuitePlatform`,
+as `namespace/name=realm` entries separated by commas or spaces (since `v0.12`, user decision
+F of 2026-12-22: before, the Suite whose realm name matched took it, with its users and its
+clients, and a team could name another team's realm). A Suite without that entry reports
+`RealmConflict`, and the message gives the entry to write. Even with the entry, when several
+Suites on the same Keycloak use that name none takes it, and each reports `RealmConflict`
+until each has its own `spec.identity.realm`.
 
 Each `SuitePlatform` has its own admin client in the `master` realm,
 `lsn-operator-<platform>`, tagged with the platform name, so that two platforms can use
@@ -164,35 +172,135 @@ and its `IdentityReady` message says so.
 
 Everything else stays as you set it: themes, other realm settings and attributes, users,
 groups, your own flows and clients. A realm deleted in the console is created again on
-the next check. When the Suite is deleted, `deletionPolicy: Delete` deletes its realm, and
-`Retain`, the default, keeps it.
+the next check.
 
-**Known gap (F20, open in `v0.11.3`, fixed first in `v0.12`).** The operator manages the realm of a Suite only while the
-Suite signs users in through it: one enabled app that signs users in or one `spec.identity.extraClients` entry, and no
-`spec.identity.clients` or `spec.identity.external`. When the last of them goes (the last such app disabled and no extra
-client), or the Suite moves to `clients` or `external`, the operator stops there: the realm (its users included), the
-clients it made and their Secrets stay as they were. And `deletionPolicy: Delete` does not delete the realm of a Suite that
-no longer signs users in through it. The objects that stay, for a Suite `<suite>` in namespace `<namespace>`:
+### The record of the realms of a Suite
+
+Since `v0.12` the operator records, in `status.managedIdentity` of the Suite, the realms that it manages for it and the
+Keycloak that holds them: the UID of the `SuitePlatform`, and `managed:<namespace>/<name>` for the Keycloak that the
+operator runs or the URL of an external one. A Suite that an earlier operator managed gets its record on its first pass
+after the upgrade. The operator acts on a realm, to revoke the clients of the Suite there or to delete it, only when this
+record names it, on that very Keycloak: a `SuitePlatform` made again under the same name has another UID, and the same URL
+may be a Keycloak that was built again. The record is in the status, which no team can write; a Suite made again under the
+same name starts with none.
+
+### When a Suite leaves its realm (F20, F24)
+
+A Suite leaves the realm that the operator managed for it when the last app that signs users in is disabled and no extra
+client is left, when it moves to `spec.identity.external` with `spec.identity.clients`, when its `SuitePlatform` no longer
+manages the realms (`realmManagement: None`), or when `spec.identity.realm` is set on a Suite that had none. Then, on each
+pass, before the other steps and even while its hosts are refused, the operator revokes the clients of the Suite in that
+realm:
+
+- only the clients tagged `lasuite.startx.fr/managed: <namespace>/<suite>` exactly: never a client of another Suite, nor one
+  of the operator `v0.5` (`true`), and **never the realm**, which stays with its users;
+- an extra client and `serviceaccount-messages` at once;
+- the client of an app (`docs`, `drive`, `messages`, `grist`) once that app runs on the Secret that the Suite gives now: its
+  spec names that Secret, and it is `Available` at its generation. An app that is disabled or gone holds nothing. There is
+  no timeout, and the wait shows in the condition below. After `spec.identity.realm` is set, the former clients go once
+  the new realm and its clients are reconciled;
+- a client that the team reuses is kept: the Secret that the Suite gives for that app (`spec.identity.clients.<app>`, or
+  `<suite>-grist-oidc`) names the client of that same app (`clientId: docs` for Docs), its issuer ends with
+  `/realms/<realm>`, and its `clientSecret` is the secret that Keycloak holds for that client (compared in constant time,
+  never logged). Never `serviceaccount-messages` nor an extra client. A kept client is revoked when the Suite is deleted.
+
+The Secret of a client (`<suite>-<client>-oidc`, `<suite>-messages-identity-sync`) that the Suite controls goes once its
+client is gone, never before: a client that Keycloak refuses to delete keeps its Secret, so that a credential that still
+works is never lost. The revocation is done once a new list of the clients of the realm shows it; the operator then asks
+Keycloak nothing more for that realm, until the Suite manages it again. After `spec.identity.realm` is set the Secrets stay:
+they are the ones of the new realm.
+
+`IdentityReady` does not change. The condition `IdentityLeftover` says what is left, and the `SuitePlatform` lists these
+Suites in its condition `IdentityLeftovers`:
+
+| `IdentityLeftover` | What it means |
+|---|---|
+| `True`, `RevocationPending` | Clients wait for the apps that use them, or for the new realm; the message names them. |
+| `True`, `RevocationFailed` | Keycloak refused a delete or did not answer; the operator log has the error, and the next pass tries again. |
+| `True`, `CannotVerify` | The realm cannot be read with its owner (403, or a realm without its attributes): nothing is revoked. Give the client of the operator the right to view it, or [clean up by hand](#cleaning-up-by-hand). |
+| `True`, `RecordMismatch` | The record names another Keycloak: nothing is done. [Clean up by hand](#cleaning-up-by-hand). |
+| `True`, `RealmsNotManaged` | The platform no longer manages the realms: nothing can be revoked. [Clean up by hand](#cleaning-up-by-hand). |
+| `True`, `PlatformIdentityNotReady` or `ComponentNotReady` | The Keycloak of the platform is not ready, or holds HTTPS. |
+| `False`, `ClientsKept` | Only the clients that the team reuses are left. |
+
+**On a platform that no longer manages the realms** the operator has no Admin API (user decision A of 2026-12-22): the
+clients stay, and once no app uses them the copies of their secrets that the Suite controls are deleted. The client of the
+operator in the master realm, `lsn-operator-<platform>`, stays too, with the admin roles of the realms that it created:
+delete it in the console once no Suite needs it.
+
+**A Suite that left the managed identity before `v0.12`** has no record: the operator looks once at the realm that its
+spec names (`spec.identity.realm`, or `<namespace>-<suite>`), revokes there only the clients tagged with the Suite, and
+records the realm with `fromSpec: true`. It never deletes such a realm: the attribute holds no UID, and a Suite made again
+under that name with `Delete` would delete the realm that the former one kept with `Retain`.
+
+**What the team does.** Give each enabled app that signs users in a Secret of your own ([connections](connections.md)),
+named outside `<suite>-*-oidc`, with no label `lasuite.startx.fr/suite` and no owner. An app whose oidc Secret is one that
+the operator made waits (event `OIDCSecretWaiting`), whatever its kind, and `IdentityReady` is `False`, reason
+`ClientsRequired`, while `spec.identity.clients` names such a Secret. For Grist, whose Secret is `<suite>-grist-oidc`,
+delete the one that the operator made and write your own. A move back to managed identity, a revert of the spec included,
+makes the clients again.
+
+Known limits: a token already given works until it expires (300 s for an access token of a realm of the operator), and an
+app session opened through the old realm lasts until the app session expires (12 hours, see the known limitations below).
+After `spec.identity.realm` is set the apps keep the names of their Secrets, so the operator cannot see when their pods
+rolled: sign-in may fail for a moment during the rollout. A Grist that still runs on the Secret of the operator may lose
+sign-in when its client is revoked before it notices the leftover: it then waits for your Secret.
+
+### When a Suite is deleted (F20)
+
+The operator cleans up from the record only:
+
+- `deletionPolicy: Retain`, the default, revokes every client of the Suite in its recorded realms, the kept ones
+  included, and deletes their Secrets; it keeps the realms and their users. **This is a change of `v0.12`** (user
+  decision B of 2026-12-22): before, the clients and their Secrets stayed. The infrastructure is released first, so that
+  a Keycloak that fails holds only the clients, never the data; the client Secrets are not released, they go with the
+  Suite.
+- `deletionPolicy: Delete` deletes each recorded realm that is tagged with the Suite exactly. Another Suite of the same
+  namespace that names the realm keeps it (event `RealmKept`), and only the clients of the deleted Suite go. A Suite of
+  another namespace does not (user decision G): the realm is deleted, and the event `RealmSharedAcrossNamespaces` names
+  the Suites that name it or use it as their provider. Never share a realm across namespaces. A realm recorded `fromSpec`
+  is never deleted: its clients are revoked.
+- A Suite with no record leaves Keycloak alone.
+
+What Keycloak answers decides:
+
+- a realm or a client that is gone is done;
+- a refusal (403), or a realm without its attributes: the Warning `IdentityLeftInKeycloak`, an entry in
+  `status.identityResiduals` of the `SuitePlatform`, and the Suite is released;
+- another error, or the HTTPS hold (`RealmDeleteWaiting`): the finalizer retries (user decision D);
+- in a namespace that is being deleted, the retries last 30 minutes, then the Suite is released with an entry
+  `Unreachable` (user decision E): a namespace keeps nothing, and a Keycloak that does not come back would hold it for ever;
+- a record of another Keycloak, or a platform that no longer manages the realms: an entry, and the Suite is released;
+- a `SuitePlatform` that is gone: the Suite is released, and nothing is recorded.
+
+`status.identityResiduals` keeps the newest 32 entries: the Suite, the realm, the reason and the time. Revoke those clients
+by hand ([below](#cleaning-up-by-hand)), then remove the entries:
+`kubectl patch suiteplatforms.lasuite.startx.fr <platform> --subresource=status --type=json -p '[{"op":"remove","path":"/status/identityResiduals"}]'`.
+
+A client Secret that `v0.11` released with `Retain` (no controller, the label of the Suite) is not the Suite's any more:
+the operator revokes its client but does not delete it. It holds a dead credential: delete it by hand.
+
+### Cleaning up by hand
+
+For what the operator leaves (an entry of `status.identityResiduals`, a Suite in `CannotVerify`, `RecordMismatch` or
+`RealmsNotManaged`, a Suite deleted before `v0.12`), for a Suite `<suite>` in namespace `<namespace>`:
 
 - the realm that the operator made: `spec.identity.realm`, or `<namespace>-<suite>` when it is empty. The realm and the
   clients that the operator made carry the attribute `lasuite.startx.fr/managed` with the value `<namespace>/<suite>`;
 - in it, the clients with that attribute: `docs`, `drive`, `messages`, `grist` (while Grist was enabled with the flag on),
-  `serviceaccount-messages` (the identity sync of Messages, which can manage the users of the realm) and the extra clients;
+  `serviceaccount-messages` (made before `v0.12`; it can manage the users of the realm) and the extra clients;
 - in the namespace, the Secrets `<suite>-<client>-oidc` of those clients and `<suite>-messages-identity-sync`.
 
-**While the Suite exists, these objects stay until `v0.12`**: the realm stays named by it, and a client that you delete by
-hand may be one that the Suite gives back to an app. The one exception is a move to connection-only, after which the
-clients and Secrets of the apps are revoked by hand ([F24](#moving-a-suite-away-from-managed-identity-f24)); the realm stays.
-The procedure below is for a Suite that is deleted. **Before you delete
-the Suite, record what it says**, since a deleted Suite has no spec:
+**Before you delete a Suite whose identity you will clean up by hand, record what it says**, since a deleted Suite has no
+spec:
 
 ```sh
 kubectl -n <namespace> get suites.lasuite.startx.fr <suite> -o jsonpath='{.metadata.uid} {.spec.platformRef.name} {.spec.deletionPolicy} {.spec.identity.realm} {.spec.identity.clients}{"\n"}'
 ```
 
 An empty `spec.identity.realm` means `<namespace>-<suite>`, which is then the realm; an empty `deletionPolicy`
-means `Retain`. Then, once `kubectl -n <namespace> get suites.lasuite.startx.fr <suite>` answers NotFound, run every
-read-only check of step 1, and stop if any of them matches:
+means `Retain`. For a deleted Suite, once `kubectl -n <namespace> get suites.lasuite.startx.fr <suite>` answers NotFound,
+run every read-only check of step 1, and stop if any of them matches:
 
 1. **Nothing uses them** (read-only). Stop if one of these matches:
    - a Suite names the realm (its `REALM`, or `<NS>-<NAME>` when it has none) on any `SuitePlatform` that uses the same
@@ -250,77 +358,6 @@ read-only check of step 1, and stop if any of them matches:
 
    Then check the attribute of the realm once more, and delete it in the console. Under `Retain`, keep the realm.
 
-### Moving a Suite away from managed identity (F24)
-
-**Known gap (F24, open in `v0.11.3`, fixed with F20 in `v0.12`).** A Suite moves to connection-only when it gives
-`spec.identity.external`, or when its `SuitePlatform` no longer manages the realms (an external Keycloak with
-`realmManagement: None`); either way it gives its own client Secrets in `spec.identity.clients`. (A Suite that gives
-`spec.identity.clients` to a platform that still manages the realms is refused, reason `ClientsNotAllowed`, and its apps
-wait: see [connections](connections.md).) After such a move:
-
-- an enabled app that has no entry in `spec.identity.clients` keeps the Secret `<suite>-<app>-oidc` that the operator
-  wrote, with the client of the old realm;
-- the apps that run keep their Secret: `IdentityReady` holds back the creation of an app, not one that already runs;
-- nothing revokes the clients of the old realm, and nothing checks who made the Secret that `spec.identity.clients.<app>`
-  names: it can name `<suite>-<app>-oidc` itself.
-
-So a user disabled in the new provider can still sign in through the old realm. Until `v0.12` (F20/F24), move a Suite in
-this order. **Do not delete the realm here**: that is the F20 procedure above, for a deleted Suite under `Delete` only.
-
-1. **Record the Suite** before the change:
-   `kubectl -n <namespace> get suites.lasuite.startx.fr <suite> -o jsonpath='{.metadata.uid} {.spec.platformRef.name} {.spec.identity.realm} {.spec.identity.extraClients[*].clientId}{"\n"}'`.
-   The old realm is `spec.identity.realm`, or `<namespace>-<suite>` when it is empty.
-2. **Create a Secret of your own for each enabled app that signs users in** (Docs, Drive, Messages), with the keys of an
-   oidc Secret ([connections](connections.md)): `issuer` (the URL of the provider as the browser reaches it), `clientId`
-   and `clientSecret`, and `internalIssuer` when the pods reach the provider at another URL. A `ca.crt` in it is ignored:
-   for a private CA, use `network.tls.trustedCASecretRef`. Write these values yourself; do not copy the Secret of the
-   operator. Give it a name outside `<suite>-*-oidc` (such as `<suite>-docs-client`), so that the check of step 4 stays
-   clean, with no label `lasuite.startx.fr/suite` and no owner. Go on only if this prints an empty line (it prints the
-   label, or the owners as JSON, otherwise):
-   `kubectl -n <namespace> get secret <name> -o jsonpath='{.metadata.labels.lasuite\.startx\.fr/suite}{.metadata.ownerReferences}{"\n"}'`.
-3. **Make the change, in an order that the API server accepts.** `spec.identity.clients` cannot sit with
-   `spec.identity.extraClients` or `spec.identity.proconnect`, and needs `spec.identity.realm` on the platform Keycloak
-   (which cannot change once set): remove `extraClients` and `proconnect` in the same edit that adds `clients`. The apps
-   that used an extra client need a client of their own in the new provider first.
-   - To an external provider: one edit of the Suite, with `spec.identity.external` and `spec.identity.clients`.
-   - To a platform Keycloak with `realmManagement: None`: first give `clients` (and `realm`) to each Suite of the platform.
-     Each one is then refused with `ClientsNotAllowed`, and its apps wait with their pods unchanged. Then set
-     `realmManagement: None` on the `SuitePlatform`: every Suite of the platform moves at once, and steps 4 to 7 apply to
-     each of them. On this route the realm stays the same one, now yours.
-4. **Check that the apps moved** (read-only), once their pods have rolled. Each app names your Secret:
-   `kubectl -n <namespace> get docs.lasuite.startx.fr,drives.lasuite.startx.fr,messages.lasuite.startx.fr,grists.lasuite.startx.fr -o custom-columns='NAME:.metadata.name,OIDC:.spec.connections.oidc.name' --ignore-not-found`;
-   and no workload of the namespace still mounts or reads a Secret of the operator (this prints the names that it finds,
-   nothing else):
-   `kubectl -n <namespace> get pods,deployments,statefulsets,daemonsets,jobs,cronjobs -o yaml | grep -oE '<suite>-[a-z0-9.-]+-(oidc|identity-sync)' | sort -u`.
-   A pod of a Job that ended before the move may still name an old Secret: it runs nothing; delete it, or check that its
-   phase is `Succeeded` or `Failed`. An extra client in use shows here until its app moves.
-5. **Find the clients that are still in use** (read-only), before any revocation. Read the `clientId` of each Secret
-   that the Suite now gives: `kubectl -n <namespace> get secret <name> -o jsonpath='{.data.clientId}' | base64 -d; echo`
-   (a client id, not a secret). Stop, and ask its owner, if another Suite reaches the old realm (the two first checks of
-   step 1 of the F20 procedure). When the new provider is the old realm (always so on the route of `realmManagement:
-   None`, and for an issuer that contains `/realms/<old realm>` on that Keycloak), a client that a Secret in use names is
-   the client of the new setup: it stays.
-6. **Revoke the other clients of the old realm.** Read first, from one partial export of the old realm with its clients
-   (secrets masked; never the export of a single client, which may give its live secret): the clients whose attribute
-   `lasuite.startx.fr/managed` is `<namespace>/<suite>` (or `true`, the value of the operator `v0.5`). Disable each of them
-   in the console (the client, *Enabled* off) only once step 4 shows that no pod uses its Secret and step 5 that no Secret
-   in use names it: `serviceaccount-messages` first (it can manage the users of the realm), then `docs`, `drive`,
-   `messages` and the extra clients. A disabled client gets no new token (not verified on every version); a token already
-   given runs until it expires (300 s for an access token of a realm of the operator), and a session that a user opened in
-   an app through the old realm stays valid until the app session expires (12 hours, see the known limitations below).
-   Delete a client later, once nothing needs it.
-7. **Delete the Secrets that the operator left**, one by one: `<suite>-docs-oidc`, `<suite>-drive-oidc`,
-   `<suite>-messages-oidc`, `<suite>-messages-identity-sync`, and the `<suite>-<clientId>-oidc` of each extra client (from
-   the record of step 1). Right before each delete, run the checks of step 4 again, and read its controller (the command of
-   step 2 of the F20 procedure, with that one name): go on only if it is the uid of this Suite, or empty with the label
-   `lasuite.startx.fr/suite` set to `<suite>` (a Secret released by `Retain`). Then a server dry run, and the delete:
-   `kubectl -n <namespace> delete secret <name> --dry-run=server -o name`, then the same command without
-   `--dry-run=server`. A Suite in connection-only mode does not write them again.
-
-The realm and its users stay (F20). Messages has no identity sync in connection-only mode (case 5). A move back to managed
-identity, including a revert of the spec (a GitOps sync, for example), turns the disabled clients on again and writes the
-Secrets again.
-
 ## Keycloak over HTTPS inside the cluster (OpenShift)
 
 On OpenShift the operator and the apps reach a managed Keycloak over HTTPS, inside the cluster too
@@ -356,7 +393,7 @@ What the operator makes, with no setting from you:
   override for the cluster admin is planned for `v0.12`. Look at the `IdentityReady` condition of
   the named Suite and fix it (a realm that exists and the operator did not make, an app that does not roll out, a CA that is refused), or
   delete the Suite if it is no longer used. `KeycloakOverHTTP` stays until the port is closed.
-- **Apps that the operator cannot see.** A client of `extraClients`, the identity-sync Secret of Messages and an application that you
+- **Apps that the operator cannot see.** A client of `extraClients`, the identity-sync Secret of Messages (before `v0.12`) and an application that you
   installed by hand get the HTTPS URL and the CA bundle (`ca.crt`) **as soon as the platform records `https`**, not at the closure: a
   consumer that reads the Secret must mount `ca.crt` (or use the public URL) before it restarts. A standalone app resource with an oidc
   Secret that you wrote keeps the HTTP URL (`http://<platform>-keycloak-service:8080`) and **stops working when the port is closed**. Move
@@ -536,12 +573,13 @@ and writes its `oidc` connection Secret `<suite>-<clientId>-oidc`
 ([keys](connections.md#keys)). It sets the client back like the clients of the apps, and
 creates it again with a new secret when it is deleted in Keycloak. Removing an entry
 deletes the client and its Secret; so does disabling an app of the Suite, for the client
-of that app, unless the Suite then no longer signs users in through its realm (no other
-app that signs users in, and no extra client: nothing is deleted, see the known gap F20
-above). From `v0.11.3` the client goes first, so that its secret stops working in Keycloak,
-then its Secret. An oidc Secret that cannot be deleted then is deleted by a later pass; the
-identity sync Secret of Messages is not (its credential no longer works, since its client
-is revoked: delete it by name). While a Suite is refused (any refusal of its namespace, its
+of that app. When the Suite then no longer signs users in through its realm (no other app
+that signs users in, and no extra client), its remaining clients are revoked as
+[when a Suite leaves its realm](#when-a-suite-leaves-its-realm-f20-f24), from `v0.12`. From
+`v0.11.3` the client goes first, so that its secret stops working in Keycloak, then its
+Secret, and from `v0.12` only once Keycloak deleted the client or answered that it is gone: a
+client that Keycloak refuses to delete keeps its Secret. An oidc Secret that cannot be deleted
+then is deleted by a later pass. While a Suite is refused (any refusal of its namespace, its
 platform or its hosts) its identity is not reconciled: the client of an app that it disables and its Secret go only when
 the refusal ends. The app itself goes at once only for a refused host (`DomainNotAllowed`) while the platform exists and
 is not being deleted; for any other refusal it stays until the refusal ends. Each pass that
@@ -550,9 +588,9 @@ deletes, after it, a `<suite>-<clientId>-oidc` Secret that the Suite controls an
 client it still wants names, such as the Secret of a client that was deleted in Keycloak
 before its app was disabled. That list comes from the spec of the Suite, never from
 Keycloak. A Secret that the Suite does not control (one that you wrote, one of another
-Suite, one that a Suite of that name released with `Retain`) is never deleted, nor is the
-identity sync Secret of Messages, and a Suite whose clients the operator does not manage
-(connection-only or external) prunes nothing. A failed prune is logged and reported by the
+Suite, one that a Suite of that name released with `Retain`) is never deleted, and a Suite
+whose clients the operator does not manage (connection-only or external) prunes only once
+the clients of the realm that it left are revoked. A failed prune is logged and reported by the
 warning event `ClientSecretPruneFailed`, and holds nothing back. The client IDs `docs`, `drive`, `messages`, `filescanner`, `grist` and
 `serviceaccount-*` are kept for the apps of the Suite. A Suite that was written before `grist` was kept and
 that has an entry of that name is not refused again (the API server checks a stored object only when it changes): the
@@ -585,20 +623,22 @@ Grist stops doing so:
 - it is made again after `Retain`, while a Secret of the old one stays.
 
 This is a status and a wait for the app, not a stop: nothing more is applied to the `Grist`, but **its pods keep the values that they have** until you replace the Secret and they roll. While the Secret is a leftover,
-`IdentityReady` is `False`, and the apps that the `Suite` has not made yet are not made either. The client `grist` that the operator made in the old realm **stays** (the known gap F20 above) and still lets users in until you revoke it.
+`IdentityReady` is `False`, and the apps that the `Suite` has not made yet are not made either. From `v0.12` the client `grist` that the operator made in the old realm is revoked once the `Grist` runs on your Secret ([when a Suite leaves its realm](#when-a-suite-leaves-its-realm-f20-f24)).
 
-**Moving a Suite that runs Grist.** Follow [Moving a Suite away from managed identity (F24)](#moving-a-suite-away-from-managed-identity-f24) for Docs, Drive and Messages. Grist differs: `spec.identity.clients` has no field for it, so the Secret of the team
-has the **fixed name** `<suite>-grist-oidc` (not a name outside `<suite>-*-oidc`), and the one that the operator made has the same name. After step 3 of F24 (the change), the `Grist` waits, and then:
+**Moving a Suite that runs Grist.** `spec.identity.clients` has no field for Grist, so the Secret of the team has the **fixed
+name** `<suite>-grist-oidc`, the name of the one that the operator made. After the change of the `Suite`, the `Grist` waits, and then:
 
-1. Read the Secret that the operator made, as in step 7 of F24: it is the operator's if its controller is the uid of this `Suite`, or if it has no controller and the label `lasuite.startx.fr/suite` is `<suite>`:
+1. Read the Secret that the operator made: it is the operator's if its controller is the uid of this `Suite`, or if it has no controller and the label `lasuite.startx.fr/suite` is `<suite>`:
    `kubectl -n <namespace> get secret <suite>-grist-oidc -o custom-columns='NAME:.metadata.name,CONTROLLER:.metadata.ownerReferences[?(@.controller==true)].uid,SUITE:.metadata.labels.lasuite\.startx\.fr/suite,MANAGEDBY:.metadata.labels.app\.kubernetes\.io/managed-by'`.
-   Go on only if it is so; a Secret that someone else controls is theirs.
+   Go on only if it is so; a Secret that someone else controls is theirs. (From `v0.12` the operator may have deleted it
+   already: the client `grist` is revoked once `Grist` is not `Available` on its spec, and its Secret then goes.)
 2. A server dry run, then the delete: `kubectl -n <namespace> delete secret <suite>-grist-oidc --dry-run=server -o name`, then the same command without `--dry-run=server`.
 3. Write your own Secret under the **same name**, with `issuer`, `clientId` and `clientSecret` (the keys of an oidc Secret, [connections](connections.md)): no label `lasuite.startx.fr/suite`, no label `app.kubernetes.io/managed-by: lsn-operator`, no owner of the operator.
 4. Check the object, not the intent (read-only): `kubectl -n <namespace> get secret <suite>-grist-oidc -o jsonpath='{.metadata.labels}{" "}{.metadata.ownerReferences}{" "}{.metadata.deletionTimestamp}{"\n"}'` must show none of the three
-   markers above, and no deletion timestamp. Then the `Grist` stops waiting (its condition), and its pods roll. The grep of step 4 of F24 finds `<suite>-grist-oidc`: that is expected for Grist, the name is the same.
-5. Revoke the client `grist` of the old realm, following steps 5 and 6 of F24: it is not optional, since a Suite that moves to a `Keycloak` with `realmManagement: None` keeps the same realm, which is now your provider, and the client `grist` still lets users in
-   (it stays only if your own Secret names it). Do it with the move, not after.
+   markers above, and no deletion timestamp. Then the `Grist` stops waiting (its condition), and its pods roll.
+
+The operator revokes the client `grist` of the old realm, unless your Secret reuses it with its very secret
+([when a Suite leaves its realm](#when-a-suite-leaves-its-realm-f20-f24)).
 
 Two objects made by hand before the flag is turned on can stop the `Suite` or surprise you, and you remove them first:
 - a Secret that you planted under the name `<suite>-grist-oidc` makes the `Suite` `Degraded` with the reason `SecretNotControlled` (Grist waits, which is safe) when it has no label of the Suite: delete it, and the `Suite` writes its own. A Secret with the label `lasuite.startx.fr/suite: <suite>` and no controller looks, to the `Suite`, like one that a `Suite` of that name released with `Retain`: it takes it back, and **replaces its content** without a refusal. A Secret with that label and another controller is refused (`SecretNotControlled`), and so is one that is immutable or that is not of type `Opaque`;
@@ -1059,7 +1099,7 @@ spec:
 ```
 
 The Secret names of this sample (`acme-docs-oidc`) suit a new Suite. For a Suite that moves from managed identity,
-whose operator Secret already has that name, use another one ([F24](#moving-a-suite-away-from-managed-identity-f24)).
+whose operator Secret already has that name, use another one ([F24](#when-a-suite-leaves-its-realm-f20-f24)).
 
 The second Suite of this sample (`globex`) uses an OIDC provider other than Keycloak:
 `identity.external.issuerURL` names it, and `clients` lists the same Secrets. It works on

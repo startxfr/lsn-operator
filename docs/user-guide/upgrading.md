@@ -731,6 +731,37 @@ resource of a `Suite` by hand.
   `config/rbac/delegation_roles.yaml` grant no verb on a status). A cluster that aggregates a status verb of
   `suites/status` into a role of a team breaks it.
 
+## Upgrading the operator to v0.12: the identity that a Suite leaves
+
+`v0.12` cleans up what the operator made in Keycloak for a `Suite` once the `Suite` no longer uses it (F20, F24;
+[identity](identity.md#when-a-suite-leaves-its-realm-f20-f24)). Read before you upgrade:
+
+- **The first pass of each `Suite` records its realm** in `status.managedIdentity`. The operator later acts only on what this
+  record names, on the Keycloak that it names. A `Suite` that left the managed identity before `v0.12` has no record: its
+  clients are revoked in the realm that its spec names, and that realm is never deleted.
+- **A `Suite` that already gives its own clients or provider loses the clients of its old realm** on its first pass: the
+  ones that its apps no longer use go at once, the others once the app runs on the Secret of the team. A team that copied
+  the client and secret of the operator into its own Secret keeps that client (`ClientsKept`). Check first which apps still
+  name a Secret of the operator:
+  `kubectl get docs.lasuite.startx.fr,drives.lasuite.startx.fr,messages.lasuite.startx.fr,grists.lasuite.startx.fr -A -o custom-columns='NS:.metadata.namespace,NAME:.metadata.name,OIDC:.spec.connections.oidc.name'`.
+  Such an app waits from `v0.12` (`OIDCSecretWaiting`), whatever its kind, and keeps its pods, until the team gives its own Secret.
+- **`deletionPolicy: Retain` revokes the clients** of a deleted `Suite` and deletes their Secrets; it keeps the realm and
+  its users (user decision B). Before, they stayed. A deletion that Keycloak refuses (403) no longer holds the `Suite`: it
+  is released, and an entry in `status.identityResiduals` of the `SuitePlatform` says what is left. Setting `Retain` no
+  longer unblocks a deletion, since `Retain` calls Keycloak too.
+- **`serviceaccount-messages` and `<suite>-messages-identity-sync` go** (F28): nothing used them. An application that you
+  installed by hand and that read that Secret stops working; it has to get its own client.
+- **A realm of the operator `v0.5`** (attribute `true`) is no longer taken by name: the cluster admin names it for its Suite
+  in the annotation `lasuite.startx.fr/adopt-legacy-realms` of the `SuitePlatform` (`namespace/name=realm`). A `Suite` that
+  had taken it already keeps it (the realm carries its name since).
+- **A client Secret that `v0.11` released with `Retain`** has no controller: the operator revokes its client, and leaves the
+  Secret, which holds a dead credential; delete it by hand.
+- **A realm is never shared across namespaces**: a deleted `Suite` with `Delete` deletes its realm even when a `Suite` of
+  another namespace names it or uses it as its provider (event `RealmSharedAcrossNamespaces`).
+- **One external Keycloak per cluster.** The attribute `<namespace>/<suite>` that tags a realm and its clients names no
+  cluster: on one external Keycloak shared by two clusters, a `Suite` of one cluster can revoke or delete what a `Suite`
+  of the same namespace and name made from the other. Give each cluster its own Keycloak, or distinct namespaces.
+
 ## Upgrading the operator to v0.11.3
 
 `v0.11.3` has one exception to the patch rule, accepted by the user on 2026-12-22: a `Suite` with a hostname that breaks

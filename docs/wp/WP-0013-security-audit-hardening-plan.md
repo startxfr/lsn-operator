@@ -251,7 +251,7 @@ Added on 2026-12-22, from the reviews of `v0.11.3` (user decisions reported by l
       to the operator's `<suite>-<app>-oidc` (appConnections), a Secret named in `spec.identity.clients` is refused when the
       operator made it (label, owner), and the clients of the old realm are revoked, except those that the new setup still
       names (on a platform with `realmManagement: None` the realm stays the same one, and a team may keep its clients). Until then, the manual steps in
-      [identity](../user-guide/identity.md#moving-a-suite-away-from-managed-identity-f24).
+      [identity](../user-guide/identity.md#when-a-suite-leaves-its-realm-f20-f24).
 - [ ] F23 (lsn-security, R11 of the Grist chain on `v0.11.3`): a Secret with the label `lasuite.startx.fr/suite` and no controller is taken back by the Suite, with its content replaced, because it looks like one that a Suite of
       that name released with `Retain`. `releaseInfra` writes a release marker (an annotation with the uid of the old Suite) and the take-back requires it, so that a Secret labelled by hand gets `SecretNotControlled`. LOW: whoever
       can create a Secret in the namespace can already edit its Secrets.
