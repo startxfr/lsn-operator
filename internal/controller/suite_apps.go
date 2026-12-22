@@ -599,14 +599,27 @@ func (r *SuiteReconciler) deleteDisabledApps(ctx context.Context, s *lasuitev1al
 func (r *SuiteReconciler) deleteDisabledApp(ctx context.Context, s *lasuitev1alpha1.Suite, app suiteApp, current appObject,
 	exists bool) error {
 	if exists && metav1.IsControlledBy(current, s) && !current.GetDeletionTimestamp().IsZero() {
-		// Already being deleted (a finalizer of someone else holds it): no second delete, and no second event.
+		// Already being deleted (a finalizer of someone else holds it): no second delete, and no second event. The workloads of a Grist are another matter: while a finalizer of someone else holds the
+		// resource the garbage collector does not remove them (the default propagation deletes the dependents after the owner), and they keep running. The delete is issued again, once, in the
+		// foreground, which the API server turns into the finalizer foregroundDeletion on a resource that is already being deleted, so that the dependents go first; the Suite says when something
+		// else still holds it.
+		if app.name == release.AppGrist {
+			if err := r.deleteGristInTheForeground(ctx, s, current); err != nil {
+				return err
+			}
+		}
 		return r.forgetApp(ctx, s, app.name)
 	}
 	if exists && metav1.IsControlledBy(current, s) {
 		// The read may be stale: the delete holds only for the very object that was read, by UID and resource version. Another
 		// object of that name (a standalone Messages made since, with its salt key) is a Conflict, and the pass reads again.
 		uid, version := current.GetUID(), current.GetResourceVersion()
-		err := r.Delete(ctx, current, client.Preconditions{UID: &uid, ResourceVersion: &version})
+		opts := []client.DeleteOption{client.Preconditions{UID: &uid, ResourceVersion: &version}}
+		if app.name == release.AppGrist {
+			// The workloads go before the resource, whatever other finalizer holds it: a kill switch that leaves the pods running behind a finalizer is no stop.
+			opts = append(opts, client.PropagationPolicy(metav1.DeletePropagationForeground))
+		}
+		err := r.Delete(ctx, current, opts...)
 		switch {
 		case apierrors.IsNotFound(err):
 			return r.forgetApp(ctx, s, app.name)
@@ -624,6 +637,50 @@ func (r *SuiteReconciler) deleteDisabledApp(ctx context.Context, s *lasuitev1alp
 		}
 	}
 	return r.forgetApp(ctx, s, app.name)
+}
+
+// deleteGristInTheForeground asks again, for a Grist of the Suite that is already being deleted, that its dependents go first (foreground deletion), unless the finalizer foregroundDeletion is there
+// already. The Suite says in an event, with no name, when a finalizer that is not one of the deletion holds the Grist: whoever wrote it removes it, or the workloads stay until then.
+func (r *SuiteReconciler) deleteGristInTheForeground(ctx context.Context, s *lasuitev1alpha1.Suite, current appObject) error {
+	foreign := 0
+	foreground := false
+	for _, f := range current.GetFinalizers() {
+		switch f {
+		case metav1.FinalizerDeleteDependents:
+			foreground = true
+		case metav1.FinalizerOrphanDependents:
+		default:
+			foreign++
+		}
+	}
+	if !foreground {
+		uid := current.GetUID()
+		err := r.Delete(ctx, current, client.Preconditions{UID: &uid}, client.PropagationPolicy(metav1.DeletePropagationForeground))
+		if err != nil && !apierrors.IsNotFound(err) {
+			return err
+		}
+	}
+	if foreign > 0 {
+		r.warn(s, "GristDeleteHeld", "Grist %s is being deleted and %d finalizer(s) that are not the operator's hold it: its workloads were asked to go first, and they stay until the holder of the finalizer "+
+			"lets the resource go; remove that finalizer if the pods still run", current.GetName(), foreign)
+	}
+	return nil
+}
+
+// killSwitchGrist is the first thing that a pass of a Suite does with the flag off (D4, and the review of lsn-security: an emergency stop must not wait for the rest of the pass): the Grist that the
+// Suite controls is deleted whatever state the platform, the release, the infrastructure and the identity are in. It needs the Suite and the object, nothing else. Nothing is done when the flag
+// is on, or when the Suite does not enable Grist (the pass of the apps deletes a disabled app, and finds nothing here).
+func (r *SuiteReconciler) killSwitchGrist(ctx context.Context, s *lasuitev1alpha1.Suite) error {
+	app, ok := suiteAppFor(release.AppGrist, release.AppGrist)
+	if !ok || !r.gristIsOff(app, app.settings(s.Spec.Apps)) {
+		return nil
+	}
+	current := app.kind.newObject()
+	err := r.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: app.name}, current)
+	if err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
+	return r.deleteDisabledApp(ctx, s, app, current, err == nil)
 }
 
 // forgetApp removes the record of an app that the Suite no longer enables.

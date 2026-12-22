@@ -22,6 +22,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	conn "github.com/startxfr/lsn-operator/internal/apps/connection"
@@ -35,6 +36,28 @@ import (
 // the resource of a disabled app.
 var _ = Describe("Suite composition", func() {
 	ctx := context.Background()
+
+	// envtest runs no garbage collector: a delete in the foreground leaves the Grist with the finalizer foregroundDeletion for ever, which is what the API server does and what the garbage collector
+	// of a cluster removes once the dependents are gone. goes says that the Grist is being deleted in the foreground (or gone), and gc plays the garbage collector.
+	foregroundFinalizer := metav1.FinalizerDeleteDependents
+	deletedInTheForeground := func(key client.ObjectKey) {
+		GinkgoHelper()
+		g := &lasuitev1alpha1.Grist{}
+		Expect(k8sClient.Get(ctx, key, g)).To(Succeed(), "the foreground delete leaves the Grist until the dependents are gone")
+		Expect(g.DeletionTimestamp.IsZero()).To(BeFalse())
+		Expect(g.Finalizers).To(ContainElement(foregroundFinalizer))
+	}
+	gc := func(key client.ObjectKey) {
+		GinkgoHelper()
+		g := &lasuitev1alpha1.Grist{}
+		if err := k8sClient.Get(ctx, key, g); err != nil {
+			Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
+			return
+		}
+		g.Finalizers = nil
+		Expect(client.IgnoreNotFound(k8sClient.Update(ctx, g))).To(Succeed())
+		Eventually(func() bool { return apierrors.IsNotFound(k8sClient.Get(ctx, key, &lasuitev1alpha1.Grist{})) }).Should(BeTrue())
+	}
 
 	It("creates, updates and deletes the app resources of a Suite", func() {
 		s := newSuite("cmp")
@@ -310,7 +333,8 @@ var _ = Describe("Suite composition", func() {
 		s.Spec.Apps.Grist.Enabled = false
 		_, _, err = r.reconcileApps(ctx, s, newSuitePlatform("prod"))
 		Expect(err).NotTo(HaveOccurred())
-		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(g), &lasuitev1alpha1.Grist{}))).To(BeTrue())
+		deletedInTheForeground(client.ObjectKeyFromObject(g))
+		gc(client.ObjectKeyFromObject(g))
 	})
 
 	It("records a Grist only when it creates it: a Grist made again with the spec and the controller reference of the Suite is an AppConflict, never recorded (no record-on-equal for Grist)", func() {
@@ -430,13 +454,20 @@ var _ = Describe("Suite composition", func() {
 		}
 	})
 
-	It("D4: deletes the Grist that the Suite made when the operator runs without --enable-grist, and when the Suite disables Grist, and says it", func() {
-		s := newSuite("cmp-grist-off2")
+	gristSuite := func(name, platform string) (*lasuitev1alpha1.Suite, *lasuitev1alpha1.Grist) {
+		GinkgoHelper()
+		s := newSuite(name)
+		s.Spec.PlatformRef.Name = platform
 		s.Spec.Apps.Docs, s.Spec.Apps.Drive, s.Spec.Apps.Messages = nil, nil, nil
 		s.Spec.Apps.Grist = &lasuitev1alpha1.SuiteGristApp{SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true},
 			GristSettings: lasuitev1alpha1.GristSettings{UntrustedHostname: "grist-content.example.net"}}
 		Expect(k8sClient.Create(ctx, s)).To(Succeed())
-		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, s))).To(Succeed()) })
+		DeferCleanup(func() {
+			_ = k8sClient.Get(ctx, client.ObjectKeyFromObject(s), s)
+			s.Finalizers = nil
+			_ = k8sClient.Update(ctx, s)
+			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, s))).To(Succeed())
+		})
 		for _, t := range []string{lasuitev1alpha1.ConditionInfrastructureReady, lasuitev1alpha1.ConditionIdentityReady,
 			lasuitev1alpha1.ConditionGristInfrastructureReady} {
 			meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{Type: t, Status: metav1.ConditionTrue, Reason: lasuitev1alpha1.ReasonReconciled})
@@ -446,15 +477,21 @@ var _ = Describe("Suite composition", func() {
 		Expect(err).NotTo(HaveOccurred())
 		g := &lasuitev1alpha1.Grist{}
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "grist"}, g)).To(Succeed())
-		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, g))).To(Succeed()) })
+		DeferCleanup(func() { gc(client.ObjectKeyFromObject(g)) })
 		Expect(s.Status.CreatedApps).To(HaveKey("grist"))
+		return s, g
+	}
+
+	It("D4: deletes the Grist that the Suite made when the operator runs without --enable-grist, and when the Suite disables Grist, and says it", func() {
+		s, g := gristSuite("cmp-grist-off2", "prod")
+		on := &SuiteReconciler{EnableGrist: true, Client: k8sClient, Scheme: k8sClient.Scheme()}
 
 		By("the flag is off and the Suite still enables Grist: the Grist that the Suite made is deleted, its record goes, and the Suite says why it makes none")
 		rec := &fakeRecorder{}
 		off := &SuiteReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Recorder: rec}
-		_, _, err = off.reconcileApps(ctx, s, newSuitePlatform("prod"))
+		_, _, err := off.reconcileApps(ctx, s, newSuitePlatform("prod"))
 		Expect(err).NotTo(HaveOccurred())
-		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(g), &lasuitev1alpha1.Grist{}))).To(BeTrue())
+		deletedInTheForeground(client.ObjectKeyFromObject(g))
 		Expect(s.Status.CreatedApps).NotTo(HaveKey("grist"))
 		Expect(rec.events).To(HaveLen(1))
 		Expect(rec.events[0]).To(HavePrefix("GristDeleted: "))
@@ -468,7 +505,8 @@ var _ = Describe("Suite composition", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(rec.events).To(HaveLen(1))
 
-		By("the flag is on again: the Suite makes a Grist of its own, and a disable in the Suite deletes it with the flag off or on")
+		By("the cluster's garbage collector lets it go; the flag is on again: the Suite makes a Grist of its own, and a disable in the Suite deletes it")
+		gc(client.ObjectKeyFromObject(g))
 		_, _, err = on.reconcileApps(ctx, s, newSuitePlatform("prod"))
 		Expect(err).NotTo(HaveOccurred())
 		again := &lasuitev1alpha1.Grist{}
@@ -477,7 +515,57 @@ var _ = Describe("Suite composition", func() {
 		s.Spec.Apps.Grist.Enabled = false
 		_, _, err = off.reconcileApps(ctx, s, newSuitePlatform("prod"))
 		Expect(err).NotTo(HaveOccurred())
-		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(again), &lasuitev1alpha1.Grist{}))).To(BeTrue())
+		deletedInTheForeground(client.ObjectKeyFromObject(again))
+	})
+
+	It("D4: the kill switch does not wait for the rest of the pass: the platform is missing, and the Grist that the Suite made is deleted", func() {
+		// The pass of the Suite reaches nothing after the platform: it is not there.
+		s, g := gristSuite("cmp-grist-kill", "no-such-platform")
+		var stored lasuitev1alpha1.Suite
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(s), &stored)).To(Succeed())
+		stored.Status = s.Status
+		Expect(k8sClient.Status().Update(ctx, &stored)).To(Succeed())
+		off := &SuiteReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		_, err := off.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(s)})
+		Expect(err).NotTo(HaveOccurred())
+		deletedInTheForeground(client.ObjectKeyFromObject(g))
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(s), &stored)).To(Succeed())
+		Expect(stored.Status.CreatedApps).NotTo(HaveKey("grist"))
+	})
+
+	It("D4: a finalizer of someone else does not keep the workloads running: the delete is in the foreground, again for a Grist that is already being deleted, and the Suite says who holds it", func() {
+		s, g := gristSuite("cmp-grist-held", "prod")
+		By("a team puts a finalizer on the Grist, then deletes it in the background: it is Terminating with the finalizer of the team and not the foreground one")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(g), g)).To(Succeed())
+		g.Finalizers = []string{"team.example.com/hold"}
+		Expect(k8sClient.Update(ctx, g)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, g, client.PropagationPolicy(metav1.DeletePropagationBackground))).To(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(g), g)).To(Succeed())
+		Expect(g.DeletionTimestamp.IsZero()).To(BeFalse())
+		Expect(g.Finalizers).NotTo(ContainElement(foregroundFinalizer))
+
+		By("the flag is off: the Suite asks again, in the foreground, so that the dependents go first, and says that another finalizer holds the Grist")
+		rec := &fakeRecorder{}
+		off := &SuiteReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Recorder: rec}
+		Expect(off.killSwitchGrist(ctx, s)).To(Succeed())
+		deletedInTheForeground(client.ObjectKeyFromObject(g))
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(g), g)).To(Succeed())
+		Expect(g.Finalizers).To(ContainElement("team.example.com/hold"))
+		Expect(rec.events).To(HaveLen(1))
+		Expect(rec.events[0]).To(HavePrefix("GristDeleteHeld: "))
+		Expect(rec.events[0]).NotTo(ContainSubstring("team.example.com"))
+
+		By("a Grist with a foreign finalizer that is deleted by the kill switch itself goes in the foreground at the first delete")
+		gc(client.ObjectKeyFromObject(g))
+		on := &SuiteReconciler{EnableGrist: true, Client: k8sClient, Scheme: k8sClient.Scheme()}
+		_, _, err := on.reconcileApps(ctx, s, newSuitePlatform("prod"))
+		Expect(err).NotTo(HaveOccurred())
+		fresh := &lasuitev1alpha1.Grist{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "grist"}, fresh)).To(Succeed())
+		fresh.Finalizers = []string{"team.example.com/hold"}
+		Expect(k8sClient.Update(ctx, fresh)).To(Succeed())
+		Expect(off.killSwitchGrist(ctx, s)).To(Succeed())
+		deletedInTheForeground(client.ObjectKeyFromObject(fresh))
 	})
 
 	It("does not write on a Grist that it did not create and whose fields differ (review Q1; the equal case: \"records a Grist only when it creates it\"), and owns the adminEmail of the one it made", func() {
