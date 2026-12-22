@@ -301,3 +301,12 @@ versioning of that bucket and never turns it on: a bucket that is not versioned 
 The prefix in the table is not offered for the apps: a prefix needs `s3:ListBucket` on the whole bucket, which is the reason of the
 amendment of 2026-12-13 for the backups. A provider that has no bucket for each tenant is a compatibility question for the admin, not
 something that the operator fixes.
+
+## Amendment (2026-12-22): one S3 key for every app, and the platform-default external services of Grist
+
+The table of the decision says that the key of an app opens its bucket and nothing else. The code does not do that: a `Suite` has one `credentialsSecretRef` for its object storage, and every app of the `Suite` gets it
+(`suite_infra.go`). The same holds for an external PostgreSQL: one user for the whole `Suite`. This stays true until the user decision of 2026-12-22 (D1) is done: credentials of the S3 service per app, an API addition, in v0.12 and
+before Grist is turned on for real tenants. Until then it is a residual, documented here and in ADR-0031, and accepted for the lab only. It matters most for Grist, whose pyodide sandbox runs the formulas of documents.
+
+With a platform-default external PostgreSQL or S3, option 1 of this ADR gives every `Suite` the same database, the same bucket and the same credentials, and D5 slice 2 (the isolation per `Suite`) is not done. The user decided on
+2026-12-22 (D2) that Grist refuses such a platform-default service, with a condition that says why, until that slice is done; it fails closed. The other apps stay as this ADR documents.

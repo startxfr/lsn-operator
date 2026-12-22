@@ -527,6 +527,25 @@ records their UIDs in `status.createdApps`, which only the operator writes; reco
   that carries the boot key of the pod, that the image that ships carries them. What stays is a boot key in a Secret, readable by whoever
   reads the Secrets of the namespace.
 
+## Amendment (2026-12-22): what stands between the work done and `--enable-grist`
+
+The review of lsn-security on the merge of T5 and T13a (R11 on `832f6e5`, `0b14ee8`, then the rebase) and the decisions of the user of 2026-12-22 add the following. The flag stays off.
+
+- **The mode and the server go together.** The TLS of the connection to PostgreSQL is the sslMode of the effective PostgreSQL component (the Suite's own, else the SuitePlatform's), never the sslmode of the connection Secret. The Secret
+  must be the server of that component: for a managed cluster its host is the read-write Service of the cluster of the Suite, for an external server its host and port are those of the endpoint. Otherwise Grist waits, with a message that
+  echoes no host. The reason: the Suite keeps the old Secret when its pass fails or stops before the infrastructure, so a mode decided for one server could meet the host of another (an external `disable` against a cluster that still runs).
+  The host and the port are literals of the pods, decided with the mode (chart `database.host` and `database.port`), so that a pod that restarts while the operator waits cannot pair them again.
+- **D1 (the user): credentials of the S3 service per app, in v0.12, before real tenants.** The Suite has one `credentialsSecretRef` for the object storage, so every app gets the same key. ADR-0024 says that the key of an app opens its bucket
+  only; that is not true of the code. For Grist it is worse: the pyodide sandbox runs documents' formulas in the process that holds the key (requirement 14). Until the API addition exists, this is a residual, accepted for the lab only.
+- **D2 (the user): Grist refuses a platform-default external PostgreSQL or S3**, with a clear condition, until D5 slice 2 (per-Suite isolation) is done. It fails closed; the other apps stay as documented. Every Suite would otherwise
+  get the same database `grist`, the same `bucket.grist` and the same credentials.
+- **D3 (the user): the operator owns the memory limit and `maxmemory` of the Valkey of Grist.** `noeviction` plus AOF must not fill the 1Gi volume or the node, with a Valkey component that is external or shared as well.
+- **The Valkey of Grist is always the built-in one.** An earlier ruling said that an external Valkey is refused; the code does not read the external component for Grist at all and builds its own instance, which is safer. The ruling is
+  amended: there is no external Valkey for Grist, by construction.
+- **The identity half of L6** (Grist in `SignsIn`, `desiredClients`, `UsesManagedIdentity`) is not done: a Suite writes no oidc Secret for Grist and the Grist controller trusts nothing, which fails closed. It is done after the merge,
+  as its own commit and review, with D2 and D3.
+- WP-0014 T17 lists these items, the order of the merge and the nits of the review.
+
 ## Consequences
 
 - Good: Grist reaches the Suite with the same resource, access model, policies and gate as the other apps.

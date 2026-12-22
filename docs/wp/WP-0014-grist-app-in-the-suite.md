@@ -180,6 +180,28 @@ and the app runs on kind and on the OpenShift lab with the edition and the login
 - [ ] T16 The Dockerfile of the fork builds with docker and fails with podman and buildah (found 2026-12-21): line 122 `COPY --from=builder /grist/ext/asset[s] /grist/ext/assets` is an optional glob (the fork has no `ext/` directory), which buildkit accepts
   and buildah refuses ("copier: stat: /grist/ext/asset[s]: no such file or directory"). If the official image is built with podman or buildah it breaks the same way. A fork commit that works with both engines, for example an empty
   `ext/assets` created in the builder stage; it joins the fork consolidation and goes to lsn-security (lsn-main, 2026-12-21). Done in the fork as `b2278325` (the builder stage creates `/grist/ext/assets`, the final stage copies it by its plain path; lsn-security found the design OK); in kind with podman the image builds and `/grist/ext` holds one empty `assets` directory, and the server log has no download line. Not run: a build with docker or BuildKit, and a build with extension assets.
+- [ ] T17 What stands between the work done and `--enable-grist` (state of 2026-12-22; the flag stays off and every item below has its own review by lsn-security, R11 on the exact hash). **Done:**
+  the TLS of the connection to PostgreSQL follows the effective PostgreSQL component (the Suite's own, else the platform's), never the Secret's sslmode (T5 and T13); the host (and, for an external server,
+  the port) of the connection Secret must be the server of that component, or Grist waits (M1 of lsn-security, 2026-12-22: the Suite keeps the old Secret when its pass fails, so a mode decided for one server
+  could meet the host of another); a SuitePlatform that cannot be read decides nothing (own message, retried after a minute); the host and the port are literals of the pods (S2, fork chart `89cf4a63`), so a pod
+  that restarts never pairs an old mode with a new host; the backup before an upgrade ignores Grist while the kind is off (S1); the Grist controller trusts the CA of its oidc Secret through `oidcCATrusted`, as the other
+  apps do since v0.11.1 (the controller half of L6); the envtest rows through the real API server for the eleven outcomes of the mapping (five refused at admission by the CRD, six that reach the controller), each with a mutant.
+  **Open, in this order of need:**
+  - D1 (the user, 2026-12-22): credentials of the S3 service per app (an API addition) in v0.12, BEFORE Grist is turned on for real tenants. Until then the shared key is a residual (ADR-0031, ADR-0024), accepted for the lab only,
+    with the flag on: one `credentialsSecretRef` for every app of the Suite, and the pyodide sandbox of Grist makes a leak of that key worse.
+  - D2 (the user, 2026-12-22): Grist REFUSES a platform-default external PostgreSQL or S3, with a clear condition, until D5 slice 2 (per-Suite isolation) is done; it fails closed. The other apps stay as documented. Why: with a
+    platform-default external service every Suite would get the same database `grist`, the same `bucket.grist` and the same credentials. The code comes after the merge, as its own commit and review.
+  - D3 (the user, 2026-12-22): the operator owns the memory limit and `maxmemory` of the Valkey of Grist, so that `noeviction` plus AOF cannot fill the 1Gi volume or the node, also when the Valkey component is external or
+    shared (today `maxmemory` follows the shared component and there is none with an external one). Own commit and review after the merge.
+  - L6, the Suite half: Grist in `identity.SignsIn`, `desiredClients` and `identity.UsesManagedIdentity`, and in `app_reader_wiring_test.go`. Until then a Suite writes no oidc Secret for Grist and nothing is trusted (fail closed).
+    Own commit and review after the merge.
+  - T12, the lab gate, with the image that carries the patches of the fork.
+  - The order of the merge (the user decides each step): the user disables the Actions of the fork, the fork is pushed at `89cf4a63` (exact hash, fast-forward), the operator merge follows, CI green. The step "Check the settings table
+    against the Grist fork" of `lint.yml` fetches that commit, so it is red until the fork is pushed.
+  - Nits of lsn-security (not blocking): the SuitePlatform is not watched, so a refusal that comes from it is read again after one minute (S4: a watch was declined); `GristInfrastructureReady` can be True when nothing was
+    checked (a missing provider, an early object-storage failure; creation stays gated by `InfrastructureReady`); the `grist-valkey` NetworkPolicy selector has no instance label, so in a namespace with several Suites each policy
+    opens the Grist Valkeys of the others (the password remains); ADR-0031 says that an external Valkey is refused, and the code always builds the built-in one, which is safer (amended); nothing is pruned when Grist or the flag is
+    turned off (Valkey, Secrets, role): the user guide says so; a timeout of the versioning check (`s3.go`) is reported as a missing permission.
 - [ ] v0.12: prove that a claim of the doc workers made after its Grist is the one of its StatefulSet (an owner reference or labels), not
   only younger than the Grist (ADR-0031 residual 19).
 
