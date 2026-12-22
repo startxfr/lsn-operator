@@ -59,6 +59,10 @@ var _ = Describe("Grist database TLS on an external PostgreSQL of the platform",
 			}
 		}
 		sp.Spec.Components = components
+		// A Suite that enables Grist signs users in since L6: its identity is the operator's only on a platform that manages the realms. These rows are about the database, with the oidc Secret that the
+		// helper of this file writes: the Keycloak of the platform is an external one whose realms nobody manages.
+		sp.Spec.Identity.Keycloak = lasuitev1alpha1.KeycloakSpec{Managed: false, External: &lasuitev1alpha1.ExternalKeycloak{
+			URL: "https://auth.example.com", RealmManagement: lasuitev1alpha1.RealmManagementNone}}
 		return sp
 	}
 	external := func(mode lasuitev1alpha1.PostgreSQLSSLMode, caRef bool) lasuitev1alpha1.Component {

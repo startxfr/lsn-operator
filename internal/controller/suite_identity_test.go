@@ -37,7 +37,7 @@ var _ = Describe("Suite realm", func() {
 
 	// setup creates a platform with a managed Keycloak, ready or not, the operator's client
 	// Secret, and a Suite with apps that sign users in.
-	setup := func(name string, ready bool) (client.ObjectKey, *keycloak.Fake, *SuiteReconciler) {
+	setup := func(name string, ready bool, edit ...func(*lasuitev1alpha1.Suite)) (client.ObjectKey, *keycloak.Fake, *SuiteReconciler) {
 		GinkgoHelper()
 		s3 := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "acme-s3"},
 			StringData: map[string]string{"AWS_ACCESS_KEY_ID": "AKIA", "AWS_SECRET_ACCESS_KEY": "s3-secret-key"}}
@@ -71,6 +71,9 @@ var _ = Describe("Suite realm", func() {
 
 		s := newSuite(name)
 		s.Spec.PlatformRef.Name = name
+		for _, e := range edit {
+			e(s)
+		}
 		Expect(k8sClient.Create(ctx, s)).To(Succeed())
 		key := client.ObjectKeyFromObject(s)
 		fake := keycloak.NewFake()
@@ -257,6 +260,42 @@ var _ = Describe("Suite realm", func() {
 				Expect(cfg.Config).NotTo(BeEmpty(), "configuration %s read back", cfg.Alias)
 			}
 		}
+	})
+
+	// L6, the Suite half of the identity precondition of --enable-grist: Grist has a client of its own (callback /oauth2/callback, no back-channel logout) and its oidc connection Secret, for a Suite that
+	// enables it on a platform that manages the realms, and only while this operator runs Grist.
+	It("L6: creates the client of Grist and its oidc Secret while the flag is on, and none while it is off", func() {
+		withGrist := func(s *lasuitev1alpha1.Suite) {
+			s.Spec.Apps.Grist = &lasuitev1alpha1.SuiteGristApp{SuiteApp: lasuitev1alpha1.SuiteApp{Enabled: true},
+				GristSettings: lasuitev1alpha1.GristSettings{UntrustedHostname: "grist-content.example.net"}}
+		}
+		key, fake, r := setup("rlm-grist", true, withGrist)
+		reconcileSuite(r, key)
+		realm := "default-rlm-grist"
+		c := fake.ClientByClientID(realm, "grist")
+		Expect(c).NotTo(BeNil())
+		Expect(c.Managed()).To(BeTrue())
+		Expect(c.StandardFlowEnabled).To(BeTrue())
+		Expect(c.RedirectURIs).To(ConsistOf("https://grist.acme.example.com/oauth2/callback"))
+		Expect(c.Attributes).NotTo(HaveKey("backchannel.logout.url"))
+		Expect(c.ProtocolMappers).To(BeEmpty())
+		sec := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "rlm-grist-grist-oidc"}, sec)).To(Succeed())
+		Expect(string(sec.Data["clientId"])).To(Equal("grist"))
+		Expect(string(sec.Data["clientSecret"])).To(Equal(c.Secret))
+		Expect(string(sec.Data["issuer"])).To(Equal("https://auth.apps.example.com/realms/" + realm))
+		Expect(string(sec.Data["internalIssuer"])).NotTo(BeEmpty())
+		Expect(sec.OwnerReferences).To(HaveLen(1))
+		Expect(metav1.IsControlledBy(sec, &lasuitev1alpha1.Suite{ObjectMeta: metav1.ObjectMeta{Name: key.Name, UID: sec.OwnerReferences[0].UID}})).To(BeTrue())
+
+		By("with the flag off the Suite makes no client for an app that does not run")
+		key2, fake2, off := setup("rlm-grist-off", true, withGrist)
+		off.EnableGrist = false
+		reconcileSuite(off, key2)
+		Expect(fake2.ClientByClientID("default-rlm-grist-off", "grist")).To(BeNil())
+		err := k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "rlm-grist-off-grist-oidc"}, &corev1.Secret{})
+		Expect(apierrors.IsNotFound(err)).To(BeTrue())
+		Expect(fake2.ClientByClientID("default-rlm-grist-off", "docs")).NotTo(BeNil(), "the other apps keep theirs")
 	})
 
 	It("creates the clients of the apps and their Secrets, and creates a deleted client again", func() {

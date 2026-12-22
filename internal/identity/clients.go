@@ -30,6 +30,9 @@ const (
 	ConnectionIdentitySync = "identitySync"
 )
 
+// attrPostLogoutRedirects is the attribute of a client that lists the URIs that Keycloak may send a user to after the logout.
+const attrPostLogoutRedirects = "post.logout.redirect.uris"
+
 // IdentitySyncClientID is the service account client of the Messages identity sync.
 const IdentitySyncClientID = "serviceaccount-messages"
 
@@ -76,10 +79,24 @@ func AppClient(app, displayName, host, owner string) keycloak.OIDCClient {
 		ClientID: app, Name: displayName, Enabled: true, StandardFlowEnabled: true,
 		RootURL: base, BaseURL: base, RedirectURIs: redirects, WebOrigins: []string{base},
 		Attributes: map[string]string{
-			"post.logout.redirect.uris":      base + "/*",
+			attrPostLogoutRedirects:          base + "/*",
 			BackchannelLogoutURL:             base + BackchannelLogoutPath,
 			BackchannelLogoutSessionRequired: trueValue,
 			keycloak.ManagedAttribute:        owner,
+		},
+	}
+}
+
+// GristClient is the client of Grist, at host, tagged with its owner. Grist logs a user in through /oauth2/callback (OIDCConfig.ts of grist-core, ADR-0031) and has no back-channel logout, so none is
+// set: Keycloak would call a URL that does not exist. The logout is RP-initiated, back to the host of the app. The client is confidential with the standard flow, as the others are.
+func GristClient(host, owner string) keycloak.OIDCClient {
+	base := "https://" + host
+	return keycloak.OIDCClient{
+		ClientID: "grist", Name: "Grist", Enabled: true, StandardFlowEnabled: true,
+		RootURL: base, BaseURL: base, RedirectURIs: []string{base + "/oauth2/callback"}, WebOrigins: []string{base},
+		Attributes: map[string]string{
+			attrPostLogoutRedirects:   base + "/*",
+			keycloak.ManagedAttribute: owner,
 		},
 	}
 }
@@ -111,7 +128,7 @@ func ExtraClient(e lasuitev1alpha1.ExtraClient, owner string) keycloak.OIDCClien
 		ClientID: e.ClientID, Name: name, Enabled: true, StandardFlowEnabled: true,
 		RootURL: root, BaseURL: root, RedirectURIs: slices.Clone(e.RedirectURIs), WebOrigins: []string{origin},
 		Attributes: map[string]string{
-			"post.logout.redirect.uris":      strings.Join(post, "##"),
+			attrPostLogoutRedirects:          strings.Join(post, "##"),
 			BackchannelLogoutURL:             e.BackchannelLogoutURL,
 			BackchannelLogoutSessionRequired: session,
 			keycloak.ManagedAttribute:        owner,

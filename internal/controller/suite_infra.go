@@ -789,6 +789,10 @@ func appHostname(s *lasuitev1alpha1.Suite, app string) string {
 		if s.Spec.Apps.Messages != nil {
 			settings = &s.Spec.Apps.Messages.AppSettings
 		}
+	case release.AppGrist:
+		if s.Spec.Apps.Grist != nil {
+			settings = &s.Spec.Apps.Grist.AppSettings
+		}
 	}
 	if settings != nil && settings.Hostname != "" {
 		return settings.Hostname

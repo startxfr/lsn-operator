@@ -311,7 +311,7 @@ type desiredClient struct {
 
 // desiredClients are the clients of the enabled apps of a Suite (WP-0004 T10): one per app
 // that signs users in, and the Messages identity sync.
-func desiredClients(s *lasuitev1alpha1.Suite) []desiredClient {
+func desiredClients(s *lasuitev1alpha1.Suite, grist bool) []desiredClient {
 	siret := identity.SiretMapper()
 	var out []desiredClient
 	owner := identity.Owner(s)
@@ -327,6 +327,11 @@ func desiredClients(s *lasuitev1alpha1.Suite) []desiredClient {
 	add(release.AppMessages, "Messages", apps.Messages != nil && apps.Messages.Enabled)
 	if apps.Messages != nil && apps.Messages.Enabled {
 		out = append(out, desiredClient{app: release.AppMessages, client: identity.IdentitySyncClient(owner), serviceAccount: true})
+	}
+	// Grist has a client of its own (its callback is /oauth2/callback, and it has no back-channel logout), and only when this operator runs Grist: with the flag off a Suite that enables it gets no
+	// client for an app that does not run. No mapper: Grist reads the e-mail, never the SIRET.
+	if grist && apps.Grist != nil && apps.Grist.Enabled {
+		out = append(out, desiredClient{app: release.AppGrist, client: identity.GristClient(appHostname(s, release.AppGrist), owner)})
 	}
 	for _, e := range s.Spec.Identity.ExtraClients {
 		out = append(out, desiredClient{app: e.ClientID, client: identity.ExtraClient(e, owner)})
@@ -493,7 +498,7 @@ func (r *SuiteReconciler) syncClients(ctx context.Context, admin keycloak.Admin,
 	for _, c := range list {
 		existing[c.ClientID] = c
 	}
-	desired := desiredClients(s)
+	desired := desiredClients(s, r.EnableGrist)
 	wanted := map[string]bool{}
 	for _, d := range desired {
 		wanted[d.client.ClientID] = true

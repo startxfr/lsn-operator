@@ -48,10 +48,10 @@ func TestAnAppControllerWithNoAPIReaderDoesNotStart(t *testing.T) {
 	}
 }
 
-// The three apps that trust the ca.crt of an oidc Secret as their CA decide it the same way: only for a Secret that the operator wrote. Only
+// The apps that trust the ca.crt of an oidc Secret as their CA (Grist since L6) decide it the same way: only for a Secret that the operator wrote. Only
 // Docs has an envtest of it; this keeps Drive and Messages from taking any ca.crt, as the behaviour of v0.10 was not to.
 func TestEveryAppTrustsTheCAOfAnOIDCSecretOnlyWhenTheOperatorWroteIt(t *testing.T) {
-	for _, file := range []string{"docs_controller.go", "drive_controller.go", "messages_controller.go"} {
+	for _, file := range []string{"docs_controller.go", "drive_controller.go", "messages_controller.go", "grist_controller.go"} {
 		src, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatal(err)

@@ -34,7 +34,7 @@ func RealmName(s *lasuitev1alpha1.Suite) string {
 func SignsIn(s *lasuitev1alpha1.Suite) bool {
 	apps := s.Spec.Apps
 	return (apps.Docs != nil && apps.Docs.Enabled) || (apps.Drive != nil && apps.Drive.Enabled) ||
-		(apps.Messages != nil && apps.Messages.Enabled) || len(s.Spec.Identity.ExtraClients) > 0
+		(apps.Messages != nil && apps.Messages.Enabled) || (apps.Grist != nil && apps.Grist.Enabled) || len(s.Spec.Identity.ExtraClients) > 0
 }
 
 // RealmsManaged tells whether the operator manages the realms of the platform Keycloak:
