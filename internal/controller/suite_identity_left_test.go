@@ -503,6 +503,30 @@ var _ = Describe("Suite left identity", func() {
 		Expect(clientOf(fake, realm, "docs")).NotTo(BeNil())
 	})
 
+	It("the gate reads the observedGeneration of the status too, not only the one of Available", func() {
+		key, fake, r := setup("lft-stgen", testNamespace)
+		realm := "default-lft-stgen"
+		reconcileSuite(r, key)
+		docsApp(key, "lft-stgen-docs-oidc")
+		toTeam(key, "https://idp.example.org/realms/team", teamClients("lft-stgen"))
+		docsAvailable(testNamespace, "lft-stgen-team-docs", true)
+		d := &lasuitev1alpha1.Docs{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "docs"}, d)).To(Succeed())
+		Expect(meta.FindStatusCondition(d.Status.Conditions, lasuitev1alpha1.ConditionAvailable).ObservedGeneration).
+			To(Equal(d.Generation))
+		d.Status.ObservedGeneration = d.Generation - 1 // a status that the spec before wrote
+		Expect(k8sClient.Status().Update(ctx, d)).To(Succeed())
+		reconcileSuite(r, key)
+		Expect(clientOf(fake, realm, "docs")).NotTo(BeNil())
+
+		By("revoking the client once the status reads that generation")
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "docs"}, d)).To(Succeed())
+		d.Status.ObservedGeneration = d.Generation
+		Expect(k8sClient.Status().Update(ctx, d)).To(Succeed())
+		reconcileSuite(r, key)
+		Expect(clientOf(fake, realm, "docs")).To(BeNil())
+	})
+
 	It("M3: an app that runs on another Secret of the team than the one that the Suite gives now holds its client", func() {
 		key, fake, r := setup("lft-name", testNamespace)
 		realm := "default-lft-name"

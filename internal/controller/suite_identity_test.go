@@ -711,6 +711,35 @@ var _ = Describe("Suite realm", func() {
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
 	})
 
+	It("keeps the Secret of a disabled app while Keycloak refuses to delete its client, and deletes both once it does (M8)", func() {
+		key, fake, r := setup("rlm-refused", true)
+		realm := "default-rlm-refused"
+		s, _ := reconcileSuite(r, key)
+		drive := fake.ClientByClientID(realm, "drive")
+		Expect(drive).NotTo(BeNil())
+		name := client.ObjectKey{Namespace: testNamespace, Name: "rlm-refused-drive-oidc"}
+		Expect(k8sClient.Get(ctx, name, &corev1.Secret{})).To(Succeed())
+		fake.Fail = func(op string) error {
+			if op == "delete client "+drive.ID+" in realm "+realm {
+				return &keycloak.Error{Op: op, Status: 403, Message: "refused by the spec"}
+			}
+			return nil
+		}
+		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+		s.Spec.Apps.Drive.Enabled = false
+		Expect(k8sClient.Update(ctx, s)).To(Succeed())
+		reconcileSuite(r, key)
+		Expect(fake.ClientByClientID(realm, "drive")).NotTo(BeNil())
+		Expect(k8sClient.Get(ctx, name, &corev1.Secret{})).To(Succeed(), "the Secret of a client that still works is kept")
+
+		By("deleting the client, then its Secret, once Keycloak accepts")
+		fake.Fail = nil
+		reconcileSuite(r, key)
+		Expect(fake.ClientByClientID(realm, "drive")).To(BeNil())
+		err := k8sClient.Get(ctx, name, &corev1.Secret{})
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
+	})
+
 	// fromV011 makes what an operator before v0.12 left for a Suite that it managed: the finalizer, the realm tagged with the Suite,
 	// the identity sync client of Messages in it, and its Secret, controlled by the Suite. It returns the key of that Secret.
 	fromV011 := func(key client.ObjectKey, fake *keycloak.Fake, realm string) client.ObjectKey {
