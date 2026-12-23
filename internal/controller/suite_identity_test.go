@@ -847,6 +847,68 @@ var _ = Describe("Suite realm", func() {
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
 	})
 
+	It("T2 of the R11 re-check: a refused look for the identity sync client is never gone: the client, its Secret and the flag stay",
+		func() {
+			key, fake, r := setup("rlm-t2", true)
+			realm := "default-rlm-t2"
+			sync := fromV011(key, fake, realm)
+			s := &lasuitev1alpha1.Suite{}
+			Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+			s.Spec.Identity.ProConnect = nil
+			s.Spec.Identity.Realm = realm
+			s.Spec.Identity.Clients = &lasuitev1alpha1.SuiteClients{Docs: &corev1.LocalObjectReference{Name: "team-docs"}}
+			Expect(k8sClient.Update(ctx, s)).To(Succeed())
+			for _, status := range []int{403, 500} {
+				fake.Fail = func(op string) error {
+					if op == "find client serviceaccount-messages in realm "+realm {
+						return &keycloak.Error{Op: op, Status: status, Message: "refused by the spec"}
+					}
+					return nil
+				}
+				s, _ = reconcileSuite(r, key)
+				Expect(fake.ClientByClientID(realm, "serviceaccount-messages")).NotTo(BeNil(), "%d", status)
+				Expect(k8sClient.Get(ctx, sync, &corev1.Secret{})).To(Succeed(), "%d: the Secret of a client that may live stays", status)
+				Expect(s.Status.ManagedIdentity == nil || !s.Status.ManagedIdentity.IdentitySyncRevoked).To(BeTrue(),
+					"%d: the flag is sticky, so a look that failed never sets it", status)
+			}
+
+			By("revoking it once Keycloak answers")
+			fake.Fail = nil
+			s, _ = reconcileSuite(r, key)
+			Expect(fake.ClientByClientID(realm, "serviceaccount-messages")).To(BeNil())
+			err := k8sClient.Get(ctx, sync, &corev1.Secret{})
+			Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
+			Expect(s.Status.ManagedIdentity.IdentitySyncRevoked).To(BeTrue())
+		})
+
+	It("N4 of the R11 re-check: an identity sync client made again after its revocation goes with the managed pass, then its Secret",
+		func() {
+			key, fake, r := setup("rlm-n4", true)
+			realm := "default-rlm-n4"
+			sync := fromV011(key, fake, realm)
+			reconcileSuite(r, key)
+			s, _ := reconcileSuite(r, key)
+			Expect(fake.ClientByClientID(realm, "serviceaccount-messages")).To(BeNil())
+			Expect(s.Status.ManagedIdentity.IdentitySyncRevoked).To(BeTrue())
+
+			By("making the client and its Secret again, as a restore of Keycloak and of the namespace would")
+			_, err := fake.CreateClient(ctx, realm, keycloak.OIDCClient{ClientID: "serviceaccount-messages", ServiceAccountsEnabled: true,
+				Enabled: true, Attributes: map[string]string{keycloak.ManagedAttribute: identity.Owner(s)}})
+			Expect(err).NotTo(HaveOccurred())
+			again := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: sync.Name,
+				Labels: map[string]string{infra.LabelSuite: s.Name}}, StringData: map[string]string{"clientSecret": "again"}}
+			Expect(controllerutil.SetControllerReference(s, again, k8sClient.Scheme())).To(Succeed())
+			Expect(k8sClient.Create(ctx, again)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, again) })
+			s, _ = reconcileSuite(r, key)
+			Expect(fake.ClientByClientID(realm, "serviceaccount-messages")).To(BeNil(), "the managed pass deletes it")
+			Expect(s.Status.ManagedIdentity.IdentitySyncRevoked).To(BeFalse(), "and opens the flag again")
+			s, _ = reconcileSuite(r, key)
+			err = k8sClient.Get(ctx, sync, &corev1.Secret{})
+			Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
+			Expect(s.Status.ManagedIdentity.IdentitySyncRevoked).To(BeTrue())
+		})
+
 	It("M8 M2 of the R11: keeps the Secret of a client that Keycloak refuses to delete, reconciles the others, and deletes it once the client is gone",
 		func() {
 			key, fake, r := setup("rlm-m8", true)

@@ -609,6 +609,24 @@ var _ = Describe("Suite left identity", func() {
 		Expect(clientOf(fake, realm, "docs")).To(BeNil())
 	})
 
+	It("T1 of the R11 re-check: a recorded app whose controller reference the team removed is an orphan and holds no client", func() {
+		key, fake, r := setup("lft-t1", testNamespace)
+		realm := "default-lft-t1"
+		reconcileSuite(r, key)
+		// Recorded in status.createdApps with its very UID, on the Secret that the operator made: only the controller reference goes.
+		d := docsApp(key, "lft-t1-docs-oidc")
+		docsAvailable(testNamespace, "lft-t1-docs-oidc", true)
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(d), d)).To(Succeed())
+		d.OwnerReferences = nil
+		Expect(k8sClient.Update(ctx, d)).To(Succeed())
+		s := &lasuitev1alpha1.Suite{}
+		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+		Expect(s.Status.CreatedApps["docs"]).To(Equal(d.UID))
+		toTeam(key, "https://idp.example.org/realms/team", teamClients("lft-t1"))
+		reconcileSuite(r, key)
+		Expect(clientOf(fake, realm, "docs")).To(BeNil(), "an app that the Suite does not control keeps no client of the operator alive")
+	})
+
 	It("MX12 of the R11: a Secret of the team that cannot be read revokes nothing in that pass", func() {
 		key, fake, r := setup("lft-mx12", testNamespace)
 		realm := "default-lft-mx12"
@@ -660,6 +678,43 @@ var _ = Describe("Suite left identity", func() {
 		Expect(ownedBy(fake, realm, "default/lft-m5")).To(BeEmpty(), "the Secret that reused it is gone")
 		Expect(s.Status.ManagedIdentity.Realms).To(Equal([]lasuitev1alpha1.RecordedRealm{{Name: realm, Revoked: true}}))
 	})
+
+	It("T3 of the R11 re-check: a kept client goes once its team Secret names another client, has no issuer, or says the operator made it",
+		func() {
+			changes := []func(*corev1.Secret){
+				func(sec *corev1.Secret) { sec.Data["clientId"] = []byte("team-docs") },
+				func(sec *corev1.Secret) { delete(sec.Data, "issuer") },
+				func(sec *corev1.Secret) {
+					if sec.Labels == nil {
+						sec.Labels = map[string]string{}
+					}
+					sec.Labels[lasuitev1alpha1.LabelManagedBy] = lasuitev1alpha1.ManagedByValue
+				},
+			}
+			for i, change := range changes {
+				name := fmt.Sprintf("lft-t3-%d", i)
+				key, fake, r := setup(name, testNamespace)
+				realm := "default-" + name
+				reconcileSuite(r, key)
+				issuer := issuerOf(name, realm)
+				toTeam(key, issuer, &lasuitev1alpha1.SuiteClients{
+					Docs: teamSecret(name+"-team-docs", map[string]string{"clientId": "docs",
+						"clientSecret": clientOf(fake, realm, "docs").Secret, "issuer": issuer}),
+					Drive: teamSecret(name+"-team-drive", map[string]string{"clientId": "team-drive", "clientSecret": "t",
+						"issuer": issuer}),
+					Messages: teamSecret(name+"-team-messages", map[string]string{"clientId": "team-messages", "clientSecret": "t",
+						"issuer": issuer}),
+				})
+				s := reconcileSuite(r, key)
+				Expect(s.Status.ManagedIdentity.Realms[0].Kept).To(Equal([]string{"docs"}), name)
+				sec := secret(testNamespace, name+"-team-docs")
+				change(sec)
+				Expect(k8sClient.Update(ctx, sec)).To(Succeed())
+				s = reconcileSuite(r, key)
+				Expect(ownedBy(fake, realm, "default/"+name)).To(BeEmpty(), name)
+				Expect(s.Status.ManagedIdentity.Realms).To(Equal([]lasuitev1alpha1.RecordedRealm{{Name: realm, Revoked: true}}), name)
+			}
+		})
 
 	It("M8 of the R11: a Secret delete that failed when the revocation was done is tried again", func() {
 		key, fake, r := setup("lft-m8retry", testNamespace)
@@ -1222,6 +1277,58 @@ var _ = Describe("Suite left identity", func() {
 				Expect(recorder.Events).To(Receive(And(ContainSubstring("RealmKept"), ContainSubstring("1 other Suites"))))
 				Expect(platformOf("del-g").Status.IdentityResiduals).To(BeEmpty(),
 					"no entry: nothing is left for the admin, and a team must not flush the list (C1 of the R11 re-check)")
+			})
+
+		It("N26 of the R11 re-check: a Suite of the namespace that is being deleted keeps nothing: the realm goes, with no RealmKept",
+			func() {
+				key, fake, r := setup("del-n26", testNamespace, func(s *lasuitev1alpha1.Suite) {
+					s.Spec.DeletionPolicy = lasuitev1alpha1.DeletionPolicyDelete
+				})
+				realm := "default-del-n26"
+				reconcileSuite(r, key)
+				near := newSuite("del-n26-near")
+				near.Spec.PlatformRef.Name = "del-n26"
+				near.Spec.Identity.ProConnect = nil
+				near.Spec.Identity.External = &lasuitev1alpha1.ExternalOIDC{IssuerURL: issuerOf("del-n26", realm)}
+				near.Spec.Identity.Clients = &lasuitev1alpha1.SuiteClients{Docs: &corev1.LocalObjectReference{Name: "near-docs"}}
+				near.Finalizers = []string{"lasuite.startx.fr/spec-hold"}
+				Expect(k8sClient.Create(ctx, near)).To(Succeed())
+				DeferCleanup(func() {
+					x := &lasuitev1alpha1.Suite{}
+					if k8sClient.Get(ctx, client.ObjectKeyFromObject(near), x) == nil {
+						x.Finalizers = nil
+						_ = k8sClient.Update(ctx, x)
+					}
+				})
+				Expect(k8sClient.Delete(ctx, near)).To(Succeed()) // held by its finalizer: being deleted, as in a namespace that goes
+				recorder := events.NewFakeRecorder(20)
+				r.Recorder = recorder
+				Expect(deleteSuite(r, key)).To(Succeed())
+				Expect(gone(key)).To(BeTrue())
+				Expect(fake.HasRealm(realm)).To(BeFalse(), "a Suite that is being deleted keeps nothing")
+				for len(recorder.Events) > 0 {
+					Expect(<-recorder.Events).NotTo(ContainSubstring("RealmKept"))
+				}
+				Expect(platformOf("del-n26").Status.IdentityResiduals).To(BeEmpty())
+			})
+
+		It("N27 of the R11 re-check: a Suite of the namespace with its own clients for that realm name on another platform keeps nothing",
+			func() {
+				key, fake, r := setup("del-n27", testNamespace, func(s *lasuitev1alpha1.Suite) {
+					s.Spec.DeletionPolicy = lasuitev1alpha1.DeletionPolicyDelete
+				})
+				realm := "default-del-n27"
+				reconcileSuite(r, key)
+				other := newSuite("del-n27-other")
+				other.Spec.PlatformRef.Name = "del-n27-elsewhere"
+				other.Spec.Identity.ProConnect = nil
+				other.Spec.Identity.Realm = realm
+				other.Spec.Identity.Clients = &lasuitev1alpha1.SuiteClients{Docs: &corev1.LocalObjectReference{Name: "other-docs"}}
+				Expect(k8sClient.Create(ctx, other)).To(Succeed())
+				DeferCleanup(func() { _ = k8sClient.Delete(ctx, other) })
+				Expect(deleteSuite(r, key)).To(Succeed())
+				Expect(gone(key)).To(BeTrue())
+				Expect(fake.HasRealm(realm)).To(BeFalse(), "a realm of that name on another platform is another realm")
 			})
 
 		It("G of the R11: a Suite of the namespace that only names the realm (RealmConflict) keeps nothing", func() {
