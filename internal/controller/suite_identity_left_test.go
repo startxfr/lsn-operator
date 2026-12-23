@@ -1026,6 +1026,26 @@ var _ = Describe("Suite left identity", func() {
 		}
 	})
 
+	It("S1 of lsn-main's review of 11fc4df1: the full Reconcile asks again as soon as the left path does, whatever the "+
+		"infrastructure step returns", func() {
+		name := "lft-s1"
+		key, fake, r := setup(name, testNamespace)
+		realm := "default-" + name
+		reconcileSuite(r, key)
+		issuer := issuerOf(name, realm)
+		toTeam(key, issuer, &lasuitev1alpha1.SuiteClients{
+			Docs: teamSecret(name+"-team-docs", map[string]string{"clientId": "docs",
+				"clientSecret": clientOf(fake, realm, "docs").Secret, "issuer": issuer}),
+			Drive:    teamSecret(name+"-team-drive", map[string]string{"clientId": "team-drive", "clientSecret": "t", "issuer": issuer}),
+			Messages: teamSecret(name+"-team-messages", map[string]string{"clientId": "team-messages", "clientSecret": "t", "issuer": issuer}),
+		})
+		reconcileSuite(r, key)
+		res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(res.RequeueAfter).To(BeNumerically(">", 0))
+		Expect(res.RequeueAfter).To(BeNumerically("<=", identityRecheck), "M5b: a kept client is checked again on a schedule")
+	})
+
 	It("M8 of the R11: a Secret delete that failed when the revocation was done is tried again", func() {
 		key, fake, r := setup("lft-m8retry", testNamespace)
 		realm := "default-lft-m8retry"
@@ -2673,5 +2693,62 @@ func TestSameIssuer(t *testing.T) {
 		if got := sameIssuer(given, want); got != same {
 			t.Errorf("sameIssuer(%q) = %v, want %v", given, got, same)
 		}
+	}
+}
+
+// TestEveryStepOnlyBringsTheNextPassSooner holds S1 of lsn-main's review of 11fc4df1: in reconcile, every write of
+// result.RequeueAfter is sooner(result.RequeueAfter, ...). A plain assignment (the infrastructure step returned its own delay
+// over the one of the left path) turned the re-check of a kept client, every 3 minutes, into 10 minutes. envtest cannot show it: its
+// infrastructure never reaches the steady delay, so the source tells it.
+func TestEveryStepOnlyBringsTheNextPassSooner(t *testing.T) {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "suite_controller.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	isRequeue := func(e ast.Expr) bool {
+		sel, ok := e.(*ast.SelectorExpr)
+		if !ok || sel.Sel.Name != "RequeueAfter" {
+			return false
+		}
+		id, ok := sel.X.(*ast.Ident)
+		return ok && id.Name == "result"
+	}
+	writes := 0
+	for _, d := range f.Decls {
+		fn, ok := d.(*ast.FuncDecl)
+		if !ok || fn.Name.Name != "reconcile" {
+			continue
+		}
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			as, ok := n.(*ast.AssignStmt)
+			if !ok {
+				return true
+			}
+			for i, lhs := range as.Lhs {
+				if !isRequeue(lhs) {
+					continue
+				}
+				writes++
+				var call *ast.CallExpr
+				if len(as.Rhs) == len(as.Lhs) {
+					call, _ = as.Rhs[i].(*ast.CallExpr)
+				}
+				fun, _ := func() (*ast.Ident, bool) {
+					if call == nil {
+						return nil, false
+					}
+					id, ok := call.Fun.(*ast.Ident)
+					return id, ok
+				}()
+				if fun == nil || fun.Name != "sooner" || len(call.Args) != 2 || !isRequeue(call.Args[0]) {
+					t.Errorf("%s: result.RequeueAfter is written without sooner(result.RequeueAfter, ...)", fset.Position(as.Pos()))
+				}
+			}
+			return true
+		})
+	}
+	if writes < 5 {
+		t.Errorf("%d writes of result.RequeueAfter found in reconcile, want at least 5: the test reads the wrong function", writes)
 	}
 }

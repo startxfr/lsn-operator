@@ -179,8 +179,11 @@ func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 				infra.Needed(r.infraApps(s, sp)))
 		}
 		if stepErr == nil {
-			result.RequeueAfter, stepErr = r.reconcileInfra(ctx, s, sp, missing)
-			result.RequeueAfter = sooner(result.RequeueAfter, retry)
+			// Every step only brings the next pass sooner: an assignment would drop what the left path asked for (M5b, S1 of
+			// lsn-main's review of 11fc4df1).
+			var infraRetry time.Duration
+			infraRetry, stepErr = r.reconcileInfra(ctx, s, sp, missing)
+			result.RequeueAfter = sooner(result.RequeueAfter, sooner(infraRetry, retry))
 		}
 		if stepErr == nil {
 			followInfrastructure(s)
