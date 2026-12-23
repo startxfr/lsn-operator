@@ -971,6 +971,44 @@ var _ = Describe("Suite left identity", func() {
 		Expect(s.Status.ManagedIdentity.Realms[1].Revoked).To(BeTrue(), "left as recorded")
 	})
 
+	It("R6 of the R11 verdict on 11fc4df1: a Suite that manages another realm never puts a reopened realm back: a Keycloak that "+
+		"fails there shows RevocationFailed, not ClientsKept", func() {
+		name := "lft-r6"
+		key, fake, r := setup(name, testNamespace)
+		realm := "default-" + name
+		reconcileSuite(r, key)
+		issuer := issuerOf(name, realm)
+		toTeam(key, issuer, &lasuitev1alpha1.SuiteClients{
+			Docs: teamSecret(name+"-team-docs", map[string]string{"clientId": "docs",
+				"clientSecret": clientOf(fake, realm, "docs").Secret, "issuer": issuer}),
+			Drive:    teamSecret(name+"-team-drive", map[string]string{"clientId": "team-drive", "clientSecret": "t", "issuer": issuer}),
+			Messages: teamSecret(name+"-team-messages", map[string]string{"clientId": "team-messages", "clientSecret": "t", "issuer": issuer}),
+		})
+		s := reconcileSuite(r, key)
+		Expect(s.Status.ManagedIdentity.Realms[0].Kept).To(Equal([]string{"docs"}))
+		// Back to a realm that the operator manages, under another name: the kept client of the former realm must go.
+		s.Spec.Identity.External, s.Spec.Identity.Clients, s.Spec.Identity.Realm = nil, nil, name+"-new"
+		s.Spec.Identity.Mode = lasuitev1alpha1.IdentityPrivate
+		Expect(k8sClient.Update(ctx, s)).To(Succeed())
+		fake.Fail = func(op string) error {
+			if op == "read realm "+realm {
+				return &keycloak.Error{Op: op, Status: http.StatusServiceUnavailable, Message: "no answer"}
+			}
+			return nil
+		}
+		for range 3 {
+			_, _ = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		}
+		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+		Expect(fake.HasRealm(name + "-new")).To(BeTrue())
+		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityLeftover, metav1.ConditionTrue,
+			lasuitev1alpha1.ReasonRevocationFailed)
+		i := slices.IndexFunc(s.Status.ManagedIdentity.Realms, func(x lasuitev1alpha1.RecordedRealm) bool { return x.Name == realm })
+		Expect(i).To(BeNumerically(">=", 0))
+		Expect(s.Status.ManagedIdentity.Realms[i].Kept).To(BeEmpty())
+		Expect(s.Status.ManagedIdentity.Realms[i].Revoked).To(BeFalse())
+	})
+
 	It("the 404 rule of lsn-main's review of 11fc4df1: a login error or an unconfirmed 404 never ends a revocation", func() {
 		for variant := range notGone("") {
 			name := "lft-404-" + variant
