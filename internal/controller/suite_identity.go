@@ -391,7 +391,10 @@ func (r *SuiteReconciler) deleteUnwantedClients(ctx context.Context, admin keycl
 			continue
 		default:
 			// The pass stops here (keycloakSilent): no prune runs, so the Secrets of the clients not asked stay too.
-			return append(failed, c.ClientID), &keycloakSilent{errors.Join(append(errs, clientErr)...)}
+			joined := errors.Join(append(errs, clientErr)...)
+			logf.FromContext(ctx).Error(joined, "Keycloak did not answer the revocation of a client that the Suite no longer has",
+				"realm", realm, "client", c.ClientID)
+			return append(failed, c.ClientID), &keycloakSilent{joined}
 		}
 		if c.ClientID == identity.IdentitySyncClientID {
 			// revokeIdentitySync deletes its Secret once it is gone from every realm: it looks again.
@@ -412,7 +415,11 @@ func (r *SuiteReconciler) deleteUnwantedClients(ctx context.Context, admin keycl
 // keycloakSilent is the error of a loop that a Keycloak that does not answer stopped: the pass stops there too.
 type keycloakSilent struct{ err error }
 
-func (e *keycloakSilent) Error() string { return e.err.Error() }
+// Error is a fixed text: realmProblem puts it in IdentityReady, which the team reads, and a transport error names the Admin URL
+// and the address of Keycloak (S9 of lsn-security's R11 re-check). The error itself goes to the log.
+func (e *keycloakSilent) Error() string {
+	return "Keycloak did not answer; the operator log has the error"
+}
 func (e *keycloakSilent) Unwrap() error { return e.err }
 
 // keycloakAnswered tells an HTTP status of Keycloak from an error where Keycloak did not answer: a transport error, the end of

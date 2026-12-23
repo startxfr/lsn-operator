@@ -65,7 +65,7 @@ func (r *SuiteReconciler) cleanUpIdentity(ctx context.Context, s *lasuitev1alpha
 	if err := r.Get(ctx, client.ObjectKey{Name: s.Spec.PlatformRef.Name}, sp); err != nil {
 		return client.IgnoreNotFound(err)
 	}
-	rec := s.Status.ManagedIdentity
+	rec := s.Status.ManagedIdentity.DeepCopy() // written back only by persistRecord
 	fallback := rec == nil || len(rec.Realms) == 0
 	if fallback {
 		rec = fallbackRecord(s, sp)
@@ -79,6 +79,7 @@ func (r *SuiteReconciler) cleanUpIdentity(ctx context.Context, s *lasuitev1alpha
 	for _, x := range work {
 		realms = append(realms, x.Name)
 		look.fromSpec[x.Name] = x.FromSpec
+		look.verified[x.Name] = x.FromSpec && followedRealm(x)
 	}
 	switch {
 	case !recordsThisKeycloak(rec, sp):
@@ -110,32 +111,32 @@ func (r *SuiteReconciler) cleanUpIdentity(ctx context.Context, s *lasuitev1alpha
 		return wait(realms, why, nil)
 	}
 	var left []residual
+	learnt := false // a realm shown as the Suite's in this pass, to write in the record before a retry
 	for i, x := range work {
 		open := append(residualRealms(left), realms[i:]...)
-		var outcome cleanupOutcome
-		if s.Spec.DeletionPolicy == lasuitev1alpha1.DeletionPolicyDelete && !x.FromSpec {
-			outcome, err = r.deleteRecordedRealm(ctx, admin, s, sp, x.Name)
-		} else {
-			outcome, look.verified[x.Name], err = r.revokeAtDeletion(ctx, admin, s, x.Name)
+		outcome, shown, err := r.cleanRealm(ctx, admin, s, sp, x)
+		if shown && x.FromSpec && !look.verified[x.Name] {
+			look.verified[x.Name], learnt = true, markVerified(rec, x.Name)
 		}
 		guess := len(look.held([]string{x.Name})) == 0
 		switch {
+		case err != nil && guess:
+			// A look never holds the Suite, nor keeps the realms after it from being asked (S6 of the R11 re-check).
+			r.notChecked(ctx, s, []string{x.Name}, "Keycloak did not answer for it")
 		case err != nil:
+			if learnt {
+				// What this pass learnt outlives it: the next pass may not read the realm (C2 of the R11 re-check).
+				if perr := r.persistRecord(ctx, s, rec); perr != nil {
+					return errors.Join(perr, err)
+				}
+			}
 			return wait(open, "Keycloak did not clean up realm "+x.Name, err)
 		case guess && (outcome == cleanupRefused || outcome == cleanupUnverified):
 			r.notChecked(ctx, s, []string{x.Name}, "Keycloak refused it, or does not show its owner")
-		case outcome == cleanupRefused:
-			left = append(left, residual{x.Name, residualForbidden})
-		case outcome == cleanupUnverified:
-			left = append(left, residual{x.Name, residualCannotVerify})
-		case outcome == cleanupKept:
-			// Nothing is left for the cluster admin to revoke: the clients of the Suite are revoked, and the realm stays for the
-			// Suites of its own namespace. No entry: a team controls this case, and its entries would push out of the bounded list
-			// the ones of other teams that the admin must act on (C1 of lsn-security's R11 re-check). The event RealmKept says it.
-		case outcome == cleanupOwnedNoRecord && s.Spec.DeletionPolicy == lasuitev1alpha1.DeletionPolicyDelete:
-			r.warn(s, "RealmKeptNoRecord", "realm %s is tagged with this Suite and is not deleted: the Suite has no record of it, "+
-				"and the operator deletes only a realm that it recorded; its clients are revoked; delete it by hand if it is the "+
-				"Suite's (identity.md)", x.Name)
+		default:
+			if reason := r.outcomeReason(s, x.Name, outcome); reason != "" {
+				left = append(left, residual{x.Name, reason})
+			}
 		}
 	}
 	if len(left) == 0 {
@@ -143,6 +144,55 @@ func (r *SuiteReconciler) cleanUpIdentity(ctx context.Context, s *lasuitev1alpha
 	}
 	return r.leaveResiduals(ctx, s, sp, left, "Keycloak refused to clean them up, or the operator cannot read them with "+
 		"their owner")
+}
+
+// cleanRealm cleans up one realm of a deleted Suite: it deletes a realm that the Suite recorded, with Delete, and revokes the
+// clients of the Suite otherwise. shown says that Keycloak showed the realm tagged with the Suite exactly.
+func (r *SuiteReconciler) cleanRealm(ctx context.Context, admin keycloak.Admin, s *lasuitev1alpha1.Suite,
+	sp *lasuitev1alpha1.SuitePlatform, x lasuitev1alpha1.RecordedRealm) (outcome cleanupOutcome, shown bool, err error) {
+	if s.Spec.DeletionPolicy == lasuitev1alpha1.DeletionPolicyDelete && !x.FromSpec {
+		outcome, err = r.deleteRecordedRealm(ctx, admin, s, sp, x.Name)
+		return outcome, false, err
+	}
+	return r.revokeAtDeletion(ctx, admin, s, x.Name)
+}
+
+// outcomeReason is the reason of the entry that an outcome of the cleanup of a followed realm gives, or "" for none.
+func (r *SuiteReconciler) outcomeReason(s *lasuitev1alpha1.Suite, realm string, outcome cleanupOutcome) string {
+	switch {
+	case outcome == cleanupRefused:
+		return residualForbidden
+	case outcome == cleanupUnverified:
+		return residualCannotVerify
+	case outcome == cleanupKept:
+		// Nothing is left for the cluster admin to revoke: the clients of the Suite are revoked, and the realm stays for the
+		// Suites of its own namespace. No entry: a team controls this case, and its entries would push out of the bounded list
+		// the ones of other teams that the admin must act on (C1 of lsn-security's R11 re-check). The event RealmKept says it.
+	case outcome == cleanupOwnedNoRecord && s.Spec.DeletionPolicy == lasuitev1alpha1.DeletionPolicyDelete:
+		r.warn(s, "RealmKeptNoRecord", "realm %s is tagged with this Suite and is not deleted: the Suite has no record of it, "+
+			"and the operator deletes only a realm that it recorded; its clients are revoked; delete it by hand if it is the "+
+			"Suite's (identity.md)", realm)
+	}
+	return ""
+}
+
+// markVerified sets Verified on the realm name of rec, and tells whether it did.
+func markVerified(rec *lasuitev1alpha1.IdentityRecord, name string) bool {
+	for i := range rec.Realms {
+		if rec.Realms[i].Name == name {
+			rec.Realms[i].Verified = true
+			return true
+		}
+	}
+	return false
+}
+
+// persistRecord writes the record of a Suite that is being deleted, before the error that holds it: a realm that Keycloak showed
+// tagged with the Suite stays followed when the next pass cannot read it (C2 of lsn-security's R11 re-check).
+func (r *SuiteReconciler) persistRecord(ctx context.Context, s *lasuitev1alpha1.Suite, rec *lasuitev1alpha1.IdentityRecord) error {
+	base := s.DeepCopy()
+	s.Status.ManagedIdentity = rec.DeepCopy()
+	return client.IgnoreNotFound(r.Status().Patch(ctx, s, client.MergeFrom(base)))
 }
 
 // realmLook tells the realms of a deleted Suite that are followed from the ones that are only a look (C2 of lsn-security's R11
@@ -439,12 +489,14 @@ func (r *SuiteReconciler) residualsWhenNotEnrolled(ctx context.Context, s *lasui
 		return client.IgnoreNotFound(err)
 	}
 	work := identityWork(s, rec)
-	if len(work) == 0 {
-		return nil
-	}
 	realms := make([]string, 0, len(work))
 	for _, x := range work {
-		realms = append(realms, x.Name)
+		if followedRealm(x) { // a look gives no entry (S7 of the R11 re-check)
+			realms = append(realms, x.Name)
+		}
+	}
+	if len(realms) == 0 {
+		return nil
 	}
 	return r.recordResiduals(ctx, s, sp, allBecause(realms, residualNotEnrolled))
 }

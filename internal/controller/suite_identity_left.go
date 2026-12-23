@@ -106,8 +106,9 @@ func (r *SuiteReconciler) leftRealms(ctx context.Context, s *lasuitev1alpha1.Sui
 	}
 	// A kept client is kept only while the team still reuses it (M5 and M5b of the R11): a realm that keeps clients is opened again
 	// on every pass, and the keep rule of revokeIn reads the slot, the Secret, its issuer and its secret again.
+	reopened := map[string]bool{}
 	if recordsThisKeycloak(rec, sp) {
-		recheckKept(rec, managed)
+		reopened = recheckKept(rec, managed)
 	}
 	var pending []int
 	for i, x := range rec.Realms {
@@ -124,10 +125,10 @@ func (r *SuiteReconciler) leftRealms(ctx context.Context, s *lasuitev1alpha1.Sui
 		setLeftoverDone(s, rec, managed)
 		return 0, nil
 	}
-	names := make([]string, 0, len(pending))
-	for _, i := range pending {
-		names = append(names, rec.Realms[i].Name)
-	}
+	// The messages name the realms whose clients go: a realm opened again only to check its kept clients is not one of them, and
+	// a pass that cannot reach Keycloak leaves it as recorded (S8 of the R11 re-check).
+	names := messageNames(rec, pending, managed, reopened)
+	waiting := func(reason, msg string) { setLeftoverOrKept(s, names, managed, reason, msg) }
 	if !recordsThisKeycloak(rec, sp) {
 		setLeftover(s, lasuitev1alpha1.ReasonRecordMismatch, fmt.Sprintf("the realms %s were recorded on another Keycloak than the "+
 			"one of SuitePlatform %s now: the operator touches none of them; remove the clients of this Suite there by hand "+
@@ -146,44 +147,31 @@ func (r *SuiteReconciler) leftRealms(ctx context.Context, s *lasuitev1alpha1.Sui
 		return 0, err
 	}
 	if !identity.RealmsManaged(sp) {
+		if len(names) == 0 {
+			setLeftoverOrKept(s, names, managed, "", "")
+			return 0, nil
+		}
 		r.leftWithoutAdmin(ctx, s, sp, names, gate)
 		return 0, nil
 	}
 	if c := meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady); c == nil ||
 		c.Status != metav1.ConditionTrue {
-		setLeftover(s, lasuitev1alpha1.ReasonPlatformIdentityNotReady, fmt.Sprintf("the clients of this Suite in the realms %s are "+
+		waiting(lasuitev1alpha1.ReasonPlatformIdentityNotReady, fmt.Sprintf("the clients of this Suite in the realms %s are "+
 			"revoked once the Keycloak of SuitePlatform %s is ready", cappedNames(names), sp.Name))
 		return 0, nil // the change of the platform reconciles its Suites
 	}
 	admin, why, err := r.realmAdmin(ctx, s, sp)
 	switch {
 	case errors.Is(err, errHoldHTTPS):
-		setLeftover(s, lasuitev1alpha1.ReasonComponentNotReady, holdHTTPSMessage)
+		waiting(lasuitev1alpha1.ReasonComponentNotReady, holdHTTPSMessage)
 		return trustWait, nil
 	case err != nil:
 		return 0, err
 	case why != "":
-		setLeftover(s, lasuitev1alpha1.ReasonPlatformIdentityNotReady, why)
+		waiting(lasuitev1alpha1.ReasonPlatformIdentityNotReady, why)
 		return keycloakPoll, nil
 	}
-	// The keep rule is for a Suite that gives its own clients: a Suite that manages another realm now gives none.
-	keep := managed == ""
-	results := map[string]leftResult{}
-	for _, i := range pending {
-		x := &rec.Realms[i]
-		keepIssuer := ""
-		if keep {
-			keepIssuer = identity.Issuer(sp, x.Name)
-		}
-		res := r.revokeIn(ctx, admin, s, x.Name, gate, keepIssuer, managed == "")
-		results[x.Name] = res
-		if res.done {
-			x.Revoked, x.Kept = true, res.kept
-		}
-		if res.hung {
-			break
-		}
-	}
+	results := r.revokePending(ctx, admin, s, sp, rec, pending, gate, managed)
 	s.Status.ManagedIdentity = rec
 	if unrevoked := unrevokedPending(rec, managed); len(unrevoked) == 0 && managed == "" {
 		// Every client is revoked: the oidc Secrets that the Suite still controls go too (a Secret whose client went from Keycloak
@@ -199,6 +187,55 @@ func (r *SuiteReconciler) leftRealms(ctx context.Context, s *lasuitev1alpha1.Sui
 		return identityRecheck, nil
 	}
 	return 0, nil
+}
+
+// revokePending runs the revocation in the pending realms of rec, records in rec what each realm gave, and returns it. The keep rule
+// is for a Suite that gives its own clients: a Suite that manages another realm now gives none.
+func (r *SuiteReconciler) revokePending(ctx context.Context, admin keycloak.Admin, s *lasuitev1alpha1.Suite,
+	sp *lasuitev1alpha1.SuitePlatform, rec *lasuitev1alpha1.IdentityRecord, pending []int, gate map[string]string,
+	managed string) map[string]leftResult {
+	results := map[string]leftResult{}
+	for _, i := range pending {
+		x := &rec.Realms[i]
+		keepIssuer := ""
+		if managed == "" {
+			keepIssuer = identity.Issuer(sp, x.Name)
+		}
+		res := r.revokeIn(ctx, admin, s, x.Name, gate, keepIssuer, managed == "")
+		results[x.Name] = res
+		if res.owned && x.FromSpec {
+			x.Verified = true // Keycloak showed it tagged with the Suite: followed from now on (C2 of the R11 re-check)
+		}
+		if res.done {
+			x.Revoked, x.Kept = true, res.kept
+		}
+		if res.hung {
+			break
+		}
+	}
+	return results
+}
+
+// messageNames are the realms of pending that the messages name: a realm opened again only to check its kept clients is not one
+// whose clients go, unless the Suite manages another realm now (S8 of lsn-security's R11 re-check).
+func messageNames(rec *lasuitev1alpha1.IdentityRecord, pending []int, managed string, reopened map[string]bool) []string {
+	names := make([]string, 0, len(pending))
+	for _, i := range pending {
+		if managed != "" || !reopened[rec.Realms[i].Name] {
+			names = append(names, rec.Realms[i].Name)
+		}
+	}
+	return names
+}
+
+// setLeftoverOrKept sets IdentityLeftover to reason and msg, or, when names is empty (only kept clients to check), leaves the
+// condition as the recorded state says: a pass that cannot reach Keycloak changes nothing of a kept client.
+func setLeftoverOrKept(s *lasuitev1alpha1.Suite, names []string, managed, reason, msg string) {
+	if len(names) == 0 {
+		setLeftoverDone(s, s.Status.ManagedIdentity, managed)
+		return
+	}
+	setLeftover(s, reason, msg)
 }
 
 // identityReconciled tells whether the realm that a Suite manages and its clients were reconciled at its generation.
@@ -474,13 +511,16 @@ func clientSlots(s *lasuitev1alpha1.Suite, grist bool) []clientSlot {
 // recheckKept opens again, on every pass, each realm of the record that keeps clients (M5 and M5b of lsn-security's R11): the keep
 // rule of revokeIn then reads the slot, the Secret of the team, its issuer and its secret again, the secret compared with the one that
 // Keycloak holds. A team that moved its Secret to another provider, changed its secret or stopped giving it no longer keeps an
-// operator client. At most maxKeptClients secrets are read per realm and per pass. A Suite that manages another realm keeps nothing.
-func recheckKept(rec *lasuitev1alpha1.IdentityRecord, managed string) {
+// operator client. At most maxKeptClients secrets are read per realm and per pass. A Suite that manages another realm keeps nothing. It returns the realms that it opened.
+func recheckKept(rec *lasuitev1alpha1.IdentityRecord, managed string) map[string]bool {
+	reopened := map[string]bool{}
 	for i := range rec.Realms {
 		if x := &rec.Realms[i]; x.Name != managed && len(x.Kept) > 0 {
 			x.Revoked, x.Kept = false, nil
+			reopened[x.Name] = true
 		}
 	}
+	return reopened
 }
 
 // revokeIdentitySync revokes the identity sync client of Messages that an operator before v0.12 made (serviceaccount-messages,
@@ -547,6 +587,9 @@ lookups:
 		default:
 			log.Error(err, "cannot revoke the identity sync client of Messages", "realm", realm)
 			failed = append(failed, realm)
+			if !keycloakAnswered(err) {
+				break lookups // one timeout per pass
+			}
 		}
 	}
 	if len(failed) > 0 {
@@ -572,6 +615,8 @@ lookups:
 // sameIssuer tells whether the issuer of a team Secret is the issuer of the realm on the Keycloak of the platform, exactly (M5b of
 // lsn-security's R11): a provider of the team with a realm of the same name is another issuer. The secret decides then.
 func sameIssuer(given, want string) bool {
+	// Spaces around never tell two providers apart (a trailing newline of kubectl create secret --from-file).
+	given = strings.TrimSpace(given)
 	return given != "" && strings.TrimRight(given, "/") == strings.TrimRight(want, "/")
 }
 

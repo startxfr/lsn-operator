@@ -342,6 +342,11 @@ type RecordedRealm struct {
 	// the realm showed: the operator then calls Keycloak for this realm no more, until the Suite manages it again.
 	// +optional
 	Revoked bool `json:"revoked,omitempty"`
+	// Verified is set on a realm that only the spec names (fromSpec) once Keycloak showed it tagged with this Suite exactly: the
+	// operator then follows it as a recorded realm when the Suite is deleted (a refusal is an entry, an error is retried). It
+	// never makes the operator delete that realm.
+	// +optional
+	Verified bool `json:"verified,omitempty"`
 	// Kept are the clients of the Suite that the operator left in this realm, because the Secret that the Suite gives for that app
 	// holds that very client and its secret. They are revoked when the Suite is deleted.
 	// +kubebuilder:validation:MaxItems=8

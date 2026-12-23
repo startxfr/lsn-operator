@@ -1248,6 +1248,7 @@ _Appears in:_
 | `name` _string_ |  |  | MaxLength: 255 <br /> |
 | `fromSpec` _boolean_ | FromSpec is set on a realm that the operator did not record while it managed it (a Suite that left the managed identity<br />before v0.12): its name comes from the spec, the clients of the Suite there are revoked, and the realm is never deleted. |  | Optional: \{\} <br /> |
 | `revoked` _boolean_ | Revoked is set once the clients of the Suite in this realm are revoked, but the kept ones, as a new list of the clients of<br />the realm showed: the operator then calls Keycloak for this realm no more, until the Suite manages it again. |  | Optional: \{\} <br /> |
+| `verified` _boolean_ | Verified is set on a realm that only the spec names (fromSpec) once Keycloak showed it tagged with this Suite exactly: the<br />operator then follows it as a recorded realm when the Suite is deleted (a refusal is an entry, an error is retried). It<br />never makes the operator delete that realm. |  | Optional: \{\} <br /> |
 | `kept` _string array_ | Kept are the clients of the Suite that the operator left in this realm, because the Secret that the Suite gives for that app<br />holds that very client and its secret. They are revoked when the Suite is deleted. |  | MaxItems: 8 <br />items:MaxLength: 255 <br />Optional: \{\} <br /> |
 
 

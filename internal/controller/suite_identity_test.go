@@ -765,6 +765,12 @@ var _ = Describe("Suite realm", func() {
 			Expect(k8sClient.Update(ctx, s)).To(Succeed())
 			_, _ = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			Expect(asked).To(HaveLen(1), "a Keycloak that does not answer stops the loop")
+			hung := &lasuitev1alpha1.Suite{}
+			Expect(k8sClient.Get(ctx, key, hung)).To(Succeed())
+			ready := meta.FindStatusCondition(hung.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady)
+			Expect(ready).NotTo(BeNil())
+			Expect(ready.Message).NotTo(ContainSubstring("no answer"), "S9 of the R11 re-check: no text of the error in IdentityReady")
+			Expect(ready.Message).To(ContainSubstring("Keycloak did not answer"))
 			Expect(fake.ClientByClientID(realm, "messages")).To(BeNil(),
 				"S2 of the R11 re-check: and the pass, as before M2: one timeout per pass, not one per client")
 			for _, n := range names {
@@ -883,6 +889,39 @@ var _ = Describe("Suite realm", func() {
 			err := k8sClient.Get(ctx, sync, &corev1.Secret{})
 			Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
 			Expect(s.Status.ManagedIdentity.IdentitySyncRevoked).To(BeTrue())
+		})
+
+	It("revokeIdentitySync stops at a delete that Keycloak does not answer: one timeout per pass (note of the R11 re-check)",
+		func() {
+			key, fake, r := setup("rlm-synchung", true)
+			realm := "default-rlm-synchung"
+			fromV011(key, fake, realm)
+			s := &lasuitev1alpha1.Suite{}
+			Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+			Expect(fake.CreateRealm(ctx, identity.DesiredRealm("second-synchung", identity.Owner(s)))).To(Succeed())
+			_, err := fake.CreateClient(ctx, "second-synchung", keycloak.OIDCClient{ClientID: "serviceaccount-messages",
+				ServiceAccountsEnabled: true, Enabled: true, Attributes: map[string]string{keycloak.ManagedAttribute: identity.Owner(s)}})
+			Expect(err).NotTo(HaveOccurred())
+			sp := &lasuitev1alpha1.SuitePlatform{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Name: s.Spec.PlatformRef.Name}, sp)).To(Succeed())
+			s.Status.ManagedIdentity = &lasuitev1alpha1.IdentityRecord{PlatformUID: sp.UID, Endpoint: identity.KeycloakKey(sp),
+				Realms: []lasuitev1alpha1.RecordedRealm{{Name: "second-synchung"}}}
+			Expect(k8sClient.Status().Update(ctx, s)).To(Succeed())
+			Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+			s.Spec.Identity.ProConnect = nil
+			s.Spec.Identity.Realm = realm
+			s.Spec.Identity.Clients = &lasuitev1alpha1.SuiteClients{Docs: &corev1.LocalObjectReference{Name: "team-docs"}}
+			Expect(k8sClient.Update(ctx, s)).To(Succeed())
+			var deletes []string
+			fake.Fail = func(op string) error {
+				if strings.HasPrefix(op, "delete client ") {
+					deletes = append(deletes, op)
+					return &keycloak.Error{Op: op, Status: 503, Message: "no answer"}
+				}
+				return nil
+			}
+			_, _ = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(deletes).To(HaveLen(1))
 		})
 
 	It("N4 of the R11 re-check: an identity sync client made again after its revocation goes with the managed pass, then its Secret",

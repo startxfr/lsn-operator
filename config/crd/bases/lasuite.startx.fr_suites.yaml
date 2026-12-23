@@ -2861,6 +2861,12 @@ spec:
                             Revoked is set once the clients of the Suite in this realm are revoked, but the kept ones, as a new list of the clients of
                             the realm showed: the operator then calls Keycloak for this realm no more, until the Suite manages it again.
                           type: boolean
+                        verified:
+                          description: |-
+                            Verified is set on a realm that only the spec names (fromSpec) once Keycloak showed it tagged with this Suite exactly: the
+                            operator then follows it as a recorded realm when the Suite is deleted (a refusal is an entry, an error is retried). It
+                            never makes the operator delete that realm.
+                          type: boolean
                       required:
                       - name
                       type: object

@@ -94,11 +94,19 @@ func unrevokedRealms(rec *lasuitev1alpha1.IdentityRecord, except string) []strin
 	}
 	var out []string
 	for _, x := range rec.Realms {
-		if x.Name != except && (!x.Revoked || len(x.Kept) > 0) {
+		if x.Name != except && followedRealm(x) && (!x.Revoked || len(x.Kept) > 0) {
 			out = append(out, x.Name)
 		}
 	}
 	return out
+}
+
+// followedRealm tells whether the operator follows a realm of the record: recorded while the Suite managed it, or shown by
+// Keycloak tagged with the Suite exactly (Verified, or with kept clients, which the keep rule finds only after that check). A realm
+// that only the spec names and that Keycloak never showed so is a look (C2 of lsn-security's R11 re-check): it gives no entry in
+// status.identityResiduals and never holds the Suite.
+func followedRealm(x lasuitev1alpha1.RecordedRealm) bool {
+	return !x.FromSpec || x.Verified || len(x.Kept) > 0
 }
 
 // cappedNames joins names for a message or an event: the first maxNamedSuites, then how many more (M9 of lsn-security: events and
