@@ -432,6 +432,34 @@ var _ = Describe("Suite left identity", func() {
 		Expect(s.Status.ManagedIdentity.IdentitySyncRevoked).To(BeTrue())
 	})
 
+	It("M1 of the R11: an identity sync client tagged with another Suite is never revoked", func() {
+		key, fake, r := setup("lft-saother", testNamespace)
+		realm := "default-lft-saother"
+		withFinalizer(key)
+		Expect(fake.CreateRealm(ctx, identity.DesiredRealm(realm, "default/lft-saother"))).To(Succeed())
+		_, err := fake.CreateClient(ctx, realm, keycloak.OIDCClient{ClientID: identity.IdentitySyncClientID, Enabled: true,
+			Attributes: map[string]string{keycloak.ManagedAttribute: "other-ns/lft-saother"}})
+		Expect(err).NotTo(HaveOccurred())
+		reconcileSuite(r, key)
+		Expect(clientOf(fake, realm, identity.IdentitySyncClientID)).NotTo(BeNil())
+	})
+
+	It("M6 of the R11: a Secret of the operator named for an app keeps no client, even with the right secret", func() {
+		key, fake, r := setup("lft-m6", testNamespace)
+		realm := "default-lft-m6"
+		reconcileSuite(r, key)
+		// The Secret of the operator holds the client, its secret and the issuer of the realm: still not the team's.
+		op := secret(testNamespace, "lft-m6-docs-oidc")
+		Expect(string(op.Data["issuer"])).To(HaveSuffix("/realms/" + realm))
+		toTeam(key, "https://idp.example.org/realms/team", &lasuitev1alpha1.SuiteClients{
+			Docs:     &corev1.LocalObjectReference{Name: "lft-m6-docs-oidc"},
+			Drive:    teamSecret("lft-m6-team-drive", map[string]string{"clientId": "team-drive", "clientSecret": "t"}),
+			Messages: teamSecret("lft-m6-team-messages", map[string]string{"clientId": "team-messages", "clientSecret": "t"}),
+		})
+		reconcileSuite(r, key)
+		Expect(clientOf(fake, realm, "docs")).To(BeNil())
+	})
+
 	It("M7 of the R11: the identity sync Secret stays while its client lives in the realm that the Suite left", func() {
 		key, fake, r := setup("lft-m7", testNamespace)
 		old := "default-lft-m7"
@@ -457,6 +485,22 @@ var _ = Describe("Suite left identity", func() {
 		reconcileSuite(r, key)
 		Expect(clientOf(fake, old, identity.IdentitySyncClientID)).To(BeNil())
 		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, sync, &corev1.Secret{}))).To(BeTrue())
+	})
+
+	It("the gate reads the generation of Available itself, not only the one of the status", func() {
+		key, fake, r := setup("lft-avgen", testNamespace)
+		realm := "default-lft-avgen"
+		reconcileSuite(r, key)
+		docsApp(key, "lft-avgen-docs-oidc")
+		toTeam(key, "https://idp.example.org/realms/team", teamClients("lft-avgen"))
+		docsAvailable(testNamespace, "lft-avgen-team-docs", true)
+		d := &lasuitev1alpha1.Docs{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "docs"}, d)).To(Succeed())
+		c := meta.FindStatusCondition(d.Status.Conditions, lasuitev1alpha1.ConditionAvailable)
+		c.ObservedGeneration = d.Generation - 1 // an Available of the spec before
+		Expect(k8sClient.Status().Update(ctx, d)).To(Succeed())
+		reconcileSuite(r, key)
+		Expect(clientOf(fake, realm, "docs")).NotTo(BeNil())
 	})
 
 	It("M3: an app that runs on another Secret of the team than the one that the Suite gives now holds its client", func() {
