@@ -240,3 +240,23 @@ func TestAnEmptyClientListNeedsNoProbe(t *testing.T) {
 		t.Errorf("%v after %d lists, want ErrNotFound and no list", err, k.lists)
 	}
 }
+
+// TestAnsweredNotFound: any 404 of the Admin API, confirmed or not, is one that a create may act on; a login 404 is not.
+func TestAnsweredNotFound(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want bool
+	}{
+		{&Error{Status: http.StatusNotFound}, true},
+		{&Error{Status: http.StatusNotFound, Unconfirmed: true}, true},
+		{&Error{Status: http.StatusNotFound, Unconfirmed: true, ProbeForbidden: true}, true},
+		{&Error{Status: http.StatusNotFound, Login: true}, false},
+		{&Error{Status: http.StatusForbidden}, false},
+		{errors.New("dial tcp: i/o timeout"), false},
+		{nil, false},
+	} {
+		if got := AnsweredNotFound(tc.err); got != tc.want {
+			t.Errorf("AnsweredNotFound(%v) = %v, want %v", tc.err, got, tc.want)
+		}
+	}
+}

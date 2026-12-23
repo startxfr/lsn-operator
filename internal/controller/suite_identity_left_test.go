@@ -1001,6 +1001,42 @@ var _ = Describe("Suite left identity", func() {
 		Expect(c.Message).To(ContainSubstring("RecordMismatch"))
 	})
 
+	It("the 404 rule: the first realm on a new Keycloak is made even when the list of the realms is refused (the client sees no "+
+		"realm yet)", func() {
+		for _, variant := range []string{"probe-403", "unconfirmed", "login-404"} {
+			name := "lft-first-" + variant
+			key, fake, r := setup(name, testNamespace)
+			realm := "default-" + name
+			first := true
+			fake.Fail = func(op string) error {
+				if op != "read realm "+realm || !first {
+					return nil
+				}
+				first = false
+				switch variant {
+				case "probe-403":
+					return &keycloak.Error{Op: op, Status: http.StatusNotFound, Unconfirmed: true, ProbeForbidden: true}
+				case "unconfirmed":
+					return &keycloak.Error{Op: op, Status: http.StatusNotFound, Unconfirmed: true}
+				}
+				return &keycloak.Error{Op: "log in to the master realm", Status: http.StatusNotFound, Login: true}
+			}
+			_, _ = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			s := &lasuitev1alpha1.Suite{}
+			Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+			if variant == "login-404" {
+				Expect(fake.HasRealm(realm)).To(BeFalse(), "%s: a login error makes nothing", name)
+				c := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady)
+				Expect(c).NotTo(BeNil(), name)
+				Expect(c.Reason).NotTo(Equal(lasuitev1alpha1.ReasonRealmConflict), name)
+				continue
+			}
+			Expect(fake.HasRealm(realm)).To(BeTrue(), "%s: the realm is made", name)
+			c := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady)
+			Expect(c == nil || c.Reason != lasuitev1alpha1.ReasonRealmConflict).To(BeTrue(), name)
+		}
+	})
+
 	It("R6 of the R11 verdict on 11fc4df1: a Suite that manages another realm never puts a reopened realm back: a Keycloak that "+
 		"fails there shows RevocationFailed, not ClientsKept", func() {
 		name := "lft-r6"

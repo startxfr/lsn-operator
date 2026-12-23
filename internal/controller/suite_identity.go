@@ -185,7 +185,10 @@ func (r *SuiteReconciler) reconcileIdentity(ctx context.Context, s *lasuitev1alp
 		prev.Reason == lasuitev1alpha1.ReasonRealmDrift
 	got, err := admin.GetRealm(ctx, name)
 	switch {
-	case errors.Is(err, keycloak.ErrNotFound):
+	case keycloak.AnsweredNotFound(err):
+		// Any 404 of the realm, even one that the list of the realms does not confirm: a client that sees no realm yet (the first
+		// Suite on a new Keycloak) gets 403 for that list, and its realm must still be made. Creating only adds what is missing,
+		// and Keycloak answers 409 when the realm is there after all.
 		// Recorded, and the record written, before the realm is made: a pass whose last status write conflicts would leave a realm
 		// that no record names, and a deletion right after would leave it with its clients (S3 of lsn-main's review of 11fc4df1).
 		// No write, no realm.
