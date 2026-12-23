@@ -267,6 +267,13 @@ Added on 2026-12-22, from the reviews of `v0.11.3` (user decisions reported by l
       external-Keycloak condition (`suiteplatform_externalkc.go`) still use raw, so it reaches the oidc Secrets of the apps and
       the status of the platform. `KeycloakKey` already strips it. Options: the platform goes `Degraded` on such a URL, or
       `AdminEndpoint` and `Issuer` strip the user information.
+- [ ] Sanitize `realmProblem` (lsn-security, re-check of the F20/F24 branch, S9): the errors of `ListClients`, `CreateClient`
+      and the other Admin calls of the managed pass still reach the message of `IdentityReady`, which the team reads, with the
+      text of a transport error (the Admin URL, the address of Keycloak). A fixed message per step, the error in the log, as
+      the F20/F24 branch did for a revocation that Keycloak does not answer.
+- [ ] Throttle the re-check of kept clients (lsn-security, note of the re-check of the F20/F24 branch): each pass of a Suite that
+      keeps clients costs 4 to about 16 Admin calls, and `For(Suite)` has no predicate, so a metadata edit triggers one. Re-check
+      only every `identityRecheck`, or on a change of generation or of the resourceVersion of the team Secret.
 - [ ] S1 (lsn-security, re-check of the F20/F24 branch, SHOULD): a living Suite whose namespace is refused for the right only
       (`NamespaceNotManaged`: the label is there, the team deleted the RoleBinding) returns before the left path, so the
       identity sync client of Messages (`manage-users`) and the clients of a realm that it left stay until the Suite is

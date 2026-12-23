@@ -276,7 +276,8 @@ The operator cleans up from the record only:
 - `deletionPolicy: Delete` deletes each recorded realm that is tagged with the Suite exactly, read again right before the
   delete. Another Suite of the same namespace that uses the realm (its external provider is that realm, or it gives its
   own client Secrets for it) keeps it: only the clients of the deleted Suite go, and the event `RealmKept` counts those
-  Suites (the operator log names them). It writes no entry to `status.identityResiduals`: nothing is left for the
+  Suites (the operator log names them). No Suite records that realm afterwards: once those Suites are gone too, it stays
+  in Keycloak, and the cluster admin deletes it by hand if no one uses it. It writes no entry to `status.identityResiduals`: nothing is left for the
   cluster admin to revoke, and a team must not be able to push the entries of other teams out of that bounded list. A Suite of the
   namespace that only names the realm (in `RealmConflict`, it manages nothing there) keeps nothing. A Suite of another
   namespace keeps nothing either (user decision G): the realm is deleted, and the event `RealmSharedAcrossNamespaces`
@@ -288,8 +289,8 @@ The operator cleans up from the record only:
   never deletes it; with `Delete`, a realm tagged with the Suite that stays gets the Warning `RealmKeptNoRecord`. The team
   chose that name, so that look never holds the Suite and writes no entry: a failure, a refusal, or a realm shown
   without its owner is the Warning `IdentityNotChecked`, and the Suite is released. Only once Keycloak shows the realm
-  tagged with the Suite exactly is it followed as a recorded realm: a refused revocation is then an entry, and a failure
-  is retried.
+  tagged with the Suite exactly is it followed as a recorded realm: the record says so (`verified`, or a kept client), so
+  that a later pass that cannot read it still follows it; a refused revocation is then an entry, and a failure is retried.
 - A namespace that is no longer enrolled for the platform: nothing is done on the platform side, and the realms of the
   record that still hold clients go to `status.identityResiduals` (`NotEnrolled`). When only the right of the operator is
   gone (the namespace keeps its label, a RoleBinding was deleted), the Keycloak part still runs from the record: it needs
