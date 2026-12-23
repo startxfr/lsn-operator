@@ -298,6 +298,7 @@ const (
 type ExternalKeycloak struct {
 	// The URL of Keycloak, with no user information (user:password@): it is copied into the status of the Suites.
 	// +kubebuilder:validation:Pattern=`^https?://[^/@?#]+([/?#].*)?$`
+	// +kubebuilder:validation:MaxLength=2048
 	URL string `json:"url"`
 	// With Managed, the operator manages the realms of the Suites through the Admin API.
 	// With None, it only connects the apps: each Suite supplies its realm and client

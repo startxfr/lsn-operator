@@ -613,6 +613,7 @@ spec:
                             description: 'The URL of Keycloak, with no user information
                               (user:password@): it is copied into the status of the
                               Suites.'
+                            maxLength: 2048
                             pattern: ^https?://[^/@?#]+([/?#].*)?$
                             type: string
                         required:

@@ -499,7 +499,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `url` _string_ | The URL of Keycloak, with no user information (user:password@): it is copied into the status of the Suites. |  | Pattern: `^https?://[^/@?#]+([/?#].*)?$` <br /> |
+| `url` _string_ | The URL of Keycloak, with no user information (user:password@): it is copied into the status of the Suites. |  | MaxLength: 2048 <br />Pattern: `^https?://[^/@?#]+([/?#].*)?$` <br /> |
 | `realmManagement` _[RealmManagement](#realmmanagement)_ | With Managed, the operator manages the realms of the Suites through the Admin API.<br />With None, it only connects the apps: each Suite supplies its realm and client<br />Secrets, and ProConnect brokering, the Messages identity sync and the repair of<br />deleted clients are unavailable. | Managed | Enum: [Managed None] <br />Optional: \{\} <br /> |
 | `adminSecretRef` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#localobjectreference-v1-core)_ | Secret in the platform namespace with the admin credentials used to bootstrap the<br />lsn-operator client. Required with realmManagement Managed. |  | Optional: \{\} <br /> |
 | `caSecretRef` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#localobjectreference-v1-core)_ | Secret in the platform namespace with the key ca.crt, for a Keycloak whose<br />certificate is signed by a private CA. |  | Optional: \{\} <br /> |

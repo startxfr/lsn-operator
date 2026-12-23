@@ -42,7 +42,13 @@ func (r *SuiteReconciler) recordRealm(ctx context.Context, s *lasuitev1alpha1.Su
 	realm string) error {
 	rec := s.Status.ManagedIdentity
 	if rec != nil && !recordsThisKeycloak(rec, sp) {
-		if left := unrevokedRealms(rec, ""); len(left) > 0 {
+		// On the same Keycloak under a SuitePlatform made again (only its UID changed), the realm recorded now is in use: it is no
+		// residual, or an admin may revoke live clients by hand (S3 of lsn-security's R11 re-check).
+		inUse := ""
+		if rec.Endpoint == identity.KeycloakKey(sp) {
+			inUse = realm
+		}
+		if left := unrevokedRealms(rec, inUse); len(left) > 0 {
 			if err := r.recordResiduals(ctx, s, sp, allBecause(left, residualRecordMismatch)); err != nil {
 				return err
 			}

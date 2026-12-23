@@ -270,7 +270,8 @@ var _ = Describe("Suite left identity", func() {
 			DeferCleanup(func() { _ = k8sClient.Delete(ctx, s) })
 
 			for url, ok := range map[string]bool{"https://user:pa55@sso.example.org": false, "https://user@sso.example.org/auth": false,
-				"https://sso.example.org/auth?next=a@b": true, "https://sso.example.org": true} {
+				"https://sso.example.org/auth?next=a@b": true, "https://sso.example.org": true,
+				"https://sso.example.org/" + strings.Repeat("a", 2048): false} {
 				sp := newSuitePlatform("lft-url-" + map[bool]string{true: "ok", false: "ko"}[ok] + fmt.Sprint(len(url)))
 				sp.Spec.Identity.Keycloak = lasuitev1alpha1.KeycloakSpec{External: &lasuitev1alpha1.ExternalKeycloak{URL: url,
 					RealmManagement: lasuitev1alpha1.RealmManagementNone}}
@@ -679,17 +680,25 @@ var _ = Describe("Suite left identity", func() {
 		Expect(s.Status.ManagedIdentity.Realms).To(Equal([]lasuitev1alpha1.RecordedRealm{{Name: realm, Revoked: true}}))
 	})
 
-	It("T3 of the R11 re-check: a kept client goes once its team Secret names another client, has no issuer, or says the operator made it",
+	It("T3 M5b of the R11 re-check: a kept client goes once its team Secret names another client or provider, has no issuer or "+
+		"another secret, or says the operator made it",
 		func() {
-			changes := []func(*corev1.Secret){
-				func(sec *corev1.Secret) { sec.Data["clientId"] = []byte("team-docs") },
-				func(sec *corev1.Secret) { delete(sec.Data, "issuer") },
-				func(sec *corev1.Secret) {
+			changes := []func(*corev1.Secret, string){
+				func(sec *corev1.Secret, _ string) { sec.Data["clientId"] = []byte("team-docs") },
+				func(sec *corev1.Secret, _ string) { delete(sec.Data, "issuer") },
+				func(sec *corev1.Secret, _ string) {
 					if sec.Labels == nil {
 						sec.Labels = map[string]string{}
 					}
 					sec.Labels[lasuitev1alpha1.LabelManagedBy] = lasuitev1alpha1.ManagedByValue
 				},
+				// The probe of the reviewer: the provider of the team, with a realm of the same name, and its own secret.
+				func(sec *corev1.Secret, realm string) {
+					sec.Data["issuer"] = []byte("https://idp.example.org/realms/" + realm)
+					sec.Data["clientSecret"] = []byte("own")
+				},
+				// The same issuer, another secret: only Keycloak tells it.
+				func(sec *corev1.Secret, _ string) { sec.Data["clientSecret"] = []byte("rotated") },
 			}
 			for i, change := range changes {
 				name := fmt.Sprintf("lft-t3-%d", i)
@@ -708,7 +717,7 @@ var _ = Describe("Suite left identity", func() {
 				s := reconcileSuite(r, key)
 				Expect(s.Status.ManagedIdentity.Realms[0].Kept).To(Equal([]string{"docs"}), name)
 				sec := secret(testNamespace, name+"-team-docs")
-				change(sec)
+				change(sec, realm)
 				Expect(k8sClient.Update(ctx, sec)).To(Succeed())
 				s = reconcileSuite(r, key)
 				Expect(ownedBy(fake, realm, "default/"+name)).To(BeEmpty(), name)
@@ -1331,6 +1340,65 @@ var _ = Describe("Suite left identity", func() {
 				Expect(fake.HasRealm(realm)).To(BeFalse(), "a realm of that name on another platform is another realm")
 			})
 
+		// leftWithSpecRealm makes a Suite with its own provider that names, in spec.identity.realm, a realm of the platform: the left
+		// path saves the guess of fallbackRecord (FromSpec) in its record, not revoked when fail keeps Keycloak from answering.
+		leftWithSpecRealm := func(name, realm string, r *SuiteReconciler, key client.ObjectKey) {
+			GinkgoHelper()
+			s := withFinalizer(key)
+			s.Spec.Identity.Realm = realm
+			Expect(k8sClient.Update(ctx, s)).To(Succeed())
+			toTeam(key, "https://idp.example.org/realms/team", teamClients(name))
+			_, _ = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+			Expect(s.Status.ManagedIdentity).NotTo(BeNil())
+			Expect(s.Status.ManagedIdentity.Realms).To(Equal([]lasuitev1alpha1.RecordedRealm{{Name: realm, FromSpec: true}}))
+		}
+
+		It("C2 of the R11 re-check: a realm that only the spec names, saved by the left path, stays a look at deletion: no entry, "+
+			"never held", func() {
+			for i, fail := range []func(*keycloak.Fake, string){
+				func(fake *keycloak.Fake, realm string) { fake.Stripped = map[string]bool{realm: true} },
+				func(fake *keycloak.Fake, realm string) { failOn(fake, "read realm "+realm, 503) },
+			} {
+				name := fmt.Sprintf("del-c2-%d", i)
+				realm := fmt.Sprintf("team-chosen-%d", i)
+				key, fake, r := setup(name, testNamespace)
+				Expect(fake.CreateRealm(ctx, identity.DesiredRealm(realm, "other-ns/other"))).To(Succeed())
+				fail(fake, realm)
+				leftWithSpecRealm(name, realm, r, key)
+				recorder := events.NewFakeRecorder(20)
+				r.Recorder = recorder
+				Expect(deleteSuite(r, key)).To(Succeed(), name)
+				Expect(gone(key)).To(BeTrue(), "%s: a look never holds the Suite", name)
+				Expect(platformOf(name).Status.IdentityResiduals).To(BeEmpty(), "%s: a look writes no entry", name)
+				var notes []string
+				for len(recorder.Events) > 0 {
+					notes = append(notes, <-recorder.Events)
+				}
+				Expect(notes).To(ContainElement(ContainSubstring("IdentityNotChecked")), name)
+			}
+		})
+
+		It("C2 of the R11 re-check: a realm that only the spec names, that Keycloak shows tagged with the Suite, leaves an entry when "+
+			"its revocation is refused", func() {
+			key, fake, r := setup("del-c2v", testNamespace)
+			realm := "team-chosen-v"
+			s := &lasuitev1alpha1.Suite{}
+			Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+			Expect(fake.CreateRealm(ctx, identity.DesiredRealm(realm, identity.Owner(s)))).To(Succeed())
+			id, err := fake.CreateClient(ctx, realm, keycloak.OIDCClient{ClientID: "docs", Enabled: true,
+				Attributes: map[string]string{keycloak.ManagedAttribute: identity.Owner(s)}})
+			Expect(err).NotTo(HaveOccurred())
+			failOn(fake, "delete client "+id+" in realm "+realm, 403)
+			leftWithSpecRealm("del-c2v", realm, r, key)
+			Expect(deleteSuite(r, key)).To(Succeed())
+			Expect(gone(key)).To(BeTrue())
+			residuals := platformOf("del-c2v").Status.IdentityResiduals
+			Expect(residuals).To(HaveLen(1))
+			Expect(residuals[0].Realm).To(Equal(realm))
+			Expect(residuals[0].Reason).To(Equal(residualForbidden))
+		})
+
 		It("G of the R11: a Suite of the namespace that only names the realm (RealmConflict) keeps nothing", func() {
 			key, fake, r := setup("del-gname", testNamespace, func(s *lasuitev1alpha1.Suite) {
 				s.Spec.DeletionPolicy = lasuitev1alpha1.DeletionPolicyDelete
@@ -1749,6 +1817,32 @@ func TestRecordRealm(t *testing.T) {
 		}
 	default:
 		t.Fatal("no Warning for the realms that the record forgets")
+	}
+	// S3 of the R11 re-check: the same Keycloak under a SuitePlatform made again (only its UID changed): the realm that the Suite
+	// records now is in use, and no residual; another one that the record names is.
+	again := other.DeepCopy()
+	again.UID = "p3"
+	s.Status.ManagedIdentity.Realms = append(s.Status.ManagedIdentity.Realms, lasuitev1alpha1.RecordedRealm{Name: "d"})
+	if err := r.recordRealm(ctx, s, again, "c"); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.Get(ctx, client.ObjectKeyFromObject(sp), stored); err != nil {
+		t.Fatal(err)
+	}
+	got = got[:0]
+	for _, e := range stored.Status.IdentityResiduals {
+		got = append(got, e.Realm+"/"+e.Reason)
+	}
+	if want := []string{"d/" + residualRecordMismatch, "a/" + residualRecordMismatch, "b/" + residualRecordMismatch}; !slices.Equal(got, want) {
+		t.Fatalf("residuals %v, want %v", got, want)
+	}
+	select {
+	case e := <-rec.Events:
+		if !strings.Contains(e, "IdentityRecordReplaced") || !strings.Contains(e, "the realms d were") {
+			t.Fatalf("event %q", e)
+		}
+	default:
+		t.Fatal("no Warning for the realm that the record forgets")
 	}
 	// The key of a managed Keycloak does not change when HTTPS is recorded: its Admin URL does.
 	https := other.DeepCopy()

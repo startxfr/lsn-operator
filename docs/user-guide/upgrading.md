@@ -752,8 +752,9 @@ resource of a `Suite` by hand.
 - **`serviceaccount-messages` and `<suite>-messages-identity-sync` go** (F28): nothing used them. An application that you
   installed by hand and that read that Secret stops working; it has to get its own client.
 - **`spec.identity.realm` is at most 255 characters, and the URL of an external Keycloak has no `user:password@`**: the
-  API server refuses them from `v0.12` (an object stored before keeps working until it changes). A kept client needs the
-  `issuer` key in the Secret of the team.
+  API server refuses them from `v0.12` (an object stored before keeps working until it changes), and that URL is at most
+  2048 characters. A kept client needs the `issuer` key in the Secret of the team, equal to the issuer of the realm on the
+  Keycloak of the platform.
 - **A realm of the operator `v0.5`** (attribute `true`) is no longer taken by name: the cluster admin names it for its Suite
   in the annotation `lasuite.startx.fr/adopt-legacy-realms` of the `SuitePlatform` (`namespace/name=realm`). A `Suite` that
   had taken it already keeps it (the realm carries its name since).

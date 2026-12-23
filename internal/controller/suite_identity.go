@@ -400,7 +400,7 @@ func (r *SuiteReconciler) deleteUnwantedClients(ctx context.Context, admin keycl
 					failed = append(failed, rest.ClientID)
 				}
 			}
-			return failed, errors.Join(append(errs, clientErr)...)
+			return failed, &keycloakSilent{errors.Join(append(errs, clientErr)...)}
 		}
 		if c.ClientID == identity.IdentitySyncClientID {
 			// revokeIdentitySync deletes its Secret once it is gone from every realm: it looks again.
@@ -417,6 +417,12 @@ func (r *SuiteReconciler) deleteUnwantedClients(ctx context.Context, admin keycl
 	}
 	return failed, errors.Join(errs...)
 }
+
+// keycloakSilent is the error of a loop that a Keycloak that does not answer stopped: the pass stops there too.
+type keycloakSilent struct{ err error }
+
+func (e *keycloakSilent) Error() string { return e.err.Error() }
+func (e *keycloakSilent) Unwrap() error { return e.err }
 
 // keycloakAnswered tells an HTTP status of Keycloak from an error where Keycloak did not answer: a transport error, the end of
 // the pass, or 502, 503 or 504, which a router or a proxy in front of a Keycloak that does not answer gives (the independent
@@ -541,6 +547,11 @@ func (r *SuiteReconciler) syncClients(ctx context.Context, admin keycloak.Admin,
 	// same, the event names the clients only (the error, with the realm and the id of the client, goes to the log), and the next
 	// pass tries again (M2 of lsn-security's R11).
 	failed, err := r.deleteUnwantedClients(ctx, admin, s, realm, list, wanted)
+	if silent := (*keycloakSilent)(nil); errors.As(err, &silent) {
+		// A Keycloak that does not answer costs one timeout per pass, not one per client (S2 of lsn-security's R11 re-check): the
+		// pass stops here, as before M2, which is for the statuses that Keycloak answers.
+		return "", "", err
+	}
 	if err != nil {
 		logf.FromContext(ctx).Error(err, "cannot revoke the clients that the Suite no longer has", "realm", realm)
 		r.warn(s, "ClientRevokeFailed", "the clients %s that this Suite no longer has are not revoked yet: the operator log has the "+

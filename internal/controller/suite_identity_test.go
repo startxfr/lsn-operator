@@ -758,12 +758,15 @@ var _ = Describe("Suite realm", func() {
 				}
 				return nil
 			}
+			fake.RemoveClient(realm, "messages") // a wanted client to make again: the pass must not get there
 			Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
 			s.Spec.Apps.Docs.Enabled = false
 			s.Spec.Apps.Drive.Enabled = false
 			Expect(k8sClient.Update(ctx, s)).To(Succeed())
-			reconcileSuite(r, key)
+			_, _ = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			Expect(asked).To(HaveLen(1), "a Keycloak that does not answer stops the loop")
+			Expect(fake.ClientByClientID(realm, "messages")).To(BeNil(),
+				"S2 of the R11 re-check: and the pass, as before M2: one timeout per pass, not one per client")
 			for _, n := range names {
 				Expect(k8sClient.Get(ctx, n, &corev1.Secret{})).To(Succeed(), "%s: its client is not revoked", n.Name)
 			}
@@ -774,6 +777,7 @@ var _ = Describe("Suite realm", func() {
 			for _, c := range []string{"docs", "drive"} {
 				Expect(fake.ClientByClientID(realm, c)).To(BeNil(), c)
 			}
+			Expect(fake.ClientByClientID(realm, "messages")).NotTo(BeNil())
 			for _, n := range names {
 				err := k8sClient.Get(ctx, n, &corev1.Secret{})
 				Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%s: %v", n.Name, err)

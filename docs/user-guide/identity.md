@@ -207,11 +207,12 @@ realm:
   clients are reconciled and each app has rolled onto the Secret of the new realm;
 - a client that the team reuses is kept: the Secret that the Suite gives for that app (`spec.identity.clients.<app>`, or
   `<suite>-grist-oidc`) is one that `connectionOnly` accepts, names the client of that same app (`clientId: docs` for
-  Docs), has its own `issuer` that ends with `/realms/<realm>`, and its `clientSecret` is the secret that Keycloak holds
-  for that client (compared in constant time, never logged). Never `serviceaccount-messages` nor an extra client. Each
-  pass looks at the slot and at its Secret again: once the team no longer reuses that client (the Secret is gone or
-  names something else, or the Suite manages its identity again), it is revoked. A kept client is revoked when the Suite
-  is deleted.
+  Docs), has its own `issuer` that is exactly the issuer of that realm on the Keycloak of the platform (a provider of the
+  team with a realm of the same name is another issuer), and its `clientSecret` is the secret that Keycloak holds for that
+  client (compared in constant time, never logged). Never `serviceaccount-messages` nor an extra client. Each pass, and
+  at least every few minutes, checks it all again, the secret included: once the team no longer reuses that client (the
+  Secret is gone, names another client or provider, holds another secret, or the Suite manages its identity again), it is
+  revoked. A kept client is revoked when the Suite is deleted.
 
 The Secret of a client (`<suite>-<client>-oidc`, `<suite>-messages-identity-sync`) that the Suite controls goes once its
 client is gone, never before: a client that Keycloak refuses to delete keeps its Secret, so that a credential that still
@@ -281,11 +282,14 @@ The operator cleans up from the record only:
   namespace keeps nothing either (user decision G): the realm is deleted, and the event `RealmSharedAcrossNamespaces`
   counts the Suites that name it or use it as their provider. Never share a realm across namespaces. A realm recorded
   `fromSpec` is never deleted: its clients are revoked.
-- A Suite with no record (deleted right at the upgrade, held before its identity step, or whose status was lost): the
-  operator looks at the realm that its spec names, revokes only the clients tagged with the Suite there, and never deletes
-  it; with `Delete`, a realm tagged with the Suite that stays gets the Warning `RealmKeptNoRecord`. Nothing being known to
-  be left, that look never holds the Suite: a failure, or a refusal, is the Warning `IdentityNotChecked`, and the Suite is
-  released.
+- A Suite with no record (deleted right at the upgrade, held before its identity step, or whose status was lost), or
+  whose record holds only the realm that its spec names (`fromSpec`: the guess that a Suite with its own provider saves
+  when it leaves a realm): the operator looks at that realm, revokes only the clients tagged with the Suite there, and
+  never deletes it; with `Delete`, a realm tagged with the Suite that stays gets the Warning `RealmKeptNoRecord`. The team
+  chose that name, so that look never holds the Suite and writes no entry: a failure, a refusal, or a realm shown
+  without its owner is the Warning `IdentityNotChecked`, and the Suite is released. Only once Keycloak shows the realm
+  tagged with the Suite exactly is it followed as a recorded realm: a refused revocation is then an entry, and a failure
+  is retried.
 - A namespace that is no longer enrolled for the platform: nothing is done on the platform side, and the realms of the
   record that still hold clients go to `status.identityResiduals` (`NotEnrolled`). When only the right of the operator is
   gone (the namespace keeps its label, a RoleBinding was deleted), the Keycloak part still runs from the record: it needs

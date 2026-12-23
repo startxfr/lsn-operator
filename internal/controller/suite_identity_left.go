@@ -104,12 +104,10 @@ func (r *SuiteReconciler) leftRealms(ctx context.Context, s *lasuitev1alpha1.Sui
 	} else {
 		rec = rec.DeepCopy()
 	}
-	// A kept client is kept only while the team still reuses it (M5 of the R11): its slot and its Secret are looked at again, with
-	// no Admin call, and a realm whose kept client is no longer reused is opened again.
+	// A kept client is kept only while the team still reuses it (M5 and M5b of the R11): a realm that keeps clients is opened again
+	// on every pass, and the keep rule of revokeIn reads the slot, the Secret, its issuer and its secret again.
 	if recordsThisKeycloak(rec, sp) {
-		if err := r.recheckKept(ctx, s, rec, managed); err != nil {
-			return 0, err
-		}
+		recheckKept(rec, managed)
 	}
 	var pending []int
 	for i, x := range rec.Realms {
@@ -173,7 +171,11 @@ func (r *SuiteReconciler) leftRealms(ctx context.Context, s *lasuitev1alpha1.Sui
 	results := map[string]leftResult{}
 	for _, i := range pending {
 		x := &rec.Realms[i]
-		res := r.revokeIn(ctx, admin, s, x.Name, gate, keep, managed == "")
+		keepIssuer := ""
+		if keep {
+			keepIssuer = identity.Issuer(sp, x.Name)
+		}
+		res := r.revokeIn(ctx, admin, s, x.Name, gate, keepIssuer, managed == "")
 		results[x.Name] = res
 		if res.done {
 			x.Revoked, x.Kept = true, res.kept
@@ -190,6 +192,10 @@ func (r *SuiteReconciler) leftRealms(ctx context.Context, s *lasuitev1alpha1.Sui
 	}
 	setLeftoverFrom(s, rec, managed, results, orphans)
 	if len(unrevokedPending(rec, managed)) > 0 {
+		return identityRecheck, nil
+	}
+	if slices.ContainsFunc(rec.Realms, func(x lasuitev1alpha1.RecordedRealm) bool { return len(x.Kept) > 0 }) {
+		// A kept client is checked again on a schedule, not only when something of the Suite changes (M5b).
 		return identityRecheck, nil
 	}
 	return 0, nil
@@ -273,10 +279,11 @@ func (r *SuiteReconciler) revocationGate(ctx context.Context, s *lasuitev1alpha1
 	return gate, orphans, nil
 }
 
-// revokeIn revokes the clients of a Suite in one realm that it left. keep applies the keep rule; secrets deletes the Secret of each
-// client that it revokes. What Keycloak or the API server answers is in the result, and the error in the log.
+// revokeIn revokes the clients of a Suite in one realm that it left. keepIssuer, when set, applies the keep rule with that issuer of
+// the realm; secrets deletes the Secret of each client that it revokes. What Keycloak or the API server answers is in the result,
+// and the error in the log; owned says that Keycloak showed the realm tagged with the Suite exactly.
 func (r *SuiteReconciler) revokeIn(ctx context.Context, admin keycloak.Admin, s *lasuitev1alpha1.Suite, realm string,
-	gate map[string]string, keep, secrets bool) leftResult {
+	gate map[string]string, keepIssuer string, secrets bool) leftResult {
 	log := logf.FromContext(ctx).WithValues("realm", realm)
 	owner := identity.Owner(s)
 	got, err := admin.GetRealm(ctx, realm)
@@ -301,15 +308,15 @@ func (r *SuiteReconciler) revokeIn(ctx context.Context, admin keycloak.Admin, s 
 	if err != nil {
 		log.Error(err, "cannot list the clients of a realm that the Suite left")
 		forbidden := errors.Is(err, keycloak.ErrForbidden)
-		return leftResult{failed: !forbidden, unverified: forbidden, refused: forbidden, hung: !keycloakAnswered(err)}
+		return leftResult{failed: !forbidden, unverified: forbidden, refused: forbidden, hung: !keycloakAnswered(err), owned: true}
 	}
 	kept := map[string]bool{}
-	if keep {
-		if kept, err = r.keptClients(ctx, admin, s, realm, list); err != nil {
+	if keepIssuer != "" {
+		if kept, err = r.keptClients(ctx, admin, s, realm, keepIssuer, list); err != nil {
 			// A Secret or a client secret that cannot be read: nothing is revoked in this pass, rather than a client that the team
 			// may reuse.
 			log.Error(err, "cannot tell the clients that the team reuses: nothing is revoked in this pass")
-			return leftResult{failed: true, hung: !keycloakAnswered(err) && !isAPIError(err)}
+			return leftResult{failed: true, hung: !keycloakAnswered(err) && !isAPIError(err), owned: true}
 		}
 	}
 	res := leftResult{owned: true}
@@ -378,10 +385,10 @@ func isAPIError(err error) bool {
 // keptClients are the clients of a Suite in a realm that it left that the team reuses (M2 of lsn-security): for each app slot that
 // connectionOnly reads (spec.identity.clients of Docs, Drive and Messages, and the Secret of Grist), the Secret that the Suite gives
 // for that app, if connectionOnly would accept it (not one that the operator made, with clientId and clientSecret), whose issuer
-// names this realm, whose clientId is the operator's client of that same app in this realm, tagged with the Suite, and whose
+// is the issuer of this realm on the Keycloak of the platform, exactly (M5b), whose clientId is the operator's client of that same app in this realm, tagged with the Suite, and whose
 // clientSecret is, compared in constant time, the secret that Keycloak holds for that client. Never the identity sync client nor an
 // extra client. A read that fails, but a Secret that is not there, is returned: nothing is revoked on a guess.
-func (r *SuiteReconciler) keptClients(ctx context.Context, admin keycloak.Admin, s *lasuitev1alpha1.Suite, realm string,
+func (r *SuiteReconciler) keptClients(ctx context.Context, admin keycloak.Admin, s *lasuitev1alpha1.Suite, realm, issuer string,
 	list []keycloak.OIDCClient) (map[string]bool, error) {
 	owner := identity.Owner(s)
 	byID := map[string]keycloak.OIDCClient{}
@@ -410,7 +417,7 @@ func (r *SuiteReconciler) keptClients(ctx context.Context, admin keycloak.Admin,
 			return nil, err
 		}
 		if teamSecretRefusal(slot.app, sec) != "" || string(sec.Data["clientId"]) != slot.app ||
-			!issuerOfRealm(string(sec.Data["issuer"]), realm) {
+			!sameIssuer(string(sec.Data["issuer"]), issuer) {
 			continue
 		}
 		same, err := sameClientSecret(ctx, admin, realm, c.ID, sec.Data["clientSecret"])
@@ -464,53 +471,16 @@ func clientSlots(s *lasuitev1alpha1.Suite, grist bool) []clientSlot {
 	return out
 }
 
-// recheckKept opens again a realm of the record whose kept clients the team no longer reuses: the Suite manages the identity again
-// (in another realm), the slot of that app is gone, or the Secret of the slot is gone, is refused by connectionOnly, or names
-// another client or another realm. Kubernetes only: the secret itself is compared when the realm is revoked again.
-func (r *SuiteReconciler) recheckKept(ctx context.Context, s *lasuitev1alpha1.Suite, rec *lasuitev1alpha1.IdentityRecord,
-	managed string) error {
-	slots := map[string]string{}
-	for _, slot := range clientSlots(s, r.EnableGrist) {
-		slots[slot.app] = slot.secret
-	}
+// recheckKept opens again, on every pass, each realm of the record that keeps clients (M5 and M5b of lsn-security's R11): the keep
+// rule of revokeIn then reads the slot, the Secret of the team, its issuer and its secret again, the secret compared with the one that
+// Keycloak holds. A team that moved its Secret to another provider, changed its secret or stopped giving it no longer keeps an
+// operator client. At most maxKeptClients secrets are read per realm and per pass. A Suite that manages another realm keeps nothing.
+func recheckKept(rec *lasuitev1alpha1.IdentityRecord, managed string) {
 	for i := range rec.Realms {
-		x := &rec.Realms[i]
-		if x.Name == managed || len(x.Kept) == 0 {
-			continue
-		}
-		reused := managed == ""
-		for _, id := range x.Kept {
-			if !reused {
-				break
-			}
-			name, ok := slots[id]
-			if !ok {
-				reused = false
-				break
-			}
-			sec := &corev1.Secret{}
-			key := client.ObjectKey{Namespace: s.Namespace, Name: name}
-			err := r.Get(ctx, key, sec)
-			if apierrors.IsNotFound(err) {
-				err = r.reader().Get(ctx, key, sec)
-			}
-			switch {
-			case apierrors.IsNotFound(err):
-				reused = false
-			case err != nil:
-				return err
-			default:
-				reused = teamSecretRefusal(id, sec) == "" && string(sec.Data["clientId"]) == id &&
-					issuerOfRealm(string(sec.Data["issuer"]), x.Name)
-			}
-		}
-		if !reused {
-			logf.FromContext(ctx).Info("the team no longer reuses the kept clients of a realm that the Suite left: they are revoked",
-				"realm", x.Name, "clients", x.Kept)
+		if x := &rec.Realms[i]; x.Name != managed && len(x.Kept) > 0 {
 			x.Revoked, x.Kept = false, nil
 		}
 	}
-	return nil
 }
 
 // revokeIdentitySync revokes the identity sync client of Messages that an operator before v0.12 made (serviceaccount-messages,
@@ -599,10 +569,10 @@ lookups:
 	return 0, nil
 }
 
-// issuerOfRealm tells whether an issuer is the URL of the realm: it ends with /realms/<realm>. A first filter only; the secret
-// decides.
-func issuerOfRealm(issuer, realm string) bool {
-	return issuer != "" && strings.HasSuffix(strings.TrimRight(issuer, "/"), "/realms/"+realm)
+// sameIssuer tells whether the issuer of a team Secret is the issuer of the realm on the Keycloak of the platform, exactly (M5b of
+// lsn-security's R11): a provider of the team with a realm of the same name is another issuer. The secret decides then.
+func sameIssuer(given, want string) bool {
+	return given != "" && strings.TrimRight(given, "/") == strings.TrimRight(want, "/")
 }
 
 // leftWithoutAdmin is the half of the revocation that needs no Admin API, on a platform that no longer manages the realms (the None
