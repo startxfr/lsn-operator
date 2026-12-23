@@ -781,7 +781,7 @@ var _ = Describe("Suite left identity", func() {
 
 	It("a re-check that reached a verdict is never hidden: a refused delete of a client no longer reused, and a realm that turned "+
 		"unreadable, stay visible (lsn-main's review of cf8e5251)", func() {
-		for _, change := range []string{"refused", "cannot-verify"} {
+		for _, change := range []string{"refused", "cannot-verify", "secret-403"} {
 			name := "lft-judged-" + change
 			key, fake, r := setup(name, testNamespace)
 			realm := "default-" + name
@@ -796,7 +796,8 @@ var _ = Describe("Suite left identity", func() {
 			s := reconcileSuite(r, key)
 			Expect(s.Status.ManagedIdentity.Realms[0].Kept).To(Equal([]string{"docs"}), name)
 			want := lasuitev1alpha1.ReasonCannotVerify
-			if change == "refused" {
+			switch change {
+			case "refused":
 				// The team moves to its own provider: the operator's client must go, and Keycloak refuses its delete.
 				sec := secret(testNamespace, name+"-team-docs")
 				sec.Data["issuer"] = []byte("https://idp.example.org/realms/" + realm)
@@ -809,9 +810,18 @@ var _ = Describe("Suite left identity", func() {
 					return nil
 				}
 				want = lasuitev1alpha1.ReasonRevocationFailed
-			} else {
+			case "cannot-verify":
 				fake.Fail = func(op string) error {
 					if op == "read realm "+realm {
+						return &keycloak.Error{Op: op, Status: 403, Message: "refused by the spec"}
+					}
+					return nil
+				}
+			default:
+				// The operator loses the right to read the client secrets of the realm (lsn-main's review of b850bea1).
+				id := clientOf(fake, realm, "docs").ID
+				fake.Fail = func(op string) error {
+					if op == "read the secret of client "+id+" in realm "+realm {
 						return &keycloak.Error{Op: op, Status: 403, Message: "refused by the spec"}
 					}
 					return nil

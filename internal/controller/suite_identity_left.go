@@ -358,7 +358,11 @@ func (r *SuiteReconciler) revokeIn(ctx context.Context, admin keycloak.Admin, s 
 			// A Secret or a client secret that cannot be read: nothing is revoked in this pass, rather than a client that the team
 			// may reuse.
 			log.Error(err, "cannot tell the clients that the team reuses: nothing is revoked in this pass")
-			return leftResult{failed: true, hung: !keycloakAnswered(err) && !isAPIError(err), owned: true}
+			// Keycloak refusing to show a client secret is a lost right, which CannotVerify shows (lsn-main's review of b850bea1);
+			// any other error is a check that reached no verdict.
+			forbidden := errors.Is(err, keycloak.ErrForbidden)
+			return leftResult{failed: !forbidden, unverified: forbidden, refused: forbidden,
+				hung: !keycloakAnswered(err) && !isAPIError(err), owned: true}
 		}
 	}
 	res := leftResult{owned: true, judged: true}
