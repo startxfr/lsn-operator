@@ -1743,6 +1743,41 @@ var _ = Describe("Suite left identity", func() {
 			Expect(gone(key)).To(BeFalse())
 		})
 
+		It("S2 of lsn-main's review of 11fc4df1: the deletion reads the record live, not from a cache that missed verified", func() {
+			key, fake, r := setup("del-s2", testNamespace)
+			realm := "team-chosen-s2"
+			s := &lasuitev1alpha1.Suite{}
+			Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+			Expect(fake.CreateRealm(ctx, identity.DesiredRealm(realm, identity.Owner(s)))).To(Succeed())
+			id, err := fake.CreateClient(ctx, realm, keycloak.OIDCClient{ClientID: "docs", Enabled: true,
+				Attributes: map[string]string{keycloak.ManagedAttribute: identity.Owner(s)}})
+			Expect(err).NotTo(HaveOccurred())
+			failOn(fake, "delete client "+id+" in realm "+realm, 403)
+			leftWithSpecRealm("del-s2", realm, r, key)
+			failOn(fake, "list the clients of realm "+realm, 500)
+			_ = deleteSuite(r, key)
+			Expect(gone(key)).To(BeFalse())
+			Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+			Expect(s.Status.ManagedIdentity.Realms[0].Verified).To(BeTrue(), "the first pass recorded it")
+			// The cache of the next pass has not seen that write: its Suite has no verified flag. The API server has it.
+			r.APIReader = k8sClient
+			r.Client = failingClient(interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, k client.ObjectKey,
+				obj client.Object, opts ...client.GetOption) error {
+				if err := c.Get(ctx, k, obj, opts...); err != nil {
+					return err
+				}
+				if x, ok := obj.(*lasuitev1alpha1.Suite); ok && k == key && x.Status.ManagedIdentity != nil {
+					for i := range x.Status.ManagedIdentity.Realms {
+						x.Status.ManagedIdentity.Realms[i].Verified = false
+					}
+				}
+				return nil
+			}})
+			failOn(fake, "read realm "+realm, 503)
+			_ = deleteSuite(r, key)
+			Expect(gone(key)).To(BeFalse(), "still followed: the live record says verified")
+		})
+
 		It("C2 of the R11 re-check: a realm shown as the Suite's at deletion is written in the record before the retry", func() {
 			key, fake, r := setup("del-c2p", testNamespace)
 			realm := "team-chosen-p"

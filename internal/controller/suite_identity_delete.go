@@ -66,7 +66,13 @@ func (r *SuiteReconciler) cleanUpIdentity(ctx context.Context, s *lasuitev1alpha
 	if err := r.Get(ctx, client.ObjectKey{Name: s.Spec.PlatformRef.Name}, sp); err != nil {
 		return client.IgnoreNotFound(err)
 	}
-	rec := s.Status.ManagedIdentity.DeepCopy() // written back only by persistRecord
+	// The record is read live: a cache that has not seen the write of persistRecord yet would miss verified, and a realm shown as
+	// the Suite's would be a look again (S2 of lsn-main's review of 11fc4df1).
+	live := &lasuitev1alpha1.Suite{}
+	if err := r.reader().Get(ctx, client.ObjectKeyFromObject(s), live); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	rec := live.Status.ManagedIdentity.DeepCopy() // written back only by persistRecord
 	fallback := rec == nil || len(rec.Realms) == 0
 	if fallback {
 		rec = fallbackRecord(s, sp)
@@ -196,7 +202,7 @@ func markVerified(rec *lasuitev1alpha1.IdentityRecord, name string) bool {
 func (r *SuiteReconciler) persistRecord(ctx context.Context, s *lasuitev1alpha1.Suite, rec *lasuitev1alpha1.IdentityRecord) error {
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		fresh := &lasuitev1alpha1.Suite{}
-		if err := r.Get(ctx, client.ObjectKeyFromObject(s), fresh); err != nil {
+		if err := r.reader().Get(ctx, client.ObjectKeyFromObject(s), fresh); err != nil {
 			return err
 		}
 		base := fresh.DeepCopy()
