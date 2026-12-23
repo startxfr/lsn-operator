@@ -729,9 +729,10 @@ func setLeftoverFrom(s *lasuitev1alpha1.Suite, rec *lasuitev1alpha1.IdentityReco
 		setLeftover(s, lasuitev1alpha1.ReasonRevocationFailed, "Keycloak did not revoke the clients of this Suite in the realms "+
 			cappedNames(failed)+": the operator log has the error, and the next pass tries again"+note)
 	case len(unverified) > 0:
+		// Keycloak refused to show a realm with its owner, its clients, or the secret of a client (N2 of the R11 verdict on 11fc4df1).
 		setLeftover(s, lasuitev1alpha1.ReasonCannotVerify, "the operator cannot read the realms "+cappedNames(unverified)+
-			" with their owner, and revokes nothing there: give its client the right to view them, or revoke the clients of "+
-			"this Suite there by hand (identity.md)"+note)
+			" with their owner, their clients or the secrets of these clients, and revokes nothing there: give its client the "+
+			"rights to view the realms and their clients, or revoke the clients of this Suite there by hand (identity.md)"+note)
 	case len(waiting) > 0:
 		setLeftover(s, lasuitev1alpha1.ReasonRevocationPending, "the clients "+cappedNames(waiting)+" are revoked once the "+
 			"apps that use them run on the Secrets that the Suite gives now"+note)

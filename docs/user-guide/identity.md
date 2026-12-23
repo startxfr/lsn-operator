@@ -233,7 +233,7 @@ Suites in its condition `IdentityLeftovers`:
 |---|---|
 | `True`, `RevocationPending` | Clients wait for the apps that use them, or for the new realm; the message names them. |
 | `True`, `RevocationFailed` | Keycloak refused a delete or did not answer; the operator log has the error, and the next pass tries again. |
-| `True`, `CannotVerify` | The realm cannot be read with its owner (403, or a realm without its attributes): nothing is revoked. Give the client of the operator the right to view it, or [clean up by hand](#cleaning-up-by-hand). |
+| `True`, `CannotVerify` | The realm cannot be read with its owner (403, or a realm without its attributes), or Keycloak refuses to list its clients or to show the secret of a kept client (403): nothing is revoked. Give the client of the operator the rights to view the realm and its clients, or [clean up by hand](#cleaning-up-by-hand). |
 | `True`, `RecordMismatch` | The record names another Keycloak: nothing is done. [Clean up by hand](#cleaning-up-by-hand). |
 | `True`, `RealmsNotManaged` | The platform no longer manages the realms: nothing can be revoked. [Clean up by hand](#cleaning-up-by-hand). |
 | `True`, `PlatformIdentityNotReady` or `ComponentNotReady` | The Keycloak of the platform is not ready, or holds HTTPS. |
