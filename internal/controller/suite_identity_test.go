@@ -740,6 +740,46 @@ var _ = Describe("Suite realm", func() {
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
 	})
 
+	It("keeps the Secrets of every unwanted client when Keycloak does not answer the first delete, the ones not asked included (M8)",
+		func() {
+			key, fake, r := setup("rlm-hung", true)
+			realm := "default-rlm-hung"
+			s, _ := reconcileSuite(r, key)
+			names := []client.ObjectKey{{Namespace: testNamespace, Name: "rlm-hung-docs-oidc"},
+				{Namespace: testNamespace, Name: "rlm-hung-drive-oidc"}}
+			for _, n := range names {
+				Expect(k8sClient.Get(ctx, n, &corev1.Secret{})).To(Succeed())
+			}
+			var asked []string
+			fake.Fail = func(op string) error {
+				if strings.HasPrefix(op, "delete client ") {
+					asked = append(asked, op)
+					return &keycloak.Error{Op: op, Status: 503, Message: "no answer"}
+				}
+				return nil
+			}
+			Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+			s.Spec.Apps.Docs.Enabled = false
+			s.Spec.Apps.Drive.Enabled = false
+			Expect(k8sClient.Update(ctx, s)).To(Succeed())
+			reconcileSuite(r, key)
+			Expect(asked).To(HaveLen(1), "a Keycloak that does not answer stops the loop")
+			for _, n := range names {
+				Expect(k8sClient.Get(ctx, n, &corev1.Secret{})).To(Succeed(), "%s: its client is not revoked", n.Name)
+			}
+
+			By("deleting both clients, then their Secrets, once Keycloak answers")
+			fake.Fail = nil
+			reconcileSuite(r, key)
+			for _, c := range []string{"docs", "drive"} {
+				Expect(fake.ClientByClientID(realm, c)).To(BeNil(), c)
+			}
+			for _, n := range names {
+				err := k8sClient.Get(ctx, n, &corev1.Secret{})
+				Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%s: %v", n.Name, err)
+			}
+		})
+
 	// fromV011 makes what an operator before v0.12 left for a Suite that it managed: the finalizer, the realm tagged with the Suite,
 	// the identity sync client of Messages in it, and its Secret, controlled by the Suite. It returns the key of that Secret.
 	fromV011 := func(key client.ObjectKey, fake *keycloak.Fake, realm string) client.ObjectKey {

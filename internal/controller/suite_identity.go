@@ -367,9 +367,9 @@ func clientSecretName(s *lasuitev1alpha1.Suite, clientID string) string {
 // Secret whose client is still alive is kept, so that its credential is never lost while it
 // still works. The Secret of the identity sync client is left to revokeIdentitySync, which deletes
 // it once that client is gone from every realm of the Suite (M7 of the R11). It returns the clients
-// that are not revoked, and the errors of Keycloak: a Secret that cannot be deleted is logged and
-// fails nothing (lsn-security's R11 on de6fe46). An oidc Secret is left for pruneClientSecrets on a
-// later pass.
+// that are not revoked, those that a Keycloak that does not answer kept the loop from asking included, and the errors of
+// Keycloak: a Secret that cannot be deleted is logged and fails nothing (lsn-security's R11 on de6fe46). An oidc Secret is left
+// for pruneClientSecrets on a later pass; the prune keeps the Secret of every client that this returns (M8).
 func (r *SuiteReconciler) deleteUnwantedClients(ctx context.Context, admin keycloak.Admin, s *lasuitev1alpha1.Suite,
 	realm string, existing []keycloak.OIDCClient, wanted map[string]bool) ([]string, error) {
 	owner := identity.Owner(s)
@@ -378,8 +378,11 @@ func (r *SuiteReconciler) deleteUnwantedClients(ctx context.Context, admin keycl
 	// router or a proxy in front of it) stops the loop, so that a hung Keycloak costs one timeout per pass, not one per client.
 	var errs []error
 	var failed []string
-	for _, c := range existing {
-		if wanted[c.ClientID] || (c.Owner() != owner && c.Owner() != keycloak.LegacyOwner) {
+	unwanted := func(c keycloak.OIDCClient) bool {
+		return !wanted[c.ClientID] && (c.Owner() == owner || c.Owner() == keycloak.LegacyOwner)
+	}
+	for i, c := range existing {
+		if !unwanted(c) {
 			continue
 		}
 		clientErr := admin.DeleteClient(ctx, realm, c.ID)
@@ -390,7 +393,14 @@ func (r *SuiteReconciler) deleteUnwantedClients(ctx context.Context, admin keycl
 			errs, failed = append(errs, clientErr), append(failed, c.ClientID)
 			continue
 		default:
-			return append(failed, c.ClientID), errors.Join(append(errs, clientErr)...)
+			// The clients that the loop does not ask are not revoked either: their Secrets stay too.
+			failed = append(failed, c.ClientID)
+			for _, rest := range existing[i+1:] {
+				if unwanted(rest) {
+					failed = append(failed, rest.ClientID)
+				}
+			}
+			return failed, errors.Join(append(errs, clientErr)...)
 		}
 		if c.ClientID == identity.IdentitySyncClientID {
 			// revokeIdentitySync deletes its Secret once it is gone from every realm: it looks again.
@@ -434,13 +444,18 @@ func keptClientSecrets(s *lasuitev1alpha1.Suite, desired []desiredClient) map[st
 // never by what Keycloak lists. It only deletes a Secret named <suite>-<client>-oidc that this Suite controls, that very
 // object (deleteOwnSecret, by UID): never a Secret that a team wrote, one that another Suite controls, one that a Suite of
 // this name released with Retain. The identity sync Secret of Messages is not an oidc Secret: deleteUnwantedClients deletes it
-// with its client.
-func (r *SuiteReconciler) pruneClientSecrets(ctx context.Context, s *lasuitev1alpha1.Suite, desired []desiredClient) error {
+// with its client. alive are the clients that deleteUnwantedClients did not revoke in this pass: Keycloak still has them, so
+// their Secrets stay until a pass revokes them (M8; a regression of the fix of M2 in the R11, which let the pass go on).
+func (r *SuiteReconciler) pruneClientSecrets(ctx context.Context, s *lasuitev1alpha1.Suite, desired []desiredClient,
+	alive []string) error {
 	list := &corev1.SecretList{}
 	if err := r.List(ctx, list, client.InNamespace(s.Namespace), client.MatchingLabels{infra.LabelSuite: s.Name}); err != nil {
 		return err
 	}
 	keep := keptClientSecrets(s, desired)
+	for _, id := range alive {
+		keep[clientSecretName(s, id)] = true
+	}
 	prefix, suffix := s.Name+"-", "-"+identity.ConnectionOIDC
 	var errs []error
 	for i := range list.Items {
@@ -525,7 +540,8 @@ func (r *SuiteReconciler) syncClients(ctx context.Context, admin keycloak.Admin,
 	// A client that Keycloak does not revoke is cleanup, not a failure of the identity: the wanted clients are reconciled all the
 	// same, the event names the clients only (the error, with the realm and the id of the client, goes to the log), and the next
 	// pass tries again (M2 of lsn-security's R11).
-	if failed, err := r.deleteUnwantedClients(ctx, admin, s, realm, list, wanted); err != nil {
+	failed, err := r.deleteUnwantedClients(ctx, admin, s, realm, list, wanted)
+	if err != nil {
 		logf.FromContext(ctx).Error(err, "cannot revoke the clients that the Suite no longer has", "realm", realm)
 		r.warn(s, "ClientRevokeFailed", "the clients %s that this Suite no longer has are not revoked yet: the operator log has the "+
 			"error, and the next pass tries again", cappedNames(failed))
@@ -578,7 +594,7 @@ func (r *SuiteReconciler) syncClients(ctx context.Context, admin keycloak.Admin,
 	// Last, and only cleanup: a prune that fails is logged and reported by an event, and fails nothing. It never holds back the
 	// repair of the wanted clients, IdentityReady, the apps, nor the move of the Suite to HTTPS that lets the platform close the
 	// HTTP port of Keycloak (lsn-security's R11 on f97402e).
-	if err := r.pruneClientSecrets(ctx, s, desired); err != nil {
+	if err := r.pruneClientSecrets(ctx, s, desired, failed); err != nil {
 		logf.FromContext(ctx).Error(err, "cannot delete the Secrets of the clients that the Suite no longer has")
 		if r.Recorder != nil {
 			r.Recorder.Eventf(s, nil, corev1.EventTypeWarning, "ClientSecretPruneFailed", "Reconcile", pruneEventNote,

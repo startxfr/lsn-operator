@@ -622,7 +622,7 @@ func (r *SuiteReconciler) leftWithoutAdmin(ctx context.Context, s *lasuitev1alph
 // (pruneClientSecrets with no wanted client) and the identity sync Secret of Messages. A failure is logged and reported by an event,
 // and fails nothing: the next pass tries again.
 func (r *SuiteReconciler) pruneLeftSecrets(ctx context.Context, s *lasuitev1alpha1.Suite) {
-	err := r.pruneClientSecrets(ctx, s, nil)
+	err := r.pruneClientSecrets(ctx, s, nil, nil)
 	if syncErr := r.deleteOwnSecret(ctx, s, clientSecretName(s, identity.IdentitySyncClientID)); syncErr != nil {
 		err = errors.Join(err, &pruneError{name: clientSecretName(s, identity.IdentitySyncClientID), err: syncErr})
 	}

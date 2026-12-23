@@ -509,11 +509,13 @@ var _ = Describe("Suite left identity", func() {
 		reconcileSuite(r, key)
 		docsApp(key, "lft-stgen-docs-oidc")
 		toTeam(key, "https://idp.example.org/realms/team", teamClients("lft-stgen"))
+		reconcileSuite(r, key)
 		docsAvailable(testNamespace, "lft-stgen-team-docs", true)
 		d := &lasuitev1alpha1.Docs{}
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "docs"}, d)).To(Succeed())
 		Expect(meta.FindStatusCondition(d.Status.Conditions, lasuitev1alpha1.ConditionAvailable).ObservedGeneration).
 			To(Equal(d.Generation))
+		generation := d.Generation
 		d.Status.ObservedGeneration = d.Generation - 1 // a status that the spec before wrote
 		Expect(k8sClient.Status().Update(ctx, d)).To(Succeed())
 		reconcileSuite(r, key)
@@ -521,6 +523,7 @@ var _ = Describe("Suite left identity", func() {
 
 		By("revoking the client once the status reads that generation")
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "docs"}, d)).To(Succeed())
+		Expect(d.Generation).To(Equal(generation), "the pass did not change the Docs: only the status held the client")
 		d.Status.ObservedGeneration = d.Generation
 		Expect(k8sClient.Status().Update(ctx, d)).To(Succeed())
 		reconcileSuite(r, key)
