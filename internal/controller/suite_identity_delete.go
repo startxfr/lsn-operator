@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/util/retry"
@@ -211,6 +212,11 @@ func (r *SuiteReconciler) persistRecord(ctx context.Context, s *lasuitev1alpha1.
 			return err
 		}
 		s.ResourceVersion = fresh.ResourceVersion
+		// The copy that the API server returns says what it kept: the CRDs of v0.11 prune the record, or a part of it, without a
+		// word (S4 of lsn-main's review of 11fc4df1).
+		if !apiequality.Semantic.DeepEqual(fresh.Status.ManagedIdentity, rec) {
+			return errCRDsTooOld("status.managedIdentity of Suite " + identity.Owner(s))
+		}
 		return nil
 	})
 	if err != nil {
@@ -496,9 +502,26 @@ func (r *SuiteReconciler) recordResiduals(ctx context.Context, s *lasuitev1alpha
 		}
 		return fmt.Errorf("record what the Suite leaves in Keycloak on SuitePlatform %s: %w", sp.Name, err)
 	}
+	if !sameResiduals(next.Status.IdentityResiduals, entries) {
+		return errCRDsTooOld("status.identityResiduals of SuitePlatform " + sp.Name)
+	}
 	sp.Status.IdentityResiduals = entries
 	sp.ResourceVersion = next.ResourceVersion
 	return nil
+}
+
+// sameResiduals tells whether the API server kept the entries that the operator wrote: the Suite, the realm and the reason of each,
+// in order (the time is kept to the second only).
+func sameResiduals(got, want []lasuitev1alpha1.IdentityResidual) bool {
+	return slices.EqualFunc(got, want, func(a, b lasuitev1alpha1.IdentityResidual) bool {
+		return a.Suite == b.Suite && a.Realm == b.Realm && a.Reason == b.Reason
+	})
+}
+
+// errCRDsTooOld is the error of a status write that the API server pruned: what holds the Suite is never lost without a word.
+func errCRDsTooOld(what string) error {
+	return fmt.Errorf("the API server did not keep %s: its CustomResourceDefinitions are older than the operator; install "+
+		"the CRDs of v0.12 before its operator (upgrading.md)", what)
 }
 
 // residualsWhenNotEnrolled records, for a deleted Suite whose namespace is no longer enrolled for its platform, the realms of its

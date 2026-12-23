@@ -1505,6 +1505,46 @@ var _ = Describe("Suite left identity", func() {
 			Expect(c.Message).To(ContainSubstring("1 entries in status.identityResiduals"))
 		})
 
+		It("S4 of lsn-main's review of 11fc4df1: a write that the API server prunes (CRDs older than the operator) holds the Suite",
+			func() {
+				for _, what := range []string{"record", "residuals"} {
+					name := "del-s4-" + what
+					key, fake, r := setup(name, testNamespace)
+					realm := "default-" + name
+					if what == "residuals" {
+						reconcileSuite(r, key)
+						failOn(fake, "delete client "+clientOf(fake, realm, "docs").ID+" in realm "+realm, http.StatusForbidden)
+					}
+					// The answer of a patch whose field the CRDs do not know: the server dropped it.
+					r.Client = failingClient(interceptor.Funcs{SubResourcePatch: func(ctx context.Context, c client.Client, sub string,
+						obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+						if err := c.SubResource(sub).Patch(ctx, obj, patch, opts...); err != nil {
+							return err
+						}
+						switch x := obj.(type) {
+						case *lasuitev1alpha1.Suite:
+							if what == "record" {
+								x.Status.ManagedIdentity = nil
+							}
+						case *lasuitev1alpha1.SuitePlatform:
+							if what == "residuals" {
+								x.Status.IdentityResiduals = nil
+							}
+						}
+						return nil
+					}})
+					if what == "record" {
+						// The record written before the realm is made: no realm on a write that did not hold.
+						_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+						Expect(err).To(MatchError(ContainSubstring("install the CRDs of v0.12")), name)
+						Expect(fake.HasRealm(realm)).To(BeFalse(), name)
+						continue
+					}
+					Expect(deleteSuite(r, key)).To(MatchError(ContainSubstring("install the CRDs of v0.12")), name)
+					Expect(gone(key)).To(BeFalse(), "%s: held", name)
+				}
+			})
+
 		It("M7 C3: a refused realm delete at Delete is a residual too, never a silent success", func() {
 			key, fake, r := setup("del-realm403", testNamespace, func(s *lasuitev1alpha1.Suite) {
 				s.Spec.DeletionPolicy = lasuitev1alpha1.DeletionPolicyDelete
