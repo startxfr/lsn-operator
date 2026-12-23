@@ -112,9 +112,16 @@ ClusterRoleBinding** (which would give the right in every namespace):
 | `lsn-operator-docs-admin`, `-drive-admin`, `-messages-admin`, `-filescanner-admin` | the same on one app |
 | `lsn-operator-viewer` | read the `Suite` and the apps |
 
-None grants the `status` or the finalizers (they are the operator's records), nor Secrets, pods or
-logs. Give the team its own right on those with the Kubernetes `admin` or `view` role if you want
-it.
+None grants the `status` (the operator's record), nor Secrets, pods or logs. Give the team its own
+right on those with the Kubernetes `admin` or `view` role if you want it.
+
+The roles that may change a `Suite` (`lsn-operator-suite-admin`) do let the team change its
+`metadata.finalizers`, which is part of the object. A team that removes `lasuite.startx.fr/finalizer`
+from a `Suite` that is being deleted skips its cleanup: its Keycloak clients stay, and no entry of
+`status.identityResiduals` says so ([identity.md](identity.md#when-a-suite-is-deleted-f20)). Nothing
+refuses that change yet: a guard that only the operator and an admin group may pass is planned for
+`v0.12`. Until then, treat a `Suite` whose deletion ended without its cleanup as a Suite deleted
+before `v0.12`, and [clean up by hand](identity.md#cleaning-up-by-hand).
 
 ```sh
 kubectl -n team-a create rolebinding suite-admins --clusterrole=lsn-operator-suite-admin --group=team-a-admins
