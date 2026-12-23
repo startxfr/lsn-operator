@@ -1199,7 +1199,7 @@ var _ = Describe("Suite left identity", func() {
 			Expect(recorder.Events).To(Receive(ContainSubstring("IdentityResidualsFull")))
 		})
 
-		It("G: another Suite of the namespace that uses the realm keeps it, only the clients of the deleted Suite go, and a residual says so",
+		It("G: another Suite of the namespace that uses the realm keeps it, only the clients of the deleted Suite go, and an event says so",
 			func() {
 				key, fake, r := setup("del-g", testNamespace, func(s *lasuitev1alpha1.Suite) {
 					s.Spec.DeletionPolicy = lasuitev1alpha1.DeletionPolicyDelete
@@ -1220,7 +1220,8 @@ var _ = Describe("Suite left identity", func() {
 				Expect(fake.HasRealm(realm)).To(BeTrue())
 				Expect(ownedBy(fake, realm, "default/del-g")).To(BeEmpty())
 				Expect(recorder.Events).To(Receive(And(ContainSubstring("RealmKept"), ContainSubstring("1 other Suites"))))
-				Expect(platformOf("del-g").Status.IdentityResiduals[0].Reason).To(Equal(residualRealmKept))
+				Expect(platformOf("del-g").Status.IdentityResiduals).To(BeEmpty(),
+					"no entry: nothing is left for the admin, and a team must not flush the list (C1 of the R11 re-check)")
 			})
 
 		It("G of the R11: a Suite of the namespace that only names the realm (RealmConflict) keeps nothing", func() {

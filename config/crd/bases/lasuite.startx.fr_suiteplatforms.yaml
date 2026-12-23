@@ -2061,7 +2061,7 @@ spec:
                       type: string
                     reason:
                       description: 'Reason is why: Forbidden, CannotVerify, Unreachable,
-                        RecordMismatch, RealmsNotManaged, NotEnrolled or RealmKept.'
+                        RecordMismatch, RealmsNotManaged or NotEnrolled.'
                       maxLength: 64
                       type: string
                     suite:

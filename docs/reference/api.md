@@ -815,7 +815,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `suite` _string_ | Suite is the deleted Suite, as namespace/name. |  | MaxLength: 317 <br /> |
 | `realm` _string_ | Realm is the realm where its clients are left. |  | MaxLength: 255 <br /> |
-| `reason` _string_ | Reason is why: Forbidden, CannotVerify, Unreachable, RecordMismatch, RealmsNotManaged, NotEnrolled or RealmKept. |  | MaxLength: 64 <br /> |
+| `reason` _string_ | Reason is why: Forbidden, CannotVerify, Unreachable, RecordMismatch, RealmsNotManaged or NotEnrolled. |  | MaxLength: 64 <br /> |
 | `time` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#time-v1-meta)_ | Time is when the Suite was released. |  |  |
 
 

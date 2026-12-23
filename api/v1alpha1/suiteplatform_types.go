@@ -466,7 +466,7 @@ type IdentityResidual struct {
 	// Realm is the realm where its clients are left.
 	// +kubebuilder:validation:MaxLength=255
 	Realm string `json:"realm"`
-	// Reason is why: Forbidden, CannotVerify, Unreachable, RecordMismatch, RealmsNotManaged, NotEnrolled or RealmKept.
+	// Reason is why: Forbidden, CannotVerify, Unreachable, RecordMismatch, RealmsNotManaged or NotEnrolled.
 	// +kubebuilder:validation:MaxLength=64
 	Reason string `json:"reason"`
 	// Time is when the Suite was released.

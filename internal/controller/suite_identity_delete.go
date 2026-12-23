@@ -32,7 +32,6 @@ const (
 	residualRecordMismatch = "RecordMismatch"
 	residualNotManaged     = "RealmsNotManaged"
 	residualNotEnrolled    = "NotEnrolled"
-	residualRealmKept      = "RealmKept"
 )
 
 // maxIdentityResiduals is the MaxItems of status.identityResiduals.
@@ -139,7 +138,9 @@ func (r *SuiteReconciler) cleanUpIdentity(ctx context.Context, s *lasuitev1alpha
 		case outcome == cleanupUnverified:
 			left = append(left, residual{x.Name, residualCannotVerify})
 		case outcome == cleanupKept:
-			left = append(left, residual{x.Name, residualRealmKept})
+			// Nothing is left for the cluster admin to revoke: the clients of the Suite are revoked, and the realm stays for the
+			// Suites of its own namespace. No entry: a team controls this case, and its entries would push out of the bounded list
+			// the ones of other teams that the admin must act on (C1 of lsn-security's R11 re-check). The event RealmKept says it.
 		case outcome == cleanupOwnedNoRecord && s.Spec.DeletionPolicy == lasuitev1alpha1.DeletionPolicyDelete:
 			r.warn(s, "RealmKeptNoRecord", "realm %s is tagged with this Suite and is not deleted: the Suite has no record of it, "+
 				"and the operator deletes only a realm that it recorded; its clients are revoked; delete it by hand if it is the "+
@@ -155,7 +156,7 @@ func (r *SuiteReconciler) cleanUpIdentity(ctx context.Context, s *lasuitev1alpha
 		return wait("Keycloak refused it", nil)
 	}
 	return r.leaveResiduals(ctx, s, sp, left, "Keycloak refused to clean them up, or the operator cannot read them with "+
-		"their owner, or another Suite of the namespace uses the realm")
+		"their owner")
 }
 
 // fallbackRecord is the record of a Suite that has none, on a platform that manages the realms: the realm that its spec names, from

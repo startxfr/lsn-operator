@@ -274,8 +274,9 @@ The operator cleans up from the record only:
   Suite.
 - `deletionPolicy: Delete` deletes each recorded realm that is tagged with the Suite exactly, read again right before the
   delete. Another Suite of the same namespace that uses the realm (its external provider is that realm, or it gives its
-  own client Secrets for it) keeps it: only the clients of the deleted Suite go, the event `RealmKept` counts those
-  Suites (the operator log names them), and an entry `RealmKept` goes to `status.identityResiduals`. A Suite of the
+  own client Secrets for it) keeps it: only the clients of the deleted Suite go, and the event `RealmKept` counts those
+  Suites (the operator log names them). It writes no entry to `status.identityResiduals`: nothing is left for the
+  cluster admin to revoke, and a team must not be able to push the entries of other teams out of that bounded list. A Suite of the
   namespace that only names the realm (in `RealmConflict`, it manages nothing there) keeps nothing. A Suite of another
   namespace keeps nothing either (user decision G): the realm is deleted, and the event `RealmSharedAcrossNamespaces`
   counts the Suites that name it or use it as their provider. Never share a realm across namespaces. A realm recorded
