@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"unicode/utf8"
 
 	"github.com/Nerzal/gocloak/v15"
 )
@@ -106,16 +107,33 @@ func RealmListRefused(err error) bool {
 	return errors.As(err, &e) && e.ProbeForbidden
 }
 
-// AnsweredNotFound tells a 404 of the Admin API, confirmed or not (Unconfirmed, ProbeForbidden), but never one of the login. A
-// caller that only creates what is missing may act on it: the create answers 409 when the object is there after all. A caller that
-// would end something for good on a 404 uses errors.Is(err, ErrNotFound), which needs the confirmation.
-func AnsweredNotFound(err error) bool {
+// ListedNotFound tells a 404 of a realm that the list of the realms shows (Unconfirmed, and the probe answered with a list that
+// names it): something in front of Keycloak answered, and the realm is there. Nothing may be made, recorded or ended on it (F2 of
+// lsn-security's review of d8d13f21).
+func ListedNotFound(err error) bool {
 	var e *Error
-	return errors.As(err, &e) && e.Status == http.StatusNotFound && !e.Login
+	return errors.As(err, &e) && e.Status == http.StatusNotFound && e.Unconfirmed && !e.ProbeForbidden && !e.ProbeUnanswered &&
+		!e.Login
 }
 
 // wrap turns an error of gocloak into an *Error for an HTTP status, and adds op to a
 // transport error.
+// maxMessage bounds the text that an answer of Keycloak, or of something in front of it, puts into an Error: it reaches the
+// conditions (32768 bytes at most, or the status write fails) and the logs (F7 of lsn-security's review of d8d13f21).
+const maxMessage = 256
+
+// capMessage cuts a text that comes from an answer to maxMessage bytes, on a rune boundary.
+func capMessage(m string) string {
+	if len(m) <= maxMessage {
+		return m
+	}
+	cut := maxMessage
+	for cut > 0 && !utf8.RuneStart(m[cut]) {
+		cut--
+	}
+	return m[:cut] + "…"
+}
+
 func wrap(op string, err error) error {
 	if err == nil {
 		return nil
@@ -126,7 +144,7 @@ func wrap(op string, err error) error {
 	}
 	var api *gocloak.APIError
 	if errors.As(err, &api) && api.Code != 0 {
-		return &Error{Op: op, Status: api.Code, Message: api.Message}
+		return &Error{Op: op, Status: api.Code, Message: capMessage(api.Message)}
 	}
 	return fmt.Errorf("%s: %w", op, err)
 }

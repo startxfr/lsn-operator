@@ -375,6 +375,7 @@ func (r *SuiteReconciler) revokeIn(ctx context.Context, admin keycloak.Admin, s 
 		}
 	}
 	res := leftResult{owned: true, judged: true}
+	var revoked []string
 	for _, c := range list {
 		if c.Owner() != owner || kept[c.ClientID] {
 			continue
@@ -387,14 +388,7 @@ func (r *SuiteReconciler) revokeIn(ctx context.Context, admin keycloak.Admin, s 
 		switch {
 		case err == nil || errors.Is(err, keycloak.ErrNotFound):
 			log.Info("revoked a client of a realm that the Suite left", "client", c.ClientID)
-			if secrets {
-				// Only now, and only the Secret that the Suite controls (deleteOwnSecret): a failure is logged, and the prune
-				// tries again once every client is revoked.
-				name := clientSecretName(s, c.ClientID)
-				if err := r.deleteOwnSecret(ctx, s, name); err != nil {
-					log.Error(err, "cannot delete the Secret of a revoked client", "secret", name)
-				}
-			}
+			revoked = append(revoked, c.ClientID)
 		case keycloakAnswered(err):
 			log.Error(err, "cannot revoke a client of a realm that the Suite left", "client", c.ClientID)
 			res.failed = true
@@ -406,6 +400,9 @@ func (r *SuiteReconciler) revokeIn(ctx context.Context, admin keycloak.Admin, s 
 		}
 	}
 	if len(res.waiting) > 0 || res.failed {
+		// The Secrets of the clients that did go, once a new list no longer shows them (F6 of lsn-security's review of d8d13f21);
+		// a list with no answer stops the pass.
+		res.hung = r.secretsOfGone(ctx, admin, s, realm, revoked, secrets)
 		return res
 	}
 	// Done is what Keycloak lists now, not what it answered to each delete (M5).
@@ -413,6 +410,13 @@ func (r *SuiteReconciler) revokeIn(ctx context.Context, admin keycloak.Admin, s 
 	if err != nil {
 		log.Error(err, "cannot list the clients of a realm that the Suite left again")
 		return leftResult{failed: true, hung: !keycloakAnswered(err), owned: true, judged: true}
+	}
+	listed := map[string]bool{}
+	for _, c := range after {
+		listed[c.ClientID] = true
+	}
+	if secrets {
+		r.secretsOfRevoked(ctx, s, revoked, listed)
 	}
 	for _, c := range after {
 		if c.Owner() == owner && !kept[c.ClientID] {
@@ -429,6 +433,33 @@ func (r *SuiteReconciler) revokeIn(ctx context.Context, admin keycloak.Admin, s 
 		res.kept = res.kept[:maxKeptClients]
 	}
 	return res
+}
+
+// secretsOfRevoked deletes the Secret of each revoked client that listed, a new list of the realm, no longer shows: an answer to a
+// delete is no proof (F6 of lsn-security's review of d8d13f21). Only the Secret that the Suite controls (deleteOwnSecret); a
+// failure is logged, and the prune tries again once every client is revoked.
+func (r *SuiteReconciler) secretsOfRevoked(ctx context.Context, s *lasuitev1alpha1.Suite, revoked []string, listed map[string]bool) {
+	for _, id := range revoked {
+		if listed[id] {
+			continue
+		}
+		name := clientSecretName(s, id)
+		if err := r.deleteOwnSecret(ctx, s, name); err != nil {
+			logf.FromContext(ctx).Error(err, "cannot delete the Secret of a revoked client", "secret", name)
+		}
+	}
+}
+
+// secretsOfGone is deleteSecretsOfGone for a revocation that stopped on a failure or on clients that wait: the Secrets of the
+// clients that did go, once a new list no longer shows them, when secrets is set. It tells whether that list got no answer, which
+// stops the pass.
+func (r *SuiteReconciler) secretsOfGone(ctx context.Context, admin keycloak.Admin, s *lasuitev1alpha1.Suite, realm string,
+	revoked []string, secrets bool) bool {
+	if !secrets {
+		return false
+	}
+	_, err := r.deleteSecretsOfGone(ctx, admin, s, realm, revoked)
+	return err != nil
 }
 
 // isAPIError tells an error of the API server, which keptClients returns for a Secret that it cannot read.

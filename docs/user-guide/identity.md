@@ -339,10 +339,15 @@ of the value that you read, so that an entry dropped in between is not lost:
 `kubectl patch suiteplatforms.lasuite.startx.fr <platform> --subresource=status --type=json -p '[{"op":"test","path":"/status/identityResidualsDropped","value":<n>},{"op":"remove","path":"/status/identityResidualsDropped"}]'`.
 
 An entry `EndpointChanged` names a realm that a live Suite still uses on the Keycloak of the new URL; the former URL is not in
-the entry: the operator log has it (`formerKey`, when the record was replaced). A realm that answers 404 while Keycloak refuses
-the list of the realms to the operator (its client sees no realm) is never taken as gone: a Suite that left it keeps it
-pending, and a deleted Suite leaves an entry `Forbidden` with the Warning `IdentityRealmNotConfirmed`. Once you checked that
-the realm is gone, mark it revoked in the record of the Suite (`kubectl patch suite <suite> -n <namespace> --subresource=status
+the entry: the operator log has it (`formerKey`, when the record was replaced; a URL longer than 2048 characters shows as
+`sha256:` and its digest). A realm that answers 404 while Keycloak refuses the list of the realms to the operator (its client
+sees no realm; an empty list counts as that refusal) is never taken as gone: a Suite that left it keeps it pending, and a
+deleted Suite leaves an entry `Forbidden` with the Warning `IdentityRealmNotConfirmed`. This is also what a deleted Suite with
+`Delete` gives when its realm was the last one that the client of the operator could see: the operator reads every realm
+again after its delete, and a 404 that it cannot confirm is no proof. A realm that answers 404 while Keycloak lists it (a
+proxy or a WAF in front of Keycloak answered) is there: the operator makes, records and ends nothing on it, and says so in
+`IdentityReady`. Check that a realm is gone with an admin of the master realm, since the client of the operator sees no realm:
+the admin console, or `kcadm.sh get realms --fields realm`. Once you checked that the realm is gone, mark it revoked in the record of the Suite (`kubectl patch suite <suite> -n <namespace> --subresource=status
 --type=json`, with a `test` of the name at that index of `/status/managedIdentity/realms`, then `add` its `revoked` with
 `true`), or remove the entry of the platform.
 

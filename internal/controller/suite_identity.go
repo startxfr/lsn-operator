@@ -185,18 +185,22 @@ func (r *SuiteReconciler) reconcileIdentity(ctx context.Context, s *lasuitev1alp
 		prev.Reason == lasuitev1alpha1.ReasonRealmDrift
 	got, err := admin.GetRealm(ctx, name)
 	switch {
-	case keycloak.AnsweredNotFound(err):
-		// Any 404 of the realm, even one that the list of the realms does not confirm: a client that sees no realm yet (the first
-		// Suite on a new Keycloak) gets 403 for that list, and its realm must still be made. Creating only adds what is missing,
-		// and Keycloak answers 409 when the realm is there after all.
+	case keycloak.ListedNotFound(err):
+		// The realm is listed and answered 404: something in front of Keycloak answered. It is there: nothing is made, and the
+		// record is not touched (F2 of lsn-security's review of d8d13f21).
+		setSuiteIdentity(s, metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady, fmt.Sprintf("realm %s answered 404 "+
+			"although Keycloak lists it: something in front of Keycloak answered; the operator changes nothing and checks again",
+			name))
+		return keycloakPoll, nil
+	case errors.Is(err, keycloak.ErrNotFound), keycloak.RealmListRefused(err):
+		// A confirmed 404, or one that the operator cannot confirm because it sees no realm at all: the first Suite on a new
+		// Keycloak gets 403 for the list of the realms, and its realm must still be made. Creating only adds what is missing, and
+		// Keycloak answers 409 when the realm is there after all. A probe that got no answer is no answer (the case err != nil).
 		// Recorded, and the record written, before the realm is made: a pass whose last status write conflicts would leave a realm
 		// that no record names, and a deletion right after would leave it with its clients (S3 of lsn-main's review of 11fc4df1).
-		// No write, no realm.
-		if recorded, err := r.recordBeforeCreate(ctx, s, sp, name); err != nil || !recorded {
-			return identityRecheck, err
-		}
-		if err := admin.CreateRealm(ctx, want); err != nil {
-			return r.realmProblem(s, "cannot create realm "+name, err)
+		// No write, no realm. Only a confirmed 404 says that the realm is not on this Keycloak (present false).
+		if made, retry, err := r.createRealm(ctx, admin, s, sp, want, !errors.Is(err, keycloak.ErrNotFound)); !made {
+			return retry, err
 		}
 		deep = true
 	case errors.Is(err, keycloak.ErrForbidden), err == nil && !got.Managed():
@@ -244,13 +248,28 @@ func (r *SuiteReconciler) reconcileIdentity(ctx context.Context, s *lasuitev1alp
 	return r.reconcileClients(ctx, admin, s, sp, name, deep, drift)
 }
 
+// createRealm records the realm want of a Suite, writes that record, then makes the realm (recordBeforeCreate): it tells whether
+// the realm was made, and else when to look again.
+func (r *SuiteReconciler) createRealm(ctx context.Context, admin keycloak.Admin, s *lasuitev1alpha1.Suite,
+	sp *lasuitev1alpha1.SuitePlatform, want keycloak.Realm, present bool) (bool, time.Duration, error) {
+	if recorded, err := r.recordBeforeCreate(ctx, s, sp, want.Name, present); err != nil || !recorded {
+		return false, identityRecheck, err
+	}
+	if err := admin.CreateRealm(ctx, want); err != nil {
+		retry, err := r.realmProblem(s, "cannot create realm "+want.Name, err)
+		return false, retry, err
+	}
+	return true, 0, nil
+}
+
 // recordBeforeCreate records the realm of a Suite, and writes that record, before the realm is made (S3 of lsn-main's review of
-// 11fc4df1): it tells whether the realm may be made. The realm is not there on this Keycloak, so a former record of another key
-// gives RecordMismatch for it, not EndpointChanged (S-g of lsn-security's review of 72625407); a full record records nothing, and
-// then no realm is made (S-f).
+// 11fc4df1): it tells whether the realm may be made. When a confirmed 404 says that the realm is not on this Keycloak (present
+// false), a former record of another key gives RecordMismatch for it, not EndpointChanged (S-g of lsn-security's review of
+// 72625407); a 404 that cannot be confirmed gives EndpointChanged, which never asks to revoke by hand (F2 of its review of
+// d8d13f21). A full record records nothing, and then no realm is made (S-f).
 func (r *SuiteReconciler) recordBeforeCreate(ctx context.Context, s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform,
-	name string) (bool, error) {
-	if err := r.recordRealm(ctx, s, sp, name, false); err != nil {
+	name string, present bool) (bool, error) {
+	if err := r.recordRealm(ctx, s, sp, name, present); err != nil {
 		return false, err
 	}
 	if !slices.ContainsFunc(s.Status.ManagedIdentity.Realms, func(x lasuitev1alpha1.RecordedRealm) bool { return x.Name == name }) {
@@ -435,7 +454,11 @@ func (r *SuiteReconciler) deleteUnwantedClients(ctx context.Context, admin keycl
 		}
 		deleted = append(deleted, c.ClientID)
 	}
-	return append(failed, r.deleteSecretsOfGone(ctx, admin, s, realm, deleted)...), errors.Join(errs...)
+	alive, err := r.deleteSecretsOfGone(ctx, admin, s, realm, deleted)
+	if err != nil {
+		return append(failed, alive...), &keycloakSilent{errors.Join(append(errs, err)...)}
+	}
+	return append(failed, alive...), errors.Join(errs...)
 }
 
 // deleteSecretsOfGone deletes the Secret of each client of deleted that a new list of the realm no longer shows, and returns the
@@ -443,14 +466,17 @@ func (r *SuiteReconciler) deleteUnwantedClients(ctx context.Context, admin keycl
 // that the client is gone (S-b of lsn-security's review of 72625407). A list that fails keeps them all; the prune of a later pass
 // deletes the Secrets of the clients that are gone by then.
 func (r *SuiteReconciler) deleteSecretsOfGone(ctx context.Context, admin keycloak.Admin, s *lasuitev1alpha1.Suite, realm string,
-	deleted []string) []string {
+	deleted []string) ([]string, error) {
 	if len(deleted) == 0 {
-		return nil
+		return nil, nil
 	}
 	after, err := admin.ListClients(ctx, realm)
 	if err != nil {
 		logf.FromContext(ctx).Error(err, "cannot list the clients of the realm again: their Secrets stay for now", "realm", realm)
-		return deleted
+		if !keycloakAnswered(err) {
+			return deleted, err // a Keycloak that does not answer stops the pass (keycloakSilent)
+		}
+		return deleted, nil
 	}
 	listed := map[string]bool{}
 	for _, c := range after {
@@ -468,7 +494,7 @@ func (r *SuiteReconciler) deleteSecretsOfGone(ctx context.Context, admin keycloa
 			logf.FromContext(ctx).Error(err, "cannot delete the Secret of a client that the Suite no longer has", "secret", name)
 		}
 	}
-	return alive
+	return alive, nil
 }
 
 // keycloakSilent is the error of a loop that a Keycloak that does not answer stopped: the pass stops there too.

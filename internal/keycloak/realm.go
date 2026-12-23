@@ -16,6 +16,7 @@ import (
 	"slices"
 
 	"github.com/Nerzal/gocloak/v15"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 // Realm holds the realm settings that the operator manages (ADR-0007); Keycloak keeps
@@ -147,6 +148,10 @@ func (c *client) confirmNotFound(ctx context.Context, err error, realm string, r
 		return err
 	}
 	names, lerr := c.realmNames(ctx)
+	if lerr != nil {
+		// Only this note says why the 404 stays unconfirmed (N3 of lsn-main's review of d8d13f21); the text is bounded.
+		logf.FromContext(ctx).Info("the list of the realms does not confirm a 404", "realm", realm, "error", lerr.Error())
+	}
 	var probe *Error
 	answered := errors.As(lerr, &probe) && (probe.Status < http.StatusBadGateway || probe.Status > http.StatusGatewayTimeout)
 	switch {
@@ -176,20 +181,20 @@ func (c *client) realmNames(ctx context.Context) ([]string, error) {
 			return err
 		}
 		if resp.IsError() || resp.StatusCode() != http.StatusOK {
-			return &Error{Op: op, Status: resp.StatusCode(), Message: resp.Status()}
+			return &Error{Op: op, Status: resp.StatusCode(), Message: capMessage(resp.Status())}
 		}
 		// Decoded here, strictly, whatever the Content-Type says: a proxy page or anything but a list of realms, each with its
 		// name, confirms nothing.
-		var list []struct {
+		type listedRealm struct {
 			Realm *string `json:"realm"`
 		}
-		if err := json.Unmarshal(resp.Body(), &list); err != nil || list == nil || len(list) > maxListedRealms {
-			return &Error{Op: op, Status: resp.StatusCode(), Message: "not a list of realms"}
+		list, err := decodeList(resp.Body(), maxListedRealms, func(r *listedRealm) bool {
+			return r != nil && r.Realm != nil && *r.Realm != ""
+		})
+		if err != nil {
+			return &Error{Op: op, Status: resp.StatusCode(), Message: "not a list of realms: " + err.Error()}
 		}
 		for _, r := range list {
-			if r.Realm == nil || *r.Realm == "" {
-				return &Error{Op: op, Status: resp.StatusCode(), Message: "not a list of realms"}
-			}
 			names = append(names, *r.Realm)
 		}
 		return nil
@@ -243,7 +248,7 @@ func (c *client) UserProfile(ctx context.Context, realm string) ([]byte, error) 
 			return err
 		}
 		if resp.IsError() {
-			return &Error{Op: op, Status: resp.StatusCode(), Message: resp.Status()}
+			return &Error{Op: op, Status: resp.StatusCode(), Message: capMessage(resp.Status())}
 		}
 		out = resp.Body()
 		return nil
@@ -263,7 +268,7 @@ func (c *client) SetUserProfile(ctx context.Context, realm string, config []byte
 			return err
 		}
 		if resp.IsError() {
-			return &Error{Op: op, Status: resp.StatusCode(), Message: resp.Status()}
+			return &Error{Op: op, Status: resp.StatusCode(), Message: capMessage(resp.Status())}
 		}
 		return nil
 	})
@@ -323,7 +328,7 @@ func (c *client) Executions(ctx context.Context, realm, flow string) ([]Executio
 			return err
 		}
 		if resp.IsError() {
-			return &Error{Op: op, Status: resp.StatusCode(), Message: resp.Status()}
+			return &Error{Op: op, Status: resp.StatusCode(), Message: capMessage(resp.Status())}
 		}
 		for _, e := range list {
 			x := Execution{ID: e.ID, Requirement: e.Requirement, Level: e.Level, Index: e.Index, Priority: e.Priority,
@@ -357,7 +362,7 @@ func (c *client) updateExecution(ctx context.Context, op, realm, flow string, e 
 			return err
 		}
 		if resp.IsError() {
-			return &Error{Op: op, Status: resp.StatusCode(), Message: resp.Status()}
+			return &Error{Op: op, Status: resp.StatusCode(), Message: capMessage(resp.Status())}
 		}
 		return nil
 	})

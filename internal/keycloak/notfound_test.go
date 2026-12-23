@@ -14,11 +14,16 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
+
+	"github.com/Nerzal/gocloak/v15"
 )
 
 // proxiedKeycloak answers as Keycloak, or as a proxy in front of it, for the 404 rule (lsn-main's review of 11fc4df1): a 404
@@ -104,6 +109,11 @@ func (k *proxiedKeycloak) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func startProxied(t *testing.T, k *proxiedKeycloak) *client {
+	t.Helper()
+	return startHandler(t, k)
+}
+
+func startHandler(t *testing.T, k http.Handler) *client {
 	t.Helper()
 	srv := httptest.NewTLSServer(k)
 	t.Cleanup(srv.Close)
@@ -249,22 +259,24 @@ func TestAnEmptyClientListNeedsNoProbe(t *testing.T) {
 	}
 }
 
-// TestAnsweredNotFound: any 404 of the Admin API, confirmed or not, is one that a create may act on; a login 404 is not.
-func TestAnsweredNotFound(t *testing.T) {
+// TestListedNotFound: only a 404 that the list of the realms contradicts (the realm is listed) is one; a confirmed 404, a refused or
+// unanswered probe and a login 404 are not (F2 of lsn-security's review of d8d13f21).
+func TestListedNotFound(t *testing.T) {
 	for _, tc := range []struct {
 		err  error
 		want bool
 	}{
-		{&Error{Status: http.StatusNotFound}, true},
 		{&Error{Status: http.StatusNotFound, Unconfirmed: true}, true},
-		{&Error{Status: http.StatusNotFound, Unconfirmed: true, ProbeForbidden: true}, true},
-		{&Error{Status: http.StatusNotFound, Login: true}, false},
+		{&Error{Status: http.StatusNotFound}, false},
+		{&Error{Status: http.StatusNotFound, Unconfirmed: true, ProbeForbidden: true}, false},
+		{&Error{Status: http.StatusNotFound, Unconfirmed: true, ProbeUnanswered: true}, false},
+		{&Error{Status: http.StatusNotFound, Unconfirmed: true, Login: true}, false},
 		{&Error{Status: http.StatusForbidden}, false},
 		{errors.New("dial tcp: i/o timeout"), false},
 		{nil, false},
 	} {
-		if got := AnsweredNotFound(tc.err); got != tc.want {
-			t.Errorf("AnsweredNotFound(%v) = %v, want %v", tc.err, got, tc.want)
+		if got := ListedNotFound(tc.err); got != tc.want {
+			t.Errorf("ListedNotFound(%v) = %v, want %v", tc.err, got, tc.want)
 		}
 	}
 }
@@ -298,6 +310,8 @@ func TestAListOfClientsIsDecodedStrictly(t *testing.T) {
 		"204":      {realms: []string{"acme"}, clientsStatus: http.StatusNoContent},
 		"200 null": {realms: []string{"acme"}, clientsStatus: http.StatusOK, clientsBody: "null"},
 		"200 obj":  {realms: []string{"acme"}, clientsStatus: http.StatusOK, clientsBody: `{"clientId":"docs"}`},
+		"203 list": {realms: []string{"acme"}, clientsStatus: http.StatusNonAuthoritativeInfo,
+			clientsBody: `[{"id":"1","clientId":"docs"}]`},
 	} {
 		a := startProxied(t, k)
 		if _, err := a.FindClient(ctx, "acme", "docs"); err == nil || errors.Is(err, ErrNotFound) {
@@ -307,10 +321,78 @@ func TestAListOfClientsIsDecodedStrictly(t *testing.T) {
 			t.Errorf("%s: ListClients %v, want an error", name, list)
 		}
 	}
-	// Keycloak's own empty list: no client, and no error.
+	// An empty list of one clientId: that client is not there. An empty list of all the clients: the operator may not view them,
+	// never "no client" (F5 of lsn-security's review of d8d13f21).
 	a := startProxied(t, &proxiedKeycloak{realms: []string{"acme"}})
-	if list, err := a.ListClients(ctx, "acme"); err != nil || len(list) != 0 {
-		t.Errorf("an empty list of Keycloak: %v, %v", list, err)
+	if _, err := a.FindClient(ctx, "acme", "docs"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("an empty list of one clientId: %v, want ErrNotFound", err)
+	}
+	if list, err := a.ListClients(ctx, "acme"); err == nil || errors.Is(err, ErrNotFound) {
+		t.Errorf("an empty list of all the clients: %v, %v; want an error that is not ErrNotFound", list, err)
+	}
+	// Null entries, or entries without id or clientId, are no list.
+	for _, body := range []string{`[null]`, `[{"clientId":"docs"}]`, `[{"id":"1"}]`, `[{"id":"1","clientId":"docs"}] []`} {
+		a := startProxied(t, &proxiedKeycloak{realms: []string{"acme"}, clientsStatus: http.StatusOK, clientsBody: body})
+		if list, err := a.ListClients(ctx, "acme"); err == nil {
+			t.Errorf("%s: %v, want an error", body, list)
+		}
+	}
+}
+
+// TestAHugeListIsRefusedWhileItIsDecoded: an answer of a few bytes per entry ({} in a list of 1 MiB) is refused past the bound on
+// the count, before it becomes a structure per entry (F4 of lsn-security's review of d8d13f21).
+func TestAHugeListIsRefusedWhileItIsDecoded(t *testing.T) {
+	ctx := context.Background()
+	body := "[" + strings.TrimSuffix(strings.Repeat("{},", 1<<20/3), ",") + "]"
+	clients := startProxied(t, &proxiedKeycloak{realms: []string{"acme"}, clientsStatus: http.StatusOK, clientsBody: body})
+	realms := startProxied(t, &proxiedKeycloak{proxied: true, listBody: strings.ReplaceAll(body, "{}", `{"realm":"r"}`)})
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	if list, err := clients.ListClients(ctx, "acme"); err == nil {
+		t.Errorf("a list of %d empty clients: no error", len(list))
+	}
+	if _, err := clients.FindClient(ctx, "acme", "docs"); err == nil || errors.Is(err, ErrNotFound) {
+		t.Errorf("FindClient on that list: %v", err)
+	}
+	if _, err := realms.GetRealm(ctx, "acme"); errors.Is(err, ErrNotFound) {
+		t.Errorf("a list of too many realms confirms a 404: %v", err)
+	}
+	many := "[" + strings.TrimSuffix(strings.Repeat(`{"id":"1","clientId":"c"},`, maxListedClients+1), ",") + "]"
+	if list, err := startProxied(t, &proxiedKeycloak{realms: []string{"acme"}, clientsStatus: http.StatusOK,
+		clientsBody: many}).ListClients(ctx, "acme"); err == nil {
+		t.Errorf("a list of %d clients: no error", len(list))
+	}
+	runtime.ReadMemStats(&after)
+	// Each answer is read whole (1 MiB); decoding refuses it within the bound on the count, not after a structure per entry.
+	if grown := after.TotalAlloc - before.TotalAlloc; grown > 64<<20 {
+		t.Errorf("decoding allocated %d MiB", grown>>20)
+	}
+}
+
+// TestAnErrorMessageIsBounded: the text of an answer of Keycloak, or of something in front of it, is cut on a rune boundary (F7 of
+// lsn-security's review of d8d13f21).
+func TestAnErrorMessageIsBounded(t *testing.T) {
+	long := strings.Repeat("é", 100000)
+	got := capMessage(long)
+	if len(got) > maxMessage+len("…") || !utf8.ValidString(got) {
+		t.Errorf("a message of %d bytes, valid UTF-8 %v", len(got), utf8.ValidString(got))
+	}
+	if capMessage("short") != "short" {
+		t.Error("a short message is kept")
+	}
+	err := wrap("read realm acme", &gocloak.APIError{Code: 500, Message: strings.Repeat("x", 100000)})
+	if len(err.Error()) > 512 {
+		t.Errorf("an error of %d bytes", len(err.Error()))
+	}
+}
+
+// TestNewNeverPrintsTheURL: a URL stored before the pattern refused user information may hold a password; the error of New never
+// prints it (nit of lsn-security's review of d8d13f21).
+func TestNewNeverPrintsTheURL(t *testing.T) {
+	_, err := New(Config{URL: "ftp://u:secret-password@sso.example.org"}, ClientCredentials{ClientID: "x", Secret: "y"})
+	if err == nil || strings.Contains(err.Error(), "secret-password") || strings.Contains(err.Error(), "sso.example.org") {
+		t.Errorf("New: %v", err)
 	}
 }
 
@@ -318,13 +400,64 @@ func TestAListOfClientsIsDecodedStrictly(t *testing.T) {
 // which Keycloak never gives (it answers 403), is taken as that refusal (ProbeForbidden). Neither is ErrNotFound.
 func TestAProbeThatGetsNoAnswerOrNoRealm(t *testing.T) {
 	ctx := context.Background()
-	_, err := startProxied(t, &proxiedKeycloak{proxied: true, listStatus: http.StatusGatewayTimeout}).GetRealm(ctx, "acme")
 	var e *Error
-	if !errors.As(err, &e) || !e.ProbeUnanswered || e.ProbeForbidden || errors.Is(err, ErrNotFound) || errors.Is(err, ErrForbidden) {
-		t.Errorf("a list with no answer: %v (%+v)", err, e)
+	for _, status := range []int{http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout} {
+		_, err := startProxied(t, &proxiedKeycloak{proxied: true, listStatus: status}).GetRealm(ctx, "acme")
+		if !errors.As(err, &e) || !e.ProbeUnanswered || e.ProbeForbidden || errors.Is(err, ErrNotFound) ||
+			errors.Is(err, ErrForbidden) {
+			t.Errorf("a list with no answer (%d): %v (%+v)", status, err, e)
+		}
+		if RealmListRefused(err) {
+			t.Errorf("a list with no answer (%d) is no refusal", status)
+		}
+	}
+	// A plain unconfirmed 404 (the list shows the realm) is no refusal either.
+	_, err := startProxied(t, &proxiedKeycloak{proxied: true, realms: []string{"acme"}}).GetRealm(ctx, "acme")
+	if !errors.As(err, &e) || !e.Unconfirmed || e.ProbeForbidden || RealmListRefused(err) {
+		t.Errorf("an unconfirmed 404: %v (%+v)", err, e)
 	}
 	_, err = startProxied(t, &proxiedKeycloak{listBody: "[]"}).GetRealm(ctx, "acme")
 	if !errors.As(err, &e) || !e.ProbeForbidden || errors.Is(err, ErrNotFound) {
 		t.Errorf("an empty list: %v (%+v)", err, e)
+	}
+}
+
+// reloginRefused answers the list of the realms with 401, and the token endpoint with 200 the first time and 403 after: the probe
+// logs in again, and that login is refused.
+type reloginRefused struct {
+	*proxiedKeycloak
+	tokens atomic.Int32
+}
+
+func (h *reloginRefused) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	switch r.URL.Path {
+	case "/realms/master/protocol/openid-connect/token":
+		if h.tokens.Add(1) > 1 {
+			w.Header().Set("Content-Type", "text/html")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, proxyPage)
+			return
+		}
+	case "/admin/realms":
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	h.proxiedKeycloak.ServeHTTP(w, r)
+}
+
+// TestAProbeWhoseLoginIsRefusedIsNoRefusal holds T1 of lsn-security's R11 verdict on d8d13f21 (KQ9p): a 403 of the token endpoint
+// when the probe logs in again says nothing of the realms. The 404 stays unconfirmed, and is neither a refusal (which would release
+// a deleted Suite) nor gone.
+func TestAProbeWhoseLoginIsRefusedIsNoRefusal(t *testing.T) {
+	ctx := context.Background()
+	for name, call := range map[string]func(a *client) error{
+		"GetRealm":     func(a *client) error { _, err := a.GetRealm(ctx, "acme"); return err },
+		"DeleteClient": func(a *client) error { return a.DeleteClient(ctx, "acme", "id-1") },
+	} {
+		err := call(startHandler(t, &reloginRefused{proxiedKeycloak: &proxiedKeycloak{proxied: true}}))
+		var e *Error
+		if !errors.As(err, &e) || !e.Unconfirmed || e.ProbeForbidden || errors.Is(err, ErrForbidden) || errors.Is(err, ErrNotFound) {
+			t.Errorf("%s: %v (%+v), want an unconfirmed 404 that is no refusal", name, err, e)
+		}
 	}
 }

@@ -881,8 +881,8 @@ func (r *SuiteReconciler) createApp(ctx context.Context, s *lasuitev1alpha1.Suit
 		if !recordApp(fresh, app.name, uid) {
 			return nil
 		}
-		if err := r.Status().Update(ctx, fresh); err != nil {
-			return err
+		if err := r.Status().Update(ctx, fresh, strictFields); err != nil {
+			return crdsTooOld(err, "the status of Suite "+identity.Owner(s))
 		}
 		// The pass goes on from its own read: it takes the new version only when nobody wrote the Suite in between, so that its
 		// final write still fails on a Suite that changed under it.

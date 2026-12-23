@@ -11,12 +11,14 @@ SPDX-License-Identifier: MIT
 package keycloak
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -229,7 +231,8 @@ func (r refuseRedirects) RoundTrip(req *http.Request) (*http.Response, error) {
 func New(cfg Config, creds Credentials) (Admin, error) {
 	u, err := url.Parse(cfg.URL)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-		return nil, fmt.Errorf("keycloak URL %q is not an http or https URL", cfg.URL)
+		// Never the URL itself: one stored before the pattern refused user information may hold a password.
+		return nil, errors.New("the Keycloak URL is not an http or https URL")
 	}
 	if cfg.OnlyCA && u.Scheme != "https" {
 		// Trusting one CA alone is a claim about a TLS connection: with a plain URL it would only look like one.
@@ -548,11 +551,57 @@ func (c *client) getClients(ctx context.Context, token, op, realm, clientID stri
 		return nil, err
 	}
 	if resp.IsError() {
-		return nil, &Error{Op: op, Status: resp.StatusCode(), Message: resp.Status()}
+		return nil, &Error{Op: op, Status: resp.StatusCode(), Message: capMessage(resp.Status())}
 	}
-	var list []*gocloak.Client
-	if err := json.Unmarshal(resp.Body(), &list); resp.StatusCode() != http.StatusOK || err != nil || list == nil {
+	if resp.StatusCode() != http.StatusOK {
 		return nil, &Error{Op: op, Status: resp.StatusCode(), Message: "not a list of clients"}
+	}
+	list, err := decodeList(resp.Body(), maxListedClients, func(c *gocloak.Client) bool {
+		return c != nil && gocloak.PString(c.ID) != "" && gocloak.PString(c.ClientID) != ""
+	})
+	if err != nil {
+		return nil, &Error{Op: op, Status: resp.StatusCode(), Message: "not a list of clients: " + err.Error()}
+	}
+	if clientID == "" && len(list) == 0 {
+		// A realm always has realm-management and broker, and Keycloak leaves out of the list the clients that the caller may not
+		// view: an empty list of all the clients says that the operator cannot see them, never that the Suite has none there (F5
+		// of lsn-security's review of d8d13f21). The list of one clientId may be empty: that client is not there.
+		return nil, &Error{Op: op, Status: resp.StatusCode(), Message: "an empty list of all the clients: the client of the " +
+			"operator may not view them"}
+	}
+	return list, nil
+}
+
+// maxListedClients bounds a list of clients: a realm of a Suite holds a handful.
+const maxListedClients = 2000
+
+// decodeList decodes a JSON list one entry at a time and refuses it past max entries, or on an entry that valid refuses (null, an
+// entry without what it must have): the bound on the bytes of an answer is no bound on what decoding them takes, since an entry
+// of two bytes becomes a whole structure ({} in a list of 16 MiB: F4 of lsn-security's review of d8d13f21).
+func decodeList[T any](body []byte, maxEntries int, valid func(*T) bool) ([]*T, error) {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('[') {
+		return nil, errors.New("not a JSON list")
+	}
+	list := []*T{}
+	for dec.More() {
+		if len(list) == maxEntries {
+			return nil, fmt.Errorf("more than %d entries", maxEntries)
+		}
+		var entry *T
+		if err := dec.Decode(&entry); err != nil {
+			return nil, errors.New("not a JSON list")
+		}
+		if !valid(entry) {
+			return nil, errors.New("an entry is null or incomplete")
+		}
+		list = append(list, entry)
+	}
+	if tok, err := dec.Token(); err != nil || tok != json.Delim(']') {
+		return nil, errors.New("not a JSON list")
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, errors.New("not a JSON list")
 	}
 	return list, nil
 }

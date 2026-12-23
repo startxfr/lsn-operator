@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -41,6 +42,9 @@ const (
 
 // maxIdentityResiduals is the MaxItems of status.identityResiduals.
 const maxIdentityResiduals = 32
+
+// maxResidualsDropped is the Maximum of status.identityResidualsDropped.
+const maxResidualsDropped = 1000000000
 
 // maxRealmNameLength is the MaxLength of a recorded realm name, and of spec.identity.realm.
 const maxRealmNameLength = 255
@@ -131,7 +135,7 @@ func (r *SuiteReconciler) cleanUpIdentity(ctx context.Context, s *lasuitev1alpha
 			// included): the next pass may not read the realm (C2 of lsn-security's R11 re-check). A write that fails holds the
 			// Suite: the status is the only place that keeps it.
 			if markVerified(rec, x.Name) {
-				if err := r.persistRecord(ctx, s, rec); err != nil {
+				if err := r.persistRecord(ctx, s, rec, x.Name); err != nil {
 					return fmt.Errorf("record that realm %s is the Suite's: %w", x.Name, err)
 				}
 			}
@@ -206,16 +210,26 @@ func markVerified(rec *lasuitev1alpha1.IdentityRecord, name string) bool {
 
 // persistRecord writes the record of a Suite that is being deleted as soon as the cleanup learns that a realm is the Suite's: a
 // realm that Keycloak showed tagged with the Suite stays followed when a later pass cannot read it (C2 of lsn-security's R11
-// re-check). A merge patch with an optimistic lock on the Suite read again, retried on a conflict (only this reconciler writes
-// the record of a Suite, one pass at a time).
-func (r *SuiteReconciler) persistRecord(ctx context.Context, s *lasuitev1alpha1.Suite, rec *lasuitev1alpha1.IdentityRecord) error {
+// re-check). A merge patch with an optimistic lock on the Suite read again, retried on a conflict. The record written is the one
+// read, with Verified set on realm: an edit of the record by the cluster admin between the passes stays (a nit of lsn-security's
+// review of d8d13f21); a Suite with no stored record gets rec, the record that the cleanup derived from its spec.
+func (r *SuiteReconciler) persistRecord(ctx context.Context, s *lasuitev1alpha1.Suite, rec *lasuitev1alpha1.IdentityRecord,
+	realm string) error {
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		fresh := &lasuitev1alpha1.Suite{}
 		if err := r.reader().Get(ctx, client.ObjectKeyFromObject(s), fresh); err != nil {
 			return err
 		}
 		base := fresh.DeepCopy()
-		fresh.Status.ManagedIdentity = rec.DeepCopy()
+		next := rec.DeepCopy()
+		if stored := fresh.Status.ManagedIdentity.DeepCopy(); stored != nil && len(stored.Realms) > 0 {
+			if !markVerified(stored, realm) {
+				return nil // the cluster admin took that realm out of the record: it is not written back
+			}
+			next = stored
+		}
+		rec = next
+		fresh.Status.ManagedIdentity = next.DeepCopy()
 		if err := r.Status().Patch(ctx, fresh, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}),
 			strictFields); err != nil {
 			return crdsTooOld(err, "status.managedIdentity of Suite "+identity.Owner(s))
@@ -261,12 +275,36 @@ func (r *SuiteReconciler) persistRecordLive(ctx context.Context, s *lasuitev1alp
 var strictFields = client.FieldValidation("Strict")
 
 // crdsTooOld names the CRD problem when the API server refuses a strict write as a bad request.
+//
+// The API server refuses such a write as a bad request (an update) or as invalid (a merge patch, 422), with the whole object in
+// its message: the error keeps the names of the unknown fields only, never that message (F3 of lsn-security's review of
+// d8d13f21).
 func crdsTooOld(err error, what string) error {
-	if apierrors.IsBadRequest(err) {
-		return fmt.Errorf("%w: %w", errCRDsTooOld(what), err)
+	if err == nil {
+		return nil
 	}
-	return err
+	if strict := (apierrors.IsBadRequest(err) || apierrors.IsInvalid(err)) && strings.Contains(err.Error(), "strict decoding error"); !strict {
+		return err
+	}
+	var fields []string
+	for _, m := range unknownField.FindAllStringSubmatch(err.Error(), maxUnknownFields) {
+		fields = append(fields, m[1])
+	}
+	slices.Sort(fields)
+	fields = slices.Compact(fields)
+	if len(fields) == 0 {
+		return errCRDsTooOld(what)
+	}
+	return fmt.Errorf("%w (unknown fields %s)", errCRDsTooOld(what), strings.Join(fields, ", "))
 }
+
+// unknownField is a field that a strict decoding error names; maxUnknownFields bounds how many the error keeps.
+var unknownField = regexp.MustCompile(`unknown field "([A-Za-z0-9_.\[\]-]{1,128})"`)
+
+const maxUnknownFields = 8
+
+// ErrCRDsTooOld is matched by the error of a strict write that the CRDs of the API server refuse.
+var ErrCRDsTooOld = errors.New("the CustomResourceDefinitions are older than the operator")
 
 // realmLook tells the realms of a deleted Suite that are followed from the ones that are only a look (C2 of lsn-security's R11
 // re-check): a realm that only the spec names (FromSpec: the left path saves that guess, and fallbackRecord makes it) is a look,
@@ -455,7 +493,7 @@ func (r *SuiteReconciler) deleteRecordedRealm(ctx context.Context, admin keycloa
 	log.Info("deleting the realm of the Suite")
 	switch err := admin.DeleteRealm(ctx, realm); {
 	case err == nil, errors.Is(err, keycloak.ErrNotFound):
-		return cleanupDone, nil
+		return realmGoneAfterDelete(ctx, admin, realm)
 	case keycloak.RealmListRefused(err):
 		return cleanupUnseen, nil
 	case errors.Is(err, keycloak.ErrForbidden):
@@ -463,6 +501,24 @@ func (r *SuiteReconciler) deleteRecordedRealm(ctx context.Context, admin keycloa
 		return cleanupRefused, nil
 	default:
 		return cleanupDone, err
+	}
+}
+
+// realmGoneAfterDelete tells, from a new read, whether a realm whose delete Keycloak, or something in front of it, answered with
+// success or 404 is gone: the answer is no proof (F1 of lsn-security's review of d8d13f21, the class of MUST-2). A confirmed 404 is
+// done; a 404 that the operator cannot confirm because it sees no realm (as after its last realm is deleted) is a refusal with an
+// entry (cleanupUnseen); anything else holds the Suite.
+func realmGoneAfterDelete(ctx context.Context, admin keycloak.Admin, realm string) (cleanupOutcome, error) {
+	_, err := admin.GetRealm(ctx, realm)
+	switch {
+	case errors.Is(err, keycloak.ErrNotFound):
+		return cleanupDone, nil
+	case keycloak.RealmListRefused(err):
+		return cleanupUnseen, nil
+	case err == nil:
+		return cleanupDone, errors.New("realm " + realm + " is still there after its delete")
+	default:
+		return cleanupDone, fmt.Errorf("read realm %s again after its delete: %w", realm, err)
 	}
 }
 
@@ -546,7 +602,8 @@ func (r *SuiteReconciler) recordResiduals(ctx context.Context, s *lasuitev1alpha
 		entries = entries[:maxIdentityResiduals]
 	}
 	next.Status.IdentityResiduals = entries
-	next.Status.IdentityResidualsDropped += int64(dropped)
+	// It stays at its maximum rather than fail the patch (a nit of lsn-security's review of d8d13f21).
+	next.Status.IdentityResidualsDropped = min(next.Status.IdentityResidualsDropped+int64(dropped), maxResidualsDropped)
 	if err := r.Status().Patch(ctx, next, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}),
 		strictFields); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -575,8 +632,8 @@ func (r *SuiteReconciler) recordResiduals(ctx context.Context, s *lasuitev1alpha
 
 // errCRDsTooOld is the error of a status write that the API server pruned: what holds the Suite is never lost without a word.
 func errCRDsTooOld(what string) error {
-	return fmt.Errorf("the API server did not keep %s: its CustomResourceDefinitions are older than the operator; install "+
-		"the CRDs of v0.12 before its operator (upgrading.md)", what)
+	return fmt.Errorf("the API server did not keep %s: %w; install the CRDs of v0.12 before its operator (upgrading.md)", what,
+		ErrCRDsTooOld)
 }
 
 // residualsWhenNotEnrolled records, for a deleted Suite whose namespace is no longer enrolled for its platform, the realms of its
