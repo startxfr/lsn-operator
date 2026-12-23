@@ -18,6 +18,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -1036,6 +1037,141 @@ var _ = Describe("Suite left identity", func() {
 			Expect(c == nil || c.Reason != lasuitev1alpha1.ReasonRealmConflict).To(BeTrue(), name)
 		}
 	})
+
+	It("lsn-main's review of 319b59d1: a proxy 404 then a 409 records a realm of another Suite, which stays untouched, gives no "+
+		"entry, and the next pass reports RealmConflict", func() {
+		name := "lft-proxy409"
+		key, fake, r := setup(name, testNamespace, func(s *lasuitev1alpha1.Suite) {
+			s.Spec.DeletionPolicy = lasuitev1alpha1.DeletionPolicyDelete
+		})
+		realm := "default-" + name
+		Expect(fake.CreateRealm(ctx, identity.DesiredRealm(realm, "other-ns/other"))).To(Succeed())
+		_, err := fake.CreateClient(ctx, realm, keycloak.OIDCClient{ClientID: "docs", Enabled: true,
+			Attributes: map[string]string{keycloak.ManagedAttribute: "other-ns/other"}})
+		Expect(err).NotTo(HaveOccurred())
+		first := true
+		fake.Fail = func(op string) error {
+			if op == "read realm "+realm && first {
+				first = false
+				return &keycloak.Error{Op: op, Status: http.StatusNotFound, Unconfirmed: true}
+			}
+			return nil
+		}
+		_, _ = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		s := &lasuitev1alpha1.Suite{}
+		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+		Expect(s.Status.ManagedIdentity.Realms).To(ContainElement(lasuitev1alpha1.RecordedRealm{Name: realm}), "S3 recorded it")
+		s = reconcileSuite(r, key)
+		c := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady)
+		Expect(c).NotTo(BeNil())
+		Expect(c.Reason).To(Equal(lasuitev1alpha1.ReasonRealmConflict), "the next pass reads the owner")
+		Expect(k8sClient.Delete(ctx, s)).To(Succeed())
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key, &lasuitev1alpha1.Suite{}))).To(BeTrue(), "released")
+		Expect(fake.HasRealm(realm)).To(BeTrue(), "never the realm of another Suite")
+		Expect(ownedBy(fake, realm, "other-ns/other")).To(ConsistOf("docs"), "nor its clients")
+		Expect(platformOf(name).Status.IdentityResiduals).To(BeEmpty(), "and no entry")
+	})
+
+	It("lsn-security's review of 72625407: a 404 that the operator cannot confirm (it sees no realm) is no verdict on the left path "+
+		"and for the identity sync client: nothing for good, no Warning", func() {
+		name := "lft-unseen"
+		key, fake, r := setup(name, testNamespace)
+		realm := "default-" + name
+		reconcileSuite(r, key)
+		toTeam(key, "https://idp.example.org/realms/team", teamClients(name))
+		// The first pass found no identity sync client: the flag is set. It is opened again, as a new client of it would.
+		fresh := &lasuitev1alpha1.Suite{}
+		Expect(k8sClient.Get(ctx, key, fresh)).To(Succeed())
+		fresh.Status.ManagedIdentity.IdentitySyncRevoked = false
+		Expect(k8sClient.Status().Update(ctx, fresh)).To(Succeed())
+		recorder := events.NewFakeRecorder(20)
+		r.Recorder = recorder
+		fake.Fail = func(op string) error {
+			if op == "read realm "+realm || op == "find client "+identity.IdentitySyncClientID+" in realm "+realm {
+				return &keycloak.Error{Op: op, Status: http.StatusNotFound, Unconfirmed: true, ProbeForbidden: true}
+			}
+			return nil
+		}
+		s := reconcileSuite(r, key)
+		Expect(s.Status.ManagedIdentity.Realms[0].Revoked).To(BeFalse())
+		Expect(s.Status.ManagedIdentity.IdentitySyncRevoked).To(BeFalse())
+		c := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityLeftover, metav1.ConditionTrue,
+			lasuitev1alpha1.ReasonRevocationPending)
+		Expect(c.Message).To(ContainSubstring("cannot confirm it"))
+		Expect(c.Message).NotTo(ContainSubstring("right"))
+		Expect(ownedBy(fake, realm, "default/"+name)).To(ConsistOf("docs", "drive", "messages"))
+		Expect(recorder.Events).NotTo(Receive(ContainSubstring("IdentitySyncRevokeFailed")))
+	})
+
+	It("MUST-2 of lsn-security's review of 72625407: the identity sync client is revoked for good only once a new list no longer "+
+		"shows it", func() {
+		name := "lft-must2"
+		key, fake, r := setup(name, testNamespace)
+		realm := "default-" + name
+		s := withFinalizer(key)
+		Expect(fake.CreateRealm(ctx, identity.DesiredRealm(realm, identity.Owner(s)))).To(Succeed())
+		_, err := fake.CreateClient(ctx, realm, keycloak.OIDCClient{ClientID: identity.IdentitySyncClientID, Enabled: true,
+			Attributes: map[string]string{keycloak.ManagedAttribute: identity.Owner(s)}})
+		Expect(err).NotTo(HaveOccurred())
+		// Something in front of Keycloak answers the delete with success, and the client stays.
+		r.NewKeycloakAdmin = func(keycloak.Config, keycloak.Credentials) (keycloak.Admin, error) {
+			return lyingDeleteAdmin{Admin: fake}, nil
+		}
+		r.admins = adminCache{}
+		_, _ = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+		Expect(s.Status.ManagedIdentity == nil || !s.Status.ManagedIdentity.IdentitySyncRevoked).To(BeTrue())
+		Expect(clientOf(fake, realm, identity.IdentitySyncClientID)).NotTo(BeNil())
+	})
+
+	It("S-a of lsn-security's review of 72625407: a 404 on the secret of a kept client is no verdict: the client stays kept", func() {
+		name := "lft-sa"
+		key, fake, r := setup(name, testNamespace)
+		realm := "default-" + name
+		reconcileSuite(r, key)
+		issuer := issuerOf(name, realm)
+		toTeam(key, issuer, &lasuitev1alpha1.SuiteClients{
+			Docs: teamSecret(name+"-team-docs", map[string]string{"clientId": "docs",
+				"clientSecret": clientOf(fake, realm, "docs").Secret, "issuer": issuer}),
+			Drive:    teamSecret(name+"-team-drive", map[string]string{"clientId": "team-drive", "clientSecret": "t", "issuer": issuer}),
+			Messages: teamSecret(name+"-team-messages", map[string]string{"clientId": "team-messages", "clientSecret": "t", "issuer": issuer}),
+		})
+		s := reconcileSuite(r, key)
+		Expect(s.Status.ManagedIdentity.Realms[0].Kept).To(Equal([]string{"docs"}))
+		id := clientOf(fake, realm, "docs").ID
+		fake.Fail = func(op string) error {
+			if op == "read the secret of client "+id+" in realm "+realm {
+				return &keycloak.Error{Op: op, Status: http.StatusNotFound, Message: "set by the spec"}
+			}
+			return nil
+		}
+		s = reconcileSuite(r, key)
+		Expect(clientOf(fake, realm, "docs")).NotTo(BeNil(), "never revoked on that 404")
+		Expect(s.Status.ManagedIdentity.Realms[0].Kept).To(Equal([]string{"docs"}), "put back as recorded")
+	})
+
+	It("S-b of lsn-security's review of 72625407: the Secret of an unwanted client goes only once a new list no longer shows it",
+		func() {
+			name := "lft-sb"
+			key, fake, r := setup(name, testNamespace)
+			realm := "default-" + name
+			reconcileSuite(r, key)
+			Expect(secret(testNamespace, name+"-drive-oidc")).NotTo(BeNil())
+			r.NewKeycloakAdmin = func(keycloak.Config, keycloak.Credentials) (keycloak.Admin, error) {
+				return lyingDeleteAdmin{Admin: fake}, nil
+			}
+			r.admins = adminCache{}
+			s := &lasuitev1alpha1.Suite{}
+			Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+			s.Spec.Apps.Drive.Enabled = false
+			Expect(k8sClient.Update(ctx, s)).To(Succeed())
+			_, _ = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			_, _ = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(clientOf(fake, realm, "drive")).NotTo(BeNil(), "the delete did not take")
+			Expect(secret(testNamespace, name+"-drive-oidc")).NotTo(BeNil(), "so its Secret stays (M8)")
+		})
 
 	It("R6 of the R11 verdict on 11fc4df1: a Suite that manages another realm never puts a reopened realm back: a Keycloak that "+
 		"fails there shows RevocationFailed, not ClientsKept", func() {
@@ -2359,10 +2495,15 @@ var _ = Describe("Suite left identity", func() {
 					}
 					return nil
 				}
+				recorder := events.NewFakeRecorder(20)
+				r.Recorder = recorder
 				Expect(deleteSuite(r, key)).To(Succeed(), name)
 				Expect(gone(key)).To(BeTrue(), name)
 				Expect(platformOf(name).Status.IdentityResiduals).To(HaveLen(1), name)
 				Expect(platformOf(name).Status.IdentityResiduals[0].Reason).To(Equal(residualForbidden), name)
+				// S-e: the text says what that answer means, and never asks for a right on a realm that may not exist.
+				Expect(recorder.Events).To(Receive(And(ContainSubstring("IdentityRealmNotConfirmed"),
+					ContainSubstring("probably gone"), Not(ContainSubstring("right")))), name)
 			}
 		})
 
@@ -2747,7 +2888,7 @@ func TestRecordRealm(t *testing.T) {
 	expectResiduals(t, cl, sp, rec, "the realms e were", "c/"+residualEndpointChanged, "e", "d", "a", "b")
 	select {
 	case e := <-rec.Events:
-		if !strings.Contains(e, "IdentityEndpointChanged") || !strings.Contains(e, "still uses realm c") ||
+		if !strings.Contains(e, "IdentityEndpointChanged") || !strings.Contains(e, "realm c: ") || !strings.Contains(e, "still uses this realm") ||
 			!strings.Contains(e, "do nothing") || strings.Contains(e, "realms c") {
 			t.Fatalf("event %q", e)
 		}
@@ -3050,5 +3191,24 @@ func TestAnEmptyAnswerOfKeycloakIsNoHang(t *testing.T) {
 	}
 	if keycloakAnswered(errors.New("dial tcp: i/o timeout")) || keycloakAnswered(&keycloak.Error{Status: http.StatusGatewayTimeout}) {
 		t.Error("a timeout is no answer")
+	}
+}
+
+// TestEventNotesFitEventsAPI: events.k8s.io refuses a note over 1024 bytes and the recorder does not cut it (lsn-security's review
+// of 11fc4df1): r.warn cuts every note, on a rune boundary, whatever names a team chose.
+func TestEventNotesFitEventsAPI(t *testing.T) {
+	rec := events.NewFakeRecorder(4)
+	r := &SuiteReconciler{Recorder: rec}
+	s := &lasuitev1alpha1.Suite{}
+	realm := strings.Repeat("r", 255)
+	platformName := strings.Repeat("p", 253)
+	r.warn(s, "IdentityEndpointChanged", "realm %s: the Keycloak of SuitePlatform %s %s", realm, platformName, strings.Repeat("é", 600))
+	e := <-rec.Events
+	note := strings.TrimPrefix(e, "Warning IdentityEndpointChanged ")
+	if len(note) > eventNoteMax || !utf8.ValidString(note) {
+		t.Errorf("a note of %d bytes, valid UTF-8 %v", len(note), utf8.ValidString(note))
+	}
+	if got := capNote("short"); got != "short" {
+		t.Errorf("a short note is kept: %q", got)
 	}
 }

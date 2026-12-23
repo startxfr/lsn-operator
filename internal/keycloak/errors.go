@@ -99,6 +99,13 @@ func (e *Error) Is(target error) bool {
 	return false
 }
 
+// RealmListRefused tells a 404 whose probe Keycloak refused, or answered with no realm (ProbeForbidden): the client of the operator
+// sees no realm, so the 404 is probably right, and cannot be confirmed.
+func RealmListRefused(err error) bool {
+	var e *Error
+	return errors.As(err, &e) && e.ProbeForbidden
+}
+
 // AnsweredNotFound tells a 404 of the Admin API, confirmed or not (Unconfirmed, ProbeForbidden), but never one of the login. A
 // caller that only creates what is missing may act on it: the create answers 409 when the object is there after all. A caller that
 // would end something for good on a 404 uses errors.Is(err, ErrNotFound), which needs the confirmation.

@@ -213,7 +213,12 @@ const eventNoteMax = 1024
 // does not keep, then a short line that says which block is affected. It is cut to eventNoteMax bytes on a
 // rune boundary.
 func eventNote(namespace, reason string, cause error) string {
-	note := fmt.Sprintf("%v (egress NetworkPolicy of the operator, namespace %s, %s)", cause, namespace, reason)
+	return capNote(fmt.Sprintf("%v (egress NetworkPolicy of the operator, namespace %s, %s)", cause, namespace, reason))
+}
+
+// capNote cuts a note of an event to eventNoteMax bytes, on a rune boundary: events.k8s.io refuses a longer note, and the recorder
+// does not cut it, so the event would be lost.
+func capNote(note string) string {
 	if len(note) <= eventNoteMax {
 		return note
 	}

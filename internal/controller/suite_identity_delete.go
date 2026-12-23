@@ -144,7 +144,7 @@ func (r *SuiteReconciler) cleanUpIdentity(ctx context.Context, s *lasuitev1alpha
 			r.notChecked(ctx, s, []string{x.Name}, "Keycloak did not answer for it")
 		case err != nil:
 			return wait(open, "Keycloak did not clean up realm "+x.Name, err)
-		case guess && (outcome == cleanupRefused || outcome == cleanupUnverified):
+		case guess && (outcome == cleanupRefused || outcome == cleanupUnverified || outcome == cleanupUnseen):
 			r.notChecked(ctx, s, []string{x.Name}, "Keycloak refused it, or does not show its owner")
 		default:
 			if reason := r.outcomeReason(s, x.Name, outcome); reason != "" {
@@ -177,6 +177,11 @@ func (r *SuiteReconciler) outcomeReason(s *lasuitev1alpha1.Suite, realm string, 
 		return residualForbidden
 	case outcome == cleanupUnverified:
 		return residualCannotVerify
+	case outcome == cleanupUnseen:
+		r.warn(s, "IdentityRealmNotConfirmed", "realm %s answered 404 and the list of the realms was refused (the client of the "+
+			"operator sees no realm): the realm is probably gone; check it, then remove its entry of status.identityResiduals; "+
+			"with Delete, its users remain if it still exists (identity.md)", realm)
+		return residualForbidden
 	case outcome == cleanupKept:
 		// Nothing is left for the cluster admin to revoke: the clients of the Suite are revoked, and the realm stays for the
 		// Suites of its own namespace. No entry: a team controls this case, and its entries would push out of the bounded list
@@ -345,6 +350,9 @@ const (
 	cleanupKept
 	// cleanupOwnedNoRecord: the clients are revoked in a realm tagged with the Suite that only the spec named.
 	cleanupOwnedNoRecord
+	// cleanupUnseen: the realm answered 404 and Keycloak refused the list of the realms (keycloak.RealmListRefused): a refusal,
+	// with a text of its own.
+	cleanupUnseen
 )
 
 // revokeAtDeletion revokes every client of a deleted Suite in a realm, the kept ones too, and deletes their Secrets once they are
@@ -353,6 +361,8 @@ func (r *SuiteReconciler) revokeAtDeletion(ctx context.Context, admin keycloak.A
 	realm string) (cleanupOutcome, bool, error) {
 	res := r.revokeIn(ctx, admin, s, realm, nil, "", true)
 	switch {
+	case res.unseen:
+		return cleanupUnseen, false, nil
 	case res.refused:
 		return cleanupRefused, res.owned, nil
 	case res.unverified:
@@ -377,6 +387,8 @@ func (r *SuiteReconciler) deleteRecordedRealm(ctx context.Context, admin keycloa
 	switch {
 	case errors.Is(err, keycloak.ErrNotFound):
 		return cleanupDone, nil
+	case keycloak.RealmListRefused(err):
+		return cleanupUnseen, nil
 	case errors.Is(err, keycloak.ErrForbidden):
 		log.Error(err, "cannot read the realm of a deleted Suite")
 		return cleanupRefused, nil
@@ -411,6 +423,8 @@ func (r *SuiteReconciler) deleteRecordedRealm(ctx context.Context, admin keycloa
 	switch err := admin.DeleteRealm(ctx, realm); {
 	case err == nil, errors.Is(err, keycloak.ErrNotFound):
 		return cleanupDone, nil
+	case keycloak.RealmListRefused(err):
+		return cleanupUnseen, nil
 	case errors.Is(err, keycloak.ErrForbidden):
 		log.Error(err, "cannot delete the realm of a deleted Suite")
 		return cleanupRefused, nil
@@ -502,9 +516,9 @@ func (r *SuiteReconciler) recordResiduals(ctx context.Context, s *lasuitev1alpha
 		// On the platform too: the event of a Suite is lost with a namespace that is being deleted, and the cluster admin reads
 		// the platform (S5 of lsn-main's review of 11fc4df1). The count stays in its status until the cluster admin clears it.
 		if r.Recorder != nil {
-			r.Recorder.Eventf(sp, nil, corev1.EventTypeWarning, "IdentityResidualsFull", "Delete", "status.identityResiduals is "+
-				"full: its %d oldest entries are dropped, and the operator log has them; status.identityResidualsDropped counts "+
-				"them", dropped)
+			r.Recorder.Eventf(sp, nil, corev1.EventTypeWarning, "IdentityResidualsFull", "Delete", "%s", capNote(fmt.Sprintf(
+				"status.identityResiduals is full: its %d oldest entries are dropped, and the operator log has them; "+
+					"status.identityResidualsDropped counts them", dropped)))
 		}
 		entries = entries[:maxIdentityResiduals]
 	}

@@ -496,7 +496,9 @@ func (r *SuiteReconciler) namespaceGoingSince(ctx context.Context, name string) 
 // warn emits a Warning event on a Suite, when the reconciler has a recorder.
 func (r *SuiteReconciler) warn(s *lasuitev1alpha1.Suite, reason, format string, args ...any) {
 	if r.Recorder != nil {
-		r.Recorder.Eventf(s, nil, corev1.EventTypeWarning, reason, "Delete", format, args...)
+		// Cut to what events.k8s.io takes: names chosen by a team (a realm of 255 bytes) must not make its own Warning disappear
+		// (lsn-security's review of 11fc4df1).
+		r.Recorder.Eventf(s, nil, corev1.EventTypeWarning, reason, "Delete", "%s", capNote(fmt.Sprintf(format, args...)))
 	}
 }
 

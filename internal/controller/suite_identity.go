@@ -389,7 +389,7 @@ func (r *SuiteReconciler) deleteUnwantedClients(ctx context.Context, admin keycl
 	// joined at the end. A Keycloak that does not answer (a transport error, the end of the pass, or a gateway status from a
 	// router or a proxy in front of it) stops the loop, so that a hung Keycloak costs one timeout per pass, not one per client.
 	var errs []error
-	var failed []string
+	var failed, deleted []string
 	for _, c := range existing {
 		if wanted[c.ClientID] || (c.Owner() != owner && c.Owner() != keycloak.LegacyOwner) {
 			continue
@@ -415,13 +415,42 @@ func (r *SuiteReconciler) deleteUnwantedClients(ctx context.Context, admin keycl
 			}
 			continue
 		}
+		deleted = append(deleted, c.ClientID)
+	}
+	return append(failed, r.deleteSecretsOfGone(ctx, admin, s, realm, deleted)...), errors.Join(errs...)
+}
+
+// deleteSecretsOfGone deletes the Secret of each client of deleted that a new list of the realm no longer shows, and returns the
+// others, whose Secrets stay (M8): a delete that Keycloak, or something in front of it, answered with success or 404 is not proof
+// that the client is gone (S-b of lsn-security's review of 72625407). A list that fails keeps them all; the prune of a later pass
+// deletes the Secrets of the clients that are gone by then.
+func (r *SuiteReconciler) deleteSecretsOfGone(ctx context.Context, admin keycloak.Admin, s *lasuitev1alpha1.Suite, realm string,
+	deleted []string) []string {
+	if len(deleted) == 0 {
+		return nil
+	}
+	after, err := admin.ListClients(ctx, realm)
+	if err != nil {
+		logf.FromContext(ctx).Error(err, "cannot list the clients of the realm again: their Secrets stay for now", "realm", realm)
+		return deleted
+	}
+	listed := map[string]bool{}
+	for _, c := range after {
+		listed[c.ClientID] = true
+	}
+	var alive []string
+	for _, id := range deleted {
+		if listed[id] {
+			alive = append(alive, id)
+			continue
+		}
 		// Only the Secret that the Suite controls, that very object (deleteOwnSecret).
-		name := clientSecretName(s, c.ClientID)
+		name := clientSecretName(s, id)
 		if err := r.deleteOwnSecret(ctx, s, name); err != nil {
 			logf.FromContext(ctx).Error(err, "cannot delete the Secret of a client that the Suite no longer has", "secret", name)
 		}
 	}
-	return failed, errors.Join(errs...)
+	return alive
 }
 
 // keycloakSilent is the error of a loop that a Keycloak that does not answer stopped: the pass stops there too.
@@ -442,7 +471,7 @@ func keycloakAnswered(err error) bool {
 		return true // a 2xx that gives nothing (an empty client secret): Keycloak answered, nothing hangs
 	}
 	var answered *keycloak.Error
-	return errors.As(err, &answered) &&
+	return errors.As(err, &answered) && !answered.ProbeUnanswered &&
 		(answered.Status < http.StatusBadGateway || answered.Status > http.StatusGatewayTimeout)
 }
 

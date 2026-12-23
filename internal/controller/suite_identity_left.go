@@ -48,6 +48,9 @@ type leftResult struct {
 	owned bool
 	// judged: the keep rule ruled on the clients of the realm (or did not apply), so what follows is a verdict to show.
 	judged bool
+	// unseen: Keycloak answered 404 for the realm and refused the list of the realms (keycloak.RealmListRefused): the realm is
+	// probably gone, and that cannot be confirmed. No verdict: nothing is done for good, and the next pass asks again.
+	unseen bool
 }
 
 // reconcileLeftIdentity revokes the clients that a Suite has in the realms that the operator managed for it and that it no longer
@@ -335,6 +338,9 @@ func (r *SuiteReconciler) revokeIn(ctx context.Context, admin keycloak.Admin, s 
 	switch {
 	case errors.Is(err, keycloak.ErrNotFound):
 		return leftResult{done: true}
+	case keycloak.RealmListRefused(err):
+		log.Info("a realm that the Suite left answers 404, and the operator sees no realm to confirm it", "error", err.Error())
+		return leftResult{unseen: true}
 	case errors.Is(err, keycloak.ErrForbidden):
 		log.Error(err, "cannot read a realm that the Suite left")
 		return leftResult{unverified: true, refused: true}
@@ -484,10 +490,9 @@ func (r *SuiteReconciler) keptClients(ctx context.Context, admin keycloak.Admin,
 // lsn-security: the comparison tells the length apart, nothing else). Neither value is kept, logged, or put in an error.
 func sameClientSecret(ctx context.Context, admin keycloak.Admin, realm, id string, given []byte) (bool, error) {
 	current, err := admin.ClientSecret(ctx, realm, id)
-	switch {
-	case errors.Is(err, keycloak.ErrNotFound):
-		return false, nil
-	case err != nil:
+	if err != nil {
+		// A 404 too: the client was in the list a moment ago, so a 404 here is no verdict (a path that something in front of
+		// Keycloak refuses), never "another secret" that would revoke a client in use (S-a of lsn-security's review of 72625407).
 		return false, err
 	}
 	return subtle.ConstantTimeCompare([]byte(current), given) == 1, nil
@@ -593,11 +598,17 @@ func (r *SuiteReconciler) revokeIdentitySync(ctx context.Context, s *lasuitev1al
 	log := logf.FromContext(ctx)
 	owner := identity.Owner(s)
 	var failed []string
+	unsure := false
 lookups:
 	for _, realm := range realms {
 		c, err := admin.FindClient(ctx, realm, identity.IdentitySyncClientID)
 		switch {
 		case errors.Is(err, keycloak.ErrNotFound):
+			continue
+		case keycloak.RealmListRefused(err):
+			// The realm answers 404 and the operator sees no realm to confirm it: no verdict, no Warning, and the flag waits for
+			// a pass that can tell (lsn-security's review of 72625407).
+			unsure = true
 			continue
 		case err != nil:
 			log.Error(err, "cannot look for the identity sync client of Messages", "realm", realm)
@@ -611,6 +622,14 @@ lookups:
 		}
 		switch err := admin.DeleteClient(ctx, realm, c.ID); {
 		case err == nil || errors.Is(err, keycloak.ErrNotFound):
+			// The flag that follows is for good: it measures the effect, a new strict list that no longer shows the client, not
+			// what Keycloak (or something in front of it) answered to the delete (MUST-2 of lsn-security's review of 72625407).
+			if _, again := admin.FindClient(ctx, realm, identity.IdentitySyncClientID); !errors.Is(again, keycloak.ErrNotFound) {
+				log.Info("the identity sync client of Messages is still listed after its delete, or cannot be listed", "realm",
+					realm)
+				failed = append(failed, realm)
+				continue
+			}
 			log.Info("revoked the identity sync client of Messages", "realm", realm)
 		default:
 			log.Error(err, "cannot revoke the identity sync client of Messages", "realm", realm)
@@ -619,6 +638,9 @@ lookups:
 				break lookups // one timeout per pass
 			}
 		}
+	}
+	if len(failed) == 0 && unsure {
+		return identityRecheck, nil
 	}
 	if len(failed) > 0 {
 		r.warn(s, "IdentitySyncRevokeFailed", "the identity sync client of Messages of this Suite is not revoked yet in the "+
@@ -723,7 +745,7 @@ func keptElsewhere(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform) 
 // verified, then the clients that wait for their apps.
 func setLeftoverFrom(s *lasuitev1alpha1.Suite, rec *lasuitev1alpha1.IdentityRecord, managed string, results map[string]leftResult,
 	orphans []string) {
-	var failed, unverified, waiting []string
+	var failed, unverified, unseen, waiting []string
 	for _, realm := range slices.Sorted(maps.Keys(results)) {
 		res := results[realm]
 		switch {
@@ -731,6 +753,8 @@ func setLeftoverFrom(s *lasuitev1alpha1.Suite, rec *lasuitev1alpha1.IdentityReco
 			failed = append(failed, realm)
 		case res.unverified:
 			unverified = append(unverified, realm)
+		case res.unseen:
+			unseen = append(unseen, realm)
 		}
 		for _, id := range res.waiting {
 			waiting = append(waiting, id+" in realm "+realm)
@@ -759,6 +783,11 @@ func setLeftoverFrom(s *lasuitev1alpha1.Suite, rec *lasuitev1alpha1.IdentityReco
 		setLeftover(s, lasuitev1alpha1.ReasonCannotVerify, "the operator cannot read the realms "+cappedNames(unverified)+
 			" with their owner, their clients or the secrets of these clients, and revokes nothing there: give its client the "+
 			"rights to view the realms and their clients, or revoke the clients of this Suite there by hand (identity.md)"+note)
+	case len(unseen) > 0:
+		// Never "gone" on that answer, and never a right to give: the realm is probably not there (lsn-security's review of
+		// 72625407). The cluster admin who checked it may mark it revoked in the record (identity.md).
+		setLeftover(s, lasuitev1alpha1.ReasonRevocationPending, "the realms "+cappedNames(unseen)+" were not found, and the "+
+			"operator cannot confirm it: its client sees no realm in Keycloak; it checks again (identity.md)"+note)
 	case len(waiting) > 0:
 		setLeftover(s, lasuitev1alpha1.ReasonRevocationPending, "the clients "+cappedNames(waiting)+" are revoked once the "+
 			"apps that use them run on the Secrets that the Suite gives now"+note)

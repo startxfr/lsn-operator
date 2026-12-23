@@ -71,10 +71,10 @@ func (r *SuiteReconciler) recordRealm(ctx context.Context, s *lasuitev1alpha1.Su
 					"the clients of this Suite there by hand (identity.md)", cappedNames(mismatched), sp.Name)
 			}
 			if changed {
-				r.warn(s, "IdentityEndpointChanged", "the Keycloak of SuitePlatform %s has another URL or key than the one that the "+
-					"record of this Suite names, and the Suite still uses realm %s there: if the new URL points at the same "+
-					"Keycloak, do nothing, and remove the entry EndpointChanged of status.identityResiduals; if it is another "+
-					"Keycloak, remove the clients of this Suite in realm %s of the former one (identity.md)", sp.Name, realm, realm)
+				r.warn(s, "IdentityEndpointChanged", "realm %s: the Keycloak of SuitePlatform %s has another URL or key than "+
+					"the one that the record of this Suite names, and the Suite still uses this realm there: if the new URL points "+
+					"at the same Keycloak, do nothing, and remove the entry EndpointChanged of status.identityResiduals; if it is "+
+					"another Keycloak, remove the clients of this Suite in this realm of the former one (identity.md)", realm, sp.Name)
 			}
 		}
 		rec = nil
