@@ -269,6 +269,9 @@ func (c *client) accessToken(ctx context.Context) (string, error) {
 		// mean that Keycloak refuses them (ErrUnauthorized); only a disabled account is ErrAccountDisabled, since nothing else
 		// says that the account is disabled.
 		var e *Error
+		if errors.As(err, &e) {
+			e.Login = true
+		}
 		if errors.As(err, &e) && e.Status == http.StatusBadRequest && strings.Contains(e.Message, "invalid_grant") {
 			e.Status = http.StatusUnauthorized
 			e.Disabled = strings.Contains(strings.ToLower(e.Message), "account disabled")
@@ -312,11 +315,13 @@ func (c *client) Login(ctx context.Context) error {
 
 func (c *client) FindClient(ctx context.Context, realm, clientID string) (*OIDCClient, error) {
 	var found *OIDCClient
+	listed := false
 	err := c.call(ctx, "find client "+clientID+" in realm "+realm, func(token string) error {
 		list, err := c.gc.GetClients(ctx, token, realm, gocloak.GetClientsParams{ClientID: &clientID})
 		if err != nil {
 			return err
 		}
+		listed = true
 		for _, gcl := range list {
 			if gcl != nil && gocloak.PString(gcl.ClientID) == clientID {
 				found = fromGocloak(gcl)
@@ -325,6 +330,11 @@ func (c *client) FindClient(ctx context.Context, realm, clientID string) (*OIDCC
 		}
 		return &Error{Op: "find client " + clientID + " in realm " + realm, Status: 404, Message: "no such client"}
 	})
+	if !listed {
+		// A 404 on the list itself says that the realm is gone, or comes from something in front of Keycloak; an empty list is
+		// Keycloak's own answer.
+		err = c.confirmNotFound(ctx, err, realm, true)
+	}
 	return found, err
 }
 
@@ -354,9 +364,10 @@ func (c *client) UpdateClient(ctx context.Context, realm string, oc OIDCClient) 
 }
 
 func (c *client) DeleteClient(ctx context.Context, realm, id string) error {
-	return c.call(ctx, "delete client "+id+" in realm "+realm, func(token string) error {
+	err := c.call(ctx, "delete client "+id+" in realm "+realm, func(token string) error {
 		return c.gc.DeleteClient(ctx, token, realm, id)
 	})
+	return c.confirmNotFound(ctx, err, realm, false)
 }
 
 func (c *client) ClientSecret(ctx context.Context, realm, id string) (string, error) {
@@ -372,7 +383,7 @@ func (c *client) ClientSecret(ctx context.Context, realm, id string) (string, er
 		secret = gocloak.PString(cred.Value)
 		return nil
 	})
-	return secret, err
+	return secret, c.confirmNotFound(ctx, err, realm, false)
 }
 
 func (c *client) ServiceAccountUserID(ctx context.Context, realm, id string) (string, error) {

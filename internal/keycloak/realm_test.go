@@ -53,6 +53,10 @@ func (rec *recorder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, a)
 		return
 	}
+	if key == "GET /admin/realms" {
+		writeJSON(w, []map[string]any{{"realm": "master"}}) // the probe of a 404 (confirmNotFound)
+		return
+	}
 	if r.Method == http.MethodPost {
 		w.WriteHeader(http.StatusCreated)
 		return

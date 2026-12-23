@@ -9,8 +9,11 @@ package keycloak
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
+	"slices"
 
 	"github.com/Nerzal/gocloak/v15"
 )
@@ -127,7 +130,61 @@ func (c *client) GetRealm(ctx context.Context, name string) (*Realm, error) {
 		}
 		return nil
 	})
-	return out, err
+	return out, c.confirmNotFound(ctx, err, name, true)
+}
+
+// maxListedRealms bounds the list that confirmNotFound reads.
+const maxListedRealms = 10000
+
+// confirmNotFound keeps a 404 of the Admin API as ErrNotFound only when the Admin API confirms it, with the same client and in
+// the same call: the list of the realms that the client may see answers 200, and, for a 404 that says that a realm is gone
+// (realmGone), does not name it. Any other answer marks the error Unconfirmed. A proxy or a WAF in front of Keycloak, or a URL that
+// reaches something else, answers 404 for paths that Keycloak never saw; taken as gone, that 404 would end a revocation for good, or
+// release a Suite whose realm and clients are still there (lsn-main's review of 11fc4df1).
+func (c *client) confirmNotFound(ctx context.Context, err error, realm string, realmGone bool) error {
+	var e *Error
+	if !errors.As(err, &e) || e.Status != http.StatusNotFound || e.Login || e.Unconfirmed {
+		return err
+	}
+	names, lerr := c.realmNames(ctx)
+	if lerr != nil || realmGone && slices.Contains(names, realm) {
+		e.Unconfirmed = true
+		var probe *Error
+		e.ProbeForbidden = errors.As(lerr, &probe) && !probe.Login && probe.Status == http.StatusForbidden
+	}
+	return err
+}
+
+// realmNames lists the names of the realms that the client of the operator may see, in their brief representation.
+func (c *client) realmNames(ctx context.Context) ([]string, error) {
+	var names []string
+	op := "list the realms"
+	err := c.call(ctx, op, func(token string) error {
+		resp, err := c.gc.RestyClient().R().SetContext(ctx).SetAuthToken(token).
+			SetQueryParam("briefRepresentation", "true").Get(c.base + "/admin/realms")
+		if err != nil {
+			return err
+		}
+		if resp.IsError() || resp.StatusCode() != http.StatusOK {
+			return &Error{Op: op, Status: resp.StatusCode(), Message: resp.Status()}
+		}
+		// Decoded here, strictly, whatever the Content-Type says: a proxy page or anything but a list of realms, each with its
+		// name, confirms nothing.
+		var list []struct {
+			Realm *string `json:"realm"`
+		}
+		if err := json.Unmarshal(resp.Body(), &list); err != nil || list == nil || len(list) > maxListedRealms {
+			return &Error{Op: op, Status: resp.StatusCode(), Message: "not a list of realms"}
+		}
+		for _, r := range list {
+			if r.Realm == nil || *r.Realm == "" {
+				return &Error{Op: op, Status: resp.StatusCode(), Message: "not a list of realms"}
+			}
+			names = append(names, *r.Realm)
+		}
+		return nil
+	})
+	return names, err
 }
 
 func realmRep(r Realm) gocloak.RealmRepresentation {
@@ -155,9 +212,10 @@ func (c *client) UpdateRealm(ctx context.Context, r Realm) error {
 }
 
 func (c *client) DeleteRealm(ctx context.Context, name string) error {
-	return c.call(ctx, "delete realm "+name, func(token string) error {
+	err := c.call(ctx, "delete realm "+name, func(token string) error {
 		return c.gc.DeleteRealm(ctx, token, name)
 	})
+	return c.confirmNotFound(ctx, err, name, true)
 }
 
 // userProfileURL is the URL of the user profile of a realm. The profile is read and

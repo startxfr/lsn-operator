@@ -44,17 +44,41 @@ type Error struct {
 	Message string
 	// Disabled is set on the refusal of a disabled account.
 	Disabled bool
+	// Login is set on an answer of the token endpoint: a 403 or a 404 there says nothing of the object that the call was for (a
+	// proxy, a wrong URL), so it never matches ErrForbidden, ErrNotFound or ErrConflict (lsn-main's review of 11fc4df1).
+	Login bool
+	// Unconfirmed is set on a 404 that the Admin API did not confirm (confirmNotFound): a proxy or a WAF in front of Keycloak may
+	// answer 404 for a path that Keycloak never saw. It never matches ErrNotFound.
+	Unconfirmed bool
+	// ProbeForbidden is set, with Unconfirmed, when Keycloak refused the list of the realms that confirms a 404 (403): it does so
+	// when the client may see no realm at all, as after the last realm that the operator made is gone. The 404 then matches
+	// ErrForbidden, a refusal that the reconcilers show and record, rather than a hold that never ends (lsn-security on 11fc4df1).
+	ProbeForbidden bool
 }
 
 func (e *Error) Error() string {
-	if e.Message == "" {
-		return fmt.Sprintf("%s: Keycloak answered %d", e.Op, e.Status)
+	note := ""
+	switch {
+	case e.ProbeForbidden:
+		note = " (not confirmed: Keycloak refused the list of the realms)"
+	case e.Unconfirmed:
+		note = " (not confirmed by the Admin API: a proxy may have answered)"
 	}
-	return fmt.Sprintf("%s: Keycloak answered %d: %s", e.Op, e.Status, e.Message)
+	if e.Message == "" {
+		return fmt.Sprintf("%s: Keycloak answered %d%s", e.Op, e.Status, note)
+	}
+	return fmt.Sprintf("%s: Keycloak answered %d: %s%s", e.Op, e.Status, e.Message, note)
 }
 
-// Is matches the sentinel errors by status.
+// Is matches the sentinel errors by status. A failed login and an unconfirmed 404 match none of ErrForbidden, ErrNotFound and
+// ErrConflict: what they say is not about the object of the call.
 func (e *Error) Is(target error) bool {
+	if target == ErrForbidden && e.ProbeForbidden {
+		return true
+	}
+	if (e.Login || e.Unconfirmed) && (target == ErrForbidden || target == ErrNotFound || target == ErrConflict) {
+		return false
+	}
 	switch target {
 	case ErrUnauthorized:
 		return e.Status == http.StatusUnauthorized

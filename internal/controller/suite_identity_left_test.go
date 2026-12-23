@@ -971,6 +971,61 @@ var _ = Describe("Suite left identity", func() {
 		Expect(s.Status.ManagedIdentity.Realms[1].Revoked).To(BeTrue(), "left as recorded")
 	})
 
+	It("the 404 rule of lsn-main's review of 11fc4df1: a login error or an unconfirmed 404 never ends a revocation", func() {
+		for variant := range notGone("") {
+			name := "lft-404-" + variant
+			key, fake, r := setup(name, testNamespace)
+			realm := "default-" + name
+			reconcileSuite(r, key)
+			toTeam(key, "https://idp.example.org/realms/team", teamClients(name))
+			errs := notGone("read realm " + realm)
+			fake.Fail = func(op string) error {
+				if op == "read realm "+realm {
+					return errs[variant]
+				}
+				return nil
+			}
+			s := reconcileSuite(r, key)
+			Expect(s.Status.ManagedIdentity.Realms[0].Revoked).To(BeFalse(), name)
+			expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityLeftover, metav1.ConditionTrue,
+				lasuitev1alpha1.ReasonRevocationFailed)
+			Expect(ownedBy(fake, realm, "default/"+name)).To(ConsistOf("docs", "drive", "messages"), name)
+			Expect(secret(testNamespace, name+"-docs-oidc")).NotTo(BeNil(), "%s: the Secrets stay", name)
+		}
+	})
+
+	It("the 404 rule of lsn-main's review of 11fc4df1: a login error or an unconfirmed 404 never ends the revocation of the "+
+		"identity sync client", func() {
+		for variant := range notGone("") {
+			for _, step := range []string{"find", "delete"} {
+				name := "lft-404s-" + step + "-" + variant
+				key, fake, r := setup(name, testNamespace)
+				realm := "default-" + name
+				s := withFinalizer(key)
+				Expect(fake.CreateRealm(ctx, identity.DesiredRealm(realm, identity.Owner(s)))).To(Succeed())
+				id, err := fake.CreateClient(ctx, realm, keycloak.OIDCClient{ClientID: identity.IdentitySyncClientID, Enabled: true,
+					Attributes: map[string]string{keycloak.ManagedAttribute: identity.Owner(s)}})
+				Expect(err).NotTo(HaveOccurred())
+				op := "find client " + identity.IdentitySyncClientID + " in realm " + realm
+				if step == "delete" {
+					op = "delete client " + id + " in realm " + realm
+				}
+				errs := notGone(op)
+				fake.Fail = func(got string) error {
+					if got == op {
+						return errs[variant]
+					}
+					return nil
+				}
+				_, _ = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+				Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+				// The managed pass of the same reconcile prunes the client in the realm that the Suite manages; what must hold is
+				// that the revocation is not recorded as done for good.
+				Expect(s.Status.ManagedIdentity == nil || !s.Status.ManagedIdentity.IdentitySyncRevoked).To(BeTrue(), name)
+			}
+		}
+	})
+
 	It("M8 of the R11: a Secret delete that failed when the revocation was done is tried again", func() {
 		key, fake, r := setup("lft-m8retry", testNamespace)
 		realm := "default-lft-m8retry"
@@ -1983,6 +2038,60 @@ var _ = Describe("Suite left identity", func() {
 			Expect(platformOf("del-mx11").Status.IdentityResiduals[0].Reason).To(Equal(residualForbidden))
 		})
 
+		It("the 404 rule of lsn-main's review of 11fc4df1: a login error or an unconfirmed 404 never releases a Suite, at Retain "+
+			"and at Delete", func() {
+			for variant := range notGone("") {
+				for _, policy := range []lasuitev1alpha1.DeletionPolicy{lasuitev1alpha1.DeletionPolicyRetain,
+					lasuitev1alpha1.DeletionPolicyDelete} {
+					for _, step := range []string{"read", "delete"} {
+						if step == "delete" && policy == lasuitev1alpha1.DeletionPolicyRetain {
+							continue // Retain never deletes a realm
+						}
+						name := "del-404-" + step + "-" + strings.ToLower(string(policy)) + "-" + variant
+						key, fake, r := setup(name, testNamespace, func(s *lasuitev1alpha1.Suite) { s.Spec.DeletionPolicy = policy })
+						realm := "default-" + name
+						reconcileSuite(r, key)
+						op := step + " realm " + realm
+						errs := notGone(op)
+						fake.Fail = func(got string) error {
+							if got == op {
+								return errs[variant]
+							}
+							return nil
+						}
+						_ = deleteSuite(r, key)
+						Expect(gone(key)).To(BeFalse(), "%s: held", name)
+						Expect(fake.HasRealm(realm)).To(BeTrue(), name)
+						Expect(platformOf(name).Status.IdentityResiduals).To(BeEmpty(), "%s: no entry while held", name)
+						fake.Fail = nil
+						Expect(deleteSuite(r, key)).To(Succeed(), name)
+						Expect(gone(key)).To(BeTrue(), "%s: released once Keycloak answers", name)
+					}
+				}
+			}
+		})
+
+		It("the 404 rule: a 404 whose probe Keycloak refuses (no realm left to see) is a Forbidden residual, and the Suite is "+
+			"released (lsn-security on 11fc4df1)", func() {
+			for _, policy := range []lasuitev1alpha1.DeletionPolicy{lasuitev1alpha1.DeletionPolicyRetain,
+				lasuitev1alpha1.DeletionPolicyDelete} {
+				name := "del-404p-" + strings.ToLower(string(policy))
+				key, fake, r := setup(name, testNamespace, func(s *lasuitev1alpha1.Suite) { s.Spec.DeletionPolicy = policy })
+				realm := "default-" + name
+				reconcileSuite(r, key)
+				fake.Fail = func(got string) error {
+					if got == "read realm "+realm {
+						return &keycloak.Error{Op: got, Status: http.StatusNotFound, Unconfirmed: true, ProbeForbidden: true}
+					}
+					return nil
+				}
+				Expect(deleteSuite(r, key)).To(Succeed(), name)
+				Expect(gone(key)).To(BeTrue(), name)
+				Expect(platformOf(name).Status.IdentityResiduals).To(HaveLen(1), name)
+				Expect(platformOf(name).Status.IdentityResiduals[0].Reason).To(Equal(residualForbidden), name)
+			}
+		})
+
 		It("MX7 of the R11: a platform whose client is not bootstrapped holds the deletion", func() {
 			key, _, r := setup("del-mx7", testNamespace)
 			reconcileSuite(r, key)
@@ -2169,6 +2278,16 @@ func TestFallbackRecordRefusesLongNames(t *testing.T) {
 	s.Spec.Identity.Realm += "a"
 	if fallbackRecord(s, sp) != nil {
 		t.Fatal("a longer name is not recorded")
+	}
+}
+
+// notGone are the Keycloak errors that look like a 404 or a 403 and say nothing of the object (lsn-main's review of 11fc4df1): a
+// login that a proxy or a WAF answers, and a 404 that the Admin API did not confirm.
+func notGone(op string) map[string]error {
+	return map[string]error{
+		"login-404":       &keycloak.Error{Op: "log in to the master realm", Status: http.StatusNotFound, Login: true},
+		"login-403":       &keycloak.Error{Op: "log in to the master realm", Status: http.StatusForbidden, Login: true},
+		"unconfirmed-404": &keycloak.Error{Op: op, Status: http.StatusNotFound, Message: "404 Not Found", Unconfirmed: true},
 	}
 }
 

@@ -301,7 +301,11 @@ The operator cleans up from the record only:
 
 What Keycloak answers decides:
 
-- a realm or a client that is gone is done;
+- a realm or a client that is gone is done. A 404 counts as gone only when Keycloak confirms it with the same client,
+  in the same call: the list of the realms that the client may see answers `200`, and does not name a realm that the 404 said
+  is gone. A 404 or a 403 of the login, a list that fails or is not a list of realms (a proxy or a WAF in front of Keycloak),
+  or a list that names the realm, is another error: the operator retries. When Keycloak refuses that list (`403`, as it does
+  for a client that may see no realm at all), the 404 is a refusal;
 - a refusal (403), or a realm without its attributes: the Warning `IdentityLeftInKeycloak`, an entry in
   `status.identityResiduals` of the `SuitePlatform`, and the Suite is released;
 - another error, or the HTTPS hold (`RealmDeleteWaiting`): the finalizer retries (user decision D);
