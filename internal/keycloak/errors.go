@@ -58,6 +58,16 @@ type Error struct {
 	// ProbeUnanswered is set, with Unconfirmed, when the list of the realms got no answer (a transport error, a timeout, a 502 to
 	// 504): the 404 then counts as no answer either, and the pass stops as for a Keycloak that does not answer.
 	ProbeUnanswered bool
+	// ProbeListed is set, with Unconfirmed, when the list of the realms names the realm that answered 404: it is there, and
+	// something in front of Keycloak answered (lsn-main's review of f684f820, S1).
+	ProbeListed bool
+	// ProbeStatus is the status of a list of the realms that answered and did not confirm the 404 otherwise (a 401, a 404, a 500,
+	// a refused login of the probe, a 2xx that is not a list).
+	ProbeStatus int
+	// NoView is set on a list of all the clients of a realm that is empty: Keycloak leaves out what the caller may not view, and a
+	// realm always has clients, so the operator may not view them. It matches ErrForbidden, a refusal (lsn-main's review of
+	// f684f820, n1).
+	NoView bool
 }
 
 func (e *Error) Error() string {
@@ -67,6 +77,10 @@ func (e *Error) Error() string {
 		note = " (not confirmed: Keycloak refused the list of the realms, or gave none)"
 	case e.ProbeUnanswered:
 		note = " (not confirmed: the list of the realms got no answer)"
+	case e.ProbeListed:
+		note = " (not confirmed: Keycloak lists the realm, so something in front of it answered)"
+	case e.Unconfirmed && e.ProbeStatus != 0:
+		note = fmt.Sprintf(" (not confirmed: the list of the realms answered %d)", e.ProbeStatus)
 	case e.Unconfirmed:
 		note = " (not confirmed by the Admin API: a proxy may have answered)"
 	}
@@ -79,7 +93,7 @@ func (e *Error) Error() string {
 // Is matches the sentinel errors by status. A failed login and an unconfirmed 404 match none of ErrForbidden, ErrNotFound and
 // ErrConflict: what they say is not about the object of the call.
 func (e *Error) Is(target error) bool {
-	if target == ErrForbidden && e.ProbeForbidden {
+	if target == ErrForbidden && (e.ProbeForbidden || e.NoView) {
 		return true
 	}
 	if (e.Login || e.Unconfirmed) && (target == ErrForbidden || target == ErrNotFound || target == ErrConflict) {
@@ -107,17 +121,14 @@ func RealmListRefused(err error) bool {
 	return errors.As(err, &e) && e.ProbeForbidden
 }
 
-// ListedNotFound tells a 404 of a realm that the list of the realms shows (Unconfirmed, and the probe answered with a list that
-// names it): something in front of Keycloak answered, and the realm is there. Nothing may be made, recorded or ended on it (F2 of
-// lsn-security's review of d8d13f21).
+// ListedNotFound tells a 404 of a realm that the list of the realms shows (ProbeListed): something in front of Keycloak answered,
+// and the realm is there. Nothing may be made, recorded or ended on it (F2 of lsn-security's review of d8d13f21). Any other
+// unconfirmed 404 is not one (S1 of lsn-main's review of f684f820).
 func ListedNotFound(err error) bool {
 	var e *Error
-	return errors.As(err, &e) && e.Status == http.StatusNotFound && e.Unconfirmed && !e.ProbeForbidden && !e.ProbeUnanswered &&
-		!e.Login
+	return errors.As(err, &e) && e.Status == http.StatusNotFound && e.Unconfirmed && e.ProbeListed && !e.Login
 }
 
-// wrap turns an error of gocloak into an *Error for an HTTP status, and adds op to a
-// transport error.
 // maxMessage bounds the text that an answer of Keycloak, or of something in front of it, puts into an Error: it reaches the
 // conditions (32768 bytes at most, or the status write fails) and the logs (F7 of lsn-security's review of d8d13f21).
 const maxMessage = 256
@@ -127,13 +138,15 @@ func capMessage(m string) string {
 	if len(m) <= maxMessage {
 		return m
 	}
-	cut := maxMessage
+	cut := maxMessage - len("…") // the ellipsis is within the bound
 	for cut > 0 && !utf8.RuneStart(m[cut]) {
 		cut--
 	}
 	return m[:cut] + "…"
 }
 
+// wrap turns an error of gocloak into an *Error for an HTTP status, and adds op to any other error, its text cut by capMessage: a
+// decode error of a 2xx keeps the whole literal of a number that overflows (S3 of lsn-main's review of f684f820).
 func wrap(op string, err error) error {
 	if err == nil {
 		return nil
@@ -146,5 +159,16 @@ func wrap(op string, err error) error {
 	if errors.As(err, &api) && api.Code != 0 {
 		return &Error{Op: op, Status: api.Code, Message: capMessage(api.Message)}
 	}
-	return fmt.Errorf("%s: %w", op, err)
+	return &cappedError{op: op, err: err}
 }
+
+// cappedError is an error that is not a status of Keycloak, with its text cut by capMessage; errors.Is and errors.As still reach
+// the error under it.
+type cappedError struct {
+	op  string
+	err error
+}
+
+func (e *cappedError) Error() string { return e.op + ": " + capMessage(e.err.Error()) }
+
+func (e *cappedError) Unwrap() error { return e.err }

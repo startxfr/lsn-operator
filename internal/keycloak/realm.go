@@ -115,24 +115,56 @@ type RealmAdmin interface {
 
 func (c *client) GetRealm(ctx context.Context, name string) (*Realm, error) {
 	var out *Realm
-	err := c.call(ctx, "read realm "+name, func(token string) error {
-		r, err := c.gc.GetRealm(ctx, token, name)
+	op := "read realm " + name
+	err := c.call(ctx, op, func(token string) error {
+		// Read here into the fields that the operator uses only: the representation of gocloak holds every client of the realm,
+		// and a list of empty clients would cost hundreds of bytes each (M1 of lsn-main's review of f684f820). encoding/json skips
+		// the fields that it does not know without making anything of them.
+		resp, err := c.gc.RestyClient().R().SetContext(withJSONBudget(ctx, narrowJSONValues)).SetAuthToken(token).
+			Get(c.base + "/admin/realms/" + url.PathEscape(name))
 		if err != nil {
 			return err
 		}
-		out = &Realm{
-			Name: gocloak.PString(r.Realm), DisplayName: gocloak.PString(r.DisplayName),
-			Enabled: gocloak.PBool(r.Enabled), SSLRequired: gocloak.PString(r.SSLRequired),
-			RegistrationAllowed: gocloak.PBool(r.RegistrationAllowed), ResetPasswordAllowed: gocloak.PBool(r.ResetPasswordAllowed),
-			RememberMe: gocloak.PBool(r.RememberMe), DuplicateEmailsAllowed: gocloak.PBool(r.DuplicateEmailsAllowed),
-			LoginWithEmailAllowed: gocloak.PBool(r.LoginWithEmailAllowed),
-			AccessTokenLifespan:   gocloak.PInt(r.AccessTokenLifespan), SSOSessionIdleTimeout: gocloak.PInt(r.SSOSessionIdleTimeout),
-			SSOSessionMaxLifespan: gocloak.PInt(r.SSOSessionMaxLifespan), Attributes: r.Attributes,
+		if resp.IsError() {
+			return &Error{Op: op, Status: resp.StatusCode(), Message: capMessage(resp.Status())}
 		}
+		var r readRealm
+		if resp.StatusCode() != http.StatusOK || json.Unmarshal(resp.Body(), &r) != nil || r.Realm != name ||
+			len(r.Attributes) > maxRealmAttributes {
+			// A 200 that is not the realm asked for (another realm, an empty object, too many attributes), or a 2xx that is not a
+			// 200, is no realm: never one without attributes, which a reader could take for a realm that it may not view
+			// (lsn-security on decision I). Neither a 404 nor a 403.
+			return &Error{Op: op, Status: resp.StatusCode(), Message: "the answer is not realm " + name}
+		}
+		out = &Realm{Name: r.Realm, DisplayName: r.DisplayName, Enabled: r.Enabled, SSLRequired: r.SSLRequired,
+			RegistrationAllowed: r.RegistrationAllowed, ResetPasswordAllowed: r.ResetPasswordAllowed, RememberMe: r.RememberMe,
+			DuplicateEmailsAllowed: r.DuplicateEmailsAllowed, LoginWithEmailAllowed: r.LoginWithEmailAllowed,
+			AccessTokenLifespan: r.AccessTokenLifespan, SSOSessionIdleTimeout: r.SSOSessionIdleTimeout,
+			SSOSessionMaxLifespan: r.SSOSessionMaxLifespan, Attributes: r.Attributes}
 		return nil
 	})
 	return out, c.confirmNotFound(ctx, err, name, true)
 }
+
+// readRealm is the part of a realm that the operator reads.
+type readRealm struct {
+	Realm                  string            `json:"realm"`
+	DisplayName            string            `json:"displayName"`
+	Enabled                bool              `json:"enabled"`
+	SSLRequired            string            `json:"sslRequired"`
+	RegistrationAllowed    bool              `json:"registrationAllowed"`
+	ResetPasswordAllowed   bool              `json:"resetPasswordAllowed"`
+	RememberMe             bool              `json:"rememberMe"`
+	DuplicateEmailsAllowed bool              `json:"duplicateEmailsAllowed"`
+	LoginWithEmailAllowed  bool              `json:"loginWithEmailAllowed"`
+	AccessTokenLifespan    int               `json:"accessTokenLifespan"`
+	SSOSessionIdleTimeout  int               `json:"ssoSessionIdleTimeout"`
+	SSOSessionMaxLifespan  int               `json:"ssoSessionMaxLifespan"`
+	Attributes             map[string]string `json:"attributes"`
+}
+
+// maxRealmAttributes bounds the attributes of a realm that the operator reads.
+const maxRealmAttributes = 512
 
 // maxListedRealms bounds the list that confirmNotFound reads.
 const maxListedRealms = 10000
@@ -161,11 +193,15 @@ func (c *client) confirmNotFound(ctx context.Context, err error, realm string, r
 		e.Unconfirmed, e.ProbeForbidden = true, true
 	case lerr == nil:
 		e.Unconfirmed = realmGone && slices.Contains(names, realm)
+		e.ProbeListed = e.Unconfirmed
 	case !answered:
 		e.Unconfirmed, e.ProbeUnanswered = true, true
 	default:
 		e.Unconfirmed = true
 		e.ProbeForbidden = !probe.Login && probe.Status == http.StatusForbidden
+		if !e.ProbeForbidden {
+			e.ProbeStatus = probe.Status
+		}
 	}
 	return err
 }
@@ -175,7 +211,7 @@ func (c *client) realmNames(ctx context.Context) ([]string, error) {
 	var names []string
 	op := "list the realms"
 	err := c.call(ctx, op, func(token string) error {
-		resp, err := c.gc.RestyClient().R().SetContext(ctx).SetAuthToken(token).
+		resp, err := c.gc.RestyClient().R().SetContext(withJSONBudget(ctx, narrowJSONValues)).SetAuthToken(token).
 			SetQueryParam("briefRepresentation", "true").Get(c.base + "/admin/realms")
 		if err != nil {
 			return err

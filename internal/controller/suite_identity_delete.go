@@ -83,7 +83,7 @@ func (r *SuiteReconciler) cleanUpIdentity(ctx context.Context, s *lasuitev1alpha
 	rec := live.Status.ManagedIdentity.DeepCopy() // written back only by persistRecord
 	fallback := rec == nil || len(rec.Realms) == 0
 	if fallback {
-		rec = fallbackRecord(s, sp)
+		rec = fallbackRecord(live, sp) // live: the flag of the identity sync client too (S7 of lsn-security's review of f684f820)
 	}
 	work := identityWork(s, rec)
 	if len(work) == 0 {
@@ -135,7 +135,7 @@ func (r *SuiteReconciler) cleanUpIdentity(ctx context.Context, s *lasuitev1alpha
 			// included): the next pass may not read the realm (C2 of lsn-security's R11 re-check). A write that fails holds the
 			// Suite: the status is the only place that keeps it.
 			if markVerified(rec, x.Name) {
-				if err := r.persistRecord(ctx, s, rec, x.Name); err != nil {
+				if err := r.persistRecord(ctx, s, rec, x.Name, fallback); err != nil {
 					return fmt.Errorf("record that realm %s is the Suite's: %w", x.Name, err)
 				}
 			}
@@ -211,24 +211,35 @@ func markVerified(rec *lasuitev1alpha1.IdentityRecord, name string) bool {
 // persistRecord writes the record of a Suite that is being deleted as soon as the cleanup learns that a realm is the Suite's: a
 // realm that Keycloak showed tagged with the Suite stays followed when a later pass cannot read it (C2 of lsn-security's R11
 // re-check). A merge patch with an optimistic lock on the Suite read again, retried on a conflict. The record written is the one
-// read, with Verified set on realm: an edit of the record by the cluster admin between the passes stays (a nit of lsn-security's
-// review of d8d13f21); a Suite with no stored record gets rec, the record that the cleanup derived from its spec.
+// read again, with Verified set on realm: an edit of the record by the cluster admin between the passes stays. Only a record that
+// the cleanup derived from the spec (derived: fallbackRecord) is written when none is stored; a stored record that was emptied or
+// removed since the pass read it is never written back: the pass reads again (S4 of the reviews of f684f820).
 func (r *SuiteReconciler) persistRecord(ctx context.Context, s *lasuitev1alpha1.Suite, rec *lasuitev1alpha1.IdentityRecord,
-	realm string) error {
+	realm string, derived bool) error {
+	var written *lasuitev1alpha1.IdentityRecord
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		fresh := &lasuitev1alpha1.Suite{}
 		if err := r.reader().Get(ctx, client.ObjectKeyFromObject(s), fresh); err != nil {
 			return err
 		}
-		base := fresh.DeepCopy()
-		next := rec.DeepCopy()
-		if stored := fresh.Status.ManagedIdentity.DeepCopy(); stored != nil && len(stored.Realms) > 0 {
-			if !markVerified(stored, realm) {
-				return nil // the cluster admin took that realm out of the record: it is not written back
-			}
-			next = stored
+		if fresh.UID != s.UID {
+			return errors.New("the Suite was made again while its cleanup ran")
 		}
-		rec = next
+		base := fresh.DeepCopy()
+		var next *lasuitev1alpha1.IdentityRecord
+		switch stored := fresh.Status.ManagedIdentity; {
+		case stored != nil && len(stored.Realms) > 0:
+			next = stored.DeepCopy()
+			if !markVerified(next, realm) {
+				written = next // the cluster admin took that realm out of the record: it is not written back
+				return nil
+			}
+		case derived:
+			next = rec.DeepCopy()
+		default:
+			return errors.New("the record of the Suite was emptied since this pass read it: the next pass reads it again")
+		}
+		written = next
 		fresh.Status.ManagedIdentity = next.DeepCopy()
 		if err := r.Status().Patch(ctx, fresh, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}),
 			strictFields); err != nil {
@@ -240,7 +251,7 @@ func (r *SuiteReconciler) persistRecord(ctx context.Context, s *lasuitev1alpha1.
 	if err != nil {
 		return client.IgnoreNotFound(err)
 	}
-	s.Status.ManagedIdentity = rec.DeepCopy()
+	s.Status.ManagedIdentity = written.DeepCopy()
 	return nil
 }
 
@@ -283,7 +294,10 @@ func crdsTooOld(err error, what string) error {
 	if err == nil {
 		return nil
 	}
-	if strict := (apierrors.IsBadRequest(err) || apierrors.IsInvalid(err)) && strings.Contains(err.Error(), "strict decoding error"); !strict {
+	// The field that the API server names is in plain quotes; an object that it quotes in its message has every quote of a
+	// tenant text escaped, so that text never matches (n7 of lsn-main's review of f684f820).
+	if strict := (apierrors.IsBadRequest(err) || apierrors.IsInvalid(err)) &&
+		strings.Contains(err.Error(), `strict decoding error: unknown field "`); !strict {
 		return err
 	}
 	var fields []string
@@ -293,7 +307,7 @@ func crdsTooOld(err error, what string) error {
 	slices.Sort(fields)
 	fields = slices.Compact(fields)
 	if len(fields) == 0 {
-		return errCRDsTooOld(what)
+		return err
 	}
 	return fmt.Errorf("%w (unknown fields %s)", errCRDsTooOld(what), strings.Join(fields, ", "))
 }
@@ -632,8 +646,8 @@ func (r *SuiteReconciler) recordResiduals(ctx context.Context, s *lasuitev1alpha
 
 // errCRDsTooOld is the error of a status write that the API server pruned: what holds the Suite is never lost without a word.
 func errCRDsTooOld(what string) error {
-	return fmt.Errorf("the API server did not keep %s: %w; install the CRDs of v0.12 before its operator (upgrading.md)", what,
-		ErrCRDsTooOld)
+	return fmt.Errorf("the API server refused to write %s: %w; install the CRDs of v0.12 before its operator (upgrading.md)",
+		what, ErrCRDsTooOld)
 }
 
 // residualsWhenNotEnrolled records, for a deleted Suite whose namespace is no longer enrolled for its platform, the realms of its

@@ -345,8 +345,18 @@ sees no realm; an empty list counts as that refusal) is never taken as gone: a S
 deleted Suite leaves an entry `Forbidden` with the Warning `IdentityRealmNotConfirmed`. This is also what a deleted Suite with
 `Delete` gives when its realm was the last one that the client of the operator could see: the operator reads every realm
 again after its delete, and a 404 that it cannot confirm is no proof. A realm that answers 404 while Keycloak lists it (a
-proxy or a WAF in front of Keycloak answered) is there: the operator makes, records and ends nothing on it, and says so in
-`IdentityReady`. Check that a realm is gone with an admin of the master realm, since the client of the operator sees no realm:
+proxy or a WAF in front of Keycloak answered) is there: the operator makes, records and ends nothing on it, and, for the realm
+that a Suite uses, says so in `IdentityReady`. A 404 that the list of the realms neither confirms nor contradicts (the list
+answered another status) holds as well, and the message names the status of the list. An empty list of all the clients of a
+realm counts as a refusal too: Keycloak leaves out of it what its caller may not view, and a realm always has clients of its own
+(`realm-management`, `broker`). The identity sync client of Messages is revoked for good only once that list no longer shows
+it. After a realm delete, a read refused (403) holds the Suite for one pass, then counts as a refusal with an entry; a read with
+no answer, a 5xx or a listed 404 holds it until the bound of a namespace that goes away: nothing is taken as gone on an answer
+that proves nothing.
+
+The operator confirms a 404 from the list of the realms that its client may see: with more than 10000 visible realms, no 404 is
+confirmed and no new realm is made (a refused list still makes the first one). Every answer of Keycloak is read through bounds:
+1.5 MiB of body, 100000 JSON values, 64 KiB of headers, and no compression; an answer over them is no answer. Check that a realm is gone with an admin of the master realm, since the client of the operator sees no realm:
 the admin console, or `kcadm.sh get realms --fields realm`. Once you checked that the realm is gone, mark it revoked in the record of the Suite (`kubectl patch suite <suite> -n <namespace> --subresource=status
 --type=json`, with a `test` of the name at that index of `/status/managedIdentity/realms`, then `add` its `revoked` with
 `true`), or remove the entry of the platform.

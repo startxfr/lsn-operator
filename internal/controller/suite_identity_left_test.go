@@ -14,6 +14,8 @@ import (
 	"go/parser"
 	"go/token"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -1108,7 +1110,7 @@ var _ = Describe("Suite left identity", func() {
 				case "probe-403":
 					return &keycloak.Error{Op: op, Status: http.StatusNotFound, Unconfirmed: true, ProbeForbidden: true}
 				case "unconfirmed":
-					return &keycloak.Error{Op: op, Status: http.StatusNotFound, Unconfirmed: true}
+					return &keycloak.Error{Op: op, Status: http.StatusNotFound, Unconfirmed: true, ProbeListed: true}
 				}
 				return &keycloak.Error{Op: "log in to the master realm", Status: http.StatusNotFound, Login: true}
 			}
@@ -1131,7 +1133,7 @@ var _ = Describe("Suite left identity", func() {
 				c := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady)
 				Expect(c).NotTo(BeNil(), name)
 				Expect(c.Message).To(ContainSubstring("although Keycloak lists it"), name)
-				reconcileSuite(r, key)
+				s = reconcileSuite(r, key)
 			}
 			Expect(fake.HasRealm(realm)).To(BeTrue(), "%s: the realm is made", name)
 			c := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady)
@@ -1190,7 +1192,7 @@ var _ = Describe("Suite left identity", func() {
 		recorder := events.NewFakeRecorder(20)
 		r.Recorder = recorder
 		fake.Fail = func(op string) error {
-			if op == "read realm "+realm || op == "find client "+identity.IdentitySyncClientID+" in realm "+realm {
+			if op == "read realm "+realm || op == "list the clients of realm "+realm {
 				return &keycloak.Error{Op: op, Status: http.StatusNotFound, Unconfirmed: true, ProbeForbidden: true}
 			}
 			return nil
@@ -1202,6 +1204,7 @@ var _ = Describe("Suite left identity", func() {
 			lasuitev1alpha1.ReasonRevocationPending)
 		Expect(c.Message).To(ContainSubstring("cannot confirm it"))
 		Expect(c.Message).NotTo(ContainSubstring("right"))
+		fake.Fail = nil
 		Expect(ownedBy(fake, realm, "default/"+name)).To(ConsistOf("docs", "drive", "messages"))
 		Expect(recorder.Events).NotTo(Receive(ContainSubstring("IdentitySyncRevokeFailed")))
 	})
@@ -1254,24 +1257,73 @@ var _ = Describe("Suite left identity", func() {
 			Expect(err).NotTo(HaveOccurred())
 			s.Status.ManagedIdentity.IdentitySyncRevoked = false
 			Expect(k8sClient.Status().Update(ctx, s)).To(Succeed())
-			finds := 0
-			fake.Fail = func(op string) error {
-				if op != "find client "+identity.IdentitySyncClientID+" in realm "+realm {
-					return nil
-				}
-				if finds++; finds < 2 {
-					return nil
-				}
-				if variant == "500" {
-					return &keycloak.Error{Op: op, Status: http.StatusInternalServerError}
-				}
-				return &keycloak.Error{Op: op, Status: http.StatusNotFound, Unconfirmed: true}
+			failure := &keycloak.Error{Op: "list the clients of realm " + realm, Status: http.StatusInternalServerError}
+			if variant == "unconfirmed" {
+				failure = &keycloak.Error{Op: "list the clients of realm " + realm, Status: http.StatusNotFound, Unconfirmed: true}
 			}
+			admin := &failListAfterDelete{Admin: fake, err: failure}
+			r.NewKeycloakAdmin = func(keycloak.Config, keycloak.Credentials) (keycloak.Admin, error) { return admin, nil }
+			r.admins = adminCache{}
 			s = reconcileSuite(r, key)
-			Expect(finds).To(BeNumerically(">=", 2), "the check after the delete ran")
+			Expect(admin.failed).To(BeTrue(), "the check after the delete ran")
 			Expect(s.Status.ManagedIdentity.IdentitySyncRevoked).To(BeFalse())
 		})
 	}
+
+	It("S2 of the reviews of f684f820: the identity sync client is judged on the list of all the clients, never on an empty "+
+		"list of its clientId", func() {
+		name := "lft-s2"
+		key, fake, r := setup(name, testNamespace)
+		realm := "default-" + name
+		s := reconcileSuite(r, key)
+		_, err := fake.CreateClient(ctx, realm, keycloak.OIDCClient{ClientID: identity.IdentitySyncClientID, Enabled: true,
+			Attributes: map[string]string{keycloak.ManagedAttribute: identity.Owner(s)}})
+		Expect(err).NotTo(HaveOccurred())
+		s.Status.ManagedIdentity.IdentitySyncRevoked = false
+		Expect(k8sClient.Status().Update(ctx, s)).To(Succeed())
+		// Something answers an empty list to the clientId of the sync client, and lies to its delete: it stays, the flag stays off.
+		r.NewKeycloakAdmin = func(keycloak.Config, keycloak.Credentials) (keycloak.Admin, error) {
+			return emptySyncFind{Admin: lyingDeleteAdmin{Admin: fake}}, nil
+		}
+		r.admins = adminCache{}
+		s = reconcileSuite(r, key)
+		Expect(clientOf(fake, realm, identity.IdentitySyncClientID)).NotTo(BeNil())
+		Expect(s.Status.ManagedIdentity.IdentitySyncRevoked).To(BeFalse())
+		By("the control: the delete takes, the list no longer shows it, and the flag is set")
+		r.NewKeycloakAdmin = func(keycloak.Config, keycloak.Credentials) (keycloak.Admin, error) {
+			return emptySyncFind{Admin: fake}, nil
+		}
+		r.admins = adminCache{}
+		s = reconcileSuite(r, key)
+		Expect(clientOf(fake, realm, identity.IdentitySyncClientID)).To(BeNil())
+		Expect(s.Status.ManagedIdentity.IdentitySyncRevoked).To(BeTrue())
+	})
+
+	It("n6 of lsn-main's review of f684f820: a realm that answers its create and then shows another owner gets nothing written", func() {
+		name := "lft-n6"
+		key, fake, r := setup(name, testNamespace)
+		realm := "default-" + name
+		Expect(fake.CreateRealm(ctx, identity.DesiredRealm(realm, "other-ns/other"))).To(Succeed())
+		first := true
+		fake.Fail = func(op string) error {
+			if op == "read realm "+realm && first {
+				first = false
+				return &keycloak.Error{Op: op, Status: http.StatusNotFound}
+			}
+			return nil
+		}
+		r.NewKeycloakAdmin = func(keycloak.Config, keycloak.Credentials) (keycloak.Admin, error) {
+			return lyingCreateAdmin{Admin: fake}, nil
+		}
+		r.admins = adminCache{}
+		_, _ = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		s := &lasuitev1alpha1.Suite{}
+		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+		c := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionFalse,
+			lasuitev1alpha1.ReasonRealmConflict)
+		Expect(c.Message).To(ContainSubstring("does not show this Suite as its owner"))
+		Expect(ownedBy(fake, realm, identity.Owner(s))).To(BeEmpty(), "no client of this Suite in a realm of another")
+	})
 
 	It("T6 of lsn-security's R11 verdict on d8d13f21: a realm made again on a changed Keycloak, after a confirmed 404, is "+
 		"RecordMismatch for the former one, never EndpointChanged", func() {
@@ -1467,7 +1519,7 @@ var _ = Describe("Suite left identity", func() {
 				id, err := fake.CreateClient(ctx, realm, keycloak.OIDCClient{ClientID: identity.IdentitySyncClientID, Enabled: true,
 					Attributes: map[string]string{keycloak.ManagedAttribute: identity.Owner(s)}})
 				Expect(err).NotTo(HaveOccurred())
-				op := "find client " + identity.IdentitySyncClientID + " in realm " + realm
+				op := "list the clients of realm " + realm // the sync client is judged on the list of all the clients (S2)
 				if step == "delete" {
 					op = "delete client " + id + " in realm " + realm
 				}
@@ -1804,7 +1856,11 @@ var _ = Describe("Suite left identity", func() {
 			"the former clients wait until the new realm is reconciled at this generation")
 		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityLeftover, metav1.ConditionTrue,
 			lasuitev1alpha1.ReasonRevocationPending)
+		drive, messages := secret(testNamespace, "lft-rename-drive-oidc").UID, secret(testNamespace, "lft-rename-messages-oidc").UID
 		reconcileSuite(r, key)
+		Expect(secret(testNamespace, "lft-rename-drive-oidc").UID).To(Equal(drive),
+			"a Suite that manages another realm deletes no Secret of the clients that it revokes, on the waiting path too")
+		Expect(secret(testNamespace, "lft-rename-messages-oidc").UID).To(Equal(messages))
 		Expect(ownedBy(fake, old, "default/lft-rename")).To(ConsistOf("docs"),
 			"Docs has not rolled onto the Secret of the new realm, whose name is the same: its former client stays")
 		docsAvailable(testNamespace, "lft-rename-docs-oidc", true)
@@ -2082,6 +2138,60 @@ var _ = Describe("Suite left identity", func() {
 			Expect(reads).To(BeNumerically(">=", 2), "read again after the delete")
 			Expect(gone(key)).To(BeTrue(), "released, with an entry")
 			Expect(platformOf("del-f1b").Status.IdentityResiduals).To(ContainElement(SatisfyAll(
+				HaveField("Realm", realm), HaveField("Reason", residualForbidden))))
+		})
+
+		for _, variant := range []string{"confirmed 404 on the delete", "listed 404", "unanswered 404", "503", "500"} {
+			It("S4 of lsn-main's review of f684f820: a realm delete whose effect is not shown ("+variant+") holds the Suite, "+
+				"with no entry", func() {
+				name := "del-s4-" + strings.ReplaceAll(strings.ReplaceAll(variant, " ", "-"), "404-on-the-delete", "del")
+				key, fake, r := setup(name, testNamespace, func(s *lasuitev1alpha1.Suite) {
+					s.Spec.DeletionPolicy = lasuitev1alpha1.DeletionPolicyDelete
+				})
+				realm := "default-" + name
+				reconcileSuite(r, key)
+				if variant == "confirmed 404 on the delete" {
+					failOn(fake, "delete realm "+realm, http.StatusNotFound)
+				} else {
+					r.NewKeycloakAdmin = func(keycloak.Config, keycloak.Credentials) (keycloak.Admin, error) {
+						return lyingRealmDeleteAdmin{Admin: fake}, nil
+					}
+					r.admins = adminCache{}
+					reads := 0
+					fake.Fail = func(op string) error {
+						if op != "read realm "+realm {
+							return nil
+						}
+						if reads++; reads < 2 {
+							return nil
+						}
+						switch variant {
+						case "listed 404":
+							return &keycloak.Error{Op: op, Status: http.StatusNotFound, Unconfirmed: true, ProbeListed: true}
+						case "unanswered 404":
+							return &keycloak.Error{Op: op, Status: http.StatusNotFound, Unconfirmed: true, ProbeUnanswered: true}
+						case "503":
+							return &keycloak.Error{Op: op, Status: http.StatusServiceUnavailable}
+						}
+						return &keycloak.Error{Op: op, Status: http.StatusInternalServerError}
+					}
+				}
+				Expect(deleteSuite(r, key)).NotTo(Succeed())
+				Expect(gone(key)).To(BeFalse(), "never released on that answer")
+				Expect(fake.HasRealm(realm)).To(BeTrue())
+				Expect(platformOf(name).Status.IdentityResiduals).To(BeEmpty())
+			})
+		}
+
+		It("F5 and S3 of the reviews of f684f820: an empty list of all the clients at deletion is a refusal: an entry, and the "+
+			"Suite is released", func() {
+			key, fake, r := setup("del-f5", testNamespace)
+			realm := "default-del-f5"
+			reconcileSuite(r, key)
+			fake.Hidden = map[string]bool{realm: true}
+			Expect(deleteSuite(r, key)).To(Succeed())
+			Expect(gone(key)).To(BeTrue())
+			Expect(platformOf("del-f5").Status.IdentityResiduals).To(ContainElement(SatisfyAll(
 				HaveField("Realm", realm), HaveField("Reason", residualForbidden))))
 		})
 
@@ -3044,6 +3154,45 @@ type lyingRealmDeleteAdmin struct {
 
 func (lyingRealmDeleteAdmin) DeleteRealm(context.Context, string) error { return nil }
 
+// failListAfterDelete fails the first list of the clients that follows a client delete.
+type failListAfterDelete struct {
+	keycloak.Admin
+	err             *keycloak.Error
+	deleted, failed bool
+}
+
+func (a *failListAfterDelete) DeleteClient(ctx context.Context, realm, id string) error {
+	a.deleted = true
+	return a.Admin.DeleteClient(ctx, realm, id)
+}
+
+func (a *failListAfterDelete) ListClients(ctx context.Context, realm string) ([]keycloak.OIDCClient, error) {
+	if a.deleted && !a.failed {
+		a.failed = true
+		return nil, a.err
+	}
+	return a.Admin.ListClients(ctx, realm)
+}
+
+// emptySyncFind answers the list of the clientId of the identity sync client with nothing, as a proxy or a lost right does.
+type emptySyncFind struct {
+	keycloak.Admin
+}
+
+func (a emptySyncFind) FindClient(ctx context.Context, realm, clientID string) (*keycloak.OIDCClient, error) {
+	if clientID == identity.IdentitySyncClientID {
+		return nil, &keycloak.Error{Op: "find client " + clientID + " in realm " + realm, Status: http.StatusNotFound}
+	}
+	return a.Admin.FindClient(ctx, realm, clientID)
+}
+
+// lyingCreateAdmin answers every realm create with success and makes nothing.
+type lyingCreateAdmin struct {
+	keycloak.Admin
+}
+
+func (lyingCreateAdmin) CreateRealm(context.Context, keycloak.Realm) error { return nil }
+
 // refusingLyingAdmin refuses (403) the delete of the client refused and answers every other client delete with success, deleting
 // nothing.
 type refusingLyingAdmin struct {
@@ -3660,7 +3809,7 @@ func TestRecordWritesAreStrictAndLocked(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec.Realms[0].Verified = true
-	if err := r.persistRecord(ctx, pass, rec, "a"); err != nil {
+	if err := r.persistRecord(ctx, pass, rec, "a", false); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(validations, []string{"Strict", "Strict"}) {
@@ -3760,7 +3909,7 @@ func TestPersistRecordKeepsAnEditOfTheAdmin(t *testing.T) {
 	// The pass read the record before the admin marked b revoked.
 	pass := &lasuitev1alpha1.IdentityRecord{PlatformUID: "p1",
 		Realms: []lasuitev1alpha1.RecordedRealm{{Name: "a", FromSpec: true, Verified: true}, {Name: "b"}}}
-	if err := r.persistRecord(ctx, s.DeepCopy(), pass, "a"); err != nil {
+	if err := r.persistRecord(ctx, s.DeepCopy(), pass, "a", false); err != nil {
 		t.Fatal(err)
 	}
 	got := &lasuitev1alpha1.Suite{}
@@ -3806,6 +3955,18 @@ func TestCreateAppRecordsStrictly(t *testing.T) {
 	}
 	if !slices.Equal(validations, []string{"Strict"}) {
 		t.Fatalf("field validations %q, want one Strict", validations)
+	}
+	// R11 of reviewer B: a strict refusal of old CRDs is ErrCRDsTooOld, and the error carries no text of the object.
+	refused := interceptor.NewClient(base, interceptor.Funcs{
+		SubResourceUpdate: func(context.Context, client.Client, string, client.Object, ...client.SubResourceUpdateOption) error {
+			return apierrors.NewBadRequest(`{"metadata":{"annotations":{"example.org/marker":"a-value-of-the-object"}}} ` +
+				`strict decoding error: unknown field "status.createdApps"`)
+		}})
+	r = &SuiteReconciler{Client: refused, APIReader: refused, Scheme: base.Scheme()}
+	g2 := &lasuitev1alpha1.Grist{ObjectMeta: metav1.ObjectMeta{Name: "grist-2", Namespace: "acme", UID: "u-grist-2"}}
+	err := r.createApp(ctx, s, grist, g2)
+	if !errors.Is(err, ErrCRDsTooOld) || strings.Contains(err.Error(), "a-value-of-the-object") {
+		t.Fatalf("a strict refusal: %v", err)
 	}
 }
 
@@ -3922,12 +4083,16 @@ func TestPersistStatusIsStrict(t *testing.T) {
 // bad request (an update) or as invalid (a merge patch), is ErrCRDsTooOld with the names of the unknown fields and nothing of the
 // object; any other bad request is left as it is.
 func TestCRDsTooOldNamesTheFieldsOnly(t *testing.T) {
-	object := `{"metadata":{"annotations":{"example.org/marker":"a-value-of-the-object"}}}`
+	// The 422 of a merge patch quotes the patched object (%q): a tenant text in it, even one that holds the phrase of a strict
+	// decoding error, has its quotes escaped.
+	tenant := `{"metadata":{"annotations":{"example.org/marker":"a-value-of-the-object strict decoding error: unknown field \"evil\""}}}`
+	object := fmt.Sprintf("%q", tenant)
 	strict := `strict decoding error: unknown field "status.managedIdentity", unknown field "status.identityResiduals"`
 	for name, err := range map[string]error{
 		"bad request": apierrors.NewBadRequest(object + " " + strict),
 		"invalid": &apierrors.StatusError{ErrStatus: metav1.Status{Status: metav1.StatusFailure, Code: http.StatusUnprocessableEntity,
-			Reason: metav1.StatusReasonInvalid, Message: "Suite.lasuite.startx.fr \"acme\" is invalid: " + strict + " " + object}},
+			Reason: metav1.StatusReasonInvalid, Message: "Suite.lasuite.startx.fr \"acme\" is invalid: status: Invalid value: " +
+				object + ": " + strict}},
 	} {
 		got := crdsTooOld(err, "x")
 		if !errors.Is(got, ErrCRDsTooOld) || strings.Contains(got.Error(), "a-value-of-the-object") ||
@@ -3938,5 +4103,265 @@ func TestCRDsTooOldNamesTheFieldsOnly(t *testing.T) {
 	other := apierrors.NewBadRequest("the request is not valid")
 	if got := crdsTooOld(other, "x"); got != other {
 		t.Errorf("another bad request: %v", got)
+	}
+	onlyTenant := &apierrors.StatusError{ErrStatus: metav1.Status{Status: metav1.StatusFailure, Code: http.StatusUnprocessableEntity,
+		Reason: metav1.StatusReasonInvalid, Message: "Suite.lasuite.startx.fr \"acme\" is invalid: metadata: Invalid value: " + object}}
+	if got := crdsTooOld(onlyTenant, "x"); got != onlyTenant {
+		t.Errorf("a tenant text with the phrase is relabelled: %v", got)
+	}
+	if got := crdsTooOld(onlyTenant, "x"); strings.Contains(got.Error(), "evil") && errors.Is(got, ErrCRDsTooOld) {
+		t.Errorf("a field of a tenant text is named: %v", got)
+	}
+}
+
+// TestSecretsOfRevokedClientsGoOnlyWhenUnlisted is the positive control of F6 (lsn-security's review of f684f820): the Secret of a
+// revoked client that the new list no longer shows goes, the one of a client that it still shows stays.
+func TestSecretsOfRevokedClientsGoOnlyWhenUnlisted(t *testing.T) {
+	ctx := context.Background()
+	scheme := recordScheme(t)
+	s, _ := kindsSuite()
+	objs := make([]client.Object, 0, 2)
+	for _, id := range []string{"gone", "still"} {
+		sec := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: s.Namespace, Name: clientSecretName(s, id)}}
+		if err := controllerutil.SetControllerReference(s, sec, scheme); err != nil {
+			t.Fatal(err)
+		}
+		objs = append(objs, sec)
+	}
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()
+	r := &SuiteReconciler{Client: cl, Scheme: scheme}
+	r.secretsOfRevoked(ctx, s, []string{"gone", "still"}, map[string]bool{"still": true})
+	if err := cl.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: clientSecretName(s, "gone")}, &corev1.Secret{}); err == nil {
+		t.Error("the Secret of a client that the list no longer shows stays")
+	}
+	if err := cl.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: clientSecretName(s, "still")}, &corev1.Secret{}); err != nil {
+		t.Errorf("the Secret of a client that the list still shows: %v", err)
+	}
+}
+
+// TestPersistRecordNeverWritesBackAnEmptiedRecord holds S4 of the reviews of f684f820: a stored record that was emptied or
+// removed since the pass read it is never written back; only a record derived from the spec is written when none is stored.
+func TestPersistRecordNeverWritesBackAnEmptiedRecord(t *testing.T) {
+	ctx := context.Background()
+	scheme := recordScheme(t)
+	for name, c := range map[string]struct {
+		stored  *lasuitev1alpha1.IdentityRecord
+		derived bool
+		written bool
+	}{
+		"emptied":           {&lasuitev1alpha1.IdentityRecord{PlatformUID: "p1"}, false, false},
+		"removed":           {nil, false, false},
+		"derived, none yet": {nil, true, true},
+		// R7 of reviewer B: revokeIdentitySync makes a record with no realm; the realm derived from the spec is written with
+		// Verified, or C2 weakens back into a look.
+		"derived, a record without realms": {&lasuitev1alpha1.IdentityRecord{PlatformUID: "p1", IdentitySyncRevoked: true}, true, true},
+	} {
+		s, _ := kindsSuite()
+		stored := s.DeepCopy()
+		stored.Status.ManagedIdentity = c.stored
+		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(stored).WithStatusSubresource(stored).Build()
+		r := &SuiteReconciler{Client: cl}
+		rec := &lasuitev1alpha1.IdentityRecord{PlatformUID: "p1",
+			Realms: []lasuitev1alpha1.RecordedRealm{{Name: "a", FromSpec: true, Verified: true}}}
+		err := r.persistRecord(ctx, s.DeepCopy(), rec, "a", c.derived)
+		got := &lasuitev1alpha1.Suite{}
+		if gerr := cl.Get(ctx, client.ObjectKeyFromObject(s), got); gerr != nil {
+			t.Fatal(gerr)
+		}
+		has := got.Status.ManagedIdentity != nil && len(got.Status.ManagedIdentity.Realms) == 1
+		if has != c.written || (err == nil) != c.written {
+			t.Errorf("%s: written %v, err %v", name, has, err)
+		}
+	}
+	// A Suite made again under the same name is not written.
+	s, _ := kindsSuite()
+	again := s.DeepCopy()
+	again.UID = "another-uid"
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(again).WithStatusSubresource(again).Build()
+	if err := (&SuiteReconciler{Client: cl}).persistRecord(ctx, s.DeepCopy(), &lasuitev1alpha1.IdentityRecord{
+		Realms: []lasuitev1alpha1.RecordedRealm{{Name: "a"}}}, "a", true); err == nil {
+		t.Error("a Suite made again: no error")
+	}
+}
+
+// TestTheDroppedMaximumIsTheOneOfTheCRD ties maxResidualsDropped to the Maximum of status.identityResidualsDropped.
+func TestTheDroppedMaximumIsTheOneOfTheCRD(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "config", "crd", "bases", "lasuite.startx.fr_suiteplatforms.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	crd := string(b)
+	i := strings.Index(crd, "identityResidualsDropped:")
+	if i < 0 {
+		t.Fatal("no identityResidualsDropped in the CRD")
+	}
+	block := crd[i:min(len(crd), i+1200)]
+	if !strings.Contains(block, fmt.Sprintf("maximum: %d", maxResidualsDropped)) {
+		t.Errorf("the CRD does not say maximum: %d near identityResidualsDropped", maxResidualsDropped)
+	}
+}
+
+// TestConditionMessagesAreBounded: a condition message that holds a text of Keycloak is cut on a rune boundary (M2 of lsn-security's
+// review of f684f820).
+func TestConditionMessagesAreBounded(t *testing.T) {
+	s := &lasuitev1alpha1.Suite{}
+	setSuiteIdentity(s, metav1.ConditionFalse, "Test", "a"+strings.Repeat("é", 10000))
+	m := s.Status.Conditions[0].Message
+	if len(m) > maxConditionMessage || !utf8.ValidString(m) {
+		t.Errorf("a message of %d bytes, valid UTF-8 %v", len(m), utf8.ValidString(m))
+	}
+}
+
+// TestCRDsTooOldNamesAtMostEightFields holds F3c of lsn-security's mutant addendum on f684f820: an error that names many unknown
+// fields keeps at most maxUnknownFields of them, within the bound of a condition.
+func TestCRDsTooOldNamesAtMostEightFields(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("strict decoding error: ")
+	for i := range 20 {
+		fmt.Fprintf(&b, `unknown field "status.f%02d", `, i)
+	}
+	got := crdsTooOld(apierrors.NewBadRequest(b.String()), "x")
+	if !errors.Is(got, ErrCRDsTooOld) || strings.Count(got.Error(), "status.f") != maxUnknownFields || len(got.Error()) > 1024 {
+		t.Errorf("%d fields named in %d bytes: %v", strings.Count(got.Error(), "status.f"), len(got.Error()), got)
+	}
+}
+
+// TestSecretsOfGoneTellsAPassThatStops holds F6c of lsn-security's mutant addendum on f684f820: on the failure or waiting path, a
+// new list with no answer stops the pass, and an answered failure does not; neither deletes a Secret.
+func TestSecretsOfGoneTellsAPassThatStops(t *testing.T) {
+	ctx := context.Background()
+	scheme := recordScheme(t)
+	s, _ := kindsSuite()
+	f := keycloak.NewFake()
+	f.AddRealm("ns-acme", nil, nil)
+	sec := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: s.Namespace, Name: clientSecretName(s, "old-a")}}
+	if err := controllerutil.SetControllerReference(s, sec, scheme); err != nil {
+		t.Fatal(err)
+	}
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sec).Build()
+	r := &SuiteReconciler{Client: cl, Scheme: scheme}
+	if !r.secretsOfGone(ctx, silentListAdmin{Admin: f}, s, "ns-acme", []string{"old-a"}, true) {
+		t.Error("a list with no answer does not stop the pass")
+	}
+	if r.secretsOfGone(ctx, failingListAdmin{Admin: f}, s, "ns-acme", []string{"old-a"}, true) {
+		t.Error("an answered failure stops the pass")
+	}
+	if r.secretsOfGone(ctx, silentListAdmin{Admin: f}, s, "ns-acme", []string{"old-a"}, false) {
+		t.Error("with no Secret to delete, nothing is asked and nothing stops")
+	}
+	if err := cl.Get(ctx, client.ObjectKeyFromObject(sec), &corev1.Secret{}); err != nil {
+		t.Errorf("a Secret went: %v", err)
+	}
+}
+
+// TestPersistRecordKeepsARemovalOfTheAdmin holds N3 of lsn-security's mutant addendum on f684f820: a realm that the cluster admin
+// took out of the record during the pass is not written back, on the first write and on a write that conflicts with the admin's.
+func TestPersistRecordKeepsARemovalOfTheAdmin(t *testing.T) {
+	ctx := context.Background()
+	scheme := recordScheme(t)
+	pass := &lasuitev1alpha1.IdentityRecord{PlatformUID: "p1",
+		Realms: []lasuitev1alpha1.RecordedRealm{{Name: "a", FromSpec: true, Verified: true}, {Name: "b"}}}
+	removed := &lasuitev1alpha1.IdentityRecord{PlatformUID: "p1", Realms: []lasuitev1alpha1.RecordedRealm{{Name: "b"}}}
+	names := func(t *testing.T, cl client.Client, s *lasuitev1alpha1.Suite) []string {
+		t.Helper()
+		got := &lasuitev1alpha1.Suite{}
+		if err := cl.Get(ctx, client.ObjectKeyFromObject(s), got); err != nil {
+			t.Fatal(err)
+		}
+		out := make([]string, 0, len(got.Status.ManagedIdentity.Realms))
+		for _, x := range got.Status.ManagedIdentity.Realms {
+			out = append(out, x.Name)
+		}
+		return out
+	}
+	// Removed before the write.
+	s, _ := kindsSuite()
+	stored := s.DeepCopy()
+	stored.Status.ManagedIdentity = removed.DeepCopy()
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(stored).WithStatusSubresource(stored).Build()
+	if err := (&SuiteReconciler{Client: cl}).persistRecord(ctx, s.DeepCopy(), pass, "a", false); err != nil {
+		t.Fatal(err)
+	}
+	if got := names(t, cl, s); !slices.Equal(got, []string{"b"}) {
+		t.Errorf("removed before the write: %v, want [b]", got)
+	}
+	// Removed by the write that the patch of the pass conflicts with.
+	s, _ = kindsSuite()
+	stored = s.DeepCopy()
+	stored.Status.ManagedIdentity = &lasuitev1alpha1.IdentityRecord{PlatformUID: "p1",
+		Realms: []lasuitev1alpha1.RecordedRealm{{Name: "a", FromSpec: true}, {Name: "b"}}}
+	var base client.Client
+	conflicted := false
+	cl = fake.NewClientBuilder().WithScheme(scheme).WithObjects(stored).WithStatusSubresource(stored).
+		WithInterceptorFuncs(interceptor.Funcs{SubResourcePatch: func(ctx context.Context, c client.Client, sub string,
+			obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			if !conflicted {
+				conflicted = true
+				admin := &lasuitev1alpha1.Suite{}
+				if err := c.Get(ctx, client.ObjectKeyFromObject(obj), admin); err != nil {
+					return err
+				}
+				admin.Status.ManagedIdentity = removed.DeepCopy()
+				if err := c.Status().Update(ctx, admin); err != nil {
+					return err
+				}
+				return apierrors.NewConflict(lasuitev1alpha1.GroupVersion.WithResource("suites").GroupResource(),
+					obj.GetName(), errors.New("the admin wrote it"))
+			}
+			return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+		}}).Build()
+	base = cl
+	if err := (&SuiteReconciler{Client: base}).persistRecord(ctx, s.DeepCopy(), pass, "a", false); err != nil {
+		t.Fatal(err)
+	}
+	if got := names(t, cl, s); !conflicted || !slices.Equal(got, []string{"b"}) {
+		t.Errorf("removed by the conflicting write: %v (conflicted %v), want [b]", got, conflicted)
+	}
+}
+
+// listOnceThenSilent answers the first list of the clients, and no later one: Keycloak stops answering.
+type listOnceThenSilent struct {
+	keycloak.Admin
+	lists int
+}
+
+func (a *listOnceThenSilent) ListClients(ctx context.Context, realm string) ([]keycloak.OIDCClient, error) {
+	if a.lists++; a.lists > 1 {
+		return nil, &keycloak.Error{Op: "list the clients of realm " + realm, Status: http.StatusGatewayTimeout}
+	}
+	return a.Admin.ListClients(ctx, realm)
+}
+
+// TestAPassThatStopsOnTheRelistIsAFailure holds S6 of lsn-security's review of f684f820: in a realm that the Suite left, a client
+// that waits and one that goes, then a new list with no answer: the pass stops there, and it is a failure, so that the realms not
+// reached are named.
+func TestAPassThatStopsOnTheRelistIsAFailure(t *testing.T) {
+	ctx := context.Background()
+	scheme := recordScheme(t)
+	s, _ := kindsSuite()
+	f := keycloak.NewFake()
+	realm := "ns-acme"
+	if err := f.CreateRealm(ctx, identity.DesiredRealm(realm, identity.Owner(s))); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"docs", "drive"} {
+		if _, err := f.CreateClient(ctx, realm, keycloak.OIDCClient{ClientID: id,
+			Attributes: map[string]string{keycloak.ManagedAttribute: identity.Owner(s)}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := &SuiteReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).Build(), Scheme: scheme}
+	res := r.revokeIn(ctx, &listOnceThenSilent{Admin: f}, s, realm, map[string]string{"docs": "waits for Docs"}, "", true)
+	if !res.hung || !res.failed {
+		t.Fatalf("%+v, want hung and failed", res)
+	}
+}
+
+// TestCRDsTooOldLeavesAnUnnamedFieldAlone: a strict decoding error whose field is not one that the bounded pattern names (a name
+// over 128 characters) is left as it is, never relabelled without its fields.
+func TestCRDsTooOldLeavesAnUnnamedFieldAlone(t *testing.T) {
+	err := apierrors.NewBadRequest(`strict decoding error: unknown field "status.` + strings.Repeat("x", 200) + `"`)
+	if got := crdsTooOld(err, "x"); got != err {
+		t.Errorf("relabelled: %v", got)
 	}
 }

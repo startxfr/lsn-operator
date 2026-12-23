@@ -44,6 +44,10 @@ type proxiedKeycloak struct {
 	// clientsStatus, when set, answers every list of clients with this status and clientsBody (a page of a proxy, a 204).
 	clientsStatus int
 	clientsBody   string
+	// realmBody, when set, answers GET /admin/realms/acme with 200, realmType and this body.
+	realmBody, realmType string
+	// clientsType and clientsEncoding, when set, are the Content-Type and the Content-Encoding of the answer of clientsStatus.
+	clientsType, clientsEncoding string
 }
 
 const proxyPage = "<html><body><h1>404 Not Found</h1>nginx</body></html>"
@@ -81,6 +85,7 @@ func (k *proxiedKeycloak) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if k.listBody != "" {
+			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, k.listBody)
 			return
 		}
@@ -91,8 +96,18 @@ func (k *proxiedKeycloak) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, list)
 	case k.clientsStatus != 0 && strings.HasSuffix(path, "/clients") && r.Method == http.MethodGet:
 		w.Header().Set("Content-Type", "text/html")
+		if k.clientsType != "" {
+			w.Header().Set("Content-Type", k.clientsType)
+		}
+		if k.clientsEncoding != "" {
+			w.Header().Set("Content-Encoding", k.clientsEncoding)
+		}
 		w.WriteHeader(k.clientsStatus)
 		_, _ = io.WriteString(w, k.clientsBody)
+	case k.realmBody != "" && path == "/admin/realms/acme" && r.Method == http.MethodGet:
+		w.Header().Set("Content-Type", k.realmType)
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, k.realmBody)
 	case k.proxied:
 		w.Header().Set("Content-Type", "text/html")
 		w.WriteHeader(http.StatusNotFound)
@@ -266,7 +281,9 @@ func TestListedNotFound(t *testing.T) {
 		err  error
 		want bool
 	}{
-		{&Error{Status: http.StatusNotFound, Unconfirmed: true}, true},
+		{&Error{Status: http.StatusNotFound, Unconfirmed: true, ProbeListed: true}, true},
+		{&Error{Status: http.StatusNotFound, Unconfirmed: true}, false},
+		{&Error{Status: http.StatusNotFound, Unconfirmed: true, ProbeStatus: http.StatusInternalServerError}, false},
 		{&Error{Status: http.StatusNotFound}, false},
 		{&Error{Status: http.StatusNotFound, Unconfirmed: true, ProbeForbidden: true}, false},
 		{&Error{Status: http.StatusNotFound, Unconfirmed: true, ProbeUnanswered: true}, false},
@@ -327,12 +344,13 @@ func TestAListOfClientsIsDecodedStrictly(t *testing.T) {
 	if _, err := a.FindClient(ctx, "acme", "docs"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("an empty list of one clientId: %v, want ErrNotFound", err)
 	}
-	if list, err := a.ListClients(ctx, "acme"); err == nil || errors.Is(err, ErrNotFound) {
-		t.Errorf("an empty list of all the clients: %v, %v; want an error that is not ErrNotFound", list, err)
+	if list, err := a.ListClients(ctx, "acme"); err == nil || errors.Is(err, ErrNotFound) || !errors.Is(err, ErrForbidden) {
+		t.Errorf("an empty list of all the clients: %v, %v; want a refusal (ErrForbidden), not ErrNotFound", list, err)
 	}
 	// Null entries, or entries without id or clientId, are no list.
 	for _, body := range []string{`[null]`, `[{"clientId":"docs"}]`, `[{"id":"1"}]`, `[{"id":"1","clientId":"docs"}] []`} {
-		a := startProxied(t, &proxiedKeycloak{realms: []string{"acme"}, clientsStatus: http.StatusOK, clientsBody: body})
+		a := startProxied(t, &proxiedKeycloak{realms: []string{"acme"}, clientsStatus: http.StatusOK, clientsBody: body,
+			clientsType: "application/json"})
 		if list, err := a.ListClients(ctx, "acme"); err == nil {
 			t.Errorf("%s: %v, want an error", body, list)
 		}
@@ -345,7 +363,7 @@ func TestAHugeListIsRefusedWhileItIsDecoded(t *testing.T) {
 	ctx := context.Background()
 	body := "[" + strings.TrimSuffix(strings.Repeat("{},", 1<<20/3), ",") + "]"
 	clients := startProxied(t, &proxiedKeycloak{realms: []string{"acme"}, clientsStatus: http.StatusOK, clientsBody: body})
-	realms := startProxied(t, &proxiedKeycloak{proxied: true, listBody: strings.ReplaceAll(body, "{}", `{"realm":"r"}`)})
+	realms := startProxied(t, &proxiedKeycloak{proxied: true, listBody: "[" + strings.TrimSuffix(strings.Repeat(`{"realm":"r"},`, 100000), ",") + "]"})
 	var before, after runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&before)
@@ -360,7 +378,7 @@ func TestAHugeListIsRefusedWhileItIsDecoded(t *testing.T) {
 	}
 	many := "[" + strings.TrimSuffix(strings.Repeat(`{"id":"1","clientId":"c"},`, maxListedClients+1), ",") + "]"
 	if list, err := startProxied(t, &proxiedKeycloak{realms: []string{"acme"}, clientsStatus: http.StatusOK,
-		clientsBody: many}).ListClients(ctx, "acme"); err == nil {
+		clientsBody: many, clientsType: "application/json"}).ListClients(ctx, "acme"); err == nil {
 		t.Errorf("a list of %d clients: no error", len(list))
 	}
 	runtime.ReadMemStats(&after)
@@ -373,9 +391,9 @@ func TestAHugeListIsRefusedWhileItIsDecoded(t *testing.T) {
 // TestAnErrorMessageIsBounded: the text of an answer of Keycloak, or of something in front of it, is cut on a rune boundary (F7 of
 // lsn-security's review of d8d13f21).
 func TestAnErrorMessageIsBounded(t *testing.T) {
-	long := strings.Repeat("é", 100000)
+	long := "a" + strings.Repeat("é", 100000) // byte 256 is not a rune start
 	got := capMessage(long)
-	if len(got) > maxMessage+len("…") || !utf8.ValidString(got) {
+	if len(got) > maxMessage || !utf8.ValidString(got) {
 		t.Errorf("a message of %d bytes, valid UTF-8 %v", len(got), utf8.ValidString(got))
 	}
 	if capMessage("short") != "short" {
@@ -390,9 +408,11 @@ func TestAnErrorMessageIsBounded(t *testing.T) {
 // TestNewNeverPrintsTheURL: a URL stored before the pattern refused user information may hold a password; the error of New never
 // prints it (nit of lsn-security's review of d8d13f21).
 func TestNewNeverPrintsTheURL(t *testing.T) {
-	_, err := New(Config{URL: "ftp://u:secret-password@sso.example.org"}, ClientCredentials{ClientID: "x", Secret: "y"})
-	if err == nil || strings.Contains(err.Error(), "secret-password") || strings.Contains(err.Error(), "sso.example.org") {
-		t.Errorf("New: %v", err)
+	for _, u := range []string{"ftp://u:secret-password@sso.example.org", "https://u:secret-password@sso.example.org"} {
+		_, err := New(Config{URL: u}, ClientCredentials{ClientID: "x", Secret: "y"})
+		if err == nil || strings.Contains(err.Error(), "secret-password") || strings.Contains(err.Error(), "sso.example.org") {
+			t.Errorf("New(%s): %v", strings.Split(u, ":")[0], err)
+		}
 	}
 }
 
@@ -459,5 +479,303 @@ func TestAProbeWhoseLoginIsRefusedIsNoRefusal(t *testing.T) {
 		if !errors.As(err, &e) || !e.Unconfirmed || e.ProbeForbidden || errors.Is(err, ErrForbidden) || errors.Is(err, ErrNotFound) {
 			t.Errorf("%s: %v (%+v), want an unconfirmed 404 that is no refusal", name, err, e)
 		}
+	}
+}
+
+// TestAnAnswerThatIsNotTheRealmIsAnError: a 200 that is not the realm asked for (a page of a proxy, an object of another realm, an
+// empty object) is an error that is neither a 404 nor a 403, never a realm without attributes (lsn-security on decision I).
+func TestAnAnswerThatIsNotTheRealmIsAnError(t *testing.T) {
+	ctx := context.Background()
+	for name, k := range map[string]*proxiedKeycloak{
+		"200 page":      {realms: []string{"acme"}, realmType: "text/html", realmBody: proxyPage},
+		"another realm": {realms: []string{"acme"}, realmType: "application/json", realmBody: `{"realm":"other","attributes":{"a":"b"}}`},
+		"empty object":  {realms: []string{"acme"}, realmType: "application/json", realmBody: `{}`},
+	} {
+		a := startProxied(t, k)
+		got, err := a.GetRealm(ctx, "acme")
+		if err == nil || errors.Is(err, ErrNotFound) || errors.Is(err, ErrForbidden) || got != nil {
+			t.Errorf("%s: %v, %v; want an error that is neither 404 nor 403, and no realm", name, got, err)
+		}
+	}
+	a := startProxied(t, &proxiedKeycloak{realms: []string{"acme"}, realmType: "application/json",
+		realmBody: `{"realm":"acme","attributes":{"a":"b"}}`})
+	if got, err := a.GetRealm(ctx, "acme"); err != nil || got.Name != "acme" || got.Attributes["a"] != "b" {
+		t.Errorf("the realm: %v, %v", got, err)
+	}
+}
+
+// allocOf is what f allocates, in bytes.
+func allocOf(f func()) uint64 {
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	f()
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc
+}
+
+// emptyObjects is a JSON list of n empty objects, about 3n bytes.
+func emptyObjects(n int) string { return "[" + strings.TrimSuffix(strings.Repeat("{},", n), ",") + "]" }
+
+// TestNestedAnswersAreBounded holds F4 as lsn-main and lsn-security measured it on f684f820: one valid client whose protocol
+// mappers, or whose authorization policies, are a long list of empty objects, and a realm whose clients are, are refused or read
+// without a structure per object, within a bound on what decoding allocates. Every body is under 2 MiB (the host rule).
+func TestNestedAnswersAreBounded(t *testing.T) {
+	ctx := context.Background()
+	nested := map[string]string{
+		"protocol mappers": `[{"id":"i","clientId":"c","protocolMappers":` + emptyObjects(300000) + `}]`,
+		"policies":         `[{"id":"i","clientId":"c","authorizationSettings":{"policies":` + emptyObjects(300000) + `}}]`,
+	}
+	for name, body := range nested {
+		if len(body) > 1<<20 {
+			t.Fatalf("%s: a body of %d bytes", name, len(body))
+		}
+		a := startProxied(t, &proxiedKeycloak{realms: []string{"acme"}, clientsStatus: http.StatusOK, clientsBody: body,
+			clientsType: "application/json"})
+		var err error
+		if grown := allocOf(func() { _, err = a.ListClients(ctx, "acme") }); grown > 48<<20 {
+			t.Errorf("%s: decoding allocated %d MiB", name, grown>>20)
+		}
+		if err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+	// A realm whose clients are a long list of empty objects, over the bound on the values: refused.
+	over := startProxied(t, &proxiedKeycloak{realms: []string{"acme"}, realmType: "application/json",
+		realmBody: `{"realm":"acme","attributes":{"a":"b"},"clients":` + emptyObjects(300000) + `}`})
+	var err error
+	if grown := allocOf(func() { _, err = over.GetRealm(ctx, "acme") }); grown > 48<<20 {
+		t.Errorf("a realm of empty clients: decoding allocated %d MiB", grown>>20)
+	}
+	if err == nil {
+		t.Error("a realm of 300000 empty clients: no error")
+	}
+	// Under the bound on the values, the clients that the operator does not read cost nothing of their own.
+	under := startProxied(t, &proxiedKeycloak{realms: []string{"acme"}, realmType: "application/json",
+		realmBody: `{"realm":"acme","attributes":{"a":"b"},"clients":` + emptyObjects(90000) + `}`})
+	var got *Realm
+	if grown := allocOf(func() { got, err = under.GetRealm(ctx, "acme") }); grown > 32<<20 {
+		t.Errorf("a realm of 90000 empty clients: decoding allocated %d MiB", grown>>20)
+	}
+	if err != nil || got.Name != "acme" || got.Attributes["a"] != "b" {
+		t.Errorf("a realm under the bound: %v, %v", got, err)
+	}
+}
+
+// TestAnAnswerMustBePlainJSON: a compressed answer, and a 2xx that is not JSON, are refused before anything is decoded; one client
+// over the bounds of an entry is no list either.
+func TestAnAnswerMustBePlainJSON(t *testing.T) {
+	ctx := context.Background()
+	list := `[{"id":"1","clientId":"docs"}]`
+	for name, k := range map[string]*proxiedKeycloak{
+		"gzip": {realms: []string{"acme"}, clientsStatus: http.StatusOK, clientsBody: list, clientsType: "application/json",
+			clientsEncoding: "gzip"},
+		"text/html 200": {realms: []string{"acme"}, clientsStatus: http.StatusOK, clientsBody: list},
+		"too many redirect URIs": {realms: []string{"acme"}, clientsStatus: http.StatusOK, clientsType: "application/json",
+			clientsBody: `[{"id":"1","clientId":"docs","redirectUris":[` +
+				strings.TrimSuffix(strings.Repeat(`"https://a.example.org/",`, maxClientURIs+1), ",") + `]}]`},
+	} {
+		if _, err := startProxied(t, k).ListClients(ctx, "acme"); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+	if _, err := startProxied(t, &proxiedKeycloak{realms: []string{"acme"}, clientsStatus: http.StatusOK, clientsBody: list,
+		clientsType: "application/json; charset=utf-8"}).ListClients(ctx, "acme"); err != nil {
+		t.Errorf("a JSON list with a charset: %v", err)
+	}
+}
+
+// TestJSONValuesOver counts objects, arrays and scalars, not the keys.
+func TestJSONValuesOver(t *testing.T) {
+	for body, want := range map[string]int{
+		`{}`: 1, `[]`: 1, `[{},{}]`: 3, `{"a":1,"b":[true,null,"x"]}`: 6, `{"a":{"b":{"c":"d"}}}`: 4,
+	} {
+		if jsonValuesOver([]byte(body), want) || !jsonValuesOver([]byte(body), want-1) {
+			t.Errorf("%s: want %d values", body, want)
+		}
+	}
+	for _, body := range []string{`{"a":`, `[1,]`, `{"a" 1}`, `not json`} {
+		if !jsonValuesOver([]byte(body), 100) {
+			t.Errorf("%s: not JSON, and accepted", body)
+		}
+	}
+}
+
+// TestOnlyAListedRealmIsListedNotFound holds S1 of lsn-main's review of f684f820: only a probe whose list names the realm makes a
+// 404 a listed one; a probe that answers 500 or 404, or whose login is refused, does not, and its status is in the text.
+func TestOnlyAListedRealmIsListedNotFound(t *testing.T) {
+	ctx := context.Background()
+	_, err := startProxied(t, &proxiedKeycloak{proxied: true, realms: []string{"acme"}}).GetRealm(ctx, "acme")
+	if !ListedNotFound(err) {
+		t.Errorf("a listed realm: %v", err)
+	}
+	for name, k := range map[string]http.Handler{
+		"probe 500":       &proxiedKeycloak{proxied: true, listStatus: http.StatusInternalServerError},
+		"probe 404":       &proxiedKeycloak{proxied: true, listStatus: http.StatusNotFound},
+		"relogin refused": &reloginRefused{proxiedKeycloak: &proxiedKeycloak{proxied: true}},
+	} {
+		_, err := startHandler(t, k).GetRealm(ctx, "acme")
+		if ListedNotFound(err) || errors.Is(err, ErrNotFound) || err == nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	_, err = startProxied(t, &proxiedKeycloak{proxied: true, listStatus: http.StatusInternalServerError}).GetRealm(ctx, "acme")
+	if err == nil || !strings.Contains(err.Error(), "the list of the realms answered 500") {
+		t.Errorf("the probe status is not in the text: %v", err)
+	}
+}
+
+// TestADecodeErrorIsBounded holds S3 of lsn-main's review of f684f820: a 2xx whose decoding fails (a number that overflows, its
+// whole literal in the error of encoding/json) gives an error whose text is bounded.
+func TestADecodeErrorIsBounded(t *testing.T) {
+	err := wrap("log in to the master realm", errors.New("json: cannot unmarshal number "+strings.Repeat("9", 100000)+
+		" into Go struct field"))
+	if len(err.Error()) > 512 {
+		t.Errorf("an error of %d bytes", len(err.Error()))
+	}
+	inner := errors.New("inner")
+	if !errors.Is(wrap("op", inner), inner) {
+		t.Error("the error under it is lost")
+	}
+}
+
+// TestGocloakDecodesAtTheBudget holds lsn-main's budget point on f684f820: every answer that gocloak decodes into its own types is
+// refused past defaultJSONValues, and at the edge of it decoding stays within a bound (bodies far under 2 MiB).
+func TestGocloakDecodesAtTheBudget(t *testing.T) {
+	ctx := context.Background()
+	list := func(n int) string { return emptyObjects(n) }
+	for _, edge := range []struct {
+		n    int
+		over bool
+	}{{defaultJSONValues - 10, false}, {defaultJSONValues + 10, true}} {
+		bodies := map[string]string{
+			"/admin/realms/acme/clients":                           list(edge.n),
+			"/admin/realms/acme/users":                             list(edge.n),
+			"/admin/realms/acme/client-scopes":                     list(edge.n),
+			"/admin/realms/acme/users/u/role-mappings":             `{"realmMappings":` + list(edge.n) + `}`,
+			"/admin/realms/acme/authentication/flows":              list(edge.n),
+			"/admin/realms/acme/authentication/flows/f/executions": list(edge.n),
+			"/admin/realms/acme/users/profile":                     `{"attributes":` + list(edge.n) + `}`,
+			"/admin/realms/acme/clients/id/service-account-user":   `{"id":"u","credentials":` + list(edge.n) + `}`,
+			"/admin/realms/acme/roles/r":                           `{"name":"r","attributes":{"a":[` + strings.TrimSuffix(strings.Repeat(`"x",`, edge.n), ",") + `]}}`,
+		}
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/realms/master/protocol/openid-connect/token" {
+				writeJSON(w, map[string]any{"access_token": "token", "expires_in": 300, "token_type": "Bearer"})
+				return
+			}
+			if body, ok := bodies[r.URL.Path]; ok && r.Method == http.MethodGet {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, body)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		t.Cleanup(srv.Close)
+		ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+		admin, err := New(Config{URL: srv.URL + "/", CA: ca, Timeout: 5 * time.Second},
+			ClientCredentials{ClientID: "lsn-operator", Secret: "op-secret"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := admin.(*client)
+		for name, call := range map[string]func() error{
+			"AddClientRoles (GetClients)":  func() error { return a.AddClientRoles(ctx, "acme", "u", "rc", "r") },
+			"DisableUser (GetUsers)":       func() error { return a.DisableUser(ctx, "acme", "nobody") },
+			"AddDefaultClientScope":        func() error { return a.AddDefaultClientScope(ctx, "acme", "id", "s") },
+			"RoleMappings":                 func() error { _, _, err := a.RoleMappings(ctx, "acme", "u"); return err },
+			"Flows":                        func() error { _, err := a.Flows(ctx, "acme"); return err },
+			"Executions":                   func() error { _, err := a.Executions(ctx, "acme", "f"); return err },
+			"UserProfile":                  func() error { _, err := a.UserProfile(ctx, "acme"); return err },
+			"ServiceAccountUserID":         func() error { _, err := a.ServiceAccountUserID(ctx, "acme", "id"); return err },
+			"AddRealmRoles (GetRealmRole)": func() error { return a.AddRealmRoles(ctx, "acme", "u", "r") },
+		} {
+			var err error
+			grown := allocOf(func() { err = call() })
+			if grown > 40<<20 {
+				t.Errorf("%s at %d values: decoding allocated %d MiB", name, edge.n, grown>>20)
+			}
+			if edge.over && (err == nil || !strings.Contains(err.Error(), "JSON values")) {
+				t.Errorf("%s past the budget: %v", name, err)
+			}
+			if !edge.over && err != nil && strings.Contains(err.Error(), "JSON values") {
+				t.Errorf("%s under the budget is refused: %v", name, err)
+			}
+		}
+	}
+}
+
+// TestAListOfClientsThatAnswers404IsConfirmed: a 404 of the list of all the clients says that the realm is gone only once the
+// list of the realms confirms it (the reviews of f684f820): a proxy that answers 404 while the realm is listed is no verdict.
+func TestAListOfClientsThatAnswers404IsConfirmed(t *testing.T) {
+	ctx := context.Background()
+	_, err := startProxied(t, &proxiedKeycloak{proxied: true, realms: []string{"acme"}}).ListClients(ctx, "acme")
+	if err == nil || errors.Is(err, ErrNotFound) || !ListedNotFound(err) {
+		t.Errorf("a listed realm: %v", err)
+	}
+	if _, err := startProxied(t, &proxiedKeycloak{proxied: true, realms: []string{"other"}}).ListClients(ctx, "acme"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a realm that the list does not show: %v, want ErrNotFound", err)
+	}
+}
+
+// tokenRefused answers the token endpoint with 403 and a JSON error that a proxy or a tenant may have written.
+type tokenRefused struct{ *proxiedKeycloak }
+
+func (h tokenRefused) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/realms/master/protocol/openid-connect/token" {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `{"error":"access_denied","error_description":"a-text-of-the-answer"}`)
+		return
+	}
+	h.proxiedKeycloak.ServeHTTP(w, r)
+}
+
+// TestALoginErrorKeepsNoTextOfTheAnswer holds n9 of lsn-main's review of f684f820: the error of a refused login says its status,
+// never the text of the answer, which reaches conditions that teams read.
+func TestALoginErrorKeepsNoTextOfTheAnswer(t *testing.T) {
+	_, err := startHandler(t, tokenRefused{&proxiedKeycloak{}}).GetRealm(context.Background(), "acme")
+	if err == nil || strings.Contains(err.Error(), "a-text-of-the-answer") || !strings.Contains(err.Error(), "403") {
+		t.Errorf("a refused login: %v", err)
+	}
+}
+
+// TestDecodeListStopsAtItsBound holds R10 of reviewer B: the bound on the entries stops decoding when it is reached, not after
+// every entry is decoded: many small valid entries cost what the bound allows, no more.
+func TestDecodeListStopsAtItsBound(t *testing.T) {
+	body := []byte("[" + strings.TrimSuffix(strings.Repeat(`{"id":"1","clientId":"c"},`, 40000), ",") + "]")
+	if len(body) > 2<<20 {
+		t.Fatalf("a body of %d bytes", len(body))
+	}
+	var err error
+	grown := allocOf(func() { _, err = decodeList(body, maxListedClients, (*listedClient).valid) })
+	if err == nil {
+		t.Fatal("40000 clients: no error")
+	}
+	if grown > 4<<20 {
+		t.Errorf("decoding allocated %d KiB before it stopped", grown>>10)
+	}
+}
+
+// TestA2xxThatIsNotJSONIsNoAnswerForGocloak: a 200 page of a proxy where gocloak decodes (the users of a realm) is an error, never
+// an empty answer that a reader would take for "no such user".
+func TestA2xxThatIsNotJSONIsNoAnswerForGocloak(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/realms/master/protocol/openid-connect/token" {
+			writeJSON(w, map[string]any{"access_token": "token", "expires_in": 300, "token_type": "Bearer"})
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, "[]")
+	}))
+	t.Cleanup(srv.Close)
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	a, err := New(Config{URL: srv.URL + "/", CA: ca, Timeout: 5 * time.Second},
+		ClientCredentials{ClientID: "lsn-operator", Secret: "op-secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.DisableUser(context.Background(), "acme", "someone"); err == nil || errors.Is(err, ErrNotFound) {
+		t.Errorf("a 200 page: %v, want an error that is not ErrNotFound", err)
 	}
 }

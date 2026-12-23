@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"strings"
@@ -201,8 +202,127 @@ func rootPool(cfg Config) (*x509.CertPool, error) {
 	return pool, nil
 }
 
-// maxResponseBody bounds the body of every answer of Keycloak.
-const maxResponseBody = 16 << 20
+// maxResponseBody bounds the body of every answer of Keycloak: the largest one that the operator reads, the brief list of 10000
+// realms, is about 1.2 MB (lsn-main's review of f684f820, M3).
+const maxResponseBody = 1536 << 10
+
+// The JSON values of an answer (every object, array and scalar, not the keys) are bounded: the bound on its bytes is no bound on
+// what decoding them takes, since an empty object of two bytes becomes a whole structure of hundreds (lsn-main's review of
+// f684f820, M3; F4 of lsn-security's review of d8d13f21).
+//
+//   - defaultJSONValues is the budget of every answer that gocloak decodes into its own types. The largest of them, a client
+//     (about 560 bytes per empty object), makes about 11 MB for 20000 values; two platform workers and four Suite workers that
+//     decode at once stay under 100 MB.
+//   - narrowJSONValues is the budget of the answers that the operator decodes into its own narrow types (the list of the realms,
+//     a realm, the lists of clients, through withJSONBudget): the brief list of 10000 realms needs it, and an object that the
+//     operator does not read costs nothing of its own.
+const (
+	defaultJSONValues = 20000
+	narrowJSONValues  = 100000
+)
+
+// jsonBudgetKey is the context key of the budget of a request.
+type jsonBudgetKey struct{}
+
+// withJSONBudget gives the requests made with ctx the budget n of JSON values.
+func withJSONBudget(ctx context.Context, n int) context.Context {
+	return context.WithValue(ctx, jsonBudgetKey{}, n)
+}
+
+// jsonBudget is the budget of JSON values of a request: defaultJSONValues unless withJSONBudget set another.
+func jsonBudget(ctx context.Context) int {
+	if n, ok := ctx.Value(jsonBudgetKey{}).(int); ok {
+		return n
+	}
+	return defaultJSONValues
+}
+
+// maxResponseHeaders bounds the headers of an answer, which the bound on the body does not count (S5 of lsn-main's review).
+const maxResponseHeaders = 64 << 10
+
+// boundedAnswers reads every answer whole through the bounds above, once for every caller, gocloak's own decodes included: it asks
+// for no compression and refuses a Content-Encoding (the bound on the bytes is then a bound on what came over the wire), refuses a
+// 2xx with a body that is not JSON, and refuses an answer over maxResponseBody or its budget of JSON values. A status that is not a success keeps
+// its status, and loses a body that is not JSON (the page of a proxy says nothing that the operator reads).
+type boundedAnswers struct{ inner http.RoundTripper }
+
+func (b boundedAnswers) RoundTrip(req *http.Request) (*http.Response, error) {
+	req = req.Clone(req.Context())
+	req.Header.Set("Accept-Encoding", "identity")
+	resp, err := b.inner.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	orig := resp.Body
+	defer func() { _ = orig.Close() }()
+	if ce := resp.Header.Get("Content-Encoding"); ce != "" && !strings.EqualFold(ce, "identity") {
+		return nil, fmt.Errorf("keycloak answered with a Content-Encoding (%s) that the operator did not ask for", capMessage(ce))
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBody+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > maxResponseBody {
+		return nil, fmt.Errorf("keycloak answered with more than %d bytes", maxResponseBody)
+	}
+	success := resp.StatusCode >= 200 && resp.StatusCode < 300
+	switch {
+	case len(body) == 0:
+	case !jsonContentType(resp.Header.Get("Content-Type")) && success:
+		return nil, fmt.Errorf("keycloak answered %d with a body that is not JSON", resp.StatusCode)
+	case !jsonContentType(resp.Header.Get("Content-Type")):
+		body = nil
+	case jsonValuesOver(body, jsonBudget(req.Context())):
+		return nil, fmt.Errorf("keycloak answered with more than %d JSON values, or with a body that is not JSON",
+			jsonBudget(req.Context()))
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	resp.ContentLength = int64(len(body))
+	resp.Header.Del("Content-Length")
+	return resp, nil
+}
+
+// jsonContentType tells a JSON media type.
+func jsonContentType(ct string) bool {
+	mt, _, err := mime.ParseMediaType(ct)
+	return err == nil && (mt == "application/json" || strings.HasSuffix(mt, "+json"))
+}
+
+// jsonValuesOver tells whether body is not JSON, or holds more than limit values: objects, arrays and scalars, the keys of the
+// objects apart.
+func jsonValuesOver(body []byte, limit int) bool {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	type frame struct{ object, key bool }
+	var stack []frame
+	count := 0
+	for {
+		tok, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			return len(stack) != 0
+		}
+		if err != nil {
+			return true
+		}
+		if d, ok := tok.(json.Delim); ok && (d == '}' || d == ']') {
+			stack = stack[:len(stack)-1]
+			continue
+		}
+		if n := len(stack); n > 0 && stack[n-1].object {
+			if stack[n-1].key {
+				stack[n-1].key = false // a key, not counted
+				continue
+			}
+			stack[n-1].key = true // a value: the next token is a key
+		}
+		if count++; count > limit {
+			return true
+		}
+		if d, ok := tok.(json.Delim); ok {
+			stack = append(stack, frame{object: d == '{', key: d == '{'})
+		}
+	}
+}
 
 // ErrNothing is what a call answers when Keycloak says that it went well and gives nothing of what was asked for: no id for a client that
 // was made, no secret, no user of a service account. An empty value is not a result: it would be stored.
@@ -234,6 +354,10 @@ func New(cfg Config, creds Credentials) (Admin, error) {
 		// Never the URL itself: one stored before the pattern refused user information may hold a password.
 		return nil, errors.New("the Keycloak URL is not an http or https URL")
 	}
+	if u.User != nil {
+		// The CRD refuses it; one stored before that pattern is refused here too, and never printed.
+		return nil, errors.New("the Keycloak URL holds user information")
+	}
 	if cfg.OnlyCA && u.Scheme != "https" {
 		// Trusting one CA alone is a claim about a TLS connection: with a plain URL it would only look like one.
 		return nil, errors.New("the Keycloak URL must be https when only the Keycloak CA is trusted")
@@ -259,7 +383,17 @@ func New(cfg Config, creds Credentials) (Admin, error) {
 	// With no redirect followed, a 3xx would be an answer that the library takes for a success (it treats only 400 and above as an
 	// error, and decodes only 2xx): a login with no token, a client "made" with the id that the Location header names. A redirect is an
 	// error, and nothing that comes with it is read.
-	rc.GetClient().Transport = refuseRedirects{inner: rc.GetClient().Transport}
+	base := rc.GetClient().Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	if t, ok := base.(*http.Transport); ok {
+		t = t.Clone()
+		t.MaxResponseHeaderBytes = maxResponseHeaders
+		t.DisableCompression = true
+		base = t
+	}
+	rc.GetClient().Transport = refuseRedirects{inner: boundedAnswers{inner: base}}
 	return &client{gc: gc, base: strings.TrimRight(cfg.URL, "/"), creds: creds, now: time.Now}, nil
 }
 
@@ -288,6 +422,10 @@ func (c *client) accessToken(ctx context.Context) (string, error) {
 			if e.Disabled {
 				e.Message = "the account is disabled (invalid_grant)"
 			}
+		} else if errors.As(err, &e) {
+			// The text of an answer of the token endpoint reaches conditions that teams read: its status says enough (n9 of
+			// lsn-main's review of f684f820).
+			e.Message = ""
 		}
 		return "", err
 	}
@@ -332,17 +470,18 @@ func (c *client) FindClient(ctx context.Context, realm, clientID string) (*OIDCC
 			return err
 		}
 		listed = true
-		for _, gcl := range list {
-			if gcl != nil && gocloak.PString(gcl.ClientID) == clientID {
-				found = fromGocloak(gcl)
+		for _, lc := range list {
+			if *lc.ClientID == clientID {
+				found = lc.oidc()
 				return nil
 			}
 		}
 		return &Error{Op: "find client " + clientID + " in realm " + realm, Status: 404, Message: "no such client"}
 	})
 	if !listed {
-		// A 404 on the list itself says that the realm is gone, or comes from something in front of Keycloak; an empty list is
-		// Keycloak's own answer.
+		// A 404 on the list itself says that the realm is gone, or comes from something in front of Keycloak. An empty list of
+		// one clientId is what Keycloak answers when that client is not there, and also when the caller may not view it: a
+		// verdict for good takes the list of all the clients (ListClients), which is never empty.
 		err = c.confirmNotFound(ctx, err, realm, true)
 	}
 	return found, err
@@ -494,31 +633,6 @@ func toGocloak(c OIDCClient) gocloak.Client {
 	return g
 }
 
-func fromGocloak(g *gocloak.Client) *OIDCClient {
-	mappers := make([]ProtocolMapper, 0, len(g.ProtocolMappers))
-	for _, m := range g.ProtocolMappers {
-		mappers = append(mappers, ProtocolMapper{Name: gocloak.PString(m.Name), Protocol: gocloak.PString(m.Protocol),
-			Mapper: gocloak.PString(m.ProtocolMapper), Config: m.Config})
-	}
-	return &OIDCClient{
-		Name:                      gocloak.PString(g.Name),
-		RootURL:                   gocloak.PString(g.RootURL),
-		BaseURL:                   gocloak.PString(g.BaseURL),
-		WebOrigins:                g.WebOrigins,
-		ProtocolMappers:           mappers,
-		ID:                        gocloak.PString(g.ID),
-		ClientID:                  gocloak.PString(g.ClientID),
-		Enabled:                   gocloak.PBool(g.Enabled),
-		Public:                    gocloak.PBool(g.PublicClient),
-		ServiceAccountsEnabled:    gocloak.PBool(g.ServiceAccountsEnabled),
-		StandardFlowEnabled:       gocloak.PBool(g.StandardFlowEnabled),
-		DirectAccessGrantsEnabled: gocloak.PBool(g.DirectAccessGrantsEnabled),
-		FrontchannelLogout:        gocloak.PBool(g.FrontChannelLogout),
-		RedirectURIs:              g.RedirectURIs,
-		Attributes:                g.Attributes,
-	}
-}
-
 func (c *client) ListClients(ctx context.Context, realm string) ([]OIDCClient, error) {
 	var out []OIDCClient
 	op := "list the clients of realm " + realm
@@ -527,22 +641,83 @@ func (c *client) ListClients(ctx context.Context, realm string) ([]OIDCClient, e
 		if err != nil {
 			return err
 		}
-		for _, g := range list {
-			if g != nil {
-				out = append(out, *fromGocloak(g))
-			}
+		for _, lc := range list {
+			out = append(out, *lc.oidc())
 		}
 		return nil
 	})
-	return out, err
+	// A 404 of the list says that the realm is gone, or comes from something in front of Keycloak: only the Admin API tells.
+	return out, c.confirmNotFound(ctx, err, realm, true)
+}
+
+// listedClient is the part of a client that the operator reads (M2 of lsn-main's review of f684f820): the representation of
+// gocloak holds its authorization settings, whose empty policies would cost hundreds of bytes each.
+type listedClient struct {
+	ID                        *string           `json:"id"`
+	ClientID                  *string           `json:"clientId"`
+	Name                      string            `json:"name"`
+	RootURL                   string            `json:"rootUrl"`
+	BaseURL                   string            `json:"baseUrl"`
+	Enabled                   bool              `json:"enabled"`
+	PublicClient              bool              `json:"publicClient"`
+	ServiceAccountsEnabled    bool              `json:"serviceAccountsEnabled"`
+	StandardFlowEnabled       bool              `json:"standardFlowEnabled"`
+	DirectAccessGrantsEnabled bool              `json:"directAccessGrantsEnabled"`
+	FrontchannelLogout        bool              `json:"frontchannelLogout"`
+	RedirectURIs              []string          `json:"redirectUris"`
+	WebOrigins                []string          `json:"webOrigins"`
+	Attributes                map[string]string `json:"attributes"`
+	ProtocolMappers           []listedMapper    `json:"protocolMappers"`
+}
+
+type listedMapper struct {
+	Name           string            `json:"name"`
+	Protocol       string            `json:"protocol"`
+	ProtocolMapper string            `json:"protocolMapper"`
+	Config         map[string]string `json:"config"`
+}
+
+// The bounds of one listed client: a client of a Suite holds a handful of each.
+const (
+	maxClientURIs       = 256
+	maxClientAttributes = 256
+	maxClientMappers    = 64
+	maxMapperConfig     = 64
+)
+
+// valid tells a listed client with its id and clientId, and within the bounds above.
+func (lc *listedClient) valid() bool {
+	if lc == nil || lc.ID == nil || *lc.ID == "" || lc.ClientID == nil || *lc.ClientID == "" ||
+		len(lc.RedirectURIs) > maxClientURIs || len(lc.WebOrigins) > maxClientURIs || len(lc.Attributes) > maxClientAttributes ||
+		len(lc.ProtocolMappers) > maxClientMappers {
+		return false
+	}
+	for _, m := range lc.ProtocolMappers {
+		if len(m.Config) > maxMapperConfig {
+			return false
+		}
+	}
+	return true
+}
+
+func (lc *listedClient) oidc() *OIDCClient {
+	mappers := make([]ProtocolMapper, 0, len(lc.ProtocolMappers))
+	for _, m := range lc.ProtocolMappers {
+		mappers = append(mappers, ProtocolMapper{Name: m.Name, Protocol: m.Protocol, Mapper: m.ProtocolMapper, Config: m.Config})
+	}
+	return &OIDCClient{ID: *lc.ID, ClientID: *lc.ClientID, Name: lc.Name, RootURL: lc.RootURL, BaseURL: lc.BaseURL,
+		Enabled: lc.Enabled, Public: lc.PublicClient, ServiceAccountsEnabled: lc.ServiceAccountsEnabled,
+		StandardFlowEnabled: lc.StandardFlowEnabled, DirectAccessGrantsEnabled: lc.DirectAccessGrantsEnabled,
+		FrontchannelLogout: lc.FrontchannelLogout, RedirectURIs: lc.RedirectURIs, WebOrigins: lc.WebOrigins,
+		ProtocolMappers: mappers, Attributes: lc.Attributes}
 }
 
 // getClients lists the clients of realm, the ones of clientID only when it is set, decoded strictly whatever the Content-Type
 // says: an answer that is not a 200 with a JSON list (a page of a proxy, a 204) is an error, never an empty list (lsn-security's
 // review of 72625407). gocloak decodes only a JSON Content-Type, and gives an empty list for anything else, which the operator
 // would read as "no client": a revocation done, a v0.5 client never looked at again.
-func (c *client) getClients(ctx context.Context, token, op, realm, clientID string) ([]*gocloak.Client, error) {
-	req := c.gc.RestyClient().R().SetContext(ctx).SetAuthToken(token)
+func (c *client) getClients(ctx context.Context, token, op, realm, clientID string) ([]*listedClient, error) {
+	req := c.gc.RestyClient().R().SetContext(withJSONBudget(ctx, narrowJSONValues)).SetAuthToken(token)
 	if clientID != "" {
 		req.SetQueryParam("clientId", clientID)
 	}
@@ -556,9 +731,7 @@ func (c *client) getClients(ctx context.Context, token, op, realm, clientID stri
 	if resp.StatusCode() != http.StatusOK {
 		return nil, &Error{Op: op, Status: resp.StatusCode(), Message: "not a list of clients"}
 	}
-	list, err := decodeList(resp.Body(), maxListedClients, func(c *gocloak.Client) bool {
-		return c != nil && gocloak.PString(c.ID) != "" && gocloak.PString(c.ClientID) != ""
-	})
+	list, err := decodeList(resp.Body(), maxListedClients, (*listedClient).valid)
 	if err != nil {
 		return nil, &Error{Op: op, Status: resp.StatusCode(), Message: "not a list of clients: " + err.Error()}
 	}
@@ -566,8 +739,8 @@ func (c *client) getClients(ctx context.Context, token, op, realm, clientID stri
 		// A realm always has realm-management and broker, and Keycloak leaves out of the list the clients that the caller may not
 		// view: an empty list of all the clients says that the operator cannot see them, never that the Suite has none there (F5
 		// of lsn-security's review of d8d13f21). The list of one clientId may be empty: that client is not there.
-		return nil, &Error{Op: op, Status: resp.StatusCode(), Message: "an empty list of all the clients: the client of the " +
-			"operator may not view them"}
+		return nil, &Error{Op: op, Status: resp.StatusCode(), NoView: true, Message: "an empty list of all the clients: the " +
+			"client of the operator may not view them"}
 	}
 	return list, nil
 }

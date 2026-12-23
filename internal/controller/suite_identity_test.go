@@ -870,7 +870,7 @@ var _ = Describe("Suite realm", func() {
 			Expect(k8sClient.Update(ctx, s)).To(Succeed())
 			for _, status := range []int{403, 500} {
 				fake.Fail = func(op string) error {
-					if op == "find client serviceaccount-messages in realm "+realm {
+					if op == "list the clients of realm "+realm { // the sync client is judged on the list of all the clients (S2)
 						return &keycloak.Error{Op: op, Status: status, Message: "refused by the spec"}
 					}
 					return nil

@@ -402,7 +402,10 @@ func (r *SuiteReconciler) revokeIn(ctx context.Context, admin keycloak.Admin, s 
 	if len(res.waiting) > 0 || res.failed {
 		// The Secrets of the clients that did go, once a new list no longer shows them (F6 of lsn-security's review of d8d13f21);
 		// a list with no answer stops the pass.
-		res.hung = r.secretsOfGone(ctx, admin, s, realm, revoked, secrets)
+		if r.secretsOfGone(ctx, admin, s, realm, revoked, secrets) {
+			// A list with no answer stops the pass: a failure, so that the realms not reached are named (S6 of the reviews).
+			res.failed, res.hung = true, true
+		}
 		return res
 	}
 	// Done is what Keycloak lists now, not what it answered to each delete (M5).
@@ -632,42 +635,14 @@ func (r *SuiteReconciler) revokeIdentitySync(ctx context.Context, s *lasuitev1al
 	unsure := false
 lookups:
 	for _, realm := range realms {
-		c, err := admin.FindClient(ctx, realm, identity.IdentitySyncClientID)
-		switch {
-		case errors.Is(err, keycloak.ErrNotFound):
-			continue
-		case keycloak.RealmListRefused(err):
-			// The realm answers 404 and the operator sees no realm to confirm it: no verdict, no Warning, and the flag waits for
-			// a pass that can tell (lsn-security's review of 72625407).
+		switch r.revokeSyncIn(ctx, admin, realm, owner) {
+		case syncUnsure:
 			unsure = true
-			continue
-		case err != nil:
-			log.Error(err, "cannot look for the identity sync client of Messages", "realm", realm)
+		case syncFailed:
 			failed = append(failed, realm)
-			if !keycloakAnswered(err) {
-				break lookups // a Keycloak that does not answer costs one timeout per pass
-			}
-			continue
-		case c.Owner() != owner:
-			continue
-		}
-		switch err := admin.DeleteClient(ctx, realm, c.ID); {
-		case err == nil || errors.Is(err, keycloak.ErrNotFound):
-			// The flag that follows is for good: it measures the effect, a new strict list that no longer shows the client, not
-			// what Keycloak (or something in front of it) answered to the delete (MUST-2 of lsn-security's review of 72625407).
-			if _, again := admin.FindClient(ctx, realm, identity.IdentitySyncClientID); !errors.Is(again, keycloak.ErrNotFound) {
-				log.Info("the identity sync client of Messages is still listed after its delete, or cannot be listed", "realm",
-					realm)
-				failed = append(failed, realm)
-				continue
-			}
-			log.Info("revoked the identity sync client of Messages", "realm", realm)
-		default:
-			log.Error(err, "cannot revoke the identity sync client of Messages", "realm", realm)
+		case syncHung:
 			failed = append(failed, realm)
-			if !keycloakAnswered(err) {
-				break lookups // one timeout per pass
-			}
+			break lookups // a Keycloak that does not answer costs one timeout per pass
 		}
 	}
 	if len(failed) == 0 && unsure {
@@ -691,6 +666,70 @@ lookups:
 	rec.IdentitySyncRevoked = true
 	s.Status.ManagedIdentity = rec
 	return 0, nil
+}
+
+// syncVerdict is what revokeSyncIn found in one realm.
+type syncVerdict int
+
+const (
+	// syncGone: the identity sync client of the Suite is not in that realm (any more), as a strict list shows.
+	syncGone syncVerdict = iota
+	// syncUnsure: the realm answers 404 and the operator sees no realm to confirm it: no verdict, no Warning (lsn-security's
+	// review of 72625407).
+	syncUnsure
+	// syncFailed: Keycloak answered, and the client is not shown gone.
+	syncFailed
+	// syncHung: Keycloak did not answer: the pass stops there.
+	syncHung
+)
+
+// revokeSyncIn revokes the identity sync client of the Suite owner in realm. The verdict comes from the list of all the clients,
+// never from the list of one clientId: an empty list of one clientId is what a lost right to view it, or a proxy, answers too,
+// and the flag that follows is for good (S2 of the reviews of f684f820); the list of all the clients is never empty (F5). After a
+// delete, only a new strict list that no longer shows the client says that it is gone, not what Keycloak (or something in front of
+// it) answered to the delete (MUST-2 of lsn-security's review of 72625407).
+func (r *SuiteReconciler) revokeSyncIn(ctx context.Context, admin keycloak.Admin, realm, owner string) syncVerdict {
+	log := logf.FromContext(ctx).WithValues("realm", realm)
+	failure := func(err error) syncVerdict {
+		if !keycloakAnswered(err) {
+			return syncHung
+		}
+		return syncFailed
+	}
+	list, err := admin.ListClients(ctx, realm)
+	c := clientIn(list, identity.IdentitySyncClientID)
+	switch {
+	case errors.Is(err, keycloak.ErrNotFound):
+		return syncGone
+	case keycloak.RealmListRefused(err):
+		return syncUnsure
+	case err != nil:
+		log.Error(err, "cannot look for the identity sync client of Messages")
+		return failure(err)
+	case c == nil || c.Owner() != owner:
+		return syncGone
+	}
+	if err := admin.DeleteClient(ctx, realm, c.ID); err != nil && !errors.Is(err, keycloak.ErrNotFound) {
+		log.Error(err, "cannot revoke the identity sync client of Messages")
+		return failure(err)
+	}
+	if after, again := admin.ListClients(ctx, realm); !errors.Is(again, keycloak.ErrNotFound) &&
+		(again != nil || clientIn(after, identity.IdentitySyncClientID) != nil) {
+		log.Info("the identity sync client of Messages is still listed after its delete, or cannot be listed")
+		return syncFailed
+	}
+	log.Info("revoked the identity sync client of Messages")
+	return syncGone
+}
+
+// clientIn is the client clientID of list, or nil.
+func clientIn(list []keycloak.OIDCClient, clientID string) *keycloak.OIDCClient {
+	for i := range list {
+		if list[i].ClientID == clientID {
+			return &list[i]
+		}
+	}
+	return nil
 }
 
 // sameIssuer tells whether the issuer of a team Secret is the issuer of the realm on the Keycloak of the platform, exactly (M5b of

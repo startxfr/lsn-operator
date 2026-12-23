@@ -38,7 +38,9 @@ type Fake struct {
 	// Stripped lists the realms that GetRealm gives without their attributes, as Keycloak does to a token that may not view the
 	// realm.
 	Stripped map[string]bool
-	secrets  int
+	// Hidden lists the realms whose list of all the clients Keycloak gives empty, as to a token that may not view them (F5).
+	Hidden  map[string]bool
+	secrets int
 }
 
 type fakeRealm struct {
@@ -60,7 +62,12 @@ type fakeRealm struct {
 }
 
 func newFakeRealm() *fakeRealm {
-	return &fakeRealm{clients: map[string]*OIDCClient{}, roles: map[string]bool{}, scopes: map[string]bool{},
+	// A realm of Keycloak always has clients of its own, which no Suite owns: a list of all the clients is never empty.
+	clients := map[string]*OIDCClient{
+		"builtin-realm-management": {ID: "builtin-realm-management", ClientID: "realm-management"},
+		"builtin-broker":           {ID: "builtin-broker", ClientID: "broker"},
+	}
+	return &fakeRealm{clients: clients, roles: map[string]bool{}, scopes: map[string]bool{},
 		userRoles: map[string][]string{}, defaultScopes: map[string][]string{}, users: map[string]string{},
 		clientRoles: map[string][]string{}, usernames: map[string]bool{}, disabled: map[string]bool{}}
 }
@@ -301,9 +308,14 @@ func (f *Fake) AddDefaultClientScope(_ context.Context, realm, id, scope string)
 func (f *Fake) ListClients(_ context.Context, realm string) ([]OIDCClient, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	r, err := f.realm("list the clients of realm "+realm, realm)
+	op := "list the clients of realm " + realm
+	r, err := f.realm(op, realm)
 	if err != nil {
 		return nil, err
+	}
+	if f.Hidden[realm] {
+		// What the real client answers to an empty list of all the clients: the operator may not view them (F5).
+		return nil, &Error{Op: op, Status: http.StatusOK, NoView: true, Message: "an empty list of all the clients"}
 	}
 	out := make([]OIDCClient, 0, len(r.clients))
 	for _, c := range r.clients {

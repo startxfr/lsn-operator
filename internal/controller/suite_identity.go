@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -199,7 +200,8 @@ func (r *SuiteReconciler) reconcileIdentity(ctx context.Context, s *lasuitev1alp
 		// Recorded, and the record written, before the realm is made: a pass whose last status write conflicts would leave a realm
 		// that no record names, and a deletion right after would leave it with its clients (S3 of lsn-main's review of 11fc4df1).
 		// No write, no realm. Only a confirmed 404 says that the realm is not on this Keycloak (present false).
-		if made, retry, err := r.createRealm(ctx, admin, s, sp, want, !errors.Is(err, keycloak.ErrNotFound)); !made {
+		present := !errors.Is(err, keycloak.ErrNotFound)
+		if made, retry, err := r.createRealm(ctx, admin, s, sp, want, present); !made {
 			return retry, err
 		}
 		deep = true
@@ -259,14 +261,26 @@ func (r *SuiteReconciler) createRealm(ctx context.Context, admin keycloak.Admin,
 		retry, err := r.realmProblem(s, "cannot create realm "+want.Name, err)
 		return false, retry, err
 	}
+	// The answer to the create is no proof: the realm is read again, and the profile, the flows and the clients go only into a
+	// realm that shows this Suite as its owner (n6 of lsn-main's review of f684f820).
+	got, err := admin.GetRealm(ctx, want.Name)
+	switch {
+	case err != nil:
+		retry, err := r.realmProblem(s, "cannot read realm "+want.Name+" again after its create", err)
+		return false, retry, err
+	case got.Owner() != identity.Owner(s):
+		setSuiteIdentity(s, metav1.ConditionFalse, lasuitev1alpha1.ReasonRealmConflict, fmt.Sprintf("realm %s answered its "+
+			"create, and read again it does not show this Suite as its owner: the operator writes nothing in it", want.Name))
+		return false, identityRecheck, nil
+	}
 	return true, 0, nil
 }
 
 // recordBeforeCreate records the realm of a Suite, and writes that record, before the realm is made (S3 of lsn-main's review of
 // 11fc4df1): it tells whether the realm may be made. When a confirmed 404 says that the realm is not on this Keycloak (present
 // false), a former record of another key gives RecordMismatch for it, not EndpointChanged (S-g of lsn-security's review of
-// 72625407); a 404 that cannot be confirmed gives EndpointChanged, which never asks to revoke by hand (F2 of its review of
-// d8d13f21). A full record records nothing, and then no realm is made (S-f).
+// 72625407); a 404 that cannot be confirmed gives EndpointChanged, whose Warning asks to revoke by hand only on another
+// Keycloak (F2 of its review of d8d13f21). A full record records nothing, and then no realm is made (S-f).
 func (r *SuiteReconciler) recordBeforeCreate(ctx context.Context, s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform,
 	name string, present bool) (bool, error) {
 	if err := r.recordRealm(ctx, s, sp, name, present); err != nil {
@@ -1199,5 +1213,21 @@ func followIdentity(s *lasuitev1alpha1.Suite) {
 
 func setSuiteIdentity(s *lasuitev1alpha1.Suite, status metav1.ConditionStatus, reason, msg string) {
 	meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionIdentityReady,
-		Status: status, ObservedGeneration: s.Generation, Reason: reason, Message: msg})
+		Status: status, ObservedGeneration: s.Generation, Reason: reason, Message: capCondition(msg)})
+}
+
+// maxConditionMessage bounds the message of a condition that holds a text of Keycloak: far under the 32768 bytes of the API, so
+// that the status write that holds it never fails on it (M2 of lsn-security's review of f684f820).
+const maxConditionMessage = 4096
+
+// capCondition cuts a message to maxConditionMessage bytes, on a rune boundary.
+func capCondition(m string) string {
+	if len(m) <= maxConditionMessage {
+		return m
+	}
+	cut := maxConditionMessage - len("…")
+	for cut > 0 && !utf8.RuneStart(m[cut]) {
+		cut--
+	}
+	return m[:cut] + "…"
 }

@@ -97,7 +97,7 @@ func TestStrictWritesOnOldCRDs(t *testing.T) {
 	up.Status.ManagedIdentity = rec.DeepCopy()
 	for what, err := range map[string]error{
 		"persistRecordLive": r.persistRecordLive(ctx, live.DeepCopy(), rec),
-		"persistRecord":     r.persistRecord(ctx, live.DeepCopy(), rec, "a"),
+		"persistRecord":     r.persistRecord(ctx, live.DeepCopy(), rec, "a", true),
 		"recordResiduals":   r.recordResiduals(ctx, live.DeepCopy(), p.DeepCopy(), []residual{{"a", residualForbidden}}),
 		"a strict update":   crdsTooOld(cl.Status().Update(ctx, up.DeepCopy(), strictFields), "the status of Suite x"),
 	} {
@@ -105,7 +105,8 @@ func TestStrictWritesOnOldCRDs(t *testing.T) {
 		case !errors.Is(err, ErrCRDsTooOld):
 			t.Errorf("%s: %v, want the CRDs too old", what, err)
 		case len(err.Error()) > 1024 || strings.Contains(err.Error(), "a-value-of-the-object") ||
-			strings.Contains(err.Error(), "managedFields") || strings.Contains(err.Error(), "example.com"):
+			strings.Contains(err.Error(), "managedFields") || strings.Contains(err.Error(), "example.org") ||
+			strings.Contains(err.Error(), "example.com"):
 			t.Errorf("%s: the error carries the object: %q", what, err)
 		case !strings.Contains(err.Error(), "unknown fields"):
 			t.Errorf("%s: no field named: %q", what, err)
