@@ -779,6 +779,53 @@ var _ = Describe("Suite left identity", func() {
 		}
 	})
 
+	It("a re-check that reached a verdict is never hidden: a refused delete of a client no longer reused, and a realm that turned "+
+		"unreadable, stay visible (lsn-main's review of cf8e5251)", func() {
+		for _, change := range []string{"refused", "cannot-verify"} {
+			name := "lft-judged-" + change
+			key, fake, r := setup(name, testNamespace)
+			realm := "default-" + name
+			reconcileSuite(r, key)
+			issuer := issuerOf(name, realm)
+			toTeam(key, issuer, &lasuitev1alpha1.SuiteClients{
+				Docs: teamSecret(name+"-team-docs", map[string]string{"clientId": "docs",
+					"clientSecret": clientOf(fake, realm, "docs").Secret, "issuer": issuer}),
+				Drive:    teamSecret(name+"-team-drive", map[string]string{"clientId": "team-drive", "clientSecret": "t", "issuer": issuer}),
+				Messages: teamSecret(name+"-team-messages", map[string]string{"clientId": "team-messages", "clientSecret": "t", "issuer": issuer}),
+			})
+			s := reconcileSuite(r, key)
+			Expect(s.Status.ManagedIdentity.Realms[0].Kept).To(Equal([]string{"docs"}), name)
+			want := lasuitev1alpha1.ReasonCannotVerify
+			if change == "refused" {
+				// The team moves to its own provider: the operator's client must go, and Keycloak refuses its delete.
+				sec := secret(testNamespace, name+"-team-docs")
+				sec.Data["issuer"] = []byte("https://idp.example.org/realms/" + realm)
+				Expect(k8sClient.Update(ctx, sec)).To(Succeed())
+				id := clientOf(fake, realm, "docs").ID
+				fake.Fail = func(op string) error {
+					if op == "delete client "+id+" in realm "+realm {
+						return &keycloak.Error{Op: op, Status: 403, Message: "refused by the spec"}
+					}
+					return nil
+				}
+				want = lasuitev1alpha1.ReasonRevocationFailed
+			} else {
+				fake.Fail = func(op string) error {
+					if op == "read realm "+realm {
+						return &keycloak.Error{Op: op, Status: 403, Message: "refused by the spec"}
+					}
+					return nil
+				}
+			}
+			_, _ = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+			c := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityLeftover)
+			Expect(c).NotTo(BeNil(), name)
+			Expect(c.Reason).To(Equal(want), name)
+			Expect(s.Status.ManagedIdentity.Realms[0].Kept).To(BeEmpty(), "%s: no longer shown as kept", name)
+		}
+	})
+
 	It("M8 of the R11: a Secret delete that failed when the revocation was done is tried again", func() {
 		key, fake, r := setup("lft-m8retry", testNamespace)
 		realm := "default-lft-m8retry"

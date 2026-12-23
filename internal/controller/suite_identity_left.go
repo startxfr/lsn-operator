@@ -46,6 +46,8 @@ type leftResult struct {
 	unverified bool
 	// owned: the realm is tagged with the Suite exactly.
 	owned bool
+	// judged: the keep rule ruled on the clients of the realm (or did not apply), so what follows is a verdict to show.
+	judged bool
 }
 
 // reconcileLeftIdentity revokes the clients that a Suite has in the realms that the operator managed for it and that it no longer
@@ -359,7 +361,7 @@ func (r *SuiteReconciler) revokeIn(ctx context.Context, admin keycloak.Admin, s 
 			return leftResult{failed: true, hung: !keycloakAnswered(err) && !isAPIError(err), owned: true}
 		}
 	}
-	res := leftResult{owned: true}
+	res := leftResult{owned: true, judged: true}
 	for _, c := range list {
 		if c.Owner() != owner || kept[c.ClientID] {
 			continue
@@ -397,12 +399,12 @@ func (r *SuiteReconciler) revokeIn(ctx context.Context, admin keycloak.Admin, s 
 	after, err := admin.ListClients(ctx, realm)
 	if err != nil {
 		log.Error(err, "cannot list the clients of a realm that the Suite left again")
-		return leftResult{failed: true, hung: !keycloakAnswered(err), owned: true}
+		return leftResult{failed: true, hung: !keycloakAnswered(err), owned: true, judged: true}
 	}
 	for _, c := range after {
 		if c.Owner() == owner && !kept[c.ClientID] {
 			log.Info("a revoked client of a realm that the Suite left is still listed", "client", c.ClientID)
-			return leftResult{failed: true, owned: true}
+			return leftResult{failed: true, owned: true, judged: true}
 		}
 	}
 	res.done = true
@@ -526,13 +528,16 @@ func recheckKept(rec *lasuitev1alpha1.IdentityRecord, managed string) map[string
 	return reopened
 }
 
-// restoreUnchecked puts back, as recorded, a realm opened again only to check its kept clients when the pass did not finish that
-// check (Keycloak failed, or the pass stopped before it): its clients stay kept, and no message calls them to revoke (S8 of
-// lsn-security's R11 re-check). The next pass checks them again.
+// restoreUnchecked puts back, as recorded, a realm opened again only to check its kept clients when the check reached no verdict:
+// the pass stopped before the realm, Keycloak failed before the keep rule ruled, or the rule could not read what it needs. Its
+// clients stay kept, and no message calls them to revoke (S8 of lsn-security's R11 re-check); the next pass checks them again. A
+// verdict is never hidden: a client judged to go whose delete fails or is refused, a client that waits for its app, and a realm
+// that the operator can no longer read with its owner (CannotVerify) stay in the results (lsn-main's review of cf8e5251).
 func restoreUnchecked(rec *lasuitev1alpha1.IdentityRecord, reopened map[string][]string, results map[string]leftResult) {
 	for i := range rec.Realms {
 		x := &rec.Realms[i]
-		if kept, ok := reopened[x.Name]; ok && !results[x.Name].done {
+		res, reached := results[x.Name]
+		if kept, ok := reopened[x.Name]; ok && (!reached || !res.done && !res.judged && !res.unverified) {
 			x.Revoked, x.Kept = true, kept
 			delete(results, x.Name)
 		}
