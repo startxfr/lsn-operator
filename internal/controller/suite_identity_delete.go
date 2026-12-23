@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -32,8 +33,11 @@ const (
 	residualCannotVerify   = "CannotVerify"
 	residualUnreachable    = "Unreachable"
 	residualRecordMismatch = "RecordMismatch"
-	residualNotManaged     = "RealmsNotManaged"
-	residualNotEnrolled    = "NotEnrolled"
+	// residualEndpointChanged is a realm that a live Suite still uses on the Keycloak of the new key of its platform, while its record
+	// named another key: the same Keycloak under another URL, or another Keycloak that still holds its clients.
+	residualEndpointChanged = "EndpointChanged"
+	residualNotManaged      = "RealmsNotManaged"
+	residualNotEnrolled     = "NotEnrolled"
 )
 
 // maxIdentityResiduals is the MaxItems of status.identityResiduals.
@@ -486,26 +490,38 @@ func (r *SuiteReconciler) recordResiduals(ctx context.Context, s *lasuitev1alpha
 		}
 		entries = append(entries, e)
 	}
+	dropped := 0
 	if len(entries) > maxIdentityResiduals {
+		dropped = len(entries) - maxIdentityResiduals
 		for _, e := range entries[maxIdentityResiduals:] {
 			logf.FromContext(ctx).Info("an entry of status.identityResiduals is dropped: the list is full", "platform", sp.Name,
 				"suite", e.Suite, "realm", e.Realm, "reason", e.Reason, "time", e.Time.UTC().Format(time.RFC3339))
 		}
 		r.warn(s, "IdentityResidualsFull", "status.identityResiduals of SuitePlatform %s is full: its %d oldest entries are "+
-			"dropped, and the operator log has them", sp.Name, len(entries)-maxIdentityResiduals)
+			"dropped, and the operator log has them", sp.Name, dropped)
+		// On the platform too: the event of a Suite is lost with a namespace that is being deleted, and the cluster admin reads
+		// the platform (S5 of lsn-main's review of 11fc4df1). The count stays in its status until the cluster admin clears it.
+		if r.Recorder != nil {
+			r.Recorder.Eventf(sp, nil, corev1.EventTypeWarning, "IdentityResidualsFull", "Delete", "status.identityResiduals is "+
+				"full: its %d oldest entries are dropped, and the operator log has them; status.identityResidualsDropped counts "+
+				"them", dropped)
+		}
 		entries = entries[:maxIdentityResiduals]
 	}
 	next.Status.IdentityResiduals = entries
+	next.Status.IdentityResidualsDropped += int64(dropped)
 	if err := r.Status().Patch(ctx, next, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil
 		}
 		return fmt.Errorf("record what the Suite leaves in Keycloak on SuitePlatform %s: %w", sp.Name, err)
 	}
-	if !sameResiduals(next.Status.IdentityResiduals, entries) {
+	if !sameResiduals(next.Status.IdentityResiduals, entries) ||
+		next.Status.IdentityResidualsDropped != base.Status.IdentityResidualsDropped+int64(dropped) {
 		return errCRDsTooOld("status.identityResiduals of SuitePlatform " + sp.Name)
 	}
 	sp.Status.IdentityResiduals = entries
+	sp.Status.IdentityResidualsDropped = next.Status.IdentityResidualsDropped
 	sp.ResourceVersion = next.ResourceVersion
 	return nil
 }

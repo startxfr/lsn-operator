@@ -49,12 +49,33 @@ func (r *SuiteReconciler) recordRealm(ctx context.Context, s *lasuitev1alpha1.Su
 			inUse = realm
 		}
 		if left := unrevokedRealms(rec, inUse); len(left) > 0 {
-			if err := r.recordResiduals(ctx, s, sp, allBecause(left, residualRecordMismatch)); err != nil {
+			// The realm recorded now, under another key, is still in use: the same Keycloak under another URL, or another Keycloak
+			// that still holds its clients. It gets an entry of its own, which never says to remove its clients by hand (S5 of
+			// lsn-main's review of 11fc4df1, lsn-main's decision); the other realms are RecordMismatch.
+			entries := allBecause(left, residualRecordMismatch)
+			mismatched := make([]string, 0, len(left))
+			changed := false
+			for i := range entries {
+				if entries[i].realm == realm {
+					entries[i].reason, changed = residualEndpointChanged, true
+				} else {
+					mismatched = append(mismatched, entries[i].realm)
+				}
+			}
+			if err := r.recordResiduals(ctx, s, sp, entries); err != nil {
 				return err
 			}
-			r.warn(s, "IdentityRecordReplaced", "the realms %s were recorded on another Keycloak than the one of SuitePlatform %s "+
-				"now: the operator no longer follows them, and they are in status.identityResiduals of the platform; remove the "+
-				"clients of this Suite there by hand (identity.md)", cappedNames(left), sp.Name)
+			if len(mismatched) > 0 {
+				r.warn(s, "IdentityRecordReplaced", "the realms %s were recorded on another Keycloak than the one of SuitePlatform %s "+
+					"now: the operator no longer follows them, and they are in status.identityResiduals of the platform; remove "+
+					"the clients of this Suite there by hand (identity.md)", cappedNames(mismatched), sp.Name)
+			}
+			if changed {
+				r.warn(s, "IdentityEndpointChanged", "the Keycloak of SuitePlatform %s has another URL or key than the one that the "+
+					"record of this Suite names, and the Suite still uses realm %s there: if the new URL points at the same "+
+					"Keycloak, do nothing, and remove the entry EndpointChanged of status.identityResiduals; if it is another "+
+					"Keycloak, remove the clients of this Suite in realm %s of the former one (identity.md)", sp.Name, realm, realm)
+			}
 		}
 		rec = nil
 	}

@@ -756,7 +756,7 @@ resource of a `Suite` by hand.
   2048 characters. A kept client needs the `issuer` key in the Secret of the team, equal to the issuer of the realm on the
   Keycloak of the platform.
 - **Install the CRDs of `v0.12` before its operator**: the whole record of a Suite (`status.managedIdentity`, with
-  `verified`) and `status.identityResiduals` of a `SuitePlatform` are new in `v0.12` (and the URL of an external Keycloak
+  `verified`) and `status.identityResiduals` (with `identityResidualsDropped`) of a `SuitePlatform` are new in `v0.12` (and the URL of an external Keycloak
   gains its length bound). OLM orders this. With any other install path, the CRDs of `v0.11` prune those fields without a
   word: the operator checks what the API server kept after each write, and holds the Suite (the error says to install the
   CRDs) rather than release it with nothing recorded.

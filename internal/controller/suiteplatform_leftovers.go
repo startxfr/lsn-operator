@@ -36,8 +36,8 @@ func (r *SuitePlatformReconciler) setIdentityLeftovers(ctx context.Context, sp *
 		}
 	}
 	slices.Sort(names)
-	residuals := len(sp.Status.IdentityResiduals)
-	if len(names) == 0 && residuals == 0 {
+	residuals, dropped := len(sp.Status.IdentityResiduals), sp.Status.IdentityResidualsDropped
+	if len(names) == 0 && residuals == 0 && dropped == 0 {
 		meta.RemoveStatusCondition(&sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityLeftovers)
 		return nil
 	}
@@ -51,6 +51,14 @@ func (r *SuitePlatformReconciler) setIdentityLeftovers(ctx context.Context, sp *
 		}
 		msg += fmt.Sprintf("deleted Suites left clients in Keycloak: %d entries in status.identityResiduals, to revoke by hand "+
 			"and then remove (identity.md)", residuals)
+	}
+	if dropped > 0 {
+		if msg != "" {
+			msg += "; "
+		}
+		// It stays until the cluster admin clears status.identityResidualsDropped (S5 of lsn-main's review of 11fc4df1).
+		msg += fmt.Sprintf("%d entries were dropped from the full status.identityResiduals (the operator log has them): handle "+
+			"them, then remove status.identityResidualsDropped (identity.md)", dropped)
 	}
 	meta.SetStatusCondition(&sp.Status.Conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionIdentityLeftovers,
 		Status: metav1.ConditionTrue, ObservedGeneration: sp.Generation, Reason: lasuitev1alpha1.ReasonLeftovers, Message: msg})

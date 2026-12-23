@@ -457,6 +457,12 @@ type SuitePlatformStatus struct {
 	// +kubebuilder:validation:MaxItems=32
 	// +optional
 	IdentityResiduals []IdentityResidual `json:"identityResiduals,omitempty"`
+	// IdentityResidualsDropped counts the entries of identityResiduals that the operator dropped, oldest first, because the list
+	// was full: the operator log has each one. It only grows until the cluster admin sets it back (removes it) once those clients
+	// are handled; while it is above 0, the condition IdentityLeftovers says so.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	IdentityResidualsDropped int64 `json:"identityResidualsDropped,omitempty"`
 }
 
 // IdentityResidual is what a deleted Suite left in a Keycloak.
@@ -467,7 +473,7 @@ type IdentityResidual struct {
 	// Realm is the realm where its clients are left.
 	// +kubebuilder:validation:MaxLength=255
 	Realm string `json:"realm"`
-	// Reason is why: Forbidden, CannotVerify, Unreachable, RecordMismatch, RealmsNotManaged or NotEnrolled.
+	// Reason is why: Forbidden, CannotVerify, Unreachable, RecordMismatch, EndpointChanged, RealmsNotManaged or NotEnrolled.
 	// +kubebuilder:validation:MaxLength=64
 	Reason string `json:"reason"`
 	// Time is when the Suite was released.

@@ -1669,6 +1669,34 @@ var _ = Describe("Suite left identity", func() {
 			Expect(residuals[0].Suite).To(Equal("default/del-full"), "the newest first")
 			Expect(recorder.Events).To(Receive(ContainSubstring("IdentityLeftInKeycloak")))
 			Expect(recorder.Events).To(Receive(ContainSubstring("IdentityResidualsFull")))
+
+			By("S5 of lsn-main's review of 11fc4df1: the platform says so too, and keeps the count until the cluster admin clears it")
+			Expect(recorder.Events).To(Receive(And(ContainSubstring("IdentityResidualsFull"),
+				ContainSubstring("status.identityResidualsDropped counts them"))), "the event on the platform")
+			Expect(platformOf("del-full").Status.IdentityResidualsDropped).To(Equal(int64(1)))
+			platformPass := func() *lasuitev1alpha1.SuitePlatform {
+				GinkgoHelper()
+				_, err := (&SuitePlatformReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(),
+					Detector: platform.Static(lasuitev1alpha1.PlatformKubernetes), Providers: allProviders}).
+					Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: "del-full"}})
+				Expect(err).NotTo(HaveOccurred())
+				return platformOf("del-full")
+			}
+			c := expectCondition(platformPass().Status.Conditions, lasuitev1alpha1.ConditionIdentityLeftovers,
+				metav1.ConditionTrue, lasuitev1alpha1.ReasonLeftovers)
+			Expect(c.Message).To(ContainSubstring("1 entries were dropped"))
+			// The cluster admin handles the entries and removes them: the count stays, and so does the condition.
+			sp = platformOf("del-full")
+			sp.Status.IdentityResiduals = nil
+			Expect(k8sClient.Status().Update(ctx, sp)).To(Succeed())
+			c = expectCondition(platformPass().Status.Conditions, lasuitev1alpha1.ConditionIdentityLeftovers,
+				metav1.ConditionTrue, lasuitev1alpha1.ReasonLeftovers)
+			Expect(c.Message).To(ContainSubstring("1 entries were dropped"))
+			Expect(c.Message).NotTo(ContainSubstring("entries in status.identityResiduals"))
+			sp = platformOf("del-full")
+			sp.Status.IdentityResidualsDropped = 0
+			Expect(k8sClient.Status().Update(ctx, sp)).To(Succeed())
+			Expect(meta.FindStatusCondition(platformPass().Status.Conditions, lasuitev1alpha1.ConditionIdentityLeftovers)).To(BeNil())
 		})
 
 		It("G: another Suite of the namespace that uses the realm keeps it, only the clients of the deleted Suite go, and an event says so",
@@ -2603,13 +2631,25 @@ func TestRecordRealm(t *testing.T) {
 	expectResiduals(t, cl, sp, rec, "the realms d were", "d", "a", "b")
 	// T6 of the R11 re-check: another Keycloak: the realm recorded now is a RecordMismatch entry too, since the old Keycloak still
 	// holds its clients.
+	// S5 of lsn-main's review of 11fc4df1: that realm is in use on the Keycloak of the new key, and its entry has a reason of its own,
+	// whose Warning never says to remove its clients by hand; a realm that is not in use stays RecordMismatch.
 	moved := again.DeepCopy()
 	moved.UID = "p4"
 	moved.Spec.Identity.Keycloak = lasuitev1alpha1.KeycloakSpec{External: &lasuitev1alpha1.ExternalKeycloak{URL: "https://sso.example.org"}}
+	s.Status.ManagedIdentity.Realms = append(s.Status.ManagedIdentity.Realms, lasuitev1alpha1.RecordedRealm{Name: "e"})
 	if err := r.recordRealm(ctx, s, moved, "c"); err != nil {
 		t.Fatal(err)
 	}
-	expectResiduals(t, cl, sp, rec, "the realms c were", "c", "d", "a", "b")
+	expectResiduals(t, cl, sp, rec, "the realms e were", "c/"+residualEndpointChanged, "e", "d", "a", "b")
+	select {
+	case e := <-rec.Events:
+		if !strings.Contains(e, "IdentityEndpointChanged") || !strings.Contains(e, "still uses realm c") ||
+			!strings.Contains(e, "do nothing") || strings.Contains(e, "realms c") {
+			t.Fatalf("event %q", e)
+		}
+	default:
+		t.Fatal("no Warning for the realm in use")
+	}
 	// The key of a managed Keycloak does not change when HTTPS is recorded: its Admin URL does.
 	https := other.DeepCopy()
 	https.Status.IdentityTransport = identity.TransportHTTPS
@@ -2639,7 +2679,10 @@ func expectResiduals(t *testing.T, cl client.Client, sp *lasuitev1alpha1.SuitePl
 	}
 	want := make([]string, 0, len(realms))
 	for _, realm := range realms {
-		want = append(want, realm+"/"+residualRecordMismatch)
+		if !strings.Contains(realm, "/") {
+			realm += "/" + residualRecordMismatch
+		}
+		want = append(want, realm)
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("residuals %v, want %v", got, want)

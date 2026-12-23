@@ -815,7 +815,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `suite` _string_ | Suite is the deleted Suite, as namespace/name. |  | MaxLength: 317 <br /> |
 | `realm` _string_ | Realm is the realm where its clients are left. |  | MaxLength: 255 <br /> |
-| `reason` _string_ | Reason is why: Forbidden, CannotVerify, Unreachable, RecordMismatch, RealmsNotManaged or NotEnrolled. |  | MaxLength: 64 <br /> |
+| `reason` _string_ | Reason is why: Forbidden, CannotVerify, Unreachable, RecordMismatch, EndpointChanged, RealmsNotManaged or NotEnrolled. |  | MaxLength: 64 <br /> |
 | `time` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#time-v1-meta)_ | Time is when the Suite was released. |  |  |
 
 
@@ -1606,6 +1606,7 @@ _Appears in:_
 | `keycloakBackup` _[BackupRecord](#backuprecord)_ | KeycloakBackup is where the operator made the object store of the backups of the Keycloak database write. It is the record<br />of the operator, which a team cannot write. |  | Optional: \{\} <br /> |
 | `identityTransport` _string_ | Transport that the operator and the apps use to reach a managed Keycloak inside the cluster: https once the Keycloak<br />answers over HTTPS with the certificate of its Service (its HTTP port is still open until every Suite that signs in<br />through it holds the URL and the CA of HTTPS), then httpsOnly once the HTTP port is closed. It only moves forward, and never<br />goes back or away: a failure of the certificate is reported, and the operator does not fall back to HTTP. |  | Enum: [http https httpsOnly] <br />Optional: \{\} <br /> |
 | `identityResiduals` _[IdentityResidual](#identityresidual) array_ | IdentityResiduals is what Suites that are deleted left in the Keycloak of this platform, because the operator could not<br />clean it up (Keycloak refused it, could not be reached while the namespace of the Suite went away, or the record of the<br />Suite named another Keycloak): the newest first, at most 32. The cluster admin revokes those clients by hand, then removes<br />the entries (kubectl patch --subresource=status). |  | MaxItems: 32 <br />Optional: \{\} <br /> |
+| `identityResidualsDropped` _integer_ | IdentityResidualsDropped counts the entries of identityResiduals that the operator dropped, oldest first, because the list<br />was full: the operator log has each one. It only grows until the cluster admin sets it back (removes it) once those clients<br />are handled; while it is above 0, the condition IdentityLeftovers says so. |  | Minimum: 0 <br />Optional: \{\} <br /> |
 
 
 #### SuiteSpec

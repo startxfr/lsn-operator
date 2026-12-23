@@ -315,17 +315,26 @@ What Keycloak answers decides:
   nothing, and a Keycloak that does not come back would hold it for ever;
 - a record of another Keycloak, or a platform that no longer manages the realms: an entry (`RecordMismatch`,
   `RealmsNotManaged`), and the Suite is released. A Suite that is still there and moves to another Keycloak gets its
-  former realms in the residuals too, before its record is replaced;
+  former realms in the residuals too, before its record is replaced. The realm that it still uses, under the same name,
+  on the Keycloak of the new URL gets the entry `EndpointChanged` and the Warning `IdentityEndpointChanged` instead. If the
+  new URL points at the same Keycloak (`http` to `https`, a path added), do nothing to its clients and remove the entry.
+  If it is another Keycloak, remove the clients of this Suite in that realm of the former one. Never revoke by hand the
+  clients of a realm that a Suite still uses on the same Keycloak;
 - a `SuitePlatform` that is gone: the Suite is released, and nothing is recorded.
 
 `status.identityResiduals` keeps the newest 32 entries: the Suite, the realm, the reason and the time. When it is full, the
-oldest go: the operator log has them, and the Warning `IdentityResidualsFull` says how many. Revoke those clients
-by hand ([below](#cleaning-up-by-hand)), then remove the entries that you handled. This needs a cluster admin (the role
-`suiteplatform-admin` reads the status, and may not write it). Read the version of the platform with the entries
-(`kubectl get suiteplatforms.lasuite.startx.fr <platform> -o jsonpath='{.metadata.resourceVersion}{"\n"}{.status.identityResiduals}'`),
-and remove them only if the platform has not changed since, so that an entry written in between is not lost:
-`kubectl patch suiteplatforms.lasuite.startx.fr <platform> --subresource=status --type=json -p '[{"op":"test","path":"/metadata/resourceVersion","value":"<version>"},{"op":"remove","path":"/status/identityResiduals"}]'`.
-A patch that the server refuses for the `test` means that the platform changed: read again.
+oldest go: the operator log has them, the Warning `IdentityResidualsFull` on the Suite and on the `SuitePlatform` says how
+many, and `status.identityResidualsDropped` of the platform counts them. The condition `IdentityLeftovers` of the platform
+stays `True` while that count is above 0. Revoke those clients by hand ([below](#cleaning-up-by-hand)), then remove each
+entry that you handled. This needs a cluster admin (the role `suiteplatform-admin` reads the status, and may not write it).
+Read the entries with their index
+(`kubectl get suiteplatforms.lasuite.startx.fr <platform> -o jsonpath='{range .status.identityResiduals[*]}{.suite} {.realm} {.reason}{"\n"}{end}'`),
+and remove one entry by its index (`<i>`, from 0), with a `test` of that very entry, so that the patch fails if the list
+moved in between (a new entry goes first, and shifts the others):
+`kubectl patch suiteplatforms.lasuite.startx.fr <platform> --subresource=status --type=json -p '[{"op":"test","path":"/status/identityResiduals/<i>/suite","value":"<namespace>/<suite>"},{"op":"test","path":"/status/identityResiduals/<i>/realm","value":"<realm>"},{"op":"test","path":"/status/identityResiduals/<i>/reason","value":"<reason>"},{"op":"remove","path":"/status/identityResiduals/<i>"}]'`.
+A patch that the server refuses for a `test` means that the list changed: read again. Remove several entries from the
+highest index down, one patch each. Once you handled every dropped entry of the operator log, remove the count:
+`kubectl patch suiteplatforms.lasuite.startx.fr <platform> --subresource=status --type=json -p '[{"op":"remove","path":"/status/identityResidualsDropped"}]'`.
 
 A Suite made again under the same name, in the same namespace, takes back the realm that a former Suite of that name kept
 with `Retain`, with its users: that is what `Retain` is for. It records it again, so its own `Delete` deletes it. The owner
