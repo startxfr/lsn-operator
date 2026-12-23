@@ -21,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
@@ -43,6 +44,8 @@ type leftResult struct {
 	failed, hung, refused bool
 	// unverified: the realm, or its clients, cannot be read with their owner (403, or a realm without its attributes).
 	unverified bool
+	// owned: the realm is tagged with the Suite exactly.
+	owned bool
 }
 
 // reconcileLeftIdentity revokes the clients that a Suite has in the realms that the operator managed for it and that it no longer
@@ -60,30 +63,53 @@ type leftResult struct {
 // condition IdentityLeftover says what is left (M4).
 func (r *SuiteReconciler) reconcileLeftIdentity(ctx context.Context, s *lasuitev1alpha1.Suite,
 	sp *lasuitev1alpha1.SuitePlatform) (time.Duration, error) {
-	if sp == nil || !sp.DeletionTimestamp.IsZero() {
+	if sp == nil || !sp.DeletionTimestamp.IsZero() || !controllerutil.ContainsFinalizer(s, lasuitev1alpha1.Finalizer) {
+		// A Suite that never passed its guardrails has no finalizer: nothing was made for it, and nothing is asked of Keycloak.
 		return 0, nil
+	}
+	// The identity sync client of Messages goes first, whatever the rest of the pass does (F28, M1 of lsn-security's R11): a refused
+	// Suite, a realm in conflict or a step that fails before the identity does not keep it alive.
+	syncRetry, err := r.revokeIdentitySync(ctx, s, sp)
+	if err != nil {
+		return 0, err
 	}
 	if identity.ClientsRefused(s, sp) {
 		// spec.identity.clients on a platform that manages the realms is refused (ClientsNotAllowed), and the refusal changes
 		// nothing: the Suite still manages its realm, and its apps wait as they are. Nothing is revoked (the independent review).
-		return 0, nil
+		return syncRetry, nil
 	}
 	managed := ""
 	if identity.UsesManagedIdentity(s, sp) {
 		managed = identity.RealmName(s)
 	}
+	retry, err := r.leftRealms(ctx, s, sp, managed)
+	return sooner(retry, syncRetry), err
+}
+
+// leftRealms is the revocation in the realms of the record, but the one that the Suite manages (managed, or empty).
+func (r *SuiteReconciler) leftRealms(ctx context.Context, s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform,
+	managed string) (time.Duration, error) {
 	rec := s.Status.ManagedIdentity
-	if rec == nil {
-		if managed != "" || !identity.RealmsManaged(sp) {
+	if rec == nil || len(rec.Realms) == 0 {
+		// A Suite that left the managed identity before v0.12 has no record (or one that holds only the identity sync flag): the
+		// realm that its spec names is looked at once, and only its clients are revoked there (FromSpec).
+		rec = nil
+		if managed == "" {
+			rec = fallbackRecord(s, sp)
+		}
+		if rec == nil {
 			meta.RemoveStatusCondition(&s.Status.Conditions, lasuitev1alpha1.ConditionIdentityLeftover)
 			return 0, nil
 		}
-		// A Suite that left the managed identity before v0.12 has no record: the realm that its spec names is looked at once, and
-		// only its clients are revoked there (FromSpec).
-		rec = &lasuitev1alpha1.IdentityRecord{PlatformUID: sp.UID, Endpoint: identity.KeycloakKey(sp),
-			Realms: []lasuitev1alpha1.RecordedRealm{{Name: identity.RealmName(s), FromSpec: true}}}
 	} else {
 		rec = rec.DeepCopy()
+	}
+	// A kept client is kept only while the team still reuses it (M5 of the R11): its slot and its Secret are looked at again, with
+	// no Admin call, and a realm whose kept client is no longer reused is opened again.
+	if recordsThisKeycloak(rec, sp) {
+		if err := r.recheckKept(ctx, s, rec, managed); err != nil {
+			return 0, err
+		}
 	}
 	var pending []int
 	for i, x := range rec.Realms {
@@ -93,6 +119,10 @@ func (r *SuiteReconciler) reconcileLeftIdentity(ctx context.Context, s *lasuitev
 	}
 	if len(pending) == 0 {
 		s.Status.ManagedIdentity = rec
+		if managed == "" {
+			// A Secret delete that failed in the pass that was done is tried again here: Kubernetes only, no Admin call (M8 of the R11).
+			r.pruneLeftSecrets(ctx, s)
+		}
 		setLeftoverDone(s, rec, managed)
 		return 0, nil
 	}
@@ -231,10 +261,11 @@ func (r *SuiteReconciler) revocationGate(ctx context.Context, s *lasuitev1alpha1
 			return nil, nil, err
 		}
 		st := obj.GetAppStatus()
+		available := meta.FindStatusCondition(st.Conditions, lasuitev1alpha1.ConditionAvailable)
 		switch {
 		case team && leftoverOIDC(named):
 			gate[app.name] = "the app " + app.name + " still runs on a Secret that the operator made"
-		case !meta.IsStatusConditionTrue(st.Conditions, lasuitev1alpha1.ConditionAvailable) ||
+		case available == nil || available.Status != metav1.ConditionTrue || available.ObservedGeneration != obj.GetGeneration() ||
 			st.ObservedGeneration != obj.GetGeneration() || st.OIDCSecretVersion != named.ResourceVersion:
 			gate[app.name] = "the app " + app.name + " does not run on the oidc Secret that the Suite gives yet"
 		}
@@ -281,7 +312,7 @@ func (r *SuiteReconciler) revokeIn(ctx context.Context, admin keycloak.Admin, s 
 			return leftResult{failed: true, hung: !keycloakAnswered(err) && !isAPIError(err)}
 		}
 	}
-	var res leftResult
+	res := leftResult{owned: true}
 	for _, c := range list {
 		if c.Owner() != owner || kept[c.ClientID] {
 			continue
@@ -319,12 +350,12 @@ func (r *SuiteReconciler) revokeIn(ctx context.Context, admin keycloak.Admin, s 
 	after, err := admin.ListClients(ctx, realm)
 	if err != nil {
 		log.Error(err, "cannot list the clients of a realm that the Suite left again")
-		return leftResult{failed: true, hung: !keycloakAnswered(err)}
+		return leftResult{failed: true, hung: !keycloakAnswered(err), owned: true}
 	}
 	for _, c := range after {
 		if c.Owner() == owner && !kept[c.ClientID] {
 			log.Info("a revoked client of a realm that the Suite left is still listed", "client", c.ClientID)
-			return leftResult{failed: true}
+			return leftResult{failed: true, owned: true}
 		}
 	}
 	res.done = true
@@ -378,8 +409,8 @@ func (r *SuiteReconciler) keptClients(ctx context.Context, admin keycloak.Admin,
 		case err != nil:
 			return nil, err
 		}
-		if leftoverOIDC(sec) || string(sec.Data["clientId"]) != slot.app || len(sec.Data["clientSecret"]) == 0 ||
-			!issuerOfRealm(slotIssuer(s, sec), realm) {
+		if teamSecretRefusal(slot.app, sec) != "" || string(sec.Data["clientId"]) != slot.app ||
+			!issuerOfRealm(string(sec.Data["issuer"]), realm) {
 			continue
 		}
 		same, err := sameClientSecret(ctx, admin, realm, c.ID, sec.Data["clientSecret"])
@@ -433,16 +464,139 @@ func clientSlots(s *lasuitev1alpha1.Suite, grist bool) []clientSlot {
 	return out
 }
 
-// slotIssuer is the issuer that an app signs users in with: the one of its Secret (Grist reads it), or the one of the external
-// provider of the Suite.
-func slotIssuer(s *lasuitev1alpha1.Suite, sec *corev1.Secret) string {
-	if issuer := string(sec.Data["issuer"]); issuer != "" {
-		return issuer
+// recheckKept opens again a realm of the record whose kept clients the team no longer reuses: the Suite manages the identity again
+// (in another realm), the slot of that app is gone, or the Secret of the slot is gone, is refused by connectionOnly, or names
+// another client or another realm. Kubernetes only: the secret itself is compared when the realm is revoked again.
+func (r *SuiteReconciler) recheckKept(ctx context.Context, s *lasuitev1alpha1.Suite, rec *lasuitev1alpha1.IdentityRecord,
+	managed string) error {
+	slots := map[string]string{}
+	for _, slot := range clientSlots(s, r.EnableGrist) {
+		slots[slot.app] = slot.secret
 	}
-	if e := s.Spec.Identity.External; e != nil {
-		return e.IssuerURL
+	for i := range rec.Realms {
+		x := &rec.Realms[i]
+		if x.Name == managed || len(x.Kept) == 0 {
+			continue
+		}
+		reused := managed == ""
+		for _, id := range x.Kept {
+			if !reused {
+				break
+			}
+			name, ok := slots[id]
+			if !ok {
+				reused = false
+				break
+			}
+			sec := &corev1.Secret{}
+			key := client.ObjectKey{Namespace: s.Namespace, Name: name}
+			err := r.Get(ctx, key, sec)
+			if apierrors.IsNotFound(err) {
+				err = r.reader().Get(ctx, key, sec)
+			}
+			switch {
+			case apierrors.IsNotFound(err):
+				reused = false
+			case err != nil:
+				return err
+			default:
+				reused = teamSecretRefusal(id, sec) == "" && string(sec.Data["clientId"]) == id &&
+					issuerOfRealm(string(sec.Data["issuer"]), x.Name)
+			}
+		}
+		if !reused {
+			logf.FromContext(ctx).Info("the team no longer reuses the kept clients of a realm that the Suite left: they are revoked",
+				"realm", x.Name, "clients", x.Kept)
+			x.Revoked, x.Kept = false, nil
+		}
 	}
-	return ""
+	return nil
+}
+
+// revokeIdentitySync revokes the identity sync client of Messages that an operator before v0.12 made (serviceaccount-messages,
+// with manage-users), in the realm that the spec of the Suite names and in every realm of its record whose clients are not all
+// revoked: at once, with no gate, only a client tagged with the Suite exactly; then its Secret, which the Suite controls (F28,
+// user decision H, M1 of lsn-security's R11). Once it is gone everywhere, the record says so, and the operator asks no more. It
+// waits, without a call, for a platform that does not manage the realms (the None route prunes the copy), whose Keycloak is not
+// ready, or whose record names another Keycloak.
+func (r *SuiteReconciler) revokeIdentitySync(ctx context.Context, s *lasuitev1alpha1.Suite,
+	sp *lasuitev1alpha1.SuitePlatform) (time.Duration, error) {
+	rec := s.Status.ManagedIdentity
+	if rec != nil && (rec.IdentitySyncRevoked || !recordsThisKeycloak(rec, sp)) {
+		return 0, nil
+	}
+	if !identity.RealmsManaged(sp) {
+		return 0, nil
+	}
+	if c := meta.FindStatusCondition(sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady); c == nil ||
+		c.Status != metav1.ConditionTrue {
+		return 0, nil
+	}
+	admin, why, err := r.realmAdmin(ctx, s, sp)
+	switch {
+	case errors.Is(err, errHoldHTTPS):
+		return trustWait, nil
+	case err != nil:
+		return 0, err
+	case why != "":
+		return keycloakPoll, nil
+	}
+	var realms []string
+	if name := identity.RealmName(s); len(name) <= maxRealmNameLength {
+		realms = append(realms, name)
+	}
+	if rec != nil {
+		for _, x := range rec.Realms {
+			if !x.Revoked && !slices.Contains(realms, x.Name) {
+				realms = append(realms, x.Name)
+			}
+		}
+	}
+	log := logf.FromContext(ctx)
+	owner := identity.Owner(s)
+	var failed []string
+lookups:
+	for _, realm := range realms {
+		c, err := admin.FindClient(ctx, realm, identity.IdentitySyncClientID)
+		switch {
+		case errors.Is(err, keycloak.ErrNotFound):
+			continue
+		case err != nil:
+			log.Error(err, "cannot look for the identity sync client of Messages", "realm", realm)
+			failed = append(failed, realm)
+			if !keycloakAnswered(err) {
+				break lookups // a Keycloak that does not answer costs one timeout per pass
+			}
+			continue
+		case c.Owner() != owner:
+			continue
+		}
+		switch err := admin.DeleteClient(ctx, realm, c.ID); {
+		case err == nil || errors.Is(err, keycloak.ErrNotFound):
+			log.Info("revoked the identity sync client of Messages", "realm", realm)
+		default:
+			log.Error(err, "cannot revoke the identity sync client of Messages", "realm", realm)
+			failed = append(failed, realm)
+		}
+	}
+	if len(failed) > 0 {
+		r.warn(s, "IdentitySyncRevokeFailed", "the identity sync client of Messages of this Suite is not revoked yet in the "+
+			"realms %s: the operator log has the error, and the next pass tries again", cappedNames(failed))
+		return identityRecheck, nil
+	}
+	name := clientSecretName(s, identity.IdentitySyncClientID)
+	if err := r.deleteOwnSecret(ctx, s, name); err != nil {
+		log.Error(err, "cannot delete the Secret of the identity sync client of Messages", "secret", name)
+		return identityRecheck, nil
+	}
+	if rec == nil {
+		rec = &lasuitev1alpha1.IdentityRecord{PlatformUID: sp.UID, Endpoint: identity.KeycloakKey(sp)}
+	} else {
+		rec = rec.DeepCopy()
+	}
+	rec.IdentitySyncRevoked = true
+	s.Status.ManagedIdentity = rec
+	return 0, nil
 }
 
 // issuerOfRealm tells whether an issuer is the URL of the realm: it ends with /realms/<realm>. A first filter only; the secret

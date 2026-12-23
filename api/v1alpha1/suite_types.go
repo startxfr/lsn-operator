@@ -88,6 +88,7 @@ type SuiteIdentity struct {
 	// Suite supplies clients for the platform Keycloak: it names an existing realm.
 	// +optional
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	// +kubebuilder:validation:MaxLength=255
 	Realm string `json:"realm,omitempty"`
 
 	// +optional
@@ -323,6 +324,10 @@ type IdentityRecord struct {
 	// +listMapKey=name
 	// +optional
 	Realms []RecordedRealm `json:"realms,omitempty"`
+	// IdentitySyncRevoked is set once the identity sync client of Messages that an operator before v0.12 made
+	// (serviceaccount-messages) is gone from every realm that the Suite names or recorded, and its Secret with it (F28).
+	// +optional
+	IdentitySyncRevoked bool `json:"identitySyncRevoked,omitempty"`
 }
 
 // RecordedRealm is a realm that the operator managed for a Suite.

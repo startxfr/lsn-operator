@@ -296,7 +296,8 @@ const (
 // +kubebuilder:validation:XValidation:rule="self.realmManagement == 'None' || has(self.adminSecretRef)",message="adminSecretRef is required when realmManagement is Managed"
 // +kubebuilder:validation:XValidation:rule="self.realmManagement != 'None' || !has(self.adminSecretRef)",message="adminSecretRef is not allowed when realmManagement is None"
 type ExternalKeycloak struct {
-	// +kubebuilder:validation:Pattern=`^https?://.+`
+	// The URL of Keycloak, with no user information (user:password@): it is copied into the status of the Suites.
+	// +kubebuilder:validation:Pattern=`^https?://[^/@?#]+([/?#].*)?$`
 	URL string `json:"url"`
 	// With Managed, the operator manages the realms of the Suites through the Admin API.
 	// With None, it only connects the apps: each Suite supplies its realm and client
@@ -465,7 +466,7 @@ type IdentityResidual struct {
 	// Realm is the realm where its clients are left.
 	// +kubebuilder:validation:MaxLength=255
 	Realm string `json:"realm"`
-	// Reason is why: Forbidden, CannotVerify, Unreachable or RecordMismatch.
+	// Reason is why: Forbidden, CannotVerify, Unreachable, RecordMismatch, RealmsNotManaged, NotEnrolled or RealmKept.
 	// +kubebuilder:validation:MaxLength=64
 	Reason string `json:"reason"`
 	// Time is when the Suite was released.

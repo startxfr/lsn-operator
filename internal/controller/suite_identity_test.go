@@ -20,6 +20,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -484,7 +485,8 @@ var _ = Describe("Suite realm", func() {
 		sp := &lasuitev1alpha1.SuitePlatform{}
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "rlm-cli"}, sp)).To(Succeed())
 		Expect(s.Status.ManagedIdentity).To(Equal(&lasuitev1alpha1.IdentityRecord{PlatformUID: sp.UID,
-			Endpoint: "managed:lasuite-rlm-cli/rlm-cli-keycloak", Realms: []lasuitev1alpha1.RecordedRealm{{Name: realm}}}))
+			Endpoint: "managed:lasuite-rlm-cli/rlm-cli-keycloak", Realms: []lasuitev1alpha1.RecordedRealm{{Name: realm}},
+			IdentitySyncRevoked: true}))
 
 		By("creating a client deleted in the console again, with a new secret in its Secret")
 		old := string(oidc("docs").Data["clientSecret"])
@@ -709,10 +711,15 @@ var _ = Describe("Suite realm", func() {
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
 	})
 
-	// identitySyncOfBefore makes, in the realm of a Suite, the identity sync client that an operator before v0.12 made, and its
-	// Secret, controlled by the Suite.
-	identitySyncOfBefore := func(s *lasuitev1alpha1.Suite, fake *keycloak.Fake, realm string) client.ObjectKey {
+	// fromV011 makes what an operator before v0.12 left for a Suite that it managed: the finalizer, the realm tagged with the Suite,
+	// the identity sync client of Messages in it, and its Secret, controlled by the Suite. It returns the key of that Secret.
+	fromV011 := func(key client.ObjectKey, fake *keycloak.Fake, realm string) client.ObjectKey {
 		GinkgoHelper()
+		s := &lasuitev1alpha1.Suite{}
+		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+		controllerutil.AddFinalizer(s, lasuitev1alpha1.Finalizer)
+		Expect(k8sClient.Update(ctx, s)).To(Succeed())
+		Expect(fake.CreateRealm(ctx, identity.DesiredRealm(realm, identity.Owner(s)))).To(Succeed())
 		_, err := fake.CreateClient(ctx, realm, keycloak.OIDCClient{ClientID: "serviceaccount-messages", ServiceAccountsEnabled: true,
 			Enabled: true, Attributes: map[string]string{keycloak.ManagedAttribute: identity.Owner(s)}})
 		Expect(err).NotTo(HaveOccurred())
@@ -728,8 +735,7 @@ var _ = Describe("Suite realm", func() {
 	It("H: revokes the identity sync client that an earlier operator made, Messages still enabled, then deletes its Secret", func() {
 		key, fake, r := setup("rlm-msgsa", true)
 		realm := "default-rlm-msgsa"
-		// The spy is set before the first pass: the reconciler keeps its Admin client.
-		var sync client.ObjectKey
+		sync := fromV011(key, fake, realm)
 		var order []string
 		r.NewKeycloakAdmin = func(keycloak.Config, keycloak.Credentials) (keycloak.Admin, error) {
 			return deleteSpyAdmin{Admin: fake, deleted: func(string) {
@@ -739,40 +745,75 @@ var _ = Describe("Suite realm", func() {
 			}}, nil
 		}
 		s, _ := reconcileSuite(r, key)
-		sync = identitySyncOfBefore(s, fake, realm)
-		s, _ = reconcileSuite(r, key)
 		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled)
 		Expect(fake.ClientByClientID(realm, "serviceaccount-messages")).To(BeNil(), "the identity sync client is revoked")
 		Expect(fake.ClientByClientID(realm, "messages")).NotTo(BeNil(), "Messages keeps its client")
 		Expect(order).To(Equal([]string{"client while its Secret is there"}), "the client goes first (M8)")
 		err := k8sClient.Get(ctx, sync, &corev1.Secret{})
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the identity sync Secret goes with its client: %v", err)
+		Expect(s.Status.ManagedIdentity.IdentitySyncRevoked).To(BeTrue())
+
+		By("then no Admin call for it")
+		fake.Calls = nil
+		reconcileSuite(r, key)
+		Expect(fake.Calls).NotTo(ContainElement(HavePrefix("find client serviceaccount-messages")))
 	})
 
-	It("M8: keeps the Secret of a client that Keycloak refuses to delete, and deletes it once the client is gone", func() {
-		key, fake, r := setup("rlm-m8", true)
-		realm := "default-rlm-m8"
-		s, _ := reconcileSuite(r, key)
-		sync := identitySyncOfBefore(s, fake, realm)
-		id := fake.ClientByClientID(realm, "serviceaccount-messages").ID
-		fake.Fail = func(op string) error {
-			if op == "delete client "+id+" in realm "+realm {
-				return &keycloak.Error{Op: op, Status: 403}
-			}
-			return nil
-		}
+	It("M1 of the R11: revokes the identity sync client while the Suite is refused for spec.identity.clients", func() {
+		key, fake, r := setup("rlm-msgref", true)
+		realm := "default-rlm-msgref"
+		sync := fromV011(key, fake, realm)
+		s := &lasuitev1alpha1.Suite{}
+		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+		s.Spec.Identity.ProConnect = nil
+		s.Spec.Identity.Realm = realm
+		s.Spec.Identity.Clients = &lasuitev1alpha1.SuiteClients{Docs: &corev1.LocalObjectReference{Name: "team-docs"}}
+		Expect(k8sClient.Update(ctx, s)).To(Succeed())
 		s, _ = reconcileSuite(r, key)
-		Expect(fake.ClientByClientID(realm, "serviceaccount-messages")).NotTo(BeNil())
-		Expect(k8sClient.Get(ctx, sync, &corev1.Secret{})).To(Succeed(), "the Secret of a client that still works is kept")
 		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionFalse,
-			lasuitev1alpha1.ReasonComponentNotReady)
-
-		fake.Fail = nil
-		reconcileSuite(r, key)
+			lasuitev1alpha1.ReasonClientsNotAllowed)
 		Expect(fake.ClientByClientID(realm, "serviceaccount-messages")).To(BeNil())
+		Expect(fake.ClientByClientID(realm, "docs")).To(BeNil(), "the refusal made nothing")
 		err := k8sClient.Get(ctx, sync, &corev1.Secret{})
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
 	})
+
+	It("M8 M2 of the R11: keeps the Secret of a client that Keycloak refuses to delete, reconciles the others, and deletes it once the client is gone",
+		func() {
+			key, fake, r := setup("rlm-m8", true)
+			realm := "default-rlm-m8"
+			sync := fromV011(key, fake, realm)
+			id := fake.ClientByClientID(realm, "serviceaccount-messages").ID
+			fake.Fail = func(op string) error {
+				if op == "delete client "+id+" in realm "+realm {
+					return &keycloak.Error{Op: op, Status: 403, Message: "refused for " + id}
+				}
+				return nil
+			}
+			recorder := events.NewFakeRecorder(20)
+			r.Recorder = recorder
+			s, _ := reconcileSuite(r, key)
+			Expect(fake.ClientByClientID(realm, "serviceaccount-messages")).NotTo(BeNil())
+			Expect(k8sClient.Get(ctx, sync, &corev1.Secret{})).To(Succeed(), "the Secret of a client that still works is kept")
+			c := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady, metav1.ConditionTrue,
+				lasuitev1alpha1.ReasonReconciled)
+			Expect(c.Message).NotTo(ContainSubstring(id), "no error text in IdentityReady")
+			Expect(fake.ClientByClientID(realm, "docs")).NotTo(BeNil(), "the wanted clients are reconciled all the same")
+			var notes []string
+			for len(recorder.Events) > 0 {
+				notes = append(notes, <-recorder.Events)
+			}
+			Expect(notes).To(ContainElement(ContainSubstring("IdentitySyncRevokeFailed")))
+			for _, n := range notes {
+				Expect(n).NotTo(ContainSubstring(id), "events name clients and realms only")
+			}
+
+			fake.Fail = nil
+			reconcileSuite(r, key)
+			Expect(fake.ClientByClientID(realm, "serviceaccount-messages")).To(BeNil())
+			err := k8sClient.Get(ctx, sync, &corev1.Secret{})
+			Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
+		})
 
 	It("orders the steps of its flow by priority, and repairs a swap after a restart of Keycloak", func() {
 		key, fake, r := setup("rlm-order", true)
@@ -909,7 +950,7 @@ var _ = Describe("Suite realm", func() {
 		Expect(c.Message).To(ContainSubstring("default/rlm-v05=default-rlm-v05"))
 		realm, _ := fake.GetRealm(ctx, "default-rlm-v05")
 		Expect(realm.Owner()).To(Equal(keycloak.LegacyOwner), "not taken by name alone")
-		Expect(s.Status.ManagedIdentity).To(BeNil(), "not recorded")
+		Expect(s.Status.ManagedIdentity.Realms).To(BeEmpty(), "not recorded")
 
 		By("a name for another Suite, or another realm, takes nothing")
 		adoptLegacy("rlm-v05", "default/other=default-rlm-v05, default/rlm-v05=elsewhere")

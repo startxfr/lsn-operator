@@ -700,7 +700,7 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 			Realms: []lasuitev1alpha1.RecordedRealm{{Name: c.realm}}}
 		deleting.Spec.DeletionPolicy = lasuitev1alpha1.DeletionPolicyDelete
 		By("the platform is read with no status: the finalizer waits, and no secret goes to the HTTP URL")
-		err := reconciler(noTransportClient{k8sClient}).cleanUpIdentity(ctx, deleting, false)
+		err := reconciler(noTransportClient{k8sClient}).cleanUpIdentity(ctx, deleting, nil)
 		Expect(err).To(MatchError(errHoldHTTPS))
 		Expect(calls).To(BeEmpty())
 
@@ -717,7 +717,7 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		Expect(calls).To(BeEmpty())
 
 		By("with the status that the platform has, the realm is looked at as before, over HTTPS")
-		Expect(reconciler(k8sClient).cleanUpIdentity(ctx, deleting, false)).To(Succeed())
+		Expect(reconciler(k8sClient).cleanUpIdentity(ctx, deleting, nil)).To(Succeed())
 		Expect(calls).To(HaveLen(1))
 		Expect(calls[0]).To(HavePrefix("https://"))
 	})
@@ -757,7 +757,7 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 		deleting.Status.ManagedIdentity = &lasuitev1alpha1.IdentityRecord{PlatformUID: e.sp.UID, Endpoint: identity.KeycloakKey(e.sp),
 			Realms: []lasuitev1alpha1.RecordedRealm{{Name: c.realm}}}
 		deleting.Spec.DeletionPolicy = lasuitev1alpha1.DeletionPolicyDelete
-		Expect(r2.cleanUpIdentity(ctx, deleting, false)).To(Succeed())
+		Expect(r2.cleanUpIdentity(ctx, deleting, nil)).To(Succeed())
 		Expect(calls).To(HaveLen(1))
 		Expect(calls[0]).To(HavePrefix("https://"))
 

@@ -890,7 +890,7 @@ func TestAClientThatGoesTakesOnlyItsOwnSecret(t *testing.T) {
 				t.Fatal(err)
 			}
 			client.ID = id
-			if err := r.deleteUnwantedClients(context.Background(), admin, s, "realm", []keycloak.OIDCClient{client},
+			if _, err := r.deleteUnwantedClients(context.Background(), admin, s, "realm", []keycloak.OIDCClient{client},
 				map[string]bool{}); err != nil {
 				t.Fatal(err)
 			}

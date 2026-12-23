@@ -217,7 +217,9 @@ func (r *SuiteReconciler) reconcileIdentity(ctx context.Context, s *lasuitev1alp
 	// The realm is the Suite's own now (created, or tagged with the Suite): the record says so, and is what the operator later acts
 	// on when the Suite leaves it or is deleted (F20). A Suite that an operator before v0.12 managed gets its record here, on its first
 	// pass.
-	r.recordRealm(s, sp, name)
+	if err := r.recordRealm(ctx, s, sp, name); err != nil {
+		return 0, err
+	}
 	// A drift of the content of the realm (the user profile, the first broker login flow)
 	// that the operator cannot repair is reported, but it neither stops the clients, through
 	// which the users sign in, nor makes the Suite unavailable: that flow only serves
@@ -363,16 +365,19 @@ func clientSecretName(s *lasuitev1alpha1.Suite, clientID string) string {
 // that its secret stops working in Keycloak whatever happens to the Secret; then its Secret, and
 // only once Keycloak deleted the client or answered that it is gone (M8 of lsn-security): a
 // Secret whose client is still alive is kept, so that its credential is never lost while it
-// still works. Only the errors of Keycloak are returned: a Secret that cannot be deleted is logged
-// and fails nothing (lsn-security's R11 on de6fe46). An oidc Secret is left for pruneClientSecrets on
-// a later pass.
+// still works. The Secret of the identity sync client is left to revokeIdentitySync, which deletes
+// it once that client is gone from every realm of the Suite (M7 of the R11). It returns the clients
+// that are not revoked, and the errors of Keycloak: a Secret that cannot be deleted is logged and
+// fails nothing (lsn-security's R11 on de6fe46). An oidc Secret is left for pruneClientSecrets on a
+// later pass.
 func (r *SuiteReconciler) deleteUnwantedClients(ctx context.Context, admin keycloak.Admin, s *lasuitev1alpha1.Suite,
-	realm string, existing []keycloak.OIDCClient, wanted map[string]bool) error {
+	realm string, existing []keycloak.OIDCClient, wanted map[string]bool) ([]string, error) {
 	owner := identity.Owner(s)
 	// Every unwanted client is revoked in the pass, whatever Keycloak answers for another one (an HTTP status): the errors are
 	// joined at the end. A Keycloak that does not answer (a transport error, the end of the pass, or a gateway status from a
 	// router or a proxy in front of it) stops the loop, so that a hung Keycloak costs one timeout per pass, not one per client.
 	var errs []error
+	var failed []string
 	for _, c := range existing {
 		if wanted[c.ClientID] || (c.Owner() != owner && c.Owner() != keycloak.LegacyOwner) {
 			continue
@@ -382,10 +387,17 @@ func (r *SuiteReconciler) deleteUnwantedClients(ctx context.Context, admin keycl
 		case clientErr == nil || errors.Is(clientErr, keycloak.ErrNotFound):
 			logf.FromContext(ctx).Info("deleted a client that the Suite no longer has", "realm", realm, "client", c.ClientID)
 		case keycloakAnswered(clientErr):
-			errs = append(errs, clientErr)
+			errs, failed = append(errs, clientErr), append(failed, c.ClientID)
 			continue
 		default:
-			return errors.Join(append(errs, clientErr)...)
+			return append(failed, c.ClientID), errors.Join(append(errs, clientErr)...)
+		}
+		if c.ClientID == identity.IdentitySyncClientID {
+			// revokeIdentitySync deletes its Secret once it is gone from every realm: it looks again.
+			if rec := s.Status.ManagedIdentity; rec != nil {
+				rec.IdentitySyncRevoked = false
+			}
+			continue
 		}
 		// Only the Secret that the Suite controls, that very object (deleteOwnSecret).
 		name := clientSecretName(s, c.ClientID)
@@ -393,7 +405,7 @@ func (r *SuiteReconciler) deleteUnwantedClients(ctx context.Context, admin keycl
 			logf.FromContext(ctx).Error(err, "cannot delete the Secret of a client that the Suite no longer has", "secret", name)
 		}
 	}
-	return errors.Join(errs...)
+	return failed, errors.Join(errs...)
 }
 
 // keycloakAnswered tells an HTTP status of Keycloak from an error where Keycloak did not answer: a transport error, the end of
@@ -510,16 +522,13 @@ func (r *SuiteReconciler) syncClients(ctx context.Context, admin keycloak.Admin,
 		existing[c.ClientID] = c
 	}
 	desired, wanted := r.wantedClients(s)
-	if err := r.deleteUnwantedClients(ctx, admin, s, realm, list, wanted); err != nil {
-		return "", "", err
-	}
-	if _, listed := existing[identity.IdentitySyncClientID]; !listed {
-		// The identity sync client of Messages is gone (F28): the Secret that an earlier operator wrote for it holds a dead
-		// credential, and goes, only the one that the Suite controls. A failure is logged.
-		name := clientSecretName(s, identity.IdentitySyncClientID)
-		if err := r.deleteOwnSecret(ctx, s, name); err != nil {
-			logf.FromContext(ctx).Error(err, "cannot delete the Secret of the identity sync client of Messages", "secret", name)
-		}
+	// A client that Keycloak does not revoke is cleanup, not a failure of the identity: the wanted clients are reconciled all the
+	// same, the event names the clients only (the error, with the realm and the id of the client, goes to the log), and the next
+	// pass tries again (M2 of lsn-security's R11).
+	if failed, err := r.deleteUnwantedClients(ctx, admin, s, realm, list, wanted); err != nil {
+		logf.FromContext(ctx).Error(err, "cannot revoke the clients that the Suite no longer has", "realm", realm)
+		r.warn(s, "ClientRevokeFailed", "the clients %s that this Suite no longer has are not revoked yet: the operator log has the "+
+			"error, and the next pass tries again", cappedNames(failed))
 	}
 	for _, d := range desired {
 		want := d.client
@@ -665,17 +674,20 @@ func (r *SuiteReconciler) connectionOnly(ctx context.Context, s *lasuitev1alpha1
 			missing = append(missing, "Secret "+ref.Name)
 		case err != nil:
 			return 0, err
-		case leftoverOIDC(sec):
-			// A Secret that the operator made while it managed the realm (issuer, client and secret of the realm of the platform) would be taken for
-			// the team's, and the app would go on signing users in against the old realm while IdentityReady says ConnectionOnly. The name of the
-			// Secret of Grist is the Suite's own, and spec.identity.clients has no field to change it (R11, lsn-security); the other apps may name
-			// such a Secret in spec.identity.clients (F24). The team gives its own.
-			missing = append(missing, "a Secret of your own named "+ref.Name+" for "+app+": this one was made by the operator or is being deleted (delete it, or name another, with clientId and clientSecret"+
-				gristIssuer(app)+", no label lasuite.startx.fr/suite, no label app.kubernetes.io/managed-by=lsn-operator, and no owner that is a Suite or an object of the operator)")
-		case len(sec.Data["clientId"]) == 0 || len(sec.Data["clientSecret"]) == 0:
-			missing = append(missing, "clientId and clientSecret in Secret "+ref.Name)
-		case app == release.AppGrist && len(sec.Data["issuer"]) == 0:
-			missing = append(missing, "issuer in Secret "+ref.Name+" (Grist reads it)")
+		default:
+			switch teamSecretRefusal(app, sec) {
+			case refusedLeftover:
+				// A Secret that the operator made while it managed the realm (issuer, client and secret of the realm of the platform) would be taken for
+				// the team's, and the app would go on signing users in against the old realm while IdentityReady says ConnectionOnly. The name of the
+				// Secret of Grist is the Suite's own, and spec.identity.clients has no field to change it (R11, lsn-security); the other apps may name
+				// such a Secret in spec.identity.clients (F24). The team gives its own.
+				missing = append(missing, "a Secret of your own named "+ref.Name+" for "+app+": this one was made by the operator or is being deleted (delete it, or name another, with clientId and clientSecret"+
+					gristIssuer(app)+", no label lasuite.startx.fr/suite, no label app.kubernetes.io/managed-by=lsn-operator, and no owner that is a Suite or an object of the operator)")
+			case refusedKeys:
+				missing = append(missing, "clientId and clientSecret in Secret "+ref.Name)
+			case refusedIssuer:
+				missing = append(missing, "issuer in Secret "+ref.Name+" (Grist reads it)")
+			}
 		}
 	}
 	if len(missing) > 0 {
@@ -690,6 +702,28 @@ func (r *SuiteReconciler) connectionOnly(ctx context.Context, s *lasuitev1alpha1
 	setSuiteIdentity(s, metav1.ConditionTrue, lasuitev1alpha1.ReasonConnectionOnly,
 		fmt.Sprintf("connection only to the %s, with the clients of the Suite; %s", where, connectionOnlyFeatures))
 	return 0, nil
+}
+
+// Why connectionOnly refuses a Secret that the Suite gives for an app.
+const (
+	refusedLeftover = "leftover"
+	refusedKeys     = "keys"
+	refusedIssuer   = "issuer"
+)
+
+// teamSecretRefusal tells why a Secret that the Suite gives for app is not one that connectionOnly accepts, or "": one that the
+// operator made or that is being deleted (leftoverOIDC), one without clientId or clientSecret, or, for Grist, one without issuer. The
+// keep rule of the left path reads it too, so that a client is kept only for a Secret that the app may use (M6 of the R11).
+func teamSecretRefusal(app string, sec *corev1.Secret) string {
+	switch {
+	case leftoverOIDC(sec):
+		return refusedLeftover
+	case len(sec.Data["clientId"]) == 0 || len(sec.Data["clientSecret"]) == 0:
+		return refusedKeys
+	case app == release.AppGrist && len(sec.Data["issuer"]) == 0:
+		return refusedIssuer
+	}
+	return ""
 }
 
 // gristIssuer is what the Secret of Grist needs on top of the client, for the message of connectionOnly.

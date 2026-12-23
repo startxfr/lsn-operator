@@ -610,7 +610,10 @@ spec:
                             - None
                             type: string
                           url:
-                            pattern: ^https?://.+
+                            description: 'The URL of Keycloak, with no user information
+                              (user:password@): it is copied into the status of the
+                              Suites.'
+                            pattern: ^https?://[^/@?#]+([/?#].*)?$
                             type: string
                         required:
                         - url
@@ -2057,8 +2060,8 @@ spec:
                       maxLength: 255
                       type: string
                     reason:
-                      description: 'Reason is why: Forbidden, CannotVerify, Unreachable
-                        or RecordMismatch.'
+                      description: 'Reason is why: Forbidden, CannotVerify, Unreachable,
+                        RecordMismatch, RealmsNotManaged, NotEnrolled or RealmKept.'
                       maxLength: 64
                       type: string
                     suite:

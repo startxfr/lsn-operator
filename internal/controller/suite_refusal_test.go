@@ -110,7 +110,7 @@ func TestEveryUnwantedClientIsRevoked(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := &SuiteReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).Build(), Scheme: scheme}
-	err = r.deleteUnwantedClients(ctx, failingDeleteAdmin{Admin: f, refused: first}, s, realm, list, map[string]bool{})
+	_, err = r.deleteUnwantedClients(ctx, failingDeleteAdmin{Admin: f, refused: first}, s, realm, list, map[string]bool{})
 	if err == nil {
 		t.Error("the refused delete is returned")
 	}
@@ -156,7 +156,7 @@ func TestOnlyUnwantedOwnClientsAreRevoked(t *testing.T) {
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret).Build()
 	r := &SuiteReconciler{Client: c, Scheme: scheme}
-	if err := r.deleteUnwantedClients(ctx, f, s, realm, list, map[string]bool{"docs": true}); err != nil {
+	if _, err := r.deleteUnwantedClients(ctx, f, s, realm, list, map[string]bool{"docs": true}); err != nil {
 		t.Errorf("a client already gone is no error: %v", err)
 	}
 	for id, stays := range map[string]bool{"docs": true, "foreign": true, "untagged": true, "legacy": false} {
@@ -263,7 +263,7 @@ func TestAHungKeycloakCostsOneTimeout(t *testing.T) {
 		&keycloak.Error{Op: "delete client", Status: http.StatusBadGateway}} {
 		calls := 0
 		admin := hungAdmin{Admin: f, calls: &calls, err: hung}
-		if err := r.deleteUnwantedClients(ctx, admin, s, realm, list, map[string]bool{}); err == nil {
+		if _, err := r.deleteUnwantedClients(ctx, admin, s, realm, list, map[string]bool{}); err == nil {
 			t.Errorf("%v: a Keycloak that does not answer is an error", hung)
 		}
 		if calls != 1 {
@@ -272,7 +272,7 @@ func TestAHungKeycloakCostsOneTimeout(t *testing.T) {
 	}
 	calls := 0
 	admin := hungAdmin{Admin: f, calls: &calls, err: &keycloak.Error{Op: "delete client", Status: http.StatusInternalServerError}}
-	if err := r.deleteUnwantedClients(ctx, admin, s, realm, list, map[string]bool{}); err == nil || calls != 5 {
+	if _, err := r.deleteUnwantedClients(ctx, admin, s, realm, list, map[string]bool{}); err == nil || calls != 5 {
 		t.Errorf("an HTTP status of Keycloak: %d calls (want 5), %v", calls, err)
 	}
 }
@@ -306,7 +306,7 @@ func TestASecretThatStaysFailsNoPass(t *testing.T) {
 				errors.New(`User "system:serviceaccount:lsn-operator-system:lsn-operator-controller-manager" cannot delete`))
 		}}).Build()
 	r := &SuiteReconciler{Client: c, Scheme: scheme}
-	if err := r.deleteUnwantedClients(ctx, f, s, realm, list, map[string]bool{}); err != nil {
+	if _, err := r.deleteUnwantedClients(ctx, f, s, realm, list, map[string]bool{}); err != nil {
 		t.Errorf("a Secret that stays fails the pass: %v", err)
 	}
 	if f.ClientByClientID(realm, "old") != nil {

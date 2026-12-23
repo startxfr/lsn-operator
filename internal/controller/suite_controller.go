@@ -79,6 +79,7 @@ type SuiteReconciler struct {
 // +kubebuilder:rbac:groups=lasuite.startx.fr,resources=suites,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=lasuite.startx.fr,resources=suites/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=lasuite.startx.fr,resources=suites/finalizers,verbs=update
+// +kubebuilder:rbac:groups=lasuite.startx.fr,resources=suiteplatforms/status,verbs=get;patch
 // +kubebuilder:rbac:groups=lasuite.startx.fr,resources=suiteplatforms,verbs=get;list;watch
 // +kubebuilder:rbac:groups=apiextensions.k8s.io,resources=customresourcedefinitions,verbs=get;list;watch
 // +kubebuilder:rbac:groups=postgresql.cnpg.io,resources=clusters;databases,verbs=get;list;watch;create;update;patch;delete
@@ -383,11 +384,16 @@ func (r *SuiteReconciler) reconcileDelete(ctx context.Context, s *lasuitev1alpha
 	if !controllerutil.ContainsFinalizer(s, lasuitev1alpha1.Finalizer) {
 		return ctrl.Result{}, nil
 	}
-	going, err := r.namespaceIsGoing(ctx, s.Namespace)
+	goingSince, err := r.namespaceGoingSince(ctx, s.Namespace)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	going := goingSince != nil
 	enrolled := true
+	// rightOnly: the namespace keeps the label with which the cluster admin enrolled it, and only the right of the operator there is
+	// gone (a team that deletes the RoleBinding, say). The Keycloak part needs no right in the namespace: it still runs, from the
+	// record, so that deleting the RoleBinding is no way out of the cleanup (M4 of lsn-security's R11).
+	rightOnly := false
 	if r.Access != nil {
 		refusal, err := r.Access.Tenant(ctx, s.Namespace, s.Spec.PlatformRef.Name)
 		if err != nil {
@@ -401,10 +407,15 @@ func (r *SuiteReconciler) reconcileDelete(ctx context.Context, s *lasuitev1alpha
 			refusal = nil
 		}
 		enrolled = refusal == nil
+		rightOnly = refusal != nil && refusal.Reason == lasuitev1alpha1.ReasonNamespaceNotManaged
 		if !enrolled {
+			left := "its OpenSearch user and Secret, its realm and its clients, which status.identityResiduals of the platform lists"
+			if rightOnly {
+				left = "its OpenSearch user and Secret; its clients in Keycloak are still revoked"
+			}
 			r.warn(s, "PlatformCleanupSkipped", "the namespace is not enrolled for the SuitePlatform %s any more (%s): the "+
-				"operator leaves what this Suite made on the platform side (its realm, its OpenSearch user and Secret) for "+
-				"the cluster admin to remove", s.Spec.PlatformRef.Name, refusal.Reason)
+				"operator leaves what this Suite made on the platform side (%s) for the cluster admin to remove",
+				s.Spec.PlatformRef.Name, refusal.Reason, left)
 		}
 	}
 	// With Retain, the infrastructure is released first: a Keycloak that fails or refuses then holds only the clients of the
@@ -427,8 +438,22 @@ func (r *SuiteReconciler) reconcileDelete(ctx context.Context, s *lasuitev1alpha
 		}
 		logf.FromContext(ctx).Info("kept the infrastructure of the Suite", "deletionPolicy", s.Spec.DeletionPolicy)
 	}
+	switch {
+	case !enrolled && !rightOnly:
+		// What the record still names goes to the platform, for the cluster admin.
+		if err := r.residualsWhenNotEnrolled(ctx, s); err != nil {
+			return ctrl.Result{}, err
+		}
+	case !enrolled:
+		if err := r.cleanUpIdentity(ctx, s, goingSince); err != nil {
+			if errors.Is(err, errHoldHTTPS) {
+				r.warn(s, "RealmDeleteWaiting", "the identity of the Suite is not cleaned up yet: %s", holdHTTPSMessage)
+			}
+			return ctrl.Result{}, fmt.Errorf("clean up the identity of the Suite: %w", err)
+		}
+	}
 	if enrolled {
-		if err := r.cleanUpIdentity(ctx, s, going); err != nil {
+		if err := r.cleanUpIdentity(ctx, s, goingSince); err != nil {
 			if errors.Is(err, errHoldHTTPS) {
 				// The finalizer waits, and nothing in the status of a Suite that is being deleted is looked at: the event is what the
 				// person who deletes it can read.
@@ -452,13 +477,17 @@ func (r *SuiteReconciler) reconcileDelete(ctx context.Context, s *lasuitev1alpha
 	return ctrl.Result{}, patchFinalizer(ctx, r.Client, s, false)
 }
 
-// namespaceIsGoing tells whether a namespace is being deleted.
-func (r *SuiteReconciler) namespaceIsGoing(ctx context.Context, name string) (bool, error) {
+// namespaceGoingSince is when a namespace began to be deleted, or nil while it is not.
+func (r *SuiteReconciler) namespaceGoingSince(ctx context.Context, name string) (*time.Time, error) {
 	ns := &corev1.Namespace{}
 	if err := r.Get(ctx, client.ObjectKey{Name: name}, ns); err != nil {
-		return false, client.IgnoreNotFound(err)
+		return nil, client.IgnoreNotFound(err)
 	}
-	return !ns.DeletionTimestamp.IsZero(), nil
+	if ns.DeletionTimestamp.IsZero() {
+		return nil, nil
+	}
+	since := ns.DeletionTimestamp.Time
+	return &since, nil
 }
 
 // warn emits a Warning event on a Suite, when the reconciler has a recorder.

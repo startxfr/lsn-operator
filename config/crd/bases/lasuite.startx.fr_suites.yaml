@@ -1468,6 +1468,7 @@ spec:
                     description: |-
                       Realm name. Defaults to <namespace>-<name>. Immutable once set. Required when the
                       Suite supplies clients for the platform Keycloak: it names an existing realm.
+                    maxLength: 255
                     pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                     type: string
                 type: object
@@ -2821,6 +2822,11 @@ spec:
                       the URL of an external one. The operator touches none of these realms while the platform names another.
                     maxLength: 2048
                     type: string
+                  identitySyncRevoked:
+                    description: |-
+                      IdentitySyncRevoked is set once the identity sync client of Messages that an operator before v0.12 made
+                      (serviceaccount-messages) is gone from every realm that the Suite names or recorded, and its Secret with it (F28).
+                    type: boolean
                   platformUID:
                     description: |-
                       PlatformUID is the UID of the SuitePlatform whose Keycloak holds the realms. A SuitePlatform made again under the same name

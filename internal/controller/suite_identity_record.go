@@ -7,6 +7,7 @@ SPDX-License-Identifier: MIT
 package controller
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -32,16 +33,22 @@ func recordsThisKeycloak(rec *lasuitev1alpha1.IdentityRecord, sp *lasuitev1alpha
 // found the realm to be the Suite's own: created now, or tagged with the Suite exactly (a realm of the operator v0.5 is tagged with
 // the Suite before). A realm that the record has already is opened again: the Suite manages it, nothing of it is revoked or kept.
 //
-// A record of another Keycloak is replaced: the operator touches none of the realms that it named, and says so in a Warning event,
-// so that the cluster admin removes their clients by hand. A record that is full keeps its realms, and the new one is not recorded:
-// it is said too, and the operator then never deletes that realm nor revokes its clients.
-func (r *SuiteReconciler) recordRealm(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform, realm string) {
+// A record of another Keycloak is replaced: the operator touches none of the realms that it named. The ones that still hold clients
+// of the Suite are first written in status.identityResiduals of the platform (RecordMismatch), and the record is replaced only once
+// that write holds, so that they are never forgotten (M3 of lsn-security's R11); a Warning event says so. A record that is full
+// keeps its realms, and the new one is not recorded: it is said too, and the operator then never deletes that realm nor revokes
+// its clients.
+func (r *SuiteReconciler) recordRealm(ctx context.Context, s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform,
+	realm string) error {
 	rec := s.Status.ManagedIdentity
 	if rec != nil && !recordsThisKeycloak(rec, sp) {
 		if left := unrevokedRealms(rec, ""); len(left) > 0 {
+			if err := r.recordResiduals(ctx, s, sp, allBecause(left, residualRecordMismatch)); err != nil {
+				return err
+			}
 			r.warn(s, "IdentityRecordReplaced", "the realms %s were recorded on another Keycloak than the one of SuitePlatform %s "+
-				"now: the operator no longer follows them; remove the clients of this Suite there by hand (identity.md)",
-				cappedNames(left), sp.Name)
+				"now: the operator no longer follows them, and they are in status.identityResiduals of the platform; remove the "+
+				"clients of this Suite there by hand (identity.md)", cappedNames(left), sp.Name)
 		}
 		rec = nil
 	}
@@ -54,7 +61,7 @@ func (r *SuiteReconciler) recordRealm(s *lasuitev1alpha1.Suite, sp *lasuitev1alp
 	if i >= 0 {
 		rec.Realms[i] = lasuitev1alpha1.RecordedRealm{Name: realm}
 		s.Status.ManagedIdentity = rec
-		return
+		return nil
 	}
 	if len(rec.Realms) >= maxRecordedRealms {
 		// Only a realm whose clients are all revoked, and none kept, makes room: the record of the others is what lets the
@@ -64,12 +71,13 @@ func (r *SuiteReconciler) recordRealm(s *lasuitev1alpha1.Suite, sp *lasuitev1alp
 			r.warn(s, "IdentityRecordFull", "the record of the realms of this Suite is full: realm %s is not recorded, and the "+
 				"operator will neither revoke its clients nor delete it (identity.md)", realm)
 			s.Status.ManagedIdentity = rec
-			return
+			return nil
 		}
 		rec.Realms = slices.Delete(rec.Realms, j, j+1)
 	}
 	rec.Realms = append(rec.Realms, lasuitev1alpha1.RecordedRealm{Name: realm})
 	s.Status.ManagedIdentity = rec
+	return nil
 }
 
 // unrevokedRealms are the names of the realms of a record whose clients are not all revoked, or that keep clients, but the realm

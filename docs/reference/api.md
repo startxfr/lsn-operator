@@ -499,7 +499,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `url` _string_ |  |  | Pattern: `^https?://.+` <br /> |
+| `url` _string_ | The URL of Keycloak, with no user information (user:password@): it is copied into the status of the Suites. |  | Pattern: `^https?://[^/@?#]+([/?#].*)?$` <br /> |
 | `realmManagement` _[RealmManagement](#realmmanagement)_ | With Managed, the operator manages the realms of the Suites through the Admin API.<br />With None, it only connects the apps: each Suite supplies its realm and client<br />Secrets, and ProConnect brokering, the Messages identity sync and the repair of<br />deleted clients are unavailable. | Managed | Enum: [Managed None] <br />Optional: \{\} <br /> |
 | `adminSecretRef` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#localobjectreference-v1-core)_ | Secret in the platform namespace with the admin credentials used to bootstrap the<br />lsn-operator client. Required with realmManagement Managed. |  | Optional: \{\} <br /> |
 | `caSecretRef` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#localobjectreference-v1-core)_ | Secret in the platform namespace with the key ca.crt, for a Keycloak whose<br />certificate is signed by a private CA. |  | Optional: \{\} <br /> |
@@ -797,6 +797,7 @@ _Appears in:_
 | `platformUID` _[UID](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#uid-types-pkg)_ | PlatformUID is the UID of the SuitePlatform whose Keycloak holds the realms. A SuitePlatform made again under the same name<br />has another UID: the operator then touches none of these realms. |  |  |
 | `endpoint` _string_ | Endpoint names that Keycloak, whatever its transport: managed:\<namespace>/\<name> for the Keycloak that the operator runs, or<br />the URL of an external one. The operator touches none of these realms while the platform names another. |  | MaxLength: 2048 <br /> |
 | `realms` _[RecordedRealm](#recordedrealm) array_ | Realms are the realms that the operator managed for the Suite on that Keycloak. |  | MaxItems: 8 <br />Optional: \{\} <br /> |
+| `identitySyncRevoked` _boolean_ | IdentitySyncRevoked is set once the identity sync client of Messages that an operator before v0.12 made<br />(serviceaccount-messages) is gone from every realm that the Suite names or recorded, and its Secret with it (F28). |  | Optional: \{\} <br /> |
 
 
 #### IdentityResidual
@@ -814,7 +815,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `suite` _string_ | Suite is the deleted Suite, as namespace/name. |  | MaxLength: 317 <br /> |
 | `realm` _string_ | Realm is the realm where its clients are left. |  | MaxLength: 255 <br /> |
-| `reason` _string_ | Reason is why: Forbidden, CannotVerify, Unreachable or RecordMismatch. |  | MaxLength: 64 <br /> |
+| `reason` _string_ | Reason is why: Forbidden, CannotVerify, Unreachable, RecordMismatch, RealmsNotManaged, NotEnrolled or RealmKept. |  | MaxLength: 64 <br /> |
 | `time` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#time-v1-meta)_ | Time is when the Suite was released. |  |  |
 
 
@@ -1504,7 +1505,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `mode` _[IdentityMode](#identitymode)_ |  | private | Enum: [public-sector private] <br />Optional: \{\} <br /> |
-| `realm` _string_ | Realm name. Defaults to \<namespace>-\<name>. Immutable once set. Required when the<br />Suite supplies clients for the platform Keycloak: it names an existing realm. |  | Pattern: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` <br />Optional: \{\} <br /> |
+| `realm` _string_ | Realm name. Defaults to \<namespace>-\<name>. Immutable once set. Required when the<br />Suite supplies clients for the platform Keycloak: it names an existing realm. |  | MaxLength: 255 <br />Pattern: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` <br />Optional: \{\} <br /> |
 | `proconnect` _[ProConnectSpec](#proconnectspec)_ |  |  | Optional: \{\} <br /> |
 | `clients` _[SuiteClients](#suiteclients)_ | Client Secrets of the apps, created by the customer in the Suite namespace. Required<br />with an external OIDC provider, and with a platform Keycloak whose realmManagement<br />is None; refused otherwise, since the operator then creates the clients. |  | Optional: \{\} <br /> |
 | `external` _[ExternalOIDC](#externaloidc)_ | An OIDC provider other than Keycloak. The Suite supplies its clients, and the realm<br />features are unavailable. |  | Optional: \{\} <br /> |

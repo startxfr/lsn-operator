@@ -7,6 +7,7 @@ SPDX-License-Identifier: MIT
 package identity
 
 import (
+	"net/url"
 	"strings"
 
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
@@ -73,7 +74,16 @@ func AdminEndpoint(sp *lasuitev1alpha1.SuitePlatform) string {
 // for the Keycloak that the operator runs, whose Admin URL changes when HTTPS is recorded, or the URL of an external one.
 func KeycloakKey(sp *lasuitev1alpha1.SuitePlatform) string {
 	if e := sp.Spec.Identity.Keycloak.External; e != nil && !sp.Spec.Identity.Keycloak.Managed {
-		return strings.TrimRight(e.URL, "/")
+		// The key goes into the status of every Suite, which people who may not read Secrets read: never a user or a password
+		// that a URL stored before the pattern refused them may hold.
+		key := e.URL
+		if u, err := url.Parse(e.URL); err == nil && u.User != nil {
+			u.User = nil
+			key = u.String()
+		} else if err != nil {
+			key = "invalid"
+		}
+		return strings.TrimRight(key, "/")
 	}
 	return "managed:" + sp.Spec.Namespace + "/" + KeycloakName(sp.Name)
 }
