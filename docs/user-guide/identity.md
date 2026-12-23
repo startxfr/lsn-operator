@@ -291,6 +291,9 @@ The operator cleans up from the record only:
   without its owner is the Warning `IdentityNotChecked`, and the Suite is released. Only once Keycloak shows the realm
   tagged with the Suite exactly is it followed as a recorded realm: the record says so (`verified`, or a kept client), so
   that a later pass that cannot read it still follows it; a refused revocation is then an entry, and a failure is retried.
+  At deletion that flag is written at once; a write that fails holds the Suite, since the status is the only place that
+  keeps it. A Suite deleted in the very pass where the left path learnt the flag loses it (its status write conflicts), and
+  the deletion learns it again only if Keycloak answers then: a narrow residual.
 - A namespace that is no longer enrolled for the platform: nothing is done on the platform side, and the realms of the
   record that still hold clients go to `status.identityResiduals` (`NotEnrolled`). When only the right of the operator is
   gone (the namespace keeps its label, a RoleBinding was deleted), the Keycloak part still runs from the record: it needs
