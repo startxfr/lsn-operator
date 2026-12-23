@@ -1550,6 +1550,34 @@ var _ = Describe("Suite left identity", func() {
 			Expect(residuals[0].Reason).To(Equal(residualForbidden))
 		})
 
+		It("C2 of the R11 re-check of 7df66767: a record that cannot be written holds the Suite, with no entry", func() {
+			key, fake, r := setup("del-c2f", testNamespace)
+			realm := "team-chosen-f"
+			s := &lasuitev1alpha1.Suite{}
+			Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+			Expect(fake.CreateRealm(ctx, identity.DesiredRealm(realm, identity.Owner(s)))).To(Succeed())
+			id, err := fake.CreateClient(ctx, realm, keycloak.OIDCClient{ClientID: "docs", Enabled: true,
+				Attributes: map[string]string{keycloak.ManagedAttribute: identity.Owner(s)}})
+			Expect(err).NotTo(HaveOccurred())
+			failOn(fake, "read realm "+realm, 503)
+			leftWithSpecRealm("del-c2f", realm, r, key)
+			failOn(fake, "delete client "+id+" in realm "+realm, 403)
+			r.Client = failingClient(interceptor.Funcs{SubResourcePatch: func(ctx context.Context, c client.Client, sub string,
+				obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				if _, ok := obj.(*lasuitev1alpha1.Suite); ok {
+					return apierrors.NewServiceUnavailable("the API server is busy")
+				}
+				return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+			}})
+			Expect(deleteSuite(r, key)).NotTo(Succeed())
+			Expect(gone(key)).To(BeFalse(), "the status is the only place that keeps the flag")
+			Expect(platformOf("del-c2f").Status.IdentityResiduals).To(BeEmpty())
+			r.Client = k8sClient
+			Expect(deleteSuite(r, key)).To(Succeed())
+			Expect(gone(key)).To(BeTrue())
+			Expect(platformOf("del-c2f").Status.IdentityResiduals).To(HaveLen(1))
+		})
+
 		It("C2 of the R11 re-check: a realm that keeps a client is followed: RealmsNotManaged and RecordMismatch are entries", func() {
 			for _, change := range []string{"none", "uid"} {
 				name := "del-c2k-" + change
