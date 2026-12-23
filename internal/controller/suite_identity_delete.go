@@ -16,6 +16,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -111,12 +112,19 @@ func (r *SuiteReconciler) cleanUpIdentity(ctx context.Context, s *lasuitev1alpha
 		return wait(realms, why, nil)
 	}
 	var left []residual
-	learnt := false // a realm shown as the Suite's in this pass, to write in the record before a retry
 	for i, x := range work {
 		open := append(residualRealms(left), realms[i:]...)
 		outcome, shown, err := r.cleanRealm(ctx, admin, s, sp, x)
 		if shown && x.FromSpec && !look.verified[x.Name] {
-			look.verified[x.Name], learnt = true, markVerified(rec, x.Name)
+			look.verified[x.Name] = true
+			// Written at once, before any return of this pass that holds the Suite (a refused write of the platform entries
+			// included): the next pass may not read the realm (C2 of lsn-security's R11 re-check). A write that fails holds the
+			// Suite: the status is the only place that keeps it.
+			if markVerified(rec, x.Name) {
+				if err := r.persistRecord(ctx, s, rec); err != nil {
+					return fmt.Errorf("record that realm %s is the Suite's: %w", x.Name, err)
+				}
+			}
 		}
 		guess := len(look.held([]string{x.Name})) == 0
 		switch {
@@ -124,12 +132,6 @@ func (r *SuiteReconciler) cleanUpIdentity(ctx context.Context, s *lasuitev1alpha
 			// A look never holds the Suite, nor keeps the realms after it from being asked (S6 of the R11 re-check).
 			r.notChecked(ctx, s, []string{x.Name}, "Keycloak did not answer for it")
 		case err != nil:
-			if learnt {
-				// What this pass learnt outlives it: the next pass may not read the realm (C2 of the R11 re-check).
-				if perr := r.persistRecord(ctx, s, rec); perr != nil {
-					return errors.Join(perr, err)
-				}
-			}
 			return wait(open, "Keycloak did not clean up realm "+x.Name, err)
 		case guess && (outcome == cleanupRefused || outcome == cleanupUnverified):
 			r.notChecked(ctx, s, []string{x.Name}, "Keycloak refused it, or does not show its owner")
@@ -187,12 +189,29 @@ func markVerified(rec *lasuitev1alpha1.IdentityRecord, name string) bool {
 	return false
 }
 
-// persistRecord writes the record of a Suite that is being deleted, before the error that holds it: a realm that Keycloak showed
-// tagged with the Suite stays followed when the next pass cannot read it (C2 of lsn-security's R11 re-check).
+// persistRecord writes the record of a Suite that is being deleted as soon as the cleanup learns that a realm is the Suite's: a
+// realm that Keycloak showed tagged with the Suite stays followed when a later pass cannot read it (C2 of lsn-security's R11
+// re-check). A merge patch with an optimistic lock on the Suite read again, retried on a conflict (only this reconciler writes
+// the record of a Suite, one pass at a time).
 func (r *SuiteReconciler) persistRecord(ctx context.Context, s *lasuitev1alpha1.Suite, rec *lasuitev1alpha1.IdentityRecord) error {
-	base := s.DeepCopy()
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		fresh := &lasuitev1alpha1.Suite{}
+		if err := r.Get(ctx, client.ObjectKeyFromObject(s), fresh); err != nil {
+			return err
+		}
+		base := fresh.DeepCopy()
+		fresh.Status.ManagedIdentity = rec.DeepCopy()
+		if err := r.Status().Patch(ctx, fresh, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
+			return err
+		}
+		s.ResourceVersion = fresh.ResourceVersion
+		return nil
+	})
+	if err != nil {
+		return client.IgnoreNotFound(err)
+	}
 	s.Status.ManagedIdentity = rec.DeepCopy()
-	return client.IgnoreNotFound(r.Status().Patch(ctx, s, client.MergeFrom(base)))
+	return nil
 }
 
 // realmLook tells the realms of a deleted Suite that are followed from the ones that are only a look (C2 of lsn-security's R11

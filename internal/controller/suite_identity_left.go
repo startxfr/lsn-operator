@@ -106,7 +106,7 @@ func (r *SuiteReconciler) leftRealms(ctx context.Context, s *lasuitev1alpha1.Sui
 	}
 	// A kept client is kept only while the team still reuses it (M5 and M5b of the R11): a realm that keeps clients is opened again
 	// on every pass, and the keep rule of revokeIn reads the slot, the Secret, its issuer and its secret again.
-	reopened := map[string]bool{}
+	reopened := map[string][]string{}
 	if recordsThisKeycloak(rec, sp) {
 		reopened = recheckKept(rec, managed)
 	}
@@ -172,6 +172,9 @@ func (r *SuiteReconciler) leftRealms(ctx context.Context, s *lasuitev1alpha1.Sui
 		return keycloakPoll, nil
 	}
 	results := r.revokePending(ctx, admin, s, sp, rec, pending, gate, managed)
+	if managed == "" {
+		restoreUnchecked(rec, reopened, results)
+	}
 	s.Status.ManagedIdentity = rec
 	if unrevoked := unrevokedPending(rec, managed); len(unrevoked) == 0 && managed == "" {
 		// Every client is revoked: the oidc Secrets that the Suite still controls go too (a Secret whose client went from Keycloak
@@ -218,10 +221,10 @@ func (r *SuiteReconciler) revokePending(ctx context.Context, admin keycloak.Admi
 
 // messageNames are the realms of pending that the messages name: a realm opened again only to check its kept clients is not one
 // whose clients go, unless the Suite manages another realm now (S8 of lsn-security's R11 re-check).
-func messageNames(rec *lasuitev1alpha1.IdentityRecord, pending []int, managed string, reopened map[string]bool) []string {
+func messageNames(rec *lasuitev1alpha1.IdentityRecord, pending []int, managed string, reopened map[string][]string) []string {
 	names := make([]string, 0, len(pending))
 	for _, i := range pending {
-		if managed != "" || !reopened[rec.Realms[i].Name] {
+		if _, kept := reopened[rec.Realms[i].Name]; managed != "" || !kept {
 			names = append(names, rec.Realms[i].Name)
 		}
 	}
@@ -231,7 +234,7 @@ func messageNames(rec *lasuitev1alpha1.IdentityRecord, pending []int, managed st
 // setLeftoverOrKept sets IdentityLeftover to reason and msg, or, when names is empty (only kept clients to check), leaves the
 // condition as the recorded state says: a pass that cannot reach Keycloak changes nothing of a kept client.
 func setLeftoverOrKept(s *lasuitev1alpha1.Suite, names []string, managed, reason, msg string) {
-	if len(names) == 0 {
+	if len(names) == 0 && s.Status.ManagedIdentity != nil {
 		setLeftoverDone(s, s.Status.ManagedIdentity, managed)
 		return
 	}
@@ -511,16 +514,29 @@ func clientSlots(s *lasuitev1alpha1.Suite, grist bool) []clientSlot {
 // recheckKept opens again, on every pass, each realm of the record that keeps clients (M5 and M5b of lsn-security's R11): the keep
 // rule of revokeIn then reads the slot, the Secret of the team, its issuer and its secret again, the secret compared with the one that
 // Keycloak holds. A team that moved its Secret to another provider, changed its secret or stopped giving it no longer keeps an
-// operator client. At most maxKeptClients secrets are read per realm and per pass. A Suite that manages another realm keeps nothing. It returns the realms that it opened.
-func recheckKept(rec *lasuitev1alpha1.IdentityRecord, managed string) map[string]bool {
-	reopened := map[string]bool{}
+// operator client. At most maxKeptClients secrets are read per realm and per pass. A Suite that manages another realm keeps nothing. It returns the realms that it opened, with their kept clients.
+func recheckKept(rec *lasuitev1alpha1.IdentityRecord, managed string) map[string][]string {
+	reopened := map[string][]string{}
 	for i := range rec.Realms {
 		if x := &rec.Realms[i]; x.Name != managed && len(x.Kept) > 0 {
+			reopened[x.Name] = x.Kept
 			x.Revoked, x.Kept = false, nil
-			reopened[x.Name] = true
 		}
 	}
 	return reopened
+}
+
+// restoreUnchecked puts back, as recorded, a realm opened again only to check its kept clients when the pass did not finish that
+// check (Keycloak failed, or the pass stopped before it): its clients stay kept, and no message calls them to revoke (S8 of
+// lsn-security's R11 re-check). The next pass checks them again.
+func restoreUnchecked(rec *lasuitev1alpha1.IdentityRecord, reopened map[string][]string, results map[string]leftResult) {
+	for i := range rec.Realms {
+		x := &rec.Realms[i]
+		if kept, ok := reopened[x.Name]; ok && !results[x.Name].done {
+			x.Revoked, x.Kept = true, kept
+			delete(results, x.Name)
+		}
+	}
 }
 
 // revokeIdentitySync revokes the identity sync client of Messages that an operator before v0.12 made (serviceaccount-messages,
