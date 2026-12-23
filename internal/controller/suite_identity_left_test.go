@@ -1542,6 +1542,79 @@ var _ = Describe("Suite left identity", func() {
 			}
 		})
 
+		It("T4 of the R11 re-check: a realm that only the spec names is a look in every path (RealmsNotManaged, RecordMismatch, a "+
+			"Keycloak that cannot be asked, the bound): no entry, never held; a verified one is followed", func() {
+			for _, change := range []string{"none", "uid", "no-admin", "bounded"} {
+				for _, verified := range []bool{false, true} {
+					name := fmt.Sprintf("del-t4-%s-%t", change, verified)
+					ns := testNamespace
+					if change == "bounded" {
+						n := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name + "-ns"}}
+						Expect(k8sClient.Create(ctx, n)).To(Succeed())
+						ns = n.Name
+					}
+					key, _, r := setup(name, ns)
+					s := withFinalizer(key)
+					sp := platformOf(name)
+					realm := "team-chosen-" + name
+					s.Status.ManagedIdentity = &lasuitev1alpha1.IdentityRecord{PlatformUID: sp.UID, Endpoint: identity.KeycloakKey(sp),
+						Realms: []lasuitev1alpha1.RecordedRealm{{Name: realm, FromSpec: true, Verified: verified}}}
+					want := residualUnreachable
+					switch change {
+					case "none":
+						sp.Spec.Identity.Keycloak = lasuitev1alpha1.KeycloakSpec{External: &lasuitev1alpha1.ExternalKeycloak{
+							URL: "https://sso.example.org", RealmManagement: lasuitev1alpha1.RealmManagementNone}}
+						Expect(k8sClient.Update(ctx, sp)).To(Succeed())
+						s.Status.ManagedIdentity.Endpoint = identity.KeycloakKey(sp)
+						want = residualNotManaged
+					case "uid":
+						s.Status.ManagedIdentity.PlatformUID = "another-platform"
+						want = residualRecordMismatch
+					default:
+						// realmAdmin cannot make a client: the operator's client Secret of the platform is gone.
+						_ = k8sClient.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: sp.Spec.Namespace,
+							Name: identity.OperatorClientSecretName(name)}})
+						r.admins = adminCache{}
+					}
+					Expect(k8sClient.Status().Update(ctx, s)).To(Succeed())
+					bound := identityCleanupBound
+					if change == "bounded" {
+						Expect(k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
+						identityCleanupBound = 0
+					}
+					recorder := events.NewFakeRecorder(20)
+					r.Recorder = recorder
+					err := deleteSuite(r, key)
+					identityCleanupBound = bound
+					var notes []string
+					for len(recorder.Events) > 0 {
+						notes = append(notes, <-recorder.Events)
+					}
+					residuals := platformOf(name).Status.IdentityResiduals
+					switch {
+					case change == "no-admin" && verified:
+						Expect(err).To(HaveOccurred(), "%s: a followed realm holds the Suite", name)
+						Expect(gone(key)).To(BeFalse(), name)
+						Expect(residuals).To(BeEmpty(), name)
+						Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+						controllerutil.RemoveFinalizer(s, lasuitev1alpha1.Finalizer)
+						Expect(k8sClient.Update(ctx, s)).To(Succeed())
+					case verified:
+						Expect(err).NotTo(HaveOccurred(), name)
+						Expect(gone(key)).To(BeTrue(), name)
+						Expect(residuals).To(HaveLen(1), name)
+						Expect(residuals[0].Realm).To(Equal(realm), name)
+						Expect(residuals[0].Reason).To(Equal(want), name)
+					default:
+						Expect(err).NotTo(HaveOccurred(), "%s: a look never holds the Suite", name)
+						Expect(gone(key)).To(BeTrue(), name)
+						Expect(residuals).To(BeEmpty(), "%s: a look writes no entry", name)
+						Expect(notes).To(ContainElement(ContainSubstring("IdentityNotChecked")), name)
+					}
+				}
+			}
+		})
+
 		It("S6 of the R11 re-check: a look that Keycloak does not answer neither holds the Suite nor keeps the next realm from being "+
 			"asked", func() {
 			key, fake, r := setup("del-s6", testNamespace)
@@ -1989,24 +2062,16 @@ func TestRecordRealm(t *testing.T) {
 	if err := r.recordRealm(ctx, s, again, "c"); err != nil {
 		t.Fatal(err)
 	}
-	if err := cl.Get(ctx, client.ObjectKeyFromObject(sp), stored); err != nil {
+	expectResiduals(t, cl, sp, rec, "the realms d were", "d", "a", "b")
+	// T6 of the R11 re-check: another Keycloak: the realm recorded now is a RecordMismatch entry too, since the old Keycloak still
+	// holds its clients.
+	moved := again.DeepCopy()
+	moved.UID = "p4"
+	moved.Spec.Identity.Keycloak = lasuitev1alpha1.KeycloakSpec{External: &lasuitev1alpha1.ExternalKeycloak{URL: "https://sso.example.org"}}
+	if err := r.recordRealm(ctx, s, moved, "c"); err != nil {
 		t.Fatal(err)
 	}
-	got = got[:0]
-	for _, e := range stored.Status.IdentityResiduals {
-		got = append(got, e.Realm+"/"+e.Reason)
-	}
-	if want := []string{"d/" + residualRecordMismatch, "a/" + residualRecordMismatch, "b/" + residualRecordMismatch}; !slices.Equal(got, want) {
-		t.Fatalf("residuals %v, want %v", got, want)
-	}
-	select {
-	case e := <-rec.Events:
-		if !strings.Contains(e, "IdentityRecordReplaced") || !strings.Contains(e, "the realms d were") {
-			t.Fatalf("event %q", e)
-		}
-	default:
-		t.Fatal("no Warning for the realm that the record forgets")
-	}
+	expectResiduals(t, cl, sp, rec, "the realms c were", "c", "d", "a", "b")
 	// The key of a managed Keycloak does not change when HTTPS is recorded: its Admin URL does.
 	https := other.DeepCopy()
 	https.Status.IdentityTransport = identity.TransportHTTPS
@@ -2019,6 +2084,35 @@ func TestRecordRealm(t *testing.T) {
 		URL: "https://user:pa55@sso.example.org/auth/"}}
 	if key := identity.KeycloakKey(ext); key != "https://sso.example.org/auth" {
 		t.Fatalf("key %q", key)
+	}
+}
+
+// expectResiduals checks the RecordMismatch entries of the platform, newest first, and the Warning that names the realms forgotten.
+func expectResiduals(t *testing.T, cl client.Client, sp *lasuitev1alpha1.SuitePlatform, rec *events.FakeRecorder, event string,
+	realms ...string) {
+	t.Helper()
+	stored := &lasuitev1alpha1.SuitePlatform{}
+	if err := cl.Get(context.Background(), client.ObjectKeyFromObject(sp), stored); err != nil {
+		t.Fatal(err)
+	}
+	got := make([]string, 0, len(stored.Status.IdentityResiduals))
+	for _, e := range stored.Status.IdentityResiduals {
+		got = append(got, e.Realm+"/"+e.Reason)
+	}
+	want := make([]string, 0, len(realms))
+	for _, realm := range realms {
+		want = append(want, realm+"/"+residualRecordMismatch)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("residuals %v, want %v", got, want)
+	}
+	select {
+	case e := <-rec.Events:
+		if !strings.Contains(e, "IdentityRecordReplaced") || !strings.Contains(e, event) {
+			t.Fatalf("event %q", e)
+		}
+	default:
+		t.Fatal("no Warning for the realms that the record forgets")
 	}
 }
 
