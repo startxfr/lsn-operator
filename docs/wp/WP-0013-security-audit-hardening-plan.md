@@ -255,6 +255,23 @@ Added on 2026-12-22, from the reviews of `v0.11.3` (user decisions reported by l
 - [ ] F23 (lsn-security, R11 of the Grist chain on `v0.11.3`): a Secret with the label `lasuite.startx.fr/suite` and no controller is taken back by the Suite, with its content replaced, because it looks like one that a Suite of
       that name released with `Retain`. `releaseInfra` writes a release marker (an annotation with the uid of the old Suite) and the take-back requires it, so that a Secret labelled by hand gets `SecretNotControlled`. LOW: whoever
       can create a Secret in the namespace can already edit its Secrets.
+- [ ] Decision I (user decision of 2026-12-23, reported by lsn-main; F23 for the realms, option (ii) of lsn-security): at
+      `Retain`, the operator writes a release marker on the kept realm, with the UID of the Suite that kept it. A Suite with
+      another UID takes that realm back only when the platform admin names it, with the annotation mechanism of decision F
+      (`lasuite.startx.fr/adopt-legacy-realms` or a sibling, designed in the plan sent to lsn-security); the same Suite (same
+      UID) is not affected. "Retain, then re-create" needs the platform admin from `v0.12`: the upgrade guide and the `v0.12`
+      notes say it, with B, H and F. Built right after the F20/F24 branch, on its own branch, its plan reviewed by lsn-security
+      first.
+- [ ] A stored external Keycloak URL with `user:password@` (lsn-security, re-check of the F20/F24 branch; pre-existing): the
+      CRD pattern of `v0.12` refuses only new writes, and ratcheting keeps an old value, which `Issuer()` and the
+      external-Keycloak condition (`suiteplatform_externalkc.go`) still use raw, so it reaches the oidc Secrets of the apps and
+      the status of the platform. `KeycloakKey` already strips it. Options: the platform goes `Degraded` on such a URL, or
+      `AdminEndpoint` and `Issuer` strip the user information.
+- [ ] S1 (lsn-security, re-check of the F20/F24 branch, SHOULD): a living Suite whose namespace is refused for the right only
+      (`NamespaceNotManaged`: the label is there, the team deleted the RoleBinding) returns before the left path, so the
+      identity sync client of Messages (`manage-users`) and the clients of a realm that it left stay until the Suite is
+      deleted, where M4 runs. The Keycloak part needs no right in the namespace: run `revokeIdentitySync` without the Secret
+      delete for that refusal, or document the carve-out (identity.md already says that a refused namespace revokes nothing).
 - [ ] F20/F24 and Grist (WP-0014 T17): the same item covers the client `grist` and the Secret `<suite>-grist-oidc` that the operator made. The app already waits on that Secret once the Suite no longer manages the identity
       (`gristApp.noLeftoverOIDC`), and connection-only mode refuses it; `v0.12` revokes the client and deletes the Secret.
 - [ ] deleteOwnSecret with a resourceVersion precondition, next to its uid precondition (lsn-security, review of `v0.11.3`).
