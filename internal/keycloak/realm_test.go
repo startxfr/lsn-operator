@@ -268,7 +268,7 @@ func TestClientCalls(t *testing.T) {
 	rec.answers["GET /admin/realms/acme/clients"] = `[{"id":"u1","clientId":"docs","name":"Docs","rootUrl":"https://docs.example.com",` +
 		`"webOrigins":["https://docs.example.com"],"frontchannelLogout":true,"attributes":{"lasuite.startx.fr/managed":"true"},` +
 		`"protocolMappers":[{"name":"siret","protocol":"openid-connect","protocolMapper":"oidc-usermodel-attribute-mapper","config":{"claim.name":"siret"}}]},` +
-		`{"id":"u2","clientId":"realm-management"}]`
+		`{"id":"u2","clientId":"realm-management","attributes":{}}]`
 	list, err := a.ListClients(ctx, "acme")
 	if err != nil || len(list) != 2 || !list[0].Managed() || list[0].RootURL != "https://docs.example.com" ||
 		len(list[0].ProtocolMappers) != 1 || list[0].ProtocolMappers[0].Config["claim.name"] != "siret" {

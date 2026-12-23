@@ -107,7 +107,8 @@ func probeRoute(ctx context.Context, url, issuer string, roots []byte) error {
 	}
 	c := &http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
 		// One transport per probe: with no keep-alive, no connection is left open, nor the goroutines that serve it, each time that it runs.
-		DisableKeepAlives: true},
+		// Its headers are bounded as the ones of the Admin API (lsn-main's review of 2cfb85af).
+		DisableKeepAlives: true, MaxResponseHeaderBytes: 64 << 10},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := c.Do(req)
 	if err != nil {

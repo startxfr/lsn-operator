@@ -82,6 +82,10 @@ spec:
         # Images the operator runs itself, pinned by digest; OLM lists RELATED_IMAGE_*
         # in the CSV relatedImages, for mirroring. Keep equal to internal/infra/objects.go.
         env:
+          # A soft limit under the memory limit of the container (512Mi), so that the collector works before the kernel kills
+          # the pod (S4 of lsn-main's and S8 of lsn-security's reviews of 2cfb85af).
+          - name: GOMEMLIMIT
+            value: 400MiB
           # The ServiceAccount of the operator, for the message that tells the cluster admin which subject to bind to
           # the tenant role in a namespace that it enrols (ADR-0028); POD_NAMESPACE below says where it runs.
           - name: POD_SERVICE_ACCOUNT

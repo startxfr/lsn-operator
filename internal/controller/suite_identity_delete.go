@@ -76,9 +76,9 @@ func (r *SuiteReconciler) cleanUpIdentity(ctx context.Context, s *lasuitev1alpha
 	}
 	// The record is read live: a cache that has not seen the write of persistRecord yet would miss verified, and a realm shown as
 	// the Suite's would be a look again (S2 of lsn-main's review of 11fc4df1).
-	live := &lasuitev1alpha1.Suite{}
-	if err := r.reader().Get(ctx, client.ObjectKeyFromObject(s), live); err != nil {
-		return client.IgnoreNotFound(err)
+	live, err := r.liveSuite(ctx, s)
+	if live == nil { // gone, made again, or not read (err)
+		return err
 	}
 	rec := live.Status.ManagedIdentity.DeepCopy() // written back only by persistRecord
 	fallback := rec == nil || len(rec.Realms) == 0
@@ -236,6 +236,9 @@ func (r *SuiteReconciler) persistRecord(ctx context.Context, s *lasuitev1alpha1.
 			}
 		case derived:
 			next = rec.DeepCopy()
+			if stored != nil {
+				next.IdentitySyncRevoked = next.IdentitySyncRevoked || stored.IdentitySyncRevoked
+			}
 		default:
 			return errors.New("the record of the Suite was emptied since this pass read it: the next pass reads it again")
 		}
@@ -307,7 +310,7 @@ func crdsTooOld(err error, what string) error {
 	slices.Sort(fields)
 	fields = slices.Compact(fields)
 	if len(fields) == 0 {
-		return err
+		return errCRDsTooOld(what) // no text of the API server, which quotes the object (S8 of lsn-main's review)
 	}
 	return fmt.Errorf("%w (unknown fields %s)", errCRDsTooOld(what), strings.Join(fields, ", "))
 }
@@ -483,7 +486,7 @@ func (r *SuiteReconciler) deleteRecordedRealm(ctx context.Context, admin keycloa
 		return cleanupUnverified, nil
 	case got.Owner() != identity.Owner(s):
 		// Deleted in the console and made again by someone else: not the Suite's any more.
-		log.Info("the realm of a deleted Suite is not the Suite's any more: it is left alone", "owner", got.Owner())
+		log.Info("the realm of a deleted Suite is not the Suite's any more: it is left alone", "owner", capText(got.Owner()))
 		return cleanupDone, nil
 	}
 	near, far, err := r.realmUsers(ctx, s, sp, realm)
@@ -650,15 +653,28 @@ func errCRDsTooOld(what string) error {
 		what, ErrCRDsTooOld)
 }
 
+// liveSuite reads s live, or gives nil when it is gone or was made again under its name (a UID of its own): the cleanup of this
+// Suite is then over (the reviews of 2cfb85af).
+func (r *SuiteReconciler) liveSuite(ctx context.Context, s *lasuitev1alpha1.Suite) (*lasuitev1alpha1.Suite, error) {
+	live := &lasuitev1alpha1.Suite{}
+	if err := r.reader().Get(ctx, client.ObjectKeyFromObject(s), live); err != nil {
+		return nil, client.IgnoreNotFound(err)
+	}
+	if live.UID != s.UID {
+		return nil, nil
+	}
+	return live, nil
+}
+
 // residualsWhenNotEnrolled records, for a deleted Suite whose namespace is no longer enrolled for its platform, the realms of its
 // record that still hold its clients: the operator does nothing on the platform side then, and the cluster admin cleans up by hand
 // (R11 of lsn-security, M4). A Suite with no record, or a platform that is gone, records nothing.
 func (r *SuiteReconciler) residualsWhenNotEnrolled(ctx context.Context, s *lasuitev1alpha1.Suite) error {
 	// Live, as cleanUpIdentity: a cache that missed the record, or its verified flag, would release the Suite with no entry
 	// (lsn-main's review of 72625407).
-	live := &lasuitev1alpha1.Suite{}
-	if err := r.reader().Get(ctx, client.ObjectKeyFromObject(s), live); err != nil {
-		return client.IgnoreNotFound(err)
+	live, err := r.liveSuite(ctx, s)
+	if live == nil { // gone, made again, or not read (err)
+		return err
 	}
 	rec := live.Status.ManagedIdentity
 	if rec == nil {

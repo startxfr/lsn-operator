@@ -351,12 +351,23 @@ answered another status) holds as well, and the message names the status of the 
 realm counts as a refusal too: Keycloak leaves out of it what its caller may not view, and a realm always has clients of its own
 (`realm-management`, `broker`). The identity sync client of Messages is revoked for good only once that list no longer shows
 it. After a realm delete, a read refused (403) holds the Suite for one pass, then counts as a refusal with an entry; a read with
-no answer, a 5xx or a listed 404 holds it until the bound of a namespace that goes away: nothing is taken as gone on an answer
-that proves nothing.
+no answer, a refused login, a 5xx or a listed 404 holds it until the bound of a namespace that goes away (in a namespace that
+stays, until it can be read, or the cluster admin releases it as below): nothing is taken as gone on an answer that proves
+nothing.
 
-The operator confirms a 404 from the list of the realms that its client may see: with more than 10000 visible realms, no 404 is
-confirmed and no new realm is made (a refused list still makes the first one). Every answer of Keycloak is read through bounds:
-1.5 MiB of body, 100000 JSON values, 64 KiB of headers, and no compression; an answer over them is no answer. Check that a realm is gone with an admin of the master realm, since the client of the operator sees no realm:
+The operator confirms a 404 from the brief list of the realms that its client may see: up to 10000 realms, within 12 MiB. Past
+that, no 404 is confirmed and no new realm is made (a refused list still makes the first one), and the platform stays ready.
+The realms that `Retain` keeps add up without bound, and a long name or display name makes the list longer: delete the realms
+that no Suite uses any more. Every answer of Keycloak is read through bounds: no compression, no cookie, 64 KiB of headers, and,
+for most answers, 1.5 MiB of body and 20000 JSON values (more for the list of the realms, the lists of clients, and a realm);
+an answer over them is one that the operator cannot use: it acts on nothing on it, and says so.
+
+A deleted Suite held on a realm, in a namespace that stays, is held until that realm can be read. To release it after checking
+the realm by hand, remove the entry of that realm from `/status/managedIdentity/realms` of the Suite (`kubectl patch
+--subresource=status --type=json`, with a `test` of its name at that index, then a `remove`); with `Delete`, marking it
+`revoked: true` does not release a recorded realm. A client of the operator that sees only part of the clients of a realm (fine
+grained admin permissions) gets a list that holds `realm-management` and not the clients of the Suite: the operator then counts
+them revoked. Give it the view of every client of the realms that it manages. Check that a realm is gone with an admin of the master realm, since the client of the operator sees no realm:
 the admin console, or `kcadm.sh get realms --fields realm`. Once you checked that the realm is gone, mark it revoked in the record of the Suite (`kubectl patch suite <suite> -n <namespace> --subresource=status
 --type=json`, with a `test` of the name at that index of `/status/managedIdentity/realms`, then `add` its `revoked` with
 `true`), or remove the entry of the platform.

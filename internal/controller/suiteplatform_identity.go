@@ -380,8 +380,10 @@ func setRouteAnswers(sp *lasuitev1alpha1.SuitePlatform) {
 
 // setIdentity sets the IdentityReady condition of a platform.
 func setIdentity(sp *lasuitev1alpha1.SuitePlatform, status metav1.ConditionStatus, reason, msg string) {
+	// Bounded: the message may hold a text of an answer, and every Suite of the platform copies it (S9 of lsn-main's review of
+	// 2cfb85af).
 	meta.SetStatusCondition(&sp.Status.Conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionIdentityReady,
-		Status: status, ObservedGeneration: sp.Generation, Reason: reason, Message: msg})
+		Status: status, ObservedGeneration: sp.Generation, Reason: reason, Message: capCondition(msg)})
 }
 
 // applyOwned applies obj with server-side apply, owned by the SuitePlatform, so that the

@@ -120,7 +120,7 @@ func (c *client) GetRealm(ctx context.Context, name string) (*Realm, error) {
 		// Read here into the fields that the operator uses only: the representation of gocloak holds every client of the realm,
 		// and a list of empty clients would cost hundreds of bytes each (M1 of lsn-main's review of f684f820). encoding/json skips
 		// the fields that it does not know without making anything of them.
-		resp, err := c.gc.RestyClient().R().SetContext(withJSONBudget(ctx, narrowJSONValues)).SetAuthToken(token).
+		resp, err := c.gc.RestyClient().R().SetContext(withBounds(ctx, realmBounds)).SetAuthToken(token).
 			Get(c.base + "/admin/realms/" + url.PathEscape(name))
 		if err != nil {
 			return err
@@ -185,7 +185,8 @@ func (c *client) confirmNotFound(ctx context.Context, err error, realm string, r
 		logf.FromContext(ctx).Info("the list of the realms does not confirm a 404", "realm", realm, "error", lerr.Error())
 	}
 	var probe *Error
-	answered := errors.As(lerr, &probe) && (probe.Status < http.StatusBadGateway || probe.Status > http.StatusGatewayTimeout)
+	answered := errors.As(lerr, &probe) &&
+		(probe.Unusable || probe.Status < http.StatusBadGateway || probe.Status > http.StatusGatewayTimeout)
 	switch {
 	case lerr == nil && len(names) == 0:
 		// Keycloak answers 403, not an empty list, to a client that may see no realm: an empty list comes from something else,
@@ -198,8 +199,14 @@ func (c *client) confirmNotFound(ctx context.Context, err error, realm string, r
 		e.Unconfirmed, e.ProbeUnanswered = true, true
 	default:
 		e.Unconfirmed = true
-		e.ProbeForbidden = !probe.Login && probe.Status == http.StatusForbidden
-		if !e.ProbeForbidden {
+		switch {
+		case probe.Login:
+			e.ProbeLogin = true // the login of the probe was refused: nothing about the realms
+		case probe.Status == http.StatusForbidden:
+			e.ProbeForbidden = true
+		case probe.Unusable || probe.Status >= 200 && probe.Status < 300:
+			e.ProbeUnusable = true // answered, and not a list that the operator can use (over its bounds, not a list)
+		default:
 			e.ProbeStatus = probe.Status
 		}
 	}
@@ -211,7 +218,7 @@ func (c *client) realmNames(ctx context.Context) ([]string, error) {
 	var names []string
 	op := "list the realms"
 	err := c.call(ctx, op, func(token string) error {
-		resp, err := c.gc.RestyClient().R().SetContext(withJSONBudget(ctx, narrowJSONValues)).SetAuthToken(token).
+		resp, err := c.gc.RestyClient().R().SetContext(withBounds(ctx, realmListBounds)).SetAuthToken(token).
 			SetQueryParam("briefRepresentation", "true").Get(c.base + "/admin/realms")
 		if err != nil {
 			return err

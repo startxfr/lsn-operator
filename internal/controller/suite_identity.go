@@ -206,9 +206,7 @@ func (r *SuiteReconciler) reconcileIdentity(ctx context.Context, s *lasuitev1alp
 		}
 		deep = true
 	case errors.Is(err, keycloak.ErrForbidden), err == nil && !got.Managed():
-		setSuiteIdentity(s, metav1.ConditionFalse, lasuitev1alpha1.ReasonRealmConflict, fmt.Sprintf(
-			"realm %s exists in Keycloak and was not created by the operator, which never adopts a realm: "+
-				"remove it, or set spec.identity.realm to another name", name))
+		setSuiteIdentity(s, metav1.ConditionFalse, lasuitev1alpha1.ReasonRealmConflict, unownedRealmMessage(s, sp, name))
 		return identityRecheck, nil
 	case err != nil:
 		return r.realmProblem(s, "cannot read realm "+name, err)
@@ -491,6 +489,9 @@ func (r *SuiteReconciler) deleteSecretsOfGone(ctx context.Context, admin keycloa
 			return deleted, err // a Keycloak that does not answer stops the pass (keycloakSilent)
 		}
 		return deleted, nil
+	}
+	if len(after) == 0 {
+		return deleted, nil // an empty list with no error is never read as "all gone": the Secrets stay
 	}
 	listed := map[string]bool{}
 	for _, c := range after {
@@ -945,8 +946,34 @@ func (r *SuiteReconciler) realmProblem(s *lasuitev1alpha1.Suite, what string, er
 	if errors.As(err, &notControlled) {
 		return 0, err
 	}
+	if !keycloakAnswered(err) {
+		// A transport error carries the URL of the Admin API and the address that it dials, which the teams that read this
+		// condition need not see (S10 of lsn-main's and S1 of lsn-security's reviews of 2cfb85af).
+		logf.Log.WithName("identity").Error(err, what, "suite", identity.Owner(s))
+		setSuiteIdentity(s, metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady, what+": Keycloak did not answer "+
+			"(the operator log has the error)")
+		return keycloakPoll, nil
+	}
 	setSuiteIdentity(s, metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady, what+": "+err.Error())
 	return keycloakPoll, nil
+}
+
+// unownedRealmMessage is the message of a realm of a Suite that is not tagged with any owner, or that Keycloak refuses to show. A
+// realm that the record of the Suite names is the Suite's: the operator cannot read its owner, and never asks to remove it (its
+// users would go: S5 of lsn-main's review of 2cfb85af). The hint to set spec.identity.realm comes only when it is not set.
+func unownedRealmMessage(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform, name string) string {
+	if rec := s.Status.ManagedIdentity; rec != nil && recordsThisKeycloak(rec, sp) &&
+		slices.ContainsFunc(rec.Realms, func(x lasuitev1alpha1.RecordedRealm) bool { return x.Name == name }) {
+		return fmt.Sprintf("realm %s is in the record of this Suite, and the operator cannot read its owner (Keycloak refuses "+
+			"it, or shows it without its attributes): give the client of the operator the rights to view the realms; nothing is "+
+			"changed in the realm meanwhile (identity.md)", name)
+	}
+	hint := ""
+	if s.Spec.Identity.Realm == "" {
+		hint = ", or set spec.identity.realm to another name"
+	}
+	return fmt.Sprintf("realm %s exists in Keycloak and was not created by the operator, which never adopts a realm: remove "+
+		"it%s", name, hint)
 }
 
 // syncRealmContent sets the user profile and the first broker login flow of a realm, and
@@ -1214,6 +1241,18 @@ func followIdentity(s *lasuitev1alpha1.Suite) {
 func setSuiteIdentity(s *lasuitev1alpha1.Suite, status metav1.ConditionStatus, reason, msg string) {
 	meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionIdentityReady,
 		Status: status, ObservedGeneration: s.Generation, Reason: reason, Message: capCondition(msg)})
+}
+
+// capText cuts a value that comes from an answer (an owner, an id) to 256 bytes, on a rune boundary, before it goes into a text.
+func capText(v string) string {
+	if len(v) <= 256 {
+		return v
+	}
+	cut := 256 - len("…")
+	for cut > 0 && !utf8.RuneStart(v[cut]) {
+		cut--
+	}
+	return v[:cut] + "…"
 }
 
 // maxConditionMessage bounds the message of a condition that holds a text of Keycloak: far under the 32768 bytes of the API, so

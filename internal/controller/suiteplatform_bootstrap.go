@@ -615,7 +615,7 @@ func bootstrap(ctx context.Context, admin keycloak.Admin, own keycloak.ClientCre
 			"it is left alone: remove it or tag it", own.ClientID, keycloak.ManagedAttribute)
 	case found.Owner() != owner && found.Owner() != keycloak.LegacyOwner:
 		return fmt.Sprintf("the client %s of the master realm belongs to %s, which the operator leaves alone",
-			own.ClientID, found.Owner())
+			own.ClientID, capText(found.Owner()))
 	default:
 		want.ID = found.ID
 		id = found.ID
@@ -684,7 +684,9 @@ func adminAPIWorks(ctx context.Context, admin keycloak.Admin) string {
 func adminAPIState(ctx context.Context, admin keycloak.Admin) (why string, refused bool) {
 	_, err := admin.GetRealm(ctx, checkRealm)
 	switch {
-	case err == nil, errors.Is(err, keycloak.ErrNotFound), errors.Is(err, keycloak.ErrForbidden):
+	case err == nil, errors.Is(err, keycloak.ErrNotFound), errors.Is(err, keycloak.ErrForbidden), keycloak.ProbeAnswered(err):
+		// A 404 whose list of the realms answered, even with one that the operator cannot use: the token is good (S1 of the
+		// reviews of 2cfb85af). A list over the bounds never makes the platform, and every Suite, not ready.
 		return "", false
 	default:
 		return "the Admin API refuses it: " + err.Error(), errors.Is(err, keycloak.ErrUnauthorized)

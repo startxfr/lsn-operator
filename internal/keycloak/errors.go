@@ -64,6 +64,13 @@ type Error struct {
 	// ProbeStatus is the status of a list of the realms that answered and did not confirm the 404 otherwise (a 401, a 404, a 500,
 	// a refused login of the probe, a 2xx that is not a list).
 	ProbeStatus int
+	// ProbeUnusable is set, with Unconfirmed, when the list of the realms was an answer that the operator cannot use (over its
+	// bounds, compressed, not a list): answered, so the token is good (S1 of the reviews of 2cfb85af).
+	ProbeUnusable bool
+	// ProbeLogin is set, with Unconfirmed, when the login of the probe was refused: the list said nothing.
+	ProbeLogin bool
+	// Unusable is set on an answer that the operator refuses to read (ErrUnusable): an answer, never "no answer".
+	Unusable bool
 	// NoView is set on a list of all the clients of a realm that is empty: Keycloak leaves out what the caller may not view, and a
 	// realm always has clients, so the operator may not view them. It matches ErrForbidden, a refusal (lsn-main's review of
 	// f684f820, n1).
@@ -79,15 +86,23 @@ func (e *Error) Error() string {
 		note = " (not confirmed: the list of the realms got no answer)"
 	case e.ProbeListed:
 		note = " (not confirmed: Keycloak lists the realm, so something in front of it answered)"
+	case e.ProbeUnusable:
+		note = " (not confirmed: the list of the realms is not one that the operator can use: over its bounds, or not a list)"
+	case e.ProbeLogin:
+		note = " (not confirmed: the login of the probe was refused)"
 	case e.Unconfirmed && e.ProbeStatus != 0:
 		note = fmt.Sprintf(" (not confirmed: the list of the realms answered %d)", e.ProbeStatus)
 	case e.Unconfirmed:
 		note = " (not confirmed by the Admin API: a proxy may have answered)"
 	}
-	if e.Message == "" {
-		return fmt.Sprintf("%s: Keycloak answered %d%s", e.Op, e.Status, note)
+	op := capMessage(e.Op) // an op names ids that come from answers (S7 of lsn-security's review of 2cfb85af)
+	switch {
+	case e.Unusable:
+		return fmt.Sprintf("%s: %s", op, e.Message)
+	case e.Message == "":
+		return fmt.Sprintf("%s: Keycloak answered %d%s", op, e.Status, note)
 	}
-	return fmt.Sprintf("%s: Keycloak answered %d: %s%s", e.Op, e.Status, e.Message, note)
+	return fmt.Sprintf("%s: Keycloak answered %d: %s%s", op, e.Status, e.Message, note)
 }
 
 // Is matches the sentinel errors by status. A failed login and an unconfirmed 404 match none of ErrForbidden, ErrNotFound and
@@ -95,6 +110,9 @@ func (e *Error) Error() string {
 func (e *Error) Is(target error) bool {
 	if target == ErrForbidden && (e.ProbeForbidden || e.NoView) {
 		return true
+	}
+	if target == ErrUnusable {
+		return e.Unusable
 	}
 	if (e.Login || e.Unconfirmed) && (target == ErrForbidden || target == ErrNotFound || target == ErrConflict) {
 		return false
@@ -129,6 +147,13 @@ func ListedNotFound(err error) bool {
 	return errors.As(err, &e) && e.Status == http.StatusNotFound && e.Unconfirmed && e.ProbeListed && !e.Login
 }
 
+// ProbeAnswered tells a 404 whose list of the realms answered (it names the realm, or it is not one that the operator can use): the
+// token of the operator is good, so the Admin API works (lsn-main's review of 2cfb85af, S1).
+func ProbeAnswered(err error) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Status == http.StatusNotFound && e.Unconfirmed && !e.Login && (e.ProbeListed || e.ProbeUnusable)
+}
+
 // maxMessage bounds the text that an answer of Keycloak, or of something in front of it, puts into an Error: it reaches the
 // conditions (32768 bytes at most, or the status write fails) and the logs (F7 of lsn-security's review of d8d13f21).
 const maxMessage = 256
@@ -154,6 +179,10 @@ func wrap(op string, err error) error {
 	var mine *Error
 	if errors.As(err, &mine) {
 		return err
+	}
+	if errors.Is(err, ErrUnusable) {
+		return &Error{Op: op, Unusable: true, Message: "keycloak gave an answer that the operator does not read (over its bounds, " +
+			"compressed, or not JSON)"}
 	}
 	var api *gocloak.APIError
 	if errors.As(err, &api) && api.Code != 0 {

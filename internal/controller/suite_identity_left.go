@@ -352,7 +352,7 @@ func (r *SuiteReconciler) revokeIn(ctx context.Context, admin keycloak.Admin, s 
 		return leftResult{unverified: true}
 	case got.Owner() != owner:
 		// Deleted and made again by someone else, or tagged with another owner: nothing of it is the Suite's (no LegacyOwner, D2).
-		log.Info("a realm that the Suite left is not the Suite's any more: its clients are left alone", "owner", got.Owner())
+		log.Info("a realm that the Suite left is not the Suite's any more: its clients are left alone", "owner", capText(got.Owner()))
 		return leftResult{done: true}
 	}
 	list, err := admin.ListClients(ctx, realm)
@@ -442,6 +442,9 @@ func (r *SuiteReconciler) revokeIn(ctx context.Context, admin keycloak.Admin, s 
 // delete is no proof (F6 of lsn-security's review of d8d13f21). Only the Secret that the Suite controls (deleteOwnSecret); a
 // failure is logged, and the prune tries again once every client is revoked.
 func (r *SuiteReconciler) secretsOfRevoked(ctx context.Context, s *lasuitev1alpha1.Suite, revoked []string, listed map[string]bool) {
+	if len(listed) == 0 {
+		return // an empty list with no error is never read as "all gone"
+	}
 	for _, id := range revoked {
 		if listed[id] {
 			continue
@@ -697,6 +700,9 @@ func (r *SuiteReconciler) revokeSyncIn(ctx context.Context, admin keycloak.Admin
 		return syncFailed
 	}
 	list, err := admin.ListClients(ctx, realm)
+	if err == nil && len(list) == 0 {
+		err = errors.New("an empty list of all the clients with no error") // never read as "all gone"
+	}
 	c := clientIn(list, identity.IdentitySyncClientID)
 	switch {
 	case errors.Is(err, keycloak.ErrNotFound):
@@ -713,9 +719,14 @@ func (r *SuiteReconciler) revokeSyncIn(ctx context.Context, admin keycloak.Admin
 		log.Error(err, "cannot revoke the identity sync client of Messages")
 		return failure(err)
 	}
-	if after, again := admin.ListClients(ctx, realm); !errors.Is(again, keycloak.ErrNotFound) &&
-		(again != nil || clientIn(after, identity.IdentitySyncClientID) != nil) {
-		log.Info("the identity sync client of Messages is still listed after its delete, or cannot be listed")
+	after, again := admin.ListClients(ctx, realm)
+	switch {
+	case errors.Is(again, keycloak.ErrNotFound):
+	case again != nil:
+		log.Error(again, "cannot list the clients again after the delete of the identity sync client of Messages")
+		return failure(again)
+	case len(after) == 0 || clientIn(after, identity.IdentitySyncClientID) != nil:
+		log.Info("the identity sync client of Messages is still listed after its delete, or the list is empty")
 		return syncFailed
 	}
 	log.Info("revoked the identity sync client of Messages")
