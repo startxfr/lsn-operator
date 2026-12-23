@@ -273,7 +273,8 @@ func TestAnsweredNotFound(t *testing.T) {
 // A list of the realms over it is an error, so the 404 stays Unconfirmed; so is a list of more than maxListedRealms realms.
 func TestAnOversizedListConfirmsNothing(t *testing.T) {
 	ctx := context.Background()
-	huge := "[" + strings.Repeat(" ", maxResponseBody) + "]" // valid JSON, an empty list, one byte over the bound with its brackets
+	// Valid JSON over the bound: a list that names another realm, so that, read whole, it would confirm that acme is gone.
+	huge := `[{"realm":"other"}` + strings.Repeat(" ", maxResponseBody) + "]"
 	many := make([]string, 0, maxListedRealms+1)
 	for i := 0; i <= maxListedRealms; i++ {
 		many = append(many, fmt.Sprintf(`{"realm":"r%d"}`, i))

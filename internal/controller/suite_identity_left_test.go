@@ -1110,20 +1110,35 @@ var _ = Describe("Suite left identity", func() {
 		name := "lft-must2"
 		key, fake, r := setup(name, testNamespace)
 		realm := "default-" + name
-		s := withFinalizer(key)
-		Expect(fake.CreateRealm(ctx, identity.DesiredRealm(realm, identity.Owner(s)))).To(Succeed())
+		s := reconcileSuite(r, key)
+		Expect(s.Status.ManagedIdentity.IdentitySyncRevoked).To(BeTrue(), "the first pass found no identity sync client")
+		// A client of it shows up again, as an operator before v0.12 made it, and the flag is opened again.
 		_, err := fake.CreateClient(ctx, realm, keycloak.OIDCClient{ClientID: identity.IdentitySyncClientID, Enabled: true,
 			Attributes: map[string]string{keycloak.ManagedAttribute: identity.Owner(s)}})
 		Expect(err).NotTo(HaveOccurred())
+		s.Status.ManagedIdentity.IdentitySyncRevoked = false
+		Expect(k8sClient.Status().Update(ctx, s)).To(Succeed())
 		// Something in front of Keycloak answers the delete with success, and the client stays.
+		recorder := events.NewFakeRecorder(50)
+		r.Recorder = recorder
 		r.NewKeycloakAdmin = func(keycloak.Config, keycloak.Credentials) (keycloak.Admin, error) {
 			return lyingDeleteAdmin{Admin: fake}, nil
 		}
 		r.admins = adminCache{}
-		_, _ = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
-		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
-		Expect(s.Status.ManagedIdentity == nil || !s.Status.ManagedIdentity.IdentitySyncRevoked).To(BeTrue())
+		s = reconcileSuite(r, key)
+		Expect(s.Status.ManagedIdentity.IdentitySyncRevoked).To(BeFalse())
 		Expect(clientOf(fake, realm, identity.IdentitySyncClientID)).NotTo(BeNil())
+		var got []string
+		for len(recorder.Events) > 0 {
+			got = append(got, <-recorder.Events)
+		}
+		Expect(got).To(ContainElement(ContainSubstring("IdentitySyncRevokeFailed")))
+		// The control: the same pass with a Keycloak that deletes it sets the flag, so the pass above did reach the revocation.
+		r.NewKeycloakAdmin = func(keycloak.Config, keycloak.Credentials) (keycloak.Admin, error) { return fake, nil }
+		r.admins = adminCache{}
+		s = reconcileSuite(r, key)
+		Expect(clientOf(fake, realm, identity.IdentitySyncClientID)).To(BeNil())
+		Expect(s.Status.ManagedIdentity.IdentitySyncRevoked).To(BeTrue())
 	})
 
 	It("S-a of lsn-security's review of 72625407: a 404 on the secret of a kept client is no verdict: the client stays kept", func() {
@@ -3255,6 +3270,13 @@ func TestAnEmptyAnswerOfKeycloakIsNoHang(t *testing.T) {
 	if keycloakAnswered(errors.New("dial tcp: i/o timeout")) || keycloakAnswered(&keycloak.Error{Status: http.StatusGatewayTimeout}) {
 		t.Error("a timeout is no answer")
 	}
+	// S-c of lsn-security's review of 72625407: a 404 whose probe got no answer is no answer either.
+	if keycloakAnswered(&keycloak.Error{Status: http.StatusNotFound, Unconfirmed: true, ProbeUnanswered: true}) {
+		t.Error("a 404 whose probe got no answer is no answer")
+	}
+	if !keycloakAnswered(&keycloak.Error{Status: http.StatusNotFound}) {
+		t.Error("a plain 404 is an answer")
+	}
 }
 
 // TestEventNotesFitEventsAPI: events.k8s.io refuses a note over 1024 bytes and the recorder does not cut it (lsn-security's review
@@ -3332,5 +3354,90 @@ func TestResidualsOfAChangedKeycloak(t *testing.T) {
 	if c == nil || !strings.Contains(c.Message, "2 entries in status.identityResiduals, to revoke by hand") ||
 		!strings.Contains(c.Message, "1 entries EndpointChanged: a live Suite on a changed URL") {
 		t.Fatalf("condition %+v", c)
+	}
+}
+
+// TestRecordWritesAreStrictAndLocked holds MUST-3 and S-j of the reviews of 72625407 on the two writes of the record: both ask the
+// API server for strict field validation, and the write before a realm is made refuses a pass that read an older Suite.
+func TestRecordWritesAreStrictAndLocked(t *testing.T) {
+	ctx := context.Background()
+	scheme := runtime.NewScheme()
+	if err := lasuitev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := kindsSuite()
+	var validations []string
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(s).WithStatusSubresource(s).
+		WithInterceptorFuncs(interceptor.Funcs{SubResourcePatch: func(ctx context.Context, c client.Client, sub string,
+			obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			o := &client.SubResourcePatchOptions{}
+			o.ApplyOptions(opts)
+			validations = append(validations, o.FieldValidation)
+			return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+		}}).Build()
+	read := func() *lasuitev1alpha1.Suite {
+		t.Helper()
+		got := &lasuitev1alpha1.Suite{}
+		if err := cl.Get(ctx, client.ObjectKeyFromObject(s), got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	r := &SuiteReconciler{Client: cl}
+	pass := read()
+	rec := &lasuitev1alpha1.IdentityRecord{PlatformUID: "p1", Realms: []lasuitev1alpha1.RecordedRealm{{Name: "a"}}}
+	if err := r.persistRecordLive(ctx, pass, rec); err != nil {
+		t.Fatal(err)
+	}
+	rec.Realms[0].Verified = true
+	if err := r.persistRecord(ctx, pass, rec); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(validations, []string{"Strict", "Strict"}) {
+		t.Fatalf("field validations %q, want Strict on both writes", validations)
+	}
+	if got := read().Status.ManagedIdentity; got == nil || len(got.Realms) != 1 || !got.Realms[0].Verified {
+		t.Fatalf("record %+v", got)
+	}
+	// A pass that read the Suite before another write of it puts nothing over that write.
+	stale := read()
+	newer := read()
+	newer.Status.ManagedIdentity.Realms = append(newer.Status.ManagedIdentity.Realms, lasuitev1alpha1.RecordedRealm{Name: "b"})
+	if err := cl.Status().Update(ctx, newer); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.persistRecordLive(ctx, stale, rec); !apierrors.IsConflict(err) {
+		t.Fatalf("a stale pass: %v, want a conflict", err)
+	}
+	if got := read().Status.ManagedIdentity.Realms; len(got) != 2 {
+		t.Fatalf("the newer record is taken back: %+v", got)
+	}
+}
+
+// TestNotEnrolledResidualsReadTheRecordLive: a deleted Suite whose namespace is no longer enrolled reads its record live; a cache
+// that missed it would release the Suite with no entry (lsn-main's review of 72625407).
+func TestNotEnrolledResidualsReadTheRecordLive(t *testing.T) {
+	ctx := context.Background()
+	scheme := runtime.NewScheme()
+	if err := lasuitev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	s, sp := kindsSuite()
+	sp.UID = "p1"
+	stored := s.DeepCopy()
+	stored.Status.ManagedIdentity = &lasuitev1alpha1.IdentityRecord{PlatformUID: "p1", Endpoint: identity.KeycloakKey(sp),
+		Realms: []lasuitev1alpha1.RecordedRealm{{Name: "a"}}}
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sp, stored).WithStatusSubresource(sp, stored).Build()
+	r := &SuiteReconciler{Client: cl, Recorder: events.NewFakeRecorder(5)}
+	if err := r.residualsWhenNotEnrolled(ctx, s); err != nil { // s: the cached copy, with no record
+		t.Fatal(err)
+	}
+	got := &lasuitev1alpha1.SuitePlatform{}
+	if err := cl.Get(ctx, client.ObjectKeyFromObject(sp), got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Status.IdentityResiduals) != 1 || got.Status.IdentityResiduals[0].Realm != "a" ||
+		got.Status.IdentityResiduals[0].Reason != residualNotEnrolled {
+		t.Fatalf("residuals %+v, want realm a NotEnrolled", got.Status.IdentityResiduals)
 	}
 }
