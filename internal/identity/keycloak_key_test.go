@@ -32,3 +32,22 @@ func TestKeycloakKeyNeverGivesUserInformation(t *testing.T) {
 		}
 	}
 }
+
+// A URL stored before its length bound gives a key that fits the record (MaxLength 2048), and still tells two URLs apart
+// (lsn-main's review of 11fc4df1).
+func TestKeycloakKeyFitsTheRecord(t *testing.T) {
+	key := func(url string) string {
+		sp := &lasuitev1alpha1.SuitePlatform{}
+		sp.Spec.Identity.Keycloak.External = &lasuitev1alpha1.ExternalKeycloak{URL: url}
+		return KeycloakKey(sp)
+	}
+	a := key("https://sso.example.org/" + strings.Repeat("a", 3000))
+	b := key("https://sso.example.org/" + strings.Repeat("b", 3000))
+	if len(a) > maxKeycloakKey || !strings.HasPrefix(a, "sha256:") || a == b {
+		t.Errorf("keys %q and %q", a, b)
+	}
+	exact := "https://sso.example.org/" + strings.Repeat("c", maxKeycloakKey-len("https://sso.example.org/"))
+	if got := key(exact); got != exact {
+		t.Errorf("a key of exactly %d bytes is kept as it is: %q", maxKeycloakKey, got)
+	}
+}

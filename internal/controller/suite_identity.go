@@ -435,6 +435,9 @@ func (e *keycloakSilent) Unwrap() error { return e.err }
 // the pass, or 502, 503 or 504, which a router or a proxy in front of a Keycloak that does not answer gives (the independent
 // review of f72a710).
 func keycloakAnswered(err error) bool {
+	if errors.Is(err, keycloak.ErrNothing) {
+		return true // a 2xx that gives nothing (an empty client secret): Keycloak answered, nothing hangs
+	}
 	var answered *keycloak.Error
 	return errors.As(err, &answered) &&
 		(answered.Status < http.StatusBadGateway || answered.Status > http.StatusGatewayTimeout)

@@ -760,6 +760,9 @@ resource of a `Suite` by hand.
   gains its length bound). OLM orders this. With any other install path, the CRDs of `v0.11` prune those fields without a
   word: the operator checks what the API server kept after each write, and holds the Suite (the error says to install the
   CRDs) rather than release it with nothing recorded.
+- **A Suite that moved from one realm to another under `v0.11`** records only the realm of its spec at its first pass of
+  `v0.12`: the operator never learns the former one, and leaves the clients of the Suite there. Revoke them by hand
+  ([identity.md](identity.md#cleaning-up-by-hand)).
 - **A realm of the operator `v0.5`** (attribute `true`) is no longer taken by name: the cluster admin names it for its Suite
   in the annotation `lasuite.startx.fr/adopt-legacy-realms` of the `SuitePlatform` (`namespace/name=realm`). A `Suite` that
   had taken it already keeps it (the realm carries its name since).

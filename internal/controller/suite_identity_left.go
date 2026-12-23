@@ -125,6 +125,9 @@ func (r *SuiteReconciler) leftRealms(ctx context.Context, s *lasuitev1alpha1.Sui
 			r.pruneLeftSecrets(ctx, s)
 		}
 		setLeftoverDone(s, rec, managed)
+		if !recordsThisKeycloak(rec, sp) {
+			keptElsewhere(s, sp)
+		}
 		return 0, nil
 	}
 	// The messages name the realms whose clients go: a realm opened again only to check its kept clients is not one of them, and
@@ -703,6 +706,19 @@ func setLeftoverDone(s *lasuitev1alpha1.Suite, rec *lasuitev1alpha1.IdentityReco
 			"when the Suite is deleted"})
 }
 
+// keptElsewhere rewrites the message of ClientsKept for kept clients on a Keycloak that the platform no longer names: the operator
+// no longer checks them, and the deletion of the Suite leaves them as a RecordMismatch entry, not revoked (lsn-main's review of
+// 11fc4df1).
+func keptElsewhere(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform) {
+	c := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityLeftover)
+	if c == nil || c.Reason != lasuitev1alpha1.ReasonClientsKept {
+		return
+	}
+	c.Message = strings.Replace(c.Message, "they are revoked when the Suite is deleted", "they are on a Keycloak that "+
+		"SuitePlatform "+sp.Name+" no longer names: the operator no longer checks them, and when the Suite is deleted they are "+
+		"an entry RecordMismatch of the platform, to revoke by hand (identity.md)", 1)
+}
+
 // setLeftoverFrom sets IdentityLeftover from what the revocation found in each realm: a failure first, then a realm that cannot be
 // verified, then the clients that wait for their apps.
 func setLeftoverFrom(s *lasuitev1alpha1.Suite, rec *lasuitev1alpha1.IdentityRecord, managed string, results map[string]leftResult,
@@ -726,6 +742,16 @@ func setLeftoverFrom(s *lasuitev1alpha1.Suite, rec *lasuitev1alpha1.IdentityReco
 	}
 	switch {
 	case len(failed) > 0:
+		// A Keycloak that hung stops the pass: the realms after it were not asked, and are said too (lsn-main's review of 11fc4df1).
+		var unreached []string
+		for _, name := range unrevokedPending(rec, managed) {
+			if _, asked := results[name]; !asked {
+				unreached = append(unreached, name)
+			}
+		}
+		if len(unreached) > 0 {
+			note = "; the realms " + cappedNames(unreached) + " were not reached" + note
+		}
 		setLeftover(s, lasuitev1alpha1.ReasonRevocationFailed, "Keycloak did not revoke the clients of this Suite in the realms "+
 			cappedNames(failed)+": the operator log has the error, and the next pass tries again"+note)
 	case len(unverified) > 0:

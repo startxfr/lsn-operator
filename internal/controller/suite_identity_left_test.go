@@ -576,8 +576,10 @@ var _ = Describe("Suite left identity", func() {
 		fake.Fail, fake.Calls = failOn, nil
 		s = reconcileSuite(r, key)
 		Expect(fake.Calls).NotTo(ContainElement("read realm lft-hung-second"))
-		expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityLeftover, metav1.ConditionTrue,
+		c := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityLeftover, metav1.ConditionTrue,
 			lasuitev1alpha1.ReasonRevocationFailed)
+		Expect(c.Message).To(ContainSubstring("the realms lft-hung-second were not reached"),
+			"lsn-main's review of 11fc4df1: the realms after the one that hung are named too")
 	})
 
 	It("MX4 of the R11: the left path waits for the Keycloak of the platform, and asks nothing meanwhile", func() {
@@ -969,6 +971,34 @@ var _ = Describe("Suite left identity", func() {
 		Expect(s.Status.ManagedIdentity.Realms[1].Name).To(Equal(realm))
 		Expect(s.Status.ManagedIdentity.Realms[1].Kept).To(Equal([]string{"docs"}), "left as recorded")
 		Expect(s.Status.ManagedIdentity.Realms[1].Revoked).To(BeTrue(), "left as recorded")
+	})
+
+	It("lsn-main's review of 11fc4df1: a client kept on a Keycloak that the platform no longer names is not said to be revoked "+
+		"at deletion", func() {
+		name := "lft-keptel"
+		key, fake, r := setup(name, testNamespace)
+		realm := "default-" + name
+		reconcileSuite(r, key)
+		issuer := issuerOf(name, realm)
+		toTeam(key, issuer, &lasuitev1alpha1.SuiteClients{
+			Docs: teamSecret(name+"-team-docs", map[string]string{"clientId": "docs",
+				"clientSecret": clientOf(fake, realm, "docs").Secret, "issuer": issuer}),
+			Drive:    teamSecret(name+"-team-drive", map[string]string{"clientId": "team-drive", "clientSecret": "t", "issuer": issuer}),
+			Messages: teamSecret(name+"-team-messages", map[string]string{"clientId": "team-messages", "clientSecret": "t", "issuer": issuer}),
+		})
+		s := reconcileSuite(r, key)
+		Expect(s.Status.ManagedIdentity.Realms[0].Kept).To(Equal([]string{"docs"}))
+		c := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityLeftover, metav1.ConditionFalse,
+			lasuitev1alpha1.ReasonClientsKept)
+		Expect(c.Message).To(ContainSubstring("revoked when the Suite is deleted"))
+		s.Status.ManagedIdentity.Endpoint = "https://former.example.org"
+		Expect(k8sClient.Status().Update(ctx, s)).To(Succeed())
+		s = reconcileSuite(r, key)
+		c = expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityLeftover, metav1.ConditionFalse,
+			lasuitev1alpha1.ReasonClientsKept)
+		Expect(c.Message).NotTo(ContainSubstring("revoked when the Suite is deleted"))
+		Expect(c.Message).To(ContainSubstring("no longer names"))
+		Expect(c.Message).To(ContainSubstring("RecordMismatch"))
 	})
 
 	It("R6 of the R11 verdict on 11fc4df1: a Suite that manages another realm never puts a reopened realm back: a Keycloak that "+
@@ -2953,5 +2983,36 @@ func TestEveryStepOnlyBringsTheNextPassSooner(t *testing.T) {
 	}
 	if writes < 5 {
 		t.Errorf("%d writes of result.RequeueAfter found in reconcile, want at least 5: the test reads the wrong function", writes)
+	}
+}
+
+// TestCappedNamesIsBoundedInBytes: lsn-main's review of 11fc4df1: realm names of 255 bytes would make a note of an event longer than
+// 1024 bytes; cappedNames shows the names that fit in maxNamesBytes (the first one always) and counts the others.
+func TestCappedNamesIsBoundedInBytes(t *testing.T) {
+	long := func(c string) string { return strings.Repeat(c, 255) }
+	names := []string{long("a"), long("b"), long("c"), long("d"), long("e"), long("f")}
+	got := cappedNames(names)
+	if len(got) > maxNamesBytes+len(" and 99 more") {
+		t.Errorf("%d bytes", len(got))
+	}
+	if !strings.HasPrefix(got, long("a")+", "+long("b")) || !strings.HasSuffix(got, " and 4 more") {
+		t.Errorf("got %q", got)
+	}
+	if got := cappedNames([]string{strings.Repeat("x", 600)}); got != strings.Repeat("x", 600) {
+		t.Errorf("the first name is always shown: %q", got)
+	}
+	if got := cappedNames([]string{"a", "b", "c", "d", "e", "f", "g"}); got != "a, b, c, d, e and 2 more" {
+		t.Errorf("short names: %q", got)
+	}
+}
+
+// TestAnEmptyAnswerOfKeycloakIsNoHang: lsn-main's review of 11fc4df1: a 2xx that gives nothing (an empty client secret) is an answer;
+// counted as a hang it stopped the pass.
+func TestAnEmptyAnswerOfKeycloakIsNoHang(t *testing.T) {
+	if !keycloakAnswered(fmt.Errorf("read the secret of client x in realm y: %w", keycloak.ErrNothing)) {
+		t.Error("ErrNothing is an answer")
+	}
+	if keycloakAnswered(errors.New("dial tcp: i/o timeout")) || keycloakAnswered(&keycloak.Error{Status: http.StatusGatewayTimeout}) {
+		t.Error("a timeout is no answer")
 	}
 }

@@ -342,8 +342,8 @@ func TestRoleMappingsWithNothingIsAFailure(t *testing.T) {
 			if err == nil || len(realm) != 0 || len(clients) != 0 {
 				t.Errorf("got %v, %v, %v, want an error and no role", realm, clients, err)
 			}
-			if name != "an empty body" && !errors.Is(err, errNothing) {
-				t.Errorf("got %v, want errNothing", err)
+			if name != "an empty body" && !errors.Is(err, ErrNothing) {
+				t.Errorf("got %v, want ErrNothing", err)
 			}
 		})
 	}

@@ -198,9 +198,9 @@ func rootPool(cfg Config) (*x509.CertPool, error) {
 	return pool, nil
 }
 
-// errNothing is what a call answers when Keycloak says that it went well and gives nothing of what was asked for: no id for a client that
+// ErrNothing is what a call answers when Keycloak says that it went well and gives nothing of what was asked for: no id for a client that
 // was made, no secret, no user of a service account. An empty value is not a result: it would be stored.
-var errNothing = errors.New("keycloak answered with nothing where an answer was expected")
+var ErrNothing = errors.New("keycloak answered with nothing where an answer was expected")
 
 // refuseRedirects turns an answer that is not a final one into an error: 300 to 399 (the Admin API of Keycloak does not redirect, and a
 // redirect is not an answer to a request that the operator may take for done), and anything under 200 (Go lets a 101 through, and a status
@@ -344,7 +344,7 @@ func (c *client) CreateClient(ctx context.Context, realm string, oc OIDCClient) 
 		var err error
 		id, err = c.gc.CreateClient(ctx, token, realm, toGocloak(oc))
 		if err == nil && id == "" {
-			err = errNothing
+			err = ErrNothing
 		}
 		return err
 	})
@@ -378,7 +378,7 @@ func (c *client) ClientSecret(ctx context.Context, realm, id string) (string, er
 			return err
 		}
 		if cred == nil || gocloak.PString(cred.Value) == "" {
-			return errNothing
+			return ErrNothing
 		}
 		secret = gocloak.PString(cred.Value)
 		return nil
@@ -394,7 +394,7 @@ func (c *client) ServiceAccountUserID(ctx context.Context, realm, id string) (st
 			return err
 		}
 		if u == nil || gocloak.PString(u.ID) == "" {
-			return errNothing
+			return ErrNothing
 		}
 		userID = gocloak.PString(u.ID)
 		return nil
@@ -546,7 +546,7 @@ func (c *client) RoleMappings(ctx context.Context, realm, userID string) ([]stri
 		// nothing at all (204, an empty object), is not the list of a client that has no role: it is read as a failure, and nothing is copied
 		// as if there were nothing to copy.
 		if m == nil || len(m.RealmMappings) == 0 && len(m.ClientMappings) == 0 {
-			return errNothing
+			return ErrNothing
 		}
 		for _, r := range m.RealmMappings {
 			realmRoles = append(realmRoles, gocloak.PString(r.Name))

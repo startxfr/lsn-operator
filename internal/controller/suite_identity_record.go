@@ -130,11 +130,28 @@ func followedRealm(x lasuitev1alpha1.RecordedRealm) bool {
 	return !x.FromSpec || x.Verified || len(x.Kept) > 0
 }
 
-// cappedNames joins names for a message or an event: the first maxNamedSuites, then how many more (M9 of lsn-security: events and
-// conditions name objects, a bounded number of them, and never carry an error text).
+// maxNamesBytes bounds the names that cappedNames joins: a realm name may be 255 bytes, and the note of an event 1024 at most.
+const maxNamesBytes = 512
+
+// cappedNames joins names for a message or an event: the first maxNamedSuites that fit in maxNamesBytes (the first one always),
+// then how many more (M9 of lsn-security: events and conditions name objects, a bounded number of them, and never carry an error
+// text; lsn-main's review of 11fc4df1: bounded in bytes too).
 func cappedNames(names []string) string {
-	if len(names) > maxNamedSuites {
-		return strings.Join(names[:maxNamedSuites], ", ") + fmt.Sprintf(" and %d more", len(names)-maxNamedSuites)
+	var b strings.Builder
+	shown := 0
+	for _, name := range names {
+		sep := ""
+		if shown > 0 {
+			sep = ", "
+		}
+		if shown == maxNamedSuites || shown > 0 && b.Len()+len(sep)+len(name) > maxNamesBytes {
+			break
+		}
+		b.WriteString(sep + name)
+		shown++
 	}
-	return strings.Join(names, ", ")
+	if shown < len(names) {
+		fmt.Fprintf(&b, " and %d more", len(names)-shown)
+	}
+	return b.String()
 }

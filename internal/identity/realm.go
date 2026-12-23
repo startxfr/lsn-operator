@@ -7,6 +7,8 @@ SPDX-License-Identifier: MIT
 package identity
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"net/url"
 	"strings"
 
@@ -83,10 +85,19 @@ func KeycloakKey(sp *lasuitev1alpha1.SuitePlatform) string {
 		} else if err != nil {
 			key = "invalid"
 		}
-		return strings.TrimRight(key, "/")
+		key = strings.TrimRight(key, "/")
+		if len(key) > maxKeycloakKey {
+			// A URL stored before its length bound: the record keeps a digest of it, which still tells two URLs apart.
+			sum := sha256.Sum256([]byte(key))
+			key = "sha256:" + hex.EncodeToString(sum[:])
+		}
+		return key
 	}
 	return "managed:" + sp.Spec.Namespace + "/" + KeycloakName(sp.Name)
 }
+
+// maxKeycloakKey is the MaxLength of the endpoint of a record, and of the URL of an external Keycloak.
+const maxKeycloakKey = 2048
 
 // AnnotationAdoptLegacyRealms is the annotation of a SuitePlatform where the cluster admin names the realms of the operator v0.5
 // (tagged without the name of their Suite) that a Suite may take, as namespace/name=realm entries separated by commas or spaces. A
