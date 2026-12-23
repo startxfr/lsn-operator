@@ -674,9 +674,9 @@ var _ = Describe("Suite left identity", func() {
 		})
 		s := reconcileSuite(r, key)
 		Expect(s.Status.ManagedIdentity.Realms[0].Kept).To(Equal([]string{"docs"}))
-		result, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		retry, err := r.leftRealms(ctx, s, platformOf("lft-m5"), "")
 		Expect(err).NotTo(HaveOccurred())
-		Expect(result.RequeueAfter).To(BeNumerically(">", 0), "M5b: a kept client is checked again on a schedule")
+		Expect(retry).To(Equal(identityRecheck), "M5b: a kept client is checked again on a schedule")
 		Expect(ownedBy(fake, realm, "default/lft-m5")).To(ConsistOf("docs"), "and kept while the team reuses it")
 		Expect(k8sClient.Delete(ctx, secret(testNamespace, "lft-m5-team-docs"))).To(Succeed())
 		s = reconcileSuite(r, key)
@@ -700,6 +700,10 @@ var _ = Describe("Suite left identity", func() {
 				func(sec *corev1.Secret, realm string) {
 					sec.Data["issuer"] = []byte("https://idp.example.org/realms/" + realm)
 					sec.Data["clientSecret"] = []byte("own")
+				},
+				// The provider of the team with a realm of the same name, and the very secret: only the issuer tells it.
+				func(sec *corev1.Secret, realm string) {
+					sec.Data["issuer"] = []byte("https://idp.example.org/realms/" + realm)
 				},
 				// The same issuer, another secret: only Keycloak tells it.
 				func(sec *corev1.Secret, _ string) { sec.Data["clientSecret"] = []byte("rotated") },
