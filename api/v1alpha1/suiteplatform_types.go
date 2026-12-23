@@ -453,7 +453,8 @@ type SuitePlatformStatus struct {
 	// IdentityResiduals is what Suites that are deleted left in the Keycloak of this platform, because the operator could not
 	// clean it up (Keycloak refused it, could not be reached while the namespace of the Suite went away, or the record of the
 	// Suite named another Keycloak): the newest first, at most 32. The cluster admin revokes those clients by hand, then removes
-	// the entries (kubectl patch --subresource=status).
+	// the entries (kubectl patch --subresource=status). An entry EndpointChanged is a live Suite that still uses that realm on
+	// the Keycloak of a changed URL: check before acting, never revoke its clients on the same Keycloak (identity.md).
 	// +kubebuilder:validation:MaxItems=32
 	// +optional
 	IdentityResiduals []IdentityResidual `json:"identityResiduals,omitempty"`
@@ -461,6 +462,7 @@ type SuitePlatformStatus struct {
 	// was full: the operator log has each one. It only grows until the cluster admin sets it back (removes it) once those clients
 	// are handled; while it is above 0, the condition IdentityLeftovers says so.
 	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=1000000000
 	// +optional
 	IdentityResidualsDropped int64 `json:"identityResidualsDropped,omitempty"`
 }

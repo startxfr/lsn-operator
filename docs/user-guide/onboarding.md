@@ -117,11 +117,18 @@ right on those with the Kubernetes `admin` or `view` role if you want it.
 
 The roles that may change a `Suite` (`lsn-operator-suite-admin`) do let the team change its
 `metadata.finalizers`, which is part of the object. A team that removes `lasuite.startx.fr/finalizer`
-from a `Suite` that is being deleted skips its cleanup: its Keycloak clients stay, and no entry of
-`status.identityResiduals` says so ([identity.md](identity.md#when-a-suite-is-deleted-f20)). Nothing
-refuses that change yet: a guard that only the operator and an admin group may pass is planned for
-`v0.12`. Until then, treat a `Suite` whose deletion ended without its cleanup as a Suite deleted
-before `v0.12`, and [clean up by hand](identity.md#cleaning-up-by-hand).
+from a `Suite` that is being deleted skips its whole cleanup, and nothing records it: only the audit
+log of the API server shows that change. What stays:
+
+- its Keycloak clients, with no entry of `status.identityResiduals`
+  ([identity.md](identity.md#when-a-suite-is-deleted-f20)); with `Delete`, its realm and its users too;
+- its OpenSearch user, role, role binding and their password Secret in the platform namespace: a live
+  credential on a shared service;
+- with `Retain`, the infrastructure is not released: the garbage collector deletes it with the `Suite`.
+
+A guard that only the operator and an admin group may pass is a later change: check the notes of the
+release that you run. Without it, treat a `Suite` whose deletion ended without its cleanup as a Suite
+deleted before `v0.12`, and [clean up by hand](identity.md#cleaning-up-by-hand).
 
 ```sh
 kubectl -n team-a create rolebinding suite-admins --clusterrole=lsn-operator-suite-admin --group=team-a-admins

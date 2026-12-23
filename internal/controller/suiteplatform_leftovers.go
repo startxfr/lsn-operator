@@ -45,12 +45,26 @@ func (r *SuitePlatformReconciler) setIdentityLeftovers(ctx context.Context, sp *
 	if len(names) > 0 {
 		msg = "the Suites " + cappedNames(names) + " still have clients in realms that they left (their condition IdentityLeftover)"
 	}
-	if residuals > 0 {
+	changed := 0
+	for _, e := range sp.Status.IdentityResiduals {
+		if e.Reason == residualEndpointChanged {
+			changed++
+		}
+	}
+	if left := residuals - changed; left > 0 {
 		if msg != "" {
 			msg += "; "
 		}
 		msg += fmt.Sprintf("deleted Suites left clients in Keycloak: %d entries in status.identityResiduals, to revoke by hand "+
-			"and then remove (identity.md)", residuals)
+			"and then remove (identity.md)", left)
+	}
+	if changed > 0 {
+		if msg != "" {
+			msg += "; "
+		}
+		// Never "revoke by hand": a live Suite still uses that realm, maybe on the same Keycloak (lsn-main's decision on S5).
+		msg += fmt.Sprintf("%d entries EndpointChanged: a live Suite on a changed URL of the Keycloak; check before acting "+
+			"(identity.md)", changed)
 	}
 	if dropped > 0 {
 		if msg != "" {

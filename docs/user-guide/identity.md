@@ -324,17 +324,27 @@ What Keycloak answers decides:
 
 `status.identityResiduals` keeps the newest 32 entries: the Suite, the realm, the reason and the time. When it is full, the
 oldest go: the operator log has them, the Warning `IdentityResidualsFull` on the Suite and on the `SuitePlatform` says how
-many, and `status.identityResidualsDropped` of the platform counts them. The condition `IdentityLeftovers` of the platform
-stays `True` while that count is above 0. Revoke those clients by hand ([below](#cleaning-up-by-hand)), then remove each
-entry that you handled. This needs a cluster admin (the role `suiteplatform-admin` reads the status, and may not write it).
-Read the entries with their index
-(`kubectl get suiteplatforms.lasuite.startx.fr <platform> -o jsonpath='{range .status.identityResiduals[*]}{.suite} {.realm} {.reason}{"\n"}{end}'`),
-and remove one entry by its index (`<i>`, from 0), with a `test` of that very entry, so that the patch fails if the list
-moved in between (a new entry goes first, and shifts the others):
-`kubectl patch suiteplatforms.lasuite.startx.fr <platform> --subresource=status --type=json -p '[{"op":"test","path":"/status/identityResiduals/<i>/suite","value":"<namespace>/<suite>"},{"op":"test","path":"/status/identityResiduals/<i>/realm","value":"<realm>"},{"op":"test","path":"/status/identityResiduals/<i>/reason","value":"<reason>"},{"op":"remove","path":"/status/identityResiduals/<i>"}]'`.
+many, and `status.identityResidualsDropped` of the platform counts them. The event of the `SuitePlatform` is in the namespace
+`default`, since the platform has none. The condition `IdentityLeftovers` of the platform stays `True` while that count is
+above 0. Revoke those clients by hand ([below](#cleaning-up-by-hand)), then remove each entry that you handled. This needs a
+cluster admin (the role `suiteplatform-admin` reads the status, and may not write it). Read the entries with their index and
+their time:
+`kubectl get suiteplatforms.lasuite.startx.fr <platform> -o json | jq -r '.status.identityResiduals | to_entries[] | "\(.key) \(.value.suite) \(.value.realm) \(.value.reason) \(.value.time)"'`.
+Remove one entry by its index (`<i>`), with a `test` of that very entry, its time included, so that the patch fails if the
+list moved in between (a new entry goes first, and shifts the others, and may name the same Suite and realm):
+`kubectl patch suiteplatforms.lasuite.startx.fr <platform> --subresource=status --type=json -p '[{"op":"test","path":"/status/identityResiduals/<i>/suite","value":"<namespace>/<suite>"},{"op":"test","path":"/status/identityResiduals/<i>/realm","value":"<realm>"},{"op":"test","path":"/status/identityResiduals/<i>/reason","value":"<reason>"},{"op":"test","path":"/status/identityResiduals/<i>/time","value":"<time>"},{"op":"remove","path":"/status/identityResiduals/<i>"}]'`.
 A patch that the server refuses for a `test` means that the list changed: read again. Remove several entries from the
-highest index down, one patch each. Once you handled every dropped entry of the operator log, remove the count:
-`kubectl patch suiteplatforms.lasuite.startx.fr <platform> --subresource=status --type=json -p '[{"op":"remove","path":"/status/identityResidualsDropped"}]'`.
+highest index down, one patch each. Once you handled every dropped entry of the operator log, remove the count, with a `test`
+of the value that you read, so that an entry dropped in between is not lost:
+`kubectl patch suiteplatforms.lasuite.startx.fr <platform> --subresource=status --type=json -p '[{"op":"test","path":"/status/identityResidualsDropped","value":<n>},{"op":"remove","path":"/status/identityResidualsDropped"}]'`.
+
+An entry `EndpointChanged` names a realm that a live Suite still uses on the Keycloak of the new URL; the former URL is not in
+the entry: the operator log has it (`formerKey`, when the record was replaced). A realm that answers 404 while Keycloak refuses
+the list of the realms to the operator (its client sees no realm) is never taken as gone: a Suite that left it keeps it
+pending, and a deleted Suite leaves an entry `Forbidden` with the Warning `IdentityRealmNotConfirmed`. Once you checked that
+the realm is gone, mark it revoked in the record of the Suite (`kubectl patch suite <suite> -n <namespace> --subresource=status
+--type=json`, with a `test` of the name at that index of `/status/managedIdentity/realms`, then `add` its `revoked` with
+`true`), or remove the entry of the platform.
 
 A Suite made again under the same name, in the same namespace, takes back the realm that a former Suite of that name kept
 with `Retain`, with its users: that is what `Retain` is for. It records it again, so its own `Delete` deletes it. The owner

@@ -3318,4 +3318,19 @@ func TestResidualsOfAChangedKeycloak(t *testing.T) {
 	if !slices.Equal(got, []string{"c/" + residualForbidden, "c/" + residualRecordMismatch}) {
 		t.Fatalf("residuals %v", got)
 	}
+	// The platform counts an entry EndpointChanged apart, and never asks to revoke it by hand (lsn-main's review of 72625407).
+	if err := r.recordResiduals(ctx, s, stored, []residual{{"d", residualEndpointChanged}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.Get(ctx, client.ObjectKeyFromObject(sp), stored); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&SuitePlatformReconciler{Client: cl}).setIdentityLeftovers(ctx, stored); err != nil {
+		t.Fatal(err)
+	}
+	c := meta.FindStatusCondition(stored.Status.Conditions, lasuitev1alpha1.ConditionIdentityLeftovers)
+	if c == nil || !strings.Contains(c.Message, "2 entries in status.identityResiduals, to revoke by hand") ||
+		!strings.Contains(c.Message, "1 entries EndpointChanged: a live Suite on a changed URL") {
+		t.Fatalf("condition %+v", c)
+	}
 }

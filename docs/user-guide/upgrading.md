@@ -757,9 +757,10 @@ resource of a `Suite` by hand.
   Keycloak of the platform.
 - **Install the CRDs of `v0.12` before its operator**: the whole record of a Suite (`status.managedIdentity`, with
   `verified`) and `status.identityResiduals` (with `identityResidualsDropped`) of a `SuitePlatform` are new in `v0.12` (and the URL of an external Keycloak
-  gains its length bound). OLM orders this. With any other install path, the CRDs of `v0.11` prune those fields without a
-  word: the operator checks what the API server kept after each write, and holds the Suite (the error says to install the
-  CRDs) rather than release it with nothing recorded.
+  gains its length bound). OLM orders this. With any other install path, the CRDs of `v0.11` would prune those fields without
+  a word: the operator writes them with strict field validation, so the API server refuses such a write, and the Suite is held
+  (the operator log says to install the CRDs) rather than released with nothing recorded. Before a rollback to `v0.11`, export
+  `status.managedIdentity` of the Suites and `status.identityResiduals` of the platforms: `v0.11` drops them.
 - **A Suite that moved from one realm to another under `v0.11`** records only the realm of its spec at its first pass of
   `v0.12`: the operator never learns the former one, and leaves the clients of the Suite there. Revoke them by hand
   ([identity.md](identity.md#cleaning-up-by-hand)).
