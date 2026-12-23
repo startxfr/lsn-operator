@@ -185,7 +185,8 @@ operator runs or the URL of an external one. A Suite that an earlier operator ma
 after the upgrade. The operator acts on a realm, to revoke the clients of the Suite there or to delete it, only when this
 record names it, on that very Keycloak: a `SuitePlatform` made again under the same name has another UID, and the same URL
 may be a Keycloak that was built again. The record is in the status, which no team can write; a Suite made again under the
-same name starts with none.
+same name starts with none. A realm that the operator makes is recorded, and that record written, before the realm is made:
+when that write fails, the realm is not made, and the next pass tries again.
 
 ### When a Suite leaves its realm (F20, F24)
 

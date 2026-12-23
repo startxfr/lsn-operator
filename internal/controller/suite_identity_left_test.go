@@ -1046,6 +1046,53 @@ var _ = Describe("Suite left identity", func() {
 		Expect(res.RequeueAfter).To(BeNumerically("<=", identityRecheck), "M5b: a kept client is checked again on a schedule")
 	})
 
+	It("S3 of lsn-main's review of 11fc4df1: a realm is recorded before it is made, and not made when that write fails", func() {
+		for _, step := range []string{"last-write-conflicts", "record-write-fails"} {
+			name := "lft-s3-" + step
+			key, fake, r := setup(name, testNamespace)
+			realm := "default-" + name
+			writes := 0
+			refuse := func(obj client.Object) error {
+				if x, ok := obj.(*lasuitev1alpha1.Suite); ok && x.Name == name {
+					writes++
+					if step == "record-write-fails" && !fake.HasRealm(realm) ||
+						step == "last-write-conflicts" && fake.HasRealm(realm) {
+						return apierrors.NewConflict(lasuitev1alpha1.GroupVersion.WithResource("suites").GroupResource(), name,
+							errors.New("set by the spec"))
+					}
+				}
+				return nil
+			}
+			r.Client = failingClient(interceptor.Funcs{
+				SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object,
+					opts ...client.SubResourceUpdateOption) error {
+					if err := refuse(obj); err != nil {
+						return err
+					}
+					return c.SubResource(sub).Update(ctx, obj, opts...)
+				},
+				SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch,
+					opts ...client.SubResourcePatchOption) error {
+					if err := refuse(obj); err != nil {
+						return err
+					}
+					return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+				},
+			})
+			_, _ = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(writes).To(BeNumerically(">", 0), name)
+			s := &lasuitev1alpha1.Suite{}
+			Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+			if step == "record-write-fails" {
+				Expect(fake.HasRealm(realm)).To(BeFalse(), "%s: no record, no realm", name)
+				continue
+			}
+			Expect(fake.HasRealm(realm)).To(BeTrue(), name)
+			Expect(s.Status.ManagedIdentity).NotTo(BeNil(), "%s: the record is on the API server", name)
+			Expect(s.Status.ManagedIdentity.Realms).To(ContainElement(lasuitev1alpha1.RecordedRealm{Name: realm}), name)
+		}
+	})
+
 	It("M8 of the R11: a Secret delete that failed when the revocation was done is tried again", func() {
 		key, fake, r := setup("lft-m8retry", testNamespace)
 		realm := "default-lft-m8retry"

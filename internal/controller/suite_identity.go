@@ -186,6 +186,15 @@ func (r *SuiteReconciler) reconcileIdentity(ctx context.Context, s *lasuitev1alp
 	got, err := admin.GetRealm(ctx, name)
 	switch {
 	case errors.Is(err, keycloak.ErrNotFound):
+		// Recorded, and the record written, before the realm is made: a pass whose last status write conflicts would leave a realm
+		// that no record names, and a deletion right after would leave it with its clients (S3 of lsn-main's review of 11fc4df1).
+		// No write, no realm.
+		if err := r.recordRealm(ctx, s, sp, name); err != nil {
+			return 0, err
+		}
+		if err := r.persistRecord(ctx, s, s.Status.ManagedIdentity); err != nil {
+			return 0, fmt.Errorf("record realm %s before it is made: %w", name, err)
+		}
 		if err := admin.CreateRealm(ctx, want); err != nil {
 			return r.realmProblem(s, "cannot create realm "+name, err)
 		}
