@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -35,6 +36,9 @@ type proxiedKeycloak struct {
 	proxied bool
 	// lists counts the reads of the list of the realms.
 	lists int
+	// clientsStatus, when set, answers every list of clients with this status and clientsBody (a page of a proxy, a 204).
+	clientsStatus int
+	clientsBody   string
 }
 
 const proxyPage = "<html><body><h1>404 Not Found</h1>nginx</body></html>"
@@ -80,6 +84,10 @@ func (k *proxiedKeycloak) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			list = append(list, map[string]any{"realm": name})
 		}
 		writeJSON(w, list)
+	case k.clientsStatus != 0 && strings.HasSuffix(path, "/clients") && r.Method == http.MethodGet:
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(k.clientsStatus)
+		_, _ = io.WriteString(w, k.clientsBody)
 	case k.proxied:
 		w.Header().Set("Content-Type", "text/html")
 		w.WriteHeader(http.StatusNotFound)
@@ -258,5 +266,64 @@ func TestAnsweredNotFound(t *testing.T) {
 		if got := AnsweredNotFound(tc.err); got != tc.want {
 			t.Errorf("AnsweredNotFound(%v) = %v, want %v", tc.err, got, tc.want)
 		}
+	}
+}
+
+// TestAnOversizedListConfirmsNothing: every answer of Keycloak is read through maxResponseBody (lsn-security's review of 11fc4df1).
+// A list of the realms over it is an error, so the 404 stays Unconfirmed; so is a list of more than maxListedRealms realms.
+func TestAnOversizedListConfirmsNothing(t *testing.T) {
+	ctx := context.Background()
+	huge := "[" + strings.Repeat(" ", maxResponseBody) + "]" // valid JSON, an empty list, one byte over the bound with its brackets
+	many := make([]string, 0, maxListedRealms+1)
+	for i := 0; i <= maxListedRealms; i++ {
+		many = append(many, fmt.Sprintf(`{"realm":"r%d"}`, i))
+	}
+	for name, body := range map[string]string{"oversized body": huge, "too many realms": "[" + strings.Join(many, ",") + "]"} {
+		a := startProxied(t, &proxiedKeycloak{proxied: true, listBody: body})
+		_, err := a.GetRealm(ctx, "acme")
+		var e *Error
+		if !errors.As(err, &e) || !e.Unconfirmed || errors.Is(err, ErrNotFound) {
+			t.Errorf("%s: %v, want an unconfirmed 404", name, err)
+		}
+	}
+}
+
+// TestAListOfClientsIsDecodedStrictly: a 200 that is not a JSON list (a page of a proxy) or a 204 is an error, never "no client"
+// (lsn-security's review of 72625407): FindClient gives no ErrNotFound, and ListClients no empty list.
+func TestAListOfClientsIsDecodedStrictly(t *testing.T) {
+	ctx := context.Background()
+	for name, k := range map[string]*proxiedKeycloak{
+		"200 page": {realms: []string{"acme"}, clientsStatus: http.StatusOK, clientsBody: proxyPage},
+		"204":      {realms: []string{"acme"}, clientsStatus: http.StatusNoContent},
+		"200 null": {realms: []string{"acme"}, clientsStatus: http.StatusOK, clientsBody: "null"},
+		"200 obj":  {realms: []string{"acme"}, clientsStatus: http.StatusOK, clientsBody: `{"clientId":"docs"}`},
+	} {
+		a := startProxied(t, k)
+		if _, err := a.FindClient(ctx, "acme", "docs"); err == nil || errors.Is(err, ErrNotFound) {
+			t.Errorf("%s: FindClient %v, want an error that is not ErrNotFound", name, err)
+		}
+		if list, err := a.ListClients(ctx, "acme"); err == nil {
+			t.Errorf("%s: ListClients %v, want an error", name, list)
+		}
+	}
+	// Keycloak's own empty list: no client, and no error.
+	a := startProxied(t, &proxiedKeycloak{realms: []string{"acme"}})
+	if list, err := a.ListClients(ctx, "acme"); err != nil || len(list) != 0 {
+		t.Errorf("an empty list of Keycloak: %v, %v", list, err)
+	}
+}
+
+// TestAProbeThatGetsNoAnswerOrNoRealm: a list of the realms that gets no answer (a 504) makes the 404 ProbeUnanswered; an empty list,
+// which Keycloak never gives (it answers 403), is taken as that refusal (ProbeForbidden). Neither is ErrNotFound.
+func TestAProbeThatGetsNoAnswerOrNoRealm(t *testing.T) {
+	ctx := context.Background()
+	_, err := startProxied(t, &proxiedKeycloak{proxied: true, listStatus: http.StatusGatewayTimeout}).GetRealm(ctx, "acme")
+	var e *Error
+	if !errors.As(err, &e) || !e.ProbeUnanswered || e.ProbeForbidden || errors.Is(err, ErrNotFound) || errors.Is(err, ErrForbidden) {
+		t.Errorf("a list with no answer: %v (%+v)", err, e)
+	}
+	_, err = startProxied(t, &proxiedKeycloak{listBody: "[]"}).GetRealm(ctx, "acme")
+	if !errors.As(err, &e) || !e.ProbeForbidden || errors.Is(err, ErrNotFound) {
+		t.Errorf("an empty list: %v (%+v)", err, e)
 	}
 }

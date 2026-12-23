@@ -14,6 +14,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -198,6 +199,9 @@ func rootPool(cfg Config) (*x509.CertPool, error) {
 	return pool, nil
 }
 
+// maxResponseBody bounds the body of every answer of Keycloak.
+const maxResponseBody = 16 << 20
+
 // ErrNothing is what a call answers when Keycloak says that it went well and gives nothing of what was asked for: no id for a client that
 // was made, no secret, no user of a service account. An empty value is not a result: it would be stored.
 var ErrNothing = errors.New("keycloak answered with nothing where an answer was expected")
@@ -236,7 +240,9 @@ func New(cfg Config, creds Credentials) (Admin, error) {
 	if timeout == 0 {
 		timeout = defaultTimeout
 	}
-	rc := gc.RestyClient().SetTimeout(timeout)
+	// Every answer of Keycloak is read through a bound: a body over it is an error, never decoded (lsn-security's review of
+	// 11fc4df1). The largest answer that the operator reads, the list of the realms, is far below it.
+	rc := gc.RestyClient().SetTimeout(timeout).SetResponseBodyLimit(maxResponseBody)
 	// The Admin API answers where it is asked: a redirect, from HTTPS to plain HTTP or to anywhere, would carry the password, or the
 	// Authorization header of the client, to a place that the CA was not asked about. A redirect is an answer, not a place to go.
 	rc.GetClient().CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -316,8 +322,9 @@ func (c *client) Login(ctx context.Context) error {
 func (c *client) FindClient(ctx context.Context, realm, clientID string) (*OIDCClient, error) {
 	var found *OIDCClient
 	listed := false
-	err := c.call(ctx, "find client "+clientID+" in realm "+realm, func(token string) error {
-		list, err := c.gc.GetClients(ctx, token, realm, gocloak.GetClientsParams{ClientID: &clientID})
+	op := "find client " + clientID + " in realm " + realm
+	err := c.call(ctx, op, func(token string) error {
+		list, err := c.getClients(ctx, token, op, realm, clientID)
 		if err != nil {
 			return err
 		}
@@ -511,8 +518,9 @@ func fromGocloak(g *gocloak.Client) *OIDCClient {
 
 func (c *client) ListClients(ctx context.Context, realm string) ([]OIDCClient, error) {
 	var out []OIDCClient
-	err := c.call(ctx, "list the clients of realm "+realm, func(token string) error {
-		list, err := c.gc.GetClients(ctx, token, realm, gocloak.GetClientsParams{})
+	op := "list the clients of realm " + realm
+	err := c.call(ctx, op, func(token string) error {
+		list, err := c.getClients(ctx, token, op, realm, "")
 		if err != nil {
 			return err
 		}
@@ -524,6 +532,29 @@ func (c *client) ListClients(ctx context.Context, realm string) ([]OIDCClient, e
 		return nil
 	})
 	return out, err
+}
+
+// getClients lists the clients of realm, the ones of clientID only when it is set, decoded strictly whatever the Content-Type
+// says: an answer that is not a 200 with a JSON list (a page of a proxy, a 204) is an error, never an empty list (lsn-security's
+// review of 72625407). gocloak decodes only a JSON Content-Type, and gives an empty list for anything else, which the operator
+// would read as "no client": a revocation done, a v0.5 client never looked at again.
+func (c *client) getClients(ctx context.Context, token, op, realm, clientID string) ([]*gocloak.Client, error) {
+	req := c.gc.RestyClient().R().SetContext(ctx).SetAuthToken(token)
+	if clientID != "" {
+		req.SetQueryParam("clientId", clientID)
+	}
+	resp, err := req.Get(c.base + "/admin/realms/" + url.PathEscape(realm) + "/clients")
+	if err != nil {
+		return nil, err
+	}
+	if resp.IsError() {
+		return nil, &Error{Op: op, Status: resp.StatusCode(), Message: resp.Status()}
+	}
+	var list []*gocloak.Client
+	if err := json.Unmarshal(resp.Body(), &list); resp.StatusCode() != http.StatusOK || err != nil || list == nil {
+		return nil, &Error{Op: op, Status: resp.StatusCode(), Message: "not a list of clients"}
+	}
+	return list, nil
 }
 
 func (c *client) AddClientMapper(ctx context.Context, realm, id string, m ProtocolMapper) error {

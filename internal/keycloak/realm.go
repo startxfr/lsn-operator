@@ -147,10 +147,20 @@ func (c *client) confirmNotFound(ctx context.Context, err error, realm string, r
 		return err
 	}
 	names, lerr := c.realmNames(ctx)
-	if lerr != nil || realmGone && slices.Contains(names, realm) {
+	var probe *Error
+	answered := errors.As(lerr, &probe) && (probe.Status < http.StatusBadGateway || probe.Status > http.StatusGatewayTimeout)
+	switch {
+	case lerr == nil && len(names) == 0:
+		// Keycloak answers 403, not an empty list, to a client that may see no realm: an empty list comes from something else,
+		// and is taken as that refusal (lsn-security's review of 72625407).
+		e.Unconfirmed, e.ProbeForbidden = true, true
+	case lerr == nil:
+		e.Unconfirmed = realmGone && slices.Contains(names, realm)
+	case !answered:
+		e.Unconfirmed, e.ProbeUnanswered = true, true
+	default:
 		e.Unconfirmed = true
-		var probe *Error
-		e.ProbeForbidden = errors.As(lerr, &probe) && !probe.Login && probe.Status == http.StatusForbidden
+		e.ProbeForbidden = !probe.Login && probe.Status == http.StatusForbidden
 	}
 	return err
 }

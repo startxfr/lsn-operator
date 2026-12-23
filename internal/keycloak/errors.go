@@ -54,13 +54,18 @@ type Error struct {
 	// when the client may see no realm at all, as after the last realm that the operator made is gone. The 404 then matches
 	// ErrForbidden, a refusal that the reconcilers show and record, rather than a hold that never ends (lsn-security on 11fc4df1).
 	ProbeForbidden bool
+	// ProbeUnanswered is set, with Unconfirmed, when the list of the realms got no answer (a transport error, a timeout, a 502 to
+	// 504): the 404 then counts as no answer either, and the pass stops as for a Keycloak that does not answer.
+	ProbeUnanswered bool
 }
 
 func (e *Error) Error() string {
 	note := ""
 	switch {
 	case e.ProbeForbidden:
-		note = " (not confirmed: Keycloak refused the list of the realms)"
+		note = " (not confirmed: Keycloak refused the list of the realms, or gave none)"
+	case e.ProbeUnanswered:
+		note = " (not confirmed: the list of the realms got no answer)"
 	case e.Unconfirmed:
 		note = " (not confirmed by the Admin API: a proxy may have answered)"
 	}

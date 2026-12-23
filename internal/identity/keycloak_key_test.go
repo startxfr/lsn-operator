@@ -51,3 +51,17 @@ func TestKeycloakKeyFitsTheRecord(t *testing.T) {
 		t.Errorf("a key of exactly %d bytes is kept as it is: %q", maxKeycloakKey, got)
 	}
 }
+
+// The user information goes before the digest: two URLs that differ only by it give the same key (lsn-security's review of
+// 11fc4df1).
+func TestKeycloakKeyDropsTheUserBeforeTheDigest(t *testing.T) {
+	key := func(url string) string {
+		sp := &lasuitev1alpha1.SuitePlatform{}
+		sp.Spec.Identity.Keycloak.External = &lasuitev1alpha1.ExternalKeycloak{URL: url}
+		return KeycloakKey(sp)
+	}
+	path := strings.Repeat("a", 3000)
+	if with, without := key("https://u:p@sso.example.org/"+path), key("https://sso.example.org/"+path); with != without {
+		t.Errorf("keys %q and %q", with, without)
+	}
+}
