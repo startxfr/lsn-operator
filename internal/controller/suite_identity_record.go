@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	"github.com/startxfr/lsn-operator/internal/identity"
 )
@@ -39,7 +41,7 @@ func recordsThisKeycloak(rec *lasuitev1alpha1.IdentityRecord, sp *lasuitev1alpha
 // keeps its realms, and the new one is not recorded: it is said too, and the operator then never deletes that realm nor revokes
 // its clients.
 func (r *SuiteReconciler) recordRealm(ctx context.Context, s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform,
-	realm string) error {
+	realm string, present bool) error {
 	rec := s.Status.ManagedIdentity
 	if rec != nil && !recordsThisKeycloak(rec, sp) {
 		// On the same Keycloak under a SuitePlatform made again (only its UID changed), the realm recorded now is in use: it is no
@@ -48,6 +50,8 @@ func (r *SuiteReconciler) recordRealm(ctx context.Context, s *lasuitev1alpha1.Su
 		if rec.Endpoint == identity.KeycloakKey(sp) {
 			inUse = realm
 		}
+		logf.FromContext(ctx).Info("the record of the Suite names another Keycloak than its platform now: it is replaced",
+			"formerKey", rec.Endpoint, "formerPlatformUID", rec.PlatformUID)
 		if left := unrevokedRealms(rec, inUse); len(left) > 0 {
 			// The realm recorded now, under another key, is still in use: the same Keycloak under another URL, or another Keycloak
 			// that still holds its clients. It gets an entry of its own, which never says to remove its clients by hand (S5 of
@@ -56,7 +60,7 @@ func (r *SuiteReconciler) recordRealm(ctx context.Context, s *lasuitev1alpha1.Su
 			mismatched := make([]string, 0, len(left))
 			changed := false
 			for i := range entries {
-				if entries[i].realm == realm {
+				if entries[i].realm == realm && present {
 					entries[i].reason, changed = residualEndpointChanged, true
 				} else {
 					mismatched = append(mismatched, entries[i].realm)

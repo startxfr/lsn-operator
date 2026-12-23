@@ -15,7 +15,6 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/util/retry"
@@ -217,15 +216,11 @@ func (r *SuiteReconciler) persistRecord(ctx context.Context, s *lasuitev1alpha1.
 		}
 		base := fresh.DeepCopy()
 		fresh.Status.ManagedIdentity = rec.DeepCopy()
-		if err := r.Status().Patch(ctx, fresh, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
-			return err
+		if err := r.Status().Patch(ctx, fresh, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}),
+			strictFields); err != nil {
+			return crdsTooOld(err, "status.managedIdentity of Suite "+identity.Owner(s))
 		}
 		s.ResourceVersion = fresh.ResourceVersion
-		// The copy that the API server returns says what it kept: the CRDs of v0.11 prune the record, or a part of it, without a
-		// word (S4 of lsn-main's review of 11fc4df1).
-		if !apiequality.Semantic.DeepEqual(fresh.Status.ManagedIdentity, rec) {
-			return errCRDsTooOld("status.managedIdentity of Suite " + identity.Owner(s))
-		}
 		return nil
 	})
 	if err != nil {
@@ -233,6 +228,44 @@ func (r *SuiteReconciler) persistRecord(ctx context.Context, s *lasuitev1alpha1.
 	}
 	s.Status.ManagedIdentity = rec.DeepCopy()
 	return nil
+}
+
+// persistRecordLive writes the record of a live Suite now, before the realm that it names is made, on the version of the Suite
+// that the pass read: the record came from it, so a newer stored Suite is a conflict that requeues the pass, never a record of a
+// stale pass over a newer one (S-j of lsn-security's review of 72625407). A Suite that is gone stops the pass: no realm is made for
+// it (S-k).
+func (r *SuiteReconciler) persistRecordLive(ctx context.Context, s *lasuitev1alpha1.Suite, rec *lasuitev1alpha1.IdentityRecord) error {
+	stored := &lasuitev1alpha1.Suite{}
+	if err := r.reader().Get(ctx, client.ObjectKeyFromObject(s), stored); err != nil {
+		return err
+	}
+	if stored.ResourceVersion != s.ResourceVersion {
+		return apierrors.NewConflict(lasuitev1alpha1.GroupVersion.WithResource("suites").GroupResource(), s.Name,
+			errors.New("the Suite changed since this pass read it"))
+	}
+	base := stored.DeepCopy()
+	stored.Status.ManagedIdentity = rec.DeepCopy()
+	if err := r.Status().Patch(ctx, stored, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}),
+		strictFields); err != nil {
+		return crdsTooOld(err, "status.managedIdentity of Suite "+identity.Owner(s))
+	}
+	s.ResourceVersion = stored.ResourceVersion
+	s.Status.ManagedIdentity = rec.DeepCopy()
+	return nil
+}
+
+// strictFields makes the API server refuse a write that names a field that its CRDs do not know, rather than prune it without a
+// word: the CRDs of v0.11 have no record and no residuals, and the write that holds the Suite must never vanish (MUST-3 of
+// lsn-security's review of 72625407: the copy that a write returns is decoded over the one that was sent, so reading it back proves
+// nothing).
+var strictFields = client.FieldValidation("Strict")
+
+// crdsTooOld names the CRD problem when the API server refuses a strict write as a bad request.
+func crdsTooOld(err error, what string) error {
+	if apierrors.IsBadRequest(err) {
+		return fmt.Errorf("%w: %w", errCRDsTooOld(what), err)
+	}
+	return err
 }
 
 // realmLook tells the realms of a deleted Suite that are followed from the ones that are only a look (C2 of lsn-security's R11
@@ -497,10 +530,9 @@ func (r *SuiteReconciler) recordResiduals(ctx context.Context, s *lasuitev1alpha
 	for _, x := range left {
 		entries = append(entries, lasuitev1alpha1.IdentityResidual{Suite: identity.Owner(s), Realm: x.realm, Reason: x.reason, Time: now})
 	}
-	realms := residualRealms(left)
 	for _, e := range sp.Status.IdentityResiduals {
-		if e.Suite == identity.Owner(s) && slices.Contains(realms, e.Realm) {
-			continue // a retry of the same release
+		if e.Suite == identity.Owner(s) && slices.Contains(left, residual{e.Realm, e.Reason}) {
+			continue // a retry of the same release; an entry of another reason (a former Keycloak) stays (S-h)
 		}
 		entries = append(entries, e)
 	}
@@ -511,6 +543,20 @@ func (r *SuiteReconciler) recordResiduals(ctx context.Context, s *lasuitev1alpha
 			logf.FromContext(ctx).Info("an entry of status.identityResiduals is dropped: the list is full", "platform", sp.Name,
 				"suite", e.Suite, "realm", e.Realm, "reason", e.Reason, "time", e.Time.UTC().Format(time.RFC3339))
 		}
+		entries = entries[:maxIdentityResiduals]
+	}
+	next.Status.IdentityResiduals = entries
+	next.Status.IdentityResidualsDropped += int64(dropped)
+	if err := r.Status().Patch(ctx, next, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}),
+		strictFields); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("record what the Suite leaves in Keycloak on SuitePlatform %s: %w", sp.Name,
+			crdsTooOld(err, "status.identityResiduals of SuitePlatform "+sp.Name))
+	}
+	if dropped > 0 {
+		// Once the write held, so that a retry does not say it again (lsn-main's review of 72625407).
 		r.warn(s, "IdentityResidualsFull", "status.identityResiduals of SuitePlatform %s is full: its %d oldest entries are "+
 			"dropped, and the operator log has them", sp.Name, dropped)
 		// On the platform too: the event of a Suite is lost with a namespace that is being deleted, and the cluster admin reads
@@ -520,32 +566,11 @@ func (r *SuiteReconciler) recordResiduals(ctx context.Context, s *lasuitev1alpha
 				"status.identityResiduals is full: its %d oldest entries are dropped, and the operator log has them; "+
 					"status.identityResidualsDropped counts them", dropped)))
 		}
-		entries = entries[:maxIdentityResiduals]
-	}
-	next.Status.IdentityResiduals = entries
-	next.Status.IdentityResidualsDropped += int64(dropped)
-	if err := r.Status().Patch(ctx, next, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil
-		}
-		return fmt.Errorf("record what the Suite leaves in Keycloak on SuitePlatform %s: %w", sp.Name, err)
-	}
-	if !sameResiduals(next.Status.IdentityResiduals, entries) ||
-		next.Status.IdentityResidualsDropped != base.Status.IdentityResidualsDropped+int64(dropped) {
-		return errCRDsTooOld("status.identityResiduals of SuitePlatform " + sp.Name)
 	}
 	sp.Status.IdentityResiduals = entries
 	sp.Status.IdentityResidualsDropped = next.Status.IdentityResidualsDropped
 	sp.ResourceVersion = next.ResourceVersion
 	return nil
-}
-
-// sameResiduals tells whether the API server kept the entries that the operator wrote: the Suite, the realm and the reason of each,
-// in order (the time is kept to the second only).
-func sameResiduals(got, want []lasuitev1alpha1.IdentityResidual) bool {
-	return slices.EqualFunc(got, want, func(a, b lasuitev1alpha1.IdentityResidual) bool {
-		return a.Suite == b.Suite && a.Realm == b.Realm && a.Reason == b.Reason
-	})
 }
 
 // errCRDsTooOld is the error of a status write that the API server pruned: what holds the Suite is never lost without a word.
@@ -558,7 +583,13 @@ func errCRDsTooOld(what string) error {
 // record that still hold its clients: the operator does nothing on the platform side then, and the cluster admin cleans up by hand
 // (R11 of lsn-security, M4). A Suite with no record, or a platform that is gone, records nothing.
 func (r *SuiteReconciler) residualsWhenNotEnrolled(ctx context.Context, s *lasuitev1alpha1.Suite) error {
-	rec := s.Status.ManagedIdentity
+	// Live, as cleanUpIdentity: a cache that missed the record, or its verified flag, would release the Suite with no entry
+	// (lsn-main's review of 72625407).
+	live := &lasuitev1alpha1.Suite{}
+	if err := r.reader().Get(ctx, client.ObjectKeyFromObject(s), live); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	rec := live.Status.ManagedIdentity
 	if rec == nil {
 		return nil
 	}

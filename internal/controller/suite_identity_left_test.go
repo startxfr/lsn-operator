@@ -1173,6 +1173,64 @@ var _ = Describe("Suite left identity", func() {
 			Expect(secret(testNamespace, name+"-drive-oidc")).NotTo(BeNil(), "so its Secret stays (M8)")
 		})
 
+	It("S-f of lsn-security's review of 72625407: a full record makes no realm", func() {
+		name := "lft-sf"
+		key, fake, r := setup(name, testNamespace)
+		realm := "default-" + name
+		s := withFinalizer(key)
+		rec := &lasuitev1alpha1.IdentityRecord{PlatformUID: platformOf(name).UID, Endpoint: identity.KeycloakKey(platformOf(name))}
+		for i := range maxRecordedRealms {
+			rec.Realms = append(rec.Realms, lasuitev1alpha1.RecordedRealm{Name: fmt.Sprintf("former-%d", i)})
+		}
+		s.Status.ManagedIdentity = rec
+		Expect(k8sClient.Status().Update(ctx, s)).To(Succeed())
+		_, _ = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(fake.HasRealm(realm)).To(BeFalse(), "no record, no realm")
+		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+		c := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady)
+		Expect(c).NotTo(BeNil())
+		Expect(c.Message).To(ContainSubstring("the record of the realms of this Suite is full"))
+	})
+
+	It("S-j of the reviews of 72625407: once the record is written, no status write of the pass takes it back from a stale cache",
+		func() {
+			name := "lft-sj"
+			key, fake, r := setup(name, testNamespace)
+			realm := "default-" + name
+			var sent []bool
+			r.APIReader = k8sClient
+			r.Client = failingClient(interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, k client.ObjectKey, obj client.Object,
+					opts ...client.GetOption) error {
+					if err := c.Get(ctx, k, obj, opts...); err != nil {
+						return err
+					}
+					if x, ok := obj.(*lasuitev1alpha1.Suite); ok && k == key {
+						x.Status.ManagedIdentity = nil // a cache that has not seen the write of the record yet
+					}
+					return nil
+				},
+				SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object,
+					opts ...client.SubResourceUpdateOption) error {
+					if x, ok := obj.(*lasuitev1alpha1.Suite); ok && x.Name == name && fake.HasRealm(realm) {
+						sent = append(sent, x.Status.ManagedIdentity != nil)
+					}
+					return c.SubResource(sub).Update(ctx, obj, opts...)
+				},
+			})
+			_, _ = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(fake.HasRealm(realm)).To(BeTrue())
+			Expect(sent).NotTo(ContainElement(false), "every write after the record carries it")
+			// persistStatus, which the apps step calls mid-pass, reads the Suite from that cache too.
+			live := &lasuitev1alpha1.Suite{}
+			Expect(k8sClient.Get(ctx, key, live)).To(Succeed())
+			Expect(live.Status.ManagedIdentity).NotTo(BeNil())
+			live.Status.Version = "2027.1.0-sj"
+			Expect(r.persistStatus(ctx, live)).To(Succeed())
+			Expect(k8sClient.Get(ctx, key, live)).To(Succeed())
+			Expect(live.Status.ManagedIdentity).NotTo(BeNil(), "persistStatus keeps the record of the pass")
+		})
+
 	It("R6 of the R11 verdict on 11fc4df1: a Suite that manages another realm never puts a reopened realm back: a Keycloak that "+
 		"fails there shows RevocationFailed, not ClientsKept", func() {
 		name := "lft-r6"
@@ -1745,45 +1803,47 @@ var _ = Describe("Suite left identity", func() {
 			Expect(c.Message).To(ContainSubstring("1 entries in status.identityResiduals"))
 		})
 
-		It("S4 of lsn-main's review of 11fc4df1: a write that the API server prunes (CRDs older than the operator) holds the Suite",
-			func() {
-				for _, what := range []string{"record", "residuals"} {
-					name := "del-s4-" + what
-					key, fake, r := setup(name, testNamespace)
-					realm := "default-" + name
-					if what == "residuals" {
-						reconcileSuite(r, key)
-						failOn(fake, "delete client "+clientOf(fake, realm, "docs").ID+" in realm "+realm, http.StatusForbidden)
+		It("S4 and MUST-3 of the reviews of 11fc4df1 and 72625407: every write that holds the Suite asks the API server for strict "+
+			"field validation, so CRDs older than the operator refuse it rather than prune it", func() {
+			name := "del-s4"
+			key, fake, r := setup(name, testNamespace)
+			realm := "default-" + name
+			var writes []string
+			strict := func(kind string, validation string) {
+				writes = append(writes, kind+"="+validation)
+			}
+			r.Client = failingClient(interceptor.Funcs{
+				SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch,
+					opts ...client.SubResourcePatchOption) error {
+					o := &client.SubResourcePatchOptions{}
+					o.ApplyOptions(opts)
+					switch obj.(type) {
+					case *lasuitev1alpha1.Suite:
+						strict("suite-patch", o.FieldValidation)
+					case *lasuitev1alpha1.SuitePlatform:
+						strict("platform-patch", o.FieldValidation)
 					}
-					// The answer of a patch whose field the CRDs do not know: the server dropped it.
-					r.Client = failingClient(interceptor.Funcs{SubResourcePatch: func(ctx context.Context, c client.Client, sub string,
-						obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
-						if err := c.SubResource(sub).Patch(ctx, obj, patch, opts...); err != nil {
-							return err
-						}
-						switch x := obj.(type) {
-						case *lasuitev1alpha1.Suite:
-							if what == "record" {
-								x.Status.ManagedIdentity = nil
-							}
-						case *lasuitev1alpha1.SuitePlatform:
-							if what == "residuals" {
-								x.Status.IdentityResiduals = nil
-							}
-						}
-						return nil
-					}})
-					if what == "record" {
-						// The record written before the realm is made: no realm on a write that did not hold.
-						_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
-						Expect(err).To(MatchError(ContainSubstring("install the CRDs of v0.12")), name)
-						Expect(fake.HasRealm(realm)).To(BeFalse(), name)
-						continue
+					return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+				},
+				SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object,
+					opts ...client.SubResourceUpdateOption) error {
+					o := &client.SubResourceUpdateOptions{}
+					o.ApplyOptions(opts)
+					if _, ok := obj.(*lasuitev1alpha1.Suite); ok {
+						strict("suite-update", o.FieldValidation)
 					}
-					Expect(deleteSuite(r, key)).To(MatchError(ContainSubstring("install the CRDs of v0.12")), name)
-					Expect(gone(key)).To(BeFalse(), "%s: held", name)
-				}
+					return c.SubResource(sub).Update(ctx, obj, opts...)
+				},
 			})
+			reconcileSuite(r, key)
+			Expect(fake.HasRealm(realm)).To(BeTrue())
+			failOn(fake, "delete client "+clientOf(fake, realm, "docs").ID+" in realm "+realm, http.StatusForbidden)
+			Expect(deleteSuite(r, key)).To(Succeed())
+			Expect(writes).To(ContainElements("suite-patch=Strict", "suite-update=Strict", "platform-patch=Strict"))
+			for _, w := range writes {
+				Expect(w).To(HaveSuffix("=Strict"), "every status write of the Suite and of the platform")
+			}
+		})
 
 		It("M7 C3: a refused realm delete at Delete is a residual too, never a silent success", func() {
 			key, fake, r := setup("del-realm403", testNamespace, func(s *lasuitev1alpha1.Suite) {
@@ -2806,7 +2866,7 @@ func TestRecordRealm(t *testing.T) {
 	}
 	rec := events.NewFakeRecorder(5)
 	r := &SuiteReconciler{Client: cl, Recorder: rec}
-	if err := r.recordRealm(ctx, s, sp, "a"); err != nil {
+	if err := r.recordRealm(ctx, s, sp, "a", true); err != nil {
 		t.Fatal(err)
 	}
 	want := &lasuitev1alpha1.IdentityRecord{PlatformUID: "p1", Endpoint: identity.KeycloakKey(sp),
@@ -2815,8 +2875,8 @@ func TestRecordRealm(t *testing.T) {
 		t.Fatal(diff)
 	}
 	s.Status.ManagedIdentity.Realms[0] = lasuitev1alpha1.RecordedRealm{Name: "a", Revoked: true, Kept: []string{"docs"}}
-	_ = r.recordRealm(ctx, s, sp, "b")
-	_ = r.recordRealm(ctx, s, sp, "a")
+	_ = r.recordRealm(ctx, s, sp, "b", true)
+	_ = r.recordRealm(ctx, s, sp, "a", true)
 	want.Realms = []lasuitev1alpha1.RecordedRealm{{Name: "a"}, {Name: "b"}}
 	if diff := cmpRecord(s.Status.ManagedIdentity, want); diff != "" {
 		t.Fatalf("managed again: %s", diff)
@@ -2832,13 +2892,13 @@ func TestRecordRealm(t *testing.T) {
 		SubResourcePatch: func(context.Context, client.Client, string, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
 			return errors.New("refused")
 		}}), Recorder: rec}
-	if err := failing.recordRealm(ctx, s, other, "c"); err == nil {
+	if err := failing.recordRealm(ctx, s, other, "c", true); err == nil {
 		t.Fatal("a record is not replaced while its residuals cannot be written")
 	}
 	if diff := cmpRecord(s.Status.ManagedIdentity, want); diff != "" {
 		t.Fatalf("kept while the write fails: %s", diff)
 	}
-	if err := r.recordRealm(ctx, s, other, "c"); err != nil {
+	if err := r.recordRealm(ctx, s, other, "c", true); err != nil {
 		t.Fatal(err)
 	}
 	want = &lasuitev1alpha1.IdentityRecord{PlatformUID: "p2", Endpoint: identity.KeycloakKey(other),
@@ -2870,7 +2930,7 @@ func TestRecordRealm(t *testing.T) {
 	again := other.DeepCopy()
 	again.UID = "p3"
 	s.Status.ManagedIdentity.Realms = append(s.Status.ManagedIdentity.Realms, lasuitev1alpha1.RecordedRealm{Name: "d"})
-	if err := r.recordRealm(ctx, s, again, "c"); err != nil {
+	if err := r.recordRealm(ctx, s, again, "c", true); err != nil {
 		t.Fatal(err)
 	}
 	expectResiduals(t, cl, sp, rec, "the realms d were", "d", "a", "b")
@@ -2882,7 +2942,7 @@ func TestRecordRealm(t *testing.T) {
 	moved.UID = "p4"
 	moved.Spec.Identity.Keycloak = lasuitev1alpha1.KeycloakSpec{External: &lasuitev1alpha1.ExternalKeycloak{URL: "https://sso.example.org"}}
 	s.Status.ManagedIdentity.Realms = append(s.Status.ManagedIdentity.Realms, lasuitev1alpha1.RecordedRealm{Name: "e"})
-	if err := r.recordRealm(ctx, s, moved, "c"); err != nil {
+	if err := r.recordRealm(ctx, s, moved, "c", true); err != nil {
 		t.Fatal(err)
 	}
 	expectResiduals(t, cl, sp, rec, "the realms e were", "c/"+residualEndpointChanged, "e", "d", "a", "b")
@@ -3071,19 +3131,22 @@ func TestLooksGiveNoEntry(t *testing.T) {
 	for _, how := range []string{"not-enrolled", "replaced"} {
 		s, sp := kindsSuite()
 		sp.UID = "p1"
-		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sp).WithStatusSubresource(sp).Build()
+		if how == "not-enrolled" {
+			// The deletion reads the record live (lsn-main's review of 72625407): it is stored.
+			s.Status.ManagedIdentity = record("p1", sp)
+		}
+		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sp, s).WithStatusSubresource(sp, s).Build()
 		if err := cl.Get(ctx, client.ObjectKeyFromObject(sp), sp); err != nil {
 			t.Fatal(err)
 		}
 		r := &SuiteReconciler{Client: cl, Recorder: events.NewFakeRecorder(5)}
 		if how == "not-enrolled" {
-			s.Status.ManagedIdentity = record("p1", sp)
 			if err := r.residualsWhenNotEnrolled(ctx, s); err != nil {
 				t.Fatal(err)
 			}
 		} else {
 			s.Status.ManagedIdentity = record("p0", sp)
-			if err := r.recordRealm(ctx, s, sp, "new"); err != nil {
+			if err := r.recordRealm(ctx, s, sp, "new", true); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -3210,5 +3273,49 @@ func TestEventNotesFitEventsAPI(t *testing.T) {
 	}
 	if got := capNote("short"); got != "short" {
 		t.Errorf("a short note is kept: %q", got)
+	}
+}
+
+// TestResidualsOfAChangedKeycloak holds S-g and S-h of lsn-security's review of 72625407: a realm that is not there on the
+// Keycloak of the new key (the create path) is RecordMismatch, never EndpointChanged; and an entry of another reason for the same
+// Suite and realm (a refusal on the new Keycloak) does not replace the one of the former Keycloak.
+func TestResidualsOfAChangedKeycloak(t *testing.T) {
+	ctx := context.Background()
+	scheme := runtime.NewScheme()
+	if err := lasuitev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	s, sp := kindsSuite()
+	sp.UID = "p1"
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sp).WithStatusSubresource(sp).Build()
+	if err := cl.Get(ctx, client.ObjectKeyFromObject(sp), sp); err != nil {
+		t.Fatal(err)
+	}
+	r := &SuiteReconciler{Client: cl, Recorder: events.NewFakeRecorder(5)}
+	s.Status.ManagedIdentity = &lasuitev1alpha1.IdentityRecord{PlatformUID: "p1", Endpoint: "https://former.example.org",
+		Realms: []lasuitev1alpha1.RecordedRealm{{Name: "c"}}}
+	if err := r.recordRealm(ctx, s, sp, "c", false); err != nil {
+		t.Fatal(err)
+	}
+	stored := &lasuitev1alpha1.SuitePlatform{}
+	if err := cl.Get(ctx, client.ObjectKeyFromObject(sp), stored); err != nil {
+		t.Fatal(err)
+	}
+	if len(stored.Status.IdentityResiduals) != 1 || stored.Status.IdentityResiduals[0].Reason != residualRecordMismatch {
+		t.Fatalf("the create path: %+v, want one RecordMismatch", stored.Status.IdentityResiduals)
+	}
+	// The deletion on the new Keycloak is refused for the same realm: a second entry, the former one stays.
+	if err := r.recordResiduals(ctx, s, stored, []residual{{"c", residualForbidden}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.Get(ctx, client.ObjectKeyFromObject(sp), stored); err != nil {
+		t.Fatal(err)
+	}
+	got := make([]string, 0, len(stored.Status.IdentityResiduals))
+	for _, e := range stored.Status.IdentityResiduals {
+		got = append(got, e.Realm+"/"+e.Reason)
+	}
+	if !slices.Equal(got, []string{"c/" + residualForbidden, "c/" + residualRecordMismatch}) {
+		t.Fatalf("residuals %v", got)
 	}
 }

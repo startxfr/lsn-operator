@@ -324,11 +324,14 @@ func (r *SuiteReconciler) persistStatus(ctx context.Context, s *lasuitev1alpha1.
 	written.Status.Realm = s.Status.Realm
 	written.Status.Apps = slices.Clone(s.Status.Apps)
 	written.Status.CreatedApps = maps.Clone(s.Status.CreatedApps)
+	// The record that this pass wrote (persistRecordLive) is in s: a cache that has not seen that write yet must not take it back
+	// (S-j of lsn-main's review of 72625407).
+	written.Status.ManagedIdentity = s.Status.ManagedIdentity.DeepCopy()
 	if equality.Semantic.DeepEqual(stored, &written.Status) {
 		return nil
 	}
-	if err := r.Status().Update(ctx, written); err != nil {
-		return err
+	if err := r.Status().Update(ctx, written, strictFields); err != nil {
+		return crdsTooOld(err, "the status of Suite "+identity.Owner(s))
 	}
 	s.ResourceVersion = written.ResourceVersion
 	return nil

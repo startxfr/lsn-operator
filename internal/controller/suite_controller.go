@@ -657,7 +657,7 @@ func (r *SuiteReconciler) writeStatus(ctx context.Context, s *lasuitev1alpha1.Su
 	if apiequality.Semantic.DeepEqual(before, &s.Status) {
 		return nil
 	}
-	return r.Status().Update(ctx, s)
+	return crdsTooOld(r.Status().Update(ctx, s, strictFields), "the status of Suite "+s.Namespace+"/"+s.Name)
 }
 
 // refusalAfterTheKillSwitch runs the kill switch of Grist (D4) before every check that can stop the pass: with the flag off the Grist that this Suite made goes, whatever the platform, the namespace, the

@@ -192,11 +192,8 @@ func (r *SuiteReconciler) reconcileIdentity(ctx context.Context, s *lasuitev1alp
 		// Recorded, and the record written, before the realm is made: a pass whose last status write conflicts would leave a realm
 		// that no record names, and a deletion right after would leave it with its clients (S3 of lsn-main's review of 11fc4df1).
 		// No write, no realm.
-		if err := r.recordRealm(ctx, s, sp, name); err != nil {
-			return 0, err
-		}
-		if err := r.persistRecord(ctx, s, s.Status.ManagedIdentity); err != nil {
-			return 0, fmt.Errorf("record realm %s before it is made: %w", name, err)
+		if recorded, err := r.recordBeforeCreate(ctx, s, sp, name); err != nil || !recorded {
+			return identityRecheck, err
 		}
 		if err := admin.CreateRealm(ctx, want); err != nil {
 			return r.realmProblem(s, "cannot create realm "+name, err)
@@ -229,7 +226,7 @@ func (r *SuiteReconciler) reconcileIdentity(ctx context.Context, s *lasuitev1alp
 	// The realm is the Suite's own now (created, or tagged with the Suite): the record says so, and is what the operator later acts
 	// on when the Suite leaves it or is deleted (F20). A Suite that an operator before v0.12 managed gets its record here, on its first
 	// pass.
-	if err := r.recordRealm(ctx, s, sp, name); err != nil {
+	if err := r.recordRealm(ctx, s, sp, name, true); err != nil {
 		return 0, err
 	}
 	// A drift of the content of the realm (the user profile, the first broker login flow)
@@ -245,6 +242,27 @@ func (r *SuiteReconciler) reconcileIdentity(ctx context.Context, s *lasuitev1alp
 		drift = why
 	}
 	return r.reconcileClients(ctx, admin, s, sp, name, deep, drift)
+}
+
+// recordBeforeCreate records the realm of a Suite, and writes that record, before the realm is made (S3 of lsn-main's review of
+// 11fc4df1): it tells whether the realm may be made. The realm is not there on this Keycloak, so a former record of another key
+// gives RecordMismatch for it, not EndpointChanged (S-g of lsn-security's review of 72625407); a full record records nothing, and
+// then no realm is made (S-f).
+func (r *SuiteReconciler) recordBeforeCreate(ctx context.Context, s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform,
+	name string) (bool, error) {
+	if err := r.recordRealm(ctx, s, sp, name, false); err != nil {
+		return false, err
+	}
+	if !slices.ContainsFunc(s.Status.ManagedIdentity.Realms, func(x lasuitev1alpha1.RecordedRealm) bool { return x.Name == name }) {
+		setSuiteIdentity(s, metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady, fmt.Sprintf("realm %s is not made: "+
+			"the record of the realms of this Suite is full, and the operator makes no realm that it does not record "+
+			"(identity.md)", name))
+		return false, nil
+	}
+	if err := r.persistRecordLive(ctx, s, s.Status.ManagedIdentity); err != nil {
+		return false, fmt.Errorf("record realm %s before it is made: %w", name, err)
+	}
+	return true, nil
 }
 
 // holdsHTTPS tells whether a Suite that says https reads a platform that does not say that HTTPS is recorded: its status was lost, or
