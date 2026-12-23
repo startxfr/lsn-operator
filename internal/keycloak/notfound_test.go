@@ -58,6 +58,13 @@ func (k *proxiedKeycloak) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
+		if k.listStatus >= 200 && k.listStatus < 300 {
+			// A 2xx that is not 200, with a list: a proxy or a cache, not the answer of Keycloak.
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(k.listStatus)
+			_, _ = io.WriteString(w, `[{"realm":"master"}]`)
+			return
+		}
 		if k.listStatus != 0 {
 			w.Header().Set("Content-Type", "text/html")
 			w.WriteHeader(k.listStatus)
@@ -158,6 +165,9 @@ func TestA404CountsAsGoneOnlyOnceConfirmed(t *testing.T) {
 		{name: "genuine", k: func() *proxiedKeycloak { return &proxiedKeycloak{realms: []string{"master", "other"}} }, realmGone: true, clientGone: true},
 		{name: "proxy, list 404", k: func() *proxiedKeycloak { return &proxiedKeycloak{proxied: true, listStatus: http.StatusNotFound} }},
 		{name: "proxy, list 502", k: func() *proxiedKeycloak { return &proxiedKeycloak{proxied: true, listStatus: http.StatusBadGateway} }},
+		{name: "proxy, list 203", k: func() *proxiedKeycloak {
+			return &proxiedKeycloak{proxied: true, listStatus: http.StatusNonAuthoritativeInfo}
+		}},
 		{name: "proxy, list not JSON", k: func() *proxiedKeycloak { return &proxiedKeycloak{proxied: true, listBody: proxyPage} }},
 		{name: "proxy, list an object", k: func() *proxiedKeycloak { return &proxiedKeycloak{proxied: true, listBody: `{"realm":"master"}`} }},
 		{name: "proxy, list null", k: func() *proxiedKeycloak { return &proxiedKeycloak{proxied: true, listBody: `null`} }},

@@ -694,10 +694,15 @@ var _ = Describe("Keycloak over HTTPS on OpenShift", func() {
 			}
 			return r
 		}
-		// The record that the managed pass writes (pass reconciles the clients only): the deletion acts on it alone.
-		deleting := c.s.DeepCopy()
-		deleting.Status.ManagedIdentity = &lasuitev1alpha1.IdentityRecord{PlatformUID: e.sp.UID, Endpoint: identity.KeycloakKey(e.sp),
+		// The record that the managed pass writes (pass reconciles the clients only): the deletion acts on it alone, and reads it from
+		// the API server (S2 of lsn-main's review of 11fc4df1), so it is written there.
+		stored := &lasuitev1alpha1.Suite{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(c.s), stored)).To(Succeed())
+		stored.Status.ManagedIdentity = &lasuitev1alpha1.IdentityRecord{PlatformUID: e.sp.UID, Endpoint: identity.KeycloakKey(e.sp),
 			Realms: []lasuitev1alpha1.RecordedRealm{{Name: c.realm}}}
+		Expect(k8sClient.Status().Update(ctx, stored)).To(Succeed())
+		deleting := c.s.DeepCopy()
+		deleting.Status.ManagedIdentity = stored.Status.ManagedIdentity.DeepCopy()
 		deleting.Spec.DeletionPolicy = lasuitev1alpha1.DeletionPolicyDelete
 		By("the platform is read with no status: the finalizer waits, and no secret goes to the HTTP URL")
 		err := reconciler(noTransportClient{k8sClient}).cleanUpIdentity(ctx, deleting, nil)
