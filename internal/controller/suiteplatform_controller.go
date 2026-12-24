@@ -35,6 +35,7 @@ import (
 	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	"github.com/startxfr/lsn-operator/internal/access"
 	"github.com/startxfr/lsn-operator/internal/infra"
+	"github.com/startxfr/lsn-operator/internal/keycloak"
 	"github.com/startxfr/lsn-operator/internal/platform"
 )
 
@@ -95,7 +96,7 @@ type SuitePlatformReconciler struct {
 // an ownerReference on it, never deletes it and never touches the objects in it, but for the NetworkPolicy that it owns. A
 // finalizer keeps the SuitePlatform while Suites reference it.
 func (r *SuitePlatformReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	return retryOnConflict(r.reconcile(ctx, req))
+	return retryOnConflict(r.reconcile(keycloak.WithProbeMemo(ctx), req))
 }
 
 func (r *SuitePlatformReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {

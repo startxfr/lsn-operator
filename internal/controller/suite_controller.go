@@ -34,6 +34,7 @@ import (
 	"github.com/startxfr/lsn-operator/internal/access"
 	"github.com/startxfr/lsn-operator/internal/apps/grist"
 	"github.com/startxfr/lsn-operator/internal/infra"
+	"github.com/startxfr/lsn-operator/internal/keycloak"
 	"github.com/startxfr/lsn-operator/internal/platform"
 	"github.com/startxfr/lsn-operator/internal/release"
 )
@@ -98,7 +99,8 @@ type SuiteReconciler struct {
 // objects by removing the Suite's owner references; Delete leaves them to the garbage
 // collector.
 func (r *SuiteReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	return retryOnConflict(r.reconcile(ctx, req))
+	// One list of the realms of each Keycloak per pass (S1 of lsn-main's review of a979a23f).
+	return retryOnConflict(r.reconcile(keycloak.WithProbeMemo(ctx), req))
 }
 
 func (r *SuiteReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -386,6 +388,11 @@ func (r *SuiteReconciler) reconcileDelete(ctx context.Context, s *lasuitev1alpha
 	before := s.Status.DeepCopy()
 	if !controllerutil.ContainsFinalizer(s, lasuitev1alpha1.Finalizer) {
 		return ctrl.Result{}, nil
+	}
+	// A stale copy of a Suite whose name was made again (another UID) stops here: nothing that is matched by the name, as the
+	// OpenSearch user, is touched for the new one (S4 of lsn-main's review of a979a23f).
+	if live, err := r.liveSuite(ctx, s); live == nil {
+		return ctrl.Result{}, err
 	}
 	goingSince, err := r.namespaceGoingSince(ctx, s.Namespace)
 	if err != nil {

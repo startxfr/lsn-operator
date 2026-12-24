@@ -184,6 +184,11 @@ func (r *SuiteReconciler) reconcileIdentity(ctx context.Context, s *lasuitev1alp
 	prev := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady)
 	deep := prev == nil || prev.Status != metav1.ConditionTrue || prev.ObservedGeneration != s.Generation ||
 		prev.Reason == lasuitev1alpha1.ReasonRealmDrift
+	if name == keycloak.MasterRealm {
+		setSuiteIdentity(s, metav1.ConditionFalse, lasuitev1alpha1.ReasonRealmConflict, "realm master is the one of Keycloak itself, "+
+			"which no Suite uses: "+anotherRealm(s))
+		return identityRecheck, nil
+	}
 	got, err := admin.GetRealm(ctx, name)
 	switch {
 	case keycloak.ListedNotFound(err):
@@ -206,7 +211,7 @@ func (r *SuiteReconciler) reconcileIdentity(ctx context.Context, s *lasuitev1alp
 		}
 		deep = true
 	case errors.Is(err, keycloak.ErrForbidden), err == nil && !got.Managed():
-		setSuiteIdentity(s, metav1.ConditionFalse, lasuitev1alpha1.ReasonRealmConflict, unownedRealmMessage(s, sp, name))
+		setSuiteIdentity(s, metav1.ConditionFalse, lasuitev1alpha1.ReasonRealmConflict, unownedRealmMessage(s, sp, name, got, err))
 		return identityRecheck, nil
 	case err != nil:
 		return r.realmProblem(s, "cannot read realm "+name, err)
@@ -256,6 +261,9 @@ func (r *SuiteReconciler) createRealm(ctx context.Context, admin keycloak.Admin,
 		return false, identityRecheck, err
 	}
 	if err := admin.CreateRealm(ctx, want); err != nil {
+		if errors.Is(err, keycloak.ErrConflict) {
+			r.lookOnlyUnlessOurs(ctx, admin, s, want.Name)
+		}
 		retry, err := r.realmProblem(s, "cannot create realm "+want.Name, err)
 		return false, retry, err
 	}
@@ -267,11 +275,36 @@ func (r *SuiteReconciler) createRealm(ctx context.Context, admin keycloak.Admin,
 		retry, err := r.realmProblem(s, "cannot read realm "+want.Name+" again after its create", err)
 		return false, retry, err
 	case got.Owner() != identity.Owner(s):
+		r.lookOnlyUnlessOurs(ctx, admin, s, want.Name)
 		setSuiteIdentity(s, metav1.ConditionFalse, lasuitev1alpha1.ReasonRealmConflict, fmt.Sprintf("realm %s answered its "+
 			"create, and read again it does not show this Suite as its owner: the operator writes nothing in it", want.Name))
 		return false, identityRecheck, nil
 	}
 	return true, 0, nil
+}
+
+// lookOnlyUnlessOurs makes the entry of realm in the record of s a look (FromSpec), when Keycloak shows it whole and tagged with
+// another owner: it was recorded only so that it could be made, and it was never the Suite's. A look gives no entry of the platform
+// when the Suite is deleted (lsn-main's review of 319b59d1), while a realm that was the Suite's and was tagged again does (S8 of its
+// review of a979a23f). A read that fails keeps the entry as it is.
+func (r *SuiteReconciler) lookOnlyUnlessOurs(ctx context.Context, admin keycloak.Admin, s *lasuitev1alpha1.Suite, name string) {
+	got, err := admin.GetRealm(ctx, name)
+	if err != nil || got.Attributes == nil || got.Owner() == identity.Owner(s) || s.Status.ManagedIdentity == nil {
+		return
+	}
+	rec := s.Status.ManagedIdentity.DeepCopy()
+	changed := false
+	for i := range rec.Realms {
+		if rec.Realms[i].Name == name && !rec.Realms[i].FromSpec {
+			rec.Realms[i].FromSpec, changed = true, true
+		}
+	}
+	if !changed {
+		return
+	}
+	if err := r.persistRecordLive(ctx, s, rec); err != nil {
+		logf.FromContext(ctx).Error(err, "cannot record that a realm of another owner is only a look", "realm", name)
+	}
 }
 
 // recordBeforeCreate records the realm of a Suite, and writes that record, before the realm is made (S3 of lsn-main's review of
@@ -675,7 +708,7 @@ func (r *SuiteReconciler) syncClients(ctx context.Context, admin keycloak.Admin,
 				"operator, which never adopts a client: remove it in the Keycloak console", want.ClientID, realm), nil
 		case got.Owner() != identity.Owner(s) && got.Owner() != keycloak.LegacyOwner:
 			return lasuitev1alpha1.ReasonRealmConflict, fmt.Sprintf("client %s of realm %s belongs to the Suite %s, "+
-				"which the operator leaves alone", want.ClientID, realm, got.Owner()), nil
+				"which the operator leaves alone", want.ClientID, realm, capText(got.Owner())), nil
 		case got.Owner() == keycloak.LegacyOwner, len(identity.ClientDrift(got, want)) > 0:
 			// A client of the operator v0.5 is in a realm of this Suite: it becomes the Suite's.
 			// A client whose settings changed outside the operator is set back on every pass,
@@ -898,8 +931,8 @@ func (r *SuiteReconciler) realmOwnedBy(ctx context.Context, s *lasuitev1alpha1.S
 			"use it too: none takes it; give each Suite its own spec.identity.realm",
 			realm, strings.Join(others, ", ")), nil
 	default:
-		return fmt.Sprintf("realm %s belongs to the Suite %s, which the operator leaves alone: set "+
-			"spec.identity.realm to another name", realm, owner), nil
+		return fmt.Sprintf("realm %s belongs to the Suite %s, which the operator leaves alone: %s", realm, capText(owner),
+			anotherRealm(s)), nil
 	}
 }
 
@@ -946,7 +979,7 @@ func (r *SuiteReconciler) realmProblem(s *lasuitev1alpha1.Suite, what string, er
 	if errors.As(err, &notControlled) {
 		return 0, err
 	}
-	if !keycloakAnswered(err) {
+	if keycloak.NoAnswer(err) {
 		// A transport error carries the URL of the Admin API and the address that it dials, which the teams that read this
 		// condition need not see (S10 of lsn-main's and S1 of lsn-security's reviews of 2cfb85af).
 		logf.Log.WithName("identity").Error(err, what, "suite", identity.Owner(s))
@@ -958,22 +991,38 @@ func (r *SuiteReconciler) realmProblem(s *lasuitev1alpha1.Suite, what string, er
 	return keycloakPoll, nil
 }
 
-// unownedRealmMessage is the message of a realm of a Suite that is not tagged with any owner, or that Keycloak refuses to show. A
-// realm that the record of the Suite names is the Suite's: the operator cannot read its owner, and never asks to remove it (its
-// users would go: S5 of lsn-main's review of 2cfb85af). The hint to set spec.identity.realm comes only when it is not set.
-func unownedRealmMessage(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform, name string) string {
-	if rec := s.Status.ManagedIdentity; rec != nil && recordsThisKeycloak(rec, sp) &&
-		slices.ContainsFunc(rec.Realms, func(x lasuitev1alpha1.RecordedRealm) bool { return x.Name == name }) {
-		return fmt.Sprintf("realm %s is in the record of this Suite, and the operator cannot read its owner (Keycloak refuses "+
-			"it, or shows it without its attributes): give the client of the operator the rights to view the realms; nothing is "+
-			"changed in the realm meanwhile (identity.md)", name)
+// unownedRealmMessage is the message of a realm of a Suite that carries no tag of an owner, or that Keycloak refuses to show
+// (err) or shows without its attributes (got). It never asks to remove a realm that the operator cannot read, nor to widen the rights
+// of the client of the operator for a state that a team may cause (S7 of lsn-main's review of a979a23f); a realm that the record
+// names is the Suite's, and its users would go with it.
+func unownedRealmMessage(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform, name string, got *keycloak.Realm,
+	err error) string {
+	recorded := false
+	if rec := s.Status.ManagedIdentity; rec != nil && recordsThisKeycloak(rec, sp) {
+		recorded = slices.ContainsFunc(rec.Realms, func(x lasuitev1alpha1.RecordedRealm) bool { return x.Name == name })
 	}
-	hint := ""
+	switch {
+	case err != nil:
+		return fmt.Sprintf("Keycloak refuses to show realm %s to the operator, which changes nothing in it: an admin of Keycloak "+
+			"checks whose realm it is (identity.md)", name)
+	case got == nil || got.Attributes == nil:
+		return fmt.Sprintf("Keycloak shows realm %s without its attributes, so its owner cannot be read; the operator changes "+
+			"nothing in it: an admin of Keycloak checks whose realm it is (identity.md)", name)
+	case recorded:
+		return fmt.Sprintf("realm %s is in the record of this Suite and carries no tag of an owner any more: an admin of Keycloak "+
+			"checks it, then puts back its attribute %s=%s (identity.md)", name, keycloak.ManagedAttribute, identity.Owner(s))
+	}
+	return fmt.Sprintf("realm %s exists in Keycloak and was not created by the operator, which never adopts a realm: %s", name,
+		anotherRealm(s))
+}
+
+// anotherRealm is the way to another realm for a Suite: set spec.identity.realm when it is not set; when it is (it cannot change),
+// delete the Suite and make it again with another one.
+func anotherRealm(s *lasuitev1alpha1.Suite) string {
 	if s.Spec.Identity.Realm == "" {
-		hint = ", or set spec.identity.realm to another name"
+		return "set spec.identity.realm to another name"
 	}
-	return fmt.Sprintf("realm %s exists in Keycloak and was not created by the operator, which never adopts a realm: remove "+
-		"it%s", name, hint)
+	return "spec.identity.realm cannot change: delete this Suite and make it again with another realm"
 }
 
 // syncRealmContent sets the user profile and the first broker login flow of a realm, and

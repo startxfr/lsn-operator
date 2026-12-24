@@ -14,6 +14,8 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"sync"
+	"unicode/utf8"
 
 	"github.com/Nerzal/gocloak/v15"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -22,8 +24,11 @@ import (
 // Realm holds the realm settings that the operator manages (ADR-0007); Keycloak keeps
 // its defaults for the others.
 type Realm struct {
-	Name                   string
-	DisplayName            string
+	Name        string
+	DisplayName string
+	// DisplayNameHTML is the HTML name of the realm: the operator owns it empty, so that a realm admin cannot grow the list of the
+	// realms with it (M1 of lsn-main's review of a979a23f).
+	DisplayNameHTML        string
 	Enabled                bool
 	SSLRequired            string
 	RegistrationAllowed    bool
@@ -126,7 +131,11 @@ func (c *client) GetRealm(ctx context.Context, name string) (*Realm, error) {
 			return err
 		}
 		if resp.IsError() {
-			return &Error{Op: op, Status: resp.StatusCode(), Message: capMessage(resp.Status())}
+			// Keycloak's own 404 of a realm that is not there is the JSON object {"error":"Realm not found."}: a typed verdict for the
+			// gates that measure that the Admin API took the token (AdminNotFound). A body that the transport dropped (not JSON) or
+			// that is not that object never sets it.
+			return &Error{Op: op, Status: resp.StatusCode(), Message: capMessage(resp.Status()),
+				AdminNotFound: resp.StatusCode() == http.StatusNotFound && keycloakRealmNotFound(resp.Body())}
 		}
 		var r readRealm
 		if resp.StatusCode() != http.StatusOK || json.Unmarshal(resp.Body(), &r) != nil || r.Realm != name ||
@@ -136,7 +145,8 @@ func (c *client) GetRealm(ctx context.Context, name string) (*Realm, error) {
 			// (lsn-security on decision I). Neither a 404 nor a 403.
 			return &Error{Op: op, Status: resp.StatusCode(), Message: "the answer is not realm " + name}
 		}
-		out = &Realm{Name: r.Realm, DisplayName: r.DisplayName, Enabled: r.Enabled, SSLRequired: r.SSLRequired,
+		out = &Realm{Name: r.Realm, DisplayName: r.DisplayName, DisplayNameHTML: r.DisplayNameHTML, Enabled: r.Enabled,
+			SSLRequired:         r.SSLRequired,
 			RegistrationAllowed: r.RegistrationAllowed, ResetPasswordAllowed: r.ResetPasswordAllowed, RememberMe: r.RememberMe,
 			DuplicateEmailsAllowed: r.DuplicateEmailsAllowed, LoginWithEmailAllowed: r.LoginWithEmailAllowed,
 			AccessTokenLifespan: r.AccessTokenLifespan, SSOSessionIdleTimeout: r.SSOSessionIdleTimeout,
@@ -150,6 +160,7 @@ func (c *client) GetRealm(ctx context.Context, name string) (*Realm, error) {
 type readRealm struct {
 	Realm                  string            `json:"realm"`
 	DisplayName            string            `json:"displayName"`
+	DisplayNameHTML        string            `json:"displayNameHtml"`
 	Enabled                bool              `json:"enabled"`
 	SSLRequired            string            `json:"sslRequired"`
 	RegistrationAllowed    bool              `json:"registrationAllowed"`
@@ -179,38 +190,100 @@ func (c *client) confirmNotFound(ctx context.Context, err error, realm string, r
 	if !errors.As(err, &e) || e.Status != http.StatusNotFound || e.Login || e.Unconfirmed {
 		return err
 	}
-	names, lerr := c.realmNames(ctx)
+	if !realmGone {
+		// A client, a secret or a user: the read of its realm tells whether the 404 is about the object (the realm is there, or
+		// is gone too) or comes from something in front of Keycloak; no list of every realm for each object (S1 of lsn-main's
+		// review of a979a23f).
+		got, gerr := c.GetRealm(ctx, realm)
+		if gerr == nil && got.Name == realm || errors.Is(gerr, ErrNotFound) {
+			return err
+		}
+		e.Unconfirmed = true
+		classifyProbe(e, gerr)
+		return err
+	}
+	names, lerr := c.memoRealmNames(ctx)
 	if lerr != nil {
 		// Only this note says why the 404 stays unconfirmed (N3 of lsn-main's review of d8d13f21); the text is bounded.
 		logf.FromContext(ctx).Info("the list of the realms does not confirm a 404", "realm", realm, "error", lerr.Error())
 	}
-	var probe *Error
-	answered := errors.As(lerr, &probe) &&
-		(probe.Unusable || probe.Status < http.StatusBadGateway || probe.Status > http.StatusGatewayTimeout)
 	switch {
 	case lerr == nil && len(names) == 0:
 		// Keycloak answers 403, not an empty list, to a client that may see no realm: an empty list comes from something else,
 		// and is taken as that refusal (lsn-security's review of 72625407).
 		e.Unconfirmed, e.ProbeForbidden = true, true
 	case lerr == nil:
-		e.Unconfirmed = realmGone && slices.Contains(names, realm)
+		e.Unconfirmed = slices.Contains(names, realm)
 		e.ProbeListed = e.Unconfirmed
-	case !answered:
-		e.Unconfirmed, e.ProbeUnanswered = true, true
 	default:
 		e.Unconfirmed = true
-		switch {
-		case probe.Login:
-			e.ProbeLogin = true // the login of the probe was refused: nothing about the realms
-		case probe.Status == http.StatusForbidden:
-			e.ProbeForbidden = true
-		case probe.Unusable || probe.Status >= 200 && probe.Status < 300:
-			e.ProbeUnusable = true // answered, and not a list that the operator can use (over its bounds, not a list)
-		default:
-			e.ProbeStatus = probe.Status
-		}
+		classifyProbe(e, lerr)
 	}
 	return err
+}
+
+// classifyProbe sets on the unconfirmed 404 e what the probe that did not confirm it (a read of its realm, or the list of the realms)
+// answered: no answer, a refused login, a refusal, an answer that the operator cannot use, a listed realm, or another status.
+func classifyProbe(e *Error, probe error) {
+	var p *Error
+	switch {
+	case errors.As(probe, &p) && p.Unconfirmed:
+		// The probe was itself an unconfirmed 404 (the read of the realm): what did not confirm it says the same here.
+		e.ProbeForbidden, e.ProbeUnanswered, e.ProbeListed = p.ProbeForbidden, p.ProbeUnanswered, p.ProbeListed
+		e.ProbeUnusable, e.ProbeLogin, e.ProbeStatus = p.ProbeUnusable, p.ProbeLogin, p.ProbeStatus
+	case p == nil || !p.Unusable && p.Status >= http.StatusBadGateway && p.Status <= http.StatusGatewayTimeout:
+		e.ProbeUnanswered = true
+	case p.Login:
+		e.ProbeLogin = true // the login of the probe was refused: nothing about the realms
+	case p.Status == http.StatusForbidden:
+		e.ProbeForbidden = true
+	case p.Unusable || p.Status >= 200 && p.Status < 300:
+		e.ProbeUnusable = true // answered, and not one that the operator can use (over its bounds, not a list)
+	default:
+		e.ProbeStatus = p.Status
+	}
+}
+
+// probeMemoKey is the context key of the lists of the realms of a pass.
+type probeMemoKey struct{}
+
+// probeMemo holds the list of the realms of each Keycloak, read once in a pass.
+type probeMemo struct {
+	mu    sync.Mutex
+	names map[string][]string
+}
+
+// WithProbeMemo gives the requests made with ctx one list of the realms per Keycloak: the first that answers is reused for the rest
+// of the pass, and the operator forgets it when it makes or deletes a realm (S1 of lsn-main's review of a979a23f).
+func WithProbeMemo(ctx context.Context) context.Context {
+	return context.WithValue(ctx, probeMemoKey{}, &probeMemo{names: map[string][]string{}})
+}
+
+// memoRealmNames is realmNames, read once per pass and Keycloak when the context holds a memo.
+func (c *client) memoRealmNames(ctx context.Context) ([]string, error) {
+	m, ok := ctx.Value(probeMemoKey{}).(*probeMemo)
+	if !ok {
+		return c.realmNames(ctx)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if names, ok := m.names[c.base]; ok {
+		return names, nil
+	}
+	names, err := c.realmNames(ctx)
+	if err == nil {
+		m.names[c.base] = names
+	}
+	return names, err
+}
+
+// forgetRealmNames drops the list of the realms of this Keycloak from the memo of the pass.
+func (c *client) forgetRealmNames(ctx context.Context) {
+	if m, ok := ctx.Value(probeMemoKey{}).(*probeMemo); ok {
+		m.mu.Lock()
+		delete(m.names, c.base)
+		m.mu.Unlock()
+	}
 }
 
 // realmNames lists the names of the realms that the client of the operator may see, in their brief representation.
@@ -231,13 +304,17 @@ func (c *client) realmNames(ctx context.Context) ([]string, error) {
 		type listedRealm struct {
 			Realm *string `json:"realm"`
 		}
-		list, err := decodeList(resp.Body(), maxListedRealms, func(r *listedRealm) bool {
+		list, err := decodeList(resp.Body(), maxListedRealms, realmEntryBounds, func(r *listedRealm) bool {
 			return r != nil && r.Realm != nil && *r.Realm != ""
 		})
 		if err != nil {
+			logf.FromContext(ctx).Info("the list of the realms is not one that the operator can use", "why", err.Error())
 			return &Error{Op: op, Status: resp.StatusCode(), Message: "not a list of realms: " + err.Error()}
 		}
 		for _, r := range list {
+			if utf8.RuneCountInString(*r.Realm) > 255 {
+				continue // no Suite has a realm of that name: it is not one that a 404 is about (M1 of lsn-main's review)
+			}
 			names = append(names, *r.Realm)
 		}
 		return nil
@@ -247,7 +324,8 @@ func (c *client) realmNames(ctx context.Context) ([]string, error) {
 
 func realmRep(r Realm) gocloak.RealmRepresentation {
 	return gocloak.RealmRepresentation{
-		Realm: new(r.Name), DisplayName: new(r.DisplayName), Enabled: new(r.Enabled), SSLRequired: new(r.SSLRequired),
+		Realm: new(r.Name), DisplayName: new(r.DisplayName), DisplayNameHTML: new(r.DisplayNameHTML), Enabled: new(r.Enabled),
+		SSLRequired:         new(r.SSLRequired),
 		RegistrationAllowed: new(r.RegistrationAllowed), ResetPasswordAllowed: new(r.ResetPasswordAllowed),
 		RememberMe: new(r.RememberMe), DuplicateEmailsAllowed: new(r.DuplicateEmailsAllowed),
 		LoginWithEmailAllowed: new(r.LoginWithEmailAllowed), AccessTokenLifespan: new(r.AccessTokenLifespan),
@@ -257,6 +335,7 @@ func realmRep(r Realm) gocloak.RealmRepresentation {
 }
 
 func (c *client) CreateRealm(ctx context.Context, r Realm) error {
+	defer c.forgetRealmNames(ctx) // the list of the realms of the pass is not this one any more
 	return c.call(ctx, "create realm "+r.Name, func(token string) error {
 		_, err := c.gc.CreateRealm(ctx, token, realmRep(r))
 		return err
@@ -273,6 +352,7 @@ func (c *client) DeleteRealm(ctx context.Context, name string) error {
 	err := c.call(ctx, "delete realm "+name, func(token string) error {
 		return c.gc.DeleteRealm(ctx, token, name)
 	})
+	c.forgetRealmNames(ctx)
 	return c.confirmNotFound(ctx, err, name, true)
 }
 

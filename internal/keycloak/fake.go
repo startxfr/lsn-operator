@@ -86,7 +86,7 @@ func (f *Fake) AddRealm(name string, roles, scopes []string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	r := newFakeRealm()
-	r.settings = Realm{Name: name, Enabled: true}
+	r.settings = Realm{Name: name, Enabled: true, Attributes: map[string]string{}} // a realm shown whole: its attributes, none
 	for _, x := range roles {
 		r.roles[x] = true
 	}

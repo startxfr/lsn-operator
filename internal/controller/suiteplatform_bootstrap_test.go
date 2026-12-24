@@ -76,12 +76,12 @@ func TestBootstrap(t *testing.T) {
 	if why := bootstrap(ctx, f, own, "dev", "give an admin"); why != "" {
 		t.Fatalf("without kc-admin-api: %q", why)
 	}
-	if why := adminAPIWorks(ctx, f); why != "" {
-		t.Errorf("adminAPIWorks: %q", why)
+	if why := adminAPIProven(ctx, f); why != "" {
+		t.Errorf("adminAPIProven: %q", why)
 	}
 	f.Err = &keycloak.Error{Op: "read realm", Status: 401}
-	if why := adminAPIWorks(ctx, f); !strings.Contains(why, "the Admin API refuses it") {
-		t.Errorf("adminAPIWorks with 401: %q", why)
+	if why := adminAPIProven(ctx, f); !strings.Contains(why, "the Admin API refuses it") {
+		t.Errorf("adminAPIProven with 401: %q", why)
 	}
 
 	// The initial admin no longer works.

@@ -7,9 +7,12 @@ SPDX-License-Identifier: MIT
 package keycloak
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"unicode/utf8"
 
 	"github.com/Nerzal/gocloak/v15"
@@ -75,6 +78,9 @@ type Error struct {
 	// realm always has clients, so the operator may not view them. It matches ErrForbidden, a refusal (lsn-main's review of
 	// f684f820, n1).
 	NoView bool
+	// AdminNotFound is set on a 404 of a realm whose body is Keycloak's own JSON answer, {"error":"Realm not found."}: its Admin
+	// API took the token (RealmNotFoundAnswer).
+	AdminNotFound bool
 }
 
 func (e *Error) Error() string {
@@ -147,6 +153,38 @@ func ListedNotFound(err error) bool {
 	return errors.As(err, &e) && e.Status == http.StatusNotFound && e.Unconfirmed && e.ProbeListed && !e.Login
 }
 
+// RealmNotFoundAnswer tells the 404 that Keycloak itself gives for a realm that is not there: its Admin API checks the token
+// first (401 when it is not good), then answers {"error":"Realm not found."} in JSON. No page of a proxy looks like that, so it
+// proves that the Admin API took the token. The gates before a step that cannot be undone take it, or a confirmed 404, and nothing
+// else (lsn-main's decision on the review of a979a23f). A Keycloak that changes that text keeps the gates closed.
+func RealmNotFoundAnswer(err error) bool {
+	var e *Error
+	return errors.As(err, &e) && e.AdminNotFound && e.Status == http.StatusNotFound && !e.Login
+}
+
+// keycloakRealmNotFound tells a body that is a JSON object whose "error" is the string "Realm not found." exactly.
+func keycloakRealmNotFound(body []byte) bool {
+	var obj map[string]json.RawMessage
+	var msg string
+	return json.Unmarshal(body, &obj) == nil && obj["error"] != nil && json.Unmarshal(obj["error"], &msg) == nil &&
+		msg == "Realm not found."
+}
+
+// NoAnswer tells an error where Keycloak gave no answer: a transport error, the end of the request, a gateway status, or a 404 whose
+// probe got no answer. An answer that the operator refuses (over its bounds, a redirect) is not one (S6 of lsn-main's review).
+func NoAnswer(err error) bool {
+	var e *Error
+	if errors.As(err, &e) {
+		return e.ProbeUnanswered || !e.Unusable && e.Status >= http.StatusBadGateway && e.Status <= http.StatusGatewayTimeout
+	}
+	var refused *refusedStatus
+	if errors.As(err, &refused) {
+		return false
+	}
+	var ue *url.Error
+	return errors.As(err, &ue) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
+}
+
 // ProbeAnswered tells a 404 whose list of the realms answered (it names the realm, or it is not one that the operator can use): the
 // token of the operator is good, so the Admin API works (lsn-main's review of 2cfb85af, S1).
 func ProbeAnswered(err error) bool {
@@ -198,6 +236,6 @@ type cappedError struct {
 	err error
 }
 
-func (e *cappedError) Error() string { return e.op + ": " + capMessage(e.err.Error()) }
+func (e *cappedError) Error() string { return capMessage(e.op) + ": " + capMessage(e.err.Error()) }
 
 func (e *cappedError) Unwrap() error { return e.err }

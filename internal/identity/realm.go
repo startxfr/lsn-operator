@@ -140,6 +140,7 @@ func RealmDrift(got, want keycloak.Realm) []string {
 	}
 	check("enabled", got.Enabled != want.Enabled)
 	check("displayName", got.DisplayName != want.DisplayName)
+	check("displayNameHtml", got.DisplayNameHTML != want.DisplayNameHTML)
 	check("sslRequired", got.SSLRequired != want.SSLRequired)
 	check("registrationAllowed", got.RegistrationAllowed != want.RegistrationAllowed)
 	check("resetPasswordAllowed", got.ResetPasswordAllowed != want.ResetPasswordAllowed)

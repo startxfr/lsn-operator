@@ -50,7 +50,7 @@ kubectl get suite <name> -n <namespace> -o jsonpath='{range .status.conditions[?
 | SuitePlatform | `IdentityReady=True`, `DatabaseRoleConflict` | Case 2: another tool keeps removing the Keycloak role from the CNPG cluster spec. Keycloak keeps working, but its password rotation and deletion are no longer managed. |
 | Suite | `IdentityReady=True`, `Reconciled` | The operator manages the realm and its clients. |
 | Suite | `IdentityReady=False`, `PlatformIdentityNotReady` | The Suite uses the managed Keycloak of its SuitePlatform, which is not ready yet (the message repeats why). The Suite is not `Available` meanwhile; Suites with another identity are not affected. |
-| Suite | `IdentityReady=False`, `RealmConflict` | A realm of that name exists in Keycloak but was not created by the operator, which never adopts a realm, or it belongs to another Suite, which the message names (`<namespace>/<name>`): remove it, or set `spec.identity.realm` to another name. |
+| Suite | `IdentityReady=False`, `RealmConflict` | A realm of that name exists in Keycloak but was not created by the operator, which never adopts a realm, or it belongs to another Suite, which the message names (`<namespace>/<name>`), or it is `master`, which no Suite uses. Set `spec.identity.realm` to another name; once it is set it cannot change: delete the Suite and make it again with another realm. A realm that Keycloak refuses to show, or shows without its attributes, is never one to remove: an admin of Keycloak checks whose realm it is. A realm of the record of the Suite that lost its tag gets its attribute `lasuite.startx.fr/managed` back, once checked. |
 | Suite | `IdentityReady=True`, `RealmDrift` | The first broker login flow of the realm has a step missing, added or different, which the operator cannot repair in place: delete the flow in the Keycloak console, the operator creates it again. The clients stay in sync and the Suite stays available: that flow only serves identity brokering. Steps that only come back in another order, as after a restart of Keycloak, are put back in order without a report. |
 | Suite | `IdentityReady=True`, `ConnectionOnly` | Sign-in works; the operator does not manage the realm. The message lists what is unavailable. |
 | Suite | `IdentityReady=False`, `ClientsRequired` | Case 5: the Suite must list one client Secret per app. |
@@ -355,12 +355,22 @@ no answer, a refused login, a 5xx or a listed 404 holds it until the bound of a 
 stays, until it can be read, or the cluster admin releases it as below): nothing is taken as gone on an answer that proves
 nothing.
 
-The operator confirms a 404 from the brief list of the realms that its client may see: up to 10000 realms, within 12 MiB. Past
-that, no 404 is confirmed and no new realm is made (a refused list still makes the first one), and the platform stays ready.
-The realms that `Retain` keeps add up without bound, and a long name or display name makes the list longer: delete the realms
-that no Suite uses any more. Every answer of Keycloak is read through bounds: no compression, no cookie, 64 KiB of headers, and,
-for most answers, 1.5 MiB of body and 20000 JSON values (more for the list of the realms, the lists of clients, and a realm);
-an answer over them is one that the operator cannot use: it acts on nothing on it, and says so.
+The operator confirms a 404 of a realm from the brief list of the realms that its client may see, read once per pass: up to
+10000 realms, within 12 MiB (it reads their names only; a name over 255 characters is skipped). Past that, no 404 is confirmed
+and no new realm is made (a refused list still makes the first one), and the platform stays ready. The realms that `Retain`
+keeps add up in that list without bound. A 404 of a client is confirmed by the read of its realm. The operator owns the HTML
+display name of a realm empty, as its display name. Every answer of Keycloak is read through bounds: no compression, no cookie,
+64 KiB of headers, and, for most answers, 1.5 MiB of body and 20000 JSON values. A realm is read within 5000 values and 512
+attributes; a list of clients within 4 MiB and 200000 values, at most 2000 clients, each within 256 KiB and 4000 values, with
+ids of at most 255 characters, 256 redirect URIs or web origins, 256 attributes and 64 mappers of at most 64 settings; the role
+mappings of a user within 1024 roles (the client of the operator `v0.5` of about 60 realms). An answer over its bounds is one
+that the operator cannot use: it acts on nothing on it, and says so. The manager sets `GOMEMLIMIT=400MiB` for its memory limit of
+`512Mi`: an install that changes that limit changes `GOMEMLIMIT` with it.
+
+Before it disables the initial admin of a managed Keycloak, and when it checks a client that it has just made, the operator needs
+Keycloak's own answer to the read of a realm that is not there (a 404 whose JSON body is `{"error":"Realm not found."}`), or a 404
+that the list of the realms confirms. A Keycloak that changes that text, or a proxy that rewrites the bodies of 404s, keeps the
+initial admin enabled: fail closed, by design.
 
 A deleted Suite held on a realm, in a namespace that stays, is held until that realm can be read. To release it after checking
 the realm by hand, remove the entry of that realm from `/status/managedIdentity/realms` of the Suite (`kubectl patch
@@ -368,9 +378,10 @@ the realm by hand, remove the entry of that realm from `/status/managedIdentity/
 `revoked: true` does not release a recorded realm. A client of the operator that sees only part of the clients of a realm (fine
 grained admin permissions) gets a list that holds `realm-management` and not the clients of the Suite: the operator then counts
 them revoked. Give it the view of every client of the realms that it manages. Check that a realm is gone with an admin of the master realm, since the client of the operator sees no realm:
-the admin console, or `kcadm.sh get realms --fields realm`. Once you checked that the realm is gone, mark it revoked in the record of the Suite (`kubectl patch suite <suite> -n <namespace> --subresource=status
+the admin console, or `kcadm.sh get realms --fields realm`. Once you checked that the realm is gone: for a live Suite, or a deleted
+one with `Retain`, mark it revoked in the record of the Suite (`kubectl patch suite <suite> -n <namespace> --subresource=status
 --type=json`, with a `test` of the name at that index of `/status/managedIdentity/realms`, then `add` its `revoked` with
-`true`), or remove the entry of the platform.
+`true`); for a deleted Suite with `Delete`, remove that entry, as above; then remove the entry of the platform.
 
 A Suite made again under the same name, in the same namespace, takes back the realm that a former Suite of that name kept
 with `Retain`, with its users: that is what `Retain` is for. It records it again, so its own `Delete` deletes it. The owner

@@ -381,8 +381,8 @@ func cleanupBounded(s *lasuitev1alpha1.Suite, goingSince *time.Time) bool {
 // look at, or when the name could not be recorded.
 func fallbackRecord(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform) *lasuitev1alpha1.IdentityRecord {
 	name := identity.RealmName(s)
-	if !identity.RealmsManaged(sp) || len(name) > maxRealmNameLength {
-		return nil
+	if !identity.RealmsManaged(sp) || len(name) > maxRealmNameLength || name == keycloak.MasterRealm {
+		return nil // master is Keycloak's own: never a realm of a Suite (M2 of lsn-main's review of a979a23f)
 	}
 	rec := &lasuitev1alpha1.IdentityRecord{PlatformUID: sp.UID, Endpoint: identity.KeycloakKey(sp),
 		Realms: []lasuitev1alpha1.RecordedRealm{{Name: name, FromSpec: true}}}
@@ -449,6 +449,8 @@ func (r *SuiteReconciler) revokeAtDeletion(ctx context.Context, admin keycloak.A
 	realm string) (cleanupOutcome, bool, error) {
 	res := r.revokeIn(ctx, admin, s, realm, nil, "", true)
 	switch {
+	case res.strange:
+		return cleanupUnverified, false, nil // a look gives no entry (the caller), a followed realm CannotVerify
 	case res.unseen:
 		return cleanupUnseen, false, nil
 	case res.refused:
@@ -485,9 +487,10 @@ func (r *SuiteReconciler) deleteRecordedRealm(ctx context.Context, admin keycloa
 	case len(got.Attributes) == 0:
 		return cleanupUnverified, nil
 	case got.Owner() != identity.Owner(s):
-		// Deleted in the console and made again by someone else: not the Suite's any more.
-		log.Info("the realm of a deleted Suite is not the Suite's any more: it is left alone", "owner", capText(got.Owner()))
-		return cleanupDone, nil
+		// A recorded realm whose owner is not the Suite any more: nothing is deleted or revoked, and the cluster admin is told
+		// (CannotVerify), since its clients may still be the Suite's (S8 of lsn-main's review of a979a23f).
+		log.Info("the realm of a deleted Suite is not tagged with the Suite: it is left alone", "owner", capText(got.Owner()))
+		return cleanupUnverified, nil
 	}
 	near, far, err := r.realmUsers(ctx, s, sp, realm)
 	if err != nil {

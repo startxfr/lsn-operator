@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"runtime"
 	"slices"
 	"strings"
@@ -215,9 +216,9 @@ func TestA404CountsAsGoneOnlyOnceConfirmed(t *testing.T) {
 		{name: "proxy, list of nameless entries", k: func() *proxiedKeycloak { return &proxiedKeycloak{proxied: true, listBody: `[{"id":"x"}]`} }},
 		// Keycloak's 404 on a realm, but a 200 HTML page for the list: confirms nothing.
 		{name: "genuine, list a page", k: func() *proxiedKeycloak { return &proxiedKeycloak{listBody: proxyPage} }},
-		// The list answers, and names the realm that the 404 said was gone: the 404 is not Keycloak's.
-		{name: "proxy, list names the realm", k: func() *proxiedKeycloak { return &proxiedKeycloak{proxied: true, realms: []string{"master", "acme"}} },
-			clientGone: true},
+		// The list answers, and names the realm that the 404 said was gone: the 404 is not Keycloak's. For a client, the read of its
+		// realm answers 404 from the same proxy: not confirmed either (S1 of lsn-main's review of a979a23f).
+		{name: "proxy, list names the realm", k: func() *proxiedKeycloak { return &proxiedKeycloak{proxied: true, realms: []string{"master", "acme"}} }},
 	}
 	for _, tc := range cases {
 		for calls, want := range map[*map[string]func(*client) error]bool{&realmGone: tc.realmGone, &clientGone: tc.clientGone} {
@@ -323,8 +324,8 @@ func TestAnOversizedListConfirmsNothing(t *testing.T) {
 		a := startProxied(t, &proxiedKeycloak{proxied: true, listBody: body})
 		_, err := a.GetRealm(ctx, "acme")
 		var e *Error
-		if !errors.As(err, &e) || !e.Unconfirmed || errors.Is(err, ErrNotFound) {
-			t.Errorf("%s: %v, want an unconfirmed 404", name, err)
+		if !errors.As(err, &e) || !e.Unconfirmed || errors.Is(err, ErrNotFound) || !e.ProbeUnusable || !ProbeAnswered(err) {
+			t.Errorf("%s: %v (%+v), want an unconfirmed 404 whose list answered, unusable", name, err, e)
 		}
 	}
 }
@@ -338,8 +339,9 @@ func TestAListOfClientsIsDecodedStrictly(t *testing.T) {
 		"204":      {realms: []string{"acme"}, clientsStatus: http.StatusNoContent},
 		"200 null": {realms: []string{"acme"}, clientsStatus: http.StatusOK, clientsBody: "null"},
 		"200 obj":  {realms: []string{"acme"}, clientsStatus: http.StatusOK, clientsBody: `{"clientId":"docs"}`},
-		"203 list": {realms: []string{"acme"}, clientsStatus: http.StatusNonAuthoritativeInfo,
-			clientsBody: `[{"id":"1","clientId":"docs"}]`},
+		// A valid whole list of JSON with a 203: only the status refuses it (T9 of lsn-security's OK on d8d13f21).
+		"203 list": {realms: []string{"acme"}, clientsStatus: http.StatusNonAuthoritativeInfo, clientsType: "application/json",
+			clientsBody: `[{"id":"1","clientId":"docs","attributes":{}},{"id":"2","clientId":"realm-management","attributes":{}}]`},
 	} {
 		a := startProxied(t, k)
 		if _, err := a.FindClient(ctx, "acme", "docs"); err == nil || errors.Is(err, ErrNotFound) {
@@ -384,8 +386,8 @@ func TestAHugeListIsRefusedWhileItIsDecoded(t *testing.T) {
 	if _, err := clients.FindClient(ctx, "acme", "docs"); err == nil || errors.Is(err, ErrNotFound) {
 		t.Errorf("FindClient on that list: %v", err)
 	}
-	if _, err := realms.GetRealm(ctx, "acme"); errors.Is(err, ErrNotFound) {
-		t.Errorf("a list of too many realms confirms a 404: %v", err)
+	if _, err := realms.GetRealm(ctx, "acme"); errors.Is(err, ErrNotFound) || !ProbeAnswered(err) {
+		t.Errorf("a list of too many realms: %v, want an unconfirmed 404 whose list answered", err)
 	}
 	many := "[" + strings.TrimSuffix(strings.Repeat(`{"id":"1","clientId":"c"},`, maxListedClients+1), ",") + "]"
 	if list, err := startProxied(t, &proxiedKeycloak{realms: []string{"acme"}, clientsStatus: http.StatusOK,
@@ -763,7 +765,7 @@ func TestDecodeListStopsAtItsBound(t *testing.T) {
 		t.Fatalf("a body of %d bytes", len(body))
 	}
 	var err error
-	grown := allocOf(func() { _, err = decodeList(body, maxListedClients, (*listedClient).valid) })
+	grown := allocOf(func() { _, err = decodeList(body, maxListedClients, clientEntryBounds, (*listedClient).valid) })
 	if err == nil {
 		t.Fatal("40000 clients: no error")
 	}
@@ -852,13 +854,18 @@ func TestAHeldUpgradeNeverHangs(t *testing.T) {
 			}
 			writeJSON(w, map[string]any{"access_token": "token", "expires_in": 300, "token_type": "Bearer"})
 		}))
-		a := clientOf(t, srv)
+		ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+		admin, err := New(Config{URL: srv.URL + "/", CA: ca, Timeout: 30 * time.Second},
+			ClientCredentials{ClientID: "lsn-operator", Secret: "op-secret"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := admin.(*client)
 		done := make(chan error, 2)
+		start := time.Now()
 		for range 2 {
 			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-				defer cancel()
-				_, err := a.GetRealm(ctx, "acme")
+				_, err := a.GetRealm(context.Background(), "acme") // no deadline: only the refusal ends it
 				done <- err
 			}()
 		}
@@ -868,9 +875,12 @@ func TestAHeldUpgradeNeverHangs(t *testing.T) {
 				if err == nil {
 					t.Errorf("%s: a held 101 is taken for an answer", held)
 				}
-			case <-time.After(6 * time.Second):
+			case <-time.After(5 * time.Second):
 				t.Errorf("%s: a held 101 hangs the call", held)
 			}
+		}
+		if took := time.Since(start); took > 500*time.Millisecond {
+			t.Errorf("%s: a held 101 took %v to be refused", held, took)
 		}
 		close(release)
 		srv.Close()
@@ -978,11 +988,271 @@ func TestAnEntryIsCheckedBeforeItIsDecoded(t *testing.T) {
 		t.Fatalf("a body of %d bytes", len(body))
 	}
 	var err error
-	grown := allocOf(func() { _, err = decodeList(body, maxListedClients, (*listedClient).valid) })
+	grown := allocOf(func() { _, err = decodeList(body, maxListedClients, clientEntryBounds, (*listedClient).valid) })
 	if err == nil {
 		t.Fatal("an entry of 150000 mappers: no error")
 	}
 	if grown > 6<<20 {
 		t.Errorf("checking the entry allocated %d MiB", grown>>20)
+	}
+}
+
+// TestTheBoundsOfARealmAndAClient: a realm with more attributes than the operator reads, and a client with more mappers, are no
+// answer to act on (the re-checks of lsn-security on a979a23f).
+func TestTheBoundsOfARealmAndAClient(t *testing.T) {
+	ctx := context.Background()
+	var attrs strings.Builder
+	for i := range maxRealmAttributes + 1 {
+		if i > 0 {
+			attrs.WriteString(",")
+		}
+		fmt.Fprintf(&attrs, `"a%d":"v"`, i)
+	}
+	k := &proxiedKeycloak{realms: []string{"acme"}, realmType: "application/json",
+		realmBody: `{"realm":"acme","attributes":{` + attrs.String() + `}}`}
+	if _, err := startProxied(t, k).GetRealm(ctx, "acme"); err == nil {
+		t.Errorf("a realm of %d attributes is read", maxRealmAttributes+1)
+	}
+	mappers := strings.TrimSuffix(strings.Repeat(`{"name":"m"},`, maxClientMappers+1), ",")
+	k = &proxiedKeycloak{realms: []string{"acme"}, clientsStatus: http.StatusOK, clientsType: "application/json",
+		clientsBody: `[{"id":"1","clientId":"docs","attributes":{},"protocolMappers":[` + mappers + `]},` +
+			`{"id":"2","clientId":"realm-management","attributes":{}}]`}
+	if _, err := startProxied(t, k).ListClients(ctx, "acme"); err == nil {
+		t.Errorf("a client of %d mappers is listed", maxClientMappers+1)
+	}
+}
+
+// TestTheRequestsAskForNoCompressionAndBoundTheHeaders: every request asks for an answer that is not compressed, and an answer
+// whose headers are over their bound is no answer.
+func TestTheRequestsAskForNoCompressionAndBoundTheHeaders(t *testing.T) {
+	var asked atomic.Value
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Store(r.Header.Get("Accept-Encoding"))
+		if r.URL.Path == "/realms/master/protocol/openid-connect/token" {
+			writeJSON(w, map[string]any{"access_token": "token", "expires_in": 300, "token_type": "Bearer"})
+			return
+		}
+		name := strings.TrimPrefix(r.URL.Path, "/admin/realms/")
+		if name == "big" {
+			w.Header().Set("X-Filler", strings.Repeat("h", maxResponseHeaders+1024))
+		}
+		writeJSON(w, map[string]any{"realm": name, "attributes": map[string]string{}})
+	}))
+	t.Cleanup(srv.Close)
+	a := clientOf(t, srv)
+	if _, err := a.GetRealm(context.Background(), "acme"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := asked.Load().(string); got != "identity" {
+		t.Errorf("Accept-Encoding %q, want identity", got)
+	}
+	if _, err := a.GetRealm(context.Background(), "big"); err == nil {
+		t.Error("an answer with headers over their bound is read")
+	}
+}
+
+// TestAClient404IsConfirmedByItsRealm: a 404 of a client is confirmed by the read of its realm, which is there; no list of every
+// realm is read for it (S1 of lsn-main's review of a979a23f).
+func TestAClient404IsConfirmedByItsRealm(t *testing.T) {
+	k := &proxiedKeycloak{realms: []string{"acme"}, realmType: "application/json", realmBody: `{"realm":"acme","attributes":{}}`}
+	err := startProxied(t, k).DeleteClient(context.Background(), "acme", "id-1")
+	if !errors.Is(err, ErrNotFound) {
+		t.Errorf("a client 404 in a realm that reads: %v, want ErrNotFound", err)
+	}
+	if k.lists != 0 {
+		t.Errorf("the list of the realms was read %d times", k.lists)
+	}
+}
+
+// TestABodyThatNeverEndsIsClosedOnCancel: a 200 whose body never ends is closed when the request is cancelled, whatever the timeout
+// of the client (M3 of lsn-security's review of 2cfb85af).
+func TestABodyThatNeverEndsIsClosedOnCancel(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/realms/master/protocol/openid-connect/token" {
+			writeJSON(w, map[string]any{"access_token": "token", "expires_in": 300, "token_type": "Bearer"})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"realm":"acme","attributes":{`)
+		w.(http.Flusher).Flush()
+		<-release
+	}))
+	t.Cleanup(func() { close(release); srv.Close() })
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	a, err := New(Config{URL: srv.URL + "/", CA: ca, Timeout: 30 * time.Second},
+		ClientCredentials{ClientID: "lsn-operator", Secret: "op-secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(200*time.Millisecond, cancel)
+	start := time.Now()
+	if _, err := a.GetRealm(ctx, "acme"); err == nil {
+		t.Error("a body that never ends is read")
+	}
+	if took := time.Since(start); took > 3*time.Second {
+		t.Errorf("the cancel took %v to end the read", took)
+	}
+}
+
+// TestALongDisplayNameNeverHidesTheList holds M1 of lsn-main's review of a979a23f: one realm whose HTML display name is 300 KiB, and
+// one whose name no Suite can have, leave the list usable: a 404 of another realm is confirmed.
+func TestALongDisplayNameNeverHidesTheList(t *testing.T) {
+	list := `[{"realm":"big","displayNameHtml":"` + strings.Repeat("x", 300<<10) + `"},{"realm":"` + strings.Repeat("n", 300) +
+		`"},{"realm":"master"}]`
+	_, err := startProxied(t, &proxiedKeycloak{listBody: list}).GetRealm(context.Background(), "acme")
+	if !errors.Is(err, ErrNotFound) {
+		t.Errorf("a 404 with a long display name in the list: %v, want a confirmed ErrNotFound", err)
+	}
+}
+
+// TestAListOfManyRealmsConfirms: a list of many realms, under its bounds, confirms a 404 (lsn-main's S9 on a979a23f).
+func TestAListOfManyRealmsConfirms(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("[")
+	for i := range maxListedRealms - 1 {
+		if i > 0 {
+			b.WriteString(",")
+		}
+		fmt.Fprintf(&b, `{"id":"%d","realm":"r%d","displayName":"r%d","enabled":true}`, i, i, i)
+	}
+	b.WriteString("]")
+	_, err := startProxied(t, &proxiedKeycloak{proxied: false, listBody: b.String()}).GetRealm(context.Background(), "acme")
+	if !errors.Is(err, ErrNotFound) {
+		t.Errorf("a list of %d realms: %v, want a confirmed ErrNotFound", maxListedRealms-1, err)
+	}
+}
+
+// TestAnEntryOfManyValuesIsCheckedBeforeDecoding: an entry under the bytes of an entry with more values than it may have is refused
+// before it is decoded (lsn-main's S9 on a979a23f).
+func TestAnEntryOfManyValuesIsCheckedBeforeDecoding(t *testing.T) {
+	var attrs strings.Builder
+	for i := range maxEntryValues + 100 {
+		if i > 0 {
+			attrs.WriteString(",")
+		}
+		fmt.Fprintf(&attrs, `"a%d":"v"`, i)
+	}
+	body := []byte(`[{"id":"1","clientId":"c","attributes":{` + attrs.String() + `}}]`)
+	if len(body) > maxEntryBytes {
+		t.Fatalf("an entry of %d bytes", len(body))
+	}
+	var err error
+	grown := allocOf(func() { _, err = decodeList(body, maxListedClients, clientEntryBounds, (*listedClient).valid) })
+	if err == nil {
+		t.Fatal("an entry of too many values is decoded")
+	}
+	if grown > 128<<10 {
+		t.Errorf("checking the entry allocated %d KiB", grown>>10)
+	}
+}
+
+// realmNotFoundServer answers the realm lsn_check with status, type and body, and the list of the realms with list.
+func realmNotFoundServer(t *testing.T, status int, ct, body, list string) *client {
+	t.Helper()
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/realms/master/protocol/openid-connect/token":
+			writeJSON(w, map[string]any{"access_token": "token", "expires_in": 300, "token_type": "Bearer"})
+		case "/admin/realms":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, list)
+		default:
+			w.Header().Set("Content-Type", ct)
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, body)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return clientOf(t, srv)
+}
+
+// TestTheAdminNotFoundVerdict holds the gate design of lsn-main and lsn-security on a979a23f: only Keycloak's own JSON 404 of a realm
+// sets AdminNotFound; a page, another message, another type, a non-object or a 403 never does.
+func TestTheAdminNotFoundVerdict(t *testing.T) {
+	ctx := context.Background()
+	refused := `[{"realm":"other"}]`
+	for name, c := range map[string]struct {
+		status   int
+		ct, body string
+		want     bool
+	}{
+		"Keycloak's 404":        {http.StatusNotFound, "application/json", `{"error":"Realm not found."}`, true},
+		"with other fields":     {http.StatusNotFound, "application/json", `{"error":"Realm not found.","x":1}`, true},
+		"another message":       {http.StatusNotFound, "application/json", `{"error":"Not found"}`, false},
+		"a text/html type":      {http.StatusNotFound, "text/html", `{"error":"Realm not found."}`, false},
+		"an HTML page":          {http.StatusNotFound, "text/html", proxyPage, false},
+		"not an object":         {http.StatusNotFound, "application/json", `["Realm not found."]`, false},
+		"an error not a string": {http.StatusNotFound, "application/json", `{"error":{"m":"Realm not found."}}`, false},
+		"a JSON 403":            {http.StatusForbidden, "application/json", `{"error":"Realm not found."}`, false},
+	} {
+		_, err := realmNotFoundServer(t, c.status, c.ct, c.body, refused).GetRealm(ctx, "lsn_check")
+		if RealmNotFoundAnswer(err) != c.want {
+			t.Errorf("%s: %v, want %v", name, err, c.want)
+		}
+	}
+}
+
+// TestNoAnswer: a transport error and a gateway status are no answer; a refused redirect and an unusable answer are answers.
+func TestNoAnswer(t *testing.T) {
+	for err, want := range map[error]bool{
+		&url.Error{Op: "Get", URL: "https://kc.example.org", Err: errors.New("connection refused")}: true,
+		&Error{Status: http.StatusBadGateway}:                                                       true,
+		&Error{Status: http.StatusNotFound, Unconfirmed: true, ProbeUnanswered: true}:               true,
+		&Error{Status: http.StatusNotFound}:                                                         false,
+		&Error{Unusable: true}:                                                                      false,
+		&url.Error{Op: "Get", URL: "https://kc.example.org", Err: &refusedStatus{302}}:              false,
+		fmt.Errorf("apply: %w", errors.New("forbidden by the API server")):                          false,
+	} {
+		if NoAnswer(err) != want {
+			t.Errorf("%v: %v", err, !want)
+		}
+	}
+}
+
+// TestTheMasterRealmHasItsOwnClient: in the master realm, the client that every realm has is master-realm.
+func TestTheMasterRealmHasItsOwnClient(t *testing.T) {
+	k := &proxiedKeycloak{realms: []string{"master"}, clientsStatus: http.StatusOK, clientsType: "application/json",
+		clientsBody: `[{"id":"1","clientId":"lsn-operator","attributes":{}},{"id":"2","clientId":"master-realm","attributes":{}}]`}
+	if _, err := startProxied(t, k).ListClients(context.Background(), MasterRealm); err != nil {
+		t.Errorf("the clients of master: %v", err)
+	}
+}
+
+// TestAClientIDCountsCharacters: the bound of an id is 255 characters, as Keycloak counts them, not bytes.
+func TestAClientIDCountsCharacters(t *testing.T) {
+	id := strings.Repeat("é", 200) // 200 characters, 400 bytes
+	body := `[{"id":"1","clientId":"` + id + `","attributes":{}},{"id":"2","clientId":"realm-management","attributes":{}}]`
+	k := &proxiedKeycloak{realms: []string{"acme"}, clientsStatus: http.StatusOK, clientsType: "application/json", clientsBody: body}
+	if _, err := startProxied(t, k).ListClients(context.Background(), "acme"); err != nil {
+		t.Errorf("a clientId of 200 characters: %v", err)
+	}
+}
+
+// TestOneListOfTheRealmsPerPass: with the memo of a pass, two 404s that the list confirms read it once; a realm made in the pass
+// makes it be read again.
+func TestOneListOfTheRealmsPerPass(t *testing.T) {
+	k := &proxiedKeycloak{realms: []string{"master"}}
+	a := startProxied(t, k)
+	ctx := WithProbeMemo(context.Background())
+	_, _ = a.GetRealm(ctx, "acme")
+	_, _ = a.GetRealm(ctx, "other")
+	if k.lists != 1 {
+		t.Errorf("the list was read %d times in a pass, want 1", k.lists)
+	}
+	a.forgetRealmNames(ctx)
+	_, _ = a.GetRealm(ctx, "acme")
+	if k.lists != 2 {
+		t.Errorf("the list was read %d times after it was forgotten, want 2", k.lists)
+	}
+}
+
+// TestTheRoleMappingsAreBounded: role mappings over maxRoleNames are refused (S2 of lsn-main's review of a979a23f).
+func TestTheRoleMappingsAreBounded(t *testing.T) {
+	roles := strings.TrimSuffix(strings.Repeat(`{"name":"r"},`, maxRoleNames+1), ",")
+	a := realmNotFoundServer(t, http.StatusOK, "application/json", `{"realmMappings":[`+roles+`]}`, `[]`)
+	if _, _, err := a.RoleMappings(context.Background(), "master", "u"); err == nil {
+		t.Errorf("%d roles are read", maxRoleNames+1)
 	}
 }

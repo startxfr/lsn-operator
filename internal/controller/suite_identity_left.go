@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -48,6 +49,8 @@ type leftResult struct {
 	owned bool
 	// judged: the keep rule ruled on the clients of the realm (or did not apply), so what follows is a verdict to show.
 	judged bool
+	// strange: the realm is tagged with another owner, or with none.
+	strange bool
 	// unseen: Keycloak answered 404 for the realm and refused the list of the realms (keycloak.RealmListRefused): the realm is
 	// probably gone, and that cannot be confirmed. No verdict: nothing is done for good, and the next pass asks again.
 	unseen bool
@@ -213,6 +216,13 @@ func (r *SuiteReconciler) revokePending(ctx context.Context, admin keycloak.Admi
 			keepIssuer = identity.Issuer(sp, x.Name)
 		}
 		res := r.revokeIn(ctx, admin, s, x.Name, gate, keepIssuer, managed == "")
+		if res.strange {
+			if followedRealm(*x) {
+				res = leftResult{unverified: true} // the record follows it, and its owner is not the Suite: CannotVerify
+			} else {
+				res = leftResult{done: true} // only the spec named it: nothing of it was the Suite's
+			}
+		}
 		results[x.Name] = res
 		if res.owned && x.FromSpec {
 			x.Verified = true // Keycloak showed it tagged with the Suite: followed from now on (C2 of the R11 re-check)
@@ -351,9 +361,11 @@ func (r *SuiteReconciler) revokeIn(ctx context.Context, admin keycloak.Admin, s 
 		// Keycloak gives a realm without its attributes to a token that may not view it: its owner cannot be read (M7).
 		return leftResult{unverified: true}
 	case got.Owner() != owner:
-		// Deleted and made again by someone else, or tagged with another owner: nothing of it is the Suite's (no LegacyOwner, D2).
-		log.Info("a realm that the Suite left is not the Suite's any more: its clients are left alone", "owner", capText(got.Owner()))
-		return leftResult{done: true}
+		// Tagged with another owner, or with none: nothing of it is the Suite's to revoke (no LegacyOwner, D2). The caller decides
+		// what that says: done for a realm that only the spec named; a realm that the record follows cannot be verified (S8 of
+		// lsn-main's review of a979a23f).
+		log.Info("a realm that the Suite left is not tagged with the Suite: its clients are left alone", "owner", capText(got.Owner()))
+		return leftResult{strange: true}
 	}
 	list, err := admin.ListClients(ctx, realm)
 	if err != nil {
@@ -622,7 +634,7 @@ func (r *SuiteReconciler) revokeIdentitySync(ctx context.Context, s *lasuitev1al
 		return keycloakPoll, nil
 	}
 	var realms []string
-	if name := identity.RealmName(s); len(name) <= maxRealmNameLength {
+	if name := identity.RealmName(s); len(name) <= maxRealmNameLength && name != keycloak.MasterRealm { // never master (M2)
 		realms = append(realms, name)
 	}
 	if rec != nil {
@@ -701,7 +713,8 @@ func (r *SuiteReconciler) revokeSyncIn(ctx context.Context, admin keycloak.Admin
 	}
 	list, err := admin.ListClients(ctx, realm)
 	if err == nil && len(list) == 0 {
-		err = errors.New("an empty list of all the clients with no error") // never read as "all gone"
+		err = &keycloak.Error{Op: "list the clients of realm " + realm, Status: http.StatusOK, NoView: true,
+			Message: "an empty list of all the clients"} // never read as "all gone"
 	}
 	c := clientIn(list, identity.IdentitySyncClientID)
 	switch {

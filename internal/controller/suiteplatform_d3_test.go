@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -630,5 +631,41 @@ func TestAnExternalKeycloakIsLookedAtAgainWhileWorkIsLeft(t *testing.T) {
 	}
 	if poll == 0 {
 		t.Error("the platform is not looked at again while the legacy client is still to be deleted")
+	}
+}
+
+// TestAClosedGateNeverDisablesTheInitialAdmin holds the gate design of lsn-main and lsn-security on a979a23f: while the read of the
+// check answers anything but Keycloak's own 404 or a confirmed one, the initial admin stays enabled.
+func TestAClosedGateNeverDisablesTheInitialAdmin(t *testing.T) {
+	for name, gate := range map[string]error{
+		"a WAF HTML 200":      &keycloak.Error{Op: "read realm x", Unusable: true},
+		"a proxy 404":         &keycloak.Error{Op: "read realm x", Status: http.StatusNotFound, Unconfirmed: true, ProbeListed: true},
+		"a 404, list refused": &keycloak.Error{Op: "read realm x", Status: http.StatusNotFound, Unconfirmed: true, ProbeForbidden: true},
+		"a WAF 403":           &keycloak.Error{Op: "read realm x", Status: http.StatusForbidden},
+	} {
+		d := newD3(t)
+		d.pass()
+		s := &corev1.Secret{}
+		key := client.ObjectKey{Namespace: "lasuite-dev", Name: identity.OperatorClientSecretName("dev")}
+		if err := d.c.Get(context.Background(), key, s); err != nil {
+			t.Fatal(err)
+		}
+		delete(s.Annotations, annotationAdminRetired)
+		if err := d.c.Update(context.Background(), s); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.fake.EnableUser(keycloak.MasterRealm, "temp-admin"); err != nil {
+			t.Fatal(err)
+		}
+		d.r.NewKeycloakAdmin = func(cfg keycloak.Config, creds keycloak.Credentials) (keycloak.Admin, error) {
+			if _, own := creds.(keycloak.ClientCredentials); own {
+				return gateAdmin{Admin: d.fake, err: gate}, nil
+			}
+			return refusing{Admin: d.fake, refuse: func() bool { return false }}, nil
+		}
+		d.pass()
+		if d.fake.UserDisabled(keycloak.MasterRealm, "temp-admin") {
+			t.Errorf("%s: the initial admin was disabled behind a closed gate", name)
+		}
 	}
 }

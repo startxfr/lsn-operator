@@ -142,7 +142,7 @@ func (r *SuitePlatformReconciler) clientWorks(ctx context.Context, t bootstrapTa
 	if err != nil {
 		return "", err
 	}
-	switch why, refused := adminAPIState(ctx, admin); {
+	switch why, refused := adminAPIReady(ctx, admin); {
 	case refused:
 		return errRefused, nil
 	default:
@@ -166,7 +166,7 @@ func (r *SuitePlatformReconciler) logsIn(ctx context.Context, cfg keycloak.Confi
 	case errors.Is(err, keycloak.ErrUnauthorized):
 		return errRefused, nil
 	default:
-		return "the " + creds.ClientID + " client cannot log in: " + err.Error(), nil
+		return "the " + creds.ClientID + " client cannot log in: " + keycloakText(ctx, err), nil
 	}
 }
 
@@ -223,7 +223,7 @@ func (r *SuitePlatformReconciler) targetAdmin(ctx context.Context, sp *lasuitev1
 		case errors.Is(err, keycloak.ErrUnauthorized):
 			refused = append(refused, "the admin of the Secret "+src.secret+" is refused by Keycloak")
 		default:
-			return nil, src, "cannot log in with the admin of the Secret " + src.secret + ": " + err.Error(), nil
+			return nil, src, "cannot log in with the admin of the Secret " + src.secret + ": " + keycloakText(ctx, err), nil
 		}
 	}
 	return nil, adminSource{}, strings.Join(refused, "; ") + ": " + t.hint(), nil
@@ -251,7 +251,7 @@ func (r *SuitePlatformReconciler) bootstrapWith(ctx context.Context, sp *lasuite
 	if err != nil {
 		return "", err
 	}
-	if why := adminAPIWorks(ctx, verify); why != "" {
+	if why := adminAPIProven(ctx, verify); why != "" {
 		return "the " + own.ClientID + " client was bootstrapped but " + why, nil
 	}
 	return "", nil
@@ -377,14 +377,14 @@ func (r *SuitePlatformReconciler) retireInitialAdmin(ctx context.Context, sp *la
 		return "the initial admin of Keycloak is refused, but not as a disabled account (its password was changed, or it is " +
 			"locked out): the operator cannot check that it is disabled: check it in the master realm", nil
 	case err != nil:
-		return "the initial admin of Keycloak is not disabled yet: " + err.Error(), nil
+		return "the initial admin of Keycloak is not disabled yet: " + keycloakText(ctx, err), nil
 	}
 	// The client must work before the admin that could replace it goes: the Admin API, not only a token.
 	ownAdmin, err := r.newAdmin()(t.config, own)
 	if err != nil {
 		return "", err
 	}
-	if why := adminAPIWorks(ctx, ownAdmin); why != "" {
+	if why := adminAPIProven(ctx, ownAdmin); why != "" {
 		return "the initial admin of Keycloak is not disabled yet, the " + own.ClientID + " client " + why, nil
 	}
 	switch err := admin.DisableUser(ctx, keycloak.MasterRealm, username); {
@@ -394,7 +394,7 @@ func (r *SuitePlatformReconciler) retireInitialAdmin(ctx context.Context, sp *la
 		return "the initial admin " + username + " of Keycloak logs in but is not found by that user name: the operator cannot " +
 			"disable it: check it in the master realm", nil
 	default:
-		return "the initial admin of Keycloak is not disabled yet: " + err.Error(), nil
+		return "the initial admin of Keycloak is not disabled yet: " + keycloakText(ctx, err), nil
 	}
 	return "", r.setAnnotation(ctx, creds, annotationAdminRetired, t.marker)
 }
@@ -407,17 +407,22 @@ func (r *SuitePlatformReconciler) removeLegacyClient(ctx context.Context, sp *la
 	if err != nil || shared {
 		return err
 	}
-	old, err := admin.FindClient(ctx, keycloak.MasterRealm, identity.LegacyOperatorClientID)
-	switch {
-	case errors.Is(err, keycloak.ErrNotFound):
-		return nil
-	case err != nil:
-		return fmt.Errorf("read the client %s of the operator v0.5: %w", identity.LegacyOperatorClientID, err)
-	case old.Owner() != keycloak.LegacyOwner:
+	// The list of all the clients of master, which the admin of master sees whole (master-realm in it): an empty list of one
+	// clientId is no proof that the client is gone, and the end of this step is for good (lsn-main's review of a979a23f).
+	list, err := admin.ListClients(ctx, keycloak.MasterRealm)
+	if err != nil {
+		return fmt.Errorf("list the clients of the master realm: %w", err)
+	}
+	old := clientIn(list, identity.LegacyOperatorClientID)
+	if old == nil || old.Owner() != keycloak.LegacyOwner {
 		return nil
 	}
 	if err := admin.DeleteClient(ctx, keycloak.MasterRealm, old.ID); err != nil && !errors.Is(err, keycloak.ErrNotFound) {
 		return fmt.Errorf("delete the client %s of the operator v0.5: %w", identity.LegacyOperatorClientID, err)
+	}
+	if after, err := admin.ListClients(ctx, keycloak.MasterRealm); err != nil || clientIn(after, identity.LegacyOperatorClientID) != nil {
+		return fmt.Errorf("the client %s of the operator v0.5 is still listed after its delete, or cannot be listed",
+			identity.LegacyOperatorClientID)
 	}
 	logf.FromContext(ctx).Info("deleted the client of the operator v0.5", "client", identity.LegacyOperatorClientID)
 	return nil
@@ -604,12 +609,12 @@ func bootstrap(ctx context.Context, admin keycloak.Admin, own keycloak.ClientCre
 	switch {
 	case errors.Is(err, keycloak.ErrNotFound):
 		if id, err = admin.CreateClient(ctx, keycloak.MasterRealm, want); err != nil {
-			return "cannot create the lsn-operator client: " + err.Error()
+			return "cannot create the lsn-operator client: " + keycloakText(ctx, err)
 		}
 	case errors.Is(err, keycloak.ErrUnauthorized):
-		return "the admin of the master realm cannot log in: " + hint + ": " + err.Error()
+		return "the admin of the master realm cannot log in: " + hint + ": " + keycloakText(ctx, err)
 	case err != nil:
-		return "cannot read the lsn-operator client: " + err.Error()
+		return "cannot read the lsn-operator client: " + keycloakText(ctx, err)
 	case !found.Managed():
 		return fmt.Sprintf("the master realm has a client %s that the operator did not create (no %s attribute); "+
 			"it is left alone: remove it or tag it", own.ClientID, keycloak.ManagedAttribute)
@@ -620,19 +625,19 @@ func bootstrap(ctx context.Context, admin keycloak.Admin, own keycloak.ClientCre
 		want.ID = found.ID
 		id = found.ID
 		if err := admin.UpdateClient(ctx, keycloak.MasterRealm, want); err != nil {
-			return "cannot update the lsn-operator client: " + err.Error()
+			return "cannot update the lsn-operator client: " + keycloakText(ctx, err)
 		}
 	}
 	user, err := admin.ServiceAccountUserID(ctx, keycloak.MasterRealm, id)
 	if err != nil {
-		return "cannot read the service account of the lsn-operator client: " + err.Error()
+		return "cannot read the service account of the lsn-operator client: " + keycloakText(ctx, err)
 	}
 	if err := admin.AddRealmRoles(ctx, keycloak.MasterRealm, user, "create-realm"); err != nil {
-		return "cannot grant create-realm to the lsn-operator client: " + err.Error()
+		return "cannot grant create-realm to the lsn-operator client: " + keycloakText(ctx, err)
 	}
 	err = admin.AddDefaultClientScope(ctx, keycloak.MasterRealm, id, keycloak.AdminScope)
 	if err != nil && !errors.Is(err, keycloak.ErrScopeNotFound) {
-		return "cannot add the kc-admin-api scope to the lsn-operator client: " + err.Error()
+		return "cannot add the kc-admin-api scope to the lsn-operator client: " + keycloakText(ctx, err)
 	}
 	return ""
 }
@@ -671,24 +676,65 @@ func (r *SuitePlatformReconciler) reader() client.Reader {
 
 // checkRealm is a realm that never exists: reading it shows whether the Admin API accepts
 // a token, without reading anything.
-const checkRealm = "lsn-operator-admin-api-check"
+const checkRealm = "_lsn-operator-admin-api-check" // the pattern of spec.identity.realm refuses it: no Suite can make it
 
-// adminAPIWorks makes one Admin API call with the client, and tells why it fails: a token
-// without the kc-admin-api scope where Keycloak asks for it gets 401.
-func adminAPIWorks(ctx context.Context, admin keycloak.Admin) string {
-	why, _ := adminAPIState(ctx, admin)
-	return why
-}
-
-// adminAPIState is adminAPIWorks, and whether the Admin API refused the client (401), as it does a client that has no role.
-func adminAPIState(ctx context.Context, admin keycloak.Admin) (why string, refused bool) {
+// adminAPIReady makes one Admin API call with the client, for the readiness of the platform: any answer that is not a refusal of the
+// token (401) or of the login says that the token works, an answer that the operator cannot use included (the reviews of
+// 2cfb85af and a979a23f: a long list of the realms never makes the platform, and every Suite, not ready). It tells why it does
+// not, and whether the Admin API refused the client (401), as it does a client that has no role.
+func adminAPIReady(ctx context.Context, admin keycloak.Admin) (why string, refused bool) {
 	_, err := admin.GetRealm(ctx, checkRealm)
+	var e *keycloak.Error
 	switch {
-	case err == nil, errors.Is(err, keycloak.ErrNotFound), errors.Is(err, keycloak.ErrForbidden), keycloak.ProbeAnswered(err):
-		// A 404 whose list of the realms answered, even with one that the operator cannot use: the token is good (S1 of the
-		// reviews of 2cfb85af). A list over the bounds never makes the platform, and every Suite, not ready.
+	case err == nil:
+		return "", false
+	case errors.Is(err, keycloak.ErrUnauthorized):
+		return "the Admin API refuses its token (401)", true
+	case keycloak.NoAnswer(err):
+		return "the Admin API does not answer: " + keycloakText(ctx, err), false
+	case errors.As(err, &e) && e.Login:
+		return "it cannot log in: " + err.Error(), false
+	case errors.As(err, &e):
 		return "", false
 	default:
-		return "the Admin API refuses it: " + err.Error(), errors.Is(err, keycloak.ErrUnauthorized)
+		return "the Admin API answered with nothing that the operator reads: " + keycloakText(ctx, err), false
 	}
+}
+
+// adminAPIProven measures, before a step that cannot be undone (the verify of a bootstrap, the disable of the initial admin), that
+// Keycloak itself took the token of the client: the read of a realm that is not there answers Keycloak's own JSON 404
+// (keycloak.RealmNotFoundAnswer), or a 404 that the list of the realms confirms. Anything else keeps the gate closed, with its own
+// text: an answer that the operator cannot use, a page or another message, a refusal, an unconfirmed 404, 401, a refused login, no
+// answer, or a realm of that name that someone made (lsn-main's decision and lsn-security's conditions on a979a23f). A Keycloak
+// that changes the text of that 404 keeps the gate closed: fail closed, by design (identity.md).
+func adminAPIProven(ctx context.Context, admin keycloak.Admin) string {
+	_, err := admin.GetRealm(ctx, checkRealm)
+	var e *keycloak.Error
+	switch {
+	case keycloak.RealmNotFoundAnswer(err), errors.Is(err, keycloak.ErrNotFound):
+		return ""
+	case err == nil:
+		return "the realm " + checkRealm + " exists, so the answer proves nothing: an admin of Keycloak deletes it (identity.md)"
+	case errors.Is(err, keycloak.ErrUnauthorized):
+		return "the Admin API refuses its token (401)"
+	case keycloak.NoAnswer(err):
+		return "the Admin API does not answer: " + keycloakText(ctx, err)
+	case errors.As(err, &e) && e.Login:
+		return "it cannot log in: " + err.Error()
+	default:
+		logf.FromContext(ctx).Info("the Admin API did not give Keycloak's own answer", "error", err.Error())
+		return "the Admin API did not give Keycloak's own answer to the read of a realm that is not there (a 404 of its own " +
+			"JSON): something in front of Keycloak may answer; the operator log has the answer (identity.md)"
+	}
+}
+
+// keycloakText is the text of an error of Keycloak in a condition: a fixed text when Keycloak gave no answer (a transport error
+// names the URL of the Admin API and the address that it dials, which the teams that read the condition need not see), the error
+// itself otherwise, whose text is bounded (S5 of lsn-main's review of a979a23f). The error goes to the log.
+func keycloakText(ctx context.Context, err error) string {
+	if keycloak.NoAnswer(err) {
+		logf.FromContext(ctx).Error(err, "Keycloak did not answer")
+		return "Keycloak did not answer (the operator log has the error)"
+	}
+	return err.Error()
 }

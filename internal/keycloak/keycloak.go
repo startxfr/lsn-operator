@@ -25,6 +25,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Nerzal/gocloak/v15"
 )
@@ -230,8 +231,10 @@ var (
 // defaultJSONValues is the budget of JSON values of an answer that gocloak decodes.
 const defaultJSONValues = 20000
 
-// maxAnyBody is the largest of the bounds on a body: the limit of the client itself, under the one of each request.
-const maxAnyBody = 12 << 20
+// maxBodyBound is the largest of the bounds on a body: the limit of the client itself, under the one of each request.
+func maxBodyBound() int {
+	return max(defaultBounds.body, realmListBounds.body, clientListBounds.body, realmBounds.body, roleMappingBounds.body)
+}
 
 // maxResponseHeaders bounds the headers of an answer, which the bound on the body does not count.
 const maxResponseHeaders = 64 << 10
@@ -285,8 +288,7 @@ func (b boundedAnswers) RoundTrip(req *http.Request) (*http.Response, error) {
 	stop := context.AfterFunc(req.Context(), func() { _ = orig.Close() })
 	defer stop()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		return nil, fmt.Errorf("keycloak answered %d, which is not an answer that the operator takes (a redirect is not followed)",
-			resp.StatusCode)
+		return nil, &refusedStatus{resp.StatusCode}
 	}
 	if _, ok := orig.(io.Writer); ok {
 		return nil, fmt.Errorf("keycloak answered %d with a connection, not a body", resp.StatusCode)
@@ -303,15 +305,25 @@ func (b boundedAnswers) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		return resp, nil
 	}
-	if ce := resp.Header.Get("Content-Encoding"); ce != "" && !strings.EqualFold(ce, "identity") {
-		if !success {
-			return keep(nil)
+	if bounds.body > defaultBounds.body {
+		// The answers of the larger bounds are read two at a time, whatever the number of workers (S1 of lsn-main's review of
+		// a979a23f).
+		select {
+		case largeAnswers <- struct{}{}:
+			defer func() { <-largeAnswers }()
+		case <-req.Context().Done():
+			return nil, req.Context().Err()
 		}
-		return nil, &unusableError{"with a Content-Encoding that the operator did not ask for"}
 	}
 	body, err := io.ReadAll(io.LimitReader(orig, int64(bounds.body)+1))
 	if err != nil {
 		return nil, err
+	}
+	if ce := resp.Header.Get("Content-Encoding"); len(body) > 0 && ce != "" && !strings.EqualFold(ce, "identity") {
+		if !success {
+			return keep(nil)
+		}
+		return nil, &unusableError{"with a Content-Encoding that the operator did not ask for"}
 	}
 	ct := resp.Header.Get("Content-Type")
 	switch {
@@ -329,6 +341,16 @@ func (b boundedAnswers) RoundTrip(req *http.Request) (*http.Response, error) {
 		return keep(nil) // a status that is not a success keeps its status, never a body that is not one to read
 	}
 	return keep(body)
+}
+
+// largeAnswers holds the answers of the larger bounds being read.
+var largeAnswers = make(chan struct{}, 2)
+
+// refusedStatus is the error of an answer under 200 or of a redirect: Keycloak answered, with nothing that the operator takes.
+type refusedStatus struct{ status int }
+
+func (e *refusedStatus) Error() string {
+	return fmt.Sprintf("keycloak answered %d, which is not an answer that the operator takes (a redirect is not followed)", e.status)
 }
 
 // jsonContentType tells a JSON media type: application/json, or an application/ type with the +json suffix.
@@ -422,7 +444,7 @@ func New(cfg Config, creds Credentials) (Admin, error) {
 	}
 	// Every answer of Keycloak is read through a bound: a body over it is an error, never decoded (lsn-security's review of
 	// 11fc4df1). The largest answer that the operator reads, the list of the realms, is far below it.
-	rc := gc.RestyClient().SetTimeout(timeout).SetResponseBodyLimit(maxAnyBody)
+	rc := gc.RestyClient().SetTimeout(timeout).SetResponseBodyLimit(maxBodyBound())
 	// No cookie jar: the Admin API needs none, and a jar keeps, for the life of the client, whatever an answer sets (M1 of the
 	// reviews of 2cfb85af).
 	rc.SetCookieJar(nil)
@@ -494,7 +516,7 @@ func (c *client) accessToken(ctx context.Context) (string, error) {
 			if e.Disabled {
 				e.Message = "the account is disabled (invalid_grant)"
 			}
-		} else if errors.As(err, &e) {
+		} else if errors.As(err, &e) && !e.Unusable {
 			// The text of an answer of the token endpoint reaches conditions that teams read: its status says enough, with the
 			// error code of OAuth 2.0 when it names one of RFC 6749 (a closed list: n9 of lsn-main's reviews).
 			e.Message = oauthErrorCode(e.Message)
@@ -648,11 +670,11 @@ func (c *client) AddRealmRoles(ctx context.Context, realm, userID string, roles 
 	return c.call(ctx, op, func(token string) error {
 		reps := make([]gocloak.Role, 0, len(roles))
 		for _, name := range roles {
-			r, err := c.gc.GetRealmRole(ctx, token, realm, name)
+			r, err := c.roleOf(ctx, token, op, c.base+"/admin/realms/"+url.PathEscape(realm)+"/roles/"+url.PathEscape(name))
 			if err != nil {
 				return err
 			}
-			reps = append(reps, *r)
+			reps = append(reps, r)
 		}
 		return c.gc.AddRealmRoleToUser(ctx, token, realm, userID, reps)
 	})
@@ -760,8 +782,8 @@ const (
 
 // valid tells a listed client with its id and clientId, and within the bounds above.
 func (lc *listedClient) valid() bool {
-	if lc == nil || lc.ID == nil || *lc.ID == "" || len(*lc.ID) > maxClientIDLength || lc.ClientID == nil || *lc.ClientID == "" ||
-		len(*lc.ClientID) > maxClientIDLength ||
+	if lc == nil || lc.ID == nil || *lc.ID == "" || utf8.RuneCountInString(*lc.ID) > maxClientIDLength || lc.ClientID == nil ||
+		*lc.ClientID == "" || utf8.RuneCountInString(*lc.ClientID) > maxClientIDLength ||
 		len(lc.RedirectURIs) > maxClientURIs || len(lc.WebOrigins) > maxClientURIs || len(lc.Attributes) > maxClientAttributes ||
 		len(lc.ProtocolMappers) > maxClientMappers {
 		return false
@@ -805,7 +827,7 @@ func (c *client) getClients(ctx context.Context, token, op, realm, clientID stri
 	if resp.StatusCode() != http.StatusOK {
 		return nil, &Error{Op: op, Status: resp.StatusCode(), Message: "not a list of clients"}
 	}
-	list, err := decodeList(resp.Body(), maxListedClients, (*listedClient).valid)
+	list, err := decodeList(resp.Body(), maxListedClients, clientEntryBounds, (*listedClient).valid)
 	if err != nil {
 		return nil, &Error{Op: op, Status: resp.StatusCode(), Message: "not a list of clients: " + err.Error()}
 	}
@@ -814,22 +836,31 @@ func (c *client) getClients(ctx context.Context, token, op, realm, clientID stri
 			// A full representation always carries the attributes of a client: one without them is a view that hides its owner
 			// (S6 of lsn-main's review of 2cfb85af). No verdict on such a list.
 			return nil, &Error{Op: op, Status: resp.StatusCode(), NoView: true, Message: "a client listed without its " +
-				"attributes: the client of the operator may not view the clients whole"}
+				"attributes: not a list of whole clients"}
 		}
 	}
-	if clientID == "" && len(list) > 0 && clientIn(list, "realm-management") == nil {
-		// A realm always has realm-management: a list of all the clients without it is not the whole list (S6).
-		return nil, &Error{Op: op, Status: resp.StatusCode(), NoView: true, Message: "a list of all the clients without " +
-			"realm-management: the client of the operator may not view them all"}
+	if own := realmClientOf(realm); clientID == "" && len(list) > 0 && clientIn(list, own) == nil {
+		// A realm always has a client of its own (realm-management, and master-realm in the master realm): a list of all the clients
+		// without it is not the whole list (S6).
+		return nil, &Error{Op: op, Status: resp.StatusCode(), NoView: true, Message: "a list of all the clients without " + own +
+			": not the whole list"}
 	}
 	if clientID == "" && len(list) == 0 {
 		// A realm always has realm-management and broker, and Keycloak leaves out of the list the clients that the caller may not
 		// view: an empty list of all the clients says that the operator cannot see them, never that the Suite has none there (F5
 		// of lsn-security's review of d8d13f21). The list of one clientId may be empty: that client is not there.
-		return nil, &Error{Op: op, Status: resp.StatusCode(), NoView: true, Message: "an empty list of all the clients: the " +
-			"client of the operator may not view them"}
+		return nil, &Error{Op: op, Status: resp.StatusCode(), NoView: true, Message: "an empty list of all the clients: not " +
+			"the whole list"}
 	}
 	return list, nil
+}
+
+// realmClientOf is the client that every realm has of its own: realm-management, and master-realm in the master realm.
+func realmClientOf(realm string) string {
+	if realm == MasterRealm {
+		return "master-realm"
+	}
+	return "realm-management"
 }
 
 // clientIn is the listed client clientID of list, or nil.
@@ -842,9 +873,9 @@ func clientIn(list []*listedClient, clientID string) *listedClient {
 	return nil
 }
 
-// maxListedClients bounds a list of clients: a realm of a Suite holds its own clients (six), the clients of its apps, and at most
-// 32 extra clients.
-const maxListedClients = 256
+// maxListedClients bounds a list of clients; the bounds of the answer (4 MiB, 200000 values) cap its memory first (S3 of lsn-main's
+// review of a979a23f).
+const maxListedClients = 2000
 
 // The bounds of one entry of a list, checked before it is decoded: a client at the maxima of the CRD is under 128 KiB.
 const (
@@ -852,44 +883,101 @@ const (
 	maxEntryValues = 4000
 )
 
-// decodeList decodes a JSON list one entry at a time and refuses it past max entries, or on an entry that valid refuses (null, an
-// entry without what it must have): the bound on the bytes of an answer is no bound on what decoding them takes, since an entry
-// of two bytes becomes a whole structure ({} in a list of 16 MiB: F4 of lsn-security's review of d8d13f21).
-func decodeList[T any](body []byte, maxEntries int, valid func(*T) bool) ([]*T, error) {
-	dec := json.NewDecoder(bytes.NewReader(body))
-	if tok, err := dec.Token(); err != nil || tok != json.Delim('[') {
+// entryBounds are the bounds of one entry of a list, checked on its bytes before it is decoded: bytes (0: none) and JSON values.
+type entryBounds struct{ bytes, values int }
+
+// The bounds of an entry: a client at the maxima of the CRD is under 128 KiB; an entry of the list of the realms is read for its name
+// only, so its display names, whatever their size, cost nothing of their own (M1 of lsn-main's review of a979a23f).
+var (
+	clientEntryBounds = entryBounds{bytes: maxEntryBytes, values: maxEntryValues}
+	realmEntryBounds  = entryBounds{values: 64}
+)
+
+// decodeList decodes a JSON list one entry at a time, each from its span of the body (no buffer of a decoder, no copy of the entry:
+// S1 of lsn-main's review of a979a23f), and refuses it past maxEntries, on an entry over eb, or on an entry that valid refuses (null,
+// an entry without what it must have). The bound on the bytes of an answer is no bound on what decoding them takes, since an entry
+// of two bytes becomes a whole structure.
+func decodeList[T any](body []byte, maxEntries int, eb entryBounds, valid func(*T) bool) ([]*T, error) {
+	if !json.Valid(body) {
+		return nil, errors.New("not a JSON list")
+	}
+	i := skipSpace(body, 0)
+	if i >= len(body) || body[i] != '[' {
 		return nil, errors.New("not a JSON list")
 	}
 	list := []*T{}
-	for dec.More() {
+	i = skipSpace(body, i+1)
+	for i < len(body) && body[i] != ']' {
 		if len(list) == maxEntries {
 			return nil, fmt.Errorf("more than %d entries", maxEntries)
 		}
-		// Each entry is taken whole and checked before it is decoded, so that one entry costs at most its bounds (S2 of
-		// lsn-main's review of 2cfb85af).
-		var raw json.RawMessage
-		if err := dec.Decode(&raw); err != nil {
-			return nil, errors.New("not a JSON list")
-		}
-		if len(raw) > maxEntryBytes || jsonValuesOver(raw, maxEntryValues) {
-			return nil, errors.New("an entry over the bounds of an entry")
+		end := valueEnd(body, i)
+		span := body[i:end]
+		if eb.bytes > 0 && len(span) > eb.bytes || jsonValuesOver(span, eb.values) {
+			return nil, fmt.Errorf("entry %d is over the bounds of an entry", len(list))
 		}
 		var entry *T
-		if err := json.Unmarshal(raw, &entry); err != nil {
-			return nil, errors.New("not a JSON list")
+		if err := json.Unmarshal(span, &entry); err != nil {
+			return nil, fmt.Errorf("entry %d is not one of the list", len(list))
 		}
 		if !valid(entry) {
-			return nil, errors.New("an entry is null or incomplete")
+			return nil, fmt.Errorf("entry %d is null or incomplete", len(list))
 		}
 		list = append(list, entry)
-	}
-	if tok, err := dec.Token(); err != nil || tok != json.Delim(']') {
-		return nil, errors.New("not a JSON list")
-	}
-	if _, err := dec.Token(); err != io.EOF {
-		return nil, errors.New("not a JSON list")
+		i = skipSpace(body, end)
+		if i < len(body) && body[i] == ',' {
+			i = skipSpace(body, i+1)
+		}
 	}
 	return list, nil
+}
+
+// skipSpace is the index of the first byte of body at or after i that is not JSON white space.
+func skipSpace(body []byte, i int) int {
+	for i < len(body) && (body[i] == ' ' || body[i] == '\t' || body[i] == '\n' || body[i] == '\r') {
+		i++
+	}
+	return i
+}
+
+// valueEnd is the index right after the JSON value that starts at i, in a body that json.Valid accepted.
+func valueEnd(body []byte, i int) int {
+	switch body[i] {
+	case '"':
+		return stringEnd(body, i) + 1
+	case '{', '[':
+		depth := 0
+		for j := i; j < len(body); j++ {
+			switch body[j] {
+			case '"':
+				j = stringEnd(body, j)
+			case '{', '[':
+				depth++
+			case '}', ']':
+				if depth--; depth == 0 {
+					return j + 1
+				}
+			}
+		}
+		return len(body)
+	}
+	j := i
+	for j < len(body) && !strings.ContainsRune(",:]} \t\n\r", rune(body[j])) {
+		j++
+	}
+	return j
+}
+
+// stringEnd is the index of the quote that ends the JSON string whose opening quote is at i.
+func stringEnd(body []byte, i int) int {
+	j := i + 1
+	for j < len(body) && body[j] != '"' {
+		if body[j] == '\\' {
+			j++
+		}
+		j++
+	}
+	return j
 }
 
 func (c *client) AddClientMapper(ctx context.Context, realm, id string, m ProtocolMapper) error {
@@ -925,6 +1013,13 @@ func (c *client) RoleMappings(ctx context.Context, realm, userID string) ([]stri
 		if m == nil || len(m.RealmMappings) == 0 && len(m.ClientMappings) == 0 {
 			return ErrNothing
 		}
+		count := len(m.RealmMappings)
+		for _, cm := range m.ClientMappings {
+			count += len(cm.Mappings)
+		}
+		if count > maxRoleNames {
+			return &Error{Op: op, Status: resp.StatusCode(), Message: fmt.Sprintf("more than %d roles", maxRoleNames)}
+		}
 		for _, r := range m.RealmMappings {
 			realmRoles = append(realmRoles, r.Name)
 		}
@@ -937,6 +1032,29 @@ func (c *client) RoleMappings(ctx context.Context, realm, userID string) ([]stri
 	})
 	return realmRoles, clientRoles, err
 }
+
+// roleOf reads a role into its id and name only, the part that a grant sends (S2 of lsn-main's review of a979a23f).
+func (c *client) roleOf(ctx context.Context, token, op, at string) (gocloak.Role, error) {
+	resp, err := c.gc.RestyClient().R().SetContext(ctx).SetAuthToken(token).Get(at)
+	if err != nil {
+		return gocloak.Role{}, err
+	}
+	if resp.IsError() {
+		return gocloak.Role{}, &Error{Op: op, Status: resp.StatusCode(), Message: capMessage(resp.Status())}
+	}
+	var r struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	if resp.StatusCode() != http.StatusOK || json.Unmarshal(resp.Body(), &r) != nil || r.ID == "" || r.Name == "" {
+		return gocloak.Role{}, &Error{Op: op, Status: resp.StatusCode(), Message: "not a role"}
+	}
+	return gocloak.Role{ID: &r.ID, Name: &r.Name}, nil
+}
+
+// maxRoleNames bounds the names of the roles that the role mappings of a user give: a client of the operator v0.5 holds about 17
+// per realm that it made, so this is about 60 realms of the migration of v0.5 (identity.md).
+const maxRoleNames = 1024
 
 // roleMappings is the part of the role mappings of a user that the operator reads: the names of the roles.
 type roleMappings struct {
@@ -968,11 +1086,12 @@ func (c *client) AddClientRoles(ctx context.Context, realm, userID, rolesClientI
 		}
 		reps := make([]gocloak.Role, 0, len(roles))
 		for _, name := range roles {
-			r, err := c.gc.GetClientRole(ctx, token, realm, id, name)
+			r, err := c.roleOf(ctx, token, op, c.base+"/admin/realms/"+url.PathEscape(realm)+"/clients/"+url.PathEscape(id)+"/roles/"+
+				url.PathEscape(name))
 			if err != nil {
 				return err
 			}
-			reps = append(reps, *r)
+			reps = append(reps, r)
 		}
 		return c.gc.AddClientRolesToUser(ctx, token, realm, id, userID, reps)
 	})
