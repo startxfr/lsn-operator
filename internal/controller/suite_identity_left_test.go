@@ -4776,8 +4776,12 @@ func TestTheGatesMeasureKeycloak(t *testing.T) {
 			t.Errorf("readiness, %s: ready", name)
 		}
 	}
-	if _, refused := adminAPIReady(ctx, gateAdmin{err: &keycloak.Error{Status: http.StatusUnauthorized}}); !refused {
-		t.Error("readiness: 401 is not a refusal")
+	if _, refused := adminAPIReady(ctx, gateAdmin{err: &keycloak.Error{Status: http.StatusUnauthorized, JSONBody: true}}); !refused {
+		t.Error("readiness: Keycloak's 401 is not a refusal")
+	}
+	// F4 of lsn-main's list on 2fbec518: a 401 page is no refusal, so the client is not made again on it.
+	if why, refused := adminAPIReady(ctx, gateAdmin{err: &keycloak.Error{Status: http.StatusUnauthorized}}); refused || why == "" {
+		t.Errorf("readiness: a 401 page: %q, refused %v", why, refused)
 	}
 }
 
@@ -5137,6 +5141,9 @@ func TestA403PageIsNotReady(t *testing.T) {
 		"a page":          {"text/html", "<html><body>Forbidden</body></html>", false},
 		"an empty object": {"application/json", "{}", false},
 		"another message": {"application/json", `{"message":"Forbidden"}`, false},
+		"a null error":    {"application/json", `{"error":null}`, false},
+		"an error number": {"application/json", `{"error":5}`, false},
+		"Spring":          {"application/json", `{"timestamp":"t","status":403,"error":"Forbidden","path":"/admin/realms"}`, false},
 		"no body":         {"text/plain", "", false},
 	} {
 		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

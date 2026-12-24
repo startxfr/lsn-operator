@@ -3,10 +3,13 @@ package keycloak
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -217,5 +220,62 @@ func TestAStepConfigurationWithoutAnIdIsNothing(t *testing.T) {
 	if id, err := a.CreateStepConfig(context.Background(), "acme", "exec-1", AuthenticatorConfig{Alias: "a"}); !errors.Is(err, ErrNothing) ||
 		id != "" {
 		t.Errorf("%q, %v", id, err)
+	}
+}
+
+// TestAListCutPastTheFirstMiBIsNoAnswer holds T38 of lsn-security's mutants on 2fbec518 (after its spec): a list of the realms that
+// announces 1.5 MiB and is cut after about 1.2 MiB, past the first MiB, is no answer, never an answer that the operator cannot use.
+func TestAListCutPastTheFirstMiBIsNoAnswer(t *testing.T) {
+	const announced = 1536 << 10
+	var b strings.Builder
+	b.WriteString("[")
+	for i := 0; b.Len() < 1200<<10; i++ {
+		fmt.Fprintf(&b, `{"realm":"r%07d"},`, i)
+	}
+	prefix := b.String()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/realms/master/protocol/openid-connect/token":
+			writeJSON(w, map[string]any{"access_token": "t", "expires_in": 300, "token_type": "Bearer"})
+		case "/admin/realms":
+			conn, rw, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				return
+			}
+			_, _ = fmt.Fprintf(rw, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n", announced)
+			_, _ = rw.WriteString(prefix)
+			_ = rw.Flush()
+			_ = conn.Close()
+		default:
+			w.Header().Set("Content-Type", "text/html")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(proxyPage))
+		}
+	}))
+	defer srv.Close()
+	admin, err := New(Config{URL: srv.URL, Timeout: 10 * time.Second}, ClientCredentials{ClientID: "lsn-operator-dev", Secret: "s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = admin.GetRealm(context.Background(), "x")
+	var e *Error
+	if ProbeAnswered(err) || RealmNotFoundAnswer(err) || errors.Is(err, ErrNotFound) || !NoAnswer(err) ||
+		errors.As(err, &e) && e.ProbeUnusable {
+		t.Errorf("a list cut past the first MiB: %v (%+v)", err, e)
+	}
+}
+
+// TestAFlowWithAnEmptyIdAndNullFlows holds U17 and U19 of lsn-security's mutants on 2fbec518 (after its specs).
+func TestAFlowWithAnEmptyIdAndNullFlows(t *testing.T) {
+	ctx := context.Background()
+	empty := realmNotFoundServer(t, http.StatusOK, "application/json", `[{"id":"","alias":"browser","topLevel":true,"builtIn":true}]`, `[]`)
+	if _, err := empty.Flows(ctx, "acme"); err == nil || !strings.Contains(err.Error(), "a flow without its id") {
+		t.Errorf("a flow with an empty id: %v", err)
+	}
+	for _, body := range []string{`null`, ` null`, "\nnull"} {
+		a := realmNotFoundServer(t, http.StatusOK, "application/json", body, `[]`)
+		if _, err := a.Flows(ctx, "acme"); err == nil || !strings.Contains(err.Error(), "not the flows of a realm") {
+			t.Errorf("%q: %v", body, err)
+		}
 	}
 }

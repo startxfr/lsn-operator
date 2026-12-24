@@ -1188,7 +1188,8 @@ func TestTheAdminNotFoundVerdict(t *testing.T) {
 		want     bool
 	}{
 		"Keycloak's 404":        {http.StatusNotFound, "application/json", `{"error":"Realm not found."}`, true},
-		"with other fields":     {http.StatusNotFound, "application/json", `{"error":"Realm not found.","x":1}`, true},
+		"with other fields":     {http.StatusNotFound, "application/json", `{"error":"Realm not found.","x":1}`, false}, // F1
+		"with its description":  {http.StatusNotFound, "application/json", `{"error":"Realm not found.","error_description":null}`, true},
 		"another message":       {http.StatusNotFound, "application/json", `{"error":"Not found"}`, false},
 		"a text/html type":      {http.StatusNotFound, "text/html", `{"error":"Realm not found."}`, false},
 		"an HTML page":          {http.StatusNotFound, "text/html", proxyPage, false},

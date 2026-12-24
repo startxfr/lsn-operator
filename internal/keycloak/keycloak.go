@@ -506,8 +506,8 @@ func (s *largeRead) release() {
 
 // readBounded reads at most limit bytes of r, of which announced, when not negative, is the length that the answer announced (the
 // HTTP transport holds an answer to it). The first MiB is read into a buffer of that size at most; once it came, the announced length
-// is allocated, once: a length that the body does not meet costs no more than what came, and a truthful one costs its length and the
-// first MiB (lsn-security's N1 on 13e82922). A body cut short of it is no answer (S-a of lsn-main's verdict on ef05e0d1). Without a
+// is allocated, once: a read costs at most the announced length and the first MiB, whether the body meets that length or is cut
+// short of it (lsn-security's N1 on 13e82922, its nit on 2fbec518). A body cut short of it is no answer (S-a of lsn-main's verdict on ef05e0d1). Without a
 // length, io.ReadAll, about 2.3 times the body (measured by TestALargeListOfTheRealmsCostsLittle).
 func readBounded(r io.Reader, limit int, announced int64) ([]byte, error) {
 	r = io.LimitReader(r, int64(limit))

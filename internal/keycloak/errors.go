@@ -181,21 +181,65 @@ func RealmNotFoundAnswer(err error) bool {
 		(!e.Unconfirmed || e.ProbeForbiddenJSON)
 }
 
-// keycloakRealmNotFound tells a body that is a JSON object whose "error" is the string "Realm not found." exactly.
-// keycloakError tells a body that is Keycloak's own error: a JSON object with a string "error" member, which its error handler always
-// writes (S9 and G1 of lsn-main's verdict on 13e82922). {}, {"message":...} or {"error":5} is not one.
-func keycloakError(body []byte) bool {
+// maxErrorBody bounds the error body that keycloakError and keycloakRealmNotFound decode: Keycloak's error object is under 1 KiB, and
+// a larger body is decoded by no one, outside the slot of the large answers (C2 of lsn-main's verdict on 2fbec518).
+const maxErrorBody = 4 << 10
+
+// errorMessage is the "error" member of a body that is Keycloak's own error, or "". Keycloak's error is a JSON object whose keys are
+// "error", a non-empty JSON string (its error handler always writes one), and, maybe, "error_description", a string or null. A body
+// over maxErrorBody, {}, {"message":...}, {"Error":...} (a map, so the case of a key counts), the body of Spring, {"error":5},
+// {"error":null} or {"error":""} is not one; of members written twice, the last counts, as encoding/json reads them (F1 and F2 of
+// lsn-main's list on 2fbec518).
+func errorMessage(body []byte) string {
+	if len(body) > maxErrorBody {
+		return ""
+	}
 	var obj map[string]json.RawMessage
+	if json.Unmarshal(body, &obj) != nil {
+		return ""
+	}
+	for key, raw := range obj {
+		switch key {
+		case "error":
+		case "error_description":
+			if i := skipSpace(raw, 0); i >= len(raw) || raw[i] != '"' && raw[i] != 'n' {
+				return "" // a string, or null
+			}
+		default:
+			return ""
+		}
+	}
+	raw := obj["error"]
+	if i := skipSpace(raw, 0); i >= len(raw) || raw[i] != '"' {
+		return ""
+	}
 	var msg string
-	return json.Unmarshal(body, &obj) == nil && obj["error"] != nil && json.Unmarshal(obj["error"], &msg) == nil
+	if json.Unmarshal(raw, &msg) != nil {
+		return ""
+	}
+	return msg
 }
 
-func keycloakRealmNotFound(body []byte) bool {
-	var obj map[string]json.RawMessage
-	var msg string
-	return json.Unmarshal(body, &obj) == nil && obj["error"] != nil && json.Unmarshal(obj["error"], &msg) == nil &&
-		msg == "Realm not found."
+// ClientRefused tells a login that Keycloak refused as it refuses a client that is gone or whose secret is wrong: a 401 of the token
+// endpoint whose JSON names invalid_client. A 401 page of a gateway, other JSON or no body is a login with no verdict (F4 of
+// lsn-main's list on 2fbec518).
+func ClientRefused(err error) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Login && e.Status == http.StatusUnauthorized && e.Message == "invalid_client"
 }
+
+// AdminAPIRefused tells a 401 of the Admin API that is Keycloak's own (its JSON error), not the page of a gateway.
+func AdminAPIRefused(err error) bool {
+	var e *Error
+	return errors.As(err, &e) && !e.Login && e.Status == http.StatusUnauthorized && e.JSONBody
+}
+
+// keycloakError tells a body that is Keycloak's own error (errorMessage), not a page or another object in front of it (S9 and G1 of
+// lsn-main's verdict on 13e82922).
+func keycloakError(body []byte) bool { return errorMessage(body) != "" }
+
+// keycloakRealmNotFound tells Keycloak's own error whose "error" is "Realm not found." exactly.
+func keycloakRealmNotFound(body []byte) bool { return errorMessage(body) == "Realm not found." }
 
 // NoAnswer tells an error where Keycloak gave no answer: a transport error, the end of the request, a gateway status, or a 404 whose
 // probe got no answer. An answer that the operator refuses (over its bounds, a redirect) is not one (S6 of lsn-main's review).

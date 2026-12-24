@@ -21,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -107,7 +108,10 @@ func setProviders(ctx context.Context, checker platform.ProviderChecker, conditi
 	}
 	switch {
 	case err != nil:
-		cond.Status, cond.Reason, cond.Message = metav1.ConditionUnknown, lasuitev1alpha1.ReasonDetectionFailed, err.Error()
+		// A fixed text, the error in the log and returned (F5 of lsn-main's list on 2fbec518).
+		logf.FromContext(ctx).Error(err, "cannot check the providers of the managed components")
+		cond.Status, cond.Reason, cond.Message = metav1.ConditionUnknown, lasuitev1alpha1.ReasonDetectionFailed,
+			"the operator cannot read the providers that the cluster serves (the operator log has the error)"
 	case len(msgs) > 0:
 		cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, lasuitev1alpha1.ReasonProviderMissing,
 			strings.Join(msgs, "; ")

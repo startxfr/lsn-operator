@@ -130,6 +130,9 @@ func TestABodyCutShortIsNoAnswer(t *testing.T) {
 	if _, err := readBounded(strings.NewReader(""), 100, 10); !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Errorf("0 bytes of 10: %v", err)
 	}
+	if _, err := readBounded(strings.NewReader(strings.Repeat("a", 1<<20+10)), 4<<20, 2<<20); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Errorf("a cut after the first MiB: %v", err)
+	}
 	if b, err := readBounded(strings.NewReader("abc"), 100, 3); err != nil || string(b) != "abc" {
 		t.Errorf("3 bytes of 3: %q, %v", b, err)
 	}
@@ -342,6 +345,15 @@ func TestOnlyKeycloaksOwnJSON403OfTheListOpensTheGate(t *testing.T) {
 		"a 403, an empty object":     {probedKeycloak{listStatus: 403, listType: "application/json", listBody: []byte(`{}`)}, false},
 		"a 403, another message":     {probedKeycloak{listStatus: 403, listType: "application/json", listBody: []byte(`{"message":"Forbidden"}`)}, false},
 		"a 403, an error not a text": {probedKeycloak{listStatus: 403, listType: "application/json", listBody: []byte(`{"error":5}`)}, false},
+		// F1 of lsn-main's list on 2fbec518: Keycloak's error object only.
+		"a 403, a null error":     {probedKeycloak{listStatus: 403, listType: "application/json", listBody: []byte(`{"error":null}`)}, false},
+		"a 403, an empty error":   {probedKeycloak{listStatus: 403, listType: "application/json", listBody: []byte(`{"error":""}`)}, false},
+		"a 403, a null last":      {probedKeycloak{listStatus: 403, listType: "application/json", listBody: []byte(`{"error":"x","error":null}`)}, false},
+		"a 403, Error":            {probedKeycloak{listStatus: 403, listType: "application/json", listBody: []byte(`{"Error":"x"}`)}, false},
+		"a 403 of Spring":         {probedKeycloak{listStatus: 403, listType: "application/json", listBody: []byte(`{"timestamp":"t","status":403,"error":"Forbidden","path":"/admin/realms"}`)}, false},
+		"a 403, with description": {probedKeycloak{listStatus: 403, listType: "application/json", listBody: []byte(`{"error":"HTTP 403 Forbidden","error_description":"x"}`)}, true},
+		"a 403, a text last":      {probedKeycloak{listStatus: 403, listType: "application/json", listBody: []byte(`{"error":null,"error":"x"}`)}, true},
+		"a 403 over 4 KiB":        {probedKeycloak{listStatus: 403, listType: "application/json", listBody: []byte(`{"error":"` + strings.Repeat("x", 5<<10) + `"}`)}, false},
 	} {
 		tc.k.jsonNotFound = true
 		_, err := startHandler(t, tc.k).GetRealm(context.Background(), "acme")
@@ -446,5 +458,24 @@ func TestARefusedLoginOfTheProbeIsNamed(t *testing.T) {
 	var e *Error
 	if !errors.As(err, &e) || !e.ProbeLogin || e.ProbeStatus != 0 || !strings.Contains(err.Error(), "login of the probe") {
 		t.Errorf("%v (%+v)", err, e)
+	}
+}
+
+// TestAnErrorBodyIsReadWithinItsCap holds F2 of lsn-main's list on 2fbec518: an error body over 4 KiB is never decoded; a body of about
+// 1 MiB with many keys costs almost nothing to refuse.
+func TestAnErrorBodyIsReadWithinItsCap(t *testing.T) {
+	var b strings.Builder
+	b.WriteString(`{"error":"x"`)
+	for i := 0; b.Len() < 1<<20; i++ {
+		b.WriteString(`,"k` + strconv.Itoa(i) + `":1`)
+	}
+	b.WriteString("}")
+	body := []byte(b.String())
+	var got bool
+	if grown := allocOf(func() { got = keycloakError(body) || keycloakRealmNotFound(body) }); got || grown > 64<<10 {
+		t.Errorf("a body of %d bytes: %v, %d bytes allocated", len(body), got, grown)
+	}
+	if !keycloakError([]byte(`{"error":"HTTP 403 Forbidden"}`)) || !keycloakRealmNotFound([]byte(`{"error":"Realm not found."}`)) {
+		t.Error("Keycloak's own errors are refused")
 	}
 }

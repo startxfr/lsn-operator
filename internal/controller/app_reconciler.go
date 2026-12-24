@@ -1515,7 +1515,10 @@ func (r *appReconciler) openShift(ctx context.Context, a appObject) (bool, *step
 	}
 	t, err := r.detector.Detect(ctx)
 	if err != nil {
-		return false, &step{stateDegraded, lasuitev1alpha1.ReasonDetectionFailed, err.Error(), retryDelay}
+		// A fixed text, the error in the log; the step asks again after retryDelay (F5 of lsn-main's list on 2fbec518).
+		logf.FromContext(ctx).Error(err, "cannot detect the platform")
+		return false, &step{stateDegraded, lasuitev1alpha1.ReasonDetectionFailed,
+			"the operator cannot detect the platform of the cluster (the operator log has the error)", retryDelay}
 	}
 	return t == lasuitev1alpha1.PlatformOpenShift, nil
 }

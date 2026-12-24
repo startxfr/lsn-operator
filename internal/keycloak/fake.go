@@ -403,7 +403,13 @@ func (f *Fake) RoleMappings(_ context.Context, realm, userID string) (RoleMappin
 		byClient[c] = append(byClient[c], RoleRef{ID: "role-" + x, Name: role})
 	}
 	for _, c := range slices.Sorted(maps.Keys(byClient)) {
-		m.Clients = append(m.Clients, ClientRoles{ID: r.clientNamed(c).ID, ClientID: c, Roles: byClient[c]})
+		id := "id-" + c // a read makes nothing: the client of a role that is gone keeps an id of its own
+		for _, cl := range r.clients {
+			if cl.ClientID == c {
+				id = cl.ID
+			}
+		}
+		m.Clients = append(m.Clients, ClientRoles{ID: id, ClientID: c, Roles: byClient[c]})
 	}
 	if m.Count() == 0 {
 		return RoleMapping{}, ErrNothing

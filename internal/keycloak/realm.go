@@ -441,19 +441,36 @@ func (c *client) UserProfile(ctx context.Context, realm string) ([]byte, error) 
 		// body cut before its first byte, a proxy) is never taken for a profile, or the customisations of an admin would go (MF of
 		// lsn-main's verdict on ef05e0d1).
 		body := resp.Body()
-		var profile struct {
-			Attributes []json.RawMessage `json:"attributes"`
-		}
-		// A profile always has its attributes (username, email at least): {} of a gateway is no profile (S5 of lsn-main's verdict
-		// on 13e82922).
-		if resp.StatusCode() != http.StatusOK || !jsonObjectStart(body) || json.Unmarshal(body, &profile) != nil ||
-			len(profile.Attributes) == 0 {
+		// A profile always has its attributes (username, email at least), each with its name: {} of a gateway, [null] or [{}] is no
+		// profile (S5 of lsn-main's verdict on 13e82922, its nit and lsn-security's on 2fbec518).
+		if resp.StatusCode() != http.StatusOK || !jsonObjectStart(body) || !profileAttributesNamed(body) {
 			return &Error{Op: op, Status: resp.StatusCode(), Message: "not the user profile of a realm"}
 		}
 		out = body
 		return nil
 	})
 	return out, err
+}
+
+// profileAttributesNamed tells a user profile whose "attributes" (that exact key) is a non-empty list of objects that each have a
+// non-empty string "name".
+func profileAttributesNamed(body []byte) bool {
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(body, &obj) != nil {
+		return false
+	}
+	var attrs []map[string]json.RawMessage
+	if json.Unmarshal(obj["attributes"], &attrs) != nil || len(attrs) == 0 {
+		return false
+	}
+	for _, a := range attrs {
+		raw := a["name"]
+		var name string
+		if a == nil || len(raw) == 0 || raw[0] != '"' || json.Unmarshal(raw, &name) != nil || name == "" {
+			return false
+		}
+	}
+	return true
 }
 
 func (c *client) SetUserProfile(ctx context.Context, realm string, config []byte) error {
@@ -627,8 +644,8 @@ func (c *client) AuthenticatorConfig(ctx context.Context, realm, id string) (*Au
 		}
 		// A 204, an empty 200, {} or null decode to nothing: never taken for the configuration asked for, which a write would then
 		// reset (MH of lsn-main's verdict on 13e82922), as GetRealm checks the name.
-		if cfg == nil || gocloak.PString(cfg.ID) != id {
-			return &Error{Op: op, Status: http.StatusOK, Message: "not the configuration asked for"}
+		if id == "" || cfg == nil || gocloak.PString(cfg.ID) != id {
+			return &Error{Op: op, Unusable: true, Message: "an answer that is not the configuration asked for"} // no status invented
 		}
 		out = &AuthenticatorConfig{ID: gocloak.PString(cfg.ID), Alias: gocloak.PString(cfg.Alias), Config: cfg.Config}
 		return nil

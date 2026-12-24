@@ -379,7 +379,8 @@ only on Keycloak's own JSON 403 to its list of the realms, or once a realm of it
 list or a 403 page proves nothing. So does a list of the realms over the operator's bounds (count, bytes or values):
 an admin of Keycloak shortens the display names or removes realms, and the message of `IdentityReady` says so. That 404 proves
 the token, not its rights: before it disables the initial admin, or deletes the Secret of a given admin, the operator also reads,
-with an admin that works, that its client holds `create-realm` as a realm role of its own (its direct realm roles only: through a
+with an admin that works, that Keycloak itself took the token of its client (the 404 above) and that this client holds `create-realm` as a
+realm role of its own (its direct realm roles only: through a
 group or a composite role, the admin stays, with a note).
 
 The operator assumes that no team user holds `manage-realm` or `realm-admin` in a Suite realm: a Suite realm is administered by the
@@ -661,7 +662,10 @@ that you run too. The mark is not the only guard: before the Secret of a given a
 asks Keycloak whether the client `lsn-operator` of `v0.5` is still there, and runs the step whatever the mark says (after a new
 bootstrap, which deletes that Secret, for instance). When Keycloak cannot say (a lookup or a login that fails, a client of `v0.5` over
 the bounds of the operator), no admin goes in that pass: the Secret of a given admin stays, the initial admin is only recorded if it is
-already disabled, and the message of `IdentityReady` says why. That check runs for a Keycloak that the operator runs, and for the
+already disabled, and the message of `IdentityReady` says why. The check runs only in a pass where an admin is about to go; a given
+Secret that the check of the pass did not see stays until the next pass. At the move, a client of `v0.5` whose lookup is empty counts
+as gone only when Keycloak refuses its login as it refuses a client that is gone (`invalid_client`); any other answer, a 401 page of a
+gateway included, keeps the platform on it, with a note. That check runs for a Keycloak that the operator runs, and for the
 Secret of a given admin; on an external Keycloak, check by hand that the client `lsn-operator` is gone (master realm, Clients) before
 you delete the Secret of its admin.
 
@@ -683,6 +687,9 @@ Shared Keycloaks and the client of `v0.5`, until `v0.13`:
   realms of the other one as well, a grant wider than it needs.
 - With fine-grained admin permissions, the admin may see a part of master only: the lookup of `master-realm` proves that one client,
   and the reads of the roles are what that admin may view. Give the operator an admin of the whole master realm for the move.
+
+An initial admin that Keycloak refuses (its password was changed) is tried at the check of the client of `v0.5` and again by the
+retire: two refused logins per pass, which count twice against the brute-force detection of Keycloak.
 
 Do not give a `SuitePlatform` a name that ends in `-realm`: Keycloak makes a client `<realm>-realm` in master for every realm, so the
 realm `lsn-operator-<p>` of a Suite and the client `lsn-operator-<p>-realm` of a platform named `<p>-realm` would share a name.

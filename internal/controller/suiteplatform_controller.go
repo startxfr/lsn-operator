@@ -118,8 +118,11 @@ func (r *SuitePlatformReconciler) reconcile(ctx context.Context, req ctrl.Reques
 
 	detected, err := platform.Resolve(ctx, r.Detector, sp.Spec.Platform)
 	if err != nil {
-		setState(&sp.Status.Conditions, sp.Generation, stateDegraded,
-			lasuitev1alpha1.ReasonDetectionFailed, err.Error())
+		// The error of discovery names the API server and the address that it dials, which every Suite copies: a fixed text, the
+		// error in the log and as the error of the pass (F5 of lsn-main's list on 2fbec518).
+		logf.FromContext(ctx).Error(err, "cannot detect the platform")
+		setState(&sp.Status.Conditions, sp.Generation, stateDegraded, lasuitev1alpha1.ReasonDetectionFailed,
+			"the operator cannot detect the platform of the cluster (the operator log has the error)")
 		return ctrl.Result{}, r.updateStatus(ctx, sp, statusBefore, err)
 	}
 	sp.Status.DetectedPlatform = detected
