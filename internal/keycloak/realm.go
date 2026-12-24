@@ -134,9 +134,11 @@ func (c *client) GetRealm(ctx context.Context, name string) (*Realm, error) {
 			// Keycloak's own 404 of a realm that is not there is the JSON object {"error":"Realm not found."}: a typed verdict for the
 			// gates that measure that the Admin API took the token (AdminNotFound). A body that the transport dropped (not JSON) or
 			// that is not that object never sets it.
-			// The transport keeps the body of an error only when it is JSON (S-b of lsn-main's verdict on ef05e0d1).
-			return &Error{Op: op, Status: resp.StatusCode(), Message: capMessage(resp.Status()), JSONBody: keycloakError(resp.Body()),
-				AdminNotFound: resp.StatusCode() == http.StatusNotFound && keycloakRealmNotFound(resp.Body())}
+			// The transport keeps the body of an error only when it is JSON (S-b of lsn-main's verdict on ef05e0d1); it is decoded
+			// once (lsn-main's nit on f8cb1241).
+			msg := errorMessage(resp.Body())
+			return &Error{Op: op, Status: resp.StatusCode(), Message: capMessage(resp.Status()), JSONBody: msg != "", KeycloakError: msg,
+				AdminNotFound: resp.StatusCode() == http.StatusNotFound && msg == realmNotFoundText}
 		}
 		var r readRealm
 		if resp.StatusCode() != http.StatusOK || json.Unmarshal(resp.Body(), &r) != nil || r.Realm != name ||
@@ -330,7 +332,7 @@ func (c *client) realmNames(ctx context.Context) ([]string, error) {
 		closeRaw(resp)
 		if resp.IsError() || resp.StatusCode() != http.StatusOK {
 			return &Error{Op: op, Status: resp.StatusCode(), Message: capMessage(resp.Status()),
-				JSONBody: keycloakError(read.body)}
+				JSONBody: keycloakError(read.body), KeycloakError: errorMessage(read.body)}
 		}
 		// Decoded here, strictly, whatever the Content-Type says: a proxy page or anything but a list of realms, each with its
 		// name, confirms nothing.
@@ -637,6 +639,9 @@ func (c *client) SetRequirement(ctx context.Context, realm, flow string, e Execu
 func (c *client) AuthenticatorConfig(ctx context.Context, realm, id string) (*AuthenticatorConfig, error) {
 	var out *AuthenticatorConfig
 	op := "read authenticator configuration " + id + " in realm " + realm
+	if id == "" {
+		return nil, &Error{Op: op, Unusable: true, Message: "no configuration is asked for (an empty id)"}
+	}
 	err := c.call(ctx, op, func(token string) error {
 		cfg, err := c.gc.GetAuthenticatorConfig(ctx, token, realm, id)
 		if err != nil {

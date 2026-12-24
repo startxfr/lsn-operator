@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"helm.sh/helm/v4/pkg/chart/common"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -556,9 +557,9 @@ func (r *appReconciler) run(ctx context.Context, a appObject) step {
 	if s != nil {
 		return *s
 	}
-	caps, err := render.Capabilities(r.discovery)
-	if err != nil {
-		return step{stateDegraded, lasuitev1alpha1.ReasonApplyFailed, err.Error(), retryDelay}
+	caps, s := capabilitiesStep(ctx, r.discovery)
+	if s != nil {
+		return *s
 	}
 
 	app, refuse, s := builtinList(a, r.app.releaseApp(), app)
@@ -1505,6 +1506,19 @@ func (r *appReconciler) fileScanner(ctx context.Context, a appObject) (bool, *st
 		return false, s
 	}
 	return true, nil
+}
+
+// capabilitiesStep reads the version and the API of the cluster for the render. Its error names the API server and the address that
+// it dials: a fixed text in the condition, the error in the log, and the step asks again after retryDelay (F5 of lsn-main's verdict
+// on f8cb1241).
+func capabilitiesStep(ctx context.Context, dc discovery.DiscoveryInterface) (*common.Capabilities, *step) {
+	caps, err := render.Capabilities(dc)
+	if err != nil {
+		logf.FromContext(ctx).Error(err, "cannot read the capabilities of the cluster")
+		return nil, &step{stateDegraded, lasuitev1alpha1.ReasonApplyFailed,
+			"the operator cannot read the version and the API of the cluster (the operator log has the error)", retryDelay}
+	}
+	return caps, nil
 }
 
 // openShift tells whether the app renders for OpenShift: spec.openshift, or the platform

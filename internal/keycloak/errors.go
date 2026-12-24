@@ -82,6 +82,12 @@ type Error struct {
 	ProbeOverBounds bool
 	// OverBounds is set, with Unusable, on a JSON list over the bounds of its request.
 	OverBounds bool
+	// LoginError is the "error" of Keycloak's own error body of a refused login (errorMessage of the body that the transport kept),
+	// or "": read from the body alone.
+	LoginError string
+	// KeycloakError is the "error" of Keycloak's own error body of a status that is not a success, or "". Set by GetRealm and by the
+	// list of the realms, with JSONBody.
+	KeycloakError string
 	// JSONBody is set on a status that is not a success when its body is Keycloak's own error, a JSON object with a string "error"
 	// member (the transport drops any body that is not JSON): not a page in front of it, an empty body, an array or another object.
 	// Set by GetRealm and by the list of the realms.
@@ -191,55 +197,74 @@ const maxErrorBody = 4 << 10
 // {"error":null} or {"error":""} is not one; of members written twice, the last counts, as encoding/json reads them (F1 and F2 of
 // lsn-main's list on 2fbec518).
 func errorMessage(body []byte) string {
+	msg, _ := errorFields(body)
+	return msg
+}
+
+// errorFields are the "error" and the "error_description" of Keycloak's own error (errorMessage), or "", "".
+func errorFields(body []byte) (msg, description string) {
 	if len(body) > maxErrorBody {
-		return ""
+		return "", ""
 	}
 	var obj map[string]json.RawMessage
 	if json.Unmarshal(body, &obj) != nil {
-		return ""
+		return "", ""
 	}
 	for key, raw := range obj {
 		switch key {
 		case "error":
 		case "error_description":
 			if i := skipSpace(raw, 0); i >= len(raw) || raw[i] != '"' && raw[i] != 'n' {
-				return "" // a string, or null
+				return "", "" // a string, or null
 			}
 		default:
-			return ""
+			return "", ""
 		}
 	}
 	raw := obj["error"]
+	// Defence only: the decode into a string below already refuses a number or an object, and null leaves msg empty.
 	if i := skipSpace(raw, 0); i >= len(raw) || raw[i] != '"' {
-		return ""
+		return "", ""
 	}
-	var msg string
-	if json.Unmarshal(raw, &msg) != nil {
-		return ""
+	if json.Unmarshal(raw, &msg) != nil || msg == "" {
+		return "", ""
 	}
-	return msg
+	_ = json.Unmarshal(obj["error_description"], &description) // a string, or null: ""
+	return msg, description
 }
 
-// ClientRefused tells a login that Keycloak refused as it refuses a client that is gone or whose secret is wrong: a 401 of the token
-// endpoint whose JSON names invalid_client. A 401 page of a gateway, other JSON or no body is a login with no verdict (F4 of
-// lsn-main's list on 2fbec518).
-func ClientRefused(err error) bool {
+// ClientGone tells a login that Keycloak refused as it refuses a client that is gone or disabled: a 401 of the token endpoint whose
+// body is Keycloak's own error, invalid_client (F4' and A1 of lsn-main's rulings on f8cb1241). The code is read from the body
+// (errorMessage), never from a reason phrase or another shape.
+func ClientGone(err error) bool { return loginRefusedWith(err, "invalid_client") }
+
+// CredentialsRefused tells a login whose credentials Keycloak refuses: a client that is gone (invalid_client), or one that is there
+// with another secret (unauthorized_client, Keycloak 26 for a wrong or expired secret).
+func CredentialsRefused(err error) bool {
+	return loginRefusedWith(err, "invalid_client") || loginRefusedWith(err, "unauthorized_client")
+}
+
+func loginRefusedWith(err error, code string) bool {
 	var e *Error
-	return errors.As(err, &e) && e.Login && e.Status == http.StatusUnauthorized && e.Message == "invalid_client"
+	return errors.As(err, &e) && e.Login && e.Status == http.StatusUnauthorized && e.LoginError == code
 }
 
-// AdminAPIRefused tells a 401 of the Admin API that is Keycloak's own (its JSON error), not the page of a gateway.
+// AdminAPIRefused tells a 401 of the Admin API that is Keycloak's own: its error object says "HTTP 401 Unauthorized", as the 404 of a
+// realm says "Realm not found." (A3 of lsn-main's rulings on f8cb1241). An RFC 6750 invalid_token of something in front is not.
 func AdminAPIRefused(err error) bool {
 	var e *Error
-	return errors.As(err, &e) && !e.Login && e.Status == http.StatusUnauthorized && e.JSONBody
+	return errors.As(err, &e) && !e.Login && e.Status == http.StatusUnauthorized && e.KeycloakError == "HTTP 401 Unauthorized"
 }
 
 // keycloakError tells a body that is Keycloak's own error (errorMessage), not a page or another object in front of it (S9 and G1 of
 // lsn-main's verdict on 13e82922).
 func keycloakError(body []byte) bool { return errorMessage(body) != "" }
 
+// realmNotFoundText is the "error" of Keycloak's own JSON 404 of a realm that is not there.
+const realmNotFoundText = "Realm not found."
+
 // keycloakRealmNotFound tells Keycloak's own error whose "error" is "Realm not found." exactly.
-func keycloakRealmNotFound(body []byte) bool { return errorMessage(body) == "Realm not found." }
+func keycloakRealmNotFound(body []byte) bool { return errorMessage(body) == realmNotFoundText }
 
 // NoAnswer tells an error where Keycloak gave no answer: a transport error, the end of the request, a gateway status, or a 404 whose
 // probe got no answer. An answer that the operator refuses (over its bounds, a redirect) is not one (S6 of lsn-main's review).

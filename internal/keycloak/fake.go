@@ -141,7 +141,7 @@ func (f *Fake) realm(op, name string) (*fakeRealm, error) {
 	}
 	r, ok := f.realms[name]
 	if !ok {
-		return nil, &Error{Op: op, Status: http.StatusNotFound, Message: "Realm not found."}
+		return nil, &Error{Op: op, Status: http.StatusNotFound, Message: realmNotFoundText}
 	}
 	return r, nil
 }

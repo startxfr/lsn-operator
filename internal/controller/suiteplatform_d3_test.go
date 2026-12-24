@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,6 +35,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/version"
+	"k8s.io/client-go/discovery"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -62,8 +65,9 @@ func (r refusing) refusal(op string) error {
 	if r.err != nil {
 		return r.err
 	}
-	// Keycloak's refusal: a 401 of the token endpoint that names invalid_client.
-	return &keycloak.Error{Op: op, Status: http.StatusUnauthorized, Login: true, Message: "invalid_client"}
+	// Keycloak 26's refusal of a secret: a 401 of the token endpoint whose body says unauthorized_client.
+	return &keycloak.Error{Op: op, Status: http.StatusUnauthorized, Login: true, Message: "unauthorized_client",
+		LoginError: "unauthorized_client"}
 }
 
 func (r refusing) Login(ctx context.Context) error {
@@ -464,7 +468,7 @@ func TestTheClientMustWorkBeforeTheInitialAdminGoes(t *testing.T) {
 		t.Fatal(err)
 	}
 	own := keycloak.ClientCredentials{ClientID: "lsn-operator-dev", Secret: string(creds.Data[keyClientSecret])}
-	note, err := d.r.retireInitialAdmin(context.Background(), d.sp, managedTarget(d.sp, d.kc), creds, own, "")
+	note, err := d.r.retireInitialAdmin(context.Background(), d.sp, managedTarget(d.sp, d.kc), creds, own, "", false)
 	if err != nil || !strings.Contains(note, "not disabled yet") || d.fake.UserDisabled(keycloak.MasterRealm, "temp-admin") {
 		t.Errorf("retire with a client that the Admin API refuses: note %q err %v", note, err)
 	}
@@ -474,7 +478,8 @@ func TestTheClientMustWorkBeforeTheInitialAdminGoes(t *testing.T) {
 type adminAPIRefused struct{ keycloak.Admin }
 
 func (adminAPIRefused) GetRealm(context.Context, string) (*keycloak.Realm, error) {
-	return nil, &keycloak.Error{Op: "get realm", Status: http.StatusUnauthorized, JSONBody: true} // Keycloak's own 401
+	return nil, &keycloak.Error{Op: "get realm", Status: http.StatusUnauthorized, JSONBody: true,
+		KeycloakError: "HTTP 401 Unauthorized"} // Keycloak's own 401
 }
 
 // TestOnlyAManagedKeycloakRetiresAnAdmin checks that a Keycloak of the customer has no retirement and no given Secret.
@@ -979,8 +984,10 @@ func TestAFailedLegacyStepKeepsTheAdmins(t *testing.T) {
 		d.fake.RemoveClient(keycloak.MasterRealm, identity.LegacyOperatorClientID)
 		d.r.NewKeycloakAdmin = func(_ keycloak.Config, creds keycloak.Credentials) (keycloak.Admin, error) {
 			if c, ok := creds.(keycloak.ClientCredentials); ok {
-				// A client logs in only while it exists.
-				return refusing{Admin: d.fake, refuse: func() bool { return d.fake.ClientByClientID(keycloak.MasterRealm, c.ClientID) == nil }}, nil
+				// A client logs in only while it exists; once gone, Keycloak answers invalid_client.
+				return refusing{Admin: d.fake, refuse: func() bool { return d.fake.ClientByClientID(keycloak.MasterRealm, c.ClientID) == nil },
+					err: &keycloak.Error{Op: "log in", Status: http.StatusUnauthorized, Login: true, Message: "invalid_client",
+						LoginError: "invalid_client"}}, nil
 			}
 			return d.fake, nil
 		}
@@ -1880,8 +1887,12 @@ func TestOnlyKeycloaksRefusalMeansGone(t *testing.T) {
 		refusal *keycloak.Error
 		moves   bool
 	}{
-		"a 401 page":     {&keycloak.Error{Op: "log in", Status: http.StatusUnauthorized, Login: true}, false},
-		"invalid_client": {&keycloak.Error{Op: "log in", Status: http.StatusUnauthorized, Login: true, Message: "invalid_client"}, true},
+		"a 401 page": {&keycloak.Error{Op: "log in", Status: http.StatusUnauthorized, Login: true}, false},
+		"invalid_client": {&keycloak.Error{Op: "log in", Status: http.StatusUnauthorized, Login: true, Message: "invalid_client",
+			LoginError: "invalid_client"}, true},
+		// F4' of lsn-main's rulings on f8cb1241: the client is there with another secret, so the move waits.
+		"unauthorized_client": {&keycloak.Error{Op: "log in", Status: http.StatusUnauthorized, Login: true,
+			Message: "unauthorized_client", LoginError: "unauthorized_client"}, false},
 	} {
 		d := newD3(t)
 		ctx := context.Background()
@@ -1909,7 +1920,11 @@ func TestOnlyKeycloaksRefusalMeansGone(t *testing.T) {
 		}
 		why, note, err := d.r.bootstrapOperatorClient(ctx, d.sp, managedTarget(d.sp, d.kc))
 		moved := string(mustCreds(t, d).Data[keyClientID]) == "lsn-operator-dev"
-		if err != nil || moved != tc.moves || !tc.moves && !strings.Contains(why+note, "not Keycloak's refusal of a client") {
+		want := "not Keycloak's refusal of a client"
+		if name == "unauthorized_client" {
+			want = "Keycloak refuses the secret of the client"
+		}
+		if err != nil || moved != tc.moves || !tc.moves && !strings.Contains(why+note, want) {
 			t.Errorf("%s: moved %v, why %q, note %q, %v", name, moved, why, note, err)
 		}
 	}
@@ -2048,8 +2063,236 @@ func TestTheGivenSecretGoesOnlyAsTheCheckSawIt(t *testing.T) {
 	hidden := false
 	d.r.APIReader = hideOnce{Reader: d.c, name: identity.BootstrapAdminSecretName("dev"), hidden: &hidden}
 	_, note := d.pass()
-	if !d.given() || !strings.Contains(note, "did not check in this pass") {
+	if !d.given() || !strings.Contains(note, "it appeared during this pass") {
 		t.Errorf("given %v, legacy %v, note %q", d.given(),
 			d.fake.ClientByClientID(keycloak.MasterRealm, identity.LegacyOperatorClientID) != nil, note)
+	}
+}
+
+// usedGivenAdmin gives the platform a given admin whose Secret is marked used, as after a bootstrap with it.
+func usedGivenAdmin(t *testing.T, d *d3) {
+	t.Helper()
+	d.give()
+	s := mustCreds(t, d)
+	s.Annotations[annotationGivenUsed] = "kc-uid"
+	if err := d.c.Update(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// legacyClientOfV05 puts the client lsn-operator of v0.5 in master.
+func legacyClientOfV05(t *testing.T, d *d3) {
+	t.Helper()
+	if _, err := d.fake.CreateClient(context.Background(), keycloak.MasterRealm, keycloak.OIDCClient{
+		ClientID: identity.LegacyOperatorClientID, Enabled: true, Secret: "shared", ServiceAccountsEnabled: true,
+		Attributes: map[string]string{keycloak.ManagedAttribute: keycloak.LegacyOwner}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestNoRecordWhileTheCheckCannotConcludeAndAGivenAdminWaits holds S-A of lsn-main's final ruling on f8cb1241, specs (1) and (2): the
+// check of the client of v0.5 cannot conclude and the initial admin is disabled already. With a used given Secret there, nothing is
+// recorded and the Secret stays, with the note at every pass; with no given Secret, the retire is recorded, with the note in that pass.
+func TestNoRecordWhileTheCheckCannotConcludeAndAGivenAdminWaits(t *testing.T) {
+	for _, given := range []bool{true, false} {
+		d := newD3(t)
+		ctx := context.Background()
+		d.pass()
+		s := mustCreds(t, d)
+		delete(s.Annotations, annotationAdminRetired)
+		if err := d.c.Update(ctx, s); err != nil {
+			t.Fatal(err)
+		}
+		legacyClientOfV05(t, d)
+		if given {
+			usedGivenAdmin(t, d)
+		}
+		logins, disables := 0, 0
+		d.r.NewKeycloakAdmin = func(_ keycloak.Config, creds keycloak.Credentials) (keycloak.Admin, error) {
+			if cr, admin := creds.(keycloak.AdminPassword); admin {
+				return refusing{Admin: m4Fault{Admin: d.fake, how: "a 503", logins: &logins, disables: &disables},
+					refuse: func() bool {
+						return cr.Username == "temp-admin" && d.fake.UserDisabled(keycloak.MasterRealm, "temp-admin")
+					}, err: disabledAccount()}, nil
+			}
+			return d.fake, nil
+		}
+		passes := 1
+		if given {
+			passes = 2
+		}
+		for pass := range passes {
+			_, note, err := d.r.bootstrapOperatorClient(ctx, d.sp, managedTarget(d.sp, d.kc))
+			recorded := d.annotations()[annotationAdminRetired] == "kc-uid"
+			if err != nil || disables != 0 || recorded == given || !strings.Contains(note, "the initial admin of Keycloak is disabled already") ||
+				given && !d.given() {
+				t.Errorf("given %v, pass %d: %v, recorded %v, %d disables, note %q", given, pass, err, recorded, disables, note)
+			}
+		}
+	}
+}
+
+// TestAnUnusedGivenAdminIsNeverTriedAndItsNoteIsMeasured holds S-A of lsn-main's final ruling on f8cb1241, specs (3) to (5): once the
+// retire is recorded, an unused given Secret starts no check (no login with it, over 3 passes) and gets the neutral note; through the
+// hideOnce race it never gets "delete it"; in a pass whose check concluded gone on the Secret it read, it gets "delete it".
+func TestAnUnusedGivenAdminIsNeverTriedAndItsNoteIsMeasured(t *testing.T) {
+	ctx := context.Background()
+	// (3) after the record, no login with the unused given admin, and the neutral note.
+	d := newD3(t)
+	d.pass()
+	d.give()
+	for pass := range 3 {
+		d.logins = nil
+		_, note := d.pass()
+		if slices.Contains(d.logins, "boot-admin") || !strings.Contains(note, "that the operator does not use; before you delete it") {
+			t.Errorf("(3) pass %d: logins %v, note %q", pass, d.logins, note)
+		}
+	}
+	// (4) the race: absent at the first read, present at finishGiven's read, with the retire pending: never "delete it".
+	d = newD3(t)
+	d.pass()
+	s := mustCreds(t, d)
+	delete(s.Annotations, annotationAdminRetired)
+	if err := d.c.Update(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	d.give()
+	hidden := false
+	d.r.APIReader = hideOnce{Reader: d.c, name: identity.BootstrapAdminSecretName("dev"), hidden: &hidden}
+	if _, note := d.pass(); strings.Contains(note, "does not need: delete it") {
+		t.Errorf("(4) note %q", note)
+	}
+	// (5) the check of this pass concluded gone on the Secret that it read: "delete it".
+	d = newD3(t)
+	d.pass()
+	s = mustCreds(t, d)
+	delete(s.Annotations, annotationAdminRetired)
+	if err := d.c.Update(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	d.give()
+	if _, note := d.pass(); !strings.Contains(note, "does not need: delete it") {
+		t.Errorf("(5) note %q", note)
+	}
+}
+
+// failingVersion fails the version of the cluster, as client-go does when the API server does not answer.
+type failingVersion struct{ discovery.DiscoveryInterface }
+
+func (failingVersion) ServerVersion() (*version.Info, error) {
+	return nil, &url.Error{Op: "Get", URL: "https://api.example.org/version", Err: errors.New("dial tcp 192.0.2.10:443: i/o timeout")}
+}
+
+// TestACapabilitiesErrorKeepsTheAPIServerOut holds F5 of lsn-main's verdict on f8cb1241 (C-S1 of lsn-security): the error of the
+// capabilities of the cluster is a fixed text in the condition of an app.
+func TestACapabilitiesErrorKeepsTheAPIServerOut(t *testing.T) {
+	_, s := capabilitiesStep(context.Background(), failingVersion{})
+	if s == nil || strings.Contains(s.message, "example.org") || strings.Contains(s.message, "192.0.2.10") ||
+		!strings.Contains(s.message, "operator log has the error") {
+		t.Errorf("%+v", s)
+	}
+}
+
+// TestARefusedReloginIsSaidAsALogin holds A5 of lsn-security's R11 on f8cb1241: a refused login (the login again inside a call) reads
+// as a login, not as a 401 of the Admin API.
+func TestARefusedReloginIsSaidAsALogin(t *testing.T) {
+	why, refused := adminAPIReady(context.Background(), gateAdmin{err: &keycloak.Error{Op: "log in to the master realm",
+		Status: http.StatusUnauthorized, Login: true, Message: "invalid_client", LoginError: "invalid_client"}})
+	if refused || !strings.Contains(why, "cannot log in") {
+		t.Errorf("%q, refused %v", why, refused)
+	}
+}
+
+// countWrites counts the creates and the updates of clients.
+type countWrites struct {
+	keycloak.Admin
+	n *int
+}
+
+func (a countWrites) CreateClient(ctx context.Context, realm string, c keycloak.OIDCClient) (string, error) {
+	*a.n++
+	return a.Admin.CreateClient(ctx, realm, c)
+}
+
+func (a countWrites) UpdateClient(ctx context.Context, realm string, c keycloak.OIDCClient) error {
+	*a.n++
+	return a.Admin.UpdateClient(ctx, realm, c)
+}
+
+// TestKeycloaksRefusalMakesTheClientAgain holds F4' of lsn-main's rulings on f8cb1241 on the path that makes a refused client again:
+// Keycloak's invalid_client (gone) and unauthorized_client (another secret) make it again; a 401 page makes nothing.
+func TestKeycloaksRefusalMakesTheClientAgain(t *testing.T) {
+	for name, tc := range map[string]struct {
+		refusal *keycloak.Error
+		again   bool
+	}{
+		"invalid_client": {&keycloak.Error{Op: "log in", Status: http.StatusUnauthorized, Login: true, Message: "invalid_client",
+			LoginError: "invalid_client"}, true},
+		"unauthorized_client": {&keycloak.Error{Op: "log in", Status: http.StatusUnauthorized, Login: true,
+			Message: "unauthorized_client", LoginError: "unauthorized_client"}, true},
+		"a 401 page": {&keycloak.Error{Op: "log in", Status: http.StatusUnauthorized, Login: true}, false},
+	} {
+		d := newD3(t)
+		d.pass()
+		writes, refused := 0, true
+		refusal := tc.refusal
+		d.r.NewKeycloakAdmin = func(_ keycloak.Config, creds keycloak.Credentials) (keycloak.Admin, error) {
+			if _, own := creds.(keycloak.ClientCredentials); own {
+				return refusing{Admin: d.fake, refuse: func() bool { return refused }, err: refusal}, nil
+			}
+			return countWrites{Admin: refusing{Admin: d.fake, refuse: func() bool { return false }}, n: &writes}, nil
+		}
+		_, _ = d.pass()
+		if (writes > 0) != tc.again {
+			t.Errorf("%s: %d client writes, want made again %v", name, writes, tc.again)
+		}
+	}
+}
+
+// TestTheGivenSecretThatGoesIsTheOneTheCheckSaw holds A4 of lsn-security's R11 on f8cb1241 (after its reviewer A's spec): a given
+// Secret deleted and made again by another admin while the pass runs is not deleted unseen.
+func TestTheGivenSecretThatGoesIsTheOneTheCheckSaw(t *testing.T) {
+	d := newD3(t)
+	ctx := context.Background()
+	d.give()
+	d.pass()
+	usedGivenAdmin(t, d)
+	key := client.ObjectKey{Namespace: "lasuite-dev", Name: identity.BootstrapAdminSecretName("dev")}
+	inner := d.r.NewKeycloakAdmin
+	bootLogins, replaced := 0, false
+	d.r.NewKeycloakAdmin = func(cfg keycloak.Config, creds keycloak.Credentials) (keycloak.Admin, error) {
+		if _, ok := creds.(keycloak.AdminPassword); ok {
+			bootLogins++
+			// The targetAdmin of finishGiven, after its read of the Secret.
+			if !replaced && strings.Contains(string(debug.Stack()), ".finishGiven(") {
+				replaced = true
+				old := &corev1.Secret{}
+				if err := d.c.Get(ctx, key, old); err != nil {
+					t.Fatal(err)
+				}
+				if err := d.c.Delete(ctx, old); err != nil {
+					t.Fatal(err)
+				}
+				made := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name},
+					Data: map[string][]byte{"username": []byte("other-admin"), "password": []byte("another")}}
+				if err := d.c.Create(ctx, made); err != nil {
+					t.Fatal(err)
+				}
+				// The fake client checks no UID and starts a new object at the same ResourceVersion; an API server gives the Secret
+				// made again another UID and another version. One update gives it another version here.
+				made.Labels = map[string]string{"made": "again"}
+				if err := d.c.Update(ctx, made); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		return inner(cfg, creds)
+	}
+	_, note := d.pass()
+	if !replaced {
+		t.Fatalf("the replacement did not run (%d logins), note %q", bootLogins, note)
+	}
+	if err := d.c.Get(ctx, key, &corev1.Secret{}); err != nil {
+		t.Errorf("the new given Secret, which no check of this pass saw, was deleted: %v; note %q", err, note)
 	}
 }

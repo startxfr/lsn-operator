@@ -675,16 +675,6 @@ func New(cfg Config, creds Credentials) (Admin, error) {
 var oauthErrorCodes = []string{"invalid_request", "invalid_client", "invalid_grant", "unauthorized_client",
 	"unsupported_grant_type", "invalid_scope", "access_denied", "temporarily_unavailable", "server_error"}
 
-// oauthErrorCode is the error code of RFC 6749 that text names, or "".
-func oauthErrorCode(text string) string {
-	for _, code := range oauthErrorCodes {
-		if strings.Contains(text, `"`+code+`"`) || strings.Contains(text, ": "+code) {
-			return code
-		}
-	}
-	return ""
-}
-
 // accessToken returns a valid token, logging in again when the cached one expires.
 func (c *client) accessToken(ctx context.Context) (string, error) {
 	c.mu.Lock()
@@ -692,28 +682,38 @@ func (c *client) accessToken(ctx context.Context) (string, error) {
 	if c.token != "" && c.now().Before(c.expires) {
 		return c.token, nil
 	}
-	jwt, err := c.creds.login(ctx, c.gc)
+	// The body of a refused login comes from the transport (a JSON error, within its bounds), so that its code is read from the
+	// body alone, never from gocloak's text, which carries the reason phrase and a decode that ignores the case of a key (A1 and A2
+	// of lsn-main's rulings on f8cb1241).
+	lctx, read := withLargeRead(ctx, defaultBounds)
+	jwt, err := c.creds.login(lctx, c.gc)
+	body := read.body
+	read.release()
 	if err != nil {
 		err = wrap("log in to the master realm", err)
-		// A password grant that Keycloak refuses answers 400 invalid_grant, not 401, whatever the reason: a wrong password, a
-		// disabled account ("Account disabled"), a brute-force lockout, an account not fully set up. For the credentials, all
-		// mean that Keycloak refuses them (ErrUnauthorized); only a disabled account is ErrAccountDisabled, since nothing else
-		// says that the account is disabled.
+		code, description := errorFields(body)
 		var e *Error
 		if errors.As(err, &e) {
 			e.Login = true
+			e.LoginError = code
 		}
-		if errors.As(err, &e) && e.Status == http.StatusBadRequest && strings.Contains(e.Message, "invalid_grant") {
+		// Keycloak 26 answers a disabled account with 400 invalid_grant "Account disabled", and a wrong or locked user with 401
+		// invalid_grant "Invalid user credentials" (lsn-security's nit on f8cb1241). Only that body, exactly, says that the account is
+		// disabled; a 400 without it stays a 400, which proves nothing.
+		if errors.As(err, &e) && code == "invalid_grant" && (e.Status == http.StatusBadRequest || e.Status == http.StatusUnauthorized) {
+			e.Disabled = e.Status == http.StatusBadRequest && description == "Account disabled"
 			e.Status = http.StatusUnauthorized
-			e.Disabled = strings.Contains(strings.ToLower(e.Message), "account disabled")
 			e.Message = "the credentials are refused (invalid_grant)"
 			if e.Disabled {
 				e.Message = "the account is disabled (invalid_grant)"
 			}
 		} else if errors.As(err, &e) && !e.Unusable {
 			// The text of an answer of the token endpoint reaches conditions that teams read: its status says enough, with the
-			// error code of OAuth 2.0 when it names one of RFC 6749 (a closed list: n9 of lsn-main's reviews).
-			e.Message = oauthErrorCode(e.Message)
+			// error code of OAuth 2.0 of its body when it is one of RFC 6749 (a closed list: n9 of lsn-main's reviews).
+			e.Message = ""
+			if slices.Contains(oauthErrorCodes, code) {
+				e.Message = code
+			}
 		}
 		return "", err
 	}

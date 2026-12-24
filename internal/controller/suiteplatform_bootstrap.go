@@ -139,6 +139,9 @@ func joinNotes(notes ...string) string {
 // it, or why it cannot tell.
 func (r *SuitePlatformReconciler) clientWorks(ctx context.Context, t bootstrapTarget, own keycloak.ClientCredentials) (string, error) {
 	why, err := r.logsIn(ctx, t.config, own)
+	if why == errWrongSecret {
+		why = errRefused // either way these credentials are refused: the client is made again (F4' of lsn-main's rulings)
+	}
 	if err != nil || why != "" {
 		return why, err
 	}
@@ -154,12 +157,17 @@ func (r *SuitePlatformReconciler) clientWorks(ctx context.Context, t bootstrapTa
 	}
 }
 
-// errRefused is read by bootstrapOperatorClient (a refused client is made again) and giveLegacyRoles (a refused client of v0.5 is
-// gone): both take it only from Keycloak's own refusal (keycloak.ClientRefused, keycloak.AdminAPIRefused). moveOperatorClient reads
-// any other answer of logsIn as "does not work", which fails closed.
+// errRefused is read by bootstrapOperatorClient (a refused client is made again: invalid_client, unauthorized_client, or the Admin
+// API's own 401) and giveLegacyRoles (only invalid_client means that the client of v0.5 is gone; unauthorized_client is a note): both
+// take it only from Keycloak's own body (keycloak.ClientGone, keycloak.CredentialsRefused, keycloak.AdminAPIRefused).
+// moveOperatorClient reads any other answer of logsIn as "does not work", which fails closed.
 
-// errRefused is what logsIn says when Keycloak refuses the credentials.
-const errRefused = "refused"
+// errRefused is what logsIn says when Keycloak refuses the credentials as those of a client that is gone or disabled
+// (invalid_client), and errWrongSecret when it refuses their secret, the client being there (unauthorized_client).
+const (
+	errRefused     = "refused"
+	errWrongSecret = "refused secret"
+)
 
 // logsIn tells whether creds log in to the target: "" when they do, errRefused when
 // Keycloak refuses them, or why it cannot tell.
@@ -171,13 +179,16 @@ func (r *SuitePlatformReconciler) logsIn(ctx context.Context, cfg keycloak.Confi
 	switch err := admin.Login(ctx); {
 	case err == nil:
 		return "", nil
-	case keycloak.ClientRefused(err):
+	case keycloak.ClientGone(err):
 		return errRefused, nil
+	case keycloak.CredentialsRefused(err):
+		// unauthorized_client: Keycloak refuses this secret, and the client is there (F4' of lsn-main's rulings on f8cb1241).
+		return errWrongSecret, nil
 	case errors.Is(err, keycloak.ErrUnauthorized):
 		// A 401 that is not Keycloak's invalid_client (a page of a gateway): the client may be there, and nothing is decided on it
 		// (F4 of lsn-main's list on 2fbec518).
-		return "the " + capText(creds.ClientID) + " client gets a 401 that is not Keycloak's refusal of a client (invalid_client): " +
-			"something in front of Keycloak may answer", nil
+		return "the " + capText(creds.ClientID) + " client gets a 401 that is not Keycloak's refusal of a client" + oauthNote(err) +
+			": something in front of Keycloak, or Keycloak for a reason of its own, answers", nil
 	default:
 		return "the " + capText(creds.ClientID) + " client cannot log in: " + keycloakText(ctx, err), nil
 	}
@@ -304,18 +315,22 @@ func (r *SuitePlatformReconciler) finishBootstrap(ctx context.Context, sp *lasui
 	// The client of the operator v0.5 goes first, with an admin of the target that works, while one does: the own client of the
 	// platform only has create-realm, which cannot delete a client of the master realm. This comes before the Secret of a given
 	// admin is deleted and before the initial admin is disabled, since either may be the admin that works.
-	givenToDelete := t.givenSecret != "" && creds.Annotations[annotationGivenUsed] == t.marker
-	if givenToDelete {
-		// Only a Secret that is still there: a pass that stopped after its delete has nothing of it to keep.
+	// The given Secret, used or not, while it is there: it may be the last admin that can delete the client of v0.5 (S-A of lsn-main's
+	// verdict on f8cb1241). Only a Secret that is still there: a pass that stopped after its delete has nothing of it to keep.
+	givenExists := false
+	if t.givenSecret != "" {
 		err := r.reader().Get(ctx, client.ObjectKey{Namespace: sp.Spec.Namespace, Name: t.givenSecret}, &corev1.Secret{})
 		if client.IgnoreNotFound(err) != nil {
 			return "", err
 		}
-		givenToDelete = err == nil
+		givenExists = err == nil
 	}
+	givenToDelete := givenExists && creds.Annotations[annotationGivenUsed] == t.marker
 	retirePending := t.retireAdmin && creds.Annotations[annotationAdminRetired] != t.marker
 	unchecked := ""       // why Keycloak could not say whether the client of v0.5 is gone: then no admin goes in this pass
 	givenChecked := false // the check of this pass covered the given Secret that it saw: only then may it go (F6 of lsn-main's list)
+	// An unused given Secret never starts the check by itself: a login with a stale password at every pass would get that admin
+	// locked out (H1 of lsn-security, lsn-main's final ruling on S-A).
 	if creds.Annotations[annotationLegacyPending] == "" && (givenToDelete || retirePending) {
 		// The mark is an intent, and a documented step (a new bootstrap) deletes the Secret that holds it: before an admin goes,
 		// Keycloak says whether the client of v0.5 is still there, and the step runs whatever the mark said (M4 of lsn-security's
@@ -334,7 +349,7 @@ func (r *SuitePlatformReconciler) finishBootstrap(ctx context.Context, sp *lasui
 				return "", err
 			}
 		default:
-			givenChecked = givenToDelete // Keycloak said that the client of v0.5 is gone
+			givenChecked = givenExists // Keycloak said that the client of v0.5 is gone (or nothing was asked: a shared Keycloak)
 		}
 	}
 	if creds.Annotations[annotationLegacyPending] != "" {
@@ -363,7 +378,7 @@ func (r *SuitePlatformReconciler) finishBootstrap(ctx context.Context, sp *lasui
 		if err := r.setAnnotation(ctx, creds, annotationLegacyPending, ""); err != nil {
 			return "", err
 		}
-		givenChecked = true // the step ran to its end: the client of v0.5 is gone
+		givenChecked = givenExists // the step ran to its end: the client of v0.5 is gone, for the given Secret read before
 		if legacyDone != "" {
 			notes = append(notes, legacyDone)
 		}
@@ -378,7 +393,7 @@ func (r *SuitePlatformReconciler) finishBootstrap(ctx context.Context, sp *lasui
 		}
 	}
 	if retirePending { // as the check of this pass saw it, never read again after it (F6 of lsn-main's list on 2fbec518)
-		note, err := r.retireInitialAdmin(ctx, sp, t, creds, own, unchecked)
+		note, err := r.retireInitialAdmin(ctx, sp, t, creds, own, unchecked, givenToDelete)
 		if err != nil {
 			return "", err
 		}
@@ -409,6 +424,23 @@ func (r *SuitePlatformReconciler) legacyStillThere(ctx context.Context, sp *lasu
 		return false, capCondition(keycloakText(ctx, err)), nil
 	}
 	return old.Owner() == keycloak.LegacyOwner, "", nil
+}
+
+// inParens is " (" + s + ")", or "" for an empty s.
+func inParens(s string) string {
+	if s == "" {
+		return ""
+	}
+	return " (" + s + ")"
+}
+
+// oauthNote names the OAuth 2.0 code of Keycloak's own error body of a refused login, when it is one of RFC 6749 (a closed list), or "".
+func oauthNote(err error) string {
+	var e *keycloak.Error
+	if errors.As(err, &e) && e.Message != "" && e.Login {
+		return " (" + e.Message + ")"
+	}
+	return ""
 }
 
 // kubeError is an error of the Kubernetes API in a step that also reads Keycloak: it ends the pass, with its backoff.
@@ -464,7 +496,8 @@ func (r *SuitePlatformReconciler) finishGiven(ctx context.Context, sp *lasuitev1
 	if creds.Annotations[annotationGivenUsed] == t.marker {
 		// A Secret that is gone already (a pass that stopped after its delete) only has its mark to clear (S3 of lsn-main's verdict
 		// on 13e82922).
-		err := r.reader().Get(ctx, client.ObjectKeyFromObject(secret), &corev1.Secret{})
+		seen := &corev1.Secret{}
+		err := r.reader().Get(ctx, client.ObjectKeyFromObject(secret), seen)
 		switch {
 		case apierrors.IsNotFound(err):
 			return "", r.setAnnotation(ctx, creds, annotationGivenUsed, "")
@@ -476,9 +509,10 @@ func (r *SuitePlatformReconciler) finishGiven(ctx context.Context, sp *lasuitev1
 				identity.LegacyOperatorClientID + " of the operator v0.5 is gone: " + unchecked, nil
 		}
 		if !checked {
-			// It came back after the check of this pass read it: the next pass checks it (F6 of lsn-main's list on 2fbec518).
-			return "the Secret " + t.givenSecret + " of the bootstrap admin is kept: the operator did not check in this pass that " +
-				"the client " + identity.LegacyOperatorClientID + " of the operator v0.5 is gone", nil
+			// It came back after the check of this pass read it (absent then, present now): the next pass checks it (F6 of lsn-main's
+			// list on 2fbec518).
+			return "the Secret " + t.givenSecret + " of the bootstrap admin is kept: it appeared during this pass, after the check of " +
+				"the client " + identity.LegacyOperatorClientID + " of the operator v0.5; the next pass checks it", nil
 		}
 		// The admin that a person gave goes only once Keycloak itself took the token of the client of the operator, and that client
 		// holds create-realm, as before the initial admin goes (SHOULD (b) of lsn-main's addendum on ef05e0d1, S2 of its verdict on
@@ -502,7 +536,13 @@ func (r *SuitePlatformReconciler) finishGiven(ctx context.Context, sp *lasuitev1
 		if why != "" {
 			return "the Secret " + t.givenSecret + " of the bootstrap admin is kept: " + why, nil
 		}
-		if err := r.Delete(ctx, secret); client.IgnoreNotFound(err) != nil {
+		// The very Secret that this pass read and checked: one made again since by another admin is not deleted unseen (A4 of
+		// lsn-security's R11 on f8cb1241).
+		uid, version := seen.UID, seen.ResourceVersion
+		if err := r.Delete(ctx, secret, client.Preconditions{UID: &uid, ResourceVersion: &version}); client.IgnoreNotFound(err) != nil {
+			if apierrors.IsConflict(err) {
+				return "the Secret " + t.givenSecret + " of the bootstrap admin changed during this pass: the next pass checks it", nil
+			}
 			return "", fmt.Errorf("delete the Secret %s of the bootstrap admin that was used: %w", t.givenSecret, err)
 		}
 		logf.FromContext(ctx).Info("deleted the bootstrap admin Secret after its use", "secret", t.givenSecret)
@@ -515,11 +555,19 @@ func (r *SuitePlatformReconciler) finishGiven(ctx context.Context, sp *lasuitev1
 	case err != nil:
 		return "", err
 	}
-	if unchecked != "" {
+	switch {
+	case unchecked != "":
 		// It may be the last admin that works before the step of the client of v0.5: keep it (lsn-main's nit on 2fbec518).
 		return "the Secret " + t.givenSecret + " holds an admin of the master realm: keep it until the operator can check that the " +
-			"client " + identity.LegacyOperatorClientID + " of the operator v0.5 is gone", nil
+			"client " + identity.LegacyOperatorClientID + " of the operator v0.5 is gone" + inParens(unchecked), nil
+	case !checked:
+		// "delete it" only once the check of this pass measured, on the Secret that it read, that the client is gone (H2 of
+		// lsn-security, lsn-main's final ruling on S-A); else a neutral text.
+		return "the Secret " + t.givenSecret + " holds an admin of the master realm that the operator does not use; before you " +
+			"delete it, check by hand that the client " + identity.LegacyOperatorClientID + " of the operator v0.5 is gone " +
+			"(identity.md)", nil
 	}
+
 	return "the Secret " + t.givenSecret + " holds an admin of the master realm that the operator does not need: delete it", nil
 }
 
@@ -527,7 +575,7 @@ func (r *SuitePlatformReconciler) finishGiven(ctx context.Context, sp *lasuitev1
 // What it cannot check is a note at every pass, and nothing is recorded: only a disabled account, or the disable that it just
 // did, is recorded.
 func (r *SuitePlatformReconciler) retireInitialAdmin(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform, t bootstrapTarget,
-	creds *corev1.Secret, own keycloak.ClientCredentials, unchecked string) (string, error) {
+	creds *corev1.Secret, own keycloak.ClientCredentials, unchecked string, givenToDelete bool) (string, error) {
 	initial := &corev1.Secret{}
 	switch err := r.reader().Get(ctx, client.ObjectKey{Namespace: sp.Spec.Namespace, Name: t.adminSecret}, initial); {
 	case apierrors.IsNotFound(err):
@@ -542,10 +590,18 @@ func (r *SuitePlatformReconciler) retireInitialAdmin(ctx context.Context, sp *la
 		return "", err
 	}
 	switch err := admin.Login(ctx); {
+	case errors.Is(err, keycloak.ErrAccountDisabled) && unchecked != "" && givenToDelete:
+		// Not recorded while the check of the client of v0.5 cannot conclude and a used given Secret is there (the one the operator
+		// would delete, maybe the last admin): the record would end the check of the next passes (S-A, lsn-main's final ruling on
+		// f8cb1241). The note shows at every pass; the record comes in the first pass where the check concludes.
+		return "the initial admin of Keycloak is disabled already, but the operator records it only once it can check that the client " +
+			identity.LegacyOperatorClientID + " of the operator v0.5 is gone: " + unchecked, nil
 	case errors.Is(err, keycloak.ErrAccountDisabled) && unchecked != "":
-		// Recorded, and said: the check of the client of v0.5 did not conclude (lsn-main's nit on 2fbec518).
+		// With no used given Secret, no admin of the operator is left to lose: recorded, and said in this pass; the client of v0.5
+		// is then checked by hand (lsn-main's final ruling on S-A, identity.md).
 		return "the initial admin of Keycloak is disabled already; the operator cannot check that the client " +
-				identity.LegacyOperatorClientID + " of the operator v0.5 is gone: " + unchecked,
+				identity.LegacyOperatorClientID + " of the operator v0.5 is gone (" + unchecked + "), and does not check it again by " +
+				"itself: check it by hand (identity.md)",
 			r.setAnnotation(ctx, creds, annotationAdminRetired, t.marker)
 	case errors.Is(err, keycloak.ErrAccountDisabled):
 		return "", r.setAnnotation(ctx, creds, annotationAdminRetired, t.marker)
@@ -733,6 +789,11 @@ func (r *SuitePlatformReconciler) giveLegacyRoles(ctx context.Context, cfg keycl
 			return "", err
 		case still == errRefused:
 			return "", nil // refused: gone, the way out
+		case still == errWrongSecret:
+			// Keycloak refuses the secret of the client: it is there, with another secret (F4' of lsn-main's rulings on f8cb1241).
+			return "it is not found by its clientId, but Keycloak refuses the secret of the client " + capText(legacy.ClientID) +
+				" (unauthorized_client), so it is there with another secret: the move waits; an admin of Keycloak checks it " +
+				"(identity.md)", nil
 		case still != "":
 			// A login with no answer, or another failure, proves nothing: the move waits (M2 of lsn-security's R11 on 13e82922).
 			return "it is not found by its clientId, and its credentials give no verdict (" + capText(still) + "): the move waits", nil
@@ -1112,9 +1173,14 @@ func adminAPIReady(ctx context.Context, admin keycloak.Admin) (why string, refus
 		return "", false
 	case keycloak.AdminAPIRefused(err):
 		return "the Admin API refuses its token (401)", true
+	case errors.As(err, &e) && e.Login && errors.Is(err, keycloak.ErrUnauthorized):
+		// A refused login (the login again inside a call), said as a login, before the 401 of the Admin API (A5 of lsn-security's
+		// R11 on f8cb1241).
+		return "it cannot log in: " + err.Error(), false
 	case errors.Is(err, keycloak.ErrUnauthorized):
-		// A 401 that is not Keycloak's own (a page): not ready, and the client is not made again on it (F4 of lsn-main's list).
-		return "the Admin API answers 401 with a body that is not Keycloak's own error: something in front of it may answer", false
+		// A 401 that is not Keycloak's own: not ready, and the client is not made again on it (F4 of lsn-main's list).
+		return "the Admin API answers 401 without Keycloak's own error" + oauthNote(err) + ": something in front of it may answer",
+			false
 	case keycloak.NoAnswer(err):
 		return "the Admin API does not answer: " + keycloakText(ctx, err), false
 	case errors.As(err, &e) && e.Login:

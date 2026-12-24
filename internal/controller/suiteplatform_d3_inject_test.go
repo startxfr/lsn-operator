@@ -80,9 +80,14 @@ func (a rvAdmin) valid() error {
 			return fmt.Errorf("log in: %w", keycloak.ErrUnauthorized)
 		}
 	case keycloak.ClientCredentials:
-		cl := a.h.f.ClientByClientID(keycloak.MasterRealm, c.ClientID)
-		if cl == nil || cl.Secret != c.Secret {
-			return &keycloak.Error{Op: "log in", Status: http.StatusUnauthorized, Login: true, Message: "invalid_client"}
+		// As Keycloak 26 answers: invalid_client for a client that is gone, unauthorized_client for a wrong secret.
+		switch cl := a.h.f.ClientByClientID(keycloak.MasterRealm, c.ClientID); {
+		case cl == nil:
+			return &keycloak.Error{Op: "log in", Status: http.StatusUnauthorized, Login: true, Message: "invalid_client",
+				LoginError: "invalid_client"}
+		case cl.Secret != c.Secret:
+			return &keycloak.Error{Op: "log in", Status: http.StatusUnauthorized, Login: true, Message: "unauthorized_client",
+				LoginError: "unauthorized_client"}
 		}
 	}
 	return nil

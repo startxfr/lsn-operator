@@ -4776,7 +4776,8 @@ func TestTheGatesMeasureKeycloak(t *testing.T) {
 			t.Errorf("readiness, %s: ready", name)
 		}
 	}
-	if _, refused := adminAPIReady(ctx, gateAdmin{err: &keycloak.Error{Status: http.StatusUnauthorized, JSONBody: true}}); !refused {
+	if _, refused := adminAPIReady(ctx, gateAdmin{err: &keycloak.Error{Status: http.StatusUnauthorized, JSONBody: true,
+		KeycloakError: "HTTP 401 Unauthorized"}}); !refused {
 		t.Error("readiness: Keycloak's 401 is not a refusal")
 	}
 	// F4 of lsn-main's list on 2fbec518: a 401 page is no refusal, so the client is not made again on it.
@@ -5145,6 +5146,9 @@ func TestA403PageIsNotReady(t *testing.T) {
 		"an error number": {"application/json", `{"error":5}`, false},
 		"Spring":          {"application/json", `{"timestamp":"t","status":403,"error":"Forbidden","path":"/admin/realms"}`, false},
 		"no body":         {"text/plain", "", false},
+		// lsn-main's verdict on f8cb1241: a description that is no text, and a body over the 4 KiB of an error.
+		"a description not a text": {"application/json", `{"error":"HTTP 403 Forbidden","error_description":5}`, false},
+		"over 4 KiB":               {"application/json", `{"error":"` + strings.Repeat("x", 5<<10) + `"}`, false},
 	} {
 		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/realms/master/protocol/openid-connect/token" {

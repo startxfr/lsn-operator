@@ -354,6 +354,8 @@ func TestOnlyKeycloaksOwnJSON403OfTheListOpensTheGate(t *testing.T) {
 		"a 403, with description": {probedKeycloak{listStatus: 403, listType: "application/json", listBody: []byte(`{"error":"HTTP 403 Forbidden","error_description":"x"}`)}, true},
 		"a 403, a text last":      {probedKeycloak{listStatus: 403, listType: "application/json", listBody: []byte(`{"error":null,"error":"x"}`)}, true},
 		"a 403 over 4 KiB":        {probedKeycloak{listStatus: 403, listType: "application/json", listBody: []byte(`{"error":"` + strings.Repeat("x", 5<<10) + `"}`)}, false},
+		// lsn-main's verdict on f8cb1241: an error_description that is neither a text nor null is no Keycloak object.
+		"a 403, a description not a text": {probedKeycloak{listStatus: 403, listType: "application/json", listBody: []byte(`{"error":"HTTP 403 Forbidden","error_description":5}`)}, false},
 	} {
 		tc.k.jsonNotFound = true
 		_, err := startHandler(t, tc.k).GetRealm(context.Background(), "acme")

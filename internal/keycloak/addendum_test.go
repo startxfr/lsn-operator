@@ -202,7 +202,11 @@ func TestTheReadsThatGateAWriteTakeA200List(t *testing.T) {
 		len(flows) != 1 || flows[0].Alias != "browser" {
 		t.Errorf("the flows: %+v, %v", flows, err)
 	}
-	for name, body := range map[string]string{"an empty object": `{}`, "no attribute": `{"attributes":[]}`} {
+	for name, body := range map[string]string{"an empty object": `{}`, "no attribute": `{"attributes":[]}`,
+		// The rows of lsn-main's verdict on f8cb1241: each attribute an object with a name that is a non-empty text, under "attributes".
+		"a null attribute": `{"attributes":[null]}`, "an attribute without name": `{"attributes":[{}]}`,
+		"Attributes": `{"Attributes":[{"name":"username"}]}`, "an empty name": `{"attributes":[{"name":""}]}`,
+		"a name not a text": `{"attributes":[{"name":5}]}`} {
 		if _, err := realmNotFoundServer(t, http.StatusOK, "application/json", body, `[]`).UserProfile(ctx, "acme"); err == nil {
 			t.Errorf("profile, %s: read", name)
 		}
