@@ -94,7 +94,7 @@ func (r *SuitePlatformReconciler) bootstrapOperatorClient(ctx context.Context, s
 		case err != nil:
 			return "", "", err
 		case why == "":
-			note, err := r.finishBootstrap(ctx, sp, t, creds, own)
+			note, err := r.finishBootstrap(ctx, sp, t, creds, own, "")
 			return "", note, err
 		case why != errRefused:
 			return why, "", nil
@@ -120,8 +120,8 @@ func (r *SuitePlatformReconciler) bootstrapOperatorClient(ctx context.Context, s
 	if err := r.markBootstrapped(ctx, creds, own, t.marker, src.given, false); err != nil {
 		return "", "", err
 	}
-	note, err = r.finishBootstrap(ctx, sp, t, creds, own)
-	return "", joinNotes(src.skipped, note), err
+	note, err = r.finishBootstrap(ctx, sp, t, creds, own, src.skipped)
+	return "", note, err
 }
 
 // joinNotes joins the notes that are not empty.
@@ -147,17 +147,19 @@ func (r *SuitePlatformReconciler) clientWorks(ctx context.Context, sp *lasuitev1
 		// fd09754d); a person decides.
 		secret := sp.Spec.Namespace + "/" + identity.OperatorClientSecretName(sp.Name)
 		return capCondition("Keycloak refuses the client " + capText(own.ClientID) + " (unauthorized_client): the secrets of " +
-			"Keycloak and of the Secret differ (changed in Keycloak, or another platform of the same name uses this Keycloak, or " +
-			"the Secret " + secret + " was changed in the cluster), its service accounts are disabled, or it was made a public or " +
-			"bearer-only client. Ways out: (1) restore, the only one that writes nothing: the client in Keycloak takes the " +
-			"clientSecret of the Secret, only if you know that the Secret holds the secret that the operator made (otherwise use " +
-			"(3), which makes a new random secret), or its settings come back (service accounts on, confidential); never copy the " +
-			"secret of Keycloak into the Secret while another platform of the same name may use this Keycloak: both would run on " +
-			"one client, with create-realm and the realm roles of both, and nothing would say so; (2) delete the client in " +
-			"Keycloak; (3) delete the Secret " + secret + ". The last two need an admin of the master realm; (3) does not clear " +
-			"bearer-only. (2), and the causes of the service accounts and of a public client, drop the admin roles of the realms " +
-			"of the Suites, which an admin gives back by hand (identity.md): prefer (1) or (3). With a platform of the same name " +
-			"on this Keycloak, every way out moves the refusal to the other one: rename or remove one of them"), nil
+			"Keycloak and of the Secret differ (changed or expired in Keycloak, a rotation policy, or another platform of the same " +
+			"name uses this Keycloak, or the Secret " + secret + " was changed in the cluster), its service accounts are disabled, " +
+			"or it was made a public client. Ways out, with the steps of each cause in identity.md (A refused client): (1) " +
+			"restore, the only one where the operator writes nothing: the client in Keycloak takes the clientSecret of the " +
+			"Secret, only if you know that the Secret holds the secret that the operator made (otherwise use (3), which makes a " +
+			"new random secret), or its settings come back; never copy the secret of Keycloak into the Secret while another " +
+			"platform of the same name may use this Keycloak: both would run on one client, with create-realm and the realm " +
+			"roles of both, and nothing would say so; (2) delete the client in Keycloak: the operator makes it again with the " +
+			"clientSecret of the Secret, so only under the same condition as (1), otherwise delete the Secret as well (3), for a " +
+			"new random secret; (3) delete the Secret " + secret + ". The last two need an admin of the master realm. (2), and " +
+			"the causes of the service accounts and of a public client, drop the admin roles of the realms of the Suites, which " +
+			"an admin gives back by hand (identity.md): prefer (1) or (3). With a platform of the same name on this Keycloak, " +
+			"every way out moves the refusal to the other one: rename or remove one of them"), nil
 	}
 	if err != nil || why != "" {
 		return why, err
@@ -205,10 +207,11 @@ func (r *SuitePlatformReconciler) logsIn(ctx context.Context, cfg keycloak.Confi
 		// A 401 that is not Keycloak's invalid_client or unauthorized_client: the client may be there, and nothing is decided on it
 		// (F4 of lsn-main's list on 2fbec518). Keycloak's own error body names its code (invalid_request for a service-account user
 		// that is disabled: lsn-main's nit on fb0caa75); without one, a page of something in front of it.
-		if note := oauthNote(err); note != "" {
-			return "the " + capText(creds.ClientID) + " client gets Keycloak's 401" + note + ", which is not a refusal of the " +
-				"client (a disabled service-account user answers invalid_request): an admin of Keycloak checks the client " +
-				"(identity.md)", nil
+		if code := keycloak.LoginCode(err); code != "" {
+			// A code of the closed list of RFC 6749, which something in front of Keycloak may send too (lsn-main's nit on 9caaabfb).
+			return "the " + capText(creds.ClientID) + " client gets a 401 with the OAuth 2.0 code (" + code + "), which is not a " +
+				"refusal of the client; Keycloak answers invalid_request for a disabled service-account user (identity.md, A refused " +
+				"client)", nil
 		}
 		return "the " + capText(creds.ClientID) + " client gets a 401 that is not Keycloak's refusal of a client: something in " +
 			"front of Keycloak answers", nil
@@ -344,10 +347,11 @@ func (r *SuitePlatformReconciler) markBootstrapped(ctx context.Context, creds *c
 // finishBootstrap does what comes after the client of the operator works, and can be done again at every pass: it deletes the
 // client of the operator v0.5 that is still to go, deletes the Secret of an admin that a person gave once it was used, and
 // retires the initial admin of a Keycloak that the operator runs (ADR-0025 D3). It returns the note for IdentityReady: what is
-// not done yet, and why.
+// not done yet, and why. skipped is what the caller's bootstrap or move already says of a refused admin: said once with the same text
+// of the check or of the step (lsn-main's nit on 9caaabfb).
 func (r *SuitePlatformReconciler) finishBootstrap(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform, t bootstrapTarget,
-	creds *corev1.Secret, own keycloak.ClientCredentials) (string, error) {
-	var notes []string
+	creds *corev1.Secret, own keycloak.ClientCredentials, skipped string) (string, error) {
+	notes := []string{skipped}
 	// The client of the operator v0.5 goes first, with an admin of the target that works, while one does: the own client of the
 	// platform only has create-realm, which cannot delete a client of the master realm. This comes before the Secret of a given
 	// admin is deleted and before the initial admin is disabled, since either may be the admin that works.
@@ -375,10 +379,8 @@ func (r *SuitePlatformReconciler) finishBootstrap(ctx context.Context, sp *lasui
 		// R11 on ef05e0d1). The mark is put back, so that it holds until the client is gone.
 		// Only a used given Secret is tried for it: one that the operator did not use is never tried (M1 of lsn-main's verdict on
 		// fd09754d); the initial admin is.
-		present, shared, skipped, why, err := r.legacyStillThere(ctx, sp, t, givenToDelete)
-		if skipped != "" {
-			notes = append(notes, skipped)
-		}
+		present, shared, checkSkipped, why, err := r.legacyStillThere(ctx, sp, t, givenToDelete)
+		notes = append(notes, checkSkipped)
 		switch {
 		case err != nil:
 			return "", err
@@ -509,16 +511,6 @@ func inParens(s string) string {
 		return ""
 	}
 	return " (" + s + ")"
-}
-
-// oauthNote names, for a refused login, the OAuth 2.0 code of Keycloak's own error body when it is one of RFC 6749 (a closed list), or
-// the fixed text of an invalid_grant (the credentials are refused, the account is disabled); "" for any other error.
-func oauthNote(err error) string {
-	var e *keycloak.Error
-	if errors.As(err, &e) && e.Message != "" && e.Login {
-		return " (" + e.Message + ")"
-	}
-	return ""
 }
 
 // kubeError is an error of the Kubernetes API in a step that also reads Keycloak: it ends the pass, with its backoff.
@@ -861,8 +853,8 @@ func (r *SuitePlatformReconciler) moveOperatorClient(ctx context.Context, sp *la
 		return "", "", err
 	}
 	logf.FromContext(ctx).Info("moved to the operator's own client of the master realm", "client", own.ClientID)
-	note, err := r.finishBootstrap(ctx, sp, t, creds, own)
-	return "", joinNotes(src.skipped, note), err
+	note, err := r.finishBootstrap(ctx, sp, t, creds, own, src.skipped)
+	return "", note, err
 }
 
 // giveLegacyRoles gives the own client the roles of the client of v0.5 before the move, and says why it could not: a Keycloak verdict
@@ -1312,7 +1304,7 @@ func adminAPIProven(ctx context.Context, admin keycloak.Admin) string {
 	case errors.As(err, &e) && e.AdminNotFound && e.ProbeOverBounds:
 		// Keycloak's own 404, and a list of the realms too long to read: no gate opens on that list (lsn-main's final ruling on
 		// ef05e0d1), and the way out is said (lsn-security's condition).
-		return "the list of the realms is over the operator's bounds (count, bytes or values), so the initial admin stays enabled; " +
+		return "the list of the realms is over the operator's bounds (count, bytes or values), so this step waits; " +
 			"an admin of Keycloak shortens the display names or removes realms (identity.md)"
 	default:
 		logf.FromContext(ctx).Info("the Admin API did not give Keycloak's own answer", "error", err.Error())

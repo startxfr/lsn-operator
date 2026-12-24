@@ -37,7 +37,7 @@ const (
 var k8sClient client.Client
 
 func TestMain(m *testing.M) {
-	env := &envtest.Environment{}
+	env := &envtest.Environment{UseExistingCluster: noExistingCluster()}
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		if dirs, _ := filepath.Glob(filepath.Join("..", "..", "bin", "k8s", "*")); len(dirs) > 0 {
 			env.BinaryAssetsDirectory = dirs[0]
@@ -358,4 +358,11 @@ func TestARolloutIsOverOnlyWhenNoOldPodIsLeft(t *testing.T) {
 			t.Errorf("StatefulSet, %s: %v, want %v", name, got, tc.want)
 		}
 	}
+}
+
+// noExistingCluster is UseExistingCluster false: envtest starts its own API server even when USE_EXISTING_CLUSTER is set, which alone
+// would aim these specs at the cluster of the current kube context (S9 of lsn-main's verdict on 9caaabfb).
+func noExistingCluster() *bool {
+	no := false
+	return &no
 }

@@ -275,8 +275,9 @@ func TestTheCostOfAnErrorBody(t *testing.T) {
 	runtime.ReadMemStats(&after)
 	alloc := after.TotalAlloc - before.TotalAlloc
 	t.Logf("login with a %d-byte 401 JSON body: %d bytes allocated, gone %v", len(big), alloc, ClientGone(err))
-	// About 1.5 times what it takes today (about 12 bytes per byte of body: the transport's buffer, gocloak's copy, the decode).
-	if ClientGone(err) || alloc > 18*uint64(len(big)) {
+	// About 1.5 times what it took on 9caaabfb: 16820888 bytes for this body, 11.7 bytes per byte (the transport's buffer, gocloak's
+	// copy, the decode; lsn-main's nit on 9caaabfb).
+	if ClientGone(err) || alloc > 16820888*3/2 {
 		t.Errorf("gone %v, %d bytes allocated", ClientGone(err), alloc)
 	}
 }

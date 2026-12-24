@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -85,8 +86,8 @@ type Error struct {
 	// LoginError is the "error" of Keycloak's own error body of a refused login (errorMessage of the body that the transport kept),
 	// or "": read from the body alone. A code of the answer, for predicates only: never put in a text.
 	LoginError string
-	// KeycloakError is the "error" of Keycloak's own error body of a status that is not a success, or "". Set by GetRealm and by the
-	// list of the realms, with JSONBody. Text of the answer, for predicates only: never put in a text.
+	// KeycloakError is the "error" of Keycloak's own error body of a status that is not a success, or "". Set by GetRealm, with
+	// JSONBody. Text of the answer, for predicates only: never put in a text.
 	KeycloakError string
 	// JSONBody is set on a status that is not a success when its body is Keycloak's own error, a JSON object with a string "error"
 	// member (the transport drops any body that is not JSON): not a page in front of it, an empty body, an array or another object.
@@ -247,6 +248,16 @@ func CredentialsRefused(err error) bool {
 func loginRefusedWith(err error, code string) bool {
 	var e *Error
 	return errors.As(err, &e) && e.Login && e.Status == http.StatusUnauthorized && e.LoginError == code
+}
+
+// LoginCode is the OAuth 2.0 code of the body of a refused login when it is one of the closed list of RFC 6749 (oauthErrorCodes), or
+// "": a text that a condition may carry, unlike LoginError itself.
+func LoginCode(err error) string {
+	var e *Error
+	if errors.As(err, &e) && e.Login && slices.Contains(oauthErrorCodes, e.LoginError) {
+		return e.LoginError
+	}
+	return ""
 }
 
 // AdminAPIRefused tells a 401 of the Admin API that is Keycloak's own: its error object says "HTTP 401 Unauthorized", as the 404 of a

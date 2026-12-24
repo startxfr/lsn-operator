@@ -62,6 +62,7 @@ func TestProviderInstalledAndRemoved(t *testing.T) {
 	env := &envtest.Environment{
 		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "config", "crd", "bases")},
 		ErrorIfCRDPathMissing: true,
+		UseExistingCluster:    noExistingCluster(),
 	}
 	cfg, err := env.Start()
 	if err != nil {
@@ -180,4 +181,12 @@ func TestProviderInstalledAndRemoved(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitProviders(30*time.Second, func(m string) bool { return strings.Contains(m, "CloudNativePG is not installed") })
+}
+
+// noExistingCluster is UseExistingCluster false: envtest starts its own API server even when
+// USE_EXISTING_CLUSTER is set, which alone would aim these specs at the cluster of the current kube
+// context (S9 of lsn-main's verdict on 9caaabfb).
+func noExistingCluster() *bool {
+	no := false
+	return &no
 }
