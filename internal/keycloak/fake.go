@@ -396,9 +396,19 @@ func (f *Fake) RoleMappings(_ context.Context, realm, userID string) (RoleMappin
 		return RoleMapping{}, ErrNothing
 	}
 	if m.Count() > maxRoleNames {
-		return RoleMapping{}, ErrTooManyRoles
+		return RoleMapping{}, &tooManyRoles{count: m.Count()}
 	}
 	return m, nil
+}
+
+func (f *Fake) RealmRoleMappings(_ context.Context, realm, userID string) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r, err := f.realm("read the realm role mappings of user "+userID+" in realm "+realm, realm)
+	if err != nil {
+		return nil, err
+	}
+	return append([]string{}, r.userRoles[userID]...), nil
 }
 
 func (f *Fake) GrantClientRoles(_ context.Context, realm, userID string, roles ClientRoles) error {
@@ -454,6 +464,23 @@ func (f *Fake) UserDisabled(realm, username string) bool {
 }
 
 // EnableUser enables a user again, as an admin in the console would.
+// SetRealmRoles adds realm roles to a realm, as an admin in the console would.
+func (f *Fake) SetRealmRoles(realm string, roles ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, role := range roles {
+		f.realms[realm].roles[role] = true
+	}
+}
+
+// RemoveRealmRole takes a realm role away from a user, as an admin in the console would.
+func (f *Fake) RemoveRealmRole(realm, userID, role string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r := f.realms[realm]
+	r.userRoles[userID] = slices.DeleteFunc(r.userRoles[userID], func(x string) bool { return x == role })
+}
+
 func (f *Fake) EnableUser(realm, username string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

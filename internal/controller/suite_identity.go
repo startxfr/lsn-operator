@@ -297,7 +297,8 @@ func (r *SuiteReconciler) lookOnlyUnlessOurs(ctx context.Context, admin keycloak
 	changed := false
 	for i := range rec.Realms {
 		// Only an entry as recordBeforeCreate adds it: one that the record follows (verified, revoked, with kept clients) stays
-		// (lsn-security's R11 on 374d9fdb).
+		// (lsn-security's R11 on 374d9fdb). recordRealm adds a plain entry before the create, so a followed one reaches here only if
+		// a later change records it otherwise: a guard, held by TestA409MakesALookOfAnotherOwnersRealmOnly.
 		if x := rec.Realms[i]; x.Name == name && !x.FromSpec && !x.Verified && !x.Revoked && len(x.Kept) == 0 {
 			rec.Realms[i].FromSpec, changed = true, true
 		}
@@ -982,12 +983,15 @@ func (r *SuiteReconciler) realmProblem(s *lasuitev1alpha1.Suite, what string, er
 	if errors.As(err, &notControlled) {
 		return 0, err
 	}
-	if keycloak.NoAnswer(err) {
-		// A transport error carries the URL of the Admin API and the address that it dials, which the teams that read this
-		// condition need not see (S10 of lsn-main's and S1 of lsn-security's reviews of 2cfb85af).
+	if text, kube, ok := maskedText(err); ok {
+		// A transport error carries the URL of the Admin API, or of the API server, and the address that it dials, which the teams
+		// that read this condition need not see (S10 of lsn-main's and S1 of lsn-security's reviews of 2cfb85af, S4 of
+		// lsn-security's R11 on ef05e0d1). An error of the Kubernetes API ends the pass, with its backoff.
 		logf.Log.WithName("identity").Error(err, what, "suite", identity.Owner(s))
-		setSuiteIdentity(s, metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady, what+": Keycloak did not answer "+
-			"(the operator log has the error)")
+		setSuiteIdentity(s, metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady, what+": "+text)
+		if kube {
+			return 0, err
+		}
 		return keycloakPoll, nil
 	}
 	setSuiteIdentity(s, metav1.ConditionFalse, lasuitev1alpha1.ReasonComponentNotReady, what+": "+err.Error())
@@ -1309,7 +1313,7 @@ func capText(v string) string {
 }
 
 // ownerFormat is an owner that the operator writes: the namespace and name of a Suite, or the name of a SuitePlatform.
-var ownerFormat = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(/[a-z0-9]([-.a-z0-9]{0,251}[a-z0-9])?)?$`)
+var ownerFormat = regexp.MustCompile(`^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?/)?[a-z0-9]([-.a-z0-9]{0,251}[a-z0-9])?$`)
 
 // ownerText is an owner read from Keycloak, for a condition: as it is when it has the format of the owners that the operator
 // writes, else a fixed text; anyone who may edit an attribute in Keycloak writes it (S7 of lsn-main's review of 374d9fdb).

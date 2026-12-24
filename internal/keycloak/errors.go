@@ -74,6 +74,18 @@ type Error struct {
 	ProbeUnusable bool
 	// ProbeLogin is set, with Unconfirmed, when the login of the probe was refused: the list said nothing.
 	ProbeLogin bool
+	// ProbeForbiddenJSON is set, with ProbeForbidden, when the list of the realms was refused by a 403 with a JSON body: Keycloak's
+	// own refusal of a client that may see no realm. An empty list, or a 403 page, sets ProbeForbidden alone.
+	ProbeForbiddenJSON bool
+	// ProbeOverBounds is set, with ProbeUnusable, when the list of the realms was a JSON list over its bounds: Keycloak's answer,
+	// too long to read. A page, an object or a body that is not JSON is ProbeUnusable alone.
+	ProbeOverBounds bool
+	// OverBounds is set, with Unusable, on a JSON list over the bounds of its request.
+	OverBounds bool
+	// JSONBody is set on a status that is not a success when it came with a JSON object as its body (the transport drops any body
+	// that is not JSON): Keycloak's own error, not a page in front of it, nor an empty body or an array. Set by GetRealm and by the
+	// list of the realms.
+	JSONBody bool
 	// Unusable is set on an answer that the operator refuses to read (ErrUnusable): an answer, never "no answer".
 	Unusable bool
 	// NoView is set on a list of all the clients of a realm that is empty: Keycloak leaves out what the caller may not view, and a
@@ -162,7 +174,11 @@ func ListedNotFound(err error) bool {
 // of the realms that names the realm of that 404 (S6 of lsn-main's review of 374d9fdb).
 func RealmNotFoundAnswer(err error) bool {
 	var e *Error
-	return errors.As(err, &e) && e.AdminNotFound && e.Status == http.StatusNotFound && !e.Login && !e.ProbeListed
+	// An allow-list of what the list of the realms may have answered (F-A of lsn-main's verdict on ef05e0d1): it confirmed the 404,
+	// or Keycloak refused it with its own JSON 403. A list that got 401, a refused login, a 404, a 5xx or no answer, that names the
+	// realm, that is empty, a page, a 403 page, or over its bounds proves nothing: no gate reads ProbeOverBounds.
+	return errors.As(err, &e) && e.AdminNotFound && e.Status == http.StatusNotFound && !e.Login &&
+		(!e.Unconfirmed || e.ProbeForbiddenJSON)
 }
 
 // keycloakRealmNotFound tells a body that is a JSON object whose "error" is the string "Realm not found." exactly.
@@ -196,11 +212,12 @@ func TransportError(op string, err error) error {
 	return &cappedError{op: op, err: err}
 }
 
-// ProbeAnswered tells a 404 whose list of the realms answered (it names the realm, or it is not one that the operator can use): the
-// token of the operator is good, so the Admin API works (lsn-main's review of 2cfb85af, S1).
+// ProbeAnswered tells a 404 whose list of the realms answered as Keycloak does: it names the realm, or it is a JSON list over its
+// bounds (a page, an object or a body that is not JSON is not): the token of the operator is good, so the Admin API works, for the
+// readiness only (lsn-main's review of 2cfb85af, S1; lsn-security's R11 on ef05e0d1). No gate reads it.
 func ProbeAnswered(err error) bool {
 	var e *Error
-	return errors.As(err, &e) && e.Status == http.StatusNotFound && e.Unconfirmed && !e.Login && (e.ProbeListed || e.ProbeUnusable)
+	return errors.As(err, &e) && e.Status == http.StatusNotFound && e.Unconfirmed && !e.Login && (e.ProbeListed || e.ProbeOverBounds)
 }
 
 // maxMessage bounds the text that an answer of Keycloak, or of something in front of it, puts into an Error: it reaches the
@@ -209,6 +226,9 @@ const maxMessage = 256
 
 // capMessage cuts a text that comes from an answer to maxMessage bytes, on a rune boundary.
 func capMessage(m string) string {
+	if len(m) > 4*maxMessage {
+		m = m[:4*maxMessage] // the cut below keeps a rune whole; what is past it is never read
+	}
 	m = SafeText(m)
 	if len(m) <= maxMessage {
 		return m
@@ -236,7 +256,11 @@ func SafeText(v string) string {
 	}, v)
 }
 
-func unsafeRune(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }
+// unsafeRune is a control or format character, or a line or paragraph separator (U+2028, U+2029: S10 of lsn-security's R11 on
+// ef05e0d1), which would start a line of its own in a condition.
+func unsafeRune(r rune) bool {
+	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r)
+}
 
 // wrap turns an error of gocloak into an *Error for an HTTP status, and adds op to any other error, its text cut by capMessage: a
 // decode error of a 2xx keeps the whole literal of a number that overflows (S3 of lsn-main's review of f684f820).
@@ -255,8 +279,10 @@ func wrap(op string, err error) error {
 		return &Error{Op: op, Status: refused.status, Message: "an answer that the operator does not take (a redirect is not followed)"}
 	}
 	if errors.Is(err, ErrUnusable) {
-		return &Error{Op: op, Unusable: true, Message: "keycloak gave an answer that the operator does not read (over its bounds, " +
-			"compressed, or not JSON)"}
+		var ue *unusableError
+		over := errors.As(err, &ue) && ue.overBounds
+		return &Error{Op: op, Unusable: true, OverBounds: over, Message: "keycloak gave an answer that the operator does not read " +
+			"(over its bounds, compressed, or not JSON)"}
 	}
 	var api *gocloak.APIError
 	if errors.As(err, &api) && api.Code != 0 {

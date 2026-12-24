@@ -141,6 +141,9 @@ type Admin interface {
 	// GrantClientRoles grants a user the roles of one client as RoleMappings names them, in one call; granting a role twice is not
 	// an error.
 	GrantClientRoles(ctx context.Context, realm, userID string, roles ClientRoles) error
+	// RealmRoleMappings returns the names of the realm roles granted to a user directly, within the default bounds: what a check of
+	// one realm role reads, whatever the number of its client roles (ME of lsn-main's verdict on ef05e0d1).
+	RealmRoleMappings(ctx context.Context, realm, userID string) ([]string, error)
 }
 
 // RoleRef is a role as a grant sends it.
@@ -178,6 +181,23 @@ func (m RoleMapping) Count() int {
 
 // ErrTooManyRoles is matched by the error of role mappings over maxRoleNames: what the operator does not copy, and says so.
 var ErrTooManyRoles = fmt.Errorf("more than %d roles", maxRoleNames)
+
+// tooManyRoles is the error of role mappings over maxRoleNames, with their number.
+type tooManyRoles struct{ count int }
+
+func (e *tooManyRoles) Error() string {
+	return fmt.Sprintf("%d roles, more than %d", e.count, maxRoleNames)
+}
+func (e *tooManyRoles) Is(target error) bool { return target == ErrTooManyRoles }
+
+// RoleCount is the number of roles of an error of ErrTooManyRoles, or 0.
+func RoleCount(err error) int {
+	var e *tooManyRoles
+	if errors.As(err, &e) {
+		return e.count
+	}
+	return 0
+}
 
 // Credentials log in to the master realm.
 type Credentials interface {
@@ -265,7 +285,7 @@ type answerBounds struct{ body, values int }
 //   - realmBounds are the bounds of a realm, decoded into a narrow type of 13 fields and at most maxRealmAttributes attributes.
 //   - roleMappingBounds are the bounds of the role mappings of a user, decoded into the ids and names of the roles only: maxRoleNames
 //     roles in Keycloak's shape (7 values each, and 4 per client) stay under the values, which refuse an answer before the decode
-//     (lsn-main's rulings on 374d9fdb); its body is read under the slot of the large answers.
+//     (lsn-main's rulings on 374d9fdb); its body is decoded under the slot of the large answers.
 var (
 	defaultBounds     = answerBounds{body: 1536 << 10, values: defaultJSONValues}
 	realmListBounds   = answerBounds{body: 12 << 20, values: 100000}
@@ -307,7 +327,13 @@ func boundsOf(ctx context.Context) answerBounds {
 var ErrUnusable = errors.New("an answer that the operator cannot use")
 
 // unusableError is ErrUnusable with why.
-type unusableError struct{ why string }
+// unusableError is an answer that the transport refuses to read. overBounds is set only on a JSON list over the bounds of its
+// request (a JSON Content-Type, valid UTF-8 on what was read, a JSON array): a page, a body that is not JSON or not UTF-8, a
+// compressed one or an object is never over its bounds (lsn-security's R11 on ef05e0d1).
+type unusableError struct {
+	why        string
+	overBounds bool
+}
 
 func (e *unusableError) Error() string { return "keycloak answered " + e.why }
 
@@ -355,44 +381,86 @@ func (b boundedAnswers) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	if ce := resp.Header.Get("Content-Encoding"); len(body) > 0 && ce != "" && !strings.EqualFold(ce, "identity") {
-		if !success {
-			return keep(nil)
-		}
-		return nil, &unusableError{"with a Content-Encoding that the operator did not ask for"}
-	}
-	ct := resp.Header.Get("Content-Type")
+	keepBody, err := verdictOf(resp.StatusCode, resp.Header.Get("Content-Type"), resp.Header.Get("Content-Encoding"), body, bounds)
 	switch {
-	case len(body) > bounds.body && success:
-		return nil, &unusableError{fmt.Sprintf("with more than %d bytes", bounds.body)}
-	case len(body) == 0:
-		return keep(nil)
-	case !jsonContentType(ct) && success:
-		return nil, &unusableError{fmt.Sprintf("%d with a body that is not JSON", resp.StatusCode)}
-	case success && !utf8.Valid(body):
-		// encoding/json makes each byte that is not UTF-8 three bytes (U+FFFD) and grows its buffer for it: refused before any
-		// decode (MB of lsn-main's review of 374d9fdb). Keycloak answers UTF-8.
-		return nil, &unusableError{"with a body that is not UTF-8"}
-	case success && jsonValuesOver(body, bounds.values):
-		return nil, &unusableError{fmt.Sprintf("with more than %d JSON values, or with a body that is not JSON", bounds.values)}
-	case success:
-		if s, ok := req.Context().Value(largeReadKey{}).(*largeRead); ok {
-			// A large answer is decoded two at a time, whatever the number of workers: the slot is taken once the body is read,
-			// so that a Keycloak slow to send holds none, and given back by the reader once it decoded the body, which it reads
-			// from here, with no copy (S1 of lsn-main's review of a979a23f, MB of its review of 374d9fdb).
-			if len(body) > defaultBounds.body {
-				if err := s.acquire(req.Context()); err != nil {
-					return nil, err
-				}
-			}
-			s.body = body
-		}
-		return keep(body)
-	case len(body) > bounds.body || !jsonContentType(ct) || !utf8.Valid(body) || jsonValuesOver(body, bounds.values):
+	case err != nil:
+		return nil, err
+	case !keepBody:
 		return keep(nil) // a status that is not a success keeps its status, never a body that is not one to read
+	}
+	if s, ok := req.Context().Value(largeReadKey{}).(*largeRead); ok {
+		// A large answer is decoded two at a time, whatever the number of workers: the slot is taken once the body is read, so
+		// that a Keycloak slow to send holds none, and given back by the reader once it decoded the body, which it reads from here,
+		// with no copy (S1 of lsn-main's review of a979a23f, MB of its review of 374d9fdb). The JSON body of an error is given too,
+		// for a reader that tells Keycloak's own error from a page (F-A of lsn-main's verdict on ef05e0d1).
+		if success && len(body) > defaultBounds.body {
+			if err := s.acquire(req.Context()); err != nil {
+				return nil, err
+			}
+		}
+		s.body = body
 	}
 	return keep(body)
 }
+
+// verdictOf says what boundedAnswers does with a body that it read: refuses the answer (an error, for a 2xx only), keeps the body, or
+// drops it (a status that is not a success keeps its status, never a body that is not one to read).
+func verdictOf(status int, ct, encoding string, body []byte, bounds answerBounds) (bool, error) {
+	success := status < 300
+	if len(body) > 0 && encoding != "" && !strings.EqualFold(encoding, "identity") {
+		if !success {
+			return false, nil
+		}
+		return false, &unusableError{why: "with a Content-Encoding that the operator did not ask for"}
+	}
+	switch {
+	case len(body) > bounds.body && success:
+		return false, &unusableError{why: fmt.Sprintf("with more than %d bytes", bounds.body),
+			overBounds: jsonContentType(ct) && jsonArrayStart(body) && validUntilCut(body)}
+	case len(body) == 0:
+		return false, nil
+	case !jsonContentType(ct) && success:
+		return false, &unusableError{why: fmt.Sprintf("%d with a body that is not JSON", status)}
+	case success && !utf8.Valid(body):
+		// encoding/json makes each byte that is not UTF-8 three bytes (U+FFFD) and grows its buffer for it: refused before any
+		// decode (MB of lsn-main's review of 374d9fdb). Keycloak answers UTF-8.
+		return false, &unusableError{why: "with a body that is not UTF-8"}
+	case success && jsonValuesOver(body, bounds.values):
+		return false, &unusableError{why: fmt.Sprintf("with more than %d JSON values, a key over %d bytes, or with a body that is not "+
+			"JSON", bounds.values, maxJSONKey), overBounds: jsonArrayStart(body) && json.Valid(body)}
+	case success:
+		return true, nil
+	}
+	return len(body) <= bounds.body && jsonContentType(ct) && utf8.Valid(body) && !jsonValuesOver(body, bounds.values), nil
+}
+
+// jsonArrayStart tells a body whose first byte that is not JSON white space opens an array.
+func jsonArrayStart(body []byte) bool {
+	i := skipSpace(body, 0)
+	return i < len(body) && body[i] == '['
+}
+
+// jsonObjectStart tells a body whose first byte that is not JSON white space opens an object.
+func jsonObjectStart(body []byte) bool {
+	i := skipSpace(body, 0)
+	return i < len(body) && body[i] == '{'
+}
+
+// validUntilCut tells a body that is valid UTF-8 up to its last bytes, where the bound may have cut a character.
+func validUntilCut(body []byte) bool {
+	for cut := 0; cut < utf8.UTFMax && cut < len(body); cut++ {
+		if utf8.Valid(body[:len(body)-cut]) {
+			return true
+		}
+	}
+	return false
+}
+
+// decodeHook, set by the specs only, runs when decodeList starts: it sees the slots of the large answers that the decode holds.
+var decodeHook func()
+
+// errListBounds is matched by the error of decodeList on a JSON list over the bounds of its entries, or of their number.
+var errListBounds = errors.New("over the bounds of the list")
 
 // largeAnswers holds the answers of the larger bounds being decoded, two at a time for every Keycloak of the cluster: the slot is
 // taken once the body is read, so that one Keycloak couples with another only for the time of a decode, which is CPU only.
@@ -416,6 +484,9 @@ func withLargeRead(ctx context.Context, b answerBounds) (context.Context, *large
 }
 
 func (s *largeRead) acquire(ctx context.Context) error {
+	if s.held {
+		return errors.New("a large read takes one slot only")
+	}
 	select {
 	case largeAnswers <- struct{}{}:
 		s.held = true
@@ -438,15 +509,31 @@ func (s *largeRead) release() {
 // (measured by TestALargeListOfTheRealmsCostsLittle, MB of lsn-main's review of 374d9fdb).
 func readBounded(r io.Reader, limit int, announced int64) ([]byte, error) {
 	r = io.LimitReader(r, int64(limit))
-	if announced >= 0 && announced < int64(limit) {
-		buf := make([]byte, announced)
-		n, err := io.ReadFull(r, buf)
-		if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+	if announced < 0 || announced >= int64(limit) {
+		return io.ReadAll(r)
+	}
+	// A buffer of the announced length, grown from 1 MiB at most: a length that the body does not meet costs no more than what came
+	// (lsn-security's nit on ef05e0d1); a body cut short of it is no answer (S-a of lsn-main's verdict on ef05e0d1).
+	buf := make([]byte, 0, min(announced, 1<<20))
+	for int64(len(buf)) < announced {
+		if len(buf) == cap(buf) {
+			grown := make([]byte, len(buf), min(announced, 2*int64(cap(buf))))
+			copy(grown, buf)
+			buf = grown
+		}
+		n, err := r.Read(buf[len(buf):cap(buf)])
+		buf = buf[:len(buf)+n]
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
 			return nil, err
 		}
-		return buf[:n], nil
 	}
-	return io.ReadAll(r)
+	if int64(len(buf)) < announced {
+		return nil, io.ErrUnexpectedEOF
+	}
+	return buf, nil
 }
 
 // refusedStatus is the error of an answer under 200 or of a redirect: Keycloak answered, with nothing that the operator takes.
@@ -461,6 +548,9 @@ func jsonContentType(ct string) bool {
 	mt, _, err := mime.ParseMediaType(ct)
 	return err == nil && (mt == "application/json" || strings.HasPrefix(mt, "application/") && strings.HasSuffix(mt, "+json"))
 }
+
+// maxJSONKey bounds the keys of the objects of an answer, in bytes as written: the counted values do not count them.
+const maxJSONKey = 4096
 
 // jsonValuesOver tells whether body is not one JSON value, or holds more than limit values: objects, arrays and scalars, the keys
 // of the objects apart. It counts on the bytes once json.Valid accepted them, and allocates nothing.
@@ -487,6 +577,8 @@ func jsonValuesOver(body []byte, limit int) bool {
 			}
 			if k >= len(body) || body[k] != ':' {
 				count++ // a string value, not a key
+			} else if j-i-1 > maxJSONKey {
+				return true // a key that no answer of Keycloak has, which the decode copies (S-e of lsn-main's verdict on ef05e0d1)
 			}
 			i = j
 		case c == '-' || c >= '0' && c <= '9' || c == 't' || c == 'f' || c == 'n':
@@ -769,7 +861,7 @@ func (c *client) DisableUser(ctx context.Context, realm, username string) error 
 }
 
 func (c *client) AddRealmRoles(ctx context.Context, realm, userID string, roles ...string) error {
-	op := fmt.Sprintf("grant realm roles %s to user %s in realm %s", strings.Join(roles, ", "), userID, realm)
+	op := fmt.Sprintf("grant %d realm roles to user %s in realm %s", len(roles), userID, realm) // counts, never names
 	return c.call(ctx, op, func(token string) error {
 		reps := make([]gocloak.Role, 0, len(roles))
 		for _, name := range roles {
@@ -1018,6 +1110,9 @@ var (
 // an entry without what it must have). The bound on the bytes of an answer is no bound on what decoding them takes, since an entry
 // of two bytes becomes a whole structure.
 func decodeList[T any](body []byte, maxEntries int, eb entryBounds, valid func(*T) bool) ([]*T, error) {
+	if decodeHook != nil {
+		decodeHook()
+	}
 	if !json.Valid(body) {
 		return nil, errors.New("not a JSON list")
 	}
@@ -1029,12 +1124,12 @@ func decodeList[T any](body []byte, maxEntries int, eb entryBounds, valid func(*
 	i = skipSpace(body, i+1)
 	for i < len(body) && body[i] != ']' {
 		if len(list) == maxEntries {
-			return nil, fmt.Errorf("more than %d entries", maxEntries)
+			return nil, fmt.Errorf("more than %d entries: %w", maxEntries, errListBounds)
 		}
 		end := valueEnd(body, i)
 		span := body[i:end]
 		if eb.bytes > 0 && len(span) > eb.bytes || jsonValuesOver(span, eb.values) {
-			return nil, fmt.Errorf("entry %d is over the bounds of an entry", len(list))
+			return nil, fmt.Errorf("entry %d is over the bounds of an entry: %w", len(list), errListBounds)
 		}
 		var entry *T
 		if err := json.Unmarshal(span, &entry); err != nil {
@@ -1141,7 +1236,7 @@ func (c *client) RoleMappings(ctx context.Context, realm, userID string) (RoleMa
 			count += len(cm.Mappings)
 		}
 		if count > maxRoleNames {
-			return ErrTooManyRoles
+			return &tooManyRoles{count: count}
 		}
 		got := RoleMapping{}
 		for _, r := range m.RealmMappings {
@@ -1168,6 +1263,33 @@ func (c *client) RoleMappings(ctx context.Context, realm, userID string) (RoleMa
 		return nil
 	})
 	return out, err
+}
+
+func (c *client) RealmRoleMappings(ctx context.Context, realm, userID string) ([]string, error) {
+	var names []string
+	op := "read the realm role mappings of user " + userID + " in realm " + realm
+	err := c.call(ctx, op, func(token string) error {
+		resp, err := c.gc.RestyClient().R().SetContext(ctx).SetAuthToken(token).
+			Get(c.base + "/admin/realms/" + url.PathEscape(realm) + "/users/" + url.PathEscape(userID) + "/role-mappings/realm")
+		if err != nil {
+			return err
+		}
+		if resp.IsError() {
+			return &Error{Op: op, Status: resp.StatusCode(), Message: capMessage(resp.Status())}
+		}
+		var roles []namedRole
+		if resp.StatusCode() != http.StatusOK || json.Unmarshal(resp.Body(), &roles) != nil || roles == nil {
+			return &Error{Op: op, Status: resp.StatusCode(), Message: "not the realm role mappings of a user"}
+		}
+		for _, r := range roles {
+			if r.Name == "" {
+				return &Error{Op: op, Status: resp.StatusCode(), Message: "a realm role without its name"}
+			}
+			names = append(names, r.Name)
+		}
+		return nil
+	})
+	return names, err
 }
 
 func (c *client) GrantClientRoles(ctx context.Context, realm, userID string, roles ClientRoles) error {
@@ -1225,7 +1347,7 @@ type namedRole struct {
 }
 
 func (c *client) AddClientRoles(ctx context.Context, realm, userID, rolesClientID string, roles ...string) error {
-	op := fmt.Sprintf("grant %s roles %s to user %s in realm %s", rolesClientID, strings.Join(roles, ", "), userID, realm)
+	op := fmt.Sprintf("grant %d roles of client %s to user %s in realm %s", len(roles), rolesClientID, userID, realm)
 	return c.call(ctx, op, func(token string) error {
 		// The narrow list of the clients: no client of gocloak is decoded (S3 of lsn-main's review of 2cfb85af).
 		list, err := c.getClients(ctx, token, op, realm, rolesClientID)

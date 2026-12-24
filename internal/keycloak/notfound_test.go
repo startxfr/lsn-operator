@@ -924,13 +924,15 @@ func TestARefusalOfTheTransportIsNoProbeVerdict(t *testing.T) {
 	}
 }
 
-// TestProbeAnswered: a 404 whose list answered says that the token of the operator is good.
+// TestProbeAnswered: a 404 whose list answered as Keycloak does (it names the realm, or a JSON list over its bounds) says that the
+// token of the operator is good; a list that is a page or not a list does not (lsn-security's R11 on ef05e0d1).
 func TestProbeAnswered(t *testing.T) {
 	for _, c := range []struct {
 		err  error
 		want bool
 	}{
-		{&Error{Status: http.StatusNotFound, Unconfirmed: true, ProbeUnusable: true}, true},
+		{&Error{Status: http.StatusNotFound, Unconfirmed: true, ProbeUnusable: true, ProbeOverBounds: true}, true},
+		{&Error{Status: http.StatusNotFound, Unconfirmed: true, ProbeUnusable: true}, false},
 		{&Error{Status: http.StatusNotFound, Unconfirmed: true, ProbeListed: true}, true},
 		{&Error{Status: http.StatusNotFound, Unconfirmed: true, ProbeUnanswered: true}, false},
 		{&Error{Status: http.StatusNotFound, Unconfirmed: true, ProbeStatus: 500}, false},

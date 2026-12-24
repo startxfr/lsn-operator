@@ -134,7 +134,8 @@ func (c *client) GetRealm(ctx context.Context, name string) (*Realm, error) {
 			// Keycloak's own 404 of a realm that is not there is the JSON object {"error":"Realm not found."}: a typed verdict for the
 			// gates that measure that the Admin API took the token (AdminNotFound). A body that the transport dropped (not JSON) or
 			// that is not that object never sets it.
-			return &Error{Op: op, Status: resp.StatusCode(), Message: capMessage(resp.Status()),
+			// The transport keeps the body of an error only when it is JSON (S-b of lsn-main's verdict on ef05e0d1).
+			return &Error{Op: op, Status: resp.StatusCode(), Message: capMessage(resp.Status()), JSONBody: jsonObjectStart(resp.Body()),
 				AdminNotFound: resp.StatusCode() == http.StatusNotFound && keycloakRealmNotFound(resp.Body())}
 		}
 		var r readRealm
@@ -232,14 +233,21 @@ func classifyProbe(e *Error, probe error) {
 		// The probe was itself an unconfirmed 404 (the read of the realm): what did not confirm it says the same here.
 		e.ProbeForbidden, e.ProbeUnanswered, e.ProbeListed = p.ProbeForbidden, p.ProbeUnanswered, p.ProbeListed
 		e.ProbeUnusable, e.ProbeLogin, e.ProbeStatus = p.ProbeUnusable, p.ProbeLogin, p.ProbeStatus
+		e.ProbeOverBounds, e.ProbeForbiddenJSON = p.ProbeOverBounds, p.ProbeForbiddenJSON
 	case p == nil || !p.Unusable && p.Status >= http.StatusBadGateway && p.Status <= http.StatusGatewayTimeout:
 		e.ProbeUnanswered = true
 	case p.Login:
 		e.ProbeLogin = true // the login of the probe was refused: nothing about the realms
 	case p.Status == http.StatusForbidden:
-		e.ProbeForbidden = true
-	case p.Unusable || p.Status >= 200 && p.Status < 300:
-		e.ProbeUnusable = true // answered, and not one that the operator can use (over its bounds, not a list)
+		// Keycloak's own 403 comes with a JSON body; a page of something in front of it does not (F-A of lsn-main's verdict on
+		// ef05e0d1).
+		e.ProbeForbidden, e.ProbeForbiddenJSON = true, p.JSONBody
+	case p.Unusable:
+		// An answer that the operator does not read: over its bounds only when the transport or the decode said so of a JSON list
+		// (lsn-security's R11 on ef05e0d1), else a page, an object, a body that is not JSON or not UTF-8, a compressed one.
+		e.ProbeUnusable, e.ProbeOverBounds = true, p.OverBounds
+	case p.Status >= 200 && p.Status < 300:
+		e.ProbeUnusable = true // a 2xx that is not the 200 of a list
 	default:
 		e.ProbeStatus = p.Status
 	}
@@ -248,7 +256,8 @@ func classifyProbe(e *Error, probe error) {
 // probeMemoKey is the context key of the lists of the realms of a pass.
 type probeMemoKey struct{}
 
-// probeMemo holds the list of the realms that each client of each Keycloak may see, read once in a pass.
+// probeMemo holds the list of the realms that each client of each Keycloak may see, read once in a pass: at most maxListedRealms
+// names of 255 characters per client that the pass uses, and the pass ends with it.
 type probeMemo struct {
 	mu    sync.Mutex
 	names map[memoKey][]string
@@ -316,7 +325,8 @@ func (c *client) realmNames(ctx context.Context) ([]string, error) {
 		}
 		closeRaw(resp)
 		if resp.IsError() || resp.StatusCode() != http.StatusOK {
-			return &Error{Op: op, Status: resp.StatusCode(), Message: capMessage(resp.Status())}
+			return &Error{Op: op, Status: resp.StatusCode(), Message: capMessage(resp.Status()),
+				JSONBody: jsonObjectStart(read.body)}
 		}
 		// Decoded here, strictly, whatever the Content-Type says: a proxy page or anything but a list of realms, each with its
 		// name, confirms nothing.
@@ -328,7 +338,8 @@ func (c *client) realmNames(ctx context.Context) ([]string, error) {
 		})
 		if err != nil {
 			logf.FromContext(ctx).Info("the list of the realms is not one that the operator can use", "why", err.Error())
-			return &Error{Op: op, Status: resp.StatusCode(), Message: "not a list of realms: " + err.Error()}
+			return &Error{Op: op, Status: resp.StatusCode(), Unusable: true, OverBounds: errors.Is(err, errListBounds),
+				Message: "not a list of realms: " + err.Error()}
 		}
 		names, skipped = nil, 0
 		for _, r := range list {
@@ -347,8 +358,9 @@ func (c *client) realmNames(ctx context.Context) ([]string, error) {
 	return names, err
 }
 
-// maxRealmNameSpan is the largest JSON string of a name of 255 characters: each one escaped as six bytes, and the quotes.
-const maxRealmNameSpan = 255*6 + 2
+// maxRealmNameSpan is the largest JSON string of a name of 255 characters: each one escaped as twelve bytes (an astral character is a
+// pair of escapes), and the quotes.
+const maxRealmNameSpan = 255*12 + 2
 
 // listedName is the name of a listed realm. A JSON string over maxRealmNameSpan bytes is no name of a Suite: it is left out before
 // it is unquoted, so that it costs no copy (MB of lsn-main's review of 374d9fdb); encoding/json hands it here as a part of the body.
@@ -358,6 +370,11 @@ type listedName struct {
 }
 
 func (n *listedName) UnmarshalJSON(b []byte) error {
+	if len(b) == 0 || b[0] != '"' {
+		// A long array, object or number is no name: an error, so that the list is not one to confirm a 404 with (S11 of
+		// lsn-security's R11 on ef05e0d1).
+		return errors.New("a realm name that is not a string")
+	}
 	if len(b) > maxRealmNameSpan {
 		n.long = true
 		return nil
@@ -416,7 +433,14 @@ func (c *client) UserProfile(ctx context.Context, realm string) ([]byte, error) 
 		if resp.IsError() {
 			return &Error{Op: op, Status: resp.StatusCode(), Message: capMessage(resp.Status())}
 		}
-		out = resp.Body()
+		// The profile is written over when it lacks the attributes of the operator: an answer that is empty or not an object (a
+		// body cut before its first byte, a proxy) is never taken for a profile, or the customisations of an admin would go (MF of
+		// lsn-main's verdict on ef05e0d1).
+		body := resp.Body()
+		if resp.StatusCode() != http.StatusOK || !jsonObjectStart(body) || !json.Valid(body) {
+			return &Error{Op: op, Status: resp.StatusCode(), Message: "not the user profile of a realm"}
+		}
+		out = body
 		return nil
 	})
 	return out, err
@@ -446,6 +470,10 @@ func (c *client) Flows(ctx context.Context, realm string) ([]Flow, error) {
 		flows, err := c.gc.GetAuthenticationFlows(ctx, token, realm)
 		if err != nil {
 			return err
+		}
+		if len(flows) == 0 {
+			// A realm always has its built-in flows: an empty list is no answer to make flows on (MF of lsn-main's verdict).
+			return &Error{Op: "list the flows of realm " + realm, Status: http.StatusOK, Message: "an empty list of the flows"}
 		}
 		for _, f := range flows {
 			out = append(out, Flow{ID: gocloak.PString(f.ID), Alias: gocloak.PString(f.Alias),
@@ -495,6 +523,11 @@ func (c *client) Executions(ctx context.Context, realm, flow string) ([]Executio
 		}
 		if resp.IsError() {
 			return &Error{Op: op, Status: resp.StatusCode(), Message: capMessage(resp.Status())}
+		}
+		// The steps are added when they are missing: an empty answer, or one that is not a list, is never taken for a flow without
+		// steps (MF of lsn-main's verdict on ef05e0d1).
+		if resp.StatusCode() != http.StatusOK || !jsonArrayStart(resp.Body()) {
+			return &Error{Op: op, Status: resp.StatusCode(), Message: "not the steps of a flow"}
 		}
 		for _, e := range list {
 			x := Execution{ID: e.ID, Requirement: e.Requirement, Level: e.Level, Index: e.Index, Priority: e.Priority,

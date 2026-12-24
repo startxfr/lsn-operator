@@ -41,7 +41,7 @@ kubectl get suite <name> -n <namespace> -o jsonpath='{range .status.conditions[?
 
 | Object | Condition and reason | Meaning |
 |---|---|---|
-| SuitePlatform | `IdentityReady=True`, `Reconciled` | Keycloak and its database are ready, or the operator's client works in your external Keycloak: Keycloak itself took its token. The operator reads a realm that cannot exist and takes as ready only an answer of Keycloak: its own JSON 404, a 404 that the list of the realms confirms or answers, a 403, or the realm. A 5xx, a page of a proxy, a redirect, an answer that the operator cannot use, a refused token or login, or no answer leaves it not ready, with the reason in the message. |
+| SuitePlatform | `IdentityReady=True`, `Reconciled` | Keycloak and its database are ready, or the operator's client works in your external Keycloak: Keycloak itself took its token. The operator reads a realm that cannot exist and takes as ready only an answer of Keycloak: its own JSON 404 (when the list of the realms confirms it, or Keycloak refuses the list with its own JSON 403), a 404 that the list confirms, names, or answers with a JSON list over its bounds, a 403 with a JSON body, or the realm. A 5xx, a page of a proxy (as the 404, as a 403 or as the list), an empty list, a redirect, an answer that the operator cannot use, a refused token or login, or no answer leaves it not ready, with the reason in the message. |
 | SuitePlatform | `IdentityReady=True`, `ConnectionOnly` | Case 5: the operator does not call your Keycloak; the Suites give their realm and clients. |
 | SuitePlatform | `IdentityReady=False`, `ProviderMissing` | Managed Keycloak: no Keycloak operator serves `keycloaks.k8s.keycloak.org`, or, on OLM, none watches the platform namespace (its ClusterServiceVersion is not there, or not `Succeeded`). The message names what is missing; `ProviderAvailable` repeats it. |
 | SuitePlatform | `IdentityReady=False`, `ComponentNotReady` | Managed Keycloak: the `Keycloak` resource `<platform>-keycloak` in the platform namespace is starting or has errors; the message repeats what its operator reports. |
@@ -374,8 +374,13 @@ that the operator cannot use: it acts on nothing on it, and says so. The manager
 Before it disables the initial admin of a managed Keycloak, and when it checks a client that it has just made, the operator needs
 Keycloak's own answer to the read of a realm that is not there (a 404 whose JSON body is `{"error":"Realm not found."}`), or a 404
 that the list of the realms confirms. A Keycloak that changes that text, or a proxy that rewrites the bodies of 404s, keeps the
-initial admin enabled: fail closed, by design. That 404 proves the token, not its rights: before it disables the initial admin, the
-operator also reads, with that admin, that its client holds `create-realm`.
+initial admin enabled: fail closed, by design. A platform whose client made no realm yet sees none: it retires its initial admin
+only on Keycloak's own JSON 403 to its list of the realms, or once a realm of its own makes that 404 confirmed by the list; an empty
+list or a 403 page proves nothing. So does a list of the realms over the operator's bounds (count, bytes or values):
+an admin of Keycloak shortens the display names or removes realms, and the message of `IdentityReady` says so. That 404 proves
+the token, not its rights: before it disables the initial admin, or deletes the Secret of a given admin, the operator also reads,
+with an admin that works, that its client holds `create-realm` as a realm role of its own (its direct realm roles only: through a
+group or a composite role, the admin stays, with a note).
 
 The operator assumes that no team user holds `manage-realm` or `realm-admin` in a Suite realm: a Suite realm is administered by the
 operator and by the admins of Keycloak only. An admin of Keycloak who grants those roles to a team user lets that user change what
@@ -640,23 +645,43 @@ was made half way, is made again, never taken for a good one. The initial admin 
 - the pass that moves a platform from the shared client of `v0.5` to its own.
 
 The client of `v0.5` is deleted with an admin of the master realm that works (the client of the platform has no right to delete a client
-of the master realm), before the Secret of a given admin goes and before the initial admin is disabled. Right before the delete, the
-operator gives its own client the roles of the client of `v0.5` again (the admin roles of the realms that `v0.5` made, which Keycloak
-gives only to the creator of a realm) and checks that it holds them: otherwise the client of `v0.5` is kept, and the message says
-how many roles are missing. Both steps find the client of `v0.5` by its `clientId`; an empty answer counts only when the same lookup
-shows `master-realm`, which every master realm has. The roles are read once and given client by client, then read again on both
-clients: a read over its bounds, or one that fails, is no check, and nothing is deleted.
+of the master realm), before the Secret of a given admin goes and before the initial admin is disabled. The operator takes over only
+the roles that `v0.5` held for its work: the realm roles `create-realm` and `default-roles-master`, and the roles of the clients
+`<realm>-realm` of master that Keycloak gives the creator of a realm, never those of `master-realm`. The roles of the client of `v0.5`
+outside that list do not hold the delete back: the message of `IdentityReady` counts them, in the pass that deletes it. It reads the roles of both clients
+once, gives only what is missing (client by client), and checks, on two whole reads, that its own client holds them all, before the
+move and again right before the delete: otherwise the client of `v0.5` is kept, and the message says how many roles are missing. A read
+over its bounds, or one that fails, is no check, and nothing is deleted. Both steps find the client of `v0.5` by its `clientId`; an
+empty answer counts only when the same lookup shows `master-realm`, which every master realm has, and the delete goes only to the
+client read first. At the move, a client of `v0.5` that its `clientId` does not show while its credentials still log in is a note,
+and the platform stays on it.
 
-While this step fails, the message of `IdentityReady` says why at every pass, and the platform keeps working: the initial admin stays
-enabled and the Secret of a given admin stays, since they are the only admins that can delete that client; if the roles cannot be
-given before the move, the platform stays on the client of `v0.5`. A client of `v0.5` that made more than 555 realms holds more roles
-than the operator copies: an admin of Keycloak gives its roles (the realm role `create-realm` and the roles of each client
-`<realm>-realm` of master) to the client `lsn-operator-<platform>` in the console, then deletes the client `lsn-operator`. The next
-pass sees it gone (its lookup is empty and `master-realm` is listed), clears the mark, then retires the initial admin.
+A mark on the Secret of the client (`lasuite.startx.fr/legacy-client-pending`) keeps this step to do until it is done, on a Keycloak
+that you run too. The mark is not the only guard: before the Secret of a given admin goes, or the initial admin is disabled, the operator
+asks Keycloak whether the client `lsn-operator` of `v0.5` is still there, and runs the step whatever the mark says (after a new bootstrap,
+which deletes that Secret, for instance).
+
+While this step fails, the message of `IdentityReady` says why at every pass, and the platform keeps working: the operator keeps the
+admins of the master realm that it holds (the Secret of a given admin, the initial admin of a Keycloak that it runs), since they are the
+only ones that can delete that client; if the roles cannot be given before the move, the platform stays on the client of `v0.5`. A client
+of `v0.5` that made more than 555 realms holds more roles than the operator copies, and a client of the platform that made more than
+about 555 realms holds more than it reads: an admin of Keycloak gives the roles above to the client `lsn-operator-<platform>` in the
+console (or checks that it holds them), then deletes the client `lsn-operator`. The next pass sees it gone (its lookup is empty and
+`master-realm` is listed), clears the mark, then retires the initial admin.
+
+Shared Keycloaks and the client of `v0.5`, until `v0.13`:
+
+- Two clusters whose platforms use one external Keycloak shared the client `lsn-operator` of `v0.5`. The operator sees only the
+  platforms of its own cluster: the first cluster that moves takes over every role of that client and deletes it, and the other loses
+  the admin roles of its `v0.5` realms. Move one cluster at a time, and give the roles of the client `lsn-operator` to the client of each
+  other platform by hand first.
+- Two platforms of one cluster on one Keycloak: the move gives the own client of the first platform the admin roles of the `v0.5`
+  realms of the other one as well, a grant wider than it needs.
+- With fine-grained admin permissions, the admin may see a part of master only: the lookup of `master-realm` proves that one client,
+  and the reads of the roles are what that admin may view. Give the operator an admin of the whole master realm for the move.
 
 Do not give a `SuitePlatform` a name that ends in `-realm`: Keycloak makes a client `<realm>-realm` in master for every realm, so the
-realm `lsn-operator-<p>` of a Suite and the client `lsn-operator-<p>-realm` of a platform named `<p>-realm` would share a name. A mark on the Secret of the
-client (`lasuite.startx.fr/legacy-client-pending`) keeps this to do until it is done, on a Keycloak that you run too.
+realm `lsn-operator-<p>` of a Suite and the client `lsn-operator-<p>-realm` of a platform named `<p>-realm` would share a name.
 
 What the operator cannot check is a note in the message of `IdentityReady`, at every pass until you act, and nothing is recorded: the
 Secret of the initial admin is gone (check the master realm yourself); the initial admin is refused for a reason other than being

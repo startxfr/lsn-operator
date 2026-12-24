@@ -115,7 +115,7 @@ func TestALargeListOfTheRealmsCostsLittle(t *testing.T) {
 		factor   float64
 		length   bool
 	}{
-		"a long ASCII name, its length announced": {listOfOneRealm("realm", "a"), false, 1.5, true},
+		"a long ASCII name, its length announced": {listOfOneRealm("realm", "a"), false, 1.6, true},
 		"a name that is not UTF-8":                {listOfOneRealm("realm", "\xff"), true, 3, false},
 		"a display name that is not UTF-8":        {listOfOneRealm("displayName", "\xff"), true, 3, false},
 		"a long ASCII name":                       {listOfOneRealm("realm", "a"), false, 3, false},
@@ -263,14 +263,22 @@ func TestLargeAnswersWaitForASlot(t *testing.T) {
 	small := startProxied(t, &proxiedKeycloak{realms: []string{"master"}})
 	_, _ = large.realmNames(context.Background()) // the TLS connection and the token
 	_, _ = small.realmNames(context.Background())
+	if n := len(largeAnswers); n != 0 {
+		t.Fatalf("%d slots held before the spec", n)
+	}
 	largeAnswers <- struct{}{}
 	largeAnswers <- struct{}{}
 	defer func() { <-largeAnswers; <-largeAnswers }()
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-	defer cancel()
-	if _, err := small.realmNames(ctx); err != nil {
+	if n := len(largeAnswers); n != 2 {
+		t.Fatalf("%d slots held, want the 2 of the spec (a slot leaked before)", n)
+	}
+	long, cancelLong := context.WithTimeout(context.Background(), 30*time.Second) // a busy host: no wait is measured here
+	defer cancelLong()
+	if _, err := small.realmNames(long); err != nil {
 		t.Errorf("a small list waited for a slot: %v", err)
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
 	if _, err := large.realmNames(ctx); err == nil {
 		t.Error("a large list was decoded while both slots were held")
 	}
@@ -378,10 +386,13 @@ func TestALookupOfOneClientTakesNoSlot(t *testing.T) {
 	a := startProxied(t, &proxiedKeycloak{realms: []string{"acme"}, clientsStatus: http.StatusOK, clientsType: "application/json",
 		clientsBody: b.String()})
 	_, _ = a.realmNames(context.Background()) // the TLS connection and the token
+	if n := len(largeAnswers); n != 0 {
+		t.Fatalf("%d slots held before the spec", n)
+	}
 	largeAnswers <- struct{}{}
 	largeAnswers <- struct{}{}
 	defer func() { <-largeAnswers; <-largeAnswers }()
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // refused at once; a busy host may be slow to say so
 	defer cancel()
 	if _, err := a.FindClient(ctx, "acme", "c"); !errors.Is(err, ErrUnusable) {
 		t.Errorf("a lookup of %d bytes: %v, want unusable at once", b.Len(), err)

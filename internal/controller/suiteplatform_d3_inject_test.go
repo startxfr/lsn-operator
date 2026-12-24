@@ -156,6 +156,12 @@ func (a rvAdmin) RoleMappings(ctx context.Context, realm, u string) (keycloak.Ro
 	}
 	return a.Admin.RoleMappings(ctx, realm, u)
 }
+func (a rvAdmin) RealmRoleMappings(ctx context.Context, realm, u string) ([]string, error) {
+	if err := a.pre("RealmRoleMappings"); err != nil {
+		return nil, err
+	}
+	return a.Admin.RealmRoleMappings(ctx, realm, u)
+}
 func (a rvAdmin) GrantClientRoles(ctx context.Context, realm, u string, roles keycloak.ClientRoles) error {
 	if err := a.pre("GrantClientRoles"); err != nil {
 		return err

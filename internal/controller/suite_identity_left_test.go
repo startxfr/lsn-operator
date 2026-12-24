@@ -8,13 +8,16 @@ package controller
 
 import (
 	"context"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -4610,13 +4613,14 @@ func TestTheIdentityTextsKeepTheAnswersOut(t *testing.T) {
 	}
 }
 
-// probeUnusableAdmin answers every realm read with a 404 whose list was an answer that the operator cannot use.
+// probeUnusableAdmin answers every realm read with a 404 whose list was a JSON list over the bounds of the operator.
 type probeUnusableAdmin struct {
 	keycloak.Admin
 }
 
 func (probeUnusableAdmin) GetRealm(_ context.Context, name string) (*keycloak.Realm, error) {
-	return nil, &keycloak.Error{Op: "read realm " + name, Status: http.StatusNotFound, Unconfirmed: true, ProbeUnusable: true}
+	return nil, &keycloak.Error{Op: "read realm " + name, Status: http.StatusNotFound, Unconfirmed: true, ProbeUnusable: true,
+		ProbeOverBounds: true}
 }
 
 // TestTheAdminAPIWorksWhenTheProbeAnswered holds S1 of the reviews of 2cfb85af: a list of the realms over the bounds of the operator
@@ -4726,7 +4730,7 @@ func TestTheGatesMeasureKeycloak(t *testing.T) {
 		t.Error("a realm of the name of the check that someone made opens the gate")
 	}
 	open := map[string]error{
-		"Keycloak's JSON 404": unconfirmed(func(e *keycloak.Error) { e.AdminNotFound, e.ProbeForbidden = true, true }),
+		"Keycloak's JSON 404": unconfirmed(func(e *keycloak.Error) { e.AdminNotFound, e.ProbeForbidden, e.ProbeForbiddenJSON = true, true, true }),
 		"a confirmed 404":     &keycloak.Error{Op: "read realm x", Status: http.StatusNotFound},
 	}
 	for name, err := range open {
@@ -4736,11 +4740,13 @@ func TestTheGatesMeasureKeycloak(t *testing.T) {
 	}
 	// Readiness: the answers of Keycloak that say that it took the token, and nothing else (S4 of lsn-main's review of 374d9fdb).
 	for name, err := range map[string]error{
-		"Keycloak's JSON 404":                 unconfirmed(func(e *keycloak.Error) { e.AdminNotFound, e.ProbeForbidden = true, true }),
-		"a confirmed 404":                     &keycloak.Error{Op: "read realm x", Status: http.StatusNotFound},
-		"a 404 whose list answered, unusable": unconfirmed(func(e *keycloak.Error) { e.ProbeUnusable = true }),
-		"a 404 whose list names it":           unconfirmed(func(e *keycloak.Error) { e.ProbeListed = true }),
-		"a 403":                               &keycloak.Error{Op: "read realm x", Status: http.StatusForbidden},
+		"Keycloak's JSON 404": unconfirmed(func(e *keycloak.Error) {
+			e.AdminNotFound, e.ProbeForbidden, e.ProbeForbiddenJSON = true, true, true
+		}),
+		"a confirmed 404":                 &keycloak.Error{Op: "read realm x", Status: http.StatusNotFound},
+		"a 404 whose list is over bounds": unconfirmed(func(e *keycloak.Error) { e.ProbeUnusable, e.ProbeOverBounds = true, true }),
+		"a 404 whose list names it":       unconfirmed(func(e *keycloak.Error) { e.ProbeListed = true }),
+		"a 403":                           &keycloak.Error{Op: "read realm x", Status: http.StatusForbidden, JSONBody: true},
 	} {
 		if why, refused := adminAPIReady(ctx, gateAdmin{err: err}); why != "" || refused {
 			t.Errorf("readiness, %s: %q %v", name, why, refused)
@@ -4754,7 +4760,7 @@ func TestTheGatesMeasureKeycloak(t *testing.T) {
 		"a 404 whose list got 401":      unconfirmed(func(e *keycloak.Error) { e.ProbeStatus = http.StatusUnauthorized }),
 		"a 404 whose list login failed": unconfirmed(func(e *keycloak.Error) { e.ProbeLogin = true }),
 		"a redirect":                    &keycloak.Error{Op: "read realm x", Status: http.StatusFound},
-		"a 403 that is a page":          &keycloak.Error{Op: "read realm x", Status: http.StatusForbidden, Unusable: true},
+		"a 403 whose body was not JSON": &keycloak.Error{Op: "read realm x", Status: http.StatusForbidden},
 	} {
 		if why, _ := adminAPIReady(ctx, gateAdmin{err: err}); why == "" {
 			t.Errorf("readiness, %s: ready", name)
@@ -4925,11 +4931,13 @@ func TestTheLegacyClientGoesOnlyOnceItsRolesAreHeld(t *testing.T) {
 		admin := tc.wrap(f)
 		// The move gives the roles first, on the same view as the delete.
 		if !tc.noMove {
-			if err := copyRoles(ctx, admin, identity.LegacyOperatorClientID, own); err != nil && !tc.fails {
-				t.Errorf("%s: copyRoles: %v", name, err)
+			if old, err := masterClient(ctx, admin, identity.LegacyOperatorClientID); err == nil {
+				if err := copyRoles(ctx, admin, old, own); err != nil && !tc.fails {
+					t.Errorf("%s: copyRoles: %v", name, err)
+				}
 			}
 		}
-		err = r.removeLegacyClient(ctx, sp, admin, own)
+		_, err = r.removeLegacyClient(ctx, sp, admin, own)
 		still := f.ClientByClientID(keycloak.MasterRealm, identity.LegacyOperatorClientID) != nil
 		if (err != nil) != tc.fails || still != tc.kept {
 			t.Errorf("%s: %v, kept %v; want an error %v, kept %v", name, err, still, tc.fails, tc.kept)
@@ -5067,4 +5075,194 @@ func mustRealm(t *testing.T, f *keycloak.Fake, name string) *keycloak.Realm {
 		t.Fatal(err)
 	}
 	return got
+}
+
+// TestTheJSON404TakesAnAllowListOfProbes holds F-A of lsn-main's early note on ef05e0d1 and its binding ruling on ProbeOverBounds:
+// Keycloak's own JSON 404 opens the gate only with a list that confirmed it or was refused; with a list that got 401, a refused
+// login, a 404, no answer, a page or an object, the gate is closed and the platform not ready; with a list over its bounds, the gate
+// is closed, says why and the way out, and the platform is ready. A page 404 with a list over its bounds is ready, and closed.
+func TestTheJSON404TakesAnAllowListOfProbes(t *testing.T) {
+	ctx := context.Background()
+	probe := func(adminNotFound bool, set func(*keycloak.Error)) *keycloak.Error {
+		e := &keycloak.Error{Op: "read realm x", Status: http.StatusNotFound, Unconfirmed: true, AdminNotFound: adminNotFound}
+		set(e)
+		return e
+	}
+	over := func(e *keycloak.Error) { e.ProbeUnusable, e.ProbeOverBounds = true, true }
+	for name, tc := range map[string]struct {
+		err         error
+		open, ready bool
+		note        string
+	}{
+		"JSON 404, list 401":                 {err: probe(true, func(e *keycloak.Error) { e.ProbeStatus = http.StatusUnauthorized })},
+		"JSON 404, list login":               {err: probe(true, func(e *keycloak.Error) { e.ProbeLogin = true })},
+		"JSON 404, list 404":                 {err: probe(true, func(e *keycloak.Error) { e.ProbeStatus = http.StatusNotFound })},
+		"JSON 404, list unanswered":          {err: probe(true, func(e *keycloak.Error) { e.ProbeUnanswered = true })},
+		"JSON 404, list a page":              {err: probe(true, func(e *keycloak.Error) { e.ProbeUnusable = true })},
+		"page 404, list a page":              {err: probe(false, func(e *keycloak.Error) { e.ProbeUnusable = true })},
+		"JSON 404, list over bounds":         {err: probe(true, over), ready: true, note: "over the operator's bounds"},
+		"page 404, list over bounds":         {err: probe(false, over), ready: true},
+		"JSON 404, list refused":             {err: probe(true, func(e *keycloak.Error) { e.ProbeForbidden, e.ProbeForbiddenJSON = true, true }), open: true, ready: true},
+		"JSON 404, list empty or a 403 page": {err: probe(true, func(e *keycloak.Error) { e.ProbeForbidden = true })},
+		"a confirmed 404":                    {err: &keycloak.Error{Op: "read realm x", Status: http.StatusNotFound}, open: true, ready: true},
+	} {
+		why := adminAPIProven(ctx, gateAdmin{err: tc.err})
+		if (why == "") != tc.open || tc.note != "" && !strings.Contains(why, tc.note) {
+			t.Errorf("%s: gate %q, want open %v", name, why, tc.open)
+		}
+		if ready, _ := adminAPIReady(ctx, gateAdmin{err: tc.err}); (ready == "") != tc.ready {
+			t.Errorf("%s: readiness %q, want ready %v", name, ready, tc.ready)
+		}
+	}
+}
+
+// TestA403PageIsNotReady holds S-b of lsn-main's verdict on ef05e0d1 with the real client: a 403 of the realm of the check is ready
+// only when its body is JSON, as Keycloak's own; a page of something in front of it is not.
+func TestA403PageIsNotReady(t *testing.T) {
+	for name, tc := range map[string]struct {
+		ct, body string
+		ready    bool
+	}{
+		"Keycloak's 403": {"application/json", `{"error":"HTTP 403 Forbidden"}`, true},
+		"a page":         {"text/html", "<html><body>Forbidden</body></html>", false},
+		"no body":        {"text/plain", "", false},
+	} {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/realms/master/protocol/openid-connect/token" {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"access_token":"t","expires_in":300,"token_type":"Bearer"}`)
+				return
+			}
+			w.Header().Set("Content-Type", tc.ct)
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, tc.body)
+		}))
+		ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+		admin, err := keycloak.New(keycloak.Config{URL: srv.URL + "/", CA: ca, Timeout: 5 * time.Second},
+			keycloak.ClientCredentials{ClientID: "lsn-operator", Secret: "s"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if why, _ := adminAPIReady(context.Background(), admin); (why == "") != tc.ready {
+			t.Errorf("%s: readiness %q, want ready %v", name, why, tc.ready)
+		}
+		if why := adminAPIProven(context.Background(), admin); why == "" {
+			t.Errorf("%s: a 403 opens the gate", name)
+		}
+		srv.Close()
+	}
+}
+
+// shiftingLegacy shows the client of v0.5 at the first lookup, then gone or as another client, as a rename or replicas that disagree
+// do; it counts the deletes.
+type shiftingLegacy struct {
+	keycloak.Admin
+	how              string
+	lookups, deletes *int
+}
+
+func (a shiftingLegacy) FindClient(ctx context.Context, realm, clientID string) (*keycloak.OIDCClient, error) {
+	if clientID != identity.LegacyOperatorClientID {
+		return a.Admin.FindClient(ctx, realm, clientID)
+	}
+	*a.lookups++
+	c, err := a.Admin.FindClient(ctx, realm, clientID)
+	switch {
+	case err != nil || *a.lookups == 1:
+		return c, err
+	case a.how == "gone":
+		return nil, &keycloak.Error{Op: "find client " + clientID, Status: http.StatusNotFound, Message: "no such client"}
+	}
+	c.ID = "another-id"
+	return c, nil
+}
+
+func (a shiftingLegacy) DeleteClient(ctx context.Context, realm, id string) error {
+	*a.deletes++
+	return a.Admin.DeleteClient(ctx, realm, id)
+}
+
+// TestTheLegacyClientIsDeletedOnlyAsItWasRead holds MD of lsn-main's verdict on ef05e0d1: a client of v0.5 that is gone, or is another
+// one, when the copy or the check reads it again, is an error, and nothing is deleted.
+func TestTheLegacyClientIsDeletedOnlyAsItWasRead(t *testing.T) {
+	ctx := context.Background()
+	scheme := recordScheme(t)
+	_, sp := kindsSuite()
+	r := &SuitePlatformReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(sp).Build(), Scheme: scheme}
+	for _, how := range []string{"gone", "renamed"} {
+		f := keycloak.NewFake()
+		if _, err := f.CreateClient(ctx, keycloak.MasterRealm, keycloak.OIDCClient{ClientID: identity.LegacyOperatorClientID,
+			ServiceAccountsEnabled: true, Attributes: map[string]string{keycloak.ManagedAttribute: keycloak.LegacyOwner}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.CreateClient(ctx, keycloak.MasterRealm, keycloak.OIDCClient{ClientID: "lsn-operator-dev",
+			ServiceAccountsEnabled: true, Attributes: map[string]string{keycloak.ManagedAttribute: "dev"}}); err != nil {
+			t.Fatal(err)
+		}
+		grantRoles(f, identity.LegacyOperatorClientID, "acme-realm")
+		lookups, deletes := 0, 0
+		_, err := r.removeLegacyClient(ctx, sp, shiftingLegacy{Admin: f, how: how, lookups: &lookups, deletes: &deletes}, "lsn-operator-dev")
+		want := map[string]string{"gone": "is gone since it was read", "renamed": "is another one than the one read before"}[how]
+		if err == nil || !strings.Contains(err.Error(), want) || deletes != 0 ||
+			f.ClientByClientID(keycloak.MasterRealm, identity.LegacyOperatorClientID) == nil {
+			t.Errorf("%s: %v, %d deletes", how, err, deletes)
+		}
+	}
+}
+
+// listsInTurn answers the lists of the clients in turn, then as the Fake does.
+type listsInTurn struct {
+	keycloak.Admin
+	lists [][]keycloak.OIDCClient
+	n     *int
+}
+
+func (a listsInTurn) ListClients(ctx context.Context, realm string) ([]keycloak.OIDCClient, error) {
+	*a.n++
+	if *a.n <= len(a.lists) {
+		return a.lists[*a.n-1], nil
+	}
+	return a.Admin.ListClients(ctx, realm)
+}
+
+// TestAnEmptyListIsNeverAllGone holds Q3, Q4, Q5 and Q7 of lsn-security's addendum on ef05e0d1: an empty list of all the clients,
+// with no error, keeps every Secret, is never the end of the identity sync client before or after its delete.
+func TestAnEmptyListIsNeverAllGone(t *testing.T) {
+	ctx := context.Background()
+	scheme := recordScheme(t)
+	s, _ := kindsSuite()
+	f := keycloak.NewFake()
+	f.AddRealm("acme", nil, nil)
+	sync := keycloak.OIDCClient{ID: "sync-1", ClientID: identity.IdentitySyncClientID,
+		Attributes: map[string]string{keycloak.ManagedAttribute: identity.Owner(s)}}
+	r := &SuiteReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(s).Build(), Scheme: scheme}
+	// Q5: the first list is empty: no verdict of gone.
+	n := 0
+	if got := r.revokeSyncIn(ctx, listsInTurn{Admin: f, lists: [][]keycloak.OIDCClient{{}}, n: &n}, "acme", identity.Owner(s)); got == syncGone {
+		t.Error("an empty first list is the end of the sync client")
+	}
+	// Q7: the list after the delete is empty: the delete is not proven.
+	n = 0
+	if got := r.revokeSyncIn(ctx, listsInTurn{Admin: f, lists: [][]keycloak.OIDCClient{{sync}, {}}, n: &n}, "acme",
+		identity.Owner(s)); got != syncFailed {
+		t.Errorf("an empty list after the delete: %v, want syncFailed", got)
+	}
+	// Q3: the Secrets of deleted clients stay on an empty list.
+	n = 0
+	if alive, err := r.deleteSecretsOfGone(ctx, listsInTurn{Admin: f, lists: [][]keycloak.OIDCClient{{}}, n: &n}, s, "acme",
+		[]string{"docs"}); err != nil || !slices.Equal(alive, []string{"docs"}) {
+		t.Errorf("an empty list after the deletes: %v, %v", alive, err)
+	}
+	// Q4: the Secret of a revoked client stays on an empty list.
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: s.Namespace, Name: clientSecretName(s, "docs")}}
+	if err := controllerutil.SetControllerReference(s, secret, scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Create(ctx, secret); err != nil {
+		t.Fatal(err)
+	}
+	r.secretsOfRevoked(ctx, s, []string{"docs"}, map[string]bool{})
+	if err := r.Get(ctx, client.ObjectKeyFromObject(secret), &corev1.Secret{}); err != nil {
+		t.Errorf("the Secret of a revoked client went on an empty list: %v", err)
+	}
 }
