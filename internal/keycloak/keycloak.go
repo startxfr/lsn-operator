@@ -671,9 +671,16 @@ func New(cfg Config, creds Credentials) (Admin, error) {
 	return &client{gc: gc, base: strings.TrimRight(cfg.URL, "/"), creds: creds, now: time.Now}, nil
 }
 
-// oauthErrorCodes are the error codes of RFC 6749, section 5.2.
-var oauthErrorCodes = []string{"invalid_request", "invalid_client", "invalid_grant", "unauthorized_client",
-	"unsupported_grant_type", "invalid_scope", "access_denied", "temporarily_unavailable", "server_error"}
+// oauthErrorCode tells an error code of RFC 6749 (its token errors, and the codes of its authorization response): a list closed by
+// construction, which no code of the package can extend (lsn-main's nit on a81002e7).
+func oauthErrorCode(code string) bool {
+	switch code {
+	case "invalid_request", "invalid_client", "invalid_grant", "unauthorized_client", "unsupported_grant_type", "invalid_scope",
+		"access_denied", "temporarily_unavailable", "server_error":
+		return true
+	}
+	return false
+}
 
 // accessToken returns a valid token, logging in again when the cached one expires.
 func (c *client) accessToken(ctx context.Context) (string, error) {
@@ -712,7 +719,7 @@ func (c *client) accessToken(ctx context.Context) (string, error) {
 			// The text of an answer of the token endpoint reaches conditions that teams read: its status says enough, with the
 			// error code of OAuth 2.0 of its body when it is one of RFC 6749 (a closed list: n9 of lsn-main's reviews).
 			e.Message = ""
-			if slices.Contains(oauthErrorCodes, code) {
+			if oauthErrorCode(code) {
 				e.Message = code
 			}
 		}

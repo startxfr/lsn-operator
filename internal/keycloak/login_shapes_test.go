@@ -40,8 +40,7 @@ func TestAHostileLoginTextStaysOutOfTheError(t *testing.T) {
 		"code + desc leak":    `{"error":"invalid_client","error_description":"fake-secret at 192.0.2.7"}`,
 		"invalid_grant + url": `{"error":"invalid_grant","error_description":"http://192.0.2.7 fake-secret"}`,
 	}
-	allowed := append(slices.Clone(oauthErrorCodes), "", "the credentials are refused (invalid_grant)",
-		"the account is disabled (invalid_grant)")
+	fixed := []string{"", "the credentials are refused (invalid_grant)", "the account is disabled (invalid_grant)"}
 	for _, status := range []string{"HTTP/1.1 401 Unauthorized", "HTTP/1.1 400 Bad Request", "HTTP/1.1 401 see https://idp.example.org/fake-secret",
 		"HTTP/1.1 503 eyJfake 192.0.2.7"} {
 		for name, body := range bodies {
@@ -63,7 +62,7 @@ func TestAHostileLoginTextStaysOutOfTheError(t *testing.T) {
 						t.Errorf("%s / %s: %d bytes", status, name, len(text))
 					}
 				}
-				if !slices.Contains(allowed, e.Message) {
+				if !oauthErrorCode(e.Message) && !slices.Contains(fixed, e.Message) {
 					t.Errorf("%s / %s: Message %q is not of the closed list", status, name, e.Message)
 				}
 			}

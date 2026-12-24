@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -250,11 +249,11 @@ func loginRefusedWith(err error, code string) bool {
 	return errors.As(err, &e) && e.Login && e.Status == http.StatusUnauthorized && e.LoginError == code
 }
 
-// LoginCode is the OAuth 2.0 code of the body of a refused login when it is one of the closed list of RFC 6749 (oauthErrorCodes), or
+// LoginCode is the OAuth 2.0 code of the body of a refused login when it is one of the closed list of RFC 6749 (oauthErrorCode), or
 // "": a text that a condition may carry, unlike LoginError itself.
 func LoginCode(err error) string {
 	var e *Error
-	if errors.As(err, &e) && e.Login && slices.Contains(oauthErrorCodes, e.LoginError) {
+	if errors.As(err, &e) && e.Login && oauthErrorCode(e.LoginError) {
 		return e.LoginError
 	}
 	return ""
