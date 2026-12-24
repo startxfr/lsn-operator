@@ -331,8 +331,8 @@ func (c *client) realmNames(ctx context.Context) ([]string, error) {
 		}
 		closeRaw(resp)
 		if resp.IsError() || resp.StatusCode() != http.StatusOK {
-			return &Error{Op: op, Status: resp.StatusCode(), Message: capMessage(resp.Status()),
-				JSONBody: keycloakError(read.body), KeycloakError: errorMessage(read.body)}
+			msg := errorMessage(read.body) // decoded once (lsn-main's nit on fd09754d)
+			return &Error{Op: op, Status: resp.StatusCode(), Message: capMessage(resp.Status()), JSONBody: msg != "", KeycloakError: msg}
 		}
 		// Decoded here, strictly, whatever the Content-Type says: a proxy page or anything but a list of realms, each with its
 		// name, confirms nothing.

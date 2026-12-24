@@ -446,8 +446,9 @@ func TestDisableUser(t *testing.T) {
 }
 
 // TestADisabledAccountIsRefused checks that a password grant answered 400 invalid_grant is a refusal of the credentials, and
-// that only "Account disabled" says that the account is disabled (lsn-main): a wrong password, a brute-force lockout or an
-// account not fully set up answer 400 invalid_grant too, and must not be taken for a disabled account.
+// that only "Account disabled" says that the account is disabled (lsn-main). On Keycloak 26.0.0 a wrong password or a brute-force
+// lockout answer 401 invalid_grant (token_test.go); a 400 invalid_grant with another description (an account not fully set up, an
+// older Keycloak) must not be taken for a disabled account either.
 func TestADisabledAccountIsRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name, body string

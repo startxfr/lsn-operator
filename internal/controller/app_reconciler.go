@@ -1508,6 +1508,9 @@ func (r *appReconciler) fileScanner(ctx context.Context, a appObject) (bool, *st
 	return true, nil
 }
 
+// capabilitiesText is the fixed text of the condition when the capabilities of the cluster cannot be read.
+const capabilitiesText = "the operator cannot read the version and the API of the cluster (the operator log has the error)"
+
 // capabilitiesStep reads the version and the API of the cluster for the render. Its error names the API server and the address that
 // it dials: a fixed text in the condition, the error in the log, and the step asks again after retryDelay (F5 of lsn-main's verdict
 // on f8cb1241).
@@ -1515,8 +1518,7 @@ func capabilitiesStep(ctx context.Context, dc discovery.DiscoveryInterface) (*co
 	caps, err := render.Capabilities(dc)
 	if err != nil {
 		logf.FromContext(ctx).Error(err, "cannot read the capabilities of the cluster")
-		return nil, &step{stateDegraded, lasuitev1alpha1.ReasonApplyFailed,
-			"the operator cannot read the version and the API of the cluster (the operator log has the error)", retryDelay}
+		return nil, &step{stateDegraded, lasuitev1alpha1.ReasonApplyFailed, capabilitiesText, retryDelay}
 	}
 	return caps, nil
 }

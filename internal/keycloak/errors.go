@@ -83,10 +83,10 @@ type Error struct {
 	// OverBounds is set, with Unusable, on a JSON list over the bounds of its request.
 	OverBounds bool
 	// LoginError is the "error" of Keycloak's own error body of a refused login (errorMessage of the body that the transport kept),
-	// or "": read from the body alone.
+	// or "": read from the body alone. A code of the answer, for predicates only: never put in a text.
 	LoginError string
 	// KeycloakError is the "error" of Keycloak's own error body of a status that is not a success, or "". Set by GetRealm and by the
-	// list of the realms, with JSONBody.
+	// list of the realms, with JSONBody. Text of the answer, for predicates only: never put in a text.
 	KeycloakError string
 	// JSONBody is set on a status that is not a success when its body is Keycloak's own error, a JSON object with a string "error"
 	// member (the transport drops any body that is not JSON): not a page in front of it, an empty body, an array or another object.

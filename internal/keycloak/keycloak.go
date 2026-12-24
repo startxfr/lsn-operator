@@ -699,7 +699,8 @@ func (c *client) accessToken(ctx context.Context) (string, error) {
 		}
 		// Keycloak 26 answers a disabled account with 400 invalid_grant "Account disabled", and a wrong or locked user with 401
 		// invalid_grant "Invalid user credentials" (lsn-security's nit on f8cb1241). Only that body, exactly, says that the account is
-		// disabled; a 400 without it stays a 400, which proves nothing.
+		// disabled. Any other 400 or 401 invalid_grant (another description) becomes a 401: refused credentials, not a disabled
+		// account. Another status, or another code, proves nothing.
 		if errors.As(err, &e) && code == "invalid_grant" && (e.Status == http.StatusBadRequest || e.Status == http.StatusUnauthorized) {
 			e.Disabled = e.Status == http.StatusBadRequest && description == "Account disabled"
 			e.Status = http.StatusUnauthorized
