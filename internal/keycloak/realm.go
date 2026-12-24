@@ -180,8 +180,9 @@ const maxRealmAttributes = 512
 // maxListedRealms bounds the list that confirmNotFound reads.
 const maxListedRealms = 10000
 
-// confirmNotFound keeps a 404 of the Admin API as ErrNotFound only when the Admin API confirms it, with the same client and in
-// the same call: the list of the realms that the client may see answers 200, and, for a 404 that says that a realm is gone
+// confirmNotFound keeps a 404 of the Admin API as ErrNotFound only when the Admin API confirms it, with the same client, in the same
+// call or from the list that the same client read earlier in the pass (the memo is kept per client: MA of lsn-main's review of
+// 374d9fdb): the list of the realms that the client may see answers 200, and, for a 404 that says that a realm is gone
 // (realmGone), does not name it. Any other answer marks the error Unconfirmed. A proxy or a WAF in front of Keycloak, or a URL that
 // reaches something else, answers 404 for paths that Keycloak never saw; taken as gone, that 404 would end a revocation for good, or
 // release a Suite whose realm and clients are still there (lsn-main's review of 11fc4df1).
@@ -247,19 +248,27 @@ func classifyProbe(e *Error, probe error) {
 // probeMemoKey is the context key of the lists of the realms of a pass.
 type probeMemoKey struct{}
 
-// probeMemo holds the list of the realms of each Keycloak, read once in a pass.
+// probeMemo holds the list of the realms that each client of each Keycloak may see, read once in a pass.
 type probeMemo struct {
 	mu    sync.Mutex
-	names map[string][]string
+	names map[memoKey][]string
+}
+
+// memoKey holds every input of a list of the realms: the Keycloak, and the client whose token reads it, since each client sees the
+// realms that its rights show (MA of lsn-main's review of 374d9fdb: the list of the initial admin never confirms a 404 that the
+// client of the operator got). The base lets a change of the realms forget the lists of every client of that Keycloak.
+type memoKey struct {
+	base string
+	c    *client
 }
 
 // WithProbeMemo gives the requests made with ctx one list of the realms per Keycloak: the first that answers is reused for the rest
 // of the pass, and the operator forgets it when it makes or deletes a realm (S1 of lsn-main's review of a979a23f).
 func WithProbeMemo(ctx context.Context) context.Context {
-	return context.WithValue(ctx, probeMemoKey{}, &probeMemo{names: map[string][]string{}})
+	return context.WithValue(ctx, probeMemoKey{}, &probeMemo{names: map[memoKey][]string{}})
 }
 
-// memoRealmNames is realmNames, read once per pass and Keycloak when the context holds a memo.
+// memoRealmNames is realmNames, read once per pass, Keycloak and client when the context holds a memo.
 func (c *client) memoRealmNames(ctx context.Context) ([]string, error) {
 	m, ok := ctx.Value(probeMemoKey{}).(*probeMemo)
 	if !ok {
@@ -267,21 +276,27 @@ func (c *client) memoRealmNames(ctx context.Context) ([]string, error) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if names, ok := m.names[c.base]; ok {
+	key := memoKey{base: c.base, c: c}
+	if names, ok := m.names[key]; ok {
 		return names, nil
 	}
 	names, err := c.realmNames(ctx)
 	if err == nil {
-		m.names[c.base] = names
+		m.names[key] = names
 	}
 	return names, err
 }
 
-// forgetRealmNames drops the list of the realms of this Keycloak from the memo of the pass.
+// forgetRealmNames drops the lists of the realms of this Keycloak from the memo of the pass, the ones of every client: a realm that
+// one client makes or deletes changes what each of them sees.
 func (c *client) forgetRealmNames(ctx context.Context) {
 	if m, ok := ctx.Value(probeMemoKey{}).(*probeMemo); ok {
 		m.mu.Lock()
-		delete(m.names, c.base)
+		for key := range m.names {
+			if key.base == c.base {
+				delete(m.names, key)
+			}
+		}
 		m.mu.Unlock()
 	}
 }
@@ -290,36 +305,64 @@ func (c *client) forgetRealmNames(ctx context.Context) {
 func (c *client) realmNames(ctx context.Context) ([]string, error) {
 	var names []string
 	op := "list the realms"
+	skipped := 0
 	err := c.call(ctx, op, func(token string) error {
-		resp, err := c.gc.RestyClient().R().SetContext(withBounds(ctx, realmListBounds)).SetAuthToken(token).
+		rctx, read := withLargeRead(ctx, realmListBounds)
+		defer read.release()
+		resp, err := c.gc.RestyClient().R().SetContext(rctx).SetDoNotParseResponse(true).SetAuthToken(token).
 			SetQueryParam("briefRepresentation", "true").Get(c.base + "/admin/realms")
 		if err != nil {
 			return err
 		}
+		closeRaw(resp)
 		if resp.IsError() || resp.StatusCode() != http.StatusOK {
 			return &Error{Op: op, Status: resp.StatusCode(), Message: capMessage(resp.Status())}
 		}
 		// Decoded here, strictly, whatever the Content-Type says: a proxy page or anything but a list of realms, each with its
 		// name, confirms nothing.
 		type listedRealm struct {
-			Realm *string `json:"realm"`
+			Realm *listedName `json:"realm"`
 		}
-		list, err := decodeList(resp.Body(), maxListedRealms, realmEntryBounds, func(r *listedRealm) bool {
-			return r != nil && r.Realm != nil && *r.Realm != ""
+		list, err := decodeList(read.body, maxListedRealms, realmEntryBounds, func(r *listedRealm) bool {
+			return r != nil && r.Realm != nil && (r.Realm.long || r.Realm.name != "")
 		})
 		if err != nil {
 			logf.FromContext(ctx).Info("the list of the realms is not one that the operator can use", "why", err.Error())
 			return &Error{Op: op, Status: resp.StatusCode(), Message: "not a list of realms: " + err.Error()}
 		}
+		names, skipped = nil, 0
 		for _, r := range list {
-			if utf8.RuneCountInString(*r.Realm) > 255 {
-				continue // no Suite has a realm of that name: it is not one that a 404 is about (M1 of lsn-main's review)
+			if r.Realm.long || utf8.RuneCountInString(r.Realm.name) > 255 {
+				skipped++ // no Suite has a realm of that name: it is not one that a 404 is about (M1 of lsn-main's review)
+				continue
 			}
-			names = append(names, *r.Realm)
+			names = append(names, r.Realm.name)
 		}
 		return nil
 	})
+	if skipped > 0 {
+		// Once per list, with the count only (S9 of lsn-main's review of 374d9fdb).
+		logf.FromContext(ctx).Info("realms with a name over 255 characters are left out of the list of the realms", "count", skipped)
+	}
 	return names, err
+}
+
+// maxRealmNameSpan is the largest JSON string of a name of 255 characters: each one escaped as six bytes, and the quotes.
+const maxRealmNameSpan = 255*6 + 2
+
+// listedName is the name of a listed realm. A JSON string over maxRealmNameSpan bytes is no name of a Suite: it is left out before
+// it is unquoted, so that it costs no copy (MB of lsn-main's review of 374d9fdb); encoding/json hands it here as a part of the body.
+type listedName struct {
+	name string
+	long bool
+}
+
+func (n *listedName) UnmarshalJSON(b []byte) error {
+	if len(b) > maxRealmNameSpan {
+		n.long = true
+		return nil
+	}
+	return json.Unmarshal(b, &n.name)
 }
 
 func realmRep(r Realm) gocloak.RealmRepresentation {

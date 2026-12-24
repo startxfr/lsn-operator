@@ -10,7 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
+	"net/http"
 	"slices"
 	"strings"
 
@@ -302,8 +302,11 @@ func (r *SuitePlatformReconciler) finishBootstrap(ctx context.Context, sp *lasui
 		if src.skipped != "" {
 			notes = append(notes, src.skipped)
 		}
-		if err := r.removeLegacyClient(ctx, sp, admin); err != nil {
-			return "", err
+		if err := r.removeLegacyClient(ctx, sp, admin, own.ClientID); err != nil {
+			// A note at every pass, never an error of the pass: the rest of the platform (OpenSearch, TLS, the providers) goes on.
+			// The Secret of a given admin and the initial admin stay, the only admins that can delete that client (lsn-main's
+			// rulings on 374d9fdb), and the mark stays until the client is gone.
+			return legacyNote(ctx, own.ClientID, err), nil
 		}
 		if err := r.setAnnotation(ctx, creds, annotationLegacyPending, ""); err != nil {
 			return "", err
@@ -328,6 +331,22 @@ func (r *SuitePlatformReconciler) finishBootstrap(ctx context.Context, sp *lasui
 		}
 	}
 	return strings.Join(notes, "; "), nil
+}
+
+// legacyNote says why the client of the operator v0.5 is not deleted yet, and what is kept for it.
+func legacyNote(ctx context.Context, own string, err error) string {
+	return "the client " + identity.LegacyOperatorClientID + " of the operator v0.5 is not deleted yet, so the initial admin stays " +
+		"enabled and the Secret of a given admin stays, the only admins that can delete it: " + rolesWhy(ctx, own, err)
+}
+
+// rolesWhy is the reason of a failed step of the client of v0.5, bounded: past the roles that the operator copies, the count and
+// the step that a person takes, never the names of the roles.
+func rolesWhy(ctx context.Context, own string, err error) string {
+	if errors.Is(err, keycloak.ErrTooManyRoles) {
+		return fmt.Sprintf("it holds more roles than the operator copies (more than %d): an admin of Keycloak gives its roles to %s, "+
+			"then deletes it (identity.md)", keycloak.MaxRoleNames, own)
+	}
+	return capText(keycloakText(ctx, err))
 }
 
 // finishGiven deletes the Secret of the admin that a person gave once it was used, and says when one is there that nothing
@@ -387,6 +406,11 @@ func (r *SuitePlatformReconciler) retireInitialAdmin(ctx context.Context, sp *la
 	if why := adminAPIProven(ctx, ownAdmin); why != "" {
 		return "the initial admin of Keycloak is not disabled yet, the " + own.ClientID + " client " + why, nil
 	}
+	// Keycloak's own 404 proves that the token was taken, not what it may do: the Admin API answers it before any check of rights.
+	// The admin that still works reads the roles of the client before it goes (S2 of lsn-main's review of 374d9fdb).
+	if why := holdsCreateRealm(ctx, admin, own.ClientID); why != "" {
+		return "the initial admin of Keycloak is not disabled yet, the " + own.ClientID + " client " + why, nil
+	}
 	switch err := admin.DisableUser(ctx, keycloak.MasterRealm, username); {
 	case err == nil:
 		logf.FromContext(ctx).Info("disabled the initial admin of the master realm: the operator's client works", "user", username)
@@ -400,27 +424,34 @@ func (r *SuitePlatformReconciler) retireInitialAdmin(ctx context.Context, sp *la
 }
 
 // removeLegacyClient deletes the client lsn-operator of the operator v0.5, which the platforms of one Keycloak shared, unless
-// another platform of the cluster uses the same Keycloak, it is gone, or it was not made by the operator.
+// another platform of the cluster uses the same Keycloak, it is gone, or it was not made by the operator. Before the delete, the
+// own client of the platform is given the roles of the old one again, and must hold them: the admin roles of the realms that v0.5
+// created are given by Keycloak only to their creator, and would be lost with it (MC of lsn-main's review of 374d9fdb).
 func (r *SuitePlatformReconciler) removeLegacyClient(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform,
-	admin keycloak.Admin) error {
+	admin keycloak.Admin, own string) error {
 	shared, err := r.keycloakShared(ctx, sp)
 	if err != nil || shared {
 		return err
 	}
-	// The list of all the clients of master, which the admin of master sees whole (master-realm in it): an empty list of one
-	// clientId is no proof that the client is gone, and the end of this step is for good (lsn-main's review of a979a23f).
-	list, err := admin.ListClients(ctx, keycloak.MasterRealm)
-	if err != nil {
-		return fmt.Errorf("list the clients of the master realm: %w", err)
-	}
-	old := clientIn(list, identity.LegacyOperatorClientID)
-	if old == nil || old.Owner() != keycloak.LegacyOwner {
+	old, err := masterClient(ctx, admin, identity.LegacyOperatorClientID)
+	switch {
+	case errors.Is(err, keycloak.ErrNotFound):
 		return nil
+	case err != nil:
+		return fmt.Errorf("find the client %s of the operator v0.5: %w", identity.LegacyOperatorClientID, err)
+	case old.Owner() != keycloak.LegacyOwner:
+		return nil
+	}
+	if err := copyRoles(ctx, admin, identity.LegacyOperatorClientID, own); err != nil {
+		return fmt.Errorf("give %s the roles of %s: %w", own, identity.LegacyOperatorClientID, err)
+	}
+	if err := holdsRolesOf(ctx, admin, identity.LegacyOperatorClientID, own); err != nil {
+		return err
 	}
 	if err := admin.DeleteClient(ctx, keycloak.MasterRealm, old.ID); err != nil && !errors.Is(err, keycloak.ErrNotFound) {
 		return fmt.Errorf("delete the client %s of the operator v0.5: %w", identity.LegacyOperatorClientID, err)
 	}
-	if after, err := admin.ListClients(ctx, keycloak.MasterRealm); err != nil || clientIn(after, identity.LegacyOperatorClientID) != nil {
+	if _, err := masterClient(ctx, admin, identity.LegacyOperatorClientID); !errors.Is(err, keycloak.ErrNotFound) {
 		return fmt.Errorf("the client %s of the operator v0.5 is still listed after its delete, or cannot be listed",
 			identity.LegacyOperatorClientID)
 	}
@@ -486,7 +517,10 @@ func (r *SuitePlatformReconciler) moveOperatorClient(ctx context.Context, sp *la
 			"Keycloak share; " + own.ClientID + " cannot be bootstrapped yet: " + why, nil
 	}
 	if err := copyRoles(ctx, admin, legacy.ClientID, own.ClientID); err != nil {
-		return "", "", fmt.Errorf("give %s the roles of %s: %w", own.ClientID, legacy.ClientID, err)
+		// The platform stays on the client of v0.5, which works and holds the roles, and says why: a note at every pass, never an
+		// error of the pass (lsn-main's rulings on 374d9fdb). Nothing is retired before the move.
+		return "", joinNotes(src.skipped, "still on the client "+legacy.ClientID+" of the operator v0.5, whose roles are not given "+
+			"to "+own.ClientID+" yet: "+rolesWhy(ctx, own.ClientID, err)), nil
 	}
 	if err := r.markBootstrapped(ctx, creds, own, t.marker, src.given, true); err != nil {
 		return "", "", err
@@ -496,35 +530,130 @@ func (r *SuitePlatformReconciler) moveOperatorClient(ctx context.Context, sp *la
 	return "", joinNotes(src.skipped, note), err
 }
 
-// copyRoles grants the service account of the client to the roles of the master realm
-// that the service account of the client from has: the realm roles, and the admin roles of
-// the realms that it created (the client <realm>-realm of the master realm), which Keycloak
-// gives only to the creator of a realm. A missing client from has nothing to give.
-func copyRoles(ctx context.Context, admin keycloak.Admin, from, to string) error {
-	users := make([]string, 2)
+// masterClient is the client clientID of the master realm, as both steps of the move from v0.5 see it, copyRoles and
+// removeLegacyClient (MC of lsn-main's review of 374d9fdb): the list of that clientId, which no number of realms makes long. An
+// empty answer is a verdict (ErrNotFound) only when the same view lists master-realm, which every master realm has: otherwise the
+// admin may not view the clients of master, and nothing is decided on it.
+func masterClient(ctx context.Context, admin keycloak.Admin, clientID string) (*keycloak.OIDCClient, error) {
+	c, err := admin.FindClient(ctx, keycloak.MasterRealm, clientID)
+	if !errors.Is(err, keycloak.ErrNotFound) {
+		return c, err
+	}
+	if control, cerr := admin.FindClient(ctx, keycloak.MasterRealm, keycloak.MasterRealmClient); cerr != nil || control == nil {
+		if cerr == nil {
+			cerr = errors.New("an empty answer")
+		}
+		return nil, fmt.Errorf("the client %s is not listed in the master realm, nor is %s, which every master realm has: the "+
+			"admin may not view its clients (%s)", clientID, keycloak.MasterRealmClient, keycloakText(ctx, cerr))
+	}
+	return nil, err
+}
+
+// serviceAccounts are the users of the service accounts of the clients from and to of the master realm; found is false when from
+// is not there.
+func serviceAccounts(ctx context.Context, admin keycloak.Admin, from, to string) (users [2]string, found bool, err error) {
 	for i, clientID := range []string{from, to} {
-		c, err := admin.FindClient(ctx, keycloak.MasterRealm, clientID)
+		c, err := masterClient(ctx, admin, clientID)
 		if errors.Is(err, keycloak.ErrNotFound) && i == 0 {
-			return nil
+			return users, false, nil
 		}
 		if err != nil {
-			return err
+			return users, false, err
 		}
 		if users[i], err = admin.ServiceAccountUserID(ctx, keycloak.MasterRealm, c.ID); err != nil {
-			return err
+			return users, false, err
 		}
 	}
-	realmRoles, clientRoles, err := admin.RoleMappings(ctx, keycloak.MasterRealm, users[0])
+	return users, true, nil
+}
+
+// holdsCreateRealm tells why the service account of the client clientID of the master realm does not hold create-realm, as admin
+// reads it, or "".
+func holdsCreateRealm(ctx context.Context, admin keycloak.Admin, clientID string) string {
+	c, err := masterClient(ctx, admin, clientID)
+	if err != nil {
+		return "cannot be read: " + keycloakText(ctx, err)
+	}
+	user, err := admin.ServiceAccountUserID(ctx, keycloak.MasterRealm, c.ID)
+	if err != nil {
+		return "has no service account that can be read: " + keycloakText(ctx, err)
+	}
+	roles, err := admin.RoleMappings(ctx, keycloak.MasterRealm, user)
+	switch {
+	case err != nil:
+		return "has roles that cannot be read: " + capText(keycloakText(ctx, err))
+	case !slices.Contains(roles.RealmNames(), "create-realm"):
+		return "does not hold the role create-realm"
+	}
+	return ""
+}
+
+// holdsRolesOf checks that the service account of the client to holds every role that the one of from holds, in the master realm,
+// client by client, on two whole reads of their role mappings: a read that is over its bounds, that cannot be used or that fails
+// is no check (lsn-main's rulings on 374d9fdb). The error gives counts, never the names of the roles.
+func holdsRolesOf(ctx context.Context, admin keycloak.Admin, from, to string) error {
+	users, found, err := serviceAccounts(ctx, admin, from, to)
+	if err != nil || !found {
+		return err
+	}
+	had, err := admin.RoleMappings(ctx, keycloak.MasterRealm, users[0])
 	if err != nil {
 		return err
 	}
-	if len(realmRoles) > 0 {
-		if err := admin.AddRealmRoles(ctx, keycloak.MasterRealm, users[1], realmRoles...); err != nil {
+	has, err := admin.RoleMappings(ctx, keycloak.MasterRealm, users[1])
+	if err != nil {
+		return err
+	}
+	held := map[string]bool{}
+	for _, r := range has.Realm {
+		held["/"+r.Name] = true
+	}
+	for _, c := range has.Clients {
+		for _, r := range c.Roles {
+			held[c.ClientID+"/"+r.Name] = true
+		}
+	}
+	missing := 0
+	for _, r := range had.Realm {
+		if !held["/"+r.Name] {
+			missing++
+		}
+	}
+	for _, c := range had.Clients {
+		for _, r := range c.Roles {
+			if !held[c.ClientID+"/"+r.Name] {
+				missing++
+			}
+		}
+	}
+	if missing > 0 {
+		return fmt.Errorf("the client %s does not hold %d of the %d roles of %s yet", to, missing, had.Count(), from)
+	}
+	return nil
+}
+
+// copyRoles grants the service account of the client to the roles of the master realm
+// that the service account of the client from has: the realm roles, and the admin roles of
+// the realms that it created (the client <realm>-realm of the master realm), which Keycloak
+// gives only to the creator of a realm. A missing client from has nothing to give: it is judged
+// as removeLegacyClient judges it (masterClient). The role mappings are read once, and the roles of
+// each client are granted in one call.
+func copyRoles(ctx context.Context, admin keycloak.Admin, from, to string) error {
+	users, found, err := serviceAccounts(ctx, admin, from, to)
+	if err != nil || !found {
+		return err
+	}
+	roles, err := admin.RoleMappings(ctx, keycloak.MasterRealm, users[0])
+	if err != nil {
+		return err
+	}
+	if len(roles.Realm) > 0 {
+		if err := admin.AddRealmRoles(ctx, keycloak.MasterRealm, users[1], roles.RealmNames()...); err != nil {
 			return err
 		}
 	}
-	for _, c := range slices.Sorted(maps.Keys(clientRoles)) {
-		if err := admin.AddClientRoles(ctx, keycloak.MasterRealm, users[1], c, clientRoles[c]...); err != nil {
+	for _, c := range roles.Clients {
+		if err := admin.GrantClientRoles(ctx, keycloak.MasterRealm, users[1], c); err != nil {
 			return err
 		}
 	}
@@ -620,7 +749,7 @@ func bootstrap(ctx context.Context, admin keycloak.Admin, own keycloak.ClientCre
 			"it is left alone: remove it or tag it", own.ClientID, keycloak.ManagedAttribute)
 	case found.Owner() != owner && found.Owner() != keycloak.LegacyOwner:
 		return fmt.Sprintf("the client %s of the master realm belongs to %s, which the operator leaves alone",
-			own.ClientID, capText(found.Owner()))
+			own.ClientID, ownerText(found.Owner()))
 	default:
 		want.ID = found.ID
 		id = found.ID
@@ -678,15 +807,16 @@ func (r *SuitePlatformReconciler) reader() client.Reader {
 // a token, without reading anything.
 const checkRealm = "_lsn-operator-admin-api-check" // the pattern of spec.identity.realm refuses it: no Suite can make it
 
-// adminAPIReady makes one Admin API call with the client, for the readiness of the platform: any answer that is not a refusal of the
-// token (401) or of the login says that the token works, an answer that the operator cannot use included (the reviews of
-// 2cfb85af and a979a23f: a long list of the realms never makes the platform, and every Suite, not ready). It tells why it does
-// not, and whether the Admin API refused the client (401), as it does a client that has no role.
+// adminAPIReady makes one Admin API call with the client, for the readiness of the platform: ready on the answers of Keycloak that
+// say that it took the token (S4 of lsn-main's review of 374d9fdb): the realm, Keycloak's own JSON 404, a confirmed 404, a 403, or a
+// 404 whose list of the realms answered (a long list never makes the platform, and every Suite, not ready: the reviews of 2cfb85af
+// and a979a23f). Never on a 5xx, a page, an answer that the operator cannot use, a redirect, 401, a refused login or no answer. It
+// tells why it is not ready, and whether the Admin API refused the client (401), as it does a client that has no role.
 func adminAPIReady(ctx context.Context, admin keycloak.Admin) (why string, refused bool) {
 	_, err := admin.GetRealm(ctx, checkRealm)
 	var e *keycloak.Error
 	switch {
-	case err == nil:
+	case err == nil, keycloak.RealmNotFoundAnswer(err), errors.Is(err, keycloak.ErrNotFound), keycloak.ProbeAnswered(err):
 		return "", false
 	case errors.Is(err, keycloak.ErrUnauthorized):
 		return "the Admin API refuses its token (401)", true
@@ -694,10 +824,10 @@ func adminAPIReady(ctx context.Context, admin keycloak.Admin) (why string, refus
 		return "the Admin API does not answer: " + keycloakText(ctx, err), false
 	case errors.As(err, &e) && e.Login:
 		return "it cannot log in: " + err.Error(), false
-	case errors.As(err, &e):
+	case errors.As(err, &e) && e.Status == http.StatusForbidden && !e.Unusable && !e.Unconfirmed:
 		return "", false
 	default:
-		return "the Admin API answered with nothing that the operator reads: " + keycloakText(ctx, err), false
+		return "the Admin API answered with nothing that shows that Keycloak took its token: " + keycloakText(ctx, err), false
 	}
 }
 
@@ -714,7 +844,8 @@ func adminAPIProven(ctx context.Context, admin keycloak.Admin) string {
 	case keycloak.RealmNotFoundAnswer(err), errors.Is(err, keycloak.ErrNotFound):
 		return ""
 	case err == nil:
-		return "the realm " + checkRealm + " exists, so the answer proves nothing: an admin of Keycloak deletes it (identity.md)"
+		return "the realm " + checkRealm + " exists, so the answer proves nothing: an admin of Keycloak checks its owner tag, then " +
+			"deletes it (identity.md)"
 	case errors.Is(err, keycloak.ErrUnauthorized):
 		return "the Admin API refuses its token (401)"
 	case keycloak.NoAnswer(err):

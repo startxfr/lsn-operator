@@ -41,7 +41,7 @@ kubectl get suite <name> -n <namespace> -o jsonpath='{range .status.conditions[?
 
 | Object | Condition and reason | Meaning |
 |---|---|---|
-| SuitePlatform | `IdentityReady=True`, `Reconciled` | Keycloak and its database are ready, or the operator's client works in your external Keycloak. |
+| SuitePlatform | `IdentityReady=True`, `Reconciled` | Keycloak and its database are ready, or the operator's client works in your external Keycloak: Keycloak itself took its token. The operator reads a realm that cannot exist and takes as ready only an answer of Keycloak: its own JSON 404, a 404 that the list of the realms confirms or answers, a 403, or the realm. A 5xx, a page of a proxy, a redirect, an answer that the operator cannot use, a refused token or login, or no answer leaves it not ready, with the reason in the message. |
 | SuitePlatform | `IdentityReady=True`, `ConnectionOnly` | Case 5: the operator does not call your Keycloak; the Suites give their realm and clients. |
 | SuitePlatform | `IdentityReady=False`, `ProviderMissing` | Managed Keycloak: no Keycloak operator serves `keycloaks.k8s.keycloak.org`, or, on OLM, none watches the platform namespace (its ClusterServiceVersion is not there, or not `Succeeded`). The message names what is missing; `ProviderAvailable` repeats it. |
 | SuitePlatform | `IdentityReady=False`, `ComponentNotReady` | Managed Keycloak: the `Keycloak` resource `<platform>-keycloak` in the platform namespace is starting or has errors; the message repeats what its operator reports. |
@@ -356,21 +356,30 @@ stays, until it can be read, or the cluster admin releases it as below): nothing
 nothing.
 
 The operator confirms a 404 of a realm from the brief list of the realms that its client may see, read once per pass: up to
-10000 realms, within 12 MiB (it reads their names only; a name over 255 characters is skipped). Past that, no 404 is confirmed
-and no new realm is made (a refused list still makes the first one), and the platform stays ready. The realms that `Retain`
-keeps add up in that list without bound. A 404 of a client is confirmed by the read of its realm. The operator owns the HTML
+10000 realms, within 12 MiB (it reads their names only; a name over 255 characters is skipped, and the count is logged). Past that,
+no 404 is confirmed and no new realm is made (a refused list still makes the first one), and the platform stays ready. The realms
+that `Retain` keeps add up in that list without bound. A realm whose display names are very large (more than about 12 MiB in total
+in the brief list) stops every 404 confirmation until an admin of Keycloak shortens them; no team can cause it, since no team user
+holds `manage-realm` or `realm-admin` in a Suite realm (below). Each client of a Keycloak keeps its own list in a pass: the list
+that the initial admin reads never confirms a 404 that the client of the operator got. A 404 of a client is confirmed by the read of its realm. The operator owns the HTML
 display name of a realm empty, as its display name. Every answer of Keycloak is read through bounds: no compression, no cookie,
-64 KiB of headers, and, for most answers, 1.5 MiB of body and 20000 JSON values. A realm is read within 5000 values and 512
+64 KiB of headers, a body in UTF-8, and, for most answers, 1.5 MiB of body and 20000 JSON values. A realm is read within 5000 values and 512
 attributes; a list of clients within 4 MiB and 200000 values, at most 2000 clients, each within 256 KiB and 4000 values, with
 ids of at most 255 characters, 256 redirect URIs or web origins, 256 attributes and 64 mappers of at most 64 settings; the role
-mappings of a user within 1024 roles (the client of the operator `v0.5` of about 60 realms). An answer over its bounds is one
+mappings of a user within 10000 roles, 90000 values and 4 MiB, read once (the client of the operator `v0.5` holds 18 roles per realm
+that it made: up to 555 realms, measured in Keycloak's shape). An answer over its bounds is one
 that the operator cannot use: it acts on nothing on it, and says so. The manager sets `GOMEMLIMIT=400MiB` for its memory limit of
 `512Mi`: an install that changes that limit changes `GOMEMLIMIT` with it.
 
 Before it disables the initial admin of a managed Keycloak, and when it checks a client that it has just made, the operator needs
 Keycloak's own answer to the read of a realm that is not there (a 404 whose JSON body is `{"error":"Realm not found."}`), or a 404
 that the list of the realms confirms. A Keycloak that changes that text, or a proxy that rewrites the bodies of 404s, keeps the
-initial admin enabled: fail closed, by design.
+initial admin enabled: fail closed, by design. That 404 proves the token, not its rights: before it disables the initial admin, the
+operator also reads, with that admin, that its client holds `create-realm`.
+
+The operator assumes that no team user holds `manage-realm` or `realm-admin` in a Suite realm: a Suite realm is administered by the
+operator and by the admins of Keycloak only. An admin of Keycloak who grants those roles to a team user lets that user change what
+the operator reads (attributes, display names), outside what the operator checks.
 
 A deleted Suite held on a realm, in a namespace that stays, is held until that realm can be read. To release it after checking
 the realm by hand, remove the entry of that realm from `/status/managedIdentity/realms` of the Suite (`kubectl patch
@@ -631,7 +640,22 @@ was made half way, is made again, never taken for a good one. The initial admin 
 - the pass that moves a platform from the shared client of `v0.5` to its own.
 
 The client of `v0.5` is deleted with an admin of the master realm that works (the client of the platform has no right to delete a client
-of the master realm), before the Secret of a given admin goes and before the initial admin is disabled. A mark on the Secret of the
+of the master realm), before the Secret of a given admin goes and before the initial admin is disabled. Right before the delete, the
+operator gives its own client the roles of the client of `v0.5` again (the admin roles of the realms that `v0.5` made, which Keycloak
+gives only to the creator of a realm) and checks that it holds them: otherwise the client of `v0.5` is kept, and the message says
+how many roles are missing. Both steps find the client of `v0.5` by its `clientId`; an empty answer counts only when the same lookup
+shows `master-realm`, which every master realm has. The roles are read once and given client by client, then read again on both
+clients: a read over its bounds, or one that fails, is no check, and nothing is deleted.
+
+While this step fails, the message of `IdentityReady` says why at every pass, and the platform keeps working: the initial admin stays
+enabled and the Secret of a given admin stays, since they are the only admins that can delete that client; if the roles cannot be
+given before the move, the platform stays on the client of `v0.5`. A client of `v0.5` that made more than 555 realms holds more roles
+than the operator copies: an admin of Keycloak gives its roles (the realm role `create-realm` and the roles of each client
+`<realm>-realm` of master) to the client `lsn-operator-<platform>` in the console, then deletes the client `lsn-operator`. The next
+pass sees it gone (its lookup is empty and `master-realm` is listed), clears the mark, then retires the initial admin.
+
+Do not give a `SuitePlatform` a name that ends in `-realm`: Keycloak makes a client `<realm>-realm` in master for every realm, so the
+realm `lsn-operator-<p>` of a Suite and the client `lsn-operator-<p>-realm` of a platform named `<p>-realm` would share a name. A mark on the Secret of the
 client (`lasuite.startx.fr/legacy-client-pending`) keeps this to do until it is done, on a Keycloak that you run too.
 
 What the operator cannot check is a note in the message of `IdentityReady`, at every pass until you act, and nothing is recorded: the

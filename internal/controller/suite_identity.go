@@ -14,6 +14,7 @@ import (
 	"maps"
 	"net/http"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -289,13 +290,15 @@ func (r *SuiteReconciler) createRealm(ctx context.Context, admin keycloak.Admin,
 // review of a979a23f). A read that fails keeps the entry as it is.
 func (r *SuiteReconciler) lookOnlyUnlessOurs(ctx context.Context, admin keycloak.Admin, s *lasuitev1alpha1.Suite, name string) {
 	got, err := admin.GetRealm(ctx, name)
-	if err != nil || got.Attributes == nil || got.Owner() == identity.Owner(s) || s.Status.ManagedIdentity == nil {
+	if err != nil || len(got.Attributes) == 0 || got.Owner() == identity.Owner(s) || s.Status.ManagedIdentity == nil {
 		return
 	}
 	rec := s.Status.ManagedIdentity.DeepCopy()
 	changed := false
 	for i := range rec.Realms {
-		if rec.Realms[i].Name == name && !rec.Realms[i].FromSpec {
+		// Only an entry as recordBeforeCreate adds it: one that the record follows (verified, revoked, with kept clients) stays
+		// (lsn-security's R11 on 374d9fdb).
+		if x := rec.Realms[i]; x.Name == name && !x.FromSpec && !x.Verified && !x.Revoked && len(x.Kept) == 0 {
 			rec.Realms[i].FromSpec, changed = true, true
 		}
 	}
@@ -708,7 +711,7 @@ func (r *SuiteReconciler) syncClients(ctx context.Context, admin keycloak.Admin,
 				"operator, which never adopts a client: remove it in the Keycloak console", want.ClientID, realm), nil
 		case got.Owner() != identity.Owner(s) && got.Owner() != keycloak.LegacyOwner:
 			return lasuitev1alpha1.ReasonRealmConflict, fmt.Sprintf("client %s of realm %s belongs to the Suite %s, "+
-				"which the operator leaves alone", want.ClientID, realm, capText(got.Owner())), nil
+				"which the operator leaves alone", want.ClientID, realm, ownerText(got.Owner())), nil
 		case got.Owner() == keycloak.LegacyOwner, len(identity.ClientDrift(got, want)) > 0:
 			// A client of the operator v0.5 is in a realm of this Suite: it becomes the Suite's.
 			// A client whose settings changed outside the operator is set back on every pass,
@@ -931,7 +934,7 @@ func (r *SuiteReconciler) realmOwnedBy(ctx context.Context, s *lasuitev1alpha1.S
 			"use it too: none takes it; give each Suite its own spec.identity.realm",
 			realm, strings.Join(others, ", ")), nil
 	default:
-		return fmt.Sprintf("realm %s belongs to the Suite %s, which the operator leaves alone: %s", realm, capText(owner),
+		return fmt.Sprintf("realm %s belongs to the Suite %s, which the operator leaves alone: %s", realm, ownerText(owner),
 			anotherRealm(s)), nil
 	}
 }
@@ -1005,7 +1008,7 @@ func unownedRealmMessage(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlat
 	case err != nil:
 		return fmt.Sprintf("Keycloak refuses to show realm %s to the operator, which changes nothing in it: an admin of Keycloak "+
 			"checks whose realm it is (identity.md)", name)
-	case got == nil || got.Attributes == nil:
+	case got == nil || len(got.Attributes) == 0: // Keycloak sets attributes on every realm: none, or an empty map, is a stripped view
 		return fmt.Sprintf("Keycloak shows realm %s without its attributes, so its owner cannot be read; the operator changes "+
 			"nothing in it: an admin of Keycloak checks whose realm it is (identity.md)", name)
 	case recorded:
@@ -1294,6 +1297,7 @@ func setSuiteIdentity(s *lasuitev1alpha1.Suite, status metav1.ConditionStatus, r
 
 // capText cuts a value that comes from an answer (an owner, an id) to 256 bytes, on a rune boundary, before it goes into a text.
 func capText(v string) string {
+	v = keycloak.SafeText(v)
 	if len(v) <= 256 {
 		return v
 	}
@@ -1302,6 +1306,18 @@ func capText(v string) string {
 		cut--
 	}
 	return v[:cut] + "…"
+}
+
+// ownerFormat is an owner that the operator writes: the namespace and name of a Suite, or the name of a SuitePlatform.
+var ownerFormat = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(/[a-z0-9]([-.a-z0-9]{0,251}[a-z0-9])?)?$`)
+
+// ownerText is an owner read from Keycloak, for a condition: as it is when it has the format of the owners that the operator
+// writes, else a fixed text; anyone who may edit an attribute in Keycloak writes it (S7 of lsn-main's review of 374d9fdb).
+func ownerText(owner string) string {
+	if owner == keycloak.LegacyOwner || ownerFormat.MatchString(owner) {
+		return owner
+	}
+	return "(an owner that is not of the format of the operator)"
 }
 
 // maxConditionMessage bounds the message of a condition that holds a text of Keycloak: far under the 32768 bytes of the API, so

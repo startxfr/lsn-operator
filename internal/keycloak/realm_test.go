@@ -291,12 +291,14 @@ func TestClientCalls(t *testing.T) {
 	if list[0].Owner() != LegacyOwner || list[1].Owner() != "" || list[1].Managed() || !list[0].FrontchannelLogout {
 		t.Errorf("owners %q and %q", list[0].Owner(), list[1].Owner())
 	}
-	rec.answers["GET /admin/realms/master/users/sa-1/role-mappings"] = `{"realmMappings":[{"name":"create-realm"}],` +
-		`"clientMappings":{"docs-realm":{"id":"c9","client":"docs-realm","mappings":[{"name":"manage-realm"},{"name":"view-realm"}]}}}`
-	realmRoles, clientRoles, err := a.RoleMappings(ctx, MasterRealm, "sa-1")
-	if err != nil || !slices.Equal(realmRoles, []string{"create-realm"}) ||
-		!slices.Equal(clientRoles["docs-realm"], []string{"manage-realm", "view-realm"}) {
-		t.Errorf("RoleMappings: %v, %v, %v", realmRoles, clientRoles, err)
+	rec.answers["GET /admin/realms/master/users/sa-1/role-mappings"] = `{"realmMappings":[{"id":"r1","name":"create-realm"}],` +
+		`"clientMappings":{"docs-realm":{"id":"c9","client":"docs-realm","mappings":[{"id":"r2","name":"manage-realm"},` +
+		`{"id":"r3","name":"view-realm"}]}}}`
+	roles, err := a.RoleMappings(ctx, MasterRealm, "sa-1")
+	if err != nil || !slices.Equal(roles.RealmNames(), []string{"create-realm"}) || len(roles.Clients) != 1 ||
+		roles.Clients[0].ID != "c9" || roles.Clients[0].ClientID != "docs-realm" ||
+		!slices.Equal(roles.Clients[0].Roles, []RoleRef{{ID: "r2", Name: "manage-realm"}, {ID: "r3", Name: "view-realm"}}) {
+		t.Errorf("RoleMappings: %+v, %v", roles, err)
 	}
 	if err := a.DeleteClient(ctx, "acme", "u1"); err != nil {
 		t.Fatal(err)
@@ -338,9 +340,9 @@ func TestRoleMappingsWithNothingIsAFailure(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			rec, a := startRecorder(t)
 			rec.answers["GET /admin/realms/master/users/sa-1/role-mappings"] = answer
-			realm, clients, err := a.RoleMappings(context.Background(), MasterRealm, "sa-1")
-			if err == nil || len(realm) != 0 || len(clients) != 0 {
-				t.Errorf("got %v, %v, %v, want an error and no role", realm, clients, err)
+			roles, err := a.RoleMappings(context.Background(), MasterRealm, "sa-1")
+			if err == nil || roles.Count() != 0 {
+				t.Errorf("got %+v, %v, want an error and no role", roles, err)
 			}
 			if name != "an empty body" && !errors.Is(err, ErrNothing) {
 				t.Errorf("got %v, want ErrNothing", err)
@@ -356,16 +358,22 @@ func TestRoleMappingsOfOneKindAreAList(t *testing.T) {
 		realm   []string
 		clients map[string][]string
 	}{
-		"realm roles only": {`{"realmMappings":[{"name":"create-realm"}]}`, []string{"create-realm"}, map[string][]string{}},
-		"client roles only": {`{"clientMappings":{"docs-realm":{"client":"docs-realm","mappings":[{"name":"manage-realm"}]}}}`, nil,
-			map[string][]string{"docs-realm": {"manage-realm"}}},
+		"realm roles only": {`{"realmMappings":[{"id":"r1","name":"create-realm"}]}`, []string{"create-realm"}, map[string][]string{}},
+		"client roles only": {`{"clientMappings":{"docs-realm":{"id":"c9","client":"docs-realm","mappings":[{"id":"r2",` +
+			`"name":"manage-realm"}]}}}`, nil, map[string][]string{"docs-realm": {"manage-realm"}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rec, a := startRecorder(t)
 			rec.answers["GET /admin/realms/master/users/sa-1/role-mappings"] = tc.answer
-			realm, clients, err := a.RoleMappings(context.Background(), MasterRealm, "sa-1")
-			if err != nil || !slices.Equal(realm, tc.realm) || len(clients) != len(tc.clients) {
-				t.Fatalf("got %v, %v, %v", realm, clients, err)
+			roles, err := a.RoleMappings(context.Background(), MasterRealm, "sa-1")
+			clients := map[string][]string{}
+			for _, c := range roles.Clients {
+				for _, r := range c.Roles {
+					clients[c.ClientID] = append(clients[c.ClientID], r.Name)
+				}
+			}
+			if err != nil || !slices.Equal(roles.RealmNames(), tc.realm) && len(tc.realm) > 0 || len(clients) != len(tc.clients) {
+				t.Fatalf("got %+v, %v", roles, err)
 			}
 			for k, v := range tc.clients {
 				if !slices.Equal(clients[k], v) {

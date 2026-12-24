@@ -13,6 +13,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/Nerzal/gocloak/v15"
@@ -156,10 +158,11 @@ func ListedNotFound(err error) bool {
 // RealmNotFoundAnswer tells the 404 that Keycloak itself gives for a realm that is not there: its Admin API checks the token
 // first (401 when it is not good), then answers {"error":"Realm not found."} in JSON. No page of a proxy looks like that, so it
 // proves that the Admin API took the token. The gates before a step that cannot be undone take it, or a confirmed 404, and nothing
-// else (lsn-main's decision on the review of a979a23f). A Keycloak that changes that text keeps the gates closed.
+// else (lsn-main's decision on the review of a979a23f). A Keycloak that changes that text keeps the gates closed, and so does a list
+// of the realms that names the realm of that 404 (S6 of lsn-main's review of 374d9fdb).
 func RealmNotFoundAnswer(err error) bool {
 	var e *Error
-	return errors.As(err, &e) && e.AdminNotFound && e.Status == http.StatusNotFound && !e.Login
+	return errors.As(err, &e) && e.AdminNotFound && e.Status == http.StatusNotFound && !e.Login && !e.ProbeListed
 }
 
 // keycloakRealmNotFound tells a body that is a JSON object whose "error" is the string "Realm not found." exactly.
@@ -177,12 +180,20 @@ func NoAnswer(err error) bool {
 	if errors.As(err, &e) {
 		return e.ProbeUnanswered || !e.Unusable && e.Status >= http.StatusBadGateway && e.Status <= http.StatusGatewayTimeout
 	}
-	var refused *refusedStatus
-	if errors.As(err, &refused) {
+	// Only an error of a request to Keycloak, as the client wraps it: an error of the Kubernetes API is no word about Keycloak (S3
+	// of lsn-main's review of 374d9fdb).
+	var capped *cappedError
+	if !errors.As(err, &capped) {
 		return false
 	}
 	var ue *url.Error
-	return errors.As(err, &ue) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
+	return errors.As(capped.err, &ue) || errors.Is(capped.err, context.DeadlineExceeded) || errors.Is(capped.err, context.Canceled)
+}
+
+// TransportError is the error that the client gives for a request of op that Keycloak did not answer (err, an error of the HTTP
+// client or of the context): what a fake of Keycloak returns for one.
+func TransportError(op string, err error) error {
+	return &cappedError{op: op, err: err}
 }
 
 // ProbeAnswered tells a 404 whose list of the realms answered (it names the realm, or it is not one that the operator can use): the
@@ -198,6 +209,7 @@ const maxMessage = 256
 
 // capMessage cuts a text that comes from an answer to maxMessage bytes, on a rune boundary.
 func capMessage(m string) string {
+	m = SafeText(m)
 	if len(m) <= maxMessage {
 		return m
 	}
@@ -208,6 +220,24 @@ func capMessage(m string) string {
 	return m[:cut] + "…"
 }
 
+// SafeText is v as valid UTF-8, without control and format characters: no line break, no bidirectional override and no zero
+// width character of an answer, or of a value that a team wrote, reaches a condition or a log line as it is (S7 of lsn-main's
+// review of 374d9fdb).
+func SafeText(v string) string {
+	v = strings.ToValidUTF8(v, "\uFFFD")
+	if !strings.ContainsFunc(v, unsafeRune) {
+		return v
+	}
+	return strings.Map(func(r rune) rune {
+		if unsafeRune(r) {
+			return -1
+		}
+		return r
+	}, v)
+}
+
+func unsafeRune(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }
+
 // wrap turns an error of gocloak into an *Error for an HTTP status, and adds op to any other error, its text cut by capMessage: a
 // decode error of a 2xx keeps the whole literal of a number that overflows (S3 of lsn-main's review of f684f820).
 func wrap(op string, err error) error {
@@ -217,6 +247,12 @@ func wrap(op string, err error) error {
 	var mine *Error
 	if errors.As(err, &mine) {
 		return err
+	}
+	var refused *refusedStatus
+	if errors.As(err, &refused) {
+		// The error of the HTTP client names the URL of the request, which a condition that teams read must not (S1 of lsn-main's
+		// review of 374d9fdb): the status says enough.
+		return &Error{Op: op, Status: refused.status, Message: "an answer that the operator does not take (a redirect is not followed)"}
 	}
 	if errors.Is(err, ErrUnusable) {
 		return &Error{Op: op, Unusable: true, Message: "keycloak gave an answer that the operator does not read (over its bounds, " +

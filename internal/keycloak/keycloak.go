@@ -19,9 +19,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -32,6 +34,9 @@ import (
 
 // MasterRealm is the realm of the operator's own client.
 const MasterRealm = "master"
+
+// MasterRealmClient is the client that the master realm has of its own, as every other realm has realm-management.
+const MasterRealmClient = "master-realm"
 
 // ManagedAttribute tags the objects that the operator owns, with the name of their owner:
 // "<namespace>/<name>" of a Suite for a realm and its clients, the name of a SuitePlatform
@@ -130,10 +135,49 @@ type Admin interface {
 	// DisableUser disables the user named username of realm (ErrNotFound when there is none); disabling twice is not an
 	// error.
 	DisableUser(ctx context.Context, realm, username string) error
-	// RoleMappings returns the realm roles and the client roles, by clientId, granted to
-	// a user directly.
-	RoleMappings(ctx context.Context, realm, userID string) (realmRoles []string, clientRoles map[string][]string, err error)
+	// RoleMappings returns the realm roles and the client roles granted to a user directly, in one read (ErrTooManyRoles past
+	// maxRoleNames).
+	RoleMappings(ctx context.Context, realm, userID string) (RoleMapping, error)
+	// GrantClientRoles grants a user the roles of one client as RoleMappings names them, in one call; granting a role twice is not
+	// an error.
+	GrantClientRoles(ctx context.Context, realm, userID string, roles ClientRoles) error
 }
+
+// RoleRef is a role as a grant sends it.
+type RoleRef struct{ ID, Name string }
+
+// ClientRoles are the roles of one client that a user holds: the id of the client, its clientId, and the roles.
+type ClientRoles struct {
+	ID, ClientID string
+	Roles        []RoleRef
+}
+
+// RoleMapping is what RoleMappings reads of the roles of a user: the realm roles, and the roles of each client, sorted by clientId.
+type RoleMapping struct {
+	Realm   []RoleRef
+	Clients []ClientRoles
+}
+
+// RealmNames are the names of the realm roles of m.
+func (m RoleMapping) RealmNames() []string {
+	out := make([]string, 0, len(m.Realm))
+	for _, r := range m.Realm {
+		out = append(out, r.Name)
+	}
+	return out
+}
+
+// Count is the number of roles of m.
+func (m RoleMapping) Count() int {
+	n := len(m.Realm)
+	for _, c := range m.Clients {
+		n += len(c.Roles)
+	}
+	return n
+}
+
+// ErrTooManyRoles is matched by the error of role mappings over maxRoleNames: what the operator does not copy, and says so.
+var ErrTooManyRoles = fmt.Errorf("more than %d roles", maxRoleNames)
 
 // Credentials log in to the master realm.
 type Credentials interface {
@@ -219,13 +263,15 @@ type answerBounds struct{ body, values int }
 //   - clientListBounds are the bounds of a list of clients: at most maxListedClients, each within maxEntryBytes and
 //     maxEntryValues, decoded into a narrow type.
 //   - realmBounds are the bounds of a realm, decoded into a narrow type of 13 fields and at most maxRealmAttributes attributes.
-//   - roleMappingBounds are the bounds of the role mappings of a user, decoded into role names only.
+//   - roleMappingBounds are the bounds of the role mappings of a user, decoded into the ids and names of the roles only: maxRoleNames
+//     roles in Keycloak's shape (7 values each, and 4 per client) stay under the values, which refuse an answer before the decode
+//     (lsn-main's rulings on 374d9fdb); its body is read under the slot of the large answers.
 var (
 	defaultBounds     = answerBounds{body: 1536 << 10, values: defaultJSONValues}
 	realmListBounds   = answerBounds{body: 12 << 20, values: 100000}
 	clientListBounds  = answerBounds{body: 4 << 20, values: 200000}
 	realmBounds       = answerBounds{body: 1536 << 10, values: 5000}
-	roleMappingBounds = answerBounds{body: 1536 << 10, values: 100000}
+	roleMappingBounds = answerBounds{body: 4 << 20, values: 90000}
 )
 
 // defaultJSONValues is the budget of JSON values of an answer that gocloak decodes.
@@ -305,17 +351,7 @@ func (b boundedAnswers) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		return resp, nil
 	}
-	if bounds.body > defaultBounds.body {
-		// The answers of the larger bounds are read two at a time, whatever the number of workers (S1 of lsn-main's review of
-		// a979a23f).
-		select {
-		case largeAnswers <- struct{}{}:
-			defer func() { <-largeAnswers }()
-		case <-req.Context().Done():
-			return nil, req.Context().Err()
-		}
-	}
-	body, err := io.ReadAll(io.LimitReader(orig, int64(bounds.body)+1))
+	body, err := readBounded(orig, bounds.body+1, resp.ContentLength)
 	if err != nil {
 		return nil, err
 	}
@@ -333,18 +369,85 @@ func (b boundedAnswers) RoundTrip(req *http.Request) (*http.Response, error) {
 		return keep(nil)
 	case !jsonContentType(ct) && success:
 		return nil, &unusableError{fmt.Sprintf("%d with a body that is not JSON", resp.StatusCode)}
+	case success && !utf8.Valid(body):
+		// encoding/json makes each byte that is not UTF-8 three bytes (U+FFFD) and grows its buffer for it: refused before any
+		// decode (MB of lsn-main's review of 374d9fdb). Keycloak answers UTF-8.
+		return nil, &unusableError{"with a body that is not UTF-8"}
 	case success && jsonValuesOver(body, bounds.values):
 		return nil, &unusableError{fmt.Sprintf("with more than %d JSON values, or with a body that is not JSON", bounds.values)}
 	case success:
+		if s, ok := req.Context().Value(largeReadKey{}).(*largeRead); ok {
+			// A large answer is decoded two at a time, whatever the number of workers: the slot is taken once the body is read,
+			// so that a Keycloak slow to send holds none, and given back by the reader once it decoded the body, which it reads
+			// from here, with no copy (S1 of lsn-main's review of a979a23f, MB of its review of 374d9fdb).
+			if len(body) > defaultBounds.body {
+				if err := s.acquire(req.Context()); err != nil {
+					return nil, err
+				}
+			}
+			s.body = body
+		}
 		return keep(body)
-	case len(body) > bounds.body || !jsonContentType(ct) || jsonValuesOver(body, bounds.values):
+	case len(body) > bounds.body || !jsonContentType(ct) || !utf8.Valid(body) || jsonValuesOver(body, bounds.values):
 		return keep(nil) // a status that is not a success keeps its status, never a body that is not one to read
 	}
 	return keep(body)
 }
 
-// largeAnswers holds the answers of the larger bounds being read.
+// largeAnswers holds the answers of the larger bounds being decoded, two at a time for every Keycloak of the cluster: the slot is
+// taken once the body is read, so that one Keycloak couples with another only for the time of a decode, which is CPU only.
 var largeAnswers = make(chan struct{}, 2)
+
+// largeReadKey is the context key of a large read.
+type largeReadKey struct{}
+
+// largeRead is a request whose answer may be large: boundedAnswers gives it the body it read, and, over defaultBounds, a slot of
+// largeAnswers that the reader gives back with release once it decoded the body.
+type largeRead struct {
+	body []byte
+	held bool
+}
+
+// withLargeRead gives the request made with the returned context the bounds b, and the body of its answer in the largeRead; the
+// reader calls release when it is done with that body, whatever happened.
+func withLargeRead(ctx context.Context, b answerBounds) (context.Context, *largeRead) {
+	s := &largeRead{}
+	return context.WithValue(withBounds(ctx, b), largeReadKey{}, s), s
+}
+
+func (s *largeRead) acquire(ctx context.Context) error {
+	select {
+	case largeAnswers <- struct{}{}:
+		s.held = true
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *largeRead) release() {
+	s.body = nil
+	if s.held {
+		s.held = false
+		<-largeAnswers
+	}
+}
+
+// readBounded reads at most limit bytes of r, of which announced, when not negative, is the length that the answer announced (the
+// HTTP transport holds an answer to it): then into one buffer of that length; else io.ReadAll, which costs about 2.3 times the body
+// (measured by TestALargeListOfTheRealmsCostsLittle, MB of lsn-main's review of 374d9fdb).
+func readBounded(r io.Reader, limit int, announced int64) ([]byte, error) {
+	r = io.LimitReader(r, int64(limit))
+	if announced >= 0 && announced < int64(limit) {
+		buf := make([]byte, announced)
+		n, err := io.ReadFull(r, buf)
+		if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+			return nil, err
+		}
+		return buf[:n], nil
+	}
+	return io.ReadAll(r)
+}
 
 // refusedStatus is the error of an answer under 200 or of a redirect: Keycloak answered, with nothing that the operator takes.
 type refusedStatus struct{ status int }
@@ -670,7 +773,7 @@ func (c *client) AddRealmRoles(ctx context.Context, realm, userID string, roles 
 	return c.call(ctx, op, func(token string) error {
 		reps := make([]gocloak.Role, 0, len(roles))
 		for _, name := range roles {
-			r, err := c.roleOf(ctx, token, op, c.base+"/admin/realms/"+url.PathEscape(realm)+"/roles/"+url.PathEscape(name))
+			r, err := c.roleOf(ctx, token, op, c.base+"/admin/realms/"+url.PathEscape(realm)+"/roles/"+url.PathEscape(name), name)
 			if err != nil {
 				return err
 			}
@@ -813,7 +916,15 @@ func (lc *listedClient) oidc() *OIDCClient {
 // review of 72625407). gocloak decodes only a JSON Content-Type, and gives an empty list for anything else, which the operator
 // would read as "no client": a revocation done, a v0.5 client never looked at again.
 func (c *client) getClients(ctx context.Context, token, op, realm, clientID string) ([]*listedClient, error) {
-	req := c.gc.RestyClient().R().SetContext(withBounds(ctx, clientListBounds)).SetAuthToken(token)
+	// The list of one clientId holds one client: the default bounds, and never a slot of the large answers, so that a long or slow
+	// list of a team never delays the lookups of the others (lsn-security's R11 on 374d9fdb).
+	bounds := clientListBounds
+	if clientID != "" {
+		bounds = defaultBounds
+	}
+	rctx, read := withLargeRead(ctx, bounds)
+	defer read.release()
+	req := c.gc.RestyClient().R().SetContext(rctx).SetDoNotParseResponse(true).SetAuthToken(token)
 	if clientID != "" {
 		req.SetQueryParam("clientId", clientID)
 	}
@@ -821,13 +932,14 @@ func (c *client) getClients(ctx context.Context, token, op, realm, clientID stri
 	if err != nil {
 		return nil, err
 	}
+	closeRaw(resp)
 	if resp.IsError() {
 		return nil, &Error{Op: op, Status: resp.StatusCode(), Message: capMessage(resp.Status())}
 	}
 	if resp.StatusCode() != http.StatusOK {
 		return nil, &Error{Op: op, Status: resp.StatusCode(), Message: "not a list of clients"}
 	}
-	list, err := decodeList(resp.Body(), maxListedClients, clientEntryBounds, (*listedClient).valid)
+	list, err := decodeList(read.body, maxListedClients, clientEntryBounds, (*listedClient).valid)
 	if err != nil {
 		return nil, &Error{Op: op, Status: resp.StatusCode(), Message: "not a list of clients: " + err.Error()}
 	}
@@ -855,10 +967,18 @@ func (c *client) getClients(ctx context.Context, token, op, realm, clientID stri
 	return list, nil
 }
 
+// closeRaw closes the body of an answer that resty did not read: boundedAnswers already read it, and the reader takes it from its
+// largeRead.
+func closeRaw(resp interface{ RawBody() io.ReadCloser }) {
+	if body := resp.RawBody(); body != nil {
+		_ = body.Close()
+	}
+}
+
 // realmClientOf is the client that every realm has of its own: realm-management, and master-realm in the master realm.
 func realmClientOf(realm string) string {
 	if realm == MasterRealm {
-		return "master-realm"
+		return MasterRealmClient
 	}
 	return "realm-management"
 }
@@ -988,23 +1108,26 @@ func (c *client) AddClientMapper(ctx context.Context, realm, id string, m Protoc
 	})
 }
 
-func (c *client) RoleMappings(ctx context.Context, realm, userID string) ([]string, map[string][]string, error) {
-	var realmRoles []string
-	clientRoles := map[string][]string{}
+func (c *client) RoleMappings(ctx context.Context, realm, userID string) (RoleMapping, error) {
+	var out RoleMapping
 	op := "read the role mappings of user " + userID + " in realm " + realm
 	err := c.call(ctx, op, func(token string) error {
-		// Read into the names of the roles only, under bounds of their own: a client of the operator v0.5 holds about 130 values
-		// per realm (S7 of lsn-main's review of 2cfb85af).
-		resp, err := c.gc.RestyClient().R().SetContext(withBounds(ctx, roleMappingBounds)).SetAuthToken(token).
+		// One read, under bounds of its own and the slot of the large answers up to the end of the decode, into the ids and names
+		// of the roles only: a client of the operator v0.5 holds about 18 roles per realm that it made (MC of lsn-main's review of
+		// 374d9fdb).
+		rctx, read := withLargeRead(ctx, roleMappingBounds)
+		defer read.release()
+		resp, err := c.gc.RestyClient().R().SetContext(rctx).SetDoNotParseResponse(true).SetAuthToken(token).
 			Get(c.base + "/admin/realms/" + url.PathEscape(realm) + "/users/" + url.PathEscape(userID) + "/role-mappings")
 		if err != nil {
 			return err
 		}
+		closeRaw(resp)
 		if resp.IsError() {
 			return &Error{Op: op, Status: resp.StatusCode(), Message: capMessage(resp.Status())}
 		}
 		var m *roleMappings
-		if resp.StatusCode() != http.StatusOK || json.Unmarshal(resp.Body(), &m) != nil {
+		if resp.StatusCode() != http.StatusOK || len(read.body) > 0 && json.Unmarshal(read.body, &m) != nil {
 			return &Error{Op: op, Status: resp.StatusCode(), Message: "not the role mappings of a user"}
 		}
 		// The client that these roles are copied from always has some (the right to create realms, at least). An answer with none, or with
@@ -1018,23 +1141,48 @@ func (c *client) RoleMappings(ctx context.Context, realm, userID string) ([]stri
 			count += len(cm.Mappings)
 		}
 		if count > maxRoleNames {
-			return &Error{Op: op, Status: resp.StatusCode(), Message: fmt.Sprintf("more than %d roles", maxRoleNames)}
+			return ErrTooManyRoles
 		}
+		got := RoleMapping{}
 		for _, r := range m.RealmMappings {
-			realmRoles = append(realmRoles, r.Name)
-		}
-		for _, cm := range m.ClientMappings {
-			for _, r := range cm.Mappings {
-				clientRoles[cm.Client] = append(clientRoles[cm.Client], r.Name)
+			if r.Name == "" {
+				return &Error{Op: op, Status: resp.StatusCode(), Message: "a realm role without its name"}
 			}
+			got.Realm = append(got.Realm, RoleRef(r))
 		}
+		for _, key := range slices.Sorted(maps.Keys(m.ClientMappings)) {
+			cm := m.ClientMappings[key]
+			if cm.ID == "" || cm.Client == "" {
+				return &Error{Op: op, Status: resp.StatusCode(), Message: "the roles of a client without its id"}
+			}
+			roles := ClientRoles{ID: cm.ID, ClientID: cm.Client}
+			for _, r := range cm.Mappings {
+				if r.ID == "" || r.Name == "" {
+					return &Error{Op: op, Status: resp.StatusCode(), Message: "a client role without its id or name"}
+				}
+				roles.Roles = append(roles.Roles, RoleRef(r))
+			}
+			got.Clients = append(got.Clients, roles)
+		}
+		out = got
 		return nil
 	})
-	return realmRoles, clientRoles, err
+	return out, err
+}
+
+func (c *client) GrantClientRoles(ctx context.Context, realm, userID string, roles ClientRoles) error {
+	op := fmt.Sprintf("grant %d roles of client %s to user %s in realm %s", len(roles.Roles), roles.ClientID, userID, realm)
+	reps := make([]gocloak.Role, 0, len(roles.Roles))
+	for _, r := range roles.Roles {
+		reps = append(reps, gocloak.Role{ID: new(r.ID), Name: new(r.Name)})
+	}
+	return c.call(ctx, op, func(token string) error {
+		return c.gc.AddClientRolesToUser(ctx, token, realm, roles.ID, userID, reps)
+	})
 }
 
 // roleOf reads a role into its id and name only, the part that a grant sends (S2 of lsn-main's review of a979a23f).
-func (c *client) roleOf(ctx context.Context, token, op, at string) (gocloak.Role, error) {
+func (c *client) roleOf(ctx context.Context, token, op, at, want string) (gocloak.Role, error) {
 	resp, err := c.gc.RestyClient().R().SetContext(ctx).SetAuthToken(token).Get(at)
 	if err != nil {
 		return gocloak.Role{}, err
@@ -1046,26 +1194,33 @@ func (c *client) roleOf(ctx context.Context, token, op, at string) (gocloak.Role
 		ID   string `json:"id"`
 		Name string `json:"name"`
 	}
-	if resp.StatusCode() != http.StatusOK || json.Unmarshal(resp.Body(), &r) != nil || r.ID == "" || r.Name == "" {
-		return gocloak.Role{}, &Error{Op: op, Status: resp.StatusCode(), Message: "not a role"}
+	if resp.StatusCode() != http.StatusOK || json.Unmarshal(resp.Body(), &r) != nil || r.ID == "" || r.Name != want {
+		// The role read must be the one asked for: a grant of another one would be a right that nobody asked for (lsn-security's
+		// R11 on 374d9fdb).
+		return gocloak.Role{}, &Error{Op: op, Status: resp.StatusCode(), Message: "not the role " + capMessage(want)}
 	}
 	return gocloak.Role{ID: &r.ID, Name: &r.Name}, nil
 }
 
-// maxRoleNames bounds the names of the roles that the role mappings of a user give: a client of the operator v0.5 holds about 17
-// per realm that it made, so this is about 60 realms of the migration of v0.5 (identity.md).
-const maxRoleNames = 1024
+// maxRoleNames bounds the roles that the role mappings of a user give: a client of the operator v0.5 holds 18 per realm that it made,
+// so this is 555 realms of the migration of v0.5 (measured in Keycloak's shape by TestTheRoleMappingsOfV05Realms; identity.md).
+const maxRoleNames = 10000
+
+// MaxRoleNames is maxRoleNames, for the texts that name it.
+const MaxRoleNames = maxRoleNames
 
 // roleMappings is the part of the role mappings of a user that the operator reads: the names of the roles.
 type roleMappings struct {
 	RealmMappings  []namedRole `json:"realmMappings"`
 	ClientMappings map[string]struct {
+		ID       string      `json:"id"`
 		Client   string      `json:"client"`
 		Mappings []namedRole `json:"mappings"`
 	} `json:"clientMappings"`
 }
 
 type namedRole struct {
+	ID   string `json:"id"`
 	Name string `json:"name"`
 }
 
@@ -1087,7 +1242,7 @@ func (c *client) AddClientRoles(ctx context.Context, realm, userID, rolesClientI
 		reps := make([]gocloak.Role, 0, len(roles))
 		for _, name := range roles {
 			r, err := c.roleOf(ctx, token, op, c.base+"/admin/realms/"+url.PathEscape(realm)+"/clients/"+url.PathEscape(id)+"/roles/"+
-				url.PathEscape(name))
+				url.PathEscape(name), name)
 			if err != nil {
 				return err
 			}

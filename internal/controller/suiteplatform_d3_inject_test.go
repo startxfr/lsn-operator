@@ -150,11 +150,17 @@ func (a rvAdmin) DisableUser(ctx context.Context, realm, u string) error {
 	}
 	return a.Admin.DisableUser(ctx, realm, u)
 }
-func (a rvAdmin) RoleMappings(ctx context.Context, realm, u string) ([]string, map[string][]string, error) {
+func (a rvAdmin) RoleMappings(ctx context.Context, realm, u string) (keycloak.RoleMapping, error) {
 	if err := a.pre("RoleMappings"); err != nil {
-		return nil, nil, err
+		return keycloak.RoleMapping{}, err
 	}
 	return a.Admin.RoleMappings(ctx, realm, u)
+}
+func (a rvAdmin) GrantClientRoles(ctx context.Context, realm, u string, roles keycloak.ClientRoles) error {
+	if err := a.pre("GrantClientRoles"); err != nil {
+		return err
+	}
+	return a.Admin.GrantClientRoles(ctx, realm, u, roles)
 }
 func (a rvAdmin) AddClientRoles(ctx context.Context, realm, u, c string, roles ...string) error {
 	if err := a.pre("AddClientRoles"); err != nil {
@@ -303,6 +309,7 @@ func legacySetup(h *rv) {
 	_, _ = h.f.CreateClient(ctx, keycloak.MasterRealm, keycloak.OIDCClient{ClientID: identity.LegacyOperatorClientID,
 		Enabled: true, Secret: "shared", ServiceAccountsEnabled: true,
 		Attributes: map[string]string{keycloak.ManagedAttribute: keycloak.LegacyOwner}})
+	grantRoles(h.f, identity.LegacyOperatorClientID, "acme-realm")
 	_ = h.c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "lasuite-dev",
 		Name: identity.OperatorClientSecretName("dev"), Labels: identity.Labels("dev")},
 		Data: map[string][]byte{keyClientID: []byte(identity.LegacyOperatorClientID), keyClientSecret: []byte("shared")}})
@@ -329,6 +336,7 @@ func TestNoFailureLocksTheOperatorOut(t *testing.T) {
 		f.AddUser(keycloak.MasterRealm, "temp-admin")
 		f.AddUser(keycloak.MasterRealm, "boot-admin")
 		_, _ = f.CreateClient(context.Background(), keycloak.MasterRealm, *cl)
+		grantRoles(f, "lsn-operator-dev") // a client bootstrapped earlier holds create-realm
 		h.f = f
 	}, true)
 	runInjection(t, "move", legacySetup, true)

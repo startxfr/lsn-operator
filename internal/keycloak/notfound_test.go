@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -51,6 +52,8 @@ type proxiedKeycloak struct {
 	clientsType, clientsEncoding string
 	// listType and listEncoding, when set, are the Content-Type and the Content-Encoding of the list of the realms of listBody.
 	listType, listEncoding string
+	// listLength announces the length of listBody.
+	listLength bool
 }
 
 const proxyPage = "<html><body><h1>404 Not Found</h1>nginx</body></html>"
@@ -94,6 +97,9 @@ func (k *proxiedKeycloak) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			if k.listEncoding != "" {
 				w.Header().Set("Content-Encoding", k.listEncoding)
+			}
+			if k.listLength {
+				w.Header().Set("Content-Length", strconv.Itoa(len(k.listBody)))
 			}
 			_, _ = io.WriteString(w, k.listBody)
 			return
@@ -888,8 +894,8 @@ func TestAHeldUpgradeNeverHangs(t *testing.T) {
 }
 
 // TestARefusalOfTheTransportIsNoProbeVerdict holds S3 of lsn-security's review of 2cfb85af: a list of the realms that the
-// transport refuses (compressed, not JSON, over its bounds) is an answer that the operator cannot use, and a redirect is no
-// answer; none is a refusal, a listed realm or a confirmed 404.
+// transport refuses (compressed, not JSON, over its bounds) is an answer that the operator cannot use, and a redirect is its status
+// (S1 of lsn-main's review of 374d9fdb); none is a refusal, a listed realm or a confirmed 404.
 func TestARefusalOfTheTransportIsNoProbeVerdict(t *testing.T) {
 	ctx := context.Background()
 	old := realmListBounds
@@ -903,6 +909,7 @@ func TestARefusalOfTheTransportIsNoProbeVerdict(t *testing.T) {
 		"not JSON": {&proxiedKeycloak{proxied: true, listBody: `[{"realm":"acme"}]`, listType: "text/html"}, false},
 		"over":     {&proxiedKeycloak{proxied: true, listBody: `[{"realm":"other"}` + strings.Repeat(" ", 8<<10) + `]`}, false},
 		"redirect": {&proxiedKeycloak{proxied: true, listStatus: http.StatusFound}, true},
+		// usable here: a status, neither unusable nor unanswered.
 	} {
 		_, err := startProxied(t, c.k).GetRealm(ctx, "acme")
 		var e *Error
@@ -911,8 +918,8 @@ func TestARefusalOfTheTransportIsNoProbeVerdict(t *testing.T) {
 			t.Errorf("%s: %v (%+v)", name, err, e)
 			continue
 		}
-		if c.usable != e.ProbeUnanswered || !c.usable != e.ProbeUnusable {
-			t.Errorf("%s: unanswered %v, unusable %v", name, e.ProbeUnanswered, e.ProbeUnusable)
+		if e.ProbeUnanswered || !c.usable != e.ProbeUnusable || c.usable != (e.ProbeStatus == http.StatusFound) {
+			t.Errorf("%s: unanswered %v, unusable %v, status %d", name, e.ProbeUnanswered, e.ProbeUnusable, e.ProbeStatus)
 		}
 	}
 }
@@ -1194,16 +1201,22 @@ func TestTheAdminNotFoundVerdict(t *testing.T) {
 	}
 }
 
-// TestNoAnswer: a transport error and a gateway status are no answer; a refused redirect and an unusable answer are answers.
+// TestNoAnswer: a transport error of the client and a gateway status are no answer; a refused redirect, an unusable answer and an
+// error that did not come through the client are not.
 func TestNoAnswer(t *testing.T) {
 	for err, want := range map[error]bool{
-		&url.Error{Op: "Get", URL: "https://kc.example.org", Err: errors.New("connection refused")}: true,
-		&Error{Status: http.StatusBadGateway}:                                                       true,
-		&Error{Status: http.StatusNotFound, Unconfirmed: true, ProbeUnanswered: true}:               true,
-		&Error{Status: http.StatusNotFound}:                                                         false,
-		&Error{Unusable: true}:                                                                      false,
-		&url.Error{Op: "Get", URL: "https://kc.example.org", Err: &refusedStatus{302}}:              false,
-		fmt.Errorf("apply: %w", errors.New("forbidden by the API server")):                          false,
+		wrap("read realm x", &url.Error{Op: "Get", URL: "https://kc.example.org", Err: errors.New("connection refused")}): true,
+		wrap("read realm x", context.DeadlineExceeded):                                                                    true,
+		// The same errors not through the client: the Kubernetes API (S3 of lsn-main's review of 374d9fdb).
+		&url.Error{Op: "Get", URL: "https://kc.example.org", Err: errors.New("connection refused")}: false,
+		context.DeadlineExceeded: false,
+		wrap("read realm x", &url.Error{Op: "Get", URL: "https://kc.example.org", Err: &refusedStatus{302}}): false,
+		&Error{Status: http.StatusBadGateway}:                                          true,
+		&Error{Status: http.StatusNotFound, Unconfirmed: true, ProbeUnanswered: true}:  true,
+		&Error{Status: http.StatusNotFound}:                                            false,
+		&Error{Unusable: true}:                                                         false,
+		&url.Error{Op: "Get", URL: "https://kc.example.org", Err: &refusedStatus{302}}: false,
+		fmt.Errorf("apply: %w", errors.New("forbidden by the API server")):             false,
 	} {
 		if NoAnswer(err) != want {
 			t.Errorf("%v: %v", err, !want)
@@ -1252,7 +1265,7 @@ func TestOneListOfTheRealmsPerPass(t *testing.T) {
 func TestTheRoleMappingsAreBounded(t *testing.T) {
 	roles := strings.TrimSuffix(strings.Repeat(`{"name":"r"},`, maxRoleNames+1), ",")
 	a := realmNotFoundServer(t, http.StatusOK, "application/json", `{"realmMappings":[`+roles+`]}`, `[]`)
-	if _, _, err := a.RoleMappings(context.Background(), "master", "u"); err == nil {
+	if _, err := a.RoleMappings(context.Background(), "master", "u"); err == nil {
 		t.Errorf("%d roles are read", maxRoleNames+1)
 	}
 }

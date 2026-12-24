@@ -86,7 +86,14 @@ func (f *Fake) AddRealm(name string, roles, scopes []string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	r := newFakeRealm()
-	r.settings = Realm{Name: name, Enabled: true, Attributes: map[string]string{}} // a realm shown whole: its attributes, none
+	if name == MasterRealm {
+		// The master realm has master-realm of its own, not realm-management.
+		delete(r.clients, "builtin-realm-management")
+		r.clients["builtin-master-realm"] = &OIDCClient{ID: "builtin-master-realm", ClientID: MasterRealmClient}
+	}
+	// A realm shown whole carries the attributes that Keycloak sets on every realm: an empty map, as a missing one, is a view that
+	// hides them (S5 of lsn-main's review of 374d9fdb).
+	r.settings = Realm{Name: name, Enabled: true, Attributes: map[string]string{"cibaBackchannelTokenDeliveryMode": "poll"}}
 	for _, x := range roles {
 		r.roles[x] = true
 	}
@@ -366,19 +373,47 @@ func (f *Fake) AddClientRoles(_ context.Context, realm, userID, rolesClientID st
 	return nil
 }
 
-func (f *Fake) RoleMappings(_ context.Context, realm, userID string) ([]string, map[string][]string, error) {
+func (f *Fake) RoleMappings(_ context.Context, realm, userID string) (RoleMapping, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	r, err := f.realm("read the role mappings of user "+userID+" in realm "+realm, realm)
 	if err != nil {
-		return nil, nil, err
+		return RoleMapping{}, err
 	}
-	clientRoles := map[string][]string{}
+	var m RoleMapping
+	for _, name := range r.userRoles[userID] {
+		m.Realm = append(m.Realm, RoleRef{ID: "role-" + name, Name: name})
+	}
+	byClient := map[string][]RoleRef{}
 	for _, x := range r.clientRoles[userID] {
 		c, role, _ := strings.Cut(x, "/")
-		clientRoles[c] = append(clientRoles[c], role)
+		byClient[c] = append(byClient[c], RoleRef{ID: "role-" + x, Name: role})
 	}
-	return slices.Clone(r.userRoles[userID]), clientRoles, nil
+	for _, c := range slices.Sorted(maps.Keys(byClient)) {
+		m.Clients = append(m.Clients, ClientRoles{ID: "id-" + c, ClientID: c, Roles: byClient[c]})
+	}
+	if m.Count() == 0 {
+		return RoleMapping{}, ErrNothing
+	}
+	if m.Count() > maxRoleNames {
+		return RoleMapping{}, ErrTooManyRoles
+	}
+	return m, nil
+}
+
+func (f *Fake) GrantClientRoles(_ context.Context, realm, userID string, roles ClientRoles) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r, err := f.realm("grant roles of client "+roles.ClientID+" to user "+userID+" in realm "+realm, realm)
+	if err != nil {
+		return err
+	}
+	for _, role := range roles.Roles {
+		if x := roles.ClientID + "/" + role.Name; !slices.Contains(r.clientRoles[userID], x) {
+			r.clientRoles[userID] = append(r.clientRoles[userID], x)
+		}
+	}
+	return nil
 }
 
 // ClientRoles returns the client roles granted to a user, as "<clientId>/<role>".

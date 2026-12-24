@@ -144,7 +144,7 @@ func (r *SuiteReconciler) cleanUpIdentity(ctx context.Context, s *lasuitev1alpha
 		switch {
 		case err != nil && guess:
 			// A look never holds the Suite, nor keeps the realms after it from being asked (S6 of the R11 re-check).
-			r.notChecked(ctx, s, []string{x.Name}, "Keycloak did not answer for it")
+			r.notChecked(ctx, s, []string{x.Name}, "Keycloak gave no verdict on it")
 		case err != nil:
 			return wait(open, "Keycloak did not clean up realm "+x.Name, err)
 		case guess && (outcome == cleanupRefused || outcome == cleanupUnverified || outcome == cleanupUnseen):
