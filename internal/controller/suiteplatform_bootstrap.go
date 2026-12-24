@@ -58,6 +58,12 @@ const annotationGivenUsed = "lasuite.startx.fr/bootstrap-admin-used"
 // that every later pass finishes, whatever the target.
 const annotationLegacyPending = "lasuite.startx.fr/legacy-client-pending"
 
+// annotationClientRefused, on the Secret of the operator's client, records that Keycloak refused that client as gone or disabled,
+// or half made, while the Secret still holds its secret: the order "delete the Secret first" then shows from the next pass on (the
+// refusal persists), also after a remake that failed half way and forgot the record (T1 and T5 of lsn-main's list on 94727a8b). A
+// bootstrap that writes the client, or a client that works again, clears it.
+const annotationClientRefused = "lasuite.startx.fr/client-refused"
+
 // NewKeycloakAdmin makes an Admin API client; keycloak.New, or a fake in the tests.
 type NewKeycloakAdmin func(cfg keycloak.Config, creds keycloak.Credentials) (keycloak.Admin, error)
 
@@ -87,6 +93,7 @@ func (r *SuitePlatformReconciler) bootstrapOperatorClient(ctx context.Context, s
 		return r.moveOperatorClient(ctx, sp, t, creds, own)
 	}
 
+	refusedBefore := creds.Annotations[annotationClientRefused] == t.marker
 	recorded := false
 	if creds.Annotations[annotationBootstrapped] == t.marker {
 		why, err := r.clientWorks(ctx, sp, t, own)
@@ -94,6 +101,11 @@ func (r *SuitePlatformReconciler) bootstrapOperatorClient(ctx context.Context, s
 		case err != nil:
 			return "", "", err
 		case why == "":
+			if refusedBefore { // a refusal that passed
+				if err := r.setAnnotation(ctx, creds, annotationClientRefused, ""); err != nil {
+					return "", "", err
+				}
+			}
 			note, err := r.finishBootstrap(ctx, sp, t, creds, own, "")
 			return "", note, err
 		case why != errRefused:
@@ -103,15 +115,18 @@ func (r *SuitePlatformReconciler) bootstrapOperatorClient(ctx context.Context, s
 		// but it is forgotten only once an admin is there to make it again (below): a refusal that passes, with no admin to
 		// bootstrap with, must not leave the platform asking for one for ever.
 		recorded = true
+		if !refusedBefore {
+			if err := r.setAnnotation(ctx, creds, annotationClientRefused, t.marker); err != nil {
+				return "", "", err
+			}
+		}
 	}
 	admin, src, why, err := r.targetAdmin(ctx, sp, t, true)
 	if err != nil || why != "" {
-		if recorded && why != "" {
-			// An admin given now would make the client again with the clientSecret of the Secret: the order of "A new bootstrap"
-			// comes first (S2 of lsn-main's verdict on a81002e7).
-			why = "the client " + capText(own.ClientID) + " is refused as gone or disabled, or half made: delete the Secret " +
-				sp.Spec.Namespace + "/" + identity.OperatorClientSecretName(sp.Name) + " first, for a new random secret " +
-				"(identity.md, A new bootstrap); " + why
+		if refusedBefore && why != "" {
+			// The refusal persists, and an admin given now would make the client again with the clientSecret of the Secret: the
+			// delete of the Secret comes first (S2 of lsn-main's verdict on a81002e7, T1 of its list on 94727a8b).
+			why = refusedClientOrder(sp, t, creds, own) + why
 		}
 		return why, "", err
 	}
@@ -129,6 +144,26 @@ func (r *SuitePlatformReconciler) bootstrapOperatorClient(ctx context.Context, s
 	}
 	note, err = r.finishBootstrap(ctx, sp, t, creds, own, src.skipped)
 	return "", note, err
+}
+
+// refusedClientOrder is the order that comes before the request for an admin while a recorded client stays refused: delete the Secret
+// of the client first, for a new random secret. On an external Keycloak (no given admin) it points to "A refused client" and to the
+// admin of its adminSecretRef; while the step of the client of v0.5 is still to do, it says that the delete drops its mark, so that
+// client is checked by hand (T1 of lsn-main's list on 94727a8b).
+func refusedClientOrder(sp *lasuitev1alpha1.SuitePlatform, t bootstrapTarget, creds *corev1.Secret, own keycloak.ClientCredentials) string {
+	secret := sp.Spec.Namespace + "/" + identity.OperatorClientSecretName(sp.Name)
+	order := "the client " + capText(own.ClientID) + " stays refused as gone or disabled, or half made: if you did not delete or " +
+		"disable it, ask who did; then delete the Secret " + secret + " first, for a new random secret"
+	if t.givenSecret == "" {
+		order += ", and restore the admin of the Secret " + t.adminSecret + " (identity.md, A refused client)"
+	} else {
+		order += " (identity.md, A new bootstrap)"
+	}
+	if creds.Annotations[annotationLegacyPending] != "" {
+		order += "; the step of the client " + identity.LegacyOperatorClientID + " of the operator v0.5 is still to do, and the " +
+			"delete drops its mark: check by hand that that client is gone (identity.md)"
+	}
+	return order + "; "
 }
 
 // joinNotes joins the notes that are not empty.
@@ -158,14 +193,14 @@ func (r *SuitePlatformReconciler) clientWorks(ctx context.Context, sp *lasuitev1
 		return capCondition("Keycloak refuses the client " + capText(own.ClientID) + " (unauthorized_client): its secret differs " +
 			"(changed or expired in Keycloak, a rotation policy, the Secret " + secret + " changed in the cluster, or another " +
 			"platform of the same name uses this Keycloak), its service accounts are disabled, or it was made a public or " +
-			"bearer-only client (Keycloak then clears its secret). The way out: delete the Secret " + secret + ", with an admin " +
-			"of the master realm; the operator makes a new random secret and realigns the client. For a bearer-only client, " +
-			"set bearerOnly=false first (if you did not make that change, ask who did: identity.md); under a secret rotation " +
-			"policy, exclude the client from it first. Never copy a secret " +
-			"between Keycloak and the Secret, in either direction, and never send a partial client to Keycloak (it deletes its " +
-			"service-account user); after service accounts disabled, a public or bearer-only client, or a deleted client, the " +
-			"admin roles of the realms of the Suites are given back by hand (identity.md, A refused client). With a platform of " +
-			"the same name on this Keycloak, the way out moves the refusal to the other one: rename or remove one of them"), nil
+			"bearer-only client (Keycloak then clears its secret). With a platform of the same name on this Keycloak, the way out " +
+			"moves the refusal to the other one: rename or remove one of them first. The way out: delete the Secret " + secret +
+			" and give an admin of the master realm in the same step (the old secret stays valid in Keycloak until then); the " +
+			"operator makes a new random secret and realigns the client. For a bearer-only client, set bearerOnly=false first (if " +
+			"you did not make that change, ask who did: identity.md); under a secret rotation policy, exclude the client from it " +
+			"first. Never copy a secret between Keycloak and the Secret, in either direction, and never send a partial client to " +
+			"Keycloak (it deletes its service-account user); after service accounts disabled, a public or bearer-only client, or a " +
+			"deleted client, the admin roles of the realms of the Suites are given back by hand (identity.md, A refused client)"), nil
 	}
 	if err != nil || why != "" {
 		return why, err
@@ -306,8 +341,8 @@ func (r *SuitePlatformReconciler) targetAdmin(ctx context.Context, sp *lasuitev1
 func (t bootstrapTarget) hint() string {
 	if t.givenSecret != "" {
 		return "give an admin of the master realm in the Secret " + t.givenSecret + " of the platform namespace, with the keys " +
-			"username and password (the operator deletes it after use; the initial admin is disabled once its client works, " +
-			"ADR-0025)"
+			"username and password, its password from a file or stdin, never --from-literal (the operator deletes it after use; " +
+			"the initial admin is disabled once its client works, ADR-0025)"
 	}
 	return "restore the admin of the master realm in the Secret " + t.adminSecret
 }
@@ -338,6 +373,7 @@ func (r *SuitePlatformReconciler) markBootstrapped(ctx context.Context, creds *c
 		creds.Annotations = map[string]string{}
 	}
 	creds.Annotations[annotationBootstrapped] = marker
+	delete(creds.Annotations, annotationClientRefused) // the client is written again: the Secret holds its secret
 	if usedGiven {
 		creds.Annotations[annotationGivenUsed] = marker
 	} else {
@@ -611,7 +647,9 @@ func (r *SuitePlatformReconciler) finishGiven(ctx context.Context, sp *lasuitev1
 		}
 		if seen.UID != g.uid || seen.ResourceVersion != g.version {
 			// Another Secret than the one that this pass read first and checked (C3 of lsn-main's verdict on fd09754d), or the same
-			// one changed since (another admin inside): said before any login with it (NIT a of lsn-main's addendum 1 on a81002e7).
+			// one changed since (another admin inside): said before the login of targetAdmin (NIT a of lsn-main's addendum 1 on
+			// a81002e7). targetAdmin reads the Secret a third time, so a change in that last window still gets one login, and the
+			// Delete below, guarded by the version of the first read, keeps the Secret (T5 of lsn-main's list on 94727a8b).
 			return "the Secret " + t.givenSecret + " of the bootstrap admin changed during this pass: the next pass checks it", nil
 		}
 		// The admin that a person gave goes only once Keycloak itself took the token of the client of the operator, and that client

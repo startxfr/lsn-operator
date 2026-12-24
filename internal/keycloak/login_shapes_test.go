@@ -40,7 +40,10 @@ func TestAHostileLoginTextStaysOutOfTheError(t *testing.T) {
 		"code + desc leak":    `{"error":"invalid_client","error_description":"fake-secret at 192.0.2.7"}`,
 		"invalid_grant + url": `{"error":"invalid_grant","error_description":"http://192.0.2.7 fake-secret"}`,
 	}
-	fixed := []string{"", "the credentials are refused (invalid_grant)", "the account is disabled (invalid_grant)"}
+	// An independent literal list (T5 of lsn-main's list on 94727a8b): the nine codes of RFC 6749 and the fixed texts.
+	allowed := []string{"invalid_request", "invalid_client", "invalid_grant", "unauthorized_client", "unsupported_grant_type",
+		"invalid_scope", "access_denied", "temporarily_unavailable", "server_error", "", "the credentials are refused (invalid_grant)",
+		"the account is disabled (invalid_grant)"}
 	for _, status := range []string{"HTTP/1.1 401 Unauthorized", "HTTP/1.1 400 Bad Request", "HTTP/1.1 401 see https://idp.example.org/fake-secret",
 		"HTTP/1.1 503 eyJfake 192.0.2.7"} {
 		for name, body := range bodies {
@@ -62,7 +65,7 @@ func TestAHostileLoginTextStaysOutOfTheError(t *testing.T) {
 						t.Errorf("%s / %s: %d bytes", status, name, len(text))
 					}
 				}
-				if !oauthErrorCode(e.Message) && !slices.Contains(fixed, e.Message) {
+				if !slices.Contains(allowed, e.Message) {
 					t.Errorf("%s / %s: Message %q is not of the closed list", status, name, e.Message)
 				}
 			}

@@ -79,8 +79,9 @@ type OIDCClient struct {
 	WebOrigins         []string
 	// ProtocolMappers are read with the client; they are added with AddClientMapper.
 	ProtocolMappers []ProtocolMapper
-	// Secret is written on create and update when set; Keycloak never returns it in a
-	// client representation (see Admin.ClientSecret).
+	// Secret is written on create and update when set. Keycloak returns it in the full representation of a confidential client;
+	// the reads of the operator decode no secret field (listedClient) and read it only through Admin.ClientSecret (T3 of lsn-main's
+	// list on 94727a8b).
 	Secret     string
 	Attributes map[string]string
 }

@@ -162,3 +162,21 @@ func TestALoginCodeIsOfTheClosedList(t *testing.T) {
 		t.Errorf("not a login: %q", got)
 	}
 }
+
+// TestTheOAuthErrorCodesAreExactlyTheNine holds T4 of lsn-main's list on 94727a8b (after lsn-security's reviewer C): the closed list
+// is the nine codes of RFC 6749, no more, as an independent literal list says.
+func TestTheOAuthErrorCodesAreExactlyTheNine(t *testing.T) {
+	nine := []string{"invalid_request", "invalid_client", "invalid_grant", "unauthorized_client", "unsupported_grant_type",
+		"invalid_scope", "access_denied", "temporarily_unavailable", "server_error"}
+	for _, code := range nine {
+		if !oauthErrorCode(code) {
+			t.Errorf("%s is not in the list", code)
+		}
+	}
+	for _, code := range []string{"", "invalid_token", "insufficient_scope", "unsupported_response_type", "interaction_required",
+		"login_required", "invalid_client ", "INVALID_CLIENT", "invalid_client_metadata", "slow_down", "expired_token"} {
+		if oauthErrorCode(code) {
+			t.Errorf("%q is in the list", code)
+		}
+	}
+}
