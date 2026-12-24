@@ -164,7 +164,7 @@ func TestALoginCodeIsOfTheClosedList(t *testing.T) {
 }
 
 // TestTheOAuthErrorCodesAreExactlyTheNine holds T4 of lsn-main's list on 94727a8b (after lsn-security's reviewer C): the closed list
-// is the nine codes of RFC 6749, no more, as an independent literal list says.
+// is the nine codes of RFC 6749 that it accepts (RFC 6749 has ten: unsupported_response_type is not accepted), no more.
 func TestTheOAuthErrorCodesAreExactlyTheNine(t *testing.T) {
 	nine := []string{"invalid_request", "invalid_client", "invalid_grant", "unauthorized_client", "unsupported_grant_type",
 		"invalid_scope", "access_denied", "temporarily_unavailable", "server_error"}

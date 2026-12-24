@@ -40,7 +40,7 @@ func TestAHostileLoginTextStaysOutOfTheError(t *testing.T) {
 		"code + desc leak":    `{"error":"invalid_client","error_description":"fake-secret at 192.0.2.7"}`,
 		"invalid_grant + url": `{"error":"invalid_grant","error_description":"http://192.0.2.7 fake-secret"}`,
 	}
-	// An independent literal list (T5 of lsn-main's list on 94727a8b): the nine codes of RFC 6749 and the fixed texts.
+	// An independent literal list (T5 of lsn-main's list on 94727a8b): the nine codes of RFC 6749 accepted and the fixed texts.
 	allowed := []string{"invalid_request", "invalid_client", "invalid_grant", "unauthorized_client", "unsupported_grant_type",
 		"invalid_scope", "access_denied", "temporarily_unavailable", "server_error", "", "the credentials are refused (invalid_grant)",
 		"the account is disabled (invalid_grant)"}
