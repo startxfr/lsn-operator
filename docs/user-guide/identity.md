@@ -658,8 +658,12 @@ and the platform stays on it.
 
 A mark on the Secret of the client (`lasuite.startx.fr/legacy-client-pending`) keeps this step to do until it is done, on a Keycloak
 that you run too. The mark is not the only guard: before the Secret of a given admin goes, or the initial admin is disabled, the operator
-asks Keycloak whether the client `lsn-operator` of `v0.5` is still there, and runs the step whatever the mark says (after a new bootstrap,
-which deletes that Secret, for instance).
+asks Keycloak whether the client `lsn-operator` of `v0.5` is still there, and runs the step whatever the mark says (after a new
+bootstrap, which deletes that Secret, for instance). When Keycloak cannot say (a lookup or a login that fails, a client of `v0.5` over
+the bounds of the operator), no admin goes in that pass: the Secret of a given admin stays, the initial admin is only recorded if it is
+already disabled, and the message of `IdentityReady` says why. That check runs for a Keycloak that the operator runs, and for the
+Secret of a given admin; on an external Keycloak, check by hand that the client `lsn-operator` is gone (master realm, Clients) before
+you delete the Secret of its admin.
 
 While this step fails, the message of `IdentityReady` says why at every pass, and the platform keeps working: the operator keeps the
 admins of the master realm that it holds (the Secret of a given admin, the initial admin of a Keycloak that it runs), since they are the
@@ -672,7 +676,7 @@ console (or checks that it holds them), then deletes the client `lsn-operator`. 
 Shared Keycloaks and the client of `v0.5`, until `v0.13`:
 
 - Two clusters whose platforms use one external Keycloak shared the client `lsn-operator` of `v0.5`. The operator sees only the
-  platforms of its own cluster: the first cluster that moves takes over every role of that client and deletes it, and the other loses
+  platforms of its own cluster: the first cluster that moves takes over the roles of that client (the list above) and deletes it, and the other loses
   the admin roles of its `v0.5` realms. Move one cluster at a time, and give the roles of the client `lsn-operator` to the client of each
   other platform by hand first.
 - Two platforms of one cluster on one Keycloak: the move gives the own client of the first platform the admin roles of the `v0.5`

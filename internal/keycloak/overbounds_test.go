@@ -338,6 +338,10 @@ func TestOnlyKeycloaksOwnJSON403OfTheListOpensTheGate(t *testing.T) {
 		"a 403 page":             {probedKeycloak{listStatus: 403, listType: "text/html", listBody: []byte("<html>Forbidden</html>")}, false},
 		"a 403, empty JSON body": {probedKeycloak{listStatus: 403, listType: "application/json"}, false},
 		"a 403, a JSON array":    {probedKeycloak{listStatus: 403, listType: "application/json", listBody: []byte(`["forbidden"]`)}, false},
+		// G1 of lsn-main's verdict on 13e82922: only Keycloak's own error object, with a string "error".
+		"a 403, an empty object":     {probedKeycloak{listStatus: 403, listType: "application/json", listBody: []byte(`{}`)}, false},
+		"a 403, another message":     {probedKeycloak{listStatus: 403, listType: "application/json", listBody: []byte(`{"message":"Forbidden"}`)}, false},
+		"a 403, an error not a text": {probedKeycloak{listStatus: 403, listType: "application/json", listBody: []byte(`{"error":5}`)}, false},
 	} {
 		tc.k.jsonNotFound = true
 		_, err := startHandler(t, tc.k).GetRealm(context.Background(), "acme")
@@ -362,9 +366,15 @@ func TestTheJSON403FlagIsTheListsOwn(t *testing.T) {
 		ProbeForbiddenJSON: true}
 	outer := &Error{Op: "list the clients of realm acme", Status: http.StatusNotFound}
 	outer.Unconfirmed = true
-	classifyProbe(outer, inner)
-	if !outer.ProbeForbidden || !outer.ProbeForbiddenJSON || RealmNotFoundAnswer(outer) || errors.Is(outer, ErrNotFound) {
+	classifyProbe(outer, inner, false)
+	// G2 of lsn-main's verdict on 13e82922: the flag never travels from the read of a realm to the 404 of an object.
+	if !outer.ProbeForbidden || outer.ProbeForbiddenJSON || RealmNotFoundAnswer(outer) || errors.Is(outer, ErrNotFound) {
 		t.Errorf("the nested probe: %+v", outer)
+	}
+	direct := &Error{Op: "list the clients of realm acme", Status: http.StatusNotFound, Unconfirmed: true}
+	classifyProbe(direct, &Error{Op: "read realm acme", Status: http.StatusForbidden, JSONBody: true}, false)
+	if direct.ProbeForbiddenJSON {
+		t.Errorf("a JSON 403 of the read of a realm set the flag: %+v", direct)
 	}
 }
 

@@ -505,33 +505,32 @@ func (s *largeRead) release() {
 }
 
 // readBounded reads at most limit bytes of r, of which announced, when not negative, is the length that the answer announced (the
-// HTTP transport holds an answer to it): then into one buffer of that length; else io.ReadAll, which costs about 2.3 times the body
-// (measured by TestALargeListOfTheRealmsCostsLittle, MB of lsn-main's review of 374d9fdb).
+// HTTP transport holds an answer to it). The first MiB is read into a buffer of that size at most; once it came, the announced length
+// is allocated, once: a length that the body does not meet costs no more than what came, and a truthful one costs its length and the
+// first MiB (lsn-security's N1 on 13e82922). A body cut short of it is no answer (S-a of lsn-main's verdict on ef05e0d1). Without a
+// length, io.ReadAll, about 2.3 times the body (measured by TestALargeListOfTheRealmsCostsLittle).
 func readBounded(r io.Reader, limit int, announced int64) ([]byte, error) {
 	r = io.LimitReader(r, int64(limit))
 	if announced < 0 || announced >= int64(limit) {
 		return io.ReadAll(r)
 	}
-	// A buffer of the announced length, grown from 1 MiB at most: a length that the body does not meet costs no more than what came
-	// (lsn-security's nit on ef05e0d1); a body cut short of it is no answer (S-a of lsn-main's verdict on ef05e0d1).
-	buf := make([]byte, 0, min(announced, 1<<20))
-	for int64(len(buf)) < announced {
-		if len(buf) == cap(buf) {
-			grown := make([]byte, len(buf), min(announced, 2*int64(cap(buf))))
-			copy(grown, buf)
-			buf = grown
-		}
-		n, err := r.Read(buf[len(buf):cap(buf)])
-		buf = buf[:len(buf)+n]
+	first := make([]byte, min(announced, 1<<20))
+	if _, err := io.ReadFull(r, first); err != nil {
 		if errors.Is(err, io.EOF) {
-			break
+			err = io.ErrUnexpectedEOF
 		}
-		if err != nil {
-			return nil, err
-		}
+		return nil, err
 	}
-	if int64(len(buf)) < announced {
-		return nil, io.ErrUnexpectedEOF
+	if int64(len(first)) == announced {
+		return first, nil
+	}
+	buf := make([]byte, announced)
+	copy(buf, first)
+	if _, err := io.ReadFull(r, buf[len(first):]); err != nil {
+		if errors.Is(err, io.EOF) {
+			err = io.ErrUnexpectedEOF
+		}
+		return nil, err
 	}
 	return buf, nil
 }

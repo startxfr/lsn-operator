@@ -61,6 +61,18 @@ type fakeRealm struct {
 	disabled  map[string]bool
 }
 
+// clientNamed is the client clientID of the realm, made when it is not there.
+func (r *fakeRealm) clientNamed(clientID string) *OIDCClient {
+	for _, c := range r.clients {
+		if c.ClientID == clientID {
+			return c
+		}
+	}
+	c := &OIDCClient{ID: "id-" + clientID, ClientID: clientID, Attributes: map[string]string{}}
+	r.clients[c.ID] = c
+	return c
+}
+
 func newFakeRealm() *fakeRealm {
 	// A realm of Keycloak always has clients of its own, which no Suite owns: a list of all the clients is never empty.
 	clients := map[string]*OIDCClient{
@@ -365,6 +377,7 @@ func (f *Fake) AddClientRoles(_ context.Context, realm, userID, rolesClientID st
 	if err != nil {
 		return err
 	}
+	r.clientNamed(rolesClientID) // the roles of a client belong to that client: Keycloak has it (the <realm>-realm of master)
 	for _, role := range roles {
 		if x := rolesClientID + "/" + role; !slices.Contains(r.clientRoles[userID], x) {
 			r.clientRoles[userID] = append(r.clientRoles[userID], x)
@@ -390,7 +403,7 @@ func (f *Fake) RoleMappings(_ context.Context, realm, userID string) (RoleMappin
 		byClient[c] = append(byClient[c], RoleRef{ID: "role-" + x, Name: role})
 	}
 	for _, c := range slices.Sorted(maps.Keys(byClient)) {
-		m.Clients = append(m.Clients, ClientRoles{ID: "id-" + c, ClientID: c, Roles: byClient[c]})
+		m.Clients = append(m.Clients, ClientRoles{ID: r.clientNamed(c).ID, ClientID: c, Roles: byClient[c]})
 	}
 	if m.Count() == 0 {
 		return RoleMapping{}, ErrNothing

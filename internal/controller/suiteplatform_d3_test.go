@@ -460,7 +460,7 @@ func TestTheClientMustWorkBeforeTheInitialAdminGoes(t *testing.T) {
 		t.Fatal(err)
 	}
 	own := keycloak.ClientCredentials{ClientID: "lsn-operator-dev", Secret: string(creds.Data[keyClientSecret])}
-	note, err := d.r.retireInitialAdmin(context.Background(), d.sp, managedTarget(d.sp, d.kc), creds, own)
+	note, err := d.r.retireInitialAdmin(context.Background(), d.sp, managedTarget(d.sp, d.kc), creds, own, "")
 	if err != nil || !strings.Contains(note, "not disabled yet") || d.fake.UserDisabled(keycloak.MasterRealm, "temp-admin") {
 		t.Errorf("retire with a client that the Admin API refuses: note %q err %v", note, err)
 	}
@@ -1539,5 +1539,277 @@ func TestNoFallbackRecordForMaster(t *testing.T) {
 	sp.Spec.Identity.Keycloak = lasuitev1alpha1.KeycloakSpec{Managed: true}
 	if rec := fallbackRecord(s, sp); rec != nil {
 		t.Errorf("a fallback record for master: %+v", rec)
+	}
+}
+
+// m4Fault fails one step of the check of the client of v0.5 by an admin of the master realm, and counts the disables.
+type m4Fault struct {
+	keycloak.Admin
+	how              string
+	logins, disables *int
+}
+
+func (a m4Fault) Login(ctx context.Context) error {
+	*a.logins++
+	if a.how == "a login with no answer" && *a.logins == 2 {
+		return &keycloak.Error{Op: "log in to the master realm", Status: http.StatusServiceUnavailable, Login: true}
+	}
+	return a.Admin.Login(ctx)
+}
+
+func (a m4Fault) FindClient(ctx context.Context, realm, clientID string) (*keycloak.OIDCClient, error) {
+	op := "find client " + clientID + " in realm " + realm
+	switch {
+	case clientID == identity.LegacyOperatorClientID && a.how == "a 503":
+		return nil, &keycloak.Error{Op: op, Status: http.StatusServiceUnavailable}
+	case clientID == identity.LegacyOperatorClientID && a.how == "a 500":
+		return nil, &keycloak.Error{Op: op, Status: http.StatusInternalServerError}
+	case clientID == identity.LegacyOperatorClientID && a.how == "a timeout":
+		return nil, keycloak.TransportError(op, context.DeadlineExceeded)
+	case clientID == identity.LegacyOperatorClientID && a.how == "an entry over its bounds":
+		return nil, &keycloak.Error{Op: op, Unusable: true, Message: "an answer that the operator does not read"}
+	case a.how == "an empty control" && (clientID == identity.LegacyOperatorClientID || clientID == keycloak.MasterRealmClient):
+		return nil, &keycloak.Error{Op: op, Status: http.StatusNotFound, Message: "no such client"}
+	}
+	return a.Admin.FindClient(ctx, realm, clientID)
+}
+
+func (a m4Fault) DisableUser(ctx context.Context, realm, username string) error {
+	*a.disables++
+	return a.Admin.DisableUser(ctx, realm, username)
+}
+
+// TestACheckThatCannotConcludeRetiresNothing holds M1 of lsn-security's R11 on 13e82922 and MG of lsn-main's verdict: a new bootstrap,
+// no admin given, while the client of v0.5 is still there; the check of it by an admin of the master realm cannot conclude (a 503, a
+// 500, a timeout, an entry over its bounds, an empty control, a login with no answer). No DisableUser, no record of a retire, and a
+// note that says the initial admin stays and why, at every pass; once Keycloak answers, the step runs, then the retire.
+func TestACheckThatCannotConcludeRetiresNothing(t *testing.T) {
+	for _, how := range []string{"a 503", "a 500", "a timeout", "an entry over its bounds", "an empty control", "a login with no answer"} {
+		d := newD3(t)
+		ctx := context.Background()
+		if _, err := d.fake.CreateClient(ctx, keycloak.MasterRealm, keycloak.OIDCClient{ClientID: identity.LegacyOperatorClientID,
+			Enabled: true, Secret: "shared", ServiceAccountsEnabled: true,
+			Attributes: map[string]string{keycloak.ManagedAttribute: keycloak.LegacyOwner}}); err != nil {
+			t.Fatal(err)
+		}
+		grantRoles(d.fake, identity.LegacyOperatorClientID, "acme-realm")
+		for pass := range 2 {
+			logins, disables := 0, 0
+			d.r.NewKeycloakAdmin = func(_ keycloak.Config, creds keycloak.Credentials) (keycloak.Admin, error) {
+				if _, admin := creds.(keycloak.AdminPassword); admin {
+					return m4Fault{Admin: d.fake, how: how, logins: &logins, disables: &disables}, nil
+				}
+				return d.fake, nil
+			}
+			_, note, err := d.r.bootstrapOperatorClient(ctx, d.sp, managedTarget(d.sp, d.kc))
+			// The check that cannot conclude says so; a later step of the client of v0.5 that fails says that the admins stay.
+			told := strings.Contains(note, "the initial admin of Keycloak is not disabled yet: the operator cannot check that the "+
+				"client lsn-operator of the operator v0.5 is gone") || strings.Contains(note, "lsn-operator of the operator v0.5 is "+
+				"not deleted yet, so the operator keeps the admins of the master realm")
+			if err != nil || disables != 0 || d.annotations()[annotationAdminRetired] != "" || !told {
+				t.Errorf("%s, pass %d: %v, %d disables, annotations %v, note %q", how, pass, err, disables, d.annotations(), note)
+			}
+		}
+		d.r.NewKeycloakAdmin = func(_ keycloak.Config, creds keycloak.Credentials) (keycloak.Admin, error) { return d.fake, nil }
+		if _, _, err := d.r.bootstrapOperatorClient(ctx, d.sp, managedTarget(d.sp, d.kc)); err != nil {
+			t.Fatal(err)
+		}
+		if d.fake.ClientByClientID(keycloak.MasterRealm, identity.LegacyOperatorClientID) != nil ||
+			!d.fake.UserDisabled(keycloak.MasterRealm, "temp-admin") {
+			t.Errorf("%s: once Keycloak answers: annotations %v", how, d.annotations())
+		}
+	}
+}
+
+// TestARecordOnlyRetireStillRecordsADisabledAdmin holds M1 of lsn-security's R11 on 13e82922: a pass that stopped after the disable
+// left no record; the check of the client of v0.5 cannot conclude, and the initial admin, already disabled, is recorded all the same.
+func TestARecordOnlyRetireStillRecordsADisabledAdmin(t *testing.T) {
+	d := newD3(t)
+	ctx := context.Background()
+	d.pass()
+	s := mustCreds(t, d)
+	delete(s.Annotations, annotationAdminRetired)
+	if err := d.c.Update(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.fake.CreateClient(ctx, keycloak.MasterRealm, keycloak.OIDCClient{ClientID: identity.LegacyOperatorClientID,
+		Enabled: true, Secret: "shared", ServiceAccountsEnabled: true,
+		Attributes: map[string]string{keycloak.ManagedAttribute: keycloak.LegacyOwner}}); err != nil {
+		t.Fatal(err)
+	}
+	logins, disables := 0, 0
+	d.r.NewKeycloakAdmin = func(_ keycloak.Config, creds keycloak.Credentials) (keycloak.Admin, error) {
+		if _, admin := creds.(keycloak.AdminPassword); admin {
+			return refusing{Admin: m4Fault{Admin: d.fake, how: "a 503", logins: &logins, disables: &disables},
+				refuse: func() bool { return d.fake.UserDisabled(keycloak.MasterRealm, "temp-admin") }, err: disabledAccount()}, nil
+		}
+		return d.fake, nil
+	}
+	if _, _, err := d.r.bootstrapOperatorClient(ctx, d.sp, managedTarget(d.sp, d.kc)); err != nil {
+		t.Fatal(err)
+	}
+	if d.annotations()[annotationAdminRetired] != "kc-uid" || disables != 0 {
+		t.Errorf("annotations %v, %d disables", d.annotations(), disables)
+	}
+}
+
+// TestAnEmptyLookupAndALoginWithNoAnswerDoesNotMove holds M2 of lsn-security's R11 on 13e82922: the clientId of the client of v0.5
+// shows nothing, and its login gets no answer: that proves nothing, and the platform stays on it, with a note.
+func TestAnEmptyLookupAndALoginWithNoAnswerDoesNotMove(t *testing.T) {
+	d := newD3(t)
+	ctx := context.Background()
+	if _, err := d.fake.CreateClient(ctx, keycloak.MasterRealm, keycloak.OIDCClient{ClientID: identity.LegacyOperatorClientID,
+		Enabled: true, Secret: "shared", ServiceAccountsEnabled: true,
+		Attributes: map[string]string{keycloak.ManagedAttribute: keycloak.LegacyOwner}}); err != nil {
+		t.Fatal(err)
+	}
+	grantRoles(d.fake, identity.LegacyOperatorClientID, "acme-realm")
+	if err := d.c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "lasuite-dev",
+		Name: identity.OperatorClientSecretName("dev"), Labels: identity.Labels("dev")},
+		Data: map[string][]byte{keyClientID: []byte(identity.LegacyOperatorClientID), keyClientSecret: []byte("shared")}}); err != nil {
+		t.Fatal(err)
+	}
+	logins := 0
+	d.r.NewKeycloakAdmin = func(_ keycloak.Config, creds keycloak.Credentials) (keycloak.Admin, error) {
+		switch c := creds.(type) {
+		case keycloak.AdminPassword:
+			return emptyLegacyFind{Admin: d.fake}, nil
+		case keycloak.ClientCredentials:
+			if c.ClientID == identity.LegacyOperatorClientID {
+				// Every login of the client of v0.5 gets no answer.
+				return refusing{Admin: d.fake, refuse: func() bool { logins++; return true },
+					err: keycloak.TransportError("log in to the master realm", context.DeadlineExceeded)}, nil
+			}
+		}
+		return d.fake, nil
+	}
+	why, note, err := d.r.bootstrapOperatorClient(ctx, d.sp, managedTarget(d.sp, d.kc))
+	s := mustCreds(t, d)
+	if err != nil || string(s.Data[keyClientID]) != identity.LegacyOperatorClientID || d.fake.UserDisabled(keycloak.MasterRealm,
+		"temp-admin") || !strings.Contains(why+note, "its credentials give no verdict") || logins == 0 {
+		t.Errorf("why %q note %q, %v; client %q", why, note, err, s.Data[keyClientID])
+	}
+}
+
+// TestTheGivenAdminStaysUntilKeycloakTookTheToken holds S2 of lsn-main's verdict on 13e82922: the Secret of a given admin goes only
+// once Keycloak itself took the token of the client of the operator (adminAPIProven), not on readiness (a JSON 403 of the check).
+func TestTheGivenAdminStaysUntilKeycloakTookTheToken(t *testing.T) {
+	d := newD3(t)
+	d.give()
+	d.pass()
+	// A later pass finds the given Secret again, used and still there (a pass that stopped before its delete).
+	d.give()
+	s := mustCreds(t, d)
+	s.Annotations[annotationGivenUsed] = "kc-uid"
+	if err := d.c.Update(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+	d.r.NewKeycloakAdmin = func(_ keycloak.Config, creds keycloak.Credentials) (keycloak.Admin, error) {
+		if _, own := creds.(keycloak.ClientCredentials); own {
+			// Ready (a JSON 403 of the check), not proven.
+			return gateAdmin{Admin: d.fake, err: &keycloak.Error{Op: "read realm x", Status: http.StatusForbidden, JSONBody: true}}, nil
+		}
+		return refusing{Admin: d.fake, refuse: func() bool { return false }}, nil
+	}
+	_, note := d.pass()
+	if !d.given() || !strings.Contains(note, "of the bootstrap admin is kept") {
+		t.Errorf("given %v, note %q", d.given(), note)
+	}
+}
+
+// TestAGivenSecretGoneClearsItsMark holds S3 of lsn-main's verdict on 13e82922: a pass that stopped after the delete of the Secret of
+// a given admin left its mark; the next pass clears it, and asks for nothing.
+func TestAGivenSecretGoneClearsItsMark(t *testing.T) {
+	d := newD3(t)
+	d.give()
+	d.pass()
+	s := mustCreds(t, d)
+	if s.Annotations == nil {
+		s.Annotations = map[string]string{}
+	}
+	s.Annotations[annotationGivenUsed] = "kc-uid"
+	if err := d.c.Update(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+	if d.given() {
+		t.Fatal("the given Secret is still there")
+	}
+	_, note := d.pass()
+	if d.annotations()[annotationGivenUsed] != "" || strings.Contains(note, "bootstrap admin") {
+		t.Errorf("annotations %v, note %q", d.annotations(), note)
+	}
+}
+
+// failingChecker fails the detection of the Keycloak operator with an error that names the API server.
+type failingChecker struct{}
+
+func (failingChecker) KeycloakMissing(context.Context, string) (string, time.Duration, error) {
+	return "", 0, fmt.Errorf("discover keycloaks.k8s.keycloak.org: %w", &url.Error{Op: "Get",
+		URL: "https://api.example.org/apis", Err: errors.New("dial tcp 192.0.2.10:443: i/o timeout")})
+}
+
+// TestADetectionErrorKeepsTheAPIServerOut holds S4 of lsn-main's verdict on 13e82922: an error of discovery is a fixed text in the
+// condition of the platform, which every Suite copies; the error goes to the log.
+func TestADetectionErrorKeepsTheAPIServerOut(t *testing.T) {
+	d := newD3(t)
+	d.sp.Spec.Identity.Keycloak = lasuitev1alpha1.KeycloakSpec{Managed: true}
+	d.r.Identity = failingChecker{}
+	_, _, _ = d.r.checkIdentity(context.Background(), d.sp)
+	c := meta.FindStatusCondition(d.sp.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady)
+	if c == nil || c.Reason != lasuitev1alpha1.ReasonDetectionFailed || strings.Contains(c.Message, "example.org") ||
+		strings.Contains(c.Message, "192.0.2.10") {
+		t.Errorf("%+v", c)
+	}
+}
+
+// forgedMapping gives the roles of a client <realm>-realm under the id of another client.
+type forgedMapping struct{ keycloak.Admin }
+
+func (a forgedMapping) RoleMappings(ctx context.Context, realm, user string) (keycloak.RoleMapping, error) {
+	m, err := a.Admin.RoleMappings(ctx, realm, user)
+	for i := range m.Clients {
+		if m.Clients[i].ClientID == "acme-realm" {
+			m.Clients[i].ID = "builtin-master-realm"
+		}
+	}
+	return m, err
+}
+
+// TestAGrantGoesToTheClientOfItsClientId holds N7 of lsn-security's R11 on 13e82922: the roles of a client go to the client that its
+// clientId shows, never to an id that the role mappings gave for it alone.
+func TestAGrantGoesToTheClientOfItsClientId(t *testing.T) {
+	ctx := context.Background()
+	f := keycloak.NewFake()
+	for _, c := range []keycloak.OIDCClient{{ClientID: identity.LegacyOperatorClientID, ServiceAccountsEnabled: true,
+		Attributes: map[string]string{keycloak.ManagedAttribute: keycloak.LegacyOwner}}, {ClientID: "lsn-operator-dev",
+		ServiceAccountsEnabled: true, Attributes: map[string]string{keycloak.ManagedAttribute: "dev"}}} {
+		if _, err := f.CreateClient(ctx, keycloak.MasterRealm, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	grantRoles(f, identity.LegacyOperatorClientID, "acme-realm")
+	grants := 0
+	err := copyRoles(ctx, countGrants{Admin: forgedMapping{f}, n: &grants},
+		f.ClientByClientID(keycloak.MasterRealm, identity.LegacyOperatorClientID), "lsn-operator-dev")
+	if err == nil || grants != 0 {
+		t.Errorf("%v, %d grants", err, grants)
+	}
+}
+
+// TestAGivenSecretStaysWhenTheCheckCannotConclude holds M1 of lsn-security's R11 on 13e82922 for the given admin: the check of the
+// client of v0.5 cannot conclude, so the Secret of the admin that a person gave stays, with a note.
+func TestAGivenSecretStaysWhenTheCheckCannotConclude(t *testing.T) {
+	d := newD3(t)
+	d.give()
+	logins, disables := 0, 0
+	d.r.NewKeycloakAdmin = func(_ keycloak.Config, creds keycloak.Credentials) (keycloak.Admin, error) {
+		if _, admin := creds.(keycloak.AdminPassword); admin {
+			return m4Fault{Admin: d.fake, how: "a 503", logins: &logins, disables: &disables}, nil
+		}
+		return d.fake, nil
+	}
+	_, note := d.pass()
+	if !d.given() || disables != 0 || !strings.Contains(note, "of the bootstrap admin is kept: the operator cannot check") {
+		t.Errorf("given %v, %d disables, note %q", d.given(), disables, note)
 	}
 }

@@ -82,9 +82,9 @@ type Error struct {
 	ProbeOverBounds bool
 	// OverBounds is set, with Unusable, on a JSON list over the bounds of its request.
 	OverBounds bool
-	// JSONBody is set on a status that is not a success when it came with a JSON object as its body (the transport drops any body
-	// that is not JSON): Keycloak's own error, not a page in front of it, nor an empty body or an array. Set by GetRealm and by the
-	// list of the realms.
+	// JSONBody is set on a status that is not a success when its body is Keycloak's own error, a JSON object with a string "error"
+	// member (the transport drops any body that is not JSON): not a page in front of it, an empty body, an array or another object.
+	// Set by GetRealm and by the list of the realms.
 	JSONBody bool
 	// Unusable is set on an answer that the operator refuses to read (ErrUnusable): an answer, never "no answer".
 	Unusable bool
@@ -182,6 +182,14 @@ func RealmNotFoundAnswer(err error) bool {
 }
 
 // keycloakRealmNotFound tells a body that is a JSON object whose "error" is the string "Realm not found." exactly.
+// keycloakError tells a body that is Keycloak's own error: a JSON object with a string "error" member, which its error handler always
+// writes (S9 and G1 of lsn-main's verdict on 13e82922). {}, {"message":...} or {"error":5} is not one.
+func keycloakError(body []byte) bool {
+	var obj map[string]json.RawMessage
+	var msg string
+	return json.Unmarshal(body, &obj) == nil && obj["error"] != nil && json.Unmarshal(obj["error"], &msg) == nil
+}
+
 func keycloakRealmNotFound(body []byte) bool {
 	var obj map[string]json.RawMessage
 	var msg string

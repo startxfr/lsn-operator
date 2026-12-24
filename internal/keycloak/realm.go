@@ -135,7 +135,7 @@ func (c *client) GetRealm(ctx context.Context, name string) (*Realm, error) {
 			// gates that measure that the Admin API took the token (AdminNotFound). A body that the transport dropped (not JSON) or
 			// that is not that object never sets it.
 			// The transport keeps the body of an error only when it is JSON (S-b of lsn-main's verdict on ef05e0d1).
-			return &Error{Op: op, Status: resp.StatusCode(), Message: capMessage(resp.Status()), JSONBody: jsonObjectStart(resp.Body()),
+			return &Error{Op: op, Status: resp.StatusCode(), Message: capMessage(resp.Status()), JSONBody: keycloakError(resp.Body()),
 				AdminNotFound: resp.StatusCode() == http.StatusNotFound && keycloakRealmNotFound(resp.Body())}
 		}
 		var r readRealm
@@ -201,7 +201,7 @@ func (c *client) confirmNotFound(ctx context.Context, err error, realm string, r
 			return err
 		}
 		e.Unconfirmed = true
-		classifyProbe(e, gerr)
+		classifyProbe(e, gerr, false)
 		return err
 	}
 	names, lerr := c.memoRealmNames(ctx)
@@ -219,21 +219,25 @@ func (c *client) confirmNotFound(ctx context.Context, err error, realm string, r
 		e.ProbeListed = e.Unconfirmed
 	default:
 		e.Unconfirmed = true
-		classifyProbe(e, lerr)
+		classifyProbe(e, lerr, true)
 	}
 	return err
 }
 
 // classifyProbe sets on the unconfirmed 404 e what the probe that did not confirm it (a read of its realm, or the list of the realms)
 // answered: no answer, a refused login, a refusal, an answer that the operator cannot use, a listed realm, or another status.
-func classifyProbe(e *Error, probe error) {
+//
+// ProbeForbiddenJSON is set from the list of the realms only (fromList), never from the read of the realm of an object, so that no
+// gate ever takes the 403 of another call for the refusal of the list (G2 of lsn-main's verdict on 13e82922).
+func classifyProbe(e *Error, probe error, fromList bool) {
 	var p *Error
 	switch {
 	case errors.As(probe, &p) && p.Unconfirmed:
 		// The probe was itself an unconfirmed 404 (the read of the realm): what did not confirm it says the same here.
 		e.ProbeForbidden, e.ProbeUnanswered, e.ProbeListed = p.ProbeForbidden, p.ProbeUnanswered, p.ProbeListed
 		e.ProbeUnusable, e.ProbeLogin, e.ProbeStatus = p.ProbeUnusable, p.ProbeLogin, p.ProbeStatus
-		e.ProbeOverBounds, e.ProbeForbiddenJSON = p.ProbeOverBounds, p.ProbeForbiddenJSON
+		e.ProbeOverBounds = p.ProbeOverBounds
+		e.ProbeForbiddenJSON = fromList && p.ProbeForbiddenJSON
 	case p == nil || !p.Unusable && p.Status >= http.StatusBadGateway && p.Status <= http.StatusGatewayTimeout:
 		e.ProbeUnanswered = true
 	case p.Login:
@@ -241,7 +245,7 @@ func classifyProbe(e *Error, probe error) {
 	case p.Status == http.StatusForbidden:
 		// Keycloak's own 403 comes with a JSON body; a page of something in front of it does not (F-A of lsn-main's verdict on
 		// ef05e0d1).
-		e.ProbeForbidden, e.ProbeForbiddenJSON = true, p.JSONBody
+		e.ProbeForbidden, e.ProbeForbiddenJSON = true, fromList && p.JSONBody
 	case p.Unusable:
 		// An answer that the operator does not read: over its bounds only when the transport or the decode said so of a JSON list
 		// (lsn-security's R11 on ef05e0d1), else a page, an object, a body that is not JSON or not UTF-8, a compressed one.
@@ -326,7 +330,7 @@ func (c *client) realmNames(ctx context.Context) ([]string, error) {
 		closeRaw(resp)
 		if resp.IsError() || resp.StatusCode() != http.StatusOK {
 			return &Error{Op: op, Status: resp.StatusCode(), Message: capMessage(resp.Status()),
-				JSONBody: jsonObjectStart(read.body)}
+				JSONBody: keycloakError(read.body)}
 		}
 		// Decoded here, strictly, whatever the Content-Type says: a proxy page or anything but a list of realms, each with its
 		// name, confirms nothing.
@@ -437,7 +441,13 @@ func (c *client) UserProfile(ctx context.Context, realm string) ([]byte, error) 
 		// body cut before its first byte, a proxy) is never taken for a profile, or the customisations of an admin would go (MF of
 		// lsn-main's verdict on ef05e0d1).
 		body := resp.Body()
-		if resp.StatusCode() != http.StatusOK || !jsonObjectStart(body) || !json.Valid(body) {
+		var profile struct {
+			Attributes []json.RawMessage `json:"attributes"`
+		}
+		// A profile always has its attributes (username, email at least): {} of a gateway is no profile (S5 of lsn-main's verdict
+		// on 13e82922).
+		if resp.StatusCode() != http.StatusOK || !jsonObjectStart(body) || json.Unmarshal(body, &profile) != nil ||
+			len(profile.Attributes) == 0 {
 			return &Error{Op: op, Status: resp.StatusCode(), Message: "not the user profile of a realm"}
 		}
 		out = body
@@ -466,18 +476,39 @@ func (c *client) SetUserProfile(ctx context.Context, realm string, config []byte
 
 func (c *client) Flows(ctx context.Context, realm string) ([]Flow, error) {
 	var out []Flow
-	err := c.call(ctx, "list the flows of realm "+realm, func(token string) error {
-		flows, err := c.gc.GetAuthenticationFlows(ctx, token, realm)
+	op := "list the flows of realm " + realm
+	err := c.call(ctx, op, func(token string) error {
+		// Read narrow, a 200 only: flows are made when one is missing, so an empty answer, a list with a null, or a 2xx that is not
+		// the 200 of a list is no list to make flows on (MF, S6, S7 of lsn-main's verdicts; N5 of lsn-security's R11 on 13e82922).
+		resp, err := c.gc.RestyClient().R().SetContext(ctx).SetAuthToken(token).
+			Get(c.base + "/admin/realms/" + url.PathEscape(realm) + "/authentication/flows")
 		if err != nil {
 			return err
 		}
+		if resp.IsError() {
+			return &Error{Op: op, Status: resp.StatusCode(), Message: capMessage(resp.Status())}
+		}
+		var flows []*struct {
+			ID          *string `json:"id"`
+			Alias       *string `json:"alias"`
+			Description *string `json:"description"`
+			TopLevel    *bool   `json:"topLevel"`
+			BuiltIn     *bool   `json:"builtIn"`
+		}
+		body := resp.Body()
+		if resp.StatusCode() != http.StatusOK || !jsonArrayStart(body) || json.Unmarshal(body, &flows) != nil {
+			return &Error{Op: op, Status: resp.StatusCode(), Message: "not the flows of a realm"}
+		}
 		if len(flows) == 0 {
-			// A realm always has its built-in flows: an empty list is no answer to make flows on (MF of lsn-main's verdict).
-			return &Error{Op: "list the flows of realm " + realm, Status: http.StatusOK, Message: "an empty list of the flows"}
+			// A realm always has its built-in flows: an empty list is no answer to make flows on.
+			return &Error{Op: op, Status: resp.StatusCode(), Message: "an empty list of the flows"}
 		}
 		for _, f := range flows {
-			out = append(out, Flow{ID: gocloak.PString(f.ID), Alias: gocloak.PString(f.Alias),
-				Description: gocloak.PString(f.Description), TopLevel: gocloak.PBool(f.TopLevel), BuiltIn: gocloak.PBool(f.BuiltIn)})
+			if f == nil || f.ID == nil || *f.ID == "" {
+				return &Error{Op: op, Status: resp.StatusCode(), Message: "a flow without its id"}
+			}
+			out = append(out, Flow{ID: *f.ID, Alias: gocloak.PString(f.Alias), Description: gocloak.PString(f.Description),
+				TopLevel: gocloak.PBool(f.TopLevel), BuiltIn: gocloak.PBool(f.BuiltIn)})
 		}
 		return nil
 	})
@@ -588,10 +619,16 @@ func (c *client) SetRequirement(ctx context.Context, realm, flow string, e Execu
 
 func (c *client) AuthenticatorConfig(ctx context.Context, realm, id string) (*AuthenticatorConfig, error) {
 	var out *AuthenticatorConfig
-	err := c.call(ctx, "read authenticator configuration "+id+" in realm "+realm, func(token string) error {
+	op := "read authenticator configuration " + id + " in realm " + realm
+	err := c.call(ctx, op, func(token string) error {
 		cfg, err := c.gc.GetAuthenticatorConfig(ctx, token, realm, id)
 		if err != nil {
 			return err
+		}
+		// A 204, an empty 200, {} or null decode to nothing: never taken for the configuration asked for, which a write would then
+		// reset (MH of lsn-main's verdict on 13e82922), as GetRealm checks the name.
+		if cfg == nil || gocloak.PString(cfg.ID) != id {
+			return &Error{Op: op, Status: http.StatusOK, Message: "not the configuration asked for"}
 		}
 		out = &AuthenticatorConfig{ID: gocloak.PString(cfg.ID), Alias: gocloak.PString(cfg.Alias), Config: cfg.Config}
 		return nil
@@ -605,6 +642,9 @@ func (c *client) CreateStepConfig(ctx context.Context, realm, executionID string
 		var err error
 		id, err = c.gc.CreateAuthenticationExecutionConfig(ctx, token, realm, executionID,
 			gocloak.AuthenticatorConfigRepresentation{Alias: new(a.Alias), Config: a.Config})
+		if err == nil && id == "" {
+			return ErrNothing // no id in the Location: nothing to record
+		}
 		return err
 	})
 	return id, err

@@ -4581,12 +4581,22 @@ func TestTheIdentityTextsKeepTheAnswersOut(t *testing.T) {
 	if strings.Contains(m, "example.org") || strings.Contains(m, "192.0.2.10") || !strings.Contains(m, "did not answer") {
 		t.Errorf("a Keycloak that does not answer: %q", m)
 	}
-	// S6 of lsn-main's review of a979a23f: an error that is not about Keycloak keeps its own text.
-	_, _ = r.realmProblem(s, "cannot apply the Secret", apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, "x",
-		errors.New("no right")))
-	if m := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady).Message; strings.Contains(m,
-		"did not answer") || !strings.Contains(m, "no right") {
-		t.Errorf("an error of the API server: %q", m)
+	// S1 of lsn-security's R11 on 13e82922: an error of the API server never reaches the team as it is (a webhook and its address,
+	// the service account of the operator, the text of a conflict); it is no word about Keycloak, and it ends the pass.
+	for name, kube := range map[string]error{
+		"a forbidden": apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, "x",
+			errors.New("User \"system:serviceaccount:operator-ns:operator-sa\" cannot patch")),
+		"a webhook": apierrors.NewInternalError(errors.New(`failed calling webhook "w.example.org": Post ` +
+			`"https://w.operator-ns.svc:443/validate": dial tcp 192.0.2.10:443: connect: connection refused`)),
+		"a conflict": apierrors.NewConflict(schema.GroupResource{Resource: "secrets"}, "x", errors.New("the object has been modified")),
+	} {
+		_, err := r.realmProblem(s, "cannot apply the Secret", kube)
+		m := meta.FindStatusCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityReady).Message
+		if err == nil || strings.Contains(m, "Keycloak did not answer") || strings.Contains(m, "operator-sa") ||
+			strings.Contains(m, "192.0.2.10") || strings.Contains(m, "example.org") || strings.Contains(m, "modified") ||
+			!strings.Contains(m, "Kubernetes API refused or failed") {
+			t.Errorf("%s: %q, %v", name, m, err)
+		}
 	}
 	// S7: never "remove" what the operator cannot read, never more rights for a state that a team may cause.
 	s.Status.ManagedIdentity = &lasuitev1alpha1.IdentityRecord{PlatformUID: "p1", Endpoint: identity.KeycloakKey(sp),
@@ -5123,9 +5133,11 @@ func TestA403PageIsNotReady(t *testing.T) {
 		ct, body string
 		ready    bool
 	}{
-		"Keycloak's 403": {"application/json", `{"error":"HTTP 403 Forbidden"}`, true},
-		"a page":         {"text/html", "<html><body>Forbidden</body></html>", false},
-		"no body":        {"text/plain", "", false},
+		"Keycloak's 403":  {"application/json", `{"error":"HTTP 403 Forbidden"}`, true},
+		"a page":          {"text/html", "<html><body>Forbidden</body></html>", false},
+		"an empty object": {"application/json", "{}", false},
+		"another message": {"application/json", `{"message":"Forbidden"}`, false},
+		"no body":         {"text/plain", "", false},
 	} {
 		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/realms/master/protocol/openid-connect/token" {

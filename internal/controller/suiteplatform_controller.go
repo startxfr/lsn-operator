@@ -193,9 +193,12 @@ func (r *SuitePlatformReconciler) checkIdentity(ctx context.Context, sp *lasuite
 	missing, retry, err := r.Identity.KeycloakMissing(ctx, sp.Spec.Namespace)
 	switch {
 	case err != nil:
+		// The error of discovery or of a list names the API server and the address that it dials, which every Suite copies: a
+		// fixed text, the error in the log (S4 of lsn-main's verdict on 13e82922, S1 of lsn-security's R11).
+		logf.FromContext(ctx).Error(err, "cannot detect the Keycloak operator")
 		meta.SetStatusCondition(&sp.Status.Conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionIdentityReady,
-			Status: metav1.ConditionUnknown, ObservedGeneration: sp.Generation,
-			Reason: lasuitev1alpha1.ReasonDetectionFailed, Message: err.Error()})
+			Status: metav1.ConditionUnknown, ObservedGeneration: sp.Generation, Reason: lasuitev1alpha1.ReasonDetectionFailed,
+			Message: "the operator cannot read the Keycloak operator that the cluster serves (the operator log has the error)"})
 	case missing != "":
 		meta.SetStatusCondition(&sp.Status.Conditions, metav1.Condition{Type: lasuitev1alpha1.ConditionIdentityReady,
 			Status: metav1.ConditionFalse, ObservedGeneration: sp.Generation,

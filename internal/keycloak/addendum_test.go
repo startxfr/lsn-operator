@@ -142,3 +142,80 @@ func TestADeletedRealmForgetsTheList(t *testing.T) {
 		t.Errorf("the list was read %d times around a delete, want it read again", k.lists)
 	}
 }
+
+// TestAConfigurationIsTheOneAskedFor holds MH of lsn-main's verdict on 13e82922: a 204, an empty 200, {} or null is never the
+// configuration of a step, which a write would then reset.
+func TestAConfigurationIsTheOneAskedFor(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status   int
+		ct, body string
+	}{
+		"a 204":                 {http.StatusNoContent, "application/json", ""},
+		"an empty text 200":     {http.StatusOK, "text/plain", ""},
+		"an empty object":       {http.StatusOK, "application/json", "{}"},
+		"null":                  {http.StatusOK, "application/json", "null"},
+		"another configuration": {http.StatusOK, "application/json", `{"id":"other","alias":"a"}`},
+	} {
+		a := realmNotFoundServer(t, tc.status, tc.ct, tc.body, `[]`)
+		if got, err := a.AuthenticatorConfig(context.Background(), "acme", "cfg-1"); err == nil {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+	a := realmNotFoundServer(t, http.StatusOK, "application/json", `{"id":"cfg-1","alias":"a","config":{"k":"v"}}`, `[]`)
+	if got, err := a.AuthenticatorConfig(context.Background(), "acme", "cfg-1"); err != nil || got.Alias != "a" {
+		t.Errorf("the configuration: %+v, %v", got, err)
+	}
+}
+
+// TestTheReadsThatGateAWriteTakeA200List holds S5, S6, S7 of lsn-main's verdict on 13e82922 and N5 of lsn-security's R11: the flows,
+// the steps of a flow and the user profile refuse a 204, an empty text 200, a 201 or 203, a list with a null, and a profile without
+// attributes.
+func TestTheReadsThatGateAWriteTakeA200List(t *testing.T) {
+	ctx := context.Background()
+	flow := `[{"id":"f","alias":"browser","topLevel":true,"builtIn":true}]`
+	for name, tc := range map[string]struct {
+		status   int
+		ct, body string
+	}{
+		"a 204":                 {http.StatusNoContent, "application/json", ""},
+		"an empty text 200":     {http.StatusOK, "text/plain", ""},
+		"a 201 with a list":     {http.StatusCreated, "application/json", flow},
+		"a 203 with a list":     {http.StatusNonAuthoritativeInfo, "application/json", flow},
+		"an empty list":         {http.StatusOK, "application/json", `[]`},
+		"a list with a null":    {http.StatusOK, "application/json", `[null]`},
+		"a flow without its id": {http.StatusOK, "application/json", `[{"alias":"browser"}]`},
+	} {
+		a := realmNotFoundServer(t, tc.status, tc.ct, tc.body, `[]`)
+		if _, err := a.Flows(ctx, "acme"); err == nil {
+			t.Errorf("flows, %s: read", name)
+		}
+		if name == "a 204" || name == "an empty text 200" || name == "a 201 with a list" || name == "a 203 with a list" {
+			if _, err := a.Executions(ctx, "acme", "flow"); err == nil {
+				t.Errorf("steps, %s: read", name)
+			}
+		}
+	}
+	if flows, err := realmNotFoundServer(t, http.StatusOK, "application/json", flow, `[]`).Flows(ctx, "acme"); err != nil ||
+		len(flows) != 1 || flows[0].Alias != "browser" {
+		t.Errorf("the flows: %+v, %v", flows, err)
+	}
+	for name, body := range map[string]string{"an empty object": `{}`, "no attribute": `{"attributes":[]}`} {
+		if _, err := realmNotFoundServer(t, http.StatusOK, "application/json", body, `[]`).UserProfile(ctx, "acme"); err == nil {
+			t.Errorf("profile, %s: read", name)
+		}
+	}
+	if _, err := realmNotFoundServer(t, http.StatusOK, "application/json", `{"attributes":[{"name":"username"}]}`, `[]`).
+		UserProfile(ctx, "acme"); err != nil {
+		t.Errorf("a profile: %v", err)
+	}
+}
+
+// TestAStepConfigurationWithoutAnIdIsNothing holds a nit of lsn-main's verdict on 13e82922: a create of the configuration of a step that
+// gives no id in its Location is ErrNothing, never an empty id recorded.
+func TestAStepConfigurationWithoutAnIdIsNothing(t *testing.T) {
+	a := realmNotFoundServer(t, http.StatusCreated, "application/json", "", `[]`)
+	if id, err := a.CreateStepConfig(context.Background(), "acme", "exec-1", AuthenticatorConfig{Alias: "a"}); !errors.Is(err, ErrNothing) ||
+		id != "" {
+		t.Errorf("%q, %v", id, err)
+	}
+}
