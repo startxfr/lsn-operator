@@ -21,6 +21,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -2507,7 +2509,10 @@ func TestKeycloaksRefusalMakesTheClientAgain(t *testing.T) {
 		// S10 of lsn-main's verdict on 9caaabfb: a disabled service-account user answers 401 invalid_request, which names its code.
 		"invalid_request": {&keycloak.Error{Op: "log in", Status: http.StatusUnauthorized, Login: true, Message: "invalid_request",
 			LoginError: "invalid_request"}, false},
-		// Addendum 1 to that verdict: Keycloak 26 answers a bearer-only client with 400 invalid_client, the default reason.
+		// lsn-main's verdict on 9b97d782: a code that is not of the closed list never reaches the text.
+		"a hostile code": {&keycloak.Error{Op: "log in", Status: http.StatusUnauthorized, Login: true, LoginError: "eyJfake.x"}, false},
+		// Addendum 1 to that verdict: a bearer-only client that kept a secret gets 400 invalid_client from Keycloak 26 (one whose
+		// secret Keycloak cleared gets 401 unauthorized_client): the default reason, fail closed, nothing made again.
 		"a 400 invalid_client": {&keycloak.Error{Op: "log in", Status: http.StatusBadRequest, Login: true, Message: "invalid_client",
 			LoginError: "invalid_client"}, false},
 	} {
@@ -2523,15 +2528,16 @@ func TestKeycloaksRefusalMakesTheClientAgain(t *testing.T) {
 		}
 		why, _ := d.pass()
 		if name == "invalid_request" && why != "the lsn-operator-dev client gets a 401 with the OAuth 2.0 code (invalid_request), which "+
-			"is not a refusal of the client; Keycloak answers invalid_request for a disabled service-account user (identity.md, A "+
-			"refused client)" ||
+			"is not a refusal of the client; Keycloak answers invalid_request when the service-account user of the client is "+
+			"disabled (identity.md, A refused client)" ||
 			name == "a 400 invalid_client" && !strings.Contains(why, "client cannot log in") ||
-			name == "a 401 page" && !strings.Contains(why, "something in front of Keycloak answers") {
+			(name == "a 401 page" || name == "a hostile code") && !strings.Contains(why, "something in front of Keycloak answers") ||
+			strings.Contains(why, "eyJfake") {
 			t.Errorf("%s: why %q", name, why)
 		}
 		if (writes > 0) != tc.again || name == "unauthorized_client" && (!strings.Contains(why, "(unauthorized_client)") ||
-			!strings.Contains(why, "another platform of the same name") || !strings.Contains(why, "(1) restore") ||
-			!strings.Contains(why, "drop the admin roles of the realms of the Suites") || !strings.Contains(why, "lasuite-dev/")) {
+			!strings.Contains(why, "another platform of the same name") || !strings.Contains(why, "The way out: delete the Secret") ||
+			!strings.Contains(why, "given back by hand") || !strings.Contains(why, "lasuite-dev/")) {
 			t.Errorf("%s: %d client writes, want made again %v; why %q", name, writes, tc.again, why)
 		}
 	}
@@ -2882,10 +2888,11 @@ func TestTheReasonWhenTheInitialAdminSecretIsGone(t *testing.T) {
 	}
 }
 
-// TestTheReasonOfARefusedClientWarnsAgainstCopyingKeycloaksSecret holds S2 of lsn-main's addendum 1 on fb0caa75 (after lsn-security's
-// reviewer B): with a platform of the same name on one Keycloak, a person who copies the secret of Keycloak into the Secret makes both
-// platforms run on one client, and nothing can tell it; the reason says which way the restore goes and warns against that copy.
-func TestTheReasonOfARefusedClientWarnsAgainstCopyingKeycloaksSecret(t *testing.T) {
+// TestTheReasonOfARefusedClientHasOneWayOut holds the MUST of lsn-main's verdict on 9b97d782 (and X19 of lsn-security's addendum 3 on
+// 9caaabfb): the reason of unauthorized_client names the causes and ONE way out, the delete of the Secret of the client, which makes a
+// new random secret; it says never to copy a secret either way, nor to send a partial client, and keeps no way that restores a secret
+// or deletes the client in Keycloak.
+func TestTheReasonOfARefusedClientHasOneWayOut(t *testing.T) {
 	d := newD3(t)
 	d.pass()
 	c := d.fake.ClientByClientID(keycloak.MasterRealm, "lsn-operator-dev")
@@ -2900,36 +2907,28 @@ func TestTheReasonOfARefusedClientWarnsAgainstCopyingKeycloaksSecret(t *testing.
 		return d.fake, nil
 	}
 	why, _ := d.pass()
-	// X19 of lsn-security's addendum 3 on 9caaabfb: the whole reason, with the namespace and name of the Secret, the condition of way
-	// (2), the admin that the last two need, and no bearer-only cause.
 	const secret = "lasuite-dev/dev-keycloak-operator-client"
-	full := "Keycloak refuses the client lsn-operator-dev (unauthorized_client): the secrets of Keycloak and of the Secret differ " +
-		"(changed or expired in Keycloak, a rotation policy, or another platform of the same name uses this Keycloak, or the Secret " +
-		secret + " was changed in the cluster), its service accounts are disabled, or it was made a public client. Ways out, with " +
-		"the steps of each cause in identity.md (A refused client): (1) restore, the only one where the operator writes nothing: " +
-		"the client in Keycloak takes the clientSecret of the Secret, only if you know that the Secret holds the secret that the " +
-		"operator made (otherwise use (3), which makes a new random secret), or its settings come back; never copy the secret of " +
-		"Keycloak into the Secret while another platform of the same name may use this Keycloak: both would run on one client, " +
-		"with create-realm and the realm roles of both, and nothing would say so; (2) delete the client in Keycloak: the operator " +
-		"makes it again with the clientSecret of the Secret, so only under the same condition as (1), otherwise delete the Secret " +
-		"as well (3), for a new random secret; (3) delete the Secret " + secret + ". The last two need an admin of the master " +
-		"realm. (2), and the causes of the service accounts and of a public client, drop the admin roles of the realms of the " +
-		"Suites, which an admin gives back by hand (identity.md): prefer (1) or (3). With a platform of the same name on this " +
-		"Keycloak, every way out moves the refusal to the other one: rename or remove one of them"
-	if why != full || strings.Contains(why, "bearer") {
+	full := "Keycloak refuses the client lsn-operator-dev (unauthorized_client): its secret differs (changed or expired in " +
+		"Keycloak, a rotation policy, the Secret " + secret + " changed in the cluster, or another platform of the same name uses " +
+		"this Keycloak), its service accounts are disabled, or it was made a public or bearer-only client (Keycloak then clears " +
+		"its secret). The way out: delete the Secret " + secret + ", with an admin of the master realm; the operator makes a new " +
+		"random secret and realigns the client. For a bearer-only client, set bearerOnly=false first; under a secret rotation " +
+		"policy, exclude the client from it first. Never copy a secret between Keycloak and the Secret, in either direction, and " +
+		"never send a partial client to Keycloak (it deletes its service-account user); after service accounts disabled, a public " +
+		"or bearer-only client, or a deleted client, the admin roles of the realms of the Suites are given back by hand " +
+		"(identity.md, A refused client). With a platform of the same name on this Keycloak, the way out moves the refusal to the " +
+		"other one: rename or remove one of them"
+	if why != full {
 		t.Errorf("the reason:\n%q\nwant\n%q", why, full)
 	}
-	for _, want := range []string{"the client in Keycloak takes the clientSecret of the Secret",
-		"never copy the secret of Keycloak into the Secret while another platform of the same name may use this Keycloak",
-		"rename or remove one of them",
-		// A-T1 of lsn-main's addendum 2 on fb0caa75: a Secret changed in the cluster is a cause, and the restore asks to know the secret.
-		"or the Secret lasuite-dev/dev-keycloak-operator-client was changed in the cluster",
-		"only if you know that the Secret holds the secret that the operator made (otherwise use (3), which makes a new random secret)",
-		// M3 of lsn-main's verdict on 9caaabfb: way (2) writes the clientSecret of the Secret into the new client.
-		"(2) delete the client in Keycloak: the operator makes it again with the clientSecret of the Secret, so only under the same " +
-			"condition as (1), otherwise delete the Secret as well (3), for a new random secret"} {
+	for _, want := range []string{"The way out: delete the Secret " + secret, "Never copy a secret", "partial", "bearerOnly=false"} {
 		if !strings.Contains(why, want) {
 			t.Errorf("no %q in %q", want, why)
+		}
+	}
+	for _, gone := range []string{"restore", "delete the client in Keycloak", "Ways out", "(1)", "(2)"} {
+		if strings.Contains(why, gone) {
+			t.Errorf("%q left in %q", gone, why)
 		}
 	}
 }
@@ -3225,14 +3224,15 @@ type failsGrant struct {
 }
 
 func (a failsGrant) AddRealmRoles(ctx context.Context, realm, user string, roles ...string) error {
-	if a.realm {
+	// Only the grants of the copy fail: the bootstrap of the own client grants create-realm first (lsn-main's verdict on 9b97d782).
+	if a.realm && strings.Contains(string(debug.Stack()), ".copyRoles(") {
 		return &keycloak.Error{Op: "add realm roles", Status: http.StatusInternalServerError, Message: "injected grant failure"}
 	}
 	return a.Admin.AddRealmRoles(ctx, realm, user, roles...)
 }
 
 func (a failsGrant) GrantClientRoles(ctx context.Context, realm, user string, roles keycloak.ClientRoles) error {
-	if !a.realm {
+	if !a.realm && strings.Contains(string(debug.Stack()), ".copyRoles(") {
 		return &keycloak.Error{Op: "grant client roles", Status: http.StatusInternalServerError, Message: "injected grant failure"}
 	}
 	return a.Admin.GrantClientRoles(ctx, realm, user, roles)
@@ -3245,8 +3245,21 @@ func TestAFailedRoleCopyKeepsTheClientOfV05(t *testing.T) {
 	for _, realm := range []bool{true, false} {
 		d := newD3(t)
 		ctx := context.Background()
+		// The master realm again, with a realm role that a bootstrap does not grant (default-roles-master), and its users.
+		d.fake.AddRealm(keycloak.MasterRealm, []string{"create-realm", "default-roles-master"}, []string{keycloak.AdminScope})
+		d.fake.AddUser(keycloak.MasterRealm, "temp-admin")
+		d.fake.AddUser(keycloak.MasterRealm, "boot-admin")
 		legacyClientOfV05(t, d)
 		grantRoles(d.fake, identity.LegacyOperatorClientID, "acme-realm")
+		// A realm role that the own client does not get from its bootstrap, so the copy has a realm role to grant.
+		legacy := d.fake.ClientByClientID(keycloak.MasterRealm, identity.LegacyOperatorClientID)
+		user, err := d.fake.ServiceAccountUserID(ctx, keycloak.MasterRealm, legacy.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.fake.AddRealmRoles(ctx, keycloak.MasterRealm, user, "default-roles-master"); err != nil {
+			t.Fatal(err)
+		}
 		if err := d.c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "lasuite-dev",
 			Name: identity.OperatorClientSecretName("dev"), Labels: identity.Labels("dev")},
 			Data: map[string][]byte{keyClientID: []byte(identity.LegacyOperatorClientID), keyClientSecret: []byte("shared")}}); err != nil {
@@ -3263,7 +3276,8 @@ func TestAFailedRoleCopyKeepsTheClientOfV05(t *testing.T) {
 		why, note := d.pass()
 		if string(mustCreds(t, d).Data[keyClientID]) != identity.LegacyOperatorClientID ||
 			d.fake.ClientByClientID(keycloak.MasterRealm, identity.LegacyOperatorClientID) == nil ||
-			!strings.Contains(why+note, "injected grant failure") {
+			!strings.Contains(why+note, "injected grant failure") ||
+			!strings.Contains(why+note, "whose roles are not given to lsn-operator-dev yet") {
 			t.Errorf("realm roles %v: why %q, note %q", realm, why, note)
 		}
 	}
@@ -3337,5 +3351,27 @@ func TestCapTextCutsOnARune(t *testing.T) {
 				t.Errorf("%q after %d bytes: %d bytes, valid %v", r, pad, len(got), utf8.ValidString(got))
 			}
 		}
+	}
+}
+
+// TestANewBootstrapDeletesTheClientSecretFirst holds 1 of lsn-main's addendum 1 on 9b97d782 (after lsn-security's reviewer A): in
+// identity.md, "A new bootstrap" deletes the Secret of the client before it gives the admin; in the other order, the pass in between
+// makes the client again with the old secret, and the given admin goes in that pass.
+func TestANewBootstrapDeletesTheClientSecretFirst(t *testing.T) {
+	doc, err := os.ReadFile(filepath.Join("..", "..", "docs", "user-guide", "identity.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(doc)
+	start := strings.Index(text, "- **A new bootstrap.**")
+	end := strings.Index(text, "- **A refused client.**")
+	if start < 0 || end < start {
+		t.Fatalf("no paragraph A new bootstrap before A refused client")
+	}
+	para := text[start:end]
+	first := strings.Index(para, "delete that Secret first, then give the admin below")
+	give := strings.Index(para, "Give an admin of the master realm in a Secret")
+	if first < 0 || give < 0 || first > give {
+		t.Errorf("the delete of the Secret of the client comes first: at %d, the admin at %d", first, give)
 	}
 }

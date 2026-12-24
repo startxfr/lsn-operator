@@ -146,20 +146,18 @@ func (r *SuitePlatformReconciler) clientWorks(ctx context.Context, sp *lasuitev1
 		// same name on one Keycloak would take the secret back from each other at every pass (C6 of lsn-main's addendum on
 		// fd09754d); a person decides.
 		secret := sp.Spec.Namespace + "/" + identity.OperatorClientSecretName(sp.Name)
-		return capCondition("Keycloak refuses the client " + capText(own.ClientID) + " (unauthorized_client): the secrets of " +
-			"Keycloak and of the Secret differ (changed or expired in Keycloak, a rotation policy, or another platform of the same " +
-			"name uses this Keycloak, or the Secret " + secret + " was changed in the cluster), its service accounts are disabled, " +
-			"or it was made a public client. Ways out, with the steps of each cause in identity.md (A refused client): (1) " +
-			"restore, the only one where the operator writes nothing: the client in Keycloak takes the clientSecret of the " +
-			"Secret, only if you know that the Secret holds the secret that the operator made (otherwise use (3), which makes a " +
-			"new random secret), or its settings come back; never copy the secret of Keycloak into the Secret while another " +
-			"platform of the same name may use this Keycloak: both would run on one client, with create-realm and the realm " +
-			"roles of both, and nothing would say so; (2) delete the client in Keycloak: the operator makes it again with the " +
-			"clientSecret of the Secret, so only under the same condition as (1), otherwise delete the Secret as well (3), for a " +
-			"new random secret; (3) delete the Secret " + secret + ". The last two need an admin of the master realm. (2), and " +
-			"the causes of the service accounts and of a public client, drop the admin roles of the realms of the Suites, which " +
-			"an admin gives back by hand (identity.md): prefer (1) or (3). With a platform of the same name on this Keycloak, " +
-			"every way out moves the refusal to the other one: rename or remove one of them"), nil
+		// ONE way out, which writes a new random secret: each way that restored a secret or the client had a trap of its own (M of
+		// lsn-main's verdict on 9b97d782).
+		return capCondition("Keycloak refuses the client " + capText(own.ClientID) + " (unauthorized_client): its secret differs " +
+			"(changed or expired in Keycloak, a rotation policy, the Secret " + secret + " changed in the cluster, or another " +
+			"platform of the same name uses this Keycloak), its service accounts are disabled, or it was made a public or " +
+			"bearer-only client (Keycloak then clears its secret). The way out: delete the Secret " + secret + ", with an admin " +
+			"of the master realm; the operator makes a new random secret and realigns the client. For a bearer-only client, " +
+			"set bearerOnly=false first; under a secret rotation policy, exclude the client from it first. Never copy a secret " +
+			"between Keycloak and the Secret, in either direction, and never send a partial client to Keycloak (it deletes its " +
+			"service-account user); after service accounts disabled, a public or bearer-only client, or a deleted client, the " +
+			"admin roles of the realms of the Suites are given back by hand (identity.md, A refused client). With a platform of " +
+			"the same name on this Keycloak, the way out moves the refusal to the other one: rename or remove one of them"), nil
 	}
 	if err != nil || why != "" {
 		return why, err
@@ -210,8 +208,8 @@ func (r *SuitePlatformReconciler) logsIn(ctx context.Context, cfg keycloak.Confi
 		if code := keycloak.LoginCode(err); code != "" {
 			// A code of the closed list of RFC 6749, which something in front of Keycloak may send too (lsn-main's nit on 9caaabfb).
 			return "the " + capText(creds.ClientID) + " client gets a 401 with the OAuth 2.0 code (" + code + "), which is not a " +
-				"refusal of the client; Keycloak answers invalid_request for a disabled service-account user (identity.md, A refused " +
-				"client)", nil
+				"refusal of the client; Keycloak answers invalid_request when the service-account user of the client is disabled " +
+				"(identity.md, A refused client)", nil
 		}
 		return "the " + capText(creds.ClientID) + " client gets a 401 that is not Keycloak's refusal of a client: something in " +
 			"front of Keycloak answers", nil
@@ -407,8 +405,8 @@ func (r *SuitePlatformReconciler) finishBootstrap(ctx context.Context, sp *lasui
 			return "", err
 		}
 		if why != "" {
-			return "the client " + identity.LegacyOperatorClientID + " of the operator v0.5 is not deleted yet, so the operator keeps " +
-				"the admins of the master realm that it holds: " + why, nil
+			return joinNotes(append(notes, "the client "+identity.LegacyOperatorClientID+" of the operator v0.5 is not deleted yet, "+
+				"so the operator keeps the admins of the master realm that it holds: "+why)...), nil
 		}
 		if src.skipped != "" {
 			notes = append(notes, src.skipped)
@@ -1183,7 +1181,7 @@ func bootstrap(ctx context.Context, admin keycloak.Admin, own keycloak.ClientCre
 		return "cannot read the lsn-operator client: " + keycloakText(ctx, err)
 	case !found.Managed():
 		return fmt.Sprintf("the master realm has a client %s that the operator did not create (no %s attribute); "+
-			"it is left alone: remove it or tag it", own.ClientID, keycloak.ManagedAttribute)
+			"it is left alone: remove it (tagging it would make the operator take it over, with its roles)", own.ClientID, keycloak.ManagedAttribute)
 	case found.Owner() != owner && found.Owner() != keycloak.LegacyOwner:
 		return fmt.Sprintf("the client %s of the master realm belongs to %s, which the operator leaves alone",
 			own.ClientID, ownerText(found.Owner()))

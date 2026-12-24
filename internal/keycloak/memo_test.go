@@ -284,7 +284,9 @@ func TestLargeAnswersWaitForASlot(t *testing.T) {
 	}
 }
 
-// v05RealmRoles are the roles that Keycloak gives the creator of a realm on its client <realm>-realm of master.
+// v05RealmRoles are 18 roles of the client <realm>-realm of master, for the bound specs. Not a live read: Keycloak 26.0.0 gives the
+// creator of a realm 17 roles (AdminRoles.ALL_REALM_ROLES), impersonation coming only as a composite of the admin of master, so the
+// bounds sized on 18 per realm stay on the safe side (lsn-main's nit on 9b97d782; its pre-tag check settles the live list).
 var v05RealmRoles = []string{"create-client", "impersonation", "manage-authorization", "manage-clients", "manage-events",
 	"manage-identity-providers", "manage-realm", "manage-users", "query-clients", "query-groups", "query-realms", "query-users",
 	"view-authorization", "view-clients", "view-events", "view-identity-providers", "view-realm", "view-users"}

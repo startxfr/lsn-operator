@@ -143,3 +143,22 @@ func TestTheAdminAPIRefusesOnlyWithKeycloaksText(t *testing.T) {
 		answerError(t, name, c.raw, err, false, 0)
 	}
 }
+
+// TestALoginCodeIsOfTheClosedList holds lsn-main's verdict on 9b97d782: LoginCode gives a code that a condition may carry only from
+// the closed list of RFC 6749; any other text that a token endpoint writes in its "error" gives "".
+func TestALoginCodeIsOfTheClosedList(t *testing.T) {
+	login := func(code string) error {
+		return &Error{Op: "log in", Status: http.StatusUnauthorized, Login: true, LoginError: code}
+	}
+	for _, code := range []string{"eyJfake.x", "invalid_client\r\nX-Injected: 1", "invalid_client ", strings.Repeat("Z", 4000), ""} {
+		if got := LoginCode(login(code)); got != "" {
+			t.Errorf("%.40q: %q", code, got)
+		}
+	}
+	if got := LoginCode(login("invalid_request")); got != "invalid_request" {
+		t.Errorf("invalid_request: %q", got)
+	}
+	if got := LoginCode(&Error{Op: "read", Status: http.StatusUnauthorized, LoginError: "invalid_request"}); got != "" {
+		t.Errorf("not a login: %q", got)
+	}
+}

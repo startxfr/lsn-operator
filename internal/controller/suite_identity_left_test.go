@@ -4938,6 +4938,8 @@ func TestTheLegacyClientGoesOnlyOnceItsRolesAreHeld(t *testing.T) {
 			t.Fatal(err)
 		}
 		for i := range tc.realms {
+			// 18 roles per realm, not a live read: Keycloak 26.0.0 gives the creator of a realm 17 (impersonation only as a composite
+			// of the admin of master), so the bounds sized on these stay on the safe side (lsn-main's nit on 9b97d782).
 			_ = f.AddClientRoles(ctx, keycloak.MasterRealm, legacyUser, fmt.Sprintf("realm%02d-realm", i), "manage-realm", "view-realm",
 				"manage-users", "query-users", "view-users", "manage-clients", "view-clients", "query-clients", "create-client",
 				"impersonation", "manage-authorization", "manage-events", "manage-identity-providers", "query-groups", "query-realms",
