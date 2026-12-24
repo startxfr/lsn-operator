@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -113,6 +114,13 @@ func TestTheShapesOfA401OfTheTokenEndpoint(t *testing.T) {
 		if ClientGone(err) != c.gone {
 			t.Errorf("%s: gone %v, want %v (%v)", name, ClientGone(err), c.gone, err)
 		}
+		if strings.HasPrefix(name, "cut short") || strings.HasPrefix(name, "huge CL") {
+			if err == nil { // a body cut short is a failure of the transport, never an answer
+				t.Errorf("%s: no error", name)
+			}
+			continue
+		}
+		answerError(t, name, c.raw, err, true, 0)
 	}
 }
 
@@ -158,9 +166,15 @@ func TestTheLoginTakesNoSlot(t *testing.T) {
 		ok   bool
 	}{"just under the bound": {under, true}, "over the bound": {over, false}} {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		err := tokenAnswers(t, rawWith("HTTP/1.1 200 OK", []string{"Content-Type: application/json", contentLength(c.body)}, c.body), "",
-			ClientCredentials{ClientID: "c", Secret: "fake"}).Login(ctx)
+		a := tokenAnswers(t, rawWith("HTTP/1.1 200 OK", []string{"Content-Type: application/json", contentLength(c.body)}, c.body), "",
+			ClientCredentials{ClientID: "c", Secret: "fake"})
+		var err error
+		alloc := allocOf(func() { err = a.Login(ctx) })
 		cancel()
+		t.Logf("%s: %d bytes of body, %d bytes allocated", name, len(c.body), alloc)
+		if alloc > 16*uint64(len(c.body)) { // a coarse bound, for the 2 MiB rule of the shared host
+			t.Errorf("%s: %d bytes allocated for %d bytes of body", name, alloc, len(c.body))
+		}
 		if (err == nil) != c.ok || len(largeAnswers) != 2 || errors.Is(err, context.DeadlineExceeded) {
 			t.Errorf("%s: err %v, slots %d", name, err, len(largeAnswers))
 		}
@@ -217,7 +231,12 @@ func TestALoginAgainInsideALargeReadKeepsTheSlots(t *testing.T) {
 	var peak int
 	decodeHook = func() { peak = max(peak, len(largeAnswers)) }
 	defer func() { decodeHook = nil }()
-	names, err := c.realmNames(context.Background())
+	var names []string
+	alloc := allocOf(func() { names, err = c.realmNames(context.Background()) })
+	t.Logf("a list of %d bytes, read after a login again: %d bytes allocated", len(list), alloc)
+	if alloc > 16*uint64(len(list)) { // a coarse bound, for the 2 MiB rule of the shared host
+		t.Errorf("%d bytes allocated for a list of %d bytes", alloc, len(list))
+	}
 	if err != nil || len(names) == 0 || logins.Load() != 2 || lists.Load() != 2 || len(largeAnswers) != 0 || peak != 1 {
 		t.Errorf("names %d, err %v, logins %d, lists %d, slots after %d, peak %d", len(names), err, logins.Load(), lists.Load(),
 			len(largeAnswers), peak)
@@ -256,7 +275,8 @@ func TestTheCostOfAnErrorBody(t *testing.T) {
 	runtime.ReadMemStats(&after)
 	alloc := after.TotalAlloc - before.TotalAlloc
 	t.Logf("login with a %d-byte 401 JSON body: %d bytes allocated, gone %v", len(big), alloc, ClientGone(err))
-	if ClientGone(err) || alloc > 24<<20 {
+	// About 1.5 times what it takes today (about 12 bytes per byte of body: the transport's buffer, gocloak's copy, the decode).
+	if ClientGone(err) || alloc > 18*uint64(len(big)) {
 		t.Errorf("gone %v, %d bytes allocated", ClientGone(err), alloc)
 	}
 }
@@ -351,6 +371,7 @@ func TestMoreShapesOfARefusedLogin(t *testing.T) {
 		if ClientGone(err) != c.gone || CredentialsRefused(err) != c.refused {
 			t.Errorf("%s: gone %v, refused %v; want %v, %v (%v)", name, ClientGone(err), CredentialsRefused(err), c.gone, c.refused, err)
 		}
+		answerError(t, name, c.raw, err, true, 0)
 	}
 }
 
@@ -403,6 +424,17 @@ func TestMoreShapesOfADisabledAccount(t *testing.T) {
 			t.Errorf("%s: disabled %v, refused %v; want %v, %v (%v)", name, errors.Is(err, ErrAccountDisabled),
 				errors.Is(err, ErrUnauthorized), c.disabled, c.refused, err)
 		}
+		status := 0
+		if c.refused {
+			status = http.StatusUnauthorized // an invalid_grant reads as a 401
+		}
+		if name == "a 200 with the body" {
+			if err == nil { // a 200 with no token is no login, and no answer of a refusal
+				t.Errorf("%s: no error", name)
+			}
+			continue
+		}
+		answerError(t, name, c.raw, err, true, status)
 	}
 }
 
@@ -424,6 +456,7 @@ func TestMoreShapesOfTheAdminAPIRefusal(t *testing.T) {
 		if AdminAPIRefused(err) != c.refused {
 			t.Errorf("%s: refused %v, want %v (%v)", name, AdminAPIRefused(err), c.refused, err)
 		}
+		answerError(t, name, c.raw, err, false, 0)
 	}
 }
 
@@ -457,5 +490,18 @@ func TestNoBodyGoesFromOneAnswerToAnother(t *testing.T) {
 	var e *Error
 	if !errors.As(err, &e) || !e.Login || e.LoginError != "" || ClientGone(err) || CredentialsRefused(err) || tokens.Load() != 2 {
 		t.Errorf("%d logins, %+v (%v)", tokens.Load(), e, err)
+	}
+}
+
+// answerError checks that err is the *Error of the answer raw, with the status of its status line, a login or not: no row passes on a
+// transport failure (lsn-main's nit on fb0caa75).
+func answerError(t *testing.T, name, raw string, err error, login bool, status int) {
+	t.Helper()
+	if status == 0 {
+		status, _ = strconv.Atoi(strings.Fields(raw)[1])
+	}
+	var e *Error
+	if !errors.As(err, &e) || e.Login != login || e.Status != status {
+		t.Errorf("%s: %v, want the error of the answer (login %v, status %d)", name, err, login, status)
 	}
 }

@@ -56,7 +56,7 @@ func TestStrictWritesOnOldCRDs(t *testing.T) {
 	env := &envtest.Environment{CRDs: []*apiextensionsv1.CustomResourceDefinition{
 		strippedCRD(t, "lasuite.startx.fr_suites.yaml", "managedIdentity"),
 		strippedCRD(t, "lasuite.startx.fr_suiteplatforms.yaml", "identityResiduals", "identityResidualsDropped"),
-	}}
+	}, UseExistingCluster: noExistingCluster()}
 	cfg, err := env.Start()
 	if err != nil {
 		t.Fatal(err)

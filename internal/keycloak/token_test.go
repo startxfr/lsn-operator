@@ -140,5 +140,6 @@ func TestTheAdminAPIRefusesOnlyWithKeycloaksText(t *testing.T) {
 		if AdminAPIRefused(err) != c.refused {
 			t.Errorf("%s: refused %v, want %v (%v)", name, AdminAPIRefused(err), c.refused, err)
 		}
+		answerError(t, name, c.raw, err, false, 0)
 	}
 }

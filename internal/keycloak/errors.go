@@ -187,7 +187,7 @@ func RealmNotFoundAnswer(err error) bool {
 		(!e.Unconfirmed || e.ProbeForbiddenJSON)
 }
 
-// maxErrorBody bounds the error body that keycloakError and keycloakRealmNotFound decode: Keycloak's error object is under 1 KiB, and
+// maxErrorBody bounds the error body that errorFields decodes: Keycloak's error object is under 1 KiB, and
 // a larger body is decoded by no one, outside the slot of the large answers (C2 of lsn-main's verdict on 2fbec518).
 const maxErrorBody = 4 << 10
 
@@ -255,10 +255,6 @@ func AdminAPIRefused(err error) bool {
 	var e *Error
 	return errors.As(err, &e) && !e.Login && e.Status == http.StatusUnauthorized && e.KeycloakError == "HTTP 401 Unauthorized"
 }
-
-// keycloakError tells a body that is Keycloak's own error (errorMessage), not a page or another object in front of it (S9 and G1 of
-// lsn-main's verdict on 13e82922).
-func keycloakError(body []byte) bool { return errorMessage(body) != "" }
 
 // realmNotFoundText is the "error" of Keycloak's own JSON 404 of a realm that is not there.
 const realmNotFoundText = "Realm not found."

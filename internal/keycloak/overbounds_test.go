@@ -474,10 +474,10 @@ func TestAnErrorBodyIsReadWithinItsCap(t *testing.T) {
 	b.WriteString("}")
 	body := []byte(b.String())
 	var got bool
-	if grown := allocOf(func() { got = keycloakError(body) || keycloakRealmNotFound(body) }); got || grown > 64<<10 {
+	if grown := allocOf(func() { got = errorMessage(body) != "" || keycloakRealmNotFound(body) }); got || grown > 64<<10 {
 		t.Errorf("a body of %d bytes: %v, %d bytes allocated", len(body), got, grown)
 	}
-	if !keycloakError([]byte(`{"error":"HTTP 403 Forbidden"}`)) || !keycloakRealmNotFound([]byte(`{"error":"Realm not found."}`)) {
+	if errorMessage([]byte(`{"error":"HTTP 403 Forbidden"}`)) == "" || !keycloakRealmNotFound([]byte(`{"error":"Realm not found."}`)) {
 		t.Error("Keycloak's own errors are refused")
 	}
 }

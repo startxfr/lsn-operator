@@ -58,7 +58,14 @@ type refusing struct {
 
 // disabledAccount is what Keycloak answers to the password grant of a disabled account.
 func disabledAccount() error {
-	return &keycloak.Error{Op: "log in to the master realm", Status: 401, Message: "the account is disabled", Disabled: true}
+	return &keycloak.Error{Op: "log in to the master realm", Status: 401, Message: "the account is disabled (invalid_grant)",
+		Disabled: true, Login: true, LoginError: "invalid_grant"}
+}
+
+// wrongPassword is what Keycloak 26 answers to the password grant of a wrong password: 401 invalid_grant.
+func wrongPassword() error {
+	return &keycloak.Error{Op: "log in to the master realm", Status: 401, Message: "the credentials are refused (invalid_grant)",
+		Login: true, LoginError: "invalid_grant"}
 }
 
 func (r refusing) refusal(op string) error {
@@ -135,7 +142,7 @@ func newD3(t *testing.T) *d3 {
 			d.logins = append(d.logins, cr.Username)
 			why := disabledAccount()
 			if d.plain {
-				why = nil
+				why = wrongPassword()
 			}
 			return refusing{Admin: f, refuse: func() bool { return d.initial && cr.Username == "temp-admin" }, err: why}, nil
 		default:
@@ -172,7 +179,7 @@ func (d *d3) annotations() map[string]string {
 func (d *d3) give() {
 	d.t.Helper()
 	if err := d.c.Create(context.Background(), &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "lasuite-dev", Name: identity.BootstrapAdminSecretName("dev")},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "lasuite-dev", Name: identity.BootstrapAdminSecretName("dev"), UID: "given-1"},
 		Data:       map[string][]byte{"username": []byte("boot-admin"), "password": []byte("given")}}); err != nil {
 		d.t.Fatal(err)
 	}
@@ -608,7 +615,7 @@ func TestARefusalThatPassesDoesNotLeaveThePlatformWithoutAnAdmin(t *testing.T) {
 	d.initial = true
 	d.blip = true
 	why, _ := d.pass()
-	if !strings.Contains(why, "admin") {
+	if !strings.Contains(why, "bootstrap-admin") || strings.Contains(why, "(unauthorized_client)") {
 		t.Errorf("during the refusal: why %q, want the request for an admin", why)
 	}
 	if d.annotations()[annotationBootstrapped] != "kc-uid" {
@@ -1114,7 +1121,7 @@ func TestAnOwnClientOverTheBoundKeepsTheLegacyClient(t *testing.T) {
 	}
 	grantRoles(f, identity.LegacyOperatorClientID, "acme-realm")
 	manyClientRoles(t, f, "lsn-operator-dev", keycloak.MaxRoleNames+1)
-	_, err := r.removeLegacyClient(ctx, sp, f, "lsn-operator-dev")
+	_, _, err := r.removeLegacyClient(ctx, sp, f, "lsn-operator-dev")
 	note := legacyNote(ctx, "lsn-operator-dev", err)
 	if err == nil || f.ClientByClientID(keycloak.MasterRealm, identity.LegacyOperatorClientID) == nil ||
 		!strings.Contains(note, "10001 roles, more than the operator reads") || strings.Contains(note, "role-0") {
@@ -1404,7 +1411,7 @@ func TestOnlyTheRolesOfV05AreTakenOver(t *testing.T) {
 	scheme := recordScheme(t)
 	_, sp := kindsSuite()
 	r := &SuitePlatformReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(sp).Build(), Scheme: scheme}
-	note, err := r.removeLegacyClient(ctx, sp, f, "lsn-operator-dev")
+	note, _, err := r.removeLegacyClient(ctx, sp, f, "lsn-operator-dev")
 	if err != nil || f.ClientByClientID(keycloak.MasterRealm, identity.LegacyOperatorClientID) != nil ||
 		!strings.Contains(note, "3 of its roles were not taken over") || strings.Contains(note, "realm-admin") {
 		t.Errorf("the delete: %q, %v", note, err)
@@ -1532,7 +1539,7 @@ func TestAFailedReadOfTheLegacyRolesKeepsIt(t *testing.T) {
 	grantRoles(f, identity.LegacyOperatorClientID, "acme-realm")
 	legacyUser, _ := f.ServiceAccountUserID(ctx, keycloak.MasterRealm, f.ClientByClientID(keycloak.MasterRealm,
 		identity.LegacyOperatorClientID).ID)
-	if _, err := r.removeLegacyClient(ctx, sp, failsForUser{Admin: f, user: legacyUser}, "lsn-operator-dev"); err == nil ||
+	if _, _, err := r.removeLegacyClient(ctx, sp, failsForUser{Admin: f, user: legacyUser}, "lsn-operator-dev"); err == nil ||
 		f.ClientByClientID(keycloak.MasterRealm, identity.LegacyOperatorClientID) == nil {
 		t.Errorf("%v: the client of v0.5 went on roles that could not be read", err)
 	}
@@ -2266,25 +2273,167 @@ func replaceGiven(t *testing.T, d *d3) {
 	}
 }
 
-// TestAGivenSecretReplacedAfterTheFirstReadStays holds C3 of lsn-main's verdict on fd09754d: a used given Secret replaced between the
-// first read of the pass and the read of finishGiven (here, while the check logs in) is another Secret than the one checked: it stays,
-// with a note.
+// TestAGivenSecretReplacedAfterTheFirstReadStays holds C3 of lsn-main's verdict on fd09754d and S1 of its verdict on fb0caa75: a used
+// given Secret made again, or updated in place (another admin inside), between the first read of the pass and the read of finishGiven
+// (here, while the check logs in) is not the Secret that was checked: it stays, with a note.
 func TestAGivenSecretReplacedAfterTheFirstReadStays(t *testing.T) {
+	for _, how := range []string{"made again", "updated in place"} {
+		d := newD3(t)
+		d.pass()
+		usedGivenAdmin(t, d)
+		inner := d.r.NewKeycloakAdmin
+		replaced := false
+		d.r.NewKeycloakAdmin = func(cfg keycloak.Config, creds keycloak.Credentials) (keycloak.Admin, error) {
+			if _, ok := creds.(keycloak.AdminPassword); ok && !replaced && strings.Contains(string(debug.Stack()), ".legacyStillThere(") {
+				replaced = true
+				if how == "made again" {
+					replaceGiven(t, d)
+				} else {
+					updateGiven(t, d)
+				}
+			}
+			return inner(cfg, creds)
+		}
+		_, note := d.pass()
+		if !replaced || !d.given() || !strings.Contains(note, "changed during this pass") {
+			t.Errorf("%s: replaced %v, given %v, note %q", how, replaced, d.given(), note)
+		}
+	}
+}
+
+// updateGiven puts another admin in the given Secret, in place: the same UID, another version.
+func updateGiven(t *testing.T, d *d3) {
+	t.Helper()
+	ctx := context.Background()
+	cur := &corev1.Secret{}
+	if err := d.c.Get(ctx, client.ObjectKey{Namespace: "lasuite-dev", Name: identity.BootstrapAdminSecretName("dev")}, cur); err != nil {
+		t.Fatal(err)
+	}
+	cur.Data = map[string][]byte{"username": []byte("other-admin"), "password": []byte("another")}
+	if err := d.c.Update(ctx, cur); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// sharedAndPending puts the platform in the step of the client of v0.5 (legacy-pending) on a Keycloak that another platform of the
+// cluster uses, with the client lsn-operator of v0.5 in master: nothing asks Keycloak about it on that path (after lsn-security's own
+// spec on fb0caa75).
+func sharedAndPending(t *testing.T, d *d3, retire bool) {
+	t.Helper()
+	ctx := context.Background()
+	s := mustCreds(t, d)
+	s.Annotations[annotationLegacyPending] = "kc-uid"
+	if retire {
+		delete(s.Annotations, annotationAdminRetired)
+	}
+	if err := d.c.Update(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	if retire {
+		if err := d.fake.EnableUser(keycloak.MasterRealm, "temp-admin"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	legacyClientOfV05(t, d)
+	other := &lasuitev1alpha1.SuitePlatform{ObjectMeta: metav1.ObjectMeta{Name: "other", UID: "o"}}
+	other.Spec.Namespace = "lasuite-other"
+	other.Spec.Identity.Keycloak.External = &lasuitev1alpha1.ExternalKeycloak{URL: identity.AdminEndpoint(d.sp),
+		RealmManagement: lasuitev1alpha1.RealmManagementManaged}
+	if err := d.c.Create(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	if shared, err := d.r.keycloakShared(ctx, d.sp); err != nil || !shared {
+		t.Fatalf("the Keycloak is not shared: %v", err)
+	}
+}
+
+// TestTheStepOnASharedKeycloakAsksNothingAndSaysSo holds M2 of lsn-main's verdict on fb0caa75 (after lsn-security's own specs): on a
+// shared Keycloak the step of the client of v0.5 asks nothing, so an unused given Secret gets the neutral text, never "delete it", and
+// a used given Secret that goes, or an initial admin that is retired, comes with the note that the client of v0.5 is not checked. The
+// same Keycloak on the path of the check says it too (the control).
+func TestTheStepOnASharedKeycloakAsksNothingAndSaysSo(t *testing.T) {
+	const shared = "is not checked while another platform uses this Keycloak"
 	d := newD3(t)
 	d.pass()
+	sharedAndPending(t, d, false)
+	d.give()
+	if _, note := d.pass(); strings.Contains(note, "does not need: delete it") ||
+		!strings.Contains(note, "that the operator does not use; before you delete it, check by hand") || !strings.Contains(note, shared) {
+		t.Errorf("unused: note %q", note)
+	}
+	d = newD3(t)
+	d.pass()
 	usedGivenAdmin(t, d)
+	sharedAndPending(t, d, false)
+	if _, note := d.pass(); d.given() || !strings.Contains(note, shared) {
+		t.Errorf("used: given %v, note %q", d.given(), note)
+	}
+	d = newD3(t)
+	d.pass()
+	sharedAndPending(t, d, true)
+	if _, note := d.pass(); d.annotations()[annotationAdminRetired] != "kc-uid" || !strings.Contains(note, shared) {
+		t.Errorf("retire: annotations %v, note %q", d.annotations(), note)
+	}
+	d = newD3(t)
+	d.pass()
+	sharedAndPending(t, d, true)
+	s := mustCreds(t, d)
+	delete(s.Annotations, annotationLegacyPending)
+	if err := d.c.Update(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+	if _, note := d.pass(); !strings.Contains(note, shared) {
+		t.Errorf("control, the path of the check: note %q", note)
+	}
+}
+
+// TestTheStepThatDeletesTheLegacyClientSaysToDeleteAnUnusedGivenAdmin holds the other side of M2: on a Keycloak that no other platform
+// uses, the step of the client of v0.5 asks Keycloak and deletes that client, so an unused given Secret is said to delete.
+func TestTheStepThatDeletesTheLegacyClientSaysToDeleteAnUnusedGivenAdmin(t *testing.T) {
+	d := newD3(t)
+	d.pass()
+	s := mustCreds(t, d)
+	s.Annotations[annotationLegacyPending] = "kc-uid"
+	if err := d.c.Update(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+	legacyClientOfV05(t, d)
+	grantRoles(d.fake, identity.LegacyOperatorClientID, "acme-realm")
+	d.give()
+	if _, note := d.pass(); !strings.Contains(note, "does not need: delete it") ||
+		d.fake.ClientByClientID(keycloak.MasterRealm, identity.LegacyOperatorClientID) != nil {
+		t.Errorf("legacy %v, note %q", d.fake.ClientByClientID(keycloak.MasterRealm, identity.LegacyOperatorClientID) != nil, note)
+	}
+}
+
+// TestTheFirstReadOfTheGivenSecretHoldsItsUID holds S5 of lsn-main's verdict on fb0caa75 (lsn-security's A1): through finishBootstrap,
+// with a given Secret that has a UID, the Secret that goes is the one read first; one that another admin made again with another UID
+// between the first read and finishGiven's read stays.
+func TestTheFirstReadOfTheGivenSecretHoldsItsUID(t *testing.T) {
+	d := newD3(t)
+	ctx := context.Background()
+	d.pass()
+	usedGivenAdmin(t, d)
+	creds := mustCreds(t, d)
+	own := keycloak.ClientCredentials{ClientID: string(creds.Data[keyClientID]), Secret: string(creds.Data[keyClientSecret])}
+	// The control: the used given Secret, with its UID, goes.
+	if note, err := d.r.finishBootstrap(ctx, d.sp, managedTarget(d.sp, d.kc), creds, own); err != nil || d.given() {
+		t.Fatalf("control: %v, given %v, note %q", err, d.given(), note)
+	}
+	usedGivenAdmin(t, d)
+	creds = mustCreds(t, d)
 	inner := d.r.NewKeycloakAdmin
 	replaced := false
-	d.r.NewKeycloakAdmin = func(cfg keycloak.Config, creds keycloak.Credentials) (keycloak.Admin, error) {
-		if _, ok := creds.(keycloak.AdminPassword); ok && !replaced && strings.Contains(string(debug.Stack()), ".legacyStillThere(") {
+	d.r.NewKeycloakAdmin = func(cfg keycloak.Config, cr keycloak.Credentials) (keycloak.Admin, error) {
+		if _, ok := cr.(keycloak.AdminPassword); ok && !replaced && strings.Contains(string(debug.Stack()), ".legacyStillThere(") {
 			replaced = true
-			replaceGiven(t, d)
+			replaceGiven(t, d) // UID "made-again", where the first read saw "given-1"
 		}
-		return inner(cfg, creds)
+		return inner(cfg, cr)
 	}
-	_, note := d.pass()
-	if !replaced || !d.given() || !strings.Contains(note, "changed during this pass") {
-		t.Errorf("replaced %v, given %v, note %q", replaced, d.given(), note)
+	note, err := d.r.finishBootstrap(ctx, d.sp, managedTarget(d.sp, d.kc), creds, own)
+	if err != nil || !replaced || !d.given() || !strings.Contains(note, "changed during this pass") {
+		t.Errorf("%v: replaced %v, given %v, note %q", err, replaced, d.given(), note)
 	}
 }
 
@@ -2335,8 +2484,9 @@ func (a countWrites) UpdateClient(ctx context.Context, realm string, c keycloak.
 	return a.Admin.UpdateClient(ctx, realm, c)
 }
 
-// TestKeycloaksRefusalMakesTheClientAgain holds F4' of lsn-main's rulings on f8cb1241 on the path that makes a refused client again:
-// Keycloak's invalid_client (gone) and unauthorized_client (another secret) make it again; a 401 page makes nothing.
+// TestKeycloaksRefusalMakesTheClientAgain holds F4' of lsn-main's rulings on f8cb1241 and C6 of its addendum on fd09754d on the path
+// that makes a refused client again: only Keycloak's invalid_client (gone or disabled) makes it again; unauthorized_client is a reason,
+// and a 401 page makes nothing.
 func TestKeycloaksRefusalMakesTheClientAgain(t *testing.T) {
 	for name, tc := range map[string]struct {
 		refusal *keycloak.Error
@@ -2361,7 +2511,8 @@ func TestKeycloaksRefusalMakesTheClientAgain(t *testing.T) {
 		}
 		why, _ := d.pass()
 		if (writes > 0) != tc.again || name == "unauthorized_client" && (!strings.Contains(why, "(unauthorized_client)") ||
-			!strings.Contains(why, "another platform of the same name") || !strings.Contains(why, "restore the secret")) {
+			!strings.Contains(why, "another platform of the same name") || !strings.Contains(why, "(1) restore") ||
+			!strings.Contains(why, "drop the admin roles of the realms of the Suites") || !strings.Contains(why, "lasuite-dev/")) {
 			t.Errorf("%s: %d client writes, want made again %v; why %q", name, writes, tc.again, why)
 		}
 	}
@@ -2620,5 +2771,384 @@ func TestTheCheckNamesARefusedUsedGivenAdmin(t *testing.T) {
 	if _, note := d.pass(); !strings.Contains(note, "the admin of the Secret "+identity.BootstrapAdminSecretName("dev")+
 		" is refused by Keycloak: fix or delete it") {
 		t.Errorf("note %q", note)
+	}
+}
+
+// sharedMove puts the platform on the client of v0.5 (its Secret names lsn-operator), with that client in Keycloak, and another
+// platform of the cluster on the same Keycloak: the move of the next pass sets legacy-pending, and the step asks nothing on a shared
+// Keycloak (after lsn-security's reviewer B on fb0caa75).
+func sharedMove(t *testing.T, d *d3) {
+	t.Helper()
+	ctx := context.Background()
+	legacyClientOfV05(t, d)
+	grantRoles(d.fake, identity.LegacyOperatorClientID, "acme-realm")
+	if err := d.c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "lasuite-dev",
+		Name: identity.OperatorClientSecretName("dev"), Labels: identity.Labels("dev")},
+		Data: map[string][]byte{keyClientID: []byte(identity.LegacyOperatorClientID), keyClientSecret: []byte("shared")}}); err != nil {
+		t.Fatal(err)
+	}
+	other := &lasuitev1alpha1.SuitePlatform{ObjectMeta: metav1.ObjectMeta{Name: "other", UID: "o"}}
+	other.Spec.Namespace = "lasuite-other"
+	other.Spec.Identity.Keycloak.External = &lasuitev1alpha1.ExternalKeycloak{URL: identity.AdminEndpoint(d.sp),
+		RealmManagement: lasuitev1alpha1.RealmManagementManaged}
+	if err := d.c.Create(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	if shared, err := d.r.keycloakShared(ctx, d.sp); err != nil || !shared {
+		t.Fatalf("the Keycloak is not shared: %v", err)
+	}
+}
+
+// TestTheMoveOnASharedKeycloakAsksNothingAndSaysSo holds M2 of lsn-main's verdict on fb0caa75 through the move itself (addendum 1,
+// lsn-security's reviewer B): on a shared Keycloak, an unused given Secret (a typo, the initial admin moved the platform) gets the
+// neutral text, never "delete it"; a given admin that moved the platform goes, the initial admin is disabled, and the pass says that the
+// client of v0.5, still there, is not checked.
+func TestTheMoveOnASharedKeycloakAsksNothingAndSaysSo(t *testing.T) {
+	const notChecked = "is not checked while another platform uses this Keycloak"
+	d := newD3(t)
+	sharedMove(t, d)
+	d.give()
+	inner := d.r.NewKeycloakAdmin
+	d.r.NewKeycloakAdmin = func(cfg keycloak.Config, creds keycloak.Credentials) (keycloak.Admin, error) {
+		if cr, ok := creds.(keycloak.AdminPassword); ok && cr.Username == "boot-admin" {
+			return refusing{Admin: d.fake, refuse: func() bool { return true }, err: wrongPassword()}, nil
+		}
+		return inner(cfg, creds)
+	}
+	why, note := d.pass()
+	if got := string(mustCreds(t, d).Data[keyClientID]); why != "" || got != "lsn-operator-dev" ||
+		d.fake.ClientByClientID(keycloak.MasterRealm, identity.LegacyOperatorClientID) == nil {
+		t.Fatalf("setup: client %q, why %q, note %q", got, why, note)
+	}
+	if strings.Contains(note, "does not need: delete it") ||
+		!strings.Contains(note, "that the operator does not use; before you delete it, check by hand") || !strings.Contains(note, notChecked) {
+		t.Errorf("unused: note %q", note)
+	}
+	d = newD3(t)
+	sharedMove(t, d)
+	d.give() // it works: the move uses it, so it goes in the same pass
+	why, note = d.pass()
+	if got := string(mustCreds(t, d).Data[keyClientID]); why != "" || got != "lsn-operator-dev" {
+		t.Fatalf("setup: client %q, why %q, note %q", got, why, note)
+	}
+	if d.given() || !d.fake.UserDisabled(keycloak.MasterRealm, "temp-admin") ||
+		d.fake.ClientByClientID(keycloak.MasterRealm, identity.LegacyOperatorClientID) == nil || !strings.Contains(note, notChecked) {
+		t.Errorf("used: given %v, initial disabled %v, note %q", d.given(), d.fake.UserDisabled(keycloak.MasterRealm, "temp-admin"), note)
+	}
+}
+
+// TestTheReasonWhenTheInitialAdminSecretIsGone holds lsn-main's nit on fb0caa75 (after lsn-security's reviewer B): the check skips an
+// unused given admin, and with the Secret of the initial admin gone its reason says to restore that admin or to check the client of
+// v0.5 by hand, never that an admin of the master realm is needed while one is given.
+func TestTheReasonWhenTheInitialAdminSecretIsGone(t *testing.T) {
+	d := newD3(t)
+	ctx := context.Background()
+	d.pass()
+	s := mustCreds(t, d)
+	delete(s.Annotations, annotationAdminRetired)
+	if err := d.c.Update(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.c.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "lasuite-dev",
+		Name: identity.InitialAdminSecretName("dev")}}); err != nil {
+		t.Fatal(err)
+	}
+	d.give()
+	d.logins = nil
+	if _, note := d.pass(); !strings.Contains(note, "restore the initial admin") ||
+		!strings.Contains(note, "check by hand that the client "+identity.LegacyOperatorClientID) ||
+		strings.Contains(note, "an admin of the master realm is needed") || slices.Contains(d.logins, "boot-admin") {
+		t.Errorf("logins %v, note %q", d.logins, note)
+	}
+}
+
+// TestTheReasonOfARefusedClientWarnsAgainstCopyingKeycloaksSecret holds S2 of lsn-main's addendum 1 on fb0caa75 (after lsn-security's
+// reviewer B): with a platform of the same name on one Keycloak, a person who copies the secret of Keycloak into the Secret makes both
+// platforms run on one client, and nothing can tell it; the reason says which way the restore goes and warns against that copy.
+func TestTheReasonOfARefusedClientWarnsAgainstCopyingKeycloaksSecret(t *testing.T) {
+	d := newD3(t)
+	d.pass()
+	c := d.fake.ClientByClientID(keycloak.MasterRealm, "lsn-operator-dev")
+	c.Secret = "fake-rotated"
+	if err := d.fake.UpdateClient(context.Background(), keycloak.MasterRealm, *c); err != nil {
+		t.Fatal(err)
+	}
+	d.r.NewKeycloakAdmin = func(_ keycloak.Config, creds keycloak.Credentials) (keycloak.Admin, error) {
+		if cc, ok := creds.(keycloak.ClientCredentials); ok {
+			return secretChecking{Admin: d.fake, f: d.fake, creds: cc}, nil
+		}
+		return d.fake, nil
+	}
+	why, _ := d.pass()
+	for _, want := range []string{"the client in Keycloak takes the clientSecret of the Secret",
+		"never copy the secret of Keycloak into the Secret while another platform of the same name may use this Keycloak",
+		"rename or remove one of them",
+		// A-T1 of lsn-main's addendum 2 on fb0caa75: a Secret changed in the cluster is a cause, and the restore asks to know the secret.
+		"or the Secret lasuite-dev/dev-keycloak-operator-client was changed in the cluster",
+		"only if you know that the Secret holds the secret that the operator made (otherwise use (3), which makes a new random secret)",
+		"(3) does not clear bearer-only"} {
+		if !strings.Contains(why, want) {
+			t.Errorf("no %q in %q", want, why)
+		}
+	}
+}
+
+// wireSecretChecking makes the client of the operator log in only with the secret that Keycloak holds (secretChecking), and the initial admin
+// refused once disabled, as Keycloak 26 does; it counts the writes of clients by an admin.
+func wireSecretChecking(d *d3, writes *int) {
+	d.r.NewKeycloakAdmin = func(_ keycloak.Config, creds keycloak.Credentials) (keycloak.Admin, error) {
+		switch cr := creds.(type) {
+		case keycloak.ClientCredentials:
+			return secretChecking{Admin: d.fake, f: d.fake, creds: cr}, nil
+		case keycloak.AdminPassword:
+			return countWrites{Admin: refusing{Admin: d.fake, refuse: func() bool {
+				return cr.Username == "temp-admin" && d.fake.UserDisabled(keycloak.MasterRealm, "temp-admin")
+			}, err: disabledAccount()}, n: writes}, nil
+		}
+		return nil, errors.New("unexpected credentials")
+	}
+}
+
+// rotateClientSecret changes the secret of the client of the operator in Keycloak.
+func rotateClientSecret(t *testing.T, d *d3, secret string) {
+	t.Helper()
+	c := d.fake.ClientByClientID(keycloak.MasterRealm, "lsn-operator-dev")
+	if c == nil {
+		t.Fatal("no client")
+	}
+	c.Secret = secret
+	if err := d.fake.UpdateClient(context.Background(), keycloak.MasterRealm, *c); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestEachWayOutOfARefusedClientWorks (after lsn-security's reviewer B on fb0caa75): after unauthorized_client on the own client (its secret changed in Keycloak), each way out of the
+// reason leads to a working platform with no loop: (a) restore the secret, no admin; (b) delete the client in Keycloak, then an admin
+// is needed (the initial one is retired: the given one); (c) delete the Secret of the operator's client, the same.
+func TestEachWayOutOfARefusedClientWorks(t *testing.T) {
+	ctx := context.Background()
+	for _, way := range []string{"restore the secret", "delete the client", "delete the Secret"} {
+		d := newD3(t)
+		d.pass()
+		if !d.fake.UserDisabled(keycloak.MasterRealm, "temp-admin") {
+			t.Fatal("setup: the initial admin is not retired")
+		}
+		writes := 0
+		wireSecretChecking(d, &writes)
+		good := d.fake.ClientByClientID(keycloak.MasterRealm, "lsn-operator-dev").Secret
+		rotateClientSecret(t, d, "fake-rotated")
+		for pass := range 3 {
+			if why, _ := d.pass(); !strings.Contains(why, "(unauthorized_client)") || writes != 0 {
+				t.Errorf("%s: pass %d before the way out: %d writes, why %q", way, pass, writes, why)
+			}
+		}
+		switch way {
+		case "restore the secret":
+			rotateClientSecret(t, d, good)
+		case "delete the client":
+			d.fake.RemoveClient(keycloak.MasterRealm, "lsn-operator-dev")
+		case "delete the Secret":
+			if err := d.c.Delete(ctx, mustCreds(t, d)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		why, note := d.pass()
+		t.Logf("%s: first pass after the way out: %d writes, why %q, note %q", way, writes, why, note)
+		if way != "restore the secret" {
+			if !strings.Contains(why, "give an admin of the master realm") || writes != 0 {
+				t.Errorf("%s: with no admin, want a reason that asks for one and no write: %d writes, why %q", way, writes, why)
+			}
+			for range 2 { // no loop while no admin is there
+				if w, _ := d.pass(); w != why || writes != 0 {
+					t.Errorf("%s: no admin: %d writes, why %q", way, writes, w)
+				}
+			}
+			d.give()
+			why, note = d.pass()
+			t.Logf("%s: with the given admin: %d writes, why %q, note %q", way, writes, why, note)
+		}
+		if why != "" {
+			t.Errorf("%s: the platform does not work: why %q", way, why)
+		}
+		before := writes
+		for range 3 {
+			if w, _ := d.pass(); w != "" || writes != before {
+				t.Errorf("%s: after the way out: %d writes (was %d), why %q", way, writes, before, w)
+			}
+		}
+		a := d.annotations()
+		if a[annotationBootstrapped] != "kc-uid" || a[annotationAdminRetired] != "kc-uid" || d.given() ||
+			!d.fake.UserDisabled(keycloak.MasterRealm, "temp-admin") {
+			t.Errorf("%s: end state: annotations %v, given %v", way, a, d.given())
+		}
+	}
+}
+
+// staleGiven refuses the given admin as a wrong password (a stale Secret), and records its logins.
+func staleGiven(d *d3) {
+	inner := d.r.NewKeycloakAdmin
+	d.r.NewKeycloakAdmin = func(cfg keycloak.Config, creds keycloak.Credentials) (keycloak.Admin, error) {
+		if cr, ok := creds.(keycloak.AdminPassword); ok && cr.Username == "boot-admin" {
+			d.logins = append(d.logins, cr.Username)
+			return refusing{Admin: d.fake, refuse: func() bool { return true }, err: wrongPassword()}, nil
+		}
+		return inner(cfg, creds)
+	}
+}
+
+// TestTheV05StepOnASharedKeycloakNeverSaysDeleteIt holds M2 of lsn-main's verdict on fb0caa75 (addendum 2, after lsn-security's
+// reviewer A): through the move, and through the mark of the step that a pass left, a shared Keycloak never gives a stale unused given
+// Secret the text "delete it", and an initial admin retired there comes with the note that the client of v0.5 is not checked.
+func TestTheV05StepOnASharedKeycloakNeverSaysDeleteIt(t *testing.T) {
+	for _, how := range []string{"the move", "the mark of the step"} {
+		d := newD3(t)
+		ctx := context.Background()
+		switch how {
+		case "the move":
+			legacyClientOfV05(t, d)
+			grantRoles(d.fake, identity.LegacyOperatorClientID, "acme-realm")
+			if err := d.c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "lasuite-dev",
+				Name: identity.OperatorClientSecretName("dev"), Labels: identity.Labels("dev")},
+				Data: map[string][]byte{keyClientID: []byte(identity.LegacyOperatorClientID), keyClientSecret: []byte("shared")}}); err != nil {
+				t.Fatal(err)
+			}
+		case "the mark of the step":
+			d.pass()
+			legacyClientOfV05(t, d)
+			s := mustCreds(t, d)
+			s.Annotations[annotationLegacyPending] = "kc-uid"
+			delete(s.Annotations, annotationAdminRetired)
+			if err := d.c.Update(ctx, s); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.fake.EnableUser(keycloak.MasterRealm, "temp-admin"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		other := &lasuitev1alpha1.SuitePlatform{ObjectMeta: metav1.ObjectMeta{Name: "other", UID: "o"}}
+		other.Spec.Namespace = "lasuite-other"
+		other.Spec.Identity.Keycloak.External = &lasuitev1alpha1.ExternalKeycloak{URL: identity.AdminEndpoint(d.sp),
+			RealmManagement: lasuitev1alpha1.RealmManagementManaged}
+		if err := d.c.Create(ctx, other); err != nil {
+			t.Fatal(err)
+		}
+		d.give()
+		staleGiven(d)
+		why, note := d.pass()
+		if why != "" || d.fake.ClientByClientID(keycloak.MasterRealm, identity.LegacyOperatorClientID) == nil {
+			t.Fatalf("%s: setup: why %q", how, why)
+		}
+		if strings.Contains(note, "does not need: delete it") || !d.fake.UserDisabled(keycloak.MasterRealm, "temp-admin") ||
+			!strings.Contains(note, "is not checked while another platform uses this Keycloak") {
+			t.Errorf("%s: initial disabled %v, note %q", how, d.fake.UserDisabled(keycloak.MasterRealm, "temp-admin"), note)
+		}
+	}
+}
+
+// givenWithUID makes a used given Secret with a UID, as an API server gives every Secret.
+func givenWithUID(t *testing.T, d *d3) {
+	t.Helper()
+	ctx := context.Background()
+	if err := d.c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "lasuite-dev",
+		Name: identity.BootstrapAdminSecretName("dev"), UID: "given-uid"},
+		Data: map[string][]byte{"username": []byte("boot-admin"), "password": []byte("given")}}); err != nil {
+		t.Fatal(err)
+	}
+	s := mustCreds(t, d)
+	s.Annotations[annotationGivenUsed] = "kc-uid"
+	if err := d.c.Update(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestAUsedGivenSecretWithAUIDGoes holds S5 of lsn-main's verdict on fb0caa75 (after lsn-security's reviewer A): a used given Secret
+// with a UID, read, checked and unchanged in the pass, goes, and its mark is cleared; a first read that drops the UID would keep it
+// for ever as "changed during this pass".
+func TestAUsedGivenSecretWithAUIDGoes(t *testing.T) {
+	d := newD3(t)
+	d.pass()
+	givenWithUID(t, d)
+	if _, note := d.pass(); d.given() || d.annotations()[annotationGivenUsed] != "" {
+		t.Errorf("the used given Secret, checked and unchanged, stays: note %q", note)
+	}
+}
+
+// TestAGivenSecretWithAUIDUpdatedAfterTheFirstReadStays holds S1 of lsn-main's verdict on fb0caa75 with an explicit UID (after
+// lsn-security's reviewer A): changed in place (the same UID, another password) between the first read and finishGiven's read, while
+// the check logs in, the given Secret stays.
+func TestAGivenSecretWithAUIDUpdatedAfterTheFirstReadStays(t *testing.T) {
+	d := newD3(t)
+	d.pass()
+	givenWithUID(t, d)
+	inner := d.r.NewKeycloakAdmin
+	changed := false
+	d.r.NewKeycloakAdmin = func(cfg keycloak.Config, creds keycloak.Credentials) (keycloak.Admin, error) {
+		if _, ok := creds.(keycloak.AdminPassword); ok && !changed && strings.Contains(string(debug.Stack()), ".legacyStillThere(") {
+			changed = true
+			updateGiven(t, d)
+		}
+		return inner(cfg, creds)
+	}
+	if _, note := d.pass(); !changed || !d.given() || !strings.Contains(note, "changed during this pass") {
+		t.Errorf("changed %v, given %v, note %q", changed, d.given(), note)
+	}
+}
+
+// TestADisabledInitialAdminIsNotToldToBeRestored holds A-T2 of lsn-main's addendum 2 on fb0caa75 (after lsn-security's reviewer A):
+// the check skips an unused given admin and the initial admin is disabled; the retire is recorded in that pass, and the note asks for
+// the check by hand, never to restore the initial admin (enabled again in Keycloak, it would never be disabled again).
+func TestADisabledInitialAdminIsNotToldToBeRestored(t *testing.T) {
+	d := newD3(t)
+	ctx := context.Background()
+	d.pass()
+	s := mustCreds(t, d)
+	delete(s.Annotations, annotationAdminRetired)
+	if err := d.c.Update(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	legacyClientOfV05(t, d)
+	d.give()
+	d.initial = true // refused as a disabled account
+	_, note := d.pass()
+	if d.annotations()[annotationAdminRetired] != "kc-uid" || strings.Contains(note, "restore the initial admin") ||
+		!strings.Contains(note, "the initial admin of Keycloak is disabled: check by hand that the client "+identity.LegacyOperatorClientID) {
+		t.Errorf("annotations %v, note %q", d.annotations(), note)
+	}
+}
+
+// TestARefusedUsedGivenAdminIsTriedTwiceWhileItsDeleteWaits holds C-S2 of lsn-main's addendum 2 on fb0caa75 (after lsn-security's
+// reviewer C), as identity.md counts it: the check concludes through the initial admin, the delete of the used given Secret waits (the
+// own client shows no create-realm), and the given admin, refused, is tried twice per pass (the check, then the delete), with its
+// Secret named as refused.
+func TestARefusedUsedGivenAdminIsTriedTwiceWhileItsDeleteWaits(t *testing.T) {
+	d := newD3(t)
+	ctx := context.Background()
+	d.pass()
+	usedGivenAdmin(t, d)
+	s := mustCreds(t, d)
+	delete(s.Annotations, annotationAdminRetired)
+	if err := d.c.Update(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.fake.EnableUser(keycloak.MasterRealm, "temp-admin"); err != nil {
+		t.Fatal(err)
+	}
+	given := 0
+	d.r.NewKeycloakAdmin = func(_ keycloak.Config, creds keycloak.Credentials) (keycloak.Admin, error) {
+		if cr, ok := creds.(keycloak.AdminPassword); ok {
+			if cr.Username == "boot-admin" {
+				given++
+				return refusing{Admin: d.fake, refuse: func() bool { return true }, err: wrongPassword()}, nil
+			}
+			return roleless{d.fake}, nil
+		}
+		return d.fake, nil
+	}
+	for pass := range 3 {
+		given = 0
+		if _, note := d.pass(); given != 2 || !d.given() ||
+			!strings.Contains(note, identity.BootstrapAdminSecretName("dev")+" is refused by Keycloak") {
+			t.Errorf("pass %d: %d logins of the given admin, given %v, note %q", pass, given, d.given(), note)
+		}
 	}
 }

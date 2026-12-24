@@ -64,6 +64,8 @@ var _ = BeforeSuite(func() {
 			filepath.Join("testdata", "crds"),
 		},
 		ErrorIfCRDPathMissing: true,
+		// Never the cluster of the current kube context, whatever USE_EXISTING_CLUSTER says (S4 of lsn-main's verdict on fb0caa75).
+		UseExistingCluster: noExistingCluster(),
 	}
 
 	// envtest runs no garbage collector and every app spec makes Services that stay: the default range of the API server (a /24, about 250 addresses) is full after
