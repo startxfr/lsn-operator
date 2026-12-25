@@ -34,10 +34,10 @@ func operatorSecret(t *testing.T, d *d3, clientID, secret string) {
 	}
 }
 
-// heldRoles is the client roles that the service-account user of a client of the master realm holds.
-func heldRoles(t *testing.T, d *d3, clientID string) []string {
+// heldRoles is the client roles that the service-account user of the client lsn-operator-dev of the master realm holds.
+func heldRoles(t *testing.T, d *d3) []string {
 	t.Helper()
-	c := mustClient(t, d.fake, clientID)
+	c := mustClient(t, d.fake, "lsn-operator-dev")
 	user, err := d.fake.ServiceAccountUserID(context.Background(), keycloak.MasterRealm, c.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -101,7 +101,7 @@ func TestAMoveFromAnotherClientNeverTouchesLsnOperator(t *testing.T) {
 				t.Fatalf("the platform does not move: %q", whys)
 			}
 			gone := d.fake.ClientByClientID(keycloak.MasterRealm, identity.LegacyOperatorClientID) == nil
-			copied := holdsRealm(heldRoles(t, d, "lsn-operator-dev"), "other-realm")
+			copied := holdsRealm(heldRoles(t, d), "other-realm")
 			if c.control {
 				if !gone || !copied {
 					t.Errorf("control: lsn-operator gone %v, its roles copied %v", gone, copied)
@@ -136,7 +136,7 @@ func TestOnAManagedKeycloakTheD3CheckRunsTheStepWhateverTheMark(t *testing.T) {
 		t.Fatalf("the move: %q", why)
 	}
 	if d.fake.ClientByClientID(keycloak.MasterRealm, identity.LegacyOperatorClientID) != nil ||
-		!holdsRealm(heldRoles(t, d, "lsn-operator-dev"), "other-realm") || !d.fake.UserDisabled(keycloak.MasterRealm, "temp-admin") {
+		!holdsRealm(heldRoles(t, d), "other-realm") || !d.fake.UserDisabled(keycloak.MasterRealm, "temp-admin") {
 		t.Error("the check of D3 did not run the step of the client of v0.5 before the initial admin went")
 	}
 }
@@ -352,10 +352,10 @@ func TestTheWaitOfAV05ClientHasItsParagraph(t *testing.T) {
 	}
 	para := text[i:j]
 	for _, want := range []string{
-		"a stop (**To stop the operator**, below): nothing to do",
+		"a stop (**To stop the operator**, below), always the first guess for `invalid_request`: nothing to do",
 		"never touch the `lsn-operator` of the new Keycloak, which may be another cluster's",
 		"a secret changed: ask who did first (it may be the stop of another cluster that shares this Keycloak); then the way out",
-		"No verdict (a login or a lookup with no answer, another 401): the next pass asks again by itself",
+		"No verdict (a login or a lookup with no answer, another 401 than `invalid_request`): the next pass asks again by itself",
 	} {
 		if !strings.Contains(para, want) {
 			t.Errorf("no %q in the paragraph of the wait", want)

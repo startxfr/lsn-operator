@@ -154,7 +154,7 @@ func (r *SuitePlatformReconciler) bootstrapOperatorClient(ctx context.Context, s
 	if why, err := r.bootstrapWith(ctx, sp, t, admin, own); err != nil || why != "" {
 		return why, "", err
 	}
-	if err := r.markBootstrapped(ctx, creds, own, t.marker, src.given, false); err != nil {
+	if err := r.markBootstrapped(ctx, creds, own, t.marker, src.given, keepLegacyMark); err != nil {
 		return "", "", err
 	}
 	note, err = r.finishBootstrap(ctx, sp, t, creds, own, src.skipped)
@@ -210,8 +210,10 @@ func legacyClauseOf(t bootstrapTarget, creds *corev1.Secret, named bool) string 
 		// Recorded for another Keycloak, which the operator does not act on (MUST 6) and no longer watches: its clean-up, never the
 		// hand grant (MUST 9 of lsn-main's addendum on 4bbaa403); never its value, which may hold a URL.
 		return "; the step of the client " + identity.LegacyOperatorClientID + " of the operator v0.5 was recorded for another " +
-			"Keycloak (" + markKind(mark) + "), or for this one under another URL or Keycloak resource: clean that up by hand first " +
-			"(identity.md, The step of v0.5 on a former Keycloak), since " + del + " drops its mark"
+			"Keycloak (" + markKind(mark) + "), or for this one under another URL or Keycloak resource (whoever may write the " +
+			"Secret may write that mark: take the former Keycloak from your own records, never from it): note it, since " + del +
+			" drops its mark, and once the platform names the new Keycloak, clean that up by hand (identity.md, The step of v0.5 on " +
+			"a former Keycloak)"
 	}
 	if t.givenSecret != "" {
 		return "; the step of the client " + identity.LegacyOperatorClientID + " of the operator v0.5 is still to do: the " +
@@ -275,8 +277,10 @@ func (r *SuitePlatformReconciler) clientWorks(ctx context.Context, sp *lasuitev1
 	switch why, refused := adminAPIReady(ctx, admin); {
 	case refused:
 		return errRefused, nil
+	case why != "":
+		return why + legacyClause(t, creds), nil // no answer of the Admin API: its ways out may delete the Secret too
 	default:
-		return why, nil
+		return "", nil
 	}
 }
 
@@ -314,15 +318,20 @@ func (r *SuitePlatformReconciler) logsIn(ctx context.Context, cfg keycloak.Confi
 		// that is disabled: lsn-main's nit on fb0caa75); without one, a page of something in front of it.
 		if code := keycloak.LoginCode(err); code != "" {
 			// A code of the closed list of RFC 6749, which something in front of Keycloak may send too (lsn-main's nit on 9caaabfb).
-			return "the " + capText(creds.ClientID) + " client gets a 401 with the OAuth 2.0 code (" + code + "), which is not a " +
-				"refusal of the client; Keycloak answers invalid_request when the service-account user of the client is disabled, " +
-				"which may be a stop (identity.md, A refused client)", nil
+			return loginCodeWhy(creds.ClientID, code), nil
 		}
 		return "the " + capText(creds.ClientID) + " client gets a 401 that is not Keycloak's refusal of a client: something in " +
 			"front of Keycloak answers", nil
 	default:
 		return "the " + capText(creds.ClientID) + " client cannot log in: " + keycloakText(ctx, err), nil
 	}
+}
+
+// loginCodeWhy is what logsIn says of a 401 with an OAuth 2.0 code that is not a refusal of the client.
+func loginCodeWhy(clientID, code string) string {
+	return "the " + capText(clientID) + " client gets a 401 with the OAuth 2.0 code (" + code + "), which is not a refusal of the " +
+		"client; Keycloak answers invalid_request when the service-account user of the client is disabled, which may be a stop " +
+		"(identity.md, A refused client)"
 }
 
 // adminSource says which Secret the admin of a bootstrap came from.
@@ -434,8 +443,10 @@ func (r *SuitePlatformReconciler) bootstrapWith(ctx context.Context, sp *lasuite
 // markBootstrapped writes the credentials of the operator's client and the target they
 // were bootstrapped in to its Secret, and that an admin that a person gave was used.
 func (r *SuitePlatformReconciler) markBootstrapped(ctx context.Context, creds *corev1.Secret,
-	own keycloak.ClientCredentials, marker string, usedGiven, legacyPending bool) error {
-	patch := client.MergeFrom(creds.DeepCopy())
+	own keycloak.ClientCredentials, marker string, usedGiven bool, legacy legacyMark) error {
+	// With the resourceVersion read by the pass: a mark (of another Keycloak, say) written since makes the patch a conflict, and the
+	// next pass reads it, instead of a write over it (N4 of lsn-main's addendum 1 on 6d5953e3).
+	patch := client.MergeFromWithOptions(creds.DeepCopy(), client.MergeFromWithOptimisticLock{})
 	if creds.Annotations == nil {
 		creds.Annotations = map[string]string{}
 	}
@@ -448,13 +459,26 @@ func (r *SuitePlatformReconciler) markBootstrapped(ctx context.Context, creds *c
 		// whose retirement is not the one that was recorded.
 		delete(creds.Annotations, annotationAdminRetired)
 	}
-	if legacyPending {
+	switch {
+	case legacy == setLegacyMark:
 		creds.Annotations[annotationLegacyPending] = marker
+	case legacy == clearLegacyMark && creds.Annotations[annotationLegacyPending] == marker:
+		delete(creds.Annotations, annotationLegacyPending)
 	}
 	creds.Data[keyClientID] = []byte(own.ClientID)
 	creds.Data[keyClientSecret] = []byte(own.Secret)
 	return r.Patch(ctx, creds, patch)
 }
+
+// legacyMark is what markBootstrapped does with the mark of the step of the client of v0.5: keep it as it is, set it to the marker of
+// this target, or clear it when it holds that marker (a mark of another Keycloak stays).
+type legacyMark int
+
+const (
+	keepLegacyMark legacyMark = iota
+	setLegacyMark
+	clearLegacyMark
+)
 
 // finishBootstrap does what comes after the client of the operator works, and can be done again at every pass: it deletes the
 // client of the operator v0.5 that is still to go, deletes the Secret of an admin that a person gave once it was used, and
@@ -612,15 +636,21 @@ func foreignLegacy(creds *corev1.Secret, t bootstrapTarget) (note, unchecked str
 
 // foreignLegacyNote says that the step of the client of v0.5 was recorded for another Keycloak, which the operator does not act on. It
 // names the kind of that Keycloak only: the mark is written by whoever may write the Secret, and a URL may carry user information. A
-// marker names a URL or a Keycloak resource, not the data behind it: the same Keycloak under another URL (http to https, a path
-// added) or a Keycloak resource made again on its database gives a mark of "another" Keycloak too, whose clean-up keeps the client of
-// the platform (MUST 11 of lsn-main's verdict on e7df48ba).
+// marker names a URL or a Keycloak resource, not the data behind it: the same server under another URL (http to https, a path added)
+// or a Keycloak resource made again on its own database gives a mark of "another" Keycloak too, whose clean-up keeps the client of
+// the platform (MUST 11 of lsn-main's verdict on e7df48ba); a copy of the data on another server is another Keycloak, whose former
+// one is cleaned up (MUST 11 of lsn-main's verdict on 6d5953e3).
 func foreignLegacyNote(mark string) string {
 	return "the step of the client " + identity.LegacyOperatorClientID + " of the operator v0.5 was recorded for another Keycloak (" +
 		markKind(mark) + "), or for this one under another URL or Keycloak resource; the operator does not act on it here, and " +
-		"retires no admin until the mark goes: clean that up by hand (identity.md, The step of v0.5 on a former Keycloak): on " +
-		"another Keycloak, give " + identity.OperatorClientID("<platform>") + " nothing there and delete it, on this same one keep " +
-		"it; then remove the annotation " + annotationLegacyPending + " of the Secret of the client of the operator"
+		"retires no admin until the mark goes; whoever may write the Secret may write that mark, so take the former Keycloak and its " +
+		"admin from your own records, never from it, and never give the admin of this Keycloak to another URL: clean that up by " +
+		"hand (identity.md, The step of v0.5 on a former Keycloak), which tells the same server from another one or a copy: on " +
+		"another Keycloak or the former one of a copy, give " + identity.OperatorClientID("<platform>") + " nothing there and delete " +
+		"it, on the same server keep it; in doubt, delete nothing through the former URL; then remove the annotation " +
+		annotationLegacyPending + " of the Secret of the client of the operator; if this platform moved from " +
+		identity.LegacyOperatorClientID + " while that mark was there, the step is due on this Keycloak too (identity.md, The " +
+		"client of v0.5 by hand)"
 }
 
 // markKind is the kind of the Keycloak that a mark names, never its value: "an external one" for a URL marker, "a managed one" else.
@@ -1030,43 +1060,89 @@ func (r *SuitePlatformReconciler) moveOperatorClient(ctx context.Context, sp *la
 			"to "+own.ClientID+" yet: "+moveNote), nil
 	}
 	// The step of the client of v0.5 copies from, and deletes, the fixed client lsn-operator: it is marked only when the Secret named
-	// that very client, whose login this pass proved or whose absence Keycloak said (MUST 10 of lsn-main's verdict on e7df48ba). A Secret
-	// that names another client (restored from another platform, a clientId with a newline, an empty one) moves with no copy, no mark
-	// and no delete (S-d). This covers external targets only: on a Keycloak that the operator runs, the check of finishBootstrap (D3)
-	// asks Keycloak about lsn-operator before an admin goes, whatever the mark says, and runs the step in the same pass (lsn-main's
-	// ruling on e7df48ba: an lsn-operator there comes from this cluster).
+	// that very client and this pass proved its login (MUST 10 of lsn-main's verdict on e7df48ba). A client that Keycloak said is gone
+	// leaves no mark: a lookup of the step could act on a client that appeared within the pass (lsn-main's nit on 6d5953e3). A Secret
+	// that names another client (restored from another platform, a clientId with a newline, an empty one) moves with no copy and no
+	// delete, and a mark of this target that it carries goes in the same patch: the operator never leaves a mark on a Secret that names
+	// another client, so that mark never came from the step of this platform (MUST 10b of lsn-main's verdict on 6d5953e3). This covers
+	// external targets only: on a Keycloak that the operator runs, the check of finishBootstrap (D3) asks Keycloak about lsn-operator
+	// before an admin goes, whatever the mark says, and runs the step in the same pass (lsn-main's ruling on e7df48ba: an lsn-operator
+	// there comes from this cluster).
 	// A mark of another Keycloak stays as it is: the move never overwrites it with this target (RA18-4 of lsn-main's addendum 1 on
 	// e7df48ba), and finishBootstrap says it at every pass.
 	mark := creds.Annotations[annotationLegacyPending]
 	keptForeign := mark != "" && mark != t.marker
-	if err := r.markBootstrapped(ctx, creds, own, t.marker, src.given,
-		legacy.ClientID == identity.LegacyOperatorClientID && !keptForeign); err != nil {
+	isLegacy := legacy.ClientID == identity.LegacyOperatorClientID
+	step := clearLegacyMark
+	switch {
+	case keptForeign:
+		step = keepLegacyMark
+	case isLegacy && !gone:
+		step = setLegacyMark
+	}
+	if err := r.markBootstrapped(ctx, creds, own, t.marker, src.given, step); err != nil {
 		return "", "", err
 	}
 	logf.FromContext(ctx).Info("moved to the operator's own client of the master realm", "client", own.ClientID)
 	note, err := r.finishBootstrap(ctx, sp, t, creds, own, src.skipped)
 	if keptForeign {
-		note = joinNotes("the move keeps the mark of another Keycloak on the Secret of the client of the operator, and does not run "+
-			"the step of the client "+identity.LegacyOperatorClientID+" of the operator v0.5 here", note)
+		note = joinNotes(keptForeignNote(t), note)
 	}
-	if gone {
+	switch {
+	case gone && isLegacy:
 		// A backstop for a platform that switched Keycloak while still on v0.5: its former Keycloak keeps lsn-operator, which no mark
 		// names (MUST 12 of lsn-main's verdict on e7df48ba). Said in the pass of the move.
 		note = joinNotes(goneLegacyNote(legacy), note)
+	case !isLegacy:
+		// Never "lsn-operator is not on this Keycloak" for another name: a client id with a newline reads as lsn-operator once made
+		// safe, while lsn-operator may be there (SHOULD of lsn-main's precisions on 6d5953e3).
+		note = joinNotes(otherLegacyNote, note)
 	}
 	return "", note, err
 }
 
-// goneLegacyNote says, in the pass of a move where Keycloak said that the client of v0.5 is gone, that it is not on this Keycloak: a
-// platform that used another Keycloak before still has it there.
+// keptForeignNote says, in the pass of a move that keeps the mark of another Keycloak, that the step of the client of v0.5 does not run
+// here, and what becomes of the lsn-operator of this Keycloak once a person removes that mark: on an external Keycloak nothing deletes
+// it, on a Keycloak that the operator runs its check does (lsn-main's nit on 6d5953e3).
+func keptForeignNote(t bootstrapTarget) string {
+	then := "once you remove that mark, nothing deletes the " + identity.LegacyOperatorClientID + " of this Keycloak: check it " +
+		"by hand (identity.md, The client of v0.5 by hand)"
+	if t.givenSecret != "" {
+		then = "once you remove that mark, the check of the operator runs the step for the " + identity.LegacyOperatorClientID +
+			" of this Keycloak, unless another platform uses it"
+	}
+	return "the move keeps the mark of another Keycloak on the Secret of the client of the operator, and does not run the step of " +
+		"the client " + identity.LegacyOperatorClientID + " of the operator v0.5 here; " + then
+}
+
+// goneLegacyNote says, in the pass of a move from lsn-operator where Keycloak said that it is gone, that it is not on this Keycloak: a
+// platform that used another Keycloak before still has it there. A Secret restored from before a move on this same Keycloak says it
+// too, with nothing left to clean (lsn-main's nit on 6d5953e3).
 func goneLegacyNote(legacy keycloak.ClientCredentials) string {
 	return "the client " + capText(legacy.ClientID) + " of the operator v0.5 is not on this Keycloak: if this platform used another " +
-		"Keycloak before, clean that one up by hand (identity.md, The step of v0.5 on a former Keycloak)"
+		"Keycloak before, clean that one up by hand (identity.md, The step of v0.5 on a former Keycloak); if another platform of " +
+		"this Keycloak deleted it first, the realms of this platform from v0.5 lost their admin roles with it: give them back by " +
+		"hand (identity.md, The client of v0.5 by hand); a Secret restored from before a move on this same Keycloak says it too, " +
+		"with nothing left to clean"
 }
+
+// otherLegacyNote says, in the pass of a move from a client that is not lsn-operator, that the step of the client of v0.5 did not run:
+// never its client id, which may read as lsn-operator once made safe.
+const otherLegacyNote = "the Secret of the client of the operator named another client than " + identity.LegacyOperatorClientID +
+	" (its client id differs, if only by a blank or a control character): the move copies no role and deletes nothing; check the " +
+	"client " + identity.LegacyOperatorClientID + " of the operator v0.5 on this Keycloak by hand (identity.md, The client of v0.5 by hand)"
 
 // legacyRefusedWhy is the reason of a move that waits because the credentials of the client of v0.5 do not log in on this target
 // (unauthorized_client, another 401, or no verdict): nothing proves that the client is this platform's.
 func legacyRefusedWhy(legacy keycloak.ClientCredentials, proof string) string {
+	if proof == loginCodeWhy(legacy.ClientID, "invalid_request") {
+		// A service-account user disabled: a stop, most likely, which an enable would lift for every platform still on v0.5 on that
+		// Keycloak (SHOULD 3 of lsn-main's verdict on 6d5953e3).
+		return "the client " + capText(legacy.ClientID) + " of the operator v0.5 gets invalid_request, which Keycloak answers when its " +
+			"service-account user is disabled: a stop, most likely; ask who did it, and never enable that user to unblock the move (it " +
+			"lifts the stop for every platform still on v0.5 on that Keycloak, other clusters' included); the operator moves nothing " +
+			"(identity.md, " + legacyWaits + ")"
+	}
 	if proof == errWrongSecret {
 		return "Keycloak refuses the client " + capText(legacy.ClientID) + " of the operator v0.5 with these credentials " +
 			"(unauthorized_client: its secret differs, its service accounts are disabled, or it is a public or bearer-only client): " +
@@ -1096,11 +1172,16 @@ func capProof(v string) string {
 	for cut > 0 && !utf8.RuneStart(v[cut]) {
 		cut--
 	}
-	if sp := strings.LastIndexByte(v[:cut], ' '); sp > 0 {
+	// At the last space when it is near the bound: a long token (a client id, an answer with no space) is cut at a rune instead of
+	// leaving only the words before it (lsn-main's addendum 1 on 6d5953e3).
+	if sp := strings.LastIndexByte(v[:cut], ' '); sp > 0 && cut-sp <= maxWordCut {
 		cut = sp
 	}
 	return v[:cut] + "…"
 }
+
+// maxWordCut is how far back from the bound capProof looks for a space.
+const maxWordCut = 64
 
 // legacyWaits is the paragraph of identity.md for a platform on the client of v0.5 whose move waits for a person (SHOULD 3 of
 // lsn-main's verdict on e7df48ba).

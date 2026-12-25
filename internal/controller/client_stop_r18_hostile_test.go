@@ -106,7 +106,7 @@ func TestR18NoAnswerTextNorSecretReachesTheV05Reasons(t *testing.T) {
 		logged := logs.String()
 		mu.Unlock()
 		for where, s := range map[string]string{"the reason": text, "the log": logged} {
-			for _, secret := range []string{legacySecret, adminPassword, bearer[:300]} {
+			for _, secret := range r18Windows(legacySecret, adminPassword, bearer) {
 				if strings.Contains(s, secret) {
 					t.Errorf("%s: %s holds a secret (%.12s…): %q", name, where, secret, s)
 				}
@@ -151,4 +151,20 @@ func (l lockedWriter) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.w.Write(p)
+}
+
+// r18Windows is every window of 64 bytes or less of the secrets, one every 32 bytes: a cap of the text may keep only a part of an echo
+// (lsn-main's nit on 6d5953e3: a 256-byte cap hides a 240-byte echo from a check of the first 300 bytes).
+func r18Windows(secrets ...string) []string {
+	var out []string
+	for _, v := range secrets {
+		if len(v) <= 64 {
+			out = append(out, v)
+			continue
+		}
+		for off := 0; off+64 <= len(v); off += 32 {
+			out = append(out, v[off:off+64])
+		}
+	}
+	return out
 }

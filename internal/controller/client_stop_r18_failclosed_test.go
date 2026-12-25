@@ -391,7 +391,7 @@ func TestR18TheV05StopSentenceHoldsForADeletedLsnOperator(t *testing.T) {
 	// SHOULD 2 of lsn-main's verdict on e7df48ba: identity.md now says what the code does.
 	claim := strings.Contains(stopParagraph(t), "a platform still on `v0.5` waits for a person as long as `lsn-operator` stays in "+
 		"place and refuses these credentials (its secret regenerated, its service-account user or the client disabled); a deleted "+
-		"`lsn-operator`, or a new endpoint, lets it move once an admin works.")
+		"`lsn-operator`, or a new endpoint on another Keycloak, lets it move once an admin works.")
 	if !claim || !moved || why != "" {
 		t.Errorf("a deleted lsn-operator lets the stopped platform move once an admin works, as identity.md must say: said %v, moved "+
 			"%v, why %q", claim, moved, why)

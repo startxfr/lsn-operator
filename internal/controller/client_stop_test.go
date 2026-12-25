@@ -36,7 +36,7 @@ func stopParagraph(t *testing.T) string {
 	if start < 0 {
 		t.Fatal("no stop paragraph")
 	}
-	end := strings.Index(text[start:], "there unless it is the same Keycloak.")
+	end := strings.Index(text[start:], "and never on the same server.")
 	if end < 0 {
 		t.Fatal("no end of the stop paragraph")
 	}
@@ -209,7 +209,7 @@ func v05Platform(t *testing.T, d *d3, revoked *bool) {
 func TestAStopOfAPlatformStillOnV05CoversTheClientOfV05(t *testing.T) {
 	p := stopParagraph(t)
 	for _, want := range []string{
-		"`kubectl -n <namespace> get secret <name>-keycloak-operator-client --allow-missing-template-keys=true -o jsonpath='{.data.clientId}' | base64 -d; echo`",
+		"`kubectl -n <namespace> get secret <name>-keycloak-operator-client --allow-missing-template-keys=true -o jsonpath='{.data.clientId}' | base64 -d | cat -A; echo`",
 		"While `lsn-operator` exists, the stop covers it too",
 		"stopping it stops every platform still on `v0.5` on that Keycloak: tell their owners first",
 		"Never restore a Secret from before the move",
@@ -290,9 +290,14 @@ func TestAV05MarkOfAnotherKeycloakIsNeverActedOn(t *testing.T) {
 			}
 			if !strings.Contains(note, "the step of the client lsn-operator of the operator v0.5 was recorded for another Keycloak "+
 				c.kind+", or for this one under another URL or Keycloak resource; the operator does not act on it here, and retires "+
-				"no admin until the mark goes: clean that up by hand (identity.md, The step of v0.5 on a former Keycloak): on "+
-				"another Keycloak, give lsn-operator-<platform> nothing there and delete it, on this same one keep it; then remove "+
-				"the annotation lasuite.startx.fr/legacy-client-pending of the Secret of the client of the operator") {
+				"no admin until the mark goes; whoever may write the Secret may write that mark, so take the former Keycloak and "+
+				"its admin from your own records, never from it, and never give the admin of this Keycloak to another URL: clean "+
+				"that up by hand (identity.md, The step of v0.5 on a former Keycloak), which tells the same server from another one "+
+				"or a copy: on another Keycloak or the former one of a copy, give lsn-operator-<platform> nothing there and delete "+
+				"it, on the same server keep it; in doubt, delete nothing through the former URL; then remove the annotation "+
+				"lasuite.startx.fr/legacy-client-pending of the Secret of the client of the operator; if this platform moved from "+
+				"lsn-operator while that mark was there, the step is due on this Keycloak too (identity.md, The client of v0.5 by "+
+				"hand)") {
 				t.Errorf("%s pass %d: no note: %q", c.kind, i, note)
 			}
 			if strings.Contains(note, "old.example.org") || strings.Contains(note, "fake@") {
@@ -395,7 +400,7 @@ func TestAStoppedV05PlatformNeverMoves(t *testing.T) {
 		// A refusal is for a person; a 401 with another code is no verdict, and the next pass asks again (lsn-main's nit on e7df48ba).
 		want := "a person decides, and the operator moves nothing (identity.md, A client of v0.5 that waits)"
 		if name == "service-account user disabled" {
-			want = "the move waits, and the next pass asks again; if it lasts, it may be a stop"
+			want = "a stop, most likely; ask who did it, and never enable that user to unblock the move"
 		}
 		if moved || why == "" || !strings.Contains(why, want) {
 			t.Errorf("%s: moved %v, why %q", name, moved, why)

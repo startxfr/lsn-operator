@@ -67,7 +67,9 @@ func TestEveryKcadmCommandOfIdentityMdCarriesConfig(t *testing.T) {
 		if kcadmProse[command] || !kcadmAt.MatchString(command+" ") {
 			continue
 		}
-		if !strings.Contains(command, "--config <path>") && !strings.Contains(command, `--config "$d/kcadm.config"`) {
+		// One configuration per Keycloak when two are read (MUST 11 of lsn-main's verdict on 6d5953e3).
+		if !strings.Contains(command, "--config <path>") && !strings.Contains(command, `--config "$d/kcadm.config"`) &&
+			!strings.Contains(command, `--config "$d/former.config"`) && !strings.Contains(command, `--config "$d/new.config"`) {
 			t.Errorf("no --config: %q", command)
 		}
 		if strings.Contains(command, "kcadm.sh get ") && !strings.Contains(command, "--fields ") {
@@ -235,20 +237,21 @@ func TestTheSafetySentencesOfIdentityMd(t *testing.T) {
 		"Make your normal admin first",
 		"do the same for any admin that you gave that way",
 		"`umask 077; d=$(mktemp -d) || exit 1; trap 'rm -rf \"$d\"' EXIT; trap 'rm -rf \"$d\"; exit 130' INT TERM HUP`",
-		"(a hang-up or a kill, a closed terminal, a dropped SSH session or a broken `kubectl exec -it` included, ends `bash` " +
-			"without its EXIT trap, and in `zsh` a Ctrl-C does not run it either)",
+		"(these traps remove `\"$d\"` on exit, Ctrl-C at the prompt, a kill, a hang-up or a closed terminal; a `kill -9` or a " +
+			"deleted pod leaves it: remove it by hand, under `/tmp` or `$TMPDIR`)",
 		"Keep `--allow-missing-template-keys=true` on these reads",
 		"any other reason proves nothing, and a read right after the annotate may still show the previous pass",
 		"until you remove the mark, the operator retires no admin",
 		"never give `lsn-operator-<platform>` anything there",
 		"Give `lsn-operator-<platform>` nothing, then delete it there",
 		"Only once that clean-up is done, remove the annotation (when it is there):",
-		"Delete `lsn-operator` once no other platform still on `v0.5` uses it; if it must stay for one, remove from it",
-		"only once the platform names the new Keycloak and its client works there, do the clean-up of the former Keycloak " +
-			"(**The step of `v0.5` on a former Keycloak**, also with no mark when the Secret named `lsn-operator`)",
+		"`lsn-operator`: if another platform still on `v0.5` logs in with it there, leave it in place, remove from it",
+		"Once the platform names the new Keycloak, tell the same server from another one or a copy, and do the clean-up of the " +
+			"former Keycloak (**The step of `v0.5` on a former Keycloak**, also with no mark when the Secret named `lsn-operator`)",
 		"never delete `lsn-operator-<platform>`, the client that the operator uses now",
 		"or the Secret still names `lsn-operator` (read the client id as above)",
-		"The pass of that move says that `lsn-operator` is not on this Keycloak.",
+		"The pass of that move says that `lsn-operator` is not on this Keycloak (a Secret restored from before a move on this " +
+			"same Keycloak says it too, with nothing left to clean).",
 		"Never delete `lsn-operator` to stop: a platform still on `v0.5` moves once it is gone and an admin works.",
 		"keep `--save-config=false` on the command, against a default of a kuberc",
 		"Such a writer can also set the annotation `lasuite.startx.fr/legacy-client-pending` to the marker of this Keycloak: the " +
@@ -266,7 +269,8 @@ func TestTheSafetySentencesOfIdentityMd(t *testing.T) {
 		"and at the end `exit` (the trap removes `\"$d\"`)",
 		"through a one-shot `kubectl exec ... -- kcadm.sh`, `\"$d\"` would expand on your workstation",
 		"never under `set -x` or `set -a`: xtrace prints the password, allexport exports it",
-		"The form runs in a subshell, so that the variable dies with it, also on Ctrl-C during `kubectl`",
+		"The form runs in a subshell, so that the variable dies with it (`unset pw` first: a `pw` already exported keeps its " +
+			"export under `set +a`, and would reach the environment of `kubectl`), also on Ctrl-C during `kubectl`",
 		"Never `kubectl apply` or `--save-config`",
 		"`kubectl annotate suiteplatform <name> lasuite.startx.fr/recheck=\"$(date +%s)\" --overwrite`",
 		"the next pass (at any moment: a change of a Suite or of the platform, or the poll)",
@@ -276,18 +280,21 @@ func TestTheSafetySentencesOfIdentityMd(t *testing.T) {
 			"the stop did not take (a move from `v0.5` may have landed in the middle of it: read the client id of the Secret " +
 			"again, below, and redo the stop on the client that it names);",
 		"Keycloak saves login events only once someone turns them on for the master realm (off by default): turn them on " +
-			"first if they are off (Realm settings, Events, User events settings, Save events), or no `CLIENT_LOGIN` proves nothing.",
+			"first if they are off (Realm settings, Events, User events settings, Save events), or no `CLIENT_LOGIN` proves " +
+			"nothing; saved events keep IP addresses and user names, with no expiry by default: set an expiration, or turn the " +
+			"saving off again after the check.",
 		"for the client that the Secret names (`lsn-operator` on a platform still on `v0.5`: read it below), in the console " +
-			"(Events, User events) or with `kcadm.sh get events -r master -q client=<clientId> --fields type,clientId,time " +
+			"(Events, User events) or with `kcadm.sh get events -r master -q client=<clientId> --fields type,clientId,userId,time " +
 			"--config <path>`, and keep the events after the annotate",
 		"after the stop, `CLIENT_LOGIN_ERROR` and no `CLIENT_LOGIN` for that client; once the Secret is deleted, `LOGIN_ERROR` " +
-			"of the admins (client `admin-cli`) instead.",
+			"of the admins (client `admin-cli`: `kcadm.sh get events -r master -q client=admin-cli --fields " +
+			"type,clientId,userId,time --config <path>`) instead.",
 		"wait for that pass (about a minute)",
 		"Without the delete, the refusal holds even if an admin comes back only for a platform on its own client, while that " +
 			"client stays enabled and in place and its record holds",
 		"a platform still on `v0.5` waits for a person as long as `lsn-operator` stays in place and refuses these credentials " +
 			"(its secret regenerated, its service-account user or the client disabled); a deleted `lsn-operator`, or a new " +
-			"endpoint, lets it move once an admin works.",
+			"endpoint on another Keycloak, lets it move once an admin works.",
 		"A restore of the Keycloak database from before the stop brings the old secret back, and a recreated Keycloak resource " +
 			"is a new marker: redo the stop after either.",
 		"so delete the `adminSecretRef` Secret too once the stop is done",
@@ -299,7 +306,8 @@ func TestTheSafetySentencesOfIdentityMd(t *testing.T) {
 		"Never restore a Secret from before the move",
 		"an AlreadyExists is never a reason for an apply or an edit",
 		"Make it, the first time too, with the stdin form of **A refused client**",
-		"`kubectl annotate secret <name>-keycloak-operator-client -n <namespace> lasuite.startx.fr/legacy-client-pending-`",
+		"`KUBERC=off kubectl annotate secret <name>-keycloak-operator-client -n <namespace> " +
+			"lasuite.startx.fr/legacy-client-pending- -o name`",
 	} {
 		if !strings.Contains(text, sentence) {
 			t.Errorf("no %q", sentence)
@@ -313,7 +321,9 @@ func TestTheSafetySentencesOfIdentityMd(t *testing.T) {
 		}
 		n++
 		// bash and zsh: read -p is the coprocess in zsh, so the prompt goes to stderr first (lsn-main's verdict on eb2d6866).
-		if !strings.HasPrefix(span, "( set +xa; printf 'Password: ' >&2 && IFS= read -rs pw && printf '\\n' >&2 && printf '%s' \"$pw\" | ") ||
+		// unset pw first: an exported pw keeps its export under set +a (N2 of lsn-main's addendum 1 on 6d5953e3); KUBERC=off turns
+		// every default of a kuberc off.
+		if !strings.HasPrefix(span, "( set +xa; unset pw; printf 'Password: ' >&2 && IFS= read -rs pw && printf '\\n' >&2 && printf '%s' \"$pw\" | KUBERC=off kubectl create secret generic ") ||
 			!strings.Contains(span, "--from-file=password=/dev/stdin") || !strings.HasSuffix(span, "; rc=$?; unset pw; exit $rc )") ||
 			strings.Contains(span, "kubectl apply") {
 			t.Errorf("a Secret made with a password not from stdin, or applied: %q", span)
