@@ -1069,7 +1069,7 @@ func TestALegacyMarkOfAnotherKeycloakKeepsTheV05Clause(t *testing.T) {
 			"another Keycloak (a managed one), or for this one under another URL or Keycloak resource "+
 			"(whoever may write the Secret may write that mark: take the former Keycloak from your own records, never from it): note it, since the delete "+
 			"drops its mark, and once the platform names the new Keycloak, clean that up by hand, deleting nothing through an "+
-			"address before it is shown not to reach this Keycloak (identity.md, The step of v0.5 on a former Keycloak)") {
+			"address before it is shown not to reach this Keycloak and not to share its database; after a copy, first the admin passwords of the new Keycloak (identity.md, The step of v0.5 on a former Keycloak)") {
 			t.Errorf("%s: a mark of another Keycloak hides the v0.5 clause: %q", name, why)
 		}
 	}

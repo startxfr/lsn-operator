@@ -217,7 +217,7 @@ func TestTheMoveNotesSayWhatComesNext(t *testing.T) {
 			"Keycloak only on one that v0.5 made (tagged), at a pass where an admin is about to go, with an admin that works, and " +
 			"unless another platform uses this Keycloak"},
 		// Keycloak said that lsn-operator is gone: nothing of it to check here (lsn-main's nit on 3fbec79a).
-		"gone": {gone, "; the lsn-operator of this Keycloak is gone (below)"},
+		"gone": {gone, "; the lsn-operator of this Keycloak is gone (above)"},
 	} {
 		if !strings.HasPrefix(c.note, "the move keeps the mark of another Keycloak on the Secret of the client of the operator, and "+
 			"does not run the step of the client lsn-operator of the operator v0.5 here; ") || !strings.HasSuffix(c.note, c.want) {
@@ -248,11 +248,12 @@ func TestTheSameKeycloakIsOneServerWithNothingCopied(t *testing.T) {
 		"Take the former Keycloak, and its admin if a step needs one, from your own records",
 		"reach it over `https` only (a former URL in `http` is read over `https`, or it is a doubt), and never give the admin of " +
 			"this Keycloak to another URL.",
-		"Another Keycloak is another server or another database, a copy included: an export and import, or a database restored " +
-			"or replicated on another server, keeps the ids of the realms and of the users (so that the users keep their `sub`), " +
+		// N-4 of lsn-main's addendum 1 on 4c1b6cdb: another Keycloak is another database.
+		"Another Keycloak is one with another database (a former server on the same database is the same Keycloak: the guard), a " +
+			"copy included: an export and import, or a database restored or replicated on another server, keeps the ids of the realms and of the users (so that the users keep their `sub`), " +
 			"the keys of the realms, and the clients and the admins of the master realm with their secrets and passwords.",
 		"Otherwise, tell the case with no admin on the former URL, from your records first, then with the keys:",
-		"Some or all in common prove nothing, since a copy carries them: go to 2;",
+		"Some or all in common prove nothing, since a copy carries them, unless its keys were rotated after it: go to 2;",
 		"3. otherwise it is a doubt: a copy that your records cannot place, a former server that runs on its own, or one that " +
 			"does not answer. Under doubt, delete nothing through any former URL, since it may be the live server: its owner " +
 			"shuts it down or proves that it is another server.",
@@ -271,9 +272,8 @@ func TestTheSameKeycloakIsOneServerWithNothingCopied(t *testing.T) {
 	}
 	// The order of the clean-up of another Keycloak: same name, the other platforms, lsn-operator, then its client; never the
 	// Secret of the client of the operator, which serves the new Keycloak (SHOULD 1); through the former's own admin.
-	k := strings.Index(text, "- **Another Keycloak** (both URLs print a `kid` and none in common, or no new `kid` at 2 and your "+
-		"records show no copy, or another server or database that its owner showed; for a copy, the former one; always under the "+
-		"guard above)")
+	k := strings.Index(text, "- **Another Keycloak** (both URLs print a `kid` and none in common, and your records show no copy: "+
+		"another Keycloak, under the guard above.")
 	l := strings.Index(text, "The clean-up of another Keycloak applies with no mark too")
 	if k < 0 || l < k {
 		t.Fatal("no branch of another Keycloak")
@@ -327,16 +327,18 @@ func TestTheTag22DocSentences(t *testing.T) {
 	text := strings.Join(strings.Fields(identityDoc(t)), " ")
 	for _, want := range []string{
 		"(the new key shows on the former URL, and your records show no copy and no former host name or proxy moved to the new " +
-			"server: one server under a new host name or path, or a Keycloak resource made again on its own database)",
+			"server: one server under a new host name or path, or a Keycloak resource made again on its own database; or a former " +
+			"server on the same database (the guard))",
 		"unless another platform of the cluster uses this Keycloak, and runs the step only on an `lsn-operator` that `v0.5` made " +
 			"(tagged)",
 		"- **A copy** (your records show a copy, or you cannot rule one out: an export and import, a database restored or " +
 			"replicated on another server, or a former host name or proxy moved to the new server):",
-		"Then, on the new Keycloak, the steps of the same Keycloak above (its copied `lsn-operator`: **The client of `v0.5` by " +
-			"hand**).",
+		// Its copied lsn-operator is now step 2 of the copy, before the delete of the Secret (H4 of lsn-main's verdict on 4c1b6cdb).
+		"Then, on the new Keycloak, the steps of the same Keycloak above. Never through a former URL where the new key shows: that " +
+			"is the live server.",
 		"never delete the Secret `<name>-keycloak-operator-client` for that clean-up: it now serves the new Keycloak",
 		"The client of each other platform still on this Keycloak, of this cluster or of another, gets only the",
-		"then switch the platform, then delete the Secret `<name>-keycloak-operator-client` at once, for a new random secret " +
+		"then delete the Secret `<name>-keycloak-operator-client` at once, for a new random secret " +
 			"(deleted first, a pass in between makes the client again on the former Keycloak with the new secret, which the new " +
 			"Keycloak then uses too)",
 		"for a new URL to the same server, a platform still on `v0.5` keeps that Secret instead: its move, proven there, writes a " +
@@ -356,10 +358,12 @@ func TestTheTag22DocSentences(t *testing.T) {
 			"and `command` skips a shell alias or function named `kubectl`, which may add a `-v` of 8 or more, which logs the " +
 			"request with the password; `KUBERC=off` also turns off a `credentialPluginPolicy` of the kuberc, so that every exec " +
 			"plugin of the kubeconfig runs: if you rely on one, put `KUBERC=<a file that holds only that policy>` in place of " +
-			"`KUBERC=off`)",
+			"`KUBERC=off`, a valid kuberc with `apiVersion: kubectl.config.k8s.io/v1beta1` and `kind: Preference`: kubectl refuses " +
+			"to run when that path is missing or does not decode)",
 		"(`-o name` keeps a default output, such as `yaml`, from printing the Secret; `KUBERC=off` turns every default of a " +
 			"kuberc off, and `command` skips a shell alias or function named `kubectl`, which may add `-o yaml`, or a `-v` of 8 or " +
-			"more, which logs the Secret too)",
+			"more, which logs the Secret too; `KUBERC=off` also turns off a `credentialPluginPolicy` of the kuberc: **A refused " +
+			"client**)",
 		"so `KUBERC=off` in front of a read of a Secret turns them all off at once, and `command` skips a shell alias or function " +
 			"named `kubectl` (one that adds a `-v` of 8 or more logs the answer: the whole Secret)",
 		"(`cat -vet` shows the control bytes of the client id, a tab as `^I`, and a trailing newline as `$`: `lsn-operator$` is " +
@@ -369,9 +373,8 @@ func TestTheTag22DocSentences(t *testing.T) {
 		"It is the same Keycloak only when the new key shows on the former URL and your records show no copy and no former host " +
 			"name or proxy moved to the new server (one server under a new host name or path): do nothing to its clients, and " +
 			"remove the entry.",
-		"If it is another Keycloak, or the former one of a copy (your records show a copy, or you cannot rule one out), remove " +
-			"the clients of this Suite in that realm of the former one, at the address that your records give for it, through its " +
-			"own admin from your records, under the guard of that section; in doubt, nothing through the former URL. Never revoke " +
+		"If it is another Keycloak, or the former one of a copy (your records show a copy, or you cannot rule one out; " +
+			"after a copy, first the admin passwords of the new Keycloak, and the other first steps of **A copy** there, whatever the platform), remove the clients of this Suite in that realm of the former one, at the address that your records give for it, through its own admin from your records, under the guard of that section; in doubt, nothing through the former URL. Never revoke " +
 			"by hand the clients of a realm that a Suite still uses on the same Keycloak;",
 	} {
 		if !strings.Contains(text, want) {

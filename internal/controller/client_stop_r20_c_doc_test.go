@@ -27,7 +27,9 @@ func TestRevC20TheTellApartCommandsDoWhatTheTextSays(t *testing.T) {
 		t.Fatal("no tell-apart test")
 	}
 	head := text[i:j]
-	curl := regexp.MustCompile("`curl [^`]*`").FindString(head)
+	// Anchor adapted: the read is now `command curl -q …`, so that no shell alias puts flags before -q (NIT of lsn-main's verdict
+	// on 4c1b6cdb).
+	curl := regexp.MustCompile("`command curl [^`]*`").FindString(head)
 	if curl == "" {
 		t.Fatal("no curl read")
 	}
@@ -36,7 +38,7 @@ func TestRevC20TheTellApartCommandsDoWhatTheTextSays(t *testing.T) {
 	// (1) curl reads ~/.curlrc ($CURL_HOME, $XDG_CONFIG_HOME) unless -q comes first: a curlrc with insecure, resolve, connect-to or
 	// proxy changes which server answers, or whether its TLS is checked, and so the verdict.
 	t.Run("curlrc off", func(t *testing.T) {
-		if !strings.HasPrefix(curl, "`curl -q ") && !strings.HasPrefix(curl, "`curl --disable ") {
+		if !strings.HasPrefix(curl, "`command curl -q ") && !strings.HasPrefix(curl, "`command curl --disable ") {
 			t.Errorf("the read does not start with -q: %s", curl)
 		}
 	})

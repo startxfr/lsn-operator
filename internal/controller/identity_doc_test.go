@@ -246,7 +246,8 @@ func TestTheSafetySentencesOfIdentityMd(t *testing.T) {
 		"until you remove the mark, the operator retires no admin",
 		"never give `lsn-operator-<platform>` anything there",
 		"Give `lsn-operator-<platform>` nothing, then delete it there",
-		"Only once that clean-up is done, remove the annotation (when it is there):",
+		"Only once that clean-up is done, remove the annotation (when it is there; after a copy, the new bootstrap has already " +
+			"removed it):",
 		"`lsn-operator`: if another platform still on `v0.5` logs in with it there, leave it in place, remove from it",
 		"Once the platform names the new Keycloak, tell the same server from another one or a copy, and do the clean-up of the " +
 			"former Keycloak (**The step of `v0.5` on a former Keycloak**, also with no mark when the Secret named `lsn-operator`)",

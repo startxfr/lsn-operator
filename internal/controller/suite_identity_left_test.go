@@ -3575,7 +3575,8 @@ func TestRecordRealm(t *testing.T) {
 	expectResiduals(t, cl, sp, rec, "the realms e were", "c/"+residualEndpointChanged, "e", "d", "a", "b")
 	select {
 	case e := <-rec.Events:
-		if !strings.Contains(e, "IdentityEndpointChanged") || !strings.Contains(e, "realm c: ") || !strings.Contains(e, "still uses this realm") ||
+		if !strings.Contains(e, "IdentityEndpointChanged") || !strings.Contains(e, "realm c, SuitePlatform p: ") ||
+			!strings.Contains(e, "differs from the Suite record") ||
 			!strings.Contains(e, "do nothing") || strings.Contains(e, "realms c") {
 			t.Fatalf("event %q", e)
 		}
@@ -4954,7 +4955,7 @@ func TestTheLegacyClientGoesOnlyOnceItsRolesAreHeld(t *testing.T) {
 				}
 			}
 		}
-		_, _, err = r.removeLegacyClient(ctx, sp, admin, own)
+		_, _, _, err = r.removeLegacyClient(ctx, sp, admin, own)
 		still := f.ClientByClientID(keycloak.MasterRealm, identity.LegacyOperatorClientID) != nil
 		if (err != nil) != tc.fails || still != tc.kept {
 			t.Errorf("%s: %v, kept %v; want an error %v, kept %v", name, err, still, tc.fails, tc.kept)
@@ -5226,7 +5227,7 @@ func TestTheLegacyClientIsDeletedOnlyAsItWasRead(t *testing.T) {
 		}
 		grantRoles(f, identity.LegacyOperatorClientID, "acme-realm")
 		lookups, deletes := 0, 0
-		_, _, err := r.removeLegacyClient(ctx, sp, shiftingLegacy{Admin: f, how: how, lookups: &lookups, deletes: &deletes}, "lsn-operator-dev")
+		_, _, _, err := r.removeLegacyClient(ctx, sp, shiftingLegacy{Admin: f, how: how, lookups: &lookups, deletes: &deletes}, "lsn-operator-dev")
 		want := map[string]string{"gone": "is gone since it was read", "renamed": "is another one than the one read before"}[how]
 		if err == nil || !strings.Contains(err.Error(), want) || deletes != 0 ||
 			f.ClientByClientID(keycloak.MasterRealm, identity.LegacyOperatorClientID) == nil {

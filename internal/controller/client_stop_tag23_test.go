@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"sync"
@@ -18,11 +19,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/tools/events"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
-	lasuitev1alpha1 "github.com/startxfr/lsn-operator/api/v1alpha1"
 	"github.com/startxfr/lsn-operator/internal/identity"
 	"github.com/startxfr/lsn-operator/internal/keycloak"
 )
@@ -46,33 +45,29 @@ func TestTheKeyTestNeverOverridesTheRecordsOfACopy(t *testing.T) {
 		"It is the same Keycloak only when the new key shows on the former URL and your records show no copy and no former host " +
 			"name or proxy moved to the new server (one server under a new host name or path): do nothing to its clients, and " +
 			"remove the entry.",
-		"If it is another Keycloak, or the former one of a copy (your records show a copy, or you cannot rule one out), remove " +
-			"the clients of this Suite in that realm of the former one, at the address that your records give for it,",
-		// The branch of another Keycloak needs the records too.
-		"- **Another Keycloak** (both URLs print a `kid` and none in common, or no new `kid` at 2 and your records show no copy, " +
-			"or another server or database that its owner showed; for a copy, the former one; always under the guard above):",
+		"If it is another Keycloak, or the former one of a copy (your records show a copy, or you cannot rule one out; " +
+			"after a copy, first the admin passwords of the new Keycloak, and the other first steps of **A copy** there, whatever the platform), remove the clients of this Suite in that realm of the former one, at the address that your records give for it,",
+		// The branch of another Keycloak needs the records too, in both directions (H1 of lsn-main's verdict on 4c1b6cdb).
+		"- **Another Keycloak** (both URLs print a `kid` and none in common, and your records show no copy: another Keycloak, " +
+			"under the guard above. With a copy in your records, or one you cannot rule out, it is a copy (keys rotated after " +
+			"the copy show none in common too): **A copy**. Also no new `kid` at 2 and your records show no copy, or another " +
+			"server or database that its owner showed; for a copy, the former one; always under the guard above):",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("no %q", want)
 		}
 	}
-	if want := "realm %s: the Keycloak of SuitePlatform %s has another URL or key than the record of this Suite names, and the Suite " +
-		"still uses this realm there; in doubt, nothing through the former URL; read identity.md, The step of v0.5 on a former " +
-		"Keycloak: the same Keycloak only when the new key shows on the former URL and your records show no copy and no former " +
-		"host name or proxy moved to the new server: then do nothing, and remove the entry EndpointChanged of " +
-		"status.identityResiduals; else (another Keycloak, or the former one of a copy) remove the clients of this Suite in " +
-		"this realm of the former one, at the address of your records, under the guard of identity.md"; endpointChangedWarning != want {
+	if want := "realm %s, SuitePlatform %s: the Keycloak URL or key differs from the Suite record. In doubt, nothing through the " +
+		"former URL. Same Keycloak only if the new key shows on the former URL and your records show no copy, no moved host or " +
+		"proxy: do nothing but drop EndpointChanged in status.identityResiduals. Else (after a copy, first the admin passwords of " +
+		"the new Keycloak) remove the clients of this Suite in this realm of the former one, at the address of your records, " +
+		"under the guard of identity.md"; endpointChangedWarning != want {
 		t.Errorf("the Warning IdentityEndpointChanged: %q", endpointChangedWarning)
 	}
-	// With a realm and a platform of the longest names, the cut of the note keeps the doubt and the whole condition of the same
-	// Keycloak: a cut inside it would read as "do nothing" on the key test alone.
-	rec := events.NewFakeRecorder(1)
-	(&SuiteReconciler{Recorder: rec}).warn(&lasuitev1alpha1.Suite{}, "IdentityEndpointChanged", endpointChangedWarning,
-		strings.Repeat("r", 255), strings.Repeat("p", 253))
-	note := <-rec.Events
-	if !strings.Contains(note, "; in doubt, nothing through the former URL;") || !strings.Contains(note, "no copy and no former host "+
-		"name or proxy moved to the new server: then do nothing") {
-		t.Errorf("the cut Warning loses a safety clause: %q", note[min(len(note), 500):])
+	// With a realm and a platform of the longest names, capNote never cuts the Warning (H3 of lsn-main's verdict on 4c1b6cdb; every
+	// length: client_stop_r21_ewcut_test.go).
+	if n := len(fmt.Sprintf(endpointChangedWarning, strings.Repeat("r", 255), strings.Repeat("p", 253))); n > eventNoteMax {
+		t.Errorf("the Warning with the longest names is %d bytes, over %d: capNote cuts it", n, eventNoteMax)
 	}
 }
 
@@ -81,16 +76,25 @@ func TestTheKeyTestNeverOverridesTheRecordsOfACopy(t *testing.T) {
 func TestNoKidPrintedIsADoubt(t *testing.T) {
 	text := tag23Doc(t)
 	for _, want := range []string{
-		"1. read the public keys of the master realm on each URL, with no credentials, both reads within a minute: `curl -q -fsS " +
-			"--proto '=https' --max-redirs 0 --noproxy '*' '<url>/realms/master/protocol/openid-connect/certs' | jq -r " +
-			"'.keys[].kid' | cat -v` (`-q` first, so that no `~/.curlrc` adds `-k`, `-L` or credentials; `--noproxy '*'` keeps " +
-			"`HTTPS_PROXY` and `ALL_PROXY` out; never `-k`, and the URL with no user information; a read through a proxy, or under " +
-			"a CA that is not the usual one, such as `CURL_CA_BUNDLE` or `SSL_CERT_FILE` set to another file, is a doubt)",
+		// command, SSL_CERT_DIR, the env form and strings (NITs of lsn-main's verdict on 4c1b6cdb).
+		// -L with --max-redirs 0 and cat -vet (N-3 and N-4 of lsn-main's addendum 1 on 4c1b6cdb).
+		"1. read the public keys of the master realm on each URL, with no credentials, both reads within a minute: `command curl " +
+			"-q -fsS -L --max-redirs 0 --proto '=https' --noproxy '*' '<url>/realms/master/protocol/openid-connect/certs' | jq -r " +
+			"'.keys[].kid | strings' | cat -vet` (`command` skips a shell alias or function named `curl`, which could put flags " +
+			"before `-q`; `-q` first, so that no `~/.curlrc` adds `-k`, `-L` or credentials; `-L` with `--max-redirs 0` turns any " +
+			"redirect into an error (curl exits 47 and prints nothing), where without `-L` curl prints the body of a redirect and " +
+			"exits 0, even under `-f`; `cat -vet` ends each `kid` with `$` and shows its control bytes; `--noproxy '*'` keeps `HTTPS_PROXY` " +
+			"and `ALL_PROXY` out; never `-k`, and the URL with no user information; a read through a proxy, or under a CA that is " +
+			"not the usual one, such as `CURL_CA_BUNDLE`, `SSL_CERT_FILE` or `SSL_CERT_DIR` set to another path, is a doubt; `env " +
+			"-u CURL_CA_BUNDLE -u SSL_CERT_FILE -u SSL_CERT_DIR` in place of `command` drops those three and skips an alias too)",
 		"A URL counts only when its read prints at least one `kid`: a redirect, an error, a TLS error, a page or an empty set " +
 			"prints nothing (`jq` prints nothing for an empty input either), and no `kid` printed is a doubt (3), never \"no `kid` " +
 			"in common\".",
-		"Both URLs print a `kid` and none in common: another Keycloak, under the guard below (a cache in front of the same " +
-			"server, or a rotation of its keys between the reads, shows none in common too: the guard decides).",
+		// The records first, in both directions (H1 of lsn-main's verdict on 4c1b6cdb).
+		"Both URLs print a `kid` and none in common, and your records show no copy: another Keycloak, under the guard below. " +
+			"With a copy in your records, or one you cannot rule out, it is a copy (keys rotated after the copy show none in common " +
+			"too): **A copy**. A cache in front of the same server, or a rotation of its keys between the reads, shows none in " +
+			"common too: the guard decides.",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("no %q", want)
@@ -102,15 +106,18 @@ func TestNoKidPrintedIsADoubt(t *testing.T) {
 			continue
 		}
 		n++
-		if !strings.HasPrefix(span, "curl -q ") || !strings.Contains(span, " --max-redirs 0 ") ||
-			!strings.Contains(span, " --proto '=https' ") || !strings.Contains(span, " --noproxy '*' ") || regexp.MustCompile(` (-k|-L|--insecure|--location)\b`).MatchString(span) {
+		if !strings.HasPrefix(span, "command curl -q ") || !strings.Contains(span, " --max-redirs 0 ") ||
+			!strings.Contains(span, " --proto '=https' ") || !strings.Contains(span, " --noproxy '*' ") ||
+			regexp.MustCompile(` (-k|--insecure|--location)\b`).MatchString(span) ||
+			// -L only together with --max-redirs 0, which turns a redirect into an error (N-3 of lsn-main's addendum 1).
+			strings.Contains(span, " -L ") && !strings.Contains(span, " -L --max-redirs 0 ") {
 			t.Errorf("a curl of identity.md that a curlrc or a redirect can turn: %q", span)
 		}
 	}
 	if n == 0 {
 		t.Error("no read of the keys")
 	}
-	for _, bad := range []string{"No `kid` in common: another Keycloak", "--proto-redir", "curl -fsS"} {
+	for _, bad := range []string{"No `kid` in common: another Keycloak", "--proto-redir", "curl -fsS", "`curl ", "'.keys[].kid' |"} {
 		if strings.Contains(text, bad) {
 			t.Errorf("identity.md still says %q", bad)
 		}
@@ -122,20 +129,17 @@ func TestNoKidPrintedIsADoubt(t *testing.T) {
 func TestTheGuardComesBeforeAnyChangeThroughAFormerAddress(t *testing.T) {
 	text := tag23Doc(t)
 	for _, want := range []string{
+		// The guard opens with the records, the copy, the admin passwords and the host, before any password is typed (H2 of
+		// lsn-main's verdict on 4c1b6cdb); its key read names the test provider (S7): client_stop_tag24_test.go pins the steps.
 		"The guard, before any change through a former address (the clean-up of another Keycloak, the former one of a copy, an " +
 			"entry `EndpointChanged`, or a delete that a note of the operator names): keep the passive test key of 2 on the new " +
-			"Keycloak (add it now if 1 already said another Keycloak);",
-		"log in at the former address with its own admin from your records, and check that the address bar still shows the " +
-			"former host over `https`;",
-		"in its console (master realm: Realm settings, Keys), check that the `kid` of the test key is not listed (that read " +
-			"carries the token of the admin, so no cache answers it), and that your records show that the two use different " +
-			"databases.",
-		"If it is listed, or the list cannot be read: stop, that address reaches the new Keycloak; take the own address of the " +
-			"former server from your records, or it is a doubt (3). With one database, or no record of it: stop, it is the same " +
-			"Keycloak. Delete the test key only once the clean-up is done.",
+			"Keycloak (add it now if 1 already said another Keycloak). Then, in this order, before any password is typed:",
+		"If the control or the positive read fails, or the test key is there, or the list cannot be read: stop, that address may " +
+			"reach the new Keycloak; take the own address of the former server from your records, or it is a doubt (3). Delete the " +
+			"test key only once the clean-up is done.",
 		// The rule of the live server and the shared database, above the branches (A's rule and lsn-main's precision in its
 		// addendum 1 on 3fbec79a).
-		"A URL where the key written through the new URL shows is the live server: never delete anything through it, whatever " +
+		"A former URL where the key written through the new URL shows is the live server: never delete anything through it, whatever " +
 			"your records say. Your records decide whether a former server runs somewhere else; the key decides what a given URL " +
 			"reaches.",
 		"A former server that uses the same database as the new one is the same Keycloak, whatever any test shows: never clean " +
@@ -154,12 +158,12 @@ func TestTheGuardComesBeforeAnyChangeThroughAFormerAddress(t *testing.T) {
 	}
 	foreign := foreignLegacyNote("url:https://old.example.org")
 	if !strings.Contains(foreign, "give lsn-operator-<platform> nothing there, and delete it there once that address is shown not "+
-		"to reach this Keycloak and no platform of the same name uses it there;") {
+		"to reach this Keycloak and not to share its database, and no platform of the same name uses it there;") {
 		t.Errorf("the foreign note deletes with no guard: %q", foreign)
 	}
 	creds := markedCreds("url:https://old.example.org")
 	if clause := legacyClauseOf(testTarget(), creds, false); !strings.Contains(clause, "clean that up by hand, deleting nothing "+
-		"through an address before it is shown not to reach this Keycloak (identity.md, The step of v0.5 on a former Keycloak)") {
+		"through an address before it is shown not to reach this Keycloak and not to share its database; after a copy, first the admin passwords of the new Keycloak (identity.md, The step of v0.5 on a former Keycloak)") {
 		t.Errorf("the clause of a foreign mark: %q", clause)
 	}
 }
@@ -173,8 +177,8 @@ func TestTheTestKeyIsPassive(t *testing.T) {
 			"runs, once its initial admin is retired, one that you made: **The console**):",
 		// Never an imported private key (S-E of lsn-security's R11 on 3fbec79a).
 		"Add provider, `rsa-generated` only (never a provider that imports a private key: `rsa`, `rsa-enc` or `java-keystore`, " +
-			"whose private part would let whoever holds it forge master tokens until the key is deleted), Enabled on, Active off " +
-			"(a passive key is published and never signs).",
+			"whose private part would let whoever holds it forge master tokens until the key is deleted), with a name of its own " +
+			"(such as `lsn-test-<date>`), Enabled on, Active off (a passive key is published and never signs).",
 		"Check first that its new `kid` shows on the new URL, as in 1, then read the former URL again as in 1, for a few minutes.",
 		"Keep that test key until the clean-up is done, then delete its provider;",
 	} {
@@ -211,8 +215,9 @@ func TestAKeycloakMadeAgainIsToldByItsDatabase(t *testing.T) {
 	text := tag23Doc(t)
 	for _, want := range []string{
 		"A Keycloak resource made again behind the same Service keeps its URL, which reaches the live server: never clean up " +
-			"through it, and no test of the keys tells anything there. On its own database, kept or restored, it is the same " +
-			"Keycloak (below). On a new database, check `lsn-operator` on the live one (**The client of `v0.5` by hand**); the " +
+			"through it, and no test of the keys tells anything there. On its own database, kept in place, it is the same " +
+			"Keycloak (below). On a restored database, your records decide: restored while the former database or server still " +
+			"runs, or on another server, it is a copy (**A copy**); with no record of it, a doubt (3). On a new database, check `lsn-operator` on the live one (**The client of `v0.5` by hand**); the " +
 			"former database (a CNPG cluster, a PVC, a backup) holds `lsn-operator` and `lsn-operator-<platform>` with their " +
 			"secrets: delete it, or keep it offline.",
 		"A switch from a managed Keycloak to an external one, or back, is most often another Keycloak, not always (the external " +
@@ -238,10 +243,14 @@ func TestAKeycloakMadeAgainIsToldByItsDatabase(t *testing.T) {
 func TestNoRecordOfTheFormerKeycloakIsADoubt(t *testing.T) {
 	text := tag23Doc(t)
 	for _, want := range []string{
+		// S9 of lsn-main's verdict on 4c1b6cdb: records that cover the platform since v0.5, and the audit log of the operator.
 		"With no record of the former Keycloak, it is a doubt (3 below): delete nothing through any former URL. If your records " +
-			"show no switch at all, the mark is not of this platform: a Secret restored or copied from another platform, or a " +
-			"write by someone who may write the Secret (read the audit log of the cluster); then check `lsn-operator` on this " +
-			"Keycloak by hand (**The client of `v0.5` by hand**), and remove the annotation (below).",
+			"cover the platform since `v0.5` and show no switch and no Keycloak resource made again, the mark is not of this " +
+			"platform: a Secret restored or copied from another platform, or a write by someone who may write the Secret (read " +
+			"the audit log of the cluster); then check `lsn-operator` on this Keycloak by hand (**The client of `v0.5` by " +
+			"hand**), and remove the annotation (below). With no records, it is no record of the former Keycloak: a doubt (3). " +
+			"If the audit log shows that the operator's service account wrote the mark, there was a switch that your records miss: " +
+			"a doubt until they place it, never a reason to remove the mark.",
 		"Until then the residuals stay: the mark, so the operator keeps the admins of this Keycloak; `lsn-operator-<platform>` " +
 			"and `lsn-operator` there, with their secrets; and the former admin, whose password is in old backups of the " +
 			"`adminSecretRef` Secret.",
@@ -263,12 +272,10 @@ func TestACopyCopiesTheCredentials(t *testing.T) {
 		// The former admins are admins of this Keycloak: their passwords change first (S-B of lsn-security's R11 on 3fbec79a).
 		"a copy carries the users of the master realm and the hashes of their passwords, so the former admins are admins of this " +
 			"Keycloak too, and typing one at the former URL gives a password of the live server to whoever controls that URL.",
-		"First, on the new Keycloak, before any clean-up through the former URL: change the passwords of its admins of the master " +
-			"realm (or delete those that the platform does not use now), give the copied `lsn-operator-<platform>` of this platform " +
-			"a new secret (note the mark first, then delete the Secret `<name>-keycloak-operator-client`, with an admin that works: " +
-			"**A new bootstrap**), and delete the copied `lsn-operator-<platform>` of the platforms that do not use the new " +
-			"Keycloak, after telling their owners (a password changed on the former server only leaves the copy valid).",
-		"Never through a URL where the new key shows: that is the live server.",
+		// The steps of a copy, in order, are pinned by client_stop_tag24_test.go (H4 of lsn-main's verdict on 4c1b6cdb).
+		"First, on the new Keycloak, before any clean-up through the former URL, in this order: 1. change the passwords of its " +
+			"admins of the master realm (or delete those that the platform does not use now);",
+		"Never through a former URL where the new key shows: that is the live server.",
 		"the keys of the realms, and the clients and the admins of the master realm with their secrets and passwords.",
 	} {
 		if !strings.Contains(text, want) {

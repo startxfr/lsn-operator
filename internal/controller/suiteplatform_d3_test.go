@@ -1124,7 +1124,7 @@ func TestAnOwnClientOverTheBoundKeepsTheLegacyClient(t *testing.T) {
 	}
 	grantRoles(f, identity.LegacyOperatorClientID, "acme-realm")
 	manyClientRoles(t, f, "lsn-operator-dev", keycloak.MaxRoleNames+1)
-	_, _, err := r.removeLegacyClient(ctx, sp, f, "lsn-operator-dev")
+	_, _, _, err := r.removeLegacyClient(ctx, sp, f, "lsn-operator-dev")
 	note := legacyNote(ctx, "lsn-operator-dev", err)
 	if err == nil || f.ClientByClientID(keycloak.MasterRealm, identity.LegacyOperatorClientID) == nil ||
 		!strings.Contains(note, "10001 roles, more than the operator reads") || strings.Contains(note, "role-0") {
@@ -1414,7 +1414,7 @@ func TestOnlyTheRolesOfV05AreTakenOver(t *testing.T) {
 	scheme := recordScheme(t)
 	_, sp := kindsSuite()
 	r := &SuitePlatformReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(sp).Build(), Scheme: scheme}
-	note, _, err := r.removeLegacyClient(ctx, sp, f, "lsn-operator-dev")
+	note, _, _, err := r.removeLegacyClient(ctx, sp, f, "lsn-operator-dev")
 	if err != nil || f.ClientByClientID(keycloak.MasterRealm, identity.LegacyOperatorClientID) != nil ||
 		!strings.Contains(note, "3 of its roles were not taken over") || strings.Contains(note, "realm-admin") {
 		t.Errorf("the delete: %q, %v", note, err)
@@ -1543,7 +1543,7 @@ func TestAFailedReadOfTheLegacyRolesKeepsIt(t *testing.T) {
 	grantRoles(f, identity.LegacyOperatorClientID, "acme-realm")
 	legacyUser, _ := f.ServiceAccountUserID(ctx, keycloak.MasterRealm, f.ClientByClientID(keycloak.MasterRealm,
 		identity.LegacyOperatorClientID).ID)
-	if _, _, err := r.removeLegacyClient(ctx, sp, failsForUser{Admin: f, user: legacyUser}, "lsn-operator-dev"); err == nil ||
+	if _, _, _, err := r.removeLegacyClient(ctx, sp, failsForUser{Admin: f, user: legacyUser}, "lsn-operator-dev"); err == nil ||
 		f.ClientByClientID(keycloak.MasterRealm, identity.LegacyOperatorClientID) == nil {
 		t.Errorf("%v: the client of v0.5 went on roles that could not be read", err)
 	}

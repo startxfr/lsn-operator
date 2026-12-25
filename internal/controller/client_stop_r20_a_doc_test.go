@@ -33,7 +33,9 @@ func TestRevA20NoKidInCommonCountsOnlyTwoKeySets(t *testing.T) {
 	if strings.Contains(step1, "--proto-redir") && !follows {
 		t.Errorf("--proto-redir without -L does nothing: a redirect is printed with exit status 0, not followed: %q", step1)
 	}
-	if strings.Contains(step1, "No `kid` in common: another Keycloak.") && !redirectShown && !emptyIsDoubt {
+	// Re-anchored (T8 of lsn-main's addendum 1 on 4c1b6cdb): the sentence "No `kid` in common: another Keycloak." is gone, and the
+	// verdict of step 1 is now "Both URLs print a `kid` and none in common".
+	if strings.Contains(step1, "Both URLs print a `kid` and none in common") && !redirectShown && !emptyIsDoubt {
 		t.Errorf("step 1 calls a read with no key at all (a redirect, a page, an empty answer) another Keycloak: %q", step1)
 	}
 }

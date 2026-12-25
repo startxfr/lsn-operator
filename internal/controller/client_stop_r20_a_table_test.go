@@ -6,7 +6,7 @@ SPDX-License-Identifier: MIT
 
 package controller
 
-// Adopted from reviewer A of lsn-security's R11 on 3fbec79a (zz_reva20_table_test.go), unchanged.
+// Adopted from reviewer A of lsn-security's R11 on 3fbec79a (zz_reva20_table_test.go), lint only (no condition changed).
 
 // Reviewer A (threat model) of the gate on 3fbec79a: the whole table of the move off the client of v0.5 (MUST 10b). Test data:
 // example.org hosts and fake placeholders only.

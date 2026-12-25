@@ -6,7 +6,7 @@ SPDX-License-Identifier: MIT
 
 package controller
 
-// Adopted from reviewer C of lsn-security's R11 on 3fbec79a (revc_tag20_leak_test.go), unchanged.
+// Adopted from reviewer C of lsn-security's R11 on 3fbec79a (revc_tag20_leak_test.go), lint only (no condition changed).
 
 // Reviewer C (secrets and supply chain) on 3fbec79a. Every new text of the delta that reaches a
 // condition (why, note: IdentityReady, which every Suite of the platform copies), an Event or a log line, fed with fake secrets:
@@ -17,6 +17,8 @@ package controller
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -72,6 +74,23 @@ func revc20New(t *testing.T, d *d3) *revc20Capture {
 
 // revc20Check fails on any fake secret (whole or in a 64-byte window), any part of the mark value, and any raw control byte of the
 // client id, in the texts of the pass (why, note, error), the log, or an Event.
+// revc20B64 is every base64 form (std and raw URL) in which a secret shows inside a larger encoded blob, at each of the 3 alignments
+// (revc21B64 of reviewer C of lsn-security's R12 on 4c1b6cdb).
+func revc20B64(secrets ...string) []string {
+	var out []string
+	for _, s := range secrets {
+		for k := 0; k < 3 && k < len(s); k++ {
+			for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawURLEncoding} {
+				e := enc.EncodeToString([]byte(s[k:]))
+				if len(e) > 8 {
+					out = append(out, e[:len(e)-4])
+				}
+			}
+		}
+	}
+	return out
+}
+
 func revc20Check(t *testing.T, name string, c *revc20Capture, texts []string, secrets ...string) {
 	t.Helper()
 	c.mu.Lock()
@@ -82,6 +101,28 @@ func revc20Check(t *testing.T, name string, c *revc20Capture, texts []string, se
 		evs = append(evs, <-c.rec.Events)
 	}
 	joined := strings.Join(texts, "\n")
+	// The base64 and decimal-byte forms of each secret, and a whole Secret object (zap prints a *corev1.Secret through its String():
+	// Data as decimal bytes): folded from revc21Check of reviewer C of lsn-security's R12 on 4c1b6cdb (T7 of lsn-main's addendum 1).
+	all := append([]string{revc20LegacySecret, revc20AdminPW, revc20MarkPW, revc20MarkTok}, secrets...)
+	seen := joined + "\n" + logged + "\n" + strings.Join(evs, "\n")
+	for _, enc := range revc20B64(all...) {
+		if strings.Contains(seen, enc) {
+			t.Errorf("%s: a base64 form of a secret (%.8s…)", name, enc)
+		}
+	}
+	for _, sec := range all {
+		if sec == "" {
+			continue
+		}
+		if dec := strings.Trim(fmt.Sprintf("%d", []byte(sec[:min(len(sec), 12)])), "[]"); strings.Contains(seen, dec) {
+			t.Errorf("%s: the decimal bytes of a secret (%.8s…)", name, dec)
+		}
+	}
+	for _, marker := range []string{"&Secret{", "Data:map["} {
+		if strings.Contains(seen, marker) {
+			t.Errorf("%s: a whole Secret object (%s)", name, marker)
+		}
+	}
 	for where, s := range map[string]string{"a condition text": joined, "the log": logged, "an event": strings.Join(evs, "\n")} {
 		list := append([]string{revc20LegacySecret, revc20AdminPW}, secrets...)
 		if where != "the log" {

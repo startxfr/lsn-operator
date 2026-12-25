@@ -36,7 +36,9 @@ func stopParagraph(t *testing.T) string {
 	if start < 0 {
 		t.Fatal("no stop paragraph")
 	}
-	end := strings.Index(text[start:], "and never on the same server.")
+	// The end of the switch sentence: the same Keycloak is the same server or one on the same database (N-4 of lsn-main's addendum 1
+	// on 4c1b6cdb).
+	end := strings.Index(text[start:], "and never on the same Keycloak (the same server, or one on the same database).")
 	if end < 0 {
 		t.Fatal("no end of the stop paragraph")
 	}
@@ -293,9 +295,10 @@ func TestAV05MarkOfAnotherKeycloakIsNeverActedOn(t *testing.T) {
 				"no admin until the mark goes; whoever may write the Secret may write that mark, so take the former Keycloak and "+
 				"its admin from your own records, never from it, and never give the admin of this Keycloak to another URL: clean "+
 				"that up by hand (identity.md, The step of v0.5 on a former Keycloak), which tells the same server from another one "+
-				"or a copy: on another Keycloak or the former one of a copy, give lsn-operator-<platform> nothing there, and "+
-				"delete it there once that address is shown not to reach this Keycloak and no platform of the same name uses it "+
-				"there; on the same server keep it; in doubt, delete nothing through the former URL; then remove the annotation "+
+				"or a copy: on another Keycloak or the former one of a copy (after a copy, first the admin passwords of the new "+
+				"Keycloak), give lsn-operator-<platform> nothing there, and delete it there once that address is shown not to "+
+				"reach this Keycloak and not to share its database, and no platform of the same name uses it there; on the same "+
+				"server keep it; in doubt, delete nothing through the former URL; then remove the annotation "+
 				"lasuite.startx.fr/legacy-client-pending of the Secret of the client of the operator; if this platform moved from "+
 				"lsn-operator while that mark was there, the step is due on this Keycloak too (identity.md, The client of v0.5 by "+
 				"hand)") {

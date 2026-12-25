@@ -574,9 +574,10 @@ func TestRevB20CapProofWordCutEdge(t *testing.T) {
 func TestRevB20NoKidInCommonAloneNeverDecidesAnotherKeycloak(t *testing.T) {
 	text := strings.Join(strings.Fields(identityDoc(t)), " ")
 	// Anchors adapted: step 2 now starts with "2. add a passive test key", and "No `kid` in common: another Keycloak." is now
-	// "Both URLs print a `kid` and none in common: another Keycloak" (MUST 13 of lsn-main's verdict on 3fbec79a).
+	// "Both URLs print a `kid` and none in common, and your records show no copy: another Keycloak" (MUST 13 of lsn-main's verdict
+	// on 3fbec79a, H1 of its verdict on 4c1b6cdb).
 	step1 := between(t, text, "1. read the public keys of the master realm on each URL", "2. add a passive test key")
-	if !strings.Contains(step1, "Both URLs print a `kid` and none in common: another Keycloak") {
+	if !strings.Contains(step1, "Both URLs print a `kid` and none in common, and your records show no copy: another Keycloak") {
 		t.Fatalf("step 1 changed: %q", step1)
 	}
 	for _, w := range []string{"cache", "proxy", "rotat", "stale"} {

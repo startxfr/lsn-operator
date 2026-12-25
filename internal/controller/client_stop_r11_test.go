@@ -149,9 +149,9 @@ func TestTheForeignMarkTextsAgree(t *testing.T) {
 	para := text[i : i+j]
 	same := strings.Index(para, "- **The same Keycloak**")
 	copied := strings.Index(para, "- **A copy**")
-	other := strings.Index(para, "- **Another Keycloak** (both URLs print a `kid` and none in common, or no new `kid` at 2 and "+
-		"your records show no copy, or another server or database that its owner showed; for a copy, the former one; always "+
-		"under the guard above)")
+	// The head of another Keycloak puts the records first, in both directions (H1 of lsn-main's verdict on 4c1b6cdb).
+	other := strings.Index(para, "- **Another Keycloak** (both URLs print a `kid` and none in common, and your records show no "+
+		"copy: another Keycloak, under the guard above.")
 	nomark := strings.Index(para, "The clean-up of another Keycloak applies with no mark too")
 	if same < 0 || copied < same || other < copied || nomark < other {
 		t.Fatalf("the paragraph of the mark has no branch for the same Keycloak, then a copy, then another one, then the case "+
@@ -176,7 +176,7 @@ func TestTheForeignMarkTextsAgree(t *testing.T) {
 	// MUST 11: the same Keycloak under another URL or resource keeps the client of the platform.
 	for _, want := range []string{"(the new key shows on the former URL, and your records show no copy and no former host name or " +
 		"proxy moved to the new server: one server under a new host name or path, or a Keycloak resource made again on its own " +
-		"database)",
+		"database; or a former server on the same database (the guard))",
 		"never delete `lsn-operator-<platform>`", "keep `lsn-operator-<platform>`",
 		"delete `lsn-operator` once no other platform still on `v0.5` uses it"} {
 		if !strings.Contains(sameKC, want) {
@@ -204,7 +204,7 @@ func TestTheForeignMarkTextsAgree(t *testing.T) {
 	if !strings.Contains(para[nomark:], "when the platform was still on `v0.5` at the switch (its Secret named `lsn-operator`)") {
 		t.Errorf("the case with no mark: %q", para[nomark:])
 	}
-	p := stopParagraph(t) + "and never on the same server."
+	p := stopParagraph(t) + "and never on the same Keycloak (the same server, or one on the same database)."
 	k := strings.Index(p, "At a switch of Keycloak")
 	if k < 0 {
 		t.Fatal("no switch sentence in the stop")
@@ -213,7 +213,10 @@ func TestTheForeignMarkTextsAgree(t *testing.T) {
 	for _, want := range []string{"legacy-client-pending", "**The step of `v0.5` on a former Keycloak**",
 		"or the Secret still names `lsn-operator` (read the client id as above)",
 		"also with no mark when the Secret named `lsn-operator`", "tell the same server from another one or a copy",
-		"only once a platform of the same name is ruled out, and never on the same server."} {
+		// S8 of lsn-main's verdict on 4c1b6cdb: the place and the guard of the delete.
+		"there, at the address that your records give for it and under the guard of that section (after a copy, its first " +
+			"steps first), delete `lsn-operator-<platform>` only once",
+		"only once a platform of the same name is ruled out, and never on the same Keycloak (the same server, or one on the same database)."} {
 		if !strings.Contains(sw, want) {
 			t.Errorf("no %q in the switch sentence", want)
 		}
@@ -225,9 +228,10 @@ func TestTheForeignMarkTextsAgree(t *testing.T) {
 		note := foreignLegacyNote(mark)
 		for _, want := range []string{"or for this one under another URL or Keycloak resource",
 			"(identity.md, The step of v0.5 on a former Keycloak), which tells the same server from another one or a copy: on " +
-				"another Keycloak or the former one of a copy, give lsn-operator-<platform> nothing there, and delete it there " +
-				"once that address is shown not to reach this Keycloak and no platform of the same name uses it there; on the " +
-				"same server keep it; in doubt, delete nothing through the former URL",
+				"another Keycloak or the former one of a copy (after a copy, first the admin passwords of the new Keycloak), give " +
+				"lsn-operator-<platform> nothing there, and delete it there once that address is shown not to reach this Keycloak " +
+				"and not to share its database, and no platform of the same name uses it there; on the same server keep it; in " +
+				"doubt, delete nothing through the former URL",
 			"whoever may write the Secret may write that mark, so take the former Keycloak and its admin from your own records, " +
 				"never from it, and never give the admin of this Keycloak to another URL"} {
 			if !strings.Contains(note, want) {
@@ -279,8 +283,8 @@ func TestTheWayOutOfAForeignMarkSaysWhatItDrops(t *testing.T) {
 	why, _ := d.pass()
 	if !strings.Contains(why, "was recorded for another Keycloak (an external one), or for this one under another URL or Keycloak "+
 		"resource (whoever may write the Secret may write that mark: take the former Keycloak from your own records, never from it): note it, since the delete of the Secret lasuite-dev/dev-keycloak-operator-client drops its mark, and once the "+
-		"platform names the new Keycloak, clean that up by hand, deleting nothing through an address before it is shown not to "+
-		"reach this Keycloak (identity.md, The step of v0.5 on a former Keycloak)") ||
+		"platform names the new Keycloak, clean that up by hand, deleting nothing through an "+
+		"address before it is shown not to reach this Keycloak and not to share its database; after a copy, first the admin passwords of the new Keycloak (identity.md, The step of v0.5 on a former Keycloak)") ||
 		strings.Contains(why, "checks it again") {
 		t.Errorf("first refused pass: %q", why)
 	}
@@ -316,16 +320,20 @@ func TestTheSwitchSentenceKeepsTheStepOfV05(t *testing.T) {
 		t.Fatal("no switch sentence")
 	}
 	sentence := text[i:]
-	if j := strings.Index(sentence, "and never on the same server."); j >= 0 {
+	if j := strings.Index(sentence, "and never on the same Keycloak (the same server, or one on the same database)."); j >= 0 {
 		sentence = sentence[:j]
 	}
 	// First note the step (the delete drops its mark), then switch and delete, and only then clean up the former Keycloak (SHOULD 1
 	// of lsn-main's verdict on e7df48ba: before the switch the operator still holds an admin there and makes its client again).
 	first := strings.Index(sentence, "legacy-client-pending")
-	del := strings.Index(sentence, "then switch the platform, then delete the Secret `<name>-keycloak-operator-client` at once")
+	// After the switch, a copy into a Keycloak that the operator runs gets the step by hand first (H4 i of lsn-main's addendum 1 on
+	// 4c1b6cdb), then the delete.
+	switched := strings.Index(sentence, "then switch the platform; after a copy into a Keycloak that the operator runs, do the step by "+
+		"hand on the copied `lsn-operator` there first (**A copy**, its step 2)")
+	del := strings.Index(sentence, "then delete the Secret `<name>-keycloak-operator-client` at once")
 	after := strings.Index(sentence, "Once the platform names the new Keycloak, tell the same server from another one or a copy, and "+
 		"do the clean-up of the former Keycloak")
-	if first < 0 || del < first || after < del {
+	if first < 0 || switched < first || del < switched || after < del {
 		t.Errorf("the switch sentence: the step noted, then the switch and the delete, then the clean-up: %q", sentence)
 	}
 }

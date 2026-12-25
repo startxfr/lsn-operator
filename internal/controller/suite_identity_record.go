@@ -159,11 +159,11 @@ func cappedNames(names []string) string {
 
 // endpointChangedWarning is the Warning IdentityEndpointChanged: the test of identity.md, never the URL alone. A new key that shows on
 // the former URL proves only which server that URL reaches now, and a copy keeps the former server running elsewhere (MUST 11 and
-// MUST 13 of lsn-main's verdict on 3fbec79a). The safety clauses come first: capNote may cut the end, with a realm and a platform of
-// the longest names.
-const endpointChangedWarning = "realm %s: the Keycloak of SuitePlatform %s has another URL or key than the record of this Suite " +
-	"names, and the Suite still uses this realm there; in doubt, nothing through the former URL; read identity.md, The step of " +
-	"v0.5 on a former Keycloak: the same Keycloak only when the new key shows on the former URL and your records show no copy and " +
-	"no former host name or proxy moved to the new server: then do nothing, and remove the entry EndpointChanged of " +
-	"status.identityResiduals; else (another Keycloak, or the former one of a copy) remove the clients of this Suite in this realm " +
-	"of the former one, at the address of your records, under the guard of identity.md"
+// MUST 13 of lsn-main's verdict on 3fbec79a). Short enough that capNote never cuts it, with a realm (255 bytes) and a platform (253)
+// of the longest names: a cut kept the order to remove the clients without its place and its guard (H3 of lsn-main's verdict on
+// 4c1b6cdb).
+const endpointChangedWarning = "realm %s, SuitePlatform %s: the Keycloak URL or key differs from the Suite record. In doubt, " +
+	"nothing through the former URL. Same Keycloak only if the new key shows on the former URL and your records show no copy, no " +
+	"moved host or proxy: do nothing but drop EndpointChanged in status.identityResiduals. Else (after a copy, first the admin " +
+	"passwords of the new Keycloak) remove the clients of this Suite in this realm of the former one, at the address of your " +
+	"records, under the guard of identity.md"
