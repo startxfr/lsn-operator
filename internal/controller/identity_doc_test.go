@@ -147,7 +147,7 @@ func TestTheV05GrantsAreTheCreatorRoles(t *testing.T) {
 	}
 	for i := strings.Index(text, "impersonation"); i >= 0; i = next(text, i, "impersonation") {
 		if before := strings.ToLower(text[max(0, i-7):i]); before != "never `" {
-			t.Errorf("impersonation not as \"never impersonation\": %q", text[max(0, i-40):i+20])
+			t.Errorf("impersonation not as \"never impersonation\": %q", text[max(0, i-40):min(len(text), i+20)])
 		}
 	}
 	if strings.Contains(text, "17 of each") || strings.Contains(text, "17 roles of each") {
@@ -232,8 +232,19 @@ func TestTheSafetySentencesOfIdentityMd(t *testing.T) {
 		"Tokens already issued live until they expire",
 		"Make your normal admin first",
 		"do the same for any admin that you gave that way",
-		"`( umask 077; d=$(mktemp -d) || exit 1; trap 'rm -rf \"$d\"' EXIT`",
-		"Run the whole sequence in one subshell, so that the umask does not leak",
+		"`umask 077; d=$(mktemp -d) || exit 1; trap 'rm -rf \"$d\"' EXIT; trap 'exit 130' INT TERM HUP`",
+		"Keep `--allow-missing-template-keys=true` on these reads",
+		"any other reason proves nothing, and a read right after the annotate may still show the previous pass",
+		"until you remove the mark, the operator retires no admin",
+		"never give `lsn-operator-<platform>` anything there",
+		"give `lsn-operator-<platform>` nothing, then delete it there",
+		"Only once that clean-up is done, remove the annotation:",
+		"delete `lsn-operator` once no other platform still on `v0.5` uses it, give `lsn-operator-<platform>` nothing, then delete it",
+		"do the clean-up of the former Keycloak (**The step of `v0.5` on a former Keycloak**); then delete",
+		"an external one to a managed one",
+		"Open a child shell where `kcadm.sh` runs, so that the umask and the variable stay in it",
+		"`kubectl exec -it <pod> -- bash`",
+		"and at the end `exit` (the trap removes `\"$d\"`)",
 		"through a one-shot `kubectl exec ... -- kcadm.sh`, `\"$d\"` would expand on your workstation",
 		"never under `set -x` or `set -a`: xtrace prints the password, allexport exports it",
 		"The form runs in a subshell, so that the variable dies with it, also on Ctrl-C during `kubectl`",
@@ -241,17 +252,26 @@ func TestTheSafetySentencesOfIdentityMd(t *testing.T) {
 		"`kubectl annotate suiteplatform <name> lasuite.startx.fr/recheck=\"$(date +%s)\" --overwrite`",
 		"the next pass (at any moment: a change of a Suite or of the platform, or the poll)",
 		"If you did not change the secret, ask who did first: it may be a stop",
-		"then read `IdentityReady`: it is `False`, with `unauthorized_client` or `invalid_request`; if it stays `True`, the stop " +
-			"did not take.",
+		"then read `IdentityReady`: it is `False`, with `unauthorized_client` or `invalid_request`, or, once the Secret is deleted " +
+			"or on a platform still on `v0.5`, with the admins refused or the reason of the client of `v0.5`; if it stays `True`, " +
+			"the stop did not take;",
+		"after the stop, `CLIENT_LOGIN_ERROR` and no `CLIENT_LOGIN` for the client",
+		"wait for that pass (about a minute)",
+		"Without the delete, the refusal holds even if an admin comes back only for a platform on its own client, while that " +
+			"client stays enabled and in place and its record holds",
+		"a platform still on `v0.5` waits for a person as long as Keycloak refuses `lsn-operator`",
+		"A restore of the Keycloak database from before the stop brings the old secret back, and a recreated Keycloak resource " +
+			"is a new marker: redo the stop after either.",
+		"so delete the `adminSecretRef` Secret too once the stop is done",
+		"and under a secret rotation policy invalidate its rotated secret",
+		"never `kubectl apply` or `--save-config`, never the password in",
 		"Tokens already issued, which the operator reuses between passes, live until they expire.",
-		"Once the Secret is deleted, the stop holds only while every admin stays revoked; without the delete, the refusal holds " +
-			"even if an admin comes back.",
+		"Once the Secret is deleted, the stop holds only while every admin stays revoked.",
 		"stopping it stops every platform still on `v0.5` on that Keycloak: tell their owners first",
 		"Never restore a Secret from before the move",
 		"an AlreadyExists is never a reason for an apply or an edit",
 		"Make it, the first time too, with the stdin form of **A refused client**",
 		"`kubectl annotate secret <name>-keycloak-operator-client -n <namespace> lasuite.startx.fr/legacy-client-pending-`",
-		"at the end `rm -rf \"$d\" )`",
 	} {
 		if !strings.Contains(text, sentence) {
 			t.Errorf("no %q", sentence)
@@ -265,7 +285,7 @@ func TestTheSafetySentencesOfIdentityMd(t *testing.T) {
 		}
 		n++
 		// bash and zsh: read -p is the coprocess in zsh, so the prompt goes to stderr first (lsn-main's verdict on eb2d6866).
-		if !strings.HasPrefix(span, "( printf 'Password: ' >&2 && IFS= read -rs pw && printf '\\n' >&2 && printf '%s' \"$pw\" | ") ||
+		if !strings.HasPrefix(span, "( set +xa; printf 'Password: ' >&2 && IFS= read -rs pw && printf '\\n' >&2 && printf '%s' \"$pw\" | ") ||
 			!strings.Contains(span, "--from-file=password=/dev/stdin") || !strings.HasSuffix(span, "; rc=$?; unset pw; exit $rc )") ||
 			strings.Contains(span, "kubectl apply") {
 			t.Errorf("a Secret made with a password not from stdin, or applied: %q", span)
@@ -273,6 +293,10 @@ func TestTheSafetySentencesOfIdentityMd(t *testing.T) {
 	}
 	if n < 2 { // the bootstrap-admin Secret and the adminSecretRef Secret
 		t.Errorf("only %d commands that make a Secret with a password", n)
+	}
+	// MUST 8 of lsn-main's verdict on 4bbaa403: the stickiness without the delete is conditional, never said as a rule.
+	if strings.Contains(text, "without the delete, the refusal holds even if an admin comes back.") {
+		t.Error("the stop says that the refusal holds without the delete, unconditionally")
 	}
 	// xtrace would print the password that the prompt keeps off the screen: both forms say so.
 	if c := strings.Count(text, "never under `set -x` or `set -a`"); c < n {
@@ -296,8 +320,8 @@ func TestTheSafetySentencesOfIdentityMd(t *testing.T) {
 	// (lsn-main's addendum 2 on eb2d6866).
 	const whole = "To stop the operator, in this order: first revoke every admin of the master realm that it can use (on an external " +
 		"Keycloak the admin of its `adminSecretRef`: disable it, or change its password in Keycloak; on a Keycloak that it runs: any " +
-		"bootstrap-admin Secret (delete it, and disable or delete that admin in Keycloak), and the initial admin unless " +
-		"`IdentityReady` says that it is disabled (disable it)); then regenerate the secret of the client in Keycloak (under a " +
+		"bootstrap-admin Secret (delete it, and disable or delete that admin in Keycloak), and the initial admin (disable it in " +
+		"any case: a retired one shows no note)); then regenerate the secret of the client in Keycloak (under a " +
 		"secret rotation policy, also invalidate the rotated secret: Console, Credentials, Invalidate, or " +
 		"`kcadm.sh delete clients/<id>/client-secret/rotated -r master --config <path>`), or disable its service-account user " +
 		"(`invalid_request`, which no realign undoes), leaving the client enabled and in place; delete the Secret only after that, " +
@@ -323,7 +347,8 @@ func TestNoSecretReadPrintsItsValues(t *testing.T) {
 		}
 		if strings.Contains(span, "kubectl get secret") && strings.Contains(span, "go-template") {
 			n++
-			if !strings.Contains(span, "{{range $k, $v := .metadata.annotations}}{{println $k}}{{end}}") {
+			if !strings.Contains(span, "{{range $k, $v := .metadata.annotations}}{{println $k}}{{end}}") &&
+				!strings.Contains(span, `{{if ne $k "kubectl.kubernetes.io/last-applied-configuration"}}`) {
 				t.Errorf("the annotation check prints more than the names: %q", span)
 			}
 		}

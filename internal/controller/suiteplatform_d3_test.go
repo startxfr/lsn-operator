@@ -977,7 +977,7 @@ func TestAFailedLegacyStepKeepsTheAdmins(t *testing.T) {
 			t.Errorf("%s: note %q", how, note)
 		}
 		if how == "too many roles" && (!strings.Contains(note, "more than 10000") || strings.Contains(note, "manage-realm") ||
-			!strings.Contains(note, "an admin of Keycloak gives lsn-operator-dev the roles of identity.md, The client of v0.5 by hand, then deletes it")) {
+			!strings.Contains(note, "an admin of Keycloak gives lsn-operator-dev the roles of the client of v0.5 for its realms (identity.md, The client of v0.5 by hand), then deletes it")) {
 			t.Errorf("%s: note %q, want the bound and no role name", how, note)
 		}
 		if moved && d.annotations()[annotationLegacyPending] == "" {
@@ -1468,8 +1468,8 @@ func TestRolesAreCopiedOnlyFromTheClientOfV05(t *testing.T) {
 	}
 }
 
-// TestACopyThatFailsWithADeadLegacyClientIsNotReady holds S-c of lsn-main's verdict on ef05e0d1: the roles of the client of v0.5 are
-// not given before the move, and that client no longer logs in: the platform is not ready, with why.
+// TestACopyThatFailsWithADeadLegacyClientIsNotReady holds S-c of lsn-main's verdict on ef05e0d1: the client of v0.5 no longer logs in,
+// so the platform is not ready, with why; since MUST 7 of lsn-main's verdict on 4bbaa403 the move then waits before any copy.
 func TestACopyThatFailsWithADeadLegacyClientIsNotReady(t *testing.T) {
 	d := newD3(t)
 	ctx := context.Background()
@@ -1496,7 +1496,8 @@ func TestACopyThatFailsWithADeadLegacyClientIsNotReady(t *testing.T) {
 	}
 	why, _, err := d.r.moveOperatorClient(ctx, d.sp, managedTarget(d.sp, d.kc), mustCreds(t, d),
 		keycloak.ClientCredentials{ClientID: identity.LegacyOperatorClientID, Secret: "shared"})
-	if err != nil || !strings.Contains(why, "does not work, and its roles are not given") {
+	if err != nil || !strings.Contains(why, "Keycloak refuses the client lsn-operator of the operator v0.5 with these credentials") ||
+		d.fake.ClientByClientID(keycloak.MasterRealm, "lsn-operator-dev") != nil {
 		t.Errorf("why %q, %v", why, err)
 	}
 }
@@ -1736,7 +1737,7 @@ func TestAnEmptyLookupAndALoginWithNoAnswerDoesNotMove(t *testing.T) {
 	why, note, err := d.r.bootstrapOperatorClient(ctx, d.sp, managedTarget(d.sp, d.kc))
 	s := mustCreds(t, d)
 	if err != nil || string(s.Data[keyClientID]) != identity.LegacyOperatorClientID || d.fake.UserDisabled(keycloak.MasterRealm,
-		"temp-admin") || !strings.Contains(why+note, "its credentials give no verdict") || logins == 0 {
+		"temp-admin") || !strings.Contains(why+note, "gets no verdict with these credentials") || logins == 0 {
 		t.Errorf("why %q note %q, %v; client %q", why, note, err, s.Data[keyClientID])
 	}
 }
@@ -1943,7 +1944,7 @@ func TestOnlyKeycloaksRefusalMeansGone(t *testing.T) {
 		moved := string(mustCreds(t, d).Data[keyClientID]) == "lsn-operator-dev"
 		want := "not Keycloak's refusal of a client"
 		if name == "unauthorized_client" {
-			want = "Keycloak answers its login with unauthorized_client"
+			want = "Keycloak refuses the client lsn-operator of the operator v0.5 with these credentials (unauthorized_client)"
 		}
 		if err != nil || moved != tc.moves || !tc.moves && !strings.Contains(why+note, want) {
 			t.Errorf("%s: moved %v, why %q, note %q, %v", name, moved, why, note, err)
@@ -2532,7 +2533,7 @@ func TestKeycloaksRefusalMakesTheClientAgain(t *testing.T) {
 		why, _ := d.pass()
 		if name == "invalid_request" && why != "the lsn-operator-dev client gets a 401 with the OAuth 2.0 code (invalid_request), which "+
 			"is not a refusal of the client; Keycloak answers invalid_request when the service-account user of the client is "+
-			"disabled (identity.md, A refused client)" ||
+			"disabled, which may be a stop (identity.md, A refused client)" ||
 			name == "a 400 invalid_client" && !strings.Contains(why, "client cannot log in") ||
 			(name == "a 401 page" || name == "a hostile code") && !strings.Contains(why, "something in front of Keycloak answers") ||
 			strings.Contains(why, "eyJfake") {
@@ -2915,7 +2916,7 @@ func TestTheReasonOfARefusedClientHasOneWayOut(t *testing.T) {
 		"Keycloak, a rotation policy, the Secret " + secret + " changed in the cluster, or another platform of the same name uses " +
 		"this Keycloak), its service accounts are disabled, or it was made a public or bearer-only client (Keycloak then clears " +
 		"its secret). With a platform of the same name on this Keycloak, the way out moves the refusal to the other one: rename " +
-		"or remove one of them first. If you did not change the client or its secret, ask who did. The way out: delete the Secret " + secret + " with an admin given in the Secret " +
+		"or remove one of them first. If you did not change the client or its secret, ask who did (it may be a stop). The way out: delete the Secret " + secret + " with an admin given in the Secret " +
 		"dev-keycloak-bootstrap-admin (its password from stdin) in the same step (the old secret stays valid in Keycloak until " +
 		"the realign); the operator makes a new random secret and realigns the client. For a bearer-only client, set bearerOnly=false first (if you did not make that change, ask who did: " +
 		"identity.md); under a secret rotation policy, exclude the client from it first. Never copy a secret between Keycloak " +

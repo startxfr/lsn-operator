@@ -123,8 +123,9 @@ func TestTheStopStartsAPassBeforeItChecks(t *testing.T) {
 		t.Errorf("the stop bounds the next pass by 30 seconds: %q", p)
 	}
 	for _, want := range []string{"the next pass comes at any moment (a change of a Suite or of the platform, or the poll: none on a " +
-		"healthy external Keycloak, every 3 minutes on a healthy managed one), so start one first",
-		"`kubectl annotate suiteplatform <name> lasuite.startx.fr/recheck=\"$(date +%s)\" --overwrite`, then read `IdentityReady`"} {
+		"healthy external Keycloak, about every 3 minutes on a healthy managed one), so start one first",
+		"`kubectl annotate suiteplatform <name> lasuite.startx.fr/recheck=\"$(date +%s)\" --overwrite`, wait for that pass (about a " +
+			"minute), then read `IdentityReady`"} {
 		if !strings.Contains(p, want) {
 			t.Errorf("no %q in the stop", want)
 		}
@@ -202,7 +203,7 @@ func TestTheManagedStopRevokesAnInitialAdminNeverRetired(t *testing.T) {
 	if !managedStopWithAGivenAdmin(t, false) {
 		t.Error("the initial admin left enabled should make the client again (the reason of the clause)")
 	}
-	if !strings.Contains(stopParagraph(t), "and the initial admin unless `IdentityReady` says that it is disabled") {
+	if !strings.Contains(stopParagraph(t), "and the initial admin (disable it in any case: a retired one shows no note)") {
 		t.Errorf("the stop does not list an initial admin that was never retired: %q", stopParagraph(t))
 	}
 }
@@ -228,7 +229,13 @@ func TestTheStopSaysWhatARotationPolicyKeeps(t *testing.T) {
 // identity.md and run as kubectl's -o go-template runs it (text/template on the object as JSON), prints the names of the
 // annotations only: never the last-applied copy of the Secret, so never its password.
 func TestTheAnnotationCheckPrintsNoPassword(t *testing.T) {
-	m := regexp.MustCompile("`kubectl get secret <adminSecretRef> -n <namespace> -o go-template='([^']+)'`").FindStringSubmatch(identityDoc(t))
+	var m []string
+	for _, c := range regexp.MustCompile("`kubectl get secret <adminSecretRef> -n <namespace> --allow-missing-template-keys=true "+
+		"-o go-template='([^']+)'`").FindAllStringSubmatch(identityDoc(t), -1) {
+		if strings.Contains(c[1], "println") {
+			m = c
+		}
+	}
 	if m == nil {
 		t.Fatal("no annotation check by go-template in identity.md")
 	}
@@ -275,19 +282,68 @@ func TestThePointerTextsKeepTheirGuards(t *testing.T) {
 		"legacyNote":           legacyNote(ctx, "lsn-operator-dev", &ownTooManyRoles{own: "lsn-operator-dev"}),
 		"sharedLegacyNote":     sharedLegacyNote,
 		"legacyClause external": legacyClause(externalTarget(keycloak.Config{URL: "https://kc.example.org"}, "kc-admin"),
-			&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{annotationLegacyPending: "x"}}}),
+			&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
+				annotationLegacyPending: "url:https://kc.example.org"}}}),
 	} {
 		if !strings.Contains(s, step) || !strings.Contains(s, guard) {
 			t.Errorf("%s: no pointer or no guard: %q", name, s)
 		}
 	}
+	managed := legacyClause(bootstrapTarget{givenSecret: "y", marker: "kc-uid"},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{annotationLegacyPending: "kc-uid"}}})
+	if !strings.Contains(managed, "(identity.md, "+step+")") {
+		t.Errorf("legacyClause managed: no pointer: %q", managed)
+	}
+	// A mark of another Keycloak: the clean-up of the former Keycloak, never the hand grant there (MUST 9 of lsn-main's addendum on
+	// 4bbaa403), and never "the operator checks it again".
 	for name, s := range map[string]string{
-		"legacyClause managed": legacyClause(bootstrapTarget{givenSecret: "y"},
-			&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{annotationLegacyPending: "x"}}}),
 		"foreignLegacyNote": foreignLegacyNote("kc-uid"),
+		"legacyClause foreign": legacyClause(externalTarget(keycloak.Config{URL: "https://kc.example.org"}, "kc-admin"),
+			&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{annotationLegacyPending: "kc-uid"}}}),
+		"legacyClause foreign, managed": legacyClause(bootstrapTarget{givenSecret: "y", marker: "kc-uid"},
+			&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{annotationLegacyPending: "url:x"}}}),
 	} {
-		if !strings.Contains(s, "(identity.md, "+step+")") {
-			t.Errorf("%s: no pointer: %q", name, s)
+		if !strings.Contains(s, "(identity.md, The step of v0.5 on a former Keycloak)") || strings.Contains(s, step) ||
+			strings.Contains(s, "checks it again") {
+			t.Errorf("%s: %q", name, s)
 		}
+	}
+}
+
+// TestTheValuesReadSkipsTheLastAppliedCopy (lsn-main's verdict on 4bbaa403, SHOULD 3): the read of the annotations that a person sets
+// back after the delete, run as kubectl's -o go-template runs it, prints every other annotation with its value and never the
+// last-applied copy, so never the password.
+func TestTheValuesReadSkipsTheLastAppliedCopy(t *testing.T) {
+	var tpl string
+	for _, c := range regexp.MustCompile("`kubectl get secret <adminSecretRef> -n <namespace> --allow-missing-template-keys=true "+
+		"-o go-template='([^']+)'`").FindAllStringSubmatch(identityDoc(t), -1) {
+		if strings.Contains(c[1], "{{if ne $k") {
+			tpl = c[1]
+		}
+	}
+	if tpl == "" {
+		t.Fatal("no read of the annotation values in identity.md")
+	}
+	applied, err := json.Marshal(&corev1.Secret{Data: map[string][]byte{"password": []byte("fake-admin-password")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	live, err := json.Marshal(&corev1.Secret{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
+		ObjectMeta: metav1.ObjectMeta{Name: "fake-admin-secret", Annotations: map[string]string{
+			"kubectl.kubernetes.io/last-applied-configuration": string(applied), "example.org/other": "fake-value"}},
+		Data: map[string][]byte{"password": []byte("fake-admin-password")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var obj any
+	if err := json.Unmarshal(live, &obj); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := template.Must(template.New("values").Parse(tpl)).Execute(&out, obj); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != "example.org/other=fake-value\n" {
+		t.Errorf("the values read prints %q", out.String())
 	}
 }

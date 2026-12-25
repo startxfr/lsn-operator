@@ -18,6 +18,16 @@ import (
 	"github.com/startxfr/lsn-operator/internal/keycloak"
 )
 
+// mustClient is the client clientID of the master realm of the fake; a spec without it fails, never panics.
+func mustClient(t *testing.T, f *keycloak.Fake, clientID string) *keycloak.OIDCClient {
+	t.Helper()
+	c := f.ClientByClientID(keycloak.MasterRealm, clientID)
+	if c == nil {
+		t.Fatalf("no client %s in the master realm", clientID)
+	}
+	return c
+}
+
 // stopParagraph is the paragraph "To stop the operator" of identity.md, whitespace folded.
 func stopParagraph(t *testing.T) string {
 	t.Helper()
@@ -101,7 +111,7 @@ func TestAStopUnderARotationPolicyInvalidatesTheRotatedSecret(t *testing.T) {
 		}
 		d.initial = true // first revoke the admin of adminSecretRef
 		pass()
-		rotated["lsn-operator-dev"] = d.fake.ClientByClientID(keycloak.MasterRealm, "lsn-operator-dev").Secret
+		rotated["lsn-operator-dev"] = mustClient(t, d.fake, "lsn-operator-dev").Secret
 		changeOperatorClient(t, d, func(c *keycloak.OIDCClient) { c.Secret = "fake-regenerated" }) // then regenerate
 		if invalidate {
 			delete(rotated, "lsn-operator-dev") // Console, Credentials, Invalidate
@@ -123,7 +133,7 @@ func TestAStopUnderARotationPolicyInvalidatesTheRotatedSecret(t *testing.T) {
 // disabled (it logs in by e-mail, so the retire cannot find it by that name) makes the client again once the Secret is deleted;
 // the stop names every initial admin that IdentityReady does not say is disabled, and with it revoked the stop holds.
 func TestAStopRevokesAnInitialAdminThatWasNeverDisabled(t *testing.T) {
-	if !strings.Contains(stopParagraph(t), "and the initial admin unless `IdentityReady` says that it is disabled (disable it)") ||
+	if !strings.Contains(stopParagraph(t), "and the initial admin (disable it in any case: a retired one shows no note)") ||
 		!strings.Contains(stopParagraph(t), "any bootstrap-admin Secret (delete it, and disable or delete that admin in Keycloak)") {
 		t.Errorf("the stop names only some of the admins of a managed Keycloak: %q", stopParagraph(t))
 	}
@@ -227,7 +237,7 @@ func TestAStopOfAPlatformStillOnV05CoversTheClientOfV05(t *testing.T) {
 		revoked = true                                                                             // first revoke the admin
 		changeOperatorClient(t, d, func(c *keycloak.OIDCClient) { c.Secret = "fake-regenerated" }) // lsn-operator-dev
 		if also {
-			c := d.fake.ClientByClientID(keycloak.MasterRealm, identity.LegacyOperatorClientID)
+			c := mustClient(t, d.fake, identity.LegacyOperatorClientID)
 			c.Secret = "fake-regenerated"
 			if err := d.fake.UpdateClient(context.Background(), keycloak.MasterRealm, *c); err != nil {
 				t.Fatal(err)
@@ -279,7 +289,10 @@ func TestAV05MarkOfAnotherKeycloakIsNeverActedOn(t *testing.T) {
 				t.Fatalf("%s pass %d: %q %v", c.kind, i, why, err)
 			}
 			if !strings.Contains(note, "the step of the client lsn-operator of the operator v0.5 was recorded for another Keycloak "+
-				c.kind+"; the operator does not act on it here: check that Keycloak by hand (identity.md, The client of v0.5 by hand)") {
+				c.kind+"; the operator does not act on it here, and retires no admin until the mark goes: clean that Keycloak up by "+
+				"hand, giving lsn-operator-<platform> nothing there and deleting it (identity.md, The step of v0.5 on a former "+
+				"Keycloak), then remove the annotation lasuite.startx.fr/legacy-client-pending of the Secret of the client of the "+
+				"operator") {
 				t.Errorf("%s pass %d: no note: %q", c.kind, i, note)
 			}
 			if strings.Contains(note, "old.example.org") || strings.Contains(note, "fake@") {
@@ -289,7 +302,7 @@ func TestAV05MarkOfAnotherKeycloakIsNeverActedOn(t *testing.T) {
 		if d.fake.ClientByClientID(keycloak.MasterRealm, identity.LegacyOperatorClientID) == nil {
 			t.Errorf("%s: the client lsn-operator of the new Keycloak was deleted on a mark of another Keycloak", c.kind)
 		}
-		own := d.fake.ClientByClientID(keycloak.MasterRealm, "lsn-operator-dev")
+		own := mustClient(t, d.fake, "lsn-operator-dev")
 		user, err := d.fake.ServiceAccountUserID(context.Background(), keycloak.MasterRealm, own.ID)
 		if err != nil {
 			t.Fatal(err)
@@ -318,5 +331,135 @@ func TestTheSharedLegacyNoteKeepsItsGuard(t *testing.T) {
 		if !strings.Contains(sharedLegacyNote, want) {
 			t.Errorf("no %q in %q", want, sharedLegacyNote)
 		}
+	}
+}
+
+// v05Secret writes the Secret of a platform still on the client lsn-operator of v0.5, with the secret given.
+func v05Secret(t *testing.T, d *d3, secret string) {
+	t.Helper()
+	if err := d.c.Create(context.Background(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "lasuite-dev",
+		Name: identity.OperatorClientSecretName("dev"), Labels: identity.Labels("dev")},
+		Data: map[string][]byte{keyClientID: []byte(identity.LegacyOperatorClientID), keyClientSecret: []byte(secret)}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestAStoppedV05PlatformNeverMoves (MUST 7 of lsn-main's verdict on 4bbaa403, failure (a)): a platform still on the client of v0.5,
+// stopped as identity.md says (lsn-operator regenerated, its service-account user disabled, or the client disabled), with an admin
+// that works again: nothing proves that lsn-operator is its client, so the move waits with a reason; no client of the platform is
+// made, no role is copied, lsn-operator stays. The control: not stopped, the platform moves.
+func TestAStoppedV05PlatformNeverMoves(t *testing.T) {
+	invalidRequest := &keycloak.Error{Op: "log in", Status: http.StatusUnauthorized, Login: true, Message: "invalid_request",
+		LoginError: "invalid_request"}
+	for name, stop := range map[string]func(d *d3) error{
+		"regenerated": func(d *d3) error {
+			c := *mustClient(t, d.fake, identity.LegacyOperatorClientID)
+			c.Secret = "fake-regenerated"
+			return d.fake.UpdateClient(context.Background(), keycloak.MasterRealm, c)
+		},
+		"client disabled": func(d *d3) error {
+			c := *mustClient(t, d.fake, identity.LegacyOperatorClientID)
+			c.Enabled = false
+			return d.fake.UpdateClient(context.Background(), keycloak.MasterRealm, c)
+		},
+		"service-account user disabled": func(d *d3) error {
+			inner := d.r.NewKeycloakAdmin
+			d.r.NewKeycloakAdmin = func(cfg keycloak.Config, creds keycloak.Credentials) (keycloak.Admin, error) {
+				if cc, ok := creds.(keycloak.ClientCredentials); ok && cc.ClientID == identity.LegacyOperatorClientID {
+					return refusing{Admin: d.fake, refuse: func() bool { return true }, err: invalidRequest}, nil
+				}
+				return inner(cfg, creds)
+			}
+			return nil
+		},
+		"not stopped": nil,
+	} {
+		d := newD3(t)
+		withKeycloak26(d)
+		legacyClientOfV05(t, d)
+		grantRoles(d.fake, identity.LegacyOperatorClientID, "acme-realm")
+		v05Secret(t, d, "shared")
+		if stop != nil {
+			if err := stop(d); err != nil {
+				t.Fatal(err)
+			}
+		}
+		why, _ := d.pass()
+		moved := string(mustCreds(t, d).Data[keyClientID]) == "lsn-operator-dev"
+		if stop == nil {
+			if !moved || why != "" {
+				t.Errorf("control: the platform does not move: %q", why)
+			}
+			continue
+		}
+		if moved || why == "" || !strings.Contains(why, "a person decides, and the operator moves nothing") {
+			t.Errorf("%s: moved %v, why %q", name, moved, why)
+		}
+		if d.fake.ClientByClientID(keycloak.MasterRealm, "lsn-operator-dev") != nil {
+			t.Errorf("%s: the client of the platform was made", name)
+		}
+		if d.fake.ClientByClientID(keycloak.MasterRealm, identity.LegacyOperatorClientID) == nil {
+			t.Errorf("%s: lsn-operator was deleted", name)
+		}
+	}
+}
+
+// TestAV05SecretOnAnotherKeycloakNeverMoves (MUST 7 of lsn-main's verdict on 4bbaa403, failure (b)): a platform still on v0.5 whose
+// target switched to a Keycloak with its own lsn-operator, tagged by v0.5 with another secret and the roles of another realm (another
+// cluster's, maybe): no copy, no delete, a reason. The control: the secret of the Secret logs in there, so the client is this
+// platform's, and the move goes on as documented.
+func TestAV05SecretOnAnotherKeycloakNeverMoves(t *testing.T) {
+	for _, same := range []bool{false, true} {
+		d := newD3(t)
+		withKeycloak26(d)
+		legacyClientOfV05(t, d) // its secret is "shared"
+		grantRoles(d.fake, identity.LegacyOperatorClientID, "other-realm")
+		secret := "fake-s1"
+		if same {
+			secret = "shared"
+		}
+		v05Secret(t, d, secret)
+		tg := externalTarget(keycloak.Config{URL: "https://kc.example.org"}, identity.InitialAdminSecretName("dev"))
+		why, _, err := d.r.bootstrapOperatorClient(context.Background(), d.sp, tg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		moved := string(mustCreds(t, d).Data[keyClientID]) == "lsn-operator-dev"
+		if same {
+			if !moved || why != "" {
+				t.Errorf("control: the platform does not move: %q", why)
+			}
+			continue
+		}
+		if moved || !strings.Contains(why, "Keycloak refuses the client lsn-operator of the operator v0.5 with these credentials "+
+			"(unauthorized_client): a stop, a secret changed, or another Keycloak") {
+			t.Errorf("moved %v, why %q", moved, why)
+		}
+		if d.fake.ClientByClientID(keycloak.MasterRealm, identity.LegacyOperatorClientID) == nil ||
+			d.fake.ClientByClientID(keycloak.MasterRealm, "lsn-operator-dev") != nil {
+			t.Error("lsn-operator of the other Keycloak was deleted, or a client was made for this platform")
+		}
+	}
+}
+
+// TestLegacyPendingHereNeedsAMarker: an empty marker never matches an empty mark (lsn-main's verdict on 4bbaa403).
+func TestLegacyPendingHereNeedsAMarker(t *testing.T) {
+	for _, c := range []struct {
+		mark, marker string
+		want         bool
+	}{{"", "", false}, {"kc-uid", "kc-uid", true}, {"kc-uid", "", false}, {"", "kc-uid", false}, {"url:x", "kc-uid", false}} {
+		s := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{annotationLegacyPending: c.mark}}}
+		if got := legacyPendingHere(s, bootstrapTarget{marker: c.marker}); got != c.want {
+			t.Errorf("mark %q marker %q: %v", c.mark, c.marker, got)
+		}
+	}
+}
+
+// TestTheManagedHintSaysUnlessRevokedOnPurpose (lsn-security's mutant V6): the hint of a Keycloak that the operator runs starts with
+// "unless the admins were revoked on purpose".
+func TestTheManagedHintSaysUnlessRevokedOnPurpose(t *testing.T) {
+	if h := (bootstrapTarget{givenSecret: "dev-keycloak-bootstrap-admin"}).hint(); !strings.HasPrefix(h,
+		"unless the admins were revoked on purpose, give an admin of the master realm") {
+		t.Errorf("hint %q", h)
 	}
 }
