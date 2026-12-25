@@ -246,10 +246,14 @@ has no Admin API (user decision A of 2026-12-22): the
 clients stay, and once no app uses them the copies of their secrets that the Suite controls are deleted. The client of the
 operator in the master realm, `lsn-operator-<platform>`, stays too, with the admin roles of the realms that it created. Under
 `None` the operator never bootstraps again, so once no Suite needs that client, in this order:
-1. rule out a platform of the same name on this Keycloak: it uses the same client;
-2. if the step of the client `lsn-operator` of `v0.5` was still to do, check by hand whether that client is there. If a platform
-   still on `v0.5` logs in with it (another cluster on a shared Keycloak, for instance), leave it in place and tell its owners.
-   Otherwise, once the client of each other platform that already moved holds the roles of the realms that the records of its Suites
+1. rule out a platform of the same name on this Keycloak: it uses the same client; with one, stop here, and rename or remove one
+   of them first;
+2. check by hand whether the client `lsn-operator` of `v0.5` is there, whatever the annotation
+   `lasuite.startx.fr/legacy-client-pending` says (the operator can clear it while that client stays), and in any case when the
+   Secret `<name>-keycloak-operator-client` still names the client `lsn-operator` (this platform is still on `v0.5`; read its
+   client id as in **To stop the operator**). If a platform still on `v0.5` logs in with it (another cluster on a shared Keycloak,
+   for instance), leave it in place, remove from it the `<realm>-realm` roles of the realms of this platform (the realms that the
+   records of its Suites name, checked by their tag as in step 2 of **A refused client**), and tell its owners. Otherwise, once the client of each other platform that already moved holds the roles of the realms that the records of its Suites
    name (as in **The client of `v0.5` by hand**), delete `lsn-operator`: no platform of this cluster needs its roles once the realms are not managed, and
    nothing goes to `lsn-operator-<platform>`;
 3. delete `lsn-operator-<platform>` in the console, then the Secret `<name>-keycloak-operator-client`;
@@ -722,12 +726,20 @@ Shared Keycloaks and the client of `v0.5`, until `v0.13`:
 
 **The client of `v0.5` by hand**. In this order. First the new bootstrap: once `IdentityReady` is `True` (after an `invalid_client`
 the client of the platform is gone until then), an admin of Keycloak gives the client `lsn-operator-<platform>`, in the console of
-the master realm, `create-realm`, `default-roles-master` and, for each `<realm>-realm` whose roles the client `lsn-operator` holds
-(its role mapping: Clients, `lsn-operator`, Service accounts roles), only the 17 roles of **A refused client**: never
-`impersonation`, never a role of `master-realm`. The client of each other platform, of this cluster or of another, gets only the
+the master realm, `create-realm`, `default-roles-master` and, for each `<realm>-realm` of the realms that the records of the
+Suites of this platform name, checked by their tag as in step 2 of **A refused client**, and whose roles the client `lsn-operator`
+holds (its role mapping: Clients, `lsn-operator`, Service accounts roles), only the 17 roles of **A refused client**: never
+`impersonation`, never a role of `master-realm`; never the realms of another platform or cluster that `lsn-operator` also holds. The client of each other platform, of this cluster or of another, gets only the
 `<realm>-realm` of the realms that the records of its Suites name, checked by their tag as in step 2 of **A refused client**, and
-the same 17 roles only. Then delete the client `lsn-operator`, once no platform of this Keycloak still uses it (a platform still on
-`v0.5` logs in with it).
+the same 17 roles only. Then delete the client `lsn-operator`, once no other platform of this Keycloak still uses it (a platform still on
+`v0.5` logs in with it; this platform, if it is still on `v0.5`, moves at its next pass once `lsn-operator` is gone and an admin
+works).
+
+The annotation `lasuite.startx.fr/legacy-client-pending` on the Secret `<name>-keycloak-operator-client` holds the Keycloak where
+that step is still to do. The operator acts on it only on that same Keycloak: after a switch (a managed Keycloak to an external
+one, a new URL or Keycloak resource), `IdentityReady` says at every pass that the step was recorded for another Keycloak, and
+the operator keeps its admins. Check that other Keycloak by hand as above, then remove the annotation:
+`kubectl annotate secret <name>-keycloak-operator-client -n <namespace> lasuite.startx.fr/legacy-client-pending-`.
 
 An initial admin that Keycloak refuses (its password was changed) is tried at the check of the client of `v0.5` and again by the
 retire: two refused logins per pass, which count twice against the brute-force detection of Keycloak. A given admin that was used and
@@ -769,9 +781,12 @@ new database gets its new initial admin disabled too.
   admin too. On an external Keycloak (case 4), never make `<name>-keycloak-bootstrap-admin`: the operator neither reads nor deletes
   it there; restore the admin of its `adminSecretRef` instead (its stdin form is in **A refused client**). On a Keycloak that the
   operator runs, give an admin of the master realm in a Secret `<name>-keycloak-bootstrap-admin` of the platform namespace, with the
-  keys `username` and `password`, its password from stdin and with no trailing newline (`bash` or `zsh`, never under `set -x`:
-  xtrace prints the password):
-  `printf 'Password: ' >&2 && IFS= read -rs pw && printf '\n' >&2 && printf '%s' "$pw" | kubectl create secret generic <name>-keycloak-bootstrap-admin -n <namespace> --from-literal=username=<user> --from-file=password=/dev/stdin; unset pw`.
+  keys `username` and `password`, its password from stdin and with no trailing newline (`bash` or `zsh`, never under `set -x` or
+  `set -a`: xtrace prints the password, allexport exports it). The form runs in a subshell, so that the variable dies with it,
+  also on Ctrl-C during `kubectl`, and it keeps the exit status of `kubectl`. Delete a Secret of that name first if one is there
+  (`kubectl delete secret <name>-keycloak-bootstrap-admin -n <namespace>`): an AlreadyExists is never a reason for an apply or an
+  edit. Then:
+  `( printf 'Password: ' >&2 && IFS= read -rs pw && printf '\n' >&2 && printf '%s' "$pw" | kubectl create secret generic <name>-keycloak-bootstrap-admin -n <namespace> --from-literal=username=<user> --from-file=password=/dev/stdin; rc=$?; unset pw; exit $rc )`.
   Never with the password in `--from-literal`, and never through Git or a GitOps tool (it would make the Secret again after the
   operator deletes it). The temporary admin of `bootstrap-admin`, with another user name than the initial one, does the job; once the
   operator deleted the Secret, delete that admin in Keycloak or change its password, and do the same for any admin that you gave
@@ -802,19 +817,24 @@ new database gets its new initial admin disabled too.
   `kcadm.sh get clients/<id> -r master --fields bearerOnly,publicClient,serviceAccountsEnabled --config <path>` (keep `--fields`:
   a full read of a confidential client prints its secret).
 
+  If you did not change the secret, ask who did first: it may be a stop (To stop the operator, below), which the way out undoes.
   The way out: delete the Secret `<namespace>/<name>-keycloak-operator-client` and give an admin of the master realm in the same
   step (**A new bootstrap**; on an external Keycloak, the admin of `adminSecretRef`, never a bootstrap-admin Secret), and do not
   restore that Secret from a backup or from Git. The delete is no immediate revocation: the old secret stays valid in Keycloak
   until the bootstrap that realigns the client. After the delete of the Secret, where no admin works yet, disabling the client in
   Keycloak in the meantime does hold, and the way out then enables it again with the new secret. On an external Keycloak, restore
-  the admin of `adminSecretRef` from stdin (`bash` or `zsh`, never under `set -x`): delete its Secret if it is there
+  the admin of `adminSecretRef` from stdin (`bash` or `zsh`, never under `set -x` or `set -a`): delete its Secret if it is there
   (`kubectl delete secret <adminSecretRef> -n <namespace>`), then
-  `printf 'Password: ' >&2 && IFS= read -rs pw && printf '\n' >&2 && printf '%s' "$pw" | kubectl create secret generic <adminSecretRef> -n <namespace> --from-literal=username=<user> --from-file=password=/dev/stdin; unset pw`.
-  Never `kubectl apply`: it keeps a copy of the password in the metadata of the Secret, in the annotation
+  `( printf 'Password: ' >&2 && IFS= read -rs pw && printf '\n' >&2 && printf '%s' "$pw" | kubectl create secret generic <adminSecretRef> -n <namespace> --from-literal=username=<user> --from-file=password=/dev/stdin; rc=$?; unset pw; exit $rc )`.
+  Never `kubectl apply` or `--save-config`: each keeps a copy of the password in the metadata of the Secret, in the annotation
   `kubectl.kubernetes.io/last-applied-configuration` (`kubectl describe` does not show it, any read of the metadata does), and a
   failed apply prints it on stderr. The delete drops the other labels and annotations of that Secret, as a `kubectl replace` would:
-  note those that your tools need before, and set them back after. Check that no last-applied annotation is there:
-  `kubectl get secret <adminSecretRef> -n <namespace> -o jsonpath='{.metadata.annotations}'`. The
+  note those that your tools need before (the names of its annotations as below; its labels with
+  `kubectl get secret <adminSecretRef> -n <namespace> -o jsonpath='{.metadata.labels}'`), and set them back after. Check that no
+  last-applied annotation is there, by the names of the annotations only:
+  `kubectl get secret <adminSecretRef> -n <namespace> -o go-template='{{range $k, $v := .metadata.annotations}}{{println $k}}{{end}}'`.
+  Never `-o yaml` or `-o json` on a Secret, nor a jsonpath of its annotations: they print the values, the last-applied copy of the
+  password included. The
   operator makes a new random secret and realigns the client:
   service accounts on, confidential, and `create-realm` of master. Before that:
   - for a bearer-only client, `kcadm.sh update clients/<id> -r master -s bearerOnly=false --config <path>` (a merge, with no
@@ -830,10 +850,12 @@ new database gets its new initial admin disabled too.
   - never send a partial client representation to Keycloak (a REST `PUT` of the client): Keycloak deletes its service-account user
     whenever `serviceAccountsEnabled` is not true in it. `kcadm.sh update -s` merges, and is safe;
   - `kcadm.sh` logs in without `--password` or `--secret` on its command line, with its configuration on a private temporary path
-    that you delete at the end: first `umask 077; d=$(mktemp -d)`, then
+    that goes at the end. Run the whole sequence in one subshell, so that the umask does not leak, where `kcadm.sh` runs (a shell
+    on a workstation with `kcadm.sh`, or an interactive shell in a pod of Keycloak; through a one-shot `kubectl exec ... -- kcadm.sh`,
+    `"$d"` would expand on your workstation): `( umask 077; d=$(mktemp -d) || exit 1; trap 'rm -rf "$d"' EXIT`, then
     `kcadm.sh config credentials --server <url> --realm master --user <user> --config "$d/kcadm.config"`, which prompts (with
     `--user` and a confidential client, give `--secret` the value `-`, and it prompts for it too); every `kcadm.sh` command here
-    takes that same `--config "$d/kcadm.config"` (written `--config <path>`), and at the end `rm -rf "$d"`. Without it, `kcadm.sh`
+    takes that same `--config "$d/kcadm.config"` (written `--config <path>`), and at the end `rm -rf "$d" )`. Without it, `kcadm.sh`
     reads and writes `~/.keycloak/kcadm.config`. That file holds the tokens of an admin of the master realm, and the secret of a client if you log
     in with one. A bearer token of the REST API never goes on a command line either.
 
@@ -886,11 +908,29 @@ new database gets its new initial admin disabled too.
   they expire.
 
   To stop the operator, in this order: first revoke every admin of the master realm that it can use (on an external Keycloak the
-  admin of its `adminSecretRef`: disable it, or change its password in Keycloak; on a Keycloak that it runs, a bootstrap-admin
-  Secret left behind and an initial admin enabled again); then regenerate the secret of the client in Keycloak, or disable its
-  service-account user (`invalid_request`, which no realign undoes), leaving the client enabled and in place; delete the Secret only
-  after that, if at all. In another order, the next pass (30 seconds) realigns the client with a new random secret through the admin
-  that still works, and the operator runs again.
+  admin of its `adminSecretRef`: disable it, or change its password in Keycloak; on a Keycloak that it runs: any bootstrap-admin
+  Secret (delete it, and disable or delete that admin in Keycloak), and the initial admin unless `IdentityReady` says that it is
+  disabled (disable it)); then regenerate the secret of the client in Keycloak (under a secret rotation policy, also invalidate the
+  rotated secret: Console, Credentials, Invalidate, or
+  `kcadm.sh delete clients/<id>/client-secret/rotated -r master --config <path>`), or disable its service-account user
+  (`invalid_request`, which no realign undoes), leaving the client enabled and in place; delete the Secret only after that, if at
+  all. Check the effect: the next pass comes at any moment (a change of a Suite or of the platform, or the poll: none on a healthy
+  external Keycloak, every 3 minutes on a healthy managed one), so start one first with any harmless annotation of the platform,
+  which the operator reconciles on, for example
+  `kubectl annotate suiteplatform <name> lasuite.startx.fr/recheck="$(date +%s)" --overwrite`, then read `IdentityReady`: it is
+  `False`, with `unauthorized_client` or `invalid_request`; if it stays `True`, the stop did not take. Tokens already issued, which the operator reuses between passes, live until they expire. Once the
+  Secret is deleted, the stop holds only while every admin stays revoked; without the delete, the refusal holds even if an admin
+  comes back. In another order, the next pass (at any moment: a change of a Suite or of the platform, or the poll) realigns the client with a new random secret through the admin that still works,
+  and the operator runs again.
+
+  On an external Keycloak, the revoked admin of `adminSecretRef` is tried at every pass once the Secret is deleted: each refused
+  login counts against the brute-force detection of Keycloak. A platform still on `v0.5` logs in with the client `lsn-operator`,
+  not `lsn-operator-<platform>`: read which client the Secret names (a client id, not a secret) with
+  `kubectl -n <namespace> get secret <name>-keycloak-operator-client -o jsonpath='{.data.clientId}' | base64 -d; echo`. While
+  `lsn-operator` exists, the stop covers it too (regenerate its secret, or disable its service-account user), and stopping it stops
+  every platform still on `v0.5` on that Keycloak: tell their owners first. Never restore a Secret from before the move: while the
+  client of `v0.5` logs in, the operator runs on it again. At a switch of Keycloak (a new URL, a managed Keycloak to an external
+  one), delete the Secret `<name>-keycloak-operator-client`, and `lsn-operator-<platform>` on the former Keycloak.
 
   On an external Keycloak whose step of the client of `v0.5` is still to do, the way out also drops its mark, and nothing checks
   that client again: check by hand that the client `lsn-operator` is gone; if it is there, once the new bootstrap works, follow
@@ -1320,7 +1360,9 @@ Suites.
   [compatibility matrix](../compatibility.md).
 - In the platform namespace: a Secret with the credentials of an admin of the master realm (`adminSecretRef`), used to
   create the `lsn-operator-<platform>` client and at every later bootstrap or realign; while it works, disabling or deleting
-  that client in Keycloak is no revocation (**A refused client**); for a private CA, a Secret with `ca.crt`.
+  that client in Keycloak is no revocation (**A refused client**). Make it, the first time too, with the stdin form of
+  **A refused client** (`kubectl create`, the password from stdin): never `kubectl apply`, never the password in
+  `--from-literal`. For a private CA, a Secret with `ca.crt`.
 - In public-sector mode: a ProConnect client Secret in the Suite namespace (not read by
   `v0.11`, which does not configure ProConnect).
 

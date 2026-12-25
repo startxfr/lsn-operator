@@ -2915,7 +2915,7 @@ func TestTheReasonOfARefusedClientHasOneWayOut(t *testing.T) {
 		"Keycloak, a rotation policy, the Secret " + secret + " changed in the cluster, or another platform of the same name uses " +
 		"this Keycloak), its service accounts are disabled, or it was made a public or bearer-only client (Keycloak then clears " +
 		"its secret). With a platform of the same name on this Keycloak, the way out moves the refusal to the other one: rename " +
-		"or remove one of them first. If you did not change it, ask who did. The way out: delete the Secret " + secret + " with an admin given in the Secret " +
+		"or remove one of them first. If you did not change the client or its secret, ask who did. The way out: delete the Secret " + secret + " with an admin given in the Secret " +
 		"dev-keycloak-bootstrap-admin (its password from stdin) in the same step (the old secret stays valid in Keycloak until " +
 		"the realign); the operator makes a new random secret and realigns the client. For a bearer-only client, set bearerOnly=false first (if you did not make that change, ask who did: " +
 		"identity.md); under a secret rotation policy, exclude the client from it first. Never copy a secret between Keycloak " +

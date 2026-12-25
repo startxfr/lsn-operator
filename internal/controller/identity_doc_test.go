@@ -42,7 +42,7 @@ func commandLines(text string) []string {
 
 // kcadmProse are the spans that name kcadm.sh in a sentence, not as a command (lsn-main's verdict on 343cbc4c: every other one is a
 // command).
-var kcadmProse = map[string]bool{"kcadm.sh": true, "kcadm.sh update -s": true}
+var kcadmProse = map[string]bool{"kcadm.sh": true, "kcadm.sh update -s": true, "kubectl exec ... -- kcadm.sh": true}
 
 // kcadmAt finds kcadm.sh anywhere in a command (after a path, or after a pipe).
 var kcadmAt = regexp.MustCompile(`(^|\W)kcadm\.sh\s`)
@@ -121,12 +121,18 @@ func TestTheV05GrantsAreTheCreatorRoles(t *testing.T) {
 	if start < 0 {
 		t.Fatal("no canonical step")
 	}
-	end := start + strings.Index(text[start:], "logs in with it).")
-	step := text[start:end]
+	n := strings.Index(text[start:], "and an admin works).")
+	if n < 0 {
+		t.Fatal("no end of the canonical step")
+	}
+	step := text[start : start+n]
 	for _, want := range []string{"only the 17 roles of **A refused client**: never `impersonation`, never a role of `master-realm`",
-		"for each `<realm>-realm` whose roles the client `lsn-operator` holds (its role mapping",
+		"for each `<realm>-realm` of the realms that the records of the Suites of this platform name, checked by their tag",
+		"and whose roles the client `lsn-operator` holds (its role mapping",
+		"never the realms of another platform or cluster that `lsn-operator` also holds",
 		"gets only the `<realm>-realm` of the realms that the records of its Suites name",
-		"Then delete the client `lsn-operator`, once no platform of this Keycloak still uses it"} {
+		"Then delete the client `lsn-operator`, once no other platform of this Keycloak still uses it",
+		"this platform, if it is still on `v0.5`, moves at its next pass once `lsn-operator` is gone"} {
 		if !strings.Contains(step, want) {
 			t.Errorf("no %q in the canonical step", want)
 		}
@@ -177,7 +183,9 @@ func TestTheNoneParagraphNeverWaitsForABootstrap(t *testing.T) {
 		}
 	}
 	for _, want := range []string{"nothing goes to `lsn-operator-<platform>`", "leave it in place",
-		"change the password of that admin (or delete that admin)", "rule out a platform of the same name"} {
+		"change the password of that admin (or delete that admin)", "rule out a platform of the same name",
+		"with one, stop here", "whatever the annotation `lasuite.startx.fr/legacy-client-pending` says",
+		"still names the client `lsn-operator`", "remove from it the `<realm>-realm` roles of the realms of this platform"} {
 		if !strings.Contains(para, want) {
 			t.Errorf("no %q in the None paragraph", want)
 		}
@@ -224,8 +232,26 @@ func TestTheSafetySentencesOfIdentityMd(t *testing.T) {
 		"Tokens already issued live until they expire",
 		"Make your normal admin first",
 		"do the same for any admin that you gave that way",
-		"`umask 077; d=$(mktemp -d)`",
-		"at the end `rm -rf \"$d\"`",
+		"`( umask 077; d=$(mktemp -d) || exit 1; trap 'rm -rf \"$d\"' EXIT`",
+		"Run the whole sequence in one subshell, so that the umask does not leak",
+		"through a one-shot `kubectl exec ... -- kcadm.sh`, `\"$d\"` would expand on your workstation",
+		"never under `set -x` or `set -a`: xtrace prints the password, allexport exports it",
+		"The form runs in a subshell, so that the variable dies with it, also on Ctrl-C during `kubectl`",
+		"Never `kubectl apply` or `--save-config`",
+		"`kubectl annotate suiteplatform <name> lasuite.startx.fr/recheck=\"$(date +%s)\" --overwrite`",
+		"the next pass (at any moment: a change of a Suite or of the platform, or the poll)",
+		"If you did not change the secret, ask who did first: it may be a stop",
+		"then read `IdentityReady`: it is `False`, with `unauthorized_client` or `invalid_request`; if it stays `True`, the stop " +
+			"did not take.",
+		"Tokens already issued, which the operator reuses between passes, live until they expire.",
+		"Once the Secret is deleted, the stop holds only while every admin stays revoked; without the delete, the refusal holds " +
+			"even if an admin comes back.",
+		"stopping it stops every platform still on `v0.5` on that Keycloak: tell their owners first",
+		"Never restore a Secret from before the move",
+		"an AlreadyExists is never a reason for an apply or an edit",
+		"Make it, the first time too, with the stdin form of **A refused client**",
+		"`kubectl annotate secret <name>-keycloak-operator-client -n <namespace> lasuite.startx.fr/legacy-client-pending-`",
+		"at the end `rm -rf \"$d\" )`",
 	} {
 		if !strings.Contains(text, sentence) {
 			t.Errorf("no %q", sentence)
@@ -239,8 +265,8 @@ func TestTheSafetySentencesOfIdentityMd(t *testing.T) {
 		}
 		n++
 		// bash and zsh: read -p is the coprocess in zsh, so the prompt goes to stderr first (lsn-main's verdict on eb2d6866).
-		if !strings.HasPrefix(span, "printf 'Password: ' >&2 && IFS= read -rs pw && printf '\\n' >&2 && printf '%s' \"$pw\" | ") ||
-			!strings.Contains(span, "--from-file=password=/dev/stdin") || !strings.HasSuffix(span, "; unset pw") ||
+		if !strings.HasPrefix(span, "( printf 'Password: ' >&2 && IFS= read -rs pw && printf '\\n' >&2 && printf '%s' \"$pw\" | ") ||
+			!strings.Contains(span, "--from-file=password=/dev/stdin") || !strings.HasSuffix(span, "; rc=$?; unset pw; exit $rc )") ||
 			strings.Contains(span, "kubectl apply") {
 			t.Errorf("a Secret made with a password not from stdin, or applied: %q", span)
 		}
@@ -249,7 +275,7 @@ func TestTheSafetySentencesOfIdentityMd(t *testing.T) {
 		t.Errorf("only %d commands that make a Secret with a password", n)
 	}
 	// xtrace would print the password that the prompt keeps off the screen: both forms say so.
-	if c := strings.Count(text, "never under `set -x`"); c < n {
+	if c := strings.Count(text, "never under `set -x` or `set -a`"); c < n {
 		t.Errorf("%d commands that make a Secret with a password, %d say never under set -x", n, c)
 	}
 	// To stop the operator, every admin that it can use goes first, then the secret of the client; the delete of the Secret comes
@@ -269,11 +295,40 @@ func TestTheSafetySentencesOfIdentityMd(t *testing.T) {
 	// The whole stop sentence, so that a clause added inside it (", or deleting the Secret" after the regenerate) fails too
 	// (lsn-main's addendum 2 on eb2d6866).
 	const whole = "To stop the operator, in this order: first revoke every admin of the master realm that it can use (on an external " +
-		"Keycloak the admin of its `adminSecretRef`: disable it, or change its password in Keycloak; on a Keycloak that it runs, a " +
-		"bootstrap-admin Secret left behind and an initial admin enabled again); then regenerate the secret of the client in " +
-		"Keycloak, or disable its service-account user (`invalid_request`, which no realign undoes), leaving the client enabled and " +
-		"in place; delete the Secret only after that, if at all."
+		"Keycloak the admin of its `adminSecretRef`: disable it, or change its password in Keycloak; on a Keycloak that it runs: any " +
+		"bootstrap-admin Secret (delete it, and disable or delete that admin in Keycloak), and the initial admin unless " +
+		"`IdentityReady` says that it is disabled (disable it)); then regenerate the secret of the client in Keycloak (under a " +
+		"secret rotation policy, also invalidate the rotated secret: Console, Credentials, Invalidate, or " +
+		"`kcadm.sh delete clients/<id>/client-secret/rotated -r master --config <path>`), or disable its service-account user " +
+		"(`invalid_request`, which no realign undoes), leaving the client enabled and in place; delete the Secret only after that, " +
+		"if at all."
 	if !strings.HasPrefix(order, whole) {
 		t.Errorf("the stop sentence changed: %q", order[:min(len(order), len(whole)+80)])
+	}
+}
+
+// TestNoSecretReadPrintsItsValues (MUST 5 of lsn-main's verdict on ff94f655): no command of identity.md reads the annotations of a
+// Secret by value (a jsonpath of .metadata.annotations prints the last-applied copy of the password), and none reads a Secret whole
+// with -o yaml or -o json.
+func TestNoSecretReadPrintsItsValues(t *testing.T) {
+	raw := identityDoc(t)
+	whole := regexp.MustCompile(`(?i)kubectl\s.*\bget\s+secrets?\b.*(-o|--output)[ =]?['"]?(yaml|json)\b`)
+	n := 0
+	for _, span := range append(codeSpans(raw), commandLines(raw)...) {
+		if strings.Contains(span, "{.metadata.annotations}") {
+			t.Errorf("a read of the annotation values: %q", span)
+		}
+		if whole.MatchString(span) {
+			t.Errorf("a whole Secret printed: %q", span)
+		}
+		if strings.Contains(span, "kubectl get secret") && strings.Contains(span, "go-template") {
+			n++
+			if !strings.Contains(span, "{{range $k, $v := .metadata.annotations}}{{println $k}}{{end}}") {
+				t.Errorf("the annotation check prints more than the names: %q", span)
+			}
+		}
+	}
+	if n < 1 {
+		t.Error("no annotation check by names")
 	}
 }

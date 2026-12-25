@@ -719,6 +719,9 @@ func TestTheLongestRefusedReasonFitsTheCap(t *testing.T) {
 		if !strings.Contains(why, "stays refused") || !strings.Contains(why, want) {
 			t.Errorf("%s: %q", name, why)
 		}
+		if name == "external" && !strings.Contains(why, "unless it was revoked on purpose, restore the admin of the master realm") {
+			t.Errorf("external: no \"unless it was revoked on purpose\": %q", why)
+		}
 		if name == "managed" && !strings.HasSuffix(why, "ADR-0025)") || name == "external" &&
 			!strings.HasSuffix(why, "restore the admin of the master realm in the Secret "+dnsName253()+", its password from stdin (identity.md, "+
 				"A refused client)") {
@@ -805,25 +808,6 @@ func TestTheWaitingTextCapsTheAdminSecretRefName(t *testing.T) {
 	}
 }
 
-// TestTheNoneCleanupNeedsNoBootstrap (after lsn-security's reviewer A): the cleanup of a platform that stops managing the realms (identity.md, "On a platform that no
-// longer manages the realms") revokes lsn-operator-<platform> first; it must not then give that deleted client the roles of the client
-// of v0.5, nor keep the client of v0.5 until "the new bootstrap works": under None no bootstrap ever comes
-// (TestRevANoneMakesNoBootstrap), so the client of v0.5, with create-realm and the admin roles of the realms, stays for ever.
-func TestTheNoneCleanupNeedsNoBootstrap(t *testing.T) {
-	text := strings.Join(strings.Fields(identityDoc(t)), " ")
-	start := strings.Index(text, "**On a platform that no longer manages the realms**")
-	if start < 0 {
-		t.Fatal("no paragraph")
-	}
-	end := strings.Index(text[start:], "**A Suite that left the managed identity before")
-	para := text[start : start+end]
-	for _, bad := range []string{"once the new bootstrap works", "give its roles to `lsn-operator-<platform>`"} {
-		if strings.Contains(para, bad) {
-			t.Errorf("the cleanup under None says %q: %q", bad, para[strings.Index(para, "Once no Suite"):])
-		}
-	}
-}
-
 // TestOtherPlatformGrantsAreScopedByRecords (after lsn-security's reviewer A): wherever a text asks to give the client of each other platform the roles of the
 // shared client of v0.5, the realms are those that the records of its Suites name (the scope of "Shared Keycloaks"), never every
 // <realm>-realm that the shared client of v0.5 holds, which are the realms of every cluster.
@@ -897,22 +881,21 @@ func TestStoppingTheOperatorInTheOrderOfTheTextHolds(t *testing.T) {
 func TestTheHandGrantsKeepTheirGuards(t *testing.T) {
 	text := strings.Join(strings.Fields(identityDoc(t)), " ")
 	creds := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{annotationLegacyPending: "url:https://kc.example.org"}}}
-	texts := []string{legacyClause(externalTarget(keycloak.Config{URL: "https://kc.example.org"}, "kc-admin"), creds)}
-	for i := 0; ; {
-		j := strings.Index(text[i:], "give its roles to")
-		if j < 0 {
-			break
-		}
-		at := i + j
-		texts = append(texts, text[at:min(len(text), at+420)])
-		i = at + 1
+	start := strings.Index(text, "**The client of `v0.5` by hand**. In this order.")
+	if start < 0 {
+		t.Fatal("no canonical step")
 	}
+	end := strings.Index(text[start:], "and an admin works).")
+	if end < 0 {
+		t.Fatal("no end of the canonical step")
+	}
+	texts := []string{legacyClause(externalTarget(keycloak.Config{URL: "https://kc.example.org"}, "kc-admin"), creds),
+		text[start : start+end]}
 	for _, s := range texts {
-		if !strings.Contains(s, "impersonation") {
-			t.Errorf("no guard against impersonation: %q", s)
-		}
-		if !strings.Contains(s, "no platform of this Keycloak still uses it") {
-			t.Errorf("no guard for a platform still on the client of v0.5: %q", s)
+		for _, guard := range []string{"impersonation", "master-realm", "no other platform of this Keycloak still uses it"} {
+			if !strings.Contains(s, guard) {
+				t.Errorf("no guard %q: %q", guard, s)
+			}
 		}
 	}
 }
@@ -949,6 +932,7 @@ func TestAStopWithoutTheDeleteHolds(t *testing.T) {
 // passCase is one pass of bootstrapOperatorClient on a platform whose client was bootstrapped in the target (adapted from
 // lsn-security's reviewer B on eb2d6866).
 type passCase struct {
+	name, ns   string // the platform and its namespace, "dev" and "lasuite-dev" when empty
 	external   string // the name of adminSecretRef, "" for a managed Keycloak
 	clientErr  error  // what Keycloak answers to the login of the client of the operator
 	adminErr   error  // what Keycloak answers to the login of an admin; nil: it works
@@ -959,7 +943,10 @@ type passCase struct {
 
 func runPass(t *testing.T, c passCase) string {
 	t.Helper()
-	const name, ns = "dev", "lasuite-dev"
+	name, ns := c.name, c.ns
+	if name == "" {
+		name, ns = "dev", "lasuite-dev"
+	}
 	scheme := runtime.NewScheme()
 	if err := lasuitev1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
@@ -1091,7 +1078,7 @@ func TestALegacyMarkOfAnotherKeycloakKeepsTheV05Clause(t *testing.T) {
 func TestTheExternalV05ClauseKeepsItsGrantBounds(t *testing.T) {
 	const clause = "; the step of the client lsn-operator of the operator v0.5 is still to do, and the delete drops its mark: check " +
 		"by hand that that client is gone; if it is there, once the new bootstrap works, follow identity.md, The client of v0.5 by " +
-		"hand (never impersonation, never a role of master-realm), and delete it once no platform of this Keycloak still uses it"
+		"hand (never impersonation, never a role of master-realm), and delete it once no other platform of this Keycloak still uses it"
 	for name, c := range map[string]passCase{
 		"order": {clientErr: invalidClient(), adminThere: true, adminErr: wrongPassword(), refused: "url:https://kc.example.org"},
 		"C6":    {clientErr: unauthorizedClient(), adminThere: true},
@@ -1108,7 +1095,8 @@ func TestTheExternalV05ClauseKeepsItsGrantBounds(t *testing.T) {
 func TestTheFirstRefusedPassKeepsTheV05Clause(t *testing.T) {
 	for ext, want := range map[string]string{
 		"dev-admin": "before you restore the admin of adminSecretRef; the step of the client lsn-operator of the operator v0.5 is " +
-			"still to do, and the delete drops its mark: check by hand that that client is gone",
+			"still to do, and the delete of the Secret lasuite-dev/dev-keycloak-operator-client drops its mark: check by hand that " +
+			"that client is gone",
 		"": "before you give an admin; the step of the client lsn-operator of the operator v0.5 is still to do: the operator " +
 			"checks it again after the new bootstrap",
 	} {
@@ -1120,6 +1108,30 @@ func TestTheFirstRefusedPassKeepsTheV05Clause(t *testing.T) {
 			legacy: marker})
 		if !strings.Contains(why, want) || strings.Contains(why, "stays refused") {
 			t.Errorf("external %q: %q", ext, why)
+		}
+	}
+}
+
+// TestTheLongestFirstRefusedPassFitsTheCap: the first refused pass, which names the Secret whose delete drops the mark of the step of
+// the client of v0.5, keeps that clause and the hint whole under the cap with the longest names that the API server takes.
+func TestTheLongestFirstRefusedPassFitsTheCap(t *testing.T) {
+	ns := strings.Repeat("n", 63)
+	for _, ext := range []string{"", dnsName253()} {
+		marker := "kc-uid"
+		if ext != "" {
+			marker = "url:https://kc.example.org"
+		}
+		why := runPass(t, passCase{name: dnsName253(), ns: ns, external: ext, clientErr: invalidClient(), adminThere: true,
+			adminErr: wrongPassword(), legacy: marker})
+		if len(why) > maxConditionMessage || capCondition(why) != why {
+			t.Errorf("external %v: %d bytes, over the cap", ext != "", len(why))
+		}
+		end := "ADR-0025)"
+		if ext != "" {
+			end = "its password from stdin (identity.md, A refused client)"
+		}
+		if !strings.Contains(why, "of the operator v0.5 is still to do") || !strings.HasSuffix(why, end) {
+			t.Errorf("external %v: %q", ext != "", why)
 		}
 	}
 }
