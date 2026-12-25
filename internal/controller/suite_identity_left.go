@@ -142,8 +142,8 @@ func (r *SuiteReconciler) leftRealms(ctx context.Context, s *lasuitev1alpha1.Sui
 	waiting := func(reason, msg string) { setLeftoverOrKept(s, names, managed, reason, msg) }
 	if !recordsThisKeycloak(rec, sp) {
 		setLeftover(s, lasuitev1alpha1.ReasonRecordMismatch, fmt.Sprintf("the realms %s were recorded on another Keycloak than the "+
-			"one of SuitePlatform %s now: the operator touches none of them; remove the clients of this Suite there by hand "+
-			"(identity.md)", cappedNames(names), sp.Name))
+			"one of SuitePlatform %s now: the operator touches none of them; at the address of your records, under the guard of "+
+			"identity.md, remove the clients of this Suite there by hand", cappedNames(names), sp.Name))
 		return 0, nil
 	}
 	if managed != "" && !identityReconciled(s) {

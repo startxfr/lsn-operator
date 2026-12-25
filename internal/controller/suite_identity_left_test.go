@@ -317,6 +317,9 @@ var _ = Describe("Suite left identity", func() {
 			c := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityLeftover, metav1.ConditionTrue,
 				lasuitev1alpha1.ReasonRecordMismatch)
 			Expect(c.Message).To(ContainSubstring(realm))
+			// The place and the guard before the order (S5 of lsn-main's verdict on d11615fd).
+			Expect(c.Message).To(ContainSubstring("the operator touches none of them; at the address of your records, under the " +
+				"guard of identity.md, remove the clients of this Suite there by hand"))
 			Expect(fake.Calls).To(BeEmpty(), "%s: no call to Keycloak", change)
 			Expect(ownedBy(fake, realm, "default/"+name)).To(ConsistOf("docs", "drive", "messages"))
 		}
@@ -3560,7 +3563,7 @@ func TestRecordRealm(t *testing.T) {
 	if err := r.recordRealm(ctx, s, again, "c", true); err != nil {
 		t.Fatal(err)
 	}
-	expectResiduals(t, cl, sp, rec, "the realms d were", "d", "a", "b")
+	expectResiduals(t, cl, sp, rec, "realms d were recorded", "d", "a", "b")
 	// T6 of the R11 re-check: another Keycloak: the realm recorded now is a RecordMismatch entry too, since the old Keycloak still
 	// holds its clients.
 	// S5 of lsn-main's review of 11fc4df1: that realm is in use on the Keycloak of the new key, and its entry has a reason of its own,
@@ -3572,7 +3575,7 @@ func TestRecordRealm(t *testing.T) {
 	if err := r.recordRealm(ctx, s, moved, "c", true); err != nil {
 		t.Fatal(err)
 	}
-	expectResiduals(t, cl, sp, rec, "the realms e were", "c/"+residualEndpointChanged, "e", "d", "a", "b")
+	expectResiduals(t, cl, sp, rec, "realms e were recorded", "c/"+residualEndpointChanged, "e", "d", "a", "b")
 	select {
 	case e := <-rec.Events:
 		if !strings.Contains(e, "IdentityEndpointChanged") || !strings.Contains(e, "realm c, SuitePlatform p: ") ||

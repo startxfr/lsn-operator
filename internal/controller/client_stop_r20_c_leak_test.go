@@ -6,7 +6,8 @@ SPDX-License-Identifier: MIT
 
 package controller
 
-// Adopted from reviewer C of lsn-security's R11 on 3fbec79a (revc_tag20_leak_test.go), lint only (no condition changed).
+// Adopted from reviewer C of lsn-security's R11 on 3fbec79a (revc_tag20_leak_test.go), lint only; then revc20Check got the checks of revc21Check
+// (T7 of lsn-main's addendum 1 on 4c1b6cdb): conditions added, none removed.
 
 // Reviewer C (secrets and supply chain) on 3fbec79a. Every new text of the delta that reaches a
 // condition (why, note: IdentityReady, which every Suite of the platform copies), an Event or a log line, fed with fake secrets:
@@ -72,8 +73,6 @@ func revc20New(t *testing.T, d *d3) *revc20Capture {
 	return c
 }
 
-// revc20Check fails on any fake secret (whole or in a 64-byte window), any part of the mark value, and any raw control byte of the
-// client id, in the texts of the pass (why, note, error), the log, or an Event.
 // revc20B64 is every base64 form (std and raw URL) in which a secret shows inside a larger encoded blob, at each of the 3 alignments
 // (revc21B64 of reviewer C of lsn-security's R12 on 4c1b6cdb).
 func revc20B64(secrets ...string) []string {
@@ -91,6 +90,8 @@ func revc20B64(secrets ...string) []string {
 	return out
 }
 
+// revc20Check fails on any fake secret (whole or in a 64-byte window), any part of the mark value, and any raw control byte of the
+// client id, in the texts of the pass (why, note, error), the log, or an Event.
 func revc20Check(t *testing.T, name string, c *revc20Capture, texts []string, secrets ...string) {
 	t.Helper()
 	c.mu.Lock()

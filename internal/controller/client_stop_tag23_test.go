@@ -42,16 +42,18 @@ func TestTheKeyTestNeverOverridesTheRecordsOfACopy(t *testing.T) {
 	text := tag23Doc(t)
 	for _, want := range []string{
 		// EndpointChanged.
-		"It is the same Keycloak only when the new key shows on the former URL and your records show no copy and no former host " +
-			"name or proxy moved to the new server (one server under a new host name or path): do nothing to its clients, and " +
-			"remove the entry.",
+		"It is the same Keycloak only when the new key shows on the former URL and your records show no copy and " +
+			"no former host name or proxy moved to the new server (one server under a new host name or path; a " +
+			"redirect from the former URL to the new one counts only with records of one server renamed; a former " +
+			"server on the same database is the same Keycloak too): do nothing to its clients, and remove the entry.",
 		"If it is another Keycloak, or the former one of a copy (your records show a copy, or you cannot rule one out; " +
 			"after a copy, first the admin passwords of the new Keycloak, and the other first steps of **A copy** there, whatever the platform), remove the clients of this Suite in that realm of the former one, at the address that your records give for it,",
 		// The branch of another Keycloak needs the records too, in both directions (H1 of lsn-main's verdict on 4c1b6cdb).
-		"- **Another Keycloak** (both URLs print a `kid` and none in common, and your records show no copy: another Keycloak, " +
-			"under the guard above. With a copy in your records, or one you cannot rule out, it is a copy (keys rotated after " +
-			"the copy show none in common too): **A copy**. Also no new `kid` at 2 and your records show no copy, or another " +
-			"server or database that its owner showed; for a copy, the former one; always under the guard above):",
+		"- **Another Keycloak** (both URLs print a `kid` and none in common, and your records show no copy: " +
+			"another Keycloak, under the guard above. With a copy in your records, or one you cannot rule out, it is " +
+			"a copy (keys rotated after the copy show none in common too): **A copy**. Also no new `kid` at 2 and " +
+			"your records show no copy, or another database that its owner showed (another server on the same " +
+			"database is the same Keycloak); for a copy, the former one; always under the guard above):",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("no %q", want)
@@ -78,15 +80,19 @@ func TestNoKidPrintedIsADoubt(t *testing.T) {
 	for _, want := range []string{
 		// command, SSL_CERT_DIR, the env form and strings (NITs of lsn-main's verdict on 4c1b6cdb).
 		// -L with --max-redirs 0 and cat -vet (N-3 and N-4 of lsn-main's addendum 1 on 4c1b6cdb).
-		"1. read the public keys of the master realm on each URL, with no credentials, both reads within a minute: `command curl " +
-			"-q -fsS -L --max-redirs 0 --proto '=https' --noproxy '*' '<url>/realms/master/protocol/openid-connect/certs' | jq -r " +
-			"'.keys[].kid | strings' | cat -vet` (`command` skips a shell alias or function named `curl`, which could put flags " +
-			"before `-q`; `-q` first, so that no `~/.curlrc` adds `-k`, `-L` or credentials; `-L` with `--max-redirs 0` turns any " +
-			"redirect into an error (curl exits 47 and prints nothing), where without `-L` curl prints the body of a redirect and " +
-			"exits 0, even under `-f`; `cat -vet` ends each `kid` with `$` and shows its control bytes; `--noproxy '*'` keeps `HTTPS_PROXY` " +
-			"and `ALL_PROXY` out; never `-k`, and the URL with no user information; a read through a proxy, or under a CA that is " +
-			"not the usual one, such as `CURL_CA_BUNDLE`, `SSL_CERT_FILE` or `SSL_CERT_DIR` set to another path, is a doubt; `env " +
-			"-u CURL_CA_BUNDLE -u SSL_CERT_FILE -u SSL_CERT_DIR` in place of `command` drops those three and skips an alias too)",
+		"1. read the public keys of the master realm on each URL, with no credentials, both reads within a " +
+			"minute: `command curl -q -fsS -L --max-redirs 0 --proto '=https' --noproxy '*' " +
+			"'<url>/realms/master/protocol/openid-connect/certs' | command jq -r '.keys[].kid | strings' | command " +
+			"cat -vet` (`command` skips a shell alias or function named `curl`, which could put flags before `-q`; " +
+			"`-q` first, so that no `~/.curlrc` adds `-k`, `-L` or credentials; `-L` with `--max-redirs 0` turns any " +
+			"redirect with a `Location` into an error (curl exits 47 and prints nothing), where without `-L` curl " +
+			"prints the body of a redirect and exits 0, even under `-f`; a 3xx with no `Location` is not followed, " +
+			"and curl prints its body; `cat -vet` ends each line with `$` and shows the control bytes of a `kid`, and " +
+			"a `kid` that holds a newline prints as two lines, which only adds kids (the safe direction); `--noproxy " +
+			"'*'` keeps `HTTPS_PROXY` and `ALL_PROXY` out; never `-k`, and the URL with no user information; a read " +
+			"through a proxy, or under a CA that is not the usual one, such as `CURL_CA_BUNDLE`, `SSL_CERT_FILE` or " +
+			"`SSL_CERT_DIR` set to another path, is a doubt; `env -u CURL_CA_BUNDLE -u SSL_CERT_FILE -u SSL_CERT_DIR` " +
+			"in place of `command` drops those three and skips an alias too)",
 		"A URL counts only when its read prints at least one `kid`: a redirect, an error, a TLS error, a page or an empty set " +
 			"prints nothing (`jq` prints nothing for an empty input either), and no `kid` printed is a doubt (3), never \"no `kid` " +
 			"in common\".",
@@ -131,9 +137,12 @@ func TestTheGuardComesBeforeAnyChangeThroughAFormerAddress(t *testing.T) {
 	for _, want := range []string{
 		// The guard opens with the records, the copy, the admin passwords and the host, before any password is typed (H2 of
 		// lsn-main's verdict on 4c1b6cdb); its key read names the test provider (S7): client_stop_tag24_test.go pins the steps.
-		"The guard, before any change through a former address (the clean-up of another Keycloak, the former one of a copy, an " +
-			"entry `EndpointChanged`, or a delete that a note of the operator names): keep the passive test key of 2 on the new " +
-			"Keycloak (add it now if 1 already said another Keycloak). Then, in this order, before any password is typed:",
+		"The guard, before any change through a former address (the clean-up of another Keycloak, the former one " +
+			"of a copy, an entry `EndpointChanged` or `RecordMismatch`, or a delete that a note of the operator " +
+			"names): keep the passive test key of 2 on the new Keycloak (add it now if you did not reach 2), and run " +
+			"the read of 1 on the address you log in at, right before; the positive read below uses a `kid` that this " +
+			"read printed, and \"the former host\" in 4 is the host of that address. Then, in this order, before any " +
+			"password is typed:",
 		"If the control or the positive read fails, or the test key is there, or the list cannot be read: stop, that address may " +
 			"reach the new Keycloak; take the own address of the former server from your records, or it is a doubt (3). Delete the " +
 			"test key only once the clean-up is done.",
@@ -173,8 +182,9 @@ func TestTheGuardComesBeforeAnyChangeThroughAFormerAddress(t *testing.T) {
 func TestTheTestKeyIsPassive(t *testing.T) {
 	text := tag23Doc(t)
 	for _, want := range []string{
-		"2. add a passive test key through the new URL only, with an admin of the new Keycloak (on a Keycloak that the operator " +
-			"runs, once its initial admin is retired, one that you made: **The console**):",
+		"2. add a passive test key through the new URL only, with an admin of the new Keycloak (on a Keycloak " +
+			"that the operator runs, an admin that you made (**The console**), never the initial admin, which is not " +
+			"retired while a mark is there):",
 		// Never an imported private key (S-E of lsn-security's R11 on 3fbec79a).
 		"Add provider, `rsa-generated` only (never a provider that imports a private key: `rsa`, `rsa-enc` or `java-keystore`, " +
 			"whose private part would let whoever holds it forge master tokens until the key is deleted), with a name of its own " +
@@ -196,16 +206,25 @@ func TestTheTestKeyIsPassive(t *testing.T) {
 // named kubectl, adds a -v of 8 or more, which logs the answer, the whole Secret (a DELETE answers with the object), or a -o yaml.
 func TestEverySecretCommandTurnsTheKubercOff(t *testing.T) {
 	raw := strings.ReplaceAll(identityDoc(t), "\\\n", " ")
-	cmd := regexp.MustCompile(`(\S*\s+\S*)\s+kubectl (-n <namespace> )?(get|delete|create|annotate) secrets?\b`)
+	// kubectl at the start of a line or of a code span too, then a separate check of what comes before it on its line (X9 of lsn-main's
+	// addendum 2 on d11615fd: a span that began with a bare kubectl had a backtick before it, which the former regex never matched).
+	cmd := regexp.MustCompile("(?m)(^|[\\s`])kubectl (-n <namespace> )?(get|delete|create|annotate) secrets?\\b")
 	n := 0
-	for _, m := range cmd.FindAllStringSubmatch(raw, -1) {
+	for _, loc := range cmd.FindAllStringIndex(raw, -1) {
 		n++
-		if !strings.HasSuffix(m[1], "KUBERC=off command") {
-			t.Errorf("a command on a Secret without KUBERC=off: %q", m[0])
+		start := loc[0]
+		if raw[start] != 'k' {
+			start++ // the blank or the backtick before kubectl
+		}
+		line := raw[strings.LastIndex(raw[:start], "\n")+1 : start]
+		if !strings.HasSuffix(line, "KUBERC=off command ") {
+			t.Errorf("a command on a Secret without KUBERC=off command: %q", raw[start:min(len(raw), start+80)])
 		}
 	}
-	if n < 16 {
-		t.Errorf("only %d commands on a Secret", n)
+	// The real count, on purpose: a command on a Secret that loses its prefix changes it (X9), and any new command on a Secret in
+	// identity.md must update this count, so that its prefix is checked by a person too.
+	if n != 17 {
+		t.Errorf("%d commands on a Secret, want 17: update this count with the doc", n)
 	}
 }
 
@@ -251,9 +270,10 @@ func TestNoRecordOfTheFormerKeycloakIsADoubt(t *testing.T) {
 			"hand**), and remove the annotation (below). With no records, it is no record of the former Keycloak: a doubt (3). " +
 			"If the audit log shows that the operator's service account wrote the mark, there was a switch that your records miss: " +
 			"a doubt until they place it, never a reason to remove the mark.",
-		"Until then the residuals stay: the mark, so the operator keeps the admins of this Keycloak; `lsn-operator-<platform>` " +
-			"and `lsn-operator` there, with their secrets; and the former admin, whose password is in old backups of the " +
-			"`adminSecretRef` Secret.",
+		"Until then the residuals stay: the mark, so the operator keeps the admins of this Keycloak; " +
+			"`lsn-operator-<platform>` and `lsn-operator` there, with their secrets; with a mark of another Keycloak, " +
+			"`lsn-operator-<platform>` of this Keycloak has the secret of the former one; and the former admin, whose " +
+			"password is in old backups of the `adminSecretRef` Secret.",
 		"reach it over `https` only (a former URL in `http` is read over `https`, or it is a doubt)",
 	} {
 		if !strings.Contains(text, want) {
@@ -273,8 +293,9 @@ func TestACopyCopiesTheCredentials(t *testing.T) {
 		"a copy carries the users of the master realm and the hashes of their passwords, so the former admins are admins of this " +
 			"Keycloak too, and typing one at the former URL gives a password of the live server to whoever controls that URL.",
 		// The steps of a copy, in order, are pinned by client_stop_tag24_test.go (H4 of lsn-main's verdict on 4c1b6cdb).
-		"First, on the new Keycloak, before any clean-up through the former URL, in this order: 1. change the passwords of its " +
-			"admins of the master realm (or delete those that the platform does not use now);",
+		"First, on the new Keycloak, before any clean-up through the former URL, in this order: 1. change the " +
+			"passwords of the admins of the master realm, and delete only those that no platform of any cluster and " +
+			"no person uses now.",
 		"Never through a former URL where the new key shows: that is the live server.",
 		"the keys of the realms, and the clients and the admins of the master realm with their secrets and passwords.",
 	} {

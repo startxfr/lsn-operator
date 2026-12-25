@@ -298,7 +298,8 @@ func TestAV05MarkOfAnotherKeycloakIsNeverActedOn(t *testing.T) {
 				"or a copy: on another Keycloak or the former one of a copy (after a copy, first the admin passwords of the new "+
 				"Keycloak), give lsn-operator-<platform> nothing there, and delete it there once that address is shown not to "+
 				"reach this Keycloak and not to share its database, and no platform of the same name uses it there; on the same "+
-				"server keep it; in doubt, delete nothing through the former URL; then remove the annotation "+
+				"Keycloak (the same server, or one on the same database) keep it; in doubt, delete nothing through the former URL; "+
+				"then remove the annotation "+
 				"lasuite.startx.fr/legacy-client-pending of the Secret of the client of the operator; if this platform moved from "+
 				"lsn-operator while that mark was there, the step is due on this Keycloak too (identity.md, The client of v0.5 by "+
 				"hand)") {

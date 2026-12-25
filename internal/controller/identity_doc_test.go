@@ -149,6 +149,10 @@ func TestTheV05GrantsAreTheCreatorRoles(t *testing.T) {
 		}
 	}
 	for i := strings.Index(text, "impersonation"); i >= 0; i = next(text, i, "impersonation") {
+		// The one residual that names it as copied, never as a grant (R1's nit of lsn-main's verdict on d11615fd).
+		if strings.HasPrefix(text[i:], "impersonation` included when the copied client holds it, a residual as the others of this list") {
+			continue
+		}
 		if before := strings.ToLower(text[max(0, i-7):i]); before != "never `" {
 			t.Errorf("impersonation not as \"never impersonation\": %q", text[max(0, i-40):min(len(text), i+20)])
 		}
@@ -246,8 +250,8 @@ func TestTheSafetySentencesOfIdentityMd(t *testing.T) {
 		"until you remove the mark, the operator retires no admin",
 		"never give `lsn-operator-<platform>` anything there",
 		"Give `lsn-operator-<platform>` nothing, then delete it there",
-		"Only once that clean-up is done, remove the annotation (when it is there; after a copy, the new bootstrap has already " +
-			"removed it):",
+		"Only once that clean-up is done, remove the annotation (when it is there; after a copy, the delete of " +
+			"the Secret at step 3 of **A copy** has already removed it):",
 		"`lsn-operator`: if another platform still on `v0.5` logs in with it there, leave it in place, remove from it",
 		"Once the platform names the new Keycloak, tell the same server from another one or a copy, and do the clean-up of the " +
 			"former Keycloak (**The step of `v0.5` on a former Keycloak**, also with no mark when the Secret named `lsn-operator`)",

@@ -257,8 +257,9 @@ func TestTheProofTheLookupAndTheRemovalUseTheTarget(t *testing.T) {
 // not on this Keycloak, with the pointer to the clean-up of the former one. A move where it logs in does not say it.
 func TestAGoneMoveSaysTheFormerKeycloak(t *testing.T) {
 	const want = "the client lsn-operator of the operator v0.5 is not on this Keycloak: if this platform used another Keycloak " +
-		"before, clean that one up by hand, deleting nothing through an address before it is shown not to reach this Keycloak and " +
-		"not to share its database (identity.md, The step of v0.5 on a former Keycloak)"
+		"before, clean that one up by hand (after a copy, first the admin passwords of the new Keycloak), deleting nothing through " +
+		"an address before it is shown not to reach this Keycloak and not to share its database (identity.md, The step of v0.5 on " +
+		"a former Keycloak)"
 	for _, there := range []bool{false, true} {
 		d := newD3(t)
 		withKeycloak26(d)

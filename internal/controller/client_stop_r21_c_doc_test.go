@@ -6,7 +6,8 @@ SPDX-License-Identifier: MIT
 
 package controller
 
-// Adopted from reviewer C of lsn-security's R12 on 4c1b6cdb (zz_revc21_doc_test.go), with the anchors adapted where said.
+// Adopted from reviewer C of lsn-security's R12 on 4c1b6cdb (zz_revc21_doc_test.go), with the anchors adapted where said, and "Scratch specs, not for the
+// commit." taken out of its header.
 
 // Reviewer C (secrets, manual commands, test strength) of the gate on 4c1b6cdb: what the read of the keys of identity.md really does
 // as written (curl 7.76.1 + jq 1.6, run against a local https server on 127.0.0.1 only, fake kids).

@@ -6,7 +6,7 @@ SPDX-License-Identifier: MIT
 
 package controller
 
-// Adopted from reviewer A of lsn-security's R12 on 4c1b6cdb (zz_reva21_doc_test.go), with the doc anchors adapted to the wording of the fold where said.
+// Adopted from reviewer A of lsn-security's R12 on 4c1b6cdb (zz_reva21_doc_test.go), with the doc anchors adapted to the wording of the fold where said, and a guard before a slice.
 
 // Reviewer A (threat model) of the gate on 4c1b6cdb: the text that a person follows in identity.md, "The step of v0.5 on a former
 // Keycloak", EndpointChanged, and the operator texts that send a person there. Each spec FAILS on 4c1b6cdb.
@@ -76,7 +76,11 @@ func TestRevA21NoKidInCommonNeverOverridesTheRecordsOfACopy(t *testing.T) {
 	head := between(t, text, "- **Another Keycloak** (", "always under the guard above)")
 	// Anchor adapted: the second key test of the head now starts with ". Also no new `kid` at 2" (H1 of lsn-main's verdict on
 	// 4c1b6cdb).
-	first := head[:strings.Index(head, ". Also no new `kid` at 2")]
+	k := strings.Index(head, ". Also no new `kid` at 2")
+	if k < 0 { // a guard before the slice (lsn-security's interim on d11615fd)
+		t.Fatalf("no second key test in the head of another Keycloak: %q", head)
+	}
+	first := head[:k]
 	if !strings.Contains(first, "records") {
 		t.Errorf("the branch of another Keycloak takes no kid in common alone, whatever the records of a copy: %q", first)
 	}

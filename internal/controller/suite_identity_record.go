@@ -70,9 +70,7 @@ func (r *SuiteReconciler) recordRealm(ctx context.Context, s *lasuitev1alpha1.Su
 				return err
 			}
 			if len(mismatched) > 0 {
-				r.warn(s, "IdentityRecordReplaced", "the realms %s were recorded on another Keycloak than the one of SuitePlatform %s "+
-					"now: the operator no longer follows them, and they are in status.identityResiduals of the platform; remove "+
-					"the clients of this Suite there by hand (identity.md)", cappedNames(mismatched), sp.Name)
+				r.warn(s, "IdentityRecordReplaced", recordReplacedWarning, cappedNames(mismatched), sp.Name)
 			}
 			if changed {
 				r.warn(s, "IdentityEndpointChanged", endpointChangedWarning, realm, sp.Name)
@@ -156,6 +154,12 @@ func cappedNames(names []string) string {
 	}
 	return b.String()
 }
+
+// recordReplacedWarning is the Warning IdentityRecordReplaced: the guard of identity.md comes before the order to remove the clients,
+// so that a cut never leaves the order alone (S5 of lsn-main's verdict on d11615fd); with the longest names it fits capNote.
+const recordReplacedWarning = "realms %s were recorded on another Keycloak than that of SuitePlatform %s now, and are in its " +
+	"status.identityResiduals: at the address of your records, under the guard of identity.md, remove the clients of this Suite " +
+	"there by hand"
 
 // endpointChangedWarning is the Warning IdentityEndpointChanged: the test of identity.md, never the URL alone. A new key that shows on
 // the former URL proves only which server that URL reaches now, and a copy keeps the former server running elsewhere (MUST 11 and

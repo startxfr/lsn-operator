@@ -6,7 +6,8 @@ SPDX-License-Identifier: MIT
 
 package controller
 
-// Adopted from reviewer C of lsn-security's R12 on 4c1b6cdb (zz_revc21_strength_test.go), unchanged but this line.
+// Adopted from reviewer C of lsn-security's R12 on 4c1b6cdb (zz_revc21_strength_test.go), unchanged but this line and "Scratch specs." taken out of its
+// header.
 
 // Reviewer C (test strength) of the gate on 4c1b6cdb: two call sites of the fold that no spec of the commit pins (mutants that survive
 // the whole package): the lock of the mark written by the check of D3, and the condition of d3RanNote. Fake data only.

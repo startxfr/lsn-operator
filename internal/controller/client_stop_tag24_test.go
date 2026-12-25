@@ -37,18 +37,27 @@ func TestTheGuardOpensWithTheRecordsTheCopyThePasswordsAndTheHost(t *testing.T) 
 			"checked). One database, or one that replicates to or from the new one: stop, it is the same Keycloak. No record of the " +
 			"databases: a doubt (3);",
 		"2. after a copy, or when you cannot rule one out: only once the first steps of **A copy** are done on the new Keycloak;",
-		"3. whatever your records say: if the master realm of the new Keycloak has a user with the former admin's name, change " +
-			"that password there first (a copy or the same server carries it). First put the new password in the Secret that " +
-			"holds it (`adminSecretRef` from stdin, or the bootstrap-admin Secret), or the new bootstrap has no admin;",
-		"4. on the login page, before you type: the address bar shows the former host over `https`. Type the password on no " +
-			"other host.",
+		"3. whatever your records say: if the master realm of the new Keycloak has a user with the former admin's " +
+			"name, and that user is the admin that this platform's operator uses (its `adminSecretRef`; on a Keycloak " +
+			"that the operator runs, the initial admin `<name>-keycloak-initial-admin` while it is not retired, or a " +
+			"bootstrap-admin Secret that waits; never a bootstrap-admin Secret on an external Keycloak), put the new " +
+			"password in that Secret (from stdin, as in **A refused client** or **A new bootstrap**) and change it in " +
+			"Keycloak, then check a login with it, all before step 3 of **A copy**. If another platform uses that " +
+			"user, tell its owner, who does the same in its own Secret. Any other user of that name: change it in " +
+			"Keycloak only;",
+		"4. on the login page, before you type: the address bar shows the former host over `https`. Type the " +
+			"password on no other host. A browser proxy (a PAC file, a TLS-inspecting proxy) or a CA added to the " +
+			"browser is a doubt (3).",
 		// S7 of lsn-main's addendum 1 on 4c1b6cdb: the control read, the positive read, then the absence, in the same view.
-		"Then log in at the former address with its own admin from your records, and read the keys, the same view in both " +
-			"consoles (master realm: Realm settings, Keys, Keys list, with the filter on the passive keys, or every key), so that " +
-			"the read measures the effect, whatever the default filter of a console is:",
-		"1. a control read, right before: the console of the new Keycloak lists the `kid` of the test key in that view;",
-		"2. a positive read: the former console lists, in that view, a `kid` that the former URL printed at 1, so that the view " +
-			"shows its keys;",
+		"Then log in at the former address with its own admin from your records, and read the keys, the same view " +
+			"in both consoles (master realm: Realm settings, Keys): Keys list with its default filter (named `Active " +
+			"keys` in Keycloak 26.0.0, where it lists every key; the control read proves that the view shows the " +
+			"passive test key). The `Passive keys` filter hides the former server's active keys: never use it for the " +
+			"positive read; read it in addition for read 3 if you like:",
+		"1. a control read, right before: the console of the new Keycloak lists the `kid` of the test key in that " +
+			"view, and its Keys, Providers shows the test provider by its name;",
+		"2. a positive read: the former console lists, in that view, a `kid` that the read of 1 on that address " +
+			"printed, so that the view shows its keys;",
 		"3. then the former console does not list the `kid` of the test key in that view, and Keys, Providers shows no provider " +
 			"of its name (that read carries the token of the admin, so no cache answers it).",
 	}
@@ -98,10 +107,15 @@ func TestACopyRetiresWhatItCarriesBeforeTheSecretGoes(t *testing.T) {
 		"A copy also carries the private keys of every realm, the sessions, and the other confidential clients of master and of " +
 			"the realms of the Suites, with their secrets.",
 		"First, on the new Keycloak, before any clean-up through the former URL, in this order:",
-		"1. change the passwords of its admins of the master realm (or delete those that the platform does not use now); for the " +
-			"admin that the operator uses, first put the new password in the Secret that holds it, as in the guard;",
-		"2. the copied `lsn-operator` there: remove its `<realm>-realm` roles of the realms that are not this platform's, or " +
-			"delete it once no platform of any cluster logs in with it, and tell those owners (**The client of `v0.5` by hand**);",
+		"1. change the passwords of the admins of the master realm, and delete only those that no platform of any " +
+			"cluster and no person uses now. For an admin that a platform uses, its Secret gets the new password " +
+			"first: for this platform, as in the guard; for another platform, tell its owner, who changes it in its " +
+			"own Secret first;",
+		"2. the copied `lsn-operator` there: remove its `<realm>-realm` roles of the realms that are not this " +
+			"platform's, or delete it once no platform of any cluster logs in with it, and tell those owners (**The " +
+			"client of `v0.5` by hand**). On a Keycloak that the operator runs, do step 2 of **A copy** before the " +
+			"platform names the copy: a switch makes the next pass a bootstrap, whose check runs the step of the " +
+			"client of `v0.5`;",
 		"3. only then give the copied `lsn-operator-<platform>` of this platform a new secret: note the mark first (the names " +
 			"only, as in **A refused client**: a reminder, never an address), then delete the Secret " +
 			"`<name>-keycloak-operator-client`, with an admin that works (**A new bootstrap**): `KUBERC=off command kubectl -n " +
@@ -112,9 +126,19 @@ func TestACopyRetiresWhatItCarriesBeforeTheSecretGoes(t *testing.T) {
 			"`lsn-operator-<platform>`, then deletes it (the operator sees the platforms of this cluster only): hence 2 first;",
 		"4. delete the copied `lsn-operator-<platform>` of the platforms that do not use the new Keycloak, after telling their " +
 			"owners (a password changed on the former server only leaves the copy valid);",
-		"5. in master: add active `rsa-generated` keys and delete the copied key providers, sign out its sessions, and " +
-			"regenerate the secrets of its other confidential clients. The keys of the realms of the platform are a residual, " +
-			"rotated at the choice of their owner.",
+		"5. in master: add active generated keys (`rsa-generated`, `rsa-enc-generated`, `hmac-generated`, " +
+			"`aes-generated`) and delete the copied key providers, but keep the passive test key until the clean-up " +
+			"is done; sign out its sessions; regenerate the secrets of the other confidential clients that no " +
+			"platform uses. For the `lsn-operator-<p>` of another platform on this Keycloak, tell its owner, who " +
+			"gives it a new secret through its own way out (**A new bootstrap**); never regenerate `lsn-operator` " +
+			"while a platform still on `v0.5` logs in with it (that is a stop: **To stop the operator**). The keys of " +
+			"the realms of the platform are a residual, and so are the secrets of the confidential clients of the " +
+			"realms of the Suites (`serviceaccount-messages` included, which can manage the users of its realm): as " +
+			"long as the former copy, its database or its backups keep those realms, whoever holds them signs tokens " +
+			"that the live realms accept, and logs in there as those clients. To end it: in each realm of the " +
+			"platform, add active `rsa-generated` keys and delete the copied key providers, and give the clients of " +
+			"the Suites new secrets through their own way out; or delete those realms on the former copy, its " +
+			"database and its backups.",
 		"Then, on the new Keycloak, the steps of the same Keycloak above. Never through a former URL where the new key shows: " +
 			"that is the live server.",
 	}
@@ -132,11 +156,13 @@ func TestACopyRetiresWhatItCarriesBeforeTheSecretGoes(t *testing.T) {
 	}
 	for _, want := range []string{
 		// The residual of D3 on a copy, at the step of the client of v0.5.
-		"- On a copy of another Keycloak, the copied `lsn-operator` holds the `<realm>-realm` roles of every realm of the copy, " +
-			"those of the platforms of the former server included: the step copies them all to `lsn-operator-<platform>`, a " +
-			"residual of `v0.11` (**A copy**, in **The step of `v0.5` on a former Keycloak**, removes the others by hand first).",
-		"Only once that clean-up is done, remove the annotation (when it is there; after a copy, the new bootstrap has already " +
-			"removed it):",
+		"- On a copy of another Keycloak, the copied `lsn-operator` holds the `<realm>-realm` roles of every " +
+			"realm of the copy, those of the platforms of the former server included: the step copies them all to " +
+			"`lsn-operator-<platform>`, `impersonation` included when the copied client holds it, a residual as the " +
+			"others of this list (**A copy**, in **The step of `v0.5` on a former Keycloak**, removes the others by " +
+			"hand first).",
+		"Only once that clean-up is done, remove the annotation (when it is there; after a copy, the delete of " +
+			"the Secret at step 3 of **A copy** has already removed it):",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("no %q", want)
@@ -149,29 +175,45 @@ func TestTheTag24DocSentences(t *testing.T) {
 	text := tag23Doc(t)
 	for _, want := range []string{
 		// S1.
-		"one server under a new host name or path, or a Keycloak resource made again on its own database; or a former server on " +
-			"the same database (the guard)):",
+		"one server under a new host name or path (a redirect to the new URL counts only with records of one " +
+			"server renamed), or a Keycloak resource made again on its own database kept in place; or a former server " +
+			"on the same database (the guard)):",
 		"A former instance on the same database serves the live data, every admin and client included: its owner stops it or " +
 			"cuts it from the database.",
 		// S2.
 		"At 2 as at 1, a read of the former URL that prints no `kid` is a doubt (3); \"no new `kid`\" means that it printed its " +
 			"kids without the new one. A new `kid` that does not show on the new URL within a few minutes is a doubt too.",
 		// S3.
-		"If the Secret was not deleted at the switch (a mark of another Keycloak shows it), the client of the new Keycloak has " +
-			"the secret of the former one: once the clean-up is done and the mark noted, give it a new secret (delete the Secret " +
-			"with an admin that works: **A new bootstrap**); after a copy into a Keycloak that the operator runs, only after step 2 " +
-			"of **A copy** on the copied `lsn-operator` there, since that delete lets its check copy every `<realm>-realm` role of " +
-			"a tagged `lsn-operator`;",
+		"If the Secret was not deleted at the switch (a mark of another Keycloak shows it; no mark does not prove " +
+			"that it was), the client of the new Keycloak has the secret of the former one: it gets a new secret " +
+			"before any login at the former address, by the paragraph before the guard (delete the Secret with an " +
+			"admin that works: **A new bootstrap**); after a copy into a Keycloak that the operator runs, only after " +
+			"step 2 of **A copy** on the copied `lsn-operator` there, since that delete lets its check copy every " +
+			"`<realm>-realm` role of a tagged `lsn-operator`;",
 		// S5: the form that reads a redirect, under the same rules.
-		"A redirect stays a doubt here; to read where it points, under the same rules: `command curl -q -sS -o /dev/null " +
-			"--proto '=https' --max-redirs 0 --noproxy '*' -w '%{redirect_url}\\n' " +
-			"'<former-url>/realms/master/protocol/openid-connect/certs' | cat -v`. If it prints the same path on the new URL (a " +
-			"rename), the former URL reaches the live server: never delete anything through it, and your records decide between " +
-			"the same Keycloak and a copy.",
+		"A redirect stays a doubt here; to read where any redirect with a `Location` points (note its host and " +
+			"path only: it may carry user information or a token), under the same rules: `command curl -q -sS -o " +
+			"/dev/null --proto '=https' --max-redirs 0 --noproxy '*' -w '%{redirect_url}\\n' " +
+			"'<former-url>/realms/master/protocol/openid-connect/certs' | command cat -vet`. If it prints the same " +
+			"path on the new URL, the former host now sends there: never delete anything through it. The former " +
+			"server may still run behind it. It is the same Keycloak only when your records show one server renamed " +
+			"(the same server and the same database); a copy behind a redirect is **A copy**, a new Keycloak behind " +
+			"one is **Another Keycloak**, and with no record of it, a doubt (3). Take the former server at the " +
+			"address that your records give for it, under the guard. If the address of your records is the " +
+			"redirecting name itself, guard step 4 stops: a doubt (3).",
 		// S6.
-		"The address to read for a managed Keycloak is its Route, not its Service. After a switch from a managed Keycloak to an " +
-			"external one, the Keycloak resource, its Route and its database keep running: once the clean-up is done, or in " +
-			"doubt, delete them or keep them offline, unless the external URL is its own Route (then it is the live server).",
+		"The address to read for a managed Keycloak is its Route (its Ingress on Kubernetes), not its Service. " +
+			"After a switch from a managed Keycloak to an external one, the Keycloak resource, its Route or Ingress " +
+			"and its database keep running. If the test key of 2 shows through that address, or the external URL " +
+			"reaches that Keycloak in any way (its Route or Ingress, a second Route, or a proxy, a WAF, a CDN or a " +
+			"gateway in front of them), it is the live server: keep it. Keep them while another platform, of this " +
+			"cluster or another, uses that Keycloak (its Route or Ingress as its external URL), and tell their " +
+			"owners. Delete its database only when your records show that the external Keycloak runs on another " +
+			"database (guard step 1); never in doubt. Otherwise, once the clean-up is done and the guard has passed " +
+			"for that address and its database, delete them, or keep them offline. In doubt, keep them, as a residual " +
+			"of the doubt (3): take them offline only after the test key, read through that address, does not show " +
+			"there (scale the Keycloak resource to zero, or remove its Route or Ingress), and never delete its " +
+			"database.",
 		// S7: the test key has a name of its own.
 		"with a name of its own (such as `lsn-test-<date>`), Enabled on, Active off",
 		// A doubt drops the test key.
@@ -255,8 +297,9 @@ func TestTheTextsOfTheStepOfD3AreFixed(t *testing.T) {
 		"uses this Keycloak (identity.md, The client of v0.5 by hand)"; otherLegacyNoteFor(managed) != want {
 		t.Errorf("otherLegacyNoteFor managed: %q", otherLegacyNoteFor(managed))
 	}
-	if want := "if this platform used another Keycloak before, clean that one up by hand, deleting nothing through an address " +
-		"before it is shown not to reach this Keycloak and not to share its database (identity.md, The step of v0.5 on a " +
+	if want := "if this platform used another Keycloak before, clean that one up by hand (after a copy, first the admin passwords " +
+		"of the new Keycloak), deleting nothing through an address before it is shown not to reach this Keycloak and not to " +
+		"share its database (identity.md, The step of v0.5 on a " +
 		"former Keycloak); if another platform of this Keycloak deleted the client lsn-operator first, the realms of this " +
 		"platform from v0.5 lost their admin roles with it: give them back by hand (identity.md, The client of v0.5 by hand)"; goneLegacyClauses != want {
 		t.Errorf("goneLegacyClauses: %q", goneLegacyClauses)

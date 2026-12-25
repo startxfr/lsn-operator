@@ -7,7 +7,7 @@ SPDX-License-Identifier: MIT
 package controller
 
 // Adopted from reviewer B of lsn-security's R12 on 4c1b6cdb (zz_revb21_b_test.go), with the anchors and one setup adapted where said,
-// and the matrix split for gocyclo (lint only).
+// the matrix split for gocyclo (lint only), and a found dimension added to the matrix (lsn-security's interim on d11615fd).
 
 // Reviewer B (RBAC and failure modes) of the gate on 4c1b6cdb: S-A (goneNow), finishBootstrapStep's ran, moveNotes/moveFacts, and
 // setLegacyPending under the optimistic lock at each call site. Fake data only (example.org, "fake" values).
@@ -306,7 +306,13 @@ func TestRevB21TheMoveNotesMatrix(t *testing.T) {
 			for _, kept := range []bool{false, true} {
 				for _, gone := range []bool{false, true} {
 					for _, ran := range []bool{false, true} {
-						revB21MatrixCase(t, tn, tg, id, kept, gone, ran)
+						// The found dimension (lsn-security's interim on d11615fd): ran implies found.
+						for _, found := range []bool{false, true} {
+							if ran && !found {
+								continue
+							}
+							revB21MatrixCase(t, tn, tg, id, kept, gone, ran, found)
+						}
 					}
 				}
 			}
@@ -316,25 +322,41 @@ func TestRevB21TheMoveNotesMatrix(t *testing.T) {
 
 // revB21MatrixCase is one case of TestRevB21TheMoveNotesMatrix, taken out of its loops for gocyclo only (lint only: no condition
 // changed).
-func revB21MatrixCase(t *testing.T, tn string, tg bootstrapTarget, id string, kept, gone, ran bool) {
+func revB21MatrixCase(t *testing.T, tn string, tg bootstrapTarget, id string, kept, gone, ran, found bool) {
 	t.Helper()
-	const gonePrefix = "of the operator v0.5 is not on this Keycloak"
 	legacy := keycloak.ClientCredentials{ClientID: id, Secret: "fake"}
 	isLegacy := id == identity.LegacyOperatorClientID
 	d3 := ran && (gone || !isLegacy)
-	if kept && ran || d3 && tg.givenSecret == "" {
-		return
+	if kept && found || d3 && tg.givenSecret == "" {
+		return // a kept foreign mark: no check, no step
 	}
 	label := tn + "/" + strings.ReplaceAll(id, "\n", `\n`)
-	note := moveNotes(tg, legacy, "fake-pass-note", moveFacts{keptForeign: kept, gone: gone, isLegacy: isLegacy, ran: ran})
+	note := moveNotes(tg, legacy, "fake-pass-note", moveFacts{keptForeign: kept, gone: gone, isLegacy: isLegacy, found: found,
+		ran: ran})
 	has := func(s string) bool { return strings.Contains(note, s) }
 	if !has("fake-pass-note") {
 		t.Errorf("%s kept %v gone %v ran %v: the note of the pass is lost: %q", label, kept, gone, ran, note)
 	}
+	revB21MatrixVerdict(t, label, tg, legacy, note, isLegacy, kept, gone, ran, found, d3)
+	revB21MatrixKept(t, label, tg, note, kept, gone, ran, isLegacy)
+}
+
+// revB21MatrixVerdict is the part of revB21MatrixCase on the notes of the step (split for gocyclo, lint only).
+func revB21MatrixVerdict(t *testing.T, label string, tg bootstrapTarget, legacy keycloak.ClientCredentials, note string, isLegacy,
+	kept, gone, ran, found, d3 bool) {
+	t.Helper()
+	const gonePrefix = "of the operator v0.5 is not on this Keycloak"
+	has := func(s string) bool { return strings.Contains(note, s) }
 	switch {
 	case d3:
 		if !has(d3RanNote) || has(gonePrefix) || has(otherLegacyNote) || has(otherLegacyNoteFor(tg)) {
 			t.Errorf("%s gone %v: a step of D3: %q", label, gone, note)
+		}
+	case gone && isLegacy && found:
+		// The check of D3 found an lsn-operator and the step did not run to its end: the clauses of the gone note, never "it is
+		// not on this Keycloak" (N-5 of lsn-main's addendum 1 on 4c1b6cdb).
+		if !has(goneLegacyClauses) || has(gonePrefix) || has(d3RanNote) {
+			t.Errorf("%s found, gone: %q", label, note)
 		}
 	case gone && isLegacy:
 		if !has(goneLegacyNote(legacy)) || has(d3RanNote) {
@@ -350,7 +372,6 @@ func revB21MatrixCase(t *testing.T, tn string, tg bootstrapTarget, id string, ke
 			t.Errorf("%s kept %v ran %v: a move from lsn-operator that logs in: %q", label, kept, ran, note)
 		}
 	}
-	revB21MatrixKept(t, label, tg, note, kept, gone, ran, isLegacy)
 }
 
 // revB21MatrixKept is the part of revB21MatrixCase on a kept foreign mark (split for gocyclo, lint only).

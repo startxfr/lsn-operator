@@ -30,10 +30,13 @@ func TestR19CTheSameKeycloakTestRulesOutACopy(t *testing.T) {
 		t.Fatal("no tell-apart text")
 	}
 	tell, branches := text[i:j], text[j:k]
+	// Anchor adapted: "no database restored on another server or replicated there, then cut off" (NIT R3 of lsn-main's verdict on
+	// d11615fd).
 	for _, want := range []string{
 		"The new `kid` there shows that the former URL reaches the new Keycloak now, not that the former server is gone.",
-		"It is the same Keycloak only when your records show no copy (no export and import, no database restored or replicated " +
-			"on another server) and no former host name or proxy moved to the new server.",
+		"It is the same Keycloak only when your records show no copy (no export and import, no database restored " +
+			"on another server or replicated there, then cut off) and no former host name or proxy moved to the new " +
+			"server.",
 		"Otherwise it is a copy, whatever the keys show: the former server, if it runs or its database or disks are kept, is at " +
 			"the address that your records give for it.",
 	} {
