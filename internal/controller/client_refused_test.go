@@ -283,10 +283,9 @@ func TestNoRefusedMarkOutlivesAnInjectedFailure(t *testing.T) {
 	}
 }
 
-// TestARegeneratedSecretComesBackAfterANewURL tests the new sentence of identity.md: "regenerating the secret of the client in
-// Keycloak (the operator then gets unauthorized_client, the reason above, and never makes it again)". On an external Keycloak whose
-// admin works, the same Keycloak reached under another URL (another marker: no record) is a bootstrap, which realigns the client
-// with the clientSecret of the Secret: the regenerated secret, the revocation, is undone.
+// TestARegeneratedSecretComesBackAfterANewURL holds what identity.md says of a regenerate: it revokes only while the record holds. On
+// an external Keycloak whose admin works, the same Keycloak reached under another URL (another marker: no record) is a bootstrap,
+// which realigns the client with the clientSecret of the Secret: the regenerate is undone, so the Secret is deleted too.
 func TestARegeneratedSecretComesBackAfterANewURL(t *testing.T) {
 	ctx := context.Background()
 	url := "https://kc.example.org"
@@ -554,9 +553,9 @@ func TestAForgedRefusedMarkIsTextOnly(t *testing.T) {
 	}
 }
 
-// TestAManagedLegacyOrderSaysTheOperatorChecksAgain: on a managed Keycloak, the order says that the delete of the Secret drops
-// the mark of the step of the client of v0.5 and asks for a check by hand; the way out (Secret deleted, admin given) then runs the
-// check and the step by itself (identity.md: "the mark is not the only guard").
+// TestAManagedLegacyOrderSaysTheOperatorChecksAgain: on a managed Keycloak, the order says that the operator checks the client of
+// v0.5 again after the new bootstrap; the way out (Secret deleted, admin given) then runs the check and the step by itself
+// (identity.md: "the mark is not the only guard").
 func TestAManagedLegacyOrderSaysTheOperatorChecksAgain(t *testing.T) {
 	d := newD3(t)
 	ctx := context.Background()
@@ -653,13 +652,17 @@ func TestTheV05WarningSurvivesALongAdminSecretRefName(t *testing.T) {
 	}
 }
 
-// TestTheAdminSecretRefNameReachesTheReasonSafe: adminSecretRef.name is capped and cleaned (capText) wherever it reaches the reason,
-// as it already did in hint() and in the waiting text; a line break or a bidirectional override in it lands in IdentityReady of the
-// platform and of every Suite that copies it.
+// TestTheAdminSecretRefNameReachesTheReasonSafe: adminSecretRef.name is capped and cleaned (capText) wherever it reaches the reason
+// (the order, hint(), the waiting text): a line break or a bidirectional override in it never lands in IdentityReady of the
+// platform nor of a Suite that copies it.
 func TestTheAdminSecretRefNameReachesTheReasonSafe(t *testing.T) {
 	why := capCondition(refusedWhy(t, "dev", "lasuite-dev", "fake\nsecond-line\u202efake"))
 	unsafe := func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }
-	order := why[:strings.Index(why, "(identity.md, A refused client)")]
+	end := strings.Index(why, "(identity.md, A refused client)")
+	if end < 0 {
+		t.Fatalf("no pointer to A refused client in %q", why)
+	}
+	order := why[:end]
 	if strings.ContainsFunc(order, unsafe) {
 		t.Errorf("a control or format character of adminSecretRef reaches the order: %q", order)
 	}
@@ -717,8 +720,406 @@ func TestTheLongestRefusedReasonFitsTheCap(t *testing.T) {
 			t.Errorf("%s: %q", name, why)
 		}
 		if name == "managed" && !strings.HasSuffix(why, "ADR-0025)") || name == "external" &&
-			!strings.HasSuffix(why, "restore the admin of the master realm in the Secret "+dnsName253()) {
+			!strings.HasSuffix(why, "restore the admin of the master realm in the Secret "+dnsName253()+", its password from stdin (identity.md, "+
+				"A refused client)") {
 			t.Errorf("%s: the hint is cut: %q", name, why[len(why)-80:])
+		}
+	}
+}
+
+// unauthorizedWhy is the reason of a pass on a platform whose recorded client Keycloak refuses with unauthorized_client (C6), with the
+// step of the client of v0.5 still to do. external is the name of adminSecretRef, or "" for a managed Keycloak.
+func unauthorizedWhy(t *testing.T, name, ns, external string) string {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	if err := lasuitev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	sp := &lasuitev1alpha1.SuitePlatform{ObjectMeta: metav1.ObjectMeta{Name: name, UID: "u"},
+		Spec: lasuitev1alpha1.SuitePlatformSpec{Namespace: ns}}
+	kc := &unstructured.Unstructured{}
+	kc.SetUID("kc-uid")
+	target := managedTarget(sp, kc)
+	if external != "" {
+		target = externalTarget(keycloak.Config{URL: "https://kc.example.org"}, external)
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sp,
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: identity.OperatorClientSecretName(name),
+			Annotations: map[string]string{annotationBootstrapped: target.marker, annotationLegacyPending: target.marker}},
+			Data: map[string][]byte{keyClientID: []byte(identity.OperatorClientID(name)), keyClientSecret: []byte("fake")}}).Build()
+	f := keycloak.NewFake()
+	r := &SuitePlatformReconciler{Client: c, Scheme: scheme}
+	r.NewKeycloakAdmin = func(keycloak.Config, keycloak.Credentials) (keycloak.Admin, error) {
+		return refusing{Admin: f, refuse: func() bool { return true }, err: &keycloak.Error{Op: "log in to the master realm",
+			Status: http.StatusUnauthorized, Login: true, Message: "unauthorized_client", LoginError: "unauthorized_client"}}, nil
+	}
+	why, _, err := r.bootstrapOperatorClient(context.Background(), sp, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return why
+}
+
+// TestTheLongestUnauthorizedReasonKeepsTheV05Clause (lsn-main's nit on eb2d6866): with the longest names that the API server takes,
+// the reason of unauthorized_client (C6) with the clause of the client of v0.5 fits maxConditionMessage whole, the clause kept.
+func TestTheLongestUnauthorizedReasonKeepsTheV05Clause(t *testing.T) {
+	ns := strings.Repeat("n", 63)
+	for name, why := range map[string]string{
+		"managed":  unauthorizedWhy(t, dnsName253(), ns, ""),
+		"external": unauthorizedWhy(t, dnsName253(), ns, dnsName253()),
+	} {
+		want := "the operator checks it again after the new bootstrap, unless another platform uses this Keycloak"
+		if name == "external" {
+			want = "check by hand that that client is gone"
+		}
+		if len(why) > maxConditionMessage || capCondition(why) != why || !strings.Contains(why, "(unauthorized_client)") ||
+			!strings.Contains(why, want) || !strings.HasSuffix(why, "(identity.md, A refused client)") {
+			t.Errorf("%s: %d bytes: %q", name, len(why), why)
+		}
+	}
+}
+
+// TestTheWaitingTextCapsTheAdminSecretRefName (lsn-main's nit on eb2d6866): an adminSecretRef whose Secret is not there gives the
+// waiting text, with its name capped and cleaned.
+func TestTheWaitingTextCapsTheAdminSecretRefName(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := lasuitev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	sp := &lasuitev1alpha1.SuitePlatform{ObjectMeta: metav1.ObjectMeta{Name: "dev", UID: "u"},
+		Spec: lasuitev1alpha1.SuitePlatformSpec{Namespace: "lasuite-dev"}}
+	r := &SuitePlatformReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(sp).Build(), Scheme: scheme,
+		NewKeycloakAdmin: func(keycloak.Config, keycloak.Credentials) (keycloak.Admin, error) { return keycloak.NewFake(), nil }}
+	name := strings.Repeat("s", 300) + "\nsecond-line\u202e"
+	why, _, err := r.bootstrapOperatorClient(context.Background(), sp, externalTarget(keycloak.Config{URL: "https://kc.example.org"}, name))
+	unsafe := func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }
+	if err != nil || !strings.Contains(why, "waiting for the") || strings.ContainsFunc(why, unsafe) ||
+		strings.Contains(why, strings.Repeat("s", 257)) {
+		t.Errorf("%v: %q", err, why)
+	}
+}
+
+// TestTheNoneCleanupNeedsNoBootstrap (after lsn-security's reviewer A): the cleanup of a platform that stops managing the realms (identity.md, "On a platform that no
+// longer manages the realms") revokes lsn-operator-<platform> first; it must not then give that deleted client the roles of the client
+// of v0.5, nor keep the client of v0.5 until "the new bootstrap works": under None no bootstrap ever comes
+// (TestRevANoneMakesNoBootstrap), so the client of v0.5, with create-realm and the admin roles of the realms, stays for ever.
+func TestTheNoneCleanupNeedsNoBootstrap(t *testing.T) {
+	text := strings.Join(strings.Fields(identityDoc(t)), " ")
+	start := strings.Index(text, "**On a platform that no longer manages the realms**")
+	if start < 0 {
+		t.Fatal("no paragraph")
+	}
+	end := strings.Index(text[start:], "**A Suite that left the managed identity before")
+	para := text[start : start+end]
+	for _, bad := range []string{"once the new bootstrap works", "give its roles to `lsn-operator-<platform>`"} {
+		if strings.Contains(para, bad) {
+			t.Errorf("the cleanup under None says %q: %q", bad, para[strings.Index(para, "Once no Suite"):])
+		}
+	}
+}
+
+// TestOtherPlatformGrantsAreScopedByRecords (after lsn-security's reviewer A): wherever a text asks to give the client of each other platform the roles of the
+// shared client of v0.5, the realms are those that the records of its Suites name (the scope of "Shared Keycloaks"), never every
+// <realm>-realm that the shared client of v0.5 holds, which are the realms of every cluster.
+func TestOtherPlatformGrantsAreScopedByRecords(t *testing.T) {
+	text := strings.Join(strings.Fields(identityDoc(t)), " ")
+	n := 0
+	for i := 0; ; {
+		j := strings.Index(text[i:], "client of each other platform")
+		if j < 0 {
+			break
+		}
+		at := i + j
+		n++
+		if after := text[at:min(len(text), at+250)]; !strings.Contains(after, "records of its Suites") {
+			t.Errorf("identity.md: an unscoped grant to other platforms: %q", text[max(0, at-260):min(len(text), at+80)])
+		}
+		i = at + 1
+	}
+	if n < 2 {
+		t.Errorf("only %d grants to other platforms", n)
+	}
+	creds := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{annotationLegacyPending: "url:https://kc.example.org"}}}
+	why := legacyClause(externalTarget(keycloak.Config{URL: "https://kc.example.org"}, "kc-admin"), creds)
+	if strings.Contains(why, "each other platform") && !strings.Contains(why, "record") {
+		t.Errorf("the reason: an unscoped grant to other platforms: %q", why)
+	}
+}
+
+// TestStoppingTheOperatorInTheOrderOfTheTextHolds holds MUST 2 of lsn-main's addendum on eb2d6866 (after lsn-security's reviewer A):
+// "To stop the operator" of identity.md, in its order, on an external Keycloak whose admin of adminSecretRef works: first revoke that
+// admin, then regenerate the secret of the client, and delete the Secret only after that. The polls in between never realign the
+// client: the operator stays stopped.
+func TestStoppingTheOperatorInTheOrderOfTheTextHolds(t *testing.T) {
+	d := newD3(t)
+	withKeycloak26(d)
+	ctx := context.Background()
+	tg := externalTarget(keycloak.Config{URL: "https://kc.example.org"}, identity.InitialAdminSecretName("dev"))
+	pass := func() string {
+		t.Helper()
+		why, _, err := d.r.bootstrapOperatorClient(ctx, d.sp, tg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return why
+	}
+	if why := pass(); why != "" {
+		t.Fatalf("setup: %q", why)
+	}
+	d.initial = true // first revoke the admin of adminSecretRef
+	pass()
+	changeOperatorClient(t, d, func(c *keycloak.OIDCClient) { c.Secret = "fake-regenerated" }) // then regenerate
+	if why := pass(); !strings.Contains(why, "unauthorized_client") {
+		t.Fatalf("after the regenerate: %q", why)
+	}
+	if err := d.c.Delete(ctx, mustCreds(t, d)); err != nil { // the delete of the Secret only after that
+		t.Fatal(err)
+	}
+	for range 2 {
+		pass() // the polls of the platform (30 s)
+	}
+	why := pass()
+	cl := d.fake.ClientByClientID(keycloak.MasterRealm, "lsn-operator-dev")
+	if why == "" || cl != nil && cl.Enabled && cl.Secret == string(mustCreds(t, d).Data[keyClientSecret]) {
+		t.Errorf("stopped in the order of identity.md, the operator holds a working client again (why %q)", why)
+	}
+}
+
+// TestTheHandGrantsKeepTheirGuards (after lsn-security's reviewer A): every text that asks to give the roles of the client of v0.5 by
+// hand keeps the guards (never impersonation, never a role of master-realm), and deletes that client only once no platform of this
+// Keycloak still uses it (the guard of the code itself, sharedLegacyNote).
+func TestTheHandGrantsKeepTheirGuards(t *testing.T) {
+	text := strings.Join(strings.Fields(identityDoc(t)), " ")
+	creds := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{annotationLegacyPending: "url:https://kc.example.org"}}}
+	texts := []string{legacyClause(externalTarget(keycloak.Config{URL: "https://kc.example.org"}, "kc-admin"), creds)}
+	for i := 0; ; {
+		j := strings.Index(text[i:], "give its roles to")
+		if j < 0 {
+			break
+		}
+		at := i + j
+		texts = append(texts, text[at:min(len(text), at+420)])
+		i = at + 1
+	}
+	for _, s := range texts {
+		if !strings.Contains(s, "impersonation") {
+			t.Errorf("no guard against impersonation: %q", s)
+		}
+		if !strings.Contains(s, "no platform of this Keycloak still uses it") {
+			t.Errorf("no guard for a platform still on the client of v0.5: %q", s)
+		}
+	}
+}
+
+// TestAStopWithoutTheDeleteHolds: the control of the spec above (after lsn-security's reviewer A): regenerate, then revoke the admin of
+// adminSecretRef, no delete of the Secret in between, stops the operator too.
+func TestAStopWithoutTheDeleteHolds(t *testing.T) {
+	d := newD3(t)
+	withKeycloak26(d)
+	ctx := context.Background()
+	tg := externalTarget(keycloak.Config{URL: "https://kc.example.org"}, identity.InitialAdminSecretName("dev"))
+	pass := func() string {
+		t.Helper()
+		why, _, err := d.r.bootstrapOperatorClient(ctx, d.sp, tg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return why
+	}
+	if why := pass(); why != "" {
+		t.Fatalf("setup: %q", why)
+	}
+	changeOperatorClient(t, d, func(c *keycloak.OIDCClient) { c.Secret = "fake-regenerated" })
+	pass()
+	d.initial = true
+	pass()
+	why := pass()
+	cl := d.fake.ClientByClientID(keycloak.MasterRealm, "lsn-operator-dev")
+	if why == "" || cl != nil && cl.Enabled && cl.Secret == string(mustCreds(t, d).Data[keyClientSecret]) {
+		t.Errorf("not stopped (why %q)", why)
+	}
+}
+
+// passCase is one pass of bootstrapOperatorClient on a platform whose client was bootstrapped in the target (adapted from
+// lsn-security's reviewer B on eb2d6866).
+type passCase struct {
+	external   string // the name of adminSecretRef, "" for a managed Keycloak
+	clientErr  error  // what Keycloak answers to the login of the client of the operator
+	adminErr   error  // what Keycloak answers to the login of an admin; nil: it works
+	adminThere bool   // the Secret of the admin (adminSecretRef, or the initial admin and the given one) is there
+	refused    string // the value of the client-refused mark, "" none
+	legacy     string // the value of the legacy-client-pending mark, "" none
+}
+
+func runPass(t *testing.T, c passCase) string {
+	t.Helper()
+	const name, ns = "dev", "lasuite-dev"
+	scheme := runtime.NewScheme()
+	if err := lasuitev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	sp := &lasuitev1alpha1.SuitePlatform{ObjectMeta: metav1.ObjectMeta{Name: name, UID: "u"},
+		Spec: lasuitev1alpha1.SuitePlatformSpec{Namespace: ns}}
+	kc := &unstructured.Unstructured{}
+	kc.SetUID("kc-uid")
+	target := managedTarget(sp, kc)
+	if c.external != "" {
+		target = externalTarget(keycloak.Config{URL: "https://kc.example.org"}, c.external)
+	}
+	ann := map[string]string{annotationBootstrapped: target.marker}
+	if c.refused != "" {
+		ann[annotationClientRefused] = c.refused
+	}
+	if c.legacy != "" {
+		ann[annotationLegacyPending] = c.legacy
+	}
+	admin := map[string][]byte{"username": []byte("fake-admin"), "password": []byte("fake")}
+	objs := []client.Object{sp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns,
+		Name: identity.OperatorClientSecretName(name), Annotations: ann},
+		Data: map[string][]byte{keyClientID: []byte(identity.OperatorClientID(name)), keyClientSecret: []byte("fake")}}}
+	if c.adminThere {
+		objs = append(objs, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: target.adminSecret}, Data: admin})
+		if target.givenSecret != "" {
+			objs = append(objs, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: target.givenSecret}, Data: admin})
+		}
+	}
+	f := keycloak.NewFake()
+	r := &SuitePlatformReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build(), Scheme: scheme}
+	always := func() bool { return true }
+	r.NewKeycloakAdmin = func(_ keycloak.Config, cr keycloak.Credentials) (keycloak.Admin, error) {
+		if _, ok := cr.(keycloak.AdminPassword); ok {
+			if c.adminErr == nil {
+				return f, nil
+			}
+			return refusing{Admin: f, refuse: always, err: c.adminErr}, nil
+		}
+		return refusing{Admin: f, refuse: always, err: c.clientErr}, nil
+	}
+	why, _, err := r.bootstrapOperatorClient(context.Background(), sp, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return why
+}
+
+func unauthorizedClient() error {
+	return &keycloak.Error{Op: "log in", Status: http.StatusUnauthorized, Login: true, Message: "unauthorized_client",
+		LoginError: "unauthorized_client"}
+}
+
+func invalidClient() error {
+	return &keycloak.Error{Op: "log in to the master realm", Status: http.StatusUnauthorized, Login: true,
+		Message: "invalid_client", LoginError: "invalid_client"}
+}
+
+// TestTheAdminSecretRefNameIsSafeAtEveryExternalSite (after lsn-security's reviewer B on eb2d6866): on an external Keycloak, every
+// text that names the Secret of adminSecretRef keeps a control, format or line-separator character of its name out of IdentityReady:
+// the waiting text (no Secret), the failed login that is no 401 (cannot log in), the order, and C6.
+func TestTheAdminSecretRefNameIsSafeAtEveryExternalSite(t *testing.T) {
+	const marker = "url:https://kc.example.org"
+	unsafe := func(r rune) bool {
+		return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r)
+	}
+	notAnswering := &keycloak.Error{Op: "log in to the master realm", Status: http.StatusInternalServerError, Login: true,
+		Message: "fake"}
+	for name, c := range map[string]passCase{
+		"waiting, first refused pass": {clientErr: invalidClient()},
+		"waiting, order":              {clientErr: invalidClient(), refused: marker},
+		"cannot log in, first pass":   {clientErr: invalidClient(), adminThere: true, adminErr: notAnswering},
+		"cannot log in, order":        {clientErr: invalidClient(), adminThere: true, adminErr: notAnswering, refused: marker},
+		"refused, order": {clientErr: invalidClient(), adminThere: true, adminErr: wrongPassword(), refused: marker,
+			legacy: marker},
+		"C6": {clientErr: unauthorizedClient(), adminThere: true, legacy: marker},
+	} {
+		c.external = "fake\nsecond-line\u202efake\u2028x"
+		why := runPass(t, c)
+		if !strings.Contains(why, "fake") {
+			t.Fatalf("%s: the name is not in the reason: %q", name, why)
+		}
+		if strings.ContainsFunc(why, unsafe) {
+			t.Errorf("%s: a control or format character of adminSecretRef reaches IdentityReady: %q", name, why)
+		}
+	}
+}
+
+// TestTheFirstRefusedPassPointsToTheRightProcedure (after lsn-security's reviewer B on eb2d6866): the pointer of the first refused
+// pass names "A refused client" and asks to restore the admin of adminSecretRef on an external Keycloak (never "A new bootstrap",
+// whose admin is a bootstrap-admin Secret), and names "A new bootstrap" and a given admin on a Keycloak that the operator runs.
+func TestTheFirstRefusedPassPointsToTheRightProcedure(t *testing.T) {
+	for ext, want := range map[string]string{
+		"dev-admin": "the client lsn-operator-dev is refused as gone or disabled, or half made: read identity.md, A refused client, " +
+			"before you restore the admin of adminSecretRef; ",
+		"": "the client lsn-operator-dev is refused as gone or disabled, or half made: read identity.md, A new bootstrap, " +
+			"before you give an admin; ",
+	} {
+		why := runPass(t, passCase{external: ext, clientErr: invalidClient(), adminThere: true, adminErr: wrongPassword()})
+		if !strings.HasPrefix(why, want) || strings.Contains(why, "stays refused") ||
+			ext != "" && (strings.Contains(why, "A new bootstrap") || strings.Contains(why, "give an admin")) {
+			t.Errorf("external %q: %q", ext, why)
+		}
+	}
+}
+
+// TestALegacyMarkOfAnotherKeycloakKeepsTheV05Clause (after lsn-security's reviewer B on eb2d6866): the mark of the step of the
+// client of v0.5 holds whatever the target (finishBootstrap runs the step on any value); after a switch from a managed Keycloak to an
+// external one its value is the old marker, and a refused client on the new target still says that the delete drops that mark.
+func TestALegacyMarkOfAnotherKeycloakKeepsTheV05Clause(t *testing.T) {
+	for name, c := range map[string]passCase{
+		"order": {clientErr: invalidClient(), adminThere: true, adminErr: wrongPassword(), refused: "url:https://kc.example.org"},
+		"C6":    {clientErr: unauthorizedClient(), adminThere: true},
+	} {
+		c.external, c.legacy = "dev-admin", "kc-uid-of-the-managed-keycloak"
+		if why := runPass(t, c); !strings.Contains(why, "the delete drops its mark: check by hand that that client is gone") {
+			t.Errorf("%s: a mark of another Keycloak hides the v0.5 clause: %q", name, why)
+		}
+	}
+}
+
+// TestTheExternalV05ClauseKeepsItsGrantBounds (after lsn-security's reviewer B on eb2d6866, anchored on the canonical hand step):
+// on an external Keycloak, the v0.5 clause of the order and of C6 sends the hand step to "The client of v0.5 by hand" only once the
+// new bootstrap works, bars impersonation and the roles of master-realm, and deletes the client of v0.5 only once no platform of
+// this Keycloak still uses it.
+func TestTheExternalV05ClauseKeepsItsGrantBounds(t *testing.T) {
+	const clause = "; the step of the client lsn-operator of the operator v0.5 is still to do, and the delete drops its mark: check " +
+		"by hand that that client is gone; if it is there, once the new bootstrap works, follow identity.md, The client of v0.5 by " +
+		"hand (never impersonation, never a role of master-realm), and delete it once no platform of this Keycloak still uses it"
+	for name, c := range map[string]passCase{
+		"order": {clientErr: invalidClient(), adminThere: true, adminErr: wrongPassword(), refused: "url:https://kc.example.org"},
+		"C6":    {clientErr: unauthorizedClient(), adminThere: true},
+	} {
+		c.external, c.legacy = "dev-admin", "url:https://kc.example.org"
+		if why := runPass(t, c); !strings.Contains(why, clause) {
+			t.Errorf("%s: %q", name, why)
+		}
+	}
+}
+
+// TestTheFirstRefusedPassKeepsTheV05Clause: while the step of the client of v0.5 is still to do, the pointer of the first refused
+// pass already carries its clause (the delete of the Secret drops the mark on an external Keycloak), before any order shows.
+func TestTheFirstRefusedPassKeepsTheV05Clause(t *testing.T) {
+	for ext, want := range map[string]string{
+		"dev-admin": "before you restore the admin of adminSecretRef; the step of the client lsn-operator of the operator v0.5 is " +
+			"still to do, and the delete drops its mark: check by hand that that client is gone",
+		"": "before you give an admin; the step of the client lsn-operator of the operator v0.5 is still to do: the operator " +
+			"checks it again after the new bootstrap",
+	} {
+		marker := "kc-uid"
+		if ext != "" {
+			marker = "url:https://kc.example.org"
+		}
+		why := runPass(t, passCase{external: ext, clientErr: invalidClient(), adminThere: true, adminErr: wrongPassword(),
+			legacy: marker})
+		if !strings.Contains(why, want) || strings.Contains(why, "stays refused") {
+			t.Errorf("external %q: %q", ext, why)
 		}
 	}
 }

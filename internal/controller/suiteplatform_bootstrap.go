@@ -132,12 +132,12 @@ func (r *SuitePlatformReconciler) bootstrapOperatorClient(ctx context.Context, s
 			why = refusedClientOrder(sp, t, creds, own) + why
 		case recorded && why != "":
 			// The first refused pass: a pointer to the procedure, with no order yet (lsn-main's nit on 343cbc4c).
-			doc := "A new bootstrap"
+			doc, step := "A new bootstrap", "give an admin"
 			if t.givenSecret == "" {
-				doc = "A refused client"
+				doc, step = "A refused client", "restore the admin of adminSecretRef"
 			}
 			why = "the client " + capText(own.ClientID) + " is refused as gone or disabled, or half made: read identity.md, " + doc +
-				", before you give an admin; " + why
+				", before you " + step + legacyClause(t, creds) + "; " + why
 		}
 		return why, "", err
 	}
@@ -178,7 +178,8 @@ func refusedClientOrder(sp *lasuitev1alpha1.SuitePlatform, t bootstrapTarget, cr
 // bootstrap-admin Secret (the MUST of lsn-main's verdict on 343cbc4c).
 func adminClause(t bootstrapTarget) string {
 	if t.givenSecret == "" {
-		return "with the admin of the Secret " + capText(t.adminSecret) + " working (never a bootstrap-admin Secret on this Keycloak)"
+		return "with the admin of the Secret " + capText(t.adminSecret) + " working, its password from stdin (never a " +
+			"bootstrap-admin Secret on this Keycloak)"
 	}
 	return "with an admin given in the Secret " + t.givenSecret + " (its password from stdin)"
 }
@@ -193,12 +194,13 @@ func legacyClause(t bootstrapTarget, creds *corev1.Secret) string {
 	}
 	if t.givenSecret != "" {
 		return "; the step of the client " + identity.LegacyOperatorClientID + " of the operator v0.5 is still to do: the " +
-			"operator checks it again after the new bootstrap"
+			"operator checks it again after the new bootstrap, unless another platform uses this Keycloak (identity.md, The client " +
+			"of v0.5 by hand)"
 	}
 	return "; the step of the client " + identity.LegacyOperatorClientID + " of the operator v0.5 is still to do, and the delete " +
-		"drops its mark: check by hand that that client is gone; if it is there, give its roles to the client of the platform " +
-		"first (create-realm, default-roles-master, the 17 of each <realm>-realm that it holds; on a Keycloak shared with another " +
-		"cluster, to the client of each other platform too), then delete it once the new bootstrap works (identity.md)"
+		"drops its mark: check by hand that that client is gone; if it is there, once the new bootstrap works, follow identity.md, " +
+		"The client of v0.5 by hand (never impersonation, never a role of master-realm), and delete it once no platform of this " +
+		"Keycloak still uses it"
 }
 
 // joinNotes joins the notes that are not empty.
@@ -226,10 +228,10 @@ func (r *SuitePlatformReconciler) clientWorks(ctx context.Context, sp *lasuitev1
 		// ONE way out, which writes a new random secret: each way that restored a secret or the client had a trap of its own (M of
 		// lsn-main's verdict on 9b97d782).
 		return capCondition("Keycloak refuses the client " + capText(own.ClientID) + " (unauthorized_client): its secret differs " +
-			"(changed or expired in Keycloak, if you did not change it, ask who did; a rotation policy, the Secret " + secret + " changed in the cluster, or another " +
+			"(changed or expired in Keycloak, a rotation policy, the Secret " + secret + " changed in the cluster, or another " +
 			"platform of the same name uses this Keycloak), its service accounts are disabled, or it was made a public or " +
 			"bearer-only client (Keycloak then clears its secret). With a platform of the same name on this Keycloak, the way out " +
-			"moves the refusal to the other one: rename or remove one of them first. The way out: delete the Secret " + secret +
+			"moves the refusal to the other one: rename or remove one of them first. If you did not change it, ask who did. The way out: delete the Secret " + secret +
 			" " + adminClause(t) + " in the same step (the old secret stays valid in Keycloak until the realign); the operator " +
 			"makes a new random secret and realigns the client" + legacyClause(t, creds) + ". For a bearer-only client, set bearerOnly=false first (if " +
 			"you did not make that change, ask who did: identity.md); under a secret rotation policy, exclude the client from it " +
@@ -361,7 +363,8 @@ func (r *SuitePlatformReconciler) targetAdmin(ctx context.Context, sp *lasuitev1
 	if t.givenSecret != "" && !withGiven {
 		// The admin that a person gave is not tried here: giving one does not help, the initial admin does. A disabled initial admin
 		// is said as such: enabled again in Keycloak, it would never be disabled again once its retire is recorded.
-		check := "check by hand that the client " + identity.LegacyOperatorClientID + " of the operator v0.5 is gone (identity.md)"
+		check := "check by hand that the client " + identity.LegacyOperatorClientID + " of the operator v0.5 is gone (identity.md, The " +
+			"client of v0.5 by hand)"
 		if disabled {
 			return nil, adminSource{initialDisabled: true}, "the initial admin of Keycloak is disabled: " + check, nil
 		}
@@ -379,7 +382,8 @@ func (t bootstrapTarget) hint() string {
 			"username and password, its password from stdin (identity.md, A new bootstrap), never in --from-literal (the " +
 			"operator deletes it after use; the initial admin is disabled once its client works, ADR-0025)"
 	}
-	return "restore the admin of the master realm in the Secret " + capText(t.adminSecret)
+	return "restore the admin of the master realm in the Secret " + capText(t.adminSecret) + ", its password from stdin " +
+		"(identity.md, A refused client)"
 }
 
 // bootstrapWith creates or realigns the client own with the admin of the target, then
@@ -563,7 +567,8 @@ func (r *SuitePlatformReconciler) readGiven(ctx context.Context, sp *lasuitev1al
 // sharedLegacyNote says that a pass where an admin goes did not ask about the client of v0.5 (C2+ of lsn-main's addendum on
 // fd09754d, M2 of its verdict on fb0caa75).
 const sharedLegacyNote = "the client " + identity.LegacyOperatorClientID + " of the operator v0.5 is not checked while another " +
-	"platform uses this Keycloak: check by hand that it is gone once no platform of this Keycloak still uses it (identity.md)"
+	"platform uses this Keycloak: check by hand that it is gone once no platform of this Keycloak still uses it (identity.md, The " +
+	"client of v0.5 by hand)"
 
 // legacyStillThere tells, with an admin of the target, whether the client lsn-operator that v0.5 made (tagged true) is still in the
 // master realm of a Keycloak that no other platform of the cluster uses; shared says that another platform uses it, so nothing was
@@ -631,13 +636,14 @@ func rolesWhy(ctx context.Context, own string, err error) string {
 			held = fmt.Sprintf("%d roles, more than the operator reads (%d)", mine.count, keycloak.MaxRoleNames)
 		}
 		return fmt.Sprintf("%s holds %s, so it cannot check that %s holds the roles of the client of v0.5: an admin of Keycloak "+
-			"checks it, then deletes the client %s (identity.md)", own, held, own, identity.LegacyOperatorClientID)
+			"checks it, then deletes the client %s (identity.md, The client of v0.5 by hand)", own, held, own, identity.LegacyOperatorClientID)
 	case errors.Is(err, keycloak.ErrTooManyRoles):
 		held := fmt.Sprintf("more roles than the operator copies (more than %d)", keycloak.MaxRoleNames)
 		if n := keycloak.RoleCount(err); n > 0 {
 			held = fmt.Sprintf("%d roles, more than the operator copies (%d)", n, keycloak.MaxRoleNames)
 		}
-		return "it holds " + held + ": an admin of Keycloak gives its roles to " + own + ", then deletes it (identity.md)"
+		return "it holds " + held + ": an admin of Keycloak gives " + own + " the roles of identity.md, The client of v0.5 by hand, " +
+			"then deletes it"
 	}
 	return capCondition(keycloakText(ctx, err)) // the reason within, whole: a control lookup names the answer of its own
 }

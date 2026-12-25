@@ -977,7 +977,7 @@ func TestAFailedLegacyStepKeepsTheAdmins(t *testing.T) {
 			t.Errorf("%s: note %q", how, note)
 		}
 		if how == "too many roles" && (!strings.Contains(note, "more than 10000") || strings.Contains(note, "manage-realm") ||
-			!strings.Contains(note, "an admin of Keycloak gives its roles to lsn-operator-dev, then deletes it")) {
+			!strings.Contains(note, "an admin of Keycloak gives lsn-operator-dev the roles of identity.md, The client of v0.5 by hand, then deletes it")) {
 			t.Errorf("%s: note %q, want the bound and no role name", how, note)
 		}
 		if moved && d.annotations()[annotationLegacyPending] == "" {
@@ -2225,7 +2225,7 @@ func TestARetireStuckPendingNeverTriesAnUnusedGivenAdmin(t *testing.T) {
 			// the note of the unused given Secret.
 			!strings.Contains(note, "is gone (the admin of the Secret "+identity.InitialAdminSecretName("dev")+" is refused by Keycloak: "+
 				"restore the initial admin in the Secret "+identity.InitialAdminSecretName("dev")+", or check by hand that the client "+
-				identity.LegacyOperatorClientID+" of the operator v0.5 is gone (identity.md))") {
+				identity.LegacyOperatorClientID+" of the operator v0.5 is gone (identity.md, The client of v0.5 by hand))") {
 			t.Errorf("pass %d: logins %v, annotations %v, given %v, note %q", pass, d.logins, d.annotations(), d.given(), note)
 		}
 	}
@@ -2912,10 +2912,10 @@ func TestTheReasonOfARefusedClientHasOneWayOut(t *testing.T) {
 	why, _ := d.pass()
 	const secret = "lasuite-dev/dev-keycloak-operator-client"
 	full := "Keycloak refuses the client lsn-operator-dev (unauthorized_client): its secret differs (changed or expired in " +
-		"Keycloak, if you did not change it, ask who did; a rotation policy, the Secret " + secret + " changed in the cluster, or another platform of the same name uses " +
+		"Keycloak, a rotation policy, the Secret " + secret + " changed in the cluster, or another platform of the same name uses " +
 		"this Keycloak), its service accounts are disabled, or it was made a public or bearer-only client (Keycloak then clears " +
 		"its secret). With a platform of the same name on this Keycloak, the way out moves the refusal to the other one: rename " +
-		"or remove one of them first. The way out: delete the Secret " + secret + " with an admin given in the Secret " +
+		"or remove one of them first. If you did not change it, ask who did. The way out: delete the Secret " + secret + " with an admin given in the Secret " +
 		"dev-keycloak-bootstrap-admin (its password from stdin) in the same step (the old secret stays valid in Keycloak until " +
 		"the realign); the operator makes a new random secret and realigns the client. For a bearer-only client, set bearerOnly=false first (if you did not make that change, ask who did: " +
 		"identity.md); under a secret rotation policy, exclude the client from it first. Never copy a secret between Keycloak " +
@@ -3814,10 +3814,10 @@ func TestAnExternalRefusedClientKeepsTheStepOfTheClientOfV05(t *testing.T) {
 	}
 	why := pass()
 	for _, want := range []string{"the client lsn-operator-dev stays refused", "if you did not delete or disable it, ask who did",
-		"with the admin of the Secret " + identity.InitialAdminSecretName("dev") + " working (never a bootstrap-admin Secret on this " +
-			"Keycloak) (identity.md, A refused client)",
+		"with the admin of the Secret " + identity.InitialAdminSecretName("dev") + " working, its password from stdin (never a " +
+			"bootstrap-admin Secret on this Keycloak) (identity.md, A refused client)",
 		"the step of the client lsn-operator of the operator v0.5 is still to do, and the delete drops its mark: check by hand",
-		"if it is there, give its roles to the client of the platform first"} {
+		"if it is there, once the new bootstrap works, follow identity.md, The client of v0.5 by hand"} {
 		if !strings.Contains(why, want) {
 			t.Errorf("no %q in %q", want, why)
 		}
@@ -4014,7 +4014,7 @@ func TestAnExternalUnauthorizedClientKeepsTheStepOfTheClientOfV05(t *testing.T) 
 		if external {
 			for _, want := range []string{"with the admin of the Secret " + identity.InitialAdminSecretName("dev") + " working",
 				"the step of the client lsn-operator of the operator v0.5 is still to do, and the delete drops its mark: check by hand",
-				"if it is there, give its roles to the client of the platform first"} {
+				"if it is there, once the new bootstrap works, follow identity.md, The client of v0.5 by hand"} {
 				if !strings.Contains(why, want) {
 					t.Errorf("external: no %q in %q", want, why)
 				}
@@ -4053,7 +4053,7 @@ func TestTheRefusedMarkIsWrittenOncePerRefusal(t *testing.T) {
 	if why, _ := d.pass(); strings.Contains(why, "stays refused") || d.annotations()[annotationClientRefused] != "kc-uid" {
 		t.Errorf("a stale mark: why %q, annotations %v", why, d.annotations())
 	}
-	// A write of the mark that fails: the pass goes on, with its reason.
+	// A write of the mark that fails ends the pass (fail closed); the next pass writes it.
 	s = mustCreds(t, d)
 	delete(s.Annotations, annotationClientRefused)
 	if err := d.c.Update(ctx, s); err != nil {

@@ -30,8 +30,9 @@ var (
 func commandLines(text string) []string {
 	var out []string
 	for _, block := range fencedBlock.FindAllString(text, -1) {
-		for _, line := range strings.Split(block, "\n") {
-			if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "```") {
+		joined := strings.ReplaceAll(block, "\\\n", " ") // a line that ends with a backslash goes on
+		for _, line := range strings.Split(joined, "\n") {
+			if line = strings.Join(strings.Fields(line), " "); line != "" && !strings.HasPrefix(line, "```") {
 				out = append(out, line)
 			}
 		}
@@ -44,7 +45,7 @@ func commandLines(text string) []string {
 var kcadmProse = map[string]bool{"kcadm.sh": true, "kcadm.sh update -s": true}
 
 // kcadmAt finds kcadm.sh anywhere in a command (after a path, or after a pipe).
-var kcadmAt = regexp.MustCompile(`(^|[\s/])kcadm\.sh\s`)
+var kcadmAt = regexp.MustCompile(`(^|\W)kcadm\.sh\s`)
 
 // codeSpans is every inline code span of the text, the fenced blocks left out (they would shift the pairs of backticks).
 func codeSpans(text string) []string {
@@ -66,16 +67,20 @@ func TestEveryKcadmCommandOfIdentityMdCarriesConfig(t *testing.T) {
 		if kcadmProse[command] || !kcadmAt.MatchString(command+" ") {
 			continue
 		}
-		if !strings.Contains(command, "--config <path>") {
+		if !strings.Contains(command, "--config <path>") && !strings.Contains(command, `--config "$d/kcadm.config"`) {
 			t.Errorf("no --config: %q", command)
 		}
 		if strings.Contains(command, "kcadm.sh get ") && !strings.Contains(command, "--fields ") {
 			t.Errorf("no --fields: %q", command)
 		}
-		if strings.Contains(command, "client-secret") {
+		n++
+	}
+	// No span nor command line touches the secret of a client, but the invalidation of a rotated secret.
+	for _, command := range append(codeSpans(text), commandLines(text)...) {
+		if strings.Contains(command, "client-secret") &&
+			command != "kcadm.sh delete clients/<id>/client-secret/rotated -r master --config <path>" {
 			t.Errorf("a read of the secret of a client: %q", command)
 		}
-		n++
 	}
 	if n < 9 { // the nine commands of identity.md today; prose spans are not counted
 		t.Errorf("only %d kcadm.sh commands read", n)
@@ -85,9 +90,9 @@ func TestEveryKcadmCommandOfIdentityMdCarriesConfig(t *testing.T) {
 // TestNoSecretOnACommandLineOfIdentityMd: no code span nor command line of identity.md puts a password, a client secret or a token on
 // a command line.
 func TestNoSecretOnACommandLineOfIdentityMd(t *testing.T) {
-	bad := regexp.MustCompile(`--password[ =]\S|--secret[ =]\S|-s ['"]?secret=|--set ['"]?secret=|` +
-		`--from-literal[ =]['"]?\S*(password|secret|token)|Authorization: Bearer \S|KC_CLI_PASSWORD=|--fields\s+\S*secret|` +
-		`echo\s+"?\$pw`)
+	bad := regexp.MustCompile(`(?i)--password[ =]\S|--secret[ =]\S|-s ['"]?\w*secret=|--set ['"]?\w*secret=|` +
+		`--from-literal[ =]['"]?\S*(password|secret|token)|authorization: bearer \S|KC_CLI_PASSWORD=|KC_CLI_CLIENT_SECRET=|--fields[ =]\S*secret|` +
+		`echo\b[^|]*\$\{?pw`)
 	text := identityDoc(t)
 	spans := codeSpans(text)
 	for _, command := range append(spans, commandLines(text)...) {
@@ -98,20 +103,83 @@ func TestNoSecretOnACommandLineOfIdentityMd(t *testing.T) {
 	if len(spans) < 500 {
 		t.Errorf("only %d spans read", len(spans))
 	}
+	// No fenced YAML of a Secret holds a password.
+	for _, block := range fencedBlock.FindAllString(text, -1) {
+		if strings.Contains(block, "kind: Secret") && regexp.MustCompile(`(?im)^\s*password\s*:`).MatchString(block) {
+			t.Errorf("a Secret with a password in a fenced block: %q", block)
+		}
+	}
 }
 
-// TestTheV05GrantsAreTheCreatorRoles pins the two hand grants of the roles of the client of v0.5 (lsn-main's verdict on 343cbc4c):
-// create-realm, default-roles-master and the 17 roles of each realm, never impersonation nor a role of master-realm.
+// TestTheV05GrantsAreTheCreatorRoles pins the one canonical hand step of the roles of the client of v0.5 (lsn-main's verdicts on
+// 343cbc4c and eb2d6866): its roles are create-realm, default-roles-master and the 17 roles of the creator of a realm, impersonation
+// appears in identity.md only as "never impersonation", and the short copies point to that step.
 func TestTheV05GrantsAreTheCreatorRoles(t *testing.T) {
-	text := strings.Join(strings.Fields(identityDoc(t)), " ")
-	const grant = "only the 17 roles of **A refused client** (never `impersonation`, never a role of `master-realm`)"
-	if n := strings.Count(text, grant); n != 2 {
-		t.Errorf("%d grant sentences, want 2", n)
+	raw := identityDoc(t)
+	text := strings.Join(strings.Fields(raw), " ")
+	start := strings.Index(text, "**The client of `v0.5` by hand**. In this order. First the new bootstrap: once `IdentityReady` is `True`")
+	if start < 0 {
+		t.Fatal("no canonical step")
 	}
-	for _, scope := range []string{"for each `<realm>-realm` whose roles the client `lsn-operator` holds (its role mapping",
-		"for each of its `<realm>-realm` (the realms that the records of its Suites name"} {
-		if !strings.Contains(text, scope) {
-			t.Errorf("no %q", scope)
+	end := start + strings.Index(text[start:], "logs in with it).")
+	step := text[start:end]
+	for _, want := range []string{"only the 17 roles of **A refused client**: never `impersonation`, never a role of `master-realm`",
+		"for each `<realm>-realm` whose roles the client `lsn-operator` holds (its role mapping",
+		"gets only the `<realm>-realm` of the realms that the records of its Suites name",
+		"Then delete the client `lsn-operator`, once no platform of this Keycloak still uses it"} {
+		if !strings.Contains(step, want) {
+			t.Errorf("no %q in the canonical step", want)
+		}
+	}
+	role := regexp.MustCompile(`^[a-z]+(-[a-z]+)*$`)
+	allowed := map[string]bool{"create-realm": true, "default-roles-master": true, "impersonation": true, "master-realm": true,
+		"lsn-operator": true}
+	for _, m := range codeSpan.FindAllStringSubmatch(step, -1) {
+		if role.MatchString(m[1]) && !allowed[m[1]] {
+			t.Errorf("a role %q in the canonical step", m[1])
+		}
+	}
+	for i := strings.Index(text, "impersonation"); i >= 0; i = next(text, i, "impersonation") {
+		if before := strings.ToLower(text[max(0, i-7):i]); before != "never `" {
+			t.Errorf("impersonation not as \"never impersonation\": %q", text[max(0, i-40):i+20])
+		}
+	}
+	if strings.Contains(text, "17 of each") || strings.Contains(text, "17 roles of each") {
+		t.Error("a short copy of the grant")
+	}
+	if n := strings.Count(text, "**The client of `v0.5` by hand**"); n < 6 {
+		t.Errorf("only %d pointers to the canonical step", n)
+	}
+}
+
+// next is the index of the next occurrence of sub in text after the one at i, or -1.
+func next(text string, i int, sub string) int {
+	j := strings.Index(text[i+len(sub):], sub)
+	if j < 0 {
+		return -1
+	}
+	return i + len(sub) + j
+}
+
+// TestTheNoneParagraphNeverWaitsForABootstrap holds the MUST of lsn-main's verdict on eb2d6866: under realmManagement None the
+// operator never bootstraps again, so the paragraph never waits for a new bootstrap nor gives roles to the client of the platform.
+func TestTheNoneParagraphNeverWaitsForABootstrap(t *testing.T) {
+	text := strings.Join(strings.Fields(identityDoc(t)), " ")
+	start := strings.Index(text, "**On a platform that no longer manages the realms**")
+	end := strings.Index(text, "**A Suite that left the managed identity before `v0.12`**")
+	if start < 0 || end < start {
+		t.Fatal("no None paragraph")
+	}
+	para := text[start:end]
+	for _, bad := range []string{"new bootstrap", "give its roles to `lsn-operator-<platform>`"} {
+		if strings.Contains(para, bad) {
+			t.Errorf("%q in the None paragraph", bad)
+		}
+	}
+	for _, want := range []string{"nothing goes to `lsn-operator-<platform>`", "leave it in place",
+		"change the password of that admin (or delete that admin)", "rule out a platform of the same name"} {
+		if !strings.Contains(para, want) {
+			t.Errorf("no %q in the None paragraph", want)
 		}
 	}
 }
@@ -153,6 +221,11 @@ func TestTheSafetySentencesOfIdentityMd(t *testing.T) {
 		"The delete is no immediate revocation",
 		"never through Git or a GitOps tool",
 		"Never with the password in `--from-literal`",
+		"Tokens already issued live until they expire",
+		"Make your normal admin first",
+		"do the same for any admin that you gave that way",
+		"`umask 077; d=$(mktemp -d)`",
+		"at the end `rm -rf \"$d\"`",
 	} {
 		if !strings.Contains(text, sentence) {
 			t.Errorf("no %q", sentence)
@@ -160,23 +233,47 @@ func TestTheSafetySentencesOfIdentityMd(t *testing.T) {
 	}
 	// Every command that makes a Secret with a password reads it from stdin, with no echo, no history and no leftover variable.
 	n := 0
-	for _, span := range codeSpans(raw) {
+	for _, span := range append(codeSpans(raw), commandLines(raw)...) {
 		if !strings.Contains(span, "kubectl create secret") || !strings.Contains(span, "password") {
 			continue
 		}
 		n++
-		if !strings.HasPrefix(span, "IFS= read -rs -p 'Password: ' pw && printf '%s' \"$pw\" | ") ||
-			!strings.Contains(span, "--from-file=password=/dev/stdin") || !strings.HasSuffix(span, "; unset pw") {
-			t.Errorf("a Secret made with a password not from stdin: %q", span)
+		// bash and zsh: read -p is the coprocess in zsh, so the prompt goes to stderr first (lsn-main's verdict on eb2d6866).
+		if !strings.HasPrefix(span, "printf 'Password: ' >&2 && IFS= read -rs pw && printf '\\n' >&2 && printf '%s' \"$pw\" | ") ||
+			!strings.Contains(span, "--from-file=password=/dev/stdin") || !strings.HasSuffix(span, "; unset pw") ||
+			strings.Contains(span, "kubectl apply") {
+			t.Errorf("a Secret made with a password not from stdin, or applied: %q", span)
 		}
 	}
-	if n < 2 {
+	if n < 2 { // the bootstrap-admin Secret and the adminSecretRef Secret
 		t.Errorf("only %d commands that make a Secret with a password", n)
 	}
-	// "What does revoke at once" never lists the delete of the Secret, which is no immediate revocation.
-	start := strings.Index(text, "What does revoke at once")
-	end := strings.Index(text[max(start, 0):], "regenerating the secret of the client")
-	if start < 0 || end < 0 || strings.Contains(strings.ToLower(text[start:start+end]), "delet") {
-		t.Errorf("the list of what revokes at once: %q", text[max(start, 0):max(start, 0)+max(end, 0)])
+	// xtrace would print the password that the prompt keeps off the screen: both forms say so.
+	if c := strings.Count(text, "never under `set -x`"); c < n {
+		t.Errorf("%d commands that make a Secret with a password, %d say never under set -x", n, c)
+	}
+	// To stop the operator, every admin that it can use goes first, then the secret of the client; the delete of the Secret comes
+	// only after, if at all: in another order the next pass realigns the client (MUST 2 of lsn-main's addendum on eb2d6866). A
+	// rotation keeps the operator running.
+	stop := strings.Index(text, "To stop the operator, in this order:")
+	if stop < 0 || !strings.Contains(text, "To rotate the secret of the client, the operator running on:") {
+		t.Fatal("no stop order or no rotation")
+	}
+	order := text[stop:]
+	admins := strings.Index(order, "first revoke every admin of the master realm that it can use")
+	secret := strings.Index(order, "then regenerate the secret of the client in Keycloak")
+	last := strings.Index(order, "delete the Secret only after that, if at all")
+	if admins < 0 || secret < admins || last < secret {
+		t.Errorf("the stop order: admins at %d, secret at %d, delete of the Secret at %d", admins, secret, last)
+	}
+	// The whole stop sentence, so that a clause added inside it (", or deleting the Secret" after the regenerate) fails too
+	// (lsn-main's addendum 2 on eb2d6866).
+	const whole = "To stop the operator, in this order: first revoke every admin of the master realm that it can use (on an external " +
+		"Keycloak the admin of its `adminSecretRef`: disable it, or change its password in Keycloak; on a Keycloak that it runs, a " +
+		"bootstrap-admin Secret left behind and an initial admin enabled again); then regenerate the secret of the client in " +
+		"Keycloak, or disable its service-account user (`invalid_request`, which no realign undoes), leaving the client enabled and " +
+		"in place; delete the Secret only after that, if at all."
+	if !strings.HasPrefix(order, whole) {
+		t.Errorf("the stop sentence changed: %q", order[:min(len(order), len(whole)+80)])
 	}
 }
