@@ -122,7 +122,7 @@ func TestTheStopStartsAPassBeforeItChecks(t *testing.T) {
 	if strings.Contains(p, "30 seconds") {
 		t.Errorf("the stop bounds the next pass by 30 seconds: %q", p)
 	}
-	for _, want := range []string{"the next pass comes at any moment (a change of a Suite or of the platform, or the poll: none on a " +
+	for _, want := range []string{"The next pass comes at any moment (a change of a Suite or of the platform, or the poll: none on a " +
 		"healthy external Keycloak, about every 3 minutes on a healthy managed one), so start one first",
 		"`kubectl annotate suiteplatform <name> lasuite.startx.fr/recheck=\"$(date +%s)\" --overwrite`, wait for that pass (about a " +
 			"minute), then read `IdentityReady`"} {
@@ -258,7 +258,11 @@ func TestTheAnnotationCheckPrintsNoPassword(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	if err := template.Must(template.New("check").Parse(m[1])).Execute(&out, obj); err != nil {
+	tpl, err := template.New("check").Parse(m[1]) // a template of identity.md: a parse error fails the spec, never panics
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tpl.Execute(&out, obj); err != nil {
 		t.Fatal(err)
 	}
 	if b64 := base64.StdEncoding.EncodeToString([]byte(password)); strings.Contains(out.String(), b64) ||
@@ -310,40 +314,44 @@ func TestThePointerTextsKeepTheirGuards(t *testing.T) {
 	}
 }
 
-// TestTheValuesReadSkipsTheLastAppliedCopy (lsn-main's verdict on 4bbaa403, SHOULD 3): the read of the annotations that a person sets
-// back after the delete, run as kubectl's -o go-template runs it, prints every other annotation with its value and never the
-// last-applied copy, so never the password.
-func TestTheValuesReadSkipsTheLastAppliedCopy(t *testing.T) {
+// TestTheValuesReadIsOneKeyAtATime (SHOULD 7 of lsn-main's verdict on e7df48ba, replacing its SHOULD 3 on 4bbaa403): the values of
+// the annotations that a person sets back after the delete are read one named key at a time, after the names-only read: a copy of the
+// whole object that a tool keeps in an annotation of its own (kubectl's last-applied, or another) is never printed unless named. Run
+// as kubectl's -o go-template runs it, the read prints the value of the key named, and nothing on a Secret with no annotation, with
+// the flag on.
+func TestTheValuesReadIsOneKeyAtATime(t *testing.T) {
 	var tpl string
 	for _, c := range regexp.MustCompile("`kubectl get secret <adminSecretRef> -n <namespace> --allow-missing-template-keys=true "+
-		"-o go-template='([^']+)'`").FindAllStringSubmatch(identityDoc(t), -1) {
-		if strings.Contains(c[1], "{{if ne $k") {
+		"-o go-template='([^']+)'( \\| cat -v)?`").FindAllStringSubmatch(identityDoc(t), -1) {
+		if strings.Contains(c[1], "index") {
 			tpl = c[1]
 		}
+		if strings.Contains(c[1], "{{$v}}") {
+			t.Errorf("a read of the annotations prints their values: %q", c[1])
+		}
 	}
-	if tpl == "" {
-		t.Fatal("no read of the annotation values in identity.md")
+	if tpl != `{{with .metadata.annotations}}{{index . "<key>"}}{{end}}{{"\n"}}` {
+		t.Fatalf("the read of one annotation: %q", tpl)
 	}
-	applied, err := json.Marshal(&corev1.Secret{Data: map[string][]byte{"password": []byte("fake-admin-password")}})
+	copyOf, err := json.Marshal(&corev1.Secret{Data: map[string][]byte{"password": []byte("fake-admin-password")}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	live, err := json.Marshal(&corev1.Secret{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
-		ObjectMeta: metav1.ObjectMeta{Name: "fake-admin-secret", Annotations: map[string]string{
-			"kubectl.kubernetes.io/last-applied-configuration": string(applied), "example.org/other": "fake-value"}},
-		Data: map[string][]byte{"password": []byte("fake-admin-password")}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var obj any
-	if err := json.Unmarshal(live, &obj); err != nil {
-		t.Fatal(err)
-	}
-	var out bytes.Buffer
-	if err := template.Must(template.New("values").Parse(tpl)).Execute(&out, obj); err != nil {
-		t.Fatal(err)
-	}
-	if out.String() != "example.org/other=fake-value\n" {
-		t.Errorf("the values read prints %q", out.String())
+	b64 := base64.StdEncoding.EncodeToString([]byte("fake-admin-password"))
+	for _, c := range []struct {
+		annotations map[string]string
+		want        string
+	}{
+		{map[string]string{"kubectl.kubernetes.io/last-applied-configuration": string(copyOf), "example.org/copy": string(copyOf),
+			"example.org/other": "fake-value"}, "fake-value\n"},
+		{nil, "\n"},
+	} {
+		live := &corev1.Secret{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
+			ObjectMeta: metav1.ObjectMeta{Name: "fake-admin-secret", Annotations: c.annotations},
+			Data:       map[string][]byte{"password": []byte("fake-admin-password")}}
+		out, err := kubectlGoTemplate(strings.ReplaceAll(tpl, "<key>", "example.org/other"), true, live)
+		if err != nil || out != c.want || strings.Contains(out, b64) {
+			t.Errorf("annotations %v: the read prints %q (%v)", c.annotations, out, err)
+		}
 	}
 }

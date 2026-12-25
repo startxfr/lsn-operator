@@ -1944,7 +1944,7 @@ func TestOnlyKeycloaksRefusalMeansGone(t *testing.T) {
 		moved := string(mustCreds(t, d).Data[keyClientID]) == "lsn-operator-dev"
 		want := "not Keycloak's refusal of a client"
 		if name == "unauthorized_client" {
-			want = "Keycloak refuses the client lsn-operator of the operator v0.5 with these credentials (unauthorized_client)"
+			want = "Keycloak refuses the client lsn-operator of the operator v0.5 with these credentials (unauthorized_client: "
 		}
 		if err != nil || moved != tc.moves || !tc.moves && !strings.Contains(why+note, want) {
 			t.Errorf("%s: moved %v, why %q, note %q, %v", name, moved, why, note, err)

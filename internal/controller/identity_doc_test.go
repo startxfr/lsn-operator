@@ -117,7 +117,9 @@ func TestNoSecretOnACommandLineOfIdentityMd(t *testing.T) {
 func TestTheV05GrantsAreTheCreatorRoles(t *testing.T) {
 	raw := identityDoc(t)
 	text := strings.Join(strings.Fields(raw), " ")
-	start := strings.Index(text, "**The client of `v0.5` by hand**. In this order. First the new bootstrap: once `IdentityReady` is `True`")
+	start := strings.Index(text, "**The client of `v0.5` by hand**. In this order. If the client `lsn-operator` was regenerated or "+
+		"disabled and you did not do it, ask who did first: it may be a stop (**To stop the operator**), which the new bootstrap "+
+		"undoes. First the new bootstrap: once `IdentityReady` is `True`")
 	if start < 0 {
 		t.Fatal("no canonical step")
 	}
@@ -232,18 +234,35 @@ func TestTheSafetySentencesOfIdentityMd(t *testing.T) {
 		"Tokens already issued live until they expire",
 		"Make your normal admin first",
 		"do the same for any admin that you gave that way",
-		"`umask 077; d=$(mktemp -d) || exit 1; trap 'rm -rf \"$d\"' EXIT; trap 'exit 130' INT TERM HUP`",
+		"`umask 077; d=$(mktemp -d) || exit 1; trap 'rm -rf \"$d\"' EXIT; trap 'rm -rf \"$d\"; exit 130' INT TERM HUP`",
+		"(a hang-up or a kill, a closed terminal, a dropped SSH session or a broken `kubectl exec -it` included, ends `bash` " +
+			"without its EXIT trap, and in `zsh` a Ctrl-C does not run it either)",
 		"Keep `--allow-missing-template-keys=true` on these reads",
 		"any other reason proves nothing, and a read right after the annotate may still show the previous pass",
 		"until you remove the mark, the operator retires no admin",
 		"never give `lsn-operator-<platform>` anything there",
-		"give `lsn-operator-<platform>` nothing, then delete it there",
-		"Only once that clean-up is done, remove the annotation:",
-		"delete `lsn-operator` once no other platform still on `v0.5` uses it, give `lsn-operator-<platform>` nothing, then delete it",
-		"do the clean-up of the former Keycloak (**The step of `v0.5` on a former Keycloak**); then delete",
+		"Give `lsn-operator-<platform>` nothing, then delete it there",
+		"Only once that clean-up is done, remove the annotation (when it is there):",
+		"Delete `lsn-operator` once no other platform still on `v0.5` uses it; if it must stay for one, remove from it",
+		"only once the platform names the new Keycloak and its client works there, do the clean-up of the former Keycloak " +
+			"(**The step of `v0.5` on a former Keycloak**, also with no mark when the Secret named `lsn-operator`)",
+		"never delete `lsn-operator-<platform>`, the client that the operator uses now",
+		"or the Secret still names `lsn-operator` (read the client id as above)",
+		"The pass of that move says that `lsn-operator` is not on this Keycloak.",
+		"Never delete `lsn-operator` to stop: a platform still on `v0.5` moves once it is gone and an admin works.",
+		"keep `--save-config=false` on the command, against a default of a kuberc",
+		"Such a writer can also set the annotation `lasuite.startx.fr/legacy-client-pending` to the marker of this Keycloak: the " +
+			"next pass where the client works runs the step of the client of `v0.5` with no proof",
+		"in the reason of a client that does not work (refused as gone or disabled, `unauthorized_client`, `invalid_request`, or " +
+			"no answer; not while a new bootstrap waits for an admin)",
+		"The client of each other platform still on that Keycloak gets, by hand, only the",
+		"If the reason says instead that the step was recorded for another Keycloak, follow **The step of `v0.5` on a former " +
+			"Keycloak**.",
+		"and on a platform still on `v0.5` whose `lsn-operator` Keycloak refuses as gone or disabled (the operator then looks it " +
+			"up with that admin)",
 		"an external one to a managed one",
 		"Open a child shell where `kcadm.sh` runs, so that the umask and the variable stay in it",
-		"`kubectl exec -it <pod> -- bash`",
+		"`kubectl exec -it <pod> -n <namespace> -- bash`",
 		"and at the end `exit` (the trap removes `\"$d\"`)",
 		"through a one-shot `kubectl exec ... -- kcadm.sh`, `\"$d\"` would expand on your workstation",
 		"never under `set -x` or `set -a`: xtrace prints the password, allexport exports it",
@@ -254,12 +273,21 @@ func TestTheSafetySentencesOfIdentityMd(t *testing.T) {
 		"If you did not change the secret, ask who did first: it may be a stop",
 		"then read `IdentityReady`: it is `False`, with `unauthorized_client` or `invalid_request`, or, once the Secret is deleted " +
 			"or on a platform still on `v0.5`, with the admins refused or the reason of the client of `v0.5`; if it stays `True`, " +
-			"the stop did not take;",
-		"after the stop, `CLIENT_LOGIN_ERROR` and no `CLIENT_LOGIN` for the client",
+			"the stop did not take (a move from `v0.5` may have landed in the middle of it: read the client id of the Secret " +
+			"again, below, and redo the stop on the client that it names);",
+		"Keycloak saves login events only once someone turns them on for the master realm (off by default): turn them on " +
+			"first if they are off (Realm settings, Events, User events settings, Save events), or no `CLIENT_LOGIN` proves nothing.",
+		"for the client that the Secret names (`lsn-operator` on a platform still on `v0.5`: read it below), in the console " +
+			"(Events, User events) or with `kcadm.sh get events -r master -q client=<clientId> --fields type,clientId,time " +
+			"--config <path>`, and keep the events after the annotate",
+		"after the stop, `CLIENT_LOGIN_ERROR` and no `CLIENT_LOGIN` for that client; once the Secret is deleted, `LOGIN_ERROR` " +
+			"of the admins (client `admin-cli`) instead.",
 		"wait for that pass (about a minute)",
 		"Without the delete, the refusal holds even if an admin comes back only for a platform on its own client, while that " +
 			"client stays enabled and in place and its record holds",
-		"a platform still on `v0.5` waits for a person as long as Keycloak refuses `lsn-operator`",
+		"a platform still on `v0.5` waits for a person as long as `lsn-operator` stays in place and refuses these credentials " +
+			"(its secret regenerated, its service-account user or the client disabled); a deleted `lsn-operator`, or a new " +
+			"endpoint, lets it move once an admin works.",
 		"A restore of the Keycloak database from before the stop brings the old secret back, and a recreated Keycloak resource " +
 			"is a new marker: redo the stop after either.",
 		"so delete the `adminSecretRef` Secret too once the stop is done",
@@ -348,7 +376,7 @@ func TestNoSecretReadPrintsItsValues(t *testing.T) {
 		if strings.Contains(span, "kubectl get secret") && strings.Contains(span, "go-template") {
 			n++
 			if !strings.Contains(span, "{{range $k, $v := .metadata.annotations}}{{println $k}}{{end}}") &&
-				!strings.Contains(span, `{{if ne $k "kubectl.kubernetes.io/last-applied-configuration"}}`) {
+				!strings.Contains(span, `{{with .metadata.annotations}}{{index . "<key>"}}{{end}}`) {
 				t.Errorf("the annotation check prints more than the names: %q", span)
 			}
 		}

@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -209,8 +210,8 @@ func legacyClauseOf(t bootstrapTarget, creds *corev1.Secret, named bool) string 
 		// Recorded for another Keycloak, which the operator does not act on (MUST 6) and no longer watches: its clean-up, never the
 		// hand grant (MUST 9 of lsn-main's addendum on 4bbaa403); never its value, which may hold a URL.
 		return "; the step of the client " + identity.LegacyOperatorClientID + " of the operator v0.5 was recorded for another " +
-			"Keycloak (" + markKind(mark) + "): check it by hand there first (identity.md, The step of v0.5 on a former Keycloak), " +
-			"since " + del + " drops its mark"
+			"Keycloak (" + markKind(mark) + "), or for this one under another URL or Keycloak resource: clean that up by hand first " +
+			"(identity.md, The step of v0.5 on a former Keycloak), since " + del + " drops its mark"
 	}
 	if t.givenSecret != "" {
 		return "; the step of the client " + identity.LegacyOperatorClientID + " of the operator v0.5 is still to do: the " +
@@ -259,8 +260,13 @@ func (r *SuitePlatformReconciler) clientWorks(ctx context.Context, sp *lasuitev1
 			"Keycloak (it deletes its service-account user); after service accounts disabled, a public client made through the " +
 			"console, a public or bearer-only client made by a partial PUT, or a deleted client, the admin roles of the realms of the Suites are given back by hand (identity.md, A refused client)"), nil
 	}
-	if err != nil || why != "" {
+	if err != nil || why == errRefused {
 		return why, err
+	}
+	if why != "" {
+		// invalid_request (a service-account user disabled), a bearer-only client that kept its secret (400 invalid_client), and every
+		// other answer: the ways out delete the Secret, which drops the mark (SHOULD-B of lsn-main's addendum 1 on e7df48ba).
+		return why + legacyClause(t, creds), nil
 	}
 	admin, err := r.newAdmin()(t.config, own)
 	if err != nil {
@@ -277,7 +283,8 @@ func (r *SuitePlatformReconciler) clientWorks(ctx context.Context, sp *lasuitev1
 // errRefused is read by bootstrapOperatorClient (a refused client is made again: invalid_client, or the Admin API's own 401;
 // unauthorized_client is a reason, C6 of lsn-main's addendum on fd09754d) and giveLegacyRoles (only invalid_client means that the client of v0.5 is gone; unauthorized_client is a note): both
 // take it only from Keycloak's own body (keycloak.ClientGone, keycloak.CredentialsRefused, keycloak.AdminAPIRefused).
-// moveOperatorClient reads any other answer of logsIn as "does not work", which fails closed.
+// moveOperatorClient reads any other answer of logsIn as "does not work", which fails closed; there, invalid_client moves only once
+// the lookup of the same pass does not find the client either (legacyGone).
 
 // errRefused is what logsIn says when Keycloak refuses the credentials as those of a client that is gone or disabled
 // (invalid_client), and errWrongSecret when it refuses their secret, the client being there (unauthorized_client).
@@ -604,13 +611,16 @@ func foreignLegacy(creds *corev1.Secret, t bootstrapTarget) (note, unchecked str
 }
 
 // foreignLegacyNote says that the step of the client of v0.5 was recorded for another Keycloak, which the operator does not act on. It
-// names the kind of that Keycloak only: the mark is written by whoever may write the Secret, and a URL may carry user information.
+// names the kind of that Keycloak only: the mark is written by whoever may write the Secret, and a URL may carry user information. A
+// marker names a URL or a Keycloak resource, not the data behind it: the same Keycloak under another URL (http to https, a path
+// added) or a Keycloak resource made again on its database gives a mark of "another" Keycloak too, whose clean-up keeps the client of
+// the platform (MUST 11 of lsn-main's verdict on e7df48ba).
 func foreignLegacyNote(mark string) string {
 	return "the step of the client " + identity.LegacyOperatorClientID + " of the operator v0.5 was recorded for another Keycloak (" +
-		markKind(mark) + "); the operator does not act on it here, and retires no admin until the mark goes: clean that Keycloak up " +
-		"by hand, giving " + identity.OperatorClientID("<platform>") + " nothing there and deleting it (identity.md, The step of " +
-		"v0.5 on a former Keycloak), then remove the annotation " + annotationLegacyPending + " of the Secret of the client of the " +
-		"operator"
+		markKind(mark) + "), or for this one under another URL or Keycloak resource; the operator does not act on it here, and " +
+		"retires no admin until the mark goes: clean that up by hand (identity.md, The step of v0.5 on a former Keycloak): on " +
+		"another Keycloak, give " + identity.OperatorClientID("<platform>") + " nothing there and delete it, on this same one keep " +
+		"it; then remove the annotation " + annotationLegacyPending + " of the Secret of the client of the operator"
 }
 
 // markKind is the kind of the Keycloak that a mark names, never its value: "an external one" for a URL marker, "a managed one" else.
@@ -979,10 +989,12 @@ func (r *SuitePlatformReconciler) moveOperatorClient(ctx context.Context, sp *la
 		return legacyRefusedWhy(legacy, proof), "", nil
 	}
 	admin, src, why, err := r.targetAdmin(ctx, sp, t, true)
+	gone := false // Keycloak refused the client as gone or disabled, and the lookup of this pass does not find it
 	if err == nil && why == "" && proof == errRefused {
-		if gone, err := legacyGone(ctx, admin, legacy); err != nil || gone != "" {
-			return gone, "", err
+		if still := legacyGone(ctx, admin, legacy); still != "" {
+			return still, "", nil
 		}
+		gone = true
 	}
 	if err == nil && why == "" {
 		why, err = r.bootstrapWith(ctx, sp, t, admin, own)
@@ -991,17 +1003,15 @@ func (r *SuitePlatformReconciler) moveOperatorClient(ctx context.Context, sp *la
 		return "", "", err
 	}
 	if why != "" {
-		switch still, err := r.logsIn(ctx, t.config, legacy); {
-		case err != nil:
-			return "", "", err
-		case still != "":
+		// The proof of this pass says whether the client of v0.5 works (lsn-main's nit on e7df48ba): no second login.
+		if proof != "" {
 			return "the client " + capText(legacy.ClientID) + " of the operator v0.5 does not work, and its own client " +
 				own.ClientID + " cannot be bootstrapped: " + why, "", nil
 		}
 		return "", "still on the client " + capText(legacy.ClientID) + " of the operator v0.5, which the platforms of one " +
 			"Keycloak share; " + own.ClientID + " cannot be bootstrapped yet: " + why, nil
 	}
-	moveNote, err := r.giveLegacyRoles(ctx, t.config, admin, legacy, own)
+	moveNote, err := r.giveLegacyRoles(ctx, t.config, admin, legacy, own, gone)
 	switch {
 	case err != nil:
 		return "", "", err
@@ -1019,46 +1029,99 @@ func (r *SuitePlatformReconciler) moveOperatorClient(ctx context.Context, sp *la
 		return "", joinNotes(src.skipped, "still on the client "+capText(legacy.ClientID)+" of the operator v0.5, whose roles are not given "+
 			"to "+own.ClientID+" yet: "+moveNote), nil
 	}
-	if err := r.markBootstrapped(ctx, creds, own, t.marker, src.given, true); err != nil {
+	// The step of the client of v0.5 copies from, and deletes, the fixed client lsn-operator: it is marked only when the Secret named
+	// that very client, whose login this pass proved or whose absence Keycloak said (MUST 10 of lsn-main's verdict on e7df48ba). A Secret
+	// that names another client (restored from another platform, a clientId with a newline, an empty one) moves with no copy, no mark
+	// and no delete (S-d). This covers external targets only: on a Keycloak that the operator runs, the check of finishBootstrap (D3)
+	// asks Keycloak about lsn-operator before an admin goes, whatever the mark says, and runs the step in the same pass (lsn-main's
+	// ruling on e7df48ba: an lsn-operator there comes from this cluster).
+	// A mark of another Keycloak stays as it is: the move never overwrites it with this target (RA18-4 of lsn-main's addendum 1 on
+	// e7df48ba), and finishBootstrap says it at every pass.
+	mark := creds.Annotations[annotationLegacyPending]
+	keptForeign := mark != "" && mark != t.marker
+	if err := r.markBootstrapped(ctx, creds, own, t.marker, src.given,
+		legacy.ClientID == identity.LegacyOperatorClientID && !keptForeign); err != nil {
 		return "", "", err
 	}
 	logf.FromContext(ctx).Info("moved to the operator's own client of the master realm", "client", own.ClientID)
 	note, err := r.finishBootstrap(ctx, sp, t, creds, own, src.skipped)
+	if keptForeign {
+		note = joinNotes("the move keeps the mark of another Keycloak on the Secret of the client of the operator, and does not run "+
+			"the step of the client "+identity.LegacyOperatorClientID+" of the operator v0.5 here", note)
+	}
+	if gone {
+		// A backstop for a platform that switched Keycloak while still on v0.5: its former Keycloak keeps lsn-operator, which no mark
+		// names (MUST 12 of lsn-main's verdict on e7df48ba). Said in the pass of the move.
+		note = joinNotes(goneLegacyNote(legacy), note)
+	}
 	return "", note, err
+}
+
+// goneLegacyNote says, in the pass of a move where Keycloak said that the client of v0.5 is gone, that it is not on this Keycloak: a
+// platform that used another Keycloak before still has it there.
+func goneLegacyNote(legacy keycloak.ClientCredentials) string {
+	return "the client " + capText(legacy.ClientID) + " of the operator v0.5 is not on this Keycloak: if this platform used another " +
+		"Keycloak before, clean that one up by hand (identity.md, The step of v0.5 on a former Keycloak)"
 }
 
 // legacyRefusedWhy is the reason of a move that waits because the credentials of the client of v0.5 do not log in on this target
 // (unauthorized_client, another 401, or no verdict): nothing proves that the client is this platform's.
 func legacyRefusedWhy(legacy keycloak.ClientCredentials, proof string) string {
-	const decides = ": a stop, a secret changed, or another Keycloak; a person decides, and the operator moves nothing (identity.md, " +
-		"The client of v0.5 by hand)"
 	if proof == errWrongSecret {
 		return "Keycloak refuses the client " + capText(legacy.ClientID) + " of the operator v0.5 with these credentials " +
-			"(unauthorized_client)" + decides
+			"(unauthorized_client: its secret differs, its service accounts are disabled, or it is a public or bearer-only client): " +
+			"a stop, a secret changed, or another Keycloak (after a switch, the former Keycloak keeps its lsn-operator); a person " +
+			"decides, and the operator moves nothing (identity.md, " + legacyWaits + ")"
 	}
+	// No verdict: the next pass asks again by itself (lsn-main's nit on e7df48ba), and the proof is bounded as a whole, never cut at
+	// the bound of a name.
 	return "the client " + capText(legacy.ClientID) + " of the operator v0.5 gets no verdict with these credentials (" +
-		capText(proof) + "), which may be" + strings.TrimPrefix(decides, ":")
+		capProof(proof) + "): the move waits, and the next pass asks again; if it lasts, it may be a stop, a secret changed, or " +
+		"another Keycloak (identity.md, " + legacyWaits + ")"
 }
+
+// maxProof bounds the proof in the reason of a move that waits: with the client id (256 bytes) and the fixed text, the reason stays
+// under 1200 bytes.
+const maxProof = 640
+
+// capProof is the proof of a move that waits, made safe (no control, format or line-separator character: the client id of the Secret
+// is written by whoever may write it) and bounded as a whole: past maxProof it ends at the last space before the bound, with "…", never
+// mid-word (M13 of lsn-security's reviewer C, lsn-main's nit on e7df48ba).
+func capProof(v string) string {
+	v = keycloak.SafeText(v)
+	if len(v) <= maxProof {
+		return v
+	}
+	cut := maxProof - len("…")
+	for cut > 0 && !utf8.RuneStart(v[cut]) {
+		cut--
+	}
+	if sp := strings.LastIndexByte(v[:cut], ' '); sp > 0 {
+		cut = sp
+	}
+	return v[:cut] + "…"
+}
+
+// legacyWaits is the paragraph of identity.md for a platform on the client of v0.5 whose move waits for a person (SHOULD 3 of
+// lsn-main's verdict on e7df48ba).
+const legacyWaits = "A client of v0.5 that waits"
 
 // legacyGone is "" when the client of v0.5, refused as gone or disabled (invalid_client), is not found in the master realm either:
 // gone, and the move goes on with no copy. A client that is there (disabled: maybe a stop), or a lookup that cannot tell, keeps the
-// move waiting, with nothing made (MUST 7 of lsn-main's verdict on 4bbaa403).
-func legacyGone(ctx context.Context, admin keycloak.Admin, legacy keycloak.ClientCredentials) (string, error) {
+// move waiting, with nothing made (MUST 7 of lsn-main's verdict on 4bbaa403). masterClient reads Keycloak only, so every error is a
+// Keycloak answer.
+func legacyGone(ctx context.Context, admin keycloak.Admin, legacy keycloak.ClientCredentials) string {
 	_, err := masterClient(ctx, admin, legacy.ClientID)
 	switch {
 	case errors.Is(err, keycloak.ErrNotFound):
-		return "", nil
-	case err == nil:
-		return "Keycloak refuses the client " + capText(legacy.ClientID) + " of the operator v0.5 as gone or disabled, and it is " +
-			"still there: a stop, or another Keycloak; a person decides, and the operator moves nothing (identity.md, The client of " +
-			"v0.5 by hand)", nil
+		return ""
+	case err != nil:
+		return "the client " + capText(legacy.ClientID) + " of the operator v0.5 is refused as gone or disabled, and its lookup gives " +
+			"no verdict (" + capCondition(keycloakText(ctx, err)) + "): the move waits, and the next pass asks again"
 	}
-	var kube *kubeError
-	if errors.As(err, &kube) {
-		return "", kube.err
-	}
-	return "the client " + capText(legacy.ClientID) + " of the operator v0.5 is refused as gone or disabled, and its lookup gives " +
-		"no verdict (" + capCondition(keycloakText(ctx, err)) + "): the move waits", nil
+	return "Keycloak refuses the client " + capText(legacy.ClientID) + " of the operator v0.5 as gone or disabled, and it is " +
+		"still there: a stop, or another Keycloak (after a switch, the former Keycloak keeps its lsn-operator); a person decides, " +
+		"and the operator moves nothing (identity.md, " + legacyWaits + ")"
 }
 
 // giveLegacyRoles gives the own client the roles of the client of v0.5 before the move, and says why it could not: a Keycloak verdict
@@ -1066,9 +1129,15 @@ func legacyGone(ctx context.Context, admin keycloak.Admin, legacy keycloak.Clien
 // lsn-operator that v0.5 made (tagged true): a client of another name or owner in the Secret gives none (S-d of lsn-main's verdict
 // on ef05e0d1), and the move goes on without them, with a note.
 func (r *SuitePlatformReconciler) giveLegacyRoles(ctx context.Context, cfg keycloak.Config, admin keycloak.Admin,
-	legacy, own keycloak.ClientCredentials) (string, error) {
+	legacy, own keycloak.ClientCredentials, gone bool) (string, error) {
 	old, err := masterClient(ctx, admin, legacy.ClientID)
 	switch {
+	case gone && errors.Is(err, keycloak.ErrNotFound):
+		return "", nil // Keycloak said it in this pass: refused as gone or disabled, and not found
+	case gone && err == nil:
+		// Two lookups of one pass that disagree: nothing is decided on them (lsn-main's nit on e7df48ba).
+		return "it is refused as gone or disabled, and found by its clientId after a lookup of the same pass did not find it: the " +
+			"move waits", nil
 	case errors.Is(err, keycloak.ErrNotFound):
 		// Gone only when its credentials no longer log in: a lookup that shows nothing while they do proves nothing, and the move,
 		// which would end what it holds, waits (SHOULD (a) of lsn-main's addendum on ef05e0d1).
