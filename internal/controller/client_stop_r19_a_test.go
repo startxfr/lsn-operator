@@ -9,6 +9,10 @@ package controller
 // Adopted from reviewer A of lsn-security's R11 on 6d5953e3 (reva_tag19_test.go), renamed and adapted.
 
 // Reviewer A (threat model) on 6d5953e3. Test data: example.org hosts and fake placeholders only.
+//
+// Not adopted: A's TestRevA19TheCleanUpOfTheFormerKeycloakLeavesTheNewOneWorking. It measures an effect of the design (a Secret
+// deleted while the initial admin is retired waits for an admin), and identity.md no longer asks for that delete after a switch, which
+// TestR19ATheCleanUpOfAnotherKeycloakNeverDeletesTheLiveSecret pins (deviation 4 of 3fbec79a, accepted by lsn-main with this comment).
 
 import (
 	"context"
@@ -385,7 +389,7 @@ func between(t *testing.T, text, from, to string) string {
 // for a given admin.
 func TestR19ATheCleanUpOfAnotherKeycloakNeverDeletesTheLiveSecret(t *testing.T) {
 	text := docText(t)
-	branch := between(t, text, "- **Another Keycloak** (no `kid` in common", "The clean-up of another Keycloak applies with no mark too")
+	branch := between(t, text, "- **Another Keycloak** (both URLs print a `kid` and none in common", "The clean-up of another Keycloak applies with no mark too")
 	none := between(t, text, "**On a platform that no longer manages the realms**", "**A Suite that left the managed identity")
 	step3 := between(t, none, "3. delete", "4. delete")
 	if strings.Contains(branch, "steps 1 to 4") && strings.Contains(step3, "then the Secret `<name>-keycloak-operator-client`") &&

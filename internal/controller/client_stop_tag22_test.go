@@ -206,13 +206,18 @@ func TestANoAnswerOfTheAdminAPICarriesTheLegacyClause(t *testing.T) {
 // TestTheMoveNotesSayWhatComesNext (lsn-main's nits on 6d5953e3): a kept foreign mark says what becomes of the lsn-operator of this
 // Keycloak once the mark goes; the gone note names the false alarm of a restored Secret.
 func TestTheMoveNotesSayWhatComesNext(t *testing.T) {
-	external := keptForeignNote(testTarget())
-	managed := keptForeignNote(bootstrapTarget{givenSecret: "dev-keycloak-bootstrap-admin", retireAdmin: true, marker: "kc-uid"})
+	managedTarget := bootstrapTarget{givenSecret: "dev-keycloak-bootstrap-admin", retireAdmin: true, marker: "kc-uid"}
+	external, managed := keptForeignNote(testTarget(), false), keptForeignNote(managedTarget, false)
+	gone := keptForeignNote(managedTarget, true)
 	for name, c := range map[string]struct{ note, want string }{
 		"external": {external, "once you remove that mark, nothing deletes the lsn-operator of this Keycloak: check it by hand " +
 			"(identity.md, The client of v0.5 by hand)"},
+		// The conditions of the check (lsn-main's nit on 3fbec79a).
 		"managed": {managed, "once you remove that mark, the check of the operator runs the step for the lsn-operator of this " +
-			"Keycloak, unless another platform uses it"},
+			"Keycloak only on one that v0.5 made (tagged), at a pass where an admin is about to go, with an admin that works, and " +
+			"unless another platform uses this Keycloak"},
+		// Keycloak said that lsn-operator is gone: nothing of it to check here (lsn-main's nit on 3fbec79a).
+		"gone": {gone, "; the lsn-operator of this Keycloak is gone (below)"},
 	} {
 		if !strings.HasPrefix(c.note, "the move keeps the mark of another Keycloak on the Secret of the client of the operator, and "+
 			"does not run the step of the client lsn-operator of the operator v0.5 here; ") || !strings.HasSuffix(c.note, c.want) {
@@ -241,23 +246,16 @@ func TestTheSameKeycloakIsOneServerWithNothingCopied(t *testing.T) {
 		"whoever may write the Secret may write that annotation too, with a URL of their choice: never take the former URL from " +
 			"the annotation or from a note of the operator.",
 		"Take the former Keycloak, and its admin if a step needs one, from your own records",
-		"reach it over `https` only, and never give the admin of this Keycloak to another URL.",
+		"reach it over `https` only (a former URL in `http` is read over `https`, or it is a doubt), and never give the admin of " +
+			"this Keycloak to another URL.",
 		"Another Keycloak is another server or another database, a copy included: an export and import, or a database restored " +
-			"on another server, keeps the ids of the realms and of the users (so that the users keep their `sub`), and the keys of " +
-			"the realms.",
-		"A switch from a managed Keycloak to an external one, or back, is always another Keycloak.",
-		"Tell the case with no admin on the former URL:",
-		"1. read the public keys of the master realm on each URL, with no credentials: `curl -fsS --proto '=https' --proto-redir " +
-			"'=https' <url>/realms/master/protocol/openid-connect/certs` (the `kid` of each key). No `kid` in common: another " +
-			"Keycloak. The same keys prove nothing, since a copy carries them;",
-		"2. with the same keys, add a key through the new URL only, with the admin of the new Keycloak",
-		"the new `kid` there shows the same Keycloak. Delete that provider after;",
-		"3. otherwise it is a doubt: a copy, a former server that runs on its own, or one that does not answer. Under doubt, delete " +
-			"nothing through the former URL, since it may be the live server: its owner shuts it down or proves that it is another " +
-			"server, and until then the old credential is the residual",
-		"A managed Keycloak made again keeps its URL (the Service of the platform), so both reads reach the same server: there " +
-			"the database decides (the former one kept, or a new or restored one), not the URL.",
-		"A former URL in `http` is read over `https` only, or it is a doubt.",
+			"or replicated on another server, keeps the ids of the realms and of the users (so that the users keep their `sub`), " +
+			"the keys of the realms, and the clients and the admins of the master realm with their secrets and passwords.",
+		"Otherwise, tell the case with no admin on the former URL, from your records first, then with the keys:",
+		"Some or all in common prove nothing, since a copy carries them: go to 2;",
+		"3. otherwise it is a doubt: a copy that your records cannot place, a former server that runs on its own, or one that " +
+			"does not answer. Under doubt, delete nothing through any former URL, since it may be the live server: its owner " +
+			"shuts it down or proves that it is another server.",
 		"show the same data, the same Keycloak or a copy, never which one (users of an identity provider or of LDAP are made " +
 			"again at their next sign-in, with a new `createdTimestamp`)",
 	} {
@@ -266,20 +264,23 @@ func TestTheSameKeycloakIsOneServerWithNothingCopied(t *testing.T) {
 		}
 	}
 	// No admin login on the former URL: no kcadm configuration of it, no admin of this Keycloak typed there.
-	for _, bad := range []string{"--server <former-url>", "former.config", "logged in on each", "`http` to `https`"} {
+	for _, bad := range []string{"--server <former-url>", "former.config", "new.config", "logged in on each", "`http` to `https`"} {
 		if strings.Contains(head, bad) || strings.Contains(text, bad) {
 			t.Errorf("the test of the mark still asks for %q", bad)
 		}
 	}
 	// The order of the clean-up of another Keycloak: same name, the other platforms, lsn-operator, then its client; never the
 	// Secret of the client of the operator, which serves the new Keycloak (SHOULD 1); through the former's own admin.
-	k := strings.Index(text, "- **Another Keycloak** (no `kid` in common, or another server or database that its owner showed")
+	k := strings.Index(text, "- **Another Keycloak** (both URLs print a `kid` and none in common, or no new `kid` at 2 and your "+
+		"records show no copy, or another server or database that its owner showed; for a copy, the former one; always under the "+
+		"guard above)")
 	l := strings.Index(text, "The clean-up of another Keycloak applies with no mark too")
 	if k < 0 || l < k {
 		t.Fatal("no branch of another Keycloak")
 	}
 	other := text[k:l]
-	if !strings.Contains(other, "Clean the former one up by hand, through its own admin from your records, over `https`, in this order:") {
+	if !strings.Contains(other, "Clean the former one up by hand, at the address that your records give for it, through its own "+
+		"admin from your records, over `https`, in this order:") {
 		t.Errorf("the clean-up of another Keycloak does not say whose admin: %q", other)
 	}
 	last := -1
@@ -325,13 +326,14 @@ func TestEveryWriteOfASecretPrintsItsNameOnly(t *testing.T) {
 func TestTheTag22DocSentences(t *testing.T) {
 	text := strings.Join(strings.Fields(identityDoc(t)), " ")
 	for _, want := range []string{
-		"(the new key shows on the former URL: one server under a new host name or path, or a Keycloak resource made again on " +
-			"its own database)",
+		"(the new key shows on the former URL, and your records show no copy and no former host name or proxy moved to the new " +
+			"server: one server under a new host name or path, or a Keycloak resource made again on its own database)",
 		"unless another platform of the cluster uses this Keycloak, and runs the step only on an `lsn-operator` that `v0.5` made " +
 			"(tagged)",
-		"- **A copy** (your records show that the data was copied to another server, by an export and import or a restore of " +
-			"its database, and the owner of the former one shows that it runs on its own database): on the new Keycloak, the steps " +
-			"of the same Keycloak above",
+		"- **A copy** (your records show a copy, or you cannot rule one out: an export and import, a database restored or " +
+			"replicated on another server, or a former host name or proxy moved to the new server):",
+		"Then, on the new Keycloak, the steps of the same Keycloak above (its copied `lsn-operator`: **The client of `v0.5` by " +
+			"hand**).",
 		"never delete the Secret `<name>-keycloak-operator-client` for that clean-up: it now serves the new Keycloak",
 		"The client of each other platform still on this Keycloak, of this cluster or of another, gets only the",
 		"then switch the platform, then delete the Secret `<name>-keycloak-operator-client` at once, for a new random secret " +
@@ -344,22 +346,33 @@ func TestTheTag22DocSentences(t *testing.T) {
 		"(refused as gone, not found, then found by the next lookup of the same pass: by then `lsn-operator-<platform>` is made, " +
 			"with a random secret that is not stored, and the next bootstrap writes another)",
 		"such as `kapp.k14s.io/original` or `objectset.rio.cattle.io/applied`",
-		"saved events keep IP addresses and user names, with no expiry by default: set an expiration, or turn the saving off " +
-			"again after the check.",
+		"saved events keep IP addresses and user names, with no expiry by default, and turning the saving off keeps those " +
+			"already saved: set an expiration before you turn the saving on, or clear the user events after the check",
 		"`kcadm.sh get events -r master -q client=admin-cli --fields type,clientId,userId,time --config <path>`",
+		// A kuberc default named v stops kubectl 1.37: the -v and -o of a shell alias or function are what command skips (C's N1),
+		// and KUBERC=off drops a credentialPluginPolicy too (S-C of lsn-security's R11 on 3fbec79a).
 		"(keep `--save-config=false` on the command, against a default of a kuberc, and `-o name`, against a default output " +
 			"such as `yaml`, which would print the password; `KUBERC=off` in front of `kubectl` turns every default of a kuberc off, " +
-			"a `-v` of 8 or more included, which logs the request with the password)",
-		"(`-o name` keeps a default output of a kuberc, such as `yaml`, from printing the Secret; `KUBERC=off` turns every default " +
-			"of a kuberc off, a `-v` of 8 or more included, which logs the Secret too)",
-		"so `KUBERC=off` in front of a read of a Secret turns them all off at once (a default `-v` of 8 or more logs the answer: " +
-			"the whole Secret)",
-		"(`cat -A` shows the control bytes of the client id, and a trailing newline as `$`: `lsn-operator$` is not `lsn-operator`)",
+			"and `command` skips a shell alias or function named `kubectl`, which may add a `-v` of 8 or more, which logs the " +
+			"request with the password; `KUBERC=off` also turns off a `credentialPluginPolicy` of the kuberc, so that every exec " +
+			"plugin of the kubeconfig runs: if you rely on one, put `KUBERC=<a file that holds only that policy>` in place of " +
+			"`KUBERC=off`)",
+		"(`-o name` keeps a default output, such as `yaml`, from printing the Secret; `KUBERC=off` turns every default of a " +
+			"kuberc off, and `command` skips a shell alias or function named `kubectl`, which may add `-o yaml`, or a `-v` of 8 or " +
+			"more, which logs the Secret too)",
+		"so `KUBERC=off` in front of a read of a Secret turns them all off at once, and `command` skips a shell alias or function " +
+			"named `kubectl` (one that adds a `-v` of 8 or more logs the answer: the whole Secret)",
+		"(`cat -vet` shows the control bytes of the client id, a tab as `^I`, and a trailing newline as `$`: `lsn-operator$` is " +
+			"not `lsn-operator`)",
 		// EndpointChanged uses the test of the mark: no admin on the former URL, records only, nothing in doubt (D29-endpoint).
 		"Tell the case as in **The step of `v0.5` on a former Keycloak**, with no admin on the former URL.",
-		"If it is another Keycloak, or the former one of a copy, remove the clients of this Suite in that realm of the former one, " +
-			"through its own admin from your records; in doubt, nothing through the former URL. Never revoke by hand the clients " +
-			"of a realm that a Suite still uses on the same Keycloak;",
+		"It is the same Keycloak only when the new key shows on the former URL and your records show no copy and no former host " +
+			"name or proxy moved to the new server (one server under a new host name or path): do nothing to its clients, and " +
+			"remove the entry.",
+		"If it is another Keycloak, or the former one of a copy (your records show a copy, or you cannot rule one out), remove " +
+			"the clients of this Suite in that realm of the former one, at the address that your records give for it, through its " +
+			"own admin from your records, under the guard of that section; in doubt, nothing through the former URL. Never revoke " +
+			"by hand the clients of a realm that a Suite still uses on the same Keycloak;",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("no %q", want)

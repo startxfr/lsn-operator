@@ -230,7 +230,7 @@ func TestTheStopSaysWhatARotationPolicyKeeps(t *testing.T) {
 // annotations only: never the last-applied copy of the Secret, so never its password.
 func TestTheAnnotationCheckPrintsNoPassword(t *testing.T) {
 	var m []string
-	for _, c := range regexp.MustCompile("`kubectl get secret <adminSecretRef> -n <namespace> --allow-missing-template-keys=true "+
+	for _, c := range regexp.MustCompile("`KUBERC=off command kubectl get secret <adminSecretRef> -n <namespace> --allow-missing-template-keys=true "+
 		"-o go-template='([^']+)'`").FindAllStringSubmatch(identityDoc(t), -1) {
 		if strings.Contains(c[1], "println") {
 			m = c
@@ -321,7 +321,7 @@ func TestThePointerTextsKeepTheirGuards(t *testing.T) {
 // the flag on.
 func TestTheValuesReadIsOneKeyAtATime(t *testing.T) {
 	var tpl string
-	for _, c := range regexp.MustCompile("`kubectl get secret <adminSecretRef> -n <namespace> --allow-missing-template-keys=true "+
+	for _, c := range regexp.MustCompile("`KUBERC=off command kubectl get secret <adminSecretRef> -n <namespace> --allow-missing-template-keys=true "+
 		"-o go-template='([^']+)'( \\| cat -v)?`").FindAllStringSubmatch(identityDoc(t), -1) {
 		if strings.Contains(c[1], "index") {
 			tpl = c[1]

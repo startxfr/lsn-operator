@@ -405,7 +405,11 @@ func TestTheTag21DocSentences(t *testing.T) {
 	for _, want := range []string{
 		"it moves to its own client only once the credentials of its Secret log in on this Keycloak, or once Keycloak refuses " +
 			"them as gone or disabled and the client is not found either (gone: the move then copies nothing)",
-		"Any other answer leaves the move waiting, with nothing made (**A client of `v0.5` that waits**).",
+		// bootstrapWith runs before giveLegacyRoles: no role copied and nothing deleted, not "nothing made" (lsn-main's nit on
+		// 3fbec79a).
+		"Any other answer leaves the move waiting, with no role copied and nothing deleted (**A client of `v0.5` that waits**).",
+		"Otherwise `IdentityReady` is `False`, and the operator copies no role and deletes nothing (it makes no client, but in " +
+			"the case of a client found again within the pass, below, where `lsn-operator-<platform>` is made already):",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("no %q", want)

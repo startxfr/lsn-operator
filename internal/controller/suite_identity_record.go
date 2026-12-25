@@ -75,10 +75,7 @@ func (r *SuiteReconciler) recordRealm(ctx context.Context, s *lasuitev1alpha1.Su
 					"the clients of this Suite there by hand (identity.md)", cappedNames(mismatched), sp.Name)
 			}
 			if changed {
-				r.warn(s, "IdentityEndpointChanged", "realm %s: the Keycloak of SuitePlatform %s has another URL or key than "+
-					"the one that the record of this Suite names, and the Suite still uses this realm there: if the new URL points "+
-					"at the same Keycloak, do nothing, and remove the entry EndpointChanged of status.identityResiduals; if it is "+
-					"another Keycloak, remove the clients of this Suite in this realm of the former one (identity.md)", realm, sp.Name)
+				r.warn(s, "IdentityEndpointChanged", endpointChangedWarning, realm, sp.Name)
 			}
 		}
 		rec = nil
@@ -159,3 +156,14 @@ func cappedNames(names []string) string {
 	}
 	return b.String()
 }
+
+// endpointChangedWarning is the Warning IdentityEndpointChanged: the test of identity.md, never the URL alone. A new key that shows on
+// the former URL proves only which server that URL reaches now, and a copy keeps the former server running elsewhere (MUST 11 and
+// MUST 13 of lsn-main's verdict on 3fbec79a). The safety clauses come first: capNote may cut the end, with a realm and a platform of
+// the longest names.
+const endpointChangedWarning = "realm %s: the Keycloak of SuitePlatform %s has another URL or key than the record of this Suite " +
+	"names, and the Suite still uses this realm there; in doubt, nothing through the former URL; read identity.md, The step of " +
+	"v0.5 on a former Keycloak: the same Keycloak only when the new key shows on the former URL and your records show no copy and " +
+	"no former host name or proxy moved to the new server: then do nothing, and remove the entry EndpointChanged of " +
+	"status.identityResiduals; else (another Keycloak, or the former one of a copy) remove the clients of this Suite in this realm " +
+	"of the former one, at the address of your records, under the guard of identity.md"

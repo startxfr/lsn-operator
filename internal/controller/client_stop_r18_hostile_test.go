@@ -153,17 +153,19 @@ func (l lockedWriter) Write(p []byte) (int, error) {
 	return l.w.Write(p)
 }
 
-// r18Windows is every window of 64 bytes or less of the secrets, one every 32 bytes: a cap of the text may keep only a part of an echo
-// (lsn-main's nit on 6d5953e3: a 256-byte cap hides a 240-byte echo from a check of the first 300 bytes).
+// r18Windows is every window of 32 bytes of the secrets, at every offset (the whole secret when shorter): a cap of the text may keep
+// only a part of an echo, and any echo of 32 bytes or more holds one window (lsn-main's nits on 6d5953e3 and 3fbec79a: 64-byte windows
+// every 32 bytes only caught an echo of 95 bytes).
 func r18Windows(secrets ...string) []string {
+	const window = 32
 	var out []string
 	for _, v := range secrets {
-		if len(v) <= 64 {
+		if len(v) <= window {
 			out = append(out, v)
 			continue
 		}
-		for off := 0; off+64 <= len(v); off += 32 {
-			out = append(out, v[off:off+64])
+		for off := 0; off+window <= len(v); off++ {
+			out = append(out, v[off:off+window])
 		}
 	}
 	return out

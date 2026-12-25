@@ -209,7 +209,7 @@ func v05Platform(t *testing.T, d *d3, revoked *bool) {
 func TestAStopOfAPlatformStillOnV05CoversTheClientOfV05(t *testing.T) {
 	p := stopParagraph(t)
 	for _, want := range []string{
-		"`kubectl -n <namespace> get secret <name>-keycloak-operator-client --allow-missing-template-keys=true -o jsonpath='{.data.clientId}' | base64 -d | cat -A; echo`",
+		"`KUBERC=off command kubectl -n <namespace> get secret <name>-keycloak-operator-client --allow-missing-template-keys=true -o jsonpath='{.data.clientId}' | base64 -d | cat -vet; echo`",
 		"While `lsn-operator` exists, the stop covers it too",
 		"stopping it stops every platform still on `v0.5` on that Keycloak: tell their owners first",
 		"Never restore a Secret from before the move",
@@ -293,8 +293,9 @@ func TestAV05MarkOfAnotherKeycloakIsNeverActedOn(t *testing.T) {
 				"no admin until the mark goes; whoever may write the Secret may write that mark, so take the former Keycloak and "+
 				"its admin from your own records, never from it, and never give the admin of this Keycloak to another URL: clean "+
 				"that up by hand (identity.md, The step of v0.5 on a former Keycloak), which tells the same server from another one "+
-				"or a copy: on another Keycloak or the former one of a copy, give lsn-operator-<platform> nothing there and delete "+
-				"it, on the same server keep it; in doubt, delete nothing through the former URL; then remove the annotation "+
+				"or a copy: on another Keycloak or the former one of a copy, give lsn-operator-<platform> nothing there, and "+
+				"delete it there once that address is shown not to reach this Keycloak and no platform of the same name uses it "+
+				"there; on the same server keep it; in doubt, delete nothing through the former URL; then remove the annotation "+
 				"lasuite.startx.fr/legacy-client-pending of the Secret of the client of the operator; if this platform moved from "+
 				"lsn-operator while that mark was there, the step is due on this Keycloak too (identity.md, The client of v0.5 by "+
 				"hand)") {

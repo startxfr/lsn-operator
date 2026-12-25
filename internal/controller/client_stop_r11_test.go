@@ -149,8 +149,9 @@ func TestTheForeignMarkTextsAgree(t *testing.T) {
 	para := text[i : i+j]
 	same := strings.Index(para, "- **The same Keycloak**")
 	copied := strings.Index(para, "- **A copy**")
-	other := strings.Index(para, "- **Another Keycloak** (no `kid` in common, or another server or database that its owner "+
-		"showed; for a copy, the former one)")
+	other := strings.Index(para, "- **Another Keycloak** (both URLs print a `kid` and none in common, or no new `kid` at 2 and "+
+		"your records show no copy, or another server or database that its owner showed; for a copy, the former one; always "+
+		"under the guard above)")
 	nomark := strings.Index(para, "The clean-up of another Keycloak applies with no mark too")
 	if same < 0 || copied < same || other < copied || nomark < other {
 		t.Fatalf("the paragraph of the mark has no branch for the same Keycloak, then a copy, then another one, then the case "+
@@ -159,21 +160,23 @@ func TestTheForeignMarkTextsAgree(t *testing.T) {
 	head, sameKC, copyKC, otherKC := para[:same], para[same:copied], para[copied:other], para[other:nomark]
 	// MUST 11 of lsn-main's verdict on 6d5953e3: a copy is the same Keycloak on its new server, and another one on its former.
 	for _, want := range []string{"on the new Keycloak, the steps of the same Keycloak above",
-		"on the former one, if it still runs, the clean-up of another Keycloak below"} {
+		"On the former one, if it runs or its database or disks are kept, at the address that your records give for it and " +
+			"under the guard above, the clean-up of another Keycloak below"} {
 		if !strings.Contains(copyKC, want) {
 			t.Errorf("no %q in the branch of a copy", want)
 		}
 	}
 	for _, want := range []string{"until you remove the mark, the operator retires no admin",
 		"The realms of the Suites and their clients do not tell (the operator makes them on a new Keycloak too)",
-		"The same keys prove nothing, since a copy carries them"} {
+		"Some or all in common prove nothing, since a copy carries them"} {
 		if !strings.Contains(head, want) {
 			t.Errorf("no %q before the branches", want)
 		}
 	}
 	// MUST 11: the same Keycloak under another URL or resource keeps the client of the platform.
-	for _, want := range []string{"(the new key shows on the former URL: one server under a new host name or path, or a Keycloak " +
-		"resource made again on its own database)",
+	for _, want := range []string{"(the new key shows on the former URL, and your records show no copy and no former host name or " +
+		"proxy moved to the new server: one server under a new host name or path, or a Keycloak resource made again on its own " +
+		"database)",
 		"never delete `lsn-operator-<platform>`", "keep `lsn-operator-<platform>`",
 		"delete `lsn-operator` once no other platform still on `v0.5` uses it"} {
 		if !strings.Contains(sameKC, want) {
@@ -222,7 +225,8 @@ func TestTheForeignMarkTextsAgree(t *testing.T) {
 		note := foreignLegacyNote(mark)
 		for _, want := range []string{"or for this one under another URL or Keycloak resource",
 			"(identity.md, The step of v0.5 on a former Keycloak), which tells the same server from another one or a copy: on " +
-				"another Keycloak or the former one of a copy, give lsn-operator-<platform> nothing there and delete it, on the " +
+				"another Keycloak or the former one of a copy, give lsn-operator-<platform> nothing there, and delete it there " +
+				"once that address is shown not to reach this Keycloak and no platform of the same name uses it there; on the " +
 				"same server keep it; in doubt, delete nothing through the former URL",
 			"whoever may write the Secret may write that mark, so take the former Keycloak and its admin from your own records, " +
 				"never from it, and never give the admin of this Keycloak to another URL"} {
@@ -275,7 +279,8 @@ func TestTheWayOutOfAForeignMarkSaysWhatItDrops(t *testing.T) {
 	why, _ := d.pass()
 	if !strings.Contains(why, "was recorded for another Keycloak (an external one), or for this one under another URL or Keycloak "+
 		"resource (whoever may write the Secret may write that mark: take the former Keycloak from your own records, never from it): note it, since the delete of the Secret lasuite-dev/dev-keycloak-operator-client drops its mark, and once the "+
-		"platform names the new Keycloak, clean that up by hand (identity.md, The step of v0.5 on a former Keycloak)") ||
+		"platform names the new Keycloak, clean that up by hand, deleting nothing through an address before it is shown not to "+
+		"reach this Keycloak (identity.md, The step of v0.5 on a former Keycloak)") ||
 		strings.Contains(why, "checks it again") {
 		t.Errorf("first refused pass: %q", why)
 	}
@@ -397,8 +402,9 @@ func TestTheSecretReadsPrintNoValueWhateverKubectlPrefers(t *testing.T) {
 		re  *regexp.Regexp
 		run func(string, bool, any) (string, error)
 	}{
-		{regexp.MustCompile("`(kubectl get secret <adminSecretRef> -n <namespace> [^`]*-o go-template='([^']+)'[^`]*)`"), kubectlGoTemplate},
-		{regexp.MustCompile("`(kubectl get secret <adminSecretRef> -n <namespace> [^`]*-o jsonpath='([^']+)'[^`]*)`"), kubectlJSONPath},
+		// KUBERC=off command in front of each read (SHOULD 2 of lsn-main's verdict on 3fbec79a, C's N1 of lsn-security's R11).
+		{regexp.MustCompile("`KUBERC=off command (kubectl get secret <adminSecretRef> -n <namespace> [^`]*-o go-template='([^']+)'[^`]*)`"), kubectlGoTemplate},
+		{regexp.MustCompile("`KUBERC=off command (kubectl get secret <adminSecretRef> -n <namespace> [^`]*-o jsonpath='([^']+)'[^`]*)`"), kubectlJSONPath},
 	} {
 		for _, m := range r.re.FindAllStringSubmatch(doc, -1) {
 			n++

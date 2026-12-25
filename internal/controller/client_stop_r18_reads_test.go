@@ -62,7 +62,7 @@ func TestR18EverySecretJSONPathReadPinsTheFlag(t *testing.T) {
 			"clientSecret": []byte(secret)}}
 	noID := expected.DeepCopy()
 	delete(noID.Data, "clientId")
-	read := regexp.MustCompile(`^kubectl .*\bget secret\b.* -o jsonpath='([^']+)'`)
+	read := regexp.MustCompile(`^KUBERC=off command kubectl .*\bget secret\b.* -o jsonpath='([^']+)'`)
 	n := 0
 	for _, span := range codeSpans(identityDoc(t)) {
 		m := read.FindStringSubmatch(span)
@@ -105,7 +105,7 @@ func TestR18TheValuesReadPrintsRawControlBytes(t *testing.T) {
 // r18cValueRead is the template of the read of one annotation of identity.md, which goes through cat -v (lsn-main's nit on e7df48ba).
 func r18cValueRead(t *testing.T) string {
 	t.Helper()
-	m := regexp.MustCompile("`kubectl get secret <adminSecretRef> -n <namespace> --allow-missing-template-keys=true "+
+	m := regexp.MustCompile("`KUBERC=off command kubectl get secret <adminSecretRef> -n <namespace> --allow-missing-template-keys=true "+
 		"-o go-template='([^']+)' \\| cat -v`").FindAllStringSubmatch(identityDoc(t), -1)
 	if len(m) != 1 || !strings.Contains(m[0][1], "index") {
 		t.Fatalf("no single read of one annotation through cat -v in identity.md: %q", m)

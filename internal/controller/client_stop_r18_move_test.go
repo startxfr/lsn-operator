@@ -209,7 +209,7 @@ func TestR18TheFormerKeycloakGrantIsOnlyForPlatformsStillThere(t *testing.T) {
 		clause = clause[:k]
 	}
 	if !strings.Contains(clause, "still on that Keycloak") || !strings.Contains(para, "A platform that switched away too gets "+
-		"nothing there: its client there holds the `clientSecret` that its new Keycloak uses") {
+		"nothing there: its client there may hold the `clientSecret` that its new Keycloak uses") {
 		t.Errorf("the grant on the former Keycloak is not limited to the platforms still on it: %q", clause)
 	}
 }

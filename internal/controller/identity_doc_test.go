@@ -67,9 +67,8 @@ func TestEveryKcadmCommandOfIdentityMdCarriesConfig(t *testing.T) {
 		if kcadmProse[command] || !kcadmAt.MatchString(command+" ") {
 			continue
 		}
-		// One configuration per Keycloak when two are read (MUST 11 of lsn-main's verdict on 6d5953e3).
-		if !strings.Contains(command, "--config <path>") && !strings.Contains(command, `--config "$d/kcadm.config"`) &&
-			!strings.Contains(command, `--config "$d/former.config"`) && !strings.Contains(command, `--config "$d/new.config"`) {
+		// No configuration of a former Keycloak: the test of the mark logs in to none (lsn-main's nit on 3fbec79a).
+		if !strings.Contains(command, "--config <path>") && !strings.Contains(command, `--config "$d/kcadm.config"`) {
 			t.Errorf("no --config: %q", command)
 		}
 		if strings.Contains(command, "kcadm.sh get ") && !strings.Contains(command, "--fields ") {
@@ -236,9 +235,12 @@ func TestTheSafetySentencesOfIdentityMd(t *testing.T) {
 		"Tokens already issued live until they expire",
 		"Make your normal admin first",
 		"do the same for any admin that you gave that way",
-		"`umask 077; d=$(mktemp -d) || exit 1; trap 'rm -rf \"$d\"' EXIT; trap 'rm -rf \"$d\"; exit 130' INT TERM HUP`",
-		"(these traps remove `\"$d\"` on exit, Ctrl-C at the prompt, a kill, a hang-up or a closed terminal; a `kill -9` or a " +
-			"deleted pod leaves it: remove it by hand, under `/tmp` or `$TMPDIR`)",
+		// readonly d, a deleted pod, and the refresh token of a leftover kcadm.config (C's N5 of lsn-security's R11 on 3fbec79a).
+		"`umask 077; d=$(mktemp -d) || exit 1; readonly d; trap 'rm -rf \"$d\"' EXIT; trap 'rm -rf \"$d\"; exit 130' INT TERM HUP`",
+		"(`readonly` keeps a later `d=` from turning the `rm` elsewhere; these traps remove `\"$d\"` on exit, Ctrl-C at the " +
+			"prompt, a kill, a hang-up or a closed terminal; a `kill -9` leaves it: remove it by hand, under `/tmp` or `$TMPDIR`; a " +
+			"deleted pod takes its `/tmp` with it, unless a volume is mounted there; a `kcadm.config` left over holds a refresh " +
+			"token that removing the file does not revoke: sign that session out, in the console of the master realm, Sessions)",
 		"Keep `--allow-missing-template-keys=true` on these reads",
 		"any other reason proves nothing, and a read right after the annotate may still show the previous pass",
 		"until you remove the mark, the operator retires no admin",
@@ -281,8 +283,9 @@ func TestTheSafetySentencesOfIdentityMd(t *testing.T) {
 			"again, below, and redo the stop on the client that it names);",
 		"Keycloak saves login events only once someone turns them on for the master realm (off by default): turn them on " +
 			"first if they are off (Realm settings, Events, User events settings, Save events), or no `CLIENT_LOGIN` proves " +
-			"nothing; saved events keep IP addresses and user names, with no expiry by default: set an expiration, or turn the " +
-			"saving off again after the check.",
+			"nothing; saved events keep IP addresses and user names, with no expiry by default, and turning the saving off keeps " +
+			"those already saved: set an expiration before you turn the saving on, or clear the user events after the check " +
+			"(`LOGIN_ERROR` keeps the user name as typed, which may be a password typed in the wrong field).",
 		"for the client that the Secret names (`lsn-operator` on a platform still on `v0.5`: read it below), in the console " +
 			"(Events, User events) or with `kcadm.sh get events -r master -q client=<clientId> --fields type,clientId,userId,time " +
 			"--config <path>`, and keep the events after the annotate",
@@ -306,7 +309,7 @@ func TestTheSafetySentencesOfIdentityMd(t *testing.T) {
 		"Never restore a Secret from before the move",
 		"an AlreadyExists is never a reason for an apply or an edit",
 		"Make it, the first time too, with the stdin form of **A refused client**",
-		"`KUBERC=off kubectl annotate secret <name>-keycloak-operator-client -n <namespace> " +
+		"`KUBERC=off command kubectl annotate secret <name>-keycloak-operator-client -n <namespace> " +
 			"lasuite.startx.fr/legacy-client-pending- -o name`",
 	} {
 		if !strings.Contains(text, sentence) {
@@ -323,7 +326,7 @@ func TestTheSafetySentencesOfIdentityMd(t *testing.T) {
 		// bash and zsh: read -p is the coprocess in zsh, so the prompt goes to stderr first (lsn-main's verdict on eb2d6866).
 		// unset pw first: an exported pw keeps its export under set +a (N2 of lsn-main's addendum 1 on 6d5953e3); KUBERC=off turns
 		// every default of a kuberc off.
-		if !strings.HasPrefix(span, "( set +xa; unset pw; printf 'Password: ' >&2 && IFS= read -rs pw && printf '\\n' >&2 && printf '%s' \"$pw\" | KUBERC=off kubectl create secret generic ") ||
+		if !strings.HasPrefix(span, "( set +xa; unset pw; printf 'Password: ' >&2 && IFS= read -rs pw && printf '\\n' >&2 && printf '%s' \"$pw\" | KUBERC=off command kubectl create secret generic ") ||
 			!strings.Contains(span, "--from-file=password=/dev/stdin") || !strings.HasSuffix(span, "; rc=$?; unset pw; exit $rc )") ||
 			strings.Contains(span, "kubectl apply") {
 			t.Errorf("a Secret made with a password not from stdin, or applied: %q", span)
