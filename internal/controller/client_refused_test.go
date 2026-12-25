@@ -1065,11 +1065,13 @@ func TestALegacyMarkOfAnotherKeycloakKeepsTheV05Clause(t *testing.T) {
 		"C6":    {clientErr: unauthorizedClient(), adminThere: true},
 	} {
 		c.external, c.legacy = "dev-admin", "kc-uid-of-the-managed-keycloak"
-		if why := runPass(t, c); !strings.Contains(why, "the step of the client lsn-operator of the operator v0.5 was recorded for "+
-			"another Keycloak (a managed one), or for this one under another URL or Keycloak resource "+
-			"(whoever may write the Secret may write that mark: take the former Keycloak from your own records, never from it): note it, since the delete "+
-			"drops its mark, and once the platform names the new Keycloak, clean that up by hand, deleting nothing through an "+
-			"address before it is shown not to reach this Keycloak and not to share its database; after a copy, first the admin passwords of the new Keycloak (identity.md, The step of v0.5 on a former Keycloak)") {
+		// The residual of the former Keycloak, nothing through a former URL (the user's decision of 2026-12-26).
+		if why := runPass(t, c); !strings.Contains(why, "the step of the client lsn-operator of the operator v0.5 was recorded for another Keycloak (a managed "+
+			"one), or for this one under another URL or Keycloak resource (whoever may write the Secret may write "+
+			"that mark: never take the former Keycloak from it): note it, since the delete drops its mark; what a "+
+			"former Keycloak holds is a residual for its owner, nothing through a former URL; on a Keycloak that the "+
+			"operator runs, give no admin while another platform may log in with a tagged lsn-operator here "+
+			"(identity.md, The step of v0.5 on a former Keycloak)") {
 			t.Errorf("%s: a mark of another Keycloak hides the v0.5 clause: %q", name, why)
 		}
 	}

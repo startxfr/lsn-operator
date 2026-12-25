@@ -36,9 +36,9 @@ func stopParagraph(t *testing.T) string {
 	if start < 0 {
 		t.Fatal("no stop paragraph")
 	}
-	// The end of the switch sentence: the same Keycloak is the same server or one on the same database (N-4 of lsn-main's addendum 1
-	// on 4c1b6cdb).
-	end := strings.Index(text[start:], "and never on the same Keycloak (the same server, or one on the same database).")
+	// The end of the switch sentence: the residuals of the former Keycloak, nothing through a former URL (the user's decision of
+	// 2026-12-26).
+	end := strings.Index(text[start:], "as the residuals of that section, for its owner: nothing through a former URL.")
 	if end < 0 {
 		t.Fatal("no end of the stop paragraph")
 	}
@@ -290,19 +290,16 @@ func TestAV05MarkOfAnotherKeycloakIsNeverActedOn(t *testing.T) {
 			if err != nil || why != "" {
 				t.Fatalf("%s pass %d: %q %v", c.kind, i, why, err)
 			}
+			// The residual of the former Keycloak, step c, the exception of v0.5 and step d (the user's decision of 2026-12-26).
 			if !strings.Contains(note, "the step of the client lsn-operator of the operator v0.5 was recorded for another Keycloak "+
-				c.kind+", or for this one under another URL or Keycloak resource; the operator does not act on it here, and retires "+
-				"no admin until the mark goes; whoever may write the Secret may write that mark, so take the former Keycloak and "+
-				"its admin from your own records, never from it, and never give the admin of this Keycloak to another URL: clean "+
-				"that up by hand (identity.md, The step of v0.5 on a former Keycloak), which tells the same server from another one "+
-				"or a copy: on another Keycloak or the former one of a copy (after a copy, first the admin passwords of the new "+
-				"Keycloak), give lsn-operator-<platform> nothing there, and delete it there once that address is shown not to "+
-				"reach this Keycloak and not to share its database, and no platform of the same name uses it there; on the same "+
-				"Keycloak (the same server, or one on the same database) keep it; in doubt, delete nothing through the former URL; "+
-				"then remove the annotation "+
-				"lasuite.startx.fr/legacy-client-pending of the Secret of the client of the operator; if this platform moved from "+
-				"lsn-operator while that mark was there, the step is due on this Keycloak too (identity.md, The client of v0.5 by "+
-				"hand)") {
+				c.kind+", or for this one under another URL or Keycloak resource; the operator does not act on it here, and "+
+				"retires no admin until the mark goes; whoever may write the Secret may write that mark: never take the "+
+				"former Keycloak from it. What a former Keycloak holds is a residual for its owner: nothing through a "+
+				"former URL. On this Keycloak (identity.md, The step of v0.5 on a former Keycloak): note the mark; give "+
+				"lsn-operator-<platform> a new secret by the delete of the Secret of the client of the operator, which "+
+				"drops the mark, never while it names lsn-operator; on a Keycloak that the operator runs, first rule out "+
+				"another platform that may log in with a tagged lsn-operator here, or give the operator no admin and keep "+
+				"the mark; then the client lsn-operator of v0.5 here (identity.md, The client of v0.5 by hand)") {
 				t.Errorf("%s pass %d: no note: %q", c.kind, i, note)
 			}
 			if strings.Contains(note, "old.example.org") || strings.Contains(note, "fake@") {

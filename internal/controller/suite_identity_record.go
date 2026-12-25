@@ -155,19 +155,17 @@ func cappedNames(names []string) string {
 	return b.String()
 }
 
-// recordReplacedWarning is the Warning IdentityRecordReplaced: the guard of identity.md comes before the order to remove the clients,
-// so that a cut never leaves the order alone (S5 of lsn-main's verdict on d11615fd); with the longest names it fits capNote.
+// recordReplacedWarning is the Warning IdentityRecordReplaced: the clients on the other Keycloak are a residual for its owner, nothing
+// through a former URL (the user's decision of 2026-12-26); with the longest names it fits capNote.
 const recordReplacedWarning = "realms %s were recorded on another Keycloak than that of SuitePlatform %s now, and are in its " +
-	"status.identityResiduals: at the address of your records, under the guard of identity.md, remove the clients of this Suite " +
-	"there by hand"
+	"status.identityResiduals: their clients there are a residual for the owner of that Keycloak, nothing through a former URL " +
+	"(identity.md, Cleaning up by hand)"
 
-// endpointChangedWarning is the Warning IdentityEndpointChanged: the test of identity.md, never the URL alone. A new key that shows on
-// the former URL proves only which server that URL reaches now, and a copy keeps the former server running elsewhere (MUST 11 and
-// MUST 13 of lsn-main's verdict on 3fbec79a). Short enough that capNote never cuts it, with a realm (255 bytes) and a platform (253)
-// of the longest names: a cut kept the order to remove the clients without its place and its guard (H3 of lsn-main's verdict on
-// 4c1b6cdb).
-const endpointChangedWarning = "realm %s, SuitePlatform %s: the Keycloak URL or key differs from the Suite record. In doubt, " +
-	"nothing through the former URL. Same Keycloak only if the new key shows on the former URL and your records show no copy, no " +
-	"moved host or proxy: do nothing but drop EndpointChanged in status.identityResiduals. Else (after a copy, first the admin " +
-	"passwords of the new Keycloak) remove the clients of this Suite in this realm of the former one, at the address of your " +
-	"records, under the guard of identity.md"
+// endpointChangedWarning is the Warning IdentityEndpointChanged: the clients of the Suite on the former Keycloak are a residual for its
+// owner, and nothing goes through a former URL; on this Keycloak, the new secret of step c (the user's decision of 2026-12-26 on
+// lsn-main's verdict on 85ea908a). Short enough that capNote never cuts it, with a realm (255 bytes) and a platform (253) of the
+// longest names.
+const endpointChangedWarning = "realm %s, SuitePlatform %s: the Keycloak URL or key differs from the Suite record. The clients of " +
+	"this Suite in this realm of the former Keycloak are a residual for its owner: nothing through a former URL. On this Keycloak, " +
+	"give lsn-operator-<platform> a new secret when step c of identity.md, The step of v0.5 on a former Keycloak, applies; then " +
+	"drop EndpointChanged in status.identityResiduals"

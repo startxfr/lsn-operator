@@ -565,30 +565,6 @@ func TestRevB20CapProofWordCutEdge(t *testing.T) {
 	}
 }
 
-// Q2 (a false "another", the harmful direction): step 1 of the test of the mark decides "another Keycloak" on "no kid in common"
-// alone. The same server behind a cache that still serves its keys from before a full rotation (or a read on each side of a rotation)
-// shows no kid in common, and the branch of another Keycloak then deletes lsn-operator-<platform> "there, in the console", through
-// the former URL: the live client of the platform, and its role mappings of the realms with it. Safe expectation: "no kid in common"
-// alone never decides another Keycloak while a cache or a rotation may explain it (the key written through the new URL, read on the
-// former one after the cache could expire, or the owner's proof). Text evidence only: this spec FAILS on 3fbec79a.
-func TestRevB20NoKidInCommonAloneNeverDecidesAnotherKeycloak(t *testing.T) {
-	text := strings.Join(strings.Fields(identityDoc(t)), " ")
-	// Anchors adapted: step 2 now starts with "2. add a passive test key", and "No `kid` in common: another Keycloak." is now
-	// "Both URLs print a `kid` and none in common, and your records show no copy: another Keycloak" (MUST 13 of lsn-main's verdict
-	// on 3fbec79a, H1 of its verdict on 4c1b6cdb).
-	step1 := between(t, text, "1. read the public keys of the master realm on each URL", "2. add a passive test key")
-	if !strings.Contains(step1, "Both URLs print a `kid` and none in common, and your records show no copy: another Keycloak") {
-		t.Fatalf("step 1 changed: %q", step1)
-	}
-	for _, w := range []string{"cache", "proxy", "rotat", "stale"} {
-		if strings.Contains(step1, w) {
-			return
-		}
-	}
-	t.Errorf("step 1 decides another Keycloak on no kid in common alone, with no word on a cache or a key rotation in front of the "+
-		"same server; the branch of another Keycloak then deletes lsn-operator-<platform> through the former URL: %q", step1)
-}
-
 // NIT (pre-existing, not changed by 3fbec79a): N4 locks the record of the move only. The clear of the mark after the step
 // (setAnnotation, a plain merge patch) deletes the annotation whatever its value on the server: a mark of another Keycloak written
 // while the step ran is deleted, with no conflict, which N4 avoids for the record. Evidence spec: FAILS on 3fbec79a.

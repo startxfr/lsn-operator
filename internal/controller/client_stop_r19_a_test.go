@@ -339,10 +339,10 @@ func TestR19AfterAKeptForeignMarkGoesSomeTextNamesThisLsnOperator(t *testing.T) 
 		Secret: "shared"}}
 	live := login.Login(context.Background()) == nil
 	later := strings.Join(append(append(append([]string{}, w2...), n2[0]), append(w3, n3...)...), " | ")
-	said := strings.Contains(n2[0], "if this platform moved from lsn-operator while that mark was there, the step is due on this "+
-		"Keycloak too (identity.md, The client of v0.5 by hand)") && strings.Contains(docText(t), "When the pass of a move said that "+
-		"it keeps the mark of another Keycloak, the step of the client of `v0.5` is due on this Keycloak too, once the mark goes: on "+
-		"an external Keycloak, follow **The client of `v0.5` by hand** (nothing deletes that `lsn-operator`)")
+	// Anchors adapted to the user's decision of 2026-12-26: step e of the note and of identity.md.
+	said := strings.Contains(n2[0], "then the client lsn-operator of v0.5 here (identity.md, The client of v0.5 by hand)") &&
+		strings.Contains(docText(t), "- **e.** Then the client `lsn-operator` of `v0.5` on this Keycloak: **The client of `v0.5` by "+
+			"hand**.")
 	if live && !said {
 		t.Errorf("lsn-operator of this Keycloak still logs in (live %v) and only the pass of the move said it (%q); later: %q", live,
 			n1[0], later)
@@ -381,35 +381,6 @@ func between(t *testing.T, text, from, to string) string {
 		t.Fatalf("no %q after %q", to, from)
 	}
 	return text[i : i+j]
-}
-
-// (c) The branch "Another Keycloak" sends to "On a platform that no longer manages the realms, steps 1 to 4", whose step 3 deletes the
-// Secret <name>-keycloak-operator-client. After a switch, that Secret is the live one of the new Keycloak (deleted once already at
-// the switch): a literal reader deletes it again, and on a managed Keycloak whose initial admin is retired the platform then waits
-// for a given admin.
-func TestR19ATheCleanUpOfAnotherKeycloakNeverDeletesTheLiveSecret(t *testing.T) {
-	text := docText(t)
-	branch := between(t, text, "- **Another Keycloak** (both URLs print a `kid` and none in common", "The clean-up of another Keycloak applies with no mark too")
-	none := between(t, text, "**On a platform that no longer manages the realms**", "**A Suite that left the managed identity")
-	step3 := between(t, none, "3. delete", "4. delete")
-	if strings.Contains(branch, "steps 1 to 4") && strings.Contains(step3, "then the Secret `<name>-keycloak-operator-client`") &&
-		!strings.Contains(branch, "not the Secret `<name>-keycloak-operator-client`") ||
-		!strings.Contains(branch, "never delete the Secret `<name>-keycloak-operator-client` for that clean-up") {
-		t.Errorf("the clean-up of another Keycloak includes step 3 of None, which deletes the live Secret of the client:\n  branch: "+
-			"%q\n  step 3: %q", branch[:200], step3)
-	}
-}
-
-// (c) The test "same Keycloak or another" logs in with an admin of the master realm on the former URL, before anything shows that
-// it is this Keycloak, and its first example of the same Keycloak is http to https: the password crosses in clear, to whatever
-// answers that URL now, which also chooses the id that decides the branch.
-func TestR19ATheSameKeycloakTestSendsNoAdminPasswordToAnUnprovenURL(t *testing.T) {
-	text := docText(t)
-	head := between(t, text, "A marker names a URL or a resource, not the data behind it", "- **The same Keycloak**")
-	same := between(t, text, "- **The same Keycloak**", "- **Another Keycloak**")
-	if strings.Contains(head, "logged in on each") && strings.Contains(same, "`http` to `https`") && !strings.Contains(head, "https") {
-		t.Errorf("the test logs in on the former URL with no https condition, its first example being http: %q", head)
-	}
 }
 
 // (c) The paragraph of the wait files every other 401 under "No verdict ... check Keycloak", invalid_request included, which a
@@ -465,7 +436,8 @@ func TestR19AAForgedForeignMarkNeverLeadsToALoginOnItsURL(t *testing.T) {
 	r19SetLegacyMark(t, d, "url:http://kc.example.org") // actor 1
 	whys, notes := passes(t, d, tg, 1)
 	text := docText(t)
-	head := between(t, text, "**The step of `v0.5` on a former Keycloak**.", "- **The same Keycloak**")
+	// Anchor adapted: the head of the section ends where its steps start (the user's decision of 2026-12-26).
+	head := between(t, text, "**The step of `v0.5` on a former Keycloak**.", "- **a.** Note the mark")
 	primed := strings.Contains(whys[0]+notes[0], "or for this one under another URL")
 	login := strings.Contains(head, "logged in on each")
 	warned := strings.Contains(head, "whoever may write") || strings.Contains(whys[0]+notes[0], "whoever may write")

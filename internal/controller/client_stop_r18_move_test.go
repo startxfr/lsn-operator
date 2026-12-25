@@ -188,28 +188,3 @@ func TestR18TheMoveKeepsAForeignMark(t *testing.T) {
 		t.Errorf("the mark of another Keycloak was dropped at the move (now %q) with no note: why %q note %q", got, why, note)
 	}
 }
-
-// RA18-5 (fails on e7df48ba): the paragraph of the former Keycloak sends a person to give the client of each other platform the roles
-// of its realms there, without "still on that Keycloak". Another platform that switched too has, on the former Keycloak, a client whose
-// secret is the clientSecret of its Secret (every bootstrap on the new Keycloak takes it): a grant there is the MUST 9 case for it.
-func TestR18TheFormerKeycloakGrantIsOnlyForPlatformsStillThere(t *testing.T) {
-	text := strings.Join(strings.Fields(identityDoc(t)), " ")
-	i := strings.Index(text, "**The step of `v0.5` on a former Keycloak**.")
-	if i < 0 {
-		t.Fatal("no paragraph of the mark")
-	}
-	para := text[i:]
-	const give = "The client of each other platform"
-	j := strings.Index(para, give)
-	if j < 0 {
-		t.Fatal("no grant sentence in the paragraph of the mark")
-	}
-	clause := para[j:]
-	if k := strings.Index(clause, " gets"); k >= 0 {
-		clause = clause[:k]
-	}
-	if !strings.Contains(clause, "still on that Keycloak") || !strings.Contains(para, "A platform that switched away too gets "+
-		"nothing there: its client there may hold the `clientSecret` that its new Keycloak uses") {
-		t.Errorf("the grant on the former Keycloak is not limited to the platforms still on it: %q", clause)
-	}
-}

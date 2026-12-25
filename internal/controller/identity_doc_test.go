@@ -190,7 +190,8 @@ func TestTheNoneParagraphNeverWaitsForABootstrap(t *testing.T) {
 		}
 	}
 	for _, want := range []string{"nothing goes to `lsn-operator-<platform>`", "leave it in place",
-		"change the password of that admin (or delete that admin)", "rule out a platform of the same name",
+		"change the password of that admin on this Keycloak, the one that the platform still names (or delete that admin), unless " +
+			"another platform logs in with that admin: then keep it, and tell its owners", "rule out a platform of the same name",
 		"with one, stop here", "whatever the annotation `lasuite.startx.fr/legacy-client-pending` says",
 		"still names the client `lsn-operator`", "remove from it the `<realm>-realm` roles of the realms of this platform"} {
 		if !strings.Contains(para, want) {
@@ -247,25 +248,16 @@ func TestTheSafetySentencesOfIdentityMd(t *testing.T) {
 			"token that removing the file does not revoke: sign that session out, in the console of the master realm, Sessions)",
 		"Keep `--allow-missing-template-keys=true` on these reads",
 		"any other reason proves nothing, and a read right after the annotate may still show the previous pass",
-		"until you remove the mark, the operator retires no admin",
-		"never give `lsn-operator-<platform>` anything there",
-		"Give `lsn-operator-<platform>` nothing, then delete it there",
-		"Only once that clean-up is done, remove the annotation (when it is there; after a copy, the delete of " +
-			"the Secret at step 3 of **A copy** has already removed it):",
-		"`lsn-operator`: if another platform still on `v0.5` logs in with it there, leave it in place, remove from it",
-		"Once the platform names the new Keycloak, tell the same server from another one or a copy, and do the clean-up of the " +
-			"former Keycloak (**The step of `v0.5` on a former Keycloak**, also with no mark when the Secret named `lsn-operator`)",
-		"never delete `lsn-operator-<platform>`, the client that the operator uses now",
+		"until the mark goes (step c below drops it), the operator retires no admin",
 		"or the Secret still names `lsn-operator` (read the client id as above)",
 		"The pass of that move says that `lsn-operator` is not on this Keycloak (a Secret restored from before a move on this " +
-			"same Keycloak says it too, with nothing left to clean).",
+			"same Keycloak says it too, with nothing left).",
 		"Never delete `lsn-operator` to stop: a platform still on `v0.5` moves once it is gone and an admin works.",
 		"keep `--save-config=false` on the command, against a default of a kuberc",
 		"Such a writer can also set the annotation `lasuite.startx.fr/legacy-client-pending` to the marker of this Keycloak: the " +
 			"next pass where the client works runs the step of the client of `v0.5` with no proof",
 		"in the reason of a client that does not work (refused as gone or disabled, `unauthorized_client`, `invalid_request`, or " +
 			"no answer; not while a new bootstrap waits for an admin)",
-		"The client of each other platform still on that Keycloak gets, by hand, only the",
 		"If the reason says instead that the step was recorded for another Keycloak, follow **The step of `v0.5` on a former " +
 			"Keycloak**.",
 		"and on a platform still on `v0.5` whose `lsn-operator` Keycloak refuses as gone or disabled (the operator then looks it " +
@@ -314,8 +306,6 @@ func TestTheSafetySentencesOfIdentityMd(t *testing.T) {
 		"Never restore a Secret from before the move",
 		"an AlreadyExists is never a reason for an apply or an edit",
 		"Make it, the first time too, with the stdin form of **A refused client**",
-		"`KUBERC=off command kubectl annotate secret <name>-keycloak-operator-client -n <namespace> " +
-			"lasuite.startx.fr/legacy-client-pending- -o name`",
 	} {
 		if !strings.Contains(text, sentence) {
 			t.Errorf("no %q", sentence)

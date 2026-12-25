@@ -141,9 +141,7 @@ func (r *SuiteReconciler) leftRealms(ctx context.Context, s *lasuitev1alpha1.Sui
 	names := messageNames(rec, pending, managed, reopened)
 	waiting := func(reason, msg string) { setLeftoverOrKept(s, names, managed, reason, msg) }
 	if !recordsThisKeycloak(rec, sp) {
-		setLeftover(s, lasuitev1alpha1.ReasonRecordMismatch, fmt.Sprintf("the realms %s were recorded on another Keycloak than the "+
-			"one of SuitePlatform %s now: the operator touches none of them; at the address of your records, under the guard of "+
-			"identity.md, remove the clients of this Suite there by hand", cappedNames(names), sp.Name))
+		setLeftover(s, lasuitev1alpha1.ReasonRecordMismatch, fmt.Sprintf(recordMismatchText, cappedNames(names), sp.Name))
 		return 0, nil
 	}
 	if managed != "" && !identityReconciled(s) {
@@ -822,6 +820,12 @@ func setLeftoverDone(s *lasuitev1alpha1.Suite, rec *lasuitev1alpha1.IdentityReco
 			"when the Suite is deleted"})
 }
 
+// recordMismatchText is the message of IdentityLeftover RecordMismatch: the realms recorded on another Keycloak are a residual for its
+// owner, nothing through a former URL (the user's decision of 2026-12-26 on lsn-main's verdict on 85ea908a).
+const recordMismatchText = "the realms %s were recorded on another Keycloak than the one of SuitePlatform %s now: the operator " +
+	"touches none of them; their clients there are a residual for the owner of that Keycloak, nothing through a former URL " +
+	"(identity.md, Cleaning up by hand)"
+
 // keptElsewhere rewrites the message of ClientsKept for kept clients on a Keycloak that the platform no longer names: the operator
 // no longer checks them, and the deletion of the Suite leaves them as a RecordMismatch entry, not revoked (lsn-main's review of
 // 11fc4df1).
@@ -832,7 +836,8 @@ func keptElsewhere(s *lasuitev1alpha1.Suite, sp *lasuitev1alpha1.SuitePlatform) 
 	}
 	c.Message = strings.Replace(c.Message, "they are revoked when the Suite is deleted", "they are on a Keycloak that "+
 		"SuitePlatform "+sp.Name+" no longer names: the operator no longer checks them, and when the Suite is deleted they are "+
-		"an entry RecordMismatch of the platform, to revoke by hand (identity.md)", 1)
+		"an entry RecordMismatch of the platform, a residual for the owner of that Keycloak, nothing through a former URL "+
+		"(identity.md, Cleaning up by hand)", 1)
 }
 
 // setLeftoverFrom sets IdentityLeftover from what the revocation found in each realm: a failure first, then a realm that cannot be

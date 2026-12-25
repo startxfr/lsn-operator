@@ -6,7 +6,8 @@ SPDX-License-Identifier: MIT
 
 package controller
 
-// Adopted from reviewer B of lsn-security's R12 on 4c1b6cdb (zz_revb21_b_test.go), with the anchors and one setup adapted where said,
+// Adopted from reviewer B of lsn-security's R12 on 4c1b6cdb (zz_revb21_b_test.go), TestRevB21TheGoneNoteCarriesTheGuardToo adapted to the
+// user's decision of 2026-12-26, with the anchors and one setup adapted where said,
 // the matrix split for gocyclo (lint only), and a found dimension added to the matrix (lsn-security's interim on d11615fd).
 
 // Reviewer B (RBAC and failure modes) of the gate on 4c1b6cdb: S-A (goneNow), finishBootstrapStep's ran, moveNotes/moveFacts, and
@@ -418,14 +419,16 @@ func TestRevB21TheRecordConflictIsLoggedOnce(t *testing.T) {
 // foreign-mark texts (legacyClauseOf, foreignLegacyNote); goneLegacyNote, the other code text that sends a person to clean up a former
 // Keycloak by hand, still routes there with no such clause.
 func TestRevB21TheGoneNoteCarriesTheGuardToo(t *testing.T) {
-	const guard = "before it is shown not to reach this Keycloak"
+	// Adapted to the user's decision of 2026-12-26: no clean-up of a former Keycloak is left, and the guard of every such text is now
+	// "nothing through a former URL"; the condition on the gone note is unchanged in kind (a pointer to the former Keycloak carries it).
+	const guard = "nothing through a former URL"
 	foreign := foreignLegacyNote("url:https://old.example.org")
 	clause := legacyClauseOf(testTarget(), markedCreds("url:https://old.example.org"), false)
 	gone := goneLegacyNote(keycloak.ClientCredentials{ClientID: identity.LegacyOperatorClientID})
-	if !strings.Contains(clause, guard) || !strings.Contains(foreign, "once that address is shown not to reach this Keycloak") {
+	if !strings.Contains(clause, guard) || !strings.Contains(foreign, guard) {
 		t.Fatalf("the control: %q / %q", clause, foreign)
 	}
-	if strings.Contains(gone, "clean that one up by hand") && !strings.Contains(gone, guard) {
+	if strings.Contains(gone, "if this platform used another Keycloak before") && !strings.Contains(gone, guard) {
 		t.Errorf("goneLegacyNote sends to a clean-up of the former Keycloak with no guard clause: %q", gone)
 	}
 }

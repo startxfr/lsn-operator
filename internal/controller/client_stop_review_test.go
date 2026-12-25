@@ -301,7 +301,7 @@ func TestThePointerTextsKeepTheirGuards(t *testing.T) {
 	// A mark of another Keycloak: the clean-up of the former Keycloak, never the hand grant there (MUST 9 of lsn-main's addendum on
 	// 4bbaa403), and never "the operator checks it again".
 	for name, s := range map[string]string{
-		"foreignLegacyNote": strings.Split(foreignLegacyNote("kc-uid"), "; if this platform moved from lsn-operator")[0],
+		"foreignLegacyNote": strings.Split(foreignLegacyNote("kc-uid"), "; then the client lsn-operator of v0.5 here")[0],
 		"legacyClause foreign": legacyClause(externalTarget(keycloak.Config{URL: "https://kc.example.org"}, "kc-admin"),
 			&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{annotationLegacyPending: "kc-uid"}}}),
 		"legacyClause foreign, managed": legacyClause(bootstrapTarget{givenSecret: "y", marker: "kc-uid"},

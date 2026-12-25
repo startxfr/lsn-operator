@@ -238,15 +238,15 @@ Suites in its condition `IdentityLeftovers`:
 | `True`, `RevocationPending` | Clients wait for the apps that use them, or for the new realm; the message names them. |
 | `True`, `RevocationFailed` | Keycloak refused a delete or did not answer; the operator log has the error, and the next pass tries again. |
 | `True`, `CannotVerify` | The realm cannot be read with its owner (403, or a realm without its attributes), or Keycloak refuses to list its clients or to show the secret of a kept client (403): nothing is revoked. Give the client of the operator the rights to view the realm and its clients, or [clean up by hand](#cleaning-up-by-hand). |
-| `True`, `RecordMismatch` | The record names another Keycloak: nothing is done. [Clean up by hand](#cleaning-up-by-hand). |
+| `True`, `RecordMismatch` | The record names another Keycloak: nothing is done; its realms are a residual for the owner of that Keycloak ([Cleaning up by hand](#cleaning-up-by-hand)). |
 | `True`, `RealmsNotManaged` | The platform no longer manages the realms: nothing can be revoked. [Clean up by hand](#cleaning-up-by-hand). |
 | `True`, `PlatformIdentityNotReady` or `ComponentNotReady` | The Keycloak of the platform is not ready, or holds HTTPS. |
 | `False`, `ClientsKept` | Only the clients that the team reuses are left. |
 
 **On a platform that no longer manages the realms** (an external Keycloak whose `realmManagement` goes from `Managed` to
-`None`; a move from the managed Keycloak to an external one is another Keycloak for the record, and gives `RecordMismatch`, which
-proves no other server for a clean-up: **The step of `v0.5` on a former Keycloak** tells it) the operator
-has no Admin API (user decision A of 2026-12-22): the
+`None`; a move from the managed Keycloak to an external one is another Keycloak for the record, and gives `RecordMismatch`, whose
+realms there are a residual: **The step of `v0.5` on a former Keycloak**) the operator has no Admin API (user decision A of
+2026-12-22): the
 clients stay, and once no app uses them the copies of their secrets that the Suite controls are deleted. The client of the
 operator in the master realm, `lsn-operator-<platform>`, stays too, with the admin roles of the realms that it created. Under
 `None` the operator never bootstraps again, so once no Suite needs that client, in this order:
@@ -261,8 +261,9 @@ operator in the master realm, `lsn-operator-<platform>`, stays too, with the adm
    name (as in **The client of `v0.5` by hand**), delete `lsn-operator`: no platform of this cluster needs its roles once the realms are not managed, and
    nothing goes to `lsn-operator-<platform>`;
 3. delete `lsn-operator-<platform>` in the console, then the Secret `<name>-keycloak-operator-client`;
-4. delete the former `adminSecretRef` Secret, and change the password of that admin (or delete that admin): the delete of its
-   Secret revokes nothing, since the password went through etcd and its backups.
+4. delete the former `adminSecretRef` Secret, and change the password of that admin on this Keycloak, the one that the platform
+still names (or delete that admin), unless another platform logs in with that admin: then keep it, and tell its owners. The delete
+of its Secret revokes nothing, since the password went through etcd and its backups.
 
 **A Suite that left the managed identity before `v0.12`** has no record: the operator looks once at the realm that its
 spec names (`spec.identity.realm`, or `<namespace>-<suite>`), revokes there only the clients tagged with the Suite, and
@@ -333,17 +334,11 @@ What Keycloak answers decides:
 - a record of another Keycloak, or a platform that no longer manages the realms: an entry (`RecordMismatch`,
   `RealmsNotManaged`), and the Suite is released. A Suite that is still there and moves to another Keycloak gets its
   former realms in the residuals too, before its record is replaced. The realm that it still uses, under the same name,
-  on the Keycloak of the new URL gets the entry `EndpointChanged` and the Warning `IdentityEndpointChanged` instead. Tell
-  the case as in **The step of `v0.5` on a former Keycloak**, with no admin on the former URL. It is the same Keycloak only
-  when the new key shows on the former URL and your records show no copy and no former host name or proxy moved to the new
-  server (one server under a new host name or path; a redirect from the former URL to the new one counts only with records of one
-  server renamed; a former server on the same database is the same Keycloak too): do nothing to its clients, and remove the entry.
-  If it is another Keycloak, or the former one of a copy (your records show a copy, or you cannot rule one out; after a copy, first
-  the admin
-  passwords of the new Keycloak, and the other first steps of **A copy** there, whatever the platform), remove the clients of
-  this Suite in that realm of the former one, at the address that your records give for it, through its own admin from your records,
-  under the guard of that section; in doubt, nothing through the former URL. Never revoke by hand the clients of a
-  realm that a Suite still uses on the same Keycloak;
+  on the Keycloak of the new URL gets the entry `EndpointChanged` and the Warning `IdentityEndpointChanged` instead. The clients of
+  this Suite in that realm of the former Keycloak are a residual for its owner, as in **The step of `v0.5` on a former Keycloak**:
+  nothing through a former URL. On the Keycloak that the platform names now, give `lsn-operator-<platform>` a new secret when step c
+  of that section applies. Remove the entry once the residual is noted. Never revoke by hand the clients of a realm that a Suite
+  still uses on the same Keycloak;
 - a `SuitePlatform` that is gone: the Suite is released, and nothing is recorded.
 
 `status.identityResiduals` keeps the newest 32 entries: the Suite, the realm, the reason and the time. When it is full, the
@@ -432,9 +427,10 @@ the operator revokes its client but does not delete it. It holds a dead credenti
 ### Cleaning up by hand
 
 For what the operator leaves (an entry of `status.identityResiduals`, a Suite in `CannotVerify`, `RecordMismatch` or
-`RealmsNotManaged`, a Suite deleted before `v0.12`), for a Suite `<suite>` in namespace `<namespace>`. A realm of another
-Keycloak (`RecordMismatch`, `EndpointChanged`) is cleaned up at the address that your records give for that Keycloak, under the
-guard of **The step of `v0.5` on a former Keycloak**, never through an address where the test key of the new Keycloak shows:
+`RealmsNotManaged`, a Suite deleted before `v0.12`), for a Suite `<suite>` in namespace `<namespace>`, on the Keycloak that the
+platform names now only. A realm recorded for another Keycloak (`RecordMismatch`, `EndpointChanged`) is a residual for the owner of
+that Keycloak (**The step of `v0.5` on a former Keycloak**): nothing through a former URL, and never the Secrets of the namespace
+below, which serve the live Keycloak:
 
 - the realm that the operator made: `spec.identity.realm`, or `<namespace>-<suite>` when it is empty. The realm and the
   clients that the operator made carry the attribute `lasuite.startx.fr/managed` with the value `<namespace>/<suite>`;
@@ -738,8 +734,8 @@ Shared Keycloaks and the client of `v0.5`, until `v0.13`:
   and the reads of the roles are what that admin may view. Give the operator an admin of the whole master realm for the move.
 - On a copy of another Keycloak, the copied `lsn-operator` holds the `<realm>-realm` roles of every realm of the copy, those of the
   platforms of the former server included: the step copies them all to `lsn-operator-<platform>`, `impersonation` included when the
-  copied client holds it, a residual as the others of this list (**A copy**, in **The step of `v0.5` on a former Keycloak**, removes
-  the others by hand first).
+  copied client holds it, a residual as the others of this list (step d of **The step of `v0.5` on a former Keycloak** gives the
+  operator no admin while another platform may log in with that `lsn-operator`).
 
 **The client of `v0.5` by hand**. In this order. If the client `lsn-operator` was regenerated or disabled and you did not do it,
 ask who did first: it may be a stop (**To stop the operator**), which the new bootstrap undoes. First the new bootstrap: once `IdentityReady` is `True` (after an `invalid_client`
@@ -759,243 +755,76 @@ external Keycloak, the UID of the Keycloak resource for a managed one. The opera
 switch (a managed Keycloak to an external one, an external one to a managed one, a new URL, or a Keycloak resource made again),
 `IdentityReady` says that the step was recorded for another Keycloak, at every pass where the client works and in the reason of a
 client that does not work (refused as gone or disabled, `unauthorized_client`, `invalid_request`, or no answer; not while a new
-bootstrap waits for an admin), and the operator
-keeps its admins: until you remove the mark, the operator retires no admin (a used bootstrap-admin Secret stays, and the initial
-admin stays enabled), a residual accepted for `v0.12`. A marker names a URL or a resource, not the data behind it, so first tell
-which case it is, and whoever may write the Secret may write that annotation too, with a URL of their choice: never take the former
-URL from the annotation or from a note of the operator. Take the former Keycloak, and its admin if a step needs one, from your own
-records (the former spec of the platform under change control, the record of the switch), reach it over `https` only (a former
-URL in `http` is read over `https`, or it is a doubt), and never give the admin of this Keycloak to another URL. With no record of the former Keycloak, it is a doubt (3 below): delete nothing
-through any former URL. If your records cover the platform since `v0.5` and show no switch and no Keycloak resource made again,
-the mark is not of this platform: a Secret restored or copied from another platform, or a write by someone who may write the
-Secret (read the audit log of the cluster); then check `lsn-operator` on this Keycloak by hand (**The client of `v0.5` by hand**),
-and remove the annotation (below). With no records, it is no record of the former Keycloak: a doubt (3). If the audit log shows
-that the operator's service account wrote the mark, there was a switch that your records miss: a doubt until they place it, never
-a reason to remove the mark.
+bootstrap waits for an admin), and the operator keeps its admins: until the mark goes (step c below drops it), the operator retires
+no admin (a used bootstrap-admin Secret stays, and the initial admin stays enabled), a residual accepted for `v0.12`. A marker names
+a URL or a
+resource, not the data behind it, and whoever may write the Secret may write that annotation too, with a URL of their choice:
+never take the former URL from the annotation or from a note of the operator.
 
-Another Keycloak is one with another database (a former server on the same database is the same Keycloak: the guard), a copy
-included: an export and import, or a database restored on another server or replicated there, then cut off (no replication
-running), keeps the ids of the realms and of the users
-(so that the users keep their `sub`), the keys of the realms, and the clients and the admins of the master realm with their secrets
-and passwords. A switch from a managed Keycloak to an
-external one, or back, is most often another Keycloak, not always (the external URL may be a route to the same Keycloak resource):
-tell it as any other switch. The address to read for a managed Keycloak is its Route (its Ingress on Kubernetes), not its
-Service. After a switch from a managed Keycloak to an external one, the Keycloak resource, its Route or Ingress and its database
-keep running. If the test key of 2 shows through that address, or the external URL reaches that Keycloak in any way (its Route or
-Ingress, a second Route, or a proxy, a WAF, a CDN or a gateway in front of them), it is the live server: keep it. Keep them while
-another platform, of this cluster or another, uses that Keycloak (its Route or Ingress as its external URL), and tell their owners.
-Delete its database only when your records show that the external Keycloak runs on another database (guard step 1); never in doubt.
-Otherwise, once the clean-up is done and the guard has passed for that address and its database, delete them, or keep them offline.
-In doubt, keep
-them, as a residual of the doubt (3): take them offline only after the test key, read through that address, does not show there
-(scale the Keycloak resource to zero, or remove its Route or Ingress), and never delete its database. The realms of the Suites and
-their clients do not tell (the operator makes them on a new Keycloak too).
+The operator acts only on the Keycloak that the platform names now. It never deletes or changes anything on a former Keycloak, and
+this guide gives no step that does: no delete or change through a former address, on a former server, in its database or in its
+backups, whatever your records say. What a former Keycloak held stays there, as the residuals below, until its owner deals with
+it.
 
-A Keycloak resource made again behind the same Service keeps its URL, which reaches the live server: never clean up through it, and
-no test of the keys tells anything there. On its own database, kept in place, it is the same Keycloak (below). On a
-restored database, your records decide: restored while the former database or server still runs, or on another server, it is a
-copy (**A copy**); with no record of it, a doubt (3). On a new database, check `lsn-operator` on the live one (**The client of
-`v0.5` by hand**); the former database (a CNPG cluster, a PVC, a backup) holds `lsn-operator` and `lsn-operator-<platform>` with
-their secrets: delete it, or keep it offline.
+Then, on the Keycloak that the platform names now, at its own URL, with an admin of that Keycloak, in this order:
 
-Otherwise, tell the case with no admin on the former URL, from your records first, then with the keys:
-1. read the public keys of the master realm on each URL, with no credentials, both reads within a minute:
-   `command curl -q -fsS -L --max-redirs 0 --proto '=https' --noproxy '*' '<url>/realms/master/protocol/openid-connect/certs' | command jq -r '.keys[].kid | strings' | command cat -vet`
-   (`command` skips a shell alias or function named `curl`, which could put flags before `-q`; `-q` first, so that no `~/.curlrc`
-   adds `-k`, `-L` or credentials; `-L` with `--max-redirs 0` turns any redirect with a `Location` into an error (curl exits 47 and
-   prints nothing), where without `-L` curl prints the body of a redirect and exits 0, even under `-f`; a 3xx with no `Location` is
-   not followed, and curl prints its body; `cat -vet` ends each line with `$` and shows the control bytes of a `kid`, and a `kid`
-   that holds a newline prints as two lines, which only adds kids (the safe direction); `--noproxy '*'` keeps `HTTPS_PROXY` and
-   `ALL_PROXY` out; never `-k`, and the URL with no user information; a read through a proxy, or under a CA that is not the usual
-   one, such as `CURL_CA_BUNDLE`, `SSL_CERT_FILE` or
-   `SSL_CERT_DIR` set to another path, is a doubt; `env -u CURL_CA_BUNDLE -u SSL_CERT_FILE -u SSL_CERT_DIR` in place of `command`
-   drops those three and skips an alias too), and note
-   the `kid` of each key of both. A URL counts only when its read prints at least one `kid`: a redirect, an error, a TLS error, a
-   page or an empty set prints nothing (`jq` prints nothing for an empty input either), and no `kid` printed is a doubt (3), never
-   "no `kid` in common". A redirect stays a doubt here; to read where any redirect with a `Location` points (note its host and path
-   only: it may carry user information or a token), under the same rules:
-   `command curl -q -sS -o /dev/null --proto '=https' --max-redirs 0 --noproxy '*' -w '%{redirect_url}\n' '<former-url>/realms/master/protocol/openid-connect/certs' | command cat -vet`.
-   If it prints the same path on the new URL, the former host now sends there: never delete anything through it. The former
-   server may still run behind it. It is the same Keycloak only when your records show one server renamed (the same server and the
-   same database); a copy behind a redirect is **A copy**, a new Keycloak behind one is **Another Keycloak**, and with no record of
-   it, a doubt (3). Take the former server at the address that your records give for it, under the guard. If the address of your
-   records is the redirecting name itself, guard step 4 stops: a doubt (3). Both URLs print a `kid` and none in common, and your
-   records show no copy: another Keycloak, under the guard below. With a copy in your records, or one you cannot
-   rule out, it is a copy (keys
-   rotated after the copy show none in common too): **A copy**. A cache in front of the same server, or a rotation of its keys
-   between the reads, shows none in common too: the guard decides. Some or all in common prove nothing, since a copy carries them,
-   unless its keys were rotated after it: go to 2;
-2. add a passive test key through the new URL only, with an admin of the new Keycloak (on a Keycloak that the operator runs, an
-   admin that you made (**The console**), never the initial admin, which is not retired while a mark is there): its console, master
-   realm: Realm settings, Keys, Providers, Add provider, `rsa-generated` only (never a provider that imports a private key: `rsa`,
-   `rsa-enc` or `java-keystore`, whose
-   private part would let whoever holds it forge master tokens until the key is deleted), with a name of its own (such as
-   `lsn-test-<date>`), Enabled on, Active off (a passive key is published and never signs). Check first that its new
-   `kid` shows on the new URL, as in 1, then read the former URL again as in 1, for a few minutes. At 2 as at 1, a read of the
-   former URL that prints no `kid` is a doubt (3); "no new `kid`" means that it printed its kids without the new one. A new `kid`
-   that does not show on the new URL within a few minutes is a doubt too. The new `kid` there shows that
-   the former URL reaches the new Keycloak now, not that the former server is gone. It is the same Keycloak only when your records
-   show no copy (no export and import, no database restored on another server or replicated there, then cut off) and no former
-   host name or proxy moved
-   to the new server. Otherwise it is a copy, whatever the keys show: the former server, if it runs or its database or disks are
-   kept, is at the address that your records give for it. No new `kid` on the former URL: another Keycloak, or the former one of a
-   copy (after a copy, first the admin passwords of the new Keycloak), under the guard below. Keep that test key until the clean-up
-   is done, then delete its provider;
-3. otherwise it is a doubt: a copy that your records cannot place, a former server that runs on its own, or one that does not
-   answer. Under doubt, delete nothing through any former URL, since it may be the live server: its owner shuts it down or proves
-   that it is another server on another database. Until then the residuals stay: the mark, so the operator keeps the admins of this
-   Keycloak; `lsn-operator-<platform>` and `lsn-operator` there, with their secrets; with a mark of another Keycloak,
-   `lsn-operator-<platform>` of this Keycloak has the secret of the former one; and the former admin, whose password is in old
-   backups of the `adminSecretRef` Secret. Under a doubt, delete the test key, and add a new one at the next test.
+- **a.** Note the mark: the names only, as in **A refused client**; a reminder, never an address.
+- **b.** If the admin that this platform's operator uses on this Keycloak may share its password with a former Keycloak (a copy of
+  its data, or the same user and password there), change that password: first put the new one in the Secret that holds it
+  (`adminSecretRef`, or on a Keycloak that the operator runs the bootstrap-admin Secret; the stdin forms of **A refused client**
+  and **A new bootstrap**), then in Keycloak, then check a login with it. Never change an admin that another platform or person
+  uses: tell its owner.
+- **d.** On a Keycloak that the operator runs, before c. The pass that follows runs the check of the client of `v0.5`: a tagged
+  `lsn-operator` on this Keycloak has every `<realm>-realm` role that it holds copied to `lsn-operator-<platform>`, then is
+  deleted, and the operator sees only the platforms of this cluster that name the same Admin URL. If a platform other than this one
+  may log in with that `lsn-operator` (of any cluster, through any address), or you cannot tell, do not do c: keep the mark (the
+  operator then keeps its admins), tell the owners, and keep this as a residual. Otherwise check it by hand first (**The client of
+  `v0.5` by hand**). The check runs at the first pass where an admin works and is about to go, with no delete of the Secret too. On
+  a Keycloak that the operator runs, after a copy or when you cannot rule one out: while a platform other than this one may log in
+  with a tagged `lsn-operator` there, or you cannot tell, give the operator no admin (**A new bootstrap**) and do not do c; keep
+  the mark, and tell the owners. While d keeps the mark, these stay, as residuals for their owner: `lsn-operator-<platform>` of
+  this Keycloak may hold the secret that the former Keycloak also holds (the Secret survived the switch), until c; and the operator
+  retires no admin while the mark is there.
+- **c.** Give `lsn-operator-<platform>` a new secret: delete the Secret `<name>-keycloak-operator-client` with an admin that works
+  (**A new bootstrap**), dry run first. That delete drops the mark. Never delete it while it names `lsn-operator` (a platform still
+  on `v0.5`: its move would never happen). A mark that is not this platform's (a Secret restored or copied from another platform, or
+  written by someone who may write the Secret) goes the same way, under d.
+  `KUBERC=off command kubectl -n <namespace> delete secret <name>-keycloak-operator-client --dry-run=server -o name`, then the same
+  without `--dry-run=server`.
+- **e.** Then the client `lsn-operator` of `v0.5` on this Keycloak: **The client of `v0.5` by hand**.
 
-Whatever the case, under a doubt too, give `lsn-operator-<platform>` of this Keycloak a new secret before any login at a former
-address: note the mark (the names only), then delete the Secret with an admin that works (**A new bootstrap**); on a Keycloak that
-the operator runs, after step 2 of **A copy** on any `lsn-operator` there.
+The residuals of a former Keycloak. Nothing in this guide removes them; their owner does, once that owner shows the server is not
+the live one:
 
-The guard, before any change through a former address (the clean-up of another Keycloak, the former one of a copy, an entry
-`EndpointChanged` or `RecordMismatch`, or a delete that a note of the operator names): keep the passive test key of 2 on the new
-Keycloak (add it now if you did not reach 2), and run the read of 1 on the address you log in at, right before; the positive read
-below uses a `kid` that this read printed, and "the former host" in 4 is the host of that address. Then, in this order, before any
-password is typed:
-1. from your records only: the two use different databases, and no replication runs between them (stopped, and checked). One
-   database, or one that replicates to or from the new one: stop, it is the same Keycloak. No record of the databases: a doubt (3);
-2. after a copy, or when you cannot rule one out: only once the first steps of **A copy** are done on the new Keycloak;
-3. whatever your records say: if the master realm of the new Keycloak has a user with the former admin's name, and that user is
-   the admin that this platform's operator uses (its `adminSecretRef`; on a Keycloak that the operator runs, the initial admin
-   `<name>-keycloak-initial-admin` while it is not retired, or a bootstrap-admin Secret that waits; never a bootstrap-admin Secret
-   on an external Keycloak), put the new password in that Secret (from stdin, as in **A refused client** or **A new bootstrap**) and
-   change it in Keycloak, then check a login with it, all before step 3 of **A copy**. If another platform uses that user, tell its
-   owner, who does the same in its own Secret. Any other user of
-   that name: change it in Keycloak only;
-4. on the login page, before you type: the address bar shows the former host over `https`. Type the password on no other host. A
-   browser proxy (a PAC file, a TLS-inspecting proxy) or a CA added to the browser is a doubt (3).
+- On the former Keycloak: `lsn-operator-<platform>` and `lsn-operator`, with their secrets. The former secret of
+  `lsn-operator-<platform>` stops working on this Keycloak once c is done.
+- The former admin, whose password is in old backups of the `adminSecretRef` Secret.
+- After a copy of the data: the admins of the master realm with their password hashes, the private keys of every realm, the
+  sessions, and the confidential clients of master and of the realms of the Suites; so whoever holds the former copy, its database
+  or its backups can sign tokens that the live realms accept, and log in as those clients, until they are rotated here. On this
+  Keycloak only, for the master realm and the realms of this platform only:
+  - in master: add active `rsa-generated`, `rsa-enc-generated`, `hmac-generated` and `aes-generated` keys, then delete the copied
+    providers, and sign out its sessions. This signs every admin out, and every operator of this Keycloak logs in again (a pass may
+    see one 401). Change only this platform's own admin (b) and give a new secret only to this platform's own client (c), never to
+    the admin or the client of another platform: tell their owners;
+  - in the realms of this platform: add the same active keys, then delete the copied providers. This signs every user of that realm
+    out. For each client of a Suite: Regenerate its secret in Keycloak, then delete `<suite>-<app>-oidc` so that the app rolls (the
+    operator keeps an existing one), or delete the client;
+  - for every other admin, client or realm, tell its owner.
+- A former managed Keycloak after a switch to an external one: the Keycloak resource, its Route or Ingress and its database keep
+  running, owned by this SuitePlatform: they are deleted with it. If another platform or another Keycloak instance may use them
+  (through any address, or on that database), never delete this SuitePlatform until their owners have moved; this guide gives no
+  other step for them.
 
-Then log in at the former address with its own admin from your records, and read the keys, the same view in both consoles (master
-realm: Realm settings, Keys): Keys list with its default filter (named `Active keys` in Keycloak 26.0.0, where it lists every key;
-the control read proves that the view shows the passive test key). The `Passive keys` filter hides the former server's active
-keys: never use it for the positive read; read it in addition for read 3 if you like:
-1. a control read, right before: the console of the new Keycloak lists the `kid` of the test key in that view, and its Keys,
-   Providers shows the test provider by its name;
-2. a positive read: the former console lists, in that view, a `kid` that the read of 1 on that address printed, so that the view
-   shows its keys;
-3. then the former console does not list the `kid` of the test key in that view, and Keys, Providers shows no provider of its name
-   (that read carries the token of the admin, so no cache answers it).
+These residuals come with no mark too, when the platform was still on `v0.5` at the switch (its Secret named `lsn-operator`): the
+move on the new Keycloak, where `lsn-operator` is not found, copies nothing and leaves no mark, while the former Keycloak keeps
+`lsn-operator` with `create-realm` and the admin roles of the realms of `v0.5`. The pass of that move says that `lsn-operator` is
+not on this Keycloak (a Secret restored from before a move on this same Keycloak says it too, with nothing left).
 
-If the control or the positive read fails, or the test key is there, or the list cannot be read: stop, that address may reach the
-new Keycloak; take the own address of the former server from your records, or it is a doubt (3). Delete the test key only once the
-clean-up is done.
-
-A former URL where the key written through the new URL shows is the live server: never delete anything through it, whatever
-your records say. Your records decide whether a former server runs somewhere else; the key decides what a given URL reaches. A
-former server that uses the same database as the new one is the same Keycloak, whatever any test shows: never clean up through it (a
-managed Keycloak on an external PostgreSQL that is the database of the former external Keycloak, or two instances on one database;
-an instance of its own on the same database does not share the cache of the realms, so its console may not list the test key for a
-while). A former instance on the same database serves the live data, every admin and client included: its owner stops it or cuts it
-from the database.
-
-On the new Keycloak, the users of a realm of this platform whose `createdTimestamp` comes before the switch show the same data, the
-same Keycloak or a copy, never which one (users of an identity provider or of LDAP are made again at their next sign-in, with a new
-`createdTimestamp`).
-
-- **The same Keycloak** (the new key shows on the former URL, and your records show no copy and no former host name or proxy moved
-  to the new server: one server under a new host name or path (a redirect to the new URL counts only with records of one server
-  renamed), or a Keycloak resource made again on its own database kept in place; or a former server on the same database (the
-  guard)): never delete
-  `lsn-operator-<platform>`, the client that the operator uses now, whose realms need it. Check by hand that it holds the roles of the client of `v0.5` for the realms of this platform (**The client of `v0.5` by
-  hand**), delete `lsn-operator` once no other platform still on `v0.5` uses it, keep `lsn-operator-<platform>`, then remove the
-  annotation (below). On a Keycloak that the operator runs, once the annotation is gone, the operator checks `lsn-operator` by
-  itself at the next pass where an admin is about to go (a used bootstrap-admin Secret to delete, or the initial admin to retire),
-  unless another platform of the cluster uses this Keycloak, and runs the step only on an `lsn-operator` that `v0.5` made
-  (tagged): its roles copied to `lsn-operator-<platform>`, then deleted; with no admin that works, it does nothing by itself. On an
-  external Keycloak it does nothing by itself.
-- **A copy** (your records show a copy, or you cannot rule one out: an export and import, a database restored on another server
-  or replicated there, then cut off (no replication running), or a former host name or proxy moved to the new server): a copy
-  carries the users of the master realm and the hashes of their passwords, so the former admins are admins of this Keycloak too, and
-  typing one at the former URL gives a password of the
-  live server to whoever controls that URL. A copy also carries the private keys of every realm, the sessions, and the other
-  confidential clients of master and of the realms of the Suites, with their secrets. First, on the new Keycloak, before any
-  clean-up through the former URL, in this order:
-  1. change the passwords of the admins of the master realm, and delete only those that no platform of any cluster and no person
-     uses now. For an admin that a platform uses, its Secret gets the new password first: for this platform, as in the guard; for
-     another platform, tell its owner, who changes it in its own Secret first;
-  2. the copied `lsn-operator` there: remove its `<realm>-realm` roles of the realms that are not this platform's, or delete it
-     once no platform of any cluster logs in with it, and tell those owners (**The client of `v0.5` by hand**). On a Keycloak that
-     the operator runs, do step 2 of **A copy** before the platform names the copy: a switch makes the next pass a bootstrap, whose
-     check runs the step of the client of `v0.5`;
-  3. only then give the copied `lsn-operator-<platform>` of this platform a new secret: note the mark first (the names only, as in
-     **A refused client**: a reminder, never an address), then delete the Secret `<name>-keycloak-operator-client`, with an admin
-     that works (**A new bootstrap**):
-     `KUBERC=off command kubectl -n <namespace> delete secret <name>-keycloak-operator-client --dry-run=server -o name`, then the
-     same without `--dry-run=server`. That delete drops the mark. On a Keycloak that the operator runs, the same pass retires its
-     admins and, if the copied `lsn-operator` is still there and tagged, the step of the client of `v0.5` copies every
-     `<realm>-realm` role that it holds to `lsn-operator-<platform>`, then deletes it (the operator sees the platforms of this
-     cluster only): hence 2 first;
-  4. delete the copied `lsn-operator-<platform>` of the platforms that do not use the new Keycloak, after telling their owners (a
-     password changed on the former server only leaves the copy valid);
-  5. in master: add active generated keys (`rsa-generated`, `rsa-enc-generated`, `hmac-generated`, `aes-generated`) and delete
-     the copied key providers, but keep the passive test key until the clean-up is done; sign out its sessions; regenerate the
-     secrets of the other confidential clients that no platform uses. For the `lsn-operator-<p>` of another platform on this
-     Keycloak, tell its owner, who gives it a new secret through its own way out (**A new bootstrap**); never regenerate
-     `lsn-operator` while a platform still on `v0.5` logs in with it (that is a stop: **To stop the operator**). The keys of the
-     realms of the platform are a residual, and so are the secrets of the confidential clients of the realms of the Suites
-     (`serviceaccount-messages` included, which can manage the users of its realm): as long as the former copy, its database or its
-     backups keep those realms, whoever holds them signs tokens that the live realms accept, and logs in there as those clients. To
-     end it: in each realm of the platform, add active `rsa-generated` keys and delete the copied key providers, and give the
-     clients of the Suites new secrets through their own way out; or delete those realms on the former copy, its database and its
-     backups.
-
-  Then, on the new Keycloak, the steps of the same Keycloak above. Never through a former URL where the new key shows: that is
-  the live server. On the former one, if it runs or its
-  database or disks are kept, at the address that your records give for it and under the guard above, the clean-up of another
-  Keycloak below. When only its database or disks are kept, delete them under the guard, or keep them offline: they hold
-  `lsn-operator-<platform>`, `lsn-operator` and the admins with their secrets.
-- **Another Keycloak** (both URLs print a `kid` and none in common, and your records show no copy: another Keycloak, under the
-  guard above. With a copy in your records, or one you cannot rule out, it is a copy (keys rotated after the copy show none in
-  common too): **A copy**. Also no new `kid` at 2 and your records show no copy, or another database that its owner showed
-  (another server on the same database is the same Keycloak); for a copy, the former one; always under the guard above): once
-  the platform names the new Keycloak; before that, the operator still holds an admin on the former one and makes
-  `lsn-operator-<platform>` there again with the `clientSecret` of the Secret. The operator no longer watches the former Keycloak,
-  so never give `lsn-operator-<platform>` anything there, and never delete the Secret `<name>-keycloak-operator-client` for that
-  clean-up: it now serves the new Keycloak. Clean the former one up by hand, at the address that your records give for it,
-  through its own admin from your records, over `https`, in this order:
-  1. rule out a platform of the same name there: it uses that same client; with one, stop here, and rename or remove one of them
-     first;
-  2. The client of each other platform still on that Keycloak gets, by hand, only the `<realm>-realm` of the realms that the
-     records of its Suites name, checked by their tag as in step 2 of **A refused client**, and the 17 roles of **A refused
-     client** only: never `impersonation`, never a role of `master-realm`. A platform that switched away too gets nothing there:
-     its client there may hold the `clientSecret` that its new Keycloak uses;
-  3. `lsn-operator`: if another platform still on `v0.5` logs in with it there, leave it in place, remove from it the
-     `<realm>-realm` roles of the realms of this platform, and tell its owners; otherwise delete it;
-  4. Give `lsn-operator-<platform>` nothing, then delete it there, in the console: after the delete of the Secret at the switch,
-     its secret is only in the backups of that Secret, and it would keep working on a Keycloak that nothing watches. If the Secret
-     was not deleted at the switch (a mark of another Keycloak shows it; no mark does not prove that it was), the client of the new
-     Keycloak has the secret of the former one: it gets a new secret before any login at the former address, by the paragraph before
-     the guard (delete the
-     Secret with an admin that works: **A new bootstrap**); after a copy into a Keycloak that the operator runs, only after step 2 of **A copy** on the copied
-     `lsn-operator` there, since that delete lets its check copy every `<realm>-realm` role of a tagged `lsn-operator`;
-  5. after a switch away from an external Keycloak, delete the former `adminSecretRef` Secret, unless the platform now names that
-     same Secret (a name reused for the new Keycloak: keep it), and change the password of that admin (or delete that admin),
-     unless another platform still on the former Keycloak logs in with that admin: then keep it, and tell its owners. The delete of
-     its Secret revokes nothing.
-
-The clean-up of another Keycloak applies with no mark too, when the platform was still on `v0.5` at the switch (its Secret named
-`lsn-operator`): the mark is written only at a move whose login this Keycloak accepted, and the move on the new Keycloak, where
-`lsn-operator` is not found, copies nothing and leaves no mark, while the former Keycloak keeps `lsn-operator` with `create-realm`
-and the admin roles of the realms of `v0.5`; its secret is still in old copies of the Secret and in the Secrets of other platforms
-still on `v0.5`. The pass of that move says that `lsn-operator` is not on this Keycloak (a Secret restored from before a move on
-this same Keycloak says it too, with nothing left to clean).
-
-Only once that clean-up is done, remove the annotation (when it is there; after a copy, the delete of the Secret at step 3 of **A
-copy** has already removed it):
-`KUBERC=off command kubectl annotate secret <name>-keycloak-operator-client -n <namespace> lasuite.startx.fr/legacy-client-pending- -o name`
-(`-o name` keeps a default output, such as `yaml`, from printing the Secret; `KUBERC=off` turns every default of a kuberc off,
-and `command` skips a shell alias or function named `kubectl`, which may add `-o yaml`, or a `-v` of 8 or more, which logs the
-Secret too; `KUBERC=off` also turns off a `credentialPluginPolicy` of the kuberc: **A refused client**). When the pass of a move
-said that it keeps the mark of
-another Keycloak, the step of the client of `v0.5` is due on this Keycloak too, once the mark goes: on an external Keycloak, follow
-**The client of `v0.5` by hand** (nothing deletes that `lsn-operator`); on a Keycloak that the operator runs, its check runs the
-step only on an `lsn-operator` that `v0.5` made (tagged), at a pass where an admin is about to go, with an admin that works, and
-unless another platform uses this Keycloak.
+When a pass of the step of the client of `v0.5` deletes `lsn-operator`, the operator says it in the message of `IdentityReady` and
+in a `Normal` event `LegacyClientStepRan` of the `SuitePlatform`, also when a later write of that pass fails. A `SuitePlatform` has
+no namespace, so the event is in the namespace `default`:
+`KUBERC=off command kubectl get events -A --field-selector reason=LegacyClientStepRan`.
 
 An initial admin that Keycloak refuses (its password was changed) is tried at the check of the client of `v0.5` and again by the
 retire: two refused logins per pass, which count twice against the brute-force detection of Keycloak. A given admin that was used and
@@ -1027,9 +856,11 @@ new database gets its new initial admin disabled too.
   Keycloak command `bootstrap-admin` in a pod of Keycloak (check its options on your Keycloak version, use a user name that is
   not the initial one, and let it prompt for the password: never on its command line); the user that it makes is temporary, so create a normal admin user in the console with it, then delete
   the temporary one.
-- **A new bootstrap.** On a Keycloak that the operator runs, after a copy, step 2 of **A copy** comes before any admin is given (the
-  first bootstrap with an admin runs the check of the client of `v0.5`). If the client of the operator is deleted or disabled in
-  Keycloak, or the Keycloak has a new database, the operator cannot bootstrap it again with a disabled admin (a secret changed in
+- **A new bootstrap.** On a Keycloak that the operator runs, after a copy or when you cannot rule one out: while a platform other
+  than this one may log in with a tagged `lsn-operator` there, or you cannot tell, give the operator no admin (**A new bootstrap**)
+  and do not do c (step c of **The step of `v0.5` on a former Keycloak**); keep the mark, and tell the owners. If the client of the
+  operator is deleted or disabled in Keycloak, or the Keycloak has a new database, the operator cannot bootstrap it again with a
+  disabled admin (a secret changed in
   Keycloak is **A refused client**, below): the
   platform says so in `IdentityReady`, naming the Secrets that it tried. A bootstrap makes the client with the `clientSecret` of
   the Secret `<name>-keycloak-operator-client`: delete that Secret first, then give the admin below in the same step, so that the
@@ -1115,8 +946,8 @@ new database gets its new initial admin disabled too.
   plugin of the kubeconfig runs: if you rely on one, put `KUBERC=<a file that holds only that policy>` in place of `KUBERC=off`, a valid kuberc with
   `apiVersion: kubectl.config.k8s.io/v1beta1` and `kind: Preference`: kubectl refuses to run when that path is missing or does not
   decode; an empty file, or a misspelled field (only a `kuberc:` warning), leaves the policy out: check that kubectl prints no
-  `kuberc:` line; before any command on a Secret, check the current context with
-  `KUBERC=off command kubectl config current-context`, or name it with `--context`): each
+  `kuberc:` line, and that `KUBERC=<file> command kubectl kuberc view` shows the policy; before any command on a Secret, check the
+  current context with `KUBERC=off command kubectl config current-context`, or name it with `--context`): each
   keeps a copy of the password in the metadata of the Secret, in the annotation
   `kubectl.kubernetes.io/last-applied-configuration` (`kubectl describe` does not show it, any read of the metadata does), and a
   failed apply prints it on stderr. The delete drops the other labels and annotations of that Secret, as a `kubectl replace` would:
@@ -1262,18 +1093,17 @@ new database gets its new initial admin disabled too.
   switch of Keycloak (a new URL, a managed Keycloak to an external one, or an external one to a managed one): first note whether
   the step of the client of `v0.5` is still to do, that is `IdentityReady` says that it was recorded for another Keycloak, or the
   Secret `<name>-keycloak-operator-client` carries the annotation `lasuite.startx.fr/legacy-client-pending` (read the names only,
-  as in **A refused client**), or the Secret still names `lsn-operator` (read the client id as above); on a
-  Keycloak that the operator runs, do step 2 of **A copy** before the platform names the copy (a switch makes the next pass a
-  bootstrap, whose check copies every `<realm>-realm` role of a tagged `lsn-operator` and deletes it, and so does the delete of the
-  Secret below); then switch the platform, then delete the Secret `<name>-keycloak-operator-client` at once, for a new random secret
-  (deleted first, a pass in between makes the client again on the former Keycloak with the new secret, which the new Keycloak then
-  uses too); for a new URL to the same
-  server, a platform still on `v0.5` keeps that Secret instead: its move, proven there, writes a random secret anyway. Once the
-  platform names the new Keycloak, tell the same server from another one or a copy, and do the clean-up of the former Keycloak
-  (**The step of `v0.5` on a former Keycloak**, also with no mark when the Secret named `lsn-operator`): there, at the address
-  that your records give for it and under the guard of that section (after a copy, its first steps first), delete
-  `lsn-operator-<platform>` only once a platform of the same name is ruled out, and never on the same Keycloak (the same server, or
-  one on the same database).
+  as in **A refused client**), or the Secret still names `lsn-operator` (read the client id as above). On a Keycloak that the
+  operator runs, after a copy or when you cannot rule one out: while a platform other than this one may log in with a tagged
+  `lsn-operator` there, or you cannot tell, give the operator no admin (**A new bootstrap**) and do not do c (step c of **The step
+  of `v0.5` on a former Keycloak**); keep the mark, and tell the owners. Then switch the platform, then follow **The step of `v0.5`
+  on a former Keycloak** on the new Keycloak: its step c deletes the Secret `<name>-keycloak-operator-client` as soon as step d
+  allows, for a new random secret (deleted before the switch, a pass in between makes the client again on the former Keycloak with
+  the new secret, which the new Keycloak then uses too), never while it names `lsn-operator` (a platform still on `v0.5` keeps that
+  Secret: its move, proven
+  on the new Keycloak, writes a random secret anyway). Until then, `lsn-operator-<platform>` of the new Keycloak keeps the secret
+  that the former Keycloak also holds: the residual of step d. What the former Keycloak holds stays there, as the residuals of that
+  section, for its owner: nothing through a former URL.
 
   On an external Keycloak whose step of the client of `v0.5` is still to do, the way out also drops its mark, and nothing checks
   that client again: check by hand that the client `lsn-operator` is gone; if it is there, once the new bootstrap works, follow

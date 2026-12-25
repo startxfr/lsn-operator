@@ -317,9 +317,9 @@ var _ = Describe("Suite left identity", func() {
 			c := expectCondition(s.Status.Conditions, lasuitev1alpha1.ConditionIdentityLeftover, metav1.ConditionTrue,
 				lasuitev1alpha1.ReasonRecordMismatch)
 			Expect(c.Message).To(ContainSubstring(realm))
-			// The place and the guard before the order (S5 of lsn-main's verdict on d11615fd).
-			Expect(c.Message).To(ContainSubstring("the operator touches none of them; at the address of your records, under the " +
-				"guard of identity.md, remove the clients of this Suite there by hand"))
+			// The residual of the other Keycloak, nothing through a former URL (the user's decision of 2026-12-26).
+			Expect(c.Message).To(ContainSubstring("the operator touches none of them; their clients there are a residual for the " +
+				"owner of that Keycloak, nothing through a former URL (identity.md, Cleaning up by hand)"))
 			Expect(fake.Calls).To(BeEmpty(), "%s: no call to Keycloak", change)
 			Expect(ownedBy(fake, realm, "default/"+name)).To(ConsistOf("docs", "drive", "messages"))
 		}
@@ -3580,7 +3580,7 @@ func TestRecordRealm(t *testing.T) {
 	case e := <-rec.Events:
 		if !strings.Contains(e, "IdentityEndpointChanged") || !strings.Contains(e, "realm c, SuitePlatform p: ") ||
 			!strings.Contains(e, "differs from the Suite record") ||
-			!strings.Contains(e, "do nothing") || strings.Contains(e, "realms c") {
+			!strings.Contains(e, "nothing through a former URL") || !strings.Contains(e, "new secret") || strings.Contains(e, "realms c") {
 			t.Fatalf("event %q", e)
 		}
 	default:
@@ -3967,7 +3967,8 @@ func TestResidualsOfAChangedKeycloak(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := meta.FindStatusCondition(stored.Status.Conditions, lasuitev1alpha1.ConditionIdentityLeftovers)
-	if c == nil || !strings.Contains(c.Message, "2 entries in status.identityResiduals, to revoke by hand") ||
+	if c == nil || !strings.Contains(c.Message, "2 entries in status.identityResiduals; on the Keycloak that the platform names now, "+
+		"revoke them by hand") || !strings.Contains(c.Message, "nothing through a former URL") ||
 		!strings.Contains(c.Message, "1 entries EndpointChanged: a live Suite on a changed URL") {
 		t.Fatalf("condition %+v", c)
 	}
