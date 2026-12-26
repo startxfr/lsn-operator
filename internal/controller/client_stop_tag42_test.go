@@ -9,10 +9,13 @@ package controller
 // N2 of lsn-main's addendum 1 on 447957c4: the binding paragraphs of identity.md, whole, each by its digest.
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"strings"
 	"testing"
+
+	"github.com/startxfr/lsn-operator/internal/identity"
 )
 
 // tag42Paragraphs are the binding paragraphs of identity.md outside the section of the step (TestRevC26TheStepSectionIsWhole), as
@@ -73,6 +76,22 @@ func TestTheWaitForTheInitialAdminIsWhole(t *testing.T) {
 		why, _ := tag30Pass(t, true, "", tag30States[state])
 		if strings.Contains(why, "waiting for") && !strings.HasSuffix(why, "): an admin of the master realm is needed") {
 			t.Errorf("%s, external: something follows the ask: %q", state, why)
+		}
+	}
+}
+
+// TestTheNewcomerNotesAtTheLongestNamesKeepAMargin (lsn-main's ruling on 2cf66ab0: newcomerTail gives the external sentence of the
+// failure notes): both notes of a newcomer (after a delete of this pass, after a delete of another writer), at the longest platform
+// name and a five-digit count of roles not taken over, in the ready message of IdentityReady, whole, with 128 bytes to spare, and
+// ending with the tail.
+func TestTheNewcomerNotesAtTheLongestNamesKeepAMargin(t *testing.T) {
+	own := identity.OperatorClientID(dnsName253())
+	for name, ran := range map[string]bool{"a delete of this pass": true, "a delete of another writer": false} {
+		note := legacyStepErrNote(context.Background(), own, ran, &legacyNewcomer{outside: 99999})
+		msg := "Keycloak is ready; the lsn-operator client works" + withNote(note)
+		t.Logf("%s: %d of %d bytes, margin %d", name, len(msg), maxConditionMessage, maxConditionMessage-len(msg))
+		if !strings.HasSuffix(note, newcomerTail) || len(msg) > maxConditionMessage-128 || capCondition(msg) != msg {
+			t.Errorf("%s: %d bytes, or not whole, or not ending with the tail: %q", name, len(msg), msg)
 		}
 	}
 }

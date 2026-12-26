@@ -14,6 +14,9 @@ package controller
 //   the Secret ..."; the spec also requires that neither the doc nor the note offers that restore.
 // - TestRevA27TheInitialAdminStdinFormDoesNotDeleteTheKeycloakOperatorSecret: with the pointer gone, the setup requires its
 //   absence, then the check of a rule that keeps the Secret runs as given.
+// - TestRevA27NoAdminWorksHasOneRuleOnAManagedKeycloak (lsn-main's ruling on 2cf66ab0, agreed with lsn-security): its setup pinned
+//   the unscoped stop in both blocks. Step d keeps that setup; The console must hold the stop under the doubt of step d, and the spec
+//   fails if the unscoped stop is still there. The 4 conflict checks stay as given.
 
 // Reviewer A (threat model of the text) of lsn-security's gate on 8b26bd37. Doc specs read identity.md and getting-started.md;
 // code-path specs show the mechanism behind a text. Fake data only (example.org, fake-* names).
@@ -51,10 +54,15 @@ func TestRevA27NoAdminWorksHasOneRuleOnAManagedKeycloak(t *testing.T) {
 		"step d":      between(t, text, "- **d.** On a Keycloak that the operator runs, before b and c.", "- **b.**"),
 		"The console": between(t, text, "- **The console.**", "- **A new bootstrap.**"),
 	}
+	const scoped = "Under the doubt of step d of **The step of `v0.5` on a former Keycloak**, on a Keycloak that the operator runs, if " +
+		"no admin works, keep the mark, give no admin, tell the owners and stop."
+	if !strings.Contains(blocks["step d"], stop) {
+		t.Fatalf("setup: step d no longer has the stop of S3: %q", blocks["step d"])
+	}
+	if c := blocks["The console"]; !strings.Contains(c, scoped) || strings.Contains(c, stop) {
+		t.Errorf("The console: the stop is not said under the doubt of step d only: %q", c)
+	}
 	for name, b := range blocks {
-		if !strings.Contains(b, stop) {
-			t.Fatalf("setup: %s no longer has the stop of S3: %q", name, b)
-		}
 		for _, allow := range []string{"`bootstrap-admin` command of Keycloak only when no admin works",
 			"the Keycloak command `bootstrap-admin` only when no admin works"} {
 			if strings.Contains(b, allow) {

@@ -836,7 +836,9 @@ func TestTheTag30DocSentences(t *testing.T) {
 		"route is a residual for v0.12."
 	const tail = "the mark stays, and if v0.5 tagged it, the next pass copies its roles and deletes it with the admins that the " +
 		"operator holds: on a Keycloak that the operator runs, while another platform may log in with it, or you cannot tell, give " +
-		"the operator no admin now (step d of **The step of `v0.5` on a former Keycloak**); on an external one, tell its owner (Shared Keycloaks, above: move one cluster at a time, and tell the owner)."
+		"the operator no admin now (step d of **The step of `v0.5` on a former Keycloak**); on an external one, it acts there too, within " +
+		"minutes, with the admin of `adminSecretRef`: to prevent it, stop the operator first (**To stop the operator**), then tell " +
+		"the owner of that Keycloak (**Shared Keycloaks**, above)."
 	for want, n := range map[string]int{s3: 2, tail: 2} {
 		if got := strings.Count(text, want); got != n {
 			t.Errorf("%d times, want %d: %q", got, n, want)
@@ -917,9 +919,11 @@ func TestTheTag31DocSentences(t *testing.T) {
 		"give the operator no admin (step d)"
 	for want, n := range map[string]int{
 		// S3, added: no admin, and the database password of a bootstrap-admin pod.
-		// One rule in step d and The console (lsn-main's addendum 1 on 447957c4).
-		"On a Keycloak that the operator runs, if no admin works, keep the mark, give no admin, tell the owners and stop.": 2,
-		"Under the doubt of d, on a Keycloak that the operator runs, if no admin works":                                    0,
+		// Step d keeps the unscoped stop; The console says it under the doubt of step d (lsn-main's ruling on 2cf66ab0).
+		"On a Keycloak that the operator runs, if no admin works, keep the mark, give no admin, tell the owners and stop.": 1,
+		"Under the doubt of step d of **The step of `v0.5` on a former Keycloak**, on a Keycloak that the operator runs, if no " +
+			"admin works, keep the mark, give no admin, tell the owners and stop.": 1,
+		"Under the doubt of d, on a Keycloak that the operator runs, if no admin works": 0,
 		"only when no admin works": 0,
 		// N1: the Secret of the initial admin is never written by hand.
 		"Put its new password in the Secret `<name>-keycloak-initial-admin`": 0,

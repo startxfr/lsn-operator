@@ -7,6 +7,7 @@ SPDX-License-Identifier: MIT
 package controller
 
 // Adopted from reviewer B of lsn-security's round on 447957c4 (zz_revb27_test.go), as given unless said below.
+// Extended: three rows of TestRevB27AnOAuthCodeOnAnAnswerOfNoServiceIsNoRefusal (lsn-main's ruling on 2cf66ab0), marked there.
 
 // Reviewer B, gate on 8b26bd37 (round 27, Q2): the asks of an admin on a Keycloak that the operator runs, in the states that the matrix
 // of TestTheGateOfDComesBeforeEveryAskInEveryState does not reach, the continuation of the gate on the wire, and the texts at the
@@ -316,6 +317,11 @@ func TestRevB27AnOAuthCodeOnAnAnswerOfNoServiceIsNoRefusal(t *testing.T) {
 		"a 502 of a gateway, invalid_request": {http.StatusBadGateway, `{"error":"invalid_request"}`, false},
 		"a 400 invalid_client (control)":      {http.StatusBadRequest, `{"error":"invalid_client"}`, true},
 		"a 401 invalid_request (control)":     {http.StatusUnauthorized, `{"error":"invalid_request"}`, true},
+		// Added on adoption (lsn-main's ruling on 2cf66ab0): the mutant C130-refusal-401-any (any code of a 401 is a refusal)
+		// survived; no row had a 401 with another code, or a 400 with a code outside the list.
+		"a 401 access_denied":          {http.StatusUnauthorized, `{"error":"access_denied"}`, false},
+		"a 401 invalid_grant":          {http.StatusUnauthorized, `{"error":"invalid_grant"}`, false},
+		"a 400 unsupported_grant_type": {http.StatusBadRequest, `{"error":"unsupported_grant_type"}`, false},
 	} {
 		why := revb27WireWhy(t, c.status, c.body)
 		t.Logf("%s: %q", name, why)

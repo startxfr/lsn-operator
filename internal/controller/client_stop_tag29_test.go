@@ -211,6 +211,9 @@ func TestTheTag29DocSentences(t *testing.T) {
 		"disabled there with an admin of your own on this Keycloak, through the console of an admin that works (**The " +
 			"console**). On a Keycloak that the operator runs, if no admin works, keep the mark, give no admin, tell the owners " +
 			"and stop. Do not switch a platform to that Keycloak.",
+		// The console, scoped to the doubt of step d (lsn-main's ruling on 2cf66ab0).
+		"a residual for v0.12. Under the doubt of step d of **The step of `v0.5` on a former Keycloak**, on a Keycloak that the " +
+			"operator runs, if no admin works, keep the mark, give no admin, tell the owners and stop.",
 		"Make an admin of your own before you rely on the console, with the Keycloak command `bootstrap-admin` in a pod of " +
 			"Keycloak",
 		// S8.
@@ -242,8 +245,9 @@ func TestTheTag29DocSentences(t *testing.T) {
 			"deleted it; listed under another id, another `lsn-operator` appeared since: the event comes, and the mark stays, " +
 			"and if v0.5 tagged it, the next pass copies its roles and deletes it with the admins that the operator holds: on a " +
 			"Keycloak that the operator runs, while another platform may log in with it, or you cannot tell, give the operator " +
-			"no admin now (step d of **The step of `v0.5` on a former Keycloak**); on an external one, tell its owner (Shared " +
-			"Keycloaks, above: move one cluster at a time, and tell the owner).",
+			"no admin now (step d of **The step of `v0.5` on a former Keycloak**); on an external one, it acts there too, within " +
+			"minutes, with the admin of `adminSecretRef`: to prevent it, stop the operator first (**To stop the operator**), then " +
+			"tell the owner of that Keycloak (**Shared Keycloaks**, above).",
 		"A delete with no verdict (a `3xx`, a `5xx` such as a `504` of a gateway, or no answer) may have taken effect: the note " +
 			"says so, and that the roles were copied; the mark and the admins stay, and no event ever says it (a residual); " +
 			"with no event and `lsn-operator` gone, read the role mapping of `lsn-operator-<platform>` (master realm, Clients, " +
@@ -287,7 +291,9 @@ func TestA404ThenANewcomerIsSaidAndFailsClosed(t *testing.T) {
 	exact, other := revb24Drain(rec)
 	if want := "the operator copied the roles of the client lsn-operator of the operator v0.5 that it may take over to " +
 		"lsn-operator-dev; another writer deleted that client first, and another lsn-operator appeared since, under another id" +
-		"; the mark stays, and if v0.5 tagged it, the next pass copies its roles and deletes it with the admins that the operator holds: on a Keycloak that the operator runs, while another platform may log in with it, or you cannot tell, give the operator no admin now (identity.md, The step of v0.5 on a former Keycloak, step d); on an external one, tell its owner (identity.md, Shared Keycloaks: move one cluster at a time, and tell the owner)"; note != want {
+		"; the mark stays, and if v0.5 tagged it, the next pass copies its roles and deletes it with the admins that the operator holds: on a Keycloak that the operator runs, while another platform may log in with it, or you cannot tell, give the operator no admin now (identity.md, The step of v0.5 on a former Keycloak, step d); on an external one, it acts there too, " +
+		"within minutes, with the admin of adminSecretRef: to prevent it, stop the operator first (identity.md, To stop the operator), " +
+		"then tell the owner of that Keycloak (identity.md, Shared Keycloaks)"; note != want {
 		t.Errorf("note:\n got %q\nwant %q", note, want)
 	}
 	if exact+other != 0 {

@@ -421,6 +421,9 @@ func keycloakRefusal(err error) bool {
 	if !errors.As(err, &e) || !e.Login || keycloak.NoAnswer(err) {
 		return false
 	}
+	// The NoAnswer test above is defence in depth: a login error (Login, set on the token endpoint only) is never ProbeUnanswered,
+	// which classifyProbe sets on the probes of the Admin API, and a 400 or a 401 is never a 502-504, so the mutant that drops it
+	// (C130-refusal-noanswer) is equivalent by reading (lsn-main's and lsn-security's rulings on 2cf66ab0).
 	switch e.Status {
 	case http.StatusUnauthorized:
 		return e.LoginError == "invalid_request"
@@ -1250,8 +1253,9 @@ func (e *legacyNewcomer) notTakenOver() string {
 // newcomerTail is what comes after another lsn-operator appeared (S2 of lsn-main's verdict on 2d669478).
 const newcomerTail = "; the mark stays, and if v0.5 tagged it, the next pass copies its roles and deletes it with the admins that " +
 	"the operator holds: on a Keycloak that the operator runs, while another platform may log in with it, or you cannot tell, give " +
-	"the operator no admin now (identity.md, The step of v0.5 on a former Keycloak, step d); on an external one, tell its owner " +
-	"(identity.md, Shared Keycloaks: move one cluster at a time, and tell the owner)"
+	"the operator no admin now (identity.md, The step of v0.5 on a former Keycloak, step d); on an external one, it acts there too, " +
+	"within minutes, with the admin of adminSecretRef: to prevent it, stop the operator first (identity.md, To stop the operator), " +
+	"then tell the owner of that Keycloak (identity.md, Shared Keycloaks)"
 
 // legacyStillListed: the delete of lsn-operator answered, and the check still lists it with the same id.
 type legacyStillListed struct{}

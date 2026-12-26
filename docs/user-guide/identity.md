@@ -908,8 +908,9 @@ delete that answers `404` (another writer deleted it first) sends no event: the 
 were not taken over; if another `lsn-operator` is listed then, under another id, the note says so too, and the mark stays, and if
 v0.5 tagged it, the next pass copies its roles and deletes it with the admins that the operator holds: on a Keycloak that the
 operator runs, while another platform may log in with it, or you cannot tell, give the operator no admin now (step d of **The step
-of `v0.5` on a former Keycloak**); on an external one, tell its owner (Shared Keycloaks, above: move one cluster at a time, and tell
-the owner). If the check after that `404` fails, the note still says that the roles were copied, and the mark and the admins
+of `v0.5` on a former Keycloak**); on an external one, it acts there too, within minutes, with the admin of `adminSecretRef`: to
+prevent it, stop the operator first (**To stop the operator**), then tell the owner of that Keycloak (**Shared Keycloaks**, above).
+If the check after that `404` fails, the note still says that the roles were copied, and the mark and the admins
 stay. A delete that answered and whose check failed sends the
 event: the note says that the check did not confirm it,
 and the mark and the admins stay. A delete that answered while `lsn-operator` is still listed with the same id sends no event: the
@@ -917,8 +918,9 @@ note says that the operator cannot tell, and when a later pass finds it gone (a 
 deleted it; listed under another id, another `lsn-operator` appeared since: the event comes, and the mark stays, and if v0.5 tagged
 it, the next pass copies its roles and deletes it with the admins that the operator holds: on a Keycloak that the operator runs,
 while another platform may log in with it, or you cannot tell, give the operator no admin now (step d of **The step of `v0.5` on a
-former Keycloak**); on an external one, tell its owner (Shared Keycloaks, above: move one cluster at a time, and tell the owner). A
-delete with no verdict (a `3xx`, a `5xx` such as a `504` of a gateway, or no answer) may have taken effect: the note says
+former Keycloak**); on an external one, it acts there too, within minutes, with the admin of `adminSecretRef`: to prevent it, stop
+the operator first (**To stop the operator**), then tell the owner of that Keycloak (**Shared Keycloaks**, above). A delete with no
+verdict (a `3xx`, a `5xx` such as a `504` of a gateway, or no answer) may have taken effect: the note says
 so, and that the roles were copied; the mark and the admins stay, and no event ever
 says it (a residual); with no event and `lsn-operator` gone, read the
 role mapping of `lsn-operator-<platform>` (master realm, Clients, `lsn-operator-<platform>`, Service accounts roles) to see what was
@@ -963,8 +965,8 @@ new database gets its new initial admin disabled too.
   create a normal admin user in the console with it, then delete the temporary one. Its guide wants every node of Keycloak stopped
   first. Stopping every node stops Keycloak for every platform that uses it: tell their owners first; on a Keycloak that the
   operator runs, the operator keeps at least 1 instance, so this guide has no supported step to stop every node there: that route is
-  a residual for v0.12. On a Keycloak that the operator runs, if no admin works, keep the mark, give no admin, tell the owners and
-  stop. Where a pod of the
+  a residual for v0.12. Under the doubt of step d of **The step of `v0.5` on a former Keycloak**, on a Keycloak that the operator
+  runs, if no admin works, keep the mark, give no admin, tell the owners and stop. Where a pod of the
   Keycloak image runs `bootstrap-admin`, the password of the database comes from its Secret through `secretKeyRef`, never on a
   command line.
 - **A new bootstrap.** On a Keycloak that the operator runs: while a platform other than this one, of any cluster and through any
