@@ -292,7 +292,9 @@ func (r *SuitePlatformReconciler) ensureNamespace(ctx context.Context, sp *lasui
 	if labelled && owner != sp.Name {
 		setState(&sp.Status.Conditions, sp.Generation, stateDegraded, lasuitev1alpha1.ReasonNamespaceConflict,
 			fmt.Sprintf("namespace %s belongs to SuitePlatform %s", name, owner))
-		return ctrl.Result{}, false, nil
+		// The pass ends here: the namespace is another platform's, so no identity, egress or provider work may read or write in it
+		// (P1 of lsn-security, pre-existing since v0.2).
+		return ctrl.Result{}, true, nil
 	}
 	if !labelled {
 		patch := client.MergeFrom(ns.DeepCopy())
