@@ -10,7 +10,7 @@ package controller
 // Adapted anchor: tag30InLog now takes the names bound to logf.FromContext in the enclosing function; the tripwire spec passes
 // those of the innermost function declaration of the stack (revc27Logrs), in place of the one-argument call. revc27Allowed
 // drops the entry of targetAdmin without the given admin: N1 of lsn-main's addendum 1 removed that restore, and its text
-// is now inside adminAsk (4 entries left). revc27Units hands the fold of a format and the test of a chain to revc27Format and
+// is now inside adminAsk (4 entries left); one entry is added for pendingWhy (M2 of lsn-main's verdict on 55ee97a5). revc27Units hands the fold of a format and the test of a chain to revc27Format and
 // revc27InChain (gocyclo), with no change of what they read.
 
 // Reviewer C of lsn-security's gate on 8b26bd37 (Q3, Q4, commands). Fake data only (example.org, fake-* names).
@@ -263,6 +263,11 @@ var revc27Allowed = map[string]string{
 		"this Keycloak)": "adminClause on an external Keycloak: it forbids a bootstrap-admin Secret",
 	"suiteplatform_bootstrap.go: delete the Secret <x> of the bootstrap admin that was used: <x>": "finishGiven: the error of a failed " +
 		"delete of the given Secret, no order",
+	// Added (lsn-main's verdict on 55ee97a5, M2): pendingWhy, the give-back of the admin of adminSecretRef only on the decision of the owner of that
+	// Keycloak, then the stop: no ask.
+	"suiteplatform_bootstrap.go: <x>; give the admin of adminSecretRef back only once the owner of that Keycloak decides that the " +
+		"step may run there (no other platform may log in with that <x>); while one may, or you cannot tell, keep it out, tell the " +
+		"owners and stop there": "pendingWhy on an external Keycloak: the give-back on the owner's decision only, then the stop",
 }
 
 // TestRevC27TheTripwireFoldsTheTextsAndKeysEachOne (Q3): the tripwire of the commit reads one literal at a time and keys its allowlist

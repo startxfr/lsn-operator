@@ -138,7 +138,10 @@ func (r *SuitePlatformReconciler) bootstrapOperatorClient(ctx context.Context, s
 			why = refusedClientOrder(sp, t, creds, own) + why
 		case recorded && why != "":
 			// The first refused pass: a pointer to the procedure, with no order yet (lsn-main's nit on 343cbc4c).
-			why = "the client " + capText(own.ClientID) + " is refused as gone or disabled, or half made: " + adminAsk(t, creds,
+			// The doubt of a revocation comes first, as in the second pass: it scopes the pointer, the clause of the mark and the
+			// ask that follows (M4 of lsn-main's verdict on 55ee97a5; a bootstrap enables the client again).
+			why = "the client " + capText(own.ClientID) + " is refused as gone or disabled, or half made: if you did not delete or " +
+				"disable it, ask who did; " + revocationStop + adminAsk(t, creds,
 				"read identity.md, A new bootstrap, before you give an admin",
 				"read identity.md, A refused client, before you restore the admin of adminSecretRef") +
 				legacyClauseOf(t, creds, true) + legacyJoin(legacyClauseOf(t, creds, true)) + why
@@ -569,7 +572,7 @@ func (t bootstrapTarget) hint() string {
 // checks that it can call the Admin API.
 func (r *SuitePlatformReconciler) bootstrapWith(ctx context.Context, sp *lasuitev1alpha1.SuitePlatform, t bootstrapTarget,
 	admin keycloak.Admin, own keycloak.ClientCredentials) (string, error) {
-	if why := bootstrap(ctx, admin, own, sp.Name, t.hint()); why != "" {
+	if why := bootstrap(ctx, admin, own, sp.Name, t.hint(), untaggedGate(t)); why != "" {
 		return why, nil
 	}
 	verify, err := r.newAdmin()(t.config, own)
@@ -741,7 +744,7 @@ func (r *SuitePlatformReconciler) finishBootstrapStep(ctx context.Context, sp *l
 		}
 		if why != "" {
 			return joinNotes(append(notes, "the client "+identity.LegacyOperatorClientID+" of the operator v0.5 is not deleted yet, "+
-				"so the operator keeps the admins of the master realm that it holds: "+why)...), step, nil
+				"so the operator keeps the admins of the master realm that it holds: "+pendingWhy(t, why))...), step, nil
 		}
 		if src.skipped != "" {
 			notes = append(notes, src.skipped)
@@ -812,6 +815,23 @@ func (r *SuitePlatformReconciler) readGiven(ctx context.Context, sp *lasuitev1al
 		return false, "", "", err
 	}
 	return true, given.UID, given.ResourceVersion, nil
+}
+
+// pendingWhy is the reason of a step that is still to do here while no admin works. On an external Keycloak, whatever the reason
+// says, it asks for no admin and no restore: the admin of adminSecretRef goes back only on the decision of the owner of that
+// Keycloak (M2 of lsn-main's verdict on 55ee97a5; the step would run there with it). A Keycloak that the operator runs keeps its gated text.
+func pendingWhy(t bootstrapTarget, why string) string {
+	if t.givenSecret != "" {
+		return why
+	}
+	stmt := why
+	if i := strings.Index(stmt, ": "+revocationStop); i >= 0 {
+		stmt = stmt[:i] // the admin of the Secret ... is refused by Keycloak
+	}
+	stmt = strings.TrimSuffix(stmt, ": an admin of the master realm is needed") // waiting for the admin ... (Secret ...)
+	return stmt + "; give the admin of adminSecretRef back only once the owner of that Keycloak decides that the step may run there " +
+		"(no other platform may log in with that " + identity.LegacyOperatorClientID + "); while one may, or you cannot tell, keep it " +
+		"out, tell the owners and stop there"
 }
 
 // legacyPendingHere says that the step of the client of v0.5 is still to do on this very target: only then does the operator act on it.
@@ -1285,11 +1305,13 @@ const legacyNextPass = "; the next pass runs the step again on any " + identity.
 // externalNextPass is what the failure notes and the note of a newcomer say on an external Keycloak, where the next pass runs the
 // step with the admin of adminSecretRef: the Secret of this platform goes, never the admin itself, which may be shared (MUST A of
 // lsn-main's verdict on 2cf66ab0 + 35f05141).
+// No other platform can name that Secret: a platform of another namespace is refused there (NamespaceConflict), so the exception of
+// another platform went with that fix (M2 of lsn-main's verdict on 55ee97a5).
 const externalNextPass = "it acts there too, within minutes, with the admin of adminSecretRef: to prevent it, delete this " +
 	"platform's Secret <adminSecretRef> first (dry run first; it changes nothing in Keycloak, and the step cannot run without that " +
-	"admin), unless another platform names that same Secret (then tell its owner first); if a GitOps tool or a script makes that " +
-	"Secret, take it out of there first, or it comes back at its next sync, and the step with it; to give it back later, use the " +
-	"stdin form (identity.md, A refused client); then tell the owner of that Keycloak, who decides"
+	"admin); if a GitOps tool or a script makes that Secret, take it out of there first, or it comes back at its next sync, and the " +
+	"step with it; then tell the owner of that Keycloak, who decides; give it back (the stdin form, identity.md, A refused client) " +
+	"only once that owner decides that the step may run there"
 
 // legacyNewcomer: the delete of lsn-operator took effect, and the check lists another lsn-operator under another id. outside is
 // the count of the roles of the deleted client that were not taken over.
@@ -2018,7 +2040,7 @@ func managedTarget(sp *lasuitev1alpha1.SuitePlatform, kc *unstructured.Unstructu
 // bootstrap creates or realigns the operator's client in the master realm with the admin,
 // tagged with the SuitePlatform that owns it, and returns why it could not. A client of
 // that name that another owner tagged is left alone.
-func bootstrap(ctx context.Context, admin keycloak.Admin, own keycloak.ClientCredentials, owner, hint string) string {
+func bootstrap(ctx context.Context, admin keycloak.Admin, own keycloak.ClientCredentials, owner, hint, gate string) string {
 	want := keycloak.OIDCClient{
 		ClientID: own.ClientID, Enabled: true, ServiceAccountsEnabled: true, Secret: own.Secret,
 		Attributes: map[string]string{keycloak.ManagedAttribute: owner},
@@ -2037,7 +2059,8 @@ func bootstrap(ctx context.Context, admin keycloak.Admin, own keycloak.ClientCre
 	case !found.Managed():
 		return fmt.Sprintf("the master realm has a client %s that the operator did not create (no %s attribute); "+
 			"it is left alone: ask who made it; if a person or another platform may use it, or you cannot tell, keep it and tell its "+
-			"owner (the platform waits); otherwise remove it (tagging it would make the operator take it over, with its roles)", own.ClientID, keycloak.ManagedAttribute)
+			"owner (the platform waits); %sotherwise remove it (tagging it would make the operator take it over, with its roles)", own.ClientID,
+			keycloak.ManagedAttribute, gate)
 	case found.Owner() != owner && found.Owner() != keycloak.LegacyOwner:
 		return fmt.Sprintf("the client %s of the master realm belongs to %s, which the operator leaves alone",
 			own.ClientID, ownerText(found.Owner()))
@@ -2204,6 +2227,17 @@ func maskedText(err error) (text string, kube, ok bool) {
 		return "the Kubernetes API refused or failed a request of the operator (the operator log has the error)", true, true
 	}
 	return "", false, false
+}
+
+// untaggedGate is the gate of step d before the remove of an untagged client of the same name, on a Keycloak that the operator runs:
+// once it is removed, the next pass makes the client and runs the step with the admin that works (M5 of lsn-main's verdict on 55ee97a5). An external
+// Keycloak runs no step after it: nothing.
+func untaggedGate(t bootstrapTarget) string {
+	if t.givenSecret == "" {
+		return ""
+	}
+	return "on a Keycloak that the operator runs, while another platform may log in with a tagged " + identity.LegacyOperatorClientID +
+		" here, or you cannot tell: keep it and give the operator no admin (identity.md, The step of v0.5 on a former Keycloak, step d); "
 }
 
 // capBytes cuts v to at most n bytes, on a rune boundary, with an ellipsis.

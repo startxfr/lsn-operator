@@ -214,9 +214,14 @@ func TestTheTag29DocSentences(t *testing.T) {
 			"client of `v0.5` by hand**).",
 		// S7.
 		"disabled there with an admin of your own on this Keycloak, through the console of an admin that works (**The " +
-			"console**). For that initial admin, check in the master realm that it is that user (the Secret " +
-			"`<name>-keycloak-initial-admin` names it, and whoever may write Secrets may change that name); if a person or " +
-			"another platform may use it, or you cannot tell, keep it, tell its owner and stop. On a Keycloak that the operator " +
+			"console**). For that initial admin, read only its user name: `KUBERC=off command kubectl -n <namespace> get secret " +
+			"<name>-keycloak-initial-admin --allow-missing-template-keys=true -o jsonpath='{.data.username}' | base64 -d | cat " +
+			"-vet; echo` (never `-o yaml` or `-o json`), and find that user in the master realm. If that user carries the " +
+			"attribute `is_temporary_admin` (console, master, Users, the user, Attributes), disable it in any case: it is the " +
+			"temporary admin that Keycloak made (ADR-0025 D3); tell whoever may use it. If not, or you cannot tell: never " +
+			"disable that user; while its credentials log in, the operator uses them at its next pass and runs the step, and no " +
+			"step here prevents it: tell that user's owner now, who decides (a new password for that user stops it), and the " +
+			"owners of d; keep the mark and stop there (a residual, named for that owner). On a Keycloak that the operator " +
 			"runs, if no admin works, keep the mark, give no admin, tell the owners and stop. Do not switch a platform to that " +
 			"Keycloak.",
 		// The console, scoped to the doubt of step d (lsn-main's ruling on 2cf66ab0).
@@ -256,10 +261,9 @@ func TestTheTag29DocSentences(t *testing.T) {
 			"no admin now (step d of **The step of `v0.5` on a former Keycloak**); on an external one, it acts there too, " +
 			"within minutes, with the admin of `adminSecretRef`: to prevent it, delete this platform's Secret " +
 			"`<adminSecretRef>` first (dry run first; it changes nothing in Keycloak, and the step cannot run without that " +
-			"admin), unless another platform names that same Secret (then tell its owner first); if a GitOps tool or a script " +
-			"makes that Secret, take it out of there first, or it comes back at its next sync, and the step with it; to give it " +
-			"back later, use the stdin form of **A refused client**; then tell the owner of that Keycloak, who decides " +
-			"(**Shared Keycloaks**, above).",
+			"admin); if a GitOps tool or a script makes that Secret, take it out of there first, or it comes back at its next " +
+			"sync, and the step with it; then tell the owner of that Keycloak, who decides; give it back (the stdin form of **A " +
+			"refused client**) only once that owner decides that the step may run there (**Shared Keycloaks**, above).",
 		"A delete with no verdict (a `3xx`, a `5xx` such as a `504` of a gateway, or no answer) may have taken effect: the note " +
 			"says so, and that the roles were copied; the mark and the admins stay, and no event ever says it (a residual); " +
 			"with no event and `lsn-operator` gone, read the role mapping of `lsn-operator-<platform>` (master realm, Clients, " +
@@ -304,7 +308,7 @@ func TestA404ThenANewcomerIsSaidAndFailsClosed(t *testing.T) {
 	if want := "the operator copied the roles of the client lsn-operator of the operator v0.5 that it may take over to " +
 		"lsn-operator-dev; another writer deleted that client first, and another lsn-operator appeared since, under another id" +
 		"; the mark stays, and if v0.5 tagged it, the next pass copies its roles and deletes it with the admins that the operator holds: on a Keycloak that the operator runs, while another platform may log in with it, or you cannot tell, give the operator no admin now (identity.md, The step of v0.5 on a former Keycloak, step d); on an external one, it acts there too, " +
-		"within minutes, with the admin of adminSecretRef: to prevent it, delete this platform's Secret <adminSecretRef> first (dry run first; it changes nothing in Keycloak, and the step cannot run without that admin), unless another platform names that same Secret (then tell its owner first); if a GitOps tool or a script makes that Secret, take it out of there first, or it comes back at its next sync, and the step with it; to give it back later, use the stdin form (identity.md, A refused client); then tell the owner of that Keycloak, who decides (identity.md, Shared Keycloaks)"; note != want {
+		"within minutes, with the admin of adminSecretRef: to prevent it, delete this platform's Secret <adminSecretRef> first (dry run first; it changes nothing in Keycloak, and the step cannot run without that admin); if a GitOps tool or a script makes that Secret, take it out of there first, or it comes back at its next sync, and the step with it; then tell the owner of that Keycloak, who decides; give it back (the stdin form, identity.md, A refused client) only once that owner decides that the step may run there (identity.md, Shared Keycloaks)"; note != want {
 		t.Errorf("note:\n got %q\nwant %q", note, want)
 	}
 	if exact+other != 0 {

@@ -116,6 +116,11 @@ var tag30States = map[string]tag30State{
 	"a working client, a disabled admin": {admins: true, adminErr: disabledAccount()},
 	"a move with no admin Secret":        {legacy: true, clientErr: invalidClient()},
 	"a move, the Admin API's 401":        {legacy: true, apiErr: &keycloak.Error{Op: "get realm", Status: 401}, admins: true},
+	// M7 of lsn-main's verdict on 55ee97a5 (R2 M02, M03): an admin login with no answer, at the bootstrap and at the retire.
+	"an admin login with no answer": {clientErr: invalidClient(), admins: true,
+		adminErr: keycloak.TransportError("log in", context.DeadlineExceeded)},
+	"a retire login with no answer": {admins: true, initialUser: true,
+		adminErr: keycloak.TransportError("log in", context.DeadlineExceeded)},
 }
 
 // tag30Pass runs one pass of the reconcile of the client of the operator and returns its why and its note.
@@ -849,7 +854,7 @@ func TestTheTag30DocSentences(t *testing.T) {
 	const tail = "the mark stays, and if v0.5 tagged it, the next pass copies its roles and deletes it with the admins that the " +
 		"operator holds: on a Keycloak that the operator runs, while another platform may log in with it, or you cannot tell, give " +
 		"the operator no admin now (step d of **The step of `v0.5` on a former Keycloak**); " +
-		"on an external one, it acts there too, within minutes, with the admin of `adminSecretRef`: to prevent it, delete this platform's Secret `<adminSecretRef>` first (dry run first; it changes nothing in Keycloak, and the step cannot run without that admin), unless another platform names that same Secret (then tell its owner first); if a GitOps tool or a script makes that Secret, take it out of there first, or it comes back at its next sync, and the step with it; to give it back later, use the stdin form of **A refused client**; then tell the owner of that Keycloak, who decides (**Shared Keycloaks**, above)."
+		"on an external one, it acts there too, within minutes, with the admin of `adminSecretRef`: to prevent it, delete this platform's Secret `<adminSecretRef>` first (dry run first; it changes nothing in Keycloak, and the step cannot run without that admin); if a GitOps tool or a script makes that Secret, take it out of there first, or it comes back at its next sync, and the step with it; then tell the owner of that Keycloak, who decides; give it back (the stdin form of **A refused client**) only once that owner decides that the step may run there (**Shared Keycloaks**, above)."
 	for want, n := range map[string]int{s3: 2, tail: 2} {
 		if got := strings.Count(text, want); got != n {
 			t.Errorf("%d times, want %d: %q", got, n, want)
@@ -939,17 +944,16 @@ func TestTheTag31DocSentences(t *testing.T) {
 		// N1: the Secret of the initial admin is never written by hand.
 		"Put its new password in the Secret `<name>-keycloak-initial-admin`": 0,
 		"never write it by hand: it is the Keycloak operator's.":             1,
-		"on an external one, it acts there too, within minutes, with the admin of `adminSecretRef`: to prevent it, delete this platform's Secret `<adminSecretRef>` first (dry run first; it changes nothing in Keycloak, and the step cannot run without that admin), unless another platform names that same Secret (then tell its owner first); if a GitOps tool or a script makes that Secret, take it out of there first, or it comes back at its next sync, and the step with it; to give it back later, use the stdin form of **A refused client**; then tell the owner of that Keycloak, who decides.": 1,
+		"on an external one, it acts there too, within minutes, with the admin of `adminSecretRef`: to prevent it, delete this platform's Secret `<adminSecretRef>` first (dry run first; it changes nothing in Keycloak, and the step cannot run without that admin); if a GitOps tool or a script makes that Secret, take it out of there first, or it comes back at its next sync, and the step with it; then tell the owner of that Keycloak, who decides; give it back (the stdin form of **A refused client**) only once that owner decides that the step may run there.": 1,
 		"Where a pod of the Keycloak image runs `bootstrap-admin`, the password of the database comes from its Secret through " +
 			"`secretKeyRef`, never on a command line.": 2,
 		// The gate in the paragraphs of invalid_request and of a bearer-only client.
-		"After a revocation: " + gate + "; otherwise, after the strip of step d on a Keycloak that the operator runs (on an external one, nothing is stripped), first the way out": 1,
+		"on their word, this way: " + gate + "; otherwise, after the strip of step d on a Keycloak that the operator runs (on an external one, nothing is stripped), first the way out": 1,
 		// The bearer-only paragraph: the gate before both branches (SHOULD 7 of lsn-main's verdict on 8b26bd37).
 		"or while step d of **The step of `v0.5` on a former Keycloak** keeps the mark: never delete this Secret, give the " +
-			"operator no admin (step d); if you did not make it bearer-only, ask who did: if it may be a revocation, or you " +
-			"cannot tell, keep it bearer-only and tell the owner; otherwise set `bearerOnly=false` only. Otherwise, after the " +
-			"strip of step d on a Keycloak that the operator runs (on an external one, nothing is stripped), after a " +
-			"revocation, first the way out": 1,
+			"operator no admin (step d), set `bearerOnly=false` only. Otherwise, after the strip of step d on a Keycloak that " +
+			"the operator runs (on an external one, nothing is stripped), after a revocation, whoever made it, or on their " +
+			"word: first the way out": 1,
 		// RA26-4 in the doc gates.
 		// The strip names its scope at every doc gate (the MUST of lsn-main's verdict on 8b26bd37).
 		"Otherwise, after the strip of step d on a Keycloak that the operator runs (on an external one, nothing is stripped),": 5,
@@ -964,7 +968,7 @@ func TestTheTag31DocSentences(t *testing.T) {
 	// with a gate could hold a second, ungated way out).
 	// The bearer-only paragraph gives the gate before both branches (SHOULD 7 of lsn-main's verdict on 8b26bd37).
 	if n, gated := strings.Count(text, "first the way out ("), strings.Count(text, "; otherwise, after the strip of step d on a Keycloak that the operator runs (on an external one, nothing is stripped), first the way out (")+
-		strings.Count(text, "Otherwise, after the strip of step d on a Keycloak that the operator runs (on an external one, nothing is stripped), after a revocation, first the way out ("); n != gated || n != 2 {
+		strings.Count(text, "Otherwise, after the strip of step d on a Keycloak that the operator runs (on an external one, nothing is stripped), after a revocation, whoever made it, or on their word: first the way out ("); n != gated || n != 2 {
 		t.Errorf("%d \"first the way out\" in identity.md, %d after the gate; want 2 and 2", n, gated)
 	}
 	for _, want := range []string{
@@ -1068,7 +1072,7 @@ func TestTheFailureNotesSayTheNextPassOnce(t *testing.T) {
 	const next = "; the next pass runs the step again on any lsn-operator that v0.5 tagged, with the admins that the operator " +
 		"holds: on a Keycloak that the operator runs, while another platform may log in with it, or you cannot tell, give the " +
 		"operator no admin now (identity.md, The step of v0.5 on a former Keycloak, step d); on an external one, " +
-		"it acts there too, within minutes, with the admin of adminSecretRef: to prevent it, delete this platform's Secret <adminSecretRef> first (dry run first; it changes nothing in Keycloak, and the step cannot run without that admin), unless another platform names that same Secret (then tell its owner first); if a GitOps tool or a script makes that Secret, take it out of there first, or it comes back at its next sync, and the step with it; to give it back later, use the stdin form (identity.md, A refused client); then tell the owner of that Keycloak, who decides"
+		"it acts there too, within minutes, with the admin of adminSecretRef: to prevent it, delete this platform's Secret <adminSecretRef> first (dry run first; it changes nothing in Keycloak, and the step cannot run without that admin); if a GitOps tool or a script makes that Secret, take it out of there first, or it comes back at its next sync, and the step with it; then tell the owner of that Keycloak, who decides; give it back (the stdin form, identity.md, A refused client) only once that owner decides that the step may run there"
 	if legacyNextPass != next {
 		t.Errorf("legacyNextPass:\n got %q\nwant %q", legacyNextPass, next)
 	}

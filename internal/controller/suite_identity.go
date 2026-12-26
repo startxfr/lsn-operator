@@ -1330,12 +1330,5 @@ const maxConditionMessage = 4096
 
 // capCondition cuts a message to maxConditionMessage bytes, on a rune boundary.
 func capCondition(m string) string {
-	if len(m) <= maxConditionMessage {
-		return m
-	}
-	cut := maxConditionMessage - len("…")
-	for cut > 0 && !utf8.RuneStart(m[cut]) {
-		cut--
-	}
-	return m[:cut] + "…"
+	return capBytes(m, maxConditionMessage) // one cut for both (lsn-main's NIT on e1b6a9a5)
 }

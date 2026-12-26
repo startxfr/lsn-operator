@@ -16,6 +16,8 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"strings"
 	"testing"
@@ -311,6 +313,21 @@ func (a revb26DeleteErr) DeleteClient(ctx context.Context, realm, id string) err
 	return a.Admin.DeleteClient(ctx, realm, id)
 }
 
+// revb26StepNotes are the digests of the note of pass 1 of each error branch of the step, read whole (M7 of lsn-main's verdict on
+// 55ee97a5).
+var revb26StepNotes = map[string]string{
+	"2xx, untagged newcomer": "5e8a07a7b38c05b0fa90af4827f08a36bea8912ad421c5cab7677002d6349b1b",
+	"2xx, tagged newcomer":   "5e8a07a7b38c05b0fa90af4827f08a36bea8912ad421c5cab7677002d6349b1b",
+	"404, newcomer":          "48b224b2d3c79b7ba0e7ecf1b8e86a3326e3d1d5077a316f7e7821e192c24266",
+	"2xx, same id":           "1f4dd8a9ea93240246f1fd4aa418db564ac97e7437cfb397545326b1ed9679b7",
+	"404, same id":           "1f4dd8a9ea93240246f1fd4aa418db564ac97e7437cfb397545326b1ed9679b7",
+	"504 after the delete":   "abbc7e444be810f286c409ff150049e9a1ff70660e27f2fdd5646aac1a3b6356",
+	"no answer, no delete":   "abbc7e444be810f286c409ff150049e9a1ff70660e27f2fdd5646aac1a3b6356",
+	"403":                    "55ca4e1dbce2ff8c36512aadf08cbf6f1a561c9885b4dcee53cabd809c113ee0",
+	"2xx, check fails":       "ffe91d86a43267cda593735ec5fac68bca9da2b64d7923ae82c8b01593d7c9f6",
+	"404, check fails":       "8f4c001c980736c50ba9275f77045787726a81476a1bfdf91d2fd52e30bb45cf",
+}
+
 // Q2 (every branch of removeLegacyClient and legacyStepErrNote, with a used given Secret there): the event LegacyClientStepRan exactly
 // when this call deleted lsn-operator (a 2xx), the mark and every admin kept (the given Secret, the initial admin enabled and not
 // recorded), and a note that never says "is not deleted yet" after a 2xx, nor that this pass deleted it without one. The next pass is
@@ -394,6 +411,11 @@ func TestRevB26EveryErrorBranchOfTheStepFailsClosedAndSaysTheTruth(t *testing.T)
 			}
 			if !strings.Contains(note1, c.want) {
 				t.Errorf("pass 1 note: no %q in %q", c.want, note1)
+			}
+			// M7 of lsn-main's verdict on 55ee97a5 (R2 M31): the note of each error branch of the step, whole, by its digest.
+			if sum := sha256.Sum256([]byte(note1)); hex.EncodeToString(sum[:]) != revb26StepNotes[c.name] {
+				t.Errorf("the note of %q changed (digest %s): read it whole, then update its digest: %q", c.name,
+					hex.EncodeToString(sum[:]), note1)
 			}
 			ranSaid := strings.Contains(note1, stepRanNote("lsn-operator-dev"))
 			if ranSaid != (c.event == 1) || c.event == 1 && strings.Contains(note1, "is not deleted yet") {

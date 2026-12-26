@@ -407,8 +407,11 @@ func TestRevB29TheRefusedOrderOnAnExternalKeycloakKeepsTheRevocation(t *testing.
 		tg.creds = creds
 		order := refusedClientOrder(sp, tg, creds, own)
 		t.Logf("%s: %q", name, order)
-		if strings.Contains(order, "keep it as it is and tell the owner; then delete") {
-			t.Errorf("%s: the delete that undoes a revocation reads as the next step of keeping it: %q", name, order)
+		// Repointed on revocationStop (B-F3 of lsn-security's round on 55ee97a5): the stop under the doubt comes first, and every
+		// delete of the order comes after its "if not".
+		i := strings.Index(order, revocationStop)
+		if i < 0 || strings.Contains(order[:i], "delete the") {
+			t.Errorf("%s: the delete that undoes a revocation is not behind the stop of revocationStop: %q", name, order)
 		}
 	}
 }

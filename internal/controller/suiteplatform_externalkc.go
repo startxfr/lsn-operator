@@ -35,7 +35,7 @@ func (r *SuitePlatformReconciler) reconcileExternalKeycloak(ctx context.Context,
 	e := sp.Spec.Identity.Keycloak.External
 	if e.RealmManagement == lasuitev1alpha1.RealmManagementNone {
 		setIdentity(sp, metav1.ConditionTrue, lasuitev1alpha1.ReasonConnectionOnly, fmt.Sprintf(
-			"external Keycloak %s, connection only: each Suite gives its realm and clients; %s", e.URL, connectionOnlyFeatures))
+			"external Keycloak %s, connection only: each Suite gives its realm and clients; %s", capText(e.URL), connectionOnlyFeatures))
 		return 0, nil
 	}
 	cfg, why, err := externalAdminConfig(ctx, r.Client, sp)
@@ -55,7 +55,8 @@ func (r *SuitePlatformReconciler) reconcileExternalKeycloak(ctx context.Context,
 		return keycloakPoll, nil
 	}
 	setIdentity(sp, metav1.ConditionTrue, lasuitev1alpha1.ReasonReconciled,
-		fmt.Sprintf("external Keycloak %s: the lsn-operator client works%s", e.URL, withNote(note)))
+		// The URL capped: a URL of 2048 characters, multi-byte ones included, never pushes the note out (S1 of lsn-main's verdict on 55ee97a5).
+		fmt.Sprintf("external Keycloak %s: the lsn-operator client works%s", capText(e.URL), withNote(note)))
 	if note != "" {
 		// Work is left (the old shared client of v0.5 is still to be deleted): look again, nothing else wakes the platform.
 		return keycloakRecheck, nil

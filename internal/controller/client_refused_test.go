@@ -1047,10 +1047,11 @@ func TestTheAdminSecretRefNameIsSafeAtEveryExternalSite(t *testing.T) {
 // whose admin is a bootstrap-admin Secret), and names "A new bootstrap" and a given admin on a Keycloak that the operator runs.
 func TestTheFirstRefusedPassPointsToTheRightProcedure(t *testing.T) {
 	for ext, want := range map[string]string{
-		"dev-admin": "the client lsn-operator-dev is refused as gone or disabled, or half made: read identity.md, A refused client, " +
+		"dev-admin": "the client lsn-operator-dev is refused as gone or disabled, or half made: if you did not delete or disable it, ask " +
+			"who did; if it may be a revocation, or you cannot tell, keep it as it is, tell the owner and stop there; if not: read identity.md, A refused client, " +
 			"before you restore the admin of adminSecretRef; ",
 		// The gate first (lsn-main's verdict on 2d669478).
-		"": "the client lsn-operator-dev is refused as gone or disabled, or half made: on a Keycloak that the operator runs, while another platform may log in with a tagged lsn-operator here, or you cannot tell: do not delete the Secret lasuite-dev/dev-keycloak-operator-client and give the operator no admin (identity.md, The step of v0.5 on a former Keycloak, step d); otherwise, after the strip of step d, read identity.md, A " +
+		"": "the client lsn-operator-dev is refused as gone or disabled, or half made: if you did not delete or disable it, ask who did; if it may be a revocation, or you cannot tell, keep it as it is, tell the owner and stop there; if not: on a Keycloak that the operator runs, while another platform may log in with a tagged lsn-operator here, or you cannot tell: do not delete the Secret lasuite-dev/dev-keycloak-operator-client and give the operator no admin (identity.md, The step of v0.5 on a former Keycloak, step d); otherwise, after the strip of step d, read identity.md, A " +
 			"new bootstrap, before you give an admin; ",
 	} {
 		why := runPass(t, passCase{external: ext, clientErr: invalidClient(), adminThere: true, adminErr: wrongPassword()})

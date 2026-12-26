@@ -63,16 +63,21 @@ func TestTheStepOfV05OnAFormerKeycloakIsTheSimpleProcedure(t *testing.T) {
 			"one that is there: `KUBERC=off command kubectl -n <namespace> delete secret <name>-keycloak-bootstrap-admin " +
 			"--dry-run=server -o name`, then the same without `--dry-run=server`), and the initial admin of " +
 			"`<name>-keycloak-initial-admin` disabled there with an admin of your own on this Keycloak, through the console of " +
-			"an admin that works (**The console**). For that initial admin, check in the master realm that it is that user (the " +
-			"Secret `<name>-keycloak-initial-admin` names it, and whoever may write Secrets may change that name); if a person " +
-			"or another platform may use it, or you cannot tell, keep it, tell its owner and stop. On a Keycloak that the " +
-			"operator runs, if no admin works, keep the mark, give no admin, tell the owners and stop. Do not switch a platform " +
-			"to that Keycloak. Stopping every node stops Keycloak for every platform that uses it: get their owners' word " +
-			"first; on a Keycloak that the operator runs, the operator keeps at least 1 instance, so this guide has no " +
-			"supported step to stop every node there: that route is a residual for v0.12. Where a pod of the Keycloak image " +
-			"runs `bootstrap-admin`, the password of the database comes from its Secret through `secretKeyRef`, never on a " +
-			"command line. The operator later records the disabled initial admin as retired; under this doubt, give no " +
-			"bootstrap-admin Secret (and never write the Secret `<name>-keycloak-initial-admin`), whatever `IdentityReady` " +
+			"an admin that works (**The console**). For that initial admin, read only its user name: `KUBERC=off command " +
+			"kubectl -n <namespace> get secret <name>-keycloak-initial-admin --allow-missing-template-keys=true -o " +
+			"jsonpath='{.data.username}' | base64 -d | cat -vet; echo` (never `-o yaml` or `-o json`), and find that user in " +
+			"the master realm. If that user carries the attribute `is_temporary_admin` (console, master, Users, the user, " +
+			"Attributes), disable it in any case: it is the temporary admin that Keycloak made (ADR-0025 D3); tell whoever may " +
+			"use it. If not, or you cannot tell: never disable that user; while its credentials log in, the operator uses them " +
+			"at its next pass and runs the step, and no step here prevents it: tell that user's owner now, who decides (a new " +
+			"password for that user stops it), and the owners of d; keep the mark and stop there (a residual, named for that " +
+			"owner). On a Keycloak that the operator runs, if no admin works, keep the mark, give no admin, tell the owners and " +
+			"stop. Do not switch a platform to that Keycloak. Stopping every node stops Keycloak for every platform that uses " +
+			"it: get their owners' word first; on a Keycloak that the operator runs, the operator keeps at least 1 instance, so " +
+			"this guide has no supported step to stop every node there: that route is a residual for v0.12. Where a pod of the " +
+			"Keycloak image runs `bootstrap-admin`, the password of the database comes from its Secret through `secretKeyRef`, " +
+			"never on a command line. The operator later records the disabled initial admin as retired; under this doubt, give " +
+			"no bootstrap-admin Secret (and never write the Secret `<name>-keycloak-initial-admin`), whatever `IdentityReady` " +
 			"asks; if you cannot make sure, do not switch the platform to that Keycloak. With no records, look in the console " +
 			"of this Keycloak (master realm, Clients): no client `lsn-operator` there, and d has nothing to decide; one there, " +
 			"and you cannot tell who logs in with it: keep the mark (if any) and give the operator no admin. While d keeps the " +

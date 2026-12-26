@@ -120,7 +120,9 @@ func TestTheV05GrantsAreTheCreatorRoles(t *testing.T) {
 	text := strings.Join(strings.Fields(raw), " ")
 	start := strings.Index(text, "**The client of `v0.5` by hand**. In this order. If the client `lsn-operator` was regenerated or "+
 		"disabled and you did not do it, ask who did first: it may be a stop (**To stop the operator**), which the new bootstrap "+
-		"undoes. First the new bootstrap: once `IdentityReady` is `True`")
+		"undoes; if it may be a revocation (or a stop), or you cannot tell, keep it as it is, tell the owner and stop there; a "+
+		"revocation is lifted only by whoever made it, or on their word; if not, first the new bootstrap: once `IdentityReady` is "+
+		"`True`")
 	if start < 0 {
 		t.Fatal("no canonical step")
 	}
@@ -350,7 +352,7 @@ func TestTheSafetySentencesOfIdentityMd(t *testing.T) {
 		t.Fatal("no stop order or no rotation")
 	}
 	order := text[stop:]
-	admins := strings.Index(order, "then revoke every admin of the master realm that it can use") // S4 of lsn-main's verdict on 2cf66ab0 + 35f05141
+	admins := strings.Index(order, "first revoke every admin of the master realm that it can use") // S4 of lsn-main's verdict on 2cf66ab0 + 35f05141
 	secret := strings.Index(order, "then regenerate the secret of the client in Keycloak")
 	last := strings.Index(order, "delete the Secret only after that, if at all")
 	if admins < 0 || secret < admins || last < secret {
@@ -359,16 +361,21 @@ func TestTheSafetySentencesOfIdentityMd(t *testing.T) {
 	// The whole stop sentence, so that a clause added inside it (", or deleting the Secret" after the regenerate) fails too
 	// (lsn-main's addendum 2 on eb2d6866).
 	// S4 and MUST A of lsn-main's verdict on 2cf66ab0 + 35f05141.
-	const whole = "To stop the operator, in this order: first rule out a platform of the same name on this Keycloak (**A refused client**); with one, or when you cannot tell, do not rotate or stop that way: tell the owners of both and stop; then revoke every admin of the master realm that it can use (on an external " +
-		"Keycloak the admin of its `adminSecretRef`: disable it, or change its password in Keycloak, only when no other platform or " +
-		"person logs in with it; while one may, or you cannot tell, never touch that admin: tell the owner of that Keycloak, and " +
-		"delete this platform's Secret `<adminSecretRef>` instead (as above); on a Keycloak that it runs: any " +
-		"bootstrap-admin Secret (delete it, and disable or delete that admin in Keycloak), and the initial admin (disable it in " +
-		"any case: a retired one shows no note)); then regenerate the secret of the client in Keycloak (under a " +
-		"secret rotation policy, also invalidate the rotated secret: Console, Credentials, Invalidate, or " +
-		"`kcadm.sh delete clients/<id>/client-secret/rotated -r master --config <path>`), or disable its service-account user " +
-		"(`invalid_request`, which no realign undoes), leaving the client enabled and in place; delete the Secret only after that, " +
-		"if at all."
+	const whole = "To stop the operator, in this order: first rule out a platform of the same name on this Keycloak (**A refused " +
+		"client**); with one, or when you cannot tell, do not rotate or stop that way: tell the owners of both and stop " +
+		"there: none of the steps below. Otherwise, in this order: first revoke every admin of the master realm that it can " +
+		"use (on an external Keycloak the admin of its `adminSecretRef`: disable it, or change its password in Keycloak, " +
+		"only when no other platform or person logs in with it; while one may, or you cannot tell, never touch that admin: " +
+		"tell the owner of that Keycloak, and delete this platform's Secret `<adminSecretRef>` instead (dry run first; if a " +
+		"GitOps tool or a script makes that Secret, take it out of there first, or it comes back at its next sync, and the " +
+		"step with it); on a Keycloak that it runs: any bootstrap-admin Secret (delete that Secret; disable or delete that " +
+		"admin in Keycloak only if you made it for this platform (**A new bootstrap**); otherwise tell its owner), and the " +
+		"initial admin as in step d of **The step of `v0.5` on a former Keycloak** (read only its user name; disable it " +
+		"only if it carries `is_temporary_admin`; otherwise never disable it: tell that user's owner)); then regenerate the " +
+		"secret of the client in Keycloak (under a secret rotation policy, also invalidate the rotated secret: Console, " +
+		"Credentials, Invalidate, or `kcadm.sh delete clients/<id>/client-secret/rotated -r master --config <path>`), or " +
+		"disable its service-account user (`invalid_request`, which no realign undoes), leaving the client enabled and in " +
+		"place; delete the Secret only after that, if at all."
 	if !strings.HasPrefix(order, whole) {
 		t.Errorf("the stop sentence changed: %q", order[:min(len(order), len(whole)+80)])
 	}

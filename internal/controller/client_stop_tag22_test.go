@@ -161,7 +161,7 @@ func TestAnInvalidRequestOfTheV05ClientIsAStop(t *testing.T) {
 		"answers `invalid_request` (its service-account user disabled)",
 		"Ask who did it, and never enable the service-account user of `lsn-operator`, nor give it back its secret, to unblock " +
 			"the move: that lifts the stop for every platform still on `v0.5` on that Keycloak, other clusters' included;",
-		"Otherwise, if it may be a revocation, or you cannot tell, keep it disabled, tell the owner and stop there; if not, enable it (never the user of the client `lsn-operator` of `v0.5`: **A client of `v0.5` that waits**).",
+		"If it is neither a revocation nor a stop, enable it (never the user of the client `lsn-operator` of `v0.5`: **A client of `v0.5` that waits**).",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("no %q", want)

@@ -12,7 +12,8 @@ package controller
 // emptyNote added); revc29Reconcile builds its client and its fake with tag30Client and tag30Extras, as tag30PassAll does;
 // TestRevC29TheDisableThatTheNoteAsksForIsRecorded reads the note of S3 when the Secret is gone; the wider word scans, the forms of
 // NC3/NC4 and the route of The console are on lsn-main's v0.12 list (skipped, named); revc29Paragraphs takes every paragraph with a
-// gate and its digests after the fold.
+// gate and its digests after the fold. On lsn-main's verdict on 55ee97a5 (M8, C-N1): the wider word scans and the forms of NC3/NC4
+// run again; the route of The console stays skipped; revc29Paragraphs takes the paragraph "A mark on the Secret" too (C31).
 
 // Reviewer C of lsn-security's gate on 2cf66ab0 (Q3, Q4, commands). Fake data only (example.org, fake-* names).
 
@@ -95,6 +96,9 @@ func TestRevC29EachStateReachesItsBranch(t *testing.T) {
 		"a move with no admin Secret":        {why: []string{"waiting for the initial admin of keycloak (secret dev-keycloak-initial-admin, which the keycloak operator writes: never write it by hand): if it does not come, " + gate}},
 		// The commit message: "a move with the Admin API's 401": a note of the move.
 		"a move, the Admin API's 401": {emptyWhy: true, note: []string{"cannot be bootstrapped yet: the lsn-operator-dev client was bootstrapped but the admin api refuses its token (401)"}},
+		// Added (M7 of lsn-main's verdict on 55ee97a5): an admin login with no answer at the bootstrap (R2 M02) and at the retire (R2 M03).
+		"an admin login with no answer": {why: []string{"is refused as gone or disabled, or half made", "cannot log in with the admin of the secret dev-keycloak-bootstrap-admin: keycloak did not answer"}},
+		"a retire login with no answer": {emptyWhy: true, note: []string{"the initial admin of keycloak is not disabled yet: keycloak did not answer"}},
 	}
 	if len(wants) != len(tag30States) {
 		t.Fatalf("setup: %d states, %d wanted", len(tag30States), len(wants))
@@ -333,7 +337,7 @@ var revc29Paragraphs = []struct{ page, name, start, end, digest string }{
 	{"identity.md", "The console", "- **The console.**", "- **A new bootstrap.**",
 		"7d6c5866e0c653c05530447a98f134e32d1ad77d40357c483dadde21461d18be"},
 	{"identity.md", "A new bootstrap", "- **A new bootstrap.**", "- **A client of `v0.5` that waits.**",
-		"c2d76f590f5b2213e9c5e7f396be3603634d9ee85930a298dfc1c00718495e39"},
+		"59cb7d1ec3575a56002f051af52c84a8f2dbacb614377dae7a0f13060c25124a"},
 	{"identity.md", "the refused initial admin and what the operator cannot check (N1)", "An initial admin that Keycloak refuses",
 		"- **The console.**",
 		"56702aaabc52d1f178a31de2e00d6363416a681009073fe5897382576e673fdc"},
@@ -341,13 +345,18 @@ var revc29Paragraphs = []struct{ page, name, start, end, digest string }{
 		"57ebae9c519fa5002153eb798928184607cebba9a46dcca9b6b67bba79678a92"},
 	{"identity.md", "A refused client, with invalid_request and bearer-only", "- **A refused client.**",
 		"First rule out a platform of the same name on this Keycloak (**A refused client**); with one",
-		"e432a5087befab2cd3542d69391c8f7769e2f2094418a671b4adeaa3c0eab5a4"},
+		"8d203105b0d66357a667cdc04f46a2d44f1b83b93510db7c70d01876d65e42af"},
 	{"identity.md", "To rotate", "First rule out a platform of the same name on this Keycloak (**A refused client**); with one",
 		"To stop the operator, in this order:",
 		"d12f43d909aa1b6856af2d6d8e31b54e25fbce601fb0f1c5b255b6d056612f0b"},
 	// The end anchor stops before the word "Keycloak", which next to a digest reads as a key to gitleaks (the same text, the same digest).
 	{"identity.md", "To stop the operator", "To stop the operator, in this order:", "At a switch of",
-		"672f95e5f4d7ff067a9085bc641f45ab37dba828266c71d15422200b48ff6201"},
+		"7d9b38a9202e303f9d30702968a06bd9e2053297fd41cbed3ece8a6bc5ff3a97"},
+	// C31 (lsn-main's verdict on 55ee97a5, M8): the paragraph of the mark, read whole; the same span and digest as
+	// TestRevC31TheMarkParagraphIsWhole.
+	{"identity.md", "A mark on the Secret", "A mark on the Secret of the client (`lasuite.startx.fr/legacy-client-pending`)",
+		"At the move, a client of `v0.5` whose lookup is empty",
+		"3b1412c48d61fac18003db4c16df7b27291dff4b5193d6942a696ad4f8c3cb58"},
 	{"getting-started.md", "path B and the console", "On path B the operator creates no user", "To remove everything, delete the `Suite`",
 		"f37b4331f9c2f7ea9e54de2f322a8574cc0f01b96888d3092d81a10964a06976"},
 }
@@ -376,7 +385,6 @@ var (
 // TestRevC29NoSentenceOrdersAnActOnAFormerKeycloakInWiderWords (Q3): the scan of TestRevC27NoSentenceOrdersAnActOnAFormerKeycloakInOtherWords
 // with the wider words, over the same texts and the same closed lists of known sentences.
 func TestRevC29NoSentenceOrdersAnActOnAFormerKeycloakInWiderWords(t *testing.T) {
-	t.Skip("on lsn-main's v0.12 follow-up list (addendum 1 of lsn-main's verdict on 2cf66ab0 + 35f05141)")
 	for name, text := range revc26Texts(t) {
 		for _, c := range revc26Sentences(revc26Norm(text)) {
 			if !revc29Former.MatchString(c) || !revc29Verb.MatchString(c) || slicesContains(revc26Known, c) ||
@@ -407,7 +415,6 @@ var revc29PasswordForms = regexp.MustCompile(`(?i)"type"\s*:\s*"password"\s*,\s*
 // TestRevC29NoCommandOfTheGuidePutsAPasswordOnItsCommandLineInOtherForms (commands): no page of the user guide gives a password or a
 // secret in those forms.
 func TestRevC29NoCommandOfTheGuidePutsAPasswordOnItsCommandLineInOtherForms(t *testing.T) {
-	t.Skip("on lsn-main's v0.12 follow-up list (addendum 1 of lsn-main's verdict on 2cf66ab0 + 35f05141)")
 	pages, err := filepath.Glob(filepath.Join("..", "..", "docs", "user-guide", "*.md"))
 	if err != nil || len(pages) < 5 {
 		t.Fatalf("setup: %v %v", pages, err)
@@ -616,7 +623,10 @@ func TestRevC29UnderTheDoubtABearerOnlyRevocationIsKept(t *testing.T) {
 	p := between(t, tag23Doc(t), "A bearer-only client that kept a secret gets 400 `invalid_client`",
 		"Disabling or deleting `lsn-operator-<platform>` in Keycloak is no revocation")
 	doubt := between(t, p, "or while step d of **The step of `v0.5` on a former Keycloak** keeps the mark:", "Otherwise,")
-	if strings.Contains(doubt, "bearerOnly=false") && !strings.Contains(doubt, "revocation") && !strings.Contains(doubt, "ask who did") {
+	// Adapted (M4 of lsn-main's verdict on 55ee97a5): the question comes once, at the head of the paragraph, before the doubt of d; it counts.
+	head := between(t, p, "If you did not make it bearer-only, ask who did:", "or while step d of **The step of")
+	if strings.Contains(doubt, "bearerOnly=false") && !strings.Contains(doubt, "revocation") && !strings.Contains(doubt, "ask who did") &&
+		!strings.Contains(head, "if it may be a revocation") {
 		t.Errorf("under the doubt of d, the guide lifts a bearer-only client with its kept secret whatever made it bearer-only: %q",
 			doubt)
 	}
